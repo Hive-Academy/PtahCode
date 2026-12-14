@@ -1,0 +1,279 @@
+# Retention redesign addendum - TASK_2026_2466 (Phase C)
+
+Scope: the release rules of `RemoteUploadStore`. This document covers design only and changes no code. It responds to
+`.ptah/tmp/phase-c-code-logic-review.md` findings 1, 2, 3 and 5. Findings 4 and 6 to 9 are out of scope. Line
+numbers refer to branch `feat/remote-access-p2-phase-c` as read on 2026-12-14.
+
+Abbreviations: store = `libs/backend/remote-access/src/lib/store/remote-upload-store.ts`;
+refs = `apps/ptah-electron/src/remote-access/remote-attachment-refs.ts`;
+gateway = `apps/ptah-electron/src/remote-access/electron-remote-gateway.ts`;
+css = `libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts`;
+pump = `libs/backend/agent-sdk/src/lib/helpers/session-lifecycle/session-stream-pump.service.ts`;
+coord = `libs/backend/cli-agent-runtime/src/lib/cli-agents/messaging/agent-message-coordinator.service.ts`;
+envstore = `libs/backend/cli-agent-runtime/src/lib/cli-agents/messaging/envelope/agent-message-envelope.store.ts`.
+
+## 1. Verification of the findings
+
+### Finding 1: a previous session can release a new start's files. VERIFIED.
+
+- `admit` binds `chat:start` with `tabId` only, `phase: 'running'`, `runningSince: now`, `sessionBound: true`
+  (store:416-423). Refs call `admit` (refs:175) **before** the image reads (refs:190-192), so the claim can be
+  released while the images are still being read.
+- `css:1426-1429`: the ordinary start returns `{ success: true }` with no `sessionId`. `observeDispatch`
+  (store:457-458) never learns a session for it.
+- `owns` (store:769-776) falls back to the tab when the binding has no session. `sessionTurnEnd`
+  (store:483-489) checks only phase, `runningSince` and timestamp. A terminal `turn_state` from session A on tab
+  T, with `timestamp >= runningSince`, therefore releases start B's whole claim.
+- No per-turn identifier exists on `turn_state` today. `TurnStateEvent` (`libs/shared/src/lib/types/execution/stream-background.ts:344-350`)
+  has `consumedClientMessageId?` and `retirementOnly?` and nothing else. `messageId` is
+  `turn-state-${sessionId}` (line 342), which is per session, not per turn. `FlatStreamEvent.id`
+  (`stream.ts:63`) is per event.
+- A chat:start has **no client message id at all**:
+  - `ChatStartParamsSchema` (`chat-rpc.schema.ts:68-81`, passthrough) and `ChatStartParams`
+    (`rpc-chat.types.ts:95-159`) have no such field.
+  - The initial prompt is pushed as `rec.messageQueue.push({ message: sdkUserMessage })`
+    (`session-query-executor.service.ts:1723`) with no `clientMessageId`.
+  - `initialPrompt` (`session-lifecycle-manager.ts:212-216`) has no slot for one.
+
+### Finding 2: T6 can delete a held continuation before delivery. VERIFIED.
+
+- A plain `chat:continue` (no `queueIntent`, no `admission`) is valid (`chat-rpc.schema.ts:110-163`).
+- `pump:sendMessage` pushes it onto `session.messageQueue` (pump:664). It emits `queued` (pump:672-677) and
+  `delivered` (pump:335-340) **only when `followUp` is set**, that is, only for `queueIntent`. While a turn is in
+  flight the message is held (pump:233, 684-686).
+- The handler replies `{ success, sessionId, enqueued: true }` with no `queueState` (css:2568-2573). The gateway
+  maps that to `replied` with no queue state (gateway:53-61). `observeDispatch` then calls `markRunning`
+  (store:461), which stamps `runningSince`.
+- `observeTurnFailed` (store:524-534) releases every claim on the session that is `running` with
+  `runningSince < failure.timestamp`. That includes the held message.
+- After a failed turn the pump keeps draining `messageQueue` (pump:232-233). The held message is then yielded
+  with a dead path. Files of 5 KB or more are sent as **path references** for the model to read on demand
+  (`attachment-processor.service.ts:194-209`). The file must therefore stay readable until the consuming turn
+  is terminal, not only until the message is yielded.
+- **Correction to the brief's premise:** no separate "SDK queue message ID" is exposed:
+  - Each held `QueuedUserTurn` has an internal `message.uuid` (`sdk-message-factory.ts:141`). It is used only
+    inside the lifecycle (`currentTurnUserMessageUuid`, pump:334) and never reaches an RPC reply or a stream
+    event.
+  - The existing handle that already flows end to end is `QueuedUserTurn.clientMessageId` (pump:643). The pump
+    records it as `currentTurnClientMessageId` (pump:333). At the turn's result,
+    `takeResultClientMessageId` returns it (`session-lifecycle-manager.ts:554-594`), and `stream-transformer.ts:1219-1234`
+    puts it on the terminal `turn_state` as `consumedClientMessageId`.
+  - Interrupted and displaced turns send it as retirement events (`stream-transformer.ts:672-685, 1250-1263`).
+  - Codex and provider-session streams emit the same field (`codex-chat-turn-stream.ts:559,579,617`,
+    `provider-session-turn-stream.ts:182`).
+  - Refs already require `clientMessageId` on a file-bearing continue (refs:108-115).
+- So the "queue message ID" to bind to is `(sessionId, clientMessageId)`. T3 (store:480-482) is already the
+  right consumer-terminal rule. Only T6 and the fallback to `markRunning` are unsound.
+
+### Finding 3: the one-hour sweep breaks deferred lane delivery. VERIFIED, with one correction.
+
+- `admit` for `agent:sendMessage` stores only `{ method, phase: 'running', runningSince }` (store:435-442).
+  `abandoned` returns `true` for it at once: it has no session or tab, and `clientMessageId === undefined`
+  (store:692, 702). `sweep` releases it once `claimBackstopMs` (1 h, store:29) has passed (store:563-571).
+- coord:261 mints `envelopeId = randomUUID()`. coord:280-298 persists the envelope with the request's `turn`,
+  which includes `files` (coord:878-885). At the limit it stores `state: 'blocked-retryable'` with
+  `nextRetryAt = resetAt + delay` (`lane-delivery-limit.gate.ts:40-58`) and schedules it (coord:307-311).
+- **Correction:** the real reply **does** carry the identifier the store needs. `agent:sendMessage` returns the
+  coordinator's `AgentMessageOutcome` unchanged (`agent-message-rpc.handlers.ts:122`).
+  `unsupportedFor` (coord:812-817) and `duplicate` (coord:804-810) include `messageId: envelope.id` and
+  `receipt`, and `duplicate` adds `deduplicated: true`. The gateway simply does not read these fields
+  (gateway:43-62). The "synthetic queued reply" the review mentions is a test fixture, not the production shape.
+- The envelope ID is stable across retries. `retry` reopens the same id (coord:381 `attachments.keep(messageId)`).
+  Terminal states are `settled`, `cancelled`, `failed` and `expired` (envstore:38). `emit` (envstore:603-617)
+  calls a **single** `terminalListener` (envstore:114, 144-146). The image side store occupies that listener
+  (`register-agent-messaging.ts:62-73`).
+- Note: `failed` and `expired` envelopes that still have a body stay user-retryable (coord:120) and undelivered
+  work (envstore:39-41). They are **not** time-pruned. Only settled, cancelled and body-less records expire, 7 days
+  after they become terminal (envstore:29, 539-559). The image precedent holds a failed envelope's images for
+  30 minutes (`agent-message-attachment.store.ts:20, 94-102`).
+
+### Finding 5: completed requests can pin quota indefinitely. VERIFIED.
+
+- **/clear:**
+  - css:1346-1356 broadcasts `CHAT_COMPLETE` and returns `{ success: true }` with no `settled` and no stream.
+    css:1357-1360 (unrecognised native command) does the same.
+  - The binding stays `running` with a tab only. `abandoned` needs a terminal `lastPhase` for that tab
+    (store:692-700). A fresh tab never gets one, so the claim is never collected.
+  - It is released only by accident, by T5, when a later turn ends on the same tab.
+- **Deduplicated follow-up:**
+  - css:2162-2174 returns `{ success, sessionId, queueState }` from `acceptedRetry`. That function compares
+    **only the prompt** (`chat-follow-up-queue.service.ts:336-343`) inside a 10-minute receipt window (line 55),
+    so the fresh upload is never dispatched.
+  - The gateway sees `queueState: 'admitted'` and marks the claim running. If the original was already consumed,
+    no further terminal arrives. `sweep` deletes the session's `lastPhase` once no claim references it
+    (store:573-574), so `abandoned` returns `false` forever (store:700).
+- Lane analogue, not named in the review but the same defect:
+  - coord:303-305 releases only the envelope's images on `put.deduplicated`.
+  - The new remote claim is bound blindly and is released after an hour only through the bug in Finding 3.
+
+## 2. Decisions
+
+| Decision | Options | Evidence | Reversible |
+| --- | --- | --- | --- |
+| D1. Give a remote `chat:start` a client message id. The gateway mints a UUID v4 when the caller sent none. The id is threaded into the initial queued prompt. | (a) host-minted id (chosen); (b) require the remote client to send one; (c) bind by tab and time (rejected: Finding 1) | The lifecycle already reports `clientMessageId` at result and at retirement for every queued turn (pump:333, `stream-transformer.ts:862-864, 1219-1234`). A start fails to report one only because the push at `session-query-executor.service.ts:1723` omits it. The renderer ignores an unknown id (`queued-prompt-record.service.ts:36-42`, no-op remove). (a) needs no change to the client protocol. | Yes |
+| D2. Remove T6 (`observeTurnFailed` by time). A turn failure becomes a trigger to ask whether the consumer is still live (section 4). | remove plus probe (chosen); keep T6 with a held-state guard (rejected: a plain continue has no observable held state, pump:672) | Finding 2 | Yes |
+| D3. Remove T5 (`sessionTurnEnd` by tab or session plus time), the `lastPhase` map and the receipt lookup in `abandoned`. | | They exist only to infer an identity that D1 and D4 now supply. | Yes |
+| D4. Bind `agent:sendMessage` to `AgentMessageOutcome.messageId`. Release it from envelope terminal events, not by time. | | coord:804-817, envstore:603-617 | Yes |
+| D5. Split quota from deletion **only** for user-retryable `failed` or `expired` lane envelopes. Chat claims keep quota until the consumer is terminal. | Free quota when a chat message is delivered (rejected: the per-device quota is the only disk bound; the review notes there is no aggregate budget, review §3) | `agent-message-attachment.store.ts:94-102` holds failed images under a separate bound. | Yes |
+| D6. Refuse a second **live** file-bearing claim on the same `(sessionId, clientMessageId)` unless the call has `queueIntent`. A `queueIntent` repeat is released by the handler's explicit dedup reply. | | Two queued turns that share an id would both be released by the first `consumedClientMessageId` (store:480-482). Only the `queueIntent` path deduplicates on the server (css:2162-2174). | Yes |
+
+**Open for the spawner (recommendation first):** how long to keep a file for a user-retryable `failed` or
+`expired` lane envelope. Such an envelope never expires on its own (envstore:552-553).
+- (A) **Recommended.** Free the quota at once. Keep the file in a per-device "retained" pool capped at
+  `deviceBytes`, evicting the oldest first, for at most 7 days (the envelope store's `RETENTION_MS`). This
+  mirrors the image precedent. A Retry after eviction fails like `attachments-unavailable`.
+- (B) Keep the file and its quota until the envelope is cancelled, settled or pruned. A device can fill its quota
+  with failed messages.
+- (C) The same as (A) with the image precedent's 30-minute bound. Too short for the brief's "generous" rule.
+
+Under every option, a `blocked-retryable`, `not-started`, `dispatching`, `started` or `outcome-unknown`
+envelope is non-terminal (envstore:38). It is **never** collected.
+
+## 3. Consumer-binding table
+
+| Admission | Concrete identifier to bind | Where it comes from | Consumer-terminal event (claim may release) |
+| --- | --- | --- | --- |
+| `chat:start` | `(tabId, startClientMessageId)`. The session is learned from the terminal event, never used as a key. | **New (D1).** In `admissionOf` (refs:106-107), take `params.clientMessageId` if it is a valid UUID, else mint `randomUUID()`. Write it into the dispatched params. Thread it: `ChatStartParams` → css `launchSdkSession` (css:1389-1417) → `startChatSession` config (`sdk-agent-adapter.ts:1182, 1282`) → `initialPrompt.clientMessageId` (`session-lifecycle-manager.ts:212`) → `messageQueue.push({ message, clientMessageId })` (`session-query-executor.service.ts:1723`). Every other runtime's start path must forward it too (codex `codex-chat-turn-stream.ts:559`, provider-session `provider-session-turn-stream.ts:182`, ptah-cli). | `turn_state` with `consumedClientMessageId === id`, terminal **or** `retirementOnly` (existing T3 logic, store:480-482). A start that never queues a turn releases through T1 (failure) or T2 (`settled`; see the /clear rule). |
+| `chat:continue` (immediate, or `queueIntent` queued/admitted) | `(sessionId, clientMessageId)`. The pair is already required (refs:108-115). | Existing: `ClaimAdmission` (store:126-131). The pump carries it on `QueuedUserTurn.clientMessageId` (pump:643). | The same T3 event. A `queueIntent` repeat also gets `QueuedFollowUpStateChange` `withdrawn` or `failed` (T4, store:494-521, unchanged). |
+| `chat:continue` held behind a running turn (plain send; the reply is `enqueued: true`) | The same `(sessionId, clientMessageId)`. **No** separate SDK queue id is exposed (§1, Finding 2); `message.uuid` stays internal. | The same as the row above. The binding phase becomes `held` (new), **not** `running`, when the reply has `enqueued: true` and no `queueState: 'admitted'` (gateway `dispatchOutcome` must read `enqueued`, css:2571). | Only T3. A turn failure never releases it by time. It triggers the liveness probe (§4), which keeps the claim while the id sits in `messageQueue`. |
+| `agent:sendMessage` | `envelopeId` = `AgentMessageOutcome.messageId` | Existing: coord:261 mints it and coord:806 / 814 return it. The gateway's `dispatchOutcome` must read `messageId`, `deduplicated` and `receipt.state` for this method and pass `{ kind: 'lane', envelopeId, deduplicated }`. A reply **without** `messageId` stored nothing (coord:255-258, 874-876 `turnRefused`), so the claim is released at once (T2 equivalent). | Envelope terminal: `settled` or `cancelled` releases the claim. `failed` or `expired` frees quota only and keeps the file (D5 and the open item). `blocked-retryable` and the other non-terminal states keep the claim. Source: a new subscription on the envelope store (§6). |
+
+## 4. Release-rule table
+
+| # | Trigger | Condition | Action |
+| --- | --- | --- | --- |
+| T1 (unchanged) | Dispatch threw, or the reply is `success: false`, `data.success === false` or `cancelled` (gateway:48-52, 125-127) | none | Release the claim |
+| T2 (unchanged) | Reply `settled: true` (gateway:57, store:451) | none | Release the claim |
+| T3 (unchanged; replaces T5 for `chat:start`) | `turn_state` with `consumedClientMessageId` | The binding's id equals it. For a session-keyed binding the event's session matches; for a start binding the tab matches (`owns`, store:769-776). Terminal or `retirementOnly`. | Release the claim |
+| T4 (unchanged) | `QueuedFollowUpStateChange` `withdrawn` or `failed` | `(sessionId, clientMessageId)` match | Release the claim |
+| T5 (removed) | the session's or tab's turn ends after `runningSince` | | Delete. The rule has no consumer identity. |
+| T6 (replaced) | `sdkAdapterEvents.onTurnFailed(sessionId)` (`remote-upload-retention.ts:54-61`) | For each chat claim on that session, or on its tab before a session is known, ask the liveness probe `hasLiveClientMessage(clientMessageId)`. It answers `false` only when no live record holds the id in `messageQueue`, `currentTurnClientMessageId`, `awaitingEcho` or the pending retirements, or when the record is gone. | `false`: release the claim. `true` or unknown: no-op. |
+| L1 (new; replaces the blind sweep for lanes) | Envelope terminal event | `envelope.id === binding.envelopeId`, state `settled` or `cancelled` | Release the claim |
+| L2 (new) | Envelope terminal event | state `failed` or `expired` (user-retryable) | Free the quota only. Move the file to the retained pool (open item A). |
+| L3 (new) | Envelope reopened by `agent:retry` (coord:381) | The retained file still exists | Charge the quota again if it fits. If it does not fit, keep the file in the retained pool (no deletion). |
+| C1 (new; /clear) | Reply from a `chat:start` that queued no turn | `/clear` and the unrecognised-native return (css:1346-1360) must return `settled: true`. Add `settled?: boolean` to `ChatStartResult` (`rpc-chat.types.ts:162-178`). Every other start return path that does not enqueue the minted id must also be settled or a failure (see the assumption below). | T2 releases the claim |
+| C2 (new; chat dedup) | `chat:continue` reply from `acceptedRetry` (css:2169-2174) | The handler adds `deduplicated: true` to the reply (new optional `ChatContinueResult` field, `rpc-chat.types.ts:247`). | Release **this call's** claim by `claimId`. The original claim stays bound to its own consumer. |
+| C3 (new; lane dedup) | `agent:sendMessage` reply with `deduplicated: true` (coord:303-305, 808) | none | Release this call's claim |
+| D6 (new; admit) | `admit` of a `chat:continue` | Another live claim has the same `(sessionId, clientMessageId)` and the call has no `queueIntent` | Refuse the admission. Refs releases the claim and refuses the call (refs:175-178). |
+
+## 5. Backstop sweep: new rule
+
+The sweep collects a claim **only if it has no live consumer reference**, and only after the TTL:
+
+- **Chat claims** (`chat:start`, `chat:continue`): `age >= 24 h` (`claimBackstopMs` raised from 1 h, store:29)
+  **and** `hasLiveClientMessage(id) === false`. An unknown probe answer, for example on a runtime without the
+  probe, keeps the claim until the probe returns `false` **or** age reaches 7 days as a hard ceiling. The
+  ceiling is logged as `upload-claim-backstop` with `reason: 'ceiling'`.
+- **Lane claims:** never collected by time while `envelopeStore.get(envelopeId)` returns a non-terminal
+  envelope. They are collected when the envelope is gone or `settled`/`cancelled` (a terminal event that was
+  missed), and retained files follow the open item's bound. This TTL is never shorter than the envelope's own
+  lifetime. The lookup is asynchronous (envstore:204), so the sweep collects candidates synchronously, probes
+  them, and then calls `releaseClaim` again. That call is idempotent (store:399-408).
+- **Unbound claims** (claimed but not admitted): `claimMessage` and `admit` run with no `await` between them
+  (refs:169-178), so an unbound claim indicates a defect. Collect it at 24 hours, as today (store:690).
+- Collection of never-claimed uploads (`unusedMs`, store:548-554) is unchanged.
+
+## 6. Implementation touch list (for scoping; not a diff)
+
+- `libs/backend/remote-access/src/lib/store/remote-upload-store.ts`:
+  - `ClaimAdmission`: `chat:start` gains `clientMessageId`; `agent:sendMessage` gains nothing at admit.
+  - `ClaimBinding`: add `envelopeId`, phase `held`, and a retained flag. Drop `sessionBound` and
+    `runningSince`.
+  - `DispatchOutcome`: add `deduplicated`, `enqueued` and the lane `envelopeId`.
+  - `admit`: D6.
+  - `observeDispatch`: `held`, lane bind, C2 and C3.
+  - `observeTurnState`: keep T3 only.
+  - `observeTurnFailed`: becomes the probe trigger.
+  - New `observeEnvelopeTerminal` and `observeEnvelopeReopened` (L1 to L3).
+  - `sweep` and `abandoned`: the §5 rule.
+  - `usage` and `fits`: exclude retained bytes.
+  - Remove `lastPhase`, `referenced` and `useReceiptLookup`.
+  - Raise the limits (24 h, plus the retained cap).
+- `remote-upload-store.spec.ts`: add regressions for F1 (two starts on one tab), F2 (held continuation, then a
+  failure), F3 (`blocked-retryable` across 2 h), F5 (/clear and the two dedup releases) and D6.
+- `apps/ptah-electron/src/remote-access/remote-attachment-refs.ts`: `admissionOf` mints or validates the start
+  id and writes it into the dispatched params; it passes `queueIntent` to the D6 check.
+- `apps/ptah-electron/src/remote-access/electron-remote-gateway.ts`: `dispatchOutcome` reads `enqueued` and
+  `deduplicated`, plus the lane `messageId` and `receipt` for `agent:sendMessage`.
+- `apps/ptah-electron/src/remote-access/remote-upload-retention.ts`:
+  - Subscribe to envelope terminal and reopen events.
+  - Supply the liveness probe and the envelope lookup.
+  - Drop the receipt lookup.
+- `apps/ptah-electron/src/activation/wire-runtime.ts:418-433`: resolve
+  `CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_ENVELOPE_STORE` and the probe source.
+- `libs/backend/cli-agent-runtime/src/lib/cli-agents/messaging/envelope/agent-message-envelope.store.ts`: turn
+  the single `setTerminalListener` (envstore:144) into a subscribe that returns a remover, or add a second
+  listener slot. Add a reopen notification. Update the existing caller in `register-agent-messaging.ts:69-71`.
+- `libs/backend/agent-sdk`:
+  - `session-lifecycle-manager.ts`: `initialPrompt.clientMessageId` and `hasLiveClientMessage`.
+  - `session-query-executor.service.ts:1723`: push the id.
+  - `sdk-agent-adapter.ts` start config.
+  - Expose the probe through an optional adapter method beside `onQueuedFollowUpState` (`FollowUpQueueOperations` in
+    `@ptah-extension/shared`).
+  - Make the same start-id change for the codex and provider-session start paths.
+- `libs/backend/rpc-handlers/src/lib/chat/session/chat-session.service.ts`:
+  - Accept and forward the start `clientMessageId`.
+  - Return `settled: true` at 1346-1360.
+  - Return `deduplicated: true` at 2169-2174.
+- `libs/backend/rpc-handlers/src/lib/handlers/chat-rpc.schema.ts`: validate an optional UUID `clientMessageId`
+  on the start params.
+- `libs/shared/src/lib/types/rpc/rpc-chat.types.ts`: `ChatStartParams.clientMessageId?`,
+  `ChatStartResult.settled?` and `ChatContinueResult.deduplicated?`.
+
+### Assumptions the implementer must resolve
+
+1. Every non-Claude runtime that `launchSdkSession` can select must forward the start id so that its first
+   terminal carries it. Check codex, provider-session and ptah-cli. Where a runtime cannot, the claim falls to
+   the §5 probe and the 7-day ceiling. It must **not** fall back to tab plus time.
+2. Every `chat:start` return path that enqueues no turn with the minted id must return `settled: true` or a
+   failure: the carry-over dispatch return at css:1335 and the ptah-cli start route. Read each one.
+3. The `hasLiveClientMessage` probe must cover `awaitingEcho`, `displacedRetirements` and `interruptRetirement`
+   as well as the queue (`session-lifecycle-manager.ts:577-593` defers ids there). Otherwise a turn whose echo
+   lags its result releases early.
+4. Turning `envstore` into a fan-out must keep the image release (`register-agent-messaging.ts:69-71`) behaving
+   the same. Its spec must still pass.
+
+## 7. Round 2 (parent decision, after the codex recheck of R1a-R3): split logical release from physical deletion
+
+The codex recheck of `108e1f1921^..075c8bd18d` found findings 1, 2, 3, 7 and 9 only partially fixed, and four
+new High findings (A reused `clientMessageId`s release a live sibling claim; B a failure during admission
+deletes the next continuation's file; C the Ptah CLI path gives the liveness probe a false negative since it
+never attaches an id; D a live retry stays eligible for age/capacity eviction because reopen does not fully
+clear retained status or renew its clock), plus Moderate E (retry after eviction still forwards a missing
+path) and F (local same-user filesystem access can still redirect a read, write or delete), and Minor G (the
+writing-sweep backstop can unlink an unowned path or orphan a late-finishing creation). Full text:
+`.ptah/tmp/phase-c-recheck.md`. Decided and recorded as P2-D63/P2-D64 in `decisions.md`.
+
+The governing change: a release decision (terminal event, a definite-`false` probe, dedup, `/clear`, failure)
+now only frees quota; it never unlinks a file. Physical deletion happens only in the sweep, only once a claim
+has stayed released for 24h (chat) or 7 days (a retained lane file, option A unchanged), bounded by a new
+per-device on-disk cap over released-but-undeleted files (oldest-released evicted first). The sweep never
+evicts a claim that is live, reopened, or held by a non-terminal lane envelope. Three exceptions still delete
+at once: device revoke, remote access disabled, and an aborted or never-finished upload the deleting request
+itself created. F is accepted as a residual risk (P2-D64), not fixed here.
+
+This round's implementation batches, in the store's current terms (`ClaimRecord`, `observeEnvelopeTerminal`/
+`observeEnvelopeReopened`, `sweep`, `admit`, `retain`/`evictRetained` from R2's commit `6fa353fff7`):
+- **RD1** (store core, must land first): a `releasedAt` separate from the existing `retained.at`, so quota-free
+  and delete-eligible are two different clocks; the sweep deletes only past the relevant clock, never a live,
+  reopened, or lane-held claim; a new per-device on-disk cap over released-but-undeleted bytes, oldest-released
+  evicted first; `observeEnvelopeReopened` renews the retention clock and clears retained status fully when the
+  files still fit, and leaves the claim exempt from both eviction paths even when they do not fit while the
+  envelope stays non-terminal (closes D); the writing-sweep backstop frees quota only and unlinks only a path
+  this request's own writer created, tracked the same way `abort()` already tracks `fileCreated` (closes G);
+  `admit`'s D6 check is widened to reject a reused `clientMessageId` on the same tab across every method, not
+  only within one binding shape, unless the repeat is an actual dedup-confirmed next-turn follow-up (closes
+  half of A; the receipt-verification half is RD2's job since the store cannot see follow-up receipts).
+- **RD2** (after RD1 lands): refs/css/pump must derive `queueIntent`'s bypass from an actual follow-up receipt
+  (`chat-session.service.ts:2171-2193`, `session-stream-pump.service.ts:544-567,643-664`), not merely echo a
+  caller-supplied flag, so a plain `chat:continue` can never borrow a live next-turn follow-up's id (rest of A);
+  `session-lifecycle-manager.ts`'s `hasLiveClientMessage` gains a sixth tracked state for a message accepted but
+  not yet enqueued, so a probe asked about an id still inside admission answers true/unknown, never a false
+  that lets a concurrent failure delete the next continuation's file (B).
+- **RD3** (after RD1 lands, independent of RD2): investigate, then fix, why a Ptah CLI continuation's id is
+  invisible to the real SDK-backed probe (`chat-ptah-cli.service.ts:79-80,266-280` dispatches through the same
+  session without ever attaching the id) without touching the ptah-cli start/continue path itself, since that
+  stays out of scope per the original D1 limit — the fix belongs in the probe-calling layer, which must treat
+  an uncorrelated send as unknown rather than ask an adapter that was never told the id (C); before a retry
+  dispatch of a reopened remote lane envelope, confirm its remote files still exist and fail as
+  `attachments-unavailable` if they do not (E).
