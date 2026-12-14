@@ -569,12 +569,14 @@ export class LaneDeliveryController {
     this.cancelling.add(messageId);
     let message: AcceptedMessage | null = null;
     try {
-      message = await this.takeQueued(agentId, messageId);
+      message = await this.takeQueued(agentId, messageId, { keepQueuedIfLostImages: true });
       if (!message) return;
       if (message.lostImages) {
-        // Sending now would silently drop the images the host could not keep:
-        // put the message back so the user attaches them again first.
-        if (this.restoreFor(agentId, message.text, message.snapshot)) this._error.set(lostImagesText(message.lostImages));
+        // Sending now would silently drop the images the host could not
+        // keep: `takeQueued` left the message queued (it was never
+        // cancelled), so just warn and leave it there for a retry.
+        this._error.set(lostImagesText(message.lostImages));
+        message = null;
         return;
       }
       const turn = toTurnRequest(message.snapshot);
@@ -623,8 +625,18 @@ export class LaneDeliveryController {
   /**
    * Read a queued message (locally, or from the backend after a reload) and
    * cancel it. Null, with the error set, when it could not be taken back.
+   *
+   * `keepQueuedIfLostImages`: when the read finds images the host could not
+   * keep, return the message without cancelling it, so the queued envelope
+   * stays intact instead of being withdrawn before the caller can act on
+   * that result (Send now must not discard the only queued copy of an
+   * image-only message it is about to refuse to resend).
    */
-  private async takeQueued(agentId: string, messageId: string): Promise<AcceptedMessage | null> {
+  private async takeQueued(
+    agentId: string,
+    messageId: string,
+    { keepQueuedIfLostImages = false }: { keepQueuedIfLostImages?: boolean } = {},
+  ): Promise<AcceptedMessage | null> {
     try {
       // After a reload the message lives only in the backend: read it before the cancel drops it.
       const local = acceptedMessages.get(messageId);
@@ -646,6 +658,7 @@ export class LaneDeliveryController {
           return null;
         }
       }
+      if (keepQueuedIfLostImages && message.lostImages) return message;
       const receipt = await this.store.cancelMessage(agentId, messageId);
       if (receipt.reason !== 'cancelled-by-user') {
         this.errorFor(agentId, 'Message already started and could not be cancelled.');

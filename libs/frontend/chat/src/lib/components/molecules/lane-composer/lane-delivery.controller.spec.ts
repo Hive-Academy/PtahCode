@@ -530,14 +530,16 @@ describe('LaneDeliveryController', () => {
       expect(controller.error()).toBe(NOTE);
     });
 
-    it('Send now after a reload puts the message back instead of sending it without the image', async () => {
+    it('Send now after a reload leaves the message queued instead of sending it without the image', async () => {
       const queued = receipt();
       store.recoverQueuedMessage.mockResolvedValue({ text: 'From the host', turn: { images: [LOST] } });
       store.cancelMessage.mockResolvedValue({ ...queued, state: 'cancelled', reason: 'cancelled-by-user' });
       await controller.sendQueuedNow(queued.id);
+      // The lost image is detected before the queued message is taken: it
+      // must stay queued, not cancelled and not sent without the image.
+      expect(store.cancelMessage).not.toHaveBeenCalled();
       expect(store.sendMessage).not.toHaveBeenCalled();
-      expect(draft()).toBe('From the host');
-      expect(attachments.images()).toEqual([]);
+      expect(draft()).toBe('');
       expect(controller.error()).toBe(NOTE);
     });
   });
