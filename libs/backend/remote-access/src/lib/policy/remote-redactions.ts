@@ -1,7 +1,9 @@
-import type {
-  AuthGetApiKeyStatusResult,
-  AuthGetAuthStatusResponse,
-  GitRemotesResult,
+import {
+  CustomProviderEntrySchema,
+  type AuthGetApiKeyStatusResult,
+  type AuthGetAuthStatusResponse,
+  type GitRemotesResult,
+  type ProviderListCustomEntriesResult,
 } from '@ptah-extension/shared';
 import { z } from 'zod';
 import { findSecretShapes, URL_USERINFO_PATTERN } from './secret-shape';
@@ -56,7 +58,7 @@ const authStatus = plain.pipe(z.object({
     hasDynamicModels: z.boolean().optional(),
     authType: z.enum(['apiKey', 'oauth', 'none']).optional(),
     isLocal: z.boolean().optional(),
-    baseUrl: z.string().optional(),
+    baseUrl: z.string().optional().transform((url) => url === undefined ? url : redactUrl(url)),
     supportsOptionalApiKey: z.boolean().optional(),
     apiKeyFallback: z.boolean().optional(),
     nativeAuth: z.boolean().optional(),
@@ -160,6 +162,20 @@ export function redactGitRemotes(data: unknown): unknown {
       pushUrl: redactUrl(pushUrl),
     })),
   } satisfies GitRemotesResult;
+}
+
+// A custom provider's baseUrl is validated only for an http(s) scheme, so a
+// user can store one with embedded basic-auth userinfo; listCustomEntries
+// must not hand that back to a remote client unredacted.
+const customProviderEntries = plain.pipe(z.object({
+  entries: z.array(plain.pipe(CustomProviderEntrySchema).transform((entry) => ({
+    ...entry,
+    baseUrl: redactUrl(entry.baseUrl),
+  }))),
+}));
+
+export function redactCustomProviderEntries(data: unknown): unknown {
+  return project(customProviderEntries, data) satisfies ProviderListCustomEntriesResult;
 }
 
 const uploadPath =

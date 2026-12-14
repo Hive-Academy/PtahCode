@@ -7,6 +7,7 @@ import {
 import {
   redactApiKeyStatus,
   redactAuthStatus,
+  redactCustomProviderEntries,
   redactGitRemotes,
   redactQueuedList,
 } from './remote-redactions';
@@ -479,7 +480,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'provider:getModelTiers': SHARED,
   'provider:getPlanLimits': SHARED,
   'provider:listAccounts': SHARED,
-  'provider:listCustomEntries': SHARED,
+  'provider:listCustomEntries': redacted(redactCustomProviderEntries),
   'provider:listModels': SHARED,
   'provider:setModelTier': SHARED,
   'provider:testCustomEntry': SHARED,

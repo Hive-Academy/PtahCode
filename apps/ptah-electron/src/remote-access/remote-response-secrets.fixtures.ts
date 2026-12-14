@@ -228,7 +228,8 @@ const models = {
   setModelTier: async () => undefined, clearModelTier: async () => undefined,
 };
 const custom = { id: 'custom-sweep', name: 'Sweep', lane: 'openai',
-  baseUrl: 'https://example.invalid/v1', defaultTiers: { sonnet: model.id } };
+  baseUrl: 'https://example.invalid/v1',
+  defaultTiers: { sonnet: model.id, opus: model.id, haiku: model.id } };
 const snapshot = { status: 'available', owner: 'claude', windows: [{ used: 1 }] };
 function providers(h: SweepHarness) {
   h.register(handlers.ProviderRpcHandlers, h.config, authSecrets, models, {}, sdk,

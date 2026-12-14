@@ -6,15 +6,19 @@ jest.mock('vscode', () => jest.requireActual('../../../../../../__mocks__/vscode
 jest.mock('../../../../workspace-intelligence/src/ast/wasm-bundle-dir', () => ({}));
 
 import { ChatRpcHandlers } from '@ptah-extension/rpc-handlers';
-import type {
-  AuthGetApiKeyStatusResult,
-  AuthGetAuthStatusResponse,
-  ChatQueuedListResult,
-  GitRemotesResult,
+import {
+  CustomProviderEntrySchema,
+  type AuthGetApiKeyStatusResult,
+  type AuthGetAuthStatusResponse,
+  type ChatQueuedListResult,
+  type CustomProviderEntry,
+  type GitRemotesResult,
+  type ProviderListCustomEntriesResult,
 } from '@ptah-extension/shared';
 import {
   redactApiKeyStatus,
   redactAuthStatus,
+  redactCustomProviderEntries,
   redactGitRemotes,
   redactQueuedList,
   SCP_REMOTE_PATTERN,
@@ -82,6 +86,74 @@ describe('auth:getAuthStatus', () => {
   ])('rejects malformed auth status %#', (data) => {
     expect(() => redactAuthStatus(data)).toThrow();
   });
+
+  it('strips userinfo embedded in a custom provider baseUrl', () => {
+    const input = {
+      ...status,
+      availableProviders: [{ ...provider, baseUrl: 'https://user:s3cr3t-value@host:8443/v1' }],
+    } satisfies AuthGetAuthStatusResponse;
+    const result = redactAuthStatus(input);
+    expect(JSON.stringify(result)).not.toContain('s3cr3t-value');
+    expect(result).toStrictEqual({
+      ...status,
+      availableProviders: [{ ...provider, baseUrl: 'https://host:8443/v1' }],
+    });
+  });
+
+  it('preserves a plain custom provider baseUrl', () => {
+    const input = {
+      ...status,
+      availableProviders: [{ ...provider, baseUrl: 'http://192.168.1.50:8000/v1' }],
+    } satisfies AuthGetAuthStatusResponse;
+    expect(redactAuthStatus(input)).toStrictEqual(input);
+  });
+
+  it('leaves baseUrl absent when the provider has none', () => {
+    const input = { ...status, availableProviders: [provider] } satisfies AuthGetAuthStatusResponse;
+    const result = redactAuthStatus(input) as AuthGetAuthStatusResponse;
+    expect(result.availableProviders[0]).not.toHaveProperty('baseUrl');
+  });
+});
+
+describe('provider:listCustomEntries', () => {
+  function entry(overrides: Partial<CustomProviderEntry> = {}): CustomProviderEntry {
+    return CustomProviderEntrySchema.parse({
+      id: 'my-vllm-box',
+      name: 'My vLLM Box',
+      baseUrl: 'http://192.168.1.50:8000',
+      lane: 'openai',
+      ...overrides,
+    });
+  }
+
+  it('strips userinfo embedded in a custom entry baseUrl', () => {
+    const input = {
+      entries: [entry({ baseUrl: 'https://user:s3cr3t-value@host/v1' })],
+    } satisfies ProviderListCustomEntriesResult;
+    const result = redactCustomProviderEntries(input);
+    expect(JSON.stringify(result)).not.toContain('s3cr3t-value');
+    expect(result).toStrictEqual({
+      entries: [entry({ baseUrl: 'https://host/v1' })],
+    });
+  });
+
+  it('preserves every other field of a plain entry', () => {
+    const input = {
+      entries: [entry({ baseUrl: 'http://192.168.1.50:8000/v1' })],
+    } satisfies ProviderListCustomEntriesResult;
+    expect(redactCustomProviderEntries(input)).toStrictEqual(input);
+  });
+
+  it('accepts an empty entry list', () => {
+    expect(redactCustomProviderEntries({ entries: [] })).toStrictEqual({ entries: [] });
+  });
+
+  it.each([null, {}, { entries: {} }, { entries: [{}] }])(
+    'rejects malformed custom entries %#',
+    (data) => {
+      expect(() => redactCustomProviderEntries(data)).toThrow();
+    },
+  );
 });
 
 describe('auth:getApiKeyStatus', () => {
