@@ -56,8 +56,12 @@ class SessionsBoundaryError extends Error {}
 async function checkedPath(entry: CodexImportRoot, candidate: string): Promise<string> {
   if (!entry.homePath) return candidate;
   // A missing sessions boundary invalidates the root. A missing date folder is normal.
-  const current = await resolveCodexSessions(entry.homePath, entry.root).catch(() => undefined);
-  if (current?.root !== entry.root) throw new SessionsBoundaryError();
+  // Rethrow as the boundary error rather than returning a sentinel: the caller
+  // drops the root and marks the cycle incomplete, so the failure is never lost.
+  const current = await resolveCodexSessions(entry.homePath, entry.root).catch(() => {
+    throw new SessionsBoundaryError();
+  });
+  if (current.root !== entry.root) throw new SessionsBoundaryError();
   if (candidate === entry.root) return entry.root;
   const resolved = await fs.realpath(candidate);
   if (!inside(entry.root, resolved)) throw new Error('Codex rollout outside sessions');
@@ -105,6 +109,12 @@ export class CodexSource implements UsageSource {
   private async defaultModelHome() {
     const { roots } = await this.roots();
     if (roots.some((root) => root.homePath)) {
+      // degradation-audit: optional-capability — a host may have only named accounts and no
+      // ambient home at all, so an unresolvable ambient path is normal here and the next line
+      // falls back to the root that already claims the ambient reference. Reporting partial
+      // coverage would mark every named-only host incomplete for a home it never had, which is
+      // the false-partial defect the sessions-root fix removed. This choice only picks which
+      // root supplies a model name; it never changes a token or cost total.
       const ambient = await fs.realpath(ambientHome()).catch(() => undefined);
       const match = ambient && roots.find((root) => root.homePath === ambient);
       if (match) return match;
