@@ -987,6 +987,7 @@ describe('chat native session preparation', () => {
         "active provider (openai-codex). Restore the session's provider in Settings and retry.",
       errorCode: 'AUTH_REQUIRED',
       providerId: 'anthropic',
+      attachmentsNeverAdmitted: true as const,
     };
 
     const result = await h.service.continueSession({
@@ -996,6 +997,7 @@ describe('chat native session preparation', () => {
     });
     expect(result).toStrictEqual(expected);
     expect(Object.keys(result).sort()).toEqual([
+      'attachmentsNeverAdmitted',
       'error',
       'errorCode',
       'providerId',
@@ -1224,6 +1226,7 @@ describe('typed Codex RPC failures', () => {
       expect(result).toEqual({
         success: false,
         error: CODEX_RESUME_PROFILE_CHANGED_MESSAGE,
+        attachmentsNeverAdmitted: true,
       });
     }
     expect(JSON.stringify(result)).not.toContain('CODEX_RUNTIME_FAILED');
@@ -1273,11 +1276,13 @@ describe('typed Codex RPC failures', () => {
           success: false,
           sessionId,
           error: 'Claude launch failed',
+          attachmentsNeverAdmitted: true,
         });
       } else {
         expect(result).toEqual({
           success: false,
           error: 'Claude launch failed',
+          attachmentsNeverAdmitted: true,
         });
       }
       expect(JSON.stringify(result)).not.toContain('CODEX_RUNTIME_FAILED');
@@ -1361,7 +1366,11 @@ describe('typed Codex RPC failures', () => {
                 tabId: 'tab',
                 prompt: 'continue',
               });
-      expect(result).toEqual({ success: false, cancelled: true });
+      expect(result).toEqual(
+        method === 'resume'
+          ? { success: false, cancelled: true }
+          : { success: false, cancelled: true, attachmentsNeverAdmitted: true },
+      );
       expect(h.service['logger'].error).not.toHaveBeenCalled();
       expect(h.service['logger'].warn).not.toHaveBeenCalled();
       expect(

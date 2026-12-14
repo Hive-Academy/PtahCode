@@ -183,6 +183,13 @@ export interface ChatStartResult {
   sessionRoleEnforced?: boolean;
   /** The request finished without starting a turn (for example `/clear`). */
   settled?: boolean;
+  /**
+   * `success: false` only: the turn was refused before the SDK session ever
+   * started, so no attachment this call carried was used. Read by the remote
+   * gateway (`dispatchOutcome`) to return claimed files/images to pending
+   * instead of the normal post-dispatch release (P2 round 7).
+   */
+  attachmentsNeverAdmitted?: true;
 }
 
 export interface ChatContinueParams {
@@ -288,6 +295,8 @@ export interface ChatContinueResult {
    * idle send. Absent otherwise.
    */
   readonly sessionRolePending?: boolean;
+  /** Same contract as `ChatStartResult.attachmentsNeverAdmitted`. */
+  attachmentsNeverAdmitted?: true;
 }
 
 /** Parameters for chat:queued-list RPC method (TASK_2026_884). */

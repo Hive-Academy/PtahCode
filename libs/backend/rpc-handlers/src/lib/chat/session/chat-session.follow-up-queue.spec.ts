@@ -531,6 +531,7 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       sessionId: SESSION_ID,
       errorCode: 'TURN_IN_FLIGHT',
       error: 'A turn is running. The message was not sent.',
+      attachmentsNeverAdmitted: true,
     });
     expect(h.sendMessageToSession.mock.calls[0][2]).toMatchObject({
       admission: 'require-idle',

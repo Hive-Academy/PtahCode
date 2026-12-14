@@ -1006,6 +1006,44 @@ describe('message-bound retention (P2-D28)', () => {
     });
     expectReleasedOnce(b);
   });
+
+  it('(10e) a pre-admission chat:continue refusal returns the file to pending, not the 24h hold', () => {
+    const b = admittedB(continueB);
+    observe(turn('idle'));
+    // A refusal before the turn ever reached the SDK: unlike a post-admission
+    // failure (test 10), this does not go through the released hold.
+    store.observeDispatch(b.claimId, { kind: 'failed', neverAdmitted: true });
+    expect(store.claimSnapshot(b.claimId)).toBeUndefined();
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    expect(removals(b.path)).toBe(0);
+  });
+
+  it('(10e) a pre-admission chat:continue refusal returns the inlined image to pending too, and the same draft resends', () => {
+    const file = upload('file', 1000);
+    const image = upload('image', 200);
+    const claimId = claim([file.id], [image.id]);
+    expect(store.admit(claimId, continueB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'failed', neverAdmitted: true });
+    expect(removals(image.path)).toBe(0);
+    expect(store.claimSnapshot(claimId)).toBeUndefined();
+    expect(store.usage(device)).toEqual({ files: 2, bytes: 1200 });
+    expect(
+      store.claimMessage(device, { files: [file.id], images: [image.id] }).ok,
+    ).toBe(true);
+  });
+
+  it('(10e) a pre-admission chat:start cancellation returns the file to pending', () => {
+    const file = upload('file', 1000);
+    const claimId = claim([file.id]);
+    expect(store.admit(claimId, startB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'cancelled', neverAdmitted: true });
+    expect(store.claimSnapshot(claimId)).toBeUndefined();
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    expect(removals(file.path)).toBe(0);
+    expect(
+      store.claimMessage(device, { files: [file.id], images: [] }).ok,
+    ).toBe(true);
+  });
 });
 
 describe('F1: two starts on one tab', () => {

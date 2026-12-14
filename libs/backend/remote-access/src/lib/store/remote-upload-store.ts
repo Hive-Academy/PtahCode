@@ -255,8 +255,16 @@ export type ClaimPhase = 'admitted' | 'queued' | 'held' | 'running';
 
 /** T1, T2, C1 to C3 and reply bookkeeping input. */
 export type DispatchOutcome =
-  | { kind: 'failed' }
-  | { kind: 'cancelled' }
+  | {
+      kind: 'failed';
+      /**
+       * The refusal happened before the SDK session ever started: no
+       * attachment this call carried was used. Chat only (P2 round 7);
+       * `agent:sendMessage` keeps its own always-unclaim rule below.
+       */
+      neverAdmitted?: true;
+    }
+  | { kind: 'cancelled'; neverAdmitted?: true }
   /** A chat reply. */
   | {
       kind: 'replied';
@@ -808,6 +816,16 @@ export class RemoteUploadStore {
     // to pending, not into the 24h hold `releaseClaim` uses for a consumed
     // claim.
     if (binding?.method === 'agent:sendMessage' && outcome.kind === 'failed') {
+      this.unclaimPending(claimId);
+      return;
+    }
+    // A chat refusal before the SDK session ever started (P2 round 7):
+    // nothing this call carried was used, so it returns to pending exactly
+    // like the `agent:sendMessage` case above, not the 24h consumed hold.
+    if (
+      (outcome.kind === 'failed' || outcome.kind === 'cancelled') &&
+      outcome.neverAdmitted === true
+    ) {
       this.unclaimPending(claimId);
       return;
     }

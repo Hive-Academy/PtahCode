@@ -1058,6 +1058,7 @@ describe('named admission deadline from handler entry (D76)', () => {
         code: 'identity-unproved',
         summary: 'Named account admission could not be completed.',
       },
+      attachmentsNeverAdmitted: true,
     });
     expect(h.sdk.startChatSession).not.toHaveBeenCalled();
     expect(h.broadcaster.streamEventsToWebview).not.toHaveBeenCalled();
@@ -1070,6 +1071,7 @@ describe('named admission deadline from handler entry (D76)', () => {
       code: 'identity-unproved',
       summary: 'Named account admission could not be completed.',
     },
+    attachmentsNeverAdmitted: true,
   };
 
   it('refuses a named start whose preparation resolves after the deadline before any timer runs, without calling the adapter', async () => {
