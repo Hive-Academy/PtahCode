@@ -549,9 +549,12 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
 
   /** Once a descriptor fails, never retry it within the same pass. */
   private async validateRoot(entry?: ScanRoot): Promise<boolean> {
-    if (!entry?.canonicalRoot || !entry.homePath) return true;
+    if (!entry?.canonicalRoot) return true;
     if (entry.dropped) return false;
+    // The epoch does not read the home, so it also covers a legacy descriptor, which carries no
+    // home at all. Only the identity check below needs one, so that exemption stays there.
     if (!this.staleEpoch(entry)) {
+      if (!entry.homePath) return true;
       try {
         // Check the epoch again after the read: the roots can be replaced while it awaits I/O, and
         // the caller commits as soon as this returns true.

@@ -189,17 +189,21 @@ export class UsageImportWorkerClient
    * until this host confirms one.
    *
    * A check already in flight started before this call, so a second one is
-   * queued after it and the first one's result is discarded. A worker that is
-   * still starting cannot take the message, and its own init payload may have
-   * been read before the change committed, so `spawn` withholds the Codex roots
-   * and the check runs as soon as the worker reports `ready`.
+   * queued after it and the first one's result is discarded.
+   *
+   * A worker that is still starting is revoked as well. It received `init`
+   * before this call, it applies a `roots` message in every state, and it
+   * starts its first pass before it reports `ready`, so it already holds the
+   * roots of the previous owner. Only the lookup of the replacement waits: the
+   * `ready` handler runs it, which keeps one lookup per change.
    */
   invalidateRoots(): void {
     this.rootsOwnerChanged = true;
     this.rootsGeneration++;
     const child = this.process;
-    if (this.health !== 'running' || !child) return;
+    if (this.disposed || !child) return;
     this.revokeCodexRoots(child);
+    if (this.health !== 'running') return;
     this.lastRootsCheckAt = Date.now();
     void this.checkRoots(child);
   }
@@ -327,8 +331,10 @@ export class UsageImportWorkerClient
         this.health = 'running';
         this.logger.info(`${LOG_PREFIX} ready`);
         // An ownership change that arrived while this worker was starting could
-        // not reach it, and its init payload may predate that change.
-        if (this.rootsOwnerChanged) {
+        // not reach it, and its init payload may predate that change. A check
+        // queued by the worker this one replaced also runs here.
+        if (this.rootsOwnerChanged || this.rootsRecheckQueued) {
+          this.rootsRecheckQueued = false;
           this.lastRootsCheckAt = Date.now();
           void this.checkRoots(child);
         }
@@ -414,7 +420,10 @@ export class UsageImportWorkerClient
       // the account store before it. Its roots can still name the previous
       // owner, and the queued check resolves the confirmed set.
       if (generation !== this.rootsGeneration) return;
-      if (ownerChanged) this.rootsOwnerChanged = false;
+      // A lookup whose worker has gone confirms nothing: `sendRoots` discards
+      // its result, so the change stays unconfirmed for the replacement and the
+      // `finally` hands the check to the live worker.
+      if (ownerChanged && child === this.process && !this.disposed) this.rootsOwnerChanged = false;
       this.sendRoots(child, payload);
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the worker keeps its
@@ -432,10 +441,17 @@ export class UsageImportWorkerClient
       else if (previous) this.sendRoots(child, { ...previous, coverage: partial });
     } finally {
       this.rootsCheckInFlight = false;
-      if (this.rootsRecheckQueued) {
+      const current = this.disposed ? null : this.process;
+      // The worker of this check has gone, so its result reached no one. The
+      // check runs again on the replacement instead of being dropped with the
+      // worker it belonged to.
+      if (!this.disposed && child !== current) this.rootsRecheckQueued = true;
+      if (this.rootsRecheckQueued && current && this.health === 'running') {
         this.rootsRecheckQueued = false;
-        if (child === this.process && !this.disposed) void this.checkRoots(child);
+        void this.checkRoots(current);
       }
+      // No live worker: the queued check stays queued, and the `ready` handler
+      // of the next worker runs it.
     }
   }
 

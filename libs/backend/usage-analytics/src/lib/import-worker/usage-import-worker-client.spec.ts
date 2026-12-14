@@ -355,6 +355,113 @@ describe('UsageImportWorkerClient', () => {
     await f.client.dispose();
   });
 
+  it('revokes the Codex roots of a worker that is still starting', async () => {
+    const f = fixture();
+    const root = resolve('synthetic/codex');
+    f.init.mockResolvedValue({ ...payload, codexRoots: [root] });
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    // The init payload named the owner that the removal below retires, and the worker starts
+    // its first pass before it reports ready, so the revocation must reach it while it starts.
+    expect(child.posted[0]).toEqual({ type: 'init', ...payload, codexRoots: [root], coverage: complete });
+
+    f.client.invalidateRoots();
+    await settle();
+    expect(rootsMessages(child)).toEqual([
+      {
+        type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [],
+        coverage: { claude: 'complete', codex: 'partial' },
+      },
+    ]);
+    // Only the lookup of the replacement waits for ready, so one lookup runs per change.
+    expect(f.init).toHaveBeenCalledTimes(1);
+
+    child.emit({ type: 'ready' });
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(2);
+    expect(child.posted).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [root], coverage: complete,
+    });
+    await f.client.dispose();
+  });
+
+  it('hands the queued roots check to the worker that replaced an exited one', async () => {
+    const f = fixture();
+    const root = resolve('synthetic/codex');
+    f.init.mockResolvedValue({ ...payload, codexRoots: [root] });
+    f.client.start(f.init);
+    await settle();
+    const first = f.latest();
+    first.emit({ type: 'ready' });
+
+    // The lookup of the replacement roots is still running when the worker crashes.
+    let release: () => void = () => undefined;
+    f.init.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { ...payload, codexRoots: [root] };
+    });
+    f.client.invalidateRoots();
+    await settle();
+    first.exit(1);
+
+    // The replacement starts with no Codex root: this host has not confirmed the change yet.
+    await jest.advanceTimersByTimeAsync(5_000);
+    const second = f.latest();
+    expect(second).not.toBe(first);
+    expect(second.posted[0]).toEqual({
+      type: 'init', ...payload, codexRoots: [],
+      coverage: { claude: 'complete', codex: 'partial' },
+    });
+    second.emit({ type: 'ready' });
+    await settle();
+
+    // The lookup of the exited worker confirmed nothing, so the check runs again on the
+    // replacement instead of leaving it with no Codex root until the 10 min interval.
+    release();
+    await settle();
+    expect(rootsMessages(second)).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [root], coverage: complete,
+    });
+    await f.client.dispose();
+  });
+
+  it('keeps the change unconfirmed when the lookup of an exited worker settles first', async () => {
+    const f = fixture();
+    const root = resolve('synthetic/codex');
+    f.init.mockResolvedValue({ ...payload, codexRoots: [root] });
+    f.client.start(f.init);
+    await settle();
+    const first = f.latest();
+    first.emit({ type: 'ready' });
+
+    let release: () => void = () => undefined;
+    f.init.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return { ...payload, codexRoots: [root] };
+    });
+    f.client.invalidateRoots();
+    await settle();
+    first.exit(1);
+
+    // The replacement is already forked, and the lookup of the worker that exited settles before
+    // it reports ready. That lookup reaches no one, so the change stays unconfirmed: nothing else
+    // would make the replacement ask for its Codex roots again before the 10 min interval.
+    await jest.advanceTimersByTimeAsync(5_000);
+    const second = f.latest();
+    expect(second).not.toBe(first);
+    release();
+    await settle();
+    expect(rootsMessages(second)).toHaveLength(0);
+
+    second.emit({ type: 'ready' });
+    await settle();
+    expect(rootsMessages(second)).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [root], coverage: complete,
+    });
+    await f.client.dispose();
+  });
+
   it('keys a legacy root as ambient and re-sends it when the account changes', async () => {
     const f = fixture();
     const root = resolve('synthetic/codex');

@@ -96,6 +96,23 @@ describe('Codex reconciliation roots', () => {
     expect(codex.collect).toHaveBeenCalledWith(rolloutPath(root), null, 262_144, { accountRef });
   });
 
+  it('discards a legacy root chunk when the host replaced the roots before the commit', async () => {
+    // A legacy descriptor carries no home to re-read, so the epoch of its listing is the only
+    // check that can see the replacement. Without it the chunk commits under a retired owner.
+    const { service, codex, sources, store } = codexFixture(['/codex/legacy']);
+    let epoch = 1;
+    sources.codexRootsEpoch = () => epoch;
+    jest.mocked(codex.collect).mockImplementationOnce(async () => {
+      epoch += 1;
+      return { next: cursor, events: [], more: false };
+    });
+    service.start();
+    await flush();
+    service.stop();
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(store.commit).not.toHaveBeenCalled();
+  });
+
   describe('cached descriptors', () => {
     let temp: string;
     beforeEach(async () => { temp = await fs.mkdtemp(path.join(os.tmpdir(), 'usage-scan-')); });

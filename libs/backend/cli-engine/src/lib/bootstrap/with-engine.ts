@@ -378,6 +378,9 @@ export async function withEngine<T>(
       // handle outlives the command that created it.
       await disposeSdkAdapter(ctx);
       await shutdownHostRuntime(ctx.container);
+      // The same reason covers the account database: resolving the provider
+      // tree can reach the Codex lane factory, which opens it by itself.
+      closeAccountDatabase(ctx.container);
       await runDispose(opts, ctx);
       throw new SdkInitFailedError(message);
     }
@@ -490,13 +493,14 @@ export async function withEngine<T>(
           }\n`,
         );
       }
-    } else {
-      // No Thoth tier ran, so `disposeThoth` never closed the connection. A
-      // Codex lane opens the account database on its own (cli-account-database
-      // .ts), and a handle left open outlives this run in a host that calls
-      // withEngine more than once.
-      closeAccountDatabase(ctx.container);
     }
+    // A Codex lane opens the account database on its own (cli-account-database
+    // .ts), and a handle left open outlives this run in a host that calls
+    // withEngine more than once. This runs after either branch: `disposeThoth`
+    // closes only the connection `activateThoth` recorded, which is null when
+    // its own open failed, and a lane can reopen the same connection after
+    // that. The `isOpen` guard makes a second close a no-op.
+    closeAccountDatabase(ctx.container);
     // Covers adapters initialized eagerly (requireSdk !== false) AND ones
     // initialized late by the host via `ctx.initializeSdk()` — both paths
     // record the instance on the context, so there is a single dispose site.
