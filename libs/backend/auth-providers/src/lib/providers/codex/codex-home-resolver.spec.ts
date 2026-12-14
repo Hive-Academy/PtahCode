@@ -27,6 +27,12 @@ describe('CodexHomeResolver', () => {
     expect(resolver.path).toBe(resolve('synthetic-user-home', '.codex'));
   });
 
+  it('keeps a trailing space an absolute CODEX_HOME ends with, as the lane does', () => {
+    const home = `${resolve('synthetic-env-home')} `;
+    const resolver = new CodexHomeResolver(undefined, { CODEX_HOME: home }, () => resolve('ignored-home'));
+    expect(resolver.path).toBe(home);
+  });
+
   it('keeps a surrounded path of its own', () => {
     const resolver = new CodexHomeResolver(
       undefined, { CODEX_HOME: ` ${resolve('synthetic-env-home')} ` }, () => resolve('ignored-home'),

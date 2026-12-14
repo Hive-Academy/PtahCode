@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -148,6 +149,20 @@ describe('CodexHomeRegistry', () => {
     symlinkSync(unclaimed, namedPath, 'junction');
     // The profile registered at this path still owns it, so the verdict must fail closed.
     expect(registry().identifyHome(namedPath)).toEqual({ kind: 'degraded' });
+    // Discovery applies the same ownership rule: the replacement directory is not an ambient root.
+    expect(registry(namedPath).distinctUsageRoots()).toEqual({ coverage: 'partial', roots: [] });
+  });
+
+  posixIt('keeps that claim when the configured path reaches the home through a linked parent', () => {
+    // The configured path is resolved lexically, so a link in a parent directory makes it differ
+    // from the stored route. Ownership must follow where the registered path leads, not its text.
+    const unclaimed = join(root, 'unclaimed');
+    const parentLink = join(root, 'link-to-root');
+    mkdirSync(unclaimed);
+    renameSync(namedPath, join(root, 'previous'));
+    symlinkSync(unclaimed, namedPath, 'junction');
+    symlinkSync(root, parentLink, 'junction');
+    expect(registry(join(parentLink, 'named')).distinctUsageRoots()).toEqual({ coverage: 'partial', roots: [] });
   });
 
   it('reports a candidate that does not exist as missing, not as degraded', () => {

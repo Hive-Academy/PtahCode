@@ -165,7 +165,7 @@ export class CodexHomeRegistry {
     // Reserve named paths and fingerprints even if their revalidation subsequently fails.
     if (ambient) {
       const { canonicalPath, fingerprint: routeFingerprint } = ambient;
-      if (!profiles.some(profile => matchesHome(profile, canonicalPath, routeFingerprint))) {
+      if (!profiles.some(profile => this.claimsRoute(profile, canonicalPath, routeFingerprint))) {
         roots.push({ canonicalPath, routeFingerprint, profileId: null, registered: false });
       }
     }
@@ -184,6 +184,23 @@ export class CodexHomeRegistry {
       }
     }
     return { roots, coverage };
+  }
+
+  /**
+   * Whether this profile claims the route, by its stored identity or by where its registered path
+   * leads now. `identifyHome` keeps the claim of a registered home that became a link to another
+   * directory, and `namedRoute` then fails that home closed. Discovery applies the same rule, so
+   * the replacement never enters a usage listing as an unclaimed root.
+   */
+  private claimsRoute(profile: StoredProviderAccount, canonicalPath: string, fingerprint: string): boolean {
+    if (matchesHome(profile, canonicalPath, fingerprint)) return true;
+    try {
+      return resolveProviderAccountRoute(profile.canonical_route).canonicalPath === canonicalPath;
+    } catch {
+      // degradation-audit: optional-capability — a registered path that cannot be resolved claims
+      // nothing here. The named loop reports its own failure as partial coverage.
+      return false;
+    }
   }
 
   private usageProfiles(): readonly StoredProviderAccount[] {
