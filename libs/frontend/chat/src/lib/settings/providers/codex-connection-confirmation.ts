@@ -168,7 +168,7 @@ function confirmationCopy(
     case 'C':
       return {
         title: `Remove the active ${api} key?`,
-        body: `Ptah deletes the key and signs this Codex home out of it. ${api} stops. To use your plan, sign in with ChatGPT on ${subscription}.`,
+        body: `Ptah removes the key and signs this Codex home out of it. ${api} stops. To use your plan, sign in with ChatGPT on ${subscription}.`,
         confirm: 'Remove key',
         cancel,
         tone: 'danger',
@@ -187,7 +187,7 @@ function confirmationCopy(
         body:
           letter === 'D'
             ? `The key is not active. ${inactive}`
-            : `Ptah cannot confirm that this Codex home uses this key. Ptah deletes the key from Ptah only and does not sign the home out. ${unchanged}`,
+            : `Ptah cannot confirm that this Codex home uses this key. Ptah removes the key from Ptah only and does not sign the home out. ${unchanged}`,
         confirm: 'Remove key',
         cancel,
         tone: 'danger',
@@ -280,7 +280,7 @@ export function codexCommandMessage(
   }
   if (!result.success) return null;
   if (logout === 'failed')
-    return 'The key was deleted from Ptah, but Codex may still be signed in with it. Check again.';
+    return 'The key was removed from Ptah, but Codex may still be signed in with it. Check again.';
   if (logout === 'skipped')
     return 'Key removed. Ptah could not confirm that Codex uses this key, so Codex was not signed out.';
   if (command.action === 'stop')

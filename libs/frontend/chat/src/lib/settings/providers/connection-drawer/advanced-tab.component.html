@@ -58,7 +58,7 @@
           />
         </ptah-field>
         <p class="text-xs text-base-content-muted">
-          The stored key can only be checked against the saved address. It is
+          The saved key can only be checked against the saved address. It is
           used for this check only and is not saved.
         </p>
       }
@@ -200,7 +200,7 @@
           Delete connection
         </h3>
         <p class="text-xs text-base-content-muted">
-          Removes this custom gateway and its stored key from this machine.
+          Removes this custom gateway and its saved key from this machine.
         </p>
         @if (isDriver()) {
           <p
@@ -232,7 +232,7 @@
       >
         <p class="text-xs text-base-content">
           Delete {{ connection().name }} for good? Its endpoint, settings and
-          stored key are removed.
+          saved key are removed.
         </p>
         <div class="flex gap-2">
           <button

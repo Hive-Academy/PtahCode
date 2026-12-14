@@ -591,10 +591,10 @@ describe('ProviderSetupWizardComponent', () => {
       );
     });
 
-    it('B2-1: offers Verify stored key and Replace key, and a stored key needs no re-entry', () => {
+    it('B2-1: offers Verify saved key and Replace key, and a stored key needs no re-entry', () => {
       const fixture = createComponent({ existingCredentialPresent: true });
       selectProvider(fixture, 'requesty'); click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-key-stored')?.textContent?.trim()).toBe('Key stored');
+      expect(query(fixture, 'wizard-key-stored')?.textContent?.trim()).toBe('Key saved');
       expect(button(fixture, 'wizard-verify-stored-key')).not.toBeNull();
       expect(button(fixture, 'wizard-replace-key')).not.toBeNull();
       expect(button(fixture, 'wizard-continue')?.disabled).toBe(false);
@@ -903,7 +903,7 @@ describe('ProviderSetupWizardComponent', () => {
       click(fixture, 'wizard-continue'); click(fixture, 'wizard-continue');
       const commits: ProviderWizardCommit[] = [];
       fixture.componentInstance.commitRequested.subscribe((commit) => commits.push(commit));
-      expect(query(fixture, 'wizard-review-credential')?.textContent?.trim()).toBe('Stored key (unchanged)');
+      expect(query(fixture, 'wizard-review-credential')?.textContent?.trim()).toBe('Saved key (unchanged)');
       click(fixture, 'wizard-commit');
       expect(commits[0]).toMatchObject({ credential: null, existingKeyReused: true, verified: { probeId: params.probeId } });
     });
@@ -920,7 +920,7 @@ describe('ProviderSetupWizardComponent', () => {
       expect(params.baseUrl).toBeUndefined();
       await Promise.resolve(); await Promise.resolve(); fixture.detectChanges();
       click(fixture, 'wizard-continue'); click(fixture, 'wizard-continue');
-      expect(query(fixture, 'wizard-review-credential')?.textContent?.trim()).toBe('Stored key (unchanged)');
+      expect(query(fixture, 'wizard-review-credential')?.textContent?.trim()).toBe('Saved key (unchanged)');
     });
 
     it('does not probe while the user types', () => {

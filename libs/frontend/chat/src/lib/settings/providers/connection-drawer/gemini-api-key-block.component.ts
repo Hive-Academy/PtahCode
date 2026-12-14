@@ -16,8 +16,8 @@ type KeyStatus =
   | { readonly kind: 'none' }
   | { readonly kind: 'stored'; readonly hint: string | null };
 
-const STATUS_FAILED = 'Could not read the stored Gemini API key.';
-const SAVE_FAILED = 'Could not save the Gemini API key. Nothing was stored. Your entry is still in the field; try again.';
+const STATUS_FAILED = 'Could not read the saved Gemini API key.';
+const SAVE_FAILED = 'Could not save the Gemini API key. Nothing was saved. Your entry is still in the field; try again.';
 const DELETE_FAILED = 'Could not remove the Gemini API key.';
 
 @Component({
@@ -30,11 +30,13 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
       data-testid="gemini-api-key-block">
       <p id="gemini-api-key-heading" class="font-semibold text-base-content">Gemini API key</p>
       <p class="text-xs text-base-content-muted" data-testid="gemini-api-key-description">
-        Google bills this key's usage to its API account.
+        <span [attr.data-testid]="status().kind === 'stored' ? 'gemini-api-key-billing' : null">
+          Pay-as-you-go: Google bills this key's usage to its API account.
+        </span>
       </p>
       @switch (status().kind) {
         @case ('loading') {
-          <p role="status" class="text-xs text-base-content-muted" data-testid="gemini-api-key-status">Checking for a stored key...</p>
+          <p role="status" class="text-xs text-base-content-muted" data-testid="gemini-api-key-status">Checking for a saved key...</p>
         }
         @case ('error') {
           <p role="alert" class="text-xs text-base-content" data-testid="gemini-api-key-status">{{ STATUS_FAILED }}</p>
@@ -47,16 +49,16 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
         @case ('none') {
           <p role="status" class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="gemini-api-key-status">
             <span class="h-2 w-2 shrink-0 rounded-full bg-base-300" aria-hidden="true"></span>
-            No API key saved. {{ names['gemini-api'] }} needs a key to run.
+            No key saved. {{ names['gemini-api'] }} needs a key to run.
           </p>
         }
         @case ('stored') {
-          <p role="status" class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="gemini-api-key-status">
-            <span class="h-2 w-2 shrink-0 rounded-full bg-success" aria-hidden="true"></span>
-            API key saved
-            @if (hint(); as keyHint) { <span class="select-none font-mono">{{ keyHint }}</span> }
-          </p>
-          <p class="text-xs text-base-content" data-testid="gemini-api-key-billing">Billing: API key · pay-as-you-go.</p>
+          @if (hint(); as keyHint) {
+            <p role="status" class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="gemini-api-key-status">
+              <span class="h-2 w-2 shrink-0 rounded-full bg-success" aria-hidden="true"></span>
+              <span class="select-none font-mono">{{ keyHint }}</span>
+            </p>
+          }
         }
       }
 
@@ -65,7 +67,7 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
       }
       @if (editing()) {
         <div class="relative">
-          <ptah-field label="Gemini API key" hint="Stored encrypted on this device.">
+          <ptah-field label="Gemini API key" hint="Saved encrypted on this machine.">
             <input #keyInput ptahInput [readOnly]="saving()" id="gemini-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono" class="w-full pr-[calc(var(--ptah-control-h-sm)+var(--ptah-gap-heading))]"
               autocomplete="off" spellcheck="false" placeholder="Paste the API key" [value]="keyDraft()" (input)="onKeyInput($event)"
               (keydown.enter)="$event.preventDefault(); save()" data-testid="gemini-api-key-input" />

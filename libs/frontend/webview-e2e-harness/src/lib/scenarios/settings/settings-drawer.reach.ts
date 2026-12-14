@@ -9,6 +9,7 @@ import {
 } from './settings.fixtures';
 import { installPostMessageBridge } from '../../postmessage-bridge';
 import { installCspStub } from '../../csp-stub';
+import { openCardDetails } from '../../open-card-details';
 
 /**
  * Some capabilities are gated behind data this suite's SHARED session
@@ -80,9 +81,14 @@ export async function agentsRoutingTab(page: Page): Promise<void> {
 export const contextManagementTab = (page: Page) => gotoSettingsTab(page, 'Context Management');
 export const advancedTab = (page: Page) => gotoSettingsTab(page, 'Advanced');
 
-/** A connection card by its visible provider name (today's flat card list). */
-export const card = (page: Page, name: string): Locator =>
-  page.locator('[data-testid="provider-connection-card"]').filter({ hasText: name });
+/** A connection card by the full provider name in its details trigger's accessible label. */
+export function card(page: Page, name: string): Locator {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const trigger = page.getByTestId('provider-card-details-trigger').and(
+    page.getByRole('button', { name: new RegExp('^' + escapedName + ': ') }),
+  );
+  return page.getByTestId('provider-connection-card').filter({ has: trigger });
+}
 
 export async function visibleEnabled(locator: Locator): Promise<void> {
   await expect(locator.first()).toBeVisible();
@@ -105,15 +111,34 @@ export async function setupThroughDrawer(page: Page, providerName: string): Prom
   await expect(page.locator('[data-testid="connection-detail-drawer"]')).toHaveCount(0);
 }
 
-/**
- * Opens a connection's drawer the way a user does since Batch 24: a click on the card itself. The
- * card face is a full-surface details trigger; the click lands at its top-left corner, clear of the
- * card's inline action and scope control.
- */
+/** Opens a connection's drawer by clicking the card's details trigger. */
 export async function openCardDrawer(page: Page, providerName: string): Promise<void> {
-  const trigger = card(page, providerName).locator('[data-testid="provider-card-details-trigger"]');
+  const providerCard = card(page, providerName);
+  const trigger = providerCard.getByTestId('provider-card-details-trigger');
   await expect(trigger).toBeVisible();
-  await trigger.click({ position: { x: 12, y: 12 } });
+
+  const name = providerCard.getByTestId('provider-name');
+  await name.scrollIntoViewIfNeeded();
+  const box = await name.boundingBox();
+  if (!box) {
+    throw new Error(`Cannot hit-test the "${providerName}" card face without a visible provider name`);
+  }
+
+  const triggerElement = await trigger.elementHandle();
+  try {
+    const hitsTrigger = await page.evaluate(
+      ({ x, y, expectedTrigger }) => expectedTrigger.contains(document.elementFromPoint(x, y)),
+      { x: box.x + box.width / 2, y: box.y + box.height / 2, expectedTrigger: triggerElement },
+    );
+    expect(
+      hitsTrigger,
+      `The centre of the "${providerName}" provider name must hit its own details trigger through the card face`,
+    ).toBe(true);
+  } finally {
+    await triggerElement.dispose();
+  }
+
+  await openCardDetails(trigger);
   await expect(page.locator('[data-testid="connection-detail-drawer"]')).toBeVisible();
 }
 
@@ -275,7 +300,7 @@ export const connectProviderButton = (page: Page): Locator => page.getByRole('bu
 
 /**
  * Confirms an inline two-step write in the Credentials tab, asserts its RPC went out and that the page toast says this
- * write's own outcome (`toast`, e.g. "Stored key deleted."), so an earlier toast still on screen cannot satisfy it.
+ * write's own outcome (`toast`, e.g. "Key removed."), so an earlier toast still on screen cannot satisfy it.
  */
 export async function confirmWrite(
   page: Page, trigger: string, confirm: string, method: string, params: unknown, toast: string,
