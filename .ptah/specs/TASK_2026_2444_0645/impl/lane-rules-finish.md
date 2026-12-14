@@ -1,6 +1,7 @@
 # Lane rules, finish round (repeat of CLAUDE.md, mandatory)
 
-- Worktree: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-finish-0cf95c51c654`
+- Worktree: `/home/dev/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-finish-0cf95c51c654`
+  (the user segment is a placeholder; the coordinator gives each lane the real absolute path)
   (branch `feat/codex-multi-account-finish`). Edit only there. Another worktree holds the same remote
   branch; never touch it and never `cd` out of your worktree.
 - Read first:

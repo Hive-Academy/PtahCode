@@ -91,7 +91,7 @@
 
 ## Verification Evidence
 
-Commands executed in `/home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-finish-0cf95c51c654`:
+Commands executed in the task worktree `.claude-worktrees/feat-codex-multi-account-finish-0cf95c51c654`:
 - `npx jest --config libs/backend/auth-providers/jest.config.ts --runInBand --coverage=false --runTestsByPath ...` (5 suites, 54 tests): **PASS**
 - `npx jest --config libs/backend/persistence-sqlite/jest.config.ts --runInBand --coverage=false --runTestsByPath ...` (4 suites, 191 tests): **PASS**
 - `npx jest --config libs/backend/usage-analytics/jest.config.ts --runInBand --coverage=false --runTestsByPath ...` (8 suites, 312 tests): **PASS**
