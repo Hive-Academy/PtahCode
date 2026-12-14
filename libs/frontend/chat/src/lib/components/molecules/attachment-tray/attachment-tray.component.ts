@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject, input } from '@angular/core';
-import { LucideAngularModule, X } from 'lucide-angular';
+import { Image, LucideAngularModule, X } from 'lucide-angular';
 import { FileTagComponent } from '../../file-suggestions/file-tag.component';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
 
@@ -21,9 +21,17 @@ import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui
         }
         @for (image of attachments.images(); track image.id) {
           <div class="relative group">
-            <div class="w-16 h-16 rounded-lg border border-base-300 bg-cover bg-center"
-                 [style.background-image]="'url(' + image.dataUrl + ')'"
-                 [attr.aria-label]="image.name" role="img"></div>
+            @if (image.data) {
+              <div class="w-16 h-16 rounded-lg border border-base-300 bg-cover bg-center"
+                   [style.background-image]="'url(' + image.dataUrl + ')'"
+                   [attr.aria-label]="image.name" role="img"></div>
+            } @else {
+              <!-- No bytes here (a remote upload, or another device's queued image): no empty data: URL. -->
+              <div class="w-16 h-16 rounded-lg border border-base-300 bg-base-200 flex items-center justify-center text-base-content-muted"
+                   [attr.aria-label]="image.name" role="img" data-testid="attachment-image-placeholder">
+                <lucide-angular [img]="ImageIcon" class="w-6 h-6" aria-hidden="true" />
+              </div>
+            }
             @if (imagesBlocked()) {
               <!-- The target cannot take images: the chip stays, flagged in text (Req 1.6). -->
               <span class="absolute top-1 left-1 rounded bg-base-100 px-1 text-[9px] font-semibold text-state-need border border-current"
@@ -66,4 +74,5 @@ export class AttachmentTrayComponent {
   /** The target cannot take images: each image chip says "Can't send" and keeps its remove button visible. */
   readonly imagesBlocked = input(false);
   protected readonly XIcon = X;
+  protected readonly ImageIcon = Image;
 }

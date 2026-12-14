@@ -155,6 +155,42 @@ describe('LaneDeliveryController', () => {
     expect(accepted).toHaveBeenCalledTimes(1);
   });
 
+  it('sends uploaded items as refs and desktop items as before, decided per item (RT-06)', async () => {
+    const fileId = '11111111-2222-4333-8444-555555555555';
+    const imageId = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+    store.sendMessage.mockResolvedValue({ mode: 'queue-next-turn', receipt: receipt() });
+    draft.set('Look');
+    attachments.addFile(FILE);
+    attachments.addFile({ ...FILE, path: `ptah-upload:${fileId}`, name: 'notes.pdf', uploadId: fileId });
+    attachments.images.set([
+      IMAGE,
+      { id: 'img-up', data: '', mediaType: 'image/jpeg', dataUrl: '', name: 'phone.jpg', uploadId: imageId },
+    ]);
+
+    await controller.send('queue');
+
+    const turn = store.sendMessage.mock.calls[0][5];
+    expect(turn.files).toEqual([FILE.path, `ptah-upload:${fileId}`]);
+    expect(turn.images).toEqual([{ data: IMAGE.data, mediaType: 'image/png' }, { uploadId: imageId }]);
+    // The gateway refuses any key besides `uploadId` on an image ref.
+    expect(Object.keys(turn.images[1])).toEqual(['uploadId']);
+  });
+
+  it('keys a retry of an uploaded image by its upload id without reading bytes (RT-06)', async () => {
+    const upload = (uploadId: string): ComposerImage => ({
+      id: `img-${uploadId}`, data: '', mediaType: 'image/png', dataUrl: '', name: 'p.png', uploadId,
+    });
+    store.sendMessage.mockRejectedValue(new Error('transport'));
+    draft.set('Retry');
+    attachments.images.set([upload('11111111-2222-4333-8444-555555555555')]);
+    await controller.send('queue');
+    await controller.send('queue');
+    expect(store.sendMessage.mock.calls[1][4]).toBe(store.sendMessage.mock.calls[0][4]);
+    attachments.images.set([upload('66666666-7777-4888-9999-aaaaaaaaaaaa')]);
+    await controller.send('queue');
+    expect(store.sendMessage.mock.calls[2][4]).not.toBe(store.sendMessage.mock.calls[0][4]);
+  });
+
   it('clears the pick once the message carrying it is accepted, so a later steer is not refused (M1)', async () => {
     store.sendMessage.mockResolvedValue({ mode: 'queue-next-turn', receipt: receipt() });
     fillComposer();

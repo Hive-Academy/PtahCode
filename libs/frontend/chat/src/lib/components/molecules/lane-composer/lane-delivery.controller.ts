@@ -18,11 +18,14 @@ import {
 import {
   type AgentDeliveryReceipt,
   type AgentMessageDelivery,
+  type InlineImageAttachment,
   type LaneTurnRequest,
   type LaneTurnSettings,
 } from '@ptah-extension/shared';
 import {
   ComposerAttachmentsService,
+  fileForSend,
+  imageForSend,
   type ComposerImage,
 } from '../../../services/composer-attachments.service';
 import { FilePickerService, type ChatFile } from '../../../services/file-picker.service';
@@ -129,8 +132,8 @@ function toTurnRequest(snapshot: LaneTurnSnapshot): LaneTurnRequest | undefined 
   return {
     ...(model !== undefined ? { model } : {}),
     ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-    ...(snapshot.images.length ? { images: snapshot.images.map(({ data, mediaType }) => ({ data, mediaType })) } : {}),
-    ...(snapshot.files.length ? { files: snapshot.files.map((file) => file.path) } : {}),
+    ...(snapshot.images.length ? { images: snapshot.images.map(imageForSend) } : {}),
+    ...(snapshot.files.length ? { files: snapshot.files.map(fileForSend) } : {}),
   };
 }
 
@@ -831,7 +834,7 @@ export class LaneDeliveryController {
   /** Reuse the key of an identical submission that failed in transit, so the backend can dedupe it. */
   private submissionKey(agentId: string, text: string, delivery: AgentMessageDelivery, turn: LaneTurnRequest | undefined): string {
     const signature = JSON.stringify([text, delivery, turn?.model, turn?.reasoningEffort, turn?.files,
-      turn?.images?.map((image) => `${image.mediaType}:${image.data.length}:${image.data.slice(0, 64)}`)]);
+      turn?.images?.map(imageSignature)]);
     const prior = this.submission;
     if (prior && prior.agentId === agentId && prior.signature === signature) return prior.key;
     this.submission = { agentId, signature, key: this.store.newIdempotencyKey() };
@@ -842,6 +845,13 @@ export class LaneDeliveryController {
 /** A Send now decision rereads its previews this often before it gives up. */
 const MAX_PREVIEW_ATTEMPTS = 3;
 const PREVIEW_UNSETTLED_TEXT = 'Message options are still changing. Try again.';
+
+/** An image's part of a submission signature; an upload ref has no bytes, only its id. */
+function imageSignature(image: InlineImageAttachment): string {
+  const uploadId = (image as { uploadId?: unknown }).uploadId;
+  if (typeof uploadId === 'string') return `upload:${uploadId}`;
+  return `${image.mediaType}:${image.data.length}:${image.data.slice(0, 64)}`;
+}
 
 /** A turn snapshot that carries files or images. */
 function hasAttachments(snapshot: LaneTurnSnapshot): boolean {
