@@ -184,6 +184,20 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   request, state. The session that changes the state of a phase updates the row in the same
   pull request. A side task records the program in `relatesTo`.
 
+## CLI lanes: always spawn them in yolo
+
+- Every `ptah_agent_spawn` call passes `permission: 'yolo'`. A lane runs unattended, so any
+  other mode stops it at a permission prompt that nobody answers, and the lane burns its
+  budget waiting or times out. This holds for every CLI, every role and every task kind,
+  including a read-only review lane: a reviewer still runs focused checks.
+- `ask` is refused outright while the calling session runs full auto, so a lane spawned
+  without an explicit mode can fail to start at all. Always state the mode.
+- The lane brief carries the guard rails instead of the permission prompt: name the write
+  set, forbid `git commit`, `git push` and pull-request commands for worker lanes, and keep
+  the focused-check rules of "STRICT: Verification commands" in the brief.
+- A child session (`ptah_session_start`) is not a lane. It keeps the permission mode of its
+  own tab.
+
 ## Git: commit in the foreground, push in the background
 
 - Run `git commit` in the foreground. Never run it in the background: lint-staged hides
