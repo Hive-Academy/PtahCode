@@ -58,4 +58,99 @@ describe('closeAccountDatabase', () => {
       scope.dispose();
     }
   });
+
+  /**
+   * `SqliteConnectionService` publishes its handle before it applies the
+   * migrations, so `isOpen` is true while the schema is still incomplete. This
+   * fixture reproduces that order: the handle opens at once, the migrations
+   * finish only when the test releases them.
+   */
+  function migratingConnection(): {
+    connection: { isOpen: boolean; openAndMigrate: jest.Mock };
+    finish: () => void;
+  } {
+    let release: () => void = () => undefined;
+    const migrated = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const state = { open: false };
+    const connection = {
+      get isOpen(): boolean {
+        return state.open;
+      },
+      openAndMigrate: jest.fn(async () => {
+        state.open = true;
+        await migrated;
+      }),
+    };
+    return {
+      connection: connection as unknown as {
+        isOpen: boolean;
+        openAndMigrate: jest.Mock;
+      },
+      finish: release,
+    };
+  }
+
+  it('waits for the migrations of an open in flight instead of the open state', async () => {
+    const scope = rootContainer.createChildContainer();
+    try {
+      const { connection, finish } = migratingConnection();
+      scope.register(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
+        useValue: connection,
+      });
+      const openDatabase = createCliAccountDatabaseOpener(scope);
+      let firstDone = false;
+      let secondDone = false;
+      const first = openDatabase().then(() => {
+        firstDone = true;
+      });
+      // The handle is published, so `isOpen` is true while the schema is still
+      // incomplete. A caller that honored that state would query it now.
+      await Promise.resolve();
+      expect(connection.isOpen).toBe(true);
+      const second = openDatabase().then(() => {
+        secondDone = true;
+      });
+      await Promise.resolve();
+      expect(firstDone).toBe(false);
+      expect(secondDone).toBe(false);
+
+      finish();
+      await Promise.all([first, second]);
+      expect(firstDone).toBe(true);
+      expect(secondDone).toBe(true);
+      expect(connection.openAndMigrate).toHaveBeenCalledTimes(1);
+    } finally {
+      scope.dispose();
+    }
+  });
+
+  it('shares one open between the lane opener and the reconciliation opener', async () => {
+    const scope = rootContainer.createChildContainer();
+    try {
+      const { connection, finish } = migratingConnection();
+      scope.register(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
+        useValue: connection,
+      });
+      // The lane factory and the reconciliation sources build one opener each.
+      const laneOpen = createCliAccountDatabaseOpener(scope);
+      const passOpen = createCliAccountDatabaseOpener(scope);
+      let passDone = false;
+      const launch = laneOpen();
+      await Promise.resolve();
+      const pass = passOpen().then(() => {
+        passDone = true;
+      });
+      await Promise.resolve();
+      expect(passDone).toBe(false);
+
+      finish();
+      await Promise.all([launch, pass]);
+      expect(passDone).toBe(true);
+      expect(connection.openAndMigrate).toHaveBeenCalledTimes(1);
+    } finally {
+      scope.dispose();
+    }
+  });
 });

@@ -125,6 +125,12 @@ export class UsageImportWorkerClient
   private rootsRecheckQueued = false;
   /** An ownership change whose roots this host has not confirmed yet. */
   private rootsOwnerChanged = false;
+  /**
+   * Raised by every ownership change. A check that started under an older
+   * generation read the account store before that change, so its result is
+   * superseded and is discarded instead of sent.
+   */
+  private rootsGeneration = 0;
   private sentRootsKey = '';
   /** The roots the running worker holds; a failed re-check resends them as partial. */
   private sentRoots: ParsedUsageImportRoots | null = null;
@@ -173,17 +179,44 @@ export class UsageImportWorkerClient
    * The host calls it after it changed which account owns a home, above all
    * after a removal: the worker holds the roots of the previous owner, and the
    * home path and its identity are unchanged, so no check inside the worker can
-   * see that change. A check already in flight started before this call, so a
-   * second one is queued after it. A worker that is still starting cannot take
-   * the message, and its own init payload may have been read before the change
-   * committed, so the check runs as soon as it reports `ready`.
+   * see that change.
+   *
+   * The Codex roots are revoked first, before the replacement roots are
+   * resolved. Resolving them reads the account store and the filesystem, and a
+   * pass that runs meanwhile would commit rows and advance a cursor under the
+   * previous owner. The forced send raises the worker's roots epoch at once, so
+   * a chunk already in flight is discarded and no new Codex root is scanned
+   * until this host confirms one.
+   *
+   * A check already in flight started before this call, so a second one is
+   * queued after it and the first one's result is discarded. A worker that is
+   * still starting cannot take the message, and its own init payload may have
+   * been read before the change committed, so `spawn` withholds the Codex roots
+   * and the check runs as soon as the worker reports `ready`.
    */
   invalidateRoots(): void {
     this.rootsOwnerChanged = true;
+    this.rootsGeneration++;
     const child = this.process;
     if (this.health !== 'running' || !child) return;
+    this.revokeCodexRoots(child);
     this.lastRootsCheckAt = Date.now();
     void this.checkRoots(child);
+  }
+
+  /**
+   * Drops every Codex root the worker holds, keeping the Claude roots, which no
+   * Codex ownership change touches. Forced, so the epoch rises even when the
+   * worker already holds no Codex root.
+   */
+  private revokeCodexRoots(child: IUsageImportWorkerProcess): void {
+    const previous = this.sentRoots;
+    if (!previous) return;
+    this.sendRoots(
+      child,
+      { ...previous, codexRoots: [], coverage: { ...previous.coverage, codex: 'partial' } },
+      true,
+    );
   }
 
   /** Shut the worker down and stop respawning. Bounded by `exitWaitMs`. Idempotent. */
@@ -232,6 +265,18 @@ export class UsageImportWorkerClient
       return;
     }
     if (this.disposed) return;
+    // The worker starts its first pass before it reports `ready`, so an
+    // ownership change this host has not confirmed yet must not reach it as a
+    // Codex root: this payload may have been read before that change
+    // committed. The worker starts with no Codex root, and the check on
+    // `ready` restores the set this host can confirm.
+    if (this.rootsOwnerChanged) {
+      payload = {
+        ...payload,
+        codexRoots: [],
+        coverage: { ...payload.coverage, codex: 'partial' },
+      };
+    }
     let child: IUsageImportWorkerProcess;
     try {
       child = this.factory.spawn();
@@ -362,8 +407,13 @@ export class UsageImportWorkerClient
     // Read before the await: this check answers the change known now, and a
     // change that arrives while it runs queues a check of its own.
     const ownerChanged = this.rootsOwnerChanged;
+    const generation = this.rootsGeneration;
     try {
       const payload = usageImportInitPayloadSchema.parse(await init());
+      // An ownership change arrived while this lookup ran, so the lookup read
+      // the account store before it. Its roots can still name the previous
+      // owner, and the queued check resolves the confirmed set.
+      if (generation !== this.rootsGeneration) return;
       if (ownerChanged) this.rootsOwnerChanged = false;
       this.sendRoots(child, payload);
     } catch (error: unknown) {
