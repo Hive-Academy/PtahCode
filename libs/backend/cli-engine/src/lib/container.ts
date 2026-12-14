@@ -185,6 +185,7 @@ import { CliWebviewManagerAdapter } from './transport/cli-webview-manager-adapte
 import { CliFireAndForgetHandler } from './transport/cli-fire-and-forget-handler';
 import { createCliRpcHostProfile } from './rpc/cli-host-profile';
 import { registerThothLibraries } from './thoth/register-thoth-libraries';
+import { createCliAccountDatabaseOpener } from './cli-account-database';
 import { registerBotsComposition } from './register-bots-composition';
 
 /**
@@ -330,10 +331,15 @@ export function attachCliHostAttention(
 }
 
 export function createCliReconciliationSources(c: DependencyContainer): ReconciliationSources {
+  // The ownership of a Codex home lives in the main database, which the default
+  // engine tier leaves closed. Without this the listing degrades to partial on
+  // every pass of a host that never launched a Codex lane.
+  const openAccountDatabase = createCliAccountDatabaseOpener(c);
   return {
     listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
     listCodexRoots: async () => {
       try {
+        await openAccountDatabase();
         // The account store may become available after this factory runs.
         return await c.resolve(CodexAccountRefService).usageRoots();
       } catch {

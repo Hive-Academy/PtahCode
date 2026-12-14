@@ -45,6 +45,7 @@ import {
   type ThothTierOption,
 } from './thoth-runtime.js';
 import { shutdownHostRuntime } from './shutdown-host-runtime.js';
+import { closeAccountDatabase } from '../cli-account-database.js';
 import { runLegacySmitheryCleanup } from '@ptah-extension/cli-agent-runtime';
 
 /**
@@ -489,6 +490,12 @@ export async function withEngine<T>(
           }\n`,
         );
       }
+    } else {
+      // No Thoth tier ran, so `disposeThoth` never closed the connection. A
+      // Codex lane opens the account database on its own (cli-account-database
+      // .ts), and a handle left open outlives this run in a host that calls
+      // withEngine more than once.
+      closeAccountDatabase(ctx.container);
     }
     // Covers adapters initialized eagerly (requireSdk !== false) AND ones
     // initialized late by the host via `ctx.initializeSdk()` — both paths
