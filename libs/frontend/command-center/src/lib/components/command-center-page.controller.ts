@@ -153,6 +153,10 @@ export class CommandCenterPageController {
   public stopWork(): Promise<boolean> {
     return this.service.stopWork();
   }
+  /** Ends the voice session on its own; chat history and running agents are untouched. */
+  public endVoice(): Promise<void> {
+    return this.service.endVoice();
+  }
   public submitDraft(
     text: string,
     source: DraftSource,

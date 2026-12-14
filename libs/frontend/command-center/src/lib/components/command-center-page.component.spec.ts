@@ -179,6 +179,7 @@ describe('CommandCenterPageComponent', () => {
     answerPermission: jest.fn(),
     startVoice: jest.fn(),
     stopWork: jest.fn(async () => true),
+    endVoice: jest.fn(async () => undefined),
     selectedSessionId: signal<string | null>(null),
     liveDurationMs: signal<number | null>(null),
     shownInput: signal<{ kind: 'question' | 'approval' } | null>(null),
@@ -536,6 +537,23 @@ describe('CommandCenterPageComponent', () => {
     fixture.destroy();
   });
 
+  it('shows End voice only while a voice session is active and wires it to endVoice', () => {
+    store.setVoiceActive(true);
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const endVoice = host.querySelector(
+      'ptah-command-dock [data-testid="dock-end-voice"]',
+    ) as HTMLButtonElement;
+    expect(endVoice).not.toBeNull();
+    endVoice.click();
+    expect(controller.endVoice).toHaveBeenCalledTimes(1);
+    store.setVoiceActive(false);
+    fixture.detectChanges();
+    expect(host.querySelector('ptah-command-dock [data-testid="dock-end-voice"]')).toBeNull();
+    fixture.destroy();
+  });
+
   it('passes the controller clock to the overlay and work list', () => {
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
@@ -665,6 +683,7 @@ describe('CommandCenterPageComponent', () => {
     dock.togglePause.emit();
     dock.skip.emit();
     dock.toggleMute.emit();
+    dock.endVoice.emit();
     dock.draftEdit.emit('Edited');
     dock.retryClip.emit(clip);
     dock.removeClip.emit(clip);
@@ -678,6 +697,7 @@ describe('CommandCenterPageComponent', () => {
     expect(controller.voice.toggleOutputPause).toHaveBeenCalledTimes(1);
     expect(controller.voice.interruptSpeech).toHaveBeenCalledTimes(1);
     expect(controller.voice.toggleOutputMute).toHaveBeenCalledTimes(1);
+    expect(controller.endVoice).toHaveBeenCalledTimes(1);
     expect(controller.voice.editDraft).toHaveBeenCalledWith('Edited');
     expect(controller.voice.retryClip).toHaveBeenCalledWith(clip);
     expect(controller.voice.removeClip).toHaveBeenCalledWith(clip);
