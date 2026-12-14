@@ -602,14 +602,30 @@ The parent assigned the 3 findings left open at the end of round 7.
   fix (collect the journal's referenced paths before the wipe, or defer the wipe until the
   journal restore finishes) would add that coupling at the app composition root, plus
   containment-checked selective deletion, with real risk of under-scoping it safely in one
-  round. Took the parent's own fallback instead: a cold resume now checks every `files` path
-  with `existsSync` before any spawn and refuses with a new `LaneResumeError` code
-  `attachment-unavailable` when one is gone, the same way `lostImages` already holds a queued
-  send rather than drop its images. The check lives in `AgentLaneResumeService.resume()`, the
-  single entry point both the Ptah CLI and system resumers funnel through, and reuses the
-  existing `classifyAttemptFailure`/`turn-input-unsupported` plumbing so the composer sees the
-  same clear message. `resumeRequest()` (explicit user-initiated resumes, not the cold-resume
-  retry path) is untouched. Fixed in `f3834513c2`, with new specs in
+  round.
+
+  Checking coverage first (as the parent asked) found the fallback already partly built: round
+  6's backstop sweep wired `AgentMessageCoordinator.useHeldFilesCheck` to `remoteUploadsPresent`
+  (`apps/ptah-electron/src/remote-access/remote-upload-retention.ts`), an on-disk `lstat` check
+  that `routeHeld()` runs before every Retry and before the scheduler's `deliver()` entry point
+  ("cold inbox, due retries and queue-full re-offers") — so an automatically rescheduled,
+  restart-restored envelope whose file the wipe removed already fails cleanly as
+  `attachments-unavailable` with its text kept, before it ever reaches a lane resumer. That gate
+  does not cover one path: a brand-new message's very first dispatch (`AgentMessageCoordinator`'s
+  `send`) calls `dispatcher.attempt()` directly, with no held-files check, so a message whose
+  attachment vanished between claim and first dispatch (device revoked, or evicted by the L2
+  retention sweep, while the send sat queued behind a rate limit) could still reach a cold lane
+  resume unchecked. Closed that gap at the lowest common point instead of adding a second
+  call site for the same check: a cold resume now verifies every `files` path with `existsSync`
+  before any spawn and refuses with a new `LaneResumeError` code `attachment-unavailable` when
+  one is gone, the same way `lostImages` already holds a queued send rather than drop its
+  images. The check lives in `AgentLaneResumeService.resume()`, the single entry point both the
+  Ptah CLI and system resumers funnel through, and reuses the existing
+  `classifyAttemptFailure`/`turn-input-unsupported` plumbing so the composer sees the same clear
+  message. It is deliberately redundant with `remoteUploadsPresent` for the retry/scheduled-
+  delivery path covered above: defense in depth at the point files are actually handed to a
+  lane, not a replacement for that gate. `resumeRequest()` (explicit user-initiated resumes, not
+  the cold-resume retry path) is untouched. Fixed in `f3834513c2`, with new specs in
   `agent-lane-resume.service.spec.ts` for a single missing file and for several at once. The
   127.0.0.1-only bind and the fail-closed startup wipe are both unchanged.
 - **FIXED, retained-pool file-count bypass:** `RemoteUploadStore`'s `retain()` (L2 eviction)
