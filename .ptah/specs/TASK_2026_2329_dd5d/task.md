@@ -1,13 +1,13 @@
 ---
 id: TASK_2026_2329_dd5d
-status: in_review
+status: done
 type: BUGFIX
 title: Fix setup wizard navigation, active analysis state, skill review decision model, and download ordering
 description: >-
   Fix setup wizard back/forth navigation interrupting active analyses, fix decision model skill review failures, and order skills by download count.
 depends_on: []
 created: 2026-11-26T16:47:00.000Z
-updated: 2026-11-26T16:47:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

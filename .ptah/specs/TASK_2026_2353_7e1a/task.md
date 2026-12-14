@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2353_7e1a
-status: in_review
+status: done
 type: BUGFIX
 title: 'Raise the worktree git timeout to 30 minutes'
 depends_on: []
 created: '2026-11-29T12:00:00.000Z'
-updated: '2026-11-29T12:00:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Child-session starts fail when `git worktree add` exceeds the 5 min
   WORKTREE_GIT_TIMEOUT_MS on a slow disk (measured 13 min checkout). Raise

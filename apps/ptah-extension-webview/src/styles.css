@@ -2342,6 +2342,68 @@ SIDEBAR-OPTIMIZED DAISYUI COMPONENT OVERRIDES
   font-size: var(--compact-font-size);
 }
 
+/* Alert tone fills — WCAG AA fix (TASK_2026_2463_2138).
+   daisyUI's `.alert-info`/`-success`/`-warning`/`-error` paint a full-opacity
+   tone (`oklch(var(--in)/1)` etc.) behind that tone's own `-content` text.
+   Computed against the anubis (dark) theme that is 2.95:1 for alert-info,
+   2.64:1 for alert-success and 3.87:1 for alert-error; anubis-light
+   alert-error is 4.12:1 — all below the 4.5:1 WCAG AA floor axe enforces.
+   `alert-warning` already clears it on both (6.61:1 / 5.67:1) because its
+   `-content` is dark text, not light.
+   Fix: keep `base-content` as the alert text colour and tint the surface
+   with the tone instead of painting it solid. Contrast then tracks the UI's
+   own text/surface ratio — verified >= 4.5:1 for these non-glass rules on
+   every shipped theme by alert-tone-contrast.spec.ts (Aqua needs the
+   override below) — rather than a tone/content pairing that is not
+   guaranteed to clear 4.5:1. The spec does not cover glass themes: with
+   glass on, the more specific glass alert rule sets both text and fill
+   (measured in Electron at > 11:1 on ptah-glass and ptah-glass-light, PR
+   #1800 visual check). The `data-glass='on'` override further
+   down already uses this same tint approach and is unaffected: its selector
+   is strictly more specific (an extra `[data-glass='on']` attribute). */
+.alert.alert-info,
+.alert.alert-success,
+.alert.alert-warning,
+.alert.alert-error {
+  color: oklch(var(--bc));
+}
+.alert.alert-info {
+  background-color: color-mix(in oklab, oklch(var(--in)) 16%, oklch(var(--b1)));
+  border-color: color-mix(in oklch, oklch(var(--in)) 55%, transparent);
+}
+.alert.alert-success {
+  background-color: color-mix(in oklab, oklch(var(--su)) 16%, oklch(var(--b1)));
+  border-color: color-mix(in oklch, oklch(var(--su)) 55%, transparent);
+}
+.alert.alert-warning {
+  background-color: color-mix(in oklab, oklch(var(--wa)) 16%, oklch(var(--b1)));
+  border-color: color-mix(in oklch, oklch(var(--wa)) 55%, transparent);
+}
+.alert.alert-error {
+  background-color: color-mix(in oklab, oklch(var(--er)) 16%, oklch(var(--b1)));
+  border-color: color-mix(in oklch, oklch(var(--er)) 55%, transparent);
+}
+/* Aqua: its base-content clears only 4.73:1 on its own mid-blue base-100,
+   so a 16% tone tint over base-100 drops success / warning / error to
+   4.19 / 4.31 / 4.09:1. Tint over Aqua's darker base-300 instead, which
+   holds every tone above 5:1. Every shipped theme is re-measured against
+   whichever rule applies to it by alert-tone-contrast.spec.ts.
+   All tone fills mix in OKLAB, not OKLCH: an OKLCH mix with a near-grey base
+   interpolates the hue toward the base's hue (0), so info tinted pink and
+   success peach on the light themes. OKLAB keeps the tone's hue. */
+[data-theme='aqua'] .alert.alert-info {
+  background-color: color-mix(in oklab, oklch(var(--in)) 16%, oklch(var(--b3)));
+}
+[data-theme='aqua'] .alert.alert-success {
+  background-color: color-mix(in oklab, oklch(var(--su)) 16%, oklch(var(--b3)));
+}
+[data-theme='aqua'] .alert.alert-warning {
+  background-color: color-mix(in oklab, oklch(var(--wa)) 16%, oklch(var(--b3)));
+}
+[data-theme='aqua'] .alert.alert-error {
+  background-color: color-mix(in oklab, oklch(var(--er)) 16%, oklch(var(--b3)));
+}
+
 /* Compact cards */
 .card-body {
   padding: var(--sidebar-spacing-md);

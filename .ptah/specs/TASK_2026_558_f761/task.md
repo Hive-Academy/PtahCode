@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_558_f761
-status: backlog
+status: cancelled
 type: BUGFIX
 title: Keep Electron e2e runs from writing the developer's real ~/.gemini MCP config
 depends_on: []
 created: "2026-09-25T17:00:00.000Z"
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   With agy installed, an e2e launch may write Ptah's MCP server into the real
   ~/.gemini/config/mcp_config.json, because the e2e launcher does not isolate the home directory.

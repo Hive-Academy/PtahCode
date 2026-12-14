@@ -122,6 +122,22 @@ describe('resolveEffectiveAuthRoute — provider strategies', () => {
     ]);
   });
 
+  // review follow-up: `'missing'` is shared by the Claude CLI driver (binary
+  // not found) and the Codex (subscription) driver (home not set up yet,
+  // TASK_2026_2459_fd52's S1). The blocker message must not claim a missing
+  // Claude CLI for the non-CLI driver.
+  it.each([
+    ['claude-cli', 'cli', 'Claude CLI is not installed or not on PATH'],
+    ['openai-codex', 'oauth', "provider 'openai-codex' is not signed in"],
+  ] as const)('reports a driver-appropriate message for a %s (%s) missing status', (id, type, expected) => {
+    const result = resolveEffectiveAuthRoute(
+      config({ anthropicProviderId: id }),
+      [{ id, type, status: 'missing' }],
+    );
+    expect(result.ready).toBe(false);
+    expect(result.blockers).toEqual([expected]);
+  });
+
   it("returns 'unresolved' when authMethod is unrecognized", () => {
     const result = resolveEffectiveAuthRoute(
       config({ authMethod: 'nope' }),

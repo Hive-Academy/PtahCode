@@ -59,12 +59,42 @@ describe('readCodexRolloutUsage', () => {
     const file = join(sessionsDir, `rollout-test-${THREAD_ID}.jsonl`);
     const first = await collector.collect(file, null, data.length);
     expect(first.events).toEqual([expect.objectContaining({
-      providerId: 'codex', nativeThreadId: THREAD_ID, revision: data.length,
+      providerId: 'codex', nativeThreadId: THREAD_ID, revision: data.length, accountRef: 'ambient',
       eventKey: `codex:${THREAD_ID}:0:${data.length}`, billable: true,
     })]);
     expect(JSON.stringify(first)).not.toContain(sentinel);
     expect((await collector.collect(file, first.next, data.length)).events).toEqual([]);
     expect((await collector.collect(file, null, data.length)).events).toEqual(first.events);
+  });
+
+  it('keeps equal thread offsets separate across homes and stable across repeated imports', async () => {
+    const data = Buffer.from([
+      JSON.stringify({ type: 'session_meta', payload: { id: THREAD_ID } }),
+      JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 5, output_tokens: 1 } } },
+      }),
+      '',
+    ].join('\n'));
+    const collector = new CodexRolloutUsageCollector({
+      lstat: jest.fn().mockResolvedValue({ size: data.length, mtime: 1 }),
+      readFileRangeNoFollow: jest.fn().mockResolvedValue({ bytes: data }),
+    });
+    const scoped = `ambient:${'b'.repeat(64)}`;
+    const accounts = ['ambient', scoped, 'profile-1'];
+    const keys = new Set<string>();
+    for (const [index, accountRef] of accounts.entries()) {
+      const file = join(sessionsDir, String(index), `rollout-test-${THREAD_ID}.jsonl`);
+      const first = await collector.collect(file, null, data.length, { accountRef });
+      expect(first.events).toMatchObject([{ accountRef, nativeThreadId: THREAD_ID }]);
+      keys.add(first.events[0].eventKey);
+      const second = await collector.collect(file, first.next, data.length, { accountRef });
+      expect(second.events).toEqual([]);
+      const replay = await collector.collect(file, null, data.length, { accountRef });
+      expect(replay.events).toEqual(first.events);
+    }
+    const suffix = `${THREAD_ID}:0:${data.length}`;
+    expect([...keys]).toEqual([`codex:${suffix}`, `codex:${scoped}:${suffix}`, `codex:profile-1:${suffix}`]);
   });
 
   it('reads last_token_usage.input_tokens of the last token_count, not the running total', async () => {

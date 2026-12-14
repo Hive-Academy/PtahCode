@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { registerProviderPricing, resetPricingMapForTesting } from '@ptah-extension/shared';
 import type { UsageSourceStatus, UsageSummary, UsageSummaryParams } from '@ptah-extension/shared';
 import { UsageAnalyticsService } from './usage-summary.service';
-import { mergeKnownCost } from './usage-summary-status';
+import { mergeKnownCost, PARTIAL_COVERAGE_REASON } from './usage-summary-status';
 import { TAIL_OVERLAP_MS } from './usage-source-gating';
 import type { UsageImportHealth } from './usage-reconciliation.types';
 
@@ -37,12 +37,36 @@ import {
   type UsageImportStatus,
 } from '@ptah-extension/persistence-sqlite';
 import type { Logger } from '@ptah-extension/vscode-core';
+import type { CodexRootListing } from '@ptah-extension/auth-providers-tokens';
+
+type UsageSnapshot = Awaited<ReturnType<SessionStatsRepository['readWorkspaceUsageSnapshot']>>;
+type CodexEvidence = NonNullable<ReturnType<NonNullable<ReturnType<UsageSnapshot['codexThreads']['get']>>['get']>>;
+/** Codex evidence a stub repository's snapshot returns, per account and thread. */
+const stubCodexThreads = new WeakMap<SessionStatsRepository, Map<string, Map<string, CodexEvidence>>>();
+/** Sets the Codex ownership evidence of one account and thread on a stub repository. */
+function stubCodexThread(repository: SessionStatsRepository, accountRef: string, thread: string, evidence: Partial<CodexEvidence>): void {
+  const accounts = stubCodexThreads.get(repository) ?? new Map<string, Map<string, CodexEvidence>>();
+  stubCodexThreads.set(repository, accounts);
+  const threads = accounts.get(accountRef) ?? new Map<string, CodexEvidence>();
+  accounts.set(accountRef, threads);
+  threads.set(thread, { checkpoint: false, laneWindows: [], replayCounts: new Map(), ...evidence });
+}
+/**
+ * A stub repository answers the one-transaction snapshot from its (mocked)
+ * group read and the Codex evidence set with `stubCodexThread`. Real
+ * repositories in the later suites read the real snapshot.
+ */
+async function stubSnapshot(this: SessionStatsRepository,
+  ...args: Parameters<SessionStatsRepository['readWorkspaceUsageSnapshot']>): Promise<UsageSnapshot> {
+  return { groups: await this.getWorkspaceUsageGroups(...args), codexThreads: stubCodexThreads.get(this) ?? new Map() };
+}
 
 describe('UsageAnalyticsService', () => {
   beforeEach(() => {
     // Stub repositories below answer only the reads each test names.
     jest.spyOn(SessionStatsRepository.prototype, 'getGrokReplayCostEvidence').mockResolvedValue([]);
     jest.spyOn(SessionStatsRepository.prototype, 'getUsageImportStatuses').mockResolvedValue([]);
+    jest.spyOn(SessionStatsRepository.prototype, 'readWorkspaceUsageSnapshot').mockImplementation(stubSnapshot);
   });
   afterEach(() => jest.restoreAllMocks());
 
@@ -146,7 +170,7 @@ describe('UsageAnalyticsService', () => {
     expect(summary.sources[0]).toMatchObject({ sourceId: 'claude-ledger', status: 'partial', reason: 'time-budget' });
   });
 
-  it('stops ledger slices after abort without running count or ranking queries', async () => {
+  it('stops after an aborted ledger snapshot without running count or ranking queries', async () => {
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     const budget = new AbortController();
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
@@ -284,9 +308,9 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
     const day = new Date(Math.floor(Date.now() / 86_400_000) * 86_400_000).toISOString().slice(0, 10);
     const row = { day, provider_id: 'openai', model_id: 'm', source: 'live', cost_authority: 'unpriced', input_tokens: 1, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: null, has_unpriced: 1, session_count: 1 };
+    // One snapshot covers the whole range; a repeated group key still merges into its fact.
     jest.spyOn(repository, 'getWorkspaceUsageGroups')
-      .mockResolvedValueOnce(Array.from({ length: 100_001 }, (_, i) => ({ ...row, model_id: `m${i}` })))
-      .mockResolvedValueOnce([{ ...row, model_id: 'm0' }])
+      .mockResolvedValueOnce([{ ...row, model_id: 'm0' }, ...Array.from({ length: 100_001 }, (_, i) => ({ ...row, model_id: `m${i}` }))])
       .mockResolvedValue([]);
     jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(1);
     jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(1);
@@ -320,14 +344,18 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [base, { ...base, key: 'b' }], status: { sourceId: 'codex', status: 'complete' } });
-    const matches = jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(true);
+    // The checkpoint exists only in the authorized workspace's snapshot.
+    const held = { groups: [], codexThreads: new Map([['ambient', new Map([['native-thread', { checkpoint: true, laneWindows: [], replayCounts: new Map() }]])]]) };
+    const snapshot = jest.spyOn(repository, 'readWorkspaceUsageSnapshot')
+      .mockImplementation(async (workspace) => workspace === 'C:/workspace' ? held : { groups: [], codexThreads: new Map() });
+    const perThread = jest.spyOn(repository, 'hasWorkspaceCodexRun');
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
     expect(summary.facts).toEqual([]);
-    expect(matches).toHaveBeenCalledTimes(1);
-    expect(matches.mock.calls[0][0]).toBeTruthy();
-    expect(matches.mock.calls[0][1]).toBe('native-thread');
-    matches.mockResolvedValue(false);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(snapshot.mock.calls[0][0]).toBe('C:/workspace');
+    // The snapshot answers the suppression; no separate per-thread read runs.
+    expect(perThread).not.toHaveBeenCalled();
     const other = await service.summarize({ range: 7 }, 'C:/other');
     expect(other.facts).toHaveLength(1);
     expect(other.facts[0].inputUncachedTokens).toBe(10);
@@ -510,6 +538,9 @@ function mockStatsRepository(repositoryTotals: (id: string) => Awaited<ReturnTyp
   jest.spyOn(repository, 'hasWorkspaceKimiTurn').mockResolvedValue(false);
   jest.spyOn(repository, 'hasWorkspaceOpenCodeTurn').mockResolvedValue(false);
   jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(false);
+  jest.spyOn(repository, 'codexReplayCounts').mockResolvedValue(new Map());
+  jest.spyOn(repository, 'codexLaneWindows').mockResolvedValue([]);
+  jest.spyOn(repository, 'readWorkspaceUsageSnapshot').mockImplementation(stubSnapshot);
   return repository;
 }
 
@@ -521,7 +552,7 @@ describe('UsageAnalyticsService with the session store', () => {
   const unpriced = { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced' as const, priceSource: 'unavailable' as const }) };
   const importRow = (sourceId: string, state: UsageImportStatus['state'], fields: Partial<UsageImportStatus> = {}): UsageImportStatus => ({
     sourceId, state, windowStartMs: null, firstPassStartedAtMs: null, caughtUpAtMs: null, lastPassAtMs: null,
-    lastError: null, malformedRecords: 0, skippedRecords: 0, updatedAtMs: today, ...fields,
+    cycleIncomplete: false, lastError: null, malformedRecords: 0, skippedRecords: 0, updatedAtMs: today, ...fields,
   });
   const ledgerRow = (fields: Record<string, unknown> = {}) => ({
     day: day(today), provider_id: 'anthropic', model_id: 'claude-sonnet-4', source: 'live', cost_authority: 'unpriced',
@@ -566,6 +597,120 @@ describe('UsageAnalyticsService with the session store', () => {
   const source = (summary: UsageSummary, sourceId: string): UsageSourceStatus | undefined =>
     summary.sources.find((status) => status.sourceId === sourceId);
 
+  it.each([
+    { label: 'named accounts', heldRef: 'profile-a', fallbackRef: 'profile-b' },
+    { label: 'legacy ambient with no reference', heldRef: 'ambient:beef', fallbackRef: undefined },
+    { label: 'legacy ambient with an explicit reference', heldRef: 'ambient:beef', fallbackRef: 'ambient' },
+  ])('suppresses Codex fallback only for the account with a live turn ($label)', async ({ heldRef, fallbackRef }) => {
+    const sessionId = 'shared-thread';
+    const fallbackAccount = fallbackRef === undefined ? {} : { accountRef: fallbackRef };
+    stubCodexThread(repository, heldRef, sessionId, { checkpoint: true });
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({ provider_id: 'openai-codex', model_id: 'gpt', input_tokens: 30, output_tokens: 0 }),
+    ]);
+    jest.mocked(repository.getWorkspaceMessageCount).mockResolvedValue(1);
+    const held = turn('codex', 'held', today, { sessionId, accountRef: heldRef, inputUncachedTokens: 90 });
+    const fallback = turn('codex', 'fallback', today, { sessionId, ...fallbackAccount });
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(liveResult('codex', [held, fallback, held, fallback]));
+
+    const summary = await summarize();
+
+    expect(liveTokens(summary, 'claude-ledger')).toBe(30);
+    expect(liveTokens(summary, 'codex')).toBe(11);
+    expect(summary.messageCount).toBe(2);
+    expect(repository.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(1);
+    expect(repository.hasWorkspaceCodexRun).not.toHaveBeenCalled();
+  });
+
+  it('suppresses a Codex fallback event only inside the lane turn span and keeps the rest of the rollout', async () => {
+    const inside = turn('codex', 'inside', today + 10, { sessionId: 'lane-thread' });
+    const outside = turn('codex', 'outside', today + 500, { sessionId: 'lane-thread' });
+    stubCodexThread(repository, 'ambient', 'lane-thread', { laneWindows: [{ startMs: today, endMs: today + 100 }] });
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([]);
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(liveResult('codex', [inside, outside]));
+
+    const summary = await summarize();
+
+    expect(liveTokens(summary, 'codex')).toBe(11);
+    expect(repository.codexLaneWindows).not.toHaveBeenCalled();
+  });
+
+  it('counts a named replay once and keeps the unimported tail of the same rollout', async () => {
+    const first = turn('codex', 'imported', today, { accountRef: 'profile-a' });
+    const tail = { ...first, key: 'tail', timestampMs: today + 1, inputUncachedTokens: 20 };
+    stubCodexThread(repository, 'profile-a', first.sessionId ?? '', { replayCounts: new Map([[today, 1]]) });
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({ provider_id: 'openai-codex', model_id: 'gpt', input_tokens: 10, output_tokens: 1 }),
+    ]);
+    jest.mocked(repository.getWorkspaceMessageCount).mockResolvedValue(1);
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(liveResult('codex', [first, first, tail]));
+
+    const summary = await summarize();
+
+    expect(liveTokens(summary, 'claude-ledger')).toBe(11);
+    expect(liveTokens(summary, 'codex')).toBe(21);
+    expect(summary.messageCount).toBe(2);
+    // The replay multiplicities come from the same snapshot as the ledger totals.
+    expect(repository.codexReplayCounts).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the per-thread reads when the ledger snapshot fails', async () => {
+    jest.mocked(repository.readWorkspaceUsageSnapshot).mockRejectedValue(new Error('fixture read failure'));
+    jest.mocked(repository.hasWorkspaceCodexRun).mockResolvedValue(true);
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(liveResult('codex', [turn('codex', 'held', today)]));
+
+    const summary = await summarize();
+
+    expect(source(summary, 'claude-ledger')).toMatchObject({ status: 'unavailable', reasonCode: 'source-failed' });
+    expect(liveTokens(summary, 'codex')).toBe(0);
+    expect(repository.hasWorkspaceCodexRun).toHaveBeenCalledWith(expect.any(String), 'codex-session', 'ambient',
+      expect.any(Number), expect.any(Number), false);
+  });
+
+  it('keeps the deadline behavior: an abort during the snapshot leaves the ledger partial and skips counts', async () => {
+    const budget = new AbortController();
+    jest.mocked(repository.readWorkspaceUsageSnapshot).mockImplementation(async () => {
+      budget.abort();
+      return { groups: [ledgerRow({ input_tokens: 5 })], codexThreads: new Map() };
+    });
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(liveResult('codex', [turn('codex', 'held', today)]));
+
+    const summary = await summarize(budget.signal);
+
+    expect(repository.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(1);
+    expect(repository.getWorkspaceSessionCount).not.toHaveBeenCalled();
+    expect(repository.getWorkspaceTopSessions).not.toHaveBeenCalled();
+    expect(source(summary, 'claude-ledger')).toMatchObject({ status: 'partial', reasonCode: 'time-budget', reason: 'time-budget' });
+    expect(source(summary, 'codex')).toMatchObject({ status: 'partial', reason: 'time-budget' });
+    expect(liveTokens(summary, 'codex')).toBe(0);
+  });
+
+  it('passes the whole range and every override to the one snapshot read', async () => {
+    const signal = new AbortController().signal;
+    await summarize(signal);
+    expect(repository.readWorkspaceUsageSnapshot).toHaveBeenCalledTimes(1);
+    expect(repository.readWorkspaceUsageSnapshot).toHaveBeenCalledWith('C:/workspace', today - 6 * DAY, today + DAY, [],
+      { excludeReplayProviders: ['grok', 'kimi-cli', 'opencode'] });
+    // The same filter as the other ledger reads of this summary.
+    expect(jest.mocked(repository.readWorkspaceUsageSnapshot).mock.calls[0][4])
+      .toEqual(jest.mocked(repository.getWorkspaceTopSessions).mock.calls[0][4]);
+  });
+
+  it('counts equal Codex contribution keys once per account', async () => {
+    const first = turn('codex', 'shared-key', today, { accountRef: 'profile-a' });
+    const second = { ...first, accountRef: 'profile-b', inputUncachedTokens: 20 };
+    const legacy = turn('codex', 'shared-key', today, { inputUncachedTokens: 30 });
+    const explicitAmbient = { ...legacy, accountRef: 'ambient' };
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(
+      liveResult('codex', [first, second, first, legacy, explicitAmbient]),
+    );
+
+    const summary = await summarize();
+
+    expect(liveTokens(summary, 'codex')).toBe(63);
+    expect(summary.messageCount).toBe(3);
+  });
+
   it('reads caught-up providers from storage and their live readers only for the 10 min tail (AC 1.2)', async () => {
     const lastPassAtMs = Date.now() - 60_000;
     jest.mocked(repository.getUsageImportStatuses).mockResolvedValue(['grok-updates', 'kimi-wire', 'opencode-db', 'antigravity-transcript']
@@ -583,6 +728,41 @@ describe('UsageAnalyticsService with the session store', () => {
     expect(summary.sources.map(({ sourceId }) => sourceId)).toEqual(
       ['claude-ledger', 'codex', 'opencode', 'grok', 'kimi-cli', 'antigravity', 'ollama-cloud']);
     expect(source(summary, 'ollama-cloud')).toMatchObject({ status: 'unavailable', reasonCode: 'no-dated-source', severity: 'info' });
+  });
+
+  it.each([
+    ['claude-jsonl', 'claude-ledger', 'codex-rollout', 'codex'],
+    ['codex-rollout', 'codex', 'claude-jsonl', 'claude-ledger'],
+  ])('distinguishes incomplete %s coverage from a healthy re-scan after catch-up', async (collector, id, other, otherId) => {
+    const statuses = jest.mocked(repository.getUsageImportStatuses);
+    const healthy = caughtUpRow(other, { state: 'importing' });
+    statuses.mockResolvedValue([caughtUpRow(collector, { state: 'importing', cycleIncomplete: true }), healthy]);
+    const partial = await summarize();
+    expect(partial.sources.filter(status => status.sourceId === id)).toEqual([
+      expect.objectContaining({ status: 'partial', reason: PARTIAL_COVERAGE_REASON, severity: 'actionable' }),
+    ]);
+    expect(source(partial, otherId)?.status).toBe('complete');
+
+    statuses.mockResolvedValue([caughtUpRow(collector, { cycleIncomplete: false }), healthy]);
+    expect(source(await summarize(), id)?.status).toBe('complete');
+  });
+
+  it('reports incomplete Codex coverage even when the live store is missing', async () => {
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([
+      caughtUpRow('codex-rollout', { state: 'importing', cycleIncomplete: true }),
+    ]);
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue({
+      contributions: [], status: { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing' },
+    });
+    expect(source(await summarize(), 'codex')).toMatchObject({ status: 'partial', reason: PARTIAL_COVERAGE_REASON });
+  });
+
+  it('keeps a live Codex time limit visible after a complete import', async () => {
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([caughtUpRow('codex-rollout')]);
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue({
+      contributions: [], status: { sourceId: 'codex', status: 'partial', reason: 'time-budget' },
+    });
+    expect(source(await summarize(), 'codex')).toMatchObject({ status: 'partial', reasonCode: 'time-budget' });
   });
 
   it.each<[string, UsageImportStatus, boolean, Record<string, unknown>]>([
@@ -1052,7 +1232,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
     const lastPassAtMs = Date.now() - 60_000;
     jest.spyOn(repository, 'getUsageImportStatuses').mockResolvedValue([{ sourceId: 'grok-updates', state: 'caught-up',
       windowStartMs: null, firstPassStartedAtMs: null, caughtUpAtMs: lastPassAtMs, lastPassAtMs, lastError: null,
-      malformedRecords: 0, skippedRecords: 0, updatedAtMs: lastPassAtMs }]);
+      cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: lastPassAtMs }]);
     const service = new UsageAnalyticsService({ read: async () => empty }, noPrices(), { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     // Caught up: the stored rows count and the live reader only reads the tail.
@@ -1159,6 +1339,61 @@ describe('UsageAnalyticsService ledger valuation', () => {
     expect(summary.repositories).toEqual([expect.objectContaining({ repositoryId, knownCostMicroUsd: 482_000 })]);
     const stored = await repository.getWorkspaceUsageGroups(workspace, timestampMs, timestampMs + 1);
     expect(stored).toContainEqual(expect.objectContaining({ cost_authority: 'unpriced', known_cost_micro_usd: null }));
+  });
+
+  function sharedThreadService() {
+    jest.mocked(CodexSource.prototype.read).mockRestore();
+    const timestamp = new Date(timestampMs).toISOString();
+    const date = timestamp.slice(0, 10);
+    const roots = [
+      { root: join(dir, 'owner', 'sessions'), accountRef: 'ambient', routeFingerprint: 'a1' },
+      { root: join(dir, 'second', 'sessions'), accountRef: 'ambient:b2', routeFingerprint: 'b2' },
+    ];
+    for (const { root, accountRef } of roots) {
+      const folder = join(root, ...date.split('-'));
+      mkdirSync(folder, { recursive: true });
+      const model = accountRef === 'ambient' ? 'gpt-5' : 'gpt-5.5';
+      const records = [
+        { timestamp, type: 'session_meta', payload: { id: 'shared', cwd: workspace } },
+        { timestamp, type: 'turn_context', payload: { model } },
+        { timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 100 } } } },
+      ];
+      writeFileSync(join(folder, `rollout-${date}T00-00-00-shared.jsonl`), records.map((row) => JSON.stringify(row)).join('\n'));
+    }
+    return new UsageAnalyticsService({ read: async () => empty }, {
+      price: async ({ modelId }) => ({
+        costUsd: modelId === 'gpt-5' ? 1 : 2, cacheSavingsUsd: null, costSource: 'model-priced', priceSource: 'bundled',
+      }),
+    }, { warn: jest.fn() }, repository, undefined, undefined, undefined, { listCodexRoots: async (): Promise<CodexRootListing> => ({ roots, coverage: 'complete' }) });
+  }
+
+  it('keeps fallback sessions and their model prices separate for equal native IDs', async () => {
+    const summary = await sharedThreadService().summarize({ range: 7 }, workspace);
+    expect(summary.sessionCount).toBe(2);
+    expect(summary.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'shared', modelId: 'gpt-5.5', costUsd: 2 }),
+      expect.objectContaining({ sessionId: 'shared', modelId: 'gpt-5', costUsd: 1 }),
+    ]);
+  });
+
+  it('counts a non-owner live turn once and prices each ledger row from its own home', async () => {
+    const service = sharedThreadService();
+    const turn = { ...usage, nativeThreadId: 'shared', providerId: 'codex', modelId: '__unattributed__', inputTokens: 18 };
+    await repository.recordUsage({ ...turn, accountRef: 'ambient:b2', sessionId: 'second-live' });
+    const mixed = await service.summarize({ range: 7 }, workspace);
+    expect(mixed.facts).toHaveLength(2);
+    expect(mixed.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: 'codex', modelId: 'gpt-5', inputUncachedTokens: 100 }),
+      expect.objectContaining({ sourceId: 'claude-ledger', modelId: 'gpt-5.5', inputUncachedTokens: 7 }),
+    ]));
+
+    await repository.recordUsage({ ...turn, sessionId: 'owner-live' });
+    const ledger = await service.summarize({ range: 7 }, workspace);
+    expect(ledger.sessionCount).toBe(2);
+    expect(ledger.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'second-live', modelId: 'gpt-5.5', costUsd: 2 }),
+      expect.objectContaining({ sessionId: 'owner-live', modelId: 'gpt-5', costUsd: 1 }),
+    ]);
   });
 
   it('attributes old Codex rows by exact native ID across rollout CWDs without adding disk spend', async () => {
@@ -1294,5 +1529,91 @@ describe('UsageAnalyticsService ledger valuation', () => {
     expect(summary.facts).toEqual([expect.objectContaining({ modelId: usage.modelId, costSource: 'model-priced' })]);
     expect(summary.sources.find(({ sourceId }) => sourceId === 'claude-ledger')?.reason)
       .not.toContain('Stored usage valuation is partial');
+  });
+
+  describe('one ledger state for the totals and the Codex fallback deduplication', () => {
+    const account = 'profile-a';
+    /** A Codex ledger row written through the real write path (demotions included). */
+    const codexRow = (thread: string, eventKey: string, fields: Partial<Parameters<SessionStatsRepository['recordUsage']>[0]> = {}) => ({
+      ...usage, providerId: 'codex', modelId: 'gpt-5', nativeThreadId: thread, accountRef: account, eventKey, turnId: eventKey,
+      inputTokens: 40, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, ...fields,
+    });
+    const replayRow = (thread: string, eventKey: string) => codexRow(thread, eventKey, {
+      producer: 'transcript-replay', source: 'replay', sessionId: thread, runId: thread });
+    const checkpointRow = (thread: string, eventKey: string, fields: Partial<Parameters<SessionStatsRepository['recordUsage']>[0]> = {}) =>
+      codexRow(thread, eventKey, { producer: 'codex-checkpoint', sessionId: `ptah-${eventKey}`, runId: thread,
+        coverageStartMs: timestampMs - 10, coverageEndMs: timestampMs + 10, ...fields });
+    /** The Codex disk reader sees one 40-token event of `thread` at the replay row's time. */
+    const fallbackEvent = (thread: string) => jest.mocked(CodexSource.prototype.read).mockResolvedValue({
+      contributions: [{ key: `${thread}-event`, sourceId: 'codex', sessionId: thread, accountRef: account, timestampMs,
+        providerId: 'openai-codex', modelId: 'gpt-5', inputUncachedTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }],
+      status: { sourceId: 'codex', status: 'complete' },
+    });
+    const tokens = (summary: UsageSummary, sourceId: string) => summary.facts
+      .filter((fact) => fact.sourceId === sourceId && fact.providerId === 'openai-codex')
+      .reduce((sum, fact) => sum + fact.inputUncachedTokens + fact.outputTokens + fact.cacheReadTokens + fact.cacheWriteTokens, 0);
+    /** Runs `write` once, right after the ledger snapshot (the session count is the next ledger read). */
+    const writeAfterSnapshot = (write: () => Promise<void>) => {
+      const read = repository.getWorkspaceSessionCount.bind(repository);
+      return jest.spyOn(repository, 'getWorkspaceSessionCount').mockImplementationOnce(async (...args) => {
+        await write();
+        return read(...args);
+      });
+    };
+    const summarize = () => new UsageAnalyticsService({ read: async () => empty }, noPrices(), { warn: jest.fn() }, repository)
+      .summarize({ range: 7 }, workspace);
+
+    it('lets a replay row stored before the totals enter them and suppress its own fallback event', async () => {
+      fallbackEvent('thread-a');
+      // The first ledger read of the summary; the replay row lands after it and before the snapshot.
+      const coverage = repository.getWorkspaceCoverage.bind(repository);
+      jest.spyOn(repository, 'getWorkspaceCoverage').mockImplementationOnce(async (...args) => {
+        await repository.recordUsage(replayRow('thread-a', 'replay-a'));
+        return coverage(...args);
+      });
+
+      const summary = await summarize();
+
+      expect(tokens(summary, 'claude-ledger')).toBe(40);
+      expect(tokens(summary, 'codex')).toBe(0);
+    });
+
+    it('does not let a checkpoint written after the totals suppress a fallback it never funded', async () => {
+      fallbackEvent('thread-b');
+      const late = writeAfterSnapshot(() => repository.recordUsage(checkpointRow('thread-b', 'checkpoint-b')));
+
+      const summary = await summarize();
+
+      expect(late).toHaveBeenCalledTimes(1);
+      expect(tokens(summary, 'claude-ledger')).toBe(0);
+      expect(tokens(summary, 'codex')).toBe(40);
+      // The next summary sees the checkpoint in its totals and suppresses the event.
+      const next = await summarize();
+      expect(tokens(next, 'claude-ledger')).toBe(40);
+      expect(tokens(next, 'codex')).toBe(0);
+    });
+
+    it('keeps an existing replay row that a later live write demotes counted once, in the totals only', async () => {
+      await repository.recordUsage(replayRow('thread-c', 'replay-c'));
+      fallbackEvent('thread-c');
+      // A live checkpoint of the same thread and account, stored under another workspace,
+      // demotes the existing replay row in place; this summary's checkpoint read never sees it.
+      const late = writeAfterSnapshot(() => repository.recordUsage(checkpointRow('thread-c', 'checkpoint-c',
+        { workspaceKey: `${workspace}-other`, worktreePath: `${workspace}-other` })));
+
+      const summary = await summarize();
+
+      expect(late).toHaveBeenCalledTimes(1);
+      // The write landed: the replay row is no longer billable.
+      expect(await repository.codexReplayCounts(workspace, 'thread-c', account, timestampMs - 1_000, timestampMs + 1_000))
+        .toEqual(new Map());
+      // This summary's totals hold the replay row, so it also suppresses the fallback event.
+      expect(tokens(summary, 'claude-ledger')).toBe(40);
+      expect(tokens(summary, 'codex')).toBe(0);
+      // The next summary sees the demotion in both: no ledger tokens, so the event counts.
+      const next = await summarize();
+      expect(tokens(next, 'claude-ledger')).toBe(0);
+      expect(tokens(next, 'codex')).toBe(40);
+    });
   });
 });

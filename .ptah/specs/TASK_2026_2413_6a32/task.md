@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2413_6a32
-status: in_review
+status: done
 type: BUGFIX
 title: Make Kanban columns fill the board width
 depends_on: []
 created: "2026-12-06T15:21:47.479Z"
-updated: "2026-12-06T15:21:47.479Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "P6 of TASK_2026_2412_64ac: fixed-width Kanban columns leave a third of the board empty and truncate titles; columns should share the width."
 parent: TASK_2026_2412_64ac
 estimate: S

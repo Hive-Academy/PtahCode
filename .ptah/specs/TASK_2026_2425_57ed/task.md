@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2425_57ed
-status: in_review
+status: done
 type: FEATURE
 title: Ptah-managed API keys for Codex and Antigravity providers
 depends_on: []
 created: '2026-12-07T16:49:27.400Z'
-updated: '2026-12-07T18:43:04.420Z'
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_976_2421
-status: in_review
+status: done
 type: FEATURE
 title: 'Add C1 chart owners: meter, ring, sparkline, stat'
 depends_on: []
 created: '2026-11-12T04:33:58.729Z'
-updated: '2026-11-12T04:53:52.632Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Design system epic C1: inline SVG owners in libs/frontend/ui, gallery, a11y
   spec

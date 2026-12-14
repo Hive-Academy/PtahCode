@@ -72,6 +72,14 @@ describe('Codex shared home', () => {
       ['H', '-', 'H', 'direct', 'D', '-', '-'],
     ],
     ['unknown', context('unknown'), ['direct', '-', '-', 'B', 'I', '-', '-']],
+    [
+      // S1 review follow-up: a missing home cannot be activated — there is no
+      // account yet — so it stores only, same as 'unknown', never the
+      // signed-out ('H') activation path.
+      'homeMissing',
+      context('homeMissing'),
+      ['direct', '-', '-', 'direct', 'D', '-', '-'],
+    ],
     ['owned', owned, ['F', '-', '-', 'B', 'C', '-', '-']],
     ['C12', external, ['F', '-', '-', 'B', '-', 'E', '-']],
     ['C17', confirmed, ['F', '-', '-', 'B', '-', '-', 'direct']],
@@ -121,6 +129,11 @@ describe('Codex shared home', () => {
 
   it('stores only on unknown or by explicit secondary choice on ChatGPT', () => {
     expect(select('save', context('unknown', 'missing'))?.command).toEqual({
+      action: 'save',
+      intent: 'store-only',
+      expectedRevision: 7,
+    });
+    expect(select('save', context('homeMissing', 'missing'))?.command).toEqual({
       action: 'save',
       intent: 'store-only',
       expectedRevision: 7,
@@ -209,7 +222,7 @@ describe('Codex shared home', () => {
       'Check again',
     );
     expect(select('delete', context('apiKey'))?.prompt?.body).toContain(
-      'keeps the API account',
+      'Ptah removes the key from Ptah only and does not sign the home out. The home keeps the API account',
     );
     expect(select('delete', context('signedOut'))?.prompt?.body).toContain(
       'stays signed out',
@@ -260,7 +273,7 @@ describe('Codex shared home', () => {
     } as const;
     expect(
       codexCommandMessage(remove, { ...deleted, logout: 'failed' }),
-    ).toContain('may still be signed in');
+    ).toContain('The key was removed from Ptah, but Codex may still be signed in with it.');
     expect(
       codexCommandMessage(remove, { ...deleted, logout: 'skipped' }),
     ).toContain('was not signed out');

@@ -515,6 +515,9 @@ function checkpointTurnContribution(
       ? attribution.billingMode
       : undefined;
   return {
+    ...(attribution?.accountRef === undefined
+      ? {}
+      : { accountRef: attribution.accountRef }),
     ...(billingMode === undefined ? {} : { billingMode }),
     ...(billingMode === 'api-key' && attribution?.ownerKey
       ? { ownerKey: attribution.ownerKey }

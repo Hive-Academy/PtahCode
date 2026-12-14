@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2378_1d37
-status: in_review
+status: done
 type: BUGFIX
 title: Harden review GitHub requests and fix thread sync
 depends_on: []
 created: '2026-12-01T17:31:49.348Z'
-updated: '2026-12-01T18:29:59.308Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Fix syncThreads strict-schema error, keep GitHub error causes, retry network
   GETs, tolerate guard blips, correct failure stage

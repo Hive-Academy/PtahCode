@@ -672,6 +672,48 @@ describe('CodexChatAdapter', () => {
     h.adapter.dispose();
   });
 
+  it('keeps each open session’s admitted reference across ownerless billing checks', async () => {
+    const h = setup();
+    const otherId = SessionId.from('33333333-3333-4333-8333-333333333333');
+    const other = { ...identity, threadId: otherId, contextId: 'other', normalizedHome: '/other' };
+    const ambient = 'ambient:0123456789abcdef';
+    h.ports.profile = async (_config, resumeId) =>
+      resumeId === id
+        ? { profile, resume: identity, usageRef: 'profile-a' }
+        : { profile: { ...profile, ...other }, resume: other, usageRef: ambient };
+    const persistUsage = jest.fn(async () => undefined);
+    h.ports.metadata.readUsage = async () => ({ checkpoint: undefined, messageCount: 0 });
+    h.ports.metadata.persistUsage = persistUsage;
+
+    const first = await h.adapter.resumeSession(id, { tabId });
+    h.open.mockResolvedValueOnce({
+      ...h.context,
+      identity: other,
+      startTurn: jest.fn<ReturnType<CodexContext['startTurn']>, Parameters<CodexContext['startTurn']>>(
+        async () => ({ threadId: otherId, turnId: 'turn', revision: 1 }),
+      ),
+      events: jest.fn<ReturnType<CodexContext['events']>, Parameters<CodexContext['events']>>(
+        async function* () {
+          yield { ...terminal, ...other };
+        },
+      ),
+    });
+    const second = await h.adapter.resumeSession(otherId, { tabId: otherId });
+    await Promise.all([first, second].map(async (stream) => {
+      for await (const event of stream) void event;
+    }));
+
+    for (const [sessionId, accountRef] of [[id, 'profile-a'], [otherId, ambient]]) {
+      expect(persistUsage).toHaveBeenCalledWith(
+        sessionId,
+        expect.objectContaining({ sessionId }),
+        expect.anything(),
+        { billingMode: 'subscription', accountRef },
+      );
+    }
+    h.adapter.dispose();
+  });
+
   it.each(['api-key', 'unknown'] as const)('refuses static %s billing without live admission', async (billingMode) => {
     const h = setup();
     h.ports.profile = jest.fn(async () => ({ profile, billingMode }));

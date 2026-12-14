@@ -7,6 +7,8 @@ import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { isUsageSentinelModelId } from '@ptah-extension/shared';
 import type { UsageSource, UsageSourceResult, UsageContribution } from '../usage-source.types';
+import { providerRouteFingerprint, type CodexImportRoot, type CodexRootListing } from '@ptah-extension/auth-providers-tokens';
+import type { ReconciliationSources } from '../usage-reconciliation.types';
 import { FileFactsCache, inRange, workspaceMatches, type ParsedFile } from './file-facts';
 
 const usage = z.object({ input_tokens: z.number().int().nonnegative().default(0), cached_input_tokens: z.number().int().nonnegative().default(0), cache_write_input_tokens: z.number().int().nonnegative().default(0), output_tokens: z.number().int().nonnegative().default(0) }).passthrough();
@@ -19,36 +21,206 @@ const MODEL_HEAD_BYTES = 256 * 1024;
 const MODEL_CHUNK_BYTES = 16 * 1024;
 const MAX_CACHED_LEDGER_MODELS = 20_000;
 
+const importRootSchema = z.object({
+  root: z.string().refine((root) => path.isAbsolute(root)),
+  homePath: z.string().refine((home) => path.isAbsolute(home)).optional(),
+  accountRef: z.string().min(1).max(128),
+  routeFingerprint: z.string().regex(/^[0-9a-f]*$/u),
+}).refine(({ homePath, routeFingerprint }) => homePath === undefined || routeFingerprint.length > 0);
+
+export function normalizeCodexImportRoot(value: unknown): CodexImportRoot | undefined {
+  const candidate = typeof value === 'string'
+    ? { root: path.resolve(value), accountRef: 'ambient', routeFingerprint: '' }
+    : value;
+  const parsed = importRootSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function inside(parent: string, child: string): boolean {
+  return child !== parent && child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+}
+
+/** The physical identity of a home, so a replacement directory at the same path is refused. */
+export async function codexHomeFingerprint(home: string): Promise<string> {
+  const { dev, ino, birthtimeNs } = await fs.stat(home, { bigint: true });
+  return providerRouteFingerprint({ volumeId: String(dev), fileId: String(ino), birthtimeNs: String(birthtimeNs) });
+}
+
+/**
+ * A host may send the resolved target. Check the sessions entry itself even then.
+ *
+ * With a route fingerprint, the home must still be the same directory. A path and a containment
+ * check cannot see a replacement home at the same path, and reading it would attribute its threads
+ * to the account that owned the path before.
+ */
+export async function resolveCodexSessions(homePath: string, sessionsPath: string, routeFingerprint?: string) {
+  const home = await fs.realpath(homePath);
+  if (routeFingerprint && await codexHomeFingerprint(home) !== routeFingerprint) {
+    throw new Error('Codex home identity changed');
+  }
+  const sessions = path.join(home, 'sessions');
+  const root = await fs.realpath(sessions);
+  if (!inside(home, root) || (sessionsPath !== sessions && await fs.realpath(sessionsPath) !== root)) {
+    throw new Error('Codex sessions boundary changed');
+  }
+  return { home, root };
+}
+
+class SessionsBoundaryError extends Error {}
+
+/** One path that resolves out of its sessions root. The root stays valid; this path never is. */
+class RolloutEscapeError extends Error {}
+
+/** True only for a path that disappeared between its enumeration and its check. */
+function vanished(error: unknown): boolean {
+  return !(error instanceof SessionsBoundaryError) && !(error instanceof RolloutEscapeError) &&
+    (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+async function checkedPath(entry: CodexImportRoot, candidate: string): Promise<string> {
+  if (!entry.homePath) return candidate;
+  // A missing sessions boundary invalidates the root. A missing date folder is normal.
+  // Rethrow as the boundary error rather than returning a sentinel: the caller
+  // drops the root and marks the cycle incomplete, so the failure is never lost.
+  const current = await resolveCodexSessions(entry.homePath, entry.root, entry.routeFingerprint).catch(() => {
+    throw new SessionsBoundaryError();
+  });
+  if (current.root !== entry.root) throw new SessionsBoundaryError();
+  if (candidate === entry.root) return entry.root;
+  const resolved = await fs.realpath(candidate);
+  if (!inside(entry.root, resolved)) throw new RolloutEscapeError('Codex rollout outside sessions');
+  return resolved;
+}
+
+function ambientHome(): string {
+  return process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex');
+}
+
+export function codexModelKey(accountRef: string | undefined, threadId: string): string {
+  return JSON.stringify([accountRef ?? 'ambient', threadId]);
+}
+
 export class CodexSource implements UsageSource {
   private readonly cache = new FileFactsCache();
   // The host's singleton analytics service owns this cache across requests.
   private readonly ledgerModels = new Map<string, string>();
-  constructor(private readonly home = process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex')) {}
+  constructor(
+    private readonly homes: string | Pick<ReconciliationSources, 'listCodexRoots'> = ambientHome(),
+  ) {}
+
+  private async roots(): Promise<CodexRootListing> {
+    // Host roots are sessions directories; a string constructor argument is a Codex home.
+    const listing = typeof this.homes === 'string'
+      ? { roots: [path.join(this.homes, 'sessions')], coverage: 'complete' as const }
+      : await this.homes.listCodexRoots();
+    let coverage = listing.coverage;
+    const roots = new Map<string, CodexImportRoot>();
+    for (const value of listing.roots) {
+      const entry = normalizeCodexImportRoot(value);
+      if (!entry) { coverage = 'partial'; continue; }
+      try {
+        const canonical = entry.homePath
+          ? (await resolveCodexSessions(entry.homePath, entry.root, entry.routeFingerprint)).root
+          : await fs.realpath(entry.root).catch(() => path.normalize(entry.root));
+        if (!roots.has(canonical)) roots.set(canonical, { ...entry, root: canonical });
+      } catch {
+        coverage = 'partial';
+      }
+    }
+    return { roots: [...roots.values()], coverage };
+  }
+
+  private async defaultModelHome() {
+    const { roots } = await this.roots();
+    if (roots.some((root) => root.homePath)) {
+      // degradation-audit: optional-capability — a host may have only named accounts and no
+      // ambient home at all, so an unresolvable ambient path is normal here and the next line
+      // falls back to the root that already claims the ambient reference. Reporting partial
+      // coverage would mark every named-only host incomplete for a home it never had, which is
+      // the false-partial defect the sessions-root fix removed. This choice only picks which
+      // root supplies a model name; it never changes a token or cost total.
+      const ambient = await fs.realpath(ambientHome()).catch(() => undefined);
+      const match = ambient && roots.find((root) => root.homePath === ambient);
+      if (match) return match;
+    }
+    return roots.find((root) => root.accountRef === 'ambient');
+  }
+
+  async readAccountModels(threads: ReadonlyMap<string, ReadonlySet<string>>, signal: AbortSignal,
+    onUnavailable?: (accountRef?: string) => void) {
+    const models = new Map<string, string | null>();
+    const { roots, coverage } = await this.roots();
+    if (coverage === 'partial') {
+      const available = new Set(roots.map((root) => root.accountRef));
+      const omitted = [...threads.keys()].filter((ref) => !available.has(ref));
+      if (!omitted.length) onUnavailable?.();
+      for (const ref of omitted) onUnavailable?.(ref);
+    }
+    for (const home of roots) {
+      if (signal.aborted) break;
+      const ids = threads.get(home.accountRef);
+      if (!ids) continue;
+      let evidence: ReadonlyMap<string, string | null>;
+      try {
+        evidence = await this.readLedgerModels(ids, signal, home);
+      } catch {
+        if (signal.aborted) break;
+        onUnavailable?.(home.accountRef);
+        continue;
+      }
+      for (const [id, model] of evidence) {
+        const key = codexModelKey(home.accountRef, id);
+        models.set(key, models.has(key) && models.get(key) !== model ? null : model);
+      }
+    }
+    return models;
+  }
 
   /** The ledger already scoped these native IDs. This lookup only supplies model evidence. */
-  async readLedgerModels(threadIds: ReadonlySet<string>, signal: AbortSignal): Promise<ReadonlyMap<string, string | null>> {
+  async readLedgerModels(threadIds: ReadonlySet<string>, signal: AbortSignal, home?: CodexImportRoot): Promise<ReadonlyMap<string, string | null>> {
     const models = new Map<string, string | null>();
+    const resolved = home ?? await this.defaultModelHome();
+    if (!resolved) return models;
+    const root = resolved.homePath
+      ? (await resolveCodexSessions(resolved.homePath, resolved.root, resolved.routeFingerprint)).root
+      : resolved.root;
+    const entry = { ...resolved, root };
+    const cacheKey = (id: string) => JSON.stringify([root, resolved.accountRef, id]);
     const missing = new Set<string>();
     for (const id of threadIds) {
-      const cached = this.ledgerModels.get(id);
+      const cached = this.ledgerModels.get(cacheKey(id));
       if (cached) models.set(id, cached);
       else missing.add(id);
     }
     if (signal.aborted || !missing.size) return models;
 
     const unreadableIds = new Set<string>();
-    const root = path.join(this.home, 'sessions');
-    for await (const folder of rolloutFolders(root, signal)) {
-      const names = await readRolloutDirectory(folder);
+    for await (const folder of rolloutFolders(entry, signal)) {
+      let names: Awaited<ReturnType<typeof readRolloutDirectory>>;
+      try {
+        names = await readRolloutDirectory(await checkedPath(entry, folder));
+      } catch (error) {
+        // A day folder can vanish between its enumeration and this check. That drops one folder,
+        // not the whole account. Every other failure, a changed sessions boundary and an escaped
+        // path included, still invalidates every thread of this home.
+        if (!vanished(error)) throw error;
+        continue;
+      }
       for (const name of names) {
         if (signal.aborted) return models;
         const threadId = rolloutThread.exec(name.name)?.[1];
         if (!threadId || !missing.has(threadId) || !name.isFile()) continue;
         try {
-          const model = await readRolloutModel(path.join(folder, name.name), threadId, signal);
+          // The path check belongs inside this block: one unreadable rollout must not discard the
+          // model evidence that other threads of the same account already produced.
+          const file = await checkedPath(entry, path.join(folder, name.name));
+          const model = await readRolloutModel(file, threadId, signal);
           if (model === undefined) continue;
           models.set(threadId, !models.has(threadId) || models.get(threadId) === model ? model : null);
-        } catch {
+        } catch (error) {
+          // The recovery below covers the churn of a live rollout store only. A changed sessions
+          // boundary and a path that escapes it still fail the whole home closed.
+          if (error instanceof SessionsBoundaryError || error instanceof RolloutEscapeError) throw error;
           if (signal.aborted) return models;
           // A rollout can disappear or be unreadable while Codex is writing it.
           unreadableIds.add(threadId);
@@ -63,37 +235,80 @@ export class CodexSource implements UsageSource {
           const oldest = this.ledgerModels.keys().next().value;
           if (oldest !== undefined) this.ledgerModels.delete(oldest);
         }
-        this.ledgerModels.set(id, model);
+        this.ledgerModels.set(cacheKey(id), model);
       }
     }
     return models;
   }
 
   async read(workspacePath: string, since: number, until: number, signal?: AbortSignal): Promise<UsageSourceResult> {
-    const root = path.join(this.home, 'sessions');
-    try { await fs.access(root); } catch { return { contributions: [], status: { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing' } }; }
+    const facts: UsageContribution[] = [];
+    let malformed = 0; let scannedFiles = 0;
+    let available = false;
+    const { roots, coverage } = await this.roots();
+    let partial = coverage === 'partial';
+    for (const home of roots) {
+      if (signal?.aborted || scannedFiles >= 10_000) { partial = true; break; }
+      const root = home.root;
+      try { await fs.access(root); } catch (error) {
+        // A named account without sessions yet is not a partial read.
+        if (home.homePath || (error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
+        continue;
+      }
+      available = true;
+      const result = await this.scan(home, workspacePath, since, until, 10_000 - scannedFiles, signal);
+      for (const fact of result.facts) facts.push(fact);
+      malformed += result.malformed;
+      scannedFiles += result.scannedFiles;
+      partial ||= result.partial;
+    }
+    if (!available && !partial && !signal?.aborted) {
+      return { contributions: [], status: { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing' } };
+    }
+    return { contributions: facts, status: { sourceId: 'codex', status: partial || malformed ? 'partial' : 'complete', scannedFiles, malformedRecords: malformed, ...(partial ? { reason: signal?.aborted ? 'time-budget' : 'Some files or workspace metadata were unavailable' } : {}) } };
+  }
+
+  private async scan(home: CodexImportRoot, workspacePath: string, since: number, until: number,
+    limit: number, signal?: AbortSignal) {
     const facts: UsageContribution[] = [];
     let malformed = 0; let partial = false; let scannedFiles = 0;
+    const { root, accountRef } = home;
     for (let day = Math.floor(since / 86_400_000) * 86_400_000; day < until; day += 86_400_000) {
-      if (signal?.aborted || scannedFiles >= 10_000) { partial = true; break; }
+      if (signal?.aborted || scannedFiles >= limit) { partial = true; break; }
       const date = new Date(day);
       const folder = path.join(root, String(date.getUTCFullYear()), String(date.getUTCMonth() + 1).padStart(2, '0'), String(date.getUTCDate()).padStart(2, '0'));
       let names: string[];
-      try { names = (await fs.readdir(folder)).filter((n) => /^rollout-.*\.jsonl$/.test(n)); } catch { continue; }
+      try { names = (await fs.readdir(await checkedPath(home, folder))).filter((n) => /^rollout-.*\.jsonl$/.test(n)); }
+      catch (error) {
+        if (error instanceof SessionsBoundaryError) { partial = true; break; }
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
+        continue;
+      }
       for (const name of names) {
         if (signal?.aborted) { partial = true; break; }
-        if (scannedFiles >= 10_000) { partial = true; break; }
+        if (scannedFiles >= limit) { partial = true; break; }
         try {
-          const file = path.join(folder, name);
+          const candidate = path.join(folder, name);
+          const file = home.homePath ? await checkedPath(home, candidate) : await fs.realpath(candidate);
+          const relative = path.relative(root, file);
+          if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+            partial = true;
+            continue;
+          }
           const parsed = await this.cache.read(file, (lines) => this.parse(lines, file, signal), signal);
           scannedFiles++; malformed += parsed.malformed; partial ||= parsed.partial;
           const dated = inRange(parsed.facts, since, until);
           if (workspacePath && dated.some((f) => !f.workspaceRoot)) partial = true;
-          facts.push(...dated.filter((f) => workspaceMatches(f.workspaceRoot, workspacePath)));
-        } catch { partial = true; malformed++; }
+          for (const fact of dated) {
+            if (workspaceMatches(fact.workspaceRoot, workspacePath)) facts.push({ ...fact, accountRef });
+          }
+        } catch (error) {
+          if (error instanceof SessionsBoundaryError) return { facts, malformed, partial: true, scannedFiles };
+          partial = true; malformed++;
+        }
       }
     }
-    return { contributions: facts, status: { sourceId: 'codex', status: partial || malformed ? 'partial' : 'complete', scannedFiles, malformedRecords: malformed, ...(partial ? { reason: signal?.aborted ? 'time-budget' : 'Some files or workspace metadata were unavailable' } : {}) } };
+    return { facts, malformed, partial, scannedFiles };
   }
 
   private async parse(lines: AsyncIterable<string>, file: string, signal?: AbortSignal): Promise<ParsedFile> {
@@ -179,11 +394,19 @@ async function readRolloutDirectory(folder: string) {
   }
 }
 
-async function* rolloutFolders(root: string, signal: AbortSignal, depth = 0): AsyncGenerator<string> {
+async function* rolloutFolders(home: CodexImportRoot, signal: AbortSignal, root = home.root, depth = 0): AsyncGenerator<string> {
   if (signal.aborted) return;
   if (depth === 3) { yield root; return; }
-  const entries = await readRolloutDirectory(root);
+  let entries: Awaited<ReturnType<typeof readRolloutDirectory>>;
+  try {
+    entries = await readRolloutDirectory(await checkedPath(home, root));
+  } catch (error) {
+    // A year or month folder can vanish mid-walk. Its days are gone with it, and the rest of the
+    // home still reads. Every other failure still fails this home closed.
+    if (!vanished(error)) throw error;
+    return;
+  }
   const pattern = depth === 0 ? /^\d{4}$/ : /^\d{2}$/;
   const names = entries.filter((entry) => entry.isDirectory() && pattern.test(entry.name)).map((entry) => entry.name);
-  for (const name of names.sort().reverse()) yield* rolloutFolders(path.join(root, name), signal, depth + 1);
+  for (const name of names.sort().reverse()) yield* rolloutFolders(home, signal, path.join(root, name), depth + 1);
 }

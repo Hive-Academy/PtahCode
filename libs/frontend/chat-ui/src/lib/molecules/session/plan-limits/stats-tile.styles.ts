@@ -30,7 +30,7 @@ export const ROW_PANEL =
 export const LANE_ROW_FILL = 'border-dashed bg-base-300/40';
 
 const CHIP_BASE =
-  'inline-flex items-center gap-1 rounded border px-1 py-px text-[10px] leading-tight text-base-content whitespace-normal text-left';
+  'inline-flex items-center gap-1 rounded border px-1 py-px text-xs leading-tight text-base-content whitespace-normal text-left';
 
 const CHIP_TONE: Readonly<Record<StatsChipTone, string>> = {
   error: 'border-error bg-error/15',
@@ -116,10 +116,10 @@ export const LANE_INFO_BUTTON =
 
 /** A short label that opens its full explanation: dotted underline, as the SESSION stats labels. */
 export const LANE_DETAIL_TOGGLE =
-  'inline-flex min-w-0 cursor-help items-center gap-1 text-[10.5px] text-base-content-muted underline decoration-dotted underline-offset-2 hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-base-content';
+  'inline-flex min-w-0 cursor-help items-center gap-1 text-xs text-base-content-muted underline decoration-dotted underline-offset-2 hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-base-content';
 
 /** The visible explanation line a lane toggle opens. */
-export const LANE_DETAIL_LINE = 'text-[10.5px] leading-snug text-base-content-muted';
+export const LANE_DETAIL_LINE = 'text-xs leading-snug text-base-content-muted';
 
 const BADGE_TONE: Readonly<Record<StatsChipTone, string>> = {
   error: 'badge-outline border-error bg-error/15',
@@ -169,7 +169,7 @@ const UNOFFICIAL_LABELS = [
  */
 export function sourceChipClass(text: string): string {
   const base =
-    'inline-block rounded border border-base-content/20 px-1 text-[10px] leading-tight text-base-content';
+    'inline-block rounded border border-base-content/20 px-1 text-xs leading-tight text-base-content';
   return UNOFFICIAL_LABELS.some((label) => text.endsWith(label))
     ? `${base} border-dashed italic`
     : base;

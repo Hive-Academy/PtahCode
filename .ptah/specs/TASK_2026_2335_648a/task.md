@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2335_648a
-status: in_review
+status: done
 type: REFACTORING
 title: Trim the first-request prompt of Ptah sessions
 depends_on: []
 created: "2026-11-28T11:13:24.192Z"
-updated: "2026-11-28T11:13:24.192Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Measure and trim system prompt, preset overlap, output style, listings and tools without quality loss"
 estimate: L
 labels:

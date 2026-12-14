@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2285_304a
-status: in_review
+status: done
 type: REFACTORING
 title: Review and polish the Settings pages UI
 depends_on: []
 created: "2026-11-20T15:30:57.145Z"
-updated: "2026-11-20T15:30:57.145Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Two-lane UI review of Settings (Providers/Lanes, Advanced, Claude tools), then fix overflow, alignment, icon use and layout structure."
 estimate: L
 labels:

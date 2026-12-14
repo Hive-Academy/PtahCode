@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2394_6a2a
-status: in_review
+status: done
 type: BUGFIX
 title: Stop false user-denial tool cancellations from halting agents
 description: >-
@@ -8,7 +8,7 @@ description: >-
   agent stops and waits. Find the host path that produces it and make the agent continue.
 depends_on: []
 created: 2026-12-03T17:39:32.000Z
-updated: 2026-12-03T17:39:32.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

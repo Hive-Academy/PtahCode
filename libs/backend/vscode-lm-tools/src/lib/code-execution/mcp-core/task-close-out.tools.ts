@@ -13,9 +13,8 @@ export const TaskCloseOutArgsSchema = z
     taskId,
     workspaceRoot: z.string().min(1),
     /**
-     * Evidence-only close-out when no live session link exists (worktree or
-     * session long gone): confirms via this branch's merged PR instead.
-     * Ignored when a live link already has its own branch.
+     * The live link branch is tried first. If it has no confirmed merged PR
+     * or no live link exists, this branch is a fallback except for in_progress tasks.
      */
     branch: z.string().trim().min(1).optional(),
     /** Optional cross-check against the resolved PR's own number. */

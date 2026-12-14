@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, realpathSync, rmdirSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
-import type { ClaudeAccountFilesystemIdentity } from '@ptah-extension/auth-providers-tokens';
+import { closeSync, constants, fstatSync, openSync, lstatSync, mkdirSync, realpathSync, rmdirSync, statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { providerRouteFingerprint, type ClaudeAccountFilesystemIdentity } from '@ptah-extension/auth-providers-tokens';
 import { PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY, type ProviderAccountResultCode } from '@ptah-extension/shared';
 
 /**
@@ -38,8 +37,8 @@ export function resolveProviderAccountRoute(directory: string): CanonicalProvide
       throw new ProviderAccountStoreError('unsupported-store');
     }
     const filesystemIdentity = Object.freeze({ volumeId: String(stat.dev), fileId: String(stat.ino) });
-    const fingerprint = createHash('sha256')
-      .update(JSON.stringify([filesystemIdentity.volumeId, filesystemIdentity.fileId, String(stat.birthtimeNs)])).digest('hex');
+    const fingerprint = providerRouteFingerprint({ volumeId: filesystemIdentity.volumeId,
+      fileId: filesystemIdentity.fileId, birthtimeNs: String(stat.birthtimeNs) });
     return Object.freeze({ requestedPath: directory, canonicalPath, filesystemIdentity, fingerprint });
   } catch (error: unknown) {
     if (error instanceof ProviderAccountStoreError) throw error;
@@ -61,11 +60,59 @@ export function revalidateProviderAccountRoute(route: CanonicalProviderAccountRo
   }
 }
 
+type DirectoryCommit<T> = (route: CanonicalProviderAccountRoute, validateOwned: () => void) =>
+  T extends PromiseLike<unknown> ? never : T;
+
+// Node has no mkdirat. On Linux, pin each parent with O_NOFOLLOW and
+// create its child relative to the open descriptor through procfs.
+export function withManagedAccountDirectory<T>(storageRoot: string, provider: string, profileId: string,
+  commit: DirectoryCommit<T>): T {
+  const descriptors: number[] = [];
+  const checks: (() => void)[] = [];
+  const pin = (directory: string, expected: string): string => {
+    const owned = lstatSync(directory, { bigint: true });
+    const verify = () => {
+      const current = lstatSync(expected, { bigint: true });
+      if (!owned.isDirectory() || owned.isSymbolicLink() || !current.isDirectory() || current.isSymbolicLink() ||
+        current.dev !== owned.dev || current.ino !== owned.ino || realpathSync.native(expected) !== expected) {
+        throw new ProviderAccountStoreError('unsupported-store');
+      }
+    };
+    verify();
+    checks.push(verify);
+    if (process.platform === 'win32') return expected;
+    const fd = openSync(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    descriptors.push(fd);
+    const pinned = fstatSync(fd, { bigint: true });
+    if (pinned.dev !== owned.dev || pinned.ino !== owned.ino) throw new ProviderAccountStoreError('unsupported-store');
+    return process.platform === 'linux' ? `/proc/self/fd/${fd}` : expected;
+  };
+  try {
+    let expected = realpathSync.native(storageRoot);
+    let parent = pin(expected, expected);
+    for (const segment of ['provider-accounts', provider]) {
+      const child = join(parent, segment);
+      try { mkdirSync(child, { mode: 0o700 }); }
+      catch (error) {
+        if (providerAccountErrorCode(error) !== 'EEXIST') throw error;
+      }
+      expected = join(expected, segment);
+      parent = pin(child, expected);
+    }
+    const leaf = join(expected, profileId);
+    const verifyParents = () => checks.forEach(check => check());
+    verifyParents();
+    return withNewProviderAccountDirectory(join(parent, profileId), commit, { leaf, verifyParents });
+  } finally {
+    for (const fd of descriptors.reverse()) closeSync(fd);
+  }
+}
+
 /** Creates only the final directory. Existing directories are never adopted.
  * The synchronous callback commits metadata; it must not return a Promise.
  */
 export function withNewProviderAccountDirectory<T>(directory: string,
-  commit: (route: CanonicalProviderAccountRoute, validateOwned: () => void) => T extends PromiseLike<unknown> ? never : T): T {
+  commit: DirectoryCommit<T>, managed?: { leaf: string; verifyParents(): void }): T {
   if (!isAbsolute(directory)) throw new ProviderAccountStoreError('unsupported-source');
   try { mkdirSync(directory, { mode: 0o700 }); }
   catch (error: unknown) {
@@ -76,12 +123,16 @@ export function withNewProviderAccountDirectory<T>(directory: string,
   }
   const owned = lstatSync(directory, { bigint: true });
   try {
-    const route = resolveProviderAccountRoute(directory);
+    managed?.verifyParents();
+    const route = resolveProviderAccountRoute(managed?.leaf ?? directory);
+    if (managed && route.canonicalPath !== managed.leaf) throw new ProviderAccountStoreError('route-changed');
     const validateOwned = (): void => {
       try {
+        managed?.verifyParents();
         const current = lstatSync(directory, { bigint: true });
         const canonical = statSync(realpathSync.native(directory), { bigint: true });
         if (!owned.isDirectory() || owned.isSymbolicLink() || !current.isDirectory() || current.isSymbolicLink() ||
+          route.filesystemIdentity.volumeId !== String(owned.dev) || route.filesystemIdentity.fileId !== String(owned.ino) ||
           current.dev !== owned.dev || current.ino !== owned.ino || current.birthtimeNs !== owned.birthtimeNs ||
           !canonical.isDirectory() || canonical.dev !== owned.dev || canonical.ino !== owned.ino) {
           throw new ProviderAccountStoreError('route-changed');

@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2355_5e2b
-status: in_review
+status: done
 type: BUGFIX
 title: 'Child-session start: rollback, shared links, queue visibility'
 depends_on: []
 created: '2026-11-29T14:05:00.000Z'
-updated: '2026-11-29T14:05:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Fix child-session start failures: rollback of locked partial worktrees,
   node_modules link create/remove with each worktree, serialized sibling

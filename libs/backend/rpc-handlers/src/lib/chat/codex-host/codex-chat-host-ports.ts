@@ -67,6 +67,12 @@ export interface CodexChatHostPortsDeps
     sessionId: SessionId,
   ): Promise<CodexThreadIdentity | undefined>;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
+  /** Return the reference already admitted for this open on hosts with separate admission. */
+  usageRefFor?(
+    input: Parameters<CodexChatAdapterPorts['profile']>[0],
+    sessionId?: SessionId,
+  ): string | undefined;
+  usageRefForHome?(home: string): Promise<string | undefined>;
   /** A billing read alone cannot authorize a native dispatch. */
   readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome' | 'admit'>;
   /**
@@ -647,20 +653,22 @@ export function createCodexChatHostPorts(
                   evidence?.catalogRequestedAt !== undefined;
               }
             : undefined;
-        return secrets.size > 0
-          ? {
-              profile,
-              resume,
-              secrets,
-              ...(awaitPtahCatalog && { awaitPtahCatalog }),
-              ...(releasePtahCredential && { releasePtahCredential }),
-            }
-          : {
-              profile,
-              resume,
-              ...(awaitPtahCatalog && { awaitPtahCatalog }),
-              ...(releasePtahCredential && { releasePtahCredential }),
-            };
+        let usageRef =
+          'usageRef' in execution && typeof execution.usageRef === 'string'
+            ? execution.usageRef
+            : deps.usageRefFor?.(input, sessionId);
+        if (usageRef === undefined && deps.usageRefForHome) {
+          // Fail the open: a turn written without its account would stay in the legacy scope.
+          usageRef = await deps.usageRefForHome(seed.home);
+        }
+        return {
+          profile,
+          resume,
+          ...(usageRef === undefined ? {} : { usageRef }),
+          ...(secrets.size > 0 && { secrets }),
+          ...(awaitPtahCatalog && { awaitPtahCatalog }),
+          ...(releasePtahCredential && { releasePtahCredential }),
+        };
       } catch (error) {
         try {
           releasePtahCredential?.();

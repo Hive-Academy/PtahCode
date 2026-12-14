@@ -122,6 +122,8 @@ import { sql as sql0091TaskSpecsExcluded } from './0091_task_specs_excluded';
 import { sql as sql0093TaskSpecsSupersededBy } from './0093_task_specs_superseded_by';
 import { run as run0094TaskEndRetiredReason } from './0094_task_end_retired_reason';
 import { sql as sql0095SessionOrganizationOrigin } from './0095_session_organization_origin';
+import { sql as sql0096CommandCenterOriginRepair } from './0096_command_center_origin_repair';
+import { sql as sql0097ProviderAccountCodex } from './0097_provider_account_codex';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -612,5 +614,15 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 95,
     name: '0095_session_organization_origin',
     sql: sql0095SessionOrganizationOrigin,
+  },
+  {
+    version: 96,
+    name: '0096_command_center_origin_repair',
+    sql: sql0096CommandCenterOriginRepair,
+  },
+  {
+    version: 97,
+    name: '0097_provider_account_codex',
+    sql: sql0097ProviderAccountCodex,
   },
 ];

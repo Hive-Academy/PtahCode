@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2309_5bea
-status: in_review
+status: done
 type: FEATURE
 title: Redesign session stats sidebar around session totals
 depends_on: []
 created: '2026-11-23T09:21:02.824Z'
-updated: '2026-11-23T14:50:37.795Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Stats sidebar: show whole-session totals (orchestrator, subagents, CLI lanes)
   at the top, remove duplicated main-agent numbers, reorganize the agents

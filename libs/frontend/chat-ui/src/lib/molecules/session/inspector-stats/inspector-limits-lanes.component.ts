@@ -32,11 +32,15 @@ export class InspectorLimitsLanesComponent {
   readonly sessionId = input<string | null>(null);
   protected readonly providers = computed((): readonly ProviderLaneLimitModel[] => {
     const vm = this.limits();
-    const session: ProviderLaneLimitModel[] = vm.planTiles.length ? [{
+    // The card is the session row's only body (TASK_2026_2460 C2): the view
+    // model builds one for every session, so a row without one has nothing
+    // left to render.
+    const sessionCard = vm.sessionProviderCard;
+    const session: ProviderLaneLimitModel[] = vm.planTiles.length && sessionCard ? [{
       id: 'session-provider', label: vm.sessionProviderLabel ?? 'Session', ownerState: 'single',
       windows: vm.planTiles, message: '', ownerDetails: [],
       accountId: vm.sessionProviderAccountId, source: vm.sessionProviderSource, indicator: vm.indicator,
-      ...(vm.sessionProviderCard && { card: vm.sessionProviderCard }),
+      card: sessionCard,
     }] : [];
     // A lane on the session's own account reads the same windows: its row
     // would repeat the session row ("Claude · Weekly" twice, M8). Rows are
@@ -47,7 +51,7 @@ export class InspectorLimitsLanesComponent {
       && provider.windows.every(tile => sessionTileIds.has(tile.id));
     return [...session, ...vm.providerLimits.filter(provider => !repeatsSession(provider)).map(provider => {
       const label = provider.id === 'provider:codex' ? 'Codex' : provider.label;
-      return { ...provider, label, ...(provider.card && { card: { ...provider.card, title: label } }) };
+      return { ...provider, label, card: { ...provider.card, title: label } };
     })];
   });
 }

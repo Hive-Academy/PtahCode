@@ -13,7 +13,9 @@ function fixture(): { raw: DatabaseSync; repository: SessionStatsRepository } {
       known_cost_micro_usd INTEGER, source TEXT, repository_backfill_attempted_at_ms INTEGER,
       provider_id TEXT, model_id TEXT, producer TEXT DEFAULT 'sdk', run_id TEXT,
       native_thread_id TEXT, coverage_start_ms INTEGER, coverage_end_ms INTEGER,
-       revision INTEGER DEFAULT 0, cost_authority TEXT DEFAULT 'unpriced');
+       revision INTEGER DEFAULT 0, cost_authority TEXT DEFAULT 'unpriced', event_key TEXT);
+    CREATE TABLE session_usage_turn_accounts (session_id TEXT NOT NULL, producer TEXT NOT NULL,
+      event_key TEXT NOT NULL, account_ref TEXT NOT NULL, PRIMARY KEY (session_id, producer, event_key));
     CREATE INDEX idx_session_usage_backfill_rowid ON session_usage_turns (repository_id);
     CREATE INDEX idx_session_usage_live_session ON session_usage_turns (session_id, native_thread_id);
     CREATE INDEX idx_session_usage_live_thread ON session_usage_turns (native_thread_id);
@@ -23,7 +25,8 @@ function fixture(): { raw: DatabaseSync; repository: SessionStatsRepository } {
     CREATE TABLE usage_import_status (source_id TEXT PRIMARY KEY, state TEXT NOT NULL,
       window_start_ms INTEGER, first_pass_started_at_ms INTEGER, caught_up_at_ms INTEGER,
       last_pass_at_ms INTEGER, last_error TEXT, malformed_records INTEGER NOT NULL DEFAULT 0,
-      skipped_records INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL);`);
+      skipped_records INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL,
+      cycle_incomplete INTEGER NOT NULL DEFAULT 0);`);
   const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
     exec: (sql) => raw.exec(sql),
     prepare: (sql) => {
@@ -85,7 +88,7 @@ describe('repository usage identity', () => {
         VALUES ('/repo/main', 1, 2)`).run();
       expect(await repository.getUsageImportStatuses()).toEqual([{ sourceId: 'grok-updates', state: 'caught-up',
         windowStartMs: 10, firstPassStartedAtMs: null, caughtUpAtMs: 20, lastPassAtMs: 20, lastError: null,
-        malformedRecords: 0, skippedRecords: 0, updatedAtMs: 21 }]);
+        cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: 21 }]);
       await expect(repository.getWorkspaceCoverage('/repo/main')).resolves.toBeNull();
     } finally { raw.close(); }
   });

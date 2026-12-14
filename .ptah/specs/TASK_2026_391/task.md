@@ -1,5 +1,5 @@
 ---
-status: backlog
+status: done
 type: BUGFIX
 title: >-
   Stop the curator from reading an unparseable final message as an empty extraction
@@ -12,7 +12,7 @@ labels:
   - P1
 relates_to:
   - TASK_2026_567_90d4
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 # TASK_2026_391

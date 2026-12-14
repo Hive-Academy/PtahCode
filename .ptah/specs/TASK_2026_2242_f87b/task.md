@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2242_f87b
-status: in_review
+status: done
 type: DEVOPS
 title: Run verify checks in worktrees without the Nx daemon
 depends_on: []
 created: "2026-11-16T20:25:05.366Z"
-updated: "2026-11-16T20:25:05.366Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "P2 of the performance program: scripts/verify.mjs sets NX_DAEMON=false for checks in a worktree, to stop one 170-270 MiB daemon per worktree."
 estimate: S
 relates_to:

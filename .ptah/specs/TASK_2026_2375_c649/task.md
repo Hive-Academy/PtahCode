@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2375_c649
-status: in_review
+status: done
 type: BUGFIX
 title: Fix provider settings bugs and CDK overlay glass styling
 depends_on: []
 created: "2026-12-01T14:27:00.900Z"
-updated: "2026-12-01T14:27:00.900Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Fix #1586, #1587, #1588 and the CDK sidebar full-width / glass modal styling regression"
 estimate: M
 labels:

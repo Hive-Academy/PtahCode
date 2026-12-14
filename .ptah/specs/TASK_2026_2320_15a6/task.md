@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2320_15a6
-status: in_review
+status: done
 type: RESEARCH
 title: Rerun the navigation benchmark on current main
 depends_on: []
 created: '2026-11-23T18:16:14.706Z'
-updated: '2026-11-23T19:57:42.462Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Live nav benchmark rerun after PR #1487 and #1491: 5 arms x 8 tasks, haiku and
   gpt-6-luna only, plus a Code Mode arm.

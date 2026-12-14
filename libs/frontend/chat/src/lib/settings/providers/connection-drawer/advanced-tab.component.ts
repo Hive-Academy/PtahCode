@@ -57,9 +57,9 @@ const PROBE_FAILURE_COPY: Readonly<Record<string, string>> = {
   'model-unavailable': 'The model used for the check is not available here.',
   cancelled: 'Check cancelled.',
   'no-stored-credential':
-    'No key is stored for this connection. Add one on the Credentials tab.',
+    'No key saved. Add one on the Credentials tab.',
   'stored-credential-mismatch':
-    'The stored key can only be checked against the saved address. Enter the key to check the new one.',
+    'The saved key can only be checked against the saved address. Enter the key to check the new one.',
   unclassified: 'The check failed. Retry.',
 };
 

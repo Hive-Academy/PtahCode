@@ -23,6 +23,7 @@ export { ChildTabCloseBlocker } from './lib/services/child-tab-close-blocker.ser
 export * from './lib/directives';
 export { ComposerAttachmentsService, type ComposerImage } from './lib/services/composer-attachments.service';
 export { AttachmentTrayComponent } from './lib/components/molecules/attachment-tray/attachment-tray.component';
+export { ComposerAttachMenuComponent } from './lib/components/molecules/composer-controls/composer-attach-menu.component';
 export { LaneComposerComponent } from './lib/components/molecules/lane-composer/lane-composer.component';
 
 export { UpdateDialogService } from './lib/update-dialog/update-dialog.service';

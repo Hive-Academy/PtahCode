@@ -1,0 +1,410 @@
+[
+  {
+    "image": "providers-lanes-dark-1200-before.jpg",
+    "width": 1200,
+    "tableScrollWidth": 764,
+    "tableClientWidth": 764,
+    "rowHeights": [
+      44,
+      56,
+      56,
+      56,
+      56,
+      56,
+      58,
+      61,
+      56
+    ]
+  },
+  {
+    "image": "providers-system-detail-dark-1200-before.jpg",
+    "width": 1200,
+    "tableScrollWidth": 764,
+    "tableClientWidth": 764,
+    "rowHeights": [
+      44,
+      56,
+      56,
+      56,
+      56,
+      56,
+      58,
+      61,
+      56
+    ]
+  },
+  {
+    "image": "providers-instance-detail-dark-1200-before.jpg",
+    "width": 1200,
+    "tableScrollWidth": 764,
+    "tableClientWidth": 764,
+    "rowHeights": [
+      44,
+      56,
+      56,
+      56,
+      56,
+      56,
+      58,
+      61,
+      56
+    ]
+  },
+  {
+    "image": "providers-defaults-dark-1200-before.jpg",
+    "width": 1200,
+    "tableScrollWidth": 764,
+    "tableClientWidth": 764,
+    "rowHeights": [
+      44,
+      56,
+      56,
+      56,
+      56,
+      56,
+      58,
+      61,
+      56
+    ]
+  },
+  {
+    "image": "providers-lanes-dark-800-before.jpg",
+    "width": 800,
+    "tableScrollWidth": 364,
+    "tableClientWidth": 364,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-system-detail-dark-800-before.jpg",
+    "width": 800,
+    "tableScrollWidth": 364,
+    "tableClientWidth": 364,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-instance-detail-dark-800-before.jpg",
+    "width": 800,
+    "tableScrollWidth": 364,
+    "tableClientWidth": 364,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-defaults-dark-800-before.jpg",
+    "width": 800,
+    "tableScrollWidth": 364,
+    "tableClientWidth": 364,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-lanes-dark-560-before.jpg",
+    "width": 560,
+    "tableScrollWidth": 372,
+    "tableClientWidth": 372,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-system-detail-dark-560-before.jpg",
+    "width": 560,
+    "tableScrollWidth": 372,
+    "tableClientWidth": 372,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-instance-detail-dark-560-before.jpg",
+    "width": 560,
+    "tableScrollWidth": 372,
+    "tableClientWidth": 372,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-defaults-dark-560-before.jpg",
+    "width": 560,
+    "tableScrollWidth": 372,
+    "tableClientWidth": 372,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-lanes-light-1200-before.jpg",
+    "width": 1200,
+    "tableScrollWidth": 764,
+    "tableClientWidth": 764,
+    "rowHeights": [
+      44,
+      56,
+      56,
+      56,
+      56,
+      56,
+      58,
+      61,
+      56
+    ]
+  },
+  {
+    "image": "providers-system-detail-light-1200-before.jpg",
+    "width": 1200,
+    "tableScrollWidth": 764,
+    "tableClientWidth": 764,
+    "rowHeights": [
+      44,
+      56,
+      56,
+      56,
+      56,
+      56,
+      58,
+      61,
+      56
+    ]
+  },
+  {
+    "image": "providers-instance-detail-light-1200-before.jpg",
+    "width": 1200,
+    "tableScrollWidth": 764,
+    "tableClientWidth": 764,
+    "rowHeights": [
+      44,
+      56,
+      56,
+      56,
+      56,
+      56,
+      58,
+      61,
+      56
+    ]
+  },
+  {
+    "image": "providers-defaults-light-1200-before.jpg",
+    "width": 1200,
+    "tableScrollWidth": 764,
+    "tableClientWidth": 764,
+    "rowHeights": [
+      44,
+      56,
+      56,
+      56,
+      56,
+      56,
+      58,
+      61,
+      56
+    ]
+  },
+  {
+    "image": "providers-lanes-light-800-before.jpg",
+    "width": 800,
+    "tableScrollWidth": 364,
+    "tableClientWidth": 364,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-system-detail-light-800-before.jpg",
+    "width": 800,
+    "tableScrollWidth": 364,
+    "tableClientWidth": 364,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-instance-detail-light-800-before.jpg",
+    "width": 800,
+    "tableScrollWidth": 364,
+    "tableClientWidth": 364,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-defaults-light-800-before.jpg",
+    "width": 800,
+    "tableScrollWidth": 364,
+    "tableClientWidth": 364,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-lanes-light-560-before.jpg",
+    "width": 560,
+    "tableScrollWidth": 372,
+    "tableClientWidth": 372,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-system-detail-light-560-before.jpg",
+    "width": 560,
+    "tableScrollWidth": 372,
+    "tableClientWidth": 372,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-instance-detail-light-560-before.jpg",
+    "width": 560,
+    "tableScrollWidth": 372,
+    "tableClientWidth": 372,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  },
+  {
+    "image": "providers-defaults-light-560-before.jpg",
+    "width": 560,
+    "tableScrollWidth": 372,
+    "tableClientWidth": 372,
+    "rowHeights": [
+      44,
+      72,
+      72,
+      72,
+      72,
+      72,
+      81,
+      85,
+      72
+    ]
+  }
+]

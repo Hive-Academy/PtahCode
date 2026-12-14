@@ -44,15 +44,35 @@ describe('connection usage', () => {
     expect(result.byProvider['codex-api'].map(user => user.id)).toEqual(['enhancement', 'codex-cli']);
   });
 
-  it.each([undefined, { homeAccount: 'unknown' }, { homeAccount: 'signedOut' },
-    { busy: true }, { reason: 'stale' }, { installed: false }] as const)(
-    'keeps attribution incomplete without a confirmed account (%j)', patch => {
+  it.each([undefined, { homeAccount: 'unknown' }, { reason: 'unknown' },
+    { busy: true }, { reason: 'stale' }, { installed: false },
+    { homeAccount: 'homeMissing', reason: 'home-missing', busy: true }] as const)(
+    'keeps attribution incomplete without a settled read (%j)', patch => {
       const result = connectionUsage({ ...loaded, codexHome: patch && { ...home, ...patch } });
       expect(result.complete).toBe(false);
       expect(result.byProvider['openai-codex']).toBeUndefined();
       expect(result.byProvider['codex-api']).toBeUndefined();
     },
   );
+
+  it.each([
+    ['homeMissing (S1: the Codex home directory does not exist)', { homeAccount: 'homeMissing', reason: 'home-missing' }],
+    ['signedOut (an existing home with nobody authenticated, S2)', { homeAccount: 'signedOut' }],
+  ] as const)(
+    'is complete when the Codex home settled on no owner: %s', (_label, patch) => {
+      const result = connectionUsage({ ...loaded, codexHome: { ...home, ...patch } });
+      expect(result.complete).toBe(true);
+      expect(result.byProvider['openai-codex']).toBeUndefined();
+      expect(result.byProvider['codex-api']).toBeUndefined();
+    },
+  );
+
+  it('is complete when no connection has ever carried a Codex home (S2: a confirmed, not a pending, answer)', () => {
+    const result = connectionUsage({ ...loaded, codexHome: null });
+    expect(result.complete).toBe(true);
+    expect(result.byProvider['openai-codex']).toBeUndefined();
+    expect(result.byProvider['codex-api']).toBeUndefined();
+  });
 
   it('attributes an inherited enhancement assignment to the main provider', () => {
     const result = connectionUsage({ ...loaded, enhancementProvider: '' });

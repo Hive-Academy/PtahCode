@@ -5,6 +5,8 @@ import type {
   ConnectionCheckRecord,
   EffectiveRouteProvider,
 } from '@ptah-extension/shared';
+import { PROVIDER_BRAND_SLUGS } from '@ptah-extension/ui';
+import { pairMarkProviderId } from './connection-pairs';
 
 /**
  * Pure derivations for the compact connection card (plan :627-636, design-spec state table): the
@@ -44,10 +46,10 @@ export type ResolvedConnectionState =
 export type ConnectionCardTone = 'neutral' | 'primary' | 'warning' | 'error';
 
 /**
- * Fixed copy for a connection whose stored key the host could not read (`ProvidersConnection.keyUnreadable`, M-6).
+ * Fixed copy for a connection whose saved key the host could not read (`ProvidersConnection.keyUnreadable`, M-6).
  * The card and the drawer show it with a Retry, never "no key" wording: the key's state is unknown.
  */
-export const KEY_UNREADABLE_TEXT = 'Could not read the stored key.';
+export const KEY_UNREADABLE_TEXT = 'Could not read the saved key.';
 
 /**
  * Only explicit positive probe evidence justifies Connected or Active. `unknown` → Not checked,
@@ -89,7 +91,7 @@ const CHECK_FAILED_OVERRIDES: ReadonlySet<ResolvedConnectionState> = new Set([
 /**
  * Batch 53.1 (B38-1): the connection's last recorded check (`route.providers[].lastCheck`) on the card, as the drawer
  * shows it. A failed record that is not older than the route's own probe wins over Active, Connected, Not checked and
- * Check unavailable: "Check failed" (D15: never verified after a failure). A more specific state (Needs API key,
+ * Check unavailable: "Check failed" (D15: never verified after a failure). A more specific state (Needs key,
  * Unreachable, Not installed, …) or a running check is kept. A later verified record replaces the failed one, so it
  * clears. An unreadable time on either side counts as "not older" for the check: a failure is never hidden.
  */
@@ -122,7 +124,7 @@ export function connectionStateLabel(
     case 'connected':
       return 'Connected';
     case 'needs-key':
-      return 'Needs API key';
+      return 'Needs key';
     case 'unauthenticated':
       return credentialRejected ? 'Credential rejected' : 'Sign-in required';
     case 'unreachable':
@@ -156,7 +158,7 @@ export function connectionStateCopy(
     case 'connected':
       return 'Connected and available to use.';
     case 'needs-key':
-      return `Add an API key to connect ${provider}.`;
+      return `Add a key to connect ${provider}.`;
     case 'unauthenticated':
       return 'Your credential is missing or expired; authenticate again.';
     case 'unreachable':
@@ -254,7 +256,7 @@ export type ConnectionCardAction =
  * - Active, Checking and Connected keep none: the whole card opens the drawer, and the main agent is changed in the
  *   Main Agent popover (its provider select offers only connections that can be used, parity #3);
  * - a checkable Not checked connection is checked first (RUX-7); a not-checkable one has nothing to repair;
- * - otherwise: Add API key, Replace key / Sign in, Retry, Check again, Set up.
+ * - otherwise: Add key, Replace key / Sign in, Retry, Check again, Set up.
  */
 export function primaryConnectionAction(
   state: ResolvedConnectionState,
@@ -321,17 +323,40 @@ export function authModalityLabel(modality: string | null): string | null {
     case 'apiKey':
       return 'API key';
     case 'cli':
-      return 'CLI subscription';
+      return 'CLI sign-in';
     case 'oauth':
     case 'oauth-proxy':
       return 'OAuth';
     case 'local':
     case 'local-native':
     case 'local-proxy':
-      return 'Local endpoint';
+      return 'Local server';
     default:
       return modality;
   }
+}
+
+export const PAIRED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
+  'claude-cli': 'CLI sign-in',
+  'antigravity-cli': 'CLI sign-in',
+  'openai-codex': 'ChatGPT sign-in',
+};
+
+export function pairedSignInMethod(id: string): string | null {
+  return Object.hasOwn(PAIRED_SIGN_IN_METHODS, id)
+    ? PAIRED_SIGN_IN_METHODS[id]
+    : null;
+}
+
+/** Resolves a vendored mark or lets the caller render initials. */
+export function connectionMarkProviderId(
+  id: string,
+  isCustom: boolean,
+): string | null {
+  if (isCustom) return null;
+
+  const markId = pairMarkProviderId(id) ?? id;
+  return Object.hasOwn(PROVIDER_BRAND_SLUGS, markId) ? markId : null;
 }
 
 /** Avatar surfaces (prototype `iconClass`); the initials stay text-base-content (deviation 6). */
@@ -411,15 +436,32 @@ export type NativeCardStateKind =
   | 'home-other-account'
   | 'host-unsupported';
 
+export type NativeKeyFact =
+  | 'saved'
+  | 'none'
+  | 'unreadable'
+  | 'unavailable'
+  | 'external'
+  | 'hidden';
+
+export interface NativeCredential {
+  readonly key: NativeKeyFact;
+  /** Masked hint supplied by the producer. */
+  readonly hint: string | null;
+  readonly payer: boolean;
+  readonly inactive: boolean;
+}
+
 export interface NativeCardState {
   readonly state: NativeCardStateKind;
   readonly statusText: string;
+  readonly statusStatesKeyAbsence: boolean;
   readonly tone: ConnectionCardTone;
   /** Dot class; `null` when `warningIcon` replaces the dot. */
   readonly dot: string | null;
   readonly warningIcon: boolean;
   readonly spine: boolean;
-  readonly credential: string;
+  readonly credential: NativeCredential;
   readonly lastCheck: string;
   readonly action: {
     readonly id: ConnectionCardAction;
@@ -440,6 +482,61 @@ export interface NativeCardState {
   readonly blockedMain: boolean;
 }
 
+const NO_KEY: NativeCredential = { key: 'none', hint: null, payer: false, inactive: false };
+const UNREADABLE_KEY: NativeCredential = { ...NO_KEY, key: 'unreadable' };
+const UNAVAILABLE_KEY: NativeCredential = { ...NO_KEY, key: 'unavailable' };
+const SAVED_KEY_UNREADABLE = 'Saved key unreadable';
+const KEY_STATUS_UNAVAILABLE = 'Key status unavailable';
+
+export function nativeCardProvenance(native: NativeCardState): string | null {
+  const { key, hint, payer } = native.credential;
+  switch (key) {
+    case 'saved':
+      if (!hint) return payer ? 'Pay-as-you-go' : null;
+      return payer ? `Key ${hint} · pay-as-you-go` : `Key ${hint}`;
+    case 'unavailable':
+      return KEY_STATUS_UNAVAILABLE;
+    case 'hidden':
+      return payer ? 'Pay-as-you-go' : null;
+    case 'external':
+      return 'Pay-as-you-go';
+    default:
+      return null;
+  }
+}
+
+export function nativeOverviewCredential(
+  native: NativeCardState,
+  nativeLineShown: boolean,
+): string | null {
+  const { key, hint } = native.credential;
+  switch (key) {
+    case 'saved':
+      return hint;
+    case 'none':
+      return nativeLineShown && native.statusStatesKeyAbsence ? null : 'No key saved';
+    case 'unreadable':
+      // The activating line can coexist with an unreadable key and only names the switch.
+      return nativeLineShown && native.state === 'key-unreadable' ? null : SAVED_KEY_UNREADABLE;
+    default:
+      return null;
+  }
+}
+
+export function nativeDrawerSubtitle(native: NativeCardState, tabId: string): string | null {
+  const { key, inactive } = native.credential;
+  switch (key) {
+    case 'saved':
+      return inactive ? null : 'Key saved on this machine';
+    case 'unreadable':
+      return tabId === 'overview' || tabId === 'credentials' ? null : SAVED_KEY_UNREADABLE;
+    case 'unavailable':
+      return KEY_STATUS_UNAVAILABLE;
+    default:
+      return null;
+  }
+}
+
 /** The states that flag a selected connection (G12: G1 and G7-G11). */
 const BLOCKING_STATES: ReadonlySet<NativeCardStateKind> = new Set([
   'needs-key',
@@ -454,6 +551,7 @@ const MUTED_DOT = 'bg-base-content-muted';
 
 interface NativeStateLook {
   readonly statusText: string;
+  readonly statesKeyAbsence?: boolean;
   readonly tone: ConnectionCardTone;
   readonly dot: string | null;
   readonly spine: boolean;
@@ -467,12 +565,13 @@ const NATIVE_STATE_LOOKS: Readonly<
   Record<GeminiStateKind, NativeStateLook>
 > = {
   'needs-key': {
-    statusText: 'Needs API key',
+    statusText: 'Needs key',
+    statesKeyAbsence: true,
     tone: 'warning',
     dot: 'bg-warning',
     spine: true,
     action: 'add-key',
-    pickerReason: 'Needs an API key',
+    pickerReason: 'Needs key',
   },
   'not-checked': {
     statusText: 'Not checked',
@@ -570,7 +669,7 @@ const NATIVE_ACTION_LABELS: Readonly<
 > = {
   'activate-key': 'Activate key',
   'save-key': 'Save key',
-  'add-key': 'Add API key',
+  'add-key': 'Add key',
   'replace-key': 'Replace key',
   'check-connection': 'Check connection',
   'check-again': 'Check again',
@@ -655,13 +754,12 @@ function geminiLastCheck(
 function geminiCredential(
   state: NativeCardStateKind,
   keyHint: string | null,
-): string {
-  if (state === 'needs-key') return 'API key · No key saved';
-  if (state === 'key-unreadable') return 'API key · Stored key unreadable';
-  if (state === 'check-unavailable') return 'API key · Status unavailable';
-  if (state === 'disabled') return 'API key · pay-as-you-go';
-  const key = keyHint ? `API key ${keyHint}` : 'API key';
-  return `${key} · ${state === 'credential-rejected' ? 'rejected' : 'pay-as-you-go'}`;
+): NativeCredential {
+  if (state === 'needs-key') return NO_KEY;
+  if (state === 'key-unreadable') return UNREADABLE_KEY;
+  if (state === 'check-unavailable') return UNAVAILABLE_KEY;
+  if (state === 'disabled') return { ...NO_KEY, key: 'hidden', payer: true };
+  return { key: 'saved', hint: keyHint, payer: state !== 'credential-rejected', inactive: false };
 }
 
 /** Design §6.1, rows G1-G13. */
@@ -679,7 +777,7 @@ function nativeCard(
   input: Pick<NativeApiCardInput, 'isDriver' | 'usedByCount'>,
   state: NativeCardStateKind,
   look: NativeStateLook,
-  credential: string,
+  credential: NativeCredential,
   lastCheck: string,
   blockedMain: boolean,
 ): NativeCardState {
@@ -689,6 +787,7 @@ function nativeCard(
     statusText: blockedMain
       ? `Main agent · Needs attention · ${look.statusText}`
       : look.statusText,
+    statusStatesKeyAbsence: look.statesKeyAbsence === true,
     tone: blockedMain ? 'warning' : look.tone,
     dot: blockedMain ? 'bg-warning' : look.dot,
     warningIcon: !blockedMain && look.dot === null,
@@ -736,19 +835,27 @@ const INACTIVE_KEY: NativeStateLook = {
   pickerReason: 'Activate the key first',
 };
 
+/**
+ * `homeAccount: 'homeMissing'` / `reason: 'home-missing'` (`CodexHomeAuthService.kind`/`reconcile`):
+ * the Codex home directory does not exist yet.
+ */
+function isCodexHomeMissing(home: CodexHomeSnapshot): boolean {
+  return home.homeAccount === 'homeMissing' || home.reason === 'home-missing';
+}
+
 /** §6.2. Only the current host observation can establish either API binding. */
 export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardState {
   const home = input.codexHome;
   const saved = input.keyStatus === 'saved';
   const hint = saved && /^•••• \S{4}$/u.test(input.keyHint ?? '') ? input.keyHint : null;
-  const key = hint ? `API key ${hint}` : 'API key';
+  const savedKey: NativeCredential = { key: 'saved', hint, payer: false, inactive: false };
   const stored = saved
-    ? `${key} · saved`
+    ? savedKey
     : input.keyStatus === 'unreadable'
-      ? 'API key · Stored key unreadable'
+      ? UNREADABLE_KEY
       : input.keyStatus === 'unavailable'
-        ? 'API key · Status unavailable'
-        : 'API key · No key saved';
+        ? UNAVAILABLE_KEY
+        : NO_KEY;
   const check = home && input.check?.revision === home.revision ? input.check : undefined;
   const record = check?.lastCheck;
   const last =
@@ -767,7 +874,7 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
   const row = (
     state: NativeCardStateKind,
     look: NativeStateLook,
-    credential: string,
+    credential: NativeCredential,
     time: string,
   ) =>
     nativeCard(
@@ -780,7 +887,7 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
     );
   const ready = (
     state: 'connected' | 'api-active-confirmed',
-    credential: string,
+    credential: NativeCredential,
     time: string,
   ) =>
     input.isDriver
@@ -794,7 +901,8 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
           time,
         );
 
-  if (!input.hostSupported) return row('host-unsupported', looks.disabled, '—', '—');
+  if (!input.hostSupported)
+    return row('host-unsupported', looks.disabled, { ...NO_KEY, key: 'hidden' }, '—');
   if (home?.busy)
     return row(
       'activating',
@@ -803,21 +911,21 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
         statusText: 'Switching home…',
         pickerReason: 'Switching home…',
       },
-      saved ? key : stored,
+      stored,
       '—',
     );
   if (input.keyStatus === 'unreadable' || home?.reason === 'slot')
     return row(
       'key-unreadable',
       looks['key-unreadable'],
-      'API key · Stored key unreadable',
+      UNREADABLE_KEY,
       previous,
     );
   if (input.keyStatus === 'unavailable')
     return row(
       'check-unavailable',
       looks['check-unavailable'],
-      'API key · Status unavailable',
+      UNAVAILABLE_KEY,
       '—',
     );
   if (home && !home.installed)
@@ -826,6 +934,19 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
       { ...looks['not-installed'], pickerReason: 'Install Codex' },
       stored,
       'Codex not found',
+    );
+  // A missing Codex home is a neutral first-run state. A saved key still needs a check,
+  // and the real usage count includes assignments that do not depend on the Codex home.
+  if (home && isCodexHomeMissing(home))
+    return nativeCard(
+      input,
+      saved ? 'not-checked' : 'needs-key',
+      saved
+        ? { ...looks['not-checked'], pickerReason: 'Check connection' }
+        : looks['needs-key'],
+      stored,
+      '—',
+      input.isDriver,
     );
   if (
     !home ||
@@ -840,8 +961,8 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
   const api = home.homeAccount === 'apiKey';
   const confirmed = api && !saved && home.activeAccountConfirmed;
   const activated = api && saved && home.ptahActivated;
-  const external = 'API key · Active in Codex, not saved in Ptah';
-  const paid = `${key} · pay-as-you-go`;
+  const external: NativeCredential = { ...NO_KEY, key: 'external', payer: true };
+  const paid: NativeCredential = { ...savedKey, payer: true };
   const command = input.command;
   if (home.reason === 'storage')
     return row(
@@ -854,7 +975,7 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
     return row(
       'credential-rejected',
       looks['credential-rejected'],
-      `${key} · rejected`,
+      savedKey,
       previous,
     );
   if (
@@ -869,7 +990,7 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
         statusText: 'Activation failed',
         pickerReason: 'Activation failed',
       },
-      `${key} · saved, not active`,
+      savedKey,
       'Failed: Codex could not switch to this key',
     );
   if (activated || confirmed) {
@@ -895,7 +1016,8 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
       'api-active-unsaved',
       {
         ...looks['needs-key'],
-        statusText: 'API key active, not saved in Ptah',
+        statusText: 'Key active, not saved in Ptah',
+        statesKeyAbsence: false,
         action: 'save-key',
         pickerReason: 'Save a key or confirm the active account',
       },
@@ -916,7 +1038,7 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
   return row(
     signedOut ? 'home-signed-out' : api ? 'home-other-account' : 'key-inactive',
     INACTIVE_KEY,
-    `${key} · not active`,
+    { ...savedKey, inactive: true },
     signedOut
       ? signedOutText
       : api

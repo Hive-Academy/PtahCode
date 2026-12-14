@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_1012_b1dc
-status: backlog
+status: done
 type: FEATURE
 title: "Card, panel surface, section header family: research, component, gallery, look sheet"
 depends_on: []
 created: "2026-11-12T18:31:23.553Z"
-updated: "2026-11-12T18:31:23.553Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Design system composite family 3: ptah-surface-card owner, panel recipe, section header; steps 1-3"
 estimate: L
 ---

@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import type { LimitRowVm, LimitsDensity } from '@ptah-extension/shared';
 import { PtahTooltipDirective } from '../button/tooltip.directive';
@@ -8,28 +9,34 @@ import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
 
 let nextRowId = 0;
 
+/** Column 3 with no percent to show (design-spec §6.2); U+2014. */
+const NO_VALUE_GLYPH = '—';
+
 function prefersReducedMotion(): boolean {
   return (
-    typeof matchMedia === 'function' &&
-    matchMedia('(prefers-reduced-motion: reduce)').matches
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
 }
 
 /**
- * One plan-limit window row (design-spec §5.1): a three-column grid of
- * label, bar and value, identical in every row so bars align. Line 2 holds
- * the reset text and badges; line 3 (comfortable only) the remaining share,
- * pace and an optional sparkline. Dense merges lines 2 and 3.
+ * One plan-limit window row (design-spec §5.1): a four-column grid of label,
+ * bar, percent and status, identical in every row so the columns of sibling
+ * cards line up. The row is ONE line.
  *
- * Lines 2 and 3 wrap at their " · " separators instead of truncating, so a
- * narrow card (the 3-column Analytics grid, the sidebar) keeps the absolute
- * reset time and the whole pace text; only column 2 grows, so bars stay
- * aligned across rows and pools.
+ * The status column carries the short reset ("resets in 3h"), or the "At
+ * limit" badge. Everything else the window knows — the amount, the share
+ * left, the pace, the projected limit and the exact reset instant — stays in
+ * `row.detail`, which the status control shows as a tooltip and reveals in
+ * the Details line below the row. The meter's accessible name keeps every
+ * one of those facts for a screen reader.
  */
 @Component({
   selector: 'ptah-plan-limit-row',
   standalone: true,
   imports: [
+    NgTemplateOutlet,
     PlanLimitBadgeComponent,
     PtahMeterComponent,
     PtahSparklineComponent,
@@ -38,32 +45,59 @@ function prefersReducedMotion(): boolean {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block min-w-0' },
   styles: `
+    /* Columns 1, 3 and 4 are FIXED widths, never \`auto\` (design-spec §5.2,
+       D10): an auto column lets one long value shift that row's bar relative
+       to the same row of a sibling card. Only column 2 grows. */
     .plan-limit-row {
       display: grid;
-      grid-template-columns: 6rem minmax(0, 1fr) minmax(3.5rem, auto);
+      grid-template-columns: 6rem minmax(0, 1fr) 3rem 5.25rem;
       column-gap: var(--ptah-gap-inline, 0.5rem);
-      row-gap: 0.25rem;
+      row-gap: var(--ptah-space-1, 0.25rem);
+      align-items: center;
+      min-height: 1.5rem;
+    }
+    /* The rail gives the bar every pixel the four columns do not need: the
+       status column holds "3h" or an icon-only badge, so it is 2.75rem. */
+    .plan-limit-row--dense {
+      grid-template-columns: 3.5rem minmax(0, 1fr) 2.5rem 2.75rem;
+      min-height: 1.25rem;
+    }
+    /* Four fixed columns need a card wide enough for them. In the 3-column
+       Analytics grid a card holds about 270 px of content, where the wide
+       set leaves the bar 10 px of track. The card is the inline-size
+       container, so the row takes the compact columns from the card's own
+       content width (its padding is outside that measure), and the word
+       "resets" drops with them; the span, the tooltip and the accessible
+       name all stay.
+
+       The rail is narrower than this breakpoint, so the dense rule is
+       excluded by name: both selectors weigh the same, and this one comes
+       later, which would otherwise hand the rail the wider card columns. */
+    @container (max-width: 20rem) {
+      .plan-limit-row:not(.plan-limit-row--dense) {
+        grid-template-columns: 4.5rem minmax(0, 1fr) 2.75rem 4rem;
+      }
+      .plan-limit-reset-word {
+        display: none;
+      }
+    }
+    .plan-limit-status {
+      min-width: 0;
+      display: flex;
+      justify-content: flex-end;
       align-items: center;
     }
-    .plan-limit-row--dense {
-      grid-template-columns: 4.75rem minmax(0, 1fr) minmax(2.75rem, auto);
-      column-gap: var(--ptah-gap-label, 0.375rem);
-    }
-    .plan-limit-line {
-      grid-column: 2 / -1;
+    .plan-limit-detail {
+      grid-column: 1 / -1;
       display: flex;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
       gap: 0.375rem;
       min-width: 0;
-      min-height: 1rem;
     }
-    .plan-limit-text {
+    .plan-limit-detail-text {
       min-width: 0;
       overflow-wrap: anywhere;
-    }
-    .plan-limit-part {
-      white-space: nowrap;
     }
   `,
   template: `
@@ -76,7 +110,7 @@ function prefersReducedMotion(): boolean {
       [attr.data-state]="r.state"
     >
       <span
-        class="truncate text-xs"
+        class="truncate text-xs font-normal"
         [class.text-base-content]="emphasis()"
         [class.text-base-content-muted]="!emphasis()"
         [attr.title]="r.label"
@@ -88,7 +122,7 @@ function prefersReducedMotion(): boolean {
         <ptah-meter
           class="block min-w-0"
           [class.opacity-60]="r.dimmed"
-          size="sm"
+          [size]="barSize()"
           [value]="r.percent"
           [max]="100"
           [label]="r.ariaLabel"
@@ -102,77 +136,70 @@ function prefersReducedMotion(): boolean {
         />
       } @else {
         <div
-          class="h-1.5 min-w-0 rounded-full bg-[var(--ptah-meter-track,var(--surface-border-strong))]"
+          class="h-2 min-w-0 rounded-full bg-[var(--ptah-meter-track,var(--surface-border-strong))]"
           role="img"
           [attr.aria-label]="r.ariaLabel"
           data-testid="plan-limit-empty-track"
         ></div>
       }
 
-      <span
-        class="whitespace-nowrap text-right text-xs font-semibold tabular-nums"
-        [class.text-base-content-muted]="r.percent === null"
-        aria-hidden="true"
-        data-testid="plan-limit-row-value"
-      >{{ r.valueText }}@if (dense() && paceGlyph()) {<span class="ml-0.5 font-normal text-base-content-muted">{{ paceGlyph() }}</span>}</span>
-
-      @if (dense()) {
-        @if (denseMeta() || r.badges.length > 0) {
-          <div class="plan-limit-line text-[11px] leading-4 text-base-content-muted">
-            @if (denseTitle()) {
-              <button
-                type="button"
-                class="plan-limit-text text-left tabular-nums focus-visible:outline focus-visible:outline-base-content"
-                [attr.aria-label]="r.label + ': ' + denseMeta()"
-                [attr.aria-expanded]="detailsOpen()"
-                [attr.aria-controls]="detailsOpen() ? detailsId : null"
-                [ptahTooltip]="denseTitle()"
-                (click)="toggleDetails()"
-                data-testid="plan-limit-reset"
-              >@for (part of denseParts(); track $index) {@if (!$first) {<span> · </span>}<span class="plan-limit-part">{{ part }}</span>}</button>
-            } @else {
-              <span class="plan-limit-text tabular-nums" aria-hidden="true" data-testid="plan-limit-reset">@for (part of denseParts(); track $index) {@if (!$first) {<span> · </span>}<span class="plan-limit-part">{{ part }}</span>}</span>
-            }
-            <span class="flex shrink-0 gap-1">
-              @for (badge of r.badges; track badge.id) {
-                <ptah-plan-limit-badge [badge]="badge" />
-              }
-            </span>
-          </div>
-        }
+      <!-- The percent is also the row's one disclosure trigger, in the same
+           column for every row. The status column beside it holds a badge on
+           an at-limit row, and a badge is focusable, so it cannot carry the
+           control; putting the control here keeps the detail one tap away
+           whatever the row's state. -->
+      @if (r.detail) {
+        <button
+          type="button"
+          class="w-full whitespace-nowrap text-right text-xs font-semibold tabular-nums focus-visible:outline focus-visible:outline-base-content"
+          [class.text-base-content-muted]="r.percent === null"
+          [attr.aria-label]="detailName()"
+          [attr.aria-expanded]="detailsOpen()"
+          [attr.aria-controls]="detailsOpen() ? detailsId : null"
+          [ptahTooltip]="r.detail"
+          (click)="toggleDetails()"
+          data-testid="plan-limit-row-value"
+        >{{ columnValue() }}</button>
       } @else {
-        <div class="plan-limit-line text-[11px] leading-4 text-base-content-muted">
-          @if (r.resetRelative || r.resetAbsolute) {
-            @if (r.resetTitle) {
-              <button
-                type="button"
-                class="plan-limit-text text-left tabular-nums focus-visible:outline focus-visible:outline-base-content"
-                [attr.aria-label]="resetName()"
-                [attr.aria-expanded]="detailsOpen()"
-                [attr.aria-controls]="detailsOpen() ? detailsId : null"
-                [ptahTooltip]="r.resetTitle"
-                (click)="toggleDetails()"
-                data-testid="plan-limit-reset"
-              >@for (part of resetParts(); track $index) {@if (!$first) {<span> · </span>}<span class="plan-limit-part">{{ part }}</span>}</button>
-            } @else {
-              <span class="plan-limit-text tabular-nums" aria-hidden="true" data-testid="plan-limit-reset">@for (part of resetParts(); track $index) {@if (!$first) {<span> · </span>}<span class="plan-limit-part">{{ part }}</span>}</span>
-            }
-          } @else {
-            <span class="plan-limit-text" aria-hidden="true">{{ resetFallback() }}</span>
+        <span
+          class="whitespace-nowrap text-right text-xs font-semibold tabular-nums"
+          [class.text-base-content-muted]="r.percent === null"
+          aria-hidden="true"
+          data-testid="plan-limit-row-value"
+        >{{ columnValue() }}</span>
+      }
+
+      <!-- The status text: "resets in 3h" on a card, "3h" at the rail. The
+           compact column set hides the word in CSS, so a narrow card reads
+           "3h" too. A row with no reset instant leaves the column empty and
+           states the reason in its detail. -->
+      <ng-template #statusText>
+        @if (r.resetSpan) {
+          @if (!dense()) {<span class="plan-limit-reset-word">resets in </span>}{{ r.resetSpan }}
+        }
+      </ng-template>
+
+      <span class="plan-limit-status">
+        @if (r.badges.length > 0) {
+          @for (badge of r.badges; track badge.id) {
+            <ptah-plan-limit-badge [badge]="badge" [compact]="dense()" />
           }
-          <span class="flex shrink-0 gap-1">
-            @for (badge of r.badges; track badge.id) {
-              <ptah-plan-limit-badge [badge]="badge" />
-            }
-          </span>
-        </div>
-        <div class="plan-limit-line plan-limit-line--pace text-[11px] leading-4 text-base-content-muted">
+        } @else {
           <span
-            class="plan-limit-text tabular-nums"
-            [class.text-warning]="paceWarn()"
+            class="truncate text-right text-xs font-normal leading-4 text-base-content-muted tabular-nums"
             aria-hidden="true"
-            data-testid="plan-limit-pace"
-          >@for (part of paceParts(); track $index) {@if (!$first) {<span> · </span>}<span class="plan-limit-part">{{ part }}</span>}</span>
+            data-testid="plan-limit-reset"
+          ><ng-container [ngTemplateOutlet]="statusText" /></span>
+        }
+      </span>
+
+      @if (detailsOpen() && r.detail) {
+        <p
+          [id]="detailsId"
+          class="plan-limit-detail text-xs font-normal leading-4 text-base-content-muted"
+          data-testid="plan-limit-reset-details"
+        >
+          <span class="plan-limit-detail-text tabular-nums">{{ r.detail }}</span>
           @if (r.history; as history) {
             <ptah-sparkline
               class="w-[4.5rem] shrink-0"
@@ -183,14 +210,7 @@ function prefersReducedMotion(): boolean {
               [label]="sparkLabel()"
             />
           }
-        </div>
-      }
-      @if (detailsOpen() && detailsText()) {
-        <p
-          [id]="detailsId"
-          class="plan-limit-line text-[11px] leading-4 text-base-content-muted"
-          data-testid="plan-limit-reset-details"
-        ><span class="plan-limit-text tabular-nums">{{ detailsText() }}</span></p>
+        </p>
       }
     </div>
   `,
@@ -204,19 +224,19 @@ export class PlanLimitRowComponent {
   protected readonly animate = !prefersReducedMotion();
   protected readonly detailsId = `ptah-plan-limit-reset-${++nextRowId}`;
   /**
-   * Reset details revealed by activating the reset control. The tooltip
-   * covers hover and keyboard focus; a tap (no hover) needs this disclosure.
+   * The row's detail, revealed by the status control. The tooltip covers
+   * hover and keyboard focus; a tap (no hover) needs this disclosure. The
+   * usage history, which no longer fits on a one-line row, shows here too.
    */
   protected readonly detailsOpen = signal(false);
-  /** The disclosed text: the absolute reset, plus the pace when dense. */
-  protected readonly detailsText = computed(() =>
-    this.dense() ? this.denseTitle() : (this.row().resetTitle ?? ''),
-  );
 
   protected toggleDetails(): void {
     this.detailsOpen.update((open) => !open);
   }
   protected readonly dense = computed(() => this.density() === 'dense');
+
+  /** 8 px comfortable, 6 px at the rail: the same bar, scaled down (§8). */
+  protected readonly barSize = computed(() => (this.dense() ? 'sm' : 'md'));
 
   protected readonly meterTone = computed<PtahMeterTone>(() => this.row().tone);
   protected readonly chartTone = computed<PtahChartTone>(() => this.row().tone);
@@ -227,58 +247,28 @@ export class PlanLimitRowComponent {
     return `${r.label} usage trend, latest ${latest === undefined ? 'unknown' : Math.round(latest)}%`;
   });
 
-  protected readonly paceGlyph = computed(() => {
-    const state = this.row().pace?.state;
-    return state === 'ahead' ? '▲' : state === 'under' ? '▼' : '';
-  });
-
-  /** Dense line parts: "38% left", "resets in 2h 14m". */
-  protected readonly denseParts = computed(() => {
+  /**
+   * Accessible name of the disclosure control: the figure it prints, then the
+   * window that figure belongs to. The printed text leads the name, so a
+   * voice-control user can name the control by what the row shows (SC 2.5.3)
+   * and a focused button announces its own value. The detail is not part of
+   * the name: `ptahTooltip` attaches it as the description of the control.
+   * A row with no percent prints a dash, which is not speech, so the name
+   * falls back to the row's own value text.
+   */
+  protected readonly detailName = computed(() => {
     const r = this.row();
-    const reset = r.resetRelative
-      ? r.resetRelative.charAt(0).toLowerCase() + r.resetRelative.slice(1)
-      : null;
-    return [r.remainingText, reset, r.updatedText].filter((part): part is string => !!part);
+    const spoken = r.percent === null ? r.valueText : this.columnValue();
+    return spoken === '' ? r.label : `${spoken}, ${r.label}`;
   });
 
-  /** Dense line: "38% left · resets in 2h 14m". */
-  protected readonly denseMeta = computed(() => this.denseParts().join(' · '));
-
-  /** Reset line parts: "Resets in 2h 14m", "Today 21:45"; each stays on one line. */
-  protected readonly resetParts = computed(() => {
+  /**
+   * Column 3 carries the percent, or `—` when there is none (§6.2). A row
+   * with no percent is normally folded into the pool's one muted line, so
+   * the glyph shows only where a surface renders such a row on its own.
+   */
+  protected readonly columnValue = computed(() => {
     const r = this.row();
-    return [r.resetRelative, r.resetAbsolute].filter((part): part is string => !!part);
-  });
-
-  /** Accessible name of the reset trigger: the row label and the visible reset text. */
-  protected readonly resetName = computed(() => {
-    const r = this.row();
-    const reset = [r.resetRelative, r.resetAbsolute].filter(Boolean).join(', ');
-    return `${r.label}: ${reset}`;
-  });
-
-  /** Dense tooltip: the absolute reset and the pace text. */
-  protected readonly denseTitle = computed(() => {
-    const r = this.row();
-    return [r.resetTitle, r.pace?.text].filter(Boolean).join(' · ');
-  });
-
-  /** Pace line parts; the line wraps between them, never cutting one. */
-  protected readonly paceParts = computed(() => {
-    const r = this.row();
-    return [r.remainingText, r.pace?.text, r.pace?.projectedLimitText, r.updatedText]
-      .filter((part): part is string => !!part);
-  });
-
-  /** Ahead of pace is warning text only when the window is also near its limit. */
-  protected readonly paceWarn = computed(
-    () => this.row().pace?.state === 'ahead' && this.row().state === 'near-limit',
-  );
-
-  protected readonly resetFallback = computed(() => {
-    const state = this.row().state;
-    if (state === 'disabled') return 'Not applied right now';
-    if (state === 'placeholder' || state === 'usage-unknown') return '';
-    return 'Reset time unknown';
+    return r.percent === null ? NO_VALUE_GLYPH : r.valueText;
   });
 }

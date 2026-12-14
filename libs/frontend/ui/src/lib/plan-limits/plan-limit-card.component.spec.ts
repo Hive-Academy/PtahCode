@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import {
   buildLimitPools,
+  buildLimitPrimary,
   type LimitPoolVm,
   type LimitRowVm,
   type PlanLimitWindow,
@@ -32,16 +33,34 @@ function pools(windows: PlanLimitWindow[], providerId = 'claude', density: 'comf
   return buildLimitPools({ providerId, windows, status: 'available', now: NOW, time: TIME, density, history });
 }
 
+let lastFixture: { detectChanges(): void } | null = null;
+
 function render<T>(type: new (...args: never[]) => T, inputs: Record<string, unknown>): HTMLElement {
   const fixture = TestBed.createComponent(type);
   for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
   fixture.detectChanges();
+  lastFixture = fixture;
   return fixture.nativeElement as HTMLElement;
 }
 
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 
+/** The row's disclosure control: the percent cell (design-spec §5.1). */
+const trigger = (el: HTMLElement) =>
+  el.querySelector<HTMLButtonElement>('button[data-testid="plan-limit-row-value"]');
+
+/**
+ * Open the row's disclosure and read the detail it prints. The detail is the
+ * control's description, not its name, so a test reads it from the disclosure.
+ */
+function openDetail(el: HTMLElement): string {
+  trigger(el)?.click();
+  lastFixture?.detectChanges();
+  return text(el.querySelector('[data-testid="plan-limit-reset-details"]'));
+}
+
 function cardVm(overrides: Partial<PlanLimitCardVm> = {}): PlanLimitCardVm {
+  const cardPools = pools([win({ key: 'five_hour', kind: 'five_hour' }), win({ key: 'weekly', kind: 'weekly' })]);
   return {
     id: 'card',
     providerId: 'claude',
@@ -49,16 +68,16 @@ function cardVm(overrides: Partial<PlanLimitCardVm> = {}): PlanLimitCardVm {
     accountLine: 'Max 20x · a6b0',
     accountChip: '#a6b0',
     selected: true,
+    primary: buildLimitPrimary(cardPools),
     status: { id: 'near-limit', text: 'Near limit', tone: 'warn', icon: 'triangle-alert', title: '95% used.' },
     sourceBadge: { id: 'official', text: 'Official', tone: 'ok', icon: 'shield-check', title: 'Documented API.' },
-    pools: pools([win({ key: 'five_hour', kind: 'five_hour' }), win({ key: 'weekly', kind: 'weekly' })]),
+    pools: cardPools,
     usageOnly: null,
     notice: null,
     updatedText: 'Updated 3m ago',
     updatedTitle: 'Provider API',
     details: [{ key: 'reset', term: 'Resets', value: 'Sat, Dec 5, 2026, 18:00 UTC (2026-12-05T18:00:00Z)' }],
     action: null,
-    wide: false,
     ...overrides,
   };
 }
@@ -91,52 +110,84 @@ describe('PlanLimitRowComponent', () => {
     const el = render(PlanLimitRowComponent, { row: row([disabled]) });
     expect(el.querySelector('[role="meter"]')).toBeNull();
     expect(el.querySelector('[data-testid="plan-limit-empty-track"]')).not.toBeNull();
-    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('Disabled');
+    // §6.2: column 3 is a fixed 3rem and shows only the glyph when there is
+    // no percent; the word moves to the row detail and is not lost.
+    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
+    expect(openDetail(el)).toContain('Not applied right now');
   });
 
-  it('shows relative and absolute reset in comfortable density', () => {
+  // §6.2: a window with no reading still says so, in the row detail.
+  it('keeps "No reading" in the detail when the percent column has only a glyph', () => {
+    const unread = { ...win({ key: 'weekly', kind: 'weekly' }), used: undefined } as PlanLimitWindow;
+    const el = render(PlanLimitRowComponent, { row: row([unread]) });
+    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
+    expect(openDetail(el)).toContain('No reading');
+  });
+
+  // Second pass: the row is ONE line. The status column carries a short
+  // reset; the pace, the share left and the exact instant are in the detail.
+  it('shows a short reset on one line and keeps the rest in the detail', () => {
     const el = render(PlanLimitRowComponent, { row: row([win({ key: 'five_hour', kind: 'five_hour' })]) });
-    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('Resets in 3h 0m · Today 18:00');
-    expect(text(el.querySelector('[data-testid="plan-limit-pace"]'))).toContain('68% left · On pace');
+    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('resets in 3h');
+    expect(el.querySelector('[data-testid="plan-limit-pace"]')).toBeNull();
+    const detail = openDetail(el);
+    expect(detail).toContain('68% left');
+    expect(detail).toContain('On pace');
+    expect(detail).toContain('Resets in 3h 0m');
   });
 
-  // Live fix V2: at a narrow card width the absolute reset and the pace text
-  // were cut ("limit in ~3h …"). The lines now wrap between whole parts.
-  it('keeps every reset and pace part, each unbroken, with no truncation', () => {
+  it('rounds the reset span down to one unit', () => {
     const w = win({ key: 'weekly', kind: 'weekly', used: { kind: 'percent', percent: 94 }, resetsAt: NOW + 4 * 24 * HOUR, lastResetAt: NOW - 2 * 24 * HOUR });
     const el = render(PlanLimitRowComponent, { row: row([w]) });
-    const reset = el.querySelector('[data-testid="plan-limit-reset"]');
-    const pace = el.querySelector('[data-testid="plan-limit-pace"]');
-    expect(text(reset)).toBe('Resets in 4d 0h · Wed 15:00');
-    expect([...(reset?.querySelectorAll('.plan-limit-part') ?? [])].map(text)).toEqual(['Resets in 4d 0h', 'Wed 15:00']);
-    const paceParts = [...(pace?.querySelectorAll('.plan-limit-part') ?? [])].map(text);
-    expect(paceParts[0]).toBe('6% left');
-    expect(paceParts.some((part) => part.startsWith('limit in'))).toBe(true);
-    for (const el2 of [reset, pace]) {
-      expect(el2?.classList).not.toContain('truncate');
-      expect(el2?.classList).toContain('plan-limit-text');
-    }
-    expect(el.querySelector('.plan-limit-abs')).toBeNull();
+    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('resets in 4d');
+    const detail = openDetail(el);
+    expect(detail).toContain('6% left');
+    expect(detail).toMatch(/limit in/);
   });
 
-  it('dense: relative only, no pace line, no sparkline, absolute in the tooltip text', () => {
+  it('dense: the span alone, no pace glyph, the sparkline only in the detail', () => {
     const w = win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 80 } });
     const el = render(PlanLimitRowComponent, { row: row([w], 'dense', new Map([['|five_hour', [1, 2, 3]]])), density: 'dense' });
-    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('20% left · resets in 3h 0m');
+    // §8: the rail runs the same rules, more compact. Its status column is
+    // 3.25rem, so it prints "3h" where the card prints "resets in 3h".
+    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('3h');
+    // The remaining share is dropped from the LINE, never from the record: a
+    // screen reader still hears it from the bar.
+    expect(el.querySelector('[role="meter"]')?.getAttribute('aria-valuetext')).toContain('20% left');
     expect(el.querySelector('[data-testid="plan-limit-pace"]')).toBeNull();
     expect(el.querySelector('ptah-sparkline')).toBeNull();
-    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('80%▲');
+    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('80%');
   });
 
-  // Review fix: the focusable reset trigger is never aria-hidden and has a name.
-  it.each(['comfortable', 'dense'] as const)('exposes a named, unhidden reset trigger (%s)', (density) => {
+  // Review fix: the focusable disclosure trigger is never aria-hidden and has
+  // a name. It is the percent cell, so every row has one, badge or not.
+  it.each(['comfortable', 'dense'] as const)('exposes a named, unhidden detail trigger (%s)', (density) => {
     const w = win({ key: 'five_hour', kind: 'five_hour' });
     const el = render(PlanLimitRowComponent, { row: row([w], density), density });
-    const trigger = el.querySelector('[data-testid="plan-limit-reset"]');
-    expect(trigger?.tagName).toBe('BUTTON');
-    expect(trigger?.getAttribute('aria-hidden')).toBeNull();
-    expect(trigger?.getAttribute('aria-label')).toMatch(/^5 hours: .*resets? in 3h 0m/i);
+    expect(trigger(el)?.tagName).toBe('BUTTON');
+    expect(trigger(el)?.getAttribute('aria-hidden')).toBeNull();
+    // Review fix: the name leads with the figure the cell prints, so a
+    // voice-control user can say it; the detail is the description instead.
+    expect(trigger(el)?.getAttribute('aria-label')).toBe('32%, 5 hours');
+    expect(openDetail(el)).toMatch(/resets? in 3h 0m/i);
     expect(el.querySelectorAll('[aria-hidden="true"][tabindex], [aria-hidden="true"] button')).toHaveLength(0);
+  });
+
+  // Review fix: an at-limit row shows a badge where the reset text goes, and
+  // a badge cannot hold a control, so the row would have lost its only
+  // disclosure. The percent cell keeps it.
+  it('keeps the detail reachable on an at-limit row', () => {
+    const w = win({ key: 'weekly', kind: 'weekly', used: { kind: 'amount', amount: 50, limit: 50, unit: 'USD' } });
+    const fixture = TestBed.createComponent(PlanLimitRowComponent);
+    fixture.componentRef.setInput('row', row([w]));
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-badge="at-limit"]')).not.toBeNull();
+    const button = trigger(el);
+    expect(button?.tagName).toBe('BUTTON');
+    button?.click();
+    fixture.detectChanges();
+    expect(text(el.querySelector('[data-testid="plan-limit-reset-details"]'))).toContain('$50 / $50');
   });
 
   // Review fix: a tap (no hover, no focus-visible) reveals the reset details.
@@ -147,28 +198,39 @@ describe('PlanLimitRowComponent', () => {
     fixture.componentRef.setInput('density', density);
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
-    const trigger = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-reset"]');
-    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    const control = trigger(el);
+    expect(control?.getAttribute('aria-expanded')).toBe('false');
     expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
 
-    trigger?.click();
+    control?.click();
     fixture.detectChanges();
     const details = el.querySelector('[data-testid="plan-limit-reset-details"]');
-    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
-    expect(details?.id).toBe(trigger?.getAttribute('aria-controls'));
+    expect(control?.getAttribute('aria-expanded')).toBe('true');
+    expect(details?.id).toBe(control?.getAttribute('aria-controls'));
     expect(text(details)).toContain('(2026-12-05T18:00:00Z)');
 
-    trigger?.click();
+    control?.click();
     fixture.detectChanges();
-    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(control?.getAttribute('aria-expanded')).toBe('false');
     expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
   });
 
-  it('renders a sparkline only with three or more history points', () => {
+  // A one-line row has no slot for a chart, so the history shows in the
+  // Details disclosure, where it has room. It is still only drawn with three
+  // or more points.
+  it('renders a sparkline in the details only with three or more history points', () => {
     const w = win({ key: 'weekly', kind: 'weekly' });
-    const two = render(PlanLimitRowComponent, { row: row([w], 'comfortable', new Map([['|weekly', [1, 2]]])) });
-    expect(two.querySelector('ptah-sparkline')).toBeNull();
-    const three = render(PlanLimitRowComponent, { row: row([w], 'comfortable', new Map([['|weekly', [1, 2, 3]]])) });
+    const open = (history: Map<string, number[]>): HTMLElement => {
+      const fixture = TestBed.createComponent(PlanLimitRowComponent);
+      fixture.componentRef.setInput('row', row([w], 'comfortable', history));
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      trigger(el)?.click();
+      fixture.detectChanges();
+      return el;
+    };
+    expect(open(new Map([['|weekly', [1, 2]]])).querySelector('ptah-sparkline')).toBeNull();
+    const three = open(new Map([['|weekly', [1, 2, 3]]]));
     expect(three.querySelector('ptah-sparkline svg')?.getAttribute('aria-label')).toContain('Weekly usage trend, latest 3%');
   });
 });
@@ -183,21 +245,40 @@ describe('PlanLimitPoolComponent', () => {
       density: 'comfortable',
       activePoolKey: 'antigravity/claude-gpt',
     });
-    const el = render(PlanLimitPoolComponent, { pool: claude });
+    const fixture = TestBed.createComponent(PlanLimitPoolComponent);
+    fixture.componentRef.setInput('pool', claude);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
     const heading = el.querySelector('[role="heading"]');
     expect(heading?.getAttribute('aria-level')).toBe('4');
     expect(text(heading)).toBe('Claude and GPT models');
-    expect(el.querySelectorAll('[data-testid="plan-limit-empty-track"]')).toHaveLength(2);
+    // Second pass: the two unread windows are one muted line, not two rows of
+    // empty track, dash and sentence. The line names them for a reader.
+    expect(el.querySelectorAll('[data-testid="plan-limit-empty-track"]')).toHaveLength(0);
+    const folded = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-unreadable"]');
+    expect(text(folded)).toBe('2 windows with no reading');
+    expect(folded?.getAttribute('aria-label')).toContain('5 hours: No reading | Weekly: No reading');
+    // Review fix: a tap, with no hover and no keyboard, reveals the names.
+    expect(el.querySelector('[data-testid="plan-limit-unreadable-names"]')).toBeNull();
+    folded?.click();
+    fixture.detectChanges();
+    const names = el.querySelector('[data-testid="plan-limit-unreadable-names"]');
+    expect(text(names)).toBe('5 hours: No reading | Weekly: No reading');
+    expect(names?.id).toBe(folded?.getAttribute('aria-controls'));
     expect(el.querySelector('[data-badge="in-use"]')).not.toBeNull();
     expect(el.querySelector('[data-badge="usage-unknown"]')).not.toBeNull();
   });
 });
 
 describe('PlanLimitCardComponent', () => {
-  it('shows Selected and worst-state badges, footer source, updated text and Details', () => {
+  // §1.1: the header keeps `Selected`; the worst-state badge sits in Zone 2
+  // beside the number it describes, in every density.
+  it('shows Selected in the header, worst-state beside the metric, footer source, updated text and Details', () => {
     const el = render(PlanLimitCardComponent, { vm: cardVm() });
     const badges = Array.from(el.querySelectorAll('[data-testid="plan-limit-header-badges"] [data-badge]')).map((b) => b.getAttribute('data-badge'));
-    expect(badges).toEqual(['selected', 'near-limit']);
+    expect(badges).toEqual(['selected']);
+    const metric = el.querySelector('[data-testid="plan-limit-primary"]');
+    expect(metric?.querySelector('[data-testid="plan-limit-status"] [data-badge]')?.getAttribute('data-badge')).toBe('near-limit');
     expect(text(el.querySelector('[data-testid="plan-limit-source"]'))).toBe('Official');
     expect(text(el.querySelector('[data-testid="plan-limit-updated"]'))).toBe('Updated 3m ago');
     const details = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-details"]');
@@ -263,10 +344,20 @@ describe('PlanLimitCardComponent', () => {
           spendNote: null,
         }),
       });
-      const table = el.querySelector('[data-testid="plan-limit-spend"]');
-      expect(Array.from(table?.querySelectorAll('tbody th[scope="row"]') ?? []).map(text)).toEqual(['Today', '7 days', '30 days']);
-      expect(Array.from(table?.querySelectorAll('thead th') ?? []).map(text)).toEqual(['Period', 'Cost', 'Input', 'Output', 'Cache read', 'Cache write']);
-      expect(Array.from(table?.querySelector('[data-period="today"]')?.children ?? []).map(text)).toEqual(['Today', '$1.23', '12K', '3.4K', '250K', '8.1K']);
+      // §1.3: the 6-column table is one row per period now. Same figures,
+      // each spelled with its word instead of a column header.
+      const spend = el.querySelector('[data-testid="plan-limit-spend"]');
+      expect(spend?.querySelector('table')).toBeNull();
+      expect(spend?.getAttribute('aria-label')).toContain('API-key spend by period');
+      expect(Array.from(spend?.querySelectorAll('dt') ?? []).map(text)).toEqual(['Today', '7 days', '30 days']);
+      const today = spend?.querySelector('[data-period="today"]');
+      expect(text(today)).toContain('$1.23');
+      for (const figure of ['12K', '3.4K', '250K', '8.1K']) {
+        expect(text(today)).toContain(figure);
+      }
+      for (const word of ['In', 'Out', 'Cache read', 'Cache write']) {
+        expect(text(today)).toContain(word);
+      }
       expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toContain('API key · pay-as-you-go');
       expect(el.querySelector('[data-testid="plan-limit-spend-note"]')).toBeNull();
       expect(el.querySelector('[role="meter"]')).toBeNull();
@@ -308,13 +399,23 @@ describe('PlanLimitCardComponent', () => {
     });
   });
 
-  it('dense: no footer, no Details button, info tooltip trigger and account chip', () => {
+  // §8, D13: dense has the same four zones. Its footer carries the source and
+  // the observation age; the Details popover is replaced by an info tooltip.
+  it('dense: a real footer with source and age, info tooltip instead of Details, account chip', () => {
     const el = render(PlanLimitCardComponent, { vm: cardVm(), density: 'dense' });
-    expect(el.querySelector('footer')).toBeNull();
+    const footer = el.querySelector('footer');
+    expect(footer).not.toBeNull();
+    expect(text(footer?.querySelector('[data-testid="plan-limit-source"]'))).toBe('Official');
+    expect(text(footer?.querySelector('[data-testid="plan-limit-updated"]'))).toBe('Updated 3m ago');
     expect(el.querySelector('[data-testid="plan-limit-details"]')).toBeNull();
-    expect(el.querySelector('[data-testid="plan-limit-info"]')?.getAttribute('tabindex')).toBe('0');
+    const info = footer?.querySelector('[data-testid="plan-limit-info"]');
+    expect(info?.getAttribute('tabindex')).toBe('0');
+    // The tooltip leads with the headline reading, which dense has no room to repeat.
+    expect(info?.getAttribute('aria-label')).toContain('used');
     expect(text(el)).toContain('#a6b0');
     expect(el.querySelector('[data-badge="selected"]')).toBeNull();
+    // The worst-state badge is in Zone 2 in dense too, not the header.
+    expect(el.querySelector('[data-testid="plan-limit-primary"] [data-testid="plan-limit-status"]')).not.toBeNull();
   });
 
   it('emits the action', () => {

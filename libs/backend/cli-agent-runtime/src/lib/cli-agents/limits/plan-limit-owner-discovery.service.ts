@@ -31,11 +31,13 @@
  *    certified route for such a session, so its card lists the proved owner
  *    with ledger evidence and "no open session" when no earlier source
  *    listed it. A failed proof stays unresolved for that session.
- * 5. **Lane owners from detection**: installed `codex`, and enabled Ptah CLI
- *    agents on Ollama Cloud (Glm included), each read with its own key. A
+ * 5. **Lane owners from detection**: installed `codex` and its API history.
+ * 6. **Configured Ollama Cloud**: the provider key or a cloud decision.
+ *    A decision without a key is listed as unsupported without a read.
+ * 7. **Enabled Ptah CLI agents** on Ollama Cloud (Glm included). A
  *    missing key is still listed and reads `unsupported-config`; a
  *    placeholder reads `unsupported-auth`; neither reaches the network.
- * 6. **Ledger-only owners**: the view's `ownerKeys` (runs that recorded an
+ * 8. **Ledger-only owners**: the view's `ownerKeys` (runs that recorded an
  *    owner), then owners with active evidence. Each is listed only when no
  *    live source above named it, from ledger evidence alone, with no read —
  *    so an old account is never read as, or shown as, the current one. The
@@ -119,6 +121,7 @@ import {
 /** Which source named an owner. */
 export type PlanOwnerOrigin =
   | 'selected-provider'
+  | 'configured-provider'
   | 'cli-store'
   | 'named-account'
   | 'session'
@@ -192,6 +195,9 @@ export interface DiscoveryDetection {
 export interface DiscoveryPtahCliAgents {
   listAgents(): Promise<PtahCliSummary[]>;
 }
+interface DiscoveryDecisionModel {
+  getSelection(): { readonly kind: string };
+}
 /** The session record fields discovery checks; no directory, no secret. */
 export interface DiscoverySessionRecord {
   readonly accountBinding?: PlanOwnerSourceBinding;
@@ -253,6 +259,10 @@ export class PlanLimitOwnerDiscoveryService {
     /** The default Codex home's sign-in kind; absent: no plan read. */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH, { isOptional: true })
     private readonly codexAuth?: Pick<ICodexAuthService, 'getBillingMode'>,
+    @inject(CLI_AGENT_RUNTIME_TOKENS.LANE_ROUTING_DECISION_MODEL_CONFIG, {
+      isOptional: true,
+    })
+    private readonly decisionModel?: DiscoveryDecisionModel,
   ) {}
 
   /** The owners to show, deduplicated by owner key. Never rejects. */
@@ -294,6 +304,20 @@ export class PlanLimitOwnerDiscoveryService {
       LIMIT_LOOKUP_DEADLINE_MS,
       deadlineAt,
     );
+    // Both sources must see the same provider key, even during rotation.
+    // Start the shared lookup only inside a source's deadline.
+    let cloudOwner: Promise<QuotaOwnerRef> | undefined;
+    const getCloudOwner = () => {
+      cloudOwner ??= this.owners.ownerForProviderKey('ollama-cloud');
+      return cloudOwner;
+    };
+    const configuredProvider = this.fromSource(
+      'configured-provider',
+      async () => [this.ollamaCloudEntry(await getCloudOwner(), 'configured-provider')],
+      undefined,
+      LIMIT_LOOKUP_DEADLINE_MS,
+      deadlineAt,
+    );
     const sources: Array<
       Promise<ReadonlyArray<DiscoveredPlanOwner | undefined> | undefined>
     > = [
@@ -304,6 +328,7 @@ export class PlanLimitOwnerDiscoveryService {
             request.selectedProviderId,
             sessionIds,
             cachedCodexHomeOwner,
+            getCloudOwner,
           ),
         ],
         () => (this.retainNextCodexHomeOwner = true),
@@ -345,6 +370,7 @@ export class PlanLimitOwnerDiscoveryService {
           deadlineAt,
         ),
       ),
+      configuredProvider,
       this.fromSource(
         'ptah-cli',
         () => this.ptahCliLanes(),
@@ -422,6 +448,7 @@ export class PlanLimitOwnerDiscoveryService {
     return Object.assign(visible, {
       discoveryIncomplete:
         spendIncomplete || (await detected) === undefined ||
+        (await configuredProvider) === undefined ||
         (this.usageProfiles !== undefined && (await named) === undefined),
     });
   }
@@ -459,6 +486,7 @@ export class PlanLimitOwnerDiscoveryService {
     selectedProviderId: string | undefined,
     sessionIds: readonly string[],
     cachedCodexHomeOwner?: QuotaOwnerRef,
+    getCloudOwner = () => this.owners.ownerForProviderKey('ollama-cloud'),
   ): Promise<DiscoveredPlanOwner | undefined> {
     const { config, providers } = this.routeInput(selectedProviderId);
     const driver = resolveEffectiveAuthRoute(
@@ -507,6 +535,9 @@ export class PlanLimitOwnerDiscoveryService {
     if (driver === 'codex-api') return this.codexApiEntry(origin);
     if (driver === 'openai-codex') {
       return this.codexHomeEntry(origin, cachedCodexHomeOwner);
+    }
+    if (driver === 'ollama-cloud') {
+      return this.ollamaCloudEntry(await getCloudOwner(), origin);
     }
     if (STORED_KEY_PROVIDERS.has(driver)) {
       return this.entryFor(
@@ -796,6 +827,21 @@ export class PlanLimitOwnerDiscoveryService {
         }
       });
     return read;
+  }
+
+  /** A stored cloud key or cloud decision is independent of local CLI detection. */
+  private ollamaCloudEntry(
+    owner: QuotaOwnerRef,
+    origin: 'configured-provider' | 'selected-provider',
+  ): DiscoveredPlanOwner | undefined {
+    // Never fix the status here. `PlanUsageService` classifies the slot
+    // before any network call, and only it tells an empty slot
+    // (`unsupported-config`) from a recognized sign-in placeholder
+    // (`unsupported-auth`).
+    const configured = owner.identityKind === 'credential'
+      || origin === 'selected-provider'
+      || this.decisionModel?.getSelection().kind === 'ollama-cloud';
+    return configured ? this.entryFor(owner, origin) : undefined;
   }
 
   /**

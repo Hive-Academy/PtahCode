@@ -1,10 +1,12 @@
 import 'reflect-metadata';
-import { realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { AUTH_PROVIDERS_TOKENS, CodexUsageRefResolver } from '@ptah-extension/auth-providers';
 import { SessionId } from '@ptah-extension/shared';
 import { createElectronCodexHistoryPort, createElectronCodexHomeAuth } from './codex-runtime-composition';
+import { electronCodexUsageRoots, registerElectronCodexLaunchedHomes } from './codex-usage-roots';
 import { container } from 'tsyringe';
 import { CLI_AGENT_RUNTIME_TOKENS, type CodexAdapterFactory, type CodexLaneProfileResolver, type CodexLaneRuntimeProvider } from '@ptah-extension/cli-agent-runtime';
 import {
@@ -154,7 +156,21 @@ describe('Electron Codex lanes', () => {
         runtime: CodexLaneRuntimeProvider;
       };
       const options = { workingDirectory: home, task: 'fixture' };
+      const routeFingerprint = 'b'.repeat(64);
+      const profileId = type === 'apiKey' ? 'profile-1' : null;
+      const usageRef = profileId ?? `ambient:${routeFingerprint}`;
+      const resolve = jest.fn().mockResolvedValue(usageRef);
+      // Discovery lists nothing: the lane's selected home still resolves through the one path.
+      scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, {
+        identifyHome: (candidate: string) => candidate !== home ? { kind: 'degraded' } : profileId
+          ? { kind: 'named', profileId, canonicalPath: home, routeFingerprint }
+          : { kind: 'ambient', canonicalPath: home, routeFingerprint },
+        distinctUsageRoots: () => ({ roots: [], coverage: 'complete' }),
+      });
+      scope.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
       const { lane } = await profiles.resolve(options, 'first-turn');
+      await expect(profiles.usageRefForHome?.(lane.identity.normalizedHome)).resolves.toBe(usageRef);
+      expect(resolve).toHaveBeenCalledWith({ routeFingerprint, profileId, legacyEligible: profileId === null });
       expect(lane.identity).toMatchObject({ normalizedHome: home, providerId });
       expect(probe).toHaveBeenCalledWith(home, expect.objectContaining({ refresh: true }));
 
@@ -190,6 +206,94 @@ describe('Electron Codex lanes', () => {
       jest.restoreAllMocks();
       await scope.dispose();
     }
+  });
+
+  describe('usage admission of the selected home', () => {
+    let base: string;
+    beforeEach(() => {
+      base = realpathSync(mkdtempSync(join(tmpdir(), 'codex-lane-usage-')));
+    });
+    afterEach(() => {
+      rmSync(base, { recursive: true, force: true });
+    });
+
+    function laneScope(env: Record<string, string>, status: 'signed-in' | 'signed-out') {
+      const scope = container.createChildContainer();
+      const probe = jest.fn().mockResolvedValue(
+        status === 'signed-in' ? { status, account: { type: 'chatgpt' } } : { status },
+      );
+      const routeFingerprint = 'c'.repeat(64);
+      const resolve = jest.fn(async ({ routeFingerprint: route }: { routeFingerprint: string }) => `ambient:${route}`);
+      // Discovery lists no roots, as when the OS default home is missing but the lane selects
+      // a valid signed-in home through USERPROFILE.
+      const identifyHome = jest.fn((candidate: string) => {
+        try {
+          return { kind: 'ambient', canonicalPath: realpathSync(candidate), routeFingerprint };
+        } catch {
+          return { kind: 'degraded' };
+        }
+      });
+      scope.registerInstance(CODEX_RUNTIME_TOKENS.SelectionSnapshot, snapshot('0.166.0'));
+      scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {});
+      scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+        getConfiguration: (_section: string, _key: string, fallback: unknown) => fallback,
+      });
+      scope.register(CodexAccountProbe, { useValue: { probe } as unknown as CodexAccountProbe });
+      scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, {
+        identifyHome,
+        distinctUsageRoots: () => ({ roots: [], coverage: 'complete' }),
+      });
+      scope.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
+      registerElectronCodexLaunchedHomes(scope);
+      registerElectronCodexLaneFactory(scope, logger, {
+        env, platform: { platform: 'linux', arch: 'x64' },
+        isPackaged: true, resourcesPath: '/fixture', appPath: '/fixture',
+      });
+      const { profiles } = scope.resolve<CodexAdapterFactory>(
+        CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY,
+      ).create() as unknown as { profiles: CodexLaneProfileResolver };
+      return { scope, profiles, probe, resolve, routeFingerprint };
+    }
+
+    it('launches a signed-in default lane whose home discovery did not list, and lists it for import', async () => {
+      const userHome = join(base, 'user-profile');
+      const codexHome = join(userHome, '.codex');
+      mkdirSync(join(codexHome, 'sessions'), { recursive: true });
+      const { scope, profiles, resolve, routeFingerprint } = laneScope({ HOME: '', USERPROFILE: userHome }, 'signed-in');
+      try {
+        const { lane } = await profiles.resolve({ workingDirectory: base, task: 'fixture' }, 'first-turn');
+        expect(lane.identity).toMatchObject({ normalizedHome: codexHome, providerId: 'openai-codex' });
+        await expect(profiles.usageRefForHome?.(lane.identity.normalizedHome))
+          .resolves.toBe(`ambient:${routeFingerprint}`);
+        expect(resolve).toHaveBeenCalledWith({ routeFingerprint, profileId: null, legacyEligible: true });
+        // Discoverability: live turns and imports of this home share one scope.
+        await expect(electronCodexUsageRoots(scope)).resolves.toEqual({
+          coverage: 'complete',
+          roots: [{
+            root: join(codexHome, 'sessions'), accountRef: `ambient:${routeFingerprint}`, routeFingerprint, homePath: codexHome,
+          }],
+        });
+      } finally {
+        await scope.dispose();
+      }
+    });
+
+    it('refuses a pre-login lane at the account probe, and its missing home gets no reference', async () => {
+      const missing = join(base, 'not-created');
+      const { scope, profiles, probe, resolve } = laneScope({ CODEX_HOME: missing }, 'signed-out');
+      try {
+        // canonical() tolerates the missing home, so the probe runs and refuses the launch first.
+        await expect(profiles.resolve({ workingDirectory: base, task: 'fixture' }, 'first-turn'))
+          .rejects.toThrow(/^Codex lane account unavailable\.$/);
+        expect(probe).toHaveBeenCalledWith(missing, expect.anything());
+        // Even if asked directly, a home that does not exist is degraded and fails closed.
+        await expect(profiles.usageRefForHome?.(missing)).rejects.toMatchObject({ code: 'unavailable-storage' });
+        expect(resolve).not.toHaveBeenCalled();
+        await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+      } finally {
+        await scope.dispose();
+      }
+    });
   });
 
   it('admits only the requested chat connection before forwarding the original profile', async () => {

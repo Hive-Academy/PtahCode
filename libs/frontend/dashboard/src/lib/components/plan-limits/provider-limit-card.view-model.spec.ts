@@ -82,7 +82,10 @@ describe('provider-limit-card.view-model', () => {
       ['Gemini Models', 2],
       ['Claude and GPT models', 2],
     ]);
-    expect(vm.wide).toBe(true);
+    // Zone 2 repeats the worst readable row and names its pool (§2.2).
+    expect(vm.primary).toMatchObject({ value: '100%', muted: false });
+    expect(vm.primary?.caption).toBe('used · Weekly · Claude and GPT');
+    expect(vm.primary?.ariaText).toBe('100% used, Weekly, Claude and GPT');
     // The worst pool does not speak for the whole provider.
     expect(vm.status?.text).toBe('Claude and GPT at limit');
     expect(vm.sourceBadge?.text).toBe('Unofficial');
@@ -106,6 +109,8 @@ describe('provider-limit-card.view-model', () => {
     }), true).vm;
     expect(failed.pools).toEqual([]);
     expect(failed.usageOnly).toBeNull();
+    // No window and no usage: no figure is invented for Zone 2.
+    expect(failed.primary).toBeNull();
     expect(failed.notice).toBe('Usage read did not respond in time');
 
     const unread = card(owner([], {
@@ -174,20 +179,33 @@ describe('provider-limit-card.view-model', () => {
     expect(vm.status).toBeNull();
   });
 
-  it('shows cost, tokens and requests in a usage-only body', () => {
-    const local = card(owner([], {
+  it('promotes the first usage figure into the metric and drops it from the body', () => {
+    const localCard = card(owner([], {
       localUsage: { kind: 'local-usage', label: 'Local usage', tokens: 14_200, estimatedCostUsd: 0.0496, observedAt: NOW, source: 'local-cli' },
-    })).vm.usageOnly;
-    expect(local?.cells.map((cell) => [cell.label, cell.value])).toEqual([
-      ['Cost', '$0.05'],
+    })).vm;
+    // §2.2: the cost is Zone 2, so only the remaining figure stays a body row.
+    expect(localCard.primary).toMatchObject({ value: '$0.05', caption: 'est. API rates', muted: false });
+    expect(localCard.usageOnly?.cells.map((cell) => [cell.label, cell.value])).toEqual([
       ['Tokens', '14.2K'],
     ]);
-    expect(local?.summary).toBe('Usage only · $0.05 · 14.2K');
+    expect(localCard.usageOnly?.cells.map((cell) => cell.value)).not.toContain('$0.05');
+    // The dense tooltip still names every figure the card was built from.
+    expect(localCard.usageOnly?.summary).toBe('Usage only · $0.05 · 14.2K');
     const requests = card(owner([], {
       localUsage: { kind: 'local-usage', label: 'Activity', tokens: 0, estimatedCostUsd: 0, requests: 185, observedAt: NOW, source: 'provider-api' },
     })).vm;
-    expect(requests.usageOnly?.cells.map((cell) => [cell.label, cell.value])).toEqual([['Requests', '185']]);
+    expect(requests.primary).toMatchObject({ value: '185', caption: 'Requests', muted: false });
+    expect(requests.usageOnly?.cells).toEqual([]);
     expect(requests.sourceBadge?.text).toBe('Provider API');
+  });
+
+  it('never shows an unknown cost as a figure: the metric stays the placeholder', () => {
+    const vm = card(owner([], {
+      localUsage: { kind: 'local-usage', label: 'Local usage', tokens: 14_200, estimatedCostUsd: Number.NaN, observedAt: NOW, source: 'local-cli' },
+    })).vm;
+    expect(vm.primary).toMatchObject({ value: '—', caption: 'Cost unavailable', muted: true });
+    expect(vm.primary?.value).not.toContain('0');
+    expect(vm.usageOnly?.cells.map((cell) => cell.label)).toEqual(['Tokens']);
   });
 
   it('retains every window, accounting item, model and scoped owner evidence in Details', () => {
@@ -496,8 +514,9 @@ describe('provider-limit-card.view-model', () => {
         coverage: 'partial', cumulative: mixed,
         periods: { today: empty, '7d': unknown, '30d': mixed },
       })).usageOnly;
+      // Today is the card's metric, so the body lists the longer periods only.
       expect(usage?.spendRows?.map(row => [row.label, row.cost, row.lowerBound])).toEqual([
-        ['Today', '—', false], ['7 days', 'Not priced', false], ['30 days', '$0.50', true],
+        ['7 days', 'Not priced', false], ['30 days', '$0.50', true],
       ]);
       expect(gemini(spend({
         cumulative: empty, periods: { today: empty, '7d': empty, '30d': empty },
@@ -507,6 +526,44 @@ describe('provider-limit-card.view-model', () => {
         expect(vm.usageOnly?.summary).toBe('API key · usage unavailable');
         expect(vm.usageOnly?.spendRows).toBeUndefined();
       }
+    });
+
+    it('makes the first spend period the metric, with its lower-bound mark and the no-data captions', () => {
+      // §2.2: an API-key card's metric is today's spend, and the body lists
+      // the longer periods, so no card states the same figure twice.
+      const today = card(apiKey(spend())).vm;
+      expect(today.primary).toMatchObject({
+        value: '$1.23', caption: 'Today · API key spend', muted: false,
+      });
+      expect(today.usageOnly?.spendRows?.map((row) => row.key)).toEqual(['7d', '30d']);
+      // Review fix: the body prints token figures only for the rows it keeps,
+      // so the promoted period's figures move to the Details popover instead
+      // of leaving the card.
+      const tokens = today.details.find((item) => item.key === 'today-tokens');
+      expect(tokens?.term).toBe('Today tokens');
+      expect(tokens?.value).toBe('In 12K · Out 3.4K · Cache read 250K · Cache write 8.1K');
+      const mixed = period({ pricedEvents: 2, unpricedEvents: 1, knownCostMicroUsd: 500_000 });
+      const lower = card(apiKey(spend({ periods: { today: mixed, '7d': mixed, '30d': mixed } }))).vm;
+      // The `≥` is a flag, never baked into the figure: the metric renders the
+      // glyph aria-hidden beside an sr-only "at least".
+      expect(lower.primary?.value).toBe('$0.50');
+      expect(lower.primary?.lowerBound).toBe(true);
+      expect(lower.primary?.ariaText).toContain('at least $0.50');
+      // Review fix: the sentence that explains why the promoted figure is a
+      // lower bound moves to Details with it. The longer periods keep their
+      // own sentence in the title of their cost.
+      const note = lower.details.find((item) => item.key === 'today-cost');
+      expect(note?.term).toBe('Today spend');
+      expect(note?.value).toContain('had no known price');
+      expect(card(apiKey(spend({ availability: 'unavailable' }))).vm.primary).toMatchObject({
+        value: '—', caption: 'Cost unavailable', muted: true,
+      });
+      const empty = period();
+      const noSpend = card(apiKey(spend({
+        cumulative: empty, periods: { today: empty, '7d': empty, '30d': empty },
+      }))).vm;
+      expect(noSpend.primary).toMatchObject({ value: '—', caption: 'No usage recorded', muted: true });
+      expect(noSpend.primary?.value).not.toContain('0');
     });
 
     it('renders an API-key owner as a usage-only card, never a compact line', () => {
@@ -524,9 +581,9 @@ describe('provider-limit-card.view-model', () => {
 
     it('maps each period to exact cost and token figures', () => {
       const usage = card(apiKey(spend())).vm.usageOnly;
-      expect(usage?.spendRows?.map((row) => row.label)).toEqual(['Today', '7 days', '30 days']);
+      expect(usage?.spendRows?.map((row) => row.label)).toEqual(['7 days', '30 days']);
       expect(usage?.spendRows?.[0]).toMatchObject({
-        key: 'today',
+        key: '7d',
         cost: '$1.23',
         lowerBound: false,
         costMuted: false,
@@ -541,18 +598,20 @@ describe('provider-limit-card.view-model', () => {
 
     it('labels a period with unpriced requests as a lower bound', () => {
       const partialPeriod = period({ knownCostMicroUsd: 2_000_000, pricedEvents: 3, unpricedEvents: 2 });
-      const usage = card(apiKey(spend({
+      const vm = card(apiKey(spend({
         coverage: 'partial',
         periods: { today: period(), '7d': period({ knownCostMicroUsd: 500_000, pricedEvents: 1 }), '30d': partialPeriod },
         cumulative: partialPeriod,
-      }))).vm.usageOnly;
-      const [today, week, month] = usage?.spendRows ?? [];
+      }))).vm;
+      const usage = vm.usageOnly;
+      const [week, month] = usage?.spendRows ?? [];
       expect(month).toMatchObject({ cost: '$2.00', lowerBound: true });
       expect(month.costTitle).toContain('2 requests of 5 had no known price');
       // No unpriced requests and no cache writes: exact even under partial coverage.
       expect(week).toMatchObject({ cost: '$0.50', lowerBound: false });
-      // No activity at all: no cost, distinct from unpriced activity.
-      expect(today).toMatchObject({ cost: '—', lowerBound: false, costMuted: true });
+      // No activity at all: no cost, distinct from unpriced activity. Today is
+      // the metric now, so that figure is asserted there.
+      expect(vm.primary).toMatchObject({ value: '—', muted: true });
       expect(usage?.spendNote).toContain('lower bound');
       expect(usage?.summary).toBe('API key · Today — · 30 days ≥ $2.00');
     });

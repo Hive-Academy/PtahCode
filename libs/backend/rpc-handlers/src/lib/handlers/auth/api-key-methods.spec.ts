@@ -61,7 +61,7 @@ function createMockCodexLogin(): MockCodexLogin {
   };
 }
 
-type Kind = 'apiKey' | 'chatgpt' | 'signedOut' | 'unknown';
+type Kind = 'apiKey' | 'chatgpt' | 'signedOut' | 'unknown' | 'homeMissing';
 interface Harness {
   auth: CodexHomeAuthService;
   account: { kind: Kind };
@@ -101,6 +101,8 @@ function makeHarness(
   const probe = jest.fn(async (): Promise<CodexAccountProbeResult> => {
     const meta = { source: 'provider-cli', checkedAt: 1 } as const;
     if (account.kind === 'unknown') return { ...meta, status: 'timeout' };
+    if (account.kind === 'homeMissing')
+      return { ...meta, status: 'unavailable', stage: 'home', homeMissing: true };
     if (account.kind === 'signedOut') return { ...meta, status: 'signed-out' };
     return { ...meta, status: 'signed-in', account: { type: account.kind } };
   });
@@ -363,7 +365,9 @@ describe('Codex shared-home commands', () => {
     },
   );
 
-  it.each(['unknown', 'chatgpt'] as const)('stores without switching %s', async kind => {
+  // review follow-up: a missing home takes the same safe store-only path as
+  // an unreadable ('unknown') home (TASK_2026_2459_fd52's S1).
+  it.each(['unknown', 'homeMissing', 'chatgpt'] as const)('stores without switching %s', async kind => {
     const h = makeHarness();
     h.account.kind = kind;
     expect(await command(h, save, { ...store, intent: 'store-only' })).toMatchObject({
@@ -509,7 +513,7 @@ describe('Codex shared-home commands', () => {
     expect(h.codexLogin.logout.mock.calls).toEqual([[home]]);
   });
 
-  it.each([['apiKey', 'I'], ['unknown', 'I'], ['chatgpt', 'D'], ['signedOut', 'D']] as const)(
+  it.each([['apiKey', 'I'], ['unknown', 'I'], ['chatgpt', 'D'], ['signedOut', 'D'], ['homeMissing', 'D']] as const)(
     'deletes locally on %s', async (kind, confirmation) => {
       const h = makeHarness(seeded);
       h.account.kind = kind;

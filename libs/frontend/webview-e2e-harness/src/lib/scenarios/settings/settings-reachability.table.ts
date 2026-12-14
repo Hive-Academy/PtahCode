@@ -1154,7 +1154,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
           'credentials-delete-confirm-button',
           'auth:deleteStoredKey',
           { providerId: 'anthropic' },
-          'Stored key deleted.',
+          'Key removed.',
         );
       }),
   },
@@ -1171,7 +1171,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
           'credentials-delete-confirm-button',
           'auth:deleteStoredKey',
           { providerId: 'z-ai' },
-          'Stored key deleted.',
+          'Key removed.',
         );
       } finally {
         await closeConnectionDrawer(page);
@@ -1603,8 +1603,11 @@ const regressedUx: readonly ReachabilityEntry[] = [
           page.locator('[data-testid="connection-key-hint"]'),
         ).toHaveText(Z_AI_KEY_HINT);
         await expect(
+          page.locator('[data-testid="connection-drawer-subtitle"]'),
+        ).toHaveText('Key saved on this machine');
+        await expect(
           page.locator('[data-testid="connection-credential-storage"]'),
-        ).toContainText('(stored on this machine)');
+        ).not.toContainText('on this machine');
       } finally {
         await closeConnectionDrawer(page);
       }

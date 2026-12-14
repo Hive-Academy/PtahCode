@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2324_efc4
-status: in_review
+status: done
 type: FEATURE
 title: CLI lane parity follow-ups
 description: >-
@@ -9,7 +9,7 @@ description: >-
   levels for stopped ACP and Codex lanes.
 depends_on: []
 created: 2026-11-24T16:00:00.000Z
-updated: 2026-11-24T16:00:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Prose belongs in ./context.md. -->

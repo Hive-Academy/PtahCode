@@ -3568,6 +3568,17 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(manager.findAgentUsage(agentId)).toBeUndefined();
       });
 
+      it.each(['ambient:ab', 'profile-1', undefined])('records the launched Codex usage scope %s', async (codexUsageRef) => {
+        Object.assign(sdkControls.handle, { codexUsageRef });
+        await manager.spawn({ task: 'Review', cli: 'codex', workingDirectory: '/workspace/root' });
+        emit(usageSegment);
+        sdkControls.resolve(0);
+        await Promise.resolve();
+
+        expect(recordUsage).toHaveBeenCalledTimes(1);
+        expect(recordUsage.mock.calls[0][0].accountRef).toBe(codexUsageRef);
+      });
+
       it('keys ledger rows by the spawn request usageWorkspaceRoot', async () => {
         const { agentId } = await manager.spawn({
           task: 'Review',

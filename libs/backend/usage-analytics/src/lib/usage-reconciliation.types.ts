@@ -1,3 +1,4 @@
+import type { CodexImportCoverage, CodexRootListing } from '@ptah-extension/auth-providers-tokens';
 import type { UsageImportStatus, UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import type { UsageLedgerChangedPayload } from '@ptah-extension/shared';
@@ -44,7 +45,12 @@ export interface CollectResult {
 
 export interface ReconciliationCollector {
   readonly sourceId: string;
-  collect(path: string, cursor: ReconciliationCursor | null, budgetBytes: number): Promise<CollectResult>;
+  collect(
+    path: string,
+    cursor: ReconciliationCursor | null,
+    budgetBytes: number,
+    options?: { accountRef?: string },
+  ): Promise<CollectResult>;
 }
 
 /** A collector that discovers its own roots and files; appended after Claude and Codex. */
@@ -62,9 +68,29 @@ export interface ReconciliationCursorStore {
   saveImportStatus?(sourceId: string, patch: UsageImportStatusPatch): Promise<void>;
 }
 
+// The import root contract has one owner, `auth-providers-tokens`, shared by the
+// producer (`auth-providers`) and this consumer; it is re-exported, never redeclared.
+export type { CodexImportCoverage, CodexImportRoot, CodexRootListing } from '@ptah-extension/auth-providers-tokens';
+
 export interface ReconciliationSources {
   listClaudeRoots(): Promise<readonly string[]>;
-  listCodexRoots(): Promise<readonly string[]>;
+  /**
+   * The Codex roots and whether that list is complete. Coverage is data: a
+   * root the host omitted, truncated or dropped makes the listing `'partial'`.
+   */
+  listCodexRoots(): Promise<CodexRootListing>;
+  /**
+   * Whether the last `listClaudeRoots()` held every Claude root the host knows
+   * about. A host without it reports complete coverage, as before.
+   */
+  claudeRootCoverage?(): Promise<CodexImportCoverage>;
+  /**
+   * The version of the Codex roots this source answers from. It rises whenever
+   * the host replaces them, so a pass can tell that a descriptor it listed is
+   * no longer current and must not commit usage under its account reference.
+   * A host that lists live roots on every pass omits it, and nothing changes.
+   */
+  codexRootsEpoch?(): number;
   listClaudeFiles(root: string, startAfter?: string): AsyncIterable<string>;
   listCodexFiles(root: string, startAfter?: string): AsyncIterable<string>;
   realpath(path: string): Promise<string>;

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_289
-status: backlog
+status: cancelled
 type: feature
 title: >-
   Decide whether to add Smithery skills as a second Marketplace skills provider
@@ -11,7 +11,7 @@ description: >-
 parent: TASK_2026_640_11a5
 labels:
   - P4
-updated: 2026-11-07T00:00:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 # Smithery skills as a marketplace provider

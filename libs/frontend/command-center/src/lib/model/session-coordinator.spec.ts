@@ -697,6 +697,45 @@ describe('CommandCenterSessionCoordinator', () => {
     );
   });
 
+  it('releases a page attachments provider on an ownership-checked callback', async () => {
+    await coordinator.openStart();
+    await coordinator.chooseSession(sdkId);
+    const removeSentA = jest.fn();
+    const releaseA = coordinator.setAttachmentsProvider(() => ({
+      options: { files: ['a.txt'] },
+      removeSent: removeSentA,
+    }));
+
+    await coordinator.send('with a attached');
+    expect(sender.send.mock.calls[0][1]).toEqual(
+      expect.objectContaining({ files: ['a.txt'] }),
+    );
+    expect(removeSentA).toHaveBeenCalledTimes(1);
+
+    releaseA();
+    await coordinator.send('after release');
+    expect(sender.send.mock.calls[1][1]).not.toHaveProperty('files');
+  });
+
+  it('does not clear a newer attachments provider when an older release runs late', async () => {
+    await coordinator.openStart();
+    await coordinator.chooseSession(sdkId);
+    const releaseA = coordinator.setAttachmentsProvider(() => ({
+      options: { files: ['a.txt'] },
+      removeSent: jest.fn(),
+    }));
+    coordinator.setAttachmentsProvider(() => ({
+      options: { files: ['b.txt'] },
+      removeSent: jest.fn(),
+    }));
+
+    releaseA();
+    await coordinator.send('after a stale release');
+    expect(sender.send.mock.calls[0][1]).toEqual(
+      expect.objectContaining({ files: ['b.txt'] }),
+    );
+  });
+
   it('omits the private option when no status context is available', async () => {
     store.setSession(rootId, sdkId, '/repo');
     coordinator.setStatusContextProvider(() => null);

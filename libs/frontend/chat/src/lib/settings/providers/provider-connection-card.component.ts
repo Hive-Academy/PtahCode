@@ -15,6 +15,7 @@ import { LucideAngularModule, AlertTriangle } from 'lucide-angular';
 import {
   PtahBadgeDirective,
   PtahButtonDirective,
+  ProviderMarkComponent,
   SurfaceCardComponent,
 } from '@ptah-extension/ui';
 import {
@@ -34,10 +35,13 @@ import {
   connectionCardSpine,
   connectionCardTone,
   connectionInitials,
+  connectionMarkProviderId,
   connectionStateCopy,
   connectionStateDot,
   connectionStateLabel,
   KEY_UNREADABLE_TEXT,
+  nativeCardProvenance,
+  pairedSignInMethod,
   primaryConnectionAction,
   resolveConnectionState,
   type ConnectionCardAction,
@@ -78,7 +82,9 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
     case 'credential-rejected':
       return connectionStateCopy('unauthenticated', provider, provider);
     default:
-      return connectionStateCopy(native.state, provider, provider);
+      return native.statusStatesKeyAbsence
+        ? ''
+        : connectionStateCopy(native.state, provider, provider);
   }
 }
 
@@ -87,7 +93,7 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
  *
  * - A full-surface native button opens the connection drawer. Inline controls are siblings of that
  *   button so they remain independent keyboard and pointer targets.
- * - One list row: avatar; name over provenance, "Used by N" and the consumer names (`usedByLabels`); then
+ * - One list row: a mark or initials for singles; name over provenance, "Used by N" and the consumer names (`usedByLabels`); then
  *   the status dot and label, at most ONE inline repair action (the state's primary,
  *   `primaryConnectionAction`) and the auth-modality badge on the right. There is no
  *   "Use for main agent" on the face (prototype, Gate V 28): the Main Agent popover changes the main agent.
@@ -112,6 +118,7 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
     NgTemplateOutlet,
     LucideAngularModule,
     SurfaceCardComponent,
+    ProviderMarkComponent,
     PtahBadgeDirective,
     PtahButtonDirective,
     SettingScopeRowComponent,
@@ -129,6 +136,9 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
       column-gap: var(--ptah-gap-inline);
       row-gap: 0;
     }
+    .connection-face[data-face='sub-card'] {
+      grid-template-columns: minmax(7rem, 1fr) minmax(0, auto);
+    }
     .connection-provenance > span:not([data-testid='used-by-segment']),
     .connection-provenance [data-testid='card-subtitle'] {
       display: inline;
@@ -137,14 +147,15 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
       display: contents;
     }
     .connection-face [data-testid='provider-name'] {
-      grid-column: 2;
+      grid-column: -3 / -2;
       grid-row: 1;
     }
-    .connection-face > span {
+    .connection-lead {
+      grid-column: 1;
       grid-row: 1 / 3;
     }
     .connection-face > .connection-cluster {
-      grid-column: 3;
+      grid-column: -2 / -1;
       grid-row: 1;
     }
     .connection-face
@@ -156,10 +167,10 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
     }
     .connection-blocked,
     .connection-hint {
-      grid-column: 2 / -1;
+      grid-column: -3 / -1;
     }
     .connection-provenance {
-      grid-column: 2 / -1;
+      grid-column: -3 / -1;
       grid-row: 2;
       white-space: normal;
       overflow-wrap: normal;
@@ -176,10 +187,10 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
     /* Narrow card (the row-split width): status, action and badge move under the provenance line. */
     @container (max-width: 25.999rem) {
       .connection-face [data-testid='provider-name'] {
-        grid-column: 2 / -1;
+        grid-column: -3 / -1;
       }
       .connection-face > .connection-cluster {
-        grid-column: 2 / -1;
+        grid-column: -3 / -1;
         grid-row: 3;
         flex-wrap: wrap;
         justify-content: flex-start;
@@ -190,6 +201,8 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
     <ptah-surface-card
       class="block [&>div]:hover:bg-base-200/70 [&>div]:hover:border-base-content/20"
       density="compact"
+      [variant]="isSubCard() ? 'inset' : 'card'"
+      [border]="isSubCard() ? 'faint' : 'default'"
       [tone]="cardTone()"
       [spine]="cardSpine()"
       [attr.title]="cardTitle()"
@@ -198,7 +211,10 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
     >
       <button
         type="button"
-        class="absolute inset-0 z-0 w-full cursor-pointer rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content"
+        [class]="
+          'absolute inset-0 z-0 w-full cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content ' +
+          (isSubCard() ? 'rounded-[var(--ptah-card-radius-inset)]' : 'rounded-xl')
+        "
         [attr.aria-label]="cardAriaLabel()"
         [attr.title]="triggerTitle()"
         (click)="detailsRequested.emit()"
@@ -206,13 +222,24 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
       ></button>
       <div
         class="connection-face pointer-events-none relative z-10 min-h-[40px] items-center"
+        [attr.data-face]="isSubCard() ? 'sub-card' : null"
       >
-        <span
-          [class]="avatarClass()"
-          aria-hidden="true"
-          data-testid="card-avatar"
-          >{{ initials() }}</span
-        >
+        @if (!isSubCard()) {
+          @if (markId(); as id) {
+            <ptah-provider-mark
+              class="connection-lead"
+              data-testid="card-mark"
+              [providerId]="id"
+            />
+          } @else {
+            <span
+              [class]="avatarClass()"
+              aria-hidden="true"
+              data-testid="card-avatar"
+              >{{ initials() }}</span
+            >
+          }
+        }
         <!-- The name keeps at least 7rem (a long status once squeezed it to one letter per line);
              the status shrinks instead and wraps its own chips, so the card keeps its height. -->
         <div class="min-w-[7rem] flex-1 basis-0">
@@ -220,7 +247,7 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
             class="break-words text-sm font-semibold leading-snug text-base-content"
             data-testid="provider-name"
           >
-            {{ displayName() }}
+            {{ subCardLabel() ?? displayName() }}
           </p>
           <!-- Usage wraps into the available column width, capped at two lines.
                The full text is added to hover titles only when measurement finds overflow. -->
@@ -243,6 +270,10 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
                 #usage
                 data-testid="used-by-segment"
               >
+                @if (signInMethod(); as method) {
+                  <span data-testid="card-sign-in-method">{{ method }}</span>
+                  <span aria-hidden="true">&#32;&#183;&#160;</span>
+                }
                 <ng-container [ngTemplateOutlet]="provenanceSubtitle" />
                 @if (subtitle()) {
                   <span aria-hidden="true">&#32;&#183;&#160;</span>
@@ -251,16 +282,23 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
                   >Used by {{ shownUsedByCount() }}</span
                 >
                 @if (usedByLabels().length) {
-                  <span aria-hidden="true">&#32;&#183;&#160;</span>
                   <span
                     [attr.title]="usageOverflows() ? usedForText() : null"
                     data-testid="used-for"
-                    >Used for: {{ usedForText() }}</span
+                    >: {{ usedForText() }}</span
                   >
                 }
               </span>
             } @else {
-              <ng-container [ngTemplateOutlet]="provenanceSubtitle" />
+              <div class="block min-w-0 truncate">
+                @if (signInMethod(); as method) {
+                  <span data-testid="card-sign-in-method">{{ method }}</span>
+                  @if (subtitle()) {
+                    <span aria-hidden="true">&#32;&#183;&#160;</span>
+                  }
+                }
+                <ng-container [ngTemplateOutlet]="provenanceSubtitle" />
+              </div>
             }
           </div>
         </div>
@@ -298,14 +336,14 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
             </span>
           }
           @if (unreadable()) {
-            <!-- M-6: the key's state is unknown, so the repair is a re-read, never "Add API key". -->
+            <!-- The retry re-reads the stored key. -->
             <button
               type="button"
               ptahButton
               variant="ghost"
               [class]="inlineActionClass"
               [attr.aria-label]="
-                'Retry reading the stored key for ' + displayName()
+                'Retry reading the saved key for ' + displayName()
               "
               (click)="keyRetryRequested.emit()"
               data-testid="card-key-unreadable-retry"
@@ -333,7 +371,7 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
               >{{ connected }} connected</span
             >
           }
-          @if (modalityLabel(); as modality) {
+          @if (!isSubCard() && modalityLabel(); as modality) {
             <span
               ptahBadge
               appearance="outline"
@@ -358,16 +396,18 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
               <!-- The native status text already carries the "Main agent" prefix. -->
               <span data-testid="status-copy">{{ shownStatusText() }}</span>
             } @else {
-              <span data-testid="blocked-main-badge"
-                >Main agent · Needs attention ·</span
-              >
-              @if (unreadable()) {
-                <span data-testid="card-key-unreadable">{{
-                  keyUnreadableText
-                }}</span>
-              } @else {
-                <span data-testid="status-copy">{{ shownStatusText() }}</span>
-              }
+              <span class="min-w-0 flex-1">
+                <span data-testid="blocked-main-badge"
+                  >Main agent · Needs attention</span
+                >&ngsp;<span aria-hidden="true">·</span>&ngsp;
+                @if (unreadable()) {
+                  <span data-testid="card-key-unreadable">{{
+                    keyUnreadableText
+                  }}</span>
+                } @else {
+                  <span data-testid="status-copy">{{ shownStatusText() }}</span>
+                }
+              </span>
             }
           </p>
         }
@@ -443,6 +483,9 @@ export class ProviderConnectionCardComponent {
   readonly providerId = input<string>('');
   /** Human-readable provider name. Defaults to providerId if empty. */
   readonly providerName = input<string>('');
+  /** A label inside a vendor group. Null selects the full single-card form. */
+  readonly subCardLabel = input<string | null>(null);
+  readonly isCustom = input(false);
   /** Auth modality identifier (e.g. 'api-key', 'cli', 'oauth', 'local-native'). */
   readonly authModality = input<string | null>(null);
   /** Preformatted auth modality label; overrides the derived label when set. */
@@ -473,7 +516,7 @@ export class ProviderConnectionCardComponent {
   readonly lastConnectedText = input<string | null>(null);
   /** Display string for the last failed check (e.g. "10 minutes ago"). */
   readonly lastFailedText = input<string | null>(null);
-  /** Kept for API stability: the card shows an initials avatar (prototype), not the vendor mark. */
+  /** Kept for API stability. The card resolves its own mark or initials. */
   readonly fallbackMark = input<'Bot' | 'Server' | 'Terminal' | null>(null);
   /** Provenance line under the name (e.g. "Key stored on this machine"). */
   readonly sourceLabel = input<string | null>(null);
@@ -486,8 +529,7 @@ export class ProviderConnectionCardComponent {
   /** Consumers using this connection ("Used by N"); null while unknown (hidden, never a guessed 0). */
   readonly usedByCount = input<number | null>(null);
   /**
-   * Presentational: the names behind "Used by N" ("Main agent", "Memory curator"). Shown only beside a known
-   * `usedByCount` (not null); empty hides "Used for".
+   * Consumer names to append to "Used by N" when the count is known.
    */
   readonly usedByLabels = input<readonly string[]>([]);
   /**
@@ -496,7 +538,7 @@ export class ProviderConnectionCardComponent {
    */
   readonly connectedAccounts = input<number | null>(null);
   /**
-   * The host could not read this connection's stored key (M-6): the card shows "Could not read the stored key."
+   * The host could not read this connection's saved key (M-6): the card shows "Could not read the saved key."
    * with Retry (`keyRetryRequested`) instead of its state label and action, so it never asks to add a key.
    */
   readonly keyUnreadable = input<boolean>(false);
@@ -535,6 +577,13 @@ export class ProviderConnectionCardComponent {
   protected readonly displayName = computed(
     () => this.providerName() || this.providerId() || 'Provider',
   );
+  protected readonly isSubCard = computed(() => this.subCardLabel() !== null);
+  protected readonly signInMethod = computed(() =>
+    this.isSubCard() ? pairedSignInMethod(this.providerId()) : null,
+  );
+  protected readonly markId = computed(() =>
+    connectionMarkProviderId(this.providerId(), this.isCustom()),
+  );
   protected readonly hasScope = computed(() => this.scope() !== null);
   protected readonly modalityLabel = computed(
     () => this.authModalityText() || authModalityBadge(this.authModality()),
@@ -547,7 +596,7 @@ export class ProviderConnectionCardComponent {
   );
   protected readonly avatarClass = computed(
     () =>
-      `flex h-8 w-8 shrink-0 items-center justify-center rounded border text-xs font-bold text-base-content ${connectionAvatarTone(this.providerId() || this.displayName())}`,
+      `connection-lead flex h-8 w-8 shrink-0 items-center justify-center rounded border text-xs font-bold text-base-content ${connectionAvatarTone(this.providerId() || this.displayName())}`,
   );
 
   readonly resolvedState = computed<ResolvedConnectionState>(() =>
@@ -580,8 +629,12 @@ export class ProviderConnectionCardComponent {
   });
   protected readonly cardTitle = computed(() => {
     const native = this.nativeState();
-    if (native)
-      return nativeStateCopy(native, this.displayName()) || native.statusText;
+    if (native) {
+      const name = this.displayName();
+      if (native.statusStatesKeyAbsence)
+        return connectionStateCopy('needs-key', name, name);
+      return nativeStateCopy(native, name) || native.statusText;
+    }
     return this.keyUnreadable() ? this.keyUnreadableText : this.statusCopy();
   });
 
@@ -640,33 +693,46 @@ export class ProviderConnectionCardComponent {
       : `${this.displayName()}: ${this.isBlockedMain() ? 'main agent needs attention, ' : ''}${this.statusLabel()}. ${this.statusCopy()} Open connection details.`;
   });
 
-  /** Provenance line: the stored credential, else the last connected / failed time, else the full modality. */
+  /** Native state owns its provenance slot, including an intentional omission. */
   protected readonly subtitle = computed(() => {
+    const native = this.nativeState();
+    if (native) return nativeCardProvenance(native);
+
     const connected = this.lastConnectedText() || this.lastConnectedAt();
     const failed = this.lastFailedText();
+    const source = this.sourceLabel();
+    const fallback = this.isSubCard()
+      ? null
+      : authModalityLabel(this.authModality());
     return (
-      this.nativeState()?.credential ||
-      this.sourceLabel() ||
+      (source === this.signInMethod() ? null : source) ||
       (connected
         ? `Last connected ${connected}`
         : failed
           ? `Last check failed ${failed}`
           : null) ||
-      authModalityLabel(this.authModality())
+      (fallback === this.modalityLabel() ? null : fallback)
     );
   });
 
-  protected readonly triggerTitle = computed(() =>
-    [
+  protected readonly provenanceTitle = computed(
+    () =>
+      [this.signInMethod(), this.subtitle()].filter(Boolean).join(' · ') ||
+      null,
+  );
+
+  protected readonly triggerTitle = computed(() => {
+    const count = this.shownUsedByCount();
+    return [
       this.cardTitle(),
-      this.subtitle(),
-      this.usageOverflows() && this.usedByLabels().length
-        ? `Used for: ${this.usedForText()}`
+      this.provenanceTitle(),
+      this.usageOverflows() && count !== null && this.usedByLabels().length
+        ? `Used by ${count}: ${this.usedForText()}`
         : null,
     ]
       .filter((part): part is string => part !== null)
-      .join('\n'),
-  );
+      .join('\n');
+  });
 
   protected readonly inlineAction = computed<InlineAction | null>(() => {
     const native = this.nativeState();
@@ -703,9 +769,9 @@ export class ProviderConnectionCardComponent {
         };
       case 'add-key':
         return {
-          label: 'Add API key',
+          label: 'Add key',
           testId: 'btn-add-key',
-          ariaLabel: `Add API key for ${name}`,
+          ariaLabel: `Add key for ${name}`,
           emit: this.addKeyRequested,
         };
       case 'replace-key':

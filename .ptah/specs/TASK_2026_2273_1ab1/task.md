@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2273_1ab1
-status: in_review
+status: done
 type: BUGFIX
 title: Send the automatic session hand-off command only once
 depends_on: []
 created: "2026-11-18T12:06:35.085Z"
-updated: "2026-11-18T12:06:35.085Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: The automatic hand-off sent /session-handoff four times in one minute for one session
 estimate: S
 ---

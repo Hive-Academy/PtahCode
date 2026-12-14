@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2393_b8a9
-status: in_review
+status: done
 type: BUGFIX
 title: Make agent budget and runtime caps advisory only
 description: >-
@@ -8,7 +8,7 @@ description: >-
   deny tools or pause an agent, and must not fire after about 25 requests.
 depends_on: []
 created: 2026-12-03T16:51:05.000Z
-updated: 2026-12-03T16:51:05.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

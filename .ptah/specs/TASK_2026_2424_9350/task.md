@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2424_9350
-status: in_review
+status: done
 type: BUGFIX
 title: Make path containment treat backslash per host OS
 depends_on: []
 created: "2026-12-07T16:40:35.769Z"
-updated: "2026-12-07T16:40:35.769Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "isPathWithinRoots converts '\\' to '/' on every OS, so on POSIX a path can pass containment and then resolve outside the root; fix and audit callers."
 executor: antigravity
 estimate: S

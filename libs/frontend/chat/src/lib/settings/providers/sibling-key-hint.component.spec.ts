@@ -30,7 +30,7 @@ describe('SiblingKeyHintComponent', () => {
     [
       'card',
       'codex-api',
-      'A Codex API key is saved. Codex (subscription) still uses your ChatGPT sign-in. Open Codex (API)',
+      'An OpenAI API key is saved. Codex (subscription) still uses your ChatGPT sign-in. Open Codex (API)',
     ],
     [
       'alert',
@@ -40,7 +40,7 @@ describe('SiblingKeyHintComponent', () => {
     [
       'alert',
       'codex-api',
-      'Codex API key saved. Codex (subscription) uses your ChatGPT sign-in and never bills the key. To bill the key, choose Codex (API) and activate the key. Open Codex (API)',
+      'OpenAI API key saved. Codex (subscription) uses your ChatGPT sign-in and never bills the key. To bill the key, choose Codex (API) and activate the key. Open Codex (API)',
     ],
     [
       'pointer',
@@ -50,7 +50,7 @@ describe('SiblingKeyHintComponent', () => {
     [
       'pointer',
       'codex-api',
-      'Codex API key: moved to the Codex (API) connection. Open Codex (API)',
+      'OpenAI API key: moved to the Codex (API) connection. Open Codex (API)',
     ],
   ])('%s copy for %s is exact', (variant, targetId, copy) => {
     expect(render(variant, targetId).text()).toBe(copy);
