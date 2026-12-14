@@ -50,7 +50,7 @@ libs/shared/src/lib/tool-guidance/tool-call-classify.ts:363-392 function classif
 
 ## Q3 Guidance checklist
 
-Note on locations: Nothing from Ptah guidance is in the system/developer prompt (the system prompt only contains Antigravity's built-in identity/rules and the bare `<mcp_servers>` list for `ptah_lane`). All present Ptah guidance arrived in the **first user message**. Additionally, an on-disk `/home/abdo/.gemini/antigravity-cli/mcp/ptah_lane/instructions.md` file exists (not preloaded into context; discovered only by explicitly reading it).
+Note on locations: Nothing from Ptah guidance is in the system/developer prompt (the system prompt only contains Antigravity's built-in identity/rules and the bare `<mcp_servers>` list for `ptah_lane`). All present Ptah guidance arrived in the **first user message**. Additionally, an on-disk `/home/<user>/.gemini/antigravity-cli/mcp/ptah_lane/instructions.md` file exists (not preloaded into context; discovered only by explicitly reading it).
 
 - **a. Lane policy id line** — **Present** (first user message)
   > ```text
@@ -98,7 +98,7 @@ Note on locations: Nothing from Ptah guidance is in the system/developer prompt 
 
 ## Q4 Friction
 
-1. **Lazy-only MCP schemas require an extra turn**: Every `ptah_*` tool is deferred with zero parameter schema in context. Native `read_file` has its full schema inline (`Path`, `StartLine`, `EndLine`) and takes 1 turn, whereas calling an unfamiliar `ptah_*` tool requires first calling `read_file` on `/home/abdo/.gemini/antigravity-cli/mcp/ptah_lane/<toolName>.json` (adding latency and turns). Even inside `ptah_grep.json`, parameter properties lack `description` strings, showing only bare JSON types.
+1. **Lazy-only MCP schemas require an extra turn**: Every `ptah_*` tool is deferred with zero parameter schema in context. Native `read_file` has its full schema inline (`Path`, `StartLine`, `EndLine`) and takes 1 turn, whereas calling an unfamiliar `ptah_*` tool requires first calling `read_file` on `/home/<user>/.gemini/antigravity-cli/mcp/ptah_lane/<toolName>.json` (adding latency and turns). Even inside `ptah_grep.json`, parameter properties lack `description` strings, showing only bare JSON types.
 2. **Untyped `call_mcp_tool` wrapper indirection**: Calls must be wrapped in `call_mcp_tool(ServerName="ptah_lane", ToolName="...", Arguments={...})` with an unconstrained `Arguments` object, removing schema-level autocomplete/validation that native tools enjoy and increasing the risk of argument-name errors (e.g. `file` vs `filePath`, `pattern` vs `query`) if schemas are not inspected first.
 3. **Guidance wording assumes direct/prefixed tool declarations**: Instructions like `search your tool list for "ptah_"` and `Match any Ptah tool by the suffix of its listed name ... regardless of prefix` do not match the Antigravity runtime, where declared tools contain only `call_mcp_tool` and bare `ptah_*` names only appear as text under `<mcp_servers>`.
 4. **Unread on-disk `instructions.md`**: The MCP server ships `mcp/ptah_lane/instructions.md`, but Antigravity does not inject it into context automatically.

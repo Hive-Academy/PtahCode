@@ -4,7 +4,7 @@ The server is `ptah`. The runtime namespace is `mcp__ptah` and the exact listed 
 
 ## Q2 Live calls
 
-All three calls succeeded on the first attempt. I used the supplied arguments and added `workspaceRoot` for grep and symbol reading, set to `/home/abdo/projects/PtahCode/.claude-worktrees/fix-antigravity-mcp-call-classify-0427d9c1d9f5`. File search has no root argument. The excerpts count blank lines, including lines 2, 3 and 5 of file search.
+All three calls succeeded on the first attempt. I used the supplied arguments and added `workspaceRoot` for grep and symbol reading, set to `/home/<user>/projects/PtahCode/.claude-worktrees/fix-antigravity-mcp-call-classify-0427d9c1d9f5`. File search has no root argument. The excerpts count blank lines, including lines 2, 3 and 5 of file search.
 
 ### `mcp__ptah__ptah_search_files`
 

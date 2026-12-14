@@ -33,7 +33,7 @@ npx jest --config libs/shared/jest.config.ts --runInBand --coverage=false --runT
 ```
 
 ```text
-(node:2797581) Warning: Failed to load the ES module: /home/abdo/projects/PtahCode/.claude-worktrees/fix-antigravity-mcp-call-classify-0427d9c1d9f5/libs/shared/jest.config.ts. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
+(node:2797581) Warning: Failed to load the ES module: /home/<user>/projects/PtahCode/.claude-worktrees/fix-antigravity-mcp-call-classify-0427d9c1d9f5/libs/shared/jest.config.ts. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
 (Use `node --trace-warnings ...` to show where the warning was created)
 
 Test Suites: 2 passed, 2 total
@@ -50,7 +50,7 @@ npx jest --config libs/backend/acp-runtime/jest.config.ts --runInBand --coverage
 ```
 
 ```text
-(node:2797607) Warning: Failed to load the ES module: /home/abdo/projects/PtahCode/.claude-worktrees/fix-antigravity-mcp-call-classify-0427d9c1d9f5/libs/backend/acp-runtime/jest.config.ts. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
+(node:2797607) Warning: Failed to load the ES module: /home/<user>/projects/PtahCode/.claude-worktrees/fix-antigravity-mcp-call-classify-0427d9c1d9f5/libs/backend/acp-runtime/jest.config.ts. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
 (Use `node --trace-warnings ...` to show where the warning was created)
 Test Suites: 1 passed, 1 total
 Tests:       81 passed, 81 total

@@ -12,4 +12,7 @@
 | D9 | Coordinator added `instructions.md` to schema-read discovery. | Replay of session 938eb300 after fix round 1: agy reads `mcp/ptah_lane/instructions.md` before tool calls. | live data |
 | D10 | Re-review r2 REVISE (S1 broke `tool-call-share` counters; n1 matcher narrower than classifier). Fixed by coordinator as bounded post-cap correction; reviewed by a third family (antigravity) → APPROVED (r3). | review-logic-r2.md, review-logic-r3.md; scripts/agent-usage 32/32 pass. | agent-lanes §6 |
 | D11 | r3 minor m1 (server named "MCP Tool foo") and n2 (wrapper `name`-only fallback) left as recorded follow-ups. | No producer emits these shapes (r2 search); impact negligible. | review rule 4 |
+| D12 | PR #1832 CI: `check-home-paths` failed on task notes → paths rewritten to `/home/<user>`. | CI `checks` job log. | CI |
+| D13 | PR review (CodeRabbit + PtahCode, 4 Minor) fixed by coordinator; Codex r4 REVISE → r5 REVISE → r6 APPROVED. Final design: summary keys come only from `antigravityMcpToolName`; all non-agy calls keep main's keys and server rules. | review-logic-r4..r6.md | PR review |
+| D14 | r6 moderate (agy tool literally named `mcp:other` shares the bucket) left as a follow-up. | Not a valid MCP tool spelling in practice. | review rule 4 |
 | D8 | Prompt-parity gaps (d,e,f,g,k for codex/agy) NOT fixed in this PR. | Scope intent (what of Claude's system prompt to ship to every lane, and through which channel) is user-reserved; deferred to user. | decision ladder |
