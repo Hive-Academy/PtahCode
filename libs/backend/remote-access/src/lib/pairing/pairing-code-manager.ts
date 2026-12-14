@@ -16,9 +16,14 @@ export interface ActiveCode {
 }
 export type PairingCancelReason =
   'disable' | 'restart' | 'trust-loss' | 'user' | 'replaced';
+/**
+ * `mismatch: 'scope'` means the submitted code matched the active code but was
+ * presented at an authority the code is not scoped to; every other refusal,
+ * including a paused manager and an absent or expired code, is `'code'`.
+ */
 type Attempt =
   | { ok: true; generation: number; scope: CodeScope }
-  | { ok: false; paused: boolean };
+  | { ok: false; paused: boolean; mismatch: 'code' | 'scope' };
 function digest(salt: Buffer, code: string) {
   return createHash('sha256').update(salt).update(code).digest();
 }
@@ -78,17 +83,25 @@ export class PairingCodeManager {
       digest(this.salt, normalizePairingCode(input) ?? ''),
       this.hash,
     );
-    if (this.paused) return { ok: false, paused: true };
+    if (this.paused) return { ok: false, paused: true, mismatch: 'code' };
     const active = this.active;
-    if (
-      matches &&
-      active &&
+    const scoped =
+      active !== null &&
       active.scope.kind === ctx.authorityClass &&
       (active.scope.kind === 'loopback' ||
-        sameAuthority(active.scope.authority, ctx.authority))
-    ) {
-      this.current = null;
-      return { ok: true, generation: active.generation, scope: active.scope };
+        sameAuthority(active.scope.authority, ctx.authority));
+    if (matches && active) {
+      if (scoped) {
+        this.current = null;
+        return { ok: true, generation: active.generation, scope: active.scope };
+      }
+      // The scope still has to refuse - a tailnet peer reaches the loopback
+      // listener with the Host header preserved - but it costs nothing. Getting
+      // here means the caller already holds the correct code, so there is
+      // nothing left to guess: the per-code budget and the global pause would
+      // only destroy a live code and lock out its real address, which is what a
+      // user retrying at the wrong URL used to do to themselves.
+      return { ok: false, paused: false, mismatch: 'scope' };
     }
     if (active && ++this.attempts >= PAIRING.attemptsPerCode)
       this.current = null;
@@ -99,7 +112,7 @@ export class PairingCodeManager {
     this.failures.push(now);
     if (this.failures.length >= PAIRING.globalFailureLimit)
       this.pausedUntil = now + PAIRING.pauseMs;
-    return { ok: false, paused: this.paused };
+    return { ok: false, paused: this.paused, mismatch: 'code' };
   }
   resume(): void {
     this.failures = [];

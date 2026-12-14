@@ -10,7 +10,7 @@ import { AdmissionControl } from '../service/admission-control';
 import { PairingCodeManager } from '../pairing/pairing-code-manager';
 import { RemoteClientHub } from '../ws/remote-client-hub';
 import { DeviceStore } from '../store/device-store';
-import { TOKENS, HTTP_LIMITS } from '../remote-access.constants';
+import { TOKENS, HTTP_LIMITS, PAIRING } from '../remote-access.constants';
 const clock = {
   now: () => Date.now(),
   setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
@@ -219,6 +219,37 @@ it('observe() stays rate-limited to once a minute under a flood of qualifying re
     ([event]) => event === 'host-observation',
   );
   expect(observed).toHaveLength(1);
+});
+it('TASK_2026_2468_8d81 throttles pairing refusals per stage under a flood', async () => {
+  const origin = 'http://' + host;
+  // 415 never reaches attempt(), so the pairing attempt budget bounds nothing
+  // here: only the listener's own RefusalLog does.
+  for (let i = 0; i < 20; i++)
+    expect(
+      (
+        await send('/api/pair', 'POST', {
+          origin,
+          'content-type': 'text/plain',
+        })
+      ).status,
+    ).toBe(415);
+  const large = await send(
+    '/api/pair',
+    'POST',
+    { origin, 'content-type': 'application/json' },
+    false,
+    'x'.repeat(PAIRING.bodyMaxBytes + 1),
+  );
+  expect(large.status).toBe(413);
+  // One line for the whole 415 flood, and the rarer 413 is not buried by it.
+  expect(
+    (options.log.event as jest.Mock).mock.calls.filter(
+      ([event]) => event === 'pair-refused',
+    ),
+  ).toEqual([
+    ['pair-refused', { reason: 'unsupported-media-type' }],
+    ['pair-refused', { reason: 'too-large' }],
+  ]);
 });
 it('pairs, checks the bearer and authenticates on the same listener', async () => {
   const { code } = options.manager.create(60, { kind: 'loopback' });

@@ -4,7 +4,7 @@ import { connect, createServer } from 'node:net';
 import { HttpHost } from './http/http-host';
 import WebSocket from 'ws';
 import { DeviceStore } from './store/device-store';
-import { TOKENS, WS_LIMITS } from './remote-access.constants';
+import { PAIRING, TOKENS, WS_LIMITS } from './remote-access.constants';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -188,6 +188,22 @@ function post(code: string, host = loop(), extra: Record<string, string> = {}) {
     { ...headers(host), 'content-type': 'application/json', ...extra },
     JSON.stringify({ code, label: 'browser' }),
   );
+}
+/**
+ * Stages of every `pair-refused` host-log event captured from `cursor` on. The
+ * optional `count=` tail is the per-stage throttle's summary of repeats it
+ * suppressed inside the previous window.
+ */
+function refusalStages(cursor = 0): string[] {
+  return log.mock.calls
+    .slice(cursor)
+    .map(
+      ([line]) =>
+        /^\[remote-access\] pair-refused reason=(\S+)(?: count=\d+)?$/.exec(
+          String(line),
+        )?.[1],
+    )
+    .filter((stage): stage is string => stage !== undefined);
 }
 async function issue(scope?: 'loopback' | 'tailnet') {
   const result = await service.createPairingCode({ scope });
@@ -533,6 +549,11 @@ it('TASK_2026_2466_f5f4 rejects a tailnet-scoped code redeemed from loopback', a
   const code = await issue('tailnet');
   const res = await post(code, loop());
   expect(res.status).toBe(400);
+  // The characters are right and only the scope differs, so the host log names
+  // the `scope` stage and the client is told the address is wrong - which it
+  // could only reach by already holding the correct code.
+  expect(res.body).toBe(JSON.stringify({ reason: 'wrong-address' }));
+  expect(refusalStages()).toEqual(['scope']);
 });
 it('TASK_2026_2466_f5f4 rejects a loopback-scoped code redeemed from tailnet', async () => {
   cli = { path: '/fake', run };
@@ -540,6 +561,118 @@ it('TASK_2026_2466_f5f4 rejects a loopback-scoped code redeemed from tailnet', a
   const code = await issue('loopback');
   const res = await post(code, managed);
   expect(res.status).toBe(400);
+  expect(res.body).toBe(JSON.stringify({ reason: 'wrong-address' }));
+  expect(refusalStages()).toEqual(['scope']);
+});
+it('TASK_2026_2468_8d81 a real loopback pairing succeeds and refuses nothing', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const cursor = log.mock.calls.length;
+  const res = await post(await issue('loopback'), loop());
+  expect(res.status).toBe(200);
+  expect(JSON.parse(res.body)).toEqual(
+    expect.objectContaining({ token: expect.any(String) }),
+  );
+  expect(refusalStages(cursor)).toEqual([]);
+});
+it('TASK_2026_2468_8d81 a scope mismatch with the correct code does not consume the code on its first attempt', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const code = await issue('tailnet');
+  const cursor = log.mock.calls.length;
+  expect((await post(code, loop())).status).toBe(400);
+  expect((await post(code, managed)).status).toBe(200);
+  expect(refusalStages(cursor)).toEqual(['scope']);
+});
+it('TASK_2026_2468_8d81 repeated scope mismatches neither destroy the code nor pause the host', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const code = await issue('tailnet');
+  const cursor = log.mock.calls.length;
+  for (let i = 0; i < PAIRING.attemptsPerCode; i++)
+    expect((await post(code, loop())).status).toBe(400);
+  // A whole attempt budget of mismatches later, the right address still pairs.
+  expect((await post(code, managed)).status).toBe(200);
+  const second = await issue('tailnet');
+  for (let i = 0; i <= PAIRING.globalFailureLimit; i++)
+    expect((await post(second, loop())).status).toBe(400);
+  // More mismatches than the global failure limit, and still no 429 pause.
+  expect((await post(second, managed)).status).toBe(200);
+  // The whole burst costs the host log one line: the per-stage throttle emits
+  // the first `scope` refusal and counts the rest, and this clock never leaves
+  // that minute, so no counted summary is due yet.
+  expect(refusalStages(cursor)).toEqual(['scope']);
+});
+it('TASK_2026_2468_8d81 a scope mismatch leaves the pairing panel active', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const code = await issue('tailnet');
+  expect((await post(code, loop())).status).toBe(400);
+  // The code is still live, so the panel must not fall back to `locked`.
+  expect(service.getStatus().pairing.state).toBe('active');
+  expect((await post(code, managed)).status).toBe(200);
+});
+it('TASK_2026_2468_8d81 a tailnet peer with the preserved Host header pairs a tailnet-scoped code', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const cursor = log.mock.calls.length;
+  const res = await post(await issue('tailnet'), managed);
+  expect(res.status).toBe(200);
+  expect(refusalStages(cursor)).toEqual([]);
+});
+it.each([
+  ['x-forwarded-for', { 'x-forwarded-for': '100.64.0.2' }],
+  [
+    'x-forwarded-host and proto',
+    { 'x-forwarded-proto': 'https', 'x-forwarded-host': managed },
+  ],
+  ['tailscale-user-login', { 'tailscale-user-login': 'dev@example.invalid' }],
+])(
+  'TASK_2026_2468_8d81 a rewritten loopback Host with %s is refused before the pairing endpoint runs',
+  async (_name, extra) => {
+    cli = { path: '/fake', run };
+    await service.enable();
+    const code = await issue('tailnet');
+    const cursor = log.mock.calls.length;
+    const res = await post(code, loop(), extra);
+    expect(res.status).toBe(403);
+    expect(refusalStages(cursor)).toEqual([]);
+    // The code was never attempted, so it still works from the tailnet authority.
+    expect((await post(code, managed)).status).toBe(200);
+  },
+);
+it('TASK_2026_2468_8d81 a manual sign-out during the device save refuses the exchange at admission-generation', async () => {
+  await service.enable();
+  const store = service['devices'];
+  const create = store.createDevice.bind(store);
+  let release = () => {
+    return;
+  };
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = () => {
+    return;
+  };
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  jest.spyOn(store, 'createDevice').mockImplementationOnce(async (input) => {
+    const saved = await create(input);
+    started();
+    await wait;
+    return saved;
+  });
+  const cursor = log.mock.calls.length;
+  const exchange = post(await issue());
+  await entered;
+  const operation = service.signOutAllDevices();
+  release();
+  const response = await exchange;
+  expect(response.status).toBe(400);
+  expect(response.body).not.toContain('ptr1.');
+  expect(refusalStages(cursor)).toEqual(['admission-generation']);
+  await operation;
 });
 it('TASK_2026_2466_f5f4 rejects an invalid pairing scope at the schema', () => {
   expect(

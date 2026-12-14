@@ -18,6 +18,14 @@ export const PAIRING = {
   revocationSettleMaxMs: 5_000,
 } as const;
 
+/**
+ * The `/api/pair` body reason for a correct code presented at an authority the
+ * code is not scoped to. `pair.js` repeats this literal to explain the refusal,
+ * and `asset-parity.spec.ts` pins the two copies together. Every other refusal
+ * keeps the uniform `rejected`, which is all an unauthenticated guesser learns.
+ */
+export const PAIR_WRONG_ADDRESS_REASON = 'wrong-address' as const;
+
 export const STATUS_PUSH = { maxWaitMs: 250 } as const;
 /** Structural validation only. Log client IDs through a host-generated reference. */
 export const SAFE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;

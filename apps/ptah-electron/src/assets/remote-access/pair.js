@@ -43,6 +43,9 @@
     authTimeout:
       'Ptah took too long to sign in this device. Try opening Ptah again.',
     rejected: 'Code not accepted. Ask for a new code on the desktop.',
+    wrongAddress: 'This code is correct. It is for a different address.',
+    wrongAddressHint:
+      'Open the address that Ptah shows with the code. Then enter the code again.',
     tooShort: 'Enter the 8 characters from the desktop.',
     paused: 'Pairing is paused. Try again later.',
     storageBlocked:
@@ -218,7 +221,24 @@
       return;
     }
     finish();
-    if (status === 400 || status === 401) {
+    // Only a 400 names its refusal. An absent, unreadable or unexpected body
+    // leaves no reason, so it keeps the uniform F6 error below.
+    const reason =
+      status === 400 && body && typeof body.reason === 'string'
+        ? body.reason
+        : '';
+    if (reason === 'wrong-address') {
+      // The code matched but belongs to another address. That is not a typing
+      // mistake, so the code field stays clean and a banner explains instead.
+      // This page never learns which address, so the copy names none.
+      showBanner(
+        'warn',
+        'alert',
+        COPY.wrongAddress,
+        COPY.wrongAddressHint,
+        true,
+      );
+    } else if (status === 400 || status === 401) {
       showCodeError(COPY.rejected);
       els.code.focus();
     } else if (status === 429) {
@@ -264,7 +284,7 @@
       typeof AbortController === 'function' ? new AbortController() : null;
     let settled = false;
     // The first of reply, failure or timeout wins. The timeout stays armed while the
-    // 200 body is read, so a stalled body releases the form into F10.
+    // 200 or 400 body is read, so a stalled body releases the form into F10.
     const done = function (status, json) {
       if (settled) return;
       settled = true;
@@ -290,13 +310,17 @@
       .fetch('/api/pair', request)
       .then(function (response) {
         if (settled) return undefined;
-        if (response.status !== 200) return done(response.status, null);
+        // A 200 body carries the token and a 400 body names the refusal. Both
+        // are read under the armed timeout; a body that is absent, empty or not
+        // JSON rejects here and settles with no body at all.
+        const status = response.status;
+        if (status !== 200 && status !== 400) return done(status, null);
         return response.json().then(
           function (json) {
-            done(200, json);
+            done(status, json);
           },
           function () {
-            done(200, null);
+            done(status, null);
           },
         );
       })
