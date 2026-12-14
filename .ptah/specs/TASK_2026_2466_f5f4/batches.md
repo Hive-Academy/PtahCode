@@ -787,6 +787,54 @@ re-ran `npx jest --runTestsByPath` across all 3 specs (70/70: 51 in `@ptah-exten
 @ptah-extension/chat,@ptah-extension/command-center` then `-t lint,typecheck` on the same
 projects — both exit 0.
 
+## Phase B review round (visual, code-logic, code-style) — COMPLETE
+
+Phase B (Batch 4 + Batches 12-16) is now fully implemented on this branch. Three independent
+reviews ran against the combined diff before PR B assembly:
+
+- **Visual check** (Electron, desktop): APPROVED, 9/10, 0 defects. Screenshotted the Batch 4
+  badge glyph and the Batch 15/16 autopilot popover in both themes; explicitly could not
+  simulate a remote client (no e2e flag exists to fake `isRemoteClient`), so the 3 new
+  remote-only branches (disabled yolo, hidden Always allow, `window.open` fallback) are verified
+  by their existing rendered-DOM component tests instead of a screenshot — disclosed, not
+  skipped. Full report: `phase-b-visual-review.md`.
+- **Code-logic review**: REVISE (2 serious, 1 moderate, 3 failure modes) — `phase-b-code-logic-review.md`.
+- **Code-style review**: REVISE (3 serious, 2 minor) — `phase-b-code-style-review.md`.
+
+Both REVISE reviews converged on the same root defect from different angles: the 5-method
+browser-fallback list (`file:save-dialog`, `workspace:addFolder`, `file:pick`,
+`file:pick-images`, `artifacts:openLink`) was hand-duplicated across the backend registry, the
+frontend fallback set, and 2 test files, with nothing to catch drift — the style review called
+this a maintainability smell, the logic review called it a fail-open risk if a 6th method is
+added without updating every copy. Fixed in one round (see `decisions.md` P2-D55 through D58,
+no new `codex` lane spawned — done directly, since every defect already had exact file/line
+evidence from the reviews):
+
+- **P2-D55**: `BROWSER_FALLBACK_METHOD_NAMES` now lives once in `@ptah-extension/shared`
+  (`rpc-remote-access.types.ts`); `vscode.service.ts` and its spec import it instead of
+  re-listing it, and `remote-capability-registry.spec.ts`'s existing test now also asserts the
+  registry's actual `browser()` entries equal the shared constant. Did NOT narrow
+  `isAvailableRemotely`'s parameter type (the logic review's other suggested fix): its own
+  valid-snapshot tests legitimately call it with host-only/desktop-admin method names, so that
+  would have broken real behavior.
+- **P2-D56**: added `VSCodeService.openExternalLinkFallback(url)` (checks availability, applies
+  an `http(s)` allowlist as a local backstop, performs the `window.open` call, returns whether it
+  handled the open); `display-window.component.ts` and `command-rail-display.component.ts` both
+  call it instead of repeating the guard-and-fallback block.
+- **P2-D57**: `compact-session-callout.component.ts` and `chat-attention-source.service.ts` now
+  expose a named `alwaysAllowAvailable` computed/getter instead of an inline
+  `!this.vscode.isRemoteClient`, matching `permission-request-card.component.ts`'s existing
+  pattern. `autopilot-popover.component.ts`'s `isRemoteClient` computed was left as-is: it gates a
+  different rule (disabling the "yolo" level), not "Always allow" visibility.
+- **P2-D58**: `bridge.js`'s `validateCapabilities` now deep-freezes the `unavailable` array and
+  its entries (and the returned object), matching the backend's own deep-frozen snapshot, closing
+  the "a later in-page script could mutate `unavailable` to unblock a method" gap.
+
+Re-verified after all four fixes: `npm run verify -- --related -p
+@ptah-extension/shared,@ptah-extension/remote-access,@ptah-extension/core,@ptah-extension/chat,@ptah-extension/command-center,@ptah-extension/chat-ui,ptah-electron`
+(18 tasks succeeded), `-t lint,typecheck` on the same 7 projects (14 tasks succeeded),
+`degradation-audit` (0 unsuppressed sites), `check-home-paths.mjs --all` (0 hits).
+
 ## Batch 17: Upload store, quota, claim and retention state machine (component 11) — PENDING
 
 - Shape: logic | Projects: `@ptah-extension/remote-access`
