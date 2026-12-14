@@ -35,8 +35,9 @@ function connect(deviceId = 'a', absoluteExpiresAt = Infinity, lastSeenAt = 0) {
   });
   return { client, ws, accepted };
 }
-it('limits pending, per-device and total connections independently', () => {
-  const pending = Array.from({ length: 4 }, () => hub.open(socket()));
+it('limits pending and total connections, and a same-device connection takes over', () => {
+  const sockets = Array.from({ length: 4 }, () => socket());
+  const pending = sockets.map((ws) => hub.open(ws));
   const fifth = socket();
   hub.open(fifth);
   expect(fifth.close).toHaveBeenCalledWith(4429, 'too-many');
@@ -48,16 +49,31 @@ it('limits pending, per-device and total connections independently', () => {
         lastSeenAt: 0,
       }),
     ).toBe(true);
-  expect(connect().ws.close).toHaveBeenCalledWith(4429, 'too-many');
-  for (let i = 0; i < 4; i++) expect(connect('b').accepted).toBe(true);
+  // Each same-device login evicted the one before it: one live peer remains.
+  for (const ws of sockets.slice(0, 3))
+    expect(ws.close).toHaveBeenCalledWith(4411, 'opened-elsewhere');
+  expect(sockets[3].close).not.toHaveBeenCalled();
+  expect(hub.count).toBe(1);
+  const first = connect('b');
+  const second = connect('b');
+  expect(first.accepted).toBe(true);
+  expect(second.accepted).toBe(true);
+  expect(first.ws.close).toHaveBeenCalledWith(4411, 'opened-elsewhere');
+  expect(second.ws.close).not.toHaveBeenCalled();
+  expect(hub.count).toBe(2);
+  for (let i = 0; i < 6; i++) expect(connect('d' + i).accepted).toBe(true);
   expect(hub.count).toBe(8);
-  expect(connect('c').ws.close).toHaveBeenCalledWith(4429, 'too-many');
+  expect(connect('full').ws.close).toHaveBeenCalledWith(4429, 'too-many');
+  // A same-device login at the cap takes over rather than being refused.
+  const takeover = connect('d0');
+  expect(takeover.accepted).toBe(true);
+  expect(hub.count).toBe(8);
   hub.closeAll(4410, 'quit');
   expect(hub.hasLiveClients()).toBe(false);
 });
 it('arms a ten second timeout for each outstanding ping without recording activity', () => {
-  const a = connect(),
-    b = connect();
+  const a = connect('a'),
+    b = connect('b');
   jest.advanceTimersByTime(39900);
   expect(b.ws.ping).toHaveBeenCalledTimes(1);
   hub.pong(a.client);
@@ -66,12 +82,11 @@ it('arms a ten second timeout for each outstanding ping without recording activi
   expect(b.ws.terminate).toHaveBeenCalled();
   expect(store.touch).not.toHaveBeenCalled();
 });
-it('shares idle extensions, caps at absolute expiry and checks resume', () => {
+it('extends idle on activity, caps at absolute expiry and checks resume', () => {
   const a = connect('a', 2000, 1000 - TOKENS.idleLifetimeMs);
-  const b = connect('a', 2000, 1000 - TOKENS.idleLifetimeMs);
   const idle = connect('b', Infinity, 1000 - TOKENS.idleLifetimeMs);
   jest.advanceTimersByTime(500);
-  hub.activity(b.client);
+  hub.activity(a.client);
   expect(a.client.deadline).toBe(2000);
   jest.advanceTimersByTime(500);
   expect(idle.ws.close).toHaveBeenCalledWith(4401, 'expired');
@@ -80,12 +95,12 @@ it('shares idle extensions, caps at absolute expiry and checks resume', () => {
   hub.onSystemResume();
   hub.deliver({ type: 'stream' });
   expect(a.ws.send).toHaveBeenCalledTimes(1);
-  expect(b.ws.close).toHaveBeenCalledWith(4401, 'expired');
+  expect(a.ws.close).toHaveBeenCalledWith(4401, 'expired');
   expect(hub.hasLiveClients()).toBe(false);
 });
 it('filters nested admin and auth pushes on a copy, serializes once and isolates failures', () => {
-  const a = connect(),
-    b = connect();
+  const a = connect('a'),
+    b = connect('b');
   const admin = { type: 'remoteAccess:status' };
   const auth = { type: 'auth:ok' };
   const chat = { type: 'chat', payload: { toJSON: jest.fn(() => 1) } };

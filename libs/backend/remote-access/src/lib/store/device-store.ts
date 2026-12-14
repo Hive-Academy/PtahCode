@@ -77,6 +77,12 @@ export class AdmissionClosedError extends Error {
   }
 }
 
+export class DeviceLimitError extends Error {
+  constructor() {
+    super('Device limit reached');
+  }
+}
+
 export class DeviceStore {
   readonly path: string;
   private readonly queue = new StoreQueue();
@@ -198,6 +204,8 @@ export class DeviceStore {
       this.assertReadable();
       if (input.epochAtCompare !== this.epoch || !this.canAdmit())
         throw new AdmissionClosedError();
+      // Inside the queue: a concurrent createDevice still persisting is counted.
+      if (this.liveRecordCount() >= 1) throw new DeviceLimitError();
       const { token, deviceId, tokenHash } = mintDeviceToken();
       if (this.state.devices.some((d) => d.deviceId === deviceId))
         throw Error('Duplicate device');

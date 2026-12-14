@@ -2,7 +2,7 @@ import { PassThrough } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { PairingCodeManager } from '../pairing/pairing-code-manager';
 import { AdmissionControl } from '../service/admission-control';
-import { AdmissionClosedError } from '../store/device-store';
+import { AdmissionClosedError, DeviceLimitError } from '../store/device-store';
 import { PAIRING } from '../remote-access.constants';
 import { AllowedAuthorities } from './origin-policy';
 import { pairingEndpoint } from './pairing-endpoint';
@@ -169,6 +169,23 @@ it('rejects a sign-out after compare without reporting a save failure', async ()
   expect(deps.onPaired).not.toHaveBeenCalled();
   expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
     reason: 'admission-closed',
+  });
+});
+it('rejects an exchange generically when a device is already paired', async () => {
+  const deps = setup();
+  deps.store.createDevice.mockRejectedValue(new DeviceLimitError());
+  const req = deps.request();
+  req.input.end(deps.body);
+  await req.done;
+  expect(req.status()).toBe(400);
+  expect(req.res.end).toHaveBeenCalledWith(
+    JSON.stringify({ reason: 'rejected' }),
+  );
+  expect(deps.onExchangeRejected).toHaveBeenCalledTimes(1);
+  expect(deps.onSaveFailed).not.toHaveBeenCalled();
+  expect(deps.onPaired).not.toHaveBeenCalled();
+  expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
+    reason: 'device-limit',
   });
 });
 it('reports a failed save without returning a token or reviving the code', async () => {

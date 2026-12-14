@@ -54,7 +54,6 @@ export const WS_LIMITS = {
   backlogCloseBytes: 8 * 1024 * 1024,
   outboundWarnBytes: 4 * 1024 * 1024,
   maxAuthenticated: 8,
-  maxPerDevice: 4,
   maxPendingAuth: 4,
   pingIntervalMs: 30_000,
   pongTimeoutMs: 10_000,
@@ -85,6 +84,7 @@ export const REMOTE_CLOSE = {
   SLOW_CLIENT: 4408,
   DISABLED: 4410,
   TOO_MANY: 4429,
+  OPENED_ELSEWHERE: 4411,
   MESSAGE_TOO_BIG: 1009,
 } as const;
 export type UnauthorizedReason =

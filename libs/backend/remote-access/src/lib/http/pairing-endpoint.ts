@@ -5,7 +5,11 @@ import {
   PAIR_WRONG_ADDRESS_REASON,
 } from '../remote-access.constants';
 import type { PairingCodeManager } from '../pairing/pairing-code-manager';
-import { AdmissionClosedError, type DeviceStore } from '../store/device-store';
+import {
+  AdmissionClosedError,
+  DeviceLimitError,
+  type DeviceStore,
+} from '../store/device-store';
 import type { AdmissionControl } from '../service/admission-control';
 import type { Clock } from '../ports';
 import {
@@ -166,6 +170,8 @@ export async function pairingEndpoint(
     // degradation-audit: reported - the exchange gets HTTP 503 and onSaveFailed reports the store path.
     if (error instanceof AdmissionClosedError)
       return rejectExchange('admission-closed');
+    if (error instanceof DeviceLimitError)
+      return rejectExchange('device-limit');
     reply(503, 'store-failed', 'store-failed');
     deps.onSaveFailed(store.path);
     return;

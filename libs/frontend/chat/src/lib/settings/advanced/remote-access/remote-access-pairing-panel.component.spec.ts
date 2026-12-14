@@ -360,6 +360,10 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
     [{ ok: false as const, reason: 'not-exclusive' as const }, 'Ptah could not confirm that port 8443 serves only Ptah.'],
     [{ ok: false as const, reason: 'check-unknown' as const }, "Ptah could not read Tailscale's status, so it made no code"],
     [{ ok: false as const, reason: 'manual-unconfirmed' as const }, 'Confirm the tailnet address and that it serves only Ptah'],
+    [
+      { ok: false as const, reason: 'already-paired' as const },
+      'One device is already paired. Sign out all devices first to pair a new one.',
+    ],
     [{ ok: false as const, reason: 'not-running' as const }, 'Ptah could not make a code. Try again.'],
     [null, 'Ptah could not make a code. Try again.'],
   ])('shows P7 with the body for %j', async (reply, body) => {

@@ -100,7 +100,6 @@ describe('remote access contracts', () => {
       backlogCloseBytes: 8388608,
       outboundWarnBytes: 4194304,
       maxAuthenticated: 8,
-      maxPerDevice: 4,
       maxPendingAuth: 4,
       pingIntervalMs: 30000,
       pongTimeoutMs: 10000,
@@ -113,6 +112,7 @@ describe('remote access contracts', () => {
       SLOW_CLIENT: 4408,
       DISABLED: 4410,
       TOO_MANY: 4429,
+      OPENED_ELSEWHERE: 4411,
       MESSAGE_TOO_BIG: 1009,
     });
     expect(EXPOSURE).toEqual({

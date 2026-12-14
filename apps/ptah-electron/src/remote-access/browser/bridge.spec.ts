@@ -477,6 +477,26 @@ describe('close precedence (design 6.2)', () => {
     expect(env.fetch).not.toHaveBeenCalled();
   });
 
+  it('4411 shows the opened-elsewhere state with Retry and never retries automatically', () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(4411, 'opened-elsewhere');
+    expect(overlayTitle()).toBe('Opened on another tab or device');
+    expect(visibleAction()?.textContent).toBe('Retry');
+    jest.advanceTimersByTime(15 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it('Retry after 4411 reconnects in this tab', () => {
+    load();
+    authOk();
+    lastSocket().serverClose(4411, 'opened-elsewhere');
+    visibleAction()?.click();
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(overlayTitle()).toBe('Reconnecting');
+  });
+
   it('Retry after O5 reconnects', () => {
     load();
     lastSocket().serverClose(4410, 'disabled');

@@ -723,6 +723,8 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       async (): Promise<RemoteAccessCreatePairingCodeResult> => {
         if (this.devices.health === 'unreadable')
           return { ok: false, reason: 'store-unreadable' };
+        if (this.devices.liveRecordCount() >= 1)
+          return { ok: false, reason: 'already-paired' };
         if (!this.bound || !this.view.enabled || this.admission.denyAll)
           return { ok: false, reason: 'not-running' };
         if (!this.admission.isCurrent(generation)) return pending;

@@ -516,6 +516,21 @@ it.each([
     });
   },
 );
+it('refuses a pairing code while a device is already paired', async () => {
+  await service.enable();
+  const devices = service['devices'];
+  await devices.createDevice({
+    label: 'phone',
+    originKind: 'tailnet',
+    listenerInstanceId: null,
+    epochAtCompare: devices.epoch,
+  });
+  expect(await service.createPairingCode()).toEqual({
+    ok: false,
+    reason: 'already-paired',
+  });
+  expect(service['manager'].active).toBeNull();
+});
 it('rechecks before issuance and revokes when a managed mapping disappears', async () => {
   cli = { path: '/fake', run };
   await service.enable();

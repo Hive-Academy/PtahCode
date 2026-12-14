@@ -11,6 +11,7 @@ export type RefusalStage =
   | 'code'
   | 'scope'
   | 'admission-closed'
+  | 'device-limit'
   | 'admission-generation'
   | 'unavailable'
   | 'code-generation'
@@ -39,8 +40,8 @@ interface StageWindow {
 export class RefusalLog {
   /**
    * Keyed by stage, so a burst of one stage can never suppress a different one.
-   * `RefusalStage` is a closed union of thirteen literals and the key is always
-   * one of them, so this map holds at most thirteen entries and cannot grow
+   * `RefusalStage` is a closed union of fourteen literals and the key is always
+   * one of them, so this map holds at most fourteen entries and cannot grow
    * without bound.
    */
   private readonly windows = new Map<RefusalStage, StageWindow>();
