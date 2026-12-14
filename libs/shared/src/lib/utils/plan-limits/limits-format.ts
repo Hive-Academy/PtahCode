@@ -133,7 +133,7 @@ export function formatResetRelative(resetsAt: number, now: number): string | nul
  */
 export function formatResetSpan(resetsAt: number, now: number): string | null {
   if (!isProviderInstant(resetsAt) || !isClock(now) || resetsAt <= now) return null;
-  const minutes = Math.round((resetsAt - now) / MS_PER_MINUTE);
+  const minutes = Math.floor((resetsAt - now) / MS_PER_MINUTE);
   if (minutes < 1) return '<1m';
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
