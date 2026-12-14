@@ -478,8 +478,12 @@ function buildRow(
   // every other state keeps its word in `detail`, which the row prints as a
   // tooltip and in its Details disclosure. Three badges beside a number read
   // as noise, which is what this pass removes.
+  // `limitReached` only follows an active, non-estimated exhaustion
+  // (`classifyWindow`'s design §2.1 rule 1), so this hit is always confirmed
+  // even when the window's own usage reading happens to be `stripes`
+  // (PtahCode review: a confirmed quota hit described as estimated).
   const badges: readonly LimitBadgeVm[] = limitReached
-    ? [atLimitBadge(resetRelative, resetAbsolute, stripes)]
+    ? [atLimitBadge(resetRelative, resetAbsolute)]
     : [];
   const stale =
     state === 'aged' ||
