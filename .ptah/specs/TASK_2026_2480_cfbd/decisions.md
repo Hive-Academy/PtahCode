@@ -40,11 +40,17 @@
   - **Minor — fixed alongside the Moderate carry-over fix.** The compact `START_FAILED`
     no-owning-banner branch matched only `'AUTH_REQUIRED'`; widened to also match
     `'PROVIDER_MISMATCH'`, plus a regression test.
-  - **Moderate — deferred, not fixed.** The old `rejectStoredProviderMismatch` message embedded
-    the recovery instruction directly in the text; the new message (per the task's exact
-    specified wording) states only the fact, and `recoveryHint` is not wired into any RPC result
-    (confirmed: it never was, even before this change). A consumer that shows only `.error` text
-    without the banner's buttons (e.g. `gateway-chat-bridge.ts`) now sees a fact with no
-    instruction. Not fixed because the task fixed the exact banner wording, the banner itself has
-    buttons that carry the instruction, and this does not break a lane config or lose data — it
-    is recorded here as a follow-up for a future task on the non-banner RPC consumers.
+  - **Moderate — reopened and fixed after the automated `PtahCode Review` PR gate (status
+    `PtahCode Review: failure`, "Review found Critical or Major issues") flagged this exact gap
+    as its major finding** ("Gateway recovery guidance" in the posted walkthrough comment):
+    `gateway-chat-bridge.ts`'s `runTurn` catch block forwards only `error.message` for
+    `AuthRequiredError`. Every other throw site bakes its recovery instruction into `message`
+    itself (confirmed by reading `workspace-provider-profile-resolver.ts` lines 546-562 and
+    `provider-session-execution.ts`); only `rejectStoredProviderMismatch`'s new message is purely
+    factual, with the instruction only in `recoveryHint`, so the gateway bridge now shows a
+    mismatch notice with no recovery instruction. Fixed narrowly: the gateway bridge appends
+    `error.recoveryHint` to the reply text only when `error.kind === 'provider-mismatch'`,
+    leaving every other kind's already-self-contained `message` untouched and leaving the banner's
+    `.message` (and its exact task-specified wording) unchanged. Added a regression test in
+    `gateway-chat-bridge.spec.ts`. Verified via `npm run verify -- --related -p
+    @ptah-extension/gateway-chat-bridge` and `-t lint,typecheck -p @ptah-extension/gateway-chat-bridge`.
