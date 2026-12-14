@@ -145,7 +145,9 @@ it('keeps setConfigQueue outside the guard and native apply and persistence insi
   const second = runWithRpcSource(remote, () => set({ cliLaneDefaults: {} }));
   const third = runWithRpcSource(desktop, () => set({ cliLaneDefaults: {} }));
   await new Promise<void>((resolve) => setImmediate(resolve));
-  expect(events).toEqual(['apply', 'autopilot.enabled']);
+  // savePermission writes the level before the flag on enable, so a reader
+  // never sees `enabled: true` paired with a stale level.
+  expect(events).toEqual(['apply', 'autopilot.permissionLevel']);
   expect(
     serialize.mock.calls.map(([source, method]) => [source, method]),
   ).toEqual([

@@ -203,10 +203,15 @@ export function nextCliLaneDefaultsWrite(
       ? codexMode(merged.codex)
       : undefined
     : previousLegacy;
+  // `readCodexSandboxMode` prefers `defaultsKey.codex` and falls back to
+  // `legacyKey` only while that row is absent. Writing `legacyKey` first means
+  // a reader only ever falls through to a value that already matches the
+  // target state, never to the stale legacy value a row removal would
+  // otherwise expose for the window before `defaultsKey` lands.
   const writes: ReadonlyArray<readonly [string, unknown]> = codexTouched
     ? [
-        [defaultsKey, merged],
         [legacyKey, nextLegacy],
+        [defaultsKey, merged],
       ]
     : [[defaultsKey, merged]];
   return { previousDefaults, previousLegacy, merged, nextLegacy, writes };

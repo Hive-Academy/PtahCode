@@ -187,7 +187,12 @@ function collect(file: string, text: string): Site[] {
           location: file + ':' + line + ' ' + node.getText().split('\n')[0],
         });
       };
-      if (method === 'set' || method === 'update' || method === 'setConfiguration') {
+      if (
+        method === 'set' || method === 'update' || method === 'setConfiguration' ||
+        // S3: a persistence sink can also write through a resolver or a
+        // settings-store port directly, bypassing configManager.set/update.
+        method === 'write' || method === 'writeGlobal'
+      ) {
         for (const arg of args) {
           const value = literal(arg);
           if (value !== undefined && PERMISSION_STORED_KEYS.has(value))
@@ -390,9 +395,9 @@ const reviewed: Record<string, Review> = {
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setPermission':
     { count: 2, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.enabled':
-    { count: 2, owner: 'config:autopilot-toggle' },
+    { count: 4, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.permissionLevel':
-    { count: 2, owner: 'config:autopilot-toggle' },
+    { count: 4, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setSessionPermissionLevel':
     { count: 1, owner: 'config:autopilot-toggle' },
   'handlers/config-rpc.handlers.ts › ConfigRpcHandlers.applyAutopilotToggle › setPermissionLevel':
@@ -685,6 +690,34 @@ const reviewed: Record<string, Review> = {
     { count: 1, nonRpcCaller: 'ConnectionCheckRecorder.complete' },
   'utils/connection-check-recorder.ts › ConnectionCheckRecorder.clear › set:dynamic':
     { count: 1, nonRpcCaller: 'ConnectionCheckRecorder.clear' },
+  // S3: savePermission (native-session-controls.ts) writes through the
+  // resolver and the store port directly, not configManager.set. Both calls
+  // index a runtime [key, value] pair from an array built by the caller, so
+  // the key is never a literal the walker can resolve.
+  'chat/codex-host/native-session-controls.ts › persistence.save › write:dynamic':
+    { count: 1, nonRpcCaller: 'persistence.save' },
+  'chat/codex-host/native-session-controls.ts › persistence.save › writeGlobal:dynamic':
+    { count: 1, nonRpcCaller: 'persistence.save' },
+  // The remaining write() sinks below surfaced once the walker learned to
+  // treat `write` as a sink name (S3). None stores a permission key: each
+  // writes an in-memory Map, a blob, or a file keyed by session id or path.
+  'chat/change-set/turn-change-set.store.ts › TurnChangeSetStore.append › write:dynamic':
+    { count: 1, nonRpcCaller: 'TurnChangeSetStore.append' },
+  'chat/change-set/turn-change-set.store.ts › TurnChangeSetStore.write › write:dynamic':
+    { count: 1, nonRpcCaller: 'TurnChangeSetStore.write' },
+  'chat/session/session-mcp-status.registry.ts › SessionMcpStatusRegistry.recordServers › write:dynamic':
+    { count: 1, nonRpcCaller: 'SessionMcpStatusRegistry.recordServers' },
+  'chat/session/session-mcp-status.registry.ts › SessionMcpStatusRegistry.recordNotice › write:dynamic':
+    { count: 1, nonRpcCaller: 'SessionMcpStatusRegistry.recordNotice' },
+  'chat/session/session-mcp-status.registry.ts › SessionMcpStatusRegistry.rekey › write:dynamic':
+    { count: 2, nonRpcCaller: 'SessionMcpStatusRegistry.rekey' },
+  'harness/config/harness-proposal-store.service.ts › HarnessProposalStore.save › write:dynamic':
+    { count: 1, nonRpcCaller: 'HarnessProposalStore.save' },
+  // decisionModelWriter.write stores a decision-model API key selection, not
+  // a permission key. It runs inside applySetConfig after the same
+  // agent:setConfig guard evaluation that covers this method's other writes.
+  'handlers/agent-rpc.handlers.ts › AgentRpcHandlers.applySetConfig › write:dynamic':
+    { count: 1, owner: 'agent:setConfig' },
 };
 
 function checkStoredKeys(keys: Iterable<string>) {
@@ -746,6 +779,7 @@ function audit(sites: Site[], map: Record<string, Review>): string[] {
 
 const agent = 'handlers/agent-rpc.handlers.ts';
 const config = 'handlers/config-rpc.handlers.ts';
+const native = 'chat/codex-host/native-session-controls.ts';
 
 // Reparse only the mutated file. Check the precise diagnostic, so an
 // unrelated failure elsewhere in the tree cannot satisfy a negative test.
@@ -812,7 +846,7 @@ describe('permission write sites', () => {
     const errors = mutate(config, 'let checkedTarget: SessionId | undefined;',
       "this.configManager.set('autopilot.permissionLevel', 'ask');");
     expect(errors).toContain('count mismatch: ' + config +
-      ' › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.permissionLevel expected 2, got 3');
+      ' › ConfigRpcHandlers.applyAutopilotToggle › set:autopilot.permissionLevel expected 4, got 5');
   });
 
   it('d: rejects an unreviewed dynamic write in a new method', () => {
@@ -820,6 +854,20 @@ describe('permission write sites', () => {
       'private other(key: string, v: unknown) { this.configManager.set(key, v); }');
     expect(errors).toContainEqual(expect.stringMatching(
       /unmapped write site: .*ConfigRpcHandlers.other › set:dynamic /));
+  });
+
+  it('f: rejects a new persistence sink writing through a resolver or a store port directly', () => {
+    const viaResolver = mutate(native, 'const persistenceQueues = new WeakMap',
+      "function debugWrite(resolver: { write(key: string, value: unknown): Promise<void> }) { " +
+      "resolver.write('autopilot.enabled', true); }");
+    expect(viaResolver).toContainEqual(expect.stringMatching(
+      /unmapped write site: .*debugWrite › write:autopilot.enabled /));
+
+    const viaStore = mutate(native, 'const persistenceQueues = new WeakMap',
+      "function debugWriteGlobal(store: ISettingsStore) { " +
+      "store.writeGlobal('autopilot.enabled', true); }");
+    expect(viaStore).toContainEqual(expect.stringMatching(
+      /unmapped write site: .*debugWriteGlobal › writeGlobal:autopilot.enabled /));
   });
 
   it('e: rejects the RPC spelling of a stored key', () => {

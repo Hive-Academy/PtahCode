@@ -76,8 +76,18 @@ function fixture(native = true) {
     return { timing: 'nextTurn', revision: 1 };
   });
   runtime.setPermission.mockImplementation(async (_id, value, options) => {
-    await config.set('autopilot.enabled', options?.autopilot?.enabled ?? (value !== 'ask'));
-    await config.set('autopilot.permissionLevel', options?.autopilot?.permissionLevel ?? value);
+    // Mirrors native-session-controls.ts's savePermission ordering: the level
+    // lands before the flag on enable, the flag before the level on disable,
+    // so a reader never sees `enabled: true` paired with a stale level.
+    const enabled = options?.autopilot?.enabled ?? value !== 'ask';
+    const permissionLevel = options?.autopilot?.permissionLevel ?? value;
+    if (enabled) {
+      await config.set('autopilot.permissionLevel', permissionLevel);
+      await config.set('autopilot.enabled', enabled);
+    } else {
+      await config.set('autopilot.enabled', enabled);
+      await config.set('autopilot.permissionLevel', permissionLevel);
+    }
     return { timing: 'effectiveNow', revision: 1 };
   });
   new ConfigRpcHandlers(
@@ -222,7 +232,7 @@ describe('config runtime controls', () => {
     expect(h.model.selectedModel.set).toHaveBeenCalledWith('new', 'workspace');
     expect(h.effort.effort.set).toHaveBeenCalledTimes(1);
     expect(h.effort.effort.set).toHaveBeenCalledWith('high', 'workspace');
-    expect(h.config.set.mock.calls).toEqual([['autopilot.enabled', true], ['autopilot.permissionLevel', 'plan']]);
+    expect(h.config.set.mock.calls).toEqual([['autopilot.permissionLevel', 'plan'], ['autopilot.enabled', true]]);
     if (bound) {
       expect(h.runtime.setModel).toHaveBeenCalledWith('session', 'new', { applyTo: 'workspace' });
       expect(h.runtime.setEffort).toHaveBeenCalledWith('session', 'high', { applyTo: 'workspace' });

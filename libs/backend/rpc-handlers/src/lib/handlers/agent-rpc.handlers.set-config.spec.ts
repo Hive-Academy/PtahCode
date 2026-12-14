@@ -326,18 +326,14 @@ describe('agent:setConfig reasoning-effort boundary', () => {
       await h.setConfig({ cliLaneDefaults: { codex: { permission: 'plan', network: 'deny' } } });
       const beforeDefaults = h.settings.get('ptah.agentOrchestration.cliLaneDefaults');
       const beforeLegacy = h.settings.get('ptah.agentOrchestration.codexSandboxMode');
-      h.workspace.setConfiguration.mockImplementationOnce(async (section, key, value) => {
+      // Persistent (not "once"): the two writes can land in either order
+      // depending on enable/disable or legacy-shadow direction, so the
+      // failure must target `failedKey` by name, not by call position.
+      h.workspace.setConfiguration.mockImplementation(async (section, key, value) => {
         if (value === undefined) h.settings.delete(`${section}.${key}`);
         else h.settings.set(`${section}.${key}`, value);
         if (key === failedKey) throw new Error('post-write failure');
       });
-      if (failedKey === 'agentOrchestration.codexSandboxMode') {
-        h.workspace.setConfiguration.mockImplementationOnce(async (section, key, value) => {
-          if (value === undefined) h.settings.delete(`${section}.${key}`);
-          else h.settings.set(`${section}.${key}`, value);
-          throw new Error('post-write failure');
-        });
-      }
       const patch = operation === 'reset' ? { codex: null }
         : { codex: { permission: 'yolo' as const, network: 'allow' as const } };
       expect(await h.setConfig({ cliLaneDefaults: patch })).toMatchObject({ success: false });
