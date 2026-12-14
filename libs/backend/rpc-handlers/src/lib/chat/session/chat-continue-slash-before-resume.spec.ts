@@ -937,6 +937,11 @@ describe('Command Center query policy', () => {
       const result = await h.service.continueSession({ ...params('delegate'), sessionRole });
       expect(result.success).toBe(true);
       expect(result).not.toHaveProperty('sessionRolePending');
+      // TASK_2026_2470 (S-2): no restart can carry the role into this stream,
+      // and there is no pending notice either. Reporting nothing left the
+      // header showing the role with no warning at all, so the turn must say
+      // that the role is not enforced.
+      expect(result).toMatchObject({ sessionRoleEnforced: false });
     },
   );
 

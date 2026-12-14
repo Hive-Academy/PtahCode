@@ -6,6 +6,7 @@
  */
 
 import { TestBed } from '@angular/core/testing';
+import type { TabState } from '@ptah-extension/chat-types';
 import type { SessionHandoffOpenedPayload } from '@ptah-extension/shared';
 import { ConfirmationDialogService } from './confirmation-dialog.service';
 import {
@@ -109,6 +110,50 @@ describe('TabManagerService — handoff tab adoption (TASK_2026_655)', () => {
     service.adoptHandoffTab(payload(source, { model: 'claude-opus-4-7' }));
 
     expect(service.tabs()[1].sessionModel).toBe('claude-opus-4-7');
+  });
+
+  // TASK_2026_2470: the backend carries the session role to the successor, so
+  // the successor tab must stay a Command Center tab. An ordinary tab shows no
+  // Hands-on switch and omits `sessionRole` on its next turn, which the backend
+  // reads as a switch to Hands-on and lifts the restriction with no user action.
+  describe('Command Center origin', () => {
+    function adopted(): TabState | undefined {
+      return service.tabs().find((tab) => tab.id === NEW_TAB);
+    }
+
+    it('carries the origin of a Command Center source', () => {
+      service.switchWorkspace(WS_A);
+      const source = service.createCommandCenterTab('command center');
+      const sourceOrigin = service
+        .tabs()
+        .find((tab) => tab.id === source)?.commandCenterOrigin;
+      expect(sourceOrigin).toBeDefined();
+
+      expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+
+      expect(adopted()?.commandCenterOrigin).toEqual(sourceOrigin);
+      expect(adopted()?.commandCenterHandsOn).toBeUndefined();
+    });
+
+    it('carries Hands-on from the source', () => {
+      service.switchWorkspace(WS_A);
+      const source = service.createCommandCenterTab('command center');
+      service.setCommandCenterHandsOn(source, true);
+
+      expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+
+      expect(adopted()?.commandCenterHandsOn).toBe(true);
+    });
+
+    it('leaves an ordinary source without an origin', () => {
+      service.switchWorkspace(WS_A);
+      const source = service.createTab('source');
+
+      expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+
+      expect(adopted()?.commandCenterOrigin).toBeUndefined();
+      expect(adopted()?.commandCenterHandsOn).toBeUndefined();
+    });
   });
 
   it('focuses the new tab when the source is the active tab', () => {
