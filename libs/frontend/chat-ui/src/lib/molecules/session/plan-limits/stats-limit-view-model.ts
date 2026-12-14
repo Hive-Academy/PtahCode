@@ -58,6 +58,20 @@ import type {
   InspectorLaneRunDetail,
 } from './stats-limit-view-model.types';
 
+/**
+ * The snapshot an unbound provider card may show. A `local-cli` reading
+ * measures one CLI session on this machine, so a card that no run of this chat
+ * binds cannot claim it. An account-level reading (`provider-api`, such as
+ * Ollama Cloud's request meter) counts the whole account and stays.
+ */
+function unclaimedLocalUsage(
+  snapshot: StatsLimitViewModelInput['owners'][number],
+): StatsLimitViewModelInput['owners'][number] {
+  if (snapshot.localUsage?.source !== 'local-cli') return snapshot;
+  const { localUsage: _unclaimed, ...rest } = snapshot;
+  return rest;
+}
+
 export function buildStatsLimitViewModel(
   input: StatsLimitViewModelInput,
 ): StatsLimitViewModel {
@@ -156,12 +170,11 @@ export function buildStatsLimitViewModel(
     if (providerId !== 'ollama-cloud' && providerId !== 'grok') continue;
     if (represented.has(key)) continue;
     represented.add(key);
-    // A local reading measures one CLI session, while the plan-usage cache
-    // keys it by owner. No run of this chat binds this owner, so its totals
-    // can belong to another chat. Show the account and its reason, never
-    // another chat's tokens and cost.
-    const { localUsage, ...unbound } = snapshot;
-    const shown = localUsage === undefined ? snapshot : unbound;
+    // A `local-cli` reading measures one CLI session on this machine, and no
+    // run of this chat binds this owner, so those totals can belong to another
+    // chat. A `provider-api` reading counts the account on every machine
+    // (Ollama Cloud's request meter), so the card keeps it.
+    const shown = unclaimedLocalUsage(snapshot);
     const owners = input.owners.map(entry => entry.owner.key === key ? shown : entry);
     const plan = sessionPlan({ ...input, owners, sessionOwnerKey: key, sessionModelScope: null }, ctx);
     providerLimits.push(providerRow(
@@ -179,6 +192,11 @@ export function buildStatsLimitViewModel(
   ): ProviderLaneLimitModel {
     const windows = inspectorPlanTiles(ownerPlan, input.now).filter(tile =>
       tile.kind === 'window' || tile.kind === 'cooldown' || tile.kind === 'evidence'
+      // An account-level meter (Ollama Cloud's request count) describes the
+      // whole account, so the card shows it when the provider reports no
+      // allowance window. A `local-cli` tile measures one CLI session, and
+      // the lane subtotal already carries that for this chat.
+      || tile.kind === 'local-usage' && ownerSnapshot?.localUsage?.source === 'provider-api'
       || tile.kind === 'status' && tile.id.startsWith('plan-status:') && ownerSnapshot?.status !== 'no-usage-source');
     const accountId = ownerAccountId(ownerPlan.owner);
     // Usage values the lane tiles already format, reused for a usage-only card.

@@ -1392,6 +1392,26 @@ describe('inspector owner supplement', () => {
     expect(rows[0].windows.filter(tile => tile.kind === 'local-usage')).toEqual([]);
   });
 
+  it('keeps the account request meter of a configured Ollama Cloud card', () => {
+    // `/api/usage` counts the account on every machine, so a card that no run
+    // of this chat binds can still claim it. Only a `local-cli` reading
+    // belongs to one CLI session, and the test above drops that one.
+    const metered = snapshot(cloud, {
+      status: 'no-usage-source',
+      windows: [],
+      windowSetEstablished: false,
+      localUsage: {
+        kind: 'local-usage', source: 'provider-api', label: 'Requests',
+        observedAt: NOW, tokens: 0, estimatedCostUsd: 0, requests: 128,
+      },
+    });
+    const rows = model(metered).providerLimits;
+    expect(rows).toHaveLength(1);
+    const meter = rows[0].windows.filter(tile => tile.kind === 'local-usage');
+    expect(meter).toHaveLength(1);
+    expect(meter[0].value).toBe('128 requests');
+  });
+
   it('shows the Grok API-key reason on the card, provider row and session tile', () => {
     const credential = owner('grok', 'credential', 'aaaaaaaaaaaaaaaa', 'Grok');
     const entry = snapshot(credential, {

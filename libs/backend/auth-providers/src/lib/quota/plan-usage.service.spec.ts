@@ -991,6 +991,146 @@ describe('PlanUsageService', () => {
       });
     });
 
+    it('keeps two Grok lanes of one store on their own session totals', async () => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef };
+      const readers = h.service as unknown as {
+        readers: Record<string, jest.Mock>;
+        localReaders: Record<string, jest.Mock>;
+      };
+      readers.readers.grok = jest.fn(async () => ({
+        status: 'no-usage-source', windowSetEstablished: false, windows: [],
+      }));
+      readers.localReaders.grok = jest.fn(
+        async (request: { target: PlanOwnerTarget }) => ({
+          status: 'available', windowSetEstablished: false, windows: [],
+          localUsage: {
+            kind: 'local-usage', label: 'Session usage', observedAt: T0,
+            source: 'local-cli',
+            tokens: request.target.cliSessionId === 'session1' ? 100 : 200,
+            estimatedCostUsd: request.target.cliSessionId === 'session1' ? 1 : 2,
+          },
+        }),
+      );
+      // Both reads fall inside the cache lifetime: the second must still read
+      // its own session instead of answering from the first session's entry.
+      const first = await h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' });
+      const second = await h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session2' });
+      expect(first.localUsage).toMatchObject({ tokens: 100, estimatedCostUsd: 1 });
+      expect(second.localUsage).toMatchObject({ tokens: 200, estimatedCostUsd: 2 });
+      expect(readers.localReaders.grok).toHaveBeenCalledTimes(2);
+    });
+
+    it('answers a repeated Grok session read from that session cache entry', async () => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef, cliSessionId: 'session1' };
+      const readers = h.service as unknown as {
+        readers: Record<string, jest.Mock>;
+        localReaders: Record<string, jest.Mock>;
+      };
+      readers.readers.grok = jest.fn(async () => ({
+        status: 'no-usage-source', windowSetEstablished: false, windows: [],
+      }));
+      readers.localReaders.grok = jest.fn(async () => ({
+        status: 'available', windowSetEstablished: false, windows: [],
+        localUsage: {
+          kind: 'local-usage', label: 'Session usage', observedAt: T0,
+          source: 'local-cli', tokens: 7, estimatedCostUsd: 0.07,
+        },
+      }));
+      await h.service.getOwnerSnapshot(target);
+      const repeat = await h.service.getOwnerSnapshot(target);
+      expect(repeat.localUsage).toMatchObject({ tokens: 7 });
+      expect(readers.localReaders.grok).toHaveBeenCalledTimes(1);
+      // The same owner without a session owns a separate entry, so the cached
+      // session reading never answers it: the account read runs its own.
+      const account = await h.service.getOwnerSnapshot({ providerId: 'grok', ownerRef });
+      expect(account.localUsage).toBeUndefined();
+      expect(readers.readers.grok).toHaveBeenCalledTimes(2);
+      expect(readers.localReaders.grok).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['lane first', true],
+      ['account first', false],
+    ])('keeps a Grok session named "account" apart from an account read (%s)', async (
+      _order,
+      laneFirst,
+    ) => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef };
+      const readers = h.service as unknown as {
+        readers: Record<string, jest.Mock>;
+        localReaders: Record<string, jest.Mock>;
+      };
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      readers.readers.grok = jest.fn(async () => {
+        await gate;
+        return { status: 'no-usage-source', windowSetEstablished: false, windows: [] };
+      });
+      readers.localReaders.grok = jest.fn(async () => {
+        await gate;
+        return {
+          status: 'available', windowSetEstablished: false, windows: [],
+          localUsage: {
+            kind: 'local-usage', label: 'Session usage', observedAt: T0,
+            source: 'local-cli', tokens: 42, estimatedCostUsd: 0.5,
+          },
+        };
+      });
+      // A CLI session may carry any id, including the word the account scope
+      // would use. Neither order may let the two share a flight.
+      const start = () => ({
+        lane: h.service.getOwnerSnapshot({ ...target, cliSessionId: 'account' }),
+        account: h.service.getOwnerSnapshot(target),
+      });
+      const startReversed = () => {
+        const account = h.service.getOwnerSnapshot(target);
+        return { account, lane: h.service.getOwnerSnapshot({ ...target, cliSessionId: 'account' }) };
+      };
+      const { lane, account } = laneFirst ? start() : startReversed();
+      release();
+      expect((await lane).localUsage).toMatchObject({ tokens: 42 });
+      expect((await account).localUsage).toBeUndefined();
+    });
+
+    it('keeps an account-only Grok read out of a lane flight', async () => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef };
+      const readers = h.service as unknown as {
+        readers: Record<string, jest.Mock>;
+        localReaders: Record<string, jest.Mock>;
+      };
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      readers.readers.grok = jest.fn(async () => {
+        await gate;
+        return { status: 'no-usage-source', windowSetEstablished: false, windows: [] };
+      });
+      readers.localReaders.grok = jest.fn(async () => {
+        await gate;
+        return {
+          status: 'available', windowSetEstablished: false, windows: [],
+          localUsage: {
+            kind: 'local-usage', label: 'Session usage', observedAt: T0,
+            source: 'local-cli', tokens: 42, estimatedCostUsd: 0.5,
+          },
+        };
+      });
+      // The account read starts while the lane read is still pending.
+      const lane = h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' });
+      const account = h.service.getOwnerSnapshot(target);
+      release();
+      expect((await lane).localUsage).toMatchObject({ tokens: 42 });
+      expect((await account).localUsage).toBeUndefined();
+      expect(readers.localReaders.grok).toHaveBeenCalledTimes(1);
+    });
+
     it('API-key Grok without a session still names the reason', async () => {
       const h = harness();
       const snapshot = await h.service.getOwnerSnapshot({
