@@ -1,4 +1,5 @@
-import { TestBed } from '@angular/core/testing';
+import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import {
   buildLimitPools,
   buildLimitPrimary,
@@ -6,6 +7,7 @@ import {
   type LimitRowVm,
   type PlanLimitWindow,
 } from '@ptah-extension/shared';
+import { PtahTooltipDirective } from '../button/tooltip.directive';
 import { PlanLimitCardComponent } from './plan-limit-card.component';
 import type { PlanLimitCardVm, PlanLimitSpendRow } from './plan-limit-card.types';
 import { PlanLimitPoolComponent } from './plan-limit-pool.component';
@@ -145,7 +147,7 @@ describe('PlanLimitRowComponent', () => {
     expect(detail).toMatch(/limit in/);
   });
 
-  it('dense: the span alone, no pace glyph, the sparkline only in the detail', () => {
+  it('dense: the span alone, no pace glyph, no sparkline', () => {
     const w = win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 80 } });
     const el = render(PlanLimitRowComponent, { row: row([w], 'dense', new Map([['|five_hour', [1, 2, 3]]])), density: 'dense' });
     // §8: the rail runs the same rules, more compact. Its status column is
@@ -161,9 +163,9 @@ describe('PlanLimitRowComponent', () => {
 
   // Review fix: the focusable disclosure trigger is never aria-hidden and has
   // a name. It is the percent cell, so every row has one, badge or not.
-  it.each(['comfortable', 'dense'] as const)('exposes a named, unhidden detail trigger (%s)', (density) => {
+  it('exposes a named, unhidden detail trigger', () => {
     const w = win({ key: 'five_hour', kind: 'five_hour' });
-    const el = render(PlanLimitRowComponent, { row: row([w], density), density });
+    const el = render(PlanLimitRowComponent, { row: row([w]) });
     expect(trigger(el)?.tagName).toBe('BUTTON');
     expect(trigger(el)?.getAttribute('aria-hidden')).toBeNull();
     // Review fix: the name leads with the figure the cell prints, so a
@@ -190,12 +192,28 @@ describe('PlanLimitRowComponent', () => {
     expect(text(el.querySelector('[data-testid="plan-limit-reset-details"]'))).toContain('$50 / $50');
   });
 
+  // F8: at the rail the detail sentence was the third print of the percent
+  // (card metric, this column, the sentence). The rail drops the disclosure
+  // and its tooltip; the bar's accessible name keeps every fact.
+  it('dense: no detail disclosure or tooltip, the meter keeps the facts', () => {
+    const w = win({ key: 'five_hour', kind: 'five_hour' });
+    const el = render(PlanLimitRowComponent, { row: row([w], 'dense'), density: 'dense' });
+    expect(trigger(el)).toBeNull();
+    expect((lastFixture as ComponentFixture<PlanLimitRowComponent>).debugElement.queryAll(By.directive(PtahTooltipDirective))).toHaveLength(0);
+    const value = el.querySelector('[data-testid="plan-limit-row-value"]');
+    expect(value?.tagName).toBe('SPAN');
+    expect(text(value)).toBe('32%');
+    expect(value?.getAttribute('aria-hidden')).toBe('true');
+    expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
+    expect(el.querySelector('[role="meter"]')?.getAttribute('aria-valuetext')).toBe('32% used, 68% left');
+    expect(el.querySelector('[role="meter"]')?.getAttribute('aria-label')).toContain('5 hours: 32% used');
+  });
+
   // Review fix: a tap (no hover, no focus-visible) reveals the reset details.
-  it.each(['comfortable', 'dense'] as const)('discloses the reset details on activation (%s)', (density) => {
+  it('discloses the reset details on activation', () => {
     const w = win({ key: 'five_hour', kind: 'five_hour' });
     const fixture = TestBed.createComponent(PlanLimitRowComponent);
-    fixture.componentRef.setInput('row', row([w], density));
-    fixture.componentRef.setInput('density', density);
+    fixture.componentRef.setInput('row', row([w]));
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
     const control = trigger(el);
@@ -416,6 +434,70 @@ describe('PlanLimitCardComponent', () => {
     expect(el.querySelector('[data-badge="selected"]')).toBeNull();
     // The worst-state badge is in Zone 2 in dense too, not the header.
     expect(el.querySelector('[data-testid="plan-limit-primary"] [data-testid="plan-limit-status"]')).not.toBeNull();
+  });
+
+  // F8: the rail stacks its cards, so a card with nothing to show is its
+  // header and its one notice line: no empty metric band, no footer divider.
+  it('dense: a card with no window and no usage body is the header and one notice line', () => {
+    const vm = cardVm({
+      status: null,
+      primary: null,
+      sourceBadge: null,
+      pools: [],
+      usageOnly: null,
+      notice: 'Grok does not report plan limits.',
+      updatedText: '',
+      details: [],
+    });
+    const el = render(PlanLimitCardComponent, { vm, density: 'dense' });
+    const card = el.querySelector('[data-testid="plan-limit-card"]');
+    expect(text(card?.querySelector('[data-testid="plan-limit-title"]'))).toBe('Claude');
+    expect(text(card?.querySelector('[data-testid="plan-limit-notice"]'))).toBe('Grok does not report plan limits.');
+    expect(card?.querySelector('footer')).toBeNull();
+    expect(card?.querySelector('.plan-limit-footer')).toBeNull();
+    expect(card?.querySelector('[data-testid="plan-limit-primary"]')).toBeNull();
+    expect(card?.querySelectorAll('.plan-limit-body')).toHaveLength(1);
+    expect(card?.querySelector('.plan-limit-body')?.children).toHaveLength(1);
+  });
+
+  it('dense: an empty card keeps Zone 2 for a real badge', () => {
+    const hit = { id: 'at-limit', text: 'At limit', tone: 'err', icon: 'octagon-alert', title: 'Limit hit.' } as const;
+    const el = render(PlanLimitCardComponent, {
+      vm: cardVm({
+        status: hit, primary: null, pools: [], notice: 'Limit hit - window unknown',
+        sourceBadge: null, updatedText: '',
+      }),
+      density: 'dense',
+    });
+    expect(el.querySelector('[data-testid="plan-limit-primary"] [data-badge="at-limit"]')).not.toBeNull();
+    expect(el.querySelector('footer')).toBeNull();
+  });
+
+  // A card with no pools and no usage body can still carry a real source
+  // badge or observation age (TASK_2026_2460 C2's shared-card provider rows
+  // always set a card, even with an empty `pools` array); the rail keeps its
+  // footer whenever it has something to show there.
+  it('dense: a card with no pools but a source badge keeps its footer', () => {
+    const el = render(PlanLimitCardComponent, {
+      vm: cardVm({ status: null, primary: null, pools: [], notice: null }),
+      density: 'dense',
+    });
+    const footer = el.querySelector('footer');
+    expect(footer).not.toBeNull();
+    expect(text(footer?.querySelector('[data-testid="plan-limit-source"]'))).toBe('Official');
+    expect(text(footer?.querySelector('[data-testid="plan-limit-updated"]'))).toBe('Updated 3m ago');
+    expect(el.querySelector('.plan-limit-body')).toBeNull();
+  });
+
+  // The Analytics grid keeps all four zones for an empty card, so sibling
+  // cards of one row stay on the same baseline (§5.3).
+  it('comfortable: an empty card keeps its metric zone and footer', () => {
+    const el = render(PlanLimitCardComponent, {
+      vm: cardVm({ status: null, primary: null, pools: [], notice: 'Grok does not report plan limits.' }),
+    });
+    expect(el.querySelector('[data-testid="plan-limit-primary"]')).not.toBeNull();
+    expect(el.querySelector('footer.plan-limit-footer')).not.toBeNull();
+    expect(text(el.querySelector('[data-testid="plan-limit-notice"]'))).toBe('Grok does not report plan limits.');
   });
 
   it('emits the action', () => {

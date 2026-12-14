@@ -145,6 +145,8 @@ export class PlanLimitsSnapshotService {
     private readonly metadata?: NativeSessionMetadata,
     @inject(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, { isOptional: true })
     private readonly ownerResolver?: CodexHomeOwnerResolver,
+    @inject(CLI_AGENT_RUNTIME_TOKENS.LANE_ROUTING_DECISION_MODEL_CONFIG, { isOptional: true })
+    private readonly decisionModel?: { getSelection(): { readonly kind: string } },
   ) {}
 
   protected now(): number { return Date.now(); }
@@ -165,7 +167,8 @@ export class PlanLimitsSnapshotService {
     this.pulls += 1;
     const scope = discoveryRequest(request);
     this.lastRequest = scope;
-    const key = scopeKey(scope, request.refresh === true);
+    const decisionKind = this.decisionModel?.getSelection().kind;
+    const key = scopeKey(scope, request.refresh === true, decisionKind);
     const existing = this.pendingSnapshots.get(key);
     if (existing) {
       this.joins += 1;
@@ -173,7 +176,7 @@ export class PlanLimitsSnapshotService {
       this.logSnapshot('pull', 'joined', key, scope, request.refresh === true, started, result);
       return result.snapshot;
     }
-    const cacheKey = scopeKey(scope, false);
+    const cacheKey = scopeKey(scope, false, decisionKind);
     if (request.refresh !== true) {
       const cached = this.cachedSnapshots.get(cacheKey);
       if (cached && this.now() < cached.expiresAt) {
@@ -233,7 +236,7 @@ export class PlanLimitsSnapshotService {
     const started = this.now();
     this.pushes += 1;
     const scope = this.lastRequest;
-    const key = scopeKey(scope, false);
+    const key = scopeKey(scope, false, this.decisionModel?.getSelection().kind);
     const result = await this.assemble(scope, false);
     this.logSnapshot('push', 'assembled', key, scope, false, started, result);
     return result.snapshot;
@@ -334,11 +337,19 @@ export class PlanLimitsSnapshotService {
     deadlineAt?: number,
     onFallback?: () => void,
   ): Promise<PlanLimitOwnerSnapshot> {
-    if (entry.kind === 'known') return entry.snapshot;
+    const ledgerOnly = entry.origin === 'owner-key' || entry.origin === 'active-evidence';
+    if (entry.kind === 'known') {
+      return ledgerOnly ? { ...entry.snapshot, configured: false } : entry.snapshot;
+    }
     const snapshot = await this.readOwner(entry.target, refresh, withDeadline, deadlineAt, onFallback);
-    return entry.unknownReason
-      ? { ...snapshot, unknownReason: entry.unknownReason }
-      : snapshot;
+    if (!ledgerOnly && !entry.unknownReason) return snapshot;
+    // No discovery path produces a ledger-only `read`-kind entry today; this merge guards
+    // against a future one without a matching test.
+    return {
+      ...snapshot,
+      ...(ledgerOnly && { configured: false }),
+      ...(entry.unknownReason && { unknownReason: entry.unknownReason }),
+    };
   }
 
   /**
@@ -639,9 +650,14 @@ function discoveryRequest(
 }
 
 /** The dedupe key of one scope; its hash is the logged `scopeId`. */
-function scopeKey(scope: PlanOwnerDiscoveryRequest, refresh: boolean): string {
+function scopeKey(
+  scope: PlanOwnerDiscoveryRequest,
+  refresh: boolean,
+  decisionKind: string | undefined,
+): string {
   return JSON.stringify({
     providerId: scope.selectedProviderId,
+    decisionKind,
     sessionIds: [...new Set(scope.sessionIds ?? [])].sort(),
     ownerKeys: [...new Set(scope.ownerKeys ?? [])].sort(),
     refresh,

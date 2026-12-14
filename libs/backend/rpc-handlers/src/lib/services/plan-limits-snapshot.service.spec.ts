@@ -90,6 +90,7 @@ function build(
     codexApiSpendOwnerKey?(home?: string): string;
   },
   sessionOwners: Record<string, PlanLimitSessionOwner> = {},
+  decisionModel?: { getSelection(): { readonly kind: string } },
 ) {
   const logger: MockLogger = createMockLogger();
   const discoverTargets = jest.fn<Promise<DiscoveredPlanOwner[]>, [unknown, number?]>(
@@ -122,6 +123,7 @@ function build(
       codexApiSpendOwnerKey: () => SPEND_KEY,
       ...ownerResolver,
     },
+    decisionModel,
   );
   return {
     service,
@@ -134,6 +136,12 @@ function build(
 }
 
 describe('PlanLimitsSnapshotService', () => {
+  it.each(['owner-key', 'active-evidence'] as const)('marks %s snapshots as ledger-only', async origin => {
+    const s = build();
+    s.discoverTargets.mockResolvedValue([{ kind: 'known', origin, snapshot: available(OLLAMA) }]);
+    expect((await s.service.snapshot({})).owners).toEqual([{ ...available(OLLAMA), configured: false }]);
+  });
+
   it('serves a same-scope pull from the TTL cache and logs its path', async () => {
     const s = build();
     const first = await s.service.snapshot({ providerId: 'openai-codex' });
@@ -157,6 +165,24 @@ describe('PlanLimitsSnapshotService', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('discovers again when the decision kind changes inside the cache lifetime', async () => {
+    let kind = 'unset';
+    const s = build(undefined, undefined, {}, { getSelection: () => ({ kind }) });
+    await s.service.snapshot({});
+    kind = 'ollama-cloud';
+    await s.service.snapshot({});
+    expect(s.discoverTargets).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not join an in-flight pull for a different decision kind', async () => {
+    let kind = 'unset';
+    const s = build(undefined, undefined, {}, { getSelection: () => ({ kind }) });
+    const first = s.service.snapshot({});
+    kind = 'ollama-cloud';
+    await Promise.all([first, s.service.snapshot({})]);
+    expect(s.discoverTargets).toHaveBeenCalledTimes(2);
   });
 
   it('keeps cached snapshots separate by scope', async () => {
