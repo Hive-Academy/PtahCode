@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import {
   SessionId,
+  type AgentMessageEnvelopeState,
   type QueuedFollowUpState,
   type SessionTurnPhase,
   type TurnStateEvent,
@@ -97,6 +98,14 @@ const continueB: ClaimAdmission = {
   sessionId: S,
   clientMessageId: 'msg-B',
 };
+const START_ID = randomUUID();
+const startB: ClaimAdmission = {
+  method: 'chat:start',
+  tabId: TAB,
+  clientMessageId: START_ID,
+};
+const laneB: ClaimAdmission = { method: 'agent:sendMessage' };
+const ENVELOPE = randomUUID();
 
 function turn(
   phase: SessionTurnPhase,
@@ -192,9 +201,10 @@ describe('reservation (P2-D23)', () => {
       ok: false,
       reason: 'invalid',
     });
-    expect(store.reserve(device, { kind: 'file', contentLength: -1 })).toEqual(
-      { ok: false, reason: 'invalid' },
-    );
+    expect(store.reserve(device, { kind: 'file', contentLength: -1 })).toEqual({
+      ok: false,
+      reason: 'invalid',
+    });
     expect(
       store.reserve(device, {
         kind: 'image',
@@ -217,9 +227,9 @@ describe('reservation (P2-D23)', () => {
 
   it('lets only one of two concurrent uploads that together exceed the byte quota reserve', () => {
     expect(store.reserve(device, { kind: 'file' }).ok).toBe(true);
-    expect(store.reserve(device, { kind: 'file', contentLength: 20 * MiB }).ok).toBe(
-      true,
-    );
+    expect(
+      store.reserve(device, { kind: 'file', contentLength: 20 * MiB }).ok,
+    ).toBe(true);
     expect(
       store.reserve(device, { kind: 'file', contentLength: 5 * MiB + 1 }),
     ).toEqual({ ok: false, reason: 'quota' });
@@ -228,7 +238,10 @@ describe('reservation (P2-D23)', () => {
 
   it('grows the reservation while streaming, or stops the read at the kind limit or quota', () => {
     const small = store.reserve(device, { kind: 'file', contentLength: 10 });
-    const big = store.reserve(device, { kind: 'file', contentLength: 24 * MiB });
+    const big = store.reserve(device, {
+      kind: 'file',
+      contentLength: 24 * MiB,
+    });
     if (!small.ok || !big.ok) throw Error('refused');
     expect(store.extend(small.uploadId, 5)).toEqual({ ok: true });
     expect(store.usage(device).bytes).toBe(24 * MiB + 10);
@@ -245,15 +258,19 @@ describe('reservation (P2-D23)', () => {
     });
     expect(
       store.reserve(device, { kind: 'file', contentLength: 1 * MiB + 1 }),
-    ).toEqual(
-      { ok: false, reason: 'quota' },
-    );
+    ).toEqual({ ok: false, reason: 'quota' });
     expect(store.usage(device).bytes).toBe(49 * MiB);
   });
 
   it('refuses growth past the device quota', () => {
-    const first = store.reserve(device, { kind: 'file', contentLength: 25 * MiB });
-    const second = store.reserve(device, { kind: 'file', contentLength: 20 * MiB });
+    const first = store.reserve(device, {
+      kind: 'file',
+      contentLength: 25 * MiB,
+    });
+    const second = store.reserve(device, {
+      kind: 'file',
+      contentLength: 20 * MiB,
+    });
     if (!first.ok || !second.ok) throw Error('refused');
     expect(store.extend(second.uploadId, 25 * MiB)).toEqual({ ok: true });
     const third = store.reserve(device, { kind: 'file', contentLength: 0 });
@@ -445,9 +462,10 @@ describe('claimMessage (P2-D23)', () => {
     store = open({ deviceFiles: 20 });
     device = store.deviceRef('device-a');
     const fresh = Array.from({ length: 11 }, () => upload('image', 1).id);
-    expect(
-      store.claimMessage(device, { files: [], images: fresh }),
-    ).toEqual({ ok: false, reason: 'too-many' });
+    expect(store.claimMessage(device, { files: [], images: fresh })).toEqual({
+      ok: false,
+      reason: 'too-many',
+    });
     expectAllPending({ files: [], images: fresh.slice(0, 10) });
   });
 
@@ -555,6 +573,20 @@ describe('message-bound retention (P2-D28)', () => {
     expectReleasedOnce(b);
   });
 
+  it('(3b) a terminal of another session that names B’s id does not release B', () => {
+    const b = admittedB();
+    store.observeDispatch(b.claimId, { kind: 'replied' });
+    store.observeTurnState({
+      tabId: TAB,
+      sessionId: 'another-session',
+      event: turn('idle', {
+        sessionId: 'another-session',
+        consumedClientMessageId: 'msg-B',
+      }),
+    });
+    expectKept(b);
+  });
+
   it('(4) B completes before the reply: released, the later reply is a no-op', () => {
     const b = admittedB();
     observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
@@ -581,33 +613,12 @@ describe('message-bound retention (P2-D28)', () => {
     expectReleasedOnce(b);
   });
 
-  it('(6) a failed turn releases a running B whose failure is later', () => {
+  it('(6) a session terminal without B’s id never releases a running B (T5 removed)', () => {
     const b = admittedB();
     queue('delivered');
     jest.advanceTimersByTime(5);
-    store.observeTurnFailed({ sessionId: S, timestamp: Date.now() });
-    expectReleasedOnce(b);
-  });
-
-  it('(6b) a failure timestamped before B started running keeps B', () => {
-    const failedAt = Date.now();
-    jest.advanceTimersByTime(5);
-    const b = admittedB();
-    queue('delivered');
-    store.observeTurnFailed({ sessionId: S, timestamp: failedAt });
-    store.observeTurnFailed({ sessionId: S, timestamp: Date.now() });
-    expectKept(b);
-    store.observeTurnFailed({ sessionId: 'other', timestamp: Date.now() + 1 });
-    expectKept(b);
-    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
-    expectReleasedOnce(b);
-  });
-
-  it('(6c) a queued B is not released by turn A failing', () => {
-    const b = admittedB();
-    store.observeDispatch(b.claimId, { kind: 'replied', queueState: 'queued' });
-    jest.advanceTimersByTime(5);
-    store.observeTurnFailed({ sessionId: S, timestamp: Date.now() });
+    observe(turn('idle'));
+    observe(turn('failed', { consumedClientMessageId: 'msg-A' }));
     expectKept(b);
   });
 
@@ -626,85 +637,442 @@ describe('message-bound retention (P2-D28)', () => {
     },
   );
 
-  it('(8) B steered into running turn A is released by A’s terminal', () => {
+  it('(8) B steered into running turn A asks the probe at A’s terminal', () => {
+    const live = new Map<string, boolean | undefined>([['msg-B', true]]);
+    store.useLivenessProbe((_s, id) => live.get(id));
     const b = admittedB();
     store.observeDispatch(b.claimId, { kind: 'replied', queueState: 'queued' });
     observe(turn('idle', { consumedClientMessageId: 'msg-A' }));
     expectKept(b);
-    jest.advanceTimersByTime(10);
     queue('steered');
     observe(turn('generating', { consumedClientMessageId: 'msg-A' }));
     observe(
-      turn('idle', {
-        consumedClientMessageId: 'msg-A',
-        retirementOnly: true,
-        timestamp: Date.now(),
-      }),
+      turn('idle', { consumedClientMessageId: 'msg-A', retirementOnly: true }),
     );
+    observe(turn('idle', { consumedClientMessageId: 'msg-A' }));
     expectKept(b);
-    observe(
-      turn('idle', {
-        consumedClientMessageId: 'msg-A',
-        timestamp: Date.now() - 20,
-      }),
-    );
+    live.set('msg-B', undefined);
+    observe(turn('idle', { consumedClientMessageId: 'msg-A' }));
     expectKept(b);
+    live.set('msg-B', false);
     observe(turn('idle', { consumedClientMessageId: 'msg-A' }));
     expectReleasedOnce(b);
   });
 
-  it('(9) chat:start: a terminal matched by tab before the reply binds the session releases it', () => {
-    const b = admittedB({ method: 'chat:start', tabId: TAB });
+  it('(9) chat:start: its own id on its tab releases it before any reply', () => {
+    const b = admittedB(startB);
     store.observeTurnState({
       tabId: 'tab-other',
       sessionId: undefined,
-      event: turn('idle', { sessionId: undefined }),
+      event: turn('idle', {
+        sessionId: undefined,
+        consumedClientMessageId: START_ID,
+      }),
     });
     expectKept(b);
     observe(turn('idle', { sessionId: undefined }), undefined);
+    expectKept(b);
+    observe(
+      turn('idle', { sessionId: undefined, consumedClientMessageId: START_ID }),
+      undefined,
+    );
     expectReleasedOnce(b);
   });
 
-  it('(9b) chat:start after the reply binds the session matches by session', () => {
-    const b = admittedB({ method: 'chat:start', tabId: TAB });
+  it('(9b) chat:start whose reply named the session also matches by session', () => {
+    const b = admittedB(startB);
     store.observeDispatch(b.claimId, { kind: 'replied', sessionId: S });
     expect(store.claimSnapshot(b.claimId)?.sessionId).toBe(S);
     store.observeTurnState({
-      tabId: TAB,
+      tabId: 'tab-moved',
       sessionId: 'another-session',
       event: turn('idle', { sessionId: 'another-session' }),
     });
     expectKept(b);
-    observe(turn('failed'));
+    store.observeTurnState({
+      tabId: 'tab-moved',
+      sessionId: S,
+      event: turn('failed', { consumedClientMessageId: START_ID }),
+    });
     expectReleasedOnce(b);
   });
 
-  it.each([
-    [{ kind: 'failed' } as const],
-    [{ kind: 'cancelled' } as const],
-  ])('(10) dispatch outcome %j releases B', (outcome) => {
-    const b = admittedB();
-    store.observeDispatch(b.claimId, outcome);
-    expectReleasedOnce(b);
-  });
+  it.each([[{ kind: 'failed' } as const], [{ kind: 'cancelled' } as const]])(
+    '(10) dispatch outcome %j releases B',
+    (outcome) => {
+      const b = admittedB();
+      store.observeDispatch(b.claimId, outcome);
+      expectReleasedOnce(b);
+    },
+  );
 
   it('(10b) agent:sendMessage refs are released by a failed dispatch', () => {
-    const b = admittedB({ method: 'agent:sendMessage' });
-    store.observeDispatch(b.claimId, { kind: 'replied' });
+    const b = admittedB(laneB);
     observe(turn('idle'));
     expectKept(b);
     store.observeDispatch(b.claimId, { kind: 'failed' });
     expectReleasedOnce(b);
   });
+
+  it('(10c) a lane reply that stored nothing releases at once', () => {
+    const b = admittedB(laneB);
+    store.observeDispatch(b.claimId, { kind: 'lane' });
+    expectReleasedOnce(b);
+  });
+
+  it('(10d) a lane reply already terminal applies L1 at once', () => {
+    const b = admittedB(laneB);
+    store.observeDispatch(b.claimId, {
+      kind: 'lane',
+      envelopeId: ENVELOPE,
+      state: 'cancelled',
+    });
+    expectReleasedOnce(b);
+  });
+});
+
+describe('F1: two starts on one tab', () => {
+  it('session A ending on the tab does not release start B, bound by its own id', () => {
+    const a = admittedB({ ...startB, clientMessageId: randomUUID() });
+    const aId = store.claimSnapshot(a.claimId)?.clientMessageId;
+    store.observeDispatch(a.claimId, {
+      kind: 'replied',
+      sessionId: 'session-A',
+    });
+    jest.advanceTimersByTime(10);
+    const fileB = upload('file', 2000);
+    const bClaim = claim([fileB.id]);
+    expect(store.admit(bClaim, startB)).toBe(true);
+    store.observeTurnState({
+      tabId: TAB,
+      sessionId: 'session-A',
+      event: turn('idle', {
+        sessionId: 'session-A',
+        consumedClientMessageId: aId,
+      }),
+    });
+    expect(store.claimSnapshot(a.claimId)).toBeUndefined();
+    expect(store.claimSnapshot(bClaim)?.clientMessageId).toBe(START_ID);
+    expect(removals(fileB.path)).toBe(0);
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 2000 });
+    observe(turn('failed', { consumedClientMessageId: START_ID }));
+    expect(store.claimSnapshot(bClaim)).toBeUndefined();
+    expect(removals(fileB.path)).toBe(1);
+  });
+});
+
+describe('F2: a continue held behind a running turn that fails', () => {
+  function heldB() {
+    const b = admittedB();
+    store.observeDispatch(b.claimId, {
+      kind: 'replied',
+      sessionId: S,
+      enqueued: true,
+    });
+    expect(store.claimSnapshot(b.claimId)?.phase).toBe('held');
+    return b;
+  }
+
+  it('survives the failure with no probe installed', () => {
+    const b = heldB();
+    store.observeTurnFailed({ sessionId: S, timestamp: Date.now() + 1 });
+    expectKept(b);
+  });
+
+  it.each([true, undefined])(
+    'survives the failure when the probe answers %s',
+    (answer) => {
+      const probe = jest.fn((_s: string, _id: string) => answer);
+      store.useLivenessProbe(probe);
+      const b = heldB();
+      store.observeTurnFailed({ sessionId: S, timestamp: Date.now() + 1 });
+      expect(probe).toHaveBeenCalledWith(S, 'msg-B');
+      expectKept(b);
+      observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+      expectReleasedOnce(b);
+    },
+  );
+
+  it('survives a probe that throws, and logs it', () => {
+    store.useLivenessProbe(() => {
+      throw Error('boom');
+    });
+    const b = heldB();
+    store.observeTurnFailed({ sessionId: S, timestamp: Date.now() + 1 });
+    expectKept(b);
+    expect(log.event).toHaveBeenCalledWith('upload-liveness-failed');
+  });
+
+  it('is released when the probe answers false (the id is gone everywhere)', () => {
+    store.useLivenessProbe(() => false);
+    const b = heldB();
+    store.observeTurnFailed({ sessionId: 'other', timestamp: Date.now() + 1 });
+    expectKept(b);
+    store.observeTurnFailed({ sessionId: S, timestamp: Date.now() + 1 });
+    expectReleasedOnce(b);
+  });
+
+  it('a removed probe is no longer asked', () => {
+    const remove = store.useLivenessProbe(() => false);
+    const b = heldB();
+    remove();
+    store.observeTurnFailed({ sessionId: S, timestamp: Date.now() + 1 });
+    expectKept(b);
+  });
+
+  it('a queueState admitted reply runs rather than holds', () => {
+    const b = admittedB();
+    store.observeDispatch(b.claimId, {
+      kind: 'replied',
+      queueState: 'admitted',
+      enqueued: true,
+    });
+    expect(store.claimSnapshot(b.claimId)?.phase).toBe('running');
+  });
+});
+
+describe('F5: requests that consumed nothing', () => {
+  it('(a) a fresh-tab start whose only activity was /clear releases on settled', () => {
+    const b = admittedB(startB);
+    store.observeDispatch(b.claimId, { kind: 'replied', settled: true });
+    expectReleasedOnce(b);
+  });
+
+  it('(b) a deduplicated continue releases only its own claim', () => {
+    const original = admittedB({ ...continueB, queueIntent: true });
+    store.observeDispatch(original.claimId, {
+      kind: 'replied',
+      queueState: 'queued',
+    });
+    const retry = upload('file', 500);
+    const retryClaim = claim([retry.id]);
+    expect(store.admit(retryClaim, { ...continueB, queueIntent: true })).toBe(
+      true,
+    );
+    store.observeDispatch(retryClaim, {
+      kind: 'replied',
+      sessionId: S,
+      queueState: 'admitted',
+      deduplicated: true,
+    });
+    expect(store.claimSnapshot(retryClaim)).toBeUndefined();
+    expect(removals(retry.path)).toBe(1);
+    expectKept(original);
+    expect(store.claimSnapshot(original.claimId)?.phase).toBe('queued');
+  });
+
+  it('(c) a deduplicated agent:sendMessage releases only its own claim', () => {
+    const original = admittedB(laneB);
+    store.observeDispatch(original.claimId, {
+      kind: 'lane',
+      envelopeId: ENVELOPE,
+    });
+    const retry = upload('file', 500);
+    const retryClaim = claim([retry.id]);
+    expect(store.admit(retryClaim, laneB)).toBe(true);
+    store.observeDispatch(retryClaim, {
+      kind: 'lane',
+      envelopeId: ENVELOPE,
+      deduplicated: true,
+    });
+    expect(store.claimSnapshot(retryClaim)).toBeUndefined();
+    expect(removals(retry.path)).toBe(1);
+    expectKept(original);
+    expect(store.claimSnapshot(original.claimId)?.envelopeId).toBe(ENVELOPE);
+  });
+});
+
+describe('D6: one live claim per (sessionId, clientMessageId)', () => {
+  it('refuses a second plain continue on a live id and admits a queueIntent repeat', () => {
+    const first = admittedB();
+    const second = claim([upload('file', 10).id]);
+    expect(store.admit(second, continueB)).toBe(false);
+    expect(store.claimSnapshot(second)?.method).toBeUndefined();
+    expect(store.admit(second, { ...continueB, queueIntent: true })).toBe(true);
+    expect(store.claimSnapshot(first.claimId)).toBeDefined();
+  });
+
+  it('admits the id again once the first claim is released, and other ids at once', () => {
+    const first = admittedB();
+    const other = claim([upload('file', 10).id]);
+    expect(store.admit(other, { ...continueB, clientMessageId: 'msg-C' })).toBe(
+      true,
+    );
+    store.releaseClaim(first.claimId);
+    const again = claim([upload('file', 10).id]);
+    expect(store.admit(again, continueB)).toBe(true);
+  });
+});
+
+describe('lane envelopes (L1 to L3)', () => {
+  function boundLane(size = 1000) {
+    const file = upload('file', size);
+    const claimId = claim([file.id]);
+    const envelopeId = randomUUID();
+    expect(store.admit(claimId, laneB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'lane', envelopeId });
+    return { claimId, path: file.path, envelopeId, size };
+  }
+  const env = (id: string, state: AgentMessageEnvelopeState) => ({ id, state });
+
+  beforeEach(async () => {
+    await store.start();
+    files.removeTree.mockClear();
+  });
+
+  it('F3: blocked-retryable for 2 hours stays live; settled then releases it', () => {
+    const lane = boundLane();
+    store.observeEnvelopeTerminal(env(lane.envelopeId, 'blocked-retryable'));
+    for (let i = 0; i < 8; i++) {
+      jest.advanceTimersByTime(15 * 60_000);
+      store.observeEnvelopeTerminal(env(lane.envelopeId, 'blocked-retryable'));
+    }
+    expect(store.claimSnapshot(lane.claimId)?.envelopeId).toBe(lane.envelopeId);
+    expect(removals(lane.path)).toBe(0);
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    store.observeEnvelopeTerminal(env(lane.envelopeId, 'settled'));
+    expect(store.claimSnapshot(lane.claimId)).toBeUndefined();
+    expect(removals(lane.path)).toBe(1);
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+  });
+
+  it('a lane claim is never collected by the sweep, even past the chat ceiling', () => {
+    const lane = boundLane();
+    const unbound = claim([upload('file', 10).id]);
+    expect(store.admit(unbound, laneB)).toBe(true);
+    store.useLivenessProbe(() => false);
+    jest.advanceTimersByTime(UPLOAD_LIMITS.claimCeilingMs * 2);
+    expect(store.claimSnapshot(lane.claimId)).toBeDefined();
+    expect(store.claimSnapshot(unbound)?.phase).toBe('admitted');
+    expect(removals(lane.path)).toBe(0);
+  });
+
+  it('cancelled releases; an envelope that is not bound changes nothing', () => {
+    const lane = boundLane();
+    store.observeEnvelopeTerminal(env(randomUUID(), 'settled'));
+    expect(store.claimSnapshot(lane.claimId)).toBeDefined();
+    store.observeEnvelopeTerminal(env(lane.envelopeId, 'cancelled'));
+    expect(store.claimSnapshot(lane.claimId)).toBeUndefined();
+    expect(removals(lane.path)).toBe(1);
+  });
+
+  it.each(['failed', 'expired'] as const)(
+    '%s frees the quota at once and keeps the file in the retained pool',
+    (state) => {
+      const lane = boundLane();
+      store.observeEnvelopeTerminal(env(lane.envelopeId, state));
+      expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+      for (let i = 0; i < 2; i++)
+        expect(
+          store.reserve(device, { kind: 'file', contentLength: 25 * MiB }).ok,
+        ).toBe(true);
+      expect(store.claimSnapshot(lane.claimId)?.retainedAt).toBe(Date.now());
+      expect(removals(lane.path)).toBe(0);
+      // A repeated terminal (an ack write) does not reset the retention age.
+      jest.advanceTimersByTime(1000);
+      store.observeEnvelopeTerminal(env(lane.envelopeId, state));
+      expect(store.claimSnapshot(lane.claimId)?.retainedAt).toBe(
+        Date.now() - 1000,
+      );
+    },
+  );
+
+  it('evicts a retained file after 7 days, once, and logs it', () => {
+    const lane = boundLane();
+    store.observeEnvelopeTerminal(env(lane.envelopeId, 'failed'));
+    jest.advanceTimersByTime(
+      UPLOAD_LIMITS.retainedMs - UPLOAD_LIMITS.sweepIntervalMs,
+    );
+    expect(removals(lane.path)).toBe(0);
+    jest.advanceTimersByTime(UPLOAD_LIMITS.sweepIntervalMs);
+    expect(removals(lane.path)).toBe(1);
+    expect(store.claimSnapshot(lane.claimId)).toBeUndefined();
+    expect(log.event).toHaveBeenCalledWith('upload-retained-evicted', {
+      deviceRef: device,
+      reason: 'age',
+      ageMs: UPLOAD_LIMITS.retainedMs,
+    });
+    expect(
+      store.observeEnvelopeReopened(env(lane.envelopeId, 'not-started')),
+    ).toEqual({ ok: false, reason: 'gone' });
+  });
+
+  it('evicts the oldest retained claim when the per-device cap would be exceeded', () => {
+    const first = boundLane(20 * MiB);
+    const second = boundLane(20 * MiB);
+    store.observeEnvelopeTerminal(env(first.envelopeId, 'failed'));
+    store.observeEnvelopeTerminal(env(second.envelopeId, 'expired'));
+    const third = boundLane(20 * MiB);
+    const foreign = boundLaneOf(other);
+    store.observeEnvelopeTerminal(env(foreign.envelopeId, 'failed'));
+    expect(removals(first.path)).toBe(0);
+    store.observeEnvelopeTerminal(env(third.envelopeId, 'failed'));
+    expect(removals(first.path)).toBe(1);
+    expect(store.claimSnapshot(first.claimId)).toBeUndefined();
+    expect(log.event).toHaveBeenCalledWith('upload-retained-evicted', {
+      deviceRef: device,
+      reason: 'cap',
+      ageMs: 0,
+    });
+    expect(removals(second.path)).toBe(0);
+    expect(removals(third.path)).toBe(0);
+    expect(removals(foreign.path)).toBe(0);
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+  });
+
+  function boundLaneOf(ref: string) {
+    const file = upload('file', 25 * MiB, ref);
+    const claimId = claim([file.id], [], ref);
+    const envelopeId = randomUUID();
+    store.admit(claimId, laneB);
+    store.observeDispatch(claimId, { kind: 'lane', envelopeId });
+    return { claimId, path: file.path, envelopeId };
+  }
+
+  it('L3: a reopen re-charges the quota when the retained files still fit', () => {
+    const lane = boundLane();
+    store.observeEnvelopeTerminal(env(lane.envelopeId, 'failed'));
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+    expect(
+      store.observeEnvelopeReopened(env(lane.envelopeId, 'not-started')),
+    ).toEqual({ ok: true, charged: true });
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    expect(store.claimSnapshot(lane.claimId)?.retainedAt).toBeUndefined();
+    // Live again: no longer subject to retained-pool eviction.
+    jest.advanceTimersByTime(UPLOAD_LIMITS.retainedMs * 2);
+    expect(removals(lane.path)).toBe(0);
+    store.observeEnvelopeTerminal(env(lane.envelopeId, 'settled'));
+    expect(removals(lane.path)).toBe(1);
+  });
+
+  it('L3: a reopen that does not fit keeps the file retained without deleting it', () => {
+    const lane = boundLane(1000);
+    store.observeEnvelopeTerminal(env(lane.envelopeId, 'failed'));
+    upload('file', 25 * MiB);
+    upload('file', 25 * MiB);
+    expect(
+      store.observeEnvelopeReopened(env(lane.envelopeId, 'not-started')),
+    ).toEqual({ ok: true, charged: false });
+    expect(store.claimSnapshot(lane.claimId)?.retainedAt).toBeDefined();
+    expect(removals(lane.path)).toBe(0);
+    expect(store.usage(device)).toEqual({ files: 2, bytes: 50 * MiB });
+  });
+
+  it('L3: a reopen of an envelope with no claim reports gone', () => {
+    expect(
+      store.observeEnvelopeReopened(env(randomUUID(), 'not-started')),
+    ).toEqual({ ok: false, reason: 'gone' });
+  });
 });
 
 describe('backstop sweep and lifecycle (11)', () => {
-  const HOUR = UPLOAD_LIMITS.claimBackstopMs;
-  const receipts = new Map<string, string | undefined>();
+  const HOUR = UPLOAD_LIMITS.unusedMs;
+  const DAY = UPLOAD_LIMITS.claimBackstopMs;
+  const live = new Map<string, boolean | undefined>();
 
   beforeEach(async () => {
-    receipts.clear();
-    store.useReceiptLookup((_s, _t, id) => receipts.get(id));
+    live.clear();
+    store.useLivenessProbe((_s, id) => live.get(id));
     await store.start();
     files.removeTree.mockClear();
   });
@@ -770,82 +1138,66 @@ describe('backstop sweep and lifecycle (11)', () => {
     expect(removals(stuck.path)).toBe(1);
   });
 
-  it('keeps a queued claim older than 1 hour', () => {
-    const b = admittedB();
-    store.observeDispatch(b.claimId, { kind: 'replied', queueState: 'queued' });
-    observe(turn('idle', { consumedClientMessageId: 'msg-A' }));
-    receipts.set('msg-B', 'delivered');
-    jest.advanceTimersByTime(3 * HOUR);
-    expectKept(b);
-    expect(log.event).not.toHaveBeenCalled();
-  });
-
-  it('keeps a running claim whose session’s last observed phase is not terminal', () => {
-    const b = admittedB();
-    queue('delivered');
-    observe(turn('generating', { consumedClientMessageId: 'msg-B' }));
-    receipts.set('msg-B', 'delivered');
-    jest.advanceTimersByTime(3 * HOUR);
-    expectKept(b);
-  });
-
-  it('keeps a running claim when nothing was observed for its session', () => {
-    const b = admittedB();
-    queue('delivered');
-    receipts.set('msg-B', 'delivered');
-    jest.advanceTimersByTime(3 * HOUR);
-    expectKept(b);
-  });
-
-  it.each(['queued', 'pending'])(
-    'keeps a claim whose receipt is still %s',
-    (receipt) => {
+  it.each([true, undefined])(
+    'keeps a chat claim past 24 hours while the probe answers %s',
+    (answer) => {
       const b = admittedB();
       queue('delivered');
-      observe(turn('idle'));
-      receipts.set('msg-B', receipt);
-      jest.advanceTimersByTime(3 * HOUR);
+      live.set('msg-B', answer);
+      jest.advanceTimersByTime(3 * DAY);
       expectKept(b);
+      expect(log.event).not.toHaveBeenCalled();
     },
   );
 
-  it('keeps a claim with a message id while no receipt lookup is installed', () => {
+  it('releases a chat claim whose consumer is gone at 24 hours, once, and logs it', () => {
     const b = admittedB();
-    queue('delivered');
-    observe(turn('idle'));
-    store.useReceiptLookup(() => 'delivered')();
-    jest.advanceTimersByTime(3 * HOUR);
-    expect(store.claimSnapshot(b.claimId)).toBeDefined();
-  });
-
-  it('releases a claim whose terminal was missed, once, and logs it', () => {
-    const b = admittedB();
-    queue('delivered');
-    observe(turn('generating', { consumedClientMessageId: 'msg-B' }));
-    observe(turn('idle'));
-    receipts.set('msg-B', 'delivered');
-    jest.advanceTimersByTime(HOUR - UPLOAD_LIMITS.sweepIntervalMs);
+    store.observeDispatch(b.claimId, { kind: 'replied', queueState: 'queued' });
+    live.set('msg-B', false);
+    jest.advanceTimersByTime(DAY - UPLOAD_LIMITS.sweepIntervalMs);
     expectKept(b);
     jest.advanceTimersByTime(UPLOAD_LIMITS.sweepIntervalMs);
     expect(log.event).toHaveBeenCalledTimes(1);
     expect(log.event).toHaveBeenCalledWith('upload-claim-backstop', {
       deviceRef: device,
-      phase: 'running',
-      ageMs: HOUR,
+      phase: 'queued',
+      reason: 'consumer-gone',
+      ageMs: DAY,
     });
     expectReleasedOnce(b);
-    jest.advanceTimersByTime(HOUR);
+    jest.advanceTimersByTime(DAY);
     expect(log.event).toHaveBeenCalledTimes(1);
   });
 
-  it('releases an agent:sendMessage claim after 1 hour (lanes have no follow-up receipt)', () => {
-    const b = admittedB({ method: 'agent:sendMessage' });
-    jest.advanceTimersByTime(HOUR);
-    expectReleasedOnce(b);
-    expect(log.event).toHaveBeenCalledWith(
-      'upload-claim-backstop',
-      expect.objectContaining({ phase: 'running' }),
+  it('releases a chat claim of unknown liveness at the 7-day ceiling', () => {
+    const b = admittedB(startB);
+    live.set(START_ID, false); // never asked: a start without a known session
+    jest.advanceTimersByTime(
+      UPLOAD_LIMITS.claimCeilingMs - UPLOAD_LIMITS.sweepIntervalMs,
     );
+    expectKept(b);
+    jest.advanceTimersByTime(UPLOAD_LIMITS.sweepIntervalMs);
+    expect(log.event).toHaveBeenCalledWith('upload-claim-backstop', {
+      deviceRef: device,
+      phase: 'admitted',
+      reason: 'ceiling',
+      ageMs: UPLOAD_LIMITS.claimCeilingMs,
+    });
+    expectReleasedOnce(b);
+  });
+
+  it('releases a claimed but never admitted claim at 24 hours', () => {
+    const file = upload('file', 1000);
+    const claimId = claim([file.id]);
+    jest.advanceTimersByTime(DAY);
+    expect(store.claimSnapshot(claimId)).toBeUndefined();
+    expect(removals(file.path)).toBe(1);
+    expect(log.event).toHaveBeenCalledWith('upload-claim-backstop', {
+      deviceRef: device,
+      phase: 'unadmitted',
+      reason: 'unadmitted',
+      ageMs: DAY,
+    });
   });
 
   it('a stopped store no longer sweeps', () => {

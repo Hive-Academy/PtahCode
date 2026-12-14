@@ -5,8 +5,8 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import {
   MAX_IMAGE_SIZE_BYTES,
   isTerminalTurnPhase,
+  type AgentMessageEnvelopeState,
   type QueuedFollowUpStateChange,
-  type SessionTurnPhase,
   type TurnStateEvent,
 } from '@ptah-extension/shared';
 import type { Clock } from '../ports';
@@ -33,10 +33,19 @@ export const UPLOAD_LIMITS = {
    * link; anything older lost its writer (a stalled or leaked request).
    */
   writingMs: 600_000,
-  claimBackstopMs: 3_600_000,
+  /** A chat claim is probed by the sweep from 24 hours; lane claims never are. */
+  claimBackstopMs: 86_400_000,
+  /** A chat claim whose liveness stays unknown is collected at 7 days. */
+  claimCeilingMs: 7 * 86_400_000,
+  /** Files of a failed or expired lane envelope, kept outside the quota. */
+  retainedBytes: 50 * 1024 * 1024,
+  /** The envelope store's own retention of a terminal envelope. */
+  retainedMs: 7 * 86_400_000,
   sweepIntervalMs: 60_000,
 } as const;
-export type UploadLimits = { readonly [K in keyof typeof UPLOAD_LIMITS]: number };
+export type UploadLimits = {
+  readonly [K in keyof typeof UPLOAD_LIMITS]: number;
+};
 
 export const UPLOADS_DIR = 'uploads';
 /** P2-D15: a sanitized extension only, never a browser name. */
@@ -124,12 +133,15 @@ export function nodeUploadFiles(guard: UploadRootGuard): UploadFiles {
   };
 }
 
-/** `ChatFollowUpQueueService.receipt` shape, supplied by the retention wiring. */
-export type UploadReceiptLookup = (
+/**
+ * `IAgentAdapter.hasLiveClientMessage`, supplied by the retention wiring.
+ * `undefined` is no answer (a runtime without the probe) and keeps the claim,
+ * exactly like `true`.
+ */
+export type UploadLivenessProbe = (
   sessionId: string,
-  tabId: string,
   clientMessageId: string,
-) => string | undefined;
+) => boolean | undefined;
 
 export interface RemoteUploadStoreOptions {
   files?: UploadFiles;
@@ -155,7 +167,10 @@ export type ReserveResult =
   | { ok: false; reason: 'invalid' | 'too-large' | 'quota' };
 export type ExtendResult =
   | { ok: true }
-  | { ok: false; reason: 'invalid' | 'too-large' | 'quota' | 'revoked' | 'gone' };
+  | {
+      ok: false;
+      reason: 'invalid' | 'too-large' | 'quota' | 'revoked' | 'gone';
+    };
 export interface UploadInfo {
   uploadId: string;
   kind: UploadKind;
@@ -164,7 +179,10 @@ export interface UploadInfo {
 }
 export type PublishResult =
   | { ok: true; upload: UploadInfo }
-  | { ok: false; reason: 'invalid' | 'too-large' | 'quota' | 'revoked' | 'gone' };
+  | {
+      ok: false;
+      reason: 'invalid' | 'too-large' | 'quota' | 'revoked' | 'gone';
+    };
 
 export interface MessageRefs {
   /** Upload ids of `file`-kind uploads. */
@@ -196,28 +214,70 @@ export type ClaimResult =
     }
   | { ok: false; reason: ClaimRefusal };
 
-/** The owning message, recorded at admission (P2-D28). */
+/** The owning message, recorded at admission (P2-D28, retention addendum §3). */
 export type ClaimAdmission =
-  | { method: 'chat:start'; tabId: string }
+  | {
+      method: 'chat:start';
+      tabId: string;
+      /** The start's own id (host-minted when the caller sent none); the terminal reports it. */
+      clientMessageId: string;
+    }
   | {
       method: 'chat:continue';
       tabId: string;
       sessionId: string;
       clientMessageId: string;
+      /** A `queueIntent` repeat may share its id with a live claim (D6); the handler dedups it. */
+      queueIntent?: boolean;
     }
+  /** Bound to its envelope by the reply (`DispatchOutcome` `lane`). */
   | { method: 'agent:sendMessage' };
-export type ClaimPhase = 'admitted' | 'queued' | 'running';
+/** `held`: a plain continue waiting in the session queue behind a running turn. */
+export type ClaimPhase = 'admitted' | 'queued' | 'held' | 'running';
 
-/** T1/T2 and reply bookkeeping input. */
+/** T1, T2, C1 to C3 and reply bookkeeping input. */
 export type DispatchOutcome =
   | { kind: 'failed' }
   | { kind: 'cancelled' }
+  /** A chat reply. */
   | {
       kind: 'replied';
       sessionId?: string;
       settled?: boolean;
       queueState?: 'queued' | 'admitted';
+      /** The message waits in the session queue (`held`) rather than running. */
+      enqueued?: boolean;
+      /** The handler matched an earlier message; this call's files were never dispatched (C2). */
+      deduplicated?: boolean;
+    }
+  /** An `agent:sendMessage` reply (`AgentMessageOutcome`). */
+  | {
+      kind: 'lane';
+      /** `AgentMessageOutcome.messageId`; absent when nothing was stored. */
+      envelopeId?: string;
+      /** The reply named an earlier envelope; this call's files were never dispatched (C3). */
+      deduplicated?: boolean;
+      /**
+       * The envelope's state as of the reply, when known. A terminal state applies
+       * L1/L2 at once: its terminal event may have fired before this binding existed.
+       */
+      state?: AgentMessageEnvelopeState;
     };
+
+/** The fields of an `AgentMessageEnvelope` the release rules read (L1 to L3). */
+export interface EnvelopeTransition {
+  readonly id: string;
+  readonly state: AgentMessageEnvelopeState;
+}
+/**
+ * L3 result. `gone`: no claim is bound to the envelope, either because its
+ * retained files were evicted or because the envelope never held remote files;
+ * a Retry of an envelope that references remote uploads maps it to
+ * `attachments-unavailable`. `charged: false`: the files stay in the retained
+ * pool because the quota is full.
+ */
+export type EnvelopeReopenResult =
+  { ok: true; charged: boolean } | { ok: false; reason: 'gone' };
 export interface TurnStateObservation {
   tabId: string;
   sessionId: string | undefined;
@@ -237,11 +297,14 @@ export interface UploadClaimSnapshot {
   tabId?: string;
   sessionId?: string;
   clientMessageId?: string;
+  envelopeId?: string;
   phase?: ClaimPhase;
-  runningSince?: number;
+  /** Set while the claim's files sit in the retained pool, outside the quota. */
+  retainedAt?: number;
 }
 
-type UploadState = 'writing' | 'pending' | 'claimed' | 'revoked';
+/** `retained`: claimed by a failed or expired lane envelope; not charged to the quota. */
+type UploadState = 'writing' | 'pending' | 'claimed' | 'retained' | 'revoked';
 interface UploadRecord {
   readonly uploadId: string;
   readonly deviceRef: string;
@@ -259,11 +322,14 @@ interface ClaimBinding {
   readonly method: ClaimAdmission['method'];
   readonly tabId?: string;
   readonly clientMessageId?: string;
+  /** Key of a continue; for a start, learned from the reply and used only for the probe. */
   sessionId?: string;
+  envelopeId?: string;
   phase: ClaimPhase;
-  runningSince?: number;
-  /** Owned by the session's current turn rather than a turn named by its id (T5). */
-  sessionBound: boolean;
+  /** Consumed by the session's running turn, whose terminal names another id. */
+  steered?: boolean;
+  /** In the retained pool since `at`; `order` breaks ties for oldest-first eviction. */
+  retained?: { at: number; order: number };
 }
 interface ClaimRecord {
   readonly claimId: string;
@@ -272,9 +338,6 @@ interface ClaimRecord {
   readonly uploadIds: Set<string>;
   binding?: ClaimBinding;
 }
-
-const sessionKey = (id: string) => 's:' + id;
-const tabKey = (id: string) => 't:' + id;
 
 export class RemoteUploadStore {
   readonly root: string;
@@ -286,8 +349,8 @@ export class RemoteUploadStore {
   private readonly uploads = new Map<string, UploadRecord>();
   private readonly claims = new Map<string, ClaimRecord>();
   private readonly generations = new Map<string, number>();
-  private readonly lastPhase = new Map<string, SessionTurnPhase>();
-  private receipt?: UploadReceiptLookup;
+  private liveness?: UploadLivenessProbe;
+  private retainedOrder = 0;
   private timer?: NodeJS.Timeout;
 
   constructor(
@@ -315,12 +378,16 @@ export class RemoteUploadStore {
     return join(this.root, deviceRef);
   }
 
-  /** Files and bytes the device holds against its quota. */
+  /** Files and bytes the device holds against its quota; retained files are not charged. */
   usage(deviceRef: string): { files: number; bytes: number } {
     let files = 0;
     let bytes = 0;
     for (const record of this.uploads.values())
-      if (record.deviceRef === deviceRef && record.state !== 'revoked') {
+      if (
+        record.deviceRef === deviceRef &&
+        record.state !== 'revoked' &&
+        record.state !== 'retained'
+      ) {
         files++;
         bytes += record.bytes;
       }
@@ -455,7 +522,9 @@ export class RemoteUploadStore {
       uploadId: upload.uploadId,
       path: upload.path,
       size: upload.bytes,
-      ...(upload.mediaType === undefined ? {} : { mediaType: upload.mediaType }),
+      ...(upload.mediaType === undefined
+        ? {}
+        : { mediaType: upload.mediaType }),
     });
     return {
       ok: true,
@@ -490,87 +559,124 @@ export class RemoteUploadStore {
     claim.uploadIds.clear();
   }
 
-  /** Records the owning message before dispatch; observation starts here. */
+  /**
+   * Records the owning message before dispatch; observation starts here.
+   * D6: refuses a continue whose `(sessionId, clientMessageId)` a live claim
+   * already holds unless it is a `queueIntent` repeat, because one consumer
+   * terminal would release both.
+   */
   admit(claimId: string, admission: ClaimAdmission): boolean {
     const claim = this.claims.get(claimId);
     if (!claim || claim.binding) return false;
-    const now = this.clock.now();
     switch (admission.method) {
       case 'chat:start':
         claim.binding = {
           method: admission.method,
           tabId: admission.tabId,
-          phase: 'running',
-          runningSince: now,
-          sessionBound: true,
+          clientMessageId: admission.clientMessageId,
+          phase: 'admitted',
         };
         break;
       case 'chat:continue':
+        if (
+          admission.queueIntent !== true &&
+          this.holdsMessage(admission.sessionId, admission.clientMessageId)
+        )
+          return false;
         claim.binding = {
           method: admission.method,
           tabId: admission.tabId,
           sessionId: admission.sessionId,
           clientMessageId: admission.clientMessageId,
           phase: 'admitted',
-          sessionBound: false,
         };
         break;
       case 'agent:sendMessage':
-        claim.binding = {
-          method: admission.method,
-          phase: 'running',
-          runningSince: now,
-          sessionBound: false,
-        };
+        claim.binding = { method: admission.method, phase: 'admitted' };
         break;
     }
     return true;
   }
 
-  /** T1, T2 and reply bookkeeping. */
+  /** T1, T2 (C1), C2, C3, the lane bind and reply bookkeeping. */
   observeDispatch(claimId: string, outcome: DispatchOutcome): void {
     const claim = this.claims.get(claimId);
     if (!claim) return;
-    if (outcome.kind !== 'replied' || outcome.settled === true) {
+    if (
+      outcome.kind === 'failed' ||
+      outcome.kind === 'cancelled' ||
+      (outcome.kind === 'replied' && outcome.settled === true)
+    ) {
       this.releaseClaim(claimId);
       return;
     }
     const binding = claim.binding;
     if (!binding) return;
+    if (binding.method === 'agent:sendMessage') {
+      // A reply without an envelope id stored nothing; a deduplicated one
+      // names an earlier envelope that holds its own claim (C3).
+      if (
+        outcome.kind !== 'lane' ||
+        outcome.envelopeId === undefined ||
+        outcome.deduplicated === true
+      ) {
+        this.releaseClaim(claimId);
+        return;
+      }
+      binding.envelopeId = outcome.envelopeId;
+      binding.phase = 'running';
+      if (outcome.state !== undefined)
+        this.applyEnvelopeTerminal(claim, outcome.state);
+      return;
+    }
+    // A lane outcome for a chat claim is a caller defect; the chat rules still apply.
+    if (outcome.kind !== 'replied') return;
+    if (outcome.deduplicated === true) {
+      // C2: only this call's claim; the original stays bound to its own consumer.
+      this.releaseClaim(claimId);
+      return;
+    }
     if (binding.sessionId === undefined && outcome.sessionId !== undefined)
       binding.sessionId = outcome.sessionId;
     if (outcome.queueState === 'queued') {
       if (binding.phase === 'admitted') binding.phase = 'queued';
-    } else this.markRunning(binding);
+    } else if (outcome.queueState !== 'admitted' && outcome.enqueued === true) {
+      if (binding.phase === 'admitted') binding.phase = 'held';
+    } else binding.phase = 'running';
   }
 
-  /** T3 and T5, plus the last observed phase the backstop reads. */
+  /**
+   * T3: the turn that consumed or retired a claim's own client message id
+   * releases it. A continue matches by session, a start by tab (or by the
+   * session its reply named); the id itself is per message. A steered
+   * continue, whose consuming turn names another id, asks the liveness probe
+   * at that session's next terminal.
+   */
   observeTurnState(observation: TurnStateObservation): void {
     const { event, tabId } = observation;
     const sessionId = observation.sessionId ?? event.sessionId;
     const terminal = isTerminalTurnPhase(event.phase);
     const retirement = event.retirementOnly === true;
-    if (!retirement) {
-      if (sessionId !== undefined && this.referenced(sessionKey(sessionId)))
-        this.lastPhase.set(sessionKey(sessionId), event.phase);
-      if (this.referenced(tabKey(tabId)))
-        this.lastPhase.set(tabKey(tabId), event.phase);
-    }
     if (!terminal && !retirement) return;
+    const consumed = event.consumedClientMessageId;
     for (const claim of [...this.claims.values()]) {
       const binding = claim.binding;
-      if (!binding || !owns(binding, sessionId, tabId)) continue;
-      const ownTerminal =
-        binding.clientMessageId !== undefined &&
-        event.consumedClientMessageId === binding.clientMessageId;
-      const sessionTurnEnd =
-        binding.sessionBound &&
-        binding.phase === 'running' &&
-        binding.runningSince !== undefined &&
+      if (!binding || binding.method === 'agent:sendMessage') continue;
+      if (
+        consumed !== undefined &&
+        binding.clientMessageId === consumed &&
+        owns(binding, sessionId, tabId)
+      )
+        this.releaseClaim(claim.claimId);
+      else if (
+        binding.steered === true &&
         terminal &&
         !retirement &&
-        event.timestamp >= binding.runningSince;
-      if (ownTerminal || sessionTurnEnd) this.releaseClaim(claim.claimId);
+        sessionId !== undefined &&
+        binding.sessionId === sessionId &&
+        this.consumerGone(sessionId, binding.clientMessageId)
+      )
+        this.releaseClaim(claim.claimId);
     }
   }
 
@@ -593,39 +699,77 @@ export class RemoteUploadStore {
           if (binding.phase === 'admitted') binding.phase = 'queued';
           break;
         case 'delivered':
-          this.markRunning(binding);
+          binding.phase = 'running';
           break;
         case 'steered':
-          this.markRunning(binding);
-          binding.sessionBound = true;
+          binding.phase = 'running';
+          binding.steered = true;
           break;
       }
     }
   }
 
-  /** T6: a failed turn releases claims that were running strictly before it. */
+  /**
+   * T6 (replaced): a failed turn never releases by time. It asks the liveness
+   * probe about every chat claim of that session and releases only the claims
+   * whose id the probe says no live record holds.
+   */
   observeTurnFailed(observation: TurnFailedObservation): void {
     for (const claim of [...this.claims.values()]) {
       const binding = claim.binding;
       if (
-        binding?.sessionId === observation.sessionId &&
-        binding.phase === 'running' &&
-        binding.runningSince !== undefined &&
-        binding.runningSince < observation.timestamp
+        binding &&
+        binding.method !== 'agent:sendMessage' &&
+        binding.sessionId === observation.sessionId &&
+        this.consumerGone(observation.sessionId, binding.clientMessageId)
       )
         this.releaseClaim(claim.claimId);
     }
   }
 
-  /** Installs the follow-up receipt lookup the backstop needs; returns its remover. */
-  useReceiptLookup(lookup: UploadReceiptLookup): () => void {
-    this.receipt = lookup;
+  /**
+   * L1 and L2 for the claim bound to `envelope.id`. Idempotent: the envelope
+   * store reports a terminal record again on every later write.
+   */
+  observeEnvelopeTerminal(envelope: EnvelopeTransition): void {
+    const claim = this.laneClaim(envelope.id);
+    if (claim) this.applyEnvelopeTerminal(claim, envelope.state);
+  }
+
+  /**
+   * L3: Retry reopened a failed or expired envelope. Its retained files are
+   * charged to the quota again when they fit; otherwise they stay retained and
+   * nothing is deleted.
+   */
+  observeEnvelopeReopened(envelope: EnvelopeTransition): EnvelopeReopenResult {
+    const claim = this.laneClaim(envelope.id);
+    const binding = claim?.binding;
+    if (!claim || !binding) return { ok: false, reason: 'gone' };
+    if (!binding.retained) return { ok: true, charged: true };
+    const held = this.claimUploads(claim);
+    const bytes = held.reduce((sum, upload) => sum + upload.bytes, 0);
+    if (!this.fits(claim.deviceRef, bytes, held.length))
+      return { ok: true, charged: false };
+    for (const upload of held) upload.state = 'claimed';
+    binding.retained = undefined;
+    return { ok: true, charged: true };
+  }
+
+  /** Installs the liveness probe that T6 and the backstop ask; returns its remover. */
+  useLivenessProbe(probe: UploadLivenessProbe): () => void {
+    this.liveness = probe;
     return () => {
-      if (this.receipt === lookup) this.receipt = undefined;
+      if (this.liveness === probe) this.liveness = undefined;
     };
   }
 
-  /** The backstop: never-claimed uploads after 1 hour, writes stuck past `writingMs`, missed-terminal claims under P2-D28's conditions. */
+  /**
+   * The backstop: never-claimed uploads after `unusedMs`, writes stuck past
+   * `writingMs`, retained files past `retainedMs`, unbound claims past
+   * `claimBackstopMs`, and chat claims past `claimBackstopMs` whose consumer
+   * the probe says is gone, or past `claimCeilingMs` when it cannot say.
+   * Lane claims are never collected by time.
+   */
   sweep(): void {
     const now = this.clock.now();
     for (const upload of [...this.uploads.values()]) {
@@ -656,17 +800,32 @@ export class RemoteUploadStore {
       }
     }
     for (const claim of [...this.claims.values()]) {
+      const binding = claim.binding;
+      if (binding?.retained) {
+        if (now - binding.retained.at >= this.limits.retainedMs)
+          this.evictRetained(claim, 'age');
+        continue;
+      }
+      if (binding?.method === 'agent:sendMessage') continue;
       const age = now - claim.claimedAt;
-      if (age < this.limits.claimBackstopMs || !this.abandoned(claim)) continue;
+      if (age < this.limits.claimBackstopMs) continue;
+      let reason: 'unadmitted' | 'consumer-gone' | 'ceiling';
+      if (!binding) reason = 'unadmitted';
+      else if (
+        binding.sessionId !== undefined &&
+        this.consumerGone(binding.sessionId, binding.clientMessageId)
+      )
+        reason = 'consumer-gone';
+      else if (age >= this.limits.claimCeilingMs) reason = 'ceiling';
+      else continue;
       this.log.event('upload-claim-backstop', {
         deviceRef: claim.deviceRef,
-        phase: claim.binding?.phase ?? 'unadmitted',
+        phase: binding?.phase ?? 'unadmitted',
+        reason,
         ageMs: age,
       });
       this.releaseClaim(claim.claimId);
     }
-    for (const key of [...this.lastPhase.keys()])
-      if (!this.referenced(key)) this.lastPhase.delete(key);
   }
 
   /** Service start: forgets every upload, wipes the uploads root and starts the sweep. */
@@ -696,7 +855,9 @@ export class RemoteUploadStore {
   async revokeAll(): Promise<void> {
     const refs = [...this.generations.keys()];
     for (const ref of refs) this.revokeState(ref);
-    await Promise.all(refs.map((ref) => this.remove(this.deviceDir(ref), true)));
+    await Promise.all(
+      refs.map((ref) => this.remove(this.deviceDir(ref), true)),
+    );
   }
 
   claimSnapshot(claimId: string): UploadClaimSnapshot | undefined {
@@ -713,8 +874,9 @@ export class RemoteUploadStore {
         tabId: binding.tabId,
         sessionId: binding.sessionId,
         clientMessageId: binding.clientMessageId,
+        envelopeId: binding.envelopeId,
         phase: binding.phase,
-        runningSince: binding.runningSince,
+        retainedAt: binding.retained?.at,
       }),
     };
   }
@@ -760,60 +922,106 @@ export class RemoteUploadStore {
     void this.remove(upload.path, false);
   }
 
-  private markRunning(binding: ClaimBinding): void {
-    binding.phase = 'running';
-    binding.runningSince ??= this.clock.now();
+  /**
+   * True only when the probe definitively answers that no live record holds
+   * the id. No probe, no id, an unanswered probe (`undefined`) or a throw all
+   * keep the claim: unknown is never treated as gone.
+   */
+  private consumerGone(
+    sessionId: string,
+    clientMessageId: string | undefined,
+  ): boolean {
+    if (!this.liveness || clientMessageId === undefined) return false;
+    let live: boolean | undefined;
+    try {
+      live = this.liveness(sessionId, clientMessageId);
+    } catch {
+      // degradation-audit: reported - an unreadable probe keeps the files; the failure is logged and the next trigger asks again.
+      this.log.event('upload-liveness-failed');
+      return false;
+    }
+    return live === false;
   }
 
-  private referenced(key: string): boolean {
+  /** D6: a live continue claim already bound to `(sessionId, clientMessageId)`. */
+  private holdsMessage(sessionId: string, clientMessageId: string): boolean {
     for (const claim of this.claims.values()) {
       const binding = claim.binding;
-      if (!binding) continue;
       if (
-        (binding.sessionId !== undefined &&
-          sessionKey(binding.sessionId) === key) ||
-        (binding.tabId !== undefined && tabKey(binding.tabId) === key)
+        binding?.method === 'chat:continue' &&
+        binding.sessionId === sessionId &&
+        binding.clientMessageId === clientMessageId
       )
         return true;
     }
     return false;
   }
 
-  /** P2-D28 backstop conditions for a claim older than the backstop age. */
-  private abandoned(claim: ClaimRecord): boolean {
+  private laneClaim(envelopeId: string): ClaimRecord | undefined {
+    for (const claim of this.claims.values())
+      if (
+        claim.binding?.method === 'agent:sendMessage' &&
+        claim.binding.envelopeId === envelopeId
+      )
+        return claim;
+    return undefined;
+  }
+
+  private claimUploads(claim: ClaimRecord): UploadRecord[] {
+    const held: UploadRecord[] = [];
+    for (const id of claim.uploadIds) {
+      const upload = this.uploads.get(id);
+      if (upload) held.push(upload);
+    }
+    return held;
+  }
+
+  /** L1 (`settled`, `cancelled`) and L2 (`failed`, `expired`); other states keep the claim. */
+  private applyEnvelopeTerminal(
+    claim: ClaimRecord,
+    state: AgentMessageEnvelopeState,
+  ): void {
+    if (state === 'settled' || state === 'cancelled')
+      this.releaseClaim(claim.claimId);
+    else if (state === 'failed' || state === 'expired') this.retain(claim);
+  }
+
+  /**
+   * L2: frees the quota at once and keeps the files in the device's retained
+   * pool, evicting whole claims oldest first while the pool exceeds
+   * `retainedBytes`. Already retained: no change, so the age is not reset.
+   */
+  private retain(claim: ClaimRecord): void {
     const binding = claim.binding;
-    if (!binding) return true;
-    if (binding.phase === 'queued') return false;
-    if (binding.sessionId !== undefined || binding.tabId !== undefined) {
-      const phase =
-        (binding.sessionId === undefined
-          ? undefined
-          : this.lastPhase.get(sessionKey(binding.sessionId))) ??
-        (binding.tabId === undefined
-          ? undefined
-          : this.lastPhase.get(tabKey(binding.tabId)));
-      if (phase === undefined || !isTerminalTurnPhase(phase)) return false;
+    if (!binding || binding.retained) return;
+    for (const upload of this.claimUploads(claim)) upload.state = 'retained';
+    binding.retained = { at: this.clock.now(), order: this.retainedOrder++ };
+    const pool: Array<{ claim: ClaimRecord; order: number; bytes: number }> =
+      [];
+    let bytes = 0;
+    for (const held of this.claims.values()) {
+      const retained = held.binding?.retained;
+      if (held.deviceRef !== claim.deviceRef || !retained) continue;
+      const size = this.claimUploads(held).reduce((n, u) => n + u.bytes, 0);
+      pool.push({ claim: held, order: retained.order, bytes: size });
+      bytes += size;
     }
-    if (binding.clientMessageId === undefined) return true;
-    if (
-      !this.receipt ||
-      binding.sessionId === undefined ||
-      binding.tabId === undefined
-    )
-      return false;
-    let receipt: string | undefined;
-    try {
-      receipt = this.receipt(
-        binding.sessionId,
-        binding.tabId,
-        binding.clientMessageId,
-      );
-    } catch {
-      // degradation-audit: reported - an unreadable receipt keeps the files; the failure is logged and the next sweep retries.
-      this.log.event('upload-receipt-failed');
-      return false;
+    pool.sort((a, b) => a.order - b.order);
+    for (const oldest of pool) {
+      if (bytes <= this.limits.retainedBytes) break;
+      bytes -= oldest.bytes;
+      this.evictRetained(oldest.claim, 'cap');
     }
-    return receipt !== 'queued' && receipt !== 'pending';
+  }
+
+  private evictRetained(claim: ClaimRecord, reason: 'age' | 'cap'): void {
+    const since = claim.binding?.retained?.at;
+    this.log.event('upload-retained-evicted', {
+      deviceRef: claim.deviceRef,
+      reason,
+      ...(since === undefined ? {} : { ageMs: this.clock.now() - since }),
+    });
+    this.releaseClaim(claim.claimId);
   }
 
   private revokeState(deviceRef: string): void {
@@ -826,14 +1034,14 @@ export class RemoteUploadStore {
         // The writer still owns its open file; abort() removes it.
         upload.state = 'revoked';
         upload.bytes = 0;
-      } else if (upload.state !== 'revoked') this.uploads.delete(upload.uploadId);
+      } else if (upload.state !== 'revoked')
+        this.uploads.delete(upload.uploadId);
     }
   }
 
   private forgetAll(): void {
     for (const ref of [...this.generations.keys()]) this.revokeState(ref);
     this.claims.clear();
-    this.lastPhase.clear();
   }
 
   private async remove(path: string, tree: boolean): Promise<void> {
@@ -861,12 +1069,16 @@ function info(upload: UploadRecord): UploadInfo {
   };
 }
 
+/** T3 scope: a continue by its session; a start by its tab, or by the session its reply named. */
 function owns(
   binding: ClaimBinding,
   sessionId: string | undefined,
   tabId: string,
 ): boolean {
-  return binding.sessionId !== undefined
-    ? sessionId === binding.sessionId
-    : binding.tabId !== undefined && tabId === binding.tabId;
+  if (binding.method === 'chat:start')
+    return (
+      tabId === binding.tabId ||
+      (binding.sessionId !== undefined && sessionId === binding.sessionId)
+    );
+  return binding.sessionId !== undefined && sessionId === binding.sessionId;
 }
