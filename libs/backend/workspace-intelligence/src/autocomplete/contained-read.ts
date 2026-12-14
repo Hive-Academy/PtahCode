@@ -61,6 +61,11 @@ export async function resolveProjectRoot(
     const real = await deps.realpath(workspaceRoot);
     return { [canonicalRoot]: comparable(real, deps.platform) };
   } catch {
+    // degradation-audit: optional-capability - a workspace root that cannot
+    // be realpath'd (ENOENT, ELOOP, EACCES, ...) is not a usable containment
+    // boundary; every caller already treats a null root as "cannot admit
+    // anything here," which is the correct fail-closed response to any of
+    // these errors, not a swallowed bug.
     return null;
   }
 }
@@ -74,6 +79,10 @@ export async function realpathWithin(
     const real = comparable(await deps.realpath(candidate), deps.platform);
     return isInside(root[canonicalRoot], real, deps.platform) ? real : null;
   } catch {
+    // degradation-audit: optional-capability - same fail-closed posture as
+    // resolveProjectRoot above: a candidate that cannot be realpath'd is
+    // refused the same as one that resolves outside the root, and every
+    // caller already handles null as "not admitted."
     return null;
   }
 }
@@ -100,6 +109,10 @@ export async function containedFile(
     if (!info.isFile()) return null;
     return { realPath: real, dev: info.dev, ino: info.ino };
   } catch {
+    // degradation-audit: optional-capability - same fail-closed posture as
+    // realpathWithin above: a candidate whose realpath or stat call fails is
+    // refused, never admitted, and every caller already treats null as "not
+    // admitted."
     return null;
   }
 }

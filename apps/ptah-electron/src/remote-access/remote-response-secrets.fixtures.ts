@@ -739,7 +739,10 @@ function setup(h: SweepHarness) {
     resolve: (token: unknown) => token === PLATFORM_TOKENS.MEMORY_WRITER ? null : services,
   }, telemetry, { search: respond([skill]) });
   if (h.method === 'wizard:cancel-skill-install') {
-    Reflect.get(instance, 'skillInstallRuns').set(id, new AbortController());
+    // Map.set, not the file's own async `set` — void-mark so the
+    // degradation-audit floating-promise heuristic (name-only, not
+    // type-aware) does not mistake this synchronous call for the other one.
+    void Reflect.get(instance, 'skillInstallRuns').set(id, new AbortController());
   }
 }
 function prompts(h: SweepHarness) {

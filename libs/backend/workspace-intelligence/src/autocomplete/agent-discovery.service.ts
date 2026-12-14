@@ -412,6 +412,10 @@ export class AgentDiscoveryService {
       );
       return agents.filter((agent): agent is AgentInfo => agent !== null);
     } catch (error) {
+      // degradation-audit: optional-capability - project agent directory
+      // scan for the @ picker is best-effort; reportScanFailure already logs
+      // real (non-ENOENT) failures at warn, and an empty result here just
+      // means no project agents to list.
       this.reportScanFailure(dir, error);
       return [];
     }
