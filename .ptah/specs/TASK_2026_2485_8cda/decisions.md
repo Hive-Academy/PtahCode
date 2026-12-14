@@ -120,3 +120,10 @@ gemini-4-neon-high) is APPROVED (`code-logic-rereview-2.md`). The phase review c
 task diff and each fix round was re-reviewed by the same different-family reviewer, so no extra
 whole-diff lane was spawned (token economy, user-reported weekly usage pressure). F5 and F7 stay
 named follow-ups. Visual recheck after the copy change: PASS in dark and light (2-line hint).
+
+## D11 — PR #1831 automatic review did not run
+
+On head 90472e47fb the PtahCode Review lanes failed with "Review source is dirty": the untracked
+`visual/` folder (screenshot scenario and JSON) sat in the task folder. The folder moved to the
+ignored `.ptah/tmp/visual-2485/`; the screenshots stay in the PR comment. This commit gives the
+review a new, clean head. CodeRabbit skipped the PR on its free-review limit.
