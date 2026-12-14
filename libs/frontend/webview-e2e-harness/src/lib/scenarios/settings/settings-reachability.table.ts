@@ -1154,7 +1154,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
           'credentials-delete-confirm-button',
           'auth:deleteStoredKey',
           { providerId: 'anthropic' },
-          'Stored key deleted.',
+          'Key removed.',
         );
       }),
   },
@@ -1171,7 +1171,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
           'credentials-delete-confirm-button',
           'auth:deleteStoredKey',
           { providerId: 'z-ai' },
-          'Stored key deleted.',
+          'Key removed.',
         );
       } finally {
         await closeConnectionDrawer(page);

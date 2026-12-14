@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2464_8bf0
-status: in_progress
+status: in_review
 type: FEATURE
 title: Redesign Settings Providers list with grouped vendor cards
 depends_on: []

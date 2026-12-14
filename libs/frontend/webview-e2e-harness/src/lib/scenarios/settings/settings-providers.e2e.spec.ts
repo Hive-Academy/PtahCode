@@ -103,7 +103,7 @@ for (const host of HOSTS) {
         'credentials-delete-confirm-button',
         'auth:deleteStoredKey',
         { providerId: 'z-ai' },
-        'Stored key deleted.',
+        'Key removed.',
       );
       await closeConnectionDrawer(page);
     });

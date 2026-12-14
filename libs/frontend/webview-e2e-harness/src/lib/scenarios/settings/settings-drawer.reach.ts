@@ -300,7 +300,7 @@ export const connectProviderButton = (page: Page): Locator => page.getByRole('bu
 
 /**
  * Confirms an inline two-step write in the Credentials tab, asserts its RPC went out and that the page toast says this
- * write's own outcome (`toast`, e.g. "Stored key deleted."), so an earlier toast still on screen cannot satisfy it.
+ * write's own outcome (`toast`, e.g. "Key removed."), so an earlier toast still on screen cannot satisfy it.
  */
 export async function confirmWrite(
   page: Page, trigger: string, confirm: string, method: string, params: unknown, toast: string,

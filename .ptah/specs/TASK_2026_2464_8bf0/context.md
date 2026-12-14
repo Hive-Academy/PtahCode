@@ -26,7 +26,7 @@ copies a real key or token file. No force push. Privacy guard: `scripts/check-ho
 
 ## Environment
 
-- Worktree: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-providers-grouped-vendor-cards-ed33ce282bdb`
+- Worktree: `/home/<user>/projects/PtahCode/.claude-worktrees/feat-providers-grouped-vendor-cards-ed33ce282bdb`
 - Branch: `feat/providers-grouped-vendor-cards`, based on `origin/main` at `3cf880c186`
 - Session: child session "providers vendor cards" of parent `2bfbbb6d-2f49-4d01-86d1-805a09a48dd8`
 - Commit identity: one-time `-c user.name`/`-c user.email` from `git log -1 origin/main`
