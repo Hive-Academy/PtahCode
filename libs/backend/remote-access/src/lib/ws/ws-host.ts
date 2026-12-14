@@ -149,6 +149,9 @@ export class WsHost {
           },
         };
       } catch {
+        // degradation-audit: reported - the failure terminates only this new
+        // connection; the existing peer this handshake would have taken
+        // over stays live, untouched.
         client.terminate();
         return;
       }
