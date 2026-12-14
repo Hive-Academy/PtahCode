@@ -610,7 +610,20 @@ item (credential-bearing custom-provider `baseUrl` exposed unredacted) was found
 reading while fixing the Major finding and fixed alongside it (P2-D48). The parent coordinator
 also reviewed the same CI failures directly and rejected the task-specs fix's allowlist
 approach, requiring the fixture to reference the real doc-file constant instead (P2-D46
-revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushing and re-watching CI.
+revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushed.
+
+**Second CI push**: the `checks` job's `degradation-audit` ratchet step ran for the first time
+(blocked on the first push by the then-failing home-paths check in the same job) and found 5
+pre-existing false positives; fixed and independently verified (`decisions.md` P2-D52). All
+jobs green, including `checks` and the downstream `main` gate.
+
+**PR A merged** into `feat/remote-browser-access` at `d192eacbae`. A late `PtahCode Review` run
+posted 6 more comments after the push; triaged and confirmed stale reposts of already-fixed
+content, no new defect, no follow-up needed (`decisions.md` P2-D53).
+
+**Phase B branch** `feat/remote-access-p2-phase-b` created from the updated
+`feat/remote-browser-access`; Batch 4's commit (already complete, held back from PR A)
+cherry-picked onto it and re-verified (`decisions.md` P2-D54). Continuing with Batches 12-16.
 ## Batch 12: Capability snapshot on `auth:ok` (component 9, backend) — PENDING
 
 - Shape: contract | Projects: `@ptah-extension/shared`, `@ptah-extension/remote-access`
