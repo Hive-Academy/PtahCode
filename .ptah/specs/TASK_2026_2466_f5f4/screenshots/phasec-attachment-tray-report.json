@@ -1,0 +1,32 @@
+{
+  "realBox": {
+    "x": 465,
+    "y": 793,
+    "width": 64,
+    "height": 64
+  },
+  "placeholderBox": {
+    "x": 441,
+    "y": 801,
+    "width": 64,
+    "height": 64
+  },
+  "sameSize": true,
+  "contrast": {
+    "dark": {
+      "chipBg": "oklch(0.220459 0.011628 285.407)",
+      "iconColor": "oklch(0.665099 0.007403 31.091)",
+      "borderColor": "oklch(0.265698 0.022253 284.785)",
+      "iconVsBgRatio": 1
+    },
+    "light": {
+      "chipBg": "oklch(0.93982 0.007 61.449)",
+      "iconColor": "oklch(0.489552 0.044796 348.479)",
+      "borderColor": "oklch(0.91586 0.006 53.44)",
+      "iconVsBgRatio": 1
+    }
+  },
+  "consoleErrors": [
+    "AbortError: Transition was skipped"
+  ]
+}
