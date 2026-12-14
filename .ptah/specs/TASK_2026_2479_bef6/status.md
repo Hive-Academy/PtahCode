@@ -1,0 +1,65 @@
+# Status — TASK_2026_2479_bef6, Codex (API) own account home
+
+**POSTPONED to the next release, after tonight's release.** The user took this decision through the
+parent session on 2026-12-14. The task is parked, not cancelled and not blocked.
+
+## State of the work
+
+All document gates up to Gate 2 are passed. No implementation has started. No source file is
+changed. No pull request exists. Nothing is committed to `main`.
+
+| Phase | State |
+| --- | --- |
+| `plan` + `document-review` | **Gate 1 (requirements) APPROVED** (D22), after three rounds. |
+| `research` (Claude-parity comparison) | Delivered. Verdicts: 5 reuse, 4 adapt, 0 new (D15). |
+| `design` + `document-review` | **Gate 1.7 (design) APPROVED** (D26), after three rounds. |
+| `architecture` | Revision 0 written. `implementation-plan.md` (1051 lines) is in this folder. |
+| `architecture` cross-side review | Round 0 complete: **REVISE**. `implementation-plan-review.md` holds 6 Blocking, 7 Serious, 2 Moderate and 1 Minor finding. The reviewer judges Gate 2 blockers A and E as failed, B, C and D as partial. |
+| **Gate 2 (go decision)** | **NOT PASSED, and not requested.** The plan needs revision round 1 first. The go decision is deferred to the next release by the user's own decision. |
+| `batch`, `implement`, `review`, `tests`, `visual-review`, `completion` | Not started, and not to be started before Gate 2 passes. |
+
+## The state of Gate 2, stated plainly
+
+Gate 2 is not passed. The architecture plan is substantial and its reuse model is sound, but the
+cross-side review found six Blocking defects. The coordinating session independently confirmed the
+two most important of them in the source, so they are not reviewer noise.
+
+The root cause of four findings is one wrong assumption. The plan reasons about concurrency inside
+one Electron main process. The headless host is also a supporting host, and every headless process
+shares one activation file with every other headless process. Evidence:
+`libs/backend/platform-cli/src/implementations/cli-state-storage.ts:28` loads the file once in the
+constructor and never re-reads it, `:78` writes the whole map from that stale copy, `:77` uses one
+shared temporary path, and `:69-71` turns a read error into an empty record. An in-process lock
+keyed by a `WeakMap`, which the plan proposes, cannot serialize those writers.
+
+## What remains
+
+1. **Revision round 1 of the architecture plan.** Fix the 6 Blocking and 7 Serious findings. The
+   concurrency model of section 5 and blockers A, C and E need rework, not an edit.
+2. A second cross-side review round, then the Gate 2 go decision from the user.
+3. After a go: `batch`, then `implement`, `review`, `tests`, `visual-review` and `completion`.
+3. The mandatory Electron visual check for the UI change, in both themes, on an isolated profile.
+   It covers the new Codex Accounts view and, per D19 condition 2, the Claude Accounts tab.
+4. One independent cross-family review of the whole diff before the first push. It must list every
+   changed Claude path (D19 condition 5).
+5. Commit, push, open the pull request against `main`, watch CI, answer review threads. No merge.
+
+## How to resume
+
+- Read `HANDOFF.md` in the worktree root first, then `decisions.md` (D1 to D26 are binding),
+  `task-description.md`, `design-spec.md` and `implementation-plan.md`.
+- The worktree `/home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-api-own-home-605ed41765e1`
+  and the branch `feat/codex-api-own-home` stay in place. The user owns their removal.
+- Rebase or merge `main` into the branch before the work restarts, because the branch will be
+  behind after tonight's release.
+- Re-read the five Gate 2 blockers in `implementation-plan.md` against the code at that time. The
+  plan cites `file:line` evidence, and a release can move those lines.
+- Start the revision round from `implementation-plan-review.md`, finding F1 first. Keep the author
+  family `claude` and the reviewer family `codex`, so the review stays cross-side. Run the phase on
+  a CLI lane, not a subagent (D24).
+
+## Do not commit
+
+`subagent-handoff-ui-ux-designer-44674b7a.md` and `subagent-handoff-ui-ux-designer-9ba932d0.md` are
+host-generated stubs, not deliverables (D25). PNG and JPG files under `.ptah/specs/**` are
+git-ignored; the prototype screenshots stay uncommitted.
