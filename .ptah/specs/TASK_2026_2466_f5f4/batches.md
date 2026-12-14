@@ -2,7 +2,7 @@
 
 Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 11/25
 
-`W` = `/home/abdo/projects/PtahCode/.claude-worktrees/feat-remote-access-p2-capabilities-939c5ef6d097`.
+`W` = `/home/dev/projects/PtahCode/.claude-worktrees/feat-remote-access-p2-capabilities-939c5ef6d097`.
 Every path below is `W/...`; the orchestrator expands `W` to the absolute path in each prompt.
 `PLAN` = `W/.ptah/specs/TASK_2026_2466_f5f4/implementation-plan.md`; `DEC` = `decisions.md` beside it.
 Contract excerpts are cited as `PLAN:<lines>`. Paste those lines into the executor prompt verbatim.
