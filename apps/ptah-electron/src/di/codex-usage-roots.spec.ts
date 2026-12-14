@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
@@ -48,7 +48,8 @@ describe('Electron Codex usage roots', () => {
   function fixture(listed: CodexUsageRoot[] = [], coverage: 'complete' | 'partial' = 'complete'): Fixture {
     const scope = rootContainer.createChildContainer();
     const named = new Map<string, string>();
-    // Mirrors the registry verdict: a missing or non-directory home is degraded, never ambient.
+    // Mirrors the registry verdict: a home that is gone is missing, a home that cannot be read is
+    // degraded, and neither is ever ambient.
     const identifyHome = jest.fn((candidate: string): CodexHomeIdentity => {
       try {
         const canonicalPath = realpathSync.native(candidate);
@@ -59,7 +60,9 @@ describe('Electron Codex usage roots', () => {
           ? { kind: 'named', profileId, canonicalPath, routeFingerprint }
           : { kind: 'ambient', canonicalPath, routeFingerprint };
       } catch {
-        return { kind: 'degraded' };
+        return lstatSync(candidate, { throwIfNoEntry: false }) === undefined
+          ? { kind: 'missing' }
+          : { kind: 'degraded' };
       }
     });
     const registry = {
@@ -218,12 +221,69 @@ describe('Electron Codex usage roots', () => {
     });
   });
 
+  it('does not list a launched home whose account is removed during the listing', async () => {
+    const selected = home('codex-home-a');
+    const { scope, registry, resolve, named: owners } = fixture([]);
+    owners.set(selected, 'profile-a');
+    await electronCodexUsageRef(scope, logger, selected);
+    resolve.mockClear();
+    // The claim holds at the check and the account is removed before the reference resolves.
+    registry.identifyHome.mockImplementationOnce((candidate: string) => {
+      owners.delete(candidate);
+      return { kind: 'named', profileId: 'profile-a', canonicalPath: candidate, routeFingerprint: fingerprint(candidate) };
+    });
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a launched home that a new launch re-claims while the listing runs', async () => {
+    const first = home('codex-home-a');
+    const second = home('codex-home-b');
+    const { scope, resolve, named: owners } = fixture([]);
+    owners.set(second, 'profile-b');
+    await electronCodexUsageRef(scope, logger, first);
+    await electronCodexUsageRef(scope, logger, second);
+    let relaunched = false;
+    resolve.mockImplementation(async ({ routeFingerprint, profileId }: { routeFingerprint: string; profileId: string | null }) => {
+      if (!relaunched) {
+        relaunched = true;
+        // The account is removed and a default lane launches the same home, mid-listing.
+        owners.delete(second);
+        await electronCodexUsageRef(scope, logger, second);
+      }
+      return profileId ?? `ambient:${routeFingerprint}`;
+    });
+    const listing = await electronCodexUsageRoots(scope);
+    expect(listing).toMatchObject({ coverage: 'complete', roots: [{ homePath: first }] });
+    // The entry of the new launch survived the stale snapshot, so the next cycle lists it.
+    await expect(electronCodexUsageRoots(scope)).resolves.toMatchObject({
+      coverage: 'complete',
+      roots: [{ homePath: first }, { homePath: second, accountRef: `ambient:${fingerprint(second)}` }],
+    });
+  });
+
   it('reports partial when a launched home can no longer be identified', async () => {
     const selected = home('codex-home-a');
     const { scope } = fixture([]);
     await electronCodexUsageRef(scope, logger, selected);
     rmSync(selected, { recursive: true, force: true });
-    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'partial' });
+    // The path still exists and is not a home, so the verdict may change again: keep reporting it.
+    writeFileSync(selected, '');
+    for (let call = 0; call < 2; call++) {
+      await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'partial' });
+    }
+  });
+
+  it('drops a launched home that is gone, and does not report incomplete history', async () => {
+    const selected = home('codex-home-a');
+    const { scope, registry } = fixture([]);
+    await electronCodexUsageRef(scope, logger, selected);
+    rmSync(selected, { recursive: true, force: true });
+    registry.identifyHome.mockClear();
+    for (let call = 0; call < 2; call++) {
+      await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+    }
+    expect(registry.identifyHome).toHaveBeenCalledTimes(1);
   });
 
   it('reports partial for a launched home with a dangling sessions link', async () => {

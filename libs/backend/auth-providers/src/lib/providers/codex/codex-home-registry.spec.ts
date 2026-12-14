@@ -141,8 +141,9 @@ describe('CodexHomeRegistry', () => {
     });
   });
 
-  it('degrades for an unreadable candidate', () => {
-    expect(registry().identifyHome(join(root, 'missing'))).toEqual({ kind: 'degraded' });
+  it('reports a candidate that does not exist as missing, not as degraded', () => {
+    // A caller that remembered the home can drop it; only a degraded read may recover.
+    expect(registry().identifyHome(join(root, 'missing'))).toEqual({ kind: 'missing' });
   });
 
   it('binds a live named profile and reads the current revision by physical fingerprint', () => {

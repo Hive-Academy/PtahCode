@@ -42,9 +42,13 @@ export class ElectronCodexLaunchedHomes {
     return first;
   }
 
-  /** Drops a stale entry, so one home cannot reach the listing under a second account reference. */
-  forget(home: string): void {
-    this.homes.delete(home);
+  /**
+   * Drops a stale entry, so one home cannot reach the listing under a second account reference.
+   * Only while the entry still holds the claim the caller observed: a launch during the listing
+   * can store a new claim for the same home, and that entry is current, not stale.
+   */
+  forget(home: string, profileId: string | null): void {
+    if (this.homes.get(home) === profileId && this.homes.has(home)) this.homes.delete(home);
   }
 
   list(): readonly LaunchedClaim[] {
@@ -86,8 +90,8 @@ export async function electronCodexUsageRef(
  * Import side: the service listing plus each launched home it did not list. Coverage is data:
  * a launched home that cannot be identified, resolved or contained marks the listing partial.
  *
- * A home whose claim changed since its launch is dropped instead, with complete coverage: the user
- * removed that account on purpose, and its retained folder is out of scope for the import.
+ * A home whose claim changed since its launch, and a home that is gone, are dropped instead, with
+ * complete coverage: the user removed that account on purpose, so its folder is out of scope.
  */
 export async function electronCodexUsageRoots(container: DependencyContainer): Promise<CodexRootListing> {
   const service = container.resolve(CodexAccountRefService);
@@ -114,20 +118,32 @@ export async function electronCodexUsageRoots(container: DependencyContainer): P
       coverage = 'partial';
       continue;
     }
+    if (identity.kind === 'missing') {
+      // A home that is gone has nothing to import, and it cannot come back as the same home, so
+      // keeping the entry would report incomplete history for the rest of the process.
+      launched.forget(home, launchedBy);
+      continue;
+    }
     const { canonicalPath, routeFingerprint } = identity;
     if ((identity.kind === 'named' ? identity.profileId : null) !== launchedBy) {
       // The account of the launch no longer claims this home. A removed named account keeps its
       // folder, and `identifyHome` reports every unclaimed home as ambient, so importing it again
       // would read the same threads under a second account reference. The next launch adds it back.
-      launched.forget(home);
+      launched.forget(home, launchedBy);
       continue;
     }
     if (knownHomes.has(canonicalPath) || knownRoutes.has(routeFingerprint)) continue;
     try {
       const root = codexSessionsRootFor(canonicalPath);
       if (root === undefined) continue;
-      const accountRef = await service.refForHome(canonicalPath);
-      roots.push({ root, accountRef, routeFingerprint, homePath: canonicalPath });
+      // One resolution for the reference and the claim, so the claim that admits this root is the
+      // claim of the reference it carries, even if the account store changed since the check above.
+      const claim = await service.claimForHome(canonicalPath);
+      if (claim.profileId !== launchedBy || claim.routeFingerprint !== routeFingerprint) {
+        launched.forget(home, launchedBy);
+        continue;
+      }
+      roots.push({ root, accountRef: claim.ref, routeFingerprint, homePath: canonicalPath });
       knownHomes.add(canonicalPath);
       knownRoutes.add(routeFingerprint);
     } catch {

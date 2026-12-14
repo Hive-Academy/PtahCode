@@ -27,6 +27,12 @@ function vanish(target: string): void {
   }) as typeof fs.realpath);
 }
 
+/** Resolves one path elsewhere, as when a rollout is swapped for a link out of its sessions root. */
+function resolveTo(target: string, resolved: string): void {
+  jest.mocked(fs.realpath).mockImplementation((async (candidate: string, options?: unknown) =>
+    candidate === target ? resolved : realpathOf(candidate, options as undefined)) as typeof fs.realpath);
+}
+
 describe('normalizeCodexImportRoot', () => {
   const root = path.resolve('synthetic-codex-home');
   const record = { root, accountRef: 'a'.repeat(128), routeFingerprint: '012abc' };
@@ -359,6 +365,34 @@ describe('CodexSource', () => {
     vanish(newer);
     const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
     expect(await source.readLedgerModels(new Set(['thread', 'newer']), new AbortController().signal, entry))
+      .toEqual(new Map([['thread', 'gpt-5']]));
+  });
+
+  it('fails the whole home closed when one rollout path escapes the sessions root', async () => {
+    const { owner, folder } = await namedRollout();
+    const entry = { ...owner, homePath: await fs.realpath(home) };
+    const outside = path.join(home, 'outside.jsonl');
+    await fs.writeFile(outside, modelHead('thread'));
+    resolveTo(path.join(folder, rolloutName('thread')), outside);
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
+    const ids = new Set(['thread']);
+    const signal = new AbortController().signal;
+    const unavailable = jest.fn();
+    await expect(source.readLedgerModels(ids, signal, entry)).rejects.toThrow();
+    await expect(source.readAccountModels(new Map([[entry.accountRef, ids]]), signal, unavailable))
+      .resolves.toEqual(new Map());
+    expect(unavailable).toHaveBeenCalledWith(entry.accountRef);
+    expect(createReadStream).not.toHaveBeenCalled();
+  });
+
+  it('keeps reading the other months when one month folder vanishes mid-walk', async () => {
+    const { owner } = await namedRollout();
+    const month = path.join(home, 'sessions', '2026', '11');
+    await fs.mkdir(path.join(month, '01'), { recursive: true });
+    const entry = { ...owner, homePath: await fs.realpath(home) };
+    vanish(month);
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
+    expect(await source.readLedgerModels(new Set(['thread']), new AbortController().signal, entry))
       .toEqual(new Map([['thread', 'gpt-5']]));
   });
 

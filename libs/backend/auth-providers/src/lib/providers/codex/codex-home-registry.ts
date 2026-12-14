@@ -31,6 +31,9 @@ export interface CodexBoundHome {
 export type CodexHomeIdentity =
   | { kind: 'named'; profileId: string; routeFingerprint: string; canonicalPath: string }
   | { kind: 'ambient'; routeFingerprint: string; canonicalPath: string }
+  /** The home is gone. A caller that remembered it can drop it: it cannot come back as itself. */
+  | { kind: 'missing' }
+  /** The home could not be identified now. The next attempt can still succeed. */
   | { kind: 'degraded' };
 
 export type CodexUsageRoot = Pick<CodexBoundHome, 'canonicalPath' | 'routeFingerprint' | 'profileId' | 'registered'>;
@@ -119,7 +122,20 @@ export class CodexHomeRegistry {
 
       return { kind: 'ambient', canonicalPath, routeFingerprint };
     } catch {
-      return { kind: 'degraded' };
+      return this.vanished(canonicalHome) ? { kind: 'missing' } : { kind: 'degraded' };
+    }
+  }
+
+  /** `lstatSync`, so a dangling link at the home path stays a failure rather than a missing home. */
+  private vanished(home: string): boolean {
+    try {
+      return lstatSync(home, { throwIfNoEntry: false }) === undefined;
+    } catch {
+      // degradation-audit: optional-capability — this probe only separates a home that is gone
+      // from one that could not be read, and `false` is the conservative answer: the caller keeps
+      // the home and keeps reporting it. A probe that itself fails (no access to the parent, a
+      // link loop) is exactly the unreadable case, never evidence that the home is gone.
+      return false;
     }
   }
 

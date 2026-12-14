@@ -35,7 +35,10 @@ export class CodexAccountRefService {
   /** The same resolution as `refForHome`, with the claim a caller must compare later. */
   async claimForHome(canonicalHome: string): Promise<CodexHomeClaim> {
     const identity = this.registry.identifyHome(canonicalHome);
-    if (identity.kind === 'degraded') throw new ProviderAccountStoreError('unavailable-storage');
+    // A missing home fails closed exactly like a degraded one: a launch needs a real home.
+    if (identity.kind === 'degraded' || identity.kind === 'missing') {
+      throw new ProviderAccountStoreError('unavailable-storage');
+    }
     const profileId = identity.kind === 'named' ? identity.profileId : null;
     const ref = await this.resolveRef(identity.routeFingerprint, profileId);
     return { ref, profileId, canonicalPath: identity.canonicalPath, routeFingerprint: identity.routeFingerprint };

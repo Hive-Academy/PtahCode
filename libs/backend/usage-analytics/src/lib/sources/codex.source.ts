@@ -53,6 +53,15 @@ export async function resolveCodexSessions(homePath: string, sessionsPath: strin
 
 class SessionsBoundaryError extends Error {}
 
+/** One path that resolves out of its sessions root. The root stays valid; this path never is. */
+class RolloutEscapeError extends Error {}
+
+/** True only for a path that disappeared between its enumeration and its check. */
+function vanished(error: unknown): boolean {
+  return !(error instanceof SessionsBoundaryError) && !(error instanceof RolloutEscapeError) &&
+    (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
 async function checkedPath(entry: CodexImportRoot, candidate: string): Promise<string> {
   if (!entry.homePath) return candidate;
   // A missing sessions boundary invalidates the root. A missing date folder is normal.
@@ -64,7 +73,7 @@ async function checkedPath(entry: CodexImportRoot, candidate: string): Promise<s
   if (current.root !== entry.root) throw new SessionsBoundaryError();
   if (candidate === entry.root) return entry.root;
   const resolved = await fs.realpath(candidate);
-  if (!inside(entry.root, resolved)) throw new Error('Codex rollout outside sessions');
+  if (!inside(entry.root, resolved)) throw new RolloutEscapeError('Codex rollout outside sessions');
   return resolved;
 }
 
@@ -175,8 +184,9 @@ export class CodexSource implements UsageSource {
         names = await readRolloutDirectory(await checkedPath(entry, folder));
       } catch (error) {
         // A day folder can vanish between its enumeration and this check. That drops one folder,
-        // not the whole account. A changed sessions boundary still invalidates every thread here.
-        if (error instanceof SessionsBoundaryError || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        // not the whole account. Every other failure, a changed sessions boundary and an escaped
+        // path included, still invalidates every thread of this home.
+        if (!vanished(error)) throw error;
         continue;
       }
       for (const name of names) {
@@ -191,7 +201,9 @@ export class CodexSource implements UsageSource {
           if (model === undefined) continue;
           models.set(threadId, !models.has(threadId) || models.get(threadId) === model ? model : null);
         } catch (error) {
-          if (error instanceof SessionsBoundaryError) throw error;
+          // The recovery below covers the churn of a live rollout store only. A changed sessions
+          // boundary and a path that escapes it still fail the whole home closed.
+          if (error instanceof SessionsBoundaryError || error instanceof RolloutEscapeError) throw error;
           if (signal.aborted) return models;
           // A rollout can disappear or be unreadable while Codex is writing it.
           unreadableIds.add(threadId);
@@ -368,7 +380,15 @@ async function readRolloutDirectory(folder: string) {
 async function* rolloutFolders(home: CodexImportRoot, signal: AbortSignal, root = home.root, depth = 0): AsyncGenerator<string> {
   if (signal.aborted) return;
   if (depth === 3) { yield root; return; }
-  const entries = await readRolloutDirectory(await checkedPath(home, root));
+  let entries: Awaited<ReturnType<typeof readRolloutDirectory>>;
+  try {
+    entries = await readRolloutDirectory(await checkedPath(home, root));
+  } catch (error) {
+    // A year or month folder can vanish mid-walk. Its days are gone with it, and the rest of the
+    // home still reads. Every other failure still fails this home closed.
+    if (!vanished(error)) throw error;
+    return;
+  }
   const pattern = depth === 0 ? /^\d{4}$/ : /^\d{2}$/;
   const names = entries.filter((entry) => entry.isDirectory() && pattern.test(entry.name)).map((entry) => entry.name);
   for (const name of names.sort().reverse()) yield* rolloutFolders(home, signal, path.join(root, name), depth + 1);
