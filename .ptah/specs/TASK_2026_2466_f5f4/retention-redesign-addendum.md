@@ -436,3 +436,80 @@ fixed on top of round 3 without reopening its design:
   touching the shared `StartupCause` type or any frontend view — the only real cost is the screen's
   title literally says "settings" rather than "uploads"; a precise new `StartupCause` member is a
   reasonable follow-up, not done here) instead of proceeding to bind.
+
+## 11. Round 6 (PR #1818 CI + review, third pass, on top of `6fac803d08`)
+
+- **CI, orphaned degradation-audit marker:** `composer-attachments.service.ts`'s upload handler
+  used `sent.then(onOk, onErr)`, the two-argument form, with the audit's marker comment on
+  `onErr`. The tool's parser only recognizes a marker attached to an actual `catch`/`.catch()`
+  site, not a `.then()` rejection argument, so it flagged the marker as orphaned. Rewritten to
+  `.then(onOk).catch(onErr).finally(...)` — mechanical, except it also fixes a latent bug the old
+  form had: a synchronous throw inside `onOk` was never caught by `onErr` (only a rejection of the
+  original promise was), so it would have surfaced as an unhandled rejection; the `.catch()` form
+  catches both.
+- **MAJOR, round 5's pre-admission-refusal fix was still incomplete:** round 5's `unclaimPending`
+  branch only fires for `outcome.kind === 'lane' && envelopeId === undefined` — a *successful*
+  reply that happened to store nothing. It does not cover a *thrown* refusal, which
+  `dispatchOutcome` maps to `{kind:'failed'}` regardless of method, and which `observeDispatch`'s
+  very first, unconditional check treats as "the request reached a handler: images are consumed,
+  not held" — releasing the claim into the 24h hold and deleting its images. Traced every throw
+  site in `AgentMessageCoordinator.send` (the `agent:sendMessage` handler) and the RPC schema
+  `parse()` step that runs before it: the schema-validation throw happens before `send()` is even
+  called, and the one throw inside `send()` itself (a `limitGate.check()` failure) happens before
+  `store.put()` — so for `agent:sendMessage`, every `{kind:'failed'}` outcome already means no
+  envelope was ever stored, by construction, with no path where this is reached after a store
+  write succeeds (`AgentMessageDispatcher.attempt()`, which runs after the store write, never
+  throws — every one of its own refusals resolves to a normal `AgentMessageOutcome`). Fixed: in
+  `observeDispatch`, `binding?.method === 'agent:sendMessage' && outcome.kind === 'failed'` now
+  runs `unclaimPending` before the generic top branch, so files and images return to pending
+  instead of being released. This fix is deliberately *not* extended to `chat:start`/
+  `chat:continue` — see the new gap below.
+- **MAJOR, a restored draft dropped an uploaded image's reference:** `message-dispatch.service.ts`'s
+  `returnToComposer` (run when a send is put back into the composer after a tab reset or session
+  replacement) rebuilt each image from `options.images` by reading `.data`/`.mediaType` — but an
+  uploaded image's wire shape is `{ uploadId }` only (the cast `imageForSend` uses to smuggle it
+  through `InlineImageAttachment`), so those fields are `undefined` at runtime for that shape. The
+  rebuilt `ComposerDraftImage` lost its `uploadId` and carried garbage `data`/`mediaType` instead,
+  and resending it sent an invalid inline shape the gateway refused. Fixed: `returnToComposer` now
+  detects the `{ uploadId }` shape at runtime and preserves it (empty `data`/`dataUrl`, matching
+  `addUploadedImage`'s existing convention for an upload-backed image); an ordinary inline image
+  restores unchanged.
+- **MINOR, a stale draft's upload blocked Send in the new one:** `composer-attachments.service.ts`
+  invalidated the `uploadGeneration` on a draft switch, which stopped the *reply* from a superseded
+  upload being applied, but the underlying `fetch` kept running and `pendingReads` stayed
+  incremented until it settled — so a slow upload from an abandoned draft kept the Send button
+  disabled in the new one. Fixed end to end: `bridge.js`'s `upload(file, kind, signal)` now accepts
+  and forwards an optional `AbortSignal` to `window.fetch`; the service tracks one
+  `AbortController` per in-flight upload and the existing draft-switch hook now aborts every
+  tracked upload and decrements `pendingReads` immediately, instead of waiting for the abandoned
+  fetch to reject. The generation check in the failure handler was also moved above the
+  warn/error-banner call, since without that a deliberate abort showed a spurious "Upload failed"
+  note for a draft the user had already left.
+- **MINOR, an individual file's failed delete had no retry:** unlike the revoke-triggered
+  whole-device-directory delete (round 4's `pendingDirDeletes`), a single expired, consumed-image
+  or aborted-write file whose unlink failed was simply forgotten — dropped from both the in-memory
+  record and quota accounting, with no later retry. New, parallel `pendingFileDeletes` map records
+  a failed single-file delete's device, generation and size; `usage()` keeps charging it against
+  quota until the retry actually succeeds; a second sweep loop (beside the existing directory-retry
+  loop) retries it, skipping a path a new upload or a late writer's own abandoned write has since
+  reclaimed; a revoke clears a device's pending-file entries, since the directory delete that
+  follows subsumes them. The remaining, not-yet-covered case — a failed delete inside
+  `releaseImages()`'s immediate image delete, or a writer's own `abort()` outside the exclusive-
+  create-ownership path — is unchanged and recorded below.
+- **MINOR, sign-out could miss an already-running wipe:** `bumpEpoch`'s sign-out logic only
+  awaited the uploads-root wipe when it started that wipe itself (`this.uploadsStarted` was
+  falsy); a wipe already in flight from a concurrent `preflight()` call was never awaited, so
+  sign-out could report success and the process could exit while that wipe was still running.
+  Fixed: it now always calls the shared, idempotent `startUploads()` and awaits it (swallowing a
+  rejection so trust revocation still completes either way); the existing retry-on-next-enable
+  behavior from round 5 is unchanged.
+
+**New recorded gap**, narrower than before round 6's `agent:sendMessage` fix but now explicit:
+`chat:start`/`chat:continue`'s own pre-acceptance refusals still go through the generic "consumed"
+release path. Unlike `agent:sendMessage`, these methods have no stored-envelope concept to key a
+"was anything ever stored" check off; a `{kind:'failed'}` outcome for them can come from either an
+outer RPC exception (thrown before `ChatSessionService.startSession`/`continueSession` runs at
+all) or a result-shaped `data.success === false` the session service itself returns (which may or
+may not mean "nothing was accepted"). That service's own failure taxonomy was not traced this
+round, so extending the same `unclaimPending` treatment there is left for a dedicated round rather
+than guessed at.
