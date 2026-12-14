@@ -429,12 +429,37 @@
     deliverPush(frame);
   }
 
-  function buildConfig(config) {
+  function validateCapabilities(capabilities) {
+    if (
+      capabilities !== null &&
+      typeof capabilities === 'object' &&
+      !Array.isArray(capabilities) &&
+      capabilities.v === 1 &&
+      capabilities.permissionCeiling === 'auto-edit' &&
+      capabilities.alwaysAllow === false &&
+      Array.isArray(capabilities.unavailable) &&
+      capabilities.unavailable.every(function (entry) {
+        return (
+          entry !== null &&
+          typeof entry === 'object' &&
+          !Array.isArray(entry) &&
+          typeof entry.method === 'string'
+        );
+      })
+    ) {
+      return capabilities;
+    }
+    // An empty unavailable list would imply that every method is available.
+    return { incomplete: true, permissionCeiling: 'auto-edit', alwaysAllow: false };
+  }
+
+  function buildConfig(config, capabilities) {
     const c = config && typeof config === 'object' ? config : {};
     return Object.freeze({
       isVSCode: false,
       isElectron: true,
       isRemoteClient: true,
+      remoteCapabilities: validateCapabilities(capabilities),
       theme: 'dark',
       workspaceRoot: typeof c.workspaceRoot === 'string' ? c.workspaceRoot : '',
       workspaceName: typeof c.workspaceName === 'string' ? c.workspaceName : '',
@@ -464,7 +489,7 @@
     }
     resetRetryState();
     hideOverlay();
-    window.ptahConfig = buildConfig(frame.config);
+    window.ptahConfig = buildConfig(frame.config, frame.capabilities);
     startModules();
   }
 
