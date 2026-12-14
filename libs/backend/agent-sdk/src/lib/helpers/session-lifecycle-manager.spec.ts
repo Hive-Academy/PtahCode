@@ -1716,6 +1716,59 @@ describe('SessionLifecycleManager.hasLiveClientMessage', () => {
     ).toBe(false);
   });
 
+  it('answers true for a pending admission before any record slot holds it (recheck B)', async () => {
+    const tab = 'live-pending' as SessionId;
+    const { manager, rec } = await started(tab);
+    // Another turn of the session is in flight; P is still being built.
+    rec.currentTurnClientMessageId = 'A';
+    manager.holdPendingAdmission(tab, 'P');
+    // A failure of A asks the probe about P: it must not read as gone.
+    expect(manager.hasLiveClientMessage(tab, 'P')).toBe(true);
+    // The send resolves: P reaches the queue, then the hold is released.
+    rec.messageQueue.push({
+      message: { uuid: 'p' },
+      clientMessageId: 'P',
+    } as never);
+    manager.releasePendingAdmission(tab, 'P');
+    expect(manager.hasLiveClientMessage(tab, 'P')).toBe(true);
+    rec.messageQueue.length = 0;
+    expect(manager.hasLiveClientMessage(tab, 'P')).toBe(false);
+  });
+
+  it('holds a pending admission for a session that has no record yet', () => {
+    const { manager } = makeHarness();
+    const cold = 'cold-session' as SessionId;
+    manager.holdPendingAdmission(cold, 'P');
+    expect(manager.hasLiveClientMessage(cold, 'P')).toBe(true);
+    expect(manager.hasLiveClientMessage(cold, 'OTHER')).toBe(false);
+    // A failed admission clears at once; nothing lingers.
+    manager.releasePendingAdmission(cold, 'P');
+    expect(manager.hasLiveClientMessage(cold, 'P')).toBe(false);
+  });
+
+  it('counts concurrent holds of one id, scoped to their session', () => {
+    const { manager } = makeHarness();
+    const session = 'pending-count' as SessionId;
+    manager.holdPendingAdmission(session, 'P');
+    manager.holdPendingAdmission(session, 'P');
+    expect(manager.hasLiveClientMessage('other' as SessionId, 'P')).toBe(false);
+    manager.releasePendingAdmission(session, 'P');
+    expect(manager.hasLiveClientMessage(session, 'P')).toBe(true);
+    manager.releasePendingAdmission(session, 'P');
+    expect(manager.hasLiveClientMessage(session, 'P')).toBe(false);
+    // A release without a hold changes nothing.
+    manager.releasePendingAdmission(session, 'P');
+    expect(manager.hasLiveClientMessage(session, 'P')).toBe(false);
+  });
+
+  it('drops pending admissions on dispose', () => {
+    const { manager } = makeHarness();
+    const session = 'pending-dispose' as SessionId;
+    manager.holdPendingAdmission(session, 'P');
+    manager.dispose();
+    expect(manager.hasLiveClientMessage(session, 'P')).toBe(false);
+  });
+
   it('holds the start id of the initial prompt from executeQuery', async () => {
     const h = makeHarness();
     const tab = 'live-initial' as SessionId;

@@ -74,6 +74,7 @@ function harness() {
         boundaryNoticeFor,
       } as unknown as IdleCompactionService,
       _control: { setSessionModel },
+      pendingAdmissions: [],
     },
   ) as unknown as SessionLifecycleManager;
   return {

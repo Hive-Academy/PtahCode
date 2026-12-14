@@ -347,6 +347,7 @@ type ChatFollowUpQueue = Pick<
   | 'clearTabBinding'
   | 'beginAdmission'
   | 'acceptedRetry'
+  | 'receipt'
   | 'endAdmission'
   | 'liveIdentity'
   | 'ownerIdentity'
@@ -2154,6 +2155,46 @@ export class ChatSessionService {
     }
   }
 
+  /**
+   * Recheck A (P2-D63): a `chat:continue` may reuse an id a live message of
+   * this session already holds only as a deduplicable follow-up repeat. The
+   * remote upload store lets a `queueIntent` repeat share a live claim on the
+   * caller's word; this is where that word is checked against the follow-up
+   * queue's own receipt. A next-turn send whose id is live but has no
+   * follow-up admission behind it (a plain send holds it) is refused, so its
+   * claim is released alone and the plain send's claim stays bound. A plain
+   * send never repeats a live id.
+   */
+  private reusesLiveClientMessage(
+    params: ChatContinueParams,
+    clientMessageId: string,
+  ): boolean {
+    const sessionId = params.sessionId as SessionId;
+    if (this.handoffLifecycle?.hasLiveClientMessage(sessionId, clientMessageId) !== true)
+      return false;
+    if (params.queueIntent !== 'next-turn') return true;
+    // `acceptedRetry` already deduplicated queued, delivered and steered
+    // receipts; only a concurrent follow-up admission of this id remains.
+    return (
+      this.followUpQueue?.receipt(
+        params.sessionId,
+        params.tabId,
+        clientMessageId,
+      ) !== 'pending'
+    );
+  }
+
+  /** Recheck B: one pending-admission hold and its single release. */
+  private holdPendingAdmission(
+    sessionId: SessionId,
+    clientMessageId: string,
+  ): (() => void) | undefined {
+    const lifecycle = this.handoffLifecycle;
+    if (!lifecycle) return undefined;
+    lifecycle.holdPendingAdmission(sessionId, clientMessageId);
+    return () => lifecycle.releasePendingAdmission(sessionId, clientMessageId);
+  }
+
   private async continueSessionUnderIntent(
     params: ChatContinueParams & MainSessionAccountSelection,
     intent: UserIntent,
@@ -2167,6 +2208,7 @@ export class ChatSessionService {
     let followUpAdmissionStarted = false;
     let followUpAccepted = false;
     let followUpRefusalCode: RpcUserErrorCode | undefined;
+    let releasePendingAdmission: (() => void) | undefined;
     try {
       if (params.queueIntent === 'next-turn' && params.clientMessageId) {
         const previous = this.followUpQueue?.acceptedRetry(
@@ -2183,6 +2225,23 @@ export class ChatSessionService {
             queueState: previous,
             deduplicated: true,
           };
+      }
+      if (params.clientMessageId) {
+        if (this.reusesLiveClientMessage(params, params.clientMessageId))
+          return {
+            success: false,
+            sessionId: params.sessionId,
+            error: 'clientMessageId is already used by a live message.',
+            errorCode: 'FOLLOW_UP_ID_CONFLICT',
+          };
+        // Recheck B: live from here until the send resolves or fails, so a
+        // concurrent failure's liveness probe never reads it as gone.
+        releasePendingAdmission = this.holdPendingAdmission(
+          params.sessionId as SessionId,
+          params.clientMessageId,
+        );
+      }
+      if (params.queueIntent === 'next-turn' && params.clientMessageId) {
         this.followUpQueue?.beginAdmission(
           params.sessionId,
           params.tabId,
@@ -2659,6 +2718,9 @@ export class ChatSessionService {
         ...authFields,
       };
     } finally {
+      // The send has resolved (the turn now sits in a live record slot) or
+      // failed; either way the pending hold has done its job.
+      releasePendingAdmission?.();
       if (followUpAdmissionStarted && params.clientMessageId) {
         if (!followUpAccepted)
           this.followUpQueue?.rejectAdmission(
