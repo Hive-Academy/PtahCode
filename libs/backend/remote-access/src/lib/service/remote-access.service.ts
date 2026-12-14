@@ -632,7 +632,11 @@ export class RemoteAccessService implements RemoteAccessShutdown {
   }
   createPairingCode({
     ttlSec,
-  }: { ttlSec?: number } = {}): Promise<RemoteAccessCreatePairingCodeResult> {
+    scope,
+  }: {
+    ttlSec?: number;
+    scope?: 'loopback' | 'tailnet';
+  } = {}): Promise<RemoteAccessCreatePairingCodeResult> {
     // Retire the previous code synchronously, before queuing the exposure check.
     if (this.manager.active) this.pairing.cancel('replaced');
     const generation = this.admission.generation;
@@ -648,9 +652,13 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         if (!this.admission.isCurrent(generation)) return pending;
         if (this.manager.paused) return { ok: false, reason: 'paused' };
         const status = this.getStatus();
-        const url = status.urls.tailnet ?? status.urls.loopback;
+        // No explicit scope: keep the historical default, a tailnet code
+        // whenever a tailnet address exists. Callers that care pass `scope`.
+        const tailnet =
+          scope === undefined ? !!status.urls.tailnet : scope === 'tailnet';
+        const url = tailnet ? status.urls.tailnet : status.urls.loopback;
         if (!url) return pending;
-        if (status.urls.tailnet) {
+        if (tailnet) {
           let check: Check;
           try {
             check = await this.exposure.refresh();
@@ -660,9 +668,10 @@ export class RemoteAccessService implements RemoteAccessShutdown {
           this.changed();
           if (check !== 'pass') return { ok: false, reason: check };
           if (url !== this.getStatus().urls.tailnet) return pending;
-        } else if (status.newConnectionsPaused)
+        } else if (scope === undefined && status.newConnectionsPaused)
           return { ok: false, reason: 'check-unknown' };
         else if (
+          scope === undefined &&
           status.manual.origin &&
           !status.manual.exclusiveConfirmed &&
           !status.hostRewritten
@@ -675,7 +684,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         )
           return pending;
         if (this.manager.paused) return { ok: false, reason: 'paused' };
-        return this.pairing.issue(url, !!status.urls.tailnet, ttlSec);
+        return this.pairing.issue(url, tailnet, ttlSec);
       },
     );
   }

@@ -175,6 +175,7 @@ export const RemoteAccessEnableParamsSchema = EmptyParamsSchema;
 export const RemoteAccessDisableParamsSchema = EmptyParamsSchema;
 export const RemoteAccessCreatePairingCodeParamsSchema = z.strictObject({
   ttlSec: z.number().int().min(60).max(900).optional(),
+  scope: z.enum(['loopback', 'tailnet']).optional(),
 });
 export const RemoteAccessCancelPairingCodeParamsSchema = EmptyParamsSchema;
 export const RemoteAccessResumePairingParamsSchema = EmptyParamsSchema;

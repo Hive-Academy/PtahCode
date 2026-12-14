@@ -51,23 +51,11 @@ it('enforces bounds, expiry and replacement', () => {
   expect(manager.active).toBeNull();
   expect(manager.attempt(fresh.code, ctx).ok).toBe(false);
 });
-it('redeems a tailnet-scoped code from loopback, already authenticated at the HTTP layer', () => {
-  const { code } = manager.create(60, tail);
-  expect(manager.attempt(code, ctx)).toEqual({
-    ok: true,
-    scope: tail,
-    generation: manager.generation,
-  });
-});
-it('counts scope and code failures once and expires on the fifth', () => {
+it('counts scope failures once and expires on the fifth', () => {
   const other = { authorityClass: 'tailnet', authority } as const;
-  // A loopback-scoped code stays out of reach from a tailnet authority.
   expect(manager.attempt(manager.create(60, local).code, other).ok).toBe(false);
   const { code } = manager.create(60, tail);
-  // Loopback is always accepted now, so a wrong code (not a scope mismatch) drives
-  // the first 4 failures here.
-  for (let i = 0; i < 4; i++)
-    expect(manager.attempt('0000-0000', ctx).ok).toBe(false);
+  for (let i = 0; i < 4; i++) expect(manager.attempt(code, ctx).ok).toBe(false);
   expect(manager.active).not.toBeNull();
   expect(
     manager.attempt(code, { ...other, authority: { ...authority, port: 444 } })

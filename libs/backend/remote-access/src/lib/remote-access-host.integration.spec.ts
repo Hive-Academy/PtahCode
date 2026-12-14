@@ -8,6 +8,7 @@ import { TOKENS, WS_LIMITS } from './remote-access.constants';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { RemoteAccessCreatePairingCodeParamsSchema } from '@ptah-extension/shared';
 import {
   createRemoteAccessService,
   type RemoteAccessOptions,
@@ -188,8 +189,8 @@ function post(code: string, host = loop(), extra: Record<string, string> = {}) {
     JSON.stringify({ code, label: 'browser' }),
   );
 }
-async function issue() {
-  const result = await service.createPairingCode();
+async function issue(scope?: 'loopback' | 'tailnet') {
+  const result = await service.createPairingCode({ scope });
   if (!result.ok) throw Error(result.reason);
   expect(JSON.stringify(service.getStatus())).not.toContain(result.code);
   return result.code;
@@ -507,20 +508,44 @@ it('H6 rechecks a changed DNS name on restart before admitting the new authority
   await refused(old, host);
   expect((await session(await pair(host), host)).status).toBe(200);
 });
-it('TASK_2026_2466_f5f4 redeems a tailnet-preferred code from the loopback address shown alongside it', async () => {
-  // createPairingCode() scopes the one active code to tailnet whenever a tailnet
-  // address exists, but the Advanced section always also shows the loopback
-  // address for the same code. Pairing through that loopback address must still
-  // work (P1 regression: it returned 400 before the fix).
+it('TASK_2026_2466_f5f4 redeems an explicitly loopback-scoped code from loopback, even with a tailnet address available', async () => {
+  // createPairingCode() used to scope the one active code to tailnet whenever a
+  // tailnet address existed, while the Advanced section always also showed the
+  // loopback address for the same code — so pairing through that loopback
+  // address got a 400 (the original repro). The scope is now explicit.
   cli = { path: '/fake', run };
   await service.enable();
   expect(service.getStatus().urls).toMatchObject({
     tailnet: 'https://' + managed,
     loopback: expect.stringContaining('127.0.0.1'),
   });
-  const code = await issue();
+  const code = await issue('loopback');
   const res = await post(code, loop());
   expect(res.status).toBe(200);
+});
+it('TASK_2026_2466_f5f4 rejects a tailnet-scoped code redeemed from loopback', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const code = await issue('tailnet');
+  const res = await post(code, loop());
+  expect(res.status).toBe(400);
+});
+it('TASK_2026_2466_f5f4 rejects a loopback-scoped code redeemed from tailnet', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const code = await issue('loopback');
+  const res = await post(code, managed);
+  expect(res.status).toBe(400);
+});
+it('TASK_2026_2466_f5f4 rejects an invalid pairing scope at the schema', () => {
+  expect(
+    RemoteAccessCreatePairingCodeParamsSchema.safeParse({ scope: 'lan' })
+      .success,
+  ).toBe(false);
+  expect(
+    RemoteAccessCreatePairingCodeParamsSchema.safeParse({ scope: 'loopback' })
+      .success,
+  ).toBe(true);
 });
 it('H8 secrets stay out of logs on malformed traffic and CLI errors', async () => {
   const dummy = 'ptr1.invalidSecret';

@@ -105,7 +105,7 @@ describe('RemoteAccessStore', () => {
     rpc.call.mockResolvedValue(
       rpcSuccess({ ok: true, code: DUMMY_CODE, expiresAt: Date.now() + 300_000, kind: 'tailnet', url: 'https://x.ts.net:8443' }),
     );
-    const reply = await store.createPairingCode();
+    const reply = await store.createPairingCode('tailnet');
     expect(reply?.ok && reply.code).toBe(DUMMY_CODE);
     const held = JSON.stringify([store.status(), store.toast(), store.pairingEnded(), store.lastPairedLabel()]);
     expect(held).not.toContain(DUMMY_CODE);
@@ -138,7 +138,7 @@ describe('RemoteAccessStore', () => {
   it('is inert in a remote client: no RPC call and every push ignored (R-P1-31)', async () => {
     const store = create(true);
     await store.refresh();
-    expect(await store.createPairingCode()).toBeNull();
+    expect(await store.createPairingCode('tailnet')).toBeNull();
     expect(await store.signOutAllDevices()).toBeNull();
     store.handleMessage({ type: MESSAGE_TYPES.REMOTE_ACCESS_STATUS_CHANGED, payload: makeStatus() });
     store.handleMessage({ type: MESSAGE_TYPES.REMOTE_ACCESS_DEVICE_PAIRED, payload: { label: 'Phone' } });
