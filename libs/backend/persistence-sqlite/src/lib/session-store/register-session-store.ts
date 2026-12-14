@@ -12,6 +12,7 @@ import {
 import { SessionStoreDatabase } from './session-store-database';
 import { SessionStoreGate } from './session-store-gate';
 import { SessionStatsRepository } from './session-stats-repository';
+import { CodexUsageScopeRepository } from './codex-usage-scope.repository';
 import { SqliteUsageCursorRepository } from './usage-cursor-repository';
 import { SqliteSessionUsageSink } from './sqlite-session-usage-sink';
 import { SqliteSessionRecordRepository } from './sqlite-session-record-repository';
@@ -22,6 +23,7 @@ export interface RegisteredSessionStore {
   readonly repository: SqliteSessionRecordRepository;
   readonly hostRunLeases: SqliteHostRunLeaseRepository;
   readonly stats: SessionStatsRepository;
+  readonly codexUsageScope: CodexUsageScopeRepository;
   readonly usageCursors: SqliteUsageCursorRepository;
   readonly usageSink: SqliteSessionUsageSink;
   readonly blobs: FileSessionBlobStore;
@@ -46,6 +48,7 @@ export function registerSessionStoreServices(
   const repository = new SqliteSessionRecordRepository(database, options.host);
   const hostRunLeases = new SqliteHostRunLeaseRepository(database);
   const stats = new SessionStatsRepository(database, logger);
+  const codexUsageScope = new CodexUsageScopeRepository(database, stats);
   const usageCursors = new SqliteUsageCursorRepository(database, stats);
   const usageSink = new SqliteSessionUsageSink(stats, logger);
   const blobs = new FileSessionBlobStore(resolveSessionBlobRoot(dbPath));
@@ -61,6 +64,7 @@ export function registerSessionStoreServices(
   // By class, so a host can await the store's migration and read its `.path`.
   container.register(SessionStoreDatabase, { useValue: database });
   container.register(SessionStatsRepository, { useValue: stats });
+  container.register(CodexUsageScopeRepository, { useValue: codexUsageScope });
   container.register(SqliteUsageCursorRepository, { useValue: usageCursors });
   container.register(PLATFORM_TOKENS.SESSION_USAGE_SINK, {
     useValue: usageSink,
@@ -75,6 +79,7 @@ export function registerSessionStoreServices(
     repository,
     hostRunLeases,
     stats,
+    codexUsageScope,
     usageCursors,
     usageSink,
     blobs,

@@ -188,7 +188,9 @@ export function enqueueLaneCompletionOutcome(
 export function recordLaneUsageOutcome(
   sink: SessionUsageSink | null | undefined,
   logger: Logger,
-  info: AgentProcessInfo,
+  info: AgentProcessInfo & {
+    readonly codexAccount?: { readonly route?: { readonly usageRef?: string } };
+  },
   completedAt: string,
   usage: CliOutputSegment['usage'],
   nativeThreadId: string | null = null,
@@ -242,6 +244,7 @@ export function recordLaneUsageOutcome(
     // resolved one — the same rule the notifier's signal path follows.
     const parentSessionId = SessionId.safeParse(info.parentSessionId?.trim());
     const phaseKind = derivePhaseKind(info);
+    const usageRef = info.cli === 'codex' ? info.codexAccount?.route?.usageRef : undefined;
     const built: SessionUsageContribution = {
       // The lane's own durable identity: its native session id when the CLI
       // reported one, else the lane id.
@@ -249,6 +252,9 @@ export function recordLaneUsageOutcome(
       ...(phaseKind ? { phaseKind } : {}),
       sessionId: info.cliSessionId ?? runId,
       producer: 'cli-lane',
+      ...(typeof usageRef === 'string' && usageRef.trim() && usageRef.length <= 128
+        ? { accountRef: usageRef }
+        : {}),
       runId,
       nativeThreadId,
       turnId: info.turnSeq === undefined ? null : String(info.turnSeq),

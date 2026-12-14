@@ -3663,11 +3663,16 @@ describe('Codex metadata identity', () => {
     }
 
     it('an API-key home writes an owner-attributed ledger row', async () => {
-      const { contributions, spend } = await capture({ billingMode: 'api-key', ownerKey: OWNER });
+      const { contributions, spend } = await capture({
+        billingMode: 'api-key',
+        ownerKey: OWNER,
+        accountRef: 'profile-api',
+      });
 
       expect(contributions).toHaveLength(1);
       expect(contributions[0]).toMatchObject({
         producer: 'codex-checkpoint', providerId: 'codex-api', billingMode: 'api-key', ownerKey: OWNER,
+        accountRef: 'profile-api',
       });
       expect(spend.cumulative).toMatchObject({ inputTokens: 5, outputTokens: 2, cacheReadTokens: 3 });
     });
@@ -3684,10 +3689,23 @@ describe('Codex metadata identity', () => {
       expect(spend.coverage).toBe('none');
     });
 
+    it.each([
+      ['subscription', 'profile-a'],
+      ['subscription', 'ambient:0123456789abcdef'],
+      ['subscription', 'ambient'],
+      ['unknown', 'profile-b'],
+    ] as const)('keeps the %s account %s without a spend owner', async (billingMode, accountRef) => {
+      const { contributions } = await capture({ billingMode, accountRef });
+      expect(contributions).toHaveLength(1);
+      expect(contributions[0]).toMatchObject({ producer: 'codex-checkpoint', accountRef });
+      expect(contributions[0]).not.toHaveProperty('ownerKey');
+    });
+
     it('a ChatGPT-subscription home writes no ledger row and no owner', async () => {
       const { contributions, spend } = await capture({ billingMode: 'subscription', ownerKey: OWNER });
 
       expect(contributions[0]).toMatchObject({ billingMode: 'subscription' });
+      expect(contributions[0]).not.toHaveProperty('accountRef');
       expect(contributions[0]).not.toHaveProperty('ownerKey');
       expect(spend.cumulative).toMatchObject({ pricedEvents: 0, unpricedEvents: 0, inputTokens: 0 });
     });

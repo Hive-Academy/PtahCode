@@ -1,5 +1,6 @@
 import {
   AUTH_PROVIDERS_TOKENS,
+  CodexAccountRefService,
   type CodexHomeAuthService,
 } from '@ptah-extension/auth-providers';
 import {
@@ -54,6 +55,7 @@ import {
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
+import { createCliAccountDatabaseOpener } from './cli-account-database';
 
 export interface CliCodexLaneInput {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -122,6 +124,7 @@ export function registerCliCodexLaneFactory(
       CODEX_RUNTIME_TOKENS.SelectionSnapshot,
     );
 
+  const openAccountDatabase = createCliAccountDatabaseOpener(container);
   let metadata: SessionMetadataStore | undefined;
   const getMetadata = (): SessionMetadataStore =>
     (metadata ??= container.resolve<SessionMetadataStore>(
@@ -189,6 +192,13 @@ export function registerCliCodexLaneFactory(
     throw new Error('Codex lane account unavailable.');
   }
   const profiles: CodexLaneProfileResolver = {
+    // SQLite may register after lane composition. Resolve ownership at launch.
+    // The default engine tier leaves that database closed, so open it first:
+    // without it even a valid ambient account has no readable ownership.
+    usageRefForHome: async (home) => {
+      await openAccountDatabase();
+      return container.resolve(CodexAccountRefService).refForHome(home);
+    },
     resolve: async (options, variant) => {
       const selectedHome = await home();
       const cwd = canonical(options.workingDirectory);

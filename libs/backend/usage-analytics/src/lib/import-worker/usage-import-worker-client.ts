@@ -10,7 +10,10 @@
  *   After 5 failures inside one hour it stops respawning; health is `failed`.
  * - `requestRefresh()` posts `refresh` while the worker runs, at most once per
  *   60 s, and re-checks the roots at most every 10 min, sending `roots` when
- *   they changed.
+ *   the roots or their coverage changed. A re-check that fails keeps the
+ *   previous roots and marks both providers `'partial'` until one succeeds.
+ * - `invalidateRoots()` re-checks the roots at once, outside that interval, for
+ *   a host that has just changed which account owns a home.
  * - `onPassChanged` runs on main after 60 s without a data-changing pass, and
  *   at most once every 5 min, so a long import does not refresh the UI after
  *   every pass. `onPassDataChanged` runs at once for every such pass.
@@ -29,10 +32,12 @@ import type {
   UsageImportWorkerLogger,
 } from './usage-import-worker.port';
 import {
+  toCodexImportRoot,
   usageImportInitPayloadSchema,
   usageImportWorkerOutboundSchema,
+  type ParsedUsageImportInitPayload,
+  type ParsedUsageImportRoots,
   type UsageImportInitPayload,
-  type UsageImportRoots,
   type UsageImportWorkerInbound,
   type UsageImportWorkerOutbound,
 } from './usage-import-worker-protocol';
@@ -67,8 +72,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function rootsKey(roots: UsageImportRoots): string {
-  return JSON.stringify([roots.claudeRoots, roots.codexRoots]);
+/** Coverage joins the key, so a coverage change is sent even when the roots did not change. */
+function rootsKey(roots: ParsedUsageImportRoots): string {
+  return JSON.stringify([
+    roots.claudeRoots,
+    roots.codexRoots.map(toCodexImportRoot),
+    [roots.coverage.claude, roots.coverage.codex],
+  ]);
+}
+
+function toRootsMessage({ claudeRoots, codexRoots, coverage }: ParsedUsageImportRoots): UsageImportWorkerInbound {
+  return { type: 'roots', claudeRoots, codexRoots, coverage };
 }
 
 /** Log a worker `log` message at its own level on the host logger. */
@@ -107,7 +121,19 @@ export class UsageImportWorkerClient
   private lastRefreshAt = 0;
   private lastRootsCheckAt = 0;
   private rootsCheckInFlight = false;
+  /** One more roots check, for a change that arrived while a check was in flight. */
+  private rootsRecheckQueued = false;
+  /** An ownership change whose roots this host has not confirmed yet. */
+  private rootsOwnerChanged = false;
+  /**
+   * Raised by every ownership change. A check that started under an older
+   * generation read the account store before that change, so its result is
+   * superseded and is discarded instead of sent.
+   */
+  private rootsGeneration = 0;
   private sentRootsKey = '';
+  /** The roots the running worker holds; a failed re-check resends them as partial. */
+  private sentRoots: ParsedUsageImportRoots | null = null;
   private readonly exitWaitMs: number;
 
   constructor(
@@ -147,6 +173,56 @@ export class UsageImportWorkerClient
     }
   }
 
+  /**
+   * Re-resolve the provider roots now, outside the 10 min re-check interval.
+   *
+   * The host calls it after it changed which account owns a home, above all
+   * after a removal: the worker holds the roots of the previous owner, and the
+   * home path and its identity are unchanged, so no check inside the worker can
+   * see that change.
+   *
+   * The Codex roots are revoked first, before the replacement roots are
+   * resolved. Resolving them reads the account store and the filesystem, and a
+   * pass that runs meanwhile would commit rows and advance a cursor under the
+   * previous owner. The forced send raises the worker's roots epoch at once, so
+   * a chunk already in flight is discarded and no new Codex root is scanned
+   * until this host confirms one.
+   *
+   * A check already in flight started before this call, so a second one is
+   * queued after it and the first one's result is discarded.
+   *
+   * A worker that is still starting is revoked as well. It received `init`
+   * before this call, it applies a `roots` message in every state, and it
+   * starts its first pass before it reports `ready`, so it already holds the
+   * roots of the previous owner. Only the lookup of the replacement waits: the
+   * `ready` handler runs it, which keeps one lookup per change.
+   */
+  invalidateRoots(): void {
+    this.rootsOwnerChanged = true;
+    this.rootsGeneration++;
+    const child = this.process;
+    if (this.disposed || !child) return;
+    this.revokeCodexRoots(child);
+    if (this.health !== 'running') return;
+    this.lastRootsCheckAt = Date.now();
+    void this.checkRoots(child);
+  }
+
+  /**
+   * Drops every Codex root the worker holds, keeping the Claude roots, which no
+   * Codex ownership change touches. Forced, so the epoch rises even when the
+   * worker already holds no Codex root.
+   */
+  private revokeCodexRoots(child: IUsageImportWorkerProcess): void {
+    const previous = this.sentRoots;
+    if (!previous) return;
+    this.sendRoots(
+      child,
+      { ...previous, codexRoots: [], coverage: { ...previous.coverage, codex: 'partial' } },
+      true,
+    );
+  }
+
   /** Shut the worker down and stop respawning. Bounded by `exitWaitMs`. Idempotent. */
   async dispose(): Promise<void> {
     if (this.disposed) return;
@@ -182,7 +258,7 @@ export class UsageImportWorkerClient
     const init = this.init;
     if (this.disposed || !init) return;
     this.health = 'starting';
-    let payload: UsageImportInitPayload;
+    let payload: ParsedUsageImportInitPayload;
     try {
       payload = usageImportInitPayloadSchema.parse(await init());
     } catch (error: unknown) {
@@ -193,6 +269,18 @@ export class UsageImportWorkerClient
       return;
     }
     if (this.disposed) return;
+    // The worker starts its first pass before it reports `ready`, so an
+    // ownership change this host has not confirmed yet must not reach it as a
+    // Codex root: this payload may have been read before that change
+    // committed. The worker starts with no Codex root, and the check on
+    // `ready` restores the set this host can confirm.
+    if (this.rootsOwnerChanged) {
+      payload = {
+        ...payload,
+        codexRoots: [],
+        coverage: { ...payload.coverage, codex: 'partial' },
+      };
+    }
     let child: IUsageImportWorkerProcess;
     try {
       child = this.factory.spawn();
@@ -216,6 +304,7 @@ export class UsageImportWorkerClient
       this.onFailure();
     });
     this.sentRootsKey = rootsKey(payload);
+    this.sentRoots = payload;
     this.lastRootsCheckAt = Date.now();
     this.logger.info(`${LOG_PREFIX} forked`, { attempt: this.consecutiveFailures + 1 });
     const initMessage: UsageImportWorkerInbound = { type: 'init', ...payload };
@@ -241,6 +330,14 @@ export class UsageImportWorkerClient
       case 'ready':
         this.health = 'running';
         this.logger.info(`${LOG_PREFIX} ready`);
+        // An ownership change that arrived while this worker was starting could
+        // not reach it, and its init payload may predate that change. A check
+        // queued by the worker this one replaced also runs here.
+        if (this.rootsOwnerChanged || this.rootsRecheckQueued) {
+          this.rootsRecheckQueued = false;
+          this.lastRootsCheckAt = Date.now();
+          void this.checkRoots(child);
+        }
         this.clearTimer('healthyTimer');
         this.healthyTimer = setTimeout(() => {
           this.healthyTimer = null;
@@ -305,21 +402,70 @@ export class UsageImportWorkerClient
 
   private async checkRoots(child: IUsageImportWorkerProcess): Promise<void> {
     const init = this.init;
-    if (!init || this.rootsCheckInFlight) return;
+    if (!init) return;
+    if (this.rootsCheckInFlight) {
+      // The check in flight read the account store before this call, so it can miss the change
+      // that caused it. One more check runs after it, with no second check queued behind that.
+      this.rootsRecheckQueued = true;
+      return;
+    }
     this.rootsCheckInFlight = true;
+    // Read before the await: this check answers the change known now, and a
+    // change that arrives while it runs queues a check of its own.
+    const ownerChanged = this.rootsOwnerChanged;
+    const generation = this.rootsGeneration;
     try {
       const payload = usageImportInitPayloadSchema.parse(await init());
-      const key = rootsKey(payload);
-      if (child !== this.process || this.disposed || key === this.sentRootsKey) return;
-      if (this.post(child, { type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: payload.codexRoots })) {
-        this.sentRootsKey = key;
-      }
+      // An ownership change arrived while this lookup ran, so the lookup read
+      // the account store before it. Its roots can still name the previous
+      // owner, and the queued check resolves the confirmed set.
+      if (generation !== this.rootsGeneration) return;
+      // A lookup whose worker has gone confirms nothing: `sendRoots` discards
+      // its result, so the change stays unconfirmed for the replacement and the
+      // `finally` hands the check to the live worker.
+      if (ownerChanged && child === this.process && !this.disposed) this.rootsOwnerChanged = false;
+      this.sendRoots(child, payload);
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the worker keeps its
-      // previous roots and the next check retries.
+      // previous roots, both providers are marked partial so no cycle built
+      // on those roots reports complete coverage, and the next check retries.
       this.logger.warn(`${LOG_PREFIX} could not re-resolve usage roots`, { error: errorMessage(error) });
+      const previous = this.sentRoots;
+      const partial = { claude: 'partial', codex: 'partial' } as const;
+      // After an ownership change the previous Codex roots name an owner this host can no longer
+      // confirm, so they are dropped rather than kept: a root this host cannot attribute must not
+      // keep acquiring rows. The send is forced, so the worker raises its roots epoch even when the
+      // message repeats, which stops a chunk that is already in flight. `rootsOwnerChanged` stays
+      // set, so the next check restores the roots it can confirm.
+      if (previous && ownerChanged) this.sendRoots(child, { ...previous, codexRoots: [], coverage: partial }, true);
+      else if (previous) this.sendRoots(child, { ...previous, coverage: partial });
     } finally {
       this.rootsCheckInFlight = false;
+      const current = this.disposed ? null : this.process;
+      // The worker of this check has gone, so its result reached no one. The
+      // check runs again on the replacement instead of being dropped with the
+      // worker it belonged to.
+      if (!this.disposed && child !== current) this.rootsRecheckQueued = true;
+      if (this.rootsRecheckQueued && current && this.health === 'running') {
+        this.rootsRecheckQueued = false;
+        void this.checkRoots(current);
+      }
+      // No live worker: the queued check stays queued, and the `ready` handler
+      // of the next worker runs it.
+    }
+  }
+
+  /**
+   * Posts `roots` when the roots or their coverage differ from what the worker
+   * holds. `force` posts a repeated message as well, which raises the worker's
+   * roots epoch and so stops a Codex chunk that is already in flight.
+   */
+  private sendRoots(child: IUsageImportWorkerProcess, roots: ParsedUsageImportRoots, force = false): void {
+    const key = rootsKey(roots);
+    if (child !== this.process || this.disposed || (key === this.sentRootsKey && !force)) return;
+    if (this.post(child, toRootsMessage(roots))) {
+      this.sentRootsKey = key;
+      this.sentRoots = { claudeRoots: roots.claudeRoots, codexRoots: roots.codexRoots, coverage: roots.coverage };
     }
   }
 

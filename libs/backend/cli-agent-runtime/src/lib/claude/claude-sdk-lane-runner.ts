@@ -896,6 +896,16 @@ const CLAUDE_LANE_REFUSAL_MESSAGES: Readonly<
     'Claude account refused (identity-unproved): the account sign-in could not be proved',
   'route-changed':
     'Claude account refused (route-changed): the account configuration changed during admission',
+  'selection-required':
+    'Claude account refused (selection-required): choose an account for this run',
+  'home-mismatch':
+    'Claude account refused (home-mismatch): the account directory does not match the account',
+  'named-unavailable':
+    'Claude account refused (named-unavailable): the selected account is not available',
+  'preview-stale':
+    'Claude account refused (preview-stale): the account selection changed after it was shown',
+  'stale-revision':
+    'Claude account refused (stale-revision): the account changed during admission',
   busy: 'Claude account refused (busy): the account is in use by another operation',
   'unavailable-storage':
     'Claude account refused (unavailable-storage): account storage is not available',

@@ -8,7 +8,10 @@
  * - `init` composes, starts the service and posts `ready`; a failure posts
  *   `init-failed` and the host kills this process and backs off.
  * - `refresh` asks the service for a pass (it keeps its own 60 s throttle);
- *   `roots` swaps the provider roots the service lists on its next pass.
+ *   `roots` swaps the provider roots, and their coverage, that the service
+ *   lists on its next pass. A message without coverage means complete. Each
+ *   swap raises the snapshot epoch, so the pass in flight cannot commit a Codex
+ *   chunk under an account reference the host has just replaced.
  * - `shutdown` stops the service, waits up to `SHUTDOWN_DRAIN_MS` for the pass
  *   in flight to reach its chunk boundary, then closes the database and posts
  *   `stopped`. Closing first would let the pass write after `stopped`.
@@ -20,15 +23,22 @@
  *
  * `handle` never throws: every failure is posted as `log` or `init-failed`.
  */
-import type { ReconciliationCursorStore } from '../usage-reconciliation.types';
+import type {
+  CodexImportCoverage,
+  CodexImportRoot,
+  CodexRootListing,
+  ReconciliationCursorStore,
+} from '../usage-reconciliation.types';
 import type { UsageReconciliationPassOutcome } from '../usage-reconciliation.service';
 import type { UsageImportWorkerLogger } from './usage-import-worker.port';
 import {
+  toCodexImportRoot,
   toTransferableLogContext,
   usageImportWorkerInboundSchema,
-  type UsageImportInitPayload,
+  type ParsedUsageImportInitPayload,
+  type ParsedUsageImportRoots,
   type UsageImportLogLevel,
-  type UsageImportRoots,
+  type UsageImportRootCoverage,
   type UsageImportWorkerOutbound,
 } from './usage-import-worker-protocol';
 
@@ -44,9 +54,38 @@ export const SLOW_COMMIT_MS = 100;
  */
 export const SHUTDOWN_DRAIN_MS = 1_000;
 
+/** The provider roots the worker holds, normalized, with the coverage of each list. */
+export interface UsageImportRootsSnapshot {
+  readonly claudeRoots: readonly string[];
+  readonly codexRoots: readonly CodexImportRoot[];
+  readonly coverage: Readonly<UsageImportRootCoverage>;
+  /**
+   * Rises with every `roots` message. A pass that listed its Codex descriptors
+   * under an earlier epoch stops before it commits them: the host may have
+   * removed the account that owned a home whose path and identity are
+   * unchanged, which no check on the home itself can see.
+   */
+  readonly epoch: number;
+}
+
 /** The current provider roots; replaced whenever the host sends `roots`. */
 export interface UsageImportRootsHolder {
-  current(): UsageImportRoots;
+  current(): UsageImportRootsSnapshot;
+}
+
+/** The Codex listing a reconciliation pass reads from a roots snapshot. */
+export function codexRootListing(snapshot: UsageImportRootsSnapshot): CodexRootListing {
+  return { roots: snapshot.codexRoots, coverage: snapshot.coverage.codex };
+}
+
+/** The epoch a reconciliation pass checks before it commits a Codex chunk. */
+export function codexRootsEpoch(snapshot: UsageImportRootsSnapshot): number {
+  return snapshot.epoch;
+}
+
+/** The Claude coverage a reconciliation pass reads from a roots snapshot. */
+export function claudeRootCoverage(snapshot: UsageImportRootsSnapshot): CodexImportCoverage {
+  return snapshot.coverage.claude;
 }
 
 /** The slice of `UsageReconciliationService` the worker drives. */
@@ -103,7 +142,12 @@ export class UsageImportWorkerRuntime {
   readonly logger: UsageImportWorkerLogger;
   private state: RuntimeState = 'idle';
   private composition: UsageImportComposition | null = null;
-  private roots: UsageImportRoots = { claudeRoots: [], codexRoots: [] };
+  private roots: UsageImportRootsSnapshot = {
+    claudeRoots: [],
+    codexRoots: [],
+    coverage: { claude: 'complete', codex: 'complete' },
+    epoch: 0,
+  };
   private readonly rootsHolder: UsageImportRootsHolder = { current: () => this.roots };
   private readonly now: () => number;
 
@@ -137,7 +181,7 @@ export class UsageImportWorkerRuntime {
         void this.init(message);
         return;
       case 'roots':
-        this.roots = { claudeRoots: message.claudeRoots, codexRoots: message.codexRoots };
+        this.setRoots(message);
         return;
       case 'refresh':
         this.refresh();
@@ -148,13 +192,23 @@ export class UsageImportWorkerRuntime {
     }
   }
 
-  private async init(payload: UsageImportInitPayload): Promise<void> {
+  /** Swaps roots and coverage together, so a pass never sees one without the other. */
+  private setRoots({ claudeRoots, codexRoots, coverage }: ParsedUsageImportRoots): void {
+    this.roots = {
+      claudeRoots,
+      codexRoots: codexRoots.map(toCodexImportRoot),
+      coverage: { claude: coverage.claude, codex: coverage.codex },
+      epoch: this.roots.epoch + 1,
+    };
+  }
+
+  private async init(payload: ParsedUsageImportInitPayload): Promise<void> {
     if (this.state !== 'idle') {
       this.logger.warn(`${LOG_PREFIX} ignoring a second init`, { state: this.state });
       return;
     }
     this.state = 'composing';
-    this.roots = { claudeRoots: payload.claudeRoots, codexRoots: payload.codexRoots };
+    this.setRoots(payload);
     let composition: UsageImportComposition;
     try {
       composition = await this.options.compose(payload.dbPath, this.rootsHolder, this.logger, {

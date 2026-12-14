@@ -31,6 +31,8 @@ export interface SessionUsageModelDelta {
 
 /** Stable identity and accepted usage from one producer event. */
 export interface SessionUsageContribution {
+  /** Non-secret Codex account reference admitted for the turn. */
+  accountRef?: string;
   /** Captured at run start; never infer an owner from current ambient login. */
   ownerKey?: string | null;
   billingMode?: 'subscription' | 'api-key' | 'unknown';

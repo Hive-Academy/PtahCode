@@ -1,7 +1,10 @@
 import { SessionRuntimeIdentitySchema } from '@ptah-extension/shared/schemas';
+import { resolve } from 'node:path';
 import {
+  configuredCodexHome,
   normalizeCodexHomeKey,
   normalizeCodexWorkspaceKey,
+  resolveCodexHome,
 } from './codex-home-path';
 
 describe('normalizeCodexHomeKey', () => {
@@ -105,5 +108,25 @@ describe('normalizeCodexWorkspaceKey', () => {
     expect(normalizeCodexWorkspaceKey('/Projects/B', 'posix')).not.toBe(
       normalizeCodexWorkspaceKey('/projects/b', 'posix'),
     );
+  });
+});
+
+describe('resolveCodexHome', () => {
+  const home = () => resolve('synthetic-user-home');
+
+  it('keeps every character of an absolute CODEX_HOME, as a lane does', () => {
+    const configured = `${resolve('synthetic-codex-home')} `;
+    expect(configuredCodexHome(configured)).toBe(configured);
+    expect(resolveCodexHome({ CODEX_HOME: configured }, home)).toBe(configured);
+  });
+
+  it.each(['', '   ', '\t\n', undefined])('falls back to the default home for %p', (value) => {
+    expect(configuredCodexHome(value)).toBeUndefined();
+    expect(resolveCodexHome({ CODEX_HOME: value }, home)).toBe(resolve(home(), '.codex'));
+  });
+
+  it('trims a value that is not absolute, so it cannot name the working directory', () => {
+    expect(configuredCodexHome(' relative-home ')).toBe('relative-home');
+    expect(resolveCodexHome({ CODEX_HOME: ' relative-home ' }, home)).toBe(resolve('relative-home'));
   });
 });

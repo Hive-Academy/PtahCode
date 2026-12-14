@@ -109,13 +109,20 @@ export class CodexRolloutUsageCollector implements UsageCollector {
 
   constructor(private readonly files: Pick<IFileSystemProvider, 'lstat' | 'readFileRangeNoFollow'>) {}
 
-  async collect(file: string, cursor: UsageSourceCursor | null, budgetBytes: number): Promise<{
+  async collect(
+    file: string,
+    cursor: UsageSourceCursor | null,
+    budgetBytes: number,
+    { accountRef = 'ambient' }: { accountRef?: string } = {},
+  ): Promise<{
     events: readonly SessionUsageContribution[]; next: UsageSourceCursor; more: boolean;
   }> {
     const match = ROLLOUT_RE.exec(basename(file));
     if (!match) throw new Error('Invalid Codex rollout filename');
     if (!this.files.readFileRangeNoFollow) throw new Error('Bounded range read is unavailable');
     const threadId = match[1].toLowerCase();
+    // Only the ledger's original ambient home keeps the unscoped replay keys.
+    const prefix = accountRef === 'ambient' ? 'codex' : `codex:${accountRef}`;
     const stat = await this.files.lstat(file);
     const head = await this.files.readFileRangeNoFollow(file, 0, Math.min(4096, Math.max(1, stat.size)));
     const headEnd = head.bytes.indexOf(10);
@@ -168,9 +175,9 @@ export class CodexRolloutUsageCollector implements UsageCollector {
               totals = current;
               if (input !== 0 || output !== 0 || cache !== 0) {
                 const occurredAt = record.timestamp ? Date.parse(record.timestamp) : NaN;
-                // Both connections replay the same native thread. Keep one raw family and revision.
-                const eventKey = `codex:${threadId}:0:${lineOffset}`;
+                const eventKey = `${prefix}:${threadId}:0:${lineOffset}`;
                 events.push({
+                  accountRef,
                   sessionId: threadId, producer: 'transcript-replay', runId: threadId,
                   nativeThreadId: threadId, turnId: null, eventKey,
                   parentSessionId: null, subagentId: null, providerId: 'codex',
