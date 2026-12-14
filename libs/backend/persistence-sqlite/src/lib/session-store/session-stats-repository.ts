@@ -198,8 +198,13 @@ export class SessionStatsRepository {
     return providerTurns.getGrokReplayCostEvidence(this.store, workspaceKey, fromMs, untilMs);
   }
 
-  codexReplayCounts(workspaceKey: string, threadId: string, accountRef: string, fromMs: number, untilMs: number) {
-    return providerTurns.codexReplayCounts(this.store, workspaceKey, threadId, accountRef, fromMs, untilMs);
+  codexReplayCounts(workspaceKey: string, threadId: string, accountRef: string, fromMs: number, untilMs: number,
+    maxRowId?: number) {
+    return providerTurns.codexReplayCounts(this.store, workspaceKey, threadId, accountRef, fromMs, untilMs, maxRowId);
+  }
+
+  usageTurnHighWater() {
+    return providerTurns.usageTurnHighWater(this.store);
   }
 
   hasWorkspaceCodexRun(

@@ -512,6 +512,7 @@ function mockStatsRepository(repositoryTotals: (id: string) => Awaited<ReturnTyp
   jest.spyOn(repository, 'hasWorkspaceOpenCodeTurn').mockResolvedValue(false);
   jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(false);
   jest.spyOn(repository, 'codexReplayCounts').mockResolvedValue(new Map());
+  jest.spyOn(repository, 'usageTurnHighWater').mockResolvedValue(7);
   return repository;
 }
 
@@ -611,6 +612,8 @@ describe('UsageAnalyticsService with the session store', () => {
     expect(liveTokens(summary, 'codex')).toBe(21);
     expect(summary.messageCount).toBe(2);
     expect(repository.codexReplayCounts).toHaveBeenCalledTimes(1);
+    // The lookup is bounded by the row high-water taken before the ledger totals.
+    expect(repository.codexReplayCounts).toHaveBeenCalledWith(expect.any(String), expect.any(String), 'profile-a', expect.any(Number), expect.any(Number), 7);
   });
 
   it('counts equal Codex contribution keys once per account', async () => {

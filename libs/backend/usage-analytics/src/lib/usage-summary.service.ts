@@ -128,6 +128,12 @@ export class UsageAnalyticsService {
     };
     const turnChecks = new Map<string, boolean>();
     const replays = new Map<string, Map<number, number>>();
+    // Taken before the ledger totals: a replay row stored after this point may be missing from
+    // those totals, so it must not suppress its fallback contribution.
+    const replayHighWater = { value: undefined as number | undefined };
+    if (this.statsRepository && !signal?.aborted) {
+      try { replayHighWater.value = await this.statsRepository.usageTurnHighWater(); } catch { /* degradation-audit: tolerated - without a snapshot the replay lookup is unbounded, as before. */ replayHighWater.value = undefined; }
+    }
     // Start independent disk/SQLite readers together. Consume in source order so
     // deduplication, partial statuses, and fact-limit behavior remain stable.
     const sourceBudgets: AbortController[] = [];
@@ -407,7 +413,7 @@ export class UsageAnalyticsService {
           ]);
           if (seen.has(dedupKey)) continue;
           seen.add(dedupKey);
-          if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks, replays)) continue;
+          if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks, replays, replayHighWater.value)) continue;
           const priced = await untilAborted(this.pricing.price(contribution, catalogBudget), signal);
           if (priced === ABORTED) { interrupted = true; break; }
           const day = new Date(contribution.timestampMs).toISOString().slice(0, 10);
@@ -534,7 +540,8 @@ export class UsageAnalyticsService {
    * turn already in the ledger is not counted twice.
    */
   private async ledgerHoldsTurn(planned: PlannedSource, contribution: UsageContribution, workspaceKey: string | undefined,
-    since: number, until: number, cache: Map<string, boolean>, replays: Map<string, Map<number, number>>): Promise<boolean> {
+    since: number, until: number, cache: Map<string, boolean>, replays: Map<string, Map<number, number>>,
+    replayHighWater?: number): Promise<boolean> {
     const repository = this.statsRepository;
     const sessionId = contribution.sessionId;
     if (!repository || workspaceKey === undefined || !sessionId) return false;
@@ -553,7 +560,7 @@ export class UsageAnalyticsService {
       const live = cached ?? await repository.hasWorkspaceCodexRun(workspaceKey, sessionId, accountRef, since, until);
       cache.set(key, live);
       if (live) return true;
-      const counts = replays.get(key) ?? await repository.codexReplayCounts(workspaceKey, sessionId, accountRef, since, until);
+      const counts = replays.get(key) ?? await repository.codexReplayCounts(workspaceKey, sessionId, accountRef, since, until, replayHighWater);
       replays.set(key, counts);
       const remaining = counts.get(contribution.timestampMs) ?? 0;
       if (remaining) counts.set(contribution.timestampMs, remaining - 1);

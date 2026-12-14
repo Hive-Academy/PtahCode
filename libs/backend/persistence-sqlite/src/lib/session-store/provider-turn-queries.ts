@@ -194,8 +194,16 @@ export async function getGrokReplayCostEvidence(
 
 // The fallback reader sees individual token events. A replay can cover only
 // a prefix of the thread, including several events in the same millisecond.
+/** Highest usage-turn row id now stored; later inserts are outside a snapshot taken from it. */
+export async function usageTurnHighWater(store: UsageStore): Promise<number> {
+  const db = await store.ready();
+  const row = db.prepare('SELECT COALESCE(MAX(rowid), 0) AS high FROM session_usage_turns').get();
+  return z.object({ high: safeInteger }).parse(row).high;
+}
+
 export async function codexReplayCounts(
   store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+  maxRowId?: number,
 ): Promise<Map<number, number>> {
   const db = await store.ready();
   const rows = db.prepare(`SELECT t.occurred_at_ms AS time, COUNT(*) AS count FROM session_usage_turns t
@@ -208,9 +216,11 @@ export async function codexReplayCounts(
       AND ${billableAnalyticsUsageSql('t')}
       AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
       AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+      AND t.rowid <= ?
     GROUP BY t.occurred_at_ms`)
     .all(text.parse(nativeThreadId), accountRefInput.parse(accountRef), workspaceKeyInput.parse(workspaceKey),
-      safeInteger.parse(fromMs), safeInteger.parse(untilMs));
+      safeInteger.parse(fromMs), safeInteger.parse(untilMs),
+      maxRowId === undefined ? Number.MAX_SAFE_INTEGER : safeInteger.parse(maxRowId));
   const rowSchema = z.object({ time: safeInteger, count: safeInteger });
   return new Map(rows.map(row => {
     const { time, count } = rowSchema.parse(row);
