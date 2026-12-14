@@ -21,8 +21,9 @@ import { STORAGE_FILES } from '../remote-access.constants';
  *
  * Release and deletion are two decisions (P2-D63). A release frees the quota
  * at once and keeps the file in the device's released pool; only the sweep
- * deletes it, after `releasedMs` or oldest-released first above the pool's
- * cap. Device revoke, a host-wide stop and an aborted write still delete at once.
+ * deletes it, `releasedMs` after the release. While a device's releases younger
+ * than that exceed the released cap, the device's new reservations are refused.
+ * Device revoke, a host-wide stop and an aborted write still delete at once.
  */
 export const UPLOAD_LIMITS = {
   imageBytes: MAX_IMAGE_SIZE_BYTES,
@@ -42,7 +43,10 @@ export const UPLOAD_LIMITS = {
   writingMs: 600_000,
   /** A released file stays on disk this long before the sweep deletes it. */
   releasedMs: 86_400_000,
-  /** Per device, released files kept on disk; above it the sweep deletes oldest-released first. */
+  /**
+   * Per device, released files younger than `releasedMs`; above it new
+   * reservations are refused (`quota`) until they age out.
+   */
   releasedBytes: 10 * 50 * 1024 * 1024,
   releasedFiles: 10 * 10,
   /** A chat claim is probed by the sweep from 24 hours; lane claims never are. */
@@ -328,10 +332,12 @@ interface ReleaseMark {
   readonly at: number;
   readonly order: number;
 }
-/** A write the sweep took the quota from; only its writer's `abort` removes the file. */
+/**
+ * A write the sweep took the quota from. Kept until its writer's `abort`;
+ * only the writer knows whether its file exists.
+ */
 interface AbandonedWrite {
   readonly path: string;
-  readonly at: number;
 }
 interface UploadRecord {
   readonly uploadId: string;
@@ -358,6 +364,16 @@ interface ClaimBinding {
   phase: ClaimPhase;
   /** Consumed by the session's running turn, whose terminal names another id. */
   steered?: boolean;
+  /** A `chat:continue` admitted with `queueIntent`: a backend-queued follow-up. */
+  readonly queueIntent?: boolean;
+  /**
+   * Admitted as a dedup repeat of an id that live follow-up claims hold. Until
+   * its own reply resolves the dedup, no terminal, queue state or turn failure
+   * binds it: those name the holder's message, not this request.
+   */
+  provisional?: boolean;
+  /** Admission order; among claims sharing one message key, a terminal releases the earliest. */
+  readonly admittedOrder: number;
   /**
    * Outside the quota since `at`; `order` breaks ties for oldest-first
    * eviction. `reopened`: Retry made the envelope live again while its files
@@ -388,6 +404,7 @@ export class RemoteUploadStore {
   private liveness?: UploadLivenessProbe;
   private retainedOrder = 0;
   private releasedOrder = 0;
+  private admissionOrder = 0;
   private timer?: NodeJS.Timeout;
 
   constructor(
@@ -432,7 +449,11 @@ export class RemoteUploadStore {
     return { files, bytes };
   }
 
-  /** Synchronous: the slot and bytes are taken before the first body byte is read. */
+  /**
+   * Synchronous: the slot and bytes are taken before the first body byte is
+   * read. Refused (`quota`) while the device's young released pool is over the
+   * released cap; a slot already granted may still grow and publish.
+   */
   reserve(deviceRef: string, input: ReserveInput): ReserveResult {
     if (
       !DEVICE_REF_PATTERN.test(deviceRef) ||
@@ -447,6 +468,10 @@ export class RemoteUploadStore {
     const reservedBytes = input.contentLength ?? limit;
     if (!this.fits(deviceRef, reservedBytes, 1))
       return { ok: false, reason: 'quota' };
+    if (this.releasedPoolFull(deviceRef)) {
+      this.log.event('upload-released-full', { deviceRef });
+      return { ok: false, reason: 'quota' };
+    }
     const uploadId = randomUUID();
     const dir = this.deviceDir(deviceRef);
     const path = join(
@@ -615,8 +640,9 @@ export class RemoteUploadStore {
    * D6: refuses a chat message whose client message id a live chat claim of
    * the same tab or session already holds, whatever either method, because
    * one consumer terminal would release both. Only a `queueIntent` continue
-   * may repeat the id, and only of live continues on its own session: the
-   * handler dedups exactly that shape.
+   * may repeat the id, and only of live `queueIntent` continues on its own
+   * session. A plain holder is never a dedup target: the handler refuses that
+   * shape (`reusesLiveClientMessage`), and one terminal would release both.
    */
   admit(claimId: string, admission: ClaimAdmission): boolean {
     const claim = this.claims.get(claimId);
@@ -636,6 +662,7 @@ export class RemoteUploadStore {
           tabId: admission.tabId,
           clientMessageId: admission.clientMessageId,
           phase: 'admitted',
+          admittedOrder: this.admissionOrder++,
         };
         break;
       case 'chat:continue': {
@@ -649,7 +676,8 @@ export class RemoteUploadStore {
           holders.every(
             (held) =>
               held.method === 'chat:continue' &&
-              held.sessionId === admission.sessionId,
+              held.sessionId === admission.sessionId &&
+              held.queueIntent === true,
           );
         if (holders.length > 0 && !dedupRepeat) return false;
         claim.binding = {
@@ -658,11 +686,18 @@ export class RemoteUploadStore {
           sessionId: admission.sessionId,
           clientMessageId: admission.clientMessageId,
           phase: 'admitted',
+          admittedOrder: this.admissionOrder++,
+          ...(admission.queueIntent === true ? { queueIntent: true } : {}),
+          ...(holders.length > 0 ? { provisional: true } : {}),
         };
         break;
       }
       case 'agent:sendMessage':
-        claim.binding = { method: admission.method, phase: 'admitted' };
+        claim.binding = {
+          method: admission.method,
+          phase: 'admitted',
+          admittedOrder: this.admissionOrder++,
+        };
         break;
     }
     return true;
@@ -706,6 +741,9 @@ export class RemoteUploadStore {
       this.releaseClaim(claimId);
       return;
     }
+    // The handler took this request as its own message: a dedup repeat is
+    // confirmed fresh and binds to its own events from now on.
+    binding.provisional = undefined;
     if (binding.sessionId === undefined && outcome.sessionId !== undefined)
       binding.sessionId = outcome.sessionId;
     if (outcome.queueState === 'queued') {
@@ -729,6 +767,7 @@ export class RemoteUploadStore {
     const retirement = event.retirementOnly === true;
     if (!terminal && !retirement) return;
     const consumed = event.consumedClientMessageId;
+    let consumer: ClaimRecord | undefined;
     for (const claim of [...this.claims.values()]) {
       const binding = claim.binding;
       if (!binding || binding.method === 'agent:sendMessage') continue;
@@ -736,9 +775,17 @@ export class RemoteUploadStore {
         consumed !== undefined &&
         binding.clientMessageId === consumed &&
         owns(binding, sessionId, tabId)
-      )
-        this.releaseClaim(claim.claimId);
-      else if (
+      ) {
+        // Shared only by a dedup repeat (D6): the terminal is the earliest
+        // admission's; a provisional repeat waits for its own reply.
+        if (
+          !binding.provisional &&
+          (consumer === undefined ||
+            binding.admittedOrder <
+              (consumer.binding?.admittedOrder ?? Infinity))
+        )
+          consumer = claim;
+      } else if (
         binding.steered === true &&
         terminal &&
         !retirement &&
@@ -748,6 +795,7 @@ export class RemoteUploadStore {
       )
         this.releaseClaim(claim.claimId);
     }
+    if (consumer) this.releaseClaim(consumer.claimId);
   }
 
   /** T4 and queue bookkeeping for `(sessionId, clientMessageId)`. */
@@ -757,7 +805,8 @@ export class RemoteUploadStore {
       if (
         binding?.method !== 'chat:continue' ||
         binding.sessionId !== change.sessionId ||
-        binding.clientMessageId !== change.clientMessageId
+        binding.clientMessageId !== change.clientMessageId ||
+        binding.provisional === true
       )
         continue;
       switch (change.state) {
@@ -790,6 +839,7 @@ export class RemoteUploadStore {
       if (
         binding &&
         binding.method !== 'agent:sendMessage' &&
+        !binding.provisional &&
         binding.sessionId === observation.sessionId &&
         this.consumerGone(observation.sessionId, binding.clientMessageId)
       )
@@ -843,12 +893,13 @@ export class RemoteUploadStore {
   /**
    * The backstop and the only deleter of released files: never-claimed
    * uploads after `unusedMs`; the quota of writes stuck past `writingMs`;
-   * released files past `releasedMs`, then oldest-released first above the
-   * per-device released cap; retained files past `retainedMs`, unless their
+   * released files past `releasedMs`; retained files past `retainedMs`, unless their
    * envelope was reopened; and the release of unbound claims past
    * `claimBackstopMs`, and of chat claims past `claimBackstopMs` whose consumer
    * the probe says is gone, or past `claimCeilingMs` when it cannot say.
-   * Lane claims are never collected by time.
+   * Lane claims are never collected by time. A path a writer may have created
+   * (a `writing` or `revoked` record, an abandoned write) is never unlinked
+   * here: only the writer's own `abort` knows whether the file exists.
    */
   sweep(): void {
     const now = this.clock.now();
@@ -866,21 +917,13 @@ export class RemoteUploadStore {
         // A writer that never reached publish or abort. Only it knows whether
         // its exclusive create made the file, so the sweep frees the quota and
         // leaves the path to the writer's abort (its next extend says `gone`).
+        // The entry is kept until that abort, however late it comes.
         this.log.event('upload-writing-backstop', {
           deviceRef: upload.deviceRef,
           ageMs: now - upload.createdAt,
         });
         this.uploads.delete(upload.uploadId);
-        this.abandonedWrites.set(upload.uploadId, {
-          path: upload.path,
-          at: now,
-        });
-      } else if (
-        upload.state === 'revoked' &&
-        now - upload.createdAt >= this.limits.unusedMs
-      ) {
-        this.uploads.delete(upload.uploadId);
-        void this.remove(upload.path, false);
+        this.abandonedWrites.set(upload.uploadId, { path: upload.path });
       } else if (
         upload.state === 'released' &&
         upload.released !== undefined &&
@@ -888,10 +931,6 @@ export class RemoteUploadStore {
       )
         this.deleteUpload(upload);
     }
-    for (const [uploadId, abandoned] of [...this.abandonedWrites])
-      if (now - abandoned.at >= this.limits.releasedMs)
-        // The writer never came back; the startup wipe removes what it left.
-        this.abandonedWrites.delete(uploadId);
     for (const claim of [...this.claims.values()]) {
       const binding = claim.binding;
       if (binding?.retained) {
@@ -922,7 +961,6 @@ export class RemoteUploadStore {
       });
       this.releaseClaim(claim.claimId);
     }
-    this.capReleased();
   }
 
   /** Service start: forgets every upload, wipes the uploads root and starts the sweep. */
@@ -1037,50 +1075,27 @@ export class RemoteUploadStore {
   }
 
   /**
-   * Sweep only: while a device's released files exceed `releasedBytes` or
-   * `releasedFiles`, deletes whole releases, oldest first. Only released
-   * files are counted or touched: a live, retained or reopened claim's files
-   * are never in this pool.
+   * The device's released pool, counting only releases still inside their
+   * `releasedMs` hold, exceeds `releasedBytes` or `releasedFiles`. Such releases
+   * may not be deleted yet, so the device may not add files until they age out.
    */
-  private capReleased(): void {
-    const pools = new Map<string, UploadRecord[]>();
-    for (const upload of this.uploads.values()) {
-      if (upload.state !== 'released') continue;
-      const pool = pools.get(upload.deviceRef);
-      if (pool) pool.push(upload);
-      else pools.set(upload.deviceRef, [upload]);
-    }
-    for (const [deviceRef, pool] of pools) {
-      let bytes = pool.reduce((sum, upload) => sum + upload.bytes, 0);
-      let count = pool.length;
+  private releasedPoolFull(deviceRef: string): boolean {
+    const now = this.clock.now();
+    let files = 0;
+    let bytes = 0;
+    for (const upload of this.uploads.values())
       if (
-        bytes <= this.limits.releasedBytes &&
-        count <= this.limits.releasedFiles
-      )
-        continue;
-      pool.sort((a, b) => (a.released?.order ?? 0) - (b.released?.order ?? 0));
-      let evicted = 0;
-      for (let i = 0; i < pool.length;) {
-        if (
-          bytes <= this.limits.releasedBytes &&
-          count <= this.limits.releasedFiles
-        )
-          break;
-        // A release (one claim) goes as a whole.
-        const order = pool[i].released?.order;
-        for (; i < pool.length && pool[i].released?.order === order; i++) {
-          bytes -= pool[i].bytes;
-          count--;
-          this.deleteUpload(pool[i]);
-        }
-        evicted++;
+        upload.deviceRef === deviceRef &&
+        upload.state === 'released' &&
+        upload.released !== undefined &&
+        now - upload.released.at < this.limits.releasedMs
+      ) {
+        files++;
+        bytes += upload.bytes;
       }
-      this.log.event('upload-released-evicted', {
-        deviceRef,
-        reason: 'cap',
-        count: evicted,
-      });
-    }
+    return (
+      files > this.limits.releasedFiles || bytes > this.limits.releasedBytes
+    );
   }
 
   /**

@@ -906,13 +906,89 @@ describe('F5: requests that consumed nothing', () => {
 });
 
 describe('D6: one live claim per (sessionId, clientMessageId)', () => {
-  it('refuses a second plain continue on a live id and admits a queueIntent repeat', () => {
+  it('refuses a second plain continue on a live id, and a queueIntent repeat of a plain holder', () => {
     const first = admittedB();
     const second = claim([upload('file', 10).id]);
     expect(store.admit(second, continueB)).toBe(false);
+    expect(store.admit(second, { ...continueB, queueIntent: true })).toBe(
+      false,
+    );
     expect(store.claimSnapshot(second)?.method).toBeUndefined();
-    expect(store.admit(second, { ...continueB, queueIntent: true })).toBe(true);
     expect(store.claimSnapshot(first.claimId)).toBeDefined();
+  });
+
+  it('admits a queueIntent repeat only when every holder is a queueIntent continue', () => {
+    admittedB({ ...continueB, queueIntent: true });
+    const second = claim([upload('file', 10).id]);
+    expect(store.admit(second, continueB)).toBe(false);
+    expect(store.admit(second, { ...continueB, queueIntent: true })).toBe(true);
+  });
+
+  it("A: a plain continue's terminal never releases a follow-up that shares its id", () => {
+    const x = admittedB();
+    store.observeDispatch(x.claimId, {
+      kind: 'replied',
+      queueState: 'admitted',
+    });
+    expect(store.claimSnapshot(x.claimId)?.phase).toBe('running');
+    const followUp = upload('file', 500);
+    const followUpClaim = claim([followUp.id]);
+    expect(
+      store.admit(followUpClaim, { ...continueB, queueIntent: true }),
+    ).toBe(false);
+    // The gateway releases the refused request's own claim.
+    store.releaseClaim(followUpClaim);
+    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+    expect(store.claimSnapshot(x.claimId)).toBeUndefined();
+    expect(store.claimSnapshot(followUpClaim)).toBeUndefined();
+    expectDeletedAfterGrace(followUp.path);
+  });
+
+  /** Follow-up F holds msg-B and is queued; R is a provisional repeat of it. */
+  const followUpAndRepeat = () => {
+    const f = admittedB({ ...continueB, queueIntent: true });
+    store.observeDispatch(f.claimId, { kind: 'replied', queueState: 'queued' });
+    const repeat = upload('file', 500);
+    const r = { claimId: claim([repeat.id]), path: repeat.path };
+    expect(store.admit(r.claimId, { ...continueB, queueIntent: true })).toBe(
+      true,
+    );
+    return { f, r };
+  };
+
+  it("A: a provisional repeat survives the holder's terminal and its queue and failure events", () => {
+    const { f, r } = followUpAndRepeat();
+    queue('delivered');
+    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+    store.useLivenessProbe(() => false);
+    store.observeTurnFailed({ sessionId: S, timestamp: Date.now() });
+    expect(store.claimSnapshot(f.claimId)).toBeUndefined();
+    expect(store.claimSnapshot(r.claimId)?.phase).toBe('admitted');
+    expect(removals(r.path)).toBe(0);
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 500 });
+    // Its own fresh reply confirms it; from then on its own terminal binds it.
+    store.observeDispatch(r.claimId, {
+      kind: 'replied',
+      sessionId: S,
+      queueState: 'queued',
+    });
+    expect(store.claimSnapshot(r.claimId)?.phase).toBe('queued');
+    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+    expect(store.claimSnapshot(r.claimId)).toBeUndefined();
+  });
+
+  it("A: after a confirmed repeat, the holder's late terminal releases the earlier admission only", () => {
+    const { f, r } = followUpAndRepeat();
+    store.observeDispatch(r.claimId, {
+      kind: 'replied',
+      sessionId: S,
+      queueState: 'queued',
+    });
+    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+    expect(store.claimSnapshot(f.claimId)).toBeUndefined();
+    expect(store.claimSnapshot(r.claimId)).toBeDefined();
+    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+    expect(store.claimSnapshot(r.claimId)).toBeUndefined();
   });
 
   it('admits the id again once the first claim is released, and other ids at once', () => {
@@ -1260,6 +1336,75 @@ describe('backstop sweep and lifecycle (11)', () => {
     expect(removals(stuck.path)).toBe(0);
   });
 
+  it('G: a late open after both sweeps still removes its own file', () => {
+    const stuck = store.reserve(device, { kind: 'file', contentLength: 100 });
+    if (!stuck.ok) throw Error('refused');
+    jest.advanceTimersByTime(UPLOAD_LIMITS.writingMs);
+    // Past the point where the sweep used to forget the abandoned write.
+    jest.advanceTimersByTime(2 * DAY);
+    expect(store.extend(stuck.uploadId, 0)).toEqual({
+      ok: false,
+      reason: 'gone',
+    });
+    store.abort(stuck.uploadId, { fileCreated: true });
+    expect(removals(stuck.path)).toBe(1);
+    store.abort(stuck.uploadId, { fileCreated: true });
+    expect(removals(stuck.path)).toBe(1);
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+  });
+
+  it('G: the sweep never unlinks a revoked writer; its own abort removes what it created', async () => {
+    const w = store.reserve(device, { kind: 'file', contentLength: 50 });
+    if (!w.ok) throw Error('refused');
+    await store.revokeDevice(device);
+    jest.advanceTimersByTime(2 * DAY);
+    expect(removals(w.path)).toBe(0);
+    // Still owned by its writer: the record answers `revoked`, not `gone`.
+    expect(store.extend(w.uploadId, 1)).toEqual({
+      ok: false,
+      reason: 'revoked',
+    });
+    store.abort(w.uploadId, { fileCreated: true });
+    expect(removals(w.path)).toBe(1);
+    store.abort(w.uploadId, { fileCreated: true });
+    expect(removals(w.path)).toBe(1);
+  });
+
+  it('G: a revoked writer whose open failed on a collision leaves the path alone', async () => {
+    const w = store.reserve(device, { kind: 'file', contentLength: 50 });
+    if (!w.ok) throw Error('refused');
+    await store.revokeDevice(device);
+    jest.advanceTimersByTime(2 * HOUR);
+    store.abort(w.uploadId, { fileCreated: false });
+    expect(removals(w.path)).toBe(0);
+    // The record is gone: a later abort has nothing to remove.
+    store.abort(w.uploadId, { fileCreated: true });
+    expect(removals(w.path)).toBe(0);
+  });
+
+  it('G: a writer in flight across start keeps its cleanup', async () => {
+    const abandoned = store.reserve(device, {
+      kind: 'file',
+      contentLength: 50,
+    });
+    if (!abandoned.ok) throw Error('refused');
+    jest.advanceTimersByTime(UPLOAD_LIMITS.writingMs);
+    await store.start();
+    store.abort(abandoned.uploadId, { fileCreated: true });
+    expect(removals(abandoned.path)).toBe(1);
+
+    // Without the backstop: start turns the writer's record into `revoked`.
+    const writing = store.reserve(device, { kind: 'file', contentLength: 50 });
+    if (!writing.ok) throw Error('refused');
+    await store.start();
+    expect(store.extend(writing.uploadId, 1)).toEqual({
+      ok: false,
+      reason: 'revoked',
+    });
+    store.abort(writing.uploadId, { fileCreated: true });
+    expect(removals(writing.path)).toBe(1);
+  });
+
   it.each([true, undefined])(
     'keeps a chat claim past 24 hours while the probe answers %s',
     (answer) => {
@@ -1368,10 +1513,12 @@ describe('P2-D63: release frees the quota; only the sweep deletes', () => {
     ).toEqual({ ok: false, reason: 'missing' });
   });
 
-  it('above the released cap the sweep deletes whole releases oldest-first, per device', () => {
+  it('above the released byte cap the sweep deletes nothing younger than 24 hours and refuses the device new uploads', () => {
     store = open({ releasedBytes: 2500, releasedFiles: 100 });
     device = store.deviceRef('device-a');
     other = store.deviceRef('device-b');
+    // Admitted before the pool fills: a full pool refuses new reservations.
+    const live = admittedB();
     const released: Array<{ a: string; b: string }> = [];
     for (let i = 0; i < 3; i++) {
       const a = upload('file', 500);
@@ -1382,23 +1529,45 @@ describe('P2-D63: release frees the quota; only the sweep deletes', () => {
     }
     const foreign = upload('file', 2000, other);
     store.releaseClaim(claim([foreign.id], [], other));
-    const live = admittedB();
     store.sweep();
-    // 3000 > 2500: the oldest release (both of its files) goes; 2000 is back under.
-    expect(removals(released[0].a)).toBe(1);
-    expect(removals(released[0].b)).toBe(1);
-    expect(removals(released[1].a) + removals(released[2].a)).toBe(0);
+    // 3000 > 2500, but every release is younger than releasedMs: none is deleted.
+    for (const { a, b } of released) {
+      expect(removals(a)).toBe(0);
+      expect(removals(b)).toBe(0);
+    }
     expect(removals(foreign.path)).toBe(0);
     expect(removals(live.path)).toBe(0);
     expect(store.claimSnapshot(live.claimId)).toBeDefined();
-    expect(log.event).toHaveBeenCalledWith('upload-released-evicted', {
-      deviceRef: device,
-      reason: 'cap',
-      count: 1,
+    expect(log.event).not.toHaveBeenCalledWith(
+      'upload-released-evicted',
+      expect.anything(),
+    );
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 })).toEqual({
+      ok: false,
+      reason: 'quota',
     });
+    expect(log.event).toHaveBeenCalledWith('upload-released-full', {
+      deviceRef: device,
+    });
+    // 2000 is not more than 2500: the other device is unaffected.
+    expect(store.reserve(other, { kind: 'file', contentLength: 1 }).ok).toBe(
+      true,
+    );
+    // Active usage is untouched: only the live claim is charged.
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    purge();
+    for (const { a, b } of released) {
+      expect(removals(a)).toBe(1);
+      expect(removals(b)).toBe(1);
+    }
+    expect(removals(foreign.path)).toBe(1);
+    expect(removals(live.path)).toBe(0);
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 }).ok).toBe(
+      true,
+    );
   });
 
-  it('the released file-count cap evicts oldest-first too', () => {
+  it('the released file-count cap blocks new uploads instead of evicting', () => {
     store = open({ releasedFiles: 2 });
     device = store.deviceRef('device-a');
     const paths = [0, 1, 2].map(() => {
@@ -1407,7 +1576,82 @@ describe('P2-D63: release frees the quota; only the sweep deletes', () => {
       return f.path;
     });
     store.sweep();
-    expect(paths.map(removals)).toEqual([1, 0, 0]);
+    expect(paths.map(removals)).toEqual([0, 0, 0]);
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 })).toEqual({
+      ok: false,
+      reason: 'quota',
+    });
+    purge();
+    expect(paths.map(removals)).toEqual([1, 1, 1]);
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 }).ok).toBe(
+      true,
+    );
+  });
+
+  /** Releases `count` single-file claims in the current tick; returns their paths. */
+  function releaseMany(count: number): string[] {
+    const paths: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const f = upload('file', 1);
+      store.releaseClaim(claim([f.id]));
+      paths.push(f.path);
+    }
+    return paths;
+  }
+
+  it("a device's oldest release survives 100 younger releases; new uploads are refused while active usage is zero", () => {
+    const B = upload('file', 1);
+    store.releaseClaim(claim([B.id]));
+    const younger = releaseMany(100);
+    store.sweep();
+    expect(removals(B.path)).toBe(0);
+    expect(store.claimMessage(device, { files: [B.id], images: [] })).toEqual({
+      ok: false,
+      reason: 'missing',
+    });
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 })).toEqual({
+      ok: false,
+      reason: 'quota',
+    });
+    jest.setSystemTime(Date.now() + DAY_MS - 1);
+    store.sweep();
+    expect(removals(B.path)).toBe(0);
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 })).toEqual({
+      ok: false,
+      reason: 'quota',
+    });
+    jest.setSystemTime(Date.now() + 1);
+    store.sweep();
+    expect(removals(B.path)).toBe(1);
+    expect(younger.map(removals)).toEqual(younger.map(() => 1));
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 }).ok).toBe(
+      true,
+    );
+  });
+
+  it('exactly releasedFiles releases do not block; one more does', () => {
+    releaseMany(UPLOAD_LIMITS.releasedFiles);
+    const admitted = store.reserve(device, { kind: 'file', contentLength: 1 });
+    if (!admitted.ok) throw Error('reserve refused: ' + admitted.reason);
+    store.abort(admitted.uploadId, { fileCreated: false });
+    releaseMany(1);
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 })).toEqual({
+      ok: false,
+      reason: 'quota',
+    });
+  });
+
+  it('a write already reserved may grow and publish while the released pool is full', () => {
+    const w = store.reserve(device, { kind: 'file', contentLength: 1 });
+    if (!w.ok) throw Error('reserve refused: ' + w.reason);
+    releaseMany(UPLOAD_LIMITS.releasedFiles + 1);
+    expect(store.extend(w.uploadId, 50)).toEqual({ ok: true });
+    expect(store.publish(w.uploadId, { size: 50 }).ok).toBe(true);
+    expect(store.reserve(device, { kind: 'file', contentLength: 1 })).toEqual({
+      ok: false,
+      reason: 'quota',
+    });
   });
 
   it('never deletes a live chat claim, however long it lives or how full the released pool', () => {
