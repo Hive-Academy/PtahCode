@@ -38,7 +38,9 @@ export type RemoteAccessDisplayState =
   | 'S15B'
   | 'S15C'
   /** The remote access settings file cannot be read (contract `settings-unreadable`; not in the design table). */
-  | 'S15S';
+  | 'S15S'
+  /** The uploads root could not be wiped at startup (contract `uploads-unreadable`; not in the design table). */
+  | 'S15U';
 
 export type BadgeInk = 'neutral' | 'ok' | 'warn' | 'err';
 export type BadgeGlyph = 'dot' | '!';
@@ -76,6 +78,7 @@ const NO_DEVICES_ROW: ReadonlySet<RemoteAccessDisplayState> = new Set<RemoteAcce
   'S15B',
   'S15C',
   'S15S',
+  'S15U',
 ]);
 
 export function showsDevicesRow(state: RemoteAccessDisplayState): boolean {
@@ -118,6 +121,7 @@ export function deriveDisplayState(
 
   if (storeError?.kind === 'devices-unreadable') return 'S15A';
   if (storeError?.kind === 'settings-unreadable') return 'S15S';
+  if (storeError?.kind === 'uploads-unreadable') return 'S15U';
   if (storeError?.kind === 'signout-not-saved') return 'S15B';
 
   switch (status.state) {
@@ -169,6 +173,8 @@ function causeState(
       return 'S15A';
     case 'settings-unreadable':
       return 'S15S';
+    case 'uploads-unreadable':
+      return 'S15U';
     case 'signout-not-saved':
       return 'S15B';
   }
@@ -274,6 +280,7 @@ export function presentStatus(
     case 'S15B':
     case 'S15C':
     case 'S15S':
+    case 'S15U':
       return plain('Off.');
   }
 }
@@ -297,7 +304,7 @@ export function funnelPortOf(
   return cause?.kind === 'funnel' ? cause.funnelPort : null;
 }
 
-/** The path for S15A / S15S, from the store error or the cause. */
+/** The path for S15A / S15S / S15U, from the store error or the cause. */
 export function storePathOf(
   status: RemoteAccessStatusView,
   enableFailure: StartupCause | null,

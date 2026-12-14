@@ -7,7 +7,8 @@
  * it: the desktop window keeps `preload.ts`.
  *
  * It gives the renderer the preload API shape over one WebSocket:
- * - `window.vscode.postMessage/getState/setState` and `window.ptahClipboard`,
+ * - `window.vscode.postMessage/getState/setState`, `window.ptahClipboard` and
+ *   `window.ptahUpload.upload(file, kind, signal?)` (RT-06 `POST /api/upload`),
  *   defined synchronously, before any other script.
  * - `{ type: 'auth', v: 1, token }` as the first frame. `auth:ok` carries the
  *   startup config, which becomes `window.ptahConfig` before Angular loads.
@@ -21,11 +22,13 @@
  *
  * The bridge is the only reader and deleter of the device token. `pair.js` is
  * the only writer. The token goes only into the auth frame and the
- * Authorization header of the session check: never a URL, cookie, log or the
- * webview state.
+ * Authorization header of the session check and of the upload request: never a
+ * URL, cookie, log, error message, return value or the webview state.
  *
  * The constants below repeat `libs/backend/remote-access/src/lib/remote-access.constants.ts`
  * and `ws/frames.ts`. `remote-access/browser/asset-parity.spec.ts` keeps them equal.
+ * `UPLOAD_EXTENSION_PATTERN` repeats `store/remote-upload-store.ts`;
+ * `remote-access/browser/bridge.spec.ts` keeps it equal.
  */
 (function () {
   'use strict';
@@ -58,6 +61,8 @@
     rpcResponse: 'rpc:response',
   };
   const PANEL_ID = 'ptah.panel.remote';
+  const UPLOAD_EXTENSION_PATTERN = /^[a-z0-9]{1,10}$/;
+  const UPLOAD_KINDS = ['image', 'file'];
 
   /** Per-tab flags (sessionStorage) for the "reload once" rows of the close table. */
   const RELOAD_FLAGS = {
@@ -228,6 +233,106 @@
     return typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
   }
 
+  // ----------------------------------------------------------- upload (RT-06)
+
+  /** Lowercase extension of `name` when RT-06 accepts it; otherwise null (header omitted). */
+  function uploadExtension(name) {
+    if (typeof name !== 'string') return null;
+    const dot = name.lastIndexOf('.');
+    // No dot, a leading dot (hidden file name) or a trailing dot: no extension.
+    if (dot <= 0 || dot === name.length - 1) return null;
+    const ext = name.slice(dot + 1).toLowerCase();
+    return UPLOAD_EXTENSION_PATTERN.test(ext) ? ext : null;
+  }
+
+  /** The RT-06 success body, rebuilt from validated fields only. */
+  function uploadResult(body, kind) {
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      typeof body.uploadId !== 'string' ||
+      !body.uploadId ||
+      body.kind !== kind ||
+      !Number.isSafeInteger(body.size) ||
+      body.size < 0 ||
+      (body.mediaType !== undefined && typeof body.mediaType !== 'string')
+    ) {
+      return null;
+    }
+    const result = { uploadId: body.uploadId, kind: body.kind, size: body.size };
+    if (body.mediaType !== undefined) result.mediaType = body.mediaType;
+    return Object.freeze(result);
+  }
+
+  /**
+   * Sends `file` as the raw body of `POST /api/upload` with the device token.
+   * Resolves `{ uploadId, kind, size, mediaType? }`. Every failure rejects with
+   * a fixed message that carries at most the HTTP status, never the reply body.
+   * No timeout: a 25 MiB body over a slow phone link has no safe upper bound,
+   * and a dropped connection rejects the fetch. An optional `signal` (an
+   * AbortSignal) is passed to the fetch, so aborting it rejects the upload.
+   */
+  function upload(file, kind, signal) {
+    if (UPLOAD_KINDS.indexOf(kind) === -1) {
+      return Promise.reject(new Error('Upload kind must be image or file'));
+    }
+    if (!file || typeof file !== 'object' || typeof file.size !== 'number') {
+      return Promise.reject(new Error('Nothing to upload'));
+    }
+    const token = readToken();
+    if (!token) {
+      return Promise.reject(new Error('This device is not paired'));
+    }
+    const headers = {
+      Authorization: 'Bearer ' + token,
+      'X-Ptah-Upload-Kind': kind,
+    };
+    const ext = uploadExtension(file.name);
+    if (ext) headers['X-Ptah-Upload-Ext'] = ext;
+    let request;
+    try {
+      request = window.fetch('/api/upload', {
+        method: 'POST',
+        headers: headers,
+        body: file,
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: signal,
+      });
+    } catch {
+      return Promise.reject(new Error('Upload failed: network error'));
+    }
+    return Promise.resolve(request).then(
+      function (response) {
+        const status = response && response.status;
+        if (status !== 200) {
+          throw new Error(
+            'Upload failed (HTTP ' +
+              (Number.isInteger(status) ? status : 'error') +
+              ')',
+          );
+        }
+        return Promise.resolve()
+          .then(function () {
+            return response.json();
+          })
+          .then(
+            function (body) {
+              const result = uploadResult(body, kind);
+              if (!result) throw new Error('Upload failed: invalid reply');
+              return result;
+            },
+            function () {
+              throw new Error('Upload failed: invalid reply');
+            },
+          );
+      },
+      function () {
+        throw new Error('Upload failed: network error');
+      },
+    );
+  }
+
   window.vscode = Object.freeze({
     postMessage: postMessage,
     getState: getState,
@@ -248,6 +353,8 @@
       });
     },
   });
+  // Remote-only: the preload has no counterpart, so its presence marks a remote client.
+  window.ptahUpload = Object.freeze({ upload: upload });
 
   // ------------------------------------------------------------------ state
 

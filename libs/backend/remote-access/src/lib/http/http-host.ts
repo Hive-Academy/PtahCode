@@ -26,6 +26,7 @@ import { securityHeaders } from './security-headers';
 import { rendererHtml } from './renderer-html';
 import { sessionEndpoint } from './session-endpoint';
 import { pairingEndpoint, type PairingDeps } from './pairing-endpoint';
+import { uploadEndpoint, type UploadEndpointStore } from './upload-endpoint';
 import type { AllowedAuthority } from './origin-policy';
 
 export interface HttpHostOptions extends Omit<
@@ -37,6 +38,8 @@ export interface HttpHostOptions extends Omit<
   assetsDir: string;
   store: PairingDeps['store'] & Pick<DeviceStore, 'verify'>;
   hub: RemoteClientHub;
+  /** RT-06 answers 503 until the service supplies its upload store. */
+  uploads?: UploadEndpointStore;
   gateway: RemoteRendererGateway;
   clock: Clock;
   log: RemoteLog;
@@ -164,7 +167,10 @@ export class HttpHost {
       }),
     );
     if (route.outcome === 'refuse') return errorResponse(res, route.status);
-    if (req.headers.expect === '100-continue') res.writeContinue();
+    // RT-06 sends 100 Continue itself, only after auth and quota reservation.
+    const upload =
+      route.target.kind === 'api' && route.target.name === 'upload';
+    if (req.headers.expect === '100-continue' && !upload) res.writeContinue();
     void this.respond(req, res, route.target, route.authority).catch(() =>
       errorResponse(res, 500),
     );
@@ -192,6 +198,15 @@ export class HttpHost {
           listenerInstanceId,
           isAccepting: (id) => this.isAccepting(id),
         });
+      if (target.name === 'upload')
+        return options.uploads
+          ? uploadEndpoint(req, res, matched, {
+              devices: options.store,
+              uploads: options.uploads,
+              listenerInstanceId,
+              log: options.log,
+            })
+          : errorResponse(res, 503);
       return errorResponse(res, 405);
     }
     if (target.kind === 'renderer-html') {

@@ -95,6 +95,12 @@ export interface ChatStartParams {
   /** Ptah CLI agent instance ID (routes to Ptah CLI agent adapter) */
   ptahCliId?: string;
   /**
+   * UUID v4 of the start's first prompt. When present, the turn that consumes
+   * it reports the id as `consumedClientMessageId` on its terminal
+   * `turn_state`. Absent keeps today's behaviour.
+   */
+  readonly clientMessageId?: string;
+  /**
    * When `true`, this session drives an in-surface workflow (setup wizard /
    * harness builder) rather than the standard chat surface. Threaded through
    * streaming payloads so the consuming surface can route events to its own UI.
@@ -175,6 +181,15 @@ export interface ChatStartResult {
    * tools, so the role is prompt-only and the UI must show a warning.
    */
   sessionRoleEnforced?: boolean;
+  /** The request finished without starting a turn (for example `/clear`). */
+  settled?: boolean;
+  /**
+   * `success: false` only: the turn was refused before the SDK session ever
+   * started, so no attachment this call carried was used. Read by the remote
+   * gateway (`dispatchOutcome`) to return claimed files/images to pending
+   * instead of the normal post-dispatch release (P2 round 7).
+   */
+  attachmentsNeverAdmitted?: true;
 }
 
 export interface ChatContinueParams {
@@ -253,6 +268,11 @@ export interface ChatContinueResult {
   sessionId?: SessionId;
   /** The request finished before this RPC replied; do not re-arm the renderer. */
   settled?: boolean;
+  /**
+   * A retry of an already accepted follow-up: this call dispatched nothing,
+   * and the original admission keeps its own lifecycle.
+   */
+  readonly deduplicated?: true;
   error?: string;
   /** Structured error code for recoverable failures (e.g. 'AUTH_REQUIRED'). */
   errorCode?: RpcUserErrorCode;
@@ -275,6 +295,8 @@ export interface ChatContinueResult {
    * idle send. Absent otherwise.
    */
   readonly sessionRolePending?: boolean;
+  /** Same contract as `ChatStartResult.attachmentsNeverAdmitted`. */
+  attachmentsNeverAdmitted?: true;
 }
 
 /** Parameters for chat:queued-list RPC method (TASK_2026_884). */

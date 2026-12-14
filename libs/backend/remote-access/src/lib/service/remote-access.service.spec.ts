@@ -1,7 +1,16 @@
 import { RemoteAccessSettingsStore } from '../store/remote-access-settings-store';
 import { DeviceStore } from '../store/device-store';
 import { HttpHost } from '../http/http-host';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { RemoteUploadStore } from '../store/remote-upload-store';
+import { request } from 'node:http';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -13,6 +22,12 @@ import type {
   TailscaleCli,
   TailscaleCommand,
 } from '../tailscale/tailscale-cli';
+import type {
+  ClaimResult,
+  MessageRefs,
+  RemoteUploadClaims,
+  RemoteUploadStore as BarrelUploadStore,
+} from '../../index';
 jest.mock('@ptah-extension/rpc-handlers', () => ({
   clientIdReference: () => 'cid#12345678',
 }));
@@ -153,7 +168,8 @@ it('does no work while off and refuses root before detection or bind', async () 
   expect(detectCli).not.toHaveBeenCalled();
   options.platform.isRoot = () => false;
   await service.enable();
-  expect(interval.mock.calls.map((c) => c[1])).toEqual([60000]);
+  // The upload sweep starts with the first bind, then the exposure monitor.
+  expect(interval.mock.calls.map((c) => c[1])).toEqual([60000, 60000]);
   expect(service.getStatus().urls.loopback).toBeTruthy();
   await service.disable();
   expect(service.getStatus().urls.loopback).toBeNull();
@@ -671,4 +687,226 @@ it('keeps the previous listener Funnel result from stopping a new bind', async (
     provenConflicts: [],
   });
   expect(service.getStatus().enabled).toBe(true);
+});
+
+describe('TASK_2026_2466_f5f4 upload store lifecycle', () => {
+  const uploadsRoot = () => join(dir, 'remote-access', 'uploads');
+  async function present(path: string) {
+    return stat(path).then(
+      () => true,
+      () => false,
+    );
+  }
+  async function reserveFile() {
+    const store = service['uploads'];
+    const reserved = store.reserve(store.deviceRef('phone'), {
+      kind: 'file',
+      contentLength: 3,
+    });
+    if (!reserved.ok) throw Error('reserve refused: ' + reserved.reason);
+    await mkdir(reserved.dir, { recursive: true });
+    await writeFile(reserved.path, 'abc');
+    return { store, ...reserved };
+  }
+  function postUpload() {
+    const authority = '127.0.0.1:' + local();
+    return new Promise<number>((done, fail) => {
+      const req = request(
+        {
+          host: '127.0.0.1',
+          port: local(),
+          method: 'POST',
+          path: '/api/upload',
+          agent: false,
+          headers: {
+            host: authority,
+            origin: 'http://' + authority,
+            'x-ptah-upload-kind': 'file',
+            'content-length': '3',
+          },
+        },
+        (res) => {
+          res.resume();
+          done(res.statusCode ?? 0);
+        },
+      );
+      req.on('error', fail);
+      req.end('abc');
+    });
+  }
+
+  it('wipes the uploads root once per service start, not while off or on a rebind', async () => {
+    const start = jest.spyOn(RemoteUploadStore.prototype, 'start');
+    const stale = join(uploadsRoot(), 'stale-device');
+    await mkdir(stale, { recursive: true });
+    await writeFile(join(stale, 'left.bin'), 'x');
+    await service.start();
+    expect(start).not.toHaveBeenCalled();
+    expect(await present(stale)).toBe(true);
+    expect(await service.enable()).toEqual({ ok: true });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(await present(uploadsRoot())).toBe(false);
+    await mkdir(stale, { recursive: true });
+    await service.disable();
+    expect(await service.enable()).toEqual({ ok: true });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(await present(stale)).toBe(true);
+  });
+
+  it.each([false, true])(
+    'wipes an earlier process uploads root on a sign-out before the first start, reset=%s',
+    async (reset) => {
+      const start = jest.spyOn(service['uploads'], 'start');
+      const stale = join(uploadsRoot(), 'stale-device');
+      await mkdir(stale, { recursive: true });
+      await writeFile(join(stale, 'left.bin'), 'x');
+      if (reset)
+        await writeFile(join(dir, 'remote-access', 'devices.json'), '{');
+      expect(
+        await service.signOutAllDevices({ resetUnreadableStore: reset }),
+      ).toEqual({ ok: true });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(await present(uploadsRoot())).toBe(false);
+      // The sign-out started the store: the first enable does not wipe again.
+      expect(await service.enable()).toEqual({ ok: true });
+      expect(start).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps a sign-out pending while another caller initial uploads wipe is paused', async () => {
+    const uploads = service['uploads'];
+    const realStart = uploads.start.bind(uploads);
+    const entered = deferred(),
+      wipe = deferred(),
+      trusted = deferred();
+    const start = jest
+      .spyOn(uploads, 'start')
+      .mockImplementationOnce(async () => {
+        entered.release();
+        await wipe.ready;
+        return realStart();
+      });
+    const realBump = DeviceStore.prototype.bumpEpoch;
+    jest
+      .spyOn(DeviceStore.prototype, 'bumpEpoch')
+      .mockImplementationOnce(async function (this: DeviceStore, ...args) {
+        const result = await realBump.apply(this, args);
+        trusted.release();
+        return result;
+      });
+    const enabled = service.enable();
+    await entered.ready;
+    let settled = false;
+    const signout = service.signOutAllDevices().then((result) => {
+      settled = true;
+      return result;
+    });
+    await trusted.ready;
+    for (let i = 0; i < 10; i++)
+      await new Promise<void>((done) => setImmediate(done));
+    expect(settled).toBe(false);
+    wipe.release();
+    expect(await signout).toEqual({ ok: true });
+    await enabled;
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a sign-out whose uploads wipe fails, and retries the wipe on enable', async () => {
+    const start = jest
+      .spyOn(service['uploads'], 'start')
+      .mockRejectedValueOnce(Error('EACCES'));
+    expect(await service.signOutAllDevices()).toEqual({ ok: true });
+    expect(await service.enable()).toEqual({ ok: true });
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses to bind when the uploads root wipe fails, and retries it on the next enable', async () => {
+    const start = jest
+      .spyOn(service['uploads'], 'start')
+      .mockRejectedValueOnce(Error('EACCES'));
+    const listen = jest.spyOn(HttpHost.prototype, 'listen');
+    expect(await service.enable()).toEqual({
+      ok: false,
+      cause: { kind: 'uploads-unreadable', path: uploadsRoot() },
+    });
+    expect(listen).not.toHaveBeenCalled();
+    expect(service.getStatus().enabled).toBe(false);
+    expect(service.getStatus().urls.loopback).toBeNull();
+    expect(await service.enable()).toEqual({ ok: true });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(listen).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the upload sweep when the service shuts down', async () => {
+    await service.enable();
+    const stop = jest.spyOn(RemoteUploadStore.prototype, 'stop');
+    const clear = jest.spyOn(options.platform.clock, 'clearInterval');
+    await service.shutdown({ budgetMs: 1000 });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalled();
+  });
+
+  it('keeps the upload sweep across a host stop that is not a shutdown', async () => {
+    await service.enable();
+    const stop = jest.spyOn(RemoteUploadStore.prototype, 'stop');
+    await service.disable();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it.each(['manual', 'remote-access-off'] as const)(
+    'revokes every upload before the %s trust write and deletes its directory',
+    async (reason) => {
+      expect(await service.enable()).toEqual({ ok: true });
+      const upload = await reserveFile();
+      const revokeAll = jest.spyOn(RemoteUploadStore.prototype, 'revokeAll');
+      const bump = jest.spyOn(DeviceStore.prototype, 'bumpEpoch');
+      expect(
+        await (reason === 'manual'
+          ? service.signOutAllDevices()
+          : service.disable()),
+      ).toEqual({ ok: true });
+      expect(revokeAll).toHaveBeenCalledTimes(1);
+      expect(bump).toHaveBeenCalledWith(reason);
+      expect(revokeAll.mock.invocationCallOrder[0]).toBeLessThan(
+        bump.mock.invocationCallOrder[0],
+      );
+      expect(upload.store.publish(upload.uploadId, { size: 3 })).toEqual({
+        ok: false,
+        reason: 'revoked',
+      });
+      expect(await present(upload.dir)).toBe(false);
+    },
+  );
+
+  it('revokes every upload when an unreadable device store is reset', async () => {
+    await mkdir(join(dir, 'remote-access'), { recursive: true });
+    await writeFile(join(dir, 'remote-access', 'devices.json'), '{');
+    const revokeAll = jest.spyOn(RemoteUploadStore.prototype, 'revokeAll');
+    const reset = jest.spyOn(DeviceStore.prototype, 'resetUnreadable');
+    expect(
+      await service.signOutAllDevices({ resetUnreadableStore: true }),
+    ).toEqual({ ok: true });
+    expect(revokeAll).toHaveBeenCalledTimes(1);
+    expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes RT-06 to the service upload store instead of answering 503', async () => {
+    expect(await service.enable()).toEqual({ ok: true });
+    // No bearer: the store-backed endpoint refuses with 401; without a store it is 503.
+    expect(await postUpload()).toBe(401);
+  });
+
+  it('exposes only the message-bound claim surface through the barrel types', async () => {
+    const claims: RemoteUploadClaims = service.uploadClaims;
+    const refs: MessageRefs = { files: ['missing'], images: [] };
+    const result: ClaimResult = claims.claimMessage(
+      claims.deviceRef('phone'),
+      refs,
+    );
+    expect(result).toEqual({ ok: false, reason: 'missing' });
+    const store: BarrelUploadStore = service['uploads'];
+    expect(claims).toBe(store);
+    // @ts-expect-error reservation stays with the RT-06 endpoint.
+    expect(claims.reserve).toBeDefined();
+  });
 });

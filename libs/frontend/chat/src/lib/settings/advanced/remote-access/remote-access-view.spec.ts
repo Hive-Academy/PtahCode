@@ -7,6 +7,7 @@ import {
   showsDevicesRow,
   signOutReasonText,
   spellPairingCode,
+  storePathOf,
   validateTailnetOrigin,
 } from './remote-access-view';
 import { makeStatus, offStatus, suspendedStatus } from './testing/remote-access-status.fixture';
@@ -91,8 +92,23 @@ describe('remote-access-view', () => {
         }),
         'S15C',
       ],
+      [
+        'S15U uploads root could not be wiped',
+        offStatus({ storeError: { kind: 'uploads-unreadable', path: '/x/uploads' } }),
+        'S15U',
+      ],
     ])('%s', (_name, status, expected) => {
       expect(deriveDisplayState(status, null)).toBe(expected);
+    });
+
+    it('routes S15U from the startup cause too, distinct from S15S, and keeps the uploads path', () => {
+      const blocked = makeStatus({ state: 'blocked' });
+      expect(
+        deriveDisplayState(blocked, { kind: 'uploads-unreadable', path: '/x/uploads' }),
+      ).toBe('S15U');
+      const status = offStatus({ storeError: { kind: 'uploads-unreadable', path: '/x/uploads' } });
+      expect(deriveDisplayState(status, null)).not.toBe('S15S');
+      expect(storePathOf(status, null)).toBe('/x/uploads');
     });
 
     it('routes a blocked status by the startup cause when the reason field is absent', () => {

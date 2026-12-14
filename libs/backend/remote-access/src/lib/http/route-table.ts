@@ -1,7 +1,7 @@
 import type { AllowedAuthorities, AllowedAuthority } from './origin-policy';
 import { parseRequestTarget, type RequestTarget } from './request-target';
 import type { ResolvedFile, StaticResolver } from './static-files';
-export type RouteId = 'RT-01' | 'RT-02' | 'RT-03' | 'RT-04' | 'RT-05';
+export type RouteId = 'RT-01' | 'RT-02' | 'RT-03' | 'RT-04' | 'RT-05' | 'RT-06';
 export type HttpMethod = 'GET' | 'HEAD' | 'POST';
 export interface RouteRow {
   readonly id: RouteId;
@@ -40,6 +40,12 @@ export const ROUTES = {
     upgrade: true,
     origin: 'required-exact',
   },
+  uploadApi: {
+    id: 'RT-06',
+    methods: ['POST'],
+    upgrade: false,
+    origin: 'required-exact',
+  },
 } as const satisfies Record<string, RouteRow>;
 
 export type RouteTarget =
@@ -47,7 +53,7 @@ export type RouteTarget =
   | { kind: 'renderer-file'; file: ResolvedFile }
   | { kind: 'host-asset'; file: ResolvedFile }
   | { kind: 'pair-asset'; file: ResolvedFile }
-  | { kind: 'api'; name: 'pair' | 'session' | 'ws' };
+  | { kind: 'api'; name: 'pair' | 'session' | 'ws' | 'upload' };
 
 export type Classification =
   | {
@@ -77,6 +83,11 @@ function lookup(
         row: ROUTES.sessionApi,
         target: { kind: 'api', name: 'session' },
       };
+    case '/api/upload':
+      return {
+        row: ROUTES.uploadApi,
+        target: { kind: 'api', name: 'upload' },
+      };
     case '/ws':
       return { row: ROUTES.ws, target: { kind: 'api', name: 'ws' } };
     case '/pair':
@@ -105,23 +116,21 @@ function lookup(
     }
   }
 }
-const PROXY_HEADER_NAMES = [
-  'x-forwarded-for',
-  'x-forwarded-host',
-  'x-forwarded-proto',
-  'forwarded',
-];
 /**
  * True if any header marks the request as proxied or tailnet-identified (Tailscale
- * Serve). Used only to REFUSE the loopback authority class (P2-Q1, user decision
- * 2026-12-14); it never grants or selects an authority.
+ * Serve): any `X-Forwarded-*` header (prefix match, so unlisted names such as
+ * `X-Forwarded-Port` count), `Forwarded`, or any `Tailscale-User-*` header. Header
+ * names are compared case-insensitively. Used only to REFUSE the loopback authority
+ * class (P2-Q1, user decision 2026-12-14); it never grants or selects an authority.
  */
 function isProxied(headers: Record<string, unknown> | undefined): boolean {
   if (!headers) return false;
   return Object.keys(headers).some((name) => {
     const lower = name.toLowerCase();
     return (
-      PROXY_HEADER_NAMES.includes(lower) || lower.startsWith('tailscale-user-')
+      lower === 'forwarded' ||
+      lower.startsWith('x-forwarded-') ||
+      lower.startsWith('tailscale-user-')
     );
   });
 }

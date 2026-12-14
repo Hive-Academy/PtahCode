@@ -45,10 +45,27 @@ completion.
 | P1 transport + WS host + pairing | TASK_2026_2458_c54c | #1792 | merged |
 | P2 capability registry + fallbacks (ships as 3 PRs; see `TASK_2026_2466_f5f4/batches.md`) | TASK_2026_2466_f5f4 | - | in_progress |
 | &nbsp;&nbsp;PR A (Phase A, Batches 1-11) | | #1810 | merged |
-| &nbsp;&nbsp;PR B (Phase B, Batch 4 + Batches 12-16) | | - | in_progress |
-| &nbsp;&nbsp;PR C (Phase C, Batches 17-24, conditional 25) | | - | backlog |
+| &nbsp;&nbsp;PR B (Phase B, Batch 4 + Batches 12-16) | | #1812 | merged |
+| &nbsp;&nbsp;PR C (Phase C, Batches 17-24, conditional 25) | TASK_2026_2467_97e9 | - | in_progress |
 | P3 multi-client fan-out + resync | - | - | backlog |
 | P4 settings page + docs | - | - | backlog |
+
+PR #1814 (`fix/remote-access-pairing-exchange`, merged `852f8f50e6`) was a P1 pairing-exchange bug
+fix discovered while verifying Phase B, not one of the three P2 phase PRs above; it landed on the
+integration branch between PR B and PR C. It also implemented the user's P2-Q1 decision
+("Block proxied loopback"): a loopback-class request carrying a forwarded or identity header is
+now refused on every route. Phase C's branch starts from the integration branch at that commit.
+
+Phase C (Batches 17-24) is implemented, per-batch verified and pushed to
+`feat/remote-access-p2-phase-c` as of 2026-12-14 09:3x UTC (commits through `94780e56d8`): the
+upload store state machine, RT-06 route and endpoint, service lifecycle wiring, the broadcaster
+`onTurnState` hook, the gateway's attachment-ref rewrite and atomic claim, retention wiring, the
+bridge upload helper, and the renderer fallback plus queued-chip placeholder. The mandatory
+Electron visual check (attachment-tray placeholder, both themes) is running. Still open: the
+phase-level code-logic review (parent spawns the codex lane per their own instruction — naming
+the upload retention state machine, `claimMessage` atomicity, the quota race, Batch 22 event
+wiring, and `chat:queued-list` shape), opening PR C, and watching its CI. Batch 25 (phone-width
+fixes) is conditional and not yet evaluated.
 
 ### P1 progress (coordinator log)
 

@@ -14,6 +14,7 @@ import {
   redactCustomProviderEntries,
   redactGitRemotes,
   redactQueuedList,
+  redactQueuedMessageBody,
 } from './remote-redactions';
 
 export const REMOTE_PERMISSION_CEILING = 'auto-edit' as const satisfies PermissionLevel;
@@ -265,7 +266,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'agent:getLaneComposerOptions': SHARED,
   'agent:getLanePlanLimits': SHARED,
   'agent:getMessageReceipt': SHARED,
-  'agent:getQueuedMessageBody': SHARED,
+  'agent:getQueuedMessageBody': redacted(redactQueuedMessageBody),
   'agent:getRoutingEvidence': SHARED,
   'agent:listCliModels': SHARED,
   'agent:listDecisionModels': SHARED,

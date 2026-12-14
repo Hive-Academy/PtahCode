@@ -124,6 +124,25 @@ describe('RoutingAgentAdapter', () => {
     expect(legacyOff).toHaveBeenCalledTimes(1);
     expect(nativeOff).toHaveBeenCalledTimes(1);
   });
+  it('delegates the liveness probe and treats a missing probe as live', () => {
+    const legacy = adapter();
+    const native = adapter();
+    native.owns.mockReturnValue(true);
+    const router = new RoutingAgentAdapter(
+      { lookup: jest.fn() },
+      legacy,
+      native,
+      { servingProviderId: jest.fn() },
+      { nativeCodex: true },
+    );
+
+    // No probe on the owning adapter: unknown, never "gone".
+    expect(router.hasLiveClientMessage(id, 'cm-1')).toBe(true);
+
+    native.hasLiveClientMessage = jest.fn().mockReturnValue(false);
+    expect(router.hasLiveClientMessage(id, 'cm-1')).toBe(false);
+    expect(native.hasLiveClientMessage).toHaveBeenCalledWith(id, 'cm-1');
+  });
   it('reads a native live level by session id or by the caller tab id', () => {
     const legacy = adapter();
     const native = adapter();

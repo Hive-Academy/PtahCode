@@ -27,6 +27,8 @@ export {
 export {
   AgentRpcHandlers,
   AgentMessageRpcHandlers,
+  isValidSendMessageParams,
+  SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS,
   AgentOutcomeRpcHandlers,
   CapabilityMatrixRpcHandlers,
   RoutingEvidenceRpcHandlers,

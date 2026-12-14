@@ -84,6 +84,8 @@ export type StartupCause =
   | { kind: 'root' }
   | { kind: 'store-unreadable'; path: string }
   | { kind: 'settings-unreadable'; path: string }
+  /** The uploads root could not be wiped at startup; `path` is the uploads root, not a settings file. */
+  | { kind: 'uploads-unreadable'; path: string }
   | { kind: 'signout-not-saved'; path: string };
 
 export interface RemoteAccessStatusView {
@@ -125,7 +127,10 @@ export interface RemoteAccessStatusView {
   storeError:
     | {
         kind:
-          'devices-unreadable' | 'settings-unreadable' | 'signout-not-saved';
+          | 'devices-unreadable'
+          | 'settings-unreadable'
+          | 'uploads-unreadable'
+          | 'signout-not-saved';
         path: string;
       }
     | {

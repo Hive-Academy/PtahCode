@@ -472,10 +472,13 @@ const receipt = { ...targetAgent, messageId: id };
 const delivery = { deliveryId: 'lane-delivery:' + id };
 const port = (value: unknown) => ({ isRegistered: () => true, resolve: () => value });
 const respond = (value: unknown) => async () => value;
+// A held lane turn as the coordinator stores it: host file paths and image bytes.
+const queuedBody = { text: 'queued question', turn: { model: model.id,
+  files: [root + '/.ptah/notes.txt'], images: [{ mediaType: 'image/png', data: 'aW1hZ2U=' }] } };
 function messaging(h: SweepHarness) {
   h.bind(Reflect.construct(handlers.AgentMessageRpcHandlers, [h.rpc, {
     preview: respond({ delivery: 'queue' }), send: respond(receipt), getReceipt: respond(receipt),
-    listReceipts: respond([receipt]), getMessage: respond(message), retry: respond(receipt),
+    listReceipts: respond([receipt]), getMessage: respond(queuedBody), retry: respond(receipt),
     cancel: respond(receipt), turnOptions: respond({ models: [model], efforts: ['high'], commands: [] }),
   }, { list: () => [{ id: delivery.deliveryId }], toView: () => delivery,
     retry: respond(delivery), cancel: respond(delivery) }, {}]));
@@ -960,7 +963,8 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> = 
   'agent:retryMessage': drive(messaging, receipt, receipt),
   'agent:sendMessage': drive(messaging, receipt, { ...targetAgent, message: 'hello' }),
   'agent:getMessageReceipt': drive(messaging, receipt, receipt),
-  'agent:getQueuedMessageBody': drive(messaging, message, receipt),
+  'agent:getQueuedMessageBody': drive(messaging, { text: queuedBody.text, turn: { model: model.id,
+    files: ['(host file)'], images: [{ mediaType: 'image/png', data: '' }] } }, receipt),
   'agent:listMessageReceipts': drive(messaging, { receipts: [receipt] }),
   'agent:listParentDeliveries': drive(messaging, { deliveries: [delivery] }),
   'agent:cancelParentDelivery': drive(messaging, delivery, delivery),

@@ -83,6 +83,42 @@ interface HarnessOptions {
   sendMessageToSession?: jest.Mock;
   interruptSession?: jest.Mock;
   ptahCli?: boolean;
+  /** `SDK_SESSION_LIFECYCLE_MANAGER`: the liveness probe and pending holds. */
+  lifecycle?: FakeLifecycle;
+}
+
+/**
+ * The two `SessionLifecycleManager` members `chat:continue` uses for client
+ * message ids: `live` stands for the record's five slots, `pending` for the
+ * sixth (pending admission) state.
+ */
+interface FakeLifecycle {
+  readonly live: Set<string>;
+  readonly pending: Map<string, number>;
+  find(): undefined;
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean;
+  holdPendingAdmission(sessionId: SessionId, clientMessageId: string): void;
+  releasePendingAdmission(sessionId: SessionId, clientMessageId: string): void;
+}
+
+function fakeLifecycle(): FakeLifecycle {
+  const live = new Set<string>();
+  const pending = new Map<string, number>();
+  return {
+    live,
+    pending,
+    find: () => undefined,
+    hasLiveClientMessage: (_sessionId, id) =>
+      live.has(id) || (pending.get(id) ?? 0) > 0,
+    holdPendingAdmission: (_sessionId, id) => {
+      pending.set(id, (pending.get(id) ?? 0) + 1);
+    },
+    releasePendingAdmission: (_sessionId, id) => {
+      const count = (pending.get(id) ?? 0) - 1;
+      if (count > 0) pending.set(id, count);
+      else pending.delete(id);
+    },
+  };
 }
 
 function makeHarness(opts: HarnessOptions = {}) {
@@ -223,6 +259,9 @@ function makeHarness(opts: HarnessOptions = {}) {
     driverLock as never,
     undefined,
     followUpQueue,
+    undefined,
+    undefined,
+    opts.lifecycle as never,
   );
   const bind = jest.spyOn(followUpQueue, 'bind');
   const withdrawAll = jest.spyOn(followUpQueue, 'withdrawAllForStop');
@@ -280,7 +319,7 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       value: async () => ({ justResumed: true, promptDelivered: true }),
     });
     await h.service.continueSession(queued('next'));
-    await expect(h.service.continueSession(queued('next'))).resolves.toMatchObject({ success: true, queueState: 'admitted' });
+    await expect(h.service.continueSession(queued('next'))).resolves.toMatchObject({ success: true, queueState: 'admitted', deduplicated: true });
     expect(h.sendMessageToSession).not.toHaveBeenCalled();
     await expect(h.service.continueSession(queued('changed'))).resolves.toMatchObject({ success: false, errorCode: 'FOLLOW_UP_ID_CONFLICT' });
   });
@@ -492,6 +531,7 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       sessionId: SESSION_ID,
       errorCode: 'TURN_IN_FLIGHT',
       error: 'A turn is running. The message was not sent.',
+      attachmentsNeverAdmitted: true,
     });
     expect(h.sendMessageToSession.mock.calls[0][2]).toMatchObject({
       admission: 'require-idle',
@@ -643,5 +683,103 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
         h.service.noteTabClosed({ tabId: OTHER_TAB, sessionId: SESSION_ID }),
       ).resolves.toEqual({ success: true });
     });
+  });
+});
+
+describe('ChatSessionService — client message ids already live (P2-D63)', () => {
+  function plain(prompt: string, clientMessageId = ID_1): ChatContinueParams {
+    return { tabId: TAB_ID, sessionId: SESSION_ID, prompt, clientMessageId };
+  }
+
+  it('refuses a next-turn follow-up X while a plain continuation X is live (recheck A)', async () => {
+    const lifecycle = fakeLifecycle();
+    let resolvePlain: (() => void) | undefined;
+    const sendMessageToSession = jest.fn(
+      () => new Promise<void>((resolve) => { resolvePlain = resolve; }),
+    );
+    const h = makeHarness({ busy: true, registeredTab: TAB_ID, sendMessageToSession, lifecycle });
+    const first = h.service.continueSession(plain('first'));
+    for (let i = 0; i < 20 && !resolvePlain; i++) await Promise.resolve();
+    expect(resolvePlain).toBeDefined();
+
+    // The plain send registered no follow-up receipt: `queueIntent` alone
+    // must not let the repeat share X with it.
+    await expect(h.service.continueSession(queued('second'))).resolves.toMatchObject({
+      success: false,
+      errorCode: 'FOLLOW_UP_ID_CONFLICT',
+    });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+    expect(h.followUpQueue.receipt(SESSION_ID, TAB_ID, ID_1)).toBeUndefined();
+
+    // The plain send itself queued: refused still, now from its record slot.
+    lifecycle.live.add(ID_1);
+    resolvePlain?.();
+    await expect(first).resolves.toMatchObject({ success: true });
+    await expect(h.service.continueSession(queued('second'))).resolves.toMatchObject({
+      success: false,
+      errorCode: 'FOLLOW_UP_ID_CONFLICT',
+    });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a plain continuation X while a next-turn follow-up X is live', async () => {
+    const lifecycle = fakeLifecycle();
+    const h = makeHarness({ busy: true, registeredTab: TAB_ID, lifecycle });
+    await expect(h.service.continueSession(queued('held'))).resolves.toMatchObject({
+      success: true,
+      queueState: 'queued',
+    });
+    lifecycle.live.add(ID_1);
+    await expect(h.service.continueSession(plain('plain'))).resolves.toMatchObject({
+      success: false,
+      errorCode: 'FOLLOW_UP_ID_CONFLICT',
+    });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('still deduplicates a genuine next-turn repeat of a live follow-up', async () => {
+    const lifecycle = fakeLifecycle();
+    const h = makeHarness({ busy: true, registeredTab: TAB_ID, lifecycle });
+    await h.service.continueSession(queued('held'));
+    lifecycle.live.add(ID_1);
+    await expect(h.service.continueSession(queued('held'))).resolves.toMatchObject({
+      success: true,
+      queueState: 'queued',
+      deduplicated: true,
+    });
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an in-flight continuation live until its send resolves (recheck B)', async () => {
+    const lifecycle = fakeLifecycle();
+    let resolveSend: (() => void) | undefined;
+    const sendMessageToSession = jest.fn(
+      () => new Promise<void>((resolve) => { resolveSend = resolve; }),
+    );
+    const h = makeHarness({ busy: true, registeredTab: TAB_ID, sendMessageToSession, lifecycle });
+    const pending = h.service.continueSession(plain('next'));
+    // Live from the first synchronous step, before any await of admission.
+    expect(lifecycle.hasLiveClientMessage(SESSION_ID, ID_1)).toBe(true);
+    for (let i = 0; i < 20 && !resolveSend; i++) await Promise.resolve();
+    // A concurrent failure of another turn probes here: still live.
+    expect(lifecycle.hasLiveClientMessage(SESSION_ID, ID_1)).toBe(true);
+    resolveSend?.();
+    await expect(pending).resolves.toMatchObject({ success: true });
+    expect(lifecycle.pending.size).toBe(0);
+  });
+
+  it('clears the pending hold at once when the send fails', async () => {
+    const lifecycle = fakeLifecycle();
+    const h = makeHarness({
+      busy: true,
+      registeredTab: TAB_ID,
+      lifecycle,
+      sendMessageToSession: jest.fn().mockRejectedValue(new Error('send failed')),
+    });
+    await expect(h.service.continueSession(plain('next'))).resolves.toMatchObject({
+      success: false,
+    });
+    expect(lifecycle.pending.size).toBe(0);
+    expect(lifecycle.hasLiveClientMessage(SESSION_ID, ID_1)).toBe(false);
   });
 });

@@ -495,6 +495,7 @@ describe.each([
       'sessionRole',
       'ptahUiFence',
       'accountSelection',
+      'clientMessageId',
     ],
   ],
   [

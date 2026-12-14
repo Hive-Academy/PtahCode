@@ -53,8 +53,10 @@ import { freezeTime } from '@ptah-extension/shared/testing';
 
 import {
   ChatStreamBroadcaster,
+  type TurnStateObservation,
   type WebviewManager,
 } from './chat-stream-broadcaster.service';
+import { ChatStreamDeliveryCoordinator } from './chat-stream-delivery-coordinator.service';
 import {
   STREAM_BATCH_MAX_EVENTS,
   STREAM_BATCH_MAX_IN_FLIGHT,
@@ -220,6 +222,29 @@ describe('ChatStreamBroadcaster.isStreaming', () => {
       SESSION_ID,
       START_FOLDER,
       'Review the billing flow',
+    );
+  });
+
+  it('records the resolved SDK session even when the child metadata write fails (recheck C)', async () => {
+    const h = makeHarness();
+    h.ptahCli.hasSession.mockReturnValue(true);
+    h.ptahCli.getAgentId.mockReturnValue('configured-agent-id');
+    h.ptahCli.getSessionName.mockReturnValue('Review the billing flow');
+    h.sessionMetadataStore.createChild.mockRejectedValueOnce(
+      new Error('disk full'),
+    );
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(h.sessionMetadataStore.createChild).toHaveBeenCalled();
+    expect(h.ptahCli.setSdkSessionId).toHaveBeenCalledWith(TAB_ID, SESSION_ID);
+    expect(h.ptahCli.setSdkSessionId).toHaveBeenCalledWith(
+      'configured-agent-id',
+      SESSION_ID,
     );
   });
 
@@ -1627,5 +1652,216 @@ describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
 
     expect(h.broadcaster.getStreamEnd(SESSION_ID)).toBeUndefined();
     expect(h.broadcaster.getStreamEnd(SESSION_B)?.stopped).toBe(false);
+  });
+});
+
+describe('ChatStreamBroadcaster.onTurnState (P2-D28)', () => {
+  /** The same harness, but routed through a real delivery coordinator. */
+  function makeCoordinatedHarness(): {
+    h: Harness;
+    coordinator: ChatStreamDeliveryCoordinator;
+  } {
+    const base = makeHarness();
+    const coordinator = new ChatStreamDeliveryCoordinator(
+      base.logger as unknown as Logger,
+      base.webviewManager,
+    );
+    const broadcaster = new ChatStreamBroadcaster(
+      base.logger as unknown as Logger,
+      base.webviewManager,
+      base.sdkAdapter as unknown as IAgentAdapter,
+      { update: jest.fn() } as unknown as SubagentRegistryService,
+      base.sentryService,
+      base.sessionMetadataStore as unknown as SessionMetadataStore,
+      base.ptahCli as unknown as ChatPtahCliService,
+      base.turnState,
+      coordinator,
+      null,
+    );
+    return { h: { ...base, broadcaster }, coordinator };
+  }
+
+  function generating(h: Harness): TurnStateEvent {
+    const state = h.turnState.markGenerating(SESSION_ID);
+    if (!state) throw new Error('expected a generating transition');
+    return toTurnStateEvent(SESSION_ID, state);
+  }
+
+  it('sees non-terminal, retirement-only and terminal turn states of a hidden tab', async () => {
+    const { h, coordinator } = makeCoordinatedHarness();
+    await coordinator.updateViewport({
+      protocolVersion: 2,
+      visibleTabIds: ['tab-visible'],
+    });
+    const seen: TurnStateObservation[] = [];
+    h.broadcaster.onTurnState((observation) => seen.push(observation));
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      const started = generating(h);
+      yield started;
+      yield {
+        ...started,
+        retirementOnly: true,
+        consumedClientMessageId: 'client-queued',
+      };
+      // A complete delta: the coordinator measures hidden-tail bytes.
+      yield {
+        id: 'delta-1',
+        eventType: 'text_delta',
+        sessionId: SESSION_ID,
+        messageId: 'msg-1',
+        timestamp: 1,
+        delta: 'hello',
+        blockIndex: 0,
+      };
+      yield {
+        ...toTurnStateEvent(SESSION_ID, h.turnState.settleTurn(SESSION_ID)),
+        consumedClientMessageId: 'client-1',
+      };
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(seen).toEqual([
+      {
+        tabId: TAB_ID,
+        sessionId: SESSION_ID,
+        event: expect.objectContaining({ phase: 'generating' }),
+      },
+      {
+        tabId: TAB_ID,
+        sessionId: SESSION_ID,
+        event: expect.objectContaining({
+          retirementOnly: true,
+          consumedClientMessageId: 'client-queued',
+        }),
+      },
+      {
+        tabId: TAB_ID,
+        sessionId: SESSION_ID,
+        event: expect.objectContaining({
+          phase: 'idle',
+          consumedClientMessageId: 'client-1',
+        }),
+      },
+    ]);
+    // Downstream, visibility routing dropped the first two for the hidden
+    // tab and forwarded only the terminal phase as a status-only chunk.
+    expect(turnStateChunks(h)).toEqual([
+      expect.objectContaining({
+        phase: 'idle',
+        consumedClientMessageId: 'client-1',
+      }),
+    ]);
+    expect(broadcastsFor(h, 'chat:chunk')).toEqual([
+      expect.objectContaining({ tabId: TAB_ID, statusOnly: true }),
+    ]);
+  });
+
+  it('sees the synthetic idle a stream that ends mid-turn forces', async () => {
+    const h = makeHarness();
+    h.turnState.markGenerating(SESSION_ID);
+    const listener = jest.fn();
+    h.broadcaster.onTurnState(listener);
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('text_delta');
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith({
+      tabId: TAB_ID,
+      sessionId: SESSION_ID,
+      event: expect.objectContaining({
+        eventType: 'turn_state',
+        phase: 'idle',
+      }),
+    });
+  });
+
+  it('logs a throwing listener and keeps the stream and other listeners running', async () => {
+    const h = makeHarness();
+    const failure = new Error('listener exploded');
+    h.broadcaster.onTurnState(() => {
+      throw failure;
+    });
+    const healthy = jest.fn();
+    h.broadcaster.onTurnState(healthy);
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield generating(h);
+      yield makeEvent('text_delta');
+      yield toTurnStateEvent(SESSION_ID, h.turnState.settleTurn(SESSION_ID));
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(h.logger.error).toHaveBeenCalledTimes(2);
+    expect(h.logger.error).toHaveBeenCalledWith(
+      '[RPC] Turn state listener failed',
+      failure,
+    );
+    expect(healthy).toHaveBeenCalledTimes(2);
+    expect(turnStateChunks(h).map((e) => e.phase)).toEqual([
+      'generating',
+      'idle',
+    ]);
+    expect(broadcastsFor(h, 'chat:chunk')).toHaveLength(3);
+    expect(broadcastsFor(h, 'chat:complete')).toHaveLength(1);
+    expect(broadcastsFor(h, 'chat:error')).toHaveLength(0);
+  });
+
+  it('wraps a non-Error throw before logging it', async () => {
+    const h = makeHarness();
+    h.broadcaster.onTurnState(() => {
+      throw 'plain string';
+    });
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield generating(h);
+      yield toTurnStateEvent(SESSION_ID, h.turnState.settleTurn(SESSION_ID));
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(h.logger.error).toHaveBeenCalledWith(
+      '[RPC] Turn state listener failed',
+      expect.objectContaining({ message: 'plain string' }),
+    );
+  });
+
+  it('removes only the disposed registration, idempotently, and ignores other events', async () => {
+    const h = makeHarness();
+    const listener = jest.fn();
+    const disposeFirst = h.broadcaster.onTurnState(listener);
+    const disposeSecond = h.broadcaster.onTurnState(listener);
+    disposeFirst();
+    disposeFirst();
+
+    async function* firstTurn(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      yield generating(h);
+      yield makeEvent('text_delta');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, firstTurn(), TAB_ID);
+
+    // One from the yielded generating state, one from the forced idle at the
+    // end; the disposed registration contributed nothing.
+    expect(listener.mock.calls.map(([o]) => o.event.phase)).toEqual([
+      'generating',
+      'idle',
+    ]);
+
+    disposeSecond();
+    listener.mockClear();
+    async function* secondTurn(): AsyncGenerator<FlatStreamEventUnion> {
+      yield generating(h);
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, secondTurn(), TAB_ID);
+
+    expect(listener).not.toHaveBeenCalled();
+    expect(turnStateChunks(h).length).toBeGreaterThan(0);
   });
 });

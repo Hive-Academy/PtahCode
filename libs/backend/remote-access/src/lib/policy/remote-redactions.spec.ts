@@ -5,9 +5,10 @@ import 'reflect-metadata';
 jest.mock('vscode', () => jest.requireActual('../../../../../../__mocks__/vscode'));
 jest.mock('../../../../workspace-intelligence/src/ast/wasm-bundle-dir', () => ({}));
 
-import { ChatRpcHandlers } from '@ptah-extension/rpc-handlers';
+import { AgentMessageRpcHandlers, ChatRpcHandlers } from '@ptah-extension/rpc-handlers';
 import {
   CustomProviderEntrySchema,
+  type AgentGetQueuedMessageBodyResult,
   type AuthGetApiKeyStatusResult,
   type AuthGetAuthStatusResponse,
   type ChatQueuedListResult,
@@ -21,6 +22,7 @@ import {
   redactCustomProviderEntries,
   redactGitRemotes,
   redactQueuedList,
+  redactQueuedMessageBody,
   SCP_REMOTE_PATTERN,
 } from './remote-redactions';
 
@@ -395,5 +397,92 @@ describe('chat:queued-list', () => {
     ['a malformed image', { items: [{ ...items[0], images: [{ mediaType: 'image/png' }] }] }],
   ])('rejects %s', (_, data) => {
     expect(() => redactQueuedList(data)).toThrow();
+  });
+});
+
+describe('agent:getQueuedMessageBody', () => {
+  const agentId = '22222222-3333-4444-8555-666666666666';
+  const messageId = '33333333-4444-4555-8666-777777777777';
+  const uuid = '550e8400-e29b-41d4-a716-446655440000';
+  const hostFile = '/home/dev/.ptah/private-notes.txt';
+  const uploadFile = '/home/dev/.config/ptah/remote-access/uploads/device-ab12/' + uuid + '.png';
+  const body = {
+    text: 'retry this',
+    turn: {
+      model: 'gpt-5',
+      reasoningEffort: 'high',
+      files: [hostFile, uploadFile],
+      images: [{ mediaType: 'image/png', data: 'aW1hZ2U=' }],
+    },
+  } satisfies AgentGetQueuedMessageBodyResult;
+
+  type Dependencies = ConstructorParameters<typeof AgentMessageRpcHandlers>;
+  async function callHandler(stored: AgentGetQueuedMessageBodyResult) {
+    const registerMethod = jest.fn();
+    const getMessage = jest.fn(async () => stored);
+    new AgentMessageRpcHandlers(
+      { registerMethod } as unknown as Dependencies[0],
+      { getMessage } as unknown as Dependencies[1],
+      {} as Dependencies[2],
+      {} as Dependencies[3],
+    ).register();
+    const registration = registerMethod.mock.calls.find(([method]) => method === 'agent:getQueuedMessageBody');
+    if (!registration) throw new Error('agent:getQueuedMessageBody was not registered');
+    const invoke: (params: unknown) => Promise<unknown> = registration[1];
+    const raw = await invoke({ agentId, messageId });
+    expect(getMessage).toHaveBeenCalledWith(agentId, messageId, expect.anything());
+    return raw;
+  }
+
+  it('replaces turn files with opaque refs and blanks held image bytes', async () => {
+    const raw = await callHandler(body);
+    expect(raw).toStrictEqual(body);
+    const redacted = redactQueuedMessageBody(raw);
+    expect(redacted).toStrictEqual({
+      text: 'retry this',
+      turn: {
+        model: 'gpt-5',
+        reasoningEffort: 'high',
+        files: ['(host file)', 'ptah-upload:' + uuid],
+        images: [{ mediaType: 'image/png', data: '' }],
+      },
+    });
+    const wire = JSON.stringify(redacted);
+    for (const leak of ['/home', 'host-user', '.ptah', 'private-notes', 'remote-access',
+      'uploads', 'device-ab12', uuid + '.png', 'aW1hZ2U=']) {
+      expect(wire).not.toContain(leak);
+    }
+  });
+
+  it('projects file refs exactly as chat:queued-list does', () => {
+    const files = [hostFile, uploadFile, 'C:\\uploads\\ab1234\\' + uuid];
+    const list = redactQueuedList({ items: [{ clientMessageId: messageId, content: 'x', files }] });
+    const single = redactQueuedMessageBody({ text: 'x', turn: { files } });
+    expect(single).toStrictEqual({
+      text: 'x',
+      turn: { files: (list as { items: [{ files: string[] }] }).items[0].files },
+    });
+  });
+
+  it('passes a text-only body and a settings-only turn through unchanged', async () => {
+    expect(redactQueuedMessageBody(await callHandler({ text: 'plain' }))).toStrictEqual({ text: 'plain' });
+    expect(redactQueuedMessageBody({ text: 't', turn: { model: 'm' } }))
+      .toStrictEqual({ text: 't', turn: { model: 'm' } });
+  });
+
+  it('drops extra fields at both levels', () => {
+    expect(redactQueuedMessageBody({
+      text: 't', hostPath: hostFile, turn: { files: [hostFile], cwd: hostFile },
+    })).toStrictEqual({ text: 't', turn: { files: ['(host file)'] } });
+  });
+
+  it.each([
+    ['a bare array as data', []],
+    ['data missing text', { turn: {} }],
+    ['a non-string file', { text: 't', turn: { files: [1] } }],
+    ['a malformed image', { text: 't', turn: { images: [{ mediaType: 'image/png' }] } }],
+    ['a non-object turn', { text: 't', turn: hostFile }],
+  ])('rejects %s', (_, data) => {
+    expect(() => redactQueuedMessageBody(data)).toThrow();
   });
 });

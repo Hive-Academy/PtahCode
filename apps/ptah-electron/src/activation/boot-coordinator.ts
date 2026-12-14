@@ -121,6 +121,8 @@ export interface BootRefs extends ThothRuntimeRefs {
   updateManager: UpdateManager | null;
   remoteMachines: { dispose: () => void } | null;
   remoteAccess: RemoteAccessShutdown | null;
+  /** Forwards turn/queue/failure signals to the upload store (Batch 22). Disposed before `remoteAccess`. */
+  remoteUploadRetention: { dispose: () => void } | null;
   /** Detached review queue worker and its drain interval. */
   reviewWorker: {
     dispose: () => void;
@@ -270,6 +272,7 @@ export function createEmptyBootRefs(): BootRefs {
     updateManager: null,
     remoteMachines: null,
     remoteAccess: null,
+    remoteUploadRetention: null,
     reviewWorker: null,
     taskEndHook: null,
     cliRegistry: null,

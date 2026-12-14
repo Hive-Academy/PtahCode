@@ -9,6 +9,10 @@ import { TextEncoder } from 'node:util';
 
 const ASSETS = join(__dirname, '..', '..', 'assets', 'remote-access');
 const bridgeJs = readFileSync(join(ASSETS, 'bridge.js'), 'utf8');
+const UPLOAD_STORE_TS = join(
+  __dirname, '..', '..', '..', '..', '..',
+  'libs', 'backend', 'remote-access', 'src', 'lib', 'store', 'remote-upload-store.ts',
+);
 
 const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
 const STATE_KEY = 'ptah.remote.webviewState.v1';
@@ -178,6 +182,7 @@ afterEach(() => {
   delete w['vscode'];
   delete w['ptahConfig'];
   delete w['ptahClipboard'];
+  delete w['ptahUpload'];
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
@@ -756,5 +761,186 @@ describe('overlay accessibility (design 6.1)', () => {
     load();
     lastSocket().serverClose(4429, 'too-many');
     expect(document.activeElement).toBe(visibleAction());
+  });
+});
+
+describe('upload helper (RT-06, PLAN 11)', () => {
+  interface UploadApi {
+    upload(file: unknown, kind: unknown, signal?: AbortSignal): Promise<unknown>;
+  }
+  interface SentRequest {
+    method: string;
+    headers: Record<string, string>;
+    body: unknown;
+    credentials: string;
+    signal?: AbortSignal;
+  }
+  const RESULT = { uploadId: 'u-1', kind: 'image', size: 4, mediaType: 'image/png' };
+
+  const api = (): UploadApi =>
+    (window as unknown as { ptahUpload: UploadApi }).ptahUpload;
+  const pngFile = (name = 'photo.png'): File =>
+    new File([new Uint8Array([137, 80, 78, 71])], name, { type: 'image/png' });
+  const sent = (env: Env): [string, SentRequest] =>
+    env.fetch.mock.calls[0] as [string, SentRequest];
+  const reply = (status: number, body?: unknown): Promise<Response> =>
+    Promise.resolve({
+      status,
+      ok: status >= 200 && status < 300,
+      json: () => Promise.resolve(body),
+    } as unknown as Response);
+
+  it('posts the raw file with the bearer token, kind and extension, and returns the reply', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    const file = pngFile();
+    await expect(api().upload(file, 'image')).resolves.toEqual(RESULT);
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+    const [url, request] = sent(env);
+    expect(url).toBe('/api/upload');
+    expect(request.method).toBe('POST');
+    expect(request.credentials).toBe('omit');
+    expect(request.body).toBe(file);
+    expect(request.headers).toEqual({
+      Authorization: 'Bearer ' + TOKEN,
+      'X-Ptah-Upload-Kind': 'image',
+      'X-Ptah-Upload-Ext': 'png',
+    });
+  });
+
+  it('returns a file reply without mediaType and drops unknown reply fields', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(
+      reply(200, { uploadId: 'u-2', kind: 'file', size: 10, extra: TOKEN }),
+    );
+    const result = await api().upload(pngFile('notes.txt'), 'file');
+    expect(result).toStrictEqual({ uploadId: 'u-2', kind: 'file', size: 10 });
+    expect(sent(env)[1].headers['X-Ptah-Upload-Ext']).toBe('txt');
+  });
+
+  it('lowercases an uppercase extension', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    await api().upload(pngFile('IMG_0001.JPG'), 'image');
+    expect(sent(env)[1].headers['X-Ptah-Upload-Ext']).toBe('jpg');
+  });
+
+  it.each<[string, unknown]>([
+    ['no name', undefined],
+    ['no dot', 'noext'],
+    ['hidden file name', '.bashrc'],
+    ['trailing dot', 'report.'],
+    ['unsafe characters', 'archive.tar-gz'],
+    ['non-ascii', 'photo.pñg'],
+    ['over 10 characters', 'data.abcdefghijk'],
+  ])('omits X-Ptah-Upload-Ext for %s', async (_, name) => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    const blob = new Blob([new Uint8Array([1])], { type: 'image/png' });
+    const file = name === undefined ? blob : pngFile(name as string);
+    await api().upload(file, 'image');
+    const headers = sent(env)[1].headers;
+    expect(Object.keys(headers)).not.toContain('X-Ptah-Upload-Ext');
+    expect(headers['X-Ptah-Upload-Kind']).toBe('image');
+  });
+
+  it('rejects without a request when no token is stored', async () => {
+    const env = load({ token: null });
+    await expect(api().upload(pngFile(), 'image')).rejects.toThrow('not paired');
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects without a request for an unknown kind or a missing file', async () => {
+    const env = load();
+    await expect(api().upload(pngFile(), 'yolo')).rejects.toThrow(Error);
+    await expect(api().upload(null, 'file')).rejects.toThrow(Error);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 413, 415, 429, 500])(
+    'rejects on HTTP %i with the status and never the token or reply body',
+    async (status) => {
+      const env = load();
+      env.fetch.mockReturnValue(reply(status, { reason: 'secret-detail ' + TOKEN }));
+      const error = await api().upload(pngFile(), 'image').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      expect(message).toBe(`Upload failed (HTTP ${status})`);
+      expect(message).not.toContain(TOKEN);
+      expect(message).not.toContain('secret-detail');
+      expect(env.fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('passes the abort signal to the fetch and rejects once it aborts', async () => {
+    const env = load();
+    env.fetch.mockImplementation(
+      (_url: string, init: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('The operation was aborted.', 'AbortError')),
+          );
+        }),
+    );
+    const controller = new AbortController();
+    const pending = api().upload(pngFile(), 'image', controller.signal);
+    expect(sent(env)[1].signal).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow(/^Upload failed: network error$/);
+  });
+
+  it('sends no signal when none is given', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    await api().upload(pngFile(), 'image');
+    expect(sent(env)[1].signal).toBeUndefined();
+  });
+
+  it('rejects on a network failure with a fixed message', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(Promise.reject(new TypeError('Failed ' + TOKEN)));
+    await expect(api().upload(pngFile(), 'image')).rejects.toThrow(
+      /^Upload failed: network error$/,
+    );
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, unknown]>([
+    ['a non-object', 'ok'],
+    ['a missing uploadId', { kind: 'image', size: 1 }],
+    ['another kind', { uploadId: 'u', kind: 'file', size: 1 }],
+    ['a negative size', { uploadId: 'u', kind: 'image', size: -1 }],
+    ['a non-string mediaType', { uploadId: 'u', kind: 'image', size: 1, mediaType: 1 }],
+  ])('rejects a 200 reply with %s', async (_, body) => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, body));
+    await expect(api().upload(pngFile(), 'image')).rejects.toThrow(
+      /^Upload failed: invalid reply$/,
+    );
+  });
+
+  it('exposes only a frozen upload function and never the token', () => {
+    load();
+    const w = window as unknown as Record<string, unknown>;
+    const exposed = w['ptahUpload'];
+    expect(Object.isFrozen(exposed)).toBe(true);
+    expect(Object.keys(exposed as object)).toEqual(['upload']);
+    expect(typeof api().upload).toBe('function');
+    for (const key of ['ptahUpload', 'vscode', 'ptahClipboard']) {
+      const value = w[key] as Record<string, unknown>;
+      for (const prop of Object.keys(value)) {
+        expect(typeof value[prop]).toBe('function');
+      }
+    }
+    expect(JSON.stringify(exposed)).not.toContain(TOKEN);
+  });
+
+  it('repeats UPLOAD_EXTENSION_PATTERN of remote-upload-store.ts', () => {
+    const literal = (source: string): string => {
+      const match = /const UPLOAD_EXTENSION_PATTERN = (\/.*\/[a-z]*);\n/.exec(source);
+      if (!match) throw new Error('UPLOAD_EXTENSION_PATTERN not found');
+      return match[1];
+    };
+    expect(literal(bridgeJs)).toBe(literal(readFileSync(UPLOAD_STORE_TS, 'utf8')));
   });
 });

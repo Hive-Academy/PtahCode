@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { isGeminiConnectionId } from '@ptah-extension/shared';
 import type {
   AgentProcessInfo,
@@ -71,6 +72,7 @@ export class AgentLaneResumeService {
     private readonly ptahCli: Pick<PtahCliLaneResumer, 'resume' | 'resumePtahCli'>,
     private readonly parentLevel?: ParentLaneLevel,
     private readonly lastModel?: LaneResumeModelLookup,
+    private readonly fileExists: (path: string) => boolean = existsSync,
   ) {
     this.system = new SystemCliLaneResumer(manager, parentLevel);
   }
@@ -80,7 +82,10 @@ export class AgentLaneResumeService {
    * blocked `/command` is refused with `blocked-command` before any spawn.
    * `info.model` / `info.reasoningEffort`, `files` and `images` reach the
    * resumed spawn. A Ptah CLI resume has no image channel, so it refuses
-   * images before any spawn.
+   * images before any spawn. A `files` entry the host can no longer read
+   * (for example a remote upload a restart wiped) refuses with
+   * `attachment-unavailable` before any spawn, the same way: a cold resume
+   * must not silently start without the attachment it was asked to carry.
    */
   async resume(
     info: AgentProcessInfo,
@@ -91,6 +96,14 @@ export class AgentLaneResumeService {
   ): Promise<LaneResumeResult> {
     const blocked = guard ? blockedLaneCommand(guard.rawBody, guard.blocked) : undefined;
     if (blocked) throw new LaneResumeError('blocked-command', blockedLaneCommandReason(blocked));
+    const missing = files?.filter((path) => !this.fileExists(path)) ?? [];
+    if (missing.length > 0)
+      throw new LaneResumeError(
+        'attachment-unavailable',
+        missing.length === 1
+          ? 'An attached file is no longer available on this device. Attach it again and resend.'
+          : `${missing.length} attached files are no longer available on this device. Attach them again and resend.`,
+      );
     const hasImages = (images?.length ?? 0) > 0;
     if (hasImages && info.cli === 'ptah-cli')
       throw new LaneResumeError('turn-input-refused', LANE_IMAGES_NEED_RUNNING_TEXT);

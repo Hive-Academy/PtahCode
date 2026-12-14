@@ -1187,6 +1187,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       tabId: string;
       name?: string;
       prompt?: string;
+      /** See `AgentSessionStartConfig.clientMessageId`. */
+      clientMessageId?: string;
       files?: string[];
       images?: { data: string; mediaType: string }[];
       mcpServerRunning?: boolean;
@@ -1285,6 +1287,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
             files: config.files,
             images: config.images as
               { data: string; mediaType: string }[] | undefined,
+            ...(config.clientMessageId
+              ? { clientMessageId: config.clientMessageId }
+              : {}),
           }
         : undefined,
       continuationRedelivery: config.continuationRedelivery === true,
@@ -2258,6 +2263,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   listQueuedFollowUps(sessionId: SessionId): readonly QueuedFollowUpSnapshot[] {
     return this.sessionLifecycle.listQueuedFollowUps(sessionId);
+  }
+
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean {
+    return this.sessionLifecycle.hasLiveClientMessage(
+      sessionId,
+      clientMessageId,
+    );
   }
 
   steerQueuedFollowUp(
