@@ -7,8 +7,9 @@ Status: in progress. The dev instance runs. Steps 1, 2, 3, 4, 7 and 8 are comple
 connections that hold a credential. Steps 5 and 6 and three credentials wait for the user.
 
 Summary: no credential leaked into any log or settings file (0 matches in three scans), every
-credential survived a restart, and both tested connections answered a turn. One serious defect
-found (F1), one minor test-surface gap (F2), and three decisions returned to the user.
+credential survived a restart, and both tested connections answered a turn. Two serious defects
+(F1, F7), one moderate visual defect (F8), one minor test-surface gap (F2), and three decisions
+returned to the user.
 
 ## 1. Setup result
 
@@ -298,6 +299,78 @@ product:
 3. Codex activation guard: the confirmation names every consequence before the change (see F3).
 
 The only refusal text that misleads is the one in F1, because the action it names cannot help.
+
+### F7 — A provider mismatch is reported as an authentication failure (Serious)
+
+**Symptom.** After the main agent changed to Codex (subscription), a message in the old Claude
+session raised the banner `Authentication required for Claude (subscription)` with an
+`Open Settings` button. The body text is the provider-mismatch message. Nothing is wrong with the
+Claude authentication: the same credential answered a turn minutes before.
+
+**Root cause.** The backend throws an **`AuthRequiredError`** for a condition that is not an
+authentication failure:
+
+- `libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.ts:964-975`
+  (`rejectStoredProviderMismatch`) throws `AuthRequiredError` with
+  `recoveryHint: 'Select <providerId> for this workspace in Settings and retry.'`
+- The renderer keys only on the code: `MessageSenderService.handleAuthRequired`
+  (`libs/frontend/chat/src/lib/services/message-sender.service.ts:301-325`) raises the auth banner
+  for any `errorCode === 'AUTH_REQUIRED'`.
+- The banner hard-codes the wording:
+  `libs/frontend/chat/src/lib/components/molecules/notifications/auth-required-banner.component.ts:44`
+  (`aria-label="Authentication required"`) and `:53`
+  (`Authentication required @if (connectionName(); as name) { for {{ name }} }`).
+
+So the banner cannot express a non-authentication reason, and the title names the session's
+provider, while the condition belongs to the workspace's active provider.
+
+**Second defect in the same message.** The text shows raw provider ids, `(claude-cli)` and
+`(openai-codex)`, in a product that otherwise shows `Claude (subscription)` and
+`Codex (subscription)` through `connectionDisplayName()`. The `recoveryHint` repeats the raw id.
+
+**Proposed fix.** Give the mismatch its own error code (for example `PROVIDER_MISMATCH`) and its
+own banner wording, such as "This session runs on Claude (subscription); this workspace now uses
+Codex (subscription)", with the action "Restore the session's provider" or "Start a new session".
+Map both ids through `connectionDisplayName()` before they reach the text.
+
+**User impact.** The message sends the user to re-authenticate a credential that is valid. It
+hides the real cause, which is a one-click configuration choice.
+
+### F8 — Plan-limit cards in the inspector rail: unequal heights and dead space (Moderate)
+
+**Symptom.** In the chat inspector the three plan-limit cards (Codex, Grok, Ollama Cloud) have
+different heights. The sparse cards carry a visible empty band and a footer divider with almost
+nothing in it. The dense card repeats the same fact several times.
+
+**Root cause.** The card is designed for the Analytics **grid**, not for a vertical rail:
+
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-card.component.ts:70-112` sets fixed zone
+  heights with this comment: "Fixed zone heights keep sibling cards of one Analytics grid row on
+  the same baseline down to their first bar (§5.3)". The card itself stretches with
+  `class="plan-limit-card flex h-full min-w-0 flex-col"` (`:129`).
+- In the inspector the cards are stacked one under another
+  (`provider-lane-limit-tile.component.ts:26`, `density="dense"`), so `h-full` has no row to fill
+  and nothing equalizes the heights. What remains is the padding: the dense header and footer
+  still reserve `1.25rem` each, and the footer still draws its top border and its
+  `padding-top` even when it holds a single information icon.
+- A provider with no data (Ollama Cloud, "No windows reported") therefore renders a full frame,
+  an empty body zone and a near-empty footer.
+
+**Text density.** The Codex card states the same number three times: the headline
+`70% used · Weekly`, the meter row `Weekly … 70% … 4d`, and the detail sentence
+`Weekly: 70% used, 30% left. Resets in 4d 14h …`, plus the chips `Official` and
+`Updated just now`.
+
+**Proposed fix (needs a design decision).**
+
+1. Give the rail its own empty state: for a provider with no window, render one line
+   ("Grok does not report plan limits.") with no body zone and no footer divider.
+2. Drop the fixed zone min-heights when the card is not inside a grid row, or make the rail a
+   grid with equal rows if a shared baseline is wanted there as well.
+3. Remove one of the three repetitions of the percentage in the dense form.
+
+This is a visual defect, not a functional one. It changes no behavior, so it is reported and not
+fixed in this task.
 
 ### F4 — Observation: the API key usage card lists only Codex (to confirm)
 
