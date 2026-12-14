@@ -9,9 +9,15 @@
  */
 
 /** Account providers this vocabulary can name. Not a system-lane tuple. */
-export const PROVIDER_ACCOUNT_PROVIDERS = ['claude', 'codex'] as const;
+export const PROVIDER_ACCOUNT_PROVIDERS = ['claude', 'openai-codex', 'codex-api'] as const;
 
 export type ProviderAccountProvider = (typeof PROVIDER_ACCOUNT_PROVIDERS)[number];
+
+export type CodexAccountProvider = Extract<ProviderAccountProvider, 'openai-codex' | 'codex-api'>;
+
+export type CodexCredentialKind = 'chatgpt' | 'apiKey';
+
+export const CODEX_AMBIENT_DEFAULT_LABEL = 'Default Codex account';
 
 /** Independent future-start targets. Default is an action, not a scope. */
 export const PROVIDER_ACCOUNT_SCOPES = ['main', 'lane'] as const;
@@ -51,6 +57,11 @@ export const PROVIDER_ACCOUNT_RESULT_CODES = [
   'timeout',
   'release-held',
   'invalid-bound',
+  'selection-required',
+  'home-mismatch',
+  'named-unavailable',
+  'preview-stale',
+  'stale-revision',
 ] as const;
 
 export type ProviderAccountResultCode =
@@ -290,6 +301,14 @@ export interface ProviderAmbientClaudeStatus {
   readonly state: ProviderAmbientClaudeState;
   readonly checkedAt: string | null;
   readonly reason?: ProviderAmbientClaudeReason;
+}
+
+export interface ProviderAmbientAccountSummary {
+  readonly label: string;
+  readonly labelRevision: number;
+  readonly state: ProviderAccountState;
+  readonly kind: CodexCredentialKind | null;
+  readonly readiness: 'ready' | 'not-ready';
 }
 
 /** RPC/list row. Never a directory, email, organization or token. */

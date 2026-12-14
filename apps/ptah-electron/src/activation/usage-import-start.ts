@@ -11,11 +11,17 @@
  *   own open and migration, then for `USAGE_IMPORT_START_DELAY_MS` on an
  *   unref'd timer, so the fork and the first scan never compete with boot I/O.
  * - The init payload is resolved on main, again on every respawn: the store
- *   path plus the Claude and Codex roots from the reconciliation sources.
- * - Returns a handle whose `dispose()` cancels a pending start and disposes the
- *   client, or `null` when this host has no session store or no client.
+ *   path, the Claude and Codex roots from the reconciliation sources, and the
+ *   coverage of each provider's listing (partial after an omission, a dropped
+ *   root or truncation at `MAX_IMPORT_ROOTS`).
+ * - After the start it subscribes to account removals, so the worker re-resolves
+ *   its roots at once instead of keeping the removed owner for up to 10 minutes.
+ * - Returns a handle whose `dispose()` cancels a pending start, drops that
+ *   subscription and disposes the client, or `null` when this host has no
+ *   session store or no client.
  */
 import type { DependencyContainer } from 'tsyringe';
+import { ProviderAccountService } from '@ptah-extension/auth-providers';
 import {
   PLATFORM_TOKENS,
   type ISessionStoreGate,
@@ -23,7 +29,9 @@ import {
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
 import {
+  MAX_IMPORT_ROOTS,
   USAGE_RECONCILIATION_TOKENS,
+  toUsageImportRoots,
   type ReconciliationSources,
   type UsageImportInitPayload,
   type UsageImportWorkerClient,
@@ -79,11 +87,46 @@ export function startUsageImportAfterMigrations(
 
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const init = async (): Promise<UsageImportInitPayload> => ({
-    dbPath: database.path,
-    claudeRoots: [...(await sources.listClaudeRoots())],
-    codexRoots: [...(await sources.listCodexRoots())],
-  });
+  let removals: (() => void) | null = null;
+  /**
+   * An account removal leaves the home path and its identity unchanged, so the
+   * worker cannot see it: only a new roots listing names the current owner.
+   */
+  const watchRemovals = (): (() => void) | null => {
+    try {
+      if (!container.isRegistered(ProviderAccountService, true)) return null;
+      return container
+        .resolve(ProviderAccountService)
+        .onProfileRemoved(() => client.invalidateRoots());
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; without the subscription
+      // the worker still re-checks its roots on its own interval.
+      logger.warn(`${LOG_PREFIX} Account removals will not refresh the usage roots`, {
+        error: errorMessage(error),
+      });
+      return null;
+    }
+  };
+  const init = async (): Promise<UsageImportInitPayload> => {
+    const claudeRoots = await sources.listClaudeRoots();
+    const claudeCoverage = (await sources.claudeRootCoverage?.()) ?? 'complete';
+    const codex = await sources.listCodexRoots();
+    // The worker protocol caps each list and refuses a malformed root. The shared helper keeps the
+    // first valid roots and marks only the affected provider partial, so the worker never records a
+    // truncated or filtered pass as complete coverage.
+    const roots = toUsageImportRoots({ roots: claudeRoots, coverage: claudeCoverage }, codex);
+    for (const [name, found, coverage] of [
+      ['Claude', claudeRoots.length, roots.coverage.claude],
+      ['Codex', codex.roots.length, roots.coverage.codex],
+    ] as const) {
+      if (coverage === 'partial') {
+        logger.warn(`${LOG_PREFIX} ${name} usage roots are incomplete; the import reports partial coverage`, {
+          found, limit: MAX_IMPORT_ROOTS,
+        });
+      }
+    }
+    return { dbPath: database.path, ...roots };
+  };
 
   const arm = async (): Promise<void> => {
     await gate?.whenReady();
@@ -93,6 +136,7 @@ export function startUsageImportAfterMigrations(
       timer = null;
       if (disposed || signal.aborted) return;
       client.start(init);
+      removals = watchRemovals();
     }, delayMs);
     timer.unref?.();
   };
@@ -111,6 +155,8 @@ export function startUsageImportAfterMigrations(
         clearTimeout(timer);
         timer = null;
       }
+      removals?.();
+      removals = null;
       await client.dispose();
     },
   };

@@ -270,6 +270,8 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
  * AgentProcessManager uses this instead of ChildProcess when present.
  */
 export interface SdkHandle extends LaneAccountBindingFields {
+  /** Ledger scope of the Codex home selected for this launch. */
+  readonly codexUsageRef?: string;
   /** Opaque credential identity captured from this launch only. */
   readonly launchOwner?: QuotaOwnerRef;
   readonly nativeConnectionId?: GeminiConnectionId;

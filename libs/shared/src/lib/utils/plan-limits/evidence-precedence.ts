@@ -19,8 +19,10 @@ export const LIMIT_LOOKUP_DEADLINE_MS = 3_000;
 /**
  * Deadline for providers whose read has a slow cold path: the Codex app-server
  * start-up and the Antigravity OS-keyring read both take 3-6 s, a Grok
- * billing read allows a 5 s HTTP timeout, and a `kimi web` cold start plus
- * its two loopback HTTP round trips can exceed 3 s.
+ * billing read allows a 5 s HTTP timeout, an Ollama Cloud read allows the same
+ * 5 s on each of its two endpoints, and a `kimi web` cold start plus its two
+ * loopback HTTP round trips can exceed 3 s. A shorter deadline here would
+ * discard a valid answer that the reader is still waiting for.
  */
 export const SLOW_LIMIT_LOOKUP_DEADLINE_MS = 12_000;
 
@@ -30,6 +32,7 @@ const SLOW_LIMIT_PROVIDERS: ReadonlySet<string> = new Set([
   'antigravity',
   'grok',
   'kimi',
+  'ollama-cloud',
 ]);
 
 /** The lookup deadline for a provider id or CLI name. */

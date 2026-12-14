@@ -173,6 +173,7 @@ export const sessionUsageContributionSchema = z
     workspaceKey: Identifier.nullable().optional(),
     host: Identifier.nullable().optional(),
     nativeThreadId: Identifier.nullable().optional(),
+    accountRef: z.string().min(1).max(128).optional(),
     repositoryId: Identifier.nullable().optional(),
     worktreePath: Identifier.nullable().optional(),
     source: z.enum(['live', 'replay', 'estimated']).optional(),

@@ -1,10 +1,11 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  input,
   output,
   signal,
 } from '@angular/core';
-import { ImagePlus, LucideAngularModule, Paperclip, Plus } from 'lucide-angular';
+import { ImagePlus, LucideAngularModule, Paperclip, Plus, type LucideIconData } from 'lucide-angular';
 import { NativePopoverComponent } from '@ptah-extension/ui';
 import { COMPOSER_ICON_BUTTON_CLASS } from '@ptah-extension/chat-ui';
 
@@ -38,13 +39,13 @@ import { COMPOSER_ICON_BUTTON_CLASS } from '@ptah-extension/chat-ui';
         [class.text-base-content]="isOpen()"
         (click)="toggle()"
         type="button"
-        title="Attach"
-        aria-label="Attach files or add context"
+        [title]="triggerTitle()"
+        [attr.aria-label]="triggerLabel()"
         aria-haspopup="menu"
         [attr.aria-expanded]="isOpen()"
         data-testid="chat-attach-btn"
       >
-        <lucide-angular [img]="PlusIcon" class="w-4 h-4" aria-hidden="true" />
+        <lucide-angular [img]="triggerIcon()" class="w-4 h-4" aria-hidden="true" />
       </button>
 
       <div
@@ -92,13 +93,18 @@ export class ComposerAttachMenuComponent {
   /** The user chose "Attach images"; the menu is already closed. */
   readonly pickImages = output<void>();
 
+  /** Trigger icon, label, and tooltip: overridable so one caller (the Command Center dock) can
+   * use a paperclip without changing the default "+" for every other caller. */
+  readonly triggerIcon = input<LucideIconData>(Plus);
+  readonly triggerLabel = input('Attach files or add context');
+  readonly triggerTitle = input('Attach');
+
   private readonly _isOpen = signal(false);
   readonly isOpen = this._isOpen.asReadonly();
 
   protected readonly buttonClass = COMPOSER_ICON_BUTTON_CLASS;
   protected readonly itemClass =
     'flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs text-left hover:bg-base-300 focus-visible:bg-base-300 focus-visible:outline-none transition-colors';
-  protected readonly PlusIcon = Plus;
   protected readonly PaperclipIcon = Paperclip;
   protected readonly ImagePlusIcon = ImagePlus;
 

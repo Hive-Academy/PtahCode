@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackgroundRunOwner, type BackgroundRunRequest, type BackgroundRunTarget } from '@ptah-extension/agent-sdk';
 import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
-import { AUTH_PROVIDERS_TOKENS, CodexHomeAuthService } from '@ptah-extension/auth-providers';
+import { AUTH_PROVIDERS_TOKENS, CodexAccountRefService, CodexHomeAuthService } from '@ptah-extension/auth-providers';
 import {
   CODEX_RUNTIME_TOKENS,
   CodexActiveSkillCatalog,
@@ -22,6 +22,7 @@ import {
   createElectronCodexHomeAuth,
   createElectronCodexRouting,
   createElectronCodexScopeFactory,
+  resolveElectronCodexUsageRef,
 } from './codex-runtime-composition';
 
 const platforms = ['linux', 'darwin', 'win32'] as const;
@@ -43,6 +44,45 @@ function snapshot(installedVersion: string) {
         : 'codex-cli 0.165.0',
   });
 }
+
+/**
+ * `resolveElectronCodexUsageRef` is now one delegation to the single resolution path. The rules it
+ * delegates to (named, ambient, degraded) are tested on the service and the registry; the cases
+ * covering the error text and the launched-home listing live in `codex-usage-roots.spec.ts`.
+ */
+describe('Electron Codex usage references', () => {
+  it('resolves a selected home that discovery does not list', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
+    try {
+      const child = container.createChildContainer();
+      const claimForHome = jest.fn().mockResolvedValue({
+        ref: 'resolved-ref', profileId: null, canonicalPath: home, routeFingerprint: 'ab',
+      });
+      child.registerInstance(CodexAccountRefService, { claimForHome } as unknown as CodexAccountRefService);
+      await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home)).resolves.toBe('resolved-ref');
+      expect(claimForHome).toHaveBeenCalledWith(home);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when the service cannot establish ownership', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
+    try {
+      const child = container.createChildContainer();
+      const refused = Object.assign(new Error('The local account operation could not be completed.'), {
+        code: 'unavailable-storage',
+      });
+      const claimForHome = jest.fn().mockRejectedValue(refused);
+      child.registerInstance(CodexAccountRefService, { claimForHome } as unknown as CodexAccountRefService);
+      // The refusal must propagate: a guessed reference would pool two accounts in one ledger scope.
+      await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home))
+        .rejects.toMatchObject({ code: 'unavailable-storage' });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('Electron Codex background admission', () => {
   const selection = {

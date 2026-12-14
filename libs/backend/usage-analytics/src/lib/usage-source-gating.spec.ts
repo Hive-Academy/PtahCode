@@ -25,7 +25,7 @@ const UNTIL = NOW + DAY;
 const row = (sourceId: string, fields: Partial<UsageImportStatus> = {}): UsageImportStatus => ({
   sourceId, state: 'caught-up', windowStartMs: SINCE - 90 * DAY, firstPassStartedAtMs: NOW - 10 * DAY,
   caughtUpAtMs: NOW - 9 * DAY, lastPassAtMs: NOW - 60_000, lastError: null,
-  malformedRecords: 0, skippedRecords: 0, updatedAtMs: NOW, ...fields,
+  cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: NOW, ...fields,
 });
 
 describe('planProviderReads', () => {

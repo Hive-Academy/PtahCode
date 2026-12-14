@@ -14,6 +14,8 @@ export interface UsageContribution {
   readonly reportedCostUsd?: number;
   readonly requestCount?: number;
   readonly sourceId: string;
+  /** Opaque non-secret account reference. An absent value means 'ambient'. */
+  readonly accountRef?: string;
   readonly sessionId?: string;
   readonly nativePromptId?: string;
   /** Kimi's last turn usage record can precede its disk completion marker. */

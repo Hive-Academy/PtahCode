@@ -133,6 +133,7 @@ describe('CommandCenterPageComponent', () => {
   } | null>(null);
   const store = new CommandCenterStore();
   const monitor = agentMonitorStub();
+  const releaseAttachmentsProvider = jest.fn();
   const controller = {
     store,
     projection,
@@ -148,7 +149,9 @@ describe('CommandCenterPageComponent', () => {
     ordinaryChoices: signal<readonly string[]>([]),
     coordinator: {
       newCommandCenter: jest.fn(),
+      openStart: jest.fn(async (): Promise<string | null> => null),
       sendStatusTurn: jest.fn(),
+      setAttachmentsProvider: jest.fn(() => releaseAttachmentsProvider),
       sessions: signal([]),
       listStatus: signal('ready'),
       showAll: signal(false),
@@ -276,6 +279,14 @@ describe('CommandCenterPageComponent', () => {
     store.setMicState('ptt-held');
     fixture.destroy();
     expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the attachments provider registration when the page leaves', () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    expect(controller.coordinator.setAttachmentsProvider).toHaveBeenCalledTimes(1);
+    expect(releaseAttachmentsProvider).not.toHaveBeenCalled();
+    fixture.destroy();
+    expect(releaseAttachmentsProvider).toHaveBeenCalledTimes(1);
   });
 
   it('shows verified context from the marked root tab only', () => {
@@ -2288,10 +2299,18 @@ describe('CommandCenterPageComponent new Electron session', () => {
       expect(firstId).toBeTruthy();
       expect(host.querySelector('canvas')).not.toBeNull();
       expect(snapshot.mock.lastCall?.[0].layout.nodes[0]?.node.id).toBe(`root:${firstId}`);
-      const nextButton = host.querySelector<HTMLButtonElement>(
-        'ptah-command-dock [data-testid="dock-new-session"]',
+      const closeButton = host.querySelector<HTMLButtonElement>(
+        'ptah-command-dock [data-testid="dock-close-session"]',
       );
-      expect(nextButton).not.toBeNull();
+      expect(closeButton).not.toBeNull();
+      closeButton?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const nextButton = Array.from(host.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'New session',
+      );
+      expect(nextButton).toBeDefined();
       nextButton?.click();
       fixture.detectChanges();
       await fixture.whenStable();

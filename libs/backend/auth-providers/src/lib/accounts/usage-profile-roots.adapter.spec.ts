@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { ProviderAccountProvider } from '@ptah-extension/shared';
 import { UsageProfileRootsAdapter } from './usage-profile-roots.adapter';
 
 describe('usage profile roots', () => {
@@ -41,6 +42,19 @@ describe('usage profile roots', () => {
     expect(await adapter.listSignedInAccounts()).toEqual([
       { profileId: 'signed-in', canonicalConfigDir: '/fixture/signed-in', identityReference },
     ]);
+  });
+
+  it('only requests Claude profiles for both usage projections', async () => {
+    const claude = { profile_id: 'claude-id', canonical_route: '/fixture/claude', state: 'signed-in', identity_ref: 'opaque-claude' };
+    const codex = { profile_id: 'codex-id', canonical_route: '/fixture/codex', state: 'signed-in', identity_ref: 'opaque-codex' };
+    const list = jest.fn((provider?: ProviderAccountProvider) => provider === 'claude' ? [claude] : [claude, codex]);
+    const adapter = new UsageProfileRootsAdapter({ list });
+
+    expect(await adapter.listActiveRoots()).toEqual([{ profileId: 'claude-id', canonicalConfigDir: '/fixture/claude' }]);
+    expect(await adapter.listSignedInAccounts()).toEqual([
+      { profileId: 'claude-id', canonicalConfigDir: '/fixture/claude', identityReference: 'opaque-claude' },
+    ]);
+    expect(list.mock.calls).toEqual([['claude'], ['claude']]);
   });
 
   it('keeps the port independent of agent-sdk', () => {

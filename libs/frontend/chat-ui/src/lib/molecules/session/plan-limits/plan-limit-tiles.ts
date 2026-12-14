@@ -18,6 +18,7 @@ import {
   formatUsed,
   isActiveLimitEvidence,
   normalizeModelPoolWindow,
+  NO_OPEN_SESSION_LABEL,
   ownerDisplayLabel,
   ownerKeySuffix,
   PLAN_LIMIT_SOURCE_LABELS,
@@ -117,7 +118,7 @@ export function sessionPlan(
     ...(captionTail && { captionTail }),
   };
   const tiles: PlanLimitTileModel[] = [
-    ...(snapshot.localUsage ? [localUsageTile(snapshot, caption, ctx)] : []),
+    ...(snapshot.localUsage ? [localUsageTile(snapshot.owner, snapshot.localUsage, caption, ctx)] : []),
     ...statusTiles(snapshot, windows.length, caption, ctx),
     ...windows.map((entry) => windowTile(snapshot, entry, caption, ctx)),
     ...allowanceTiles(snapshot, caption, ctx),
@@ -225,17 +226,17 @@ function allowanceTiles(
 }
 
 function localUsageTile(
-  snapshot: PlanLimitOwnerSnapshot,
+  owner: QuotaOwnerRef,
+  usage: NonNullable<PlanLimitOwnerSnapshot['localUsage']>,
   caption: TileCaption,
   ctx: Ctx,
 ): PlanLimitTileModel {
-  const usage = snapshot.localUsage!;
   // A provider API (Ollama Cloud) counts the whole account, and a
   // request-metered source has no token or cost figure.
   const fromProvider = usage.source === 'provider-api';
   const requests = usage.requests;
   return {
-    id: `local-usage:${snapshot.owner.key}`,
+    id: `local-usage:${owner.key}`,
     kind: 'local-usage',
     label: usage.label,
     ...caption,
@@ -263,6 +264,28 @@ function statusTiles(
   ctx: Ctx,
 ): PlanLimitTileModel[] {
   const id = `plan-status:${snapshot.owner.key}`;
+  if (snapshot.status === 'no-usage-source') {
+    const label = planLimitReasonLabel(snapshot.statusReason, snapshot.owner.providerId) ?? 'No usage source';
+    return [
+      {
+        id,
+        kind: 'status',
+        label: 'Usage',
+        ...caption,
+        value: label,
+        unavailableReason: label,
+        resetLine: 'plan usage is not reported',
+        tone: 'neutral',
+        sourceChips: [],
+        detailLines: [
+          `${ownerDisplayLabel(snapshot.owner)} does not report plan usage, so no percentage is shown.`,
+        ],
+      },
+    ];
+  }
+  const reason = planLimitReasonLabel(
+    snapshot.statusReason ?? snapshot.unavailableReason, snapshot.owner.providerId,
+  ) ?? (snapshot.unknownReason === 'missing-api-key' ? 'Missing API key' : null);
   if (snapshot.status === 'stale') {
     const since =
       snapshot.staleSince === undefined
@@ -274,6 +297,8 @@ function statusTiles(
         kind: 'status',
         label: 'Usage',
         ...caption,
+        // No unavailableReason: it would move this tile into the card notice
+        // and drop the "Stale" value and the refresh-failure time with it.
         value: 'Stale',
         resetLine: since
           ? `cached data · refresh failed ${since}`
@@ -283,46 +308,30 @@ function statusTiles(
         sourceChips: [],
         detailLines: [
           `Showing cached account data; refresh failed${since ? ` at ${since}` : ''}.`,
+          ...(reason ? [`Cause: ${reason}.`] : []),
           'Each window keeps its own Aged state; an active live limit is still shown.',
         ],
       },
     ];
   }
-  if (snapshot.status === 'no-usage-source') {
-    const reason = planLimitReasonLabel(snapshot.statusReason, snapshot.owner.providerId);
-    return [
-      {
-        id,
-        kind: 'status',
-        label: 'Usage',
-        ...caption,
-        value: reason ?? 'No usage source',
-        unavailableReason: reason ?? 'No usage source',
-        resetLine: 'plan usage is not reported',
-        tone: 'neutral',
-        sourceChips: [],
-        detailLines: [
-          `${ownerDisplayLabel(snapshot.owner)} does not report plan usage, so no percentage is shown.`,
-        ],
-      },
-    ];
-  }
-  if (snapshot.status === 'available' || windowCount > 0) return [];
-  if (snapshot.unavailableReason === 'no-open-session') {
+  if (snapshot.status === 'available' || (windowCount > 0 && !reason)) return [];
+  if (!snapshot.statusReason && snapshot.unavailableReason === 'no-open-session') {
+    if (windowCount > 0) return [];
     return [
       {
         ...unavailableTile(id, 'Usage', 'no open session', [
           'Plan usage could not be read (no open session).',
         ]),
+        unavailableReason: NO_OPEN_SESSION_LABEL,
         ...caption,
       },
     ];
   }
-  const cause = planUnavailableCause(snapshot);
+  const cause = reason ?? planStatusSentence(snapshot.status);
   return [
     {
       ...unavailableTile(id, 'Usage', cause, [
-        `Plan usage could not be read: ${cause}.`,
+        `Plan usage could not be read: ${cause}${cause.endsWith('.') ? '' : '.'}`,
       ]),
       ...caption,
     },

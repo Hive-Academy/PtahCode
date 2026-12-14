@@ -46,9 +46,9 @@ type StaticLabels = Omit<
 };
 
 const API_KEY_SUBTITLES: Partial<Record<CredentialKeyState, string>> = {
-  stored: 'API key · Stored locally',
-  none: 'API key · No key stored',
-  unreadable: 'API key · Stored key unreadable',
+  stored: 'Key saved on this machine',
+  none: 'API key · No key saved',
+  unreadable: 'API key · Saved key unreadable',
 };
 
 const CODEX_API_KEY_SUBTITLES: Partial<Record<CredentialKeyState, string>> = {
@@ -56,11 +56,6 @@ const CODEX_API_KEY_SUBTITLES: Partial<Record<CredentialKeyState, string>> = {
   'not-active': 'API key · Not active',
   'active-unsaved': 'API key · Active in Codex, not saved in Ptah',
 };
-
-function withAccount(text: string, account: string | undefined): string {
-  const label = account?.trim();
-  return label ? `${text} · ${label}` : text;
-}
 
 function connectionNames(id: keyof typeof CONNECTION_DISPLAY_NAMES) {
   const name = CONNECTION_DISPLAY_NAMES[id];
@@ -71,8 +66,8 @@ const LABELS: Readonly<Record<string, StaticLabels>> = {
   'antigravity-cli': {
     ...connectionNames('antigravity-cli'),
     badge: 'CLI',
-    cardSubtitle: 'CLI sign-in · Antigravity CLI',
-    drawerSubtitle: () => 'CLI sign-in · Antigravity CLI',
+    cardSubtitle: 'CLI sign-in',
+    drawerSubtitle: () => 'Antigravity CLI',
     authMode: 'CLI sign-in',
     overviewCredential: () => 'Managed by the Antigravity CLI',
     billing: 'Billed to your Antigravity plan',
@@ -85,16 +80,18 @@ const LABELS: Readonly<Record<string, StaticLabels>> = {
       (keyState && API_KEY_SUBTITLES[keyState]) ?? null,
     authMode: 'Gemini API key',
     overviewCredential: () => null,
-    billing: "Billing: API key · pay-as-you-go. Google bills this key's usage.",
+    billing: "Pay-as-you-go: Google bills this key's usage to its API account.",
   },
   'openai-codex': {
     ...connectionNames('openai-codex'),
     badge: 'ChatGPT',
-    cardSubtitle: 'ChatGPT sign-in · plan',
-    drawerSubtitle: ({ account }) => withAccount('ChatGPT sign-in', account),
+    cardSubtitle: 'ChatGPT sign-in',
+    drawerSubtitle: ({ account }) => account?.trim() || null,
     authMode: 'ChatGPT sign-in',
-    overviewCredential: ({ account }) =>
-      withAccount('Signed in with ChatGPT', account),
+    overviewCredential: ({ account }) => {
+      const label = account?.trim();
+      return label ? `Signed in as ${label}` : null;
+    },
     billing: 'Billed to your ChatGPT plan',
   },
   'codex-api': {
@@ -105,7 +102,7 @@ const LABELS: Readonly<Record<string, StaticLabels>> = {
       (keyState && CODEX_API_KEY_SUBTITLES[keyState]) ?? null,
     authMode: 'OpenAI API key',
     overviewCredential: () => null,
-    billing: "Billing: API key · pay-as-you-go. OpenAI bills this key's usage.",
+    billing: "OpenAI bills this key's usage.",
   },
 };
 

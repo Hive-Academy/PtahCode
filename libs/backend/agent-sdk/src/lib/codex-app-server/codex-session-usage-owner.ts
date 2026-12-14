@@ -86,6 +86,8 @@ export type CodexUsageCheckpoint = z.infer<typeof codexUsageCheckpointSchema>;
  * The home-scoped spend key travels separately with each write.
  */
 export interface CodexUsageAttribution {
+  /** Admitted analytics reference, independent of the payer. */
+  readonly accountRef?: string;
   readonly billingMode: 'subscription' | 'api-key' | 'unknown';
   /** Owner key of an API-key home; absent otherwise or when unresolved. */
   readonly ownerKey?: string;

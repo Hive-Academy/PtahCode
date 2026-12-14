@@ -1,7 +1,7 @@
 import type { LiveChatSession } from '@ptah-extension/platform-core';
 import {
   streamCodexChatTurn,
-  type CodexChatSession as Session,
+  type CodexChatSession,
 } from './codex-chat-turn-stream';
 import type { NativeChatAdapter } from './routing-agent-adapter';
 import type { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
@@ -53,7 +53,7 @@ import {
 import { CodexChatAdapterError } from './codex-chat-adapter-error';
 import {
   CodexChatSessionControls,
-  type TrackedSession,
+  type TrackedSession as ControlledSession,
 } from './codex-chat-session-controls';
 import { z } from 'zod';
 import {
@@ -68,6 +68,10 @@ import {
   type CodexUsageAttribution,
   type CodexUsageCheckpoint,
 } from './codex-session-usage-owner';
+
+type SessionUsage = { readonly usageRef?: string };
+type Session = CodexChatSession & SessionUsage;
+type TrackedSession = ControlledSession & SessionUsage;
 
 export interface CodexChatMetadataPort {
   save(
@@ -87,7 +91,7 @@ export interface CodexChatMetadataPort {
     sessionId: SessionId,
     checkpoint: CodexUsageCheckpoint,
     duration?: CodexTurnDuration,
-    /** Who pays for this session's usage; absent hosts write no attribution. */
+    /** Admitted account and payer for this session's usage. */
     attribution?: CodexUsageAttribution,
   ): Promise<void>;
   /** Store only the turn-time record (max wins). Optional for older hosts. */
@@ -130,6 +134,8 @@ export interface CodexChatAdapterPorts {
     sessionId?: SessionId,
   ): Promise<{
     readonly profile: CodexExecutionProfile;
+    /** Admitted once for this open, independent of live billing checks. */
+    readonly usageRef?: string;
     readonly billingMode?: 'subscription' | 'api-key' | 'unknown';
     /** Owner key of an API-key home, resolved with the billing mode. */
     readonly ownerKey?: string;
@@ -580,7 +586,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         this.guardDispatch(context, identity, prepared.profile),
         sink,
         scope,
-        prepared.profile,
+        prepared,
         usageOwner,
         billing.billingMode,
         billing.ownerKey,
@@ -776,7 +782,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     context: CodexContext,
     sink: CodexChatApprovalSink,
     scope: CodexChatScope,
-    profile: CodexExecutionProfile,
+    { profile, usageRef }: Awaited<ReturnType<CodexChatAdapterPorts['profile']>>,
     usageOwner: CodexSessionUsageOwner,
     billingMode: 'subscription' | 'api-key' | 'unknown',
     ownerKey: string | undefined,
@@ -798,6 +804,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       context,
       profile,
       usageOwner,
+      ...(usageRef === undefined ? {} : { usageRef }),
       billingMode,
       ...(ownerKey === undefined ? {} : { ownerKey }),
       messageCount,
@@ -1177,6 +1184,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
           if (this.ports.metadata.persistUsage) {
             return this.ports.metadata.persistUsage(id, checkpoint, duration, {
               billingMode: session.billingMode,
+              ...(session.usageRef === undefined
+                ? {}
+                : { accountRef: session.usageRef }),
               ...(session.ownerKey === undefined
                 ? {}
                 : { ownerKey: session.ownerKey }),

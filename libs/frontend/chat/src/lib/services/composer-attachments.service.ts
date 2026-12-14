@@ -186,6 +186,10 @@ export class ComposerAttachmentsService implements OnDestroy {
         this.showError('Could not attach images. Try again.');
         return;
       }
+      if (result.data?.error) {
+        this.showError(result.data.error);
+        return;
+      }
       if (!result.data?.images?.length) return;
       for (const image of result.data.images) {
         const mediaType = resolveImageMediaType(image.mediaType, image.data);

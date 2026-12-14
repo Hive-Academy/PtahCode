@@ -134,6 +134,7 @@ export {
   type NodeCodexExecutableProbeOptions,
 } from './lib/select-codex-executable';
 export {
+  configuredCodexHome,
   normalizeCodexHomeKey,
   normalizeCodexWorkspaceKey,
   resolveCodexHome,

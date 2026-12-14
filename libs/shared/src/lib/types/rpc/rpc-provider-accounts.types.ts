@@ -9,7 +9,9 @@
  * - A caller names an account only by opaque profile ID or by the
  *   `ambient`/`named` selection sentinel, plus provider, scope and the
  *   workspace root it is acting for. No directory, environment bag, token,
- *   owner key, route fingerprint, auth epoch or binding is accepted.
+ *   owner key, route fingerprint, auth epoch or binding is accepted. The one
+ *   exception is the declared sign-in `apiKey` input, which handlers refuse
+ *   until API-key sign-in is wired; it is never stored or echoed.
  * - Every write carries a `requestId` (duplicate submissions return the same
  *   outcome instead of acting twice) and the revision it expects to replace.
  * - Sign-in/out operations are addressed by the server-issued `operationId`.
@@ -26,6 +28,7 @@
 import type {
   ProviderAccountActionResult,
   ProviderAccountProvider,
+  ProviderAmbientAccountSummary,
   ProviderAmbientClaudeStatus,
   ProviderAccountScope,
   ProviderAccountSelection,
@@ -115,6 +118,16 @@ export interface ProviderAccountsSnapshot extends ProviderAccountWorkspaceTarget
     readonly main: ProviderAccountScopeSelection;
     readonly lane: ProviderAccountScopeSelection;
   };
+  readonly ambient?: ProviderAmbientAccountSummary;
+}
+
+/** The account and credential revision selected by admission preview. */
+export interface ProviderAccountPreview {
+  readonly accountRef:
+    | { readonly kind: 'ambient' }
+    | { readonly kind: 'named'; readonly profileId: string };
+  readonly label: string;
+  readonly expectedRevision: number;
 }
 
 /**
@@ -173,6 +186,20 @@ export type ProviderRenameAccountResult = ProviderAccountRpcResult<
   ProviderAccountCommittedWrite & { readonly account: ProviderAccountSummary }
 >;
 
+export interface ProviderRenameAmbientAccountParams
+  extends ProviderAccountWorkspaceTarget, ProviderAccountWriteRequest {
+  readonly label: string;
+  readonly expectedLabelRevision: number;
+}
+export type ProviderRenameAmbientAccountResult =
+  ProviderAccountRpcResult<ProviderAccountCommittedWrite>;
+
+export interface ProviderReleaseCodexHomeHoldParams extends ProviderAccountWorkspaceTarget {
+  readonly holdId: string;
+  readonly kind: 'reservation' | 'lease';
+  readonly confirm: true;
+}
+
 /** Removes local metadata only. Running and bound runs are not moved. */
 export interface ProviderRemoveAccountParams extends ProviderAccountProfileWrite {
   readonly workspaceRoot: string;
@@ -196,6 +223,7 @@ export type ProviderRevealAccountEmailResult = ProviderAccountRpcResult<{ readon
 
 export interface ProviderStartAccountSignInParams extends ProviderAccountProfileWrite {
   readonly workspaceRoot: string;
+  readonly apiKey?: string;
 }
 /**
  * Manual sign-in script shown when the host cannot open a login console, for
@@ -216,6 +244,7 @@ export type ProviderStartAccountSignInResult = ProviderAccountRpcResult<
     readonly operation: ProviderAccountOperation;
     /** Present when no login console could be opened for this sign-in. */
     readonly fallback?: ProviderAccountSignInFallback;
+    readonly authUrl?: string;
   }
 >;
 

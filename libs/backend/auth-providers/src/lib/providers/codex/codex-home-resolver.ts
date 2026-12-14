@@ -1,8 +1,13 @@
+import { configuredCodexHome } from '@ptah-extension/codex-runtime';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 
 /**
  * Resolves Codex identity once so auth I/O and App Server cannot diverge.
+ *
+ * The rule that reads a configured home lives in `configuredCodexHome`, which
+ * `resolveCodexHome` uses as well, so every reader of CODEX_HOME agrees with
+ * the home a lane launches.
  *
  * Deliberately NOT `@injectable()`: the three parameters are test seams, not
  * dependencies. Nothing registers them, so in production all three are absent
@@ -22,6 +27,8 @@ export class CodexHomeResolver {
   ) {
     const env = environment ?? process.env;
     const home = homeDirectory ?? homedir;
-    this.path = resolve(override || env['CODEX_HOME'] || resolve(home(), '.codex'));
+    const selected =
+      configuredCodexHome(override) ?? configuredCodexHome(env['CODEX_HOME']);
+    this.path = resolve(selected ?? resolve(home(), '.codex'));
   }
 }

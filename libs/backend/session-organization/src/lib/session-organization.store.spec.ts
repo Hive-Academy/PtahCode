@@ -330,6 +330,26 @@ describe('SessionOrganizationStore (real SQLite)', () => {
       });
       expect(store.getOrganization(WS, OLD)).toBeNull();
     });
+
+    it('clears a command-center origin a rekey would otherwise leave on an ineligible row', () => {
+      // `upsertOrganization` never produces this combination (its write guard
+      // rejects it); seeded directly to prove the rekey backstop, not a path
+      // reachable through the public API today.
+      const { db, store } = makeHarness();
+      db.prepare(
+        `INSERT INTO session_organization
+           (workspace_root, session_id, priority, status, pinned, parent_session_id, started_by, origin, updated_at)
+         VALUES (?, ?, 'normal', 'active', 0, ?, 'user', 'command-center', 1)`,
+      ).run(WS, NEW, CHILD);
+      store.upsertOrganization(WS, OLD, { origin: 'command-center' }, 2);
+
+      store.rekeySession(OLD, NEW);
+
+      expect(store.getOrganization(WS, NEW)).toMatchObject({
+        origin: 'chat',
+        parentSessionId: CHILD,
+      });
+    });
   });
 
   describe('isReady', () => {

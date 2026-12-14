@@ -397,6 +397,16 @@ const SQL = {
     UPDATE session_organization SET session_id = ?
      WHERE workspace_root = ? AND session_id = ?`,
   /**
+   * Defensive, not reachable through the known rekey paths today: a root can
+   * never keep a `command-center` origin once it has a parent or was
+   * started by an agent, however that lineage got onto the row.
+   */
+  enforceOriginInvariant: `
+    UPDATE session_organization SET origin = 'chat'
+     WHERE workspace_root = ? AND session_id = ?
+       AND origin = 'command-center'
+       AND (parent_session_id IS NOT NULL OR started_by = 'agent')`,
+  /**
    * The old primary's task is already linked under the new id (so its link
    * will not move): the new id's link takes the primary role, keeping its own
    * created_at — but only when the new id holds no primary yet (L2).
@@ -1111,6 +1121,7 @@ export class SessionOrganizationStore {
 
     this.db.prepare(SQL.rewriteParent).run(newId, newId, root, oldId);
     this.db.prepare(SQL.rewriteForkOf).run(newId, newId, root, oldId);
+    this.db.prepare(SQL.enforceOriginInvariant).run(root, newId);
     return conflict;
   }
 

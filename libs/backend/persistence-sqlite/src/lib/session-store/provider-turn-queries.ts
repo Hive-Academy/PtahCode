@@ -15,6 +15,8 @@ import {
  */
 export type TurnMatch = 'live' | 'any';
 const turnMatchSchema = z.enum(['live', 'any']);
+/** Non-secret account reference of a usage turn (R1-G): 'ambient', 'ambient:<fp>' or a profile id. */
+const accountRefInput = z.string().min(1).max(128);
 /** A fixed SQL literal for the match mode; never built from input. */
 const turnMatchSql = (match: TurnMatch): string =>
   turnMatchSchema.parse(match) === 'live' ? "AND t.source = 'live'" : '';
@@ -190,30 +192,191 @@ export async function getGrokReplayCostEvidence(
   return [...evidence.values()];
 }
 
-/** Match Codex's native thread identity, which differs from the Ptah session id. */
+/** The connection a usage query runs on, as `UsageStore.ready()` returns it. */
+export type UsageDb = Awaited<ReturnType<UsageStore['ready']>>;
+
+/** Coverage window of one billable Codex CLI lane row; a null bound is open on that side. */
+export interface CodexLaneWindow {
+  readonly startMs: number | null;
+  readonly endMs: number | null;
+}
+
+/**
+ * The ownership evidence of one Codex thread within one account, as the fallback
+ * deduplication reads it: checkpoint membership (`hasWorkspaceCodexRun(..., false)`),
+ * the CLI lane windows and the replay timestamp multiplicities.
+ */
+export interface CodexThreadEvidence {
+  readonly checkpoint: boolean;
+  readonly laneWindows: readonly CodexLaneWindow[];
+  readonly replayCounts: ReadonlyMap<number, number>;
+}
+
+/** Codex thread evidence keyed by account reference, then by native thread id. */
+export type CodexOwnershipEvidence = ReadonlyMap<string, ReadonlyMap<string, CodexThreadEvidence>>;
+
+// One predicate per Codex producer. The per-thread reads and the whole-range
+// evidence read add their own thread and account filters to the same text, so
+// both apply the same workspace, range and billable-row definition.
+const CODEX_ACCOUNT_SQL = "COALESCE(a.account_ref, 'ambient')";
+const CODEX_TURN_FROM_SQL = `FROM session_usage_turns t
+    LEFT JOIN sessions s ON s.session_id = t.session_id
+    LEFT JOIN session_usage_turn_accounts a
+      ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key`;
+const CODEX_SCOPE_SQL = 'COALESCE(s.ledger_workspace_key, t.workspace_key) = ? AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?';
+const CHECKPOINT_THREAD_SQL = 'COALESCE(t.native_thread_id, t.run_id)';
+const LANE_THREAD_SQL = 'COALESCE(t.native_thread_id, t.session_id)';
+const REPLAY_THREAD_SQL = 't.native_thread_id';
+const CODEX_CHECKPOINT_WHERE_SQL = `t.producer = 'codex-checkpoint'
+      AND ${billableAnalyticsUsageSql('t')}
+      AND ${CODEX_SCOPE_SQL}`;
+const CODEX_LANE_WHERE_SQL = `t.producer = 'cli-lane'
+      AND ${billableAnalyticsUsageSql('t')}
+      AND ${canonicalProviderSql('t')} = 'openai-codex'
+      AND ${CODEX_SCOPE_SQL}`;
+const CODEX_REPLAY_WHERE_SQL = `t.producer = 'transcript-replay'
+      AND ${canonicalProviderSql('t')} = 'openai-codex'
+      AND ${billableAnalyticsUsageSql('t')}
+      AND ${CODEX_SCOPE_SQL}`;
+
+/** Parsed `[workspaceKey, fromMs, untilMs]` arguments of `CODEX_SCOPE_SQL`. */
+function codexScopeArgs(workspaceKey: string, fromMs: number, untilMs: number): [string, number, number] {
+  return [workspaceKeyInput.parse(workspaceKey), safeInteger.parse(fromMs), safeInteger.parse(untilMs)];
+}
+
+const replayCountRowSchema = z.object({ time: safeInteger, count: safeInteger });
+const laneWindowRowSchema = z.object({ startMs: safeInteger.nullable(), endMs: safeInteger.nullable() });
+
+// The fallback reader sees individual token events. A replay can cover only
+// a prefix of the thread, including several events in the same millisecond.
+export async function codexReplayCounts(
+  store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+): Promise<Map<number, number>> {
+  const db = await store.ready();
+  return readCodexReplayCounts(db, workspaceKey, nativeThreadId, accountRef, fromMs, untilMs);
+}
+
+/** Synchronous body of `codexReplayCounts`, for a caller that already holds the connection. */
+export function readCodexReplayCounts(
+  db: UsageDb, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+): Map<number, number> {
+  const rows = db.prepare(`SELECT t.occurred_at_ms AS time, COUNT(*) AS count ${CODEX_TURN_FROM_SQL}
+    WHERE ${CODEX_REPLAY_WHERE_SQL}
+      AND ${REPLAY_THREAD_SQL} = ? AND ${CODEX_ACCOUNT_SQL} = ?
+    GROUP BY t.occurred_at_ms`)
+    .all(...codexScopeArgs(workspaceKey, fromMs, untilMs), text.parse(nativeThreadId), accountRefInput.parse(accountRef));
+  return new Map(rows.map(row => {
+    const { time, count } = replayCountRowSchema.parse(row);
+    return [time, count];
+  }));
+}
+
+/**
+ * Coverage windows of the billable CLI lane rows for one Codex thread. A null bound is open on
+ * that side, as in the replay ownership rule, so a lane row owns only its own turn's span.
+ */
+export async function codexLaneWindows(
+  store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+): Promise<Array<{ startMs: number | null; endMs: number | null }>> {
+  const db = await store.ready();
+  return readCodexLaneWindows(db, workspaceKey, nativeThreadId, accountRef, fromMs, untilMs);
+}
+
+/** Synchronous body of `codexLaneWindows`. */
+export function readCodexLaneWindows(
+  db: UsageDb, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+): Array<{ startMs: number | null; endMs: number | null }> {
+  const rows = db.prepare(`SELECT t.coverage_start_ms AS startMs, t.coverage_end_ms AS endMs ${CODEX_TURN_FROM_SQL}
+    WHERE ${CODEX_LANE_WHERE_SQL}
+      AND ${LANE_THREAD_SQL} = ? AND ${CODEX_ACCOUNT_SQL} = ?`)
+    .all(...codexScopeArgs(workspaceKey, fromMs, untilMs), text.parse(nativeThreadId), accountRefInput.parse(accountRef));
+  return rows.map(row => laneWindowRowSchema.parse(row));
+}
+
+/** Match Codex's native thread identity within its account. */
 export async function hasWorkspaceCodexRun(
-  store: UsageStore, workspaceKey: string, nativeThreadId: string, fromMs: number, untilMs: number): Promise<boolean> {
+  store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+  includeLanes = true,
+): Promise<boolean> {
   const from = safeInteger.parse(fromMs);
   const until = safeInteger.parse(untilMs);
   if (until <= from) throw new Error('Usage range must be increasing');
+  // Refuse bad input before the connection opens; the body parses again on its own.
+  text.parse(nativeThreadId);
+  accountRefInput.parse(accountRef);
+  workspaceKeyInput.parse(workspaceKey);
   const db = await store.ready();
-  const row: unknown = db.prepare(`SELECT 1 AS present FROM session_usage_turns t
-    LEFT JOIN sessions s ON s.session_id = t.session_id
-    WHERE t.producer = 'codex-checkpoint' AND COALESCE(t.native_thread_id, t.run_id) = ?
-      AND ${billableAnalyticsUsageSql('t')}
-      AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
-      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
-    UNION ALL
-    SELECT 1 AS present FROM session_usage_turns t
-    LEFT JOIN sessions s ON s.session_id = t.session_id
-    WHERE t.producer = 'cli-lane' AND COALESCE(t.native_thread_id, t.session_id) = ?
-      AND ${billableAnalyticsUsageSql('t')}
-      AND ${canonicalProviderSql('t')} = 'openai-codex'
-      AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
-      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ? LIMIT 1`)
-    .get(text.parse(nativeThreadId), workspaceKeyInput.parse(workspaceKey), from, until,
-      text.parse(nativeThreadId), workspaceKeyInput.parse(workspaceKey), from, until);
+  return readHasWorkspaceCodexRun(db, workspaceKey, nativeThreadId, accountRef, from, until, includeLanes);
+}
+
+/** Synchronous body of `hasWorkspaceCodexRun`. */
+export function readHasWorkspaceCodexRun(
+  db: UsageDb, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+  includeLanes = true,
+): boolean {
+  const [workspace, from, until] = codexScopeArgs(workspaceKey, fromMs, untilMs);
+  if (until <= from) throw new Error('Usage range must be increasing');
+  const thread = text.parse(nativeThreadId);
+  const account = accountRefInput.parse(accountRef);
+  const checkpointSql = `SELECT 1 AS present ${CODEX_TURN_FROM_SQL}
+    WHERE ${CODEX_CHECKPOINT_WHERE_SQL}
+      AND ${CHECKPOINT_THREAD_SQL} = ? AND ${CODEX_ACCOUNT_SQL} = ?`;
+  const laneSql = `SELECT 1 AS present ${CODEX_TURN_FROM_SQL}
+    WHERE ${CODEX_LANE_WHERE_SQL}
+      AND ${LANE_THREAD_SQL} = ? AND ${CODEX_ACCOUNT_SQL} = ?`;
+  const args = [workspace, from, until, thread, account];
+  const row: unknown = includeLanes
+    ? db.prepare(`${checkpointSql} UNION ALL ${laneSql} LIMIT 1`).get(...args, ...args)
+    : db.prepare(`${checkpointSql} LIMIT 1`).get(...args);
   return row !== undefined;
+}
+
+/**
+ * Every Codex thread's ownership evidence in one workspace and range, read
+ * synchronously on `db`. Each part uses the same predicate as its per-thread
+ * read (`readHasWorkspaceCodexRun(..., false)`, `readCodexLaneWindows`,
+ * `readCodexReplayCounts`), so a lookup in the result equals those reads on
+ * the same database state. Run it inside the caller's read transaction to tie
+ * it to other reads.
+ */
+export function readCodexOwnershipEvidence(
+  db: UsageDb, workspaceKey: string, fromMs: number, untilMs: number,
+): CodexOwnershipEvidence {
+  const scope = codexScopeArgs(workspaceKey, fromMs, untilMs);
+  if (scope[2] <= scope[1]) throw new Error('Usage range must be increasing');
+  const threads = new Map<string, Map<string, { checkpoint: boolean; laneWindows: CodexLaneWindow[]; replayCounts: Map<number, number> }>>();
+  const entry = (account: string, thread: string) => {
+    let byThread = threads.get(account);
+    if (!byThread) { byThread = new Map(); threads.set(account, byThread); }
+    let evidence = byThread.get(thread);
+    if (!evidence) { evidence = { checkpoint: false, laneWindows: [], replayCounts: new Map() }; byThread.set(thread, evidence); }
+    return evidence;
+  };
+  // A key the per-thread reads could never match (empty thread, overlong account) is skipped, not fatal.
+  const keySchema = z.object({ thread: text, account: accountRefInput });
+  for (const row of db.prepare(`SELECT DISTINCT ${CHECKPOINT_THREAD_SQL} AS thread, ${CODEX_ACCOUNT_SQL} AS account
+    ${CODEX_TURN_FROM_SQL}
+    WHERE ${CODEX_CHECKPOINT_WHERE_SQL}`).all(...scope)) {
+    const key = keySchema.safeParse(row);
+    if (key.success) entry(key.data.account, key.data.thread).checkpoint = true;
+  }
+  for (const row of db.prepare(`SELECT ${LANE_THREAD_SQL} AS thread, ${CODEX_ACCOUNT_SQL} AS account,
+      t.coverage_start_ms AS startMs, t.coverage_end_ms AS endMs
+    ${CODEX_TURN_FROM_SQL}
+    WHERE ${CODEX_LANE_WHERE_SQL}`).all(...scope)) {
+    const key = keySchema.safeParse(row);
+    if (key.success) entry(key.data.account, key.data.thread).laneWindows.push(laneWindowRowSchema.parse(row));
+  }
+  for (const row of db.prepare(`SELECT ${REPLAY_THREAD_SQL} AS thread, ${CODEX_ACCOUNT_SQL} AS account,
+      t.occurred_at_ms AS time, COUNT(*) AS count
+    ${CODEX_TURN_FROM_SQL}
+    WHERE ${CODEX_REPLAY_WHERE_SQL} AND ${REPLAY_THREAD_SQL} IS NOT NULL
+    GROUP BY 1, 2, 3`).all(...scope)) {
+    const key = keySchema.safeParse(row);
+    const { time, count } = replayCountRowSchema.parse(row);
+    if (key.success) entry(key.data.account, key.data.thread).replayCounts.set(time, count);
+  }
+  return threads;
 }
 
 /**

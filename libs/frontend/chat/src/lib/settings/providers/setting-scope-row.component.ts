@@ -265,7 +265,7 @@ export class SettingScopeRowComponent {
   protected readonly credentialLine = computed<string | null>(() => {
     const source = this.credentialSource();
     if (source === 'machine-secret-store') {
-      return this.credentialDescription() ?? 'Credential: stored on this machine';
+      return this.credentialDescription() ?? 'Credential: saved on this machine';
     }
     if (source === 'host-supplied') {
       return this.credentialDescription() ?? 'Credential: provided by the host';

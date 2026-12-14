@@ -25,3 +25,4 @@ export {
 } from './lib/test-fixtures';
 
 export { choosePtahSelect } from './lib/choose-ptah-select';
+export { openCardDetails } from './lib/open-card-details';

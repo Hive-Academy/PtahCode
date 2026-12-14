@@ -12,12 +12,12 @@ describe('credentialLabels', () => {
     expect(credentialLabels('antigravity-cli')).toEqual({
       name: 'Antigravity (subscription)',
       badge: 'CLI',
-      cardSubtitle: 'CLI sign-in · Antigravity CLI',
+      cardSubtitle: 'CLI sign-in',
       pickerOption: 'Antigravity (subscription)',
       usedBy: 'Antigravity (subscription)',
       route: 'Antigravity (subscription)',
       drawerHeading: 'Antigravity (subscription)',
-      drawerSubtitle: 'CLI sign-in · Antigravity CLI',
+      drawerSubtitle: 'Antigravity CLI',
       authMode: 'CLI sign-in',
       overviewCredential: 'Managed by the Antigravity CLI',
       billing: 'Billed to your Antigravity plan',
@@ -34,11 +34,11 @@ describe('credentialLabels', () => {
       usedBy: 'Antigravity (API)',
       route: 'Antigravity (API)',
       drawerHeading: 'Antigravity (API)',
-      drawerSubtitle: 'API key · Stored locally',
+      drawerSubtitle: 'Key saved on this machine',
       authMode: 'Gemini API key',
       overviewCredential: null,
       billing:
-        "Billing: API key · pay-as-you-go. Google bills this key's usage.",
+        "Pay-as-you-go: Google bills this key's usage to its API account.",
       dashboardTitle: 'Antigravity (API)',
     });
   });
@@ -47,14 +47,14 @@ describe('credentialLabels', () => {
     expect(credentialLabels('openai-codex')).toEqual({
       name: 'Codex (subscription)',
       badge: 'ChatGPT',
-      cardSubtitle: 'ChatGPT sign-in · plan',
+      cardSubtitle: 'ChatGPT sign-in',
       pickerOption: 'Codex (subscription)',
       usedBy: 'Codex (subscription)',
       route: 'Codex (subscription)',
       drawerHeading: 'Codex (subscription)',
-      drawerSubtitle: 'ChatGPT sign-in',
+      drawerSubtitle: null,
       authMode: 'ChatGPT sign-in',
-      overviewCredential: 'Signed in with ChatGPT',
+      overviewCredential: null,
       billing: 'Billed to your ChatGPT plan',
       dashboardTitle: 'Codex (subscription)',
     });
@@ -69,29 +69,29 @@ describe('credentialLabels', () => {
       usedBy: 'Codex (API)',
       route: 'Codex (API)',
       drawerHeading: 'Codex (API)',
-      drawerSubtitle: 'API key · Stored locally',
+      drawerSubtitle: 'Key saved on this machine',
       authMode: 'OpenAI API key',
       overviewCredential: null,
       billing:
-        "Billing: API key · pay-as-you-go. OpenAI bills this key's usage.",
+        "OpenAI bills this key's usage.",
       dashboardTitle: 'Codex (API)',
     });
   });
 
-  it('adds the ChatGPT account to the sign-in wording', () => {
+  it('uses the trimmed ChatGPT account as the drawer subtitle', () => {
     const labels = credentialLabels('openai-codex', {
       account: ' user@example.test ',
     });
 
-    expect(labels?.drawerSubtitle).toBe('ChatGPT sign-in · user@example.test');
+    expect(labels?.drawerSubtitle).toBe('user@example.test');
     expect(labels?.overviewCredential).toBe(
-      'Signed in with ChatGPT · user@example.test',
+      'Signed in as user@example.test',
     );
   });
 
   it.each<[string, CredentialKeyState, string | null]>([
-    ['gemini-api', 'none', 'API key · No key stored'],
-    ['gemini-api', 'unreadable', 'API key · Stored key unreadable'],
+    ['gemini-api', 'none', 'API key · No key saved'],
+    ['gemini-api', 'unreadable', 'API key · Saved key unreadable'],
     ['gemini-api', 'not-active', null],
     ['codex-api', 'not-active', 'API key · Not active'],
     [

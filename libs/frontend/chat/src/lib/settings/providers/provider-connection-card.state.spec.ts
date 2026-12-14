@@ -1,5 +1,6 @@
 import { credentialLabels } from '@ptah-extension/core';
 import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+import { CONNECTION_PAIRS } from './connection-pairs';
 import {
   resolveCodexApiCardState,
   type CodexApiCardInput,
@@ -10,9 +11,15 @@ import {
   connectionCardSpine,
   connectionCardTone,
   connectionInitials,
+  connectionMarkProviderId,
   connectionStateCopy,
   connectionStateDot,
   connectionStateLabel,
+  nativeCardProvenance,
+  nativeDrawerSubtitle,
+  nativeOverviewCredential,
+  PAIRED_SIGN_IN_METHODS,
+  pairedSignInMethod,
   primaryConnectionAction,
   resolveConnectionState,
   resolveGeminiApiCardState,
@@ -78,8 +85,8 @@ describe('state table: label, copy, tone, spine, dot (design-spec)', () => {
     ],
     [
       'needs-key',
-      'Needs API key',
-      'Add an API key to connect Kimi Code.',
+      'Needs key',
+      'Add a key to connect Kimi Code.',
       'warning',
       true,
       'bg-warning',
@@ -197,15 +204,74 @@ describe('auth modality: short badge and full provenance label', () => {
   it.each([
     ['apiKey', 'API key', 'API key'],
     ['api-key', 'API key', 'API key'],
-    ['cli', 'CLI', 'CLI subscription'],
+    ['cli', 'CLI', 'CLI sign-in'],
     ['oauth', 'OAuth', 'OAuth'],
-    ['local-native', 'Local', 'Local endpoint'],
-    ['local-proxy', 'Local', 'Local endpoint'],
+    ['local-native', 'Local', 'Local server'],
+    ['local-proxy', 'Local', 'Local server'],
     ['custom', 'custom', 'custom'],
     [null, null, null],
   ] as const)('%s → badge %s, label %s', (modality, badge, label) => {
     expect(authModalityBadge(modality)).toBe(badge);
     expect(authModalityLabel(modality)).toBe(label);
+  });
+});
+
+describe('pairedSignInMethod', () => {
+  it('covers exactly the subscription members of the connection pairs', () => {
+    const subscriptionIds = CONNECTION_PAIRS.map(([, id]) => id);
+    expect(Object.keys(PAIRED_SIGN_IN_METHODS).sort()).toEqual(
+      subscriptionIds.sort(),
+    );
+    for (const id of subscriptionIds) {
+      expect(pairedSignInMethod(id)).not.toBeNull();
+    }
+  });
+
+  it.each(['unknown', 'constructor', 'toString', '__proto__'])(
+    'returns null for %s',
+    (id) => {
+      expect(pairedSignInMethod(id)).toBeNull();
+    },
+  );
+
+  it.each(['antigravity-cli', 'openai-codex'])(
+    'matches the credential card subtitle for %s',
+    (id) => {
+      expect(PAIRED_SIGN_IN_METHODS[id]).toBe(
+        credentialLabels(id)?.cardSubtitle,
+      );
+    },
+  );
+
+  it('matches the CLI modality label for Claude', () => {
+    expect(PAIRED_SIGN_IN_METHODS['claude-cli']).toBe(authModalityLabel('cli'));
+  });
+
+  it.each([
+    ['antigravity-cli', 'CLI sign-in'],
+    ['claude-cli', 'CLI sign-in'],
+    ['openai-codex', 'ChatGPT sign-in'],
+  ])('returns the sign-in method for %s as %s', (id, method) => {
+    expect(pairedSignInMethod(id)).toBe(method);
+  });
+});
+
+describe('connectionMarkProviderId', () => {
+  it.each([
+    ['claude-cli', false, 'anthropic'],
+    ['codex-api', false, 'openai-codex'],
+    ['gemini-api', false, 'antigravity-cli'],
+    ['kimi-cli', false, 'kimi-cli'],
+    ['sakana', false, null],
+    ['requesty', false, null],
+    ['sovereigneg', true, null],
+    ['openai', true, null],
+    ['openai', false, 'openai'],
+    ['constructor', false, null],
+    ['toString', false, null],
+    ['__proto__', false, null],
+  ] as const)('%s (custom: %s) resolves to %s', (id, isCustom, markId) => {
+    expect(connectionMarkProviderId(id, isCustom)).toBe(markId);
   });
 });
 
@@ -293,6 +359,35 @@ describe('applyRecordedCheck: a failed recorded check wins on the card (Batch 53
   );
 });
 
+type NativePresentation = readonly [
+  card: string | null,
+  overviewShown: string | null,
+  overviewDisplaced: string | null,
+  overviewSubtitle: string | null,
+  modelsSubtitle: string | null,
+];
+
+const KEY_SAVED = 'Key saved on this machine';
+const NO_KEY_SAVED = 'No key saved';
+const SAVED_KEY_UNREADABLE = 'Saved key unreadable';
+const KEY_STATUS_UNAVAILABLE = 'Key status unavailable';
+const OMITTED = [null, null, null, null, null] as const;
+const MISSING_KEY = [null, null, NO_KEY_SAVED, null, null] as const;
+const UNREADABLE_KEY = [null, null, SAVED_KEY_UNREADABLE, null, SAVED_KEY_UNREADABLE] as const;
+
+function expectNativePresentation(
+  state: NativeCardState,
+  [card, overviewShown, overviewDisplaced, overviewSubtitle, modelsSubtitle]: NativePresentation,
+): void {
+  const provenance = nativeCardProvenance(state);
+  expect(provenance).toBe(card);
+  expect(provenance ?? '').not.toMatch(/\bsaved\b/i);
+  expect(nativeOverviewCredential(state, true)).toBe(overviewShown);
+  expect(nativeOverviewCredential(state, false)).toBe(overviewDisplaced);
+  expect(nativeDrawerSubtitle(state, 'overview')).toBe(overviewSubtitle);
+  expect(nativeDrawerSubtitle(state, 'models')).toBe(modelsSubtitle);
+}
+
 describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
   const NOW = Date.parse('2026-12-12T10:02:00.000Z');
   const HINT = '•••• 8f21';
@@ -326,7 +421,8 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
     now: NOW,
     ...over,
   });
-  const saved = `API key ${HINT} · pay-as-you-go`;
+  const paidPresentation = [`Key ${HINT} · pay-as-you-go`, HINT, HINT, KEY_SAVED, KEY_SAVED] as const;
+  const rejectedPresentation = [`Key ${HINT}`, HINT, HINT, KEY_SAVED, KEY_SAVED] as const;
   const count = { kind: 'count' as const, count: 2 };
   const yes = { available: true, reason: null, note: null };
   const no = (reason: string) => ({ available: false, reason, note: null });
@@ -337,7 +433,8 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
     dot: 'bg-success',
     warningIcon: false,
     spine: false,
-    credential: saved,
+    statusStatesKeyAbsence: false,
+    credential: { key: 'saved', hint: HINT, payer: true, inactive: false },
     lastCheck: 'Never',
     action: null,
     usedBy: count,
@@ -347,27 +444,29 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
     blockedMain: false,
     ...over,
   });
-  const add = { id: 'add-key' as const, label: 'Add API key' };
+  const add = { id: 'add-key' as const, label: 'Add key' };
   const check = { id: 'check-connection' as const, label: 'Check connection' };
   const retry = { id: 'retry' as const, label: 'Retry' };
   const muted = 'bg-base-content-muted';
 
-  it.each<[string, Partial<GeminiApiCardInput>, NativeCardState]>([
+  it.each<[string, Partial<GeminiApiCardInput>, NativeCardState, NativePresentation]>([
     [
       'G1 not configured',
       { keyStatus: 'missing', keyHint: null, usedByCount: 0 },
       row({
         state: 'needs-key',
-        statusText: 'Needs API key',
+        statusText: 'Needs key',
+        statusStatesKeyAbsence: true,
         tone: 'warning',
         dot: 'bg-warning',
         spine: true,
-        credential: 'API key · No key saved',
+        credential: { key: 'none', hint: null, payer: false, inactive: false },
         lastCheck: '—',
         action: add,
         usedBy: { kind: 'count', count: 0 },
-        picker: no('Needs an API key'),
+        picker: no('Needs key'),
       }),
+      MISSING_KEY,
     ],
     [
       'G2 saved, not checked',
@@ -378,6 +477,7 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         dot: muted,
         action: check,
       }),
+      paidPresentation,
     ],
     [
       'G3 checking keeps the previous time',
@@ -388,11 +488,13 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         dot: 'bg-info animate-pulse',
         lastCheck: 'Checked 2 min ago',
       }),
+      paidPresentation,
     ],
     [
       'G4 ready',
       { lastCheck: verified },
       row({ lastCheck: 'Checked 2 min ago' }),
+      paidPresentation,
     ],
     [
       'G5 ready and selected',
@@ -406,6 +508,7 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         active: true,
         current: true,
       }),
+      paidPresentation,
     ],
     [
       'G6 checked on open',
@@ -422,6 +525,7 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
           note: 'Gemini checks the key when a session opens',
         },
       }),
+      paidPresentation,
     ],
     [
       'G7 key rejected',
@@ -431,11 +535,12 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         statusText: 'Credential rejected',
         tone: 'error',
         dot: 'bg-error',
-        credential: `API key ${HINT} · rejected`,
+        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
         lastCheck: 'Failed 1 min ago: Google rejected the key',
         action: { id: 'replace-key', label: 'Replace key' },
         picker: no('Key rejected'),
       }),
+      rejectedPresentation,
     ],
     [
       'G8 runtime missing',
@@ -448,6 +553,7 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         action: { id: 'check-again', label: 'Check again' },
         picker: no('Install agy'),
       }),
+      paidPresentation,
     ],
     [
       'G9 method unsupported',
@@ -462,6 +568,7 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         action: retry,
         picker: no('Check failed'),
       }),
+      paidPresentation,
     ],
     [
       'G9 method unsupported (recorded host reason)',
@@ -476,6 +583,7 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         action: retry,
         picker: no('Check failed'),
       }),
+      paidPresentation,
     ],
     [
       'G9 timeout',
@@ -490,20 +598,22 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         action: retry,
         picker: no('Check failed'),
       }),
+      paidPresentation,
     ],
     [
       'G10 unreadable key store',
       { keyStatus: 'unreadable', keyHint: null, lastCheck: verified },
       row({
         state: 'key-unreadable',
-        statusText: 'Could not read the stored key.',
+        statusText: 'Could not read the saved key.',
         dot: null,
         warningIcon: true,
-        credential: 'API key · Stored key unreadable',
+        credential: { key: 'unreadable', hint: null, payer: false, inactive: false },
         lastCheck: 'Checked 2 min ago',
         action: retry,
-        picker: no('Could not read the stored key.'),
+        picker: no('Could not read the saved key.'),
       }),
+      UNREADABLE_KEY,
     ],
     [
       'G11 status read failed',
@@ -512,11 +622,12 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         state: 'check-unavailable',
         statusText: 'Check unavailable',
         dot: muted,
-        credential: 'API key · Status unavailable',
+        credential: { key: 'unavailable', hint: null, payer: false, inactive: false },
         action: retry,
         usedBy: { kind: 'loading' },
         picker: no('Check unavailable'),
       }),
+      [KEY_STATUS_UNAVAILABLE, null, null, KEY_STATUS_UNAVAILABLE, KEY_STATUS_UNAVAILABLE],
     ],
     [
       'G13 host lacks support',
@@ -525,18 +636,21 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
         state: 'disabled',
         statusText: 'Not available on this host',
         dot: muted,
-        credential: 'API key · pay-as-you-go',
+        credential: { key: 'hidden', hint: null, payer: true, inactive: false },
         lastCheck: '—',
         usedBy: { kind: 'hidden' },
         picker: no('Not available on this host'),
       }),
+      ['Pay-as-you-go', null, null, null, null],
     ],
-  ])('%s', (_name, over, expected) => {
-    expect(resolveGeminiApiCardState(input(over))).toEqual(expected);
+  ])('%s', (_name, over, expected, presentation) => {
+    const state = resolveGeminiApiCardState(input(over));
+    expect(state).toEqual(expected);
+    expectNativePresentation(state, presentation);
   });
 
   it.each<[string, Partial<GeminiApiCardInput>, string, string]>([
-    ['G1', { keyStatus: 'missing' }, 'Needs API key', 'add-key'],
+    ['G1', { keyStatus: 'missing' }, 'Needs key', 'add-key'],
     [
       'G7',
       { lastCheck: failed('credential-rejected') },
@@ -548,7 +662,7 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
     [
       'G10',
       { keyStatus: 'unreadable' },
-      'Could not read the stored key.',
+      'Could not read the saved key.',
       'retry',
     ],
     ['G11', { keyStatus: 'unavailable' }, 'Check unavailable', 'retry'],
@@ -638,7 +752,7 @@ describe('siblingKeyHint (D-14, design §8.1 row A1)', () => {
 
 describe('Codex labels by connection id', () => {
   it.each([
-    ['openai-codex', 'ChatGPT', 'ChatGPT sign-in · plan'],
+    ['openai-codex', 'ChatGPT', 'ChatGPT sign-in'],
     ['codex-api', 'API key', 'API key · pay-as-you-go'],
   ] as const)('keeps the %s name separate from its credential', (id, badge, cardSubtitle) => {
     for (const keyState of ['stored', 'none', 'not-active', 'active-unsaved'] as const) {
@@ -653,6 +767,7 @@ describe('Codex labels by connection id', () => {
 
 describe('resolveCodexApiCardState (§6.2)', () => {
   const now = Date.parse('2026-12-12T10:02:00Z');
+  const HINT = '•••• demo';
   const home = {
     installed: true,
     revision: 4,
@@ -681,16 +796,18 @@ describe('resolveCodexApiCardState (§6.2)', () => {
     resolveCodexApiCardState({
       hostSupported: true,
       keyStatus: 'saved',
-      keyHint: '•••• demo',
+      keyHint: HINT,
       codexHome: home,
       isDriver: false,
       usedByCount: 2,
       now,
       ...over,
     });
-  const key = 'API key •••• demo';
-  const missing = 'API key · No key saved';
-  const external = 'API key · Active in Codex, not saved in Ptah';
+  const paidPresentation = [`Key ${HINT} · pay-as-you-go`, HINT, HINT, KEY_SAVED, KEY_SAVED] as const;
+  const savedPresentation = [`Key ${HINT}`, HINT, HINT, KEY_SAVED, KEY_SAVED] as const;
+  const inactivePresentation = [`Key ${HINT}`, HINT, HINT, null, null] as const;
+  const externalPresentation = ['Pay-as-you-go', null, null, null, null] as const;
+  const external = { key: 'external', hint: null, payer: true, inactive: false } as const;
   const muted = 'bg-base-content-muted';
   const picker = (reason: string | null) => ({ available: !reason, reason, note: null });
   const ready: NativeCardState = {
@@ -700,7 +817,8 @@ describe('resolveCodexApiCardState (§6.2)', () => {
     dot: 'bg-success',
     warningIcon: false,
     spine: false,
-    credential: key + ' · pay-as-you-go',
+    statusStatesKeyAbsence: false,
+    credential: { key: 'saved', hint: HINT, payer: true, inactive: false },
     lastCheck: 'Checked 2 min ago',
     action: null,
     usedBy: { kind: 'count', count: 2 },
@@ -712,22 +830,23 @@ describe('resolveCodexApiCardState (§6.2)', () => {
   const add: NativeCardState = {
     ...ready,
     state: 'needs-key',
-    statusText: 'Needs API key',
+    statusText: 'Needs key',
     dot: 'bg-warning',
     tone: 'warning',
     spine: true,
-    credential: missing,
+    statusStatesKeyAbsence: true,
+    credential: { key: 'none', hint: null, payer: false, inactive: false },
     lastCheck: '—',
-    action: { id: 'add-key', label: 'Add API key' },
+    action: { id: 'add-key', label: 'Add key' },
     usedBy: { kind: 'count', count: 0 },
-    picker: picker('Needs an API key'),
+    picker: picker('Needs key'),
   };
   const inactive: NativeCardState = {
     ...ready,
     state: 'key-inactive',
     statusText: 'Key not active',
     dot: muted,
-    credential: key + ' · not active',
+    credential: { key: 'saved', hint: HINT, payer: false, inactive: true },
     lastCheck: 'Home signed in with ChatGPT',
     action: { id: 'activate-key', label: 'Activate key' },
     picker: picker('Activate the key first'),
@@ -749,9 +868,9 @@ describe('resolveCodexApiCardState (§6.2)', () => {
     current: true,
   };
   const failedCommand = { activation: 'failed', codexHome: home } as const;
-  const blocked: [string, Input, NativeCardState][] = [
-    ['C1', { keyStatus: 'missing' }, add],
-    ['C2', {}, inactive],
+  const blocked: [string, Input, NativeCardState, NativePresentation][] = [
+    ['C1', { keyStatus: 'missing' }, add, MISSING_KEY],
+    ['C2', {}, inactive, inactivePresentation],
     [
       'C3',
       { codexHome: { ...home, busy: true } },
@@ -759,10 +878,11 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         ...checking,
         state: 'activating',
         statusText: 'Switching home…',
-        credential: key,
+        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
         lastCheck: '—',
         picker: picker('Switching home…'),
       },
+      savedPresentation,
     ],
     [
       'C7',
@@ -775,10 +895,11 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         dot: 'bg-error',
         spine: true,
         action: retry,
-        credential: key + ' · saved, not active',
+        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
         lastCheck: 'Failed: Codex could not switch to this key',
         picker: picker('Activation failed'),
       },
+      savedPresentation,
     ],
     [
       'C8',
@@ -799,11 +920,12 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         statusText: 'Credential rejected',
         tone: 'error',
         dot: 'bg-error',
-        credential: key + ' · rejected',
+        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
         lastCheck: 'Failed: OpenAI rejected the key',
         action: { id: 'replace-key', label: 'Replace key' },
         picker: picker('Key rejected'),
       },
+      savedPresentation,
     ],
     [
       'C9',
@@ -813,11 +935,12 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         state: 'not-installed',
         statusText: 'Not installed',
         dot: muted,
-        credential: key + ' · saved',
+        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
         lastCheck: 'Codex not found',
         action: { id: 'check-again', label: 'Check again' },
         picker: picker('Install Codex'),
       },
+      savedPresentation,
     ],
     [
       'C10',
@@ -829,11 +952,12 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         tone: 'error',
         dot: 'bg-error',
         spine: true,
-        credential: key + ' · saved',
+        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
         lastCheck: 'Could not read the Codex home',
         action: retry,
         picker: picker('Check failed'),
       },
+      savedPresentation,
     ],
     [
       'C11',
@@ -841,13 +965,14 @@ describe('resolveCodexApiCardState (§6.2)', () => {
       {
         ...ready,
         state: 'key-unreadable',
-        statusText: 'Could not read the stored key.',
+        statusText: 'Could not read the saved key.',
         dot: null,
         warningIcon: true,
-        credential: 'API key · Stored key unreadable',
+        credential: { key: 'unreadable', hint: null, payer: false, inactive: false },
         action: retry,
-        picker: picker('Could not read the stored key.'),
+        picker: picker('Could not read the saved key.'),
       },
+      UNREADABLE_KEY,
     ],
     [
       'C12',
@@ -855,7 +980,7 @@ describe('resolveCodexApiCardState (§6.2)', () => {
       {
         ...ready,
         state: 'api-active-unsaved',
-        statusText: 'API key active, not saved in Ptah',
+        statusText: 'Key active, not saved in Ptah',
         dot: 'bg-warning',
         tone: 'warning',
         spine: true,
@@ -864,6 +989,7 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         action: { id: 'save-key', label: 'Save key' },
         picker: picker('Save a key or confirm the active account'),
       },
+      externalPresentation,
     ],
     [
       'C15',
@@ -873,6 +999,7 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         state: 'home-signed-out',
         lastCheck: 'Codex home is signed out',
       },
+      MISSING_KEY,
     ],
     [
       'C16',
@@ -882,6 +1009,7 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         state: 'home-signed-out',
         lastCheck: 'Codex home is signed out',
       },
+      inactivePresentation,
     ],
     [
       'C18',
@@ -891,11 +1019,70 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         state: 'home-other-account',
         lastCheck: 'Home uses another API account',
       },
+      inactivePresentation,
+    ],
+    [
+      // review follow-up: a missing Codex home only leaves the system-CLI assignment
+      // unconfirmed; curator/enhancement-provider usage is unaffected and must still show
+      // its real, positive count instead of being zeroed out.
+      'S1 home-missing (no Codex home directory, fresh profile)',
+      {
+        codexHome: {
+          ...home,
+          homeAccount: 'homeMissing',
+        } as unknown as CodexApiCardInput['codexHome'],
+        keyStatus: 'missing',
+      },
+      { ...add, usedBy: { kind: 'count', count: 2 } },
+      MISSING_KEY,
+    ],
+    [
+      // review follow-up: a still-pending usage count (null) must keep showing "loading",
+      // not be forced to a definite 0, while the home is missing.
+      'S1 home-missing via reason, ahead of the home-unknown branch, usage still pending',
+      {
+        codexHome: {
+          ...home,
+          homeAccount: 'unknown',
+          reason: 'home-missing',
+        } as unknown as CodexApiCardInput['codexHome'],
+        keyStatus: 'missing',
+        usedByCount: null,
+      },
+      { ...add, usedBy: { kind: 'loading' } },
+      MISSING_KEY,
+    ],
+    [
+      // A saved key keeps the neutral "Not checked" status when the home is missing.
+      'S1 home-missing with a key already saved: no needs-key/saved contradiction',
+      {
+        codexHome: {
+          ...home,
+          homeAccount: 'homeMissing',
+        } as unknown as CodexApiCardInput['codexHome'],
+      },
+      {
+        ...add,
+        state: 'not-checked',
+        statusStatesKeyAbsence: false,
+        statusText: 'Not checked',
+        tone: 'neutral',
+        dot: muted,
+        spine: false,
+        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
+        action: { id: 'check-connection', label: 'Check connection' },
+        picker: picker('Check connection'),
+        usedBy: { kind: 'count', count: 2 },
+      },
+      savedPresentation,
     ],
   ];
-  it.each(blocked)('%s and C13 preserve the repair and credential', (_id, over, expected) => {
-    expect(resolve(over)).toEqual(expected);
-    expect(resolve({ ...over, isDriver: true })).toEqual({
+  it.each(blocked)('%s and C13 preserve the repair and credential', (_id, over, expected, presentation) => {
+    const state = resolve(over);
+    expect(state).toEqual(expected);
+    expectNativePresentation(state, presentation);
+    const driver = resolve({ ...over, isDriver: true });
+    expect(driver).toEqual({
       ...expected,
       statusText: 'Main agent · Needs attention · ' + expected.statusText,
       current: true,
@@ -905,11 +1092,12 @@ describe('resolveCodexApiCardState (§6.2)', () => {
       warningIcon: false,
       spine: true,
     });
+    expectNativePresentation(driver, presentation);
   });
-  it.each<[string, Input, NativeCardState]>([
-    ['C4', { codexHome: activated, check: { ...check, checking: true } }, checking],
-    ['C5', { codexHome: activated, check }, ready],
-    ['C6 saved', { codexHome: activated, check, isDriver: true }, active],
+  it.each<[string, Input, NativeCardState, NativePresentation]>([
+    ['C4', { codexHome: activated, check: { ...check, checking: true } }, checking, paidPresentation],
+    ['C5', { codexHome: activated, check }, ready, paidPresentation],
+    ['C6 saved', { codexHome: activated, check, isDriver: true }, active, paidPresentation],
     [
       'C6 external',
       { ...confirmed, isDriver: true },
@@ -918,6 +1106,7 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         credential: external,
         lastCheck: 'Confirmed just now',
       },
+      externalPresentation,
     ],
     [
       'C14',
@@ -927,11 +1116,12 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         state: 'host-unsupported',
         statusText: 'Not available on this host',
         dot: muted,
-        credential: '—',
+        credential: { key: 'hidden', hint: null, payer: false, inactive: false },
         lastCheck: '—',
         usedBy: { kind: 'hidden' },
         picker: picker('Not available on this host'),
       },
+      OMITTED,
     ],
     [
       'C17',
@@ -943,8 +1133,42 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         credential: external,
         lastCheck: 'Confirmed just now',
       },
+      externalPresentation,
     ],
-  ])('%s', (_id, over, expected) => expect(resolve(over)).toEqual(expected));
+  ])('%s', (_id, over, expected, presentation) => {
+    const state = resolve(over);
+    expect(state).toEqual(expected);
+    expectNativePresentation(state, presentation);
+  });
+
+  it('C9 shows the missing key when the status only says Codex is not installed', () => {
+    const state = resolve({
+      codexHome: { ...home, installed: false, homeAccount: 'unknown' },
+      keyStatus: 'missing',
+    });
+    expect(state).toMatchObject({
+      state: 'not-installed',
+      statusStatesKeyAbsence: false,
+      credential: { key: 'none', hint: null, payer: false, inactive: false },
+    });
+    expectNativePresentation(state, [null, NO_KEY_SAVED, NO_KEY_SAVED, null, null]);
+  });
+
+  it('shows the unreadable key while the native status says the home is switching', () => {
+    const state = resolve({ codexHome: { ...home, busy: true }, keyStatus: 'unreadable' });
+    expect(state).toMatchObject({
+      state: 'activating',
+      statusText: 'Switching home…',
+      credential: { key: 'unreadable', hint: null, payer: false, inactive: false },
+    });
+    expectNativePresentation(state, [
+      null,
+      SAVED_KEY_UNREADABLE,
+      SAVED_KEY_UNREADABLE,
+      null,
+      SAVED_KEY_UNREADABLE,
+    ]);
+  });
 
   it('requires current host evidence and ignores stale check and command results', () => {
     expect(resolve({ codexHome: undefined, check }).state).toBe('home-unknown');
