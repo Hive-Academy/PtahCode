@@ -69,7 +69,7 @@ trace (routeId f062b95d-b68b-43c9-b188-846fc2192f4a).
 
 | Phase | Scope | Task ID | Pull request | State |
 | --- | --- | --- | --- | --- |
-| A | Handoff at the handoff stage; delivery to busy sessions; compaction window default; budget count mismatch | TASK_2026_2485_8cda | — | in_progress |
+| A | Handoff at the handoff stage; delivery to busy sessions; compaction window default; budget count mismatch | TASK_2026_2485_8cda | #1831 | in_review |
 | A2 | In-turn budget accounting and in-turn handoff notice (backend) | — | — | planned |
 | B | Effort floor depends on model tier; seed effort not fixed at max | — | — | planned |
 | C | Cost and headroom in the score; real exploration; limit-read fallback and burn penalty; configured model for system CLIs; Ollama bad-output | — | — | planned |
