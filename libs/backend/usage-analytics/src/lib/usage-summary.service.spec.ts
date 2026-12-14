@@ -321,6 +321,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [base, { ...base, key: 'b' }], status: { sourceId: 'codex', status: 'complete' } });
     jest.spyOn(repository, 'codexReplayCounts').mockResolvedValue(new Map());
+    jest.spyOn(repository, 'codexLaneWindows').mockResolvedValue([]);
     const matches = jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(true);
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
@@ -513,6 +514,7 @@ function mockStatsRepository(repositoryTotals: (id: string) => Awaited<ReturnTyp
   jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(false);
   jest.spyOn(repository, 'codexReplayCounts').mockResolvedValue(new Map());
   jest.spyOn(repository, 'usageTurnHighWater').mockResolvedValue(7);
+  jest.spyOn(repository, 'codexLaneWindows').mockResolvedValue([]);
   return repository;
 }
 
@@ -592,8 +594,22 @@ describe('UsageAnalyticsService with the session store', () => {
     expect(liveTokens(summary, 'codex')).toBe(11);
     expect(summary.messageCount).toBe(2);
     expect(matches).toHaveBeenCalledTimes(2);
-    expect(matches).toHaveBeenCalledWith(expect.any(String), sessionId, heldRef, expect.any(Number), expect.any(Number));
-    expect(matches).toHaveBeenCalledWith(expect.any(String), sessionId, fallbackRef ?? 'ambient', expect.any(Number), expect.any(Number));
+    expect(matches).toHaveBeenCalledWith(expect.any(String), sessionId, heldRef, expect.any(Number), expect.any(Number), false);
+    expect(matches).toHaveBeenCalledWith(expect.any(String), sessionId, fallbackRef ?? 'ambient', expect.any(Number), expect.any(Number), false);
+  });
+
+  it('suppresses a Codex fallback event only inside the lane turn span and keeps the rest of the rollout', async () => {
+    const inside = turn('codex', 'inside', today + 10, { sessionId: 'lane-thread' });
+    const outside = turn('codex', 'outside', today + 500, { sessionId: 'lane-thread' });
+    jest.mocked(repository.hasWorkspaceCodexRun).mockResolvedValue(false);
+    jest.mocked(repository.codexLaneWindows).mockResolvedValue([{ startMs: today, endMs: today + 100 }]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([]);
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(liveResult('codex', [inside, outside]));
+
+    const summary = await summarize();
+
+    expect(liveTokens(summary, 'codex')).toBe(11);
+    expect(repository.codexLaneWindows).toHaveBeenCalledTimes(1);
   });
 
   it('counts a named replay once and keeps the unimported tail of the same rollout', async () => {

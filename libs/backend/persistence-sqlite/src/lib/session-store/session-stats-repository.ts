@@ -210,10 +210,17 @@ export class SessionStatsRepository {
   hasWorkspaceCodexRun(
     workspaceKey: string,
     nativeThreadId: string,
-    ...range: [accountRef: string, fromMs: number, untilMs: number] | [fromMs: number, untilMs: number]
+    ...range: [accountRef: string, fromMs: number, untilMs: number, includeLanes?: boolean] | [fromMs: number, untilMs: number]
   ) {
-    const [accountRef, fromMs, untilMs] = range.length === 3 ? range : ['ambient', ...range] as const;
-    return providerTurns.hasWorkspaceCodexRun(this.store, workspaceKey, nativeThreadId, accountRef, fromMs, untilMs);
+    if (typeof range[0] === 'number') {
+      return providerTurns.hasWorkspaceCodexRun(this.store, workspaceKey, nativeThreadId, 'ambient', range[0], range[1] as number);
+    }
+    const [accountRef, fromMs, untilMs, includeLanes] = range as [string, number, number, boolean?];
+    return providerTurns.hasWorkspaceCodexRun(this.store, workspaceKey, nativeThreadId, accountRef, fromMs, untilMs, includeLanes);
+  }
+
+  codexLaneWindows(workspaceKey: string, threadId: string, accountRef: string, fromMs: number, untilMs: number) {
+    return providerTurns.codexLaneWindows(this.store, workspaceKey, threadId, accountRef, fromMs, untilMs);
   }
 
   async recordUsage(value: SessionUsageContribution): Promise<void> {

@@ -4,6 +4,7 @@ import { TOKENS } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
 import {
+  MAX_IMPORT_ROOTS,
   USAGE_RECONCILIATION_TOKENS,
   type UsageImportInitPayload,
 } from '@ptah-extension/usage-analytics';
@@ -39,6 +40,7 @@ function makeContainer(options: {
   sessionStore?: boolean;
   gate?: Promise<void>;
   ready?: () => Promise<unknown>;
+  codexRoots?: unknown[];
 } = {}): { container: DependencyContainer; logger: ReturnType<typeof makeLogger> } {
   const container = rootContainer.createChildContainer();
   const logger = makeLogger();
@@ -56,7 +58,7 @@ function makeContainer(options: {
   container.register(USAGE_RECONCILIATION_TOKENS.SOURCES, {
     useValue: {
       listClaudeRoots: async () => [CLAUDE_ROOT],
-      listCodexRoots: async () => [CODEX_ROOT],
+      listCodexRoots: async () => options.codexRoots ?? [CODEX_ROOT],
     },
   });
   return { container, logger };
@@ -121,6 +123,19 @@ describe('startUsageImportAfterMigrations', () => {
       claudeRoots: [CLAUDE_ROOT],
       codexRoots: [CODEX_ROOT],
     });
+  });
+
+  it('caps an over-long Codex root list and warns instead of failing the whole payload', async () => {
+    const client = makeClient();
+    const codexRoots = Array.from({ length: MAX_IMPORT_ROOTS + 1 }, (_, i) => `/tmp/codex-${i}/sessions`);
+    const { container, logger } = makeContainer({ client, codexRoots });
+    startUsageImportAfterMigrations(container, new AbortController().signal);
+    await flush();
+    jest.advanceTimersByTime(USAGE_IMPORT_START_DELAY_MS);
+    const payload = await client.start.mock.calls[0][0]();
+    expect(payload.codexRoots).toHaveLength(MAX_IMPORT_ROOTS);
+    expect(payload.claudeRoots).toEqual([CLAUDE_ROOT]);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Codex roots exceed'), { found: MAX_IMPORT_ROOTS + 1, limit: MAX_IMPORT_ROOTS });
   });
 
   it('cancels a pending start and disposes the client', async () => {

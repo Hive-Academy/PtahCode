@@ -128,6 +128,7 @@ export class UsageAnalyticsService {
     };
     const turnChecks = new Map<string, boolean>();
     const replays = new Map<string, Map<number, number>>();
+    const laneWindows = new Map<string, Array<{ startMs: number | null; endMs: number | null }>>();
     // Taken before the ledger totals: a replay row stored after this point may be missing from
     // those totals, so it must not suppress its fallback contribution.
     const replayHighWater = { value: undefined as number | undefined };
@@ -413,7 +414,7 @@ export class UsageAnalyticsService {
           ]);
           if (seen.has(dedupKey)) continue;
           seen.add(dedupKey);
-          if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks, replays, replayHighWater.value)) continue;
+          if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks, replays, replayHighWater.value, laneWindows)) continue;
           const priced = await untilAborted(this.pricing.price(contribution, catalogBudget), signal);
           if (priced === ABORTED) { interrupted = true; break; }
           const day = new Date(contribution.timestampMs).toISOString().slice(0, 10);
@@ -541,7 +542,7 @@ export class UsageAnalyticsService {
    */
   private async ledgerHoldsTurn(planned: PlannedSource, contribution: UsageContribution, workspaceKey: string | undefined,
     since: number, until: number, cache: Map<string, boolean>, replays: Map<string, Map<number, number>>,
-    replayHighWater?: number): Promise<boolean> {
+    replayHighWater: number | undefined, laneWindows: Map<string, Array<{ startMs: number | null; endMs: number | null }>>): Promise<boolean> {
     const repository = this.statsRepository;
     const sessionId = contribution.sessionId;
     if (!repository || workspaceKey === undefined || !sessionId) return false;
@@ -557,9 +558,14 @@ export class UsageAnalyticsService {
     ]);
     const cached = cache.get(key);
     if (perSession) {
-      const live = cached ?? await repository.hasWorkspaceCodexRun(workspaceKey, sessionId, accountRef, since, until);
+      // A checkpoint covers the whole thread; a CLI lane row owns only its own turn span.
+      const live = cached ?? await repository.hasWorkspaceCodexRun(workspaceKey, sessionId, accountRef, since, until, false);
       cache.set(key, live);
       if (live) return true;
+      const windows = laneWindows.get(key) ?? await repository.codexLaneWindows(workspaceKey, sessionId, accountRef, since, until);
+      laneWindows.set(key, windows);
+      const at = contribution.timestampMs;
+      if (windows.some(({ startMs, endMs }) => (startMs === null || at >= startMs) && (endMs === null || at <= endMs))) return true;
       const counts = replays.get(key) ?? await repository.codexReplayCounts(workspaceKey, sessionId, accountRef, since, until, replayHighWater);
       replays.set(key, counts);
       const remaining = counts.get(contribution.timestampMs) ?? 0;

@@ -228,28 +228,15 @@ export async function codexReplayCounts(
   }));
 }
 
-/** Match Codex's native thread identity within its account. */
-export async function hasWorkspaceCodexRun(
+/**
+ * Coverage windows of the billable CLI lane rows for one Codex thread. A null bound is open on
+ * that side, as in the replay ownership rule, so a lane row owns only its own turn's span.
+ */
+export async function codexLaneWindows(
   store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
-): Promise<boolean> {
-  const from = safeInteger.parse(fromMs);
-  const until = safeInteger.parse(untilMs);
-  if (until <= from) throw new Error('Usage range must be increasing');
-  const thread = text.parse(nativeThreadId);
-  const account = accountRefInput.parse(accountRef);
-  const workspace = workspaceKeyInput.parse(workspaceKey);
+): Promise<Array<{ startMs: number | null; endMs: number | null }>> {
   const db = await store.ready();
-  const row: unknown = db.prepare(`SELECT 1 AS present FROM session_usage_turns t
-    LEFT JOIN sessions s ON s.session_id = t.session_id
-    LEFT JOIN session_usage_turn_accounts a
-      ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key
-    WHERE t.producer = 'codex-checkpoint' AND COALESCE(t.native_thread_id, t.run_id) = ?
-      AND COALESCE(a.account_ref, 'ambient') = ?
-      AND ${billableAnalyticsUsageSql('t')}
-      AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
-      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
-    UNION ALL
-    SELECT 1 AS present FROM session_usage_turns t
+  const rows = db.prepare(`SELECT t.coverage_start_ms AS startMs, t.coverage_end_ms AS endMs FROM session_usage_turns t
     LEFT JOIN sessions s ON s.session_id = t.session_id
     LEFT JOIN session_usage_turn_accounts a
       ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key
@@ -258,8 +245,49 @@ export async function hasWorkspaceCodexRun(
       AND ${billableAnalyticsUsageSql('t')}
       AND ${canonicalProviderSql('t')} = 'openai-codex'
       AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
-      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ? LIMIT 1`)
-    .get(thread, account, workspace, from, until, thread, account, workspace, from, until);
+      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?`)
+    .all(text.parse(nativeThreadId), accountRefInput.parse(accountRef), workspaceKeyInput.parse(workspaceKey),
+      safeInteger.parse(fromMs), safeInteger.parse(untilMs));
+  const bound = safeInteger.nullable();
+  const rowSchema = z.object({ startMs: bound, endMs: bound });
+  return rows.map(row => rowSchema.parse(row));
+}
+
+/** Match Codex's native thread identity within its account. */
+export async function hasWorkspaceCodexRun(
+  store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+  includeLanes = true,
+): Promise<boolean> {
+  const from = safeInteger.parse(fromMs);
+  const until = safeInteger.parse(untilMs);
+  if (until <= from) throw new Error('Usage range must be increasing');
+  const thread = text.parse(nativeThreadId);
+  const account = accountRefInput.parse(accountRef);
+  const workspace = workspaceKeyInput.parse(workspaceKey);
+  const db = await store.ready();
+  const checkpointSql = `SELECT 1 AS present FROM session_usage_turns t
+    LEFT JOIN sessions s ON s.session_id = t.session_id
+    LEFT JOIN session_usage_turn_accounts a
+      ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key
+    WHERE t.producer = 'codex-checkpoint' AND COALESCE(t.native_thread_id, t.run_id) = ?
+      AND COALESCE(a.account_ref, 'ambient') = ?
+      AND ${billableAnalyticsUsageSql('t')}
+      AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
+      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?`;
+  const laneSql = `SELECT 1 AS present FROM session_usage_turns t
+    LEFT JOIN sessions s ON s.session_id = t.session_id
+    LEFT JOIN session_usage_turn_accounts a
+      ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key
+    WHERE t.producer = 'cli-lane' AND COALESCE(t.native_thread_id, t.session_id) = ?
+      AND COALESCE(a.account_ref, 'ambient') = ?
+      AND ${billableAnalyticsUsageSql('t')}
+      AND ${canonicalProviderSql('t')} = 'openai-codex'
+      AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
+      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?`;
+  const args = [thread, account, workspace, from, until];
+  const row: unknown = includeLanes
+    ? db.prepare(`${checkpointSql} UNION ALL ${laneSql} LIMIT 1`).get(...args, ...args)
+    : db.prepare(`${checkpointSql} LIMIT 1`).get(...args);
   return row !== undefined;
 }
 

@@ -27,6 +27,7 @@ export type {
   IUsageImportWorkerProcessFactory,
   UsageImportWorkerLogger,
 } from './lib/import-worker/usage-import-worker.port';
+export { MAX_IMPORT_ROOTS } from './lib/import-worker/usage-import-worker-protocol';
 export type { UsageImportInitPayload, UsageImportRoots } from './lib/import-worker/usage-import-worker-protocol';
 export { UsageImportWorkerRuntime } from './lib/import-worker/usage-import-worker-runtime';
 export type {

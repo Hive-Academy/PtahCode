@@ -23,6 +23,7 @@ import {
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
 import {
+  MAX_IMPORT_ROOTS,
   USAGE_RECONCILIATION_TOKENS,
   type ReconciliationSources,
   type UsageImportInitPayload,
@@ -79,11 +80,21 @@ export function startUsageImportAfterMigrations(
 
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const init = async (): Promise<UsageImportInitPayload> => ({
-    dbPath: database.path,
-    claudeRoots: [...(await sources.listClaudeRoots())],
-    codexRoots: [...(await sources.listCodexRoots())],
-  });
+  const init = async (): Promise<UsageImportInitPayload> => {
+    const claudeRoots = [...(await sources.listClaudeRoots())];
+    const codexRoots = [...(await sources.listCodexRoots())];
+    // The worker protocol caps each list; an over-long list would fail the whole payload and stop
+    // the import for every provider, so keep the first roots and warn about the rest.
+    for (const [name, roots] of [['Claude', claudeRoots], ['Codex', codexRoots]] as const) {
+      if (roots.length > MAX_IMPORT_ROOTS) {
+        logger.warn(`${LOG_PREFIX} ${name} roots exceed the import limit; the extra roots are not imported`, {
+          found: roots.length, limit: MAX_IMPORT_ROOTS,
+        });
+        roots.length = MAX_IMPORT_ROOTS;
+      }
+    }
+    return { dbPath: database.path, claudeRoots, codexRoots };
+  };
 
   const arm = async (): Promise<void> => {
     await gate?.whenReady();
