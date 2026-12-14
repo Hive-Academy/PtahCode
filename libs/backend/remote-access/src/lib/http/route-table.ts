@@ -1,7 +1,7 @@
 import type { AllowedAuthorities, AllowedAuthority } from './origin-policy';
 import { parseRequestTarget, type RequestTarget } from './request-target';
 import type { ResolvedFile, StaticResolver } from './static-files';
-export type RouteId = 'RT-01' | 'RT-02' | 'RT-03' | 'RT-04' | 'RT-05';
+export type RouteId = 'RT-01' | 'RT-02' | 'RT-03' | 'RT-04' | 'RT-05' | 'RT-06';
 export type HttpMethod = 'GET' | 'HEAD' | 'POST';
 export interface RouteRow {
   readonly id: RouteId;
@@ -40,6 +40,12 @@ export const ROUTES = {
     upgrade: true,
     origin: 'required-exact',
   },
+  uploadApi: {
+    id: 'RT-06',
+    methods: ['POST'],
+    upgrade: false,
+    origin: 'required-exact',
+  },
 } as const satisfies Record<string, RouteRow>;
 
 export type RouteTarget =
@@ -47,7 +53,7 @@ export type RouteTarget =
   | { kind: 'renderer-file'; file: ResolvedFile }
   | { kind: 'host-asset'; file: ResolvedFile }
   | { kind: 'pair-asset'; file: ResolvedFile }
-  | { kind: 'api'; name: 'pair' | 'session' | 'ws' };
+  | { kind: 'api'; name: 'pair' | 'session' | 'ws' | 'upload' };
 
 export type Classification =
   | {
@@ -76,6 +82,11 @@ function lookup(
       return {
         row: ROUTES.sessionApi,
         target: { kind: 'api', name: 'session' },
+      };
+    case '/api/upload':
+      return {
+        row: ROUTES.uploadApi,
+        target: { kind: 'api', name: 'upload' },
       };
     case '/ws':
       return { row: ROUTES.ws, target: { kind: 'api', name: 'ws' } };

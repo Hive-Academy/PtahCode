@@ -24,6 +24,8 @@ it.each([
   ['/api/pair', 'RT-03'],
   ['/api/session', 'RT-04'],
   ['/ws', 'RT-05'],
+  ['/api/upload', 'RT-06'],
+  ['/api/upload/x', '404'],
   ['/missing', '404'],
 ])('checks every method and upgrade flag for %s', (rawUrl, id) => {
   for (const method of [
@@ -39,7 +41,7 @@ it.each([
       const input = { host, origin, rawUrl, method, isUpgrade };
       const valid =
         isUpgrade === (id === 'RT-05') &&
-        (id === 'RT-03'
+        (['RT-03', 'RT-06'].includes(id)
           ? method === 'POST'
           : method === 'GET' ||
             (method === 'HEAD' && ['RT-01', 'RT-02'].includes(id)));
@@ -54,7 +56,7 @@ it.each([
         expect(
           classifyRequest({ ...input, origin: undefined }, allowed, files),
         ).toMatchObject(
-          ['RT-03', 'RT-05'].includes(id)
+          ['RT-03', 'RT-05', 'RT-06'].includes(id)
             ? { rule: 'origin' }
             : { outcome: 'route' },
         );
@@ -78,6 +80,37 @@ it.each([
     });
   }
 });
+it('routes RT-06 to the upload api only with the exact Origin, never Origin: null', () => {
+  const input = {
+    host,
+    method: 'POST',
+    rawUrl: '/api/upload',
+    isUpgrade: false,
+  };
+  expect(classifyRequest({ ...input, origin }, allowed, files)).toEqual({
+    outcome: 'route',
+    row: {
+      id: 'RT-06',
+      methods: ['POST'],
+      upgrade: false,
+      origin: 'required-exact',
+    },
+    target: { kind: 'api', name: 'upload' },
+    authority: allowed.matchHost(host),
+  });
+  for (const bad of [
+    undefined,
+    'null',
+    'http://127.0.0.1:47812',
+    'https://127.0.0.1:47811',
+    'http://evil.net',
+  ])
+    expect(classifyRequest({ ...input, origin: bad }, allowed, files)).toEqual({
+      outcome: 'refuse',
+      status: 403,
+      rule: 'origin',
+    });
+});
 const PROXY_HEADER_SAMPLES: Record<string, string> = {
   'X-Forwarded-For': '100.64.0.1',
   'X-Forwarded-Host': 'node.ts.net',
@@ -88,6 +121,7 @@ const PROXY_HEADER_SAMPLES: Record<string, string> = {
 const LOOPBACK_ROUTES = [
   ['/', 'GET', false],
   ['/api/pair', 'POST', false],
+  ['/api/upload', 'POST', false],
   ['/ws', 'GET', true],
 ] as const;
 it.each(Object.entries(PROXY_HEADER_SAMPLES))(
@@ -135,7 +169,10 @@ it('still routes a tailnet Host carrying the headers Serve always adds', () => {
         a,
         files,
       ),
-    ).toMatchObject({ outcome: 'route', authority: { class: 'tailnet-manual' } });
+    ).toMatchObject({
+      outcome: 'route',
+      authority: { class: 'tailnet-manual' },
+    });
 });
 it('denies only the request that forges a header, without changing authority or pairing state', () => {
   const a = new AllowedAuthorities(47811, Date);
