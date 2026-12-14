@@ -3,14 +3,16 @@ import { container } from 'tsyringe';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
-import type {
-  AISessionConfig,
-  AuthScope,
-  ResolvedProviderEnv,
+import {
+  claudeConnectionProviderId,
+  type AISessionConfig,
+  type AuthScope,
+  type ResolvedProviderEnv,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
-import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
+import { fakeClaudeProviderEnvResolver, fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
+import type { IAuthEnvProvider } from '../auth-env.port';
 import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
 import { SdkQueryRunner } from './sdk-query-runner.service';
 
@@ -19,7 +21,10 @@ import { SdkQueryRunner } from './sdk-query-runner.service';
  * session's OWN resolution, and the resolver is a required collaborator.
  */
 
-function makeBuilder(resolver: IProviderEnvResolver): SdkQueryOptionsBuilder {
+function makeBuilder(
+  resolver: IProviderEnvResolver,
+  authEnvProvider?: Pick<IAuthEnvProvider, 'resolveActiveAuthForPath'>,
+): SdkQueryOptionsBuilder {
   const hooks = { createHooks: jest.fn().mockReturnValue({}) };
   const ctor = SdkQueryOptionsBuilder as unknown as new (
     ...args: unknown[]
@@ -67,6 +72,10 @@ function makeBuilder(resolver: IProviderEnvResolver): SdkQueryOptionsBuilder {
       issue: jest.fn().mockReturnValue('test-token'),
       revokeSubject: jest.fn(),
     },
+    undefined,
+    undefined,
+    undefined,
+    authEnvProvider,
   );
 }
 
@@ -208,5 +217,34 @@ describe('required provider env resolver (B14b, Moderate #2)', () => {
     expect(childWith(RUNNER_REQUIRED, true).resolve(SdkQueryRunner)).toBeInstanceOf(
       SdkQueryRunner,
     );
+  });
+});
+
+describe('SdkQueryOptionsBuilder — chat scope provider id', () => {
+  it.each([
+    ['claudeCli', 'claude-cli'],
+    ['apiKey', 'anthropic'],
+    ['thirdParty', 'sakana'],
+  ])('resolves %s for the session workspace as %s', async (method, expected) => {
+    // agent-sdk must not import auth-providers (module boundary), so this reader
+    // mirrors `ActiveProviderResolver.toActiveAuth` with the shared connection-id helper.
+    const resolveActiveAuthForPath = jest.fn((_path: string) => ({
+      authMethod: method,
+      providerId:
+        method === 'apiKey' || method === 'claudeCli'
+          ? claudeConnectionProviderId(method)
+          : 'sakana',
+    }));
+    const active = { resolveActiveAuthForPath };
+    const readKey = jest.fn(() => 'stored-key');
+    const resolver = fakeClaudeProviderEnvResolver(readKey);
+
+    const { options } = await buildFor(makeBuilder(resolver, active), 'session-auth');
+
+    expect(resolveActiveAuthForPath).toHaveBeenCalledWith('D:/repo');
+    expect(resolver.scopes.map(scope => scope.providerId)).toEqual([expected]);
+    expect(readKey).toHaveBeenCalledTimes(method === 'apiKey' ? 1 : 0);
+    expect(options.env?.['ANTHROPIC_API_KEY']).toBe(method === 'apiKey' ? 'stored-key' : undefined);
+    expect(options.env?.['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
   });
 });

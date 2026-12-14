@@ -161,7 +161,7 @@ describe('provider-session slash routing', () => {
   it('relaunches another command with the seed model and no Codex notice', async () => {
     const h = harness('review');
 
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId });
+    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
 
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
     const [, command, options] = h.executeSlashCommand.mock.calls[0];

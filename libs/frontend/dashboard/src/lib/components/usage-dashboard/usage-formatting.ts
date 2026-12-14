@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
 /** Pure dashboard formatting and UTC day labels. */
 import {
   canonicalUsageProviderId,
@@ -304,12 +305,11 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   anthropic: 'Anthropic',
   // The ledger source records Claude sessions; its id is an internal name.
   'claude-ledger': 'Claude',
-  'openai-codex': 'Codex',
+  'openai-codex': CONNECTION_DISPLAY_NAMES['openai-codex'],
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode Go',
   'opencode-zen': 'OpenCode Zen',
   antigravity: 'Antigravity',
-  'antigravity-cli': 'Antigravity',
   'copilot-cli': 'GitHub Copilot',
   copilot: 'Copilot',
   ollama: 'Ollama',
@@ -321,11 +321,13 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   grok: 'Grok',
 };
 
-/**
- * Readable provider name. Aliases (`claude-cli`, `codex`, ...) read as their
- * canonical provider; other ids fall back to a title-cased slug.
- */
+/** An explicit connection still identifies its payer before usage is folded. */
 export function providerDisplayName(providerId: string): string {
+  return connectionDisplayName(providerId) ?? usageFamilyDisplayName(providerId);
+}
+
+/** Folded Claude and Antigravity rows can include both payers. */
+export function usageFamilyDisplayName(providerId: string): string {
   const id = canonicalUsageProviderId(providerId);
   if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, id)) {
     return PROVIDER_DISPLAY_NAMES[id]!;

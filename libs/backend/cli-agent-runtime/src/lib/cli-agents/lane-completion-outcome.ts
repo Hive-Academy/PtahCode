@@ -1,5 +1,6 @@
 import { basename } from 'path';
 import {
+  providerSessionUsagePrice,
   LANE_DEFAULT_MODEL,
   MAX_OUTCOME_EFFORT_LENGTH,
   laneFamilyOf,
@@ -21,10 +22,16 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type { UsageMissingReason, UsageReconciliationTrigger } from '@ptah-extension/platform-core';
 import { classifyLaneFailureClass } from './limits/lane-failure-class';
+import { geminiLaunchOwner } from './limits/lane-owner.resolver';
 import { concreteRoutedModel, type TrustedSpawnRouteFacts } from './lane-spawn-policy';
 import { phaseKindFromAgentInfo } from './lane-completion-result';
 
 let recorderUnavailableWarned = false;
+
+function laneProvider(info: AgentProcessInfo): string | undefined {
+  if (info.cli === 'antigravity') return info.nativeConnectionId ?? 'antigravity-cli';
+  return info.providerId ?? info.quotaOwner?.providerId;
+}
 
 const MAX_OUTCOME_MODEL_LENGTH = 200;
 
@@ -95,9 +102,9 @@ export function enqueueLaneCompletionOutcome(
       family: laneFamilyOf({
         cli: info.cli,
         ptahCliId: info.ptahCliId,
-        providerId: info.providerId ?? info.quotaOwner?.providerId,
+        providerId: laneProvider(info),
       }),
-      provider: info.providerId ?? info.quotaOwner?.providerId ?? null,
+      provider: laneProvider(info) ?? null,
       model: info.model ?? LANE_DEFAULT_MODEL,
       modelSource: info.modelSource ?? null,
       resolvedModel,
@@ -181,7 +188,9 @@ export function enqueueLaneCompletionOutcome(
 export function recordLaneUsageOutcome(
   sink: SessionUsageSink | null | undefined,
   logger: Logger,
-  info: AgentProcessInfo,
+  info: AgentProcessInfo & {
+    readonly codexAccount?: { readonly route?: { readonly usageRef?: string } };
+  },
   completedAt: string,
   usage: CliOutputSegment['usage'],
   nativeThreadId: string | null = null,
@@ -204,8 +213,22 @@ export function recordLaneUsageOutcome(
     const outputTokens = usage?.outputTokens ?? null;
     const cacheReadTokens = usage?.cacheReadTokens ?? null;
     const cacheCreationTokens = usage?.cacheWriteTokens ?? null;
-    const knownCostMicroUsd =
-      usage?.costUsd === undefined ? null : usdToMicroUsd(usage.costUsd);
+    const providerId = laneProvider(info) ?? null;
+    const agy = info.cli === 'antigravity';
+    const api = agy && providerId === 'gemini-api';
+    const launchOwner = api ? geminiLaunchOwner(info.quotaOwner) : undefined;
+    const tokens = agy && !usage?.models?.length && inputTokens !== null && outputTokens !== null
+      ? { input: inputTokens, output: outputTokens, cacheHit: cacheReadTokens ?? 0, cacheCreation: cacheCreationTokens ?? 0 }
+      : undefined;
+    const price = tokens && usage?.costUsd === undefined
+      ? providerSessionUsagePrice(
+          'antigravity', usage?.model ?? '', tokens, api ? 'api-key' : 'subscription', usage?.contextTokens,
+        )
+      : undefined;
+    const cost = usage?.costUsd ?? price?.totalCost;
+    const knownCostMicroUsd = cost == null ? null : usdToMicroUsd(cost);
+    const costBasis = price?.costBasis ?? (knownCostMicroUsd === null ? 'unknown'
+      : api ? 'reported' : 'covered-by-subscription');
     const hasCounter = [inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens]
       .some((value) => value !== null);
     const missingReason: UsageMissingReason | null = !usage
@@ -215,12 +238,13 @@ export function recordLaneUsageOutcome(
         : [inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens]
           .some((value) => value === null) ? 'partial-usage' : null;
     const costAuthority =
-      knownCostMicroUsd === null ? 'unpriced' : 'provider-reported';
+      knownCostMicroUsd === null ? 'unpriced' : price ? 'model-priced' : 'provider-reported';
     // `parentSessionId` holds the frontend tab id until the real SDK uuid
     // arrives, so a value that does not parse means the parent never
     // resolved one — the same rule the notifier's signal path follows.
     const parentSessionId = SessionId.safeParse(info.parentSessionId?.trim());
     const phaseKind = derivePhaseKind(info);
+    const usageRef = info.cli === 'codex' ? info.codexAccount?.route?.usageRef : undefined;
     const built: SessionUsageContribution = {
       // The lane's own durable identity: its native session id when the CLI
       // reported one, else the lane id.
@@ -228,13 +252,18 @@ export function recordLaneUsageOutcome(
       ...(phaseKind ? { phaseKind } : {}),
       sessionId: info.cliSessionId ?? runId,
       producer: 'cli-lane',
+      ...(typeof usageRef === 'string' && usageRef.trim() && usageRef.length <= 128
+        ? { accountRef: usageRef }
+        : {}),
       runId,
       nativeThreadId,
       turnId: info.turnSeq === undefined ? null : String(info.turnSeq),
       eventKey,
       parentSessionId: parentSessionId ?? null,
       subagentId: null,
-      providerId: info.providerId ?? info.quotaOwner?.providerId ?? null,
+      providerId,
+      ...(agy && { billingMode: api ? 'api-key' : 'subscription', totalCostBasis: costBasis }),
+      ...(launchOwner && { ownerKey: launchOwner.key }),
       occurredAtMs: Date.parse(completedAt) || Date.now(),
       revision: info.turnSeq ?? 0,
       models: usage?.models?.length ? usage.models.map((model) => ({
@@ -245,6 +274,7 @@ export function recordLaneUsageOutcome(
         cacheCreationTokens: model.cacheWriteTokens,
         knownCostMicroUsd: null,
         costAuthority: 'unpriced' as const,
+        ...(agy && { costBasis: 'unknown' as const }),
       })) : [
         {
           // The requested alias is not evidence of the model that incurred cost.
@@ -255,11 +285,12 @@ export function recordLaneUsageOutcome(
           cacheCreationTokens,
           knownCostMicroUsd,
           costAuthority,
+          ...(agy && { costBasis }),
         },
       ],
       totalCostMicroUsd: knownCostMicroUsd,
       totalCostAuthority: costAuthority,
-      pricingVersion: null,
+      pricingVersion: price?.priceProvenance?.catalogVersion || null,
       // The raw path: the ledger keeps POSIX case on case-sensitive hosts.
       // A host-internal caller may key the lane under another workspace root.
       workspaceKey: workspaceKeyOverride ?? info.workingDirectory,
@@ -286,15 +317,15 @@ export function recordLaneUsageOutcome(
         providerId: contribution.providerId ?? info.cli,
         occurredAtMs: contribution.occurredAtMs,
       });
-    }).catch((error: unknown) => {
+    }).catch(() => {
       countReason('sink-unavailable');
-      logger.error('[LaneCompletionNotifier] Usage capture failed', error instanceof Error ? error : new Error(String(error)));
+      logger.error('[LaneCompletionNotifier] Usage capture failed', new Error('Usage sink unavailable'));
     });
-  } catch (error: unknown) {
+  } catch {
     countReason('sink-unavailable');
     logger.error(
       '[LaneCompletionNotifier] Usage capture failed; the completion signal is unaffected',
-      error instanceof Error ? error : new Error(String(error)),
+      new Error('Usage sink unavailable'),
     );
   }
 }

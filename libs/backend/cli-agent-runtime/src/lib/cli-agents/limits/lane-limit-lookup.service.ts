@@ -29,7 +29,6 @@ import {
 } from '@ptah-extension/auth-providers';
 import {
   FRESHNESS_MS,
-  LIMIT_LOOKUP_DEADLINE_MS,
   limitLookupDeadlineMs,
   NEAR_LIMIT_PERCENT,
   applicableLimits,
@@ -38,6 +37,8 @@ import {
   modelPoolKeyForScope,
   normalizeModelPoolWindow,
   type CliType,
+  type CodexConnectionId,
+  type GeminiConnectionId,
   type LaneLookupFailure,
   type LaneStateResult,
   type PlanLimitOwnerSnapshot,
@@ -71,6 +72,7 @@ export function laneRouteFingerprint(value: object): string | null | undefined {
 
 /** One lane to look up. `CliDetectionResult` rows fit as they are. */
 export interface LaneLimitLookupRow {
+  readonly nativeConnectionId?: GeminiConnectionId | CodexConnectionId;
   readonly cli: CliType;
   /** Ptah CLI agent id; set for `cli: 'ptah-cli'`. */
   readonly ptahCliId?: string;
@@ -238,6 +240,23 @@ export class LaneLimitLookupService {
   ): Promise<LaneOutcome> {
     try {
       const noUsageSource = NO_USAGE_SOURCE_CLIS.has(row.cli);
+      if (row.cli === 'codex') {
+        const connection = row.nativeConnectionId ?? row.providerId ?? row.quotaOwner?.providerId;
+        if (connection === 'codex-api') {
+          // Preserve a recorded home even when the current host uses another home.
+          const owner = row.quotaOwner?.providerId === 'codex-api'
+            ? row.quotaOwner
+            : await this.owners.resolveOwnerForLane(row.cli, row.model, 'codex-api');
+          return { kind: 'read', read: { owner } };
+        }
+        if (row.quotaOwner?.providerId === 'codex-api') return { kind: 'read', read: {} };
+      }
+      if (row.nativeConnectionId === 'gemini-api') {
+        const owner = await this.owners.resolveOwnerForLane(
+          row.cli, row.model, row.nativeConnectionId, row.quotaOwner,
+        );
+        return { kind: 'read', read: { owner } };
+      }
       const owner = row.quotaOwner ?? (await this.ownerOf(row));
       // The ambient Copilot placeholder represents no verified account.
       const sharedCopilotOwner = row.cli === 'copilot' && owner?.key === copilotLaneOwner().key;

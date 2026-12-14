@@ -142,6 +142,11 @@ describe('BackgroundEligibilityService', () => {
     const workspaceRoot = '/workspace';
     const { cells, facts, roleCells, inherited } = await service.getEligibility(workspaceRoot, signal);
 
+    expect(Object.keys(facts)).toEqual(expect.arrayContaining(['anthropic', 'claude-cli']));
+    for (const cell of Object.values(roleCells).flat()) {
+      expect(cells[cell]['claude-cli']).toBeDefined();
+      expect(cells[cell]['anthropic']).toEqual(cells[cell]['claude-cli']);
+    }
     expect(roleCells).toEqual(BACKGROUND_ROLE_CELLS);
     expect(Object.keys(cells)).toEqual(Object.values(roleCells).flat());
     expect(readProviderFacts).toHaveBeenCalledTimes(1);

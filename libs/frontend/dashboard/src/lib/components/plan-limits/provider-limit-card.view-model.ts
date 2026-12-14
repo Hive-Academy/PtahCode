@@ -1,3 +1,4 @@
+import { planConnectionDisplayName } from '@ptah-extension/shared';
 /**
  * Analytics adapter for the plan-limit card (TASK_2026_2402, design-spec §9).
  *
@@ -11,10 +12,10 @@
 import {
   activeWindowExhaustion,
   buildLimitPools,
+  buildLimitPrimary,
   dominantWindowSource,
   formatElapsed,
   formatInstantTitle,
-  formatLocalAbsolute,
   formatRelative,
   formatResetAbsolute,
   formatResetRelative,
@@ -25,7 +26,6 @@ import {
   limitRowId,
   limitRowLabel,
   limitsHeadline,
-  modelPoolKeys,
   NEAR_LIMIT_PERCENT,
   newestObservedAt,
   normalizeModelPoolWindow,
@@ -34,20 +34,31 @@ import {
   planLimitReasonLabel,
   sourceBadge,
   type ApiLaneSpend,
-  type LaneSpendPeriod,
   type LimitBadgeVm,
   type LocalTimeOptions,
   type PlanLimitOwnerSnapshot,
   type PlanLimitWindow,
 } from '@ptah-extension/shared';
+import {
+  API_SPEND_UNAVAILABLE,
+  formatSpendUsd,
+  readApiSpend,
+  type ApiSpendPeriodRow,
+} from '@ptah-extension/core';
 import type {
   PlanLimitCardVm,
+  PlanLimitPrimaryVm,
   PlanLimitSpendRow,
   PlanLimitUsageCell,
   PlanLimitUsageOnlyVm,
   PtahDescriptionItem,
 } from '@ptah-extension/ui';
 import { buildPlanTile } from '../provider-account-card/plan-tile-view.model';
+import {
+  accountId,
+  apiAccountTile,
+  apiConnection,
+} from '../provider-account-card/provider-account-grouping.model';
 import type {
   PlanTileActionView,
   PlanTileView,
@@ -122,7 +133,7 @@ function titleParts(owner: PlanLimitOwnerSnapshot): {
     owner.account?.planType ?? null,
   ].filter((part): part is string => !!part);
   return {
-    titleText: name,
+    titleText: planConnectionDisplayName(owner.owner) ?? name,
     accountLine: parts.length ? parts.join(' · ') : null,
   };
 }
@@ -312,98 +323,175 @@ const COMPACT = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 1,
 });
 
-function usd(value: number): string {
-  if (value > 0 && value < 0.005) return '<$0.01';
-  return `$${(Math.round(value * 100) / 100).toFixed(2)}`;
-}
-
 const API_KEY_TITLE = 'API key · pay-as-you-go';
-const SPEND_PERIODS = [
-  ['today', 'Today'],
-  ['7d', '7 days'],
-  ['30d', '30 days'],
-] as const;
 
-function requestCount(count: number): string {
-  return `${count} request${count === 1 ? '' : 's'}`;
+/** No figure to show in the metric slot (design-spec §2.2); U+2014. */
+const PRIMARY_NO_VALUE = '—';
+const NO_USAGE_CAPTION = 'No usage recorded';
+const COST_UNAVAILABLE_CAPTION = 'Cost unavailable';
+
+/**
+ * One usage-only body with the figure its card shows in Zone 2 (§2.2). The
+ * promoted figure is removed from the body, so no card prints it twice.
+ */
+interface UsageOnlyBody {
+  readonly usageOnly: PlanLimitUsageOnlyVm;
+  readonly primary: PlanLimitPrimaryVm;
+  /** What the promoted row took out of the body, for the Details popover. */
+  readonly details?: readonly PtahDescriptionItem[];
 }
 
 /**
- * One spend period. A cost is a lower bound ("≥") when some request in the
- * period had no price, or when the owner's coverage is partial and the period
- * has cache writes (their exact rate may be unknown). A period with no
- * requests has no cost ("—"); one whose requests are all unpriced says so
- * instead of showing $0.00.
+ * Zone 2 from its caption parts, with the same separators `buildLimitPrimary`
+ * uses: "·" for the eye, "," for the screen reader. The placeholder glyph is
+ * decorative, so only the caption is spoken for it.
  */
-function spendRow(
-  key: string,
-  label: string,
-  period: LaneSpendPeriod,
-  partial: boolean,
-): PlanLimitSpendRow {
-  const tokens = {
+function primaryOf(
+  value: string,
+  parts: readonly string[],
+  muted: boolean,
+  lowerBound = false,
+): PlanLimitPrimaryVm {
+  const present = parts.filter((part) => part !== '');
+  const caption = present.join(' · ');
+  const spoken = present.join(', ');
+  // The `≥` marker stays out of `value`: the metric renders the glyph
+  // `aria-hidden` next to an `sr-only` "at least", so a reader that drops
+  // the symbol still hears the qualifier. The spoken text says the words.
+  const figure = lowerBound ? `at least ${value}` : value;
+  return {
+    value,
+    caption,
+    muted,
+    title: caption,
+    ariaText: value === PRIMARY_NO_VALUE ? spoken : `${figure} ${spoken}`,
+    ...(lowerBound ? { lowerBound: true } : {}),
+  };
+}
+
+/**
+ * §2.2: the first usage cell is the card's primary metric, so it leaves the
+ * body. A muted cell carries a reason ("Cost unavailable"), never a figure:
+ * its text becomes the caption and the number stays the placeholder, so an
+ * unknown cost is never shown as `$0`.
+ */
+function promoteUsageCell(usage: PlanLimitUsageOnlyVm): UsageOnlyBody {
+  const [cell, ...rest] = usage.cells;
+  if (cell === undefined)
+    return {
+      usageOnly: usage,
+      primary: primaryOf(PRIMARY_NO_VALUE, [NO_USAGE_CAPTION], true),
+    };
+  const usageOnly: PlanLimitUsageOnlyVm = { ...usage, cells: rest };
+  if (cell.muted)
+    return {
+      usageOnly,
+      primary: primaryOf(PRIMARY_NO_VALUE, [cell.value], true),
+    };
+  // The cost cell's caption already names the figure ("est. API rates"); any
+  // other cell (Ollama requests) needs its label to say what the number is.
+  const parts =
+    cell.key === 'cost'
+      ? [cell.caption ?? cell.label]
+      : [cell.label, cell.caption ?? ''];
+  return { usageOnly, primary: primaryOf(cell.value, parts, false) };
+}
+
+function spendRow(row: ApiSpendPeriodRow): PlanLimitSpendRow {
+  const { key, label, cost, lowerBound, costMuted, costTitle, period } = row;
+  return {
+    key,
+    label,
+    cost,
+    lowerBound,
+    costMuted,
+    costTitle,
     inputTokens: COMPACT.format(period.inputTokens),
     outputTokens: COMPACT.format(period.outputTokens),
     cacheReadTokens: COMPACT.format(period.cacheReadTokens),
     cacheWriteTokens: COMPACT.format(period.cacheCreationTokens),
   };
-  const total = period.pricedEvents + period.unpricedEvents;
-  if (total === 0)
-    return { key, label, cost: '—', lowerBound: false, costMuted: true, costTitle: 'No API-key usage recorded in this period.', ...tokens };
-  if (period.pricedEvents === 0)
-    return { key, label, cost: 'Not priced', lowerBound: false, costMuted: true, costTitle: `${requestCount(period.unpricedEvents)} had no known price.`, ...tokens };
-  const lowerBound = period.unpricedEvents > 0 || (partial && period.cacheCreationTokens > 0);
-  const costTitle =
-    period.unpricedEvents > 0
-      ? `At least this much: ${requestCount(period.unpricedEvents)} of ${total} had no known price.`
-      : lowerBound
-        ? 'At least this much: some cache writes could not be priced exactly.'
-        : `Priced from ${requestCount(period.pricedEvents)} at model rates.`;
-  return { key, label, cost: usd(period.knownCostMicroUsd / 1_000_000), lowerBound, costMuted: false, costTitle, ...tokens };
 }
 
 /**
- * Usage-only body of an API-key owner from Ptah's spend record. Never infers
- * an empty record from the snapshot status or windows: an unavailable record
- * says so, a record with no requests says nothing was recorded yet.
+ * Usage-only body of an API-key owner from Ptah's spend record, with its Zone
+ * 2 figure: the first period's cost (§2.2). The request cells are not
+ * promoted — they are counts, not that cost — so they stay in the body.
  */
 function apiKeyUsageOnly(
-  spend: ApiLaneSpend,
+  spend: ApiLaneSpend | undefined,
   now: number,
   time: LocalTimeOptions,
-): PlanLimitUsageOnlyVm {
-  if (spend.availability === 'unavailable')
+  connection: ReturnType<typeof apiConnection>,
+): UsageOnlyBody {
+  const title = connection
+    ? 'No plan limits for API keys. Showing usage only.'
+    : `${API_KEY_TITLE}.`;
+  const usage = readApiSpend(spend, now, time, connection !== null);
+  if (usage.state === 'unavailable')
     return {
-      reason: `${API_KEY_TITLE}. Usage data unavailable: Ptah could not read its spend record.`,
-      cells: [],
-      summary: 'API key · usage unavailable',
+      usageOnly: {
+        reason: `${title} ${API_SPEND_UNAVAILABLE}`,
+        cells: [],
+        summary: 'API key · usage unavailable',
+      },
+      primary: primaryOf(PRIMARY_NO_VALUE, [COST_UNAVAILABLE_CAPTION], true),
     };
-  const cumulative = spend.cumulative;
-  const recorded = cumulative !== null && cumulative.pricedEvents + cumulative.unpricedEvents > 0;
-  if (spend.periods === null || !recorded) {
-    // The ledger has no "recording started" instant; a reset start is the
-    // only honest anchor, otherwise "yet" (the footer shows when it was read).
-    const since = cumulative !== null && cumulative.startAt > 0
-      ? ` since ${formatLocalAbsolute(cumulative.startAt, now, time)}`
-      : ' yet';
+  if (usage.state === 'no-spend') {
+    const reason = `${title} No spend recorded${usage.since}.`;
     return {
-      reason: `${API_KEY_TITLE}. No spend recorded${since}. Ptah records the requests of chats that use this API key.`,
-      cells: [],
-      summary: 'API key · no spend recorded',
+      usageOnly: {
+        reason: connection
+          ? reason
+          : `${reason} Ptah records the requests of chats that use this API key.`,
+        cells: [],
+        summary: 'API key · no spend recorded',
+      },
+      primary: primaryOf(PRIMARY_NO_VALUE, [NO_USAGE_CAPTION], true),
     };
   }
-  const partial = spend.coverage !== 'complete';
-  const periods = spend.periods;
-  const rows = SPEND_PERIODS.map(([key, label]) => spendRow(key, label, periods[key], partial));
+  const rows = usage.rows.map(spendRow);
   const costText = (row: PlanLimitSpendRow) => `${row.lowerBound ? '≥ ' : ''}${row.cost}`;
+  const [today, ...longerPeriods] = rows;
   return {
-    reason: `${API_KEY_TITLE}. Spend Ptah recorded for this key, not your provider balance.`,
-    cells: [],
-    summary: `API key · Today ${costText(rows[0])} · 30 days ${costText(rows[2])}`,
-    spendRows: rows,
-    spendNote: rows.some((row) => row.lowerBound)
-      ? '≥ marks a lower bound: some usage in that period could not be priced.'
-      : null,
+    usageOnly: {
+      reason: connection ? title : `${title} Spend Ptah recorded for this key, not your provider balance.`,
+      cells: connection ? usage.rows.map(({ key, label, requests }) => ({
+        key, label, value: requests, caption: null, muted: false,
+      })) : [],
+      summary: `API key · Today ${costText(today)} · 30 days ${costText(rows[2])}`,
+      // Today's spend is the card's primary metric (§2.2), so the body lists
+      // only the longer periods. Without this the card states the same figure
+      // twice, once as the headline and once as its first row.
+      spendRows: longerPeriods,
+      // Today counts here even though its row moved to the metric: the metric
+      // shows the same `≥` marker, so the sentence that explains it belongs
+      // on the card whenever any period carries one.
+      spendNote: rows.some((row) => row.lowerBound)
+        ? '≥ marks a lower bound: some usage in that period could not be priced.'
+        : null,
+    },
+    primary: primaryOf(
+      today.cost,
+      [today.label, 'API key spend'],
+      today.costMuted,
+      today.lowerBound,
+    ),
+    // Promoting today's cost must not drop today's token figures or the
+    // sentence that explains its price with it: the body renders both only
+    // for the rows it keeps, so they move to the Details popover rather than
+    // disappear. The longer periods still carry their own explanation in the
+    // `title` of their cost.
+    details: [
+      ...(today.costTitle === null
+        ? []
+        : [{ key: 'today-cost', term: `${today.label} spend`, value: today.costTitle }]),
+      {
+        key: 'today-tokens',
+        term: `${today.label} tokens`,
+        value: `In ${today.inputTokens} · Out ${today.outputTokens} · Cache read ${today.cacheReadTokens} · Cache write ${today.cacheWriteTokens}`,
+      },
+    ],
   };
 }
 
@@ -422,7 +510,7 @@ function usageOnly(
   if (usage?.requests !== undefined) {
     cells.push({ key: 'requests', label: 'Requests', value: COMPACT.format(usage.requests), caption: usage.range ?? null, muted: false });
   } else if (usage) {
-    const cost = Number.isFinite(usage.estimatedCostUsd) ? usd(usage.estimatedCostUsd) : null;
+    const cost = Number.isFinite(usage.estimatedCostUsd) ? formatSpendUsd(usage.estimatedCostUsd) : null;
     cells.push({
       key: 'cost',
       label: 'Cost',
@@ -443,7 +531,7 @@ function ownerSourceBadge(
 ): LimitBadgeVm | null {
   const source = dominantWindowSource(windows);
   if (source !== null) return sourceBadge(source);
-  if (owner.apiKeyUsage) {
+  if (hasLegacyApiSpend(owner)) {
     return { id: 'estimated', text: 'Recorded by Ptah', tone: 'neutral', icon: 'info', title: "Spend Ptah recorded from this API key's chats on this machine, not the provider's balance." };
   }
   if (owner.localUsage) {
@@ -454,9 +542,15 @@ function ownerSourceBadge(
   return null;
 }
 
+// Native API owners take their own path. A CLI snapshot cannot borrow spend.
+function hasLegacyApiSpend(owner: PlanLimitOwnerSnapshot): boolean {
+  const id = owner.owner.providerId;
+  return id !== 'antigravity' && id !== 'antigravity-cli' && owner.apiKeyUsage !== undefined;
+}
+
 /** True when the owner has at least one plan window to show as bars. */
 export function hasLimitReading(owner: PlanLimitOwnerSnapshot): boolean {
-  return owner.windows.length > 0;
+  return !apiConnection(owner) && owner.windows.length > 0;
 }
 
 /**
@@ -465,12 +559,58 @@ export function hasLimitReading(owner: PlanLimitOwnerSnapshot): boolean {
  * none, is the card body.
  */
 export function isUsageOnlyOwner(owner: PlanLimitOwnerSnapshot): boolean {
+  if (apiConnection(owner)) return true;
   return (
     owner.windows.length === 0 &&
     (owner.status === 'no-usage-source' ||
       owner.localUsage !== undefined ||
-      owner.apiKeyUsage !== undefined)
+      hasLegacyApiSpend(owner))
   );
+}
+
+function apiSpendCard(
+  owner: PlanLimitOwnerSnapshot,
+  providerId: 'gemini-api' | 'codex-api',
+  { selected, now, time }: ProviderLimitCardContext,
+): ProviderLimitCard {
+  const tile = apiAccountTile(owner, providerId);
+  const spend = owner.apiKeyUsage;
+  const body = apiKeyUsageOnly(spend, now, time, providerId);
+  const unavailable = !spend?.periods || spend.availability === 'unavailable';
+  const inactive = !selected && (owner.status === 'stale' || owner.staleSince !== undefined);
+  const notice = [
+    inactive ? 'Not active' : null,
+    providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null,
+  ].filter(Boolean).join(' · ');
+  const vm: PlanLimitCardVm = {
+    id: tile.key,
+    providerId,
+    title: providerId === 'codex-api'
+      ? `${tile.titleName} · API key · pay-as-you-go`
+      : tile.titleName,
+    accountLine: null,
+    accountChip: null,
+    selected,
+    status: null,
+    primary: body.primary,
+    sourceBadge: {
+      id: 'estimated', text: 'Recorded by Ptah', tone: 'neutral', icon: 'info',
+      title: 'API usage recorded by Ptah on this machine.',
+    },
+    pools: [],
+    usageOnly: body.usageOnly,
+    notice: notice || null,
+    updatedText: formatUpdatedAgo(spend?.asOf ?? null, now),
+    updatedTitle: formatInstantTitle(spend?.asOf, time) ?? null,
+    details: [
+      { key: 'source', term: 'Source', value: 'Recorded by Ptah' },
+      // D-52: the ledger stores the cost at turn time, not the per-model rate.
+      { key: 'rates', term: 'Pricing', value: 'USD, from model rates per million tokens when each turn completed.' },
+      ...(body.details ?? []),
+    ],
+    action: unavailable ? { kind: 'retry', label: 'Retry', providerId } : tile.action,
+  };
+  return { vm, rank: 5, label: tile.label };
 }
 
 export function buildProviderLimitCard(
@@ -478,10 +618,11 @@ export function buildProviderLimitCard(
   ctx: ProviderLimitCardContext,
 ): ProviderLimitCard {
   const { now, time, selected } = ctx;
+  const api = apiConnection(owner);
+  if (api) return apiSpendCard(owner, api, ctx);
   const tile = buildPlanTile(owner, now, time);
   const { titleText, accountLine } = titleParts(owner);
   const providerId = owner.owner.providerId;
-  const pooled = modelPoolKeys(providerId).length > 0;
   const windows = owner.windows;
   const pools =
     windows.length === 0
@@ -496,11 +637,12 @@ export function buildProviderLimitCard(
           density: 'comfortable',
         });
   // An API-key spend record is more specific than generic local usage.
-  const usage = !isUsageOnlyOwner(owner)
+  const body: UsageOnlyBody | null = !isUsageOnlyOwner(owner)
     ? null
-    : owner.apiKeyUsage
-      ? apiKeyUsageOnly(owner.apiKeyUsage, now, time)
-      : usageOnly(owner, titleText);
+    : hasLegacyApiSpend(owner)
+      ? apiKeyUsageOnly(owner.apiKeyUsage, now, time, null)
+      : promoteUsageCell(usageOnly(owner, titleText));
+  const usage = body?.usageOnly ?? null;
   // No current reading (not available, no source, no read time): the windows
   // are recorded evidence, so the headline says "Last known" and is neutral.
   const lastKnown =
@@ -529,7 +671,7 @@ export function buildProviderLimitCard(
     newestObservedAt(windows) ??
     owner.readAt ??
     owner.localUsage?.observedAt ??
-    owner.apiKeyUsage?.asOf ??
+    (hasLegacyApiSpend(owner) ? owner.apiKeyUsage?.asOf : undefined) ??
     null;
   const unreadClaude = isUnreadClaudeOwner(owner);
   const rank: ProviderLimitCardRank =
@@ -543,13 +685,19 @@ export function buildProviderLimitCard(
             ? 2
             : 4;
   const vm: PlanLimitCardVm = {
-    id: tile.key,
+    id: accountId(owner),
     providerId,
     title: titleText,
-    accountLine,
+    accountLine: !selected && owner.status === 'stale' &&
+      (providerId === 'antigravity' || providerId === 'openai-codex')
+      ? [accountLine, 'Not active'].filter(Boolean).join(' · ')
+      : accountLine,
     accountChip: ownerKeySuffix(owner.owner.key) ? `#${ownerKeySuffix(owner.owner.key)}` : null,
     selected,
     status,
+    // A limit card repeats its worst window; a usage-only card shows the
+    // figure its own body no longer carries (§2.2).
+    primary: body === null ? buildLimitPrimary(pools) : body.primary,
     sourceBadge: unreadClaude ? null : ownerSourceBadge(owner, windows),
     pools,
     usageOnly: usage,
@@ -563,9 +711,10 @@ export function buildProviderLimitCard(
       observedAt === null
         ? null
         : `${owner.source === undefined ? 'Source unknown' : USAGE_SOURCE_LABELS[owner.source]} · ${formatInstantTitle(observedAt, time) ?? ''}`,
-    details: detailItems(owner, tile, now, time),
+    // The promoted row's own figures ride along, so a body that gave up its
+    // first row still states what that row held.
+    details: [...detailItems(owner, tile, now, time), ...(body?.details ?? [])],
     action: tile.action,
-    wide: pooled && pools.length > 1,
   };
   return { vm, rank, label: tile.label };
 }
@@ -577,7 +726,7 @@ export function buildProviderLimitCompact(
 ): ProviderLimitCompactVm {
   const tile = buildPlanTile(owner, now, time);
   return {
-    key: tile.key,
+    key: accountId(owner),
     providerId: tile.providerId,
     label: tile.label,
     reason: tile.statusPill?.text ?? tile.statusNotice ?? 'No usage reading',

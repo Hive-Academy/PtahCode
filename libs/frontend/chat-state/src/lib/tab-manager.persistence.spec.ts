@@ -367,6 +367,37 @@ describe('TabManagerService — persistence payload + write cadence', () => {
     });
   });
 
+  it('round-trips a bound successor’s handoff lineage through storage', () => {
+    const source = service.createTab('source');
+    const successorId = '11111111-1111-4111-8111-111111111111';
+    const sessionId = '22222222-2222-4222-8222-222222222222';
+    const handoffFrom = [{ tabId: source, aliasId: null, sessionId: null }];
+    expect(
+      service.adoptHandoffTab({
+        tabId: successorId,
+        fromTabId: source,
+        fromSessionId: null,
+        workspaceRoot: '/ws',
+        cwd: '/ws',
+        label: 'Handoff successor',
+        displayPrompt: 'Continue the work',
+        startedAt: 42,
+      }),
+    ).toBe('adopted');
+    service.attachSession(successorId, sessionId);
+    service.flushPendingSave();
+
+    const stored = readStored().tabs.find((tab) => tab['id'] === successorId);
+    expect(stored?.['handoffFrom']).toEqual(handoffFrom);
+
+    service.loadTabState();
+
+    expect(service.tabs().find((tab) => tab.id === successorId)).toMatchObject({
+      claudeSessionId: sessionId,
+      handoffFrom,
+    });
+  });
+
   // ==========================================================================
   // Teardown flush (TASK_2026_335 / defect 2)
   //

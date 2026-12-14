@@ -19,7 +19,7 @@ test.describe('@evidence Codex caller attribution', () => {
   const shots = path.join(root, '.ptah', 'tmp', 'electron-evidence');
   const composer = 'ptah-chat-input textarea[role="combobox"]:visible';
   const send = '[data-testid="chat-send-btn"]:visible';
-  const railCard = 'li[ptah-canvas-rail-card][data-tab-id]:visible';
+  const railCard = '[ptah-canvas-rail-card][data-tab-id]:visible';
   const response = z.object({ success: z.boolean(), data: z.unknown().optional(), error: z.string().optional() });
   const models = z.object({ models: z.array(z.object({ id: z.string(), name: z.string() })) });
   const clis = z.object({ clis: z.array(z.object({ cli: z.string(), installed: z.boolean() })) });

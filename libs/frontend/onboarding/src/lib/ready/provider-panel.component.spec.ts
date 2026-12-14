@@ -50,8 +50,109 @@ const openInstall = (fixture: ComponentFixture<ProviderPanelComponent>) => {
   fixture.detectChanges();
 };
 
+const toggle = (fixture: ComponentFixture<ProviderPanelComponent>) => {
+  (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="ready-panel-toggle"]')?.click();
+  fixture.detectChanges();
+};
+const details = (fixture: ComponentFixture<ProviderPanelComponent>) =>
+  (fixture.nativeElement as HTMLElement).querySelector('[data-testid="ready-panel-details"]');
+const factLabels = (fixture: ComponentFixture<ProviderPanelComponent>) =>
+  [...(fixture.nativeElement as HTMLElement).querySelectorAll('[data-testid="ready-panel-facts"] li')]
+    .map((li) => `${li.getAttribute('data-fact')}:${li.textContent?.trim()}`);
+
 describe('ProviderPanelComponent', () => {
   afterEach(() => TestBed.resetTestingModule());
+
+  describe('compact card', () => {
+    it('a ready card starts compact, with the logo and the facts as icons', () => {
+      const fixture = create({ ...base, state: 'ready' });
+      const element: HTMLElement = fixture.nativeElement;
+      expect(details(fixture)).toBeNull();
+      expect(element.querySelector('[data-testid="connection-option-mark"] svg')).not.toBeNull();
+      expect(factLabels(fixture)).toEqual(['installed:Installed', 'version:1.0', 'signed-in:Signed in']);
+      expect(element.querySelectorAll('[data-testid="ready-panel-facts"] lucide-angular')).toHaveLength(3);
+    });
+
+    it('opens and closes from the toggle, and says so to assistive technology', () => {
+      const fixture = create({ ...base, state: 'ready' });
+      const button = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="ready-panel-toggle"]');
+      expect(button?.getAttribute('aria-expanded')).toBe('false');
+      expect(button?.getAttribute('aria-label')).toBe('Details for Codex');
+      toggle(fixture);
+      expect(button?.getAttribute('aria-expanded')).toBe('true');
+      expect(details(fixture)?.id).toBe(button?.getAttribute('aria-controls'));
+      expect(details(fixture)?.textContent).toContain('/usr/bin/codex');
+      expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid="ready-panel-facts"]')).toBeNull();
+      toggle(fixture);
+      expect(details(fixture)).toBeNull();
+    });
+
+    it('opens from a click anywhere on the header', () => {
+      const fixture = create({ ...base, state: 'ready' });
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('[data-testid="connection-option-name"]')?.click();
+      fixture.detectChanges();
+      expect(details(fixture)).not.toBeNull();
+    });
+
+    it.each([
+      ['main', 'signed-out', true],
+      ['main', 'missing', true],
+      ['main', 'ready', false],
+      ['neutral', 'error', true],
+      ['neutral', 'missing', false],
+      ['information', 'signed-out', false],
+      ['information', 'missing', false],
+    ] as const)('a %s card that is %s starts open: %s', (role, state, open) => {
+      const view = state === 'missing' ? missing('openai-codex') : { ...base, state };
+      expect(details(create(view, role)) !== null).toBe(open);
+    });
+
+    it('a card the user closed opens again when it starts to need action', () => {
+      const fixture = create({ ...base, state: 'ready' });
+      toggle(fixture);
+      toggle(fixture);
+      expect(details(fixture)).toBeNull();
+      fixture.componentRef.setInput('view', base);
+      fixture.detectChanges();
+      expect(details(fixture)?.querySelector('[data-testid="ready-sign-in-block"]')).not.toBeNull();
+    });
+
+    it('keeps the user\'s choice while the card\'s need for action is unchanged', () => {
+      const fixture = create(base);
+      toggle(fixture);
+      expect(details(fixture)).toBeNull();
+      fixture.componentRef.setInput('view', { ...base, state: 'stale' });
+      fixture.detectChanges();
+      expect(details(fixture)).toBeNull();
+    });
+
+    it('names the facts list after the provider and omits it while checking', () => {
+      const ready = create({ ...base, state: 'ready' });
+      expect((ready.nativeElement as HTMLElement).querySelector('[data-testid="ready-panel-facts"]')?.getAttribute('aria-label')).toBe('Summary of Codex');
+      TestBed.resetTestingModule();
+      const checking = create({ ...base, state: 'checking' });
+      expect((checking.nativeElement as HTMLElement).querySelector('[data-testid="ready-panel-facts"]')).toBeNull();
+    });
+
+    it('"How to install" opens the dialog without opening the card', () => {
+      const fixture = create(missing('copilot-cli'), 'information');
+      openInstall(fixture);
+      expect(dialog(fixture.nativeElement)).not.toBeNull();
+      expect(details(fixture)).toBeNull();
+    });
+
+    it.each([
+      ['a missing provider', missing('kimi-cli'), ['installed:Not installed']],
+      ['a signed-out provider', base, ['installed:Installed', 'version:1.0', 'signed-in:Not signed in']],
+      ['a bundled copy', { ...base, state: 'ready', source: 'bundled' }, ['installed:Bundled', 'version:1.0', 'signed-in:Signed in']],
+      ['sign-in deferred to ACP', { ...base, provider: 'antigravity-cli', state: 'unverified', path: null, authenticationCheckedOnOpen: true }, ['installed:Installed', 'version:1.0', 'signed-in:Sign-in not verified']],
+      ['a failed check', { ...base, state: 'error', path: null, version: null, source: null }, ['installed:Install unknown', 'signed-in:Sign-in unknown']],
+      ['a failed binary check with an old path', { ...base, state: 'error', failedFact: 'binary' }, ['installed:Install unknown', 'version:1.0', 'signed-in:Sign-in unknown']],
+      ['a running check', { ...base, state: 'checking' }, []],
+    ] as const)('shows the facts of %s', (_label, view, expected) => {
+      expect(factLabels(create(view as ProviderReadinessView, 'information'))).toEqual(expected);
+    });
+  });
 
   it.each(CONNECTION_OPTIONS.map((option) => [option.name, option.id] as const))(
     '%s card shows the descriptor name, description and the Main connection badge',
@@ -139,7 +240,7 @@ describe('ProviderPanelComponent', () => {
     const element: HTMLElement = create(missing('claude-cli')).nativeElement;
     const header = element.querySelector('header');
     const row = header?.querySelector('[data-testid="ready-panel-status-row"]');
-    expect(header?.firstElementChild?.tagName.toLowerCase()).toBe('ptah-connection-option-heading');
+    expect(header?.firstElementChild?.firstElementChild?.tagName.toLowerCase()).toBe('ptah-connection-option-heading');
     expect(row?.querySelector('[data-testid="ready-panel-status"]')).not.toBeNull();
     expect(row?.querySelector('[data-testid="ready-install-open"]')).not.toBeNull();
     expect(header?.querySelector('ptah-connection-option-heading [data-testid="ready-panel-status"]')).toBeNull();
@@ -200,7 +301,10 @@ describe('ProviderPanelComponent', () => {
   );
 
   it('shows signed-out Codex help and keeps information help closed', () => {
-    const element: HTMLElement = create(base, 'information').nativeElement;
+    const fixture = create(base, 'information');
+    const element: HTMLElement = fixture.nativeElement;
+    expect(element.querySelector('details')).toBeNull();
+    toggle(fixture);
     expect(element.querySelector('details')?.open).toBe(false);
     expect(element.textContent).toContain('Not signed in');
     expect(element.querySelector('[data-testid="connection-option-role"]')?.textContent?.trim()).toBe('Not your main connection');

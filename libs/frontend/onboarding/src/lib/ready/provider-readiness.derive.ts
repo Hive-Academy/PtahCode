@@ -1,3 +1,4 @@
+import { connectionDisplayName } from '@ptah-extension/shared';
 import type {
   ClaudeAmbientStatusView,
   CodexReadinessView,
@@ -33,7 +34,7 @@ export function isProviderSessionKind(kind: ProviderKind): kind is ProviderSessi
 }
 
 const PROVIDER_NAMES = Object.fromEntries(
-  CLI_SETUP_PROVIDER_IDS.map((id) => [id, cliSetupEntry(id).displayName]),
+  CLI_SETUP_PROVIDER_IDS.map((id) => [id, connectionDisplayName(id) ?? cliSetupEntry(id).displayName]),
 ) as Record<ProviderKind, string>;
 export type ProviderReadinessState =
   | 'unverified'

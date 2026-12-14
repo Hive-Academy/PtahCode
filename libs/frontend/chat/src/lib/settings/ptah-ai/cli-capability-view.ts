@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import type { CliAdapterManifest, LaneCapabilitySupport } from '@ptah-extension/shared';
 
 export type CapabilityState = 'supported' | 'unsupported' | 'unverified';
@@ -21,7 +22,13 @@ export function roleDeliveryLabel(channel: string): string {
 }
 
 export function limitSourceLabel(source: string): string {
-  const names: Record<string, string> = { 'openai-codex': 'OpenAI Codex', anthropic: 'Anthropic', 'ollama-cloud': 'Ollama Cloud' };
+  const names: Record<string, string> = {
+    // Reader ids describe the CLI plan, including the shared Anthropic owner.
+    anthropic: CONNECTION_DISPLAY_NAMES['claude-cli'],
+    'openai-codex': CONNECTION_DISPLAY_NAMES['openai-codex'],
+    antigravity: CONNECTION_DISPLAY_NAMES['antigravity-cli'],
+    'ollama-cloud': 'Ollama Cloud',
+  };
   return names[source] ?? source;
 }
 

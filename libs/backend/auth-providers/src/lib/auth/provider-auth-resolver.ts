@@ -11,8 +11,12 @@ import type { IProviderAuthResolver } from '@ptah-extension/agent-sdk';
 import type { AuthEnv, ProviderTierScope } from '@ptah-extension/shared';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  OLLAMA_AUTH_TOKEN_PLACEHOLDER,
   getAnthropicProvider,
   getProviderAuthEnvVar,
+  isCodexConnectionId,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
   resolveStrategy,
 } from '@ptah-extension/shared';
@@ -33,6 +37,17 @@ import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
 import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
 import type { ProviderQuotaStore } from './provider-quota.store';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
+
+/** Reject native connections before generic auth can read a key or start a proxy. */
+export function assertGenericAuthProvider(id: string): void {
+  const providerId = id.trim();
+  if (isCodexConnectionId(providerId)) {
+    throw codexNativeRuntimeRequired(undefined, providerId);
+  }
+  if (isNativeApiProviderId(providerId) || isProviderSessionProviderId(providerId)) {
+    throw providerSessionNativeRuntimeRequired(providerId);
+  }
+}
 
 /**
  * Ambient env a resolved provider must NOT inherit when it runs somewhere
@@ -141,7 +156,9 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     requestedProviderId: string,
     scope: ProviderTierScope = 'mainAgent',
   ): Promise<OneShotAuthOverride | null> {
-    const requested = (requestedProviderId ?? '').trim();
+    // Normalize older stored pins before comparing live connection ids.
+    const pin = (requestedProviderId ?? '').trim();
+    const requested = pin === 'claudeCli' ? CLAUDE_CLI_PROVIDER_ID : pin;
     const activeProviderId = this.providerModels.resolveActiveProviderId();
     // `''` means "inherit", so the provider that would actually be dialled is
     // the active one. Resolving it HERE, above the two early returns, is the
@@ -150,12 +167,7 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
 
     this.assertNotCoolingDown(providerId);
 
-    if (providerId === 'openai-codex') {
-      throw codexNativeRuntimeRequired();
-    }
-    if (isProviderSessionProviderId(providerId)) {
-      throw providerSessionNativeRuntimeRequired(providerId);
-    }
+    assertGenericAuthProvider(providerId);
     this.assertKnownProvider(providerId);
 
     if (requested.length === 0) {
@@ -175,10 +187,6 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey') {
       return this.resolveDirectAnthropic();
     }
-    if (providerId === 'claudeCli') {
-      return this.resolveCli();
-    }
-
     const strategy = resolveStrategy('thirdParty', getAnthropicProvider(providerId));
     if (strategy === 'cli') {
       return this.resolveCli();
@@ -250,16 +258,14 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
    * it (see `resolveThirdPartyApiKey`, `buildDraftOverride`, and the test
    * named for the retired `moonshot` id).
    *
-   * Skips the Claude-native ids: `apiKey`/`ANTHROPIC_DIRECT_PROVIDER_ID` and
-   * `claudeCli` are never registry entries, and an empty `providerId` (no
-   * active provider configured yet) is not a retired id either.
+   * Direct API key ids have no registry entry. The Claude CLI login
+   * goes through the registry like other providers.
    */
   private assertKnownProvider(providerId: string): void {
     if (
       !providerId ||
       providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
-      providerId === 'apiKey' ||
-      providerId === 'claudeCli'
+      providerId === 'apiKey'
     ) {
       return;
     }
@@ -313,8 +319,13 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     scope: ProviderTierScope,
   ): OneShotAuthOverride {
     const baseUrl = this.resolveProviderBaseUrl(providerId);
+    // A local server needs no real credential, but the Anthropic client
+    // refuses to send a request with none at all. The override is used as
+    // the child's provider env as it stands, so it carries the placeholder
+    // itself, as `ProviderEnvResolver.resolveLocalNative` does.
     const values: AuthEnv = {
       ANTHROPIC_BASE_URL: baseUrl,
+      ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
       ...this.buildTierValues(providerId, scope),
     };
     return { env: this.buildLaneEnv(values), baseUrl };
@@ -527,12 +538,7 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     draft: DraftConnectionInput,
   ): Promise<OneShotAuthOverride> {
     const providerId = draft.providerId.trim();
-    if (providerId === 'openai-codex') {
-      throw codexNativeRuntimeRequired();
-    }
-    if (isProviderSessionProviderId(providerId)) {
-      throw providerSessionNativeRuntimeRequired(providerId);
-    }
+    assertGenericAuthProvider(providerId);
     const provider = getAnthropicProvider(providerId);
 
     // Same gate as `resolve()`, keyed on the provider that would actually be
@@ -549,12 +555,14 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       const values: AuthEnv = {
         ANTHROPIC_BASE_URL: baseUrl,
         ...this.buildTierValues(providerId, 'mainAgent'),
+        // Without a typed credential the child still needs one to send a
+        // request at all; see `resolveLocalNative`.
         ...(draft.credential?.value.trim()
           ? {
               [getProviderAuthEnvVar(providerId)]:
                 draft.credential.value.trim(),
             }
-          : {}),
+          : { ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER }),
       };
       return { env: this.buildLaneEnv(values), baseUrl };
     }

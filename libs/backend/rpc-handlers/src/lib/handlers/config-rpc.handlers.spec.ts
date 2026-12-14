@@ -1183,26 +1183,32 @@ describe('ConfigRpcHandlers', () => {
       );
     });
 
-    it('skips tier overrides when active provider is "anthropic"', async () => {
-      const h = makeHarness({ modelSelected: 'claude-sonnet-4-6' });
-      h.providerModels.resolveActiveProviderId.mockReturnValue('anthropic');
-      h.sdkAdapter.getSupportedModels.mockResolvedValue([
-        { value: 'claude-sonnet-4-6', displayName: 'Sonnet', description: '' },
-      ] as unknown as Awaited<
-        ReturnType<SdkAgentAdapter['getSupportedModels']>
-      >);
-      h.sdkAdapter.getApiModels.mockResolvedValue([]);
-      h.modelResolver.detectTier.mockReturnValue('sonnet');
-      h.handlers.register();
+    it.each(['anthropic', 'claude-cli'])(
+      'skips tier overrides for %s',
+      async (providerId) => {
+        const h = makeHarness({ modelSelected: 'claude-sonnet-4-6' });
+        h.providerModels.resolveActiveProviderId.mockReturnValue(providerId);
+        h.sdkAdapter.getSupportedModels.mockResolvedValue([
+          {
+            value: 'claude-sonnet-4-6',
+            displayName: 'Sonnet',
+            description: '',
+          },
+        ] as unknown as Awaited<
+          ReturnType<SdkAgentAdapter['getSupportedModels']>
+        >);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.modelResolver.detectTier.mockReturnValue('sonnet');
+        h.handlers.register();
 
-      const result = await call<{
-        models: Array<{ providerModelId: string | null }>;
-      }>(h, 'config:models-list');
+        const result = await call<{
+          models: Array<{ providerModelId: string | null }>;
+        }>(h, 'config:models-list');
 
-      expect(result.models[0].providerModelId).toBeNull();
-      // No tier lookup should happen for direct Anthropic
-      expect(h.providerModels.getModelTiers).not.toHaveBeenCalled();
-    });
+        expect(result.models[0].providerModelId).toBeNull();
+        expect(h.providerModels.getModelTiers).not.toHaveBeenCalled();
+      },
+    );
 
     describe('provider-session provider (Antigravity)', () => {
       const agyCatalog = [
@@ -1250,12 +1256,31 @@ describe('ConfigRpcHandlers', () => {
           'gemini-4-neon',
           'gemini-4-hydrogen-low',
         ]);
-        expect(result.models[0].name).toBe('Default (chosen by Antigravity)');
+        expect(result.models[0].name).toBe('Default (chosen by Antigravity (subscription))');
         expect(
           result.models.filter((m) => m.isSelected).map((m) => m.id),
         ).toEqual(['gemini-4-hydrogen-low']);
         expect(h.providerModels.fetchModels).toHaveBeenCalledWith(
           'antigravity-cli',
+          null,
+        );
+        expect(h.sdkAdapter.getSupportedModels).not.toHaveBeenCalled();
+      });
+
+      it('lists the catalog under the gemini-api connection id', async () => {
+        const h = agyHarness('gemini-4-hydrogen-low');
+        h.providerModels.resolveActiveProviderId.mockReturnValue('gemini-api');
+        h.handlers.register();
+
+        const result = await call<{
+          models: Array<{ id: string; isSelected: boolean }>;
+        }>(h, 'config:models-list');
+
+        expect(
+          result.models.filter((m) => m.isSelected).map((m) => m.id),
+        ).toEqual(['gemini-4-hydrogen-low']);
+        expect(h.providerModels.fetchModels).toHaveBeenCalledWith(
+          'gemini-api',
           null,
         );
         expect(h.sdkAdapter.getSupportedModels).not.toHaveBeenCalled();
@@ -1651,58 +1676,67 @@ describe('ConfigRpcHandlers', () => {
         }
       });
 
-      it('appends a cached-catalog Claude id for an explicit claude-cli workspace with empty native auth env', async () => {
-        const claudeWorkspace = 'D:/projects/claude-cli-workspace';
-        const resolver = await scopedResolver(claudeWorkspace, {
-          authMethod: 'thirdParty',
-          anthropicProviderId: 'claude-cli',
-          'provider.thirdParty.claude-cli.selectedModel': 'claude-haiku-4-5',
-        });
-        const authEnv: AuthEnv = {};
-        const h = makeHarness({
-          modelSelected: 'claude-haiku-5-5',
-          scopeResolver: resolver,
-          authEnv,
-        });
-        h.providerModels.getCachedModelIds.mockReturnValue([
-          'claude-haiku-4-5',
-        ]);
-        h.sdkAdapter.getSupportedModels.mockResolvedValue([
-          {
-            value: 'claude-haiku-5-5',
-            displayName: 'Haiku 5.5',
-            description: '',
-          },
-        ]);
-        h.sdkAdapter.getApiModels.mockResolvedValue([]);
-        h.modelResolver.resolve.mockImplementation(resolveClaudeIdFromEnv);
-        h.handlers.register();
+      it.each([
+        ['thirdParty', 'provider.thirdParty.claude-cli.selectedModel'],
+        ['claudeCli', 'provider.claudeCli.selectedModel'],
+      ])(
+        'uses the CLI cache without remapping tiers for a %s workspace',
+        async (authMethod, key) => {
+          const claudeWorkspace = 'D:/projects/claude-cli-workspace';
+          const resolver = await scopedResolver(claudeWorkspace, {
+            authMethod,
+            anthropicProviderId: 'claude-cli',
+            [key]: 'claude-haiku-4-5',
+          });
+          const authEnv: AuthEnv = {};
+          const h = makeHarness({
+            modelSelected: 'claude-haiku-5-5',
+            scopeResolver: resolver,
+            authEnv,
+          });
+          h.providerModels.getCachedModelIds.mockReturnValue([
+            'claude-haiku-4-5',
+          ]);
+          h.sdkAdapter.getSupportedModels.mockResolvedValue([
+            {
+              value: 'claude-haiku-5-5',
+              displayName: 'Haiku 5.5',
+              description: '',
+            },
+          ]);
+          h.sdkAdapter.getApiModels.mockResolvedValue([]);
+          h.modelResolver.resolve.mockImplementation(resolveClaudeIdFromEnv);
+          h.handlers.register();
 
-        const result = await call<{
-          models: Array<{ id: string; name: string; isSelected: boolean }>;
-        }>(h, 'config:models-list', { workspacePath: claudeWorkspace });
+          const result = await call<{
+            models: Array<{ id: string; name: string; isSelected: boolean }>;
+          }>(h, 'config:models-list', { workspacePath: claudeWorkspace });
 
-        expect(result.models.filter((model) => model.isSelected)).toEqual([
-          // No repository display name: a cached-only id is shown as itself.
-          expect.objectContaining({
-            id: 'claude-haiku-4-5',
-            name: 'claude-haiku-4-5',
-          }),
-        ]);
-        expect(h.providerModels.getCachedModelIds).toHaveBeenCalledWith(
-          'claude-cli',
-        );
-        expect(h.modelResolver.resolve.mock.calls[0]?.[0]).toBe(
-          'claude-haiku-4-5',
-        );
-        for (const args of h.modelResolver.resolve.mock.calls) {
-          expect(args[1]).not.toBe(authEnv);
-          expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBeUndefined();
-          expect(args[1]?.ANTHROPIC_BASE_URL).toBeUndefined();
-        }
-        expect(h.providerModels.resolveActiveProviderId).not.toHaveBeenCalled();
-        expect(h.modelSettings.selectedModel.get).not.toHaveBeenCalled();
-      });
+          expect(result.models.filter((model) => model.isSelected)).toEqual([
+            // No repository display name: a cached-only id is shown as itself.
+            expect.objectContaining({
+              id: 'claude-haiku-4-5',
+              name: 'claude-haiku-4-5',
+            }),
+          ]);
+          expect(h.providerModels.getCachedModelIds).toHaveBeenCalledWith(
+            'claude-cli',
+          );
+          expect(h.providerModels.getModelTiers).not.toHaveBeenCalled();
+          expect(h.modelResolver.resolve.mock.calls[0]?.[0]).toBe(
+            'claude-haiku-4-5',
+          );
+          for (const args of h.modelResolver.resolve.mock.calls) {
+            expect(args[1]).not.toBe(authEnv);
+            expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBeUndefined();
+            expect(args[1]?.ANTHROPIC_BASE_URL).toBeUndefined();
+          }
+          expect(
+            h.providerModels.resolveActiveProviderId,
+          ).not.toHaveBeenCalled();
+          expect(h.modelSettings.selectedModel.get).not.toHaveBeenCalled();
+        },
+      );
 
       it('resolves a null-scope saved alias from the live-derived tier on the shared auth env', async () => {
         const resolver = await scopedResolver(workspacePath, {

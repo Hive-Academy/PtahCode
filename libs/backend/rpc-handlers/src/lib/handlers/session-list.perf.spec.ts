@@ -2,7 +2,7 @@
  * AC1 — `session:list` p95 < 200 ms over 500 seeded sessions (TASK_2026_580).
  *
  * Real `SessionOrganizationStore` and `SessionOrganizationService` on a temp
- * SQLite database file with migrations 1..50 applied, seeded with 500
+ * SQLite database file with migrations 1..50, 0063 and 0095 applied, seeded with 500
  * organization rows (mixed status and priority, archived included), 250 task
  * links and 100 PR links. The metadata store is a fake returning the 500
  * sessions. The real `session:list` handler runs 20 times with the sidebar's
@@ -211,7 +211,7 @@ describe('session:list AC1 performance (real SQLite store)', () => {
     // Seeding speed only; the measured reads do not depend on durability.
     db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;');
     for (const migration of MIGRATIONS.filter(
-      (m) => m.version <= 50 || m.version === 63,
+      (m) => m.version <= 50 || m.version === 63 || m.version === 95,
     )) {
       if (migration.sql) db.exec(migration.sql);
     }
@@ -222,7 +222,7 @@ describe('session:list AC1 performance (real SQLite store)', () => {
     const connection = {
       db,
       isOpen: true,
-      lastMigrationVersion: 50,
+      lastMigrationVersion: 95,
     } as unknown as SqliteConnectionService;
     const store = new SessionOrganizationStore(
       connection,

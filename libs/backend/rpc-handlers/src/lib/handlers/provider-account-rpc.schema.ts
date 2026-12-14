@@ -36,10 +36,12 @@ export const CodexReadinessParamsSchema = OptionalParamsSchema.pipe(z.object({
   // promise; an unknown trigger value is dropped and the read runs untagged.
   trigger: ReadinessTriggerSchema.optional().catch(undefined),
 }));
-export const CodexLoginParamsSchema = OptionalParamsSchema.pipe(z.object({
+export const CodexLoginParamsSchema = z.strictObject({
+  expectedRevision: z.number().int().nonnegative(),
+  confirmation: z.literal('B').optional(),
   mode: z.enum(['browser', 'device']).optional(),
   restart: z.boolean().optional(),
-}));
+});
 const WorkspaceRootSchema = z
   .string()
   .min(1)

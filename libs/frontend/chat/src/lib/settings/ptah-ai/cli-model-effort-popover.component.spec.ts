@@ -71,7 +71,7 @@ const system = (
   installed: true,
   version: '1.4',
   versionLabel: 'v1.4',
-  provider: 'OpenAI Codex',
+  provider: 'Codex (subscription)',
   status: { kind: 'ready', label: 'Ready', tone: 'success' },
   enabled: true,
   interactive: true,

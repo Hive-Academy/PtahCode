@@ -129,7 +129,6 @@ import type { SkillDraftGenerationService } from '../skills-sh/services/skill-dr
 import type { SkillSelectionService } from '../skills-sh/services/skill-selection.service';
 import type { ProjectGuidanceService } from '../skills-sh/services/project-guidance.service';
 
-import { toBackgroundMatrixProviderId } from '@ptah-extension/shared';
 import { assertBackgroundPinSaveable } from './background-pin-save-guard';
 import { projectSetupResolution } from './setup-target-projection';
 
@@ -513,7 +512,7 @@ export class SetupRpcHandlers {
         await assertBackgroundPinSaveable(
           this.container.resolve(BackgroundEligibilityService),
           'setup',
-          toBackgroundMatrixProviderId(pair.provider),
+          pair.provider,
           { workspaceRoot },
         );
       }

@@ -95,6 +95,7 @@ export { formatElapsed } from './format-elapsed';
 // Plan-limit view model shared by Analytics and the chat sidebar (TASK_2026_2402)
 export {
   buildLimitPools,
+  buildLimitPrimary,
   dominantWindowSource,
   IN_USE_BADGE,
   isDisabledWindow,
@@ -102,6 +103,7 @@ export {
   limitRowLabel,
   limitsHeadline,
   newestObservedAt,
+  pickPrimaryRow,
   scopedLimitRowId,
   SELECTED_BADGE,
   sourceBadge,
@@ -115,6 +117,8 @@ export {
   type LimitRowVm,
   type LimitsDensity,
   type LimitTone,
+  type LimitUnreadableVm,
+  type PlanLimitPrimaryVm,
 } from './limits-view';
 export { ownerLimitHitBadge, type OwnerLimitHitInput } from './owner-limit-hit';
 export {

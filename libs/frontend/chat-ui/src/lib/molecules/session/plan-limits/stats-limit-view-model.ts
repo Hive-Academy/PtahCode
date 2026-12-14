@@ -1,3 +1,4 @@
+import { planConnectionDisplayName } from '@ptah-extension/shared';
 /**
  * Stats-grid limit view model (TASK_2026_596, Component 15; design §3 with
  * the Gate 1.7 amendments A1-A3).
@@ -35,7 +36,6 @@ import {
   FRESHNESS_MS,
   NEAR_LIMIT_PERCENT,
   ownerKeySuffix,
-  planLimitReasonLabel,
   resetPassage,
   windowObservedAt,
 } from '@ptah-extension/shared';
@@ -57,6 +57,20 @@ import type {
   PlanLimitTileModel,
   InspectorLaneRunDetail,
 } from './stats-limit-view-model.types';
+
+/**
+ * The snapshot an unbound provider card may show. A `local-cli` reading
+ * measures one CLI session on this machine, so a card that no run of this chat
+ * binds cannot claim it. An account-level reading (`provider-api`, such as
+ * Ollama Cloud's request meter) counts the whole account and stays.
+ */
+function unclaimedLocalUsage(
+  snapshot: StatsLimitViewModelInput['owners'][number],
+): StatsLimitViewModelInput['owners'][number] {
+  if (snapshot.localUsage?.source !== 'local-cli') return snapshot;
+  const { localUsage: _unclaimed, ...rest } = snapshot;
+  return rest;
+}
 
 export function buildStatsLimitViewModel(
   input: StatsLimitViewModelInput,
@@ -97,7 +111,9 @@ export function buildStatsLimitViewModel(
     };
   });
   const providers = new Map<string, StatsLimitViewModelInput['laneRuns'][number][]>();
+  const represented = new Set([input.sessionOwnerKey]);
   for (const run of input.laneRuns) {
+    if (run.quotaOwner) represented.add(run.quotaOwner.key);
     const key = laneProviderKey(run);
     const group = providers.get(key) ?? [];
     group.push(run);
@@ -111,17 +127,32 @@ export function buildStatsLimitViewModel(
       const plan = sessionPlan({ ...input, sessionOwnerKey: key, sessionModelScope: null }, ctx);
       const windows = plan.tiles.filter(tile => tile.kind === 'window');
       return windows.length
-        ? windows.map(tile => `${owner.owner.label} · ${tile.label}: ${tile.value} · ${tile.resetLine} · ${tile.sourceChips.join(', ')}`)
-        : [`${owner.owner.label} · Limits not tracked`];
+        ? windows.map(tile => `${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · ${tile.label}: ${tile.value} · ${tile.resetLine} · ${tile.sourceChips.join(', ')}`)
+        : [`${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · Limits not tracked`];
     });
     const hasUnownedRun = runs.some(run => !run.quotaOwner);
-    if (ownerKeys.length !== 1 || hasUnownedRun) return {
-      id: `provider:${providerKey}`, label: laneGroupLabel(runs),
-      ownerState: ownerKeys.length > 1 || ownerKeys.length > 0 && hasUnownedRun ? 'multiple' as const : 'untracked' as const,
-      windows: [],
-      message: ownerKeys.length > 1 || ownerKeys.length > 0 && hasUnownedRun ? 'Multiple accounts' : 'Limits not tracked',
-      ownerDetails: hasUnownedRun ? [...ownerDetails, 'Unknown owner · Limits not tracked'] : ownerDetails,
-    };
+    if (ownerKeys.length !== 1 || hasUnownedRun) {
+      const multiple = ownerKeys.length > 1 || ownerKeys.length > 0 && hasUnownedRun;
+      const id = `provider:${providerKey}`;
+      const label = laneGroupLabel(runs);
+      // No single owner, so no snapshot and no windows: the card is the
+      // header, its notice and its footer. The notice carries the line the
+      // retired `.provider-card` branch printed in its place (C2); an
+      // untracked provider said "Usage not tracked", not "Limits not tracked".
+      const message = multiple ? 'Multiple accounts' : 'Limits not tracked';
+      return {
+        id, label,
+        ownerState: multiple ? 'multiple' as const : 'untracked' as const,
+        windows: [],
+        message,
+        ownerDetails: hasUnownedRun ? [...ownerDetails, 'Unknown owner · Limits not tracked'] : ownerDetails,
+        card: providerLimitCardVm({
+          id, title: label, snapshot: null, activePoolKey: null,
+          now: input.now, time: input.time,
+          notice: multiple ? message : 'Usage not tracked',
+        }),
+      };
+    }
     const ownerKey = ownerKeys[0];
     const ownerSnapshot = input.owners.find(snapshot => snapshot.owner.key === ownerKey);
     const scopes = [...new Set(runs.filter(run => run.quotaOwner?.key === ownerKey).map(run => run.modelScope ?? null))];
@@ -130,24 +161,53 @@ export function buildStatsLimitViewModel(
     // account-wide windows render once.
     const ownerPlan = mergePlans(scopes.map(scope =>
       sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scope }, ctx)));
+    return providerRow(`provider:${providerKey}`, laneGroupLabel(runs), ownerPlan, ownerSnapshot, ownerDetails, runs);
+  });
+  // Include configured owners even without a lane. Empty cards have no
+  // window ids for the inspector's session tile comparison.
+  for (const snapshot of input.owners) {
+    const { key, providerId } = snapshot.owner;
+    if (providerId !== 'ollama-cloud' && providerId !== 'grok') continue;
+    if (represented.has(key)) continue;
+    represented.add(key);
+    // A `local-cli` reading measures one CLI session on this machine, and no
+    // run of this chat binds this owner, so those totals can belong to another
+    // chat. A `provider-api` reading counts the account on every machine
+    // (Ollama Cloud's request meter), so the card keeps it.
+    const shown = unclaimedLocalUsage(snapshot);
+    const owners = input.owners.map(entry => entry.owner.key === key ? shown : entry);
+    const plan = sessionPlan({ ...input, owners, sessionOwnerKey: key, sessionModelScope: null }, ctx);
+    providerLimits.push(providerRow(
+      `provider:owner:${key}`, sessionProviderLabel(shown.owner), plan, shown, [], [],
+    ));
+  }
+
+  function providerRow(
+    id: string,
+    label: string,
+    ownerPlan: SessionPlan,
+    ownerSnapshot: StatsLimitViewModelInput['owners'][number] | undefined,
+    ownerDetails: string[],
+    runs: StatsLimitViewModelInput['laneRuns'],
+  ): ProviderLaneLimitModel {
     const windows = inspectorPlanTiles(ownerPlan, input.now).filter(tile =>
       tile.kind === 'window' || tile.kind === 'cooldown' || tile.kind === 'evidence'
-      || tile.id === `plan-status:${ownerKey}` && ownerSnapshot?.status !== 'no-usage-source');
-    const noSource = ownerSnapshot?.status === 'no-usage-source'
-      ? planLimitReasonLabel(ownerSnapshot.statusReason, ownerSnapshot.owner.providerId) ?? 'No usage source'
-      : undefined;
+      // An account-level meter (Ollama Cloud's request count) describes the
+      // whole account, so the card shows it when the provider reports no
+      // allowance window. A `local-cli` tile measures one CLI session, and
+      // the lane subtotal already carries that for this chat.
+      || tile.kind === 'local-usage' && ownerSnapshot?.localUsage?.source === 'provider-api'
+      || tile.kind === 'status' && tile.id.startsWith('plan-status:') && ownerSnapshot?.status !== 'no-usage-source');
     const accountId = ownerAccountId(ownerPlan.owner);
-    const id = `provider:${providerKey}`;
-    const label = laneGroupLabel(runs);
     // Usage values the lane tiles already format, reused for a usage-only card.
-    const usage = subtotalTile(runs, 1);
+    const usage = runs.length ? subtotalTile(runs, 1) : null;
     const card = providerLimitCardVm({
       id, title: label, snapshot: ownerSnapshot ?? null,
       activePoolKey: ownerSnapshot
-        ? sharedActivePoolKey(ownerSnapshot.owner.providerId, runs.filter(run => run.quotaOwner?.key === ownerKey))
+        ? sharedActivePoolKey(ownerSnapshot.owner.providerId, runs)
         : null,
       now: input.now, time: input.time, accountId: accountId ?? undefined,
-      usage: { costValue: usage.costValue, tokensValue: usage.tokensValue },
+      usage,
       notice: cardNotice(windows) ?? (ownerSnapshot ? null : 'Usage unknown'),
       ...planApplicable(ownerPlan),
     });
@@ -157,33 +217,42 @@ export function buildStatsLimitViewModel(
       ...(accountId && { accountId }),
       ...(ownerPlan.source && { source: ownerPlan.source }),
       ...(ownerPlan.indicator && { indicator: ownerPlan.indicator }),
-      message: noSource ?? (windows.length > 0 ? '' : 'Usage unknown'),
+      message: ownerSnapshot?.status === 'no-usage-source'
+        ? card.usageOnly?.reason ?? 'No usage source'
+        : windows.length > 0 ? '' : 'Usage unknown',
       ownerDetails,
       card,
     };
-  });
+  }
   const sessionProviderAccountId = ownerAccountId(session.owner);
   const sessionSnapshot = input.owners.find(snapshot => snapshot.owner.key === input.sessionOwnerKey);
   const sessionPlanTiles = inspectorPlanTiles(session, input.now);
-  const sessionProviderCard = sessionSnapshot && session.owner ? providerLimitCardVm({
+  // Built for every session, with or without a snapshot (C2): the rail has one
+  // card anatomy, so an unresolved account renders the same card with its
+  // reason as the notice instead of a second, hand-written block.
+  const sessionProviderCard = providerLimitCardVm({
     id: 'session-provider',
-    title: sessionProviderLabel(session.owner),
-    snapshot: sessionSnapshot,
+    title: session.owner ? sessionProviderLabel(session.owner) : 'Session',
+    snapshot: sessionSnapshot ?? null,
     // The backend resolves no scope for a main-chat session, so the session's
     // own model picks the pool (TASK_2026_2402 V1); a resolved scope still wins.
-    activePoolKey: activePoolKeyFor(sessionSnapshot.owner.providerId, null, input.sessionModelScope)
-      ?? activePoolKeyFor(sessionSnapshot.owner.providerId, input.sessionModel, null),
+    activePoolKey: sessionSnapshot
+      ? activePoolKeyFor(sessionSnapshot.owner.providerId, null, input.sessionModelScope)
+        ?? activePoolKeyFor(sessionSnapshot.owner.providerId, input.sessionModel, null)
+      : null,
     now: input.now, time: input.time, accountId: sessionProviderAccountId ?? undefined,
-    notice: cardNotice(sessionPlanTiles),
+    notice: sessionSnapshot
+      ? cardNotice(sessionPlanTiles)
+      : unreadableStatusNotice(sessionPlanTiles) ?? cardNotice(sessionPlanTiles),
     ...planApplicable(session),
-  }) : undefined;
+  });
   return {
     ...(session.indicator && { indicator: session.indicator }),
     ...(refreshNotice !== undefined && { refreshNotice }),
     planTiles: sessionPlanTiles,
     ...(sessionProviderAccountId && { sessionProviderAccountId }),
     ...(session.source && { sessionProviderSource: session.source }),
-    ...(sessionProviderCard && { sessionProviderCard }),
+    sessionProviderCard,
     ...(session.owner && {
       sessionProviderLabel: sessionProviderLabel(session.owner),
     }),
@@ -225,6 +294,22 @@ function cardNotice(tiles: readonly PlanLimitTileModel[]): string | null {
     }
   }
   return lines.length > 0 ? lines.join('. ') : null;
+}
+
+/**
+ * The session has no owner snapshot: its plan tiles are one status tile whose
+ * detail lines said why ("account not resolved", "no usage data"). The retired
+ * `.provider-card` branch showed those lines in a tooltip; the card prints its
+ * notice as plain text, so they join the notice here instead of being lost
+ * (C2: no message disappears).
+ */
+function unreadableStatusNotice(
+  tiles: readonly PlanLimitTileModel[],
+): string | null {
+  const tile = tiles.find(entry => entry.unavailableReason);
+  const reason = tile?.unavailableReason;
+  if (!tile || reason === undefined) return null;
+  return [reason, ...tile.detailLines.filter(line => line !== reason)].join(' ');
 }
 
 /**
@@ -301,12 +386,10 @@ function ownerAccountId(owner: QuotaOwnerRef | undefined): string | null {
 /** Provider names of plan-limit owners, as the host labels them. */
 const OWNER_PROVIDER_NAMES: Readonly<Record<string, string>> = {
   anthropic: 'Claude',
-  'openai-codex': 'Codex',
   'ollama-cloud': 'Ollama Cloud',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode',
   'opencode-zen': 'OpenCode',
-  antigravity: 'Antigravity',
   grok: 'Grok',
 };
 
@@ -315,6 +398,8 @@ const OWNER_PROVIDER_NAMES: Readonly<Record<string, string>> = {
  * owner's own label: the name is never assumed to be Claude.
  */
 function sessionProviderLabel(owner: QuotaOwnerRef): string {
+  const connection = planConnectionDisplayName(owner);
+  if (connection) return connection;
   return Object.hasOwn(OWNER_PROVIDER_NAMES, owner.providerId)
     ? OWNER_PROVIDER_NAMES[owner.providerId]
     : owner.label;

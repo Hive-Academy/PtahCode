@@ -37,6 +37,7 @@ const ONE_M_BETA = 'context-1m-2025-08-07';
 const ENABLE_LOG = '[SdkQueryOptionsBuilder] Enabling 1M context beta';
 
 interface BuildResult {
+  routeLogs: unknown[];
   betas: readonly string[] | undefined;
   infoLines: string[];
   debugLines: string[];
@@ -113,6 +114,9 @@ async function buildWithAuthEnv(authEnv: AuthEnv): Promise<BuildResult> {
     mock.mock.calls.map((call) => String(call[0]));
 
   return {
+    routeLogs: info.mock.calls
+      .filter(([message]) => message === '[SdkQueryOptionsBuilder] Claude route')
+      .map(([, summary]) => summary),
     betas: cfg.options.betas,
     infoLines: lines(info),
     debugLines: lines(debug),
@@ -120,6 +124,18 @@ async function buildWithAuthEnv(authEnv: AuthEnv): Promise<BuildResult> {
 }
 
 describe('SdkQueryOptionsBuilder.build — betas require an API credential', () => {
+  it('logs the beta decision once per API key or subscription build', async () => {
+    const direct = await buildWithAuthEnv({ ANTHROPIC_API_KEY: 'fixture' });
+    const subscription = await buildWithAuthEnv({});
+
+    expect(direct.routeLogs).toEqual([
+      expect.objectContaining({ betas: [ONE_M_BETA], betaDecision: 'sent' }),
+    ]);
+    expect(subscription.routeLogs).toEqual([
+      expect.objectContaining({ betas: [], betaDecision: 'no-api-credential' }),
+    ]);
+  });
+
   it('sends NO beta for a Claude CLI session (empty AuthEnv, no base URL)', async () => {
     const result = await buildWithAuthEnv({});
 

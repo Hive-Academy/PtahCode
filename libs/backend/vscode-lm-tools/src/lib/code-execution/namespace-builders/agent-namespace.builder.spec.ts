@@ -319,6 +319,29 @@ describe('buildAgentNamespace — spawn (non-ptahCli)', () => {
     }
   });
 
+  // #1732 G5c: the host alone resolves a lane credential (D-12, no fallback).
+  it('forwards nativeConnectionId gemini-api on an antigravity lane', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.spawn.mockResolvedValue({ agentId: 'a1' });
+    await buildAgentNamespace(deps).spawn({ task: 'work', cli: 'antigravity', nativeConnectionId: 'gemini-api' });
+    expect(mocks.processManager.spawn).toHaveBeenCalledWith(
+      expect.objectContaining({ cli: 'antigravity', nativeConnectionId: 'gemini-api' }),
+    );
+  });
+
+  it.each([
+    ['gemini-api on a codex lane', { cli: 'codex', nativeConnectionId: 'gemini-api' }],
+    ['an unknown connection id', { cli: 'antigravity', nativeConnectionId: 'codex-api' }],
+    ['an env override', { cli: 'antigravity', env: { GEMINI_API_KEY: 'sentinel-not-a-key-0000' } }],
+    ['an apiKey override', { cli: 'antigravity', apiKey: 'sentinel-not-a-key-0000' }],
+  ])('refuses %s before spawning and never echoes a value', async (_label, fields) => {
+    const { deps, mocks } = makeDeps();
+    const spawn = buildAgentNamespace(deps).spawn({ task: 'work', ...fields } as unknown as SpawnAgentRequest);
+    await expect(spawn).rejects.toThrow(/not spawned/);
+    await spawn.catch((error: Error) => expect(error.message).not.toContain('sentinel-not-a-key-0000'));
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+  });
+
   it('validates skill shape before spawning', async () => {
     const { deps, mocks } = makeDeps();
     await expect(buildAgentNamespace(deps).spawn({ task: 'work', skills: [{ name: 'review' }] }))

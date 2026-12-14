@@ -1,3 +1,4 @@
+import type { RailRevealRequest } from './canvas-rail/canvas-rail-reveal';
 import {
   Injectable,
   Signal,
@@ -152,6 +153,9 @@ export class CanvasStore {
     const path = this._activeWorkspacePath();
     return path === null ? DEFAULT_BOARD_STATE : this.boardFor(path);
   });
+  private readonly _revealRequest = signal<RailRevealRequest | null>(null);
+  private revealRevision = 0;
+  readonly revealRequest = this._revealRequest.asReadonly();
   readonly focusedTabId = computed<string | null>(() => {
     const path = this._activeWorkspacePath();
     return path !== null
@@ -456,9 +460,12 @@ export class CanvasStore {
    * Set the focused tile and update the global active tab in TabManagerService,
    * so that message sending routes to this tile's session.
    */
-  focusTile(tabId: string): void {
+  focusTile(tabId: string, options?: { readonly reveal?: boolean }): void {
     const path = this.ensureActivePath();
     setIn(this._workspaceFocusedTabId, path, tabId);
+    if (options?.reveal !== false) {
+      this._revealRequest.set({ workspacePath: path, tabId, revision: ++this.revealRevision });
+    }
     this.tabManager.switchTab(tabId);
   }
 

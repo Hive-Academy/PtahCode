@@ -24,7 +24,13 @@ describe('task close-out namespace', () => {
   };
   const conflictedRun = { ...run, identityConflict };
 
-  function setup() {
+  function setup(
+    taskStatus: 'done' | 'in_progress' | 'in_review' = 'done',
+    overrides: Pick<
+      Parameters<typeof buildTaskCloseOutNamespace>[0],
+      'getLinks' | 'getPrStatus' | 'allowRemoval'
+    > = {},
+  ) {
     const start = jest.fn<
       ReturnType<TaskCloseOutServiceLike['start']>,
       Parameters<TaskCloseOutServiceLike['start']>
@@ -41,7 +47,7 @@ describe('task close-out namespace', () => {
           folderName: input.taskId,
           title: 'Finished task',
           type: null,
-          status: 'done',
+          status: taskStatus,
           dependsOn: [],
           labels: [],
           duplicates: [],
@@ -59,6 +65,7 @@ describe('task close-out namespace', () => {
         { sessionId: 'session', worktreePath: 'worktree', branch: 'task-branch' },
       ],
       getPrStatus: async () => ({ kind: 'merged', number: 2, url: 'https://example.org/2' }),
+      ...overrides,
     });
     return { namespace, start, status };
   }
@@ -78,16 +85,254 @@ describe('task close-out namespace', () => {
   });
 
   it('prefers the live link branch over an explicit branch argument when both are present (M4)', async () => {
-    const { namespace, start } = setup();
+    const { namespace, start } = setup('done', { allowRemoval: () => true });
     start.mockReturnValue({ kind: 'run', record: run });
 
     await expect(namespace.closeOut({ ...input, branch: 'ignored-branch', prNumber: 2 }))
       .resolves.toEqual({ status: 'accepted', runId: run.runId });
 
     expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        branch: 'task-branch',
+        worktreePath: 'worktree',
+        linked: true,
+        autoRemoveMergedWorktreeAndBranch: true,
+      }),
+      true,
+    );
+  });
+
+  it('tries the newest live link when multiple links have worktrees', async () => {
+    const getPrStatus = jest.fn().mockResolvedValue({
+      kind: 'merged', number: 2, url: 'https://example.org/2',
+    });
+    const { namespace, start } = setup('in_progress', {
+      getLinks: () => [
+        { sessionId: 'old-session', worktreePath: 'old-worktree', branch: 'old-branch' },
+        { sessionId: 'session', worktreePath: 'worktree', branch: 'task-branch' },
+      ],
+      getPrStatus,
+    });
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'accepted', runId: run.runId,
+    });
+    expect(getPrStatus.mock.calls).toEqual([[input.workspaceRoot, 'task-branch']]);
+    expect(start).toHaveBeenCalledWith(
       expect.objectContaining({ branch: 'task-branch', worktreePath: 'worktree', linked: true }),
       true,
     );
+  });
+
+  it('records the newest worktree when two links share the chosen branch', async () => {
+    const { namespace, start } = setup('in_review', {
+      getLinks: () => [
+        { sessionId: 'old-session', worktreePath: 'worktree-a', branch: 'task-branch' },
+        { sessionId: 'session', worktreePath: 'worktree-b', branch: 'task-branch' },
+      ],
+      allowRemoval: () => true,
+    });
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'accepted', runId: run.runId,
+    });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktreePath: 'worktree-b',
+        linked: true,
+        branch: 'task-branch',
+        sessionIds: ['old-session', 'session'],
+      }),
+      true,
+    );
+  });
+
+  it("uses an older link's worktree when the caller branch matches it", async () => {
+    const getPrStatus = jest.fn()
+      .mockResolvedValueOnce({ kind: 'open' })
+      .mockResolvedValueOnce({ kind: 'merged', number: 4, url: 'https://example.org/4' });
+    const { namespace, start } = setup('in_review', {
+      getLinks: () => [
+        { sessionId: 'old-session', worktreePath: 'old-worktree', branch: 'old-branch' },
+        { sessionId: 'session', worktreePath: 'worktree', branch: 'task-branch' },
+      ],
+      getPrStatus,
+      allowRemoval: () => true,
+    });
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut({ ...input, branch: 'old-branch' })).resolves.toEqual({
+      status: 'accepted', runId: run.runId,
+    });
+    expect(getPrStatus.mock.calls).toEqual([
+      [input.workspaceRoot, 'task-branch'],
+      [input.workspaceRoot, 'old-branch'],
+    ]);
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        branch: 'old-branch',
+        worktreePath: 'old-worktree',
+        linked: true,
+        autoRemoveMergedWorktreeAndBranch: true,
+      }),
+      true,
+    );
+  });
+
+  it('accepts an in_review task from caller branch evidence with no session link', async () => {
+    const { namespace, start } = setup('in_review', {
+      getLinks: () => [],
+      getPrStatus: async () => ({ kind: 'merged', number: 1769, url: 'https://example.org/1769' }),
+      allowRemoval: () => true,
+    });
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch', prNumber: 1769 }))
+      .resolves.toEqual({ status: 'accepted', runId: run.runId });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        branch: 'evidence-branch',
+        linked: false,
+        worktreePath: '(no linked worktree)',
+        autoRemoveMergedWorktreeAndBranch: false,
+        sessionIds: [],
+      }),
+      true,
+    );
+  });
+
+  it('uses the live link worktree for an in_review task when the linked PR is merged', async () => {
+    const { namespace, start } = setup('in_review');
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch', prNumber: 2 }))
+      .resolves.toEqual({ status: 'accepted', runId: run.runId });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ branch: 'task-branch', worktreePath: 'worktree', linked: true }),
+      true,
+    );
+  });
+
+  it('uses caller evidence for a linked in_review task when the live branch PR is open', async () => {
+    const getPrStatus = jest.fn()
+      .mockResolvedValueOnce({ kind: 'open' })
+      .mockResolvedValueOnce({ kind: 'merged', number: 9, url: 'https://example.org/9' });
+    const { namespace, start } = setup('in_review', {
+      getLinks: () => [
+        { sessionId: 'session', worktreePath: 'worktree', branch: 'stale-branch' },
+      ],
+      getPrStatus,
+      allowRemoval: () => true,
+    });
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut({ ...input, branch: ' evidence-branch ', prNumber: 9 }))
+      .resolves.toEqual({ status: 'accepted', runId: run.runId });
+    expect(getPrStatus.mock.calls).toEqual([
+      [input.workspaceRoot, 'stale-branch'],
+      [input.workspaceRoot, 'evidence-branch'],
+    ]);
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        branch: 'evidence-branch',
+        worktreePath: '(no linked worktree)',
+        linked: false,
+        autoRemoveMergedWorktreeAndBranch: false,
+        sessionIds: ['session'],
+        prNumber: 9,
+        prUrl: 'https://example.org/9',
+      }),
+      true,
+    );
+  });
+
+  it('refuses caller evidence for a linked in_progress task whose live branch PR is open', async () => {
+    const getPrStatus = jest.fn()
+      .mockResolvedValueOnce({ kind: 'open' })
+      .mockResolvedValueOnce({ kind: 'merged', number: 9, url: 'https://example.org/9' });
+    const { namespace, start } = setup('in_progress', { getPrStatus });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch', prNumber: 9 }))
+      .resolves.toEqual({ status: 'refused', reason: 'A merged PR could not be confirmed.' });
+    expect(start).not.toHaveBeenCalled();
+    expect(getPrStatus.mock.calls).toEqual([[input.workspaceRoot, 'task-branch']]);
+  });
+
+  it('refuses after checking both distinct branches when neither PR is merged', async () => {
+    const getPrStatus = jest.fn().mockResolvedValue({ kind: 'open' });
+    const { namespace, start } = setup('done', { getPrStatus });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'refused', reason: 'A merged PR could not be confirmed.',
+    });
+    expect(getPrStatus.mock.calls).toEqual([
+      [input.workspaceRoot, 'task-branch'],
+      [input.workspaceRoot, 'evidence-branch'],
+    ]);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('returns a retryable failure without trying the caller branch when the live lookup fails', async () => {
+    const getPrStatus = jest.fn()
+      .mockResolvedValueOnce({ kind: 'unknown', lookupFailed: true })
+      .mockResolvedValueOnce({ kind: 'merged', number: 9, url: 'https://example.org/9' });
+    const { namespace, start } = setup('in_review', { getPrStatus });
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'retryable-failure',
+      reason: 'Task close-out is temporarily unavailable.',
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(getPrStatus.mock.calls).toEqual([[input.workspaceRoot, 'task-branch']]);
+  });
+
+  it('returns a retryable failure when the caller lookup fails after an open live PR', async () => {
+    const getPrStatus = jest.fn()
+      .mockResolvedValueOnce({ kind: 'open' })
+      .mockResolvedValueOnce({ kind: 'unknown', lookupFailed: true });
+    const { namespace, start } = setup('in_review', { getPrStatus });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'retryable-failure',
+      reason: 'Task close-out is temporarily unavailable.',
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(getPrStatus.mock.calls).toEqual([
+      [input.workspaceRoot, 'task-branch'],
+      [input.workspaceRoot, 'evidence-branch'],
+    ]);
+  });
+
+  it('checks both branches and refuses when both lookups return plain unknown', async () => {
+    const getPrStatus = jest.fn().mockResolvedValue({ kind: 'unknown' });
+    const { namespace, start } = setup('in_review', { getPrStatus });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'refused', reason: 'A merged PR could not be confirmed.',
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(getPrStatus.mock.calls).toEqual([
+      [input.workspaceRoot, 'task-branch'],
+      [input.workspaceRoot, 'evidence-branch'],
+    ]);
+  });
+
+  it('checks the live branch only once when both branches match after trimming', async () => {
+    const getPrStatus = jest.fn().mockResolvedValue({ kind: 'open' });
+    const { namespace } = setup('done', {
+      getLinks: () => [
+        { sessionId: 'session', worktreePath: 'worktree', branch: ' task-branch ' },
+      ],
+      getPrStatus,
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: ' task-branch ' })).resolves.toEqual({
+      status: 'refused', reason: 'A merged PR could not be confirmed.',
+    });
+    expect(getPrStatus.mock.calls).toEqual([[input.workspaceRoot, ' task-branch ']]);
   });
 
   it('refuses an identity conflict with the stored run ID and field names only', async () => {
@@ -123,13 +368,49 @@ describe('task close-out namespace', () => {
     body: '',
     artifacts: [],
   };
-  const unlinkedIndex = () => ({
+  const unlinkedIndex = (status: 'done' | 'in_review' | 'in_progress' | 'backlog' = 'done') => ({
     ensureStarted: jest.fn().mockResolvedValue(undefined),
     list: jest.fn(),
-    getDetail: async () => doneTaskDetail,
+    getDetail: async () => ({ ...doneTaskDetail, status }),
   });
 
-  it('accepts an explicit branch as evidence when no live link exists and its PR is merged', async () => {
+  it('refuses an unlinked in_progress task before checking the explicit branch', async () => {
+    const start = jest.fn();
+    const getPrStatus = jest.fn().mockResolvedValue({
+      kind: 'merged', number: 9, url: 'https://example.org/9',
+    });
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start, status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: () => unlinkedIndex('in_progress'),
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus,
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch', prNumber: 9 })).resolves.toEqual({
+      status: 'refused',
+      reason: 'Without a session link, the task must be in review or done.',
+    });
+    expect(getPrStatus).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('accepts a merged PR for a linked in_progress task', async () => {
+    const { namespace, start } = setup('in_progress');
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'accepted',
+      runId: run.runId,
+    });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ linked: true, branch: 'task-branch', merged: true }),
+      true,
+    );
+  });
+
+  it.each(['done', 'in_review'] as const)('accepts a merged PR for an unlinked %s task', async (status) => {
     const start = jest.fn<
       ReturnType<TaskCloseOutServiceLike['start']>,
       Parameters<TaskCloseOutServiceLike['start']>
@@ -139,7 +420,7 @@ describe('task close-out namespace', () => {
     const namespace = buildTaskCloseOutNamespace({
       getCloseOutService: () => ({ start, status: jest.fn(), cleanupCompleted: jest.fn() }),
       getWorkspaceRoot: () => input.workspaceRoot,
-      getIndex: unlinkedIndex,
+      getIndex: () => unlinkedIndex(status),
       getRepoId: () => 'repo',
       getLinks: () => [],
       getPrStatus,
@@ -153,6 +434,7 @@ describe('task close-out namespace', () => {
       expect.objectContaining({
         repoId: 'repo', taskId: input.taskId, branch: 'evidence-branch',
         merged: true, linked: false, prNumber: 9,
+        worktreePath: '(no linked worktree)', sessionIds: [],
         // Never honor the user's auto-remove setting on the evidence-only path.
         autoRemoveMergedWorktreeAndBranch: false,
       }),
@@ -160,11 +442,11 @@ describe('task close-out namespace', () => {
     );
   });
 
-  it('refuses an explicit branch whose PR is not confirmed merged', async () => {
+  it.each(['done', 'in_review'] as const)('refuses an open PR for an unlinked %s task', async (status) => {
     const namespace = buildTaskCloseOutNamespace({
       getCloseOutService: () => ({ start: jest.fn(), status: jest.fn(), cleanupCompleted: jest.fn() }),
       getWorkspaceRoot: () => input.workspaceRoot,
-      getIndex: unlinkedIndex,
+      getIndex: () => unlinkedIndex(status),
       getRepoId: () => 'repo',
       getLinks: () => [],
       getPrStatus: async () => ({ kind: 'open', number: 9, url: 'https://example.org/9' }),
@@ -173,6 +455,24 @@ describe('task close-out namespace', () => {
     await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
       status: 'refused', reason: 'A merged PR could not be confirmed.',
     });
+  });
+
+  it('refuses a backlog task even with a merged PR', async () => {
+    const start = jest.fn();
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start, status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: () => unlinkedIndex('backlog'),
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus: async () => ({ kind: 'merged', number: 9, url: 'https://example.org/9' }),
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'refused',
+      reason: 'Task must be valid and in progress, in review or done.',
+    });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('refuses pr-number-mismatch when the explicit prNumber disagrees with the resolved PR', async () => {

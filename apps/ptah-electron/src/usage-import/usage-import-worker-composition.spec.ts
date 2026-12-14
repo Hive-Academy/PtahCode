@@ -41,11 +41,12 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type {
   SessionUsageContribution,
   SqliteDatabase,
+  UsageImportStatusPatch,
 } from '@ptah-extension/persistence-sqlite';
 import type {
   ReconciliationCursorStore,
   UsageImportComposition,
-  UsageImportRoots,
+  UsageImportRootsSnapshot,
   UsageImportWorkerLogger,
   UsageReconciliationPassOutcome,
 } from '@ptah-extension/usage-analytics';
@@ -160,12 +161,26 @@ interface ComposedWorker {
   readonly logger: ReturnType<typeof createLogger>;
   readonly commits: { count: number };
   readonly instrumented: jest.Mock;
+  /** Every import status patch the service saved, in order. */
+  readonly statuses: { sourceId: string; patch: UsageImportStatusPatch }[];
 }
 
-async function composeWorker(dbPath: string, roots: UsageImportRoots): Promise<ComposedWorker> {
+const COMPLETE = { claude: 'complete', codex: 'complete' } as const;
+
+/** A legacy Codex root record, as the worker runtime normalizes a plain string root. */
+function legacyCodexRoot(root: string) {
+  return { root, accountRef: 'ambient', routeFingerprint: '' };
+}
+
+function snapshot(roots: Partial<UsageImportRootsSnapshot>): UsageImportRootsSnapshot {
+  return { claudeRoots: [], codexRoots: [], coverage: COMPLETE, epoch: 1, ...roots };
+}
+
+async function composeWorker(dbPath: string, roots: UsageImportRootsSnapshot): Promise<ComposedWorker> {
   const { createUsageImportCompose } = loadComposition();
   const logger = createLogger();
   const commits = { count: 0 };
+  const statuses: ComposedWorker['statuses'] = [];
   const instrumented = jest.fn((store: ReconciliationCursorStore): ReconciliationCursorStore => ({
     load: (sourceId, sourcePath) => store.load(sourceId, sourcePath),
     commit: (cursor, events) => {
@@ -175,7 +190,10 @@ async function composeWorker(dbPath: string, roots: UsageImportRoots): Promise<C
     loadDiscoveryKey: () => store.loadDiscoveryKey?.() ?? Promise.resolve(null),
     saveDiscoveryKey: (key) => store.saveDiscoveryKey?.(key) ?? Promise.resolve(),
     loadImportStatus: (sourceId) => store.loadImportStatus?.(sourceId) ?? Promise.resolve(null),
-    saveImportStatus: (sourceId, patch) => store.saveImportStatus?.(sourceId, patch) ?? Promise.resolve(),
+    saveImportStatus: (sourceId, patch) => {
+      statuses.push({ sourceId, patch });
+      return store.saveImportStatus?.(sourceId, patch) ?? Promise.resolve();
+    },
   }));
   const composition = await createUsageImportCompose({ openDatabase: openNodeSqlite })(
     dbPath,
@@ -183,7 +201,7 @@ async function composeWorker(dbPath: string, roots: UsageImportRoots): Promise<C
     logger,
     { instrumentCursorStore: instrumented },
   );
-  return { composition, logger, commits, instrumented };
+  return { composition, logger, commits, instrumented, statuses };
 }
 
 /** Start the service, wait for its first pass, then stop it. */
@@ -351,7 +369,7 @@ describe('usage import worker composition: compose', () => {
     const dbPath = join(freshDir('compose'), 'sessions.sqlite');
     await migrateAsMain(dbPath);
 
-    const { composition, logger, instrumented } = await composeWorker(dbPath, { claudeRoots: [], codexRoots: [] });
+    const { composition, logger, instrumented } = await composeWorker(dbPath, snapshot({}));
 
     expect(composition.database.pragma('wal_autocheckpoint')).toEqual([{ wal_autocheckpoint: 0 }]);
     expect(composition.database.pragma('journal_mode')).toEqual([{ journal_mode: 'wal' }]);
@@ -377,9 +395,39 @@ describe('usage import worker composition: compose', () => {
       },
     });
     await expect(
-      compose(join(freshDir('broken'), 'sessions.sqlite'), { current: () => ({ claudeRoots: [], codexRoots: [] }) },
+      compose(join(freshDir('broken'), 'sessions.sqlite'), { current: () => snapshot({}) },
         createLogger(), { instrumentCursorStore: (store) => store }),
     ).rejects.toThrow('cannot open');
+  });
+});
+
+describe('usage import worker composition: host root coverage', () => {
+  function finalStates(statuses: ComposedWorker['statuses']): Record<string, string | undefined> {
+    const states: Record<string, string | undefined> = {};
+    for (const { sourceId, patch } of statuses) {
+      if (sourceId === 'claude-jsonl' || sourceId === 'codex-rollout') states[sourceId] = patch.state;
+    }
+    return states;
+  }
+
+  it('reports an empty, completely covered listing as missing', async () => {
+    const dbPath = join(freshDir('coverage-complete'), 'sessions.sqlite');
+    await migrateAsMain(dbPath);
+    const { composition, statuses } = await composeWorker(dbPath, snapshot({}));
+    await runFirstPass(composition).finally(() => composition.close());
+    expect(finalStates(statuses)).toEqual({ 'claude-jsonl': 'missing', 'codex-rollout': 'missing' });
+  });
+
+  it.each([
+    ['codex', { claude: 'complete', codex: 'partial' }, { 'claude-jsonl': 'missing', 'codex-rollout': 'importing' }],
+    ['claude', { claude: 'partial', codex: 'complete' }, { 'claude-jsonl': 'importing', 'codex-rollout': 'missing' }],
+  ] as const)('passes partial %s coverage from the host to reconciliation', async (_name, coverage, expected) => {
+    const dbPath = join(freshDir(`coverage-${_name}`), 'sessions.sqlite');
+    await migrateAsMain(dbPath);
+    const { composition, statuses } = await composeWorker(dbPath, snapshot({ coverage }));
+    await runFirstPass(composition).finally(() => composition.close());
+    // A partial listing is never reported missing or caught up for that provider only.
+    expect(finalStates(statuses)).toEqual(expected);
   });
 });
 
@@ -396,7 +444,7 @@ describe('usage import worker composition: dedupe against live rows', () => {
       }),
     ]);
 
-    const { composition, commits } = await composeWorker(dbPath, { claudeRoots: [claudeRoot], codexRoots: [] });
+    const { composition, commits } = await composeWorker(dbPath, snapshot({ claudeRoots: [claudeRoot] }));
     const outcome = await runFirstPass(composition).finally(() => composition.close());
 
     expect(outcome.changed).toBe(true);
@@ -420,7 +468,7 @@ describe('usage import worker composition: dedupe against live rows', () => {
       }),
     ]);
 
-    const { composition, commits } = await composeWorker(dbPath, { claudeRoots: [], codexRoots: [codexRoot] });
+    const { composition, commits } = await composeWorker(dbPath, snapshot({ codexRoots: [legacyCodexRoot(codexRoot)] }));
     const outcome = await runFirstPass(composition).finally(() => composition.close());
 
     expect(outcome.changed).toBe(true);

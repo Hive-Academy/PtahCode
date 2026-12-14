@@ -251,14 +251,35 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
   --surface-border: color-mix(in oklch, oklch(var(--bc)) 14%, transparent);
   --surface-border-strong: color-mix(in oklch, oklch(var(--bc)) 22%, transparent);
   --surface-highlight: color-mix(in oklch, oklch(var(--bc)) 10%, transparent);
+  --surface-block-fill: color-mix(in oklch, oklch(var(--bc)) 3.5%, transparent);
+  --surface-block-fill-hover: color-mix(in oklch, oklch(var(--bc)) 7%, transparent);
   --elev-shadow: 0 1px 2px oklch(var(--bc) / 0.1);
   --elev-shadow-raised: 0 8px 24px oklch(var(--bc) / 0.18);
+  /* Mix --elev-block-ink against oklch(var(--b1)) so it stays opaque over the glass scene.
+     Avoid --elev-shadow because glass replaces it with --glass-elev-1, erasing the block shadow. */
+  --elev-block-ink: color-mix(in oklch, oklch(var(--bc)) 50%, oklch(var(--b1)));
+  --elev-block-ink-strong: color-mix(in oklch, oklch(var(--bc)) 70%, oklch(var(--b1)));
+  --elev-block-shadow: 4px 4px 0 0 var(--elev-block-ink);
+  --elev-block-shadow-sm: 3px 3px 0 0 var(--elev-block-ink);
+  --elev-block-shadow-strong: 4px 4px 0 0 var(--elev-block-ink-strong);
+  --elev-block-shadow-strong-sm: 3px 3px 0 0 var(--elev-block-ink-strong);
 }
 
 [data-theme-mode='dark'] {
   --surface-highlight: color-mix(in oklch, oklch(var(--bc)) 13%, transparent);
+  --surface-block-fill: color-mix(in oklch, oklch(var(--bc)) 2%, transparent);
+  --surface-block-fill-hover: color-mix(in oklch, oklch(var(--bc)) 3.5%, transparent);
   --elev-shadow: 0 1px 1px oklch(0% 0 0 / 0.28);
   --elev-shadow-raised: 0 12px 30px oklch(0% 0 0 / 0.42);
+  --elev-block-ink: color-mix(in oklch, oklch(var(--bc)) 55%, oklch(var(--b1)));
+  /* The two lines below resolve against the dark --elev-block-ink above, even if the theme
+     markers sit on different elements. The two -strong lines are symmetry only:
+     --elev-block-ink-strong has no dark override, so they resolve to the same colour there.
+     Keep them, so a later dark override of -strong needs no second edit here. */
+  --elev-block-shadow: 4px 4px 0 0 var(--elev-block-ink);
+  --elev-block-shadow-sm: 3px 3px 0 0 var(--elev-block-ink);
+  --elev-block-shadow-strong: 4px 4px 0 0 var(--elev-block-ink-strong);
+  --elev-block-shadow-strong-sm: 3px 3px 0 0 var(--elev-block-ink-strong);
 }
 
 /* ============================================================================
@@ -2319,6 +2340,68 @@ SIDEBAR-OPTIMIZED DAISYUI COMPONENT OVERRIDES
 .alert {
   padding: var(--sidebar-spacing-sm);
   font-size: var(--compact-font-size);
+}
+
+/* Alert tone fills — WCAG AA fix (TASK_2026_2463_2138).
+   daisyUI's `.alert-info`/`-success`/`-warning`/`-error` paint a full-opacity
+   tone (`oklch(var(--in)/1)` etc.) behind that tone's own `-content` text.
+   Computed against the anubis (dark) theme that is 2.95:1 for alert-info,
+   2.64:1 for alert-success and 3.87:1 for alert-error; anubis-light
+   alert-error is 4.12:1 — all below the 4.5:1 WCAG AA floor axe enforces.
+   `alert-warning` already clears it on both (6.61:1 / 5.67:1) because its
+   `-content` is dark text, not light.
+   Fix: keep `base-content` as the alert text colour and tint the surface
+   with the tone instead of painting it solid. Contrast then tracks the UI's
+   own text/surface ratio — verified >= 4.5:1 for these non-glass rules on
+   every shipped theme by alert-tone-contrast.spec.ts (Aqua needs the
+   override below) — rather than a tone/content pairing that is not
+   guaranteed to clear 4.5:1. The spec does not cover glass themes: with
+   glass on, the more specific glass alert rule sets both text and fill
+   (measured in Electron at > 11:1 on ptah-glass and ptah-glass-light, PR
+   #1800 visual check). The `data-glass='on'` override further
+   down already uses this same tint approach and is unaffected: its selector
+   is strictly more specific (an extra `[data-glass='on']` attribute). */
+.alert.alert-info,
+.alert.alert-success,
+.alert.alert-warning,
+.alert.alert-error {
+  color: oklch(var(--bc));
+}
+.alert.alert-info {
+  background-color: color-mix(in oklab, oklch(var(--in)) 16%, oklch(var(--b1)));
+  border-color: color-mix(in oklch, oklch(var(--in)) 55%, transparent);
+}
+.alert.alert-success {
+  background-color: color-mix(in oklab, oklch(var(--su)) 16%, oklch(var(--b1)));
+  border-color: color-mix(in oklch, oklch(var(--su)) 55%, transparent);
+}
+.alert.alert-warning {
+  background-color: color-mix(in oklab, oklch(var(--wa)) 16%, oklch(var(--b1)));
+  border-color: color-mix(in oklch, oklch(var(--wa)) 55%, transparent);
+}
+.alert.alert-error {
+  background-color: color-mix(in oklab, oklch(var(--er)) 16%, oklch(var(--b1)));
+  border-color: color-mix(in oklch, oklch(var(--er)) 55%, transparent);
+}
+/* Aqua: its base-content clears only 4.73:1 on its own mid-blue base-100,
+   so a 16% tone tint over base-100 drops success / warning / error to
+   4.19 / 4.31 / 4.09:1. Tint over Aqua's darker base-300 instead, which
+   holds every tone above 5:1. Every shipped theme is re-measured against
+   whichever rule applies to it by alert-tone-contrast.spec.ts.
+   All tone fills mix in OKLAB, not OKLCH: an OKLCH mix with a near-grey base
+   interpolates the hue toward the base's hue (0), so info tinted pink and
+   success peach on the light themes. OKLAB keeps the tone's hue. */
+[data-theme='aqua'] .alert.alert-info {
+  background-color: color-mix(in oklab, oklch(var(--in)) 16%, oklch(var(--b3)));
+}
+[data-theme='aqua'] .alert.alert-success {
+  background-color: color-mix(in oklab, oklch(var(--su)) 16%, oklch(var(--b3)));
+}
+[data-theme='aqua'] .alert.alert-warning {
+  background-color: color-mix(in oklab, oklch(var(--wa)) 16%, oklch(var(--b3)));
+}
+[data-theme='aqua'] .alert.alert-error {
+  background-color: color-mix(in oklab, oklch(var(--er)) 16%, oklch(var(--b3)));
 }
 
 /* Compact cards */

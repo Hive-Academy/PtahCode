@@ -31,7 +31,18 @@ function openTestStore(file = ':memory:', maxMigration = Number.POSITIVE_INFINIT
   for (const migration of SESSION_STORE_MIGRATIONS.filter((entry) => entry.version <= maxMigration)) {
     if (migration.sql) raw.exec(migration.sql);
   }
-  const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
+  const db = adaptTestDatabase(raw);
+  return { ready: async () => db, close: () => raw.close(), raw };
+}
+
+/** A second store on an already migrated database (another connection to the same file). */
+function openTestStoreOn(raw: DatabaseSync): { ready(): Promise<Pick<SqliteDatabase, 'exec' | 'prepare'>> } {
+  const db = adaptTestDatabase(raw);
+  return { ready: async () => db };
+}
+
+function adaptTestDatabase(raw: DatabaseSync): Pick<SqliteDatabase, 'exec' | 'prepare'> {
+  return {
     exec: (sql) => raw.exec(sql),
     prepare: (sql) => {
       const statement = raw.prepare(sql);
@@ -52,7 +63,6 @@ function openTestStore(file = ':memory:', maxMigration = Number.POSITIVE_INFINIT
       };
     },
   };
-  return { ready: async () => db, close: () => raw.close(), raw };
 }
 
 const contribution: SessionUsageContribution = {
@@ -1276,6 +1286,28 @@ describe('provider-session usage', () => {
     }
   });
 
+  it('preserves estimated Gemini API spend when the sink stores the Antigravity family', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const error = jest.fn();
+      const sink = new SqliteSessionUsageSink(repository, { error });
+      const live = turn(1);
+      const api = turn(1, {
+        providerId: 'gemini-api', billingMode: 'api-key', totalCostBasis: 'estimated',
+        models: live.models.map((model) => ({ ...model, costBasis: 'estimated' })),
+      });
+      await sink.recordUsage(api);
+      await sink.recordUsage(api);
+      expect(error).not.toHaveBeenCalled();
+      expect(store.raw.prepare('SELECT provider_id, cost_basis FROM session_usage_turns').all())
+        .toEqual([{ provider_id: 'antigravity', cost_basis: 'estimated' }]);
+      expect(await sink.readSessionUsage(api.sessionId, api.producer)).toMatchObject({
+        events: 1, models: [{ knownCostMicroUsd: 300, cacheReadTokens: 50, costBases: ['estimated'] }],
+      });
+    } finally { store.close(); }
+  });
+
   it('persists provider-session turns and reads their totals back', async () => {
     const store = openTestStore();
     try {
@@ -1342,6 +1374,7 @@ describe('native-id replay dedupe', () => {
     ['kimi', 'kimi-cli', 'kimi-k2'],
     ['opencode', 'opencode', 'opencode-model'],
     ['antigravity-cli', 'antigravity', 'gemini-4'],
+    ['gemini-api', 'antigravity', 'gemini-4'],
   ];
 
   const replayRow = (providerId: string, modelId: string, overrides: Partial<SessionUsageContribution> = {}): SessionUsageContribution => ({
@@ -1383,7 +1416,7 @@ describe('native-id replay dedupe', () => {
         try {
           const repository = new SessionStatsRepository(store);
           const live = liveRow(identity, providerId, modelId);
-          await write(repository, order, replayRow(providerId, modelId), live);
+          await write(repository, order, replayRow(canonical, modelId), live);
 
           expect(store.raw.prepare('SELECT source, billable FROM session_usage_turns ORDER BY source').all())
             .toEqual([{ source: 'live', billable: 1 }, { source: 'replay', billable: 0 }]);
@@ -1419,6 +1452,28 @@ describe('native-id replay dedupe', () => {
           WHERE source = 'replay' ORDER BY event_key`).all())
           .toEqual([{ event_key: 'late', billable: 1 }, { event_key: 'replay', billable: 1 }]);
         expect(await repository.getWorkspaceMessageCount('/work/a', 0, WINDOW)).toBe(3);
+      } finally { store.close(); }
+    });
+  });
+
+  describe.each(orders)('Codex family replay (%s)', (order) => {
+    it.each(['estimated', 'covered-by-subscription'] as const)('keeps only the %s checkpoint by run id', async (costBasis) => {
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        const live: SessionUsageContribution = {
+          ...liveRow('provider-session', 'openai-codex', 'gpt-5'),
+          producer: 'codex-checkpoint', runId: NATIVE_ID, nativeThreadId: null,
+          costAuthority: 'model-priced', costBasis,
+        };
+        const replay = replayRow('codex', 'gpt-5');
+        await write(repository, order, replay, live);
+        await repository.recordUsage({ ...replay, revision: 2 });
+        expect(store.raw.prepare('SELECT source, cost_basis FROM session_usage_turns WHERE billable = 1').all())
+          .toEqual([{ source: 'live', cost_basis: costBasis }]);
+        expect(await repository.getWorkspaceUsageGroups('/work/a', 0, WINDOW)).toMatchObject([
+          { provider_id: 'openai-codex', source: 'live', known_cost_micro_usd: 150, input_tokens: 20 },
+        ]);
       } finally { store.close(); }
     });
   });
@@ -1632,6 +1687,20 @@ describe('repository worktree totals', () => {
 });
 
 describe('usage import statuses', () => {
+  it('projects independent coverage for each root listing', async () => {
+    const store = openTestStore();
+    try {
+      const stats = new SessionStatsRepository(store);
+      const cursors = new SqliteUsageCursorRepository(store, stats);
+      await cursors.saveImportStatus('claude-jsonl', { state: 'importing', cycleIncomplete: true });
+      await cursors.saveImportStatus('codex-rollout', { state: 'importing' });
+      expect(await stats.getUsageImportStatuses()).toMatchObject([
+        { sourceId: 'claude-jsonl', cycleIncomplete: true },
+        { sourceId: 'codex-rollout', cycleIncomplete: false },
+      ]);
+    } finally { store.close(); }
+  });
+
   it('reads every stored collector status back in collector order', async () => {
     const store = openTestStore();
     try {
@@ -1726,5 +1795,162 @@ describe('Grok replay cost evidence', () => {
       expect(evidence).toHaveLength(1);
       expect(evidence[0]?.replays).toHaveLength(1);
     } finally { store.close(); }
+  });
+});
+
+describe('readWorkspaceUsageSnapshot', () => {
+  const T = 86_400_000;
+  const RANGE: [number, number] = [0, 2 * T];
+  /** A billable Codex row written through the real write path (demotions included). */
+  const codex = (fields: Partial<SessionUsageContribution>): SessionUsageContribution => ({
+    ...contribution, providerId: 'codex', modelId: 'gpt-5', workspaceKey: '/work/a', ...fields,
+  });
+  const replay = (thread: string, eventKey: string, occurredAtMs: number, fields: Partial<SessionUsageContribution> = {}) =>
+    codex({ sessionId: thread, producer: 'transcript-replay', runId: thread, nativeThreadId: thread,
+      source: 'replay', eventKey, occurredAtMs, ...fields });
+  const checkpoint = (thread: string, eventKey: string, fields: Partial<SessionUsageContribution> = {}) =>
+    codex({ sessionId: `ptah-${eventKey}`, producer: 'codex-checkpoint', runId: thread, nativeThreadId: thread,
+      eventKey, occurredAtMs: T, ...fields });
+  const lane = (thread: string, eventKey: string, fields: Partial<SessionUsageContribution> = {}) =>
+    codex({ sessionId: `lane-${eventKey}`, producer: 'cli-lane', runId: `lane-${eventKey}`, nativeThreadId: thread,
+      eventKey, occurredAtMs: T, coverageStartMs: T - 100, coverageEndMs: T + 100, ...fields });
+
+  it('returns the workspace groups and per-thread evidence equal to the separate reads', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(checkpoint('cp-thread', 'cp', { accountRef: 'profile-a' }));
+      await repository.recordUsage(lane('lane-thread', 'lane'));
+      await repository.recordUsage(replay('replay-thread', 'r1', T + 300, { accountRef: 'profile-a' }));
+      await repository.recordUsage(replay('replay-thread', 'r2', T + 300, { accountRef: 'profile-a' }));
+      await repository.recordUsage(replay('replay-thread', 'r3', T + 301, { accountRef: 'profile-a' }));
+      // Left out: another workspace, another account's thread, a nonbillable row and a row out of range.
+      await repository.recordUsage(replay('replay-thread', 'other-ws', T + 300, { accountRef: 'profile-a', workspaceKey: '/work/b' }));
+      await repository.recordUsage(replay('replay-thread', 'marker', T + 302, { accountRef: 'profile-a', billable: false }));
+      await repository.recordUsage(replay('replay-thread', 'late', 3 * T, { accountRef: 'profile-a' }));
+      await repository.recordUsage({ ...contribution, workspaceKey: '/work/a', eventKey: 'claude' });
+
+      const snapshot = await repository.readWorkspaceUsageSnapshot('/work/a', ...RANGE);
+
+      expect(snapshot.groups).toEqual(await repository.getWorkspaceUsageGroups('/work/a', ...RANGE));
+      expect(snapshot.groups.length).toBeGreaterThan(0);
+      expect(snapshot.codexThreads).toEqual(new Map([
+        ['profile-a', new Map([
+          ['cp-thread', { checkpoint: true, laneWindows: [], replayCounts: new Map() }],
+          ['replay-thread', { checkpoint: false, laneWindows: [], replayCounts: new Map([[T + 300, 2], [T + 301, 1]]) }],
+        ])],
+        ['ambient', new Map([
+          ['lane-thread', { checkpoint: false, laneWindows: [{ startMs: T - 100, endMs: T + 100 }], replayCounts: new Map() }],
+        ])],
+      ]));
+      // Parity with the per-thread reads, including a key the snapshot does not hold.
+      for (const [account, thread] of [['profile-a', 'cp-thread'], ['profile-a', 'replay-thread'], ['ambient', 'lane-thread'],
+        ['ambient', 'replay-thread'], ['profile-b', 'cp-thread']]) {
+        const evidence = snapshot.codexThreads.get(account)?.get(thread);
+        expect(evidence?.checkpoint ?? false).toBe(await repository.hasWorkspaceCodexRun('/work/a', thread, account, ...RANGE, false));
+        expect(evidence?.laneWindows ?? []).toEqual(await repository.codexLaneWindows('/work/a', thread, account, ...RANGE));
+        expect(evidence?.replayCounts ?? new Map()).toEqual(await repository.codexReplayCounts('/work/a', thread, account, ...RANGE));
+      }
+    } finally { store.close(); }
+  });
+
+  it('awaits the connection once and reads inside one deferred transaction', async () => {
+    const opened = openTestStore();
+    try {
+      const base = await opened.ready();
+      const executed: string[] = [];
+      let readyCalls = 0;
+      let failReplayRead = false;
+      const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
+        exec: (sql) => { executed.push(sql); return base.exec(sql); },
+        prepare: (sql) => {
+          if (failReplayRead && sql.includes("'transcript-replay'")) throw new Error('fixture read failure');
+          return base.prepare(sql);
+        },
+      };
+      const logger = { error: jest.fn() };
+      const repository = new SessionStatsRepository({ ready: async () => { readyCalls += 1; return db; } }, logger);
+      await new SessionStatsRepository(opened).recordUsage(replay('thread', 'r1', T));
+
+      await repository.readWorkspaceUsageSnapshot('/work/a', ...RANGE);
+      expect(readyCalls).toBe(1);
+      expect(executed).toEqual(['BEGIN DEFERRED', 'COMMIT']);
+
+      failReplayRead = true;
+      executed.length = 0;
+      await expect(repository.readWorkspaceUsageSnapshot('/work/a', ...RANGE)).rejects.toThrow('fixture read failure');
+      expect(executed).toEqual(['BEGIN DEFERRED', 'ROLLBACK']);
+      expect(logger.error).not.toHaveBeenCalled();
+      // The rollback closed the transaction: the next snapshot starts its own.
+      failReplayRead = false;
+      await expect(repository.readWorkspaceUsageSnapshot('/work/a', ...RANGE)).resolves.toMatchObject({
+        codexThreads: new Map([['ambient', new Map([['thread', expect.objectContaining({ replayCounts: new Map([[T, 1]]) })]])]]),
+      });
+    } finally { opened.close(); }
+  });
+
+  it('keeps the totals and every suppression input on one state while another connection writes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ptah-usage-snapshot-'));
+    const file = join(dir, 'sessions.sqlite');
+    const opened = openTestStore(file);
+    const writerRaw = new DatabaseSync(file);
+    try {
+      opened.raw.exec('PRAGMA journal_mode = WAL');
+      const writer = openTestStoreOn(writerRaw);
+      const writerDb = await writer.ready();
+      const writerRepository = new SessionStatsRepository(writer);
+      const reader = new SessionStatsRepository(opened);
+      // An existing billable replay row, and the thread's live checkpoint not yet written.
+      await reader.recordUsage(replay('thread', 'existing', T, { accountRef: 'profile-a' }));
+      const before = await reader.getWorkspaceUsageGroups('/work/a', ...RANGE);
+      const base = await opened.ready();
+      let concurrentWrite: (() => void) | undefined = () => {
+        writerDb.exec('BEGIN IMMEDIATE');
+        // A later live checkpoint demotes the existing replay row in place.
+        writerRepository.writeEventsInTransaction(writerDb, [[checkpoint('thread', 'late-cp', {
+          accountRef: 'profile-a', coverageStartMs: T - 10, coverageEndMs: T + 10 })]]);
+        // A replay row inserted after the totals were read.
+        writerRepository.writeEventsInTransaction(writerDb, [[replay('thread', 'after', T + 50, { accountRef: 'profile-a' })]]);
+        writerDb.exec('COMMIT');
+      };
+      const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
+        exec: (sql) => base.exec(sql),
+        prepare: (sql) => {
+          const statement = base.prepare(sql);
+          if (!sql.includes('GROUP BY 1, 2, 3, 4, 5, 6')) return statement;
+          // Write from the other connection right after the totals are read.
+          const all = (...params: unknown[]) => {
+            const rows = statement.all(...params);
+            concurrentWrite?.();
+            concurrentWrite = undefined;
+            return rows;
+          };
+          return { ...statement, all } as typeof statement;
+        },
+      };
+      const repository = new SessionStatsRepository({ ready: async () => db });
+
+      const snapshot = await repository.readWorkspaceUsageSnapshot('/work/a', ...RANGE);
+
+      expect(concurrentWrite).toBeUndefined();
+      // The totals hold the existing replay row only.
+      expect(before).toEqual([expect.objectContaining({ source: 'replay' })]);
+      expect(snapshot.groups).toEqual(before);
+      // So the evidence holds that row and nothing written after the totals.
+      expect(snapshot.codexThreads).toEqual(new Map([['profile-a', new Map([
+        ['thread', { checkpoint: false, laneWindows: [], replayCounts: new Map([[T, 1]]) }],
+      ])]]));
+      // The writes did land: the next state has the checkpoint and no billable replay at T.
+      const after = await reader.readWorkspaceUsageSnapshot('/work/a', ...RANGE);
+      expect(after.codexThreads.get('profile-a')?.get('thread')).toEqual({
+        checkpoint: true, laneWindows: [], replayCounts: new Map([[T + 50, 1]]),
+      });
+      expect(after.groups.map((group) => group.source).sort()).toEqual(['live', 'replay']);
+      expect(after.groups.find((group) => group.source === 'replay')?.input_tokens).toBe(before[0]?.input_tokens);
+    } finally {
+      writerRaw.close();
+      opened.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -13,7 +13,7 @@ import type { OneShotAuthOverride } from '../helpers/sdk-query-runner.service';
  * snapshot to `InternalQueryService.execute({ model, auth })`.
  */
 export interface WorkspaceLlmSnapshot {
-  /** Provider registry id the snapshot targets (`'anthropic'` for direct). */
+  /** Connection id, including `anthropic` for API keys and `claude-cli` for CLI logins. */
   readonly providerId: string;
   /** Concrete model id for that provider (tier aliases already resolved). */
   readonly model: string;
@@ -100,13 +100,12 @@ export interface IWorkspaceLlmResolver {
   ): Promise<WorkspaceLlmSnapshot>;
 
   /**
-   * Resolves a {@link WorkspaceLlmSnapshot} for an EXPLICIT third-party
+   * Resolves a {@link WorkspaceLlmSnapshot} for an explicit registry
    * provider id, bypassing the workspace's own active-provider resolution
    * (#1531 Phase A: a scheduled job that pins its own provider).
    *
-   * Direct Anthropic (`ANTHROPIC_DIRECT_PROVIDER_ID`) is not supported: its
-   * auth method (Claude CLI vs API key) is a workspace-wide choice, not a
-   * per-provider credential. Codex and provider-session ids are rejected the
+   * Scheduled jobs may pin `claude-cli` but exclude the direct Anthropic API
+   * (`anthropic`). Codex and provider-session ids are rejected the
    * same way `resolveForPath` rejects them (no Claude-SDK route — #1530).
    *
    * Optional because {@link resolveForPath} covers every caller that has no

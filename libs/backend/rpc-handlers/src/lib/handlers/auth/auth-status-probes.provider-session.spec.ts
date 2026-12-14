@@ -8,7 +8,11 @@ import {
 import { AUTH_PROBE_TIMEOUT_MS } from './probe-timeout';
 
 const grok: ProviderSessionAuthStatusRows = {
-  grok: { installed: true, authenticated: true, signInHint: 'run `grok login`' },
+  grok: {
+    installed: true,
+    authenticated: true,
+    signInHint: 'run `grok login`',
+  },
 };
 
 function probes(probe?: jest.Mock) {
@@ -41,7 +45,10 @@ describe('AuthStatusProbes provider sessions', () => {
   it('shares the slow first probe instead of starting a new one per caller', async () => {
     let finish!: (rows: ProviderSessionAuthStatusRows) => void;
     const probe = jest.fn(
-      () => new Promise<ProviderSessionAuthStatusRows>((resolve) => (finish = resolve)),
+      () =>
+        new Promise<ProviderSessionAuthStatusRows>(
+          (resolve) => (finish = resolve),
+        ),
     );
     const subject = probes(probe);
     const a = subject.probeProviderSessions();
@@ -58,7 +65,9 @@ describe('AuthStatusProbes provider sessions', () => {
   });
 
   it('stops joining a hung first probe after the age limit, and after a forget', async () => {
-    const probe = jest.fn(() => new Promise<ProviderSessionAuthStatusRows>(() => undefined));
+    const probe = jest.fn(
+      () => new Promise<ProviderSessionAuthStatusRows>(() => undefined),
+    );
     const subject = probes(probe);
     void subject.probeProviderSessions();
     void subject.probeProviderSessions();
@@ -81,7 +90,10 @@ describe('AuthStatusProbes provider sessions', () => {
   it('refreshes the rows when a slow probe finishes after its timeout', async () => {
     let finish!: (rows: ProviderSessionAuthStatusRows) => void;
     const probe = jest.fn(
-      () => new Promise<ProviderSessionAuthStatusRows>((resolve) => (finish = resolve)),
+      () =>
+        new Promise<ProviderSessionAuthStatusRows>(
+          (resolve) => (finish = resolve),
+        ),
     );
     const subject = probes(probe);
     const slow = subject.probeProviderSessions();
@@ -93,5 +105,73 @@ describe('AuthStatusProbes provider sessions', () => {
     const next = subject.probeProviderSessions();
     await jest.advanceTimersByTimeAsync(AUTH_PROBE_TIMEOUT_MS);
     await expect(next).resolves.toEqual(grok);
+  });
+});
+
+describe('AuthStatusProbes native API keys', () => {
+  const agy: ProviderSessionAuthStatusRows = {
+    antigravity: {
+      installed: true,
+      authenticated: false,
+      signInHint: 'run `agy`',
+    },
+  };
+
+  function native(status: jest.Mock, withProbe = true) {
+    return new AuthStatusProbes({
+      logger: { warn: jest.fn() },
+      nativeApiKeys: { status },
+      ...(withProbe ? { providerSessions: { probe: jest.fn() } } : {}),
+    } as unknown as AuthStatusProbesDeps);
+  }
+
+  it('reports the saved state from the key store, keyed by connection id', async () => {
+    const status = jest.fn(async () => ({
+      status: 'saved',
+      keyHint: '•••• 0000',
+    }));
+    await expect(native(status).probeNativeApiKeys(agy)).resolves.toEqual({
+      'gemini-api': { status: 'saved', keyHint: '•••• 0000' },
+      'codex-api': { status: 'saved', keyHint: '•••• 0000' },
+    });
+    expect(status).toHaveBeenCalledWith('gemini-api');
+    expect(status).toHaveBeenCalledWith('codex-api');
+  });
+
+  it('keeps the key store answer while the rows are still unknown', async () => {
+    const status = jest.fn(async () => ({ status: 'missing' }));
+    await expect(native(status).probeNativeApiKeys(undefined)).resolves.toEqual(
+      {
+        'gemini-api': { status: 'missing' },
+        'codex-api': { status: 'missing' },
+      },
+    );
+  });
+
+  it('disables Gemini (API) without a provider-session probe or without an antigravity row', async () => {
+    const status = jest.fn(async () => ({ status: 'saved' }));
+    await expect(
+      native(status, false).probeNativeApiKeys(agy),
+    ).resolves.toEqual({
+      'gemini-api': { status: 'disabled' },
+      'codex-api': { status: 'saved' },
+    });
+    await expect(native(status).probeNativeApiKeys(grok)).resolves.toEqual({
+      'gemini-api': { status: 'disabled' },
+      'codex-api': { status: 'saved' },
+    });
+    expect(status).not.toHaveBeenCalledWith('gemini-api');
+    expect(status).toHaveBeenCalledWith('codex-api');
+  });
+
+  it('is disabled without key access', async () => {
+    const subject = new AuthStatusProbes({
+      logger: { warn: jest.fn() },
+      providerSessions: { probe: jest.fn() },
+    } as unknown as AuthStatusProbesDeps);
+    await expect(subject.probeNativeApiKeys(agy)).resolves.toEqual({
+      'gemini-api': { status: 'disabled' },
+      'codex-api': { status: 'disabled' },
+    });
   });
 });

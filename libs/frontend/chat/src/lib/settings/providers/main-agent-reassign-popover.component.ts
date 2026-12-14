@@ -23,6 +23,7 @@ import {
   ProviderAccountsStateService,
   ProvidersSettingsStateService,
   VSCodeService,
+  credentialLabels,
   defaultMainConnectionTarget,
   type ProviderAccountActionOutcome,
   type ProvidersEditContext,
@@ -71,6 +72,7 @@ import {
   type MainAgentPatch,
   type ModelCatalogue,
   EFFORT_LEVELS,
+  mainAgentDriverId,
   mainAgentModelOptions,
   mainAgentProviderOptions,
 } from './main-agent-options';
@@ -184,12 +186,7 @@ export class MainAgentReassignPopoverComponent {
   private context: ProvidersEditContext | null = null;
   private session = 0;
   private catalogueRequest = 0;
-  protected readonly driverId = computed(() => {
-    const route = this.state.route().data;
-    return route && route.route !== 'unresolved'
-      ? (route.driverProviderId ?? '')
-      : '';
-  });
+  protected readonly driverId = computed(() => mainAgentDriverId(this.state.route().data));
   protected readonly providers = computed(() =>
     mainAgentProviderOptions(
       this.state.connections().data ?? [],
@@ -227,6 +224,7 @@ export class MainAgentReassignPopoverComponent {
     const target = this.target();
     return target &&
       this.driverId() &&
+      this.providers().some((option) => option.id === this.driverId() && option.eligible) &&
       !this.providerChoice() &&
       !this.rescope() &&
       this.providerSource() !== target &&
@@ -245,15 +243,19 @@ export class MainAgentReassignPopoverComponent {
       target === 'workspace'
         ? 'ends running chat sessions in this workspace.'
         : 'ends running chat sessions in every workspace.';
+    const notice = option?.deferred ? ' Gemini checks the key when a session opens.' : '';
+    const copy = changing
+      ? `New main-agent requests use ${name}. Changing the provider ${ends}`
+      : `New main-agent requests keep using ${name}. Saving the provider ${ends}`;
     return {
       id,
       name,
       uncheckable: option?.uncheckable ?? false,
       scope: target ? this.scopeLabels[target] : null,
-      writable: target !== null && this.providerTargets().includes(target),
-      copy: changing
-        ? `New main-agent requests use ${name}. Changing the provider ${ends}`
-        : `New main-agent requests keep using ${name}. Saving the provider ${ends}`,
+      writable: !!option?.eligible && target !== null && this.providerTargets().includes(target),
+      copy: option?.eligible
+        ? copy + notice
+        : 'This connection needs attention. Cancel the change and check the connection.',
     };
   });
   protected readonly currentModel = computed(
@@ -264,6 +266,8 @@ export class MainAgentReassignPopoverComponent {
   );
   protected readonly defaultModelLabel = computed(() => {
     const providerId = this.providerId();
+    const labels = credentialLabels(providerId);
+    if (labels) return `Default (chosen by ${labels.name})`;
     if (isProviderSessionProviderId(providerId)) {
       const name = this.state
         .connections()
@@ -332,6 +336,17 @@ export class MainAgentReassignPopoverComponent {
     const model = this.accountModel();
     return model?.visible ? model : null;
   });
+  /** A named account exists (signed in or not), but the drafted provider cannot use it. Silent until that provider's entry is read. */
+  protected readonly accountNote = computed(
+    () =>
+      !this.claudeCliDraft() &&
+      (!!this.accountModel()?.visible ||
+        (this.accounts?.state('claude')().snapshot?.accounts.length ?? 0) >
+          0) &&
+      (this.state.connections().data ?? []).some(
+        (connection) => connection.id === this.providerId(),
+      ),
+  );
   protected readonly accountValue = computed<AccountSelectorValue | null>(
     () => {
       const model = this.accountModel(),
@@ -478,6 +493,8 @@ export class MainAgentReassignPopoverComponent {
     }
   }
   protected onProvider(id: string): void {
+    if (id && id !== this.driverId() &&
+        !this.providers().some((option) => option.id === id && option.eligible)) return;
     if (id !== this.providerId()) {
       this.modelDraft.set(!id || id === this.driverId() ? null : '');
       this.manual.set(false);

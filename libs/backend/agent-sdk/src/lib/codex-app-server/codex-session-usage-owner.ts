@@ -82,11 +82,12 @@ export const codexUsageCheckpointSchema = z.object({
 }).strict();
 export type CodexUsageCheckpoint = z.infer<typeof codexUsageCheckpointSchema>;
 /**
- * Who pays for a Codex session's usage, resolved once when the session opens
- * (issue #1583). Never persisted in the checkpoint: it rides each usage write
- * so the spend ledger can attribute an API-key home's rows to its owner.
+ * Dispatch revalidates the session's payer. Only the mode is checkpointed.
+ * The home-scoped spend key travels separately with each write.
  */
 export interface CodexUsageAttribution {
+  /** Admitted analytics reference, independent of the payer. */
+  readonly accountRef?: string;
   readonly billingMode: 'subscription' | 'api-key' | 'unknown';
   /** Owner key of an API-key home; absent otherwise or when unresolved. */
   readonly ownerKey?: string;
@@ -128,6 +129,7 @@ export class CodexSessionUsageOwner {
   private cacheSemanticsAmbiguous = false;
   private readonly diagnostics = new Set<CodexUsageOwnerDiagnostic>();
   private restoredCheckpoint = false;
+  private billingMode?: CodexUsageAttribution['billingMode'];
   private pricing: z.infer<typeof pricingSchema> = {
     throughRevision: 0, knownCost: 0, complete: true, provenance: [],
   };
@@ -197,6 +199,7 @@ export class CodexSessionUsageOwner {
     owner.total = saved.total;
     owner.childTotal = saved.childTotal;
     owner.revision = saved.revision;
+    owner.billingMode = saved.billingMode;
     owner.coverage = saved.coverage;
     owner.cacheSemanticsAmbiguous = saved.cacheSemanticsAmbiguous;
     owner.pricing = saved.pricing ?? {
@@ -222,6 +225,10 @@ export class CodexSessionUsageOwner {
 
   getDiagnostics(): readonly CodexUsageOwnerDiagnostic[] { return [...this.diagnostics]; }
   isRestoredCheckpoint(): boolean { return this.restoredCheckpoint; }
+
+  recordDispatchBillingMode(mode: CodexUsageAttribution['billingMode']): void {
+    this.billingMode = mode;
+  }
 
   recordTurnPrice(price: {
     readonly totalCost: number | null;
@@ -419,6 +426,7 @@ export class CodexSessionUsageOwner {
   serialize(): CodexUsageCheckpoint {
     return {
       version: 2, sessionId: this.sessionId, rootThreadId: this.rootThreadId,
+      ...(this.billingMode === undefined ? {} : { billingMode: this.billingMode }),
       revision: this.revision, coverage: this.coverage, childInclusion: this.childInclusion,
       cacheSemanticsAmbiguous: this.cacheSemanticsAmbiguous,
       // Batch 3 will fill pricing provenance after applying a catalog.

@@ -43,6 +43,17 @@ const display = (body: string): string =>
   '```ptah-ui display\n' + body + '\n```';
 
 describe('extractMessageSummary', () => {
+  it('chooses visible prose before truncating a collapsed reply', () => {
+    const body = 'Visible reply '.repeat(10);
+    const message = text('<!-- spoken: hidden -->\n' + body);
+    expect(extractMessageSummary(message)).toEqual(
+      extractMessageSummary(text(body)),
+    );
+    expect(extractMessageSummary(text('<!-- spoken: partial')).title).toBe(
+      'Assistant response',
+    );
+  });
+
   it('keeps the default header when there is no text node', () => {
     expect(extractMessageSummary(null).title).toBe('Assistant response');
   });

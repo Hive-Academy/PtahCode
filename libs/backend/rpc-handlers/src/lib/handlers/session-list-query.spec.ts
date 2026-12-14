@@ -41,6 +41,7 @@ function org(
     parentSessionId: null,
     forkOfSessionId: null,
     startedBy: 'user',
+    origin: 'chat',
     updatedAt: 1,
     tasks: [],
     prLinks: [],
@@ -84,6 +85,30 @@ describe('isSessionListQueryMode', () => {
 });
 
 describe('applySessionListQuery', () => {
+  it('filters by origin and excludes only ineligible Command Center rows', () => {
+    const map = mapOf(
+      org('b', { origin: 'command-center', parentSessionId: 'a' }),
+      org('c', { origin: 'command-center', pinned: true }),
+      org('d', { origin: 'command-center', startedBy: 'agent' }),
+    );
+    const commandCenter = applySessionListQuery(ROWS, map, { origin: ['command-center'] });
+    expect(ids(commandCenter)).toEqual(['c']);
+    expect(commandCenter.total).toBe(1);
+
+    const both = applySessionListQuery(ROWS, map, { origin: ['chat', 'command-center'] });
+    expect(ids(both)).toEqual(['c', 'a']);
+    expect(both.total).toBe(2);
+
+    const chat = applySessionListQuery(ROWS, map, { origin: ['chat'] });
+    expect(ids(chat)).toEqual(['a']);
+  });
+
+  it('ignores an origin-only filter on hosts without an organization map', () => {
+    const input = [...ROWS].reverse();
+    const result = applySessionListQuery(input, undefined, { origin: ['command-center'] });
+    expect(result).toEqual({ rows: input, total: input.length });
+  });
+
   describe('without query mode (Revision 1)', () => {
     it('keeps archived and pinned rows in their position, and total counts them', () => {
       const result = applySessionListQuery(ROWS, MAP, {});

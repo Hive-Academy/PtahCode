@@ -25,13 +25,16 @@ import type {
   ProviderAccountRpcRegistryInSync,
   ProviderAccountSelectionWrite,
   ProviderAccountsChangedNotification,
+  ProviderStartAccountSignInParams,
 } from './rpc-provider-accounts.types';
 
 type ParamsOf<M extends ProviderAccountRpcMethodName> =
   ProviderAccountRpcMethodRegistry[M]['params'];
 
 type AnyParamKey = {
-  [M in ProviderAccountRpcMethodName]: keyof ParamsOf<M>;
+  [M in ProviderAccountRpcMethodName]: M extends 'provider:startAccountSignIn'
+    ? Exclude<keyof ParamsOf<M>, 'apiKey'>
+    : keyof ParamsOf<M>;
 }[ProviderAccountRpcMethodName];
 
 /** Keys that would hand a caller route, environment, owner or binding authority. */
@@ -158,6 +161,16 @@ const ABSENT: ProviderAccountBindingPresence = { status: 'absent' };
 const INVALID_BOUND: ProviderAccountBindingPresence = { status: 'invalid-bound' };
 
 describe('provider account RPC contracts', () => {
+  it('declares an optional string API key on sign-in params', () => {
+    type ApiKey = ProviderStartAccountSignInParams['apiKey'];
+    const optionalString: [ApiKey] extends [string | undefined]
+      ? [string | undefined] extends [ApiKey]
+        ? true
+        : false
+      : false = true;
+    expect(optionalString).toBe(true);
+  });
+
   describe('method names', () => {
     it('are unique, provider-prefixed and in sync with the registry slice', () => {
       const inSync: ProviderAccountRpcRegistryInSync = true;

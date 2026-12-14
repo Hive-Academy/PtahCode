@@ -31,13 +31,13 @@ describe('McpServerListComponent', () => {
     const fixture = TestBed.createComponent(McpServerListComponent);
     fixture.componentRef.setInput('rows', []);
     fixture.componentRef.setInput('notices', [{ code: 'claude-ai-connectors-disabled', message: 'disabled' }]);
-    fixture.componentRef.setInput('providerLabel', 'OpenAI Codex');
+    fixture.componentRef.setInput('providerLabel', 'Codex (subscription)');
     const settings = jest.fn();
     fixture.componentInstance.providerSettings.subscribe(settings);
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
     expect(host.textContent).toContain('This session reports no MCP servers.');
-    expect(host.textContent).toContain('OpenAI Codex');
+    expect(host.textContent).toContain('Codex (subscription)');
     host.querySelector('button')?.click();
     expect(settings).toHaveBeenCalledTimes(1);
   });

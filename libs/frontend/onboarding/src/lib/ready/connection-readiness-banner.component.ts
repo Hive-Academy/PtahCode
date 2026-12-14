@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -37,17 +38,17 @@ const COPY: Record<
       homeIcon: Download,
     },
     'signed-out': {
-      lead: 'Claude Code is not signed in.',
+      lead: `${CONNECTION_DISPLAY_NAMES['claude-cli']} is not signed in.`,
       homeAction: 'Sign in',
       homeIcon: LogIn,
     },
     stale: {
-      lead: 'Claude Code is not signed in.',
+      lead: `${CONNECTION_DISPLAY_NAMES['claude-cli']} is not signed in.`,
       homeAction: 'Sign in',
       homeIcon: LogIn,
     },
     error: {
-      lead: 'Ptah could not check Claude Code.',
+      lead: `Ptah could not check ${CONNECTION_DISPLAY_NAMES['claude-cli']}.`,
       homeAction: 'Check again',
       homeIcon: RefreshCw,
     },
@@ -59,33 +60,34 @@ const COPY: Record<
       homeIcon: Download,
     },
     'signed-out': {
-      lead: 'Codex is not signed in.',
+      lead: `${CONNECTION_DISPLAY_NAMES['openai-codex']} is not signed in.`,
       homeAction: 'Sign in',
       homeIcon: LogIn,
     },
     stale: {
-      lead: 'Codex needs you to sign in again.',
+      lead: `${CONNECTION_DISPLAY_NAMES['openai-codex']} needs you to sign in again.`,
       homeAction: 'Sign in',
       homeIcon: LogIn,
     },
     error: {
-      lead: 'Ptah could not check Codex.',
+      lead: `Ptah could not check ${CONNECTION_DISPLAY_NAMES['openai-codex']}.`,
       homeAction: 'Check again',
       homeIcon: RefreshCw,
     },
   },
-  'antigravity-cli': sessionCopy('Antigravity'),
+  'antigravity-cli': sessionCopy('Antigravity', CONNECTION_DISPLAY_NAMES['antigravity-cli']),
   'copilot-cli': sessionCopy('GitHub Copilot'),
   'kimi-cli': sessionCopy('Kimi Code'),
 };
 
 /** Banner copy of a provider-session connection, which signs in through its CLI. */
 function sessionCopy(
-  name: string,
+  product: string,
+  name = product,
 ): Record<'missing' | 'signed-out' | 'stale' | 'error', BannerCopy> {
   const signIn = { lead: `${name} is not signed in.`, homeAction: 'Sign in', homeIcon: LogIn };
   return {
-    missing: { lead: `${name} is not installed.`, homeAction: `Install ${name}`, homeIcon: Download },
+    missing: { lead: `${product} is not installed.`, homeAction: `Install ${product}`, homeIcon: Download },
     'signed-out': signIn,
     stale: signIn,
     error: { lead: `Ptah could not check ${name}.`, homeAction: 'Check again', homeIcon: RefreshCw },

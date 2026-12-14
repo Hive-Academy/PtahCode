@@ -1,3 +1,4 @@
+import type { CodexConnectionId } from '../providers/native-connection-ids';
 import type { EffortLevel } from './ai-provider.types';
 import type { SessionId } from './branded.types';
 import type { PermissionLevel } from './model-autopilot.types';
@@ -84,9 +85,16 @@ export interface RuntimeHostCapabilities {
 
 export type RuntimeConsumer = 'chat' | 'gateway' | 'lane';
 
+/**
+ * Which kind of credential a session was created with. A non-secret label,
+ * never the credential. Stored beside the execution metadata, not inside the
+ * strict {@link SessionRuntimeIdentity}.
+ */
+export type SessionCredentialKind = 'cli-sign-in' | 'api-key';
+
 /** Credential-free seed: never carries tokens, env, proxy URLs or headers. */
 export interface CodexProfileSeed {
-  readonly providerId: 'openai-codex';
+  readonly providerId: CodexConnectionId;
   readonly consumer: RuntimeConsumer;
   readonly workspacePath: string;
   /** Case-preserving resolved path. */
@@ -117,6 +125,8 @@ export interface ProviderSessionSeed {
    * classification flag, never the key itself. Absent: the profile's default.
    */
   readonly billingBasis?: 'api-key';
+  /** Set on new sessions whose connection has one known credential kind. */
+  readonly credentialKind?: SessionCredentialKind;
 }
 
 export interface AppliedSettings {

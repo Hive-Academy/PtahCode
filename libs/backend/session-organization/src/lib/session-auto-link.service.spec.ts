@@ -258,6 +258,72 @@ describe('SessionAutoLinkService', () => {
       expect(h.store.getOrganization(ROOT, S)?.branch).toBe('feature/x');
     });
 
+    it.each(['Bash', 'Write', 'mcp__ptah__ptah_git_worktree_add'])(
+      'rejects %s evidence for another session’s worktree', async (name) => {
+        const { w, h, wt } = setup();
+        addSession(w, P);
+        await inWorktree(h, P, name === 'Write' ? `${wt}/` : wt);
+        if (name === 'Bash') tool(w, name, { command: 'git -C .claude-worktrees/x add .' });
+        else if (name === 'Write') tool(w, name, { file_path: path.join(wt, 'a.ts') });
+        else tool(w, name, { path: wt, branch: 'feature/x' }, undefined, {
+          content: [{ type: 'text', text: `**Path:** ${wt}  \n**Status:** Success` }],
+        });
+        await flush();
+        expect(h.store.getOrganization(ROOT, S)?.worktreePath).toBeUndefined();
+        expect(w.lines).toContainEqual(expect.stringContaining(`skipped worktree claim for ${S}, owned by ${P}`));
+      },
+    );
+
+    it('allows a successor to resolve in an owned worktree', async () => {
+      const { w, h, wt } = setup();
+      addSession(w, P);
+      await inWorktree(h, P, wt);
+      addSession(w, S, wt);
+      resolve(w, S);
+      await flush();
+      expect(h.store.getOrganization(ROOT, S)?.worktreePath).toBe(wt);
+    });
+
+    it('does not inherit a child task after inspecting its log', async () => {
+      const { w, h, wt } = setup();
+      addSession(w, P);
+      h.service.recordLineage({ sessionId: P, parentSessionId: S });
+      await inWorktree(h, P, wt);
+      await h.service.linkSessionTask({
+        sessionId: P, taskId: A, role: 'primary', source: 'user',
+      });
+      await flush();
+      tool(w, 'Bash', { command: 'git -C .claude-worktrees/x log' });
+      await flush();
+      resolve(w, S);
+      await flush();
+      expect(h.store.getOrganization(ROOT, S)?.worktreePath ?? null).toBeNull();
+      expect(links(h, S)).toEqual([]);
+      expect(w.lines.join(' ')).not.toContain('skipped worktree claim');
+    });
+
+    it('repairs an already open store and announces the parent change', async () => {
+      const { w, h, wt } = setup();
+      h.autoLink.dispose();
+      h.store.upsertOrganization(ROOT, S, { worktreePath: wt, branch: 'x' }, 1);
+      h.store.upsertOrganization(ROOT, P, { worktreePath: wt, parentSessionId: S }, 1);
+      h.autoLink.start();
+      await flush();
+      expect(h.store.getOrganization(ROOT, S)?.worktreePath).toBeNull();
+      expect(w.lines).toContainEqual(expect.stringContaining(`Repaired child worktree claim for ${S}`));
+      expect(w.changes).toContainEqual({ workspaceRoot: ROOT, sessionIds: [S], reason: 'capture' });
+    });
+
+    it('keeps opening the store when repair fails', () => {
+      const w = world({ open: false });
+      const h = host(w);
+      jest.spyOn(h.store, 'repairChildWorktreeClaims').mockImplementation(() => {
+        throw new Error('repair error');
+      });
+      w.connection.open();
+      expect(w.lines.join(' ')).toContain('repairChildWorktreeClaims failed');
+    });
+
     it('records a git worktree add command', async () => {
       const { w, h, wt } = setup();
       tool(w, 'Bash', {

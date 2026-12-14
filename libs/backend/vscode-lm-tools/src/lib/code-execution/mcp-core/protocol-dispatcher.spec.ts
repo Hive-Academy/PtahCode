@@ -4873,7 +4873,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     );
     const { text } = agentToolResult(response);
     expect(text).toContain(
-      'requested auto-edit -> effective plan (source: Parent plan cap) (Codex sandbox read-only, approvals never)',
+      'requested auto-edit -> effective plan (source: Parent session level) (Codex sandbox read-only, approvals never)',
     );
     expect(text).toContain('no approval prompt will appear');
   });

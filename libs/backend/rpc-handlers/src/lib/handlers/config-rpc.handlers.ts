@@ -53,6 +53,8 @@ import {
   ConfigEffortGetResult,
   ConfigPricingGetResult,
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  claudeConnectionProviderId,
+  toCatalogueProviderId,
   DEFAULT_PROVIDER_ID,
   getModelPricingDescription,
   getPricingMap,
@@ -808,7 +810,7 @@ export class ConfigRpcHandlers {
     const providerId =
       authMethod === 'thirdParty'
         ? providerIdForKey
-        : ANTHROPIC_DIRECT_PROVIDER_ID;
+        : claudeConnectionProviderId(authMethod);
     const savedRaw = resolver.readForPath<string>(
       providerSelectedModelDef(authKey).key,
       workspacePath,
@@ -862,7 +864,7 @@ export class ConfigRpcHandlers {
     providerId: string,
   ): ReturnType<ProviderModelsService['getModelTiers']> | null {
     try {
-      if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
+      if (toCatalogueProviderId(providerId) === ANTHROPIC_DIRECT_PROVIDER_ID) {
         return null;
       }
       return this.providerModels.getModelTiers(providerId, 'mainAgent');

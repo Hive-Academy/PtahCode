@@ -52,6 +52,7 @@ import {
   ProviderModelsService,
   credentialFingerprint,
 } from './provider-models.service';
+import { ModelListError } from './model-list-error';
 import { ActiveProviderResolver } from './auth/active-provider-resolver';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 
@@ -197,6 +198,7 @@ describe('Anthropic API lane catalog and tiers', () => {
 });
 
 function makeService(opts: {
+  geminiKey?: 'saved' | 'missing' | 'unreadable';
   configValues?: Record<string, unknown>;
   authEnv?: Partial<AuthEnv>;
   /**
@@ -226,6 +228,7 @@ function makeService(opts: {
     logger as unknown as Logger,
     config as unknown as import('@ptah-extension/vscode-core').ConfigManager,
     makeActiveProviderResolver(resolverValues),
+    { status: async () => ({ status: opts.geminiKey ?? 'saved' }) },
   );
   // The service's own tier state (#1715, B14d): read live, and pre-seeded
   // through the private field the service never reassigns.
@@ -550,6 +553,21 @@ describe('ProviderModelsService.setModelTier', () => {
       const { service } = makeService({});
       await service.setModelTier(PROVIDER, 'haiku', 'kimi-k2', 'mainAgent');
       expect(process.env[ENV_HAIKU]).toBeUndefined();
+    });
+
+    it('shares Anthropic tier settings with the active CLI login', async () => {
+      const { service, authEnv, config } = makeService({
+        configValues: { authMethod: 'claudeCli' },
+      });
+      await service.setModelTier('anthropic', 'haiku', 'model-a', 'mainAgent');
+      expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('model-a');
+      await service.clearModelTier('anthropic', 'haiku', 'mainAgent');
+      expect(authEnv[ENV_HAIKU as keyof AuthEnv]).not.toBe('model-a');
+      await service.setModelTier('claude-cli', 'haiku', 'model-b', 'mainAgent');
+      expect(config.set).toHaveBeenCalledWith(
+        'provider.anthropic.mainAgent.modelTier.haiku',
+        'model-b',
+      );
     });
 
     it('writes to the service tier env', async () => {
@@ -1111,11 +1129,11 @@ describe('ProviderModelsService.resolveActiveProviderId', () => {
     expect(service.resolveActiveProviderId()).toBe('anthropic');
   });
 
-  it('returns the anthropic-direct provider id for claudeCli auth method', () => {
+  it('returns the CLI connection id for claudeCli', () => {
     const { service } = makeService({
       configValues: { authMethod: 'claudeCli' },
     });
-    expect(service.resolveActiveProviderId()).toBe('anthropic');
+    expect(service.resolveActiveProviderId()).toBe('claude-cli');
   });
 
   it('returns the configured anthropicProviderId for thirdParty auth method', () => {
@@ -1128,11 +1146,11 @@ describe('ProviderModelsService.resolveActiveProviderId', () => {
     expect(service.resolveActiveProviderId()).toBe('z-ai');
   });
 
-  it('falls back to anthropic-direct for unknown auth methods', () => {
+  it('falls back to the CLI login for unknown auth methods', () => {
     const { service } = makeService({
       configValues: { authMethod: 'something-else' },
     });
-    expect(service.resolveActiveProviderId()).toBe('anthropic');
+    expect(service.resolveActiveProviderId()).toBe('claude-cli');
   });
 });
 
@@ -1159,6 +1177,26 @@ describe('ProviderModelsService.clearCache', () => {
     contextLength: 200000,
     supportsToolUse: true,
   };
+
+  it('detaches in-flight CLI discovery when the Gemini API catalogue is cleared', async () => {
+    const { service } = makeService({});
+    let release!: (rows: (typeof savedRow)[]) => void;
+    const pending = new Promise<(typeof savedRow)[]>((resolve) => {
+      release = resolve;
+    });
+    const discover = jest.fn()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce([{ ...savedRow, id: 'fresh' }]);
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    const stale = service.fetchModels('antigravity-cli', null);
+    service.clearCache('gemini-api');
+    const fresh = service.fetchModels('gemini-api', null);
+    release([savedRow]);
+    await Promise.all([stale, fresh]);
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(service.getCachedModelIds('antigravity-cli')).toEqual(['fresh']);
+    expect(service.getPersistedCatalog('gemini-api')?.models[0].id).toBe('fresh');
+  });
 
   it('hides the saved catalog at once and after a failed deletion', async () => {
     const { service, config } = makeService({
@@ -1266,6 +1304,120 @@ describe('ProviderModelsService credential-scoped catalog reads', () => {
 // ---------------------------------------------------------------------------
 
 describe('ProviderModelsService.registerDynamicFetcher', () => {
+  it('shares one Antigravity discovery, cache and tiers while preserving Gemini API selection and effort', async () => {
+    const { service, config, authEnv } = makeService({ activeProvider: 'gemini-api' });
+    const row = {
+      id: 'gemini-test',
+      name: 'Gemini test',
+      description: '',
+      contextLength: 8192,
+      supportsToolUse: true,
+      capabilities: ['thinking', 'effort'] as const,
+    };
+    const discover = jest.fn().mockResolvedValue([
+      row,
+      { ...row, id: 'text-only', supportsToolUse: false },
+    ]);
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    const [api, cli] = await Promise.all([
+      service.fetchModels('gemini-api', null, true),
+      service.fetchModels('antigravity-cli', null),
+    ]);
+    expect(api).toMatchObject({ models: [row], totalCount: 2, source: 'live' });
+    expect(cli.models).toHaveLength(2);
+    expect(await service.fetchModels('gemini-api', null)).toEqual(cli);
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(discover).toHaveBeenCalledWith();
+    expect(config.set).toHaveBeenCalledTimes(1);
+    expect(service.getPersistedCatalog('gemini-api')?.models).toEqual(cli.models);
+    expect(service.getCachedModelIds('gemini-api')).toEqual([row.id, 'text-only']);
+    expect(service.resolveEffectiveTiers('gemini-api', {}))
+      .toEqual(service.resolveEffectiveTiers('antigravity-cli', {}));
+    await service.setModelTier('antigravity-cli', 'opus', row.id, 'mainAgent');
+    expect(service.getModelTiers('gemini-api', 'mainAgent').opus).toBe(row.id);
+    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES).toBe('thinking,effort');
+    expect(service.resolveActiveProviderId()).toBe('gemini-api');
+    service.clearCache('gemini-api');
+    expect(service.getCachedModelIds('antigravity-cli')).toBeNull();
+    expect(service.getPersistedCatalog('gemini-api')).toBeNull();
+  });
+
+  it('never lets a fetcher registered under gemini-api fill the CLI catalogue', async () => {
+    const { service } = makeService({});
+    const cli = jest.fn().mockResolvedValue([{ id: 'cli-model', name: 'CLI model' }]);
+    const api = jest.fn().mockResolvedValue([{ id: 'api-only', name: 'API only' }]);
+    service.registerDynamicFetcher('antigravity-cli', cli);
+    service.registerDynamicFetcher('gemini-api', api);
+    const list = await service.fetchModels('gemini-api', null);
+    expect(api).not.toHaveBeenCalled();
+    expect(list.models.map((m) => m.id)).toEqual(['cli-model']);
+    expect((await service.fetchModels('antigravity-cli', null)).models.map((m) => m.id)).toEqual(['cli-model']);
+  });
+
+  it('returns the saved shared catalogue only to the API caller when agy is signed out', async () => {
+    const { service } = makeService({
+      configValues: {
+        'provider.antigravity-cli.modelCatalog': liveCatalog([
+          { id: 'gemini-test', name: 'Gemini test' },
+        ]),
+      },
+    });
+    const discover = jest.fn().mockRejectedValue(new ModelListError('not-signed-in'));
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    const [api, cli] = await Promise.all([
+      service.fetchModels('gemini-api', null),
+      service.fetchModels('antigravity-cli', null),
+    ]);
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(api).toMatchObject({
+      models: [{ id: 'gemini-test' }], totalCount: 1,
+      source: 'persisted', savedAt: expect.any(Number), failureReason: 'no-live-source',
+    });
+    expect(cli).toMatchObject({
+      models: [], source: 'unavailable', failureReason: 'not-signed-in',
+    });
+  });
+
+  it('reports no live source without a saved catalogue when agy is signed out', async () => {
+    const { service } = makeService({});
+    service.registerDynamicFetcher('antigravity-cli', jest.fn(), {
+      signedIn: async () => false,
+    });
+    await expect(service.fetchModels('gemini-api', null)).resolves.toEqual({
+      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-live-source',
+    });
+  });
+
+  it('requires a saved Gemini key before shared discovery', async () => {
+    const { service } = makeService({ geminiKey: 'missing' });
+    const discover = jest.fn();
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    await expect(service.fetchModels('gemini-api', null)).resolves.toEqual({
+      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-key',
+    });
+    expect(discover).not.toHaveBeenCalled();
+  });
+
+  it('keeps failed native discovery credential-free and reports only a classified failure', async () => {
+    const { service, config, logger } = makeService({ activeProvider: 'gemini-api' });
+    const sentinel = 'SENTINEL_GEMINI_KEY';
+    const missing = await service.fetchModels('gemini-api', sentinel);
+    expect(missing).toMatchObject({
+      source: 'unavailable', models: [], failureReason: 'no-live-source',
+    });
+    const discover = jest.fn().mockRejectedValue(new Error(sentinel));
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    const result = await service.fetchModels('gemini-api', sentinel);
+    expect(discover).toHaveBeenCalledWith();
+    expect(result).toMatchObject({ source: 'unavailable', models: [], failureReason: 'unexpected' });
+    expect(service.resolveActiveProviderId()).toBe('gemini-api');
+    expect(config.set).not.toHaveBeenCalled();
+    expect(JSON.stringify([
+      missing, result, service.activeTierEnv(), logger.debug.mock.calls, logger.info.mock.calls,
+      logger.warn.mock.calls, logger.error.mock.calls,
+    ])).not.toContain(sentinel);
+  });
+
   it('registers a fetcher and uses it when fetchModels is called for that provider', async () => {
     const { service } = makeService({});
     const fetcher = jest.fn().mockResolvedValue([

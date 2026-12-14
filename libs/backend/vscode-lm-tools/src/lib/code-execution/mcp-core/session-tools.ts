@@ -160,10 +160,10 @@ export function buildSessionClearFinishedTool(): MCPToolDefinition {
   return {
     name: SESSION_CLEAR_FINISHED_TOOL_NAME,
     description:
-      'Removes finished (terminal) child sessions of the caller from the ' +
-      'session list; never live ones; never deletes worktrees, branches, ' +
-      'transcripts or tabs; returns the count and the ids cleared and ' +
-      'skipped. ' +
+      'Removes only finished children from the caller\'s session list and reports cleared and skipped ids. ' +
+      'Optional closeTabs: true also closes the renderer tabs of cleared sessions. ' +
+      'Tabs with unsent input, a live turn, queued messages or background work stay open and are reported. ' +
+      'Transcripts stay in Previous sessions. Worktrees and branches are never deleted. ' +
       HELD_NOTE,
     inputSchema: inputSchemaOf(SessionClearFinishedArgsSchema),
   };

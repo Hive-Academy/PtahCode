@@ -314,6 +314,14 @@ describe('CronJobService', () => {
   });
 
   describe('maxTurns / providerId / model (#1531 Phase A)', () => {
+    it('accepts the Claude CLI login as an explicit provider', () => {
+      scheduler.create.mockReturnValue(makeJob({ providerId: 'claude-cli' }));
+      service.create({ ...validInput, providerId: 'claude-cli' }, { kind: 'user' });
+      expect(scheduler.create).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: 'claude-cli' }),
+      );
+    });
+
     it('passes a valid budget and provider through to the scheduler', () => {
       scheduler.create.mockReturnValue(
         makeJob({ maxTurns: 80, providerId: 'z-ai', model: 'glm-5.3' }),

@@ -26,12 +26,8 @@ import {
   createMockSentryService,
   type MockRpcHandler,
 } from '@ptah-extension/vscode-core/testing';
-import type {
-  IPlatformCommands,
-} from '@ptah-extension/platform-core';
-import {
-  createMockPlatformCommands,
-} from '@ptah-extension/platform-core/testing';
+import type { IPlatformCommands } from '@ptah-extension/platform-core';
+import { createMockPlatformCommands } from '@ptah-extension/platform-core/testing';
 import type {
   ClaudeCliDetector,
   SdkAgentAdapter,
@@ -41,13 +37,17 @@ import type {
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
-import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import {
+  ActiveProviderResolver,
+  NativeApiKeyAccess,
+} from '@ptah-extension/auth-providers';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type {
   AuthGetEffectiveRouteResult,
   AuthVerifyDraftConnectionResult,
   ConnectionCheckRecord,
+  CodexHomeSnapshot,
   ProviderAmbientClaudeStatus,
 } from '@ptah-extension/shared';
 
@@ -66,7 +66,14 @@ interface Harness {
 function makeHarness(
   verified: Partial<AuthVerifyDraftConnectionResult> = {},
   providerSessionAuth?: ProviderSessionAuthStatusProbe,
-  readClaudeStatus?: (options?: { readonly refresh?: boolean }) => Promise<ProviderAmbientClaudeStatus>,
+  readClaudeStatus?: (options?: {
+    readonly refresh?: boolean;
+  }) => Promise<ProviderAmbientClaudeStatus>,
+  snapshot?: (home: string) => Promise<CodexHomeSnapshot>,
+  codexToken: { authenticated: boolean; stale: boolean } = {
+    authenticated: true,
+    stale: false,
+  },
 ): Harness {
   const rpcHandler = createMockRpcHandler();
   const store = new Map<string, unknown>([['authMethod', 'apiKey']]);
@@ -94,13 +101,14 @@ function makeHarness(
     }),
   );
   const recorder = new ConnectionCheckRecorder();
+  const authSecrets = createMockAuthSecretsService({
+    providerKeys: { 'z-ai': KEY },
+  }) as unknown as IAuthSecretsService;
   const handlers = new AuthRpcHandlers(
     createMockLogger() as unknown as Logger,
     rpcHandler as unknown as RpcHandler,
     createMockConfigManager() as unknown as ConfigManager,
-    createMockAuthSecretsService({
-      providerKeys: { 'z-ai': KEY },
-    }) as unknown as IAuthSecretsService,
+    authSecrets,
     { getHealth: jest.fn(), reset: jest.fn() } as unknown as SdkAgentAdapter,
     {
       clearCache: jest.fn(),
@@ -111,10 +119,7 @@ function makeHarness(
       scopeResolver as unknown as WorkspaceScopeResolver,
     ),
     {
-      getTokenStatus: jest.fn(async () => ({
-        authenticated: true,
-        stale: false,
-      })),
+      getTokenStatus: jest.fn(async () => codexToken),
       clearCache: jest.fn(),
     } as unknown as ICodexAuthService,
     createMockPlatformCommands() as unknown as IPlatformCommands,
@@ -128,6 +133,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     { verify, cancel: jest.fn() } as unknown as DraftVerificationService,
     recorder,
+    new NativeApiKeyAccess(authSecrets),
     { forgetAmbientCredential: jest.fn() },
     undefined,
     undefined,
@@ -136,6 +142,7 @@ function makeHarness(
     undefined,
     providerSessionAuth,
     readClaudeStatus ? { read: readClaudeStatus } : undefined,
+    snapshot ? { snapshot, transition: jest.fn() } : undefined,
   );
   handlers.register();
   // The route composes this catalogue read; a real host registers it in LlmRpcHandlers.
@@ -189,10 +196,7 @@ describe('auth:checkConnection — boundary validation', () => {
     ['an empty id', { providerId: '' }],
     ['a whitespace id', { providerId: '   ' }],
     ['a non-string id', { providerId: 42 }],
-    [
-      'an extra field',
-      { providerId: 'z-ai', baseUrl: 'https://evil.example' },
-    ],
+    ['an extra field', { providerId: 'z-ai', baseUrl: 'https://evil.example' }],
     ['an over-long id', { providerId: 'x'.repeat(129) }],
   ])(
     'rejects %s with the standard invalid-params text and no probe (M-2)',
@@ -235,32 +239,171 @@ describe('auth:checkConnection — boundary validation', () => {
   });
 });
 
+describe('auth:checkConnection Codex home', () => {
+  const home = {
+    homeAccount: 'chatgpt',
+    revision: 9,
+    installed: true,
+    busy: false,
+    ptahActivated: false,
+    activeAccountConfirmed: false,
+  } as const;
+
+  it.each(['openai-codex', 'codex-api'])(
+    'only attaches fresh public facts to the %s reply',
+    async (providerId) => {
+      const snapshot = jest
+        .fn()
+        .mockResolvedValueOnce({ ...home, path: KEY, key: KEY });
+      const h = makeHarness({}, undefined, undefined, snapshot);
+      const check = () => rpc(h, 'auth:checkConnection', { providerId });
+      const response = await check();
+      expect(response.data).toMatchObject({
+        codexHome: home,
+        status: providerId === 'openai-codex' ? 'verified' : 'failed',
+      });
+      expect(JSON.stringify(response)).not.toContain(KEY);
+      expect(h.recorder.get(providerId)).toBeDefined();
+      expect(h.recorder.get(providerId)).not.toHaveProperty('codexHome');
+      const api = {
+        ...home,
+        homeAccount: 'apiKey',
+        ptahActivated: true,
+        revision: 10,
+      };
+      snapshot.mockResolvedValueOnce(api);
+      expect((await check()).data).toMatchObject({
+        codexHome: api,
+        status: providerId === 'codex-api' ? 'verified' : 'failed',
+      });
+      const busy = {
+        ...home,
+        homeAccount: 'unknown',
+        busy: true,
+        reason: 'stale',
+        revision: 11,
+      };
+      snapshot.mockResolvedValueOnce(busy);
+      expect((await check()).data).toMatchObject({
+        codexHome: busy,
+        status: 'failed',
+      });
+      expect(h.recorder.get(providerId)).not.toHaveProperty('codexHome');
+      expect(h.verify).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['openai-codex', 'codex-api'])(
+    'omits the snapshot without a host for %s',
+    async (providerId) => {
+      const response = await rpc(makeHarness(), 'auth:checkConnection', {
+        providerId,
+      });
+      expect(response.success).toBe(true);
+      expect(response.data).not.toHaveProperty('codexHome');
+    },
+  );
+
+  it('preserves a rejected key across a busy check and a fresh activation snapshot', async () => {
+    const snapshot = jest
+      .fn()
+      .mockResolvedValueOnce({ ...home, busy: true })
+      .mockResolvedValueOnce({
+        ...home,
+        homeAccount: 'apiKey',
+        ptahActivated: true,
+      });
+    const h = makeHarness({}, undefined, undefined, snapshot);
+    const providerId = 'codex-api';
+    const rejected = {
+      status: 'failed',
+      reason: 'credential-rejected',
+      latencyMs: null,
+      checkedAt: new Date().toISOString(),
+    } as const;
+    h.recorder.complete(h.recorder.begin(providerId), rejected);
+    for (const busy of [true, false]) {
+      const result = await rpc(h, 'auth:checkConnection', { providerId });
+      expect(result.data).toMatchObject({ ...rejected, codexHome: { busy } });
+      expect(h.recorder.get(providerId)).toEqual(rejected);
+    }
+  });
+
+  it.each([
+    ['stale', { authenticated: true, stale: true }],
+    ['signed-out', { authenticated: false, stale: false }],
+  ])(
+    'refuses a ChatGPT home whose sign-in token is %s',
+    async (_label, token) => {
+      const snapshot = jest.fn(async () => home);
+      const h = makeHarness({}, undefined, undefined, snapshot, token);
+      const response = await rpc(h, 'auth:checkConnection', {
+        providerId: 'openai-codex',
+      });
+      expect(response.data).toMatchObject({
+        status: 'failed',
+        reason: 'signed-out',
+        codexHome: home,
+      });
+    },
+  );
+
+  it('never reads a Codex home for other providers', async () => {
+    const snapshot = jest.fn(async () => home);
+    const h = makeHarness({}, undefined, undefined, snapshot);
+    const response = await rpc(h, 'auth:checkConnection', {
+      providerId: 'z-ai',
+    });
+    expect(response.data).not.toHaveProperty('codexHome');
+    expect(snapshot).not.toHaveBeenCalled();
+  });
+});
+
 describe('auth:checkConnection — record and read back', () => {
   it('publishes a refreshed Copilot verdict through the auth status cache', async () => {
     let terminalSignedIn = false;
     let authenticated = false;
-    const h = makeHarness({}, {
-      async probe(options) {
-        if (options?.refreshProfile === 'copilot') authenticated = terminalSignedIn;
-        return { copilot: { installed: true, authenticated, signInHint: 'Run copilot then /login.' } };
+    const h = makeHarness(
+      {},
+      {
+        async probe(options) {
+          if (options?.refreshProfile === 'copilot')
+            authenticated = terminalSignedIn;
+          return {
+            copilot: {
+              installed: true,
+              authenticated,
+              signInHint: 'Run copilot then /login.',
+            },
+          };
+        },
       },
-    });
+    );
     const provider = { providerId: 'copilot-cli' };
     const status = () => rpc(h, 'auth:getAuthStatus', provider);
     const check = () => rpc(h, 'auth:checkConnection', provider);
 
     expect(await status()).toMatchObject({
-      success: true, data: { providerSessionStatus: { copilot: { authenticated: false } } },
+      success: true,
+      data: { providerSessionStatus: { copilot: { authenticated: false } } },
     });
     terminalSignedIn = true;
-    expect(await check()).toMatchObject({ success: true, data: { status: 'verified' } });
+    expect(await check()).toMatchObject({
+      success: true,
+      data: { status: 'verified' },
+    });
     expect(await status()).toMatchObject({
-      success: true, data: { providerSessionStatus: { copilot: { authenticated: true } } },
+      success: true,
+      data: { providerSessionStatus: { copilot: { authenticated: true } } },
     });
     terminalSignedIn = false;
-    expect(await check()).toMatchObject({ success: true, data: { status: 'failed', reason: 'signed-out' } });
+    expect(await check()).toMatchObject({
+      success: true,
+      data: { status: 'failed', reason: 'signed-out' },
+    });
     expect(await status()).toMatchObject({
-      success: true, data: { providerSessionStatus: { copilot: { authenticated: false } } },
+      success: true,
+      data: { providerSessionStatus: { copilot: { authenticated: false } } },
     });
   });
 
@@ -280,7 +423,9 @@ describe('auth:checkConnection — record and read back', () => {
       checkedAt: expect.any(String),
     });
     expect((await routeProvider(h, 'z-ai'))?.lastCheck).toEqual(record);
-    expect(await routeProvider(h, 'openrouter')).not.toHaveProperty('lastCheck');
+    expect(await routeProvider(h, 'openrouter')).not.toHaveProperty(
+      'lastCheck',
+    );
   });
 
   it('the serialised result holds no key material and no probe detail', async () => {
@@ -300,12 +445,10 @@ describe('auth:checkConnection — record and read back', () => {
     const h = makeHarness();
     await rpc(h, 'auth:checkConnection', { providerId: 'openai-codex' });
 
-    expect((await routeProvider(h, 'openai-codex'))?.lastCheck).toMatchObject(
-      {
-        status: 'verified',
-        latencyMs: null,
-      },
-    );
+    expect((await routeProvider(h, 'openai-codex'))?.lastCheck).toMatchObject({
+      status: 'verified',
+      latencyMs: null,
+    });
     expect(h.verify).not.toHaveBeenCalled();
   });
 
@@ -387,6 +530,22 @@ describe('a key change forgets the last check (revise round 1, S-1)', () => {
     expect(h.recorder.get('z-ai')).toBeUndefined();
   });
 
+  it('invalidates both Claude checks on a method change without a key edit', async () => {
+    const h = await checkedZai();
+    for (const id of ['anthropic', 'claude-cli']) {
+      h.recorder.complete(h.recorder.begin(id), {
+        status: 'verified',
+        reason: null,
+        latencyMs: null,
+        checkedAt: new Date().toISOString(),
+      });
+    }
+    await rpc(h, 'auth:saveSettings', { authMethod: 'claudeCli' });
+    expect(h.recorder.get('anthropic')).toBeUndefined();
+    expect(h.recorder.get('claude-cli')).toBeUndefined();
+    expect(h.recorder.get('z-ai')).toBeDefined();
+  });
+
   it('auth:saveSettings with a provider key or a Claude API key clears that record', async () => {
     const h = await checkedZai();
     await rpc(h, 'auth:checkConnection', { providerId: 'anthropic' });
@@ -440,57 +599,88 @@ describe('Claude CLI credential status', () => {
     ['connected', 'connected', 'verified'],
     ['signed-out', 'unauthenticated', 'failed'],
     ['unknown', 'unknown', 'failed'],
-  ] as const)('maps %s consistently on the route and explicit check', async (state, route, check) => {
-    // The harness always reports that the binary is installed.
-    const h = makeHarness({}, undefined, async () => ({ state, checkedAt: null }));
-    expect((await routeProvider(h, 'claude-cli'))?.status).toBe(route);
-    const result = await rpc(h, 'auth:checkConnection', { providerId: 'claude-cli' });
-    expect(result.success).toBe(true);
-    expect((await routeProvider(h, 'claude-cli'))?.lastCheck?.status).toBe(check);
-  });
+  ] as const)(
+    'maps %s consistently on the route and explicit check',
+    async (state, route, check) => {
+      // The harness always reports that the binary is installed.
+      const h = makeHarness({}, undefined, async () => ({
+        state,
+        checkedAt: null,
+      }));
+      expect((await routeProvider(h, 'claude-cli'))?.status).toBe(route);
+      const result = await rpc(h, 'auth:checkConnection', {
+        providerId: 'claude-cli',
+      });
+      expect(result.success).toBe(true);
+      expect((await routeProvider(h, 'claude-cli'))?.lastCheck?.status).toBe(
+        check,
+      );
+    },
+  );
 });
 
 describe('Claude CLI route refresh', () => {
   it.each([
-    [{ state: 'signed-out', checkedAt: '2026-10-01T12:01:00.000Z' }, 'unauthenticated'],
-    [{ state: 'unknown', reason: 'unreadable', checkedAt: '2026-10-01T12:01:00.000Z' }, 'unknown'],
-  ] as const)('drops cached positive evidence when a refresh returns %j', async (next, routeStatus) => {
-    let source: ProviderAmbientClaudeStatus = { state: 'connected', checkedAt: '2026-10-01T12:00:00.000Z' };
-    let memo = source;
-    const probe = jest.fn(() => source);
-    const read = async (options?: { refresh?: boolean }): Promise<ProviderAmbientClaudeStatus> => {
-      if (options?.refresh) memo = probe();
-      return memo;
-    };
-    const h = makeHarness({}, undefined, read);
+    [
+      { state: 'signed-out', checkedAt: '2026-10-01T12:01:00.000Z' },
+      'unauthenticated',
+    ],
+    [
+      {
+        state: 'unknown',
+        reason: 'unreadable',
+        checkedAt: '2026-10-01T12:01:00.000Z',
+      },
+      'unknown',
+    ],
+  ] as const)(
+    'drops cached positive evidence when a refresh returns %j',
+    async (next, routeStatus) => {
+      let source: ProviderAmbientClaudeStatus = {
+        state: 'connected',
+        checkedAt: '2026-10-01T12:00:00.000Z',
+      };
+      let memo = source;
+      const probe = jest.fn(() => source);
+      const read = async (options?: {
+        refresh?: boolean;
+      }): Promise<ProviderAmbientClaudeStatus> => {
+        if (options?.refresh) memo = probe();
+        return memo;
+      };
+      const h = makeHarness({}, undefined, read);
 
-    const check = await rpc(h, 'auth:checkConnection', { providerId: 'claude-cli' });
-    expect(check.success).toBe(true);
-    expect(await routeProvider(h, 'claude-cli', false)).toMatchObject({
-      status: 'connected',
-      lastCheck: { status: 'verified' },
-    });
-    expect(probe).toHaveBeenCalledTimes(1);
+      const check = await rpc(h, 'auth:checkConnection', {
+        providerId: 'claude-cli',
+      });
+      expect(check.success).toBe(true);
+      expect(await routeProvider(h, 'claude-cli', false)).toMatchObject({
+        status: 'connected',
+        lastCheck: { status: 'verified' },
+      });
+      expect(probe).toHaveBeenCalledTimes(1);
 
-    source = next;
-    const refreshed = await routeProvider(h, 'claude-cli', true);
-    expect(refreshed?.status).toBe(routeStatus);
-    expect(refreshed).not.toHaveProperty('lastCheck');
-    expect(probe).toHaveBeenCalledTimes(2);
-  });
+      source = next;
+      const refreshed = await routeProvider(h, 'claude-cli', true);
+      expect(refreshed?.status).toBe(routeStatus);
+      expect(refreshed).not.toHaveProperty('lastCheck');
+      expect(probe).toHaveBeenCalledTimes(2);
+    },
+  );
 });
 
 describe('auth:getEffectiveRoute - provider-session entries', () => {
   // Live test of PR #1462: Antigravity is not in the API-key catalogue, so
   // the route never listed it and the main-agent picker could not offer it.
   const probe = (row: {
-    installed: boolean; authenticated: boolean; authenticationCheckedOnOpen?: true;
-  }): ProviderSessionAuthStatusProbe =>
-    ({
-      probe: jest.fn(async () => ({
-        antigravity: { ...row, signInHint: 'Run agy once.' },
-      })),
-    });
+    installed: boolean;
+    authenticated: boolean;
+    authenticationCheckedOnOpen?: true;
+  }): ProviderSessionAuthStatusProbe => ({
+    probe: jest.fn(async () => ({
+      antigravity: { ...row, signInHint: 'Run agy once.' },
+    })),
+  });
 
   it('lists an installed, signed-in profile as a connected cli route', async () => {
     const h = makeHarness({}, probe({ installed: true, authenticated: true }));
@@ -511,25 +701,31 @@ describe('auth:getEffectiveRoute - provider-session entries', () => {
   it.each([
     ['antigravity-cli', 'antigravity'],
     ['copilot-cli', 'copilot'],
-  ] as const)('keeps %s unverified when ACP sign-in is deferred', async (providerId, profile) => {
-    const h = makeHarness({}, {
-      probe: jest.fn(async () => ({
-        [profile]: {
-          installed: true,
-          authenticated: false,
-          authenticationCheckedOnOpen: true as const,
-          signInHint: 'Complete sign-in in the CLI.',
+  ] as const)(
+    'keeps %s unverified when ACP sign-in is deferred',
+    async (providerId, profile) => {
+      const h = makeHarness(
+        {},
+        {
+          probe: jest.fn(async () => ({
+            [profile]: {
+              installed: true,
+              authenticated: false,
+              authenticationCheckedOnOpen: true as const,
+              signInHint: 'Complete sign-in in the CLI.',
+            },
+          })),
         },
-      })),
-    });
-    expect((await routeProvider(h, providerId))?.status).toBe('unknown');
-    const result = await rpc(h, 'auth:checkConnection', { providerId });
-    expect(result.success).toBe(true);
-    expect(await routeProvider(h, providerId)).toMatchObject({
-      status: 'unknown',
-      lastCheck: { status: 'failed', reason: 'authentication-deferred' },
-    });
-  });
+      );
+      expect((await routeProvider(h, providerId))?.status).toBe('unknown');
+      const result = await rpc(h, 'auth:checkConnection', { providerId });
+      expect(result.success).toBe(true);
+      expect(await routeProvider(h, providerId)).toMatchObject({
+        status: 'unknown',
+        lastCheck: { status: 'failed', reason: 'authentication-deferred' },
+      });
+    },
+  );
 
   it('omits the entry when the host admits no provider-session profile', async () => {
     const h = makeHarness();

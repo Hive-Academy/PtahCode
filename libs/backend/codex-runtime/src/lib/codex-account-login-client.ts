@@ -15,6 +15,15 @@ import type { CodexExecutionProfile } from './codex-runtime.types';
 /** Bounds App Server start-up and the single login/logout request of one call. */
 export const CODEX_ACCOUNT_LOGIN_TIMEOUT_MS = 15_000;
 
+function homeKey(home: string | undefined): string | undefined {
+  try {
+    return home && normalizeCodexHomeKey(home, process.platform);
+  } catch {
+    // degradation-audit: reported - invalid paths fail at the home stage.
+    return undefined;
+  }
+}
+
 export type CodexAccountLoginResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly stage: 'start' | 'home' | 'request' };
@@ -62,6 +71,8 @@ export class CodexAccountLoginClient {
   ) {}
 
   loginWithApiKey(home: string, apiKey: string): Promise<CodexAccountLoginResult> {
+    if (!apiKey?.trim())
+      return Promise.resolve({ ok: false, stage: 'request' });
     return this.perform(home, (child) =>
       child.request(
         'account/login/start',
@@ -82,7 +93,8 @@ export class CodexAccountLoginClient {
     home: string,
     send: (child: CodexAccountLoginProcess) => Promise<unknown>,
   ): Promise<CodexAccountLoginResult> {
-    const key = normalizeCodexHomeKey(home, process.platform);
+    const key = homeKey(home);
+    if (!key) return { ok: false, stage: 'home' };
     let child: CodexAccountLoginProcess;
     try {
       child = this.createProcess(home, {
@@ -105,10 +117,7 @@ export class CodexAccountLoginClient {
           stage: error instanceof CodexHomeMismatchError ? 'home' : 'start',
         };
       }
-      if (
-        child.verifiedCodexHome === undefined ||
-        normalizeCodexHomeKey(child.verifiedCodexHome, process.platform) !== key
-      )
+      if (homeKey(child.verifiedCodexHome) !== key)
         return { ok: false, stage: 'home' };
       try {
         await send(child);

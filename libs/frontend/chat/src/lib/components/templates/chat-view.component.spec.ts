@@ -544,8 +544,10 @@ function makeHarness(
     .mockResolvedValue(true);
   const requestCanvasTabMock = jest.fn();
   const requestComposerPrefillMock = jest.fn();
+  const setCurrentViewMock = jest.fn();
   const appStateStub = {
     currentView: signal('chat'),
+    setCurrentView: setCurrentViewMock,
     composerPrefillRequest: signal({
       seq: 0,
       text: '',
@@ -605,7 +607,10 @@ function makeHarness(
   } | null>(null);
   const authStateStub = {
     providerSessionRow: (providerId: string | null) =>
-      providerId === 'antigravity-cli' ? providerSessionRowSig() : null,
+      // The real service maps the gemini-api id to the shared Antigravity profile row.
+      providerId === 'antigravity-cli' || providerId === 'gemini-api'
+        ? providerSessionRowSig()
+        : null,
     authRequiredBanner: authRequiredBannerSig.asReadonly(),
     codexAuthenticated: codexAuthenticatedSig.asReadonly(),
     codexTokenStale: codexTokenStaleSig.asReadonly(),
@@ -871,6 +876,7 @@ function makeHarness(
     dismissResumableSubagentsMock,
     requestCanvasTabMock,
     requestComposerPrefillMock,
+    setCurrentViewMock,
   };
 }
 
@@ -1242,6 +1248,26 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
     expect(h.refreshAuthStatusMock).toHaveBeenCalled();
     expect(h.codexStartMock).not.toHaveBeenCalled();
     expect(h.clearAuthRequiredBannerMock).toHaveBeenCalledWith(3);
+  });
+
+  it('never shows the agy hint or runs the CLI check for a Gemini API key banner (D-12)', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.providerSessionRowSig.set({
+      installed: true,
+      authenticated: true,
+      signInHint: 'Run `agy` once to sign in.',
+    });
+    h.authRequiredBannerSig.set({ ...banner, providerId: 'gemini-api', message: 'The saved Gemini API key was rejected.' });
+    expect(
+      (h.component as unknown as { authBannerMessage(): string | undefined })
+        .authBannerMessage(),
+    ).toBe('The saved Gemini API key was rejected.');
+
+    await reauth(h);
+
+    expect(h.refreshAuthStatusMock).not.toHaveBeenCalled();
+    expect(h.codexStartMock).not.toHaveBeenCalled();
+    expect(h.setCurrentViewMock).toHaveBeenCalledWith('settings');
   });
 
   it('keeps the banner with a note while the CLI is still signed out', async () => {

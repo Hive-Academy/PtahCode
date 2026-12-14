@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { SessionId, type SessionRuntimeIdentity } from '@ptah-extension/shared';
 import { Logger } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
+import { ProviderSessionMetadataError } from '../session-metadata-store';
 import type {
   SessionMetadata,
   SessionMetadataStore,
@@ -80,6 +81,47 @@ describe('persisted runtime identity cache', () => {
     await Promise.resolve();
     await Promise.resolve();
   };
+
+  it('isolates a conflicting session until a valid refresh or deletion', async () => {
+    const valid = SessionId.from('44444444-4444-4444-8444-444444444444');
+    const conflict: SessionMetadata = {
+      ...row('gemini-api'),
+      codexExecution: undefined,
+      credentialKind: 'cli-sign-in',
+      providerSessionExecution: {
+        version: 1,
+        sessionId: id,
+        workspaceId: identity.workspaceId,
+        runtime: 'provider-session',
+        providerId: 'gemini-api',
+        providerSession: { profile: 'antigravity' },
+      },
+    };
+    const f = fixture([conflict, {
+      ...row(), sessionId: valid, codexExecution: { ...identity, sessionId: valid },
+    }]);
+    const cache = await initializeSessionRuntimeIdentityLookup(f.store, mockLogger());
+    expect(cache.lookup(valid)?.persisted?.runtime).toBe('codex-app-server');
+    cache.releaseSession(id);
+    expect(() => cache.lookup(id)).toThrow(ProviderSessionMetadataError);
+    f.store.get.mockResolvedValueOnce({ ...conflict, credentialKind: 'api-key' });
+    f.emit();
+    await drain();
+    expect(cache.lookup(id)?.persisted?.providerId).toBe('gemini-api');
+    f.store.get.mockRejectedValueOnce(new ProviderSessionMetadataError('invalid-identity', 'conflict'));
+    f.emit();
+    await drain();
+    expect(() => cache.lookup(id)).toThrow(ProviderSessionMetadataError);
+    f.emit('deleted');
+    expect(cache.lookup(id)).toBeUndefined();
+    cache.dispose();
+  });
+
+  it('still aborts startup on an unrelated row failure', async () => {
+    const f = fixture([{ ...row(), get codexExecution(): never { throw new Error('broken row'); } }]);
+    await expect(initializeSessionRuntimeIdentityLookup(f.store, mockLogger())).rejects.toThrow('broken row');
+    expect(f.unsubscribe).toHaveBeenCalled();
+  });
 
   const rawRow = (workspacePath = 'C:\\Users\\dev\\proj'): SessionMetadata => ({
     ...row(),
@@ -314,11 +356,11 @@ describe('persisted runtime identity cache', () => {
       );
     f.emit();
     f.emit();
-    second(row('newer'));
+    second(row('codex-api'));
     await drain();
-    first(row('older'));
+    first(row('openai-codex'));
     await drain();
-    expect(lookup.lookup(id)?.persisted?.providerId).toBe('newer');
+    expect(lookup.lookup(id)?.persisted?.providerId).toBe('codex-api');
     lookup.dispose();
   });
 

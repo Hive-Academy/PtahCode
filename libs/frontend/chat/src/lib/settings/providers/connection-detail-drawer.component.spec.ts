@@ -2,13 +2,15 @@ import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
-  AppStateManager, ClaudeAmbientStatusService, ProviderAccountsStateService, ProvidersSettingsStateService,
-  type ProvidersConnection,
+  AppStateManager, AuthStateService, ClaudeAmbientStatusService, ClaudeRpcService, CodexSignInService, ProviderAccountsStateService, ProvidersSettingsStateService, RpcResult, VSCodeService,
+  credentialLabels, type ProvidersConnection,
 } from '@ptah-extension/core';
-import { NativeDrawerComponent, PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
+import type { AuthGetApiKeyStatusResult, CodexHomeSnapshot, NativeApiKeyStatus } from '@ptah-extension/shared';
+import { NativeDrawerComponent, PROVIDER_MODELS_LOADER, ProviderMarkComponent } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.component';
-import { connectionInitials } from './provider-connection-card.state';
+import { CredentialsTabComponent } from './connection-drawer/credentials-tab.component';
+import { connectionInitials, resolveGeminiApiCardState, siblingKeyHint, type CodexApiCardInput } from './provider-connection-card.state';
 
 const connection = (overrides: Partial<ProvidersConnection>): ProvidersConnection => ({
   id: 'z-ai', name: 'Z.AI', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
@@ -16,21 +18,70 @@ const connection = (overrides: Partial<ProvidersConnection>): ProvidersConnectio
 });
 const Z_AI = connection({});
 const SOVEREIGNEG = connection({ id: 'sovereigneg', name: 'sovereigneg', custom: true });
-const CLAUDE_CLI = connection({ id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false });
+const CLAUDE_CLI = connection({ id: 'claude-cli', name: 'Claude (subscription)', authMode: 'cli', hasKey: false });
+
+const codexApiHome: CodexHomeSnapshot = {
+  homeAccount: 'apiKey', installed: true, busy: false, revision: 7,
+  ptahActivated: false, activeAccountConfirmed: false,
+};
+const maskedKey = '•••• abcd';
 
 const verify = jest.fn(async (params: { probeId: string }) => ({ probeId: params.probeId, outcome: 'verified' as const,
   reason: null, detail: null, latencyMs: 50, modelUsed: null, checkedAt: '2026-09-30T10:00:00Z' }));
 
 describe('ConnectionDetailDrawerComponent', () => {
   let fixture: ComponentFixture<ConnectionDetailDrawerComponent>;
+  const connections = signal({ status: 'ready' });
+  const outcome = signal<{ result: CodexApiCardInput['command'] } | null>(null);
+
+  const codexHome = signal<CodexHomeSnapshot>(codexApiHome);
+  const codexKey = signal<NativeApiKeyStatus | undefined>({ status: 'missing' });
+  const geminiKey = signal<NativeApiKeyStatus | undefined>({ status: 'missing' });
+  const ready = <T>(data: T) => signal({ status: 'ready', data });
 
   beforeEach(() => {
+    connections.set({ status: 'ready' });
+    outcome.set(null);
+    codexHome.set(codexApiHome);
+    codexKey.set({ status: 'missing' });
+    geminiKey.set({ status: 'missing' });
     TestBed.configureTestingModule({
       imports: [ConnectionDetailDrawerComponent],
       providers: [
         { provide: AppStateManager, useValue: { requestSettingsTab: jest.fn() } },
+        { provide: AuthStateService, useValue: {
+          codexCommandOutcome: outcome, codexHome, codexKey,
+          refreshAuthStatus: jest.fn(async () => true),
+        } },
+        { provide: VSCodeService, useValue: { isElectron: true, config: signal({}) } },
+        { provide: CodexSignInService, useValue: { state: signal(null), nothingSeen: signal(false), start: jest.fn(), restart: jest.fn(), cancel: jest.fn() } },
+        { provide: ClaudeRpcService, useValue: {
+          call: jest.fn(async () => {
+            const slot = geminiKey();
+            if (!slot) return new RpcResult<AuthGetApiKeyStatusResult>(false, undefined, 'Could not read the stored keys.');
+            const result: AuthGetApiKeyStatusResult = {
+              providers: [{
+                provider: 'antigravity',
+                nativeApiProviderId: 'gemini-api',
+                displayName: 'Antigravity (API)',
+                isDefault: false,
+                hasApiKey: slot.status === 'saved',
+                ...(slot.status === 'unreadable' ? { keyUnreadable: true } : {}),
+                ...(slot.status === 'saved' && slot.keyHint ? { keyHint: slot.keyHint } : {}),
+              }],
+            };
+            return new RpcResult(true, result);
+          }),
+        } },
         // Read by the Models & Tiers and Advanced tabs.
         { provide: ProvidersSettingsStateService, useValue: {
+          connections,
+          route: ready({ driverProviderId: 'openai-codex' }),
+          memory: ready({ curatorProvider: 'codex-api' }),
+          enhancement: ready({ provider: 'anthropic' }),
+          cliAgents: ready([]),
+          orchestration: ready({ detectedClis: [], disabledClis: [] }),
+          refreshConnections: jest.fn(async () => undefined),
           tiers: signal({ status: 'unloaded', data: null, error: null }),
           commit: signal({ status: 'idle', saved: [], unsaved: [], unconfirmed: [], refreshFailed: false, message: null }),
           reviewContext: () => ({ scopeKey: 'workspace', activePath: '/workspace' }),
@@ -67,6 +118,10 @@ describe('ConnectionDetailDrawerComponent', () => {
     root().querySelector<HTMLElement>(selector) ??
     document.querySelector<HTMLElement>(selector);
   const byTestId = (id: string) => query(`[data-testid="${id}"]`);
+  const markProviderId = () => {
+    const mark = fixture.debugElement.query(By.directive(ProviderMarkComponent));
+    return (mark?.componentInstance as ProviderMarkComponent | undefined)?.providerId();
+  };
   const tabLabels = () => Array.from(root().querySelectorAll('[role="tab"]'))
     .map((tab) => tab.textContent?.trim());
   function render(inputs: Record<string, unknown>) {
@@ -78,6 +133,142 @@ describe('ConnectionDetailDrawerComponent', () => {
       .find((tab) => tab.textContent?.trim() === label)?.click();
     fixture.detectChanges();
   }
+
+  describe('Codex Overview', () => {
+    const codexHome = { homeAccount: 'apiKey', installed: true, revision: 3, busy: false,
+      ptahActivated: true, activeAccountConfirmed: false } as const;
+    const api = connection({ id: 'codex-api', codexHome, runtimeInstalled: true, keyHint: 'SENTINEL' });
+    const text = (id: string) => byTestId(id)?.textContent?.trim();
+
+    it('requires matching check evidence and reacts to the latest activation outcome', () => {
+      const lastCheck = { status: 'verified', reason: null, latencyMs: 20, checkedAt: new Date().toISOString(), codexHome };
+      const check = { revision: 3, checking: false, lastCheck };
+      render({ connection: api, lastCheck, codexCheck: { ...check, revision: 2 } });
+      expect(text('connection-status')).toBe('Not checked');
+      render({ codexCheck: check });
+      expect(text('connection-status')).toBe('Connected');
+      expect(byTestId('connection-credential')).toBeNull();
+      expect(text('connection-native-last-check')).toContain('Checked');
+      expect(root().textContent).not.toContain('SENTINEL');
+      outcome.set({ result: { codexHome, activation: 'failed' } });
+      fixture.detectChanges();
+      expect(text('connection-status')).toBe('Activation failed');
+      render({ connection: { ...api, codexHome: { ...codexHome, busy: true } } });
+      expect(text('connection-status')).toBe('Switching home…');
+    });
+
+    it.each<[NonNullable<ProvidersConnection['codexHome']>['homeAccount'], string]>([
+      ['signedOut', 'Codex home is signed out'],
+      ['apiKey', 'Home uses another API account'],
+      ['chatgpt', 'Home signed in with ChatGPT'],
+    ])('omits the subtitle when the saved Codex key is inactive under %s', (homeAccount, lastCheck) => {
+      render({ connection: { ...api, codexHome: { ...codexHome, homeAccount, ptahActivated: false } } });
+      expect(text('connection-native-last-check')).toBe(lastCheck);
+      expect(byTestId('connection-drawer-subtitle')).toBeNull();
+      selectTab('Models & Tiers');
+      expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    });
+
+    it('shows O1 only as a link to the separate API connection', () => {
+      const home = { ...codexHome, homeAccount: 'chatgpt', ptahActivated: false } as const;
+      const chat = connection({ id: 'openai-codex', authMode: 'cli', hasKey: false, codexHome: home });
+      const hint = siblingKeyHint({ connectionId: chat.id, sibling: { ...api, codexHome: home },
+        usedBy: [{ kind: 'main-agent' }] });
+      const open = jest.fn();
+      fixture.componentInstance.openSiblingRequested.subscribe(open);
+      render({ connection: chat, siblingKeyHint: hint });
+      expect(text('sibling-hint-alert')).toContain('uses your ChatGPT sign-in and never bills the key');
+      expect(byTestId('connection-native-last-check')).toBeNull();
+      byTestId('sibling-hint-open')?.click();
+      expect(open).toHaveBeenCalledWith('codex-api');
+      render({ siblingKeyHint: null });
+      expect(byTestId('sibling-hint-alert')).toBeNull();
+    });
+  });
+
+  describe('Gemini API and Antigravity', () => {
+    const gemini = connection({ id: 'gemini-api', name: 'Antigravity (API)', runtimeInstalled: true, keyHint: 'sentinel-hint' });
+    const antigravity = connection({ id: 'antigravity-cli', name: 'Antigravity (subscription)', authMode: 'cli', hasKey: false });
+    const text = (id: string) => byTestId(id)?.textContent?.trim();
+
+    it('shows only API tabs, native check details, billing and a link to Antigravity', () => {
+      const open = jest.fn();
+      fixture.componentInstance.openSiblingRequested.subscribe(open);
+      const now = Date.now();
+      const lastCheck = {
+        status: 'failed', reason: 'credential-rejected', latencyMs: null, checkedAt: new Date(now).toISOString(),
+      } as const;
+      const native = resolveGeminiApiCardState({
+        hostSupported: true, runtimeInstalled: true, keyStatus: 'saved', keyHint: 'sentinel-hint',
+        lastCheck, checking: false, isDriver: false, usedByCount: null, now,
+      });
+      render({ connection: gemini, lastCheck });
+      expect(tabLabels()).toEqual(['Overview & Used By', 'Credentials', 'Models & Tiers']);
+      expect(text('connection-status')).toBe(native.statusText);
+      expect(text('connection-credential')).toBe('sentinel-hint');
+      expect(text('connection-drawer-subtitle')).toBe('Key saved on this machine');
+      expect(text('connection-native-last-check')).toBe(native.lastCheck);
+      const labels = credentialLabels('gemini-api');
+      expect(text('connection-auth-mode')).toBe(labels?.authMode);
+      expect(text('connection-billing')).toBe(labels?.billing);
+      expect(text('connection-open-sibling')).toBe('Open Antigravity (subscription)');
+      byTestId('connection-open-sibling')?.click();
+      expect(open).toHaveBeenCalledWith('antigravity-cli');
+      selectTab('Models & Tiers');
+      expect(byTestId('models-shared-note')).not.toBeNull();
+      expect(byTestId('models-native-note')).toBeNull();
+    });
+
+    it('omits the card action from the Gemini drawer when the key is missing', () => {
+      render({ connection: { ...gemini, hasKey: false, keyHint: undefined } });
+      expect(byTestId('connection-drawer-subtitle')).toBeNull();
+      expect(root().textContent).not.toContain('Add key');
+    });
+
+    it.each(['unreadable', 'unavailable'])('retries the %s key read without probing Gemini', (state) => {
+      const retry = jest.fn();
+      const check = jest.fn();
+      fixture.componentInstance.keyRetryRequested.subscribe(retry);
+      fixture.componentInstance.checkConnectionRequested.subscribe(check);
+      if (state === 'unavailable') connections.set({ status: 'error' });
+      render({ connection: state === 'unreadable' ? { ...gemini, keyUnreadable: true } : gemini });
+      expect(text('connection-check')).toBe('Retry');
+      byTestId('connection-check')?.click();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(check).not.toHaveBeenCalled();
+    });
+
+    it.each(['Overview & Used By', 'Credentials'])('opens Antigravity (API) from one Antigravity alert on %s', (initial) => {
+      const open = jest.fn();
+      fixture.componentInstance.openSiblingRequested.subscribe(open);
+      render({
+        connection: antigravity, initialTab: initial === 'Credentials' ? 'credentials' : 'overview',
+        siblingKeyHint: { providerLabel: 'Antigravity (API)', targetId: 'gemini-api' },
+      });
+      expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(initial);
+      expect(text('sibling-hint-alert')?.replace(/\s+/g, ' ')).toContain(
+        'Gemini API key saved. Antigravity (subscription) uses your CLI sign-in and never bills the key. ' +
+        'To bill the key, choose Antigravity (API) for the main agent or a role.',
+      );
+      if (initial === 'Credentials') {
+        const tab: CredentialsTabComponent = fixture.debugElement.query(By.directive(CredentialsTabComponent)).componentInstance;
+        expect(tab.showingSiblingHint()).toBe(true);
+        expect(byTestId('sibling-hint-pointer')).toBeNull();
+      }
+      expect(root().querySelectorAll('[data-testid="sibling-hint-open"]')).toHaveLength(1);
+      expect(text('sibling-hint-open')).toBe('Open Antigravity (API)');
+      byTestId('sibling-hint-open')?.click();
+      expect(open).toHaveBeenCalledWith('gemini-api');
+    });
+
+    it('keeps only the Credentials pointer when Antigravity has no sibling hint', () => {
+      render({ connection: antigravity });
+      expect(byTestId('sibling-hint-alert')).toBeNull();
+      selectTab('Credentials');
+      expect(byTestId('sibling-hint-alert')).toBeNull();
+      expect(byTestId('sibling-hint-pointer')).not.toBeNull();
+    });
+  });
 
   it('renders nothing without a connection', () => {
     render({ connection: null });
@@ -97,12 +288,275 @@ describe('ConnectionDetailDrawerComponent', () => {
     render({ connection: Z_AI, canEdit: true });
     expect(query('[role="dialog"]')?.getAttribute('aria-label')).toBe('Z.AI connection details');
     expect(byTestId('connection-drawer-title')?.textContent?.trim()).toBe('Z.AI');
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('API key · Stored locally');
-    expect(byTestId('connection-drawer-avatar')?.textContent?.trim()).toBe('ZA');
-    expect(byTestId('connection-drawer-avatar')?.className).toContain('text-base-content');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Key saved on this machine');
+    expect(byTestId('connection-drawer-mark')).not.toBeNull();
+    expect(markProviderId()).toBe('z-ai');
     expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Overview & Used By');
     expect(byTestId('connection-overview')).not.toBeNull();
     expect(byTestId('connection-overview')?.closest('.ptah-motion-panel')).not.toBeNull();
+  });
+
+  it.each([
+    { current: { ...CLAUDE_CLI, name: 'Claude' }, title: 'Claude (subscription)' },
+    { current: connection({ id: 'anthropic', name: 'Claude' }), title: 'Claude (API)' },
+  ])('shows the Anthropic mark and full standalone title for $title', ({ current, title }) => {
+    render({ connection: current });
+    expect(byTestId('connection-drawer-mark')).not.toBeNull();
+    expect(markProviderId()).toBe('anthropic');
+    expect(byTestId('connection-drawer-avatar')).toBeNull();
+    expect(byTestId('connection-drawer-title')?.textContent?.trim()).toBe(title);
+    expect(query('[role="dialog"]')?.getAttribute('aria-label')).toBe(`${title} connection details`);
+  });
+
+  it.each<[{ id: string; authMode: ProvidersConnection['authMode'] }, string]>([
+    [{ id: 'codex-api', authMode: 'apiKey' }, 'openai-codex'],
+    [{ id: 'openai-codex', authMode: 'oauth' }, 'openai-codex'],
+    [{ id: 'gemini-api', authMode: 'apiKey' }, 'antigravity-cli'],
+    [{ id: 'antigravity-cli', authMode: 'cli' }, 'antigravity-cli'],
+  ])('shows the paired mark for %j', (current, markId) => {
+    render({ connection: connection(current) });
+    expect(byTestId('connection-drawer-mark')).not.toBeNull();
+    expect(markProviderId()).toBe(markId);
+    expect(byTestId('connection-drawer-avatar')).toBeNull();
+  });
+
+  it.each<[{ id: string; name: string }, string]>([
+    [{ id: 'z-ai', name: 'Z.AI' }, 'z-ai'],
+    [{ id: 'kimi-cli', name: 'Kimi Code' }, 'kimi-cli'],
+    [{ id: 'copilot-cli', name: 'GitHub Copilot' }, 'copilot-cli'],
+    [{ id: 'openrouter', name: 'OpenRouter' }, 'openrouter'],
+    [{ id: 'ollama', name: 'Ollama' }, 'ollama'],
+    [{ id: 'lm-studio', name: 'LM Studio' }, 'lm-studio'],
+  ])('uses the single-provider mark for %j', (current, markId) => {
+    render({ connection: connection(current) });
+    expect(markProviderId()).toBe(markId);
+    expect(byTestId('connection-drawer-avatar')).toBeNull();
+  });
+
+  it.each([
+    { id: 'sakana', name: 'Sakana AI', initials: 'SA' },
+    { id: 'requesty', name: 'Requesty', initials: 'RE' },
+  ])('uses initials for an unmarked $name connection', ({ id, name, initials }) => {
+    render({ connection: connection({ id, name }) });
+    expect(byTestId('connection-drawer-mark')).toBeNull();
+    expect(byTestId('connection-drawer-avatar')?.textContent?.trim()).toBe(initials);
+  });
+
+  it.each([
+    { state: 'M-10 pre-consent', account: 'apiKey', saved: false, status: 'is not saved in Ptah' },
+    { state: 'M-11 confirmed', account: 'apiKey', saved: false, confirmed: true, status: 'uses the API account already active in Codex' },
+    { state: 'M-01 active key', account: 'apiKey', saved: true, activated: true, subtitle: 'Key saved on this machine', status: '· Active' },
+    { state: 'M-09 API account', account: 'apiKey', saved: true, status: 'Not active' },
+    { state: 'M-09 ChatGPT', account: 'chatgpt', saved: true, status: 'Not active' },
+    { state: 'M-09 signed out', account: 'signedOut', saved: true, status: 'Not active' },
+    { state: 'M-03 missing key', account: 'chatgpt', saved: false, status: 'No key saved' },
+    { state: 'home missing without key', account: 'homeMissing', saved: false, status: 'No key saved' },
+    { state: 'home missing with key', account: 'homeMissing', saved: true, subtitle: 'Key saved on this machine', status: 'Not active' },
+  ] satisfies readonly {
+    state: string; account: CodexHomeSnapshot['homeAccount']; saved: boolean;
+    confirmed?: boolean; activated?: boolean; subtitle?: string; status: string;
+  }[])('pairs the drawer subtitle and real Codex editor for $state', async row => {
+    const home: CodexHomeSnapshot = {
+      ...codexApiHome, homeAccount: row.account,
+      activeAccountConfirmed: 'confirmed' in row && row.confirmed === true,
+      ptahActivated: 'activated' in row && row.activated === true,
+    };
+    codexHome.set(home);
+    codexKey.set(row.saved ? { status: 'saved', keyHint: maskedKey } : { status: 'missing' });
+    render({
+      connection: connection({ id: 'codex-api', codexHome: home, hasKey: row.saved, keyHint: row.saved ? maskedKey : undefined }),
+      initialTab: 'credentials',
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const block = byTestId('codex-api-key-block');
+    const status = byTestId('codex-api-key-status');
+    const subtitle = 'subtitle' in row ? row.subtitle : undefined;
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe(subtitle);
+    expect(status?.textContent).toContain(row.status);
+    expect(block?.textContent).not.toContain('Key saved on this machine');
+
+    if (!row.saved && !home.activeAccountConfirmed) {
+      expect(status?.textContent).not.toMatch(/uses the API account already active|OpenAI bills .* runs to that account/);
+      expect(status?.querySelector('[data-testid="codex-api-key-billing"]')).toBeNull();
+      expect(byTestId('codex-api-key-save')?.textContent?.trim()).toBe('Save key');
+      expect(block?.textContent).not.toContain('Add key');
+      expect(block?.textContent).not.toContain('Cancel');
+      const input = block?.querySelector('input');
+      expect(input?.type).toBe('password');
+      if (!input) throw new Error('Expected the Codex key field');
+      input.value = 'draft-sentinel';
+      input.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(block?.textContent).toContain('Cancel');
+    }
+    if (row.account === 'homeMissing') {
+      expect(block?.textContent).not.toMatch(/Activate key|Use active account/);
+    }
+  });
+
+  const apiTabs = ['Overview & Used By', 'Credentials', 'Models & Tiers'];
+
+  it.each([
+    ['gemini-api', 'not-checked'], ['gemini-api', 'check-failed'],
+    ['codex-api', 'not-checked'], ['codex-api', 'check-failed'],
+  ])('states the unreadable key once on every %s tab with route status %s', async (id, status) => {
+    const unreadable: NativeApiKeyStatus = { status: 'unreadable' };
+    geminiKey.set(unreadable);
+    codexKey.set(unreadable);
+    render({
+      connection: connection({ id, hasKey: false, keyUnreadable: true, runtimeInstalled: true, codexHome: codexApiHome }),
+      status,
+    });
+
+    for (const label of apiTabs) {
+      selectTab(label);
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(label);
+      expect(root().textContent?.match(/could not read the (?:saved|stored) key|saved key unreadable/gi)).toHaveLength(1);
+      expect(root().textContent).not.toMatch(/No key saved|Needs key|Add key/i);
+      if (label === 'Overview & Used By' && status === 'check-failed') {
+        expect(byTestId('connection-status')?.textContent?.trim()).toBe('Check failed');
+        expect(byTestId('connection-credential')?.textContent?.trim()).toBe('Saved key unreadable');
+        expect(byTestId('connection-drawer-subtitle')).toBeNull();
+      }
+    }
+  });
+
+  it.each(['gemini-api', 'codex-api'])('keeps unavailable status in the subtitle on each %s tab', async id => {
+    connections.set({ status: 'error' });
+    codexKey.set(undefined);
+    geminiKey.set(undefined);
+    render({ connection: connection({ id, hasKey: false, runtimeInstalled: true, codexHome: codexApiHome }) });
+    for (const label of apiTabs) {
+      selectTab(label);
+      await fixture.whenStable();
+      for (let pass = 0; pass < 5; pass += 1) await Promise.resolve();
+      fixture.detectChanges();
+      expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(label);
+      expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Key status unavailable');
+      expect(root().textContent?.match(/Key status unavailable/g)).toHaveLength(1);
+      expect(byTestId('connection-credential')?.textContent ?? '').not.toContain('Key status unavailable');
+      if (label === 'Credentials') {
+        const blockId = id === 'gemini-api' ? 'gemini-api-key-block' : 'codex-api-key-block';
+        const provider = id === 'gemini-api' ? 'Gemini' : 'OpenAI';
+        expect(byTestId(blockId)?.querySelector('[role="alert"]')?.textContent).toContain(`Could not read the saved ${provider} API key.`);
+      }
+    }
+  });
+
+  it('shows a rejected Gemini credential as a saved key with a masked hint in Credentials', async () => {
+    geminiKey.set({ status: 'saved', keyHint: maskedKey });
+    render({
+      connection: connection({ id: 'gemini-api', runtimeInstalled: true, keyHint: maskedKey }),
+      lastCheck: { status: 'failed', reason: 'credential-rejected', latencyMs: null, checkedAt: new Date().toISOString() },
+    });
+    expect(byTestId('connection-status')?.textContent?.trim()).toBe('Credential rejected');
+    expect(byTestId('connection-credential')?.textContent?.trim()).toBe(maskedKey);
+    selectTab('Credentials');
+    await fixture.whenStable();
+    for (let pass = 0; pass < 5; pass += 1) await Promise.resolve();
+    fixture.detectChanges();
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Key saved on this machine');
+    expect(byTestId('gemini-api-key-status')?.textContent?.trim()).toBe(maskedKey);
+    expect(byTestId('gemini-api-key-replace')?.textContent?.trim()).toBe('Replace key');
+    expect(byTestId('gemini-api-key-block')?.textContent).not.toMatch(/Credential rejected|Key saved on this machine/);
+  });
+
+  it('states the saved optional local key only in the subtitle on each tab', () => {
+    render({ connection: connection({ id: 'ollama-local', authMode: 'local-native' }) });
+    for (const label of apiTabs) {
+      selectTab(label);
+      expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(label);
+      expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Local server · Optional key saved on this machine');
+      expect(root().textContent?.match(/optional key saved on this machine/gi)).toHaveLength(1);
+      expect(root().textContent).not.toMatch(/Replace key|Remove key/);
+    }
+  });
+
+  it.each([
+    { hasKey: true, subtitle: 'Key saved on this machine', credential: maskedKey },
+    { hasKey: false, subtitle: undefined, credential: 'No key saved' },
+  ])('keeps key state separate from a running check (saved: $hasKey)', ({ hasKey, subtitle, credential }) => {
+    render({ connection: connection({ hasKey, keyHint: hasKey ? maskedKey : undefined }), checking: true, status: 'checking' });
+    expect(byTestId('connection-status')?.textContent?.trim()).toBe('Checking…');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe(subtitle);
+    expect(byTestId('connection-credential-storage')?.textContent?.trim() ?? byTestId('connection-key-hint')?.textContent?.trim()).toBe(credential);
+    selectTab('Credentials');
+    expect(byTestId('credentials-key-mask')?.textContent?.trim()).toBe(credential);
+    selectTab('Models & Tiers');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe(subtitle);
+  });
+
+  it('keeps unsupported Codex status out of the subtitle and the key editor unavailable', async () => {
+    codexKey.set(undefined);
+    render({ connection: connection({ id: 'codex-api', hasKey: false, configured: false, nativeUnavailable: true }) });
+    expect(byTestId('connection-status')?.textContent?.trim()).toBe('Not available on this host');
+    expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    selectTab('Credentials');
+    await fixture.whenStable();
+    for (let pass = 0; pass < 5; pass += 1) await Promise.resolve();
+    fixture.detectChanges();
+    expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Credentials');
+    expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    expect(byTestId('codex-api-key-block')?.querySelector('[role="alert"]')?.textContent).toContain('Could not read the saved OpenAI API key.');
+    expect(byTestId('codex-api-key-input')).toBeNull();
+  });
+
+  const subscriptionCases: ReadonlyArray<{
+    current: ProvidersConnection;
+    status: 'connected' | 'unauthenticated' | 'authentication-deferred';
+    method: string;
+    overview: string;
+    credentials: string;
+  }> = [
+    { current: CLAUDE_CLI, status: 'connected', method: 'CLI sign-in', overview: 'Connected', credentials: 'CLI sign-in session' },
+    {
+      current: connection({
+        id: 'antigravity-cli', authMode: 'cli', name: 'Antigravity (subscription)', hasKey: false,
+      }),
+      status: 'authentication-deferred', method: 'CLI sign-in', overview: 'Sign-in checked on open', credentials: 'CLI sign-in session',
+    },
+    {
+      current: connection({
+        id: 'openai-codex', authMode: 'oauth', hasKey: false, accountLabel: 'Fixture account',
+        codexHome: { ...codexApiHome, homeAccount: 'chatgpt' },
+      }),
+      status: 'connected', method: 'ChatGPT sign-in', overview: 'Connected', credentials: 'Signed in with ChatGPT',
+    },
+    {
+      current: connection({
+        id: 'openai-codex', authMode: 'oauth', hasKey: false, configured: false,
+        codexHome: { ...codexApiHome, homeAccount: 'signedOut' },
+      }),
+      status: 'unauthenticated', method: 'ChatGPT sign-in', overview: 'Sign-in required', credentials: 'Sign in with ChatGPT to use your plan.',
+    },
+  ];
+
+  it.each(subscriptionCases)('keeps $current.id $status method copy in the relevant tab', ({ current, status, method, overview, credentials }) => {
+    render({ connection: current, status });
+    expect(byTestId('connection-status')?.textContent?.trim()).toBe(overview);
+    expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe(method);
+    expect(root().textContent?.split(method)).toHaveLength(2);
+    expect(byTestId('connection-drawer-subtitle')?.textContent ?? '').not.toContain(method);
+    selectTab('Credentials');
+    expect(byTestId('connection-credentials')?.textContent?.split(credentials)).toHaveLength(2);
+    expect(byTestId('connection-drawer-subtitle')?.textContent ?? '').not.toContain(method);
+    selectTab('Models & Tiers');
+    expect(root().textContent).not.toContain(method);
+  });
+
+  it.each([
+    { current: SOVEREIGNEG, initials: 'SO' },
+    { current: connection({ id: 'sakana', name: 'Sakana' }), initials: 'SA' },
+    { current: connection({ id: 'openai', name: 'OpenAI gateway', custom: true }), initials: 'OG' },
+  ])('shows the initials fallback for $current.id', ({ current, initials }) => {
+    render({ connection: current });
+    expect(byTestId('connection-drawer-mark')).toBeNull();
+    expect(byTestId('connection-drawer-avatar')?.textContent?.trim()).toBe(initials);
+    expect(byTestId('connection-drawer-avatar')?.className).toContain('text-base-content');
   });
 
   it('keeps tab bodies inside the stage with direction from tab order', () => {
@@ -150,37 +604,97 @@ describe('ConnectionDetailDrawerComponent', () => {
 
   it('is per connection: mode and credential copy follow the connection, not Claude', () => {
     render({ connection: CLAUDE_CLI });
-    expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('CLI subscription');
-    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Claude CLI login session');
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('CLI subscription · Claude CLI login');
+    expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('CLI sign-in');
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Managed by the Claude CLI');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Claude CLI');
     render({ connection: connection({ id: 'kimi-cli', name: 'Kimi Code', authMode: 'cli', hasKey: false }) });
-    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Kimi Code CLI login session');
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('CLI subscription · Kimi Code CLI login');
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Managed by the Kimi Code CLI');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Kimi Code CLI');
     render({ connection: SOVEREIGNEG });
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('API key (custom endpoint)');
-    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Stored on this machine');
+    // The custom subtitle carries the gateway, never the key, so this row states the
+    // saved key when the host reports no masked hint.
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Key saved on this machine');
+    expect(byTestId('connection-key-hint')).toBeNull();
+    render({ connection: { ...SOVEREIGNEG, keyHint: maskedKey } });
+    expect(byTestId('connection-key-hint')?.textContent?.trim()).toBe(maskedKey);
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe(maskedKey);
     render({ connection: connection({ id: 'keyless', name: 'keyless', custom: true, hasKey: false }) });
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('Custom endpoint');
+    // An unreadable key belongs to the subtitle (D1), so this row stays silent.
+    render({ connection: { ...SOVEREIGNEG, keyUnreadable: true } });
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Custom gateway · Saved key unreadable');
+    expect(byTestId('connection-credential-storage')).toBeNull();
   });
 
   it('an OAuth connection without a fallback key (Codex) shows no key hint on Overview', () => {
-    render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', keyHint: '•••• 8f21' }) });
+    render({ connection: connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', keyHint: '•••• 8f21' }) });
     expect(byTestId('connection-key-hint')).toBeNull();
+    expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    expect(byTestId('connection-credential-storage')).toBeNull();
   });
 
-  it('an unreadable stored key (final review M-6) reads as unknown on Overview and Credentials, never "No key stored", and Retry re-reads', () => {
+  it('shows missing generic API key copy only in the slot whose status needs it', () => {
+    render({ connection: connection({ hasKey: false }), status: 'needs-key' });
+    expect(byTestId('connection-status')?.textContent?.trim()).toBe('Needs key');
+    expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    expect(byTestId('connection-credential-storage')).toBeNull();
+
+    render({ status: 'check-failed' });
+    expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('No key saved');
+    expect(root().textContent?.match(/No key saved/g)).toHaveLength(1);
+  });
+
+  it('a generic unreadable key reads as unknown on Overview and Credentials, and Retry re-reads', () => {
     const unreadable = connection({ hasKey: false, keyUnreadable: true });
     render({ connection: unreadable });
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('API key · Stored key unreadable');
-    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Could not read the stored key.');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Saved key unreadable');
+    expect(byTestId('connection-credential-storage')).toBeNull();
+    expect(root().textContent?.match(/Saved key unreadable/g)).toHaveLength(1);
     selectTab('Credentials');
-    expect(byTestId('credentials-key-unreadable')?.textContent?.trim()).toBe('Could not read the stored key.');
+    expect(byTestId('credentials-key-unreadable')?.textContent?.trim()).toBe('');
+    expect(byTestId('credentials-key-unreadable')?.querySelector('lucide-angular')?.getAttribute('aria-hidden')).toBe('true');
+    expect(byTestId('credentials-key-unreadable-retry')?.getAttribute('aria-label')).toBe('Retry reading the saved key');
+    expect(byTestId('credentials-replace')?.textContent?.trim()).toBe('Replace key');
+    expect(byTestId('credentials-delete')?.textContent?.trim()).toBe('Remove key');
     const all = root().textContent ?? '';
-    for (const wording of ['No key stored', 'Not set', 'Add API key', 'Add key']) expect(all).not.toContain(wording);
+    for (const wording of ['No key stored', 'No key saved', 'Not set', 'Add API key', 'Add key']) expect(all).not.toContain(wording);
     const retried = jest.fn();
     fixture.componentInstance.keyRetryRequested.subscribe(retried);
     byTestId('credentials-key-unreadable-retry')?.click();
     expect(retried).toHaveBeenCalledTimes(1);
+  });
+
+  const unreadableCases = [
+    { current: Z_AI, subtitle: 'Saved key unreadable' },
+    { current: SOVEREIGNEG, subtitle: 'Custom gateway · Saved key unreadable' },
+    { current: connection({ id: 'ollama-local', authMode: 'local-native' }), subtitle: 'Local server · Saved key unreadable' },
+  ];
+
+  it.each(unreadableCases)('states $current.id key unreadability once per tab when the route says needs-key', ({ current, subtitle }) => {
+    render({ connection: { ...current, hasKey: false, keyUnreadable: true }, status: 'needs-key' });
+    expect(byTestId('connection-status')?.textContent?.trim()).toBe('Not checked');
+    expect(byTestId('connection-credential-storage')).toBeNull();
+    for (const label of tabLabels()) {
+      selectTab(label);
+      expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(label);
+      expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe(subtitle);
+      const content = root().textContent ?? '';
+      expect(content).not.toMatch(/Needs key|No key saved/);
+      expect(content.match(/Saved key unreadable|Could not read the saved key\./g)).toHaveLength(1);
+    }
+  });
+
+  it('does not infer key absence from an earlier check when the saved key cannot be read', () => {
+    render({
+      connection: connection({ hasKey: false, keyUnreadable: true }),
+      status: 'needs-key',
+      lastCheck: { status: 'failed', reason: 'no-stored-credential', latencyMs: null, checkedAt: new Date().toISOString() },
+    });
+    expect(byTestId('connection-status')?.textContent?.trim()).toBe('Not checked');
+    expect(root().textContent).not.toMatch(/Needs key|No key saved/);
+    expect(root().textContent?.match(/Saved key unreadable/g)).toHaveLength(1);
   });
 
   it("names a custom endpoint's protocol only when the state knows it", () => {
@@ -198,7 +712,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   it.each([
     ['Z.AI', 'ZA'],
     ['sovereigneg', 'SO'],
-    ['OpenAI Codex', 'OC'],
+    ['Codex (subscription)', 'CS'],
     ['', '?'],
     ['\u{1D400}lpha Beta', '\u{1D400}B'],
     ['\u{1D400}\u{1D401}', '\u{1D400}\u{1D401}'],
@@ -288,6 +802,23 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   // The role link focuses a section on the same Providers page, behind this modal drawer: the drawer closes.
+  it.each([
+    { current: connection({ id: 'antigravity-cli', authMode: 'cli', hasKey: false }), ids: ['sibling-hint-open', 'connection-check', 'usage-retry'] },
+    { current: connection({ id: 'gemini-api', runtimeInstalled: true }), ids: ['connection-check', 'connection-open-sibling', 'usage-retry'] },
+  ])('keeps Overview controls in reading order for $current.id', ({ current, ids }) => {
+    render({
+      connection: current,
+      usageError: true,
+      siblingKeyHint: current.id === 'antigravity-cli'
+        ? { targetId: 'gemini-api', providerLabel: 'Antigravity (API)' }
+        : null,
+    });
+    const controls = Array.from(root().querySelectorAll<HTMLButtonElement>(
+      '[data-testid="sibling-hint-open"], [data-testid="connection-check"], [data-testid="connection-open-sibling"], [data-testid="connection-used-by-error"] button',
+    ));
+    expect(controls.map(control => control.dataset.testid ?? 'usage-retry')).toEqual(ids);
+  });
+
   it('requests closure when the Overview role link opens its deep link', () => {
     const closed = jest.fn();
     fixture.componentInstance.closed.subscribe(closed);

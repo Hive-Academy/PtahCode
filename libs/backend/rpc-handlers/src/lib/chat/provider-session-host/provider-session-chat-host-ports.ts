@@ -158,6 +158,7 @@ export function createProviderSessionChatHostPorts(
         // Builds nothing yet: a live entry is reused without CLI detection.
         const poolRequest = deps.openRequests.request({
           sessionId,
+          providerId: seed.providerId,
           profile: seed.profile,
           workspacePath: seed.workspacePath,
           ...(request.resume

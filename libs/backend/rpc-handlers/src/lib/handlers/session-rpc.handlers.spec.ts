@@ -160,6 +160,7 @@ import type {
   ParentSessionPurgeOutcome,
 } from '@ptah-extension/cli-agent-runtime';
 
+import { ChildTabCloseCoordinator } from './child-tab-close-coordinator';
 import { SessionRpcHandlers } from './session-rpc.handlers';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { SessionMcpStatusRecord } from '../chat/session/session-mcp-status.registry';
@@ -424,6 +425,7 @@ function makeHarness(
     webviewManager?: { broadcastMessage: jest.Mock };
     providerSessionRelease?: { release: jest.Mock };
     taskLinkResolver?: TaskLinkResolver;
+    childTabCloser?: ChildTabCloseCoordinator;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -477,6 +479,7 @@ function makeHarness(
     null,
     (opts.providerSessionRelease ?? null) as never,
     opts.taskLinkResolver ?? null,
+    opts.childTabCloser ?? null,
   );
 
   return {
@@ -537,6 +540,43 @@ async function callRaw(
 // ---------------------------------------------------------------------------
 
 describe('SessionRpcHandlers', () => {
+  it('routes validated child tab results to the pending coordinator request', async () => {
+    const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+    const childTabCloser = new ChildTabCloseCoordinator({ error: jest.fn() } as unknown as Logger, {
+      broadcastMessage, getActiveWebviews: () => ['main'],
+    });
+    const h = makeHarness({ childTabCloser });
+    h.handlers.register();
+    const pending = childTabCloser.closeTabs([{ tabId: 'a', sessionId: null }]);
+    const { requestId } = broadcastMessage.mock.calls[0][1];
+    const results = [{ tabId: 'a', outcome: 'closed' }];
+    await expect(call<{ accepted: boolean }>(h, 'session:childTabsCloseResult', { requestId, results }))
+      .resolves.toEqual({ accepted: true });
+    await expect(pending).resolves.toEqual(results);
+  });
+
+  it('validates child tab results before checking for a pending request', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    const method = 'session:childTabsCloseResult';
+    const requestId = 'f6154596-2e31-4a32-96e3-287635c042e7';
+    const closed = { tabId: 'a', outcome: 'closed' };
+    const results = [closed, { tabId: 'b', outcome: 'not-open' },
+      { tabId: 'c', outcome: 'skipped', reason: 'unsent-input' }];
+    await expect(call<{ accepted: boolean }>(h, method, { requestId, results }))
+      .resolves.toEqual({ accepted: false });
+    for (const params of [
+      { requestId: 'bad', results },
+      { requestId, results, extra: true },
+      { requestId, results: Array(51).fill(closed) },
+      { requestId, results: [{ ...closed, outcome: 'unknown' }] },
+      { requestId, results: [{ ...closed, reason: 'live-turn' }] },
+      { requestId, results: [{ tabId: 'a', outcome: 'skipped', reason: 'unknown' }] },
+    ]) {
+      expect((await callRaw(h, method, params)).errorCode).toBe('INVALID_PARAMS');
+    }
+  });
+
   it('validates handoff close results and rejects an unknown request', async () => {
     const h = makeHarness();
     h.handlers.register();
@@ -604,6 +644,7 @@ describe('SessionRpcHandlers', () => {
           'session:cli-sessions',
           'session:delete',
           'session:forkSession',
+          'session:childTabsCloseResult',
           'session:handoffCloseResult',
           'session:list',
           'session:load',
@@ -1443,6 +1484,7 @@ describe('SessionRpcHandlers', () => {
           parentSessionId: null,
           forkOfSessionId: null,
           startedBy: 'user',
+          origin: 'chat',
           updatedAt: 1,
           tasks: [],
           prLinks: [],
@@ -1546,6 +1588,48 @@ describe('SessionRpcHandlers', () => {
         expect(result.sessions.every((s) => s.organization === undefined)).toBe(
           true,
         );
+      });
+
+      it('filters Command Center roots before paging and isolates concurrent unfiltered lists', async () => {
+        const { organization } = fakeOrganization();
+        const h = makeHarness({ organization });
+        const agentOnly = uuidForRow(103);
+        const noOrg = uuidForRow(104);
+        h.metadataStore.getForWorkspace.mockResolvedValue([
+          makeMetadata({ sessionId: agentOnly, lastActiveAt: 500 }),
+          makeMetadata({ sessionId: ARCHIVED, lastActiveAt: 400 }),
+          makeMetadata({ sessionId: noOrg, lastActiveAt: 300 }),
+          makeMetadata({ sessionId: LINKED, lastActiveAt: 200 }),
+          makeMetadata({ sessionId: PINNED, lastActiveAt: 100 }),
+        ]);
+        organization.queryWorkspace.mockReturnValue(new Map([
+          [agentOnly, storedOrg(agentOnly, { origin: 'command-center', startedBy: 'agent' })],
+          [ARCHIVED, storedOrg(ARCHIVED, { origin: 'command-center', parentSessionId: PINNED })],
+          [LINKED, storedOrg(LINKED, { origin: 'command-center' })],
+          [PINNED, storedOrg(PINNED, { origin: 'command-center', pinned: true })],
+        ]));
+        h.handlers.register();
+
+        const params = { workspacePath: WORKSPACE, limit: 1 };
+        const origin = ['command-center'];
+        const [filtered, unfiltered] = await Promise.all([
+          call<ListResult>(h, 'session:list', { ...params, origin }),
+          call<ListResult>(h, 'session:list', params),
+        ]);
+        expect(filtered).toMatchObject({ organizationAvailable: true, total: 2, hasMore: true });
+        expect(filtered.sessions).toMatchObject([
+          { id: PINNED, organization: { origin: 'command-center' } },
+        ]);
+        expect(unfiltered).toMatchObject({ total: 5, hasMore: true });
+        expect(unfiltered.sessions.map((session) => session.id)).toEqual([agentOnly]);
+
+        const secondPage = await call<ListResult>(h, 'session:list', { ...params, origin, offset: 1 });
+        expect(secondPage).toMatchObject({ total: 2, hasMore: false });
+        expect(secondPage.sessions.map((session) => session.id)).toEqual([LINKED]);
+
+        const chat = await call<ListResult>(h, 'session:list', { ...params, origin: ['chat'] });
+        expect(chat).toMatchObject({ total: 1, hasMore: false });
+        expect(chat.sessions).toMatchObject([{ id: noOrg, organization: { origin: 'chat' } }]);
       });
 
       it('service present but store not open: flag false and no organization read', async () => {

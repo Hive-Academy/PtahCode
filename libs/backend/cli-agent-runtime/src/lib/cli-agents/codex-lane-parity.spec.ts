@@ -89,7 +89,7 @@ function lane(variant: 'first-turn' | 'resume', fixture?: LaneFixture): CodexLan
     permissionLevel: fixture?.permissionLevel ?? 'ask',
     identity: {
       contextId: fixture?.contextId ?? 'lane-context', normalizedHome,
-      providerId: 'codex', workspaceId: normalizeCodexWorkspaceKey(workDirectory, platform),
+      providerId: 'codex-api', workspaceId: normalizeCodexWorkspaceKey(workDirectory, platform),
       model: 'gpt-test',
     },
     config: {
@@ -102,6 +102,7 @@ function lane(variant: 'first-turn' | 'resume', fixture?: LaneFixture): CodexLan
 
 // This local context stands in for the App Server event seam. No process or model is started.
 class FakeContext implements CodexContext {
+  async readBillingMode() { return 'api-key' as const; }
   readonly turnPermissionLevel = 'ask' as const;
   readonly identity: CodexThreadIdentity;
   readonly inputs: CodexTurnInput[] = [];
@@ -187,6 +188,9 @@ function harness(fixture?: LaneFixture, laneFixtures?: Readonly<Record<string, L
     persist: jest.fn(async (identity) => { stored.set(identity.threadId, identity); }),
   };
   const runtime: CodexLaneRuntimeProvider = {
+    probeAccount: async () => ({
+      source: 'provider-cli', checkedAt: 1, status: 'signed-in', account: { type: 'apiKey' },
+    }),
     open: jest.fn(async (profile, resume, sink) => {
       openedProfile = profile;
       resumeArg = resume;
@@ -221,6 +225,16 @@ function harness(fixture?: LaneFixture, laneFixtures?: Readonly<Record<string, L
 }
 
 describe('native Codex lane parity at the CliAdapter boundary', () => {
+  it('refuses a lane without an account probe even when credentials report fresh', async () => {
+    const h = harness();
+    delete h.runtime.probeAccount;
+    await expect(h.adapter.runSdk(options({ model: 'gpt-test' }))).rejects.toThrow(
+      'Codex lane account unavailable.',
+    );
+    expect(h.runtime.open).not.toHaveBeenCalled();
+    expect(h.identities.persist).not.toHaveBeenCalled();
+  });
+
   it('projects one spawn through terminal into legacy SdkHandle output, status and session fields', async () => {
     const h = harness();
     const handle = await h.adapter.runSdk(options({ model: 'gpt-test' }));
@@ -229,6 +243,7 @@ describe('native Codex lane parity at the CliAdapter boundary', () => {
     handle.onOutput((line) => output.push(line));
     handle.onSegment?.((segment) => segments.push(segment));
     expect(handle.getSessionId?.()).toBe('thread-parity');
+    expect(handle.providerId).toBe('codex-api');
     expect(handle.getLanePolicyDelivery?.()).toBe('developer-instructions');
     expect(handle.getRoleDelivery?.()).toBe('developer-instructions');
     expect(handle.supportsContinuation?.()).toBe(true);
@@ -287,7 +302,7 @@ describe('native Codex lane parity at the CliAdapter boundary', () => {
     const chatProfile = buildCodexExecutionProfile({
       session: {
         contextId: 'chat-context', consumer: 'chat', normalizedHome,
-        providerId: 'codex', workspaceId, cwd, model: 'gpt-test', permissionLevel: 'plan',
+        providerId: 'codex-api', workspaceId, cwd, model: 'gpt-test', permissionLevel: 'plan',
       }, paths,
     });
     const chatContext = new FakeContext(chatProfile);
@@ -398,7 +413,7 @@ describe('native Codex lane parity at the CliAdapter boundary', () => {
       const decision = await h.approvals.request({
         kind, contextId: h.context.identity.contextId, processGeneration: 1,
         threadId: 'thread-parity', turnId: 'turn-1', requestId: 'request-1',
-        normalizedHome, workspaceId, providerId: 'codex', toolName: 'safe_tool',
+        normalizedHome, workspaceId, providerId: 'codex-api', toolName: 'safe_tool',
         message: 'secret command', details: { command: 'secret command', cwd },
       }, handle.abort.signal);
       expect(decision).toBe('decline');

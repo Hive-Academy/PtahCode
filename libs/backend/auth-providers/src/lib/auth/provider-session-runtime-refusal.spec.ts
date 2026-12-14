@@ -55,7 +55,7 @@ import type { CuratorProxyManager as CuratorProxyManagerType } from './curator-p
 
 const PROVIDER = 'antigravity-cli';
 const REFUSAL =
-  "Antigravity runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.";
+  "Antigravity (subscription) runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.";
 
 function logger(): Logger {
   return {
@@ -296,7 +296,7 @@ describe('OAuthProxyStrategy with a provider-session id', () => {
     const result = await strategy.configure({ providerId: PROVIDER });
     expect(result).toEqual({
       configured: false,
-      details: ['Antigravity authentication is owned by its native runtime.'],
+      details: ['Antigravity (subscription) authentication is owned by its native runtime.'],
     });
     expect(result.providerEnv).toBeUndefined();
   });
@@ -367,7 +367,7 @@ describe('AuthManager with a provider-session active provider', () => {
 
     expect(result).toEqual({
       configured: false,
-      details: ['Antigravity authentication is owned by its native runtime.'],
+      details: ['Antigravity (subscription) authentication is owned by its native runtime.'],
     });
     for (const strategy of Object.values(strategies)) {
       expect(strategy.configure).not.toHaveBeenCalled();

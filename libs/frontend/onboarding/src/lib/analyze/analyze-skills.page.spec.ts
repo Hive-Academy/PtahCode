@@ -1967,7 +1967,7 @@ describe('AnalyzeSkillsPage', () => {
     [
       'provider-unsupported',
       'openai-codex',
-      'Setup cannot run with OpenAI Codex. Choose another provider.',
+      'Setup cannot run with Codex (subscription). Choose another provider.',
       'Choose a provider',
     ],
   ] as const)(

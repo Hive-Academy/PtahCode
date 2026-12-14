@@ -3,7 +3,10 @@ import {
   LaneOutcomeRecorder,
   OutcomeWritePipeline,
 } from '@ptah-extension/lane-outcomes';
-import { AgentId, type AgentProcessInfo, type LaneCompletionSignal, type PhaseKind } from '@ptah-extension/shared';
+import {
+  AgentId, registerProviderPricing, resetPricingMapForTesting,
+  type AgentProcessInfo, type LaneCompletionSignal, type PhaseKind,
+} from '@ptah-extension/shared';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { SessionUsageSink, SessionUsageContribution } from '@ptah-extension/platform-core';
 import { enqueueLaneCompletionOutcome, recordLaneUsageOutcome } from './lane-completion-outcome';
@@ -244,6 +247,26 @@ describe('recordLaneUsageOutcome model attribution', () => {
   jest.spyOn(logger, 'warn').mockImplementation();
   jest.spyOn(logger, 'error').mockImplementation();
 
+  it.each(['ambient', `ambient:${'b'.repeat(64)}`, 'profile-1'])('uses the admitted Codex reference %s', (usageRef) => {
+    const recordUsage = jest.fn();
+    recordLaneUsageOutcome({ recordUsage }, logger, {
+      ...info, cli: 'codex', codexAccount: { route: { usageRef } },
+    }, '2026-11-08T00:01:00.000Z', { inputTokens: 10, outputTokens: 2 });
+    expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ accountRef: usageRef }));
+  });
+
+  it.each([undefined, { route: {} }, { route: { usageRef: '' } }, { route: { usageRef: 'x'.repeat(129) } }])(
+    'omits accountRef without a usable Codex admission (%j)',
+    (codexAccount) => {
+      const records: SessionUsageContribution[] = [];
+      recordLaneUsageOutcome({ recordUsage: value => { records.push(value); } }, logger, {
+        ...info, cli: 'codex', codexAccount,
+      }, '2026-11-08T00:01:00.000Z', undefined);
+      expect(records).toHaveLength(1);
+      expect(records[0]).not.toHaveProperty('accountRef');
+    },
+  );
+
   it.each([
     ['one model', 'actual-model', 'actual-model'],
     ['mixed models', undefined, null],
@@ -257,6 +280,61 @@ describe('recordLaneUsageOutcome model attribution', () => {
     });
     expect(records).toHaveLength(1);
     expect(records[0].models[0].modelId).toBe(expected);
+  });
+
+  const launch = {
+    key: 'gemini-api#credential:0123456789abcdef', providerId: 'gemini-api',
+    identityKind: 'credential', label: 'Gemini API',
+  } as const;
+
+  it.each([undefined, 'antigravity-cli', 'gemini-api'] as const)('attributes agy usage to %s only', nativeConnectionId => {
+    const records: SessionUsageContribution[] = [];
+    const api = nativeConnectionId === 'gemini-api';
+    recordLaneUsageOutcome({ recordUsage: value => { records.push(value); } }, logger, {
+      ...info, cli: 'antigravity', nativeConnectionId, quotaOwner: launch,
+    }, '2026-11-08T00:01:00.000Z', {
+      model: 'observed', inputTokens: 10, outputTokens: 2, cacheReadTokens: 1, cacheWriteTokens: 3, costUsd: 0.001,
+    });
+    expect(records[0]).toMatchObject({
+      providerId: nativeConnectionId ?? 'antigravity-cli',
+      billingMode: api ? 'api-key' : 'subscription',
+      totalCostBasis: api ? 'reported' : 'covered-by-subscription',
+      totalCostMicroUsd: 1000, totalCostAuthority: 'provider-reported',
+      models: [expect.objectContaining({ modelId: 'observed', cacheReadTokens: 1, cacheCreationTokens: 3 })],
+    });
+    expect(records[0].ownerKey).toBe(api ? launch.key : undefined);
+  });
+
+  it.each(['gemini-api', 'antigravity-cli'] as const)('prices observed %s tokens with the shared catalog', nativeConnectionId => {
+    const records: SessionUsageContribution[] = [];
+    registerProviderPricing({ 'google/gemini-4-hydrogen': {
+      inputCostPerToken: 1e-6, outputCostPerToken: 4e-6, cacheReadCostPerToken: 2e-7,
+      cacheCreationCostPerToken: 2e-6, catalogVersion: 'test-version',
+    } });
+    try {
+      recordLaneUsageOutcome({ recordUsage: value => { records.push(value); } }, logger, {
+        ...info, cli: 'antigravity', nativeConnectionId, quotaOwner: launch,
+      }, '2026-11-08T00:01:00.000Z', {
+        model: 'gemini-4-hydrogen-low', inputTokens: 1000, outputTokens: 100, cacheReadTokens: 500, cacheWriteTokens: 10,
+      });
+      expect(records[0]).toMatchObject({
+        totalCostBasis: nativeConnectionId === 'gemini-api' ? 'estimated' : 'covered-by-subscription',
+        totalCostMicroUsd: 1520, totalCostAuthority: 'model-priced', pricingVersion: 'test-version',
+      });
+    } finally {
+      resetPricingMapForTesting();
+    }
+  });
+
+  it('rejects malformed owner material and leaves an unpriced model unknown', () => {
+    const sentinel = 'invalid-credential-sentinel';
+    const records: SessionUsageContribution[] = [];
+    recordLaneUsageOutcome({ recordUsage: value => { records.push(value); } }, logger, {
+      ...info, cli: 'antigravity', nativeConnectionId: 'gemini-api', quotaOwner: { ...launch, key: sentinel },
+    }, '2026-11-08T00:01:00.000Z', { model: 'unknown-model', inputTokens: 10, outputTokens: 2 });
+    expect(records[0]).toMatchObject({ billingMode: 'api-key', totalCostBasis: 'unknown', totalCostMicroUsd: null });
+    expect(records[0].ownerKey).toBeUndefined();
+    expect(JSON.stringify(records)).not.toContain(sentinel);
   });
 
   it('records lane executor and phase dimensions', () => {

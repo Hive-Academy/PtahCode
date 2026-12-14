@@ -16,6 +16,7 @@ import { z } from 'zod';
 import {
   SESSION_LIST_GROUPS,
   SESSION_LIST_SORTS,
+  SESSION_ORIGINS,
   SESSION_PRIORITIES,
   SESSION_PR_STATES,
   SESSION_TASK_LINK_ROLES,
@@ -40,6 +41,7 @@ export const SessionListQueryParamsSchema = z.object({
     .array(z.enum(SESSION_PRIORITIES))
     .max(SESSION_PRIORITIES.length)
     .optional(),
+  origin: z.array(z.enum(SESSION_ORIGINS)).max(SESSION_ORIGINS.length).optional(),
   taskId: TaskIdRefSchema.optional(),
   pinned: z.boolean().optional(),
   hasPr: z.boolean().optional(),
@@ -72,20 +74,22 @@ const PrUrlParamSchema = z.string().min(1).max(SESSION_PR_URL_MAX_LENGTH);
  */
 const WEBVIEW_TASK_LINK_SOURCES = ['user', 'board-start'] as const;
 
-/** `session:setOrganization`: at least one of priority, status, pinned. */
+/** `session:setOrganization`: at least one organization field. */
 export const SessionSetOrganizationParamsSchema = z
   .object({
     sessionId: SessionIdParamSchema,
     priority: z.enum(SESSION_PRIORITIES).optional(),
     status: z.enum(SESSION_WORKFLOW_STATUSES).optional(),
     pinned: z.boolean().optional(),
+    origin: z.enum(SESSION_ORIGINS).optional(),
   })
   .refine(
     (params) =>
       params.priority !== undefined ||
       params.status !== undefined ||
-      params.pinned !== undefined,
-    { message: 'at least one of priority, status or pinned is required' },
+      params.pinned !== undefined ||
+      params.origin !== undefined,
+    { message: 'at least one of priority, status, pinned or origin is required' },
   );
 
 /** `session:getOrganization`: the read of one session's organization. */

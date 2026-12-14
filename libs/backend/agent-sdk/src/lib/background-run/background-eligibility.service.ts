@@ -1,4 +1,5 @@
 import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
   BACKGROUND_ROLE_CELLS,
   BACKGROUND_ROLE_MATRIX,
   PROVIDER_SESSION_PROVIDER_IDS,
@@ -8,6 +9,7 @@ import {
   getCustomProviderEntries,
   isCustomProviderId,
   providerRuntimeFor,
+  toBackgroundMatrixProviderId,
   type BackgroundAdmissionDecision,
   type BackgroundEligibilityCell,
   type BackgroundEligibilityResult,
@@ -135,6 +137,7 @@ export class BackgroundEligibilityService {
 
   async getEligibility(workspaceRoot?: string, signal?: AbortSignal): Promise<BackgroundEligibilityResult> {
     const providerIds = [...new Set([
+      ANTHROPIC_DIRECT_PROVIDER_ID,
       ...ROLE_CELLS.flatMap(cell => Object.keys(this.matrix[cell])),
       ...getCustomProviderEntries().map(entry => entry.id),
     ])];
@@ -170,7 +173,9 @@ export class BackgroundEligibilityService {
 
   private cellFor(role: BackgroundRoleCell, providerId: string): MatrixCell | undefined {
     const cells = this.matrix[role];
-    if (Object.prototype.hasOwnProperty.call(cells, providerId)) return cells[providerId];
+    // Claude connections share a matrix cell but have separate credential evidence.
+    const matrixId = toBackgroundMatrixProviderId(providerId);
+    if (Object.prototype.hasOwnProperty.call(cells, matrixId)) return cells[matrixId];
     return isCustomProviderId(providerId) ? getBackgroundRoleCell(role, providerId) : undefined;
   }
 

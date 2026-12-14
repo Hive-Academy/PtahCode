@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /**
- * The single contract for one `usage_import_status` row (migration S0012):
+ * The single contract for one `usage_import_status` row (migrations S0012 and S0015):
  * the progress of one import collector. Every reader and writer of that table
  * parses through these schemas, and the types are derived from them.
  */
@@ -14,6 +14,8 @@ export const importStatusRowSchema = z
   .object({
     sourceId: z.string().min(1),
     state: importStateSchema,
+    /** The last finished cycle omitted roots, even if an earlier cycle caught up. */
+    cycleIncomplete: z.union([z.literal(0), z.literal(1)]).transform(value => value === 1),
     /** Start of the covered import window; set once, never moved. */
     windowStartMs: safeInteger.nullable(),
     firstPassStartedAtMs: safeInteger.nullable(),
@@ -36,6 +38,7 @@ export const importStatusRowSchema = z
 export const importStatusPatchSchema = z
   .object({
     state: importStateSchema,
+    cycleIncomplete: z.boolean().optional(),
     windowStartMs: safeInteger.nullable().optional(),
     firstPassStartedAtMs: safeInteger.nullable().optional(),
     caughtUpAtMs: safeInteger.nullable().optional(),

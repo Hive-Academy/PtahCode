@@ -48,12 +48,12 @@ describe('ActiveProviderResolver', () => {
     });
   });
 
-  it('short-circuits claudeCli to the anthropic-direct provider id', () => {
+  it('maps claudeCli to the Claude CLI connection', () => {
     const { resolver } = makeResolver({ authMethod: 'claudeCli' });
 
     expect(resolver.resolveActiveAuth()).toEqual({
       authMethod: 'claudeCli',
-      providerId: 'anthropic',
+      providerId: 'claude-cli',
     });
   });
 
@@ -93,7 +93,7 @@ describe('ActiveProviderResolver', () => {
           resolver.resolveActiveAuthWithDefault(p.probe),
         ).resolves.toEqual({
           authMethod: 'claudeCli',
-          providerId: 'anthropic',
+          providerId: 'claude-cli',
         });
         expect(resolver.resolveActiveAuth().authMethod).toBe('claudeCli');
       },
@@ -211,7 +211,7 @@ describe('ActiveProviderResolver', () => {
 
     expect(resolver.resolveActiveAuth()).toEqual({
       authMethod: 'claudeCli',
-      providerId: 'anthropic',
+      providerId: 'claude-cli',
     });
   });
 });

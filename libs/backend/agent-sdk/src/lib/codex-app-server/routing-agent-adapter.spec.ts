@@ -258,13 +258,13 @@ describe('RoutingAgentAdapter', () => {
     expect(native.startChatSession).toHaveBeenCalledWith({ tabId: 'tab' });
     expect(legacy.resumeSession).toHaveBeenCalledWith(id);
   });
-  it('rejects a persisted legacy Codex identity for resume and chat changes', () => {
+  it.each(['openai-codex', 'codex-api'])('rejects a persisted legacy %s identity for resume and chat changes', (providerId) => {
     const legacy = adapter();
     const native = adapter();
     const router = new RoutingAgentAdapter(
       {
         lookup: () => ({
-          persisted: { ...legacyIdentity, providerId: 'openai-codex' },
+          persisted: { ...legacyIdentity, providerId },
         }),
       },
       legacy,
@@ -421,6 +421,8 @@ describe('RoutingAgentAdapter', () => {
   it.each([
     [false, 'openai-codex', false],
     [true, 'openai-codex', true],
+    [false, 'codex-api', false],
+    [true, 'codex-api', true],
     [true, 'anthropic', false],
     [true, undefined, false],
   ] as const)(
@@ -439,7 +441,7 @@ describe('RoutingAgentAdapter', () => {
         { nativeCodex },
       );
       const config = { tabId: 'tab', cwd: '/workspace' };
-      if (provider === 'openai-codex' && !nativeCodex) {
+      if (!nativeCodex && (provider === 'openai-codex' || provider === 'codex-api')) {
         await expect(router.startChatSession(config)).rejects.toBeInstanceOf(
           ChatRuntimeAdmissionError,
         );
@@ -721,6 +723,7 @@ describe('RoutingAgentAdapter', () => {
 
   it.each([
     ['claude-sdk', 'openai-codex'],
+    ['claude-sdk', 'codex-api'],
     ['codex-app-server', 'anthropic'],
   ] as const)(
     'rejects prepared %s conflicting with %s admission',

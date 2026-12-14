@@ -70,9 +70,6 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
       gap: var(--ptah-gap-field);
       grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
     }
-    @container (min-width: 44rem) {
-      .plan-limit-card--wide { grid-column: span 2; }
-    }
     .plan-limit-compact-slot { flex: 1 1 18rem; min-width: 0; }
   `],
   template: `
@@ -109,8 +106,13 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
           <p class="sr-only" role="status">Loading plan limits</p>
           <div class="plan-limit-card-grid" data-testid="plan-limits-loading">
             @for (slot of skeletonSlots; track slot) {
+              <!-- The four zones of the real card (§1): header, the metric,
+                   body rows. The footer is a rule, not a block. Every block
+                   is a ptah-skeleton component, never a raw DaisyUI class,
+                   which the ui-class-audit blocks outside the ui lib. -->
               <div class="surface-1 rounded-ptah-surface p-ptah-surface flex flex-col gap-3" aria-hidden="true">
-                <ptah-skeleton shape="block" size="sm" />
+                <ptah-skeleton shape="lines" size="lg" [lines]="2" />
+                <div class="w-24"><ptah-skeleton shape="lines" size="lg" [lines]="1" /></div>
                 <ptah-skeleton shape="lines" size="sm" [lines]="3" />
               </div>
             }
@@ -156,7 +158,6 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
             @for (card of cards(); track card.vm.id) {
               <ptah-plan-limit-card
                 class="h-full"
-                [class.plan-limit-card--wide]="card.vm.wide"
                 [vm]="card.vm"
                 [accent]="accentFor(card.vm.providerId)"
                 data-testid="provider-limit-card"
@@ -308,7 +309,9 @@ export class PlanLimitsPanelComponent {
   }
 
   protected runAction(action: PlanLimitCardAction): void {
-    if (action.kind === 'open-session') this.openChat();
+    // Reload discovery without changing the selected chat connection.
+    if (action.kind === 'retry') this.retry();
+    else if (action.kind === 'open-session') this.openChat();
     else this.openSettings(action.providerId);
   }
 

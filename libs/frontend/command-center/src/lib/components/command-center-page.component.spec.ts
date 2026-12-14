@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { ArtifactStore, DisplayDockState, PanelResizeService, ResizeHandleComponent } from '@ptah-extension/chat';
 import { MODEL_REFRESH_CONTROL, TabManagerService } from '@ptah-extension/chat-state';
 import { sessionContextCue } from '@ptah-extension/chat-ui';
-import { SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
+import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
+import { AppStateManager, SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
 import type { ArtifactRecord, SessionStatsEntry } from '@ptah-extension/shared';
 import {
   CommandCenterStore,
@@ -49,6 +50,9 @@ class SceneStubComponent {
     overflowChip: null,
   });
   public readonly projection = input.required<ProjectionResult>();
+  public readonly plateHoverId = input<string | null>(null);
+  public readonly focusedId = input<string | null>(null);
+  public readonly pinnedId = input<string | null>(null);
   public readonly selectedId = input<string | null>(null);
   public readonly theme = input('dark');
   public readonly voiceState = input('idle');
@@ -129,6 +133,7 @@ describe('CommandCenterPageComponent', () => {
   } | null>(null);
   const store = new CommandCenterStore();
   const monitor = agentMonitorStub();
+  const releaseAttachmentsProvider = jest.fn();
   const controller = {
     store,
     projection,
@@ -144,7 +149,9 @@ describe('CommandCenterPageComponent', () => {
     ordinaryChoices: signal<readonly string[]>([]),
     coordinator: {
       newCommandCenter: jest.fn(),
+      openStart: jest.fn(async (): Promise<string | null> => null),
       sendStatusTurn: jest.fn(),
+      setAttachmentsProvider: jest.fn(() => releaseAttachmentsProvider),
       sessions: signal([]),
       listStatus: signal('ready'),
       showAll: signal(false),
@@ -160,6 +167,7 @@ describe('CommandCenterPageComponent', () => {
       activeWorkspacePath: '/workspace',
       tabs,
       backgroundTabsRevision,
+      isTabStreaming: () => false,
       findTabByIdAcrossWorkspaces: (id: string) => {
         const tab = tabs().find((candidate) => candidate.id === id)
           ?? backgroundTabs.find((candidate) => candidate.id === id);
@@ -167,7 +175,6 @@ describe('CommandCenterPageComponent', () => {
       },
     },
     open: jest.fn(async (): Promise<string | null> => 'root-tab'),
-    exit: jest.fn(async () => undefined),
     answerOrdinaryQuestion: jest.fn(),
     answerPermission: jest.fn(),
     startVoice: jest.fn(),
@@ -176,6 +183,7 @@ describe('CommandCenterPageComponent', () => {
     liveDurationMs: signal<number | null>(null),
     shownInput: signal<{ kind: 'question' | 'approval' } | null>(null),
     voice: {
+      exit: jest.fn(),
       finishDraft: jest.fn(async (): Promise<string | null> => 'sent'),
       cancelDraft: jest.fn(),
       editDraft: jest.fn(),
@@ -213,6 +221,7 @@ describe('CommandCenterPageComponent', () => {
     now.set(1_000);
     store.setPendingInput(null);
     store.setVoiceError(null);
+    store.setVoiceActive(false);
     store.setMicMode('tap');
     store.setMicState('idle');
     store.setSendError(null);
@@ -231,6 +240,7 @@ describe('CommandCenterPageComponent', () => {
     TestBed.configureTestingModule({
       imports: [CommandCenterPageComponent],
       providers: [
+        { provide: CommandCenterVoiceService, useValue: { active: store.voiceActive } },
         {
           provide: TabManagerService,
           useValue: { commandCenterRecordWriteFailure: recordWriteFailure },
@@ -242,7 +252,7 @@ describe('CommandCenterPageComponent', () => {
     TestBed.overrideComponent(CommandCenterPageComponent, {
       remove: {
         imports: [CommandSceneComponent, ...RAIL_STUB_OVERRIDE.remove],
-        providers: [CommandCenterPageController, CommandCenterStore],
+        providers: [CommandCenterPageController],
       },
       add: {
         imports: [SceneStubComponent, ...RAIL_STUB_OVERRIDE.add],
@@ -252,6 +262,31 @@ describe('CommandCenterPageComponent', () => {
         ],
       },
     });
+  });
+
+  it('keeps the current mic mode on active re-entry', () => {
+    TestBed.overrideProvider(AppStateManager, {
+      useValue: { commandCenterMicMode: () => 'hands-free' },
+    });
+    store.setVoiceActive(true);
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    expect(controller.voice.setMicMode).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('cancels an outstanding pointer talk hold when the page leaves', () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    store.setMicState('ptt-held');
+    fixture.destroy();
+    expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the attachments provider registration when the page leaves', () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    expect(controller.coordinator.setAttachmentsProvider).toHaveBeenCalledTimes(1);
+    expect(releaseAttachmentsProvider).not.toHaveBeenCalled();
+    fixture.destroy();
+    expect(releaseAttachmentsProvider).toHaveBeenCalledTimes(1);
   });
 
   it('shows verified context from the marked root tab only', () => {
@@ -951,8 +986,10 @@ describe('CommandCenterPageComponent', () => {
       notify?.([{
         target: band,
         borderBoxSize: [{ blockSize: 144, inlineSize: 300 }],
-        contentRect: { height: 111 },
-      } as ResizeObserverEntry], {} as ResizeObserver);
+        contentRect: new DOMRect(0, 0, 300, 111),
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+      }], {} as ResizeObserver);
       fixture.detectChanges();
       expect(scene.reservedTop()).toBe(144);
       fixture.destroy();
@@ -994,8 +1031,10 @@ describe('CommandCenterPageComponent', () => {
       notify?.([{
         target: firstBand,
         borderBoxSize: [{ blockSize: 144, inlineSize: 300 }],
-        contentRect: { height: 111 },
-      } as ResizeObserverEntry], {} as ResizeObserver);
+        contentRect: new DOMRect(0, 0, 300, 111),
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+      }], {} as ResizeObserver);
       fixture.detectChanges();
       expect(fixture.componentInstance.statsBandHeight()).toBe(144);
       store.setSession(null, null, '/workspace');
@@ -1012,8 +1051,10 @@ describe('CommandCenterPageComponent', () => {
       notify?.([{
         target: nextBand,
         borderBoxSize: [{ blockSize: 72, inlineSize: 300 }],
-        contentRect: { height: 39 },
-      } as ResizeObserverEntry], {} as ResizeObserver);
+        contentRect: new DOMRect(0, 0, 300, 39),
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+      }], {} as ResizeObserver);
       fixture.detectChanges();
       const scene = fixture.debugElement.query(By.directive(SceneStubComponent)).componentInstance as SceneStubComponent;
       expect(scene.reservedTop()).toBe(72);
@@ -1260,6 +1301,28 @@ describe('CommandCenterPageComponent', () => {
     }
   });
 
+  it('wires plate hover, focus and pin to the scene and clears the pin on neighbour selection', () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const scene = fixture.debugElement.query(By.directive(SceneStubComponent))
+      .componentInstance as SceneStubComponent;
+    const overlay = fixture.debugElement.query(By.directive(CommandOverlayComponent))
+      .componentInstance as CommandOverlayComponent;
+    overlay.plateHover.emit('child:one');
+    overlay.plateFocus.emit('root:session');
+    overlay.pin('root:session');
+    fixture.detectChanges();
+    expect(scene.plateHoverId()).toBe('child:one');
+    expect(scene.focusedId()).toBe('root:session');
+    expect(scene.pinnedId()).toBe('root:session');
+    scene.selection.emit('child:one');
+    expect(overlay.pinnedNodeId()).toBeNull();
+    fixture.detectChanges();
+    expect(scene.pinnedId()).toBeNull();
+    expect(scene.selectedId()).toBe('child:one');
+    fixture.destroy();
+  });
+
   it('selects a pinned node and unpins when a work list row is selected', () => {
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
@@ -1349,7 +1412,7 @@ describe('CommandCenterPageComponent', () => {
     store.setPendingInput(null);
   });
 
-  it('exits on destroy and leaves no overlay card or pending timer', () => {
+  it('preserves voice on destroy and leaves no overlay card or pending timer', () => {
     jest.useFakeTimers();
     try {
       const fixture = TestBed.createComponent(CommandCenterPageComponent);
@@ -1362,7 +1425,7 @@ describe('CommandCenterPageComponent', () => {
       expect(overlay.pinnedNodeId()).toBe('root:session');
       const timersBeforeDestroy = jest.getTimerCount();
       fixture.destroy();
-      expect(controller.exit).toHaveBeenCalledTimes(1);
+      expect(controller.voice.exit).not.toHaveBeenCalled();
       expect(overlay.pinnedNodeId()).toBeNull();
       expect(overlay.activeNodeId()).toBeNull();
       expect(jest.getTimerCount()).toBeLessThanOrEqual(timersBeforeDestroy);
@@ -2192,6 +2255,15 @@ describe('CommandCenterPageComponent new Electron session', () => {
       addEventListener: jest.fn(),
       removeEventListener: jest.fn(),
     });
+    // jsdom has no layout. Give the scene enough space for the reserved root.
+    const stageWidth = jest.spyOn(Element.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: Element) {
+        return this.matches('[aria-label="Command Center scene"]') ? 900 : 0;
+      });
+    const stageHeight = jest.spyOn(Element.prototype, 'clientHeight', 'get')
+      .mockImplementation(function (this: Element) {
+        return this.matches('[aria-label="Command Center scene"]') ? 560 : 0;
+      });
     const context = Object.assign({} as CanvasRenderingContext2D, {
       setTransform: jest.fn(),
       clearRect: jest.fn(),
@@ -2227,10 +2299,18 @@ describe('CommandCenterPageComponent new Electron session', () => {
       expect(firstId).toBeTruthy();
       expect(host.querySelector('canvas')).not.toBeNull();
       expect(snapshot.mock.lastCall?.[0].layout.nodes[0]?.node.id).toBe(`root:${firstId}`);
-      const nextButton = host.querySelector<HTMLButtonElement>(
-        'ptah-command-dock [data-testid="dock-new-session"]',
+      const closeButton = host.querySelector<HTMLButtonElement>(
+        'ptah-command-dock [data-testid="dock-close-session"]',
       );
-      expect(nextButton).not.toBeNull();
+      expect(closeButton).not.toBeNull();
+      closeButton?.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const nextButton = Array.from(host.querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'New session',
+      );
+      expect(nextButton).toBeDefined();
       nextButton?.click();
       fixture.detectChanges();
       await fixture.whenStable();
@@ -2242,6 +2322,8 @@ describe('CommandCenterPageComponent new Electron session', () => {
     } finally {
       electron.mockRestore();
       window.matchMedia = originalMatchMedia;
+      stageWidth.mockRestore();
+      stageHeight.mockRestore();
       getContext.mockRestore();
       snapshot.mockRestore();
       createSprite.mockRestore();

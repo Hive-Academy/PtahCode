@@ -530,14 +530,14 @@ describe('ChatSessionService host routing admission', () => {
       const activeProvider = {
         resolveActiveAuthForPath: jest.fn().mockReturnValue({
           authMethod: 'claudeCli',
-          providerId: 'anthropic',
+          providerId: 'claude-cli',
         }),
       };
       const h = makeHarness({ admitUserTurn, activeProvider });
 
       await expect(
         h.service.startSession(startParams(PROMPT), {
-          expectedProviderId: 'anthropic',
+          expectedProviderId: 'claude-cli',
         }),
       ).resolves.toEqual({ success: true });
       expect(h.startChatSession).toHaveBeenCalledTimes(1);

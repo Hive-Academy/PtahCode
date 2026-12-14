@@ -76,7 +76,7 @@ function harness() {
       new AbortController(),
       undefined,
       { usageCostSource: 'unreported', authEnv: {} },
-      { kind: 'native', providerId: 'anthropic' },
+      { kind: 'native', providerId: 'claude-cli' },
     );
     const accountInfo = jest
       .fn<Promise<AccountInfo>, []>()

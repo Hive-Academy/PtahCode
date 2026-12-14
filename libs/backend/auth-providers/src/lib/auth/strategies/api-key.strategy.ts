@@ -35,15 +35,19 @@ import type {
 } from '../auth-strategy.types';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
 import { unavailableProviderMessage } from '../provider-auth.error';
+import { nativeRuntimeOwnedDetail } from '../codex-native-runtime-refusal';
 import { API_KEY_RECOVERY_HINT } from '../auth-method.utils';
 import type { ProviderModelsService } from '../../provider-models.service';
 import {
   isCustomProviderId,
+  isNativeApiProviderId,
   isOpenCodeProviderId,
+  isProviderSessionProviderId,
   getAnthropicProvider,
   getProviderBaseUrl,
   getProviderAuthEnvVar,
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
 } from '@ptah-extension/shared';
 import type { ITranslationProxy } from '../../translation';
 import {
@@ -100,6 +104,17 @@ export class ApiKeyStrategy implements IAuthStrategy {
 
   async configure(context: AuthConfigureContext): Promise<AuthConfigureResult> {
     const { providerId, envSnapshot } = context;
+    const id = providerId.trim();
+    if (
+      id === 'openai-codex' ||
+      isNativeApiProviderId(id) ||
+      isProviderSessionProviderId(id)
+    ) {
+      return { configured: false, details: [nativeRuntimeOwnedDetail(id)] };
+    }
+    if (providerId === CLAUDE_CLI_PROVIDER_ID) {
+      return { configured: false, details: [], errorMessage: 'Claude CLI login does not use an API key.' };
+    }
     if (
       providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
       providerId === 'apiKey'

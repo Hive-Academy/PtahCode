@@ -44,6 +44,7 @@ describe('provider-session registry lookups', () => {
     // Antigravity bills its CLI account, whose owners carry the profile id.
     expect(planOwnerProviderId('antigravity-cli')).toBe('antigravity');
     expect(planOwnerProviderId('openai-codex')).toBe('openai-codex');
+    expect(planOwnerProviderId('claude-cli')).toBe('anthropic');
     expect(planOwnerProviderId('anthropic')).toBe('anthropic');
     expect(planOwnerProviderId('grok-cli')).toBe('grok-cli');
   });
@@ -64,7 +65,7 @@ describe('provider-session registry lookups', () => {
 
   it('names the provider in the refusal text, falling back to the id', () => {
     expect(providerSessionNativeRuntimeRequiredMessage('antigravity-cli')).toBe(
-      "Antigravity runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.",
+      "Antigravity (subscription) runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.",
     );
     expect(providerSessionNativeRuntimeRequiredMessage('missing-cli')).toBe(
       "missing-cli runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.",

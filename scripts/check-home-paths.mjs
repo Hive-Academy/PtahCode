@@ -10,6 +10,14 @@
 // Neutral segments (see ALLOWED_SEGMENTS) and placeholders (`%X%`, `$X`,
 // `{x}`, `<x>`, `~`, wildcards, dot-folders) pass. Use `dev` or `<user>` in
 // new text.
+//
+// A REST route is not a home path only when its segment is a placeholder.
+// Write a route under `/users/` with a route parameter (`/users/:id`), never
+// with a concrete lowercase word or number (a fixed id): that reads as a
+// macOS or Git Bash profile folder. The `:id` exemption applies only to those
+// two `/Users` patterns, never to `/home` or a drive path. Route examples
+// with a query string or fragment must be written without them
+// (for example `/users/:id`).
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -23,12 +31,27 @@ const SEGMENT = `([^${BS}${BS}/${BS}s"'\`,;|)${BS}]}]+)`;
 // What may precede a rooted path such as `/home/...`.
 const START = `(?:^|[${BS}s"'\`(=:,${BS}[{])`;
 
-/** Each pattern captures the user segment in group 1. */
+/** Each pattern captures the user segment in group 1. Every pattern is
+ * case-insensitive: a Windows or macOS volume resolves the profile folder
+ * without case, so a lowercase spelling must not hide a real account name.
+ * A lowercase REST route such as `/users/:id` passes because its segment is
+ * a placeholder (see isPlaceholder), not because of the case. */
+/** Marks a pattern whose segment may be a `:param` route parameter. */
+const ROUTE_PARAMS = new WeakSet();
+function withRouteParams(pattern) {
+  ROUTE_PARAMS.add(pattern);
+  return pattern;
+}
+/** A complete route parameter token such as `:id` or `:user_id`. */
+const ROUTE_PARAM = /^:[A-Za-z_]\w*$/;
+
 const PATTERNS = [
   // Drive path: <drive>:\Users\name, <drive>:/Users/name, JSON-escaped forms
   new RegExp(`[A-Za-z]:${SEP}Users${SEP}${SEGMENT}`, 'gi'),
-  // macOS /Users/name and Git Bash /c/Users/name
-  new RegExp(`(?:${START}|${START}/[A-Za-z])/Users/${SEGMENT}`, 'gi'),
+  // macOS /Users/name
+  withRouteParams(new RegExp(`${START}/Users/${SEGMENT}`, 'gi')),
+  // Git Bash mounted drive: /c/Users/name
+  withRouteParams(new RegExp(`${START}/[A-Za-z]/Users/${SEGMENT}`, 'gi')),
   // Linux /home/name
   new RegExp(`${START}/home/${SEGMENT}`, 'gi'),
   // Claude project folder names: <drive>--Users-name
@@ -46,11 +69,62 @@ export const ALLOWED_SEGMENTS = new Set([
   'example',
   'all users',
   // Fake names that tests and docs already use.
-  ...['me', 'u', 'x', 'a', 'b', 'ann', 'ada', 'bob', 'carol', 'charlie', 'dana', 'alice'],
-  ...['someone', 'testuser', 'test', 'fixture', 'other', 'secret', 'private', 'agent', 'acct'],
-  ...['account-a', 'codex', 'codex-a', 'codex-b', 'codex.toml', 'ptah', 'amun', 'amun-bound'],
-  ...['horus', 'zoë', 'acme', 'developer', 'documents', 'linuxbrew', 'unknown-profile', '...'],
-  ...['dave', 'person', 'renée', 'jane', 'jane[work', 'host', 'josé', 'project', 'ptah-e2e'],
+  ...[
+    'me',
+    'u',
+    'x',
+    'a',
+    'b',
+    'ann',
+    'ada',
+    'bob',
+    'carol',
+    'charlie',
+    'dana',
+    'alice',
+  ],
+  ...[
+    'someone',
+    'testuser',
+    'test',
+    'fixture',
+    'other',
+    'secret',
+    'private',
+    'agent',
+    'acct',
+  ],
+  ...[
+    'account-a',
+    'codex',
+    'codex-a',
+    'codex-b',
+    'codex.toml',
+    'ptah',
+    'amun',
+    'amun-bound',
+  ],
+  ...[
+    'horus',
+    'zoë',
+    'acme',
+    'developer',
+    'documents',
+    'linuxbrew',
+    'unknown-profile',
+    '...',
+  ],
+  ...[
+    'dave',
+    'person',
+    'renée',
+    'jane',
+    'jane[work',
+    'host',
+    'josé',
+    'project',
+    'ptah-e2e',
+  ],
   ...['bench', 'name', 'file.js', 'app.ts'],
 ]);
 
@@ -59,7 +133,11 @@ const MAX_BYTES = 4 * 1024 * 1024;
 function isPlaceholder(segment) {
   // Placeholders, wildcards and dot-folders (`/home/.ptah` has no user segment).
   // 8.3 short names (`NAME~1`) are abbreviations, not full names.
-  return /^[%$<{~*[.]/.test(segment) || segment.includes('*') || /~\d+$/.test(segment);
+  return (
+    /^[%$<{~*[.]/.test(segment) ||
+    segment.includes('*') ||
+    /~\d+$/.test(segment)
+  );
 }
 
 export function isAllowedSegment(segment) {
@@ -76,6 +154,7 @@ export function findHomePathHits(text) {
       pattern.lastIndex = 0;
       for (const match of lines[i].matchAll(pattern)) {
         if (isAllowedSegment(match[1]) || seen.has(match[1])) continue;
+        if (ROUTE_PARAMS.has(pattern) && ROUTE_PARAM.test(match[1])) continue;
         seen.add(match[1]);
         hits.push({ line: i + 1, segment: match[1] });
       }
@@ -97,7 +176,10 @@ function readTextFile(file) {
 }
 
 function trackedFiles() {
-  const out = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  const out = execFileSync('git', ['ls-files', '-z'], {
+    encoding: 'utf8',
+    maxBuffer: 1 << 28,
+  });
   return out.split('\0').filter(Boolean);
 }
 
@@ -121,7 +203,9 @@ function main(argv) {
   const all = argv.includes('--all');
   const given = argv.filter((a) => a !== '--all');
   if (!all && given.length === 0) {
-    console.error('check-home-paths: no files given. usage: check-home-paths.mjs <file...> | --all');
+    console.error(
+      'check-home-paths: no files given. usage: check-home-paths.mjs <file...> | --all',
+    );
     return 2;
   }
   const files = all ? trackedFiles() : given;

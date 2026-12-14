@@ -74,7 +74,7 @@ function createMockProviderModels(): jest.Mocked<ProviderModelsSurface> {
   return { clearAllTierEnvVars: jest.fn<void, []>() };
 }
 
-function makeContext(providerId = 'anthropic'): AuthConfigureContext {
+function makeContext(providerId = 'claude-cli'): AuthConfigureContext {
   return { providerId };
 }
 

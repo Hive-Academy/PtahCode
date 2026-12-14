@@ -1,6 +1,11 @@
 import type { UsageImportStatus } from '@ptah-extension/persistence-sqlite';
 import { IMPORT_STATUS_PROVIDER_IDS, type ImportCollectorId, type ImportProviderId } from './collectors';
-import type { UsageImportHealthState } from './usage-reconciliation.types';
+import {
+  ROOT_LISTED_PROVIDER_SOURCE_IDS,
+  type RootListedProvider,
+  type RootListedSourceId,
+} from './collectors/import-collector-ids';
+import type { CodexImportCoverage, UsageImportHealthState } from './usage-reconciliation.types';
 
 /**
  * Per-provider read planning for the usage summary. Whether a provider
@@ -113,4 +118,26 @@ function ledgerPlan(row: UsageImportStatus, health: UsageImportHealthState, sinc
   if (health === 'backing-off' || health === 'failed') notes.push(IMPORT_NOTES.notRunning);
   if (watermark !== null && now - watermark > STALE_IMPORT_MS) notes.push(IMPORT_NOTES.stale(watermark));
   return { mode: 'ledger', tail: tailSince < until ? { since: tailSince } : null, notes };
+}
+
+/**
+ * Coverage of the root-listed providers (Claude and Codex), carried by provider
+ * name. They are gated apart from the import collectors, so their coverage is
+ * never looked up by collector index. A provider left out is complete.
+ * It only adds statuses; it never changes which replay rows a read keeps.
+ */
+export type RootListedCoverage = Readonly<Partial<Record<RootListedProvider, CodexImportCoverage>>>;
+
+/** `'partial'` when either side is partial: one incomplete listing makes the whole cycle partial. */
+export function mergeCoverage(a: CodexImportCoverage | undefined, b: CodexImportCoverage | undefined): CodexImportCoverage {
+  return a === 'partial' || b === 'partial' ? 'partial' : 'complete';
+}
+
+/** Coverage keyed by summary source id (`claude-ledger`, `codex`), every root-listed provider present. */
+export function rootListedCoverageBySourceId(coverage: RootListedCoverage | undefined): ReadonlyMap<RootListedSourceId, CodexImportCoverage> {
+  const bySourceId = new Map<RootListedSourceId, CodexImportCoverage>();
+  for (const [provider, sourceId] of Object.entries(ROOT_LISTED_PROVIDER_SOURCE_IDS) as [RootListedProvider, RootListedSourceId][]) {
+    bySourceId.set(sourceId, coverage?.[provider] ?? 'complete');
+  }
+  return bySourceId;
 }

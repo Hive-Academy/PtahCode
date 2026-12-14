@@ -28,6 +28,7 @@ import { SlicePipe } from '@angular/common';
 import type { MonitoredAgent } from '@ptah-extension/chat-streaming';
 import type { LaneStopReason } from '@ptah-extension/shared';
 import { ProviderAccountsStateService } from '@ptah-extension/core';
+import { lanePayerText } from '../execution-header/execution-header.component';
 
 import {
   PtahButtonDirective,
@@ -152,7 +153,7 @@ export function laneAccountText(
       }
 
       <!-- Claude account the run used (label only; never an ID) -->
-      @if (accountText(); as account) {
+      @if (!payer() && accountText(); as account) {
         <span
           class="text-[9px] text-base-content-muted max-w-[10rem] min-w-0 flex-shrink-0" ptahBadge
           data-testid="lane-account"
@@ -241,6 +242,9 @@ export function laneAccountText(
         </button>
       }
     </div>
+    @if (payer(); as label) {
+      <div data-testid="lane-payer" class="px-2 pb-1.5 text-xs text-base-content-muted">{{ label }}</div>
+    }
     @if (agent().potentialCapabilities || agent().effectiveCapabilities || agent().effectivePolicy) {
       <div class="flex flex-wrap gap-1 px-2 pb-1.5" title="Permission and network chosen by the parent at spawn.">
         <span ptahBadge appearance="outline" size="xs">Messaging: {{ messagingLabel() }}</span>
@@ -253,6 +257,7 @@ export function laneAccountText(
 })
 export class AgentCardHeaderComponent {
   readonly agent = input.required<MonitoredAgent>();
+  protected readonly payer = computed(() => lanePayerText(this.agent()));
   readonly isStopping = input.required<boolean>();
   readonly isResuming = input.required<boolean>();
   readonly closable = input(false);

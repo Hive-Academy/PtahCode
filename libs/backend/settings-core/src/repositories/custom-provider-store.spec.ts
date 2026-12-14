@@ -15,7 +15,11 @@
  *   libs/backend/settings-core/src/repositories/custom-provider-store.ts
  */
 
-import type { IDisposable } from '@ptah-extension/platform-core';
+import * as path from 'node:path';
+import {
+  isFileBasedSettingKey,
+  type IDisposable,
+} from '@ptah-extension/platform-core';
 import {
   clearCustomProviderEntries,
   getAllAnthropicProviders,
@@ -30,6 +34,13 @@ import {
   CustomProviderStoreError,
   CUSTOM_PROVIDER_ENTRIES_KEY,
 } from './custom-provider-store';
+import { ANTHROPIC_PROVIDER_ID_DEF } from '../schema/auth-schema';
+import {
+  KNOWN_PROVIDER_AUTH_KEYS,
+  providerReasoningEffortDef,
+  providerSelectedModelDef,
+} from '../schema/provider-schema';
+import { WorkspaceScopeResolver } from '../scope/workspace-scope-resolver';
 
 // ---------------------------------------------------------------------------
 // Test doubles
@@ -398,5 +409,110 @@ describe('CustomProviderStore.remove', () => {
 
     await expect(store.remove('never-existed')).resolves.toBe(false);
     expect(backing.values.get(CUSTOM_PROVIDER_ENTRIES_KEY)).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// gemini-api native connection id (TASK_2026_2443_4054, G-ID)
+// ---------------------------------------------------------------------------
+
+const SENTINEL = 'sentinel-gemini-key-not-real';
+
+describe('gemini-api in custom-provider storage', () => {
+  it('rejects a custom entry with the reserved id and writes nothing', async () => {
+    const { store, backing } = makeStore();
+
+    const attempt = store.add(validInput({ id: 'gemini-api', name: SENTINEL }));
+
+    await expect(attempt).rejects.toThrow(/reserved by a built-in/);
+    await expect(attempt).rejects.not.toThrow(SENTINEL);
+    expect(backing.values.has(CUSTOM_PROVIDER_ENTRIES_KEY)).toBe(false);
+  });
+
+  it('drops a hand-edited entry that shadows the id', () => {
+    const { store } = makeStore([
+      validInput({ id: 'gemini-api' }),
+      validInput(),
+    ]);
+
+    const result = store.load();
+
+    expect(result.dropped.map((entry) => entry.id)).toEqual(['gemini-api']);
+    expect(getCustomProviderEntries().map((e) => e.id)).toEqual(['my-gateway']);
+  });
+
+  it('keeps the previous entries when the write fails', async () => {
+    const { store, backing } = makeStore();
+    await store.add(validInput());
+    backing.writeGlobal = async () => {
+      throw new Error('disk full');
+    };
+
+    await expect(store.add(validInput({ id: 'second' }))).rejects.toThrow(
+      'disk full',
+    );
+
+    expect(store.list().map((e) => e.id)).toEqual(['my-gateway']);
+    expect(getCustomProviderEntries().map((e) => e.id)).toEqual(['my-gateway']);
+  });
+});
+
+describe('gemini-api in scoped settings', () => {
+  const source = {
+    getActivePath: () => path.resolve('gemini-api-workspace'),
+    onDidChange: () => ({ dispose: () => undefined }),
+  };
+
+  it.each(['global', 'app', 'workspace'] as const)(
+    'round-trips the provider id at %s scope',
+    async (target) => {
+      const backing = createFakeStore();
+      const resolver = new WorkspaceScopeResolver(
+        backing,
+        source,
+        'app.electron',
+      );
+      const { key } = ANTHROPIC_PROVIDER_ID_DEF;
+
+      await resolver.write(key, 'gemini-api', target, true);
+
+      const read = resolver.read<string>(key, true);
+      expect(ANTHROPIC_PROVIDER_ID_DEF.schema.parse(read)).toBe('gemini-api');
+    },
+  );
+
+  it.each(['global', 'app', 'workspace'] as const)(
+    'keeps the previous provider id when a %s write fails',
+    async (target) => {
+      const backing = createFakeStore();
+      const resolver = new WorkspaceScopeResolver(
+        backing,
+        source,
+        'app.electron',
+      );
+      const { key } = ANTHROPIC_PROVIDER_ID_DEF;
+      await resolver.write(key, 'antigravity-cli', target, true);
+      backing.writeGlobal = async () => {
+        throw new Error('disk full');
+      };
+
+      await expect(
+        resolver.write(key, 'gemini-api', target, true),
+      ).rejects.toThrow('disk full');
+
+      expect(resolver.read<string>(key, true)).toBe('antigravity-cli');
+    },
+  );
+
+  it('file-routes the model and effort keys of the connection', () => {
+    const authKey = 'thirdParty.gemini-api';
+
+    expect(KNOWN_PROVIDER_AUTH_KEYS).toContain(authKey);
+    expect(isFileBasedSettingKey(providerSelectedModelDef(authKey).key)).toBe(
+      true,
+    );
+    expect(isFileBasedSettingKey(providerReasoningEffortDef(authKey).key)).toBe(
+      true,
+    );
   });
 });

@@ -28,9 +28,15 @@ import type {
   LlmGetProviderStatusEntry,
   LlmGetProviderStatusResponse,
   LlmProviderAuthMode,
+  RuntimeHostCapabilities,
 } from '@ptah-extension/shared';
 import {
+  isNativeApiKeySlot,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
+  nativeApiKeySlotFor,
+  nativeApiProviderIdForSlot,
+  normalizeAuthMethod,
   providerSessionNativeRuntimeRequiredMessage,
   validateProviderBaseUrl,
 } from '@ptah-extension/shared';
@@ -39,15 +45,24 @@ import type { RpcMethodName } from '@ptah-extension/shared';
 import {
   getProviderBaseUrl as getRegistryProviderBaseUrl,
   getAllAnthropicProviders,
+  SDK_TOKENS,
   ANTHROPIC_DIRECT_PROVIDER_ID,
   type AnthropicProvider,
 } from '@ptah-extension/agent-sdk';
 import {
-  ActiveProviderResolver,
   AUTH_PROVIDERS_TOKENS,
+  NativeApiKeyAccess,
 } from '@ptah-extension/auth-providers';
+import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import { resolveRemovedAmbientVar } from './auth/ambient-credential-removal';
+import type { ProviderSessionAuthStatusProbe } from '../chat/provider-session-host/provider-session-auth-status';
+import { CHAT_TOKENS } from '../chat/tokens';
+
+/** Fixed refusals for a native API connection; neither carries the key. */
+const NATIVE_KEY_WRITE_REFUSED =
+  'This API key cannot be set here. Save it from the provider settings.';
+const NATIVE_KEY_REMOVE_FAILED = 'The API key could not be removed.';
 
 /** Secret storage key prefix for provider API keys */
 const API_KEY_PREFIX = 'ptah.apiKey';
@@ -124,16 +139,17 @@ function validateApiKeyFormat(
  * entries, via `getAllAnthropicProviders()`) plus the virtual
  * `anthropic` direct provider so callers see every available provider, not
  * just the legacy `['anthropic', 'openrouter']` pair. Each entry surfaces:
- *   - authType: derived from registry (`apiKey` is the default when undefined)
- *               — except `anthropic`, which is `'cli'` when the user picked
- *               authMethod=claudeCli/claude-cli, otherwise `'apiKey'`.
+ *   - authType: native login entries use cli. Direct Anthropic always uses apiKey.
  *   - hasApiKey: secretStorage presence — apiKey providers, plus key-optional
  *               ones (Ollama Cloud) where a stored key means direct access,
  *   - baseUrl: registry default OR per-provider override at
  *              `provider.<id>.baseUrl` in ~/.ptah/settings.json
  *   - baseUrlOverridden: true iff the override is set
  */
-function buildStatusProviderList(): Array<{
+function buildStatusProviderList(
+  includeGeminiApi: boolean,
+  includeCodexApi: boolean,
+): Array<{
   id: string;
   displayName: string;
   authTypeDefault: LlmProviderAuthMode;
@@ -168,13 +184,18 @@ function buildStatusProviderList(): Array<{
   ];
   const registry: readonly AnthropicProvider[] = getAllAnthropicProviders();
   for (const p of registry) {
-    // A provider session (Antigravity) has no key, base URL or proxy and
-    // never serves Ptah's internal model calls.
-    if (isProviderSessionProviderId(p.id)) continue;
+    // Native API status requires both key access and the matching runtime.
+    if (isNativeApiProviderId(p.id)) {
+      if (p.id === 'codex-api' ? !includeCodexApi : !includeGeminiApi) continue;
+    } else if (isProviderSessionProviderId(p.id)) {
+      continue;
+    }
     entries.push({
       id: p.id,
       displayName: p.name,
-      authTypeDefault: (p.authType ?? 'apiKey') as LlmProviderAuthMode,
+      authTypeDefault: p.nativeAuth
+        ? 'cli'
+        : ((p.authType ?? 'apiKey') as LlmProviderAuthMode),
       requiresProxy: p.requiresProxy === true,
       isLocal: p.isLocal === true,
       defaultBaseUrl: p.baseUrl,
@@ -236,8 +257,8 @@ export class LlmRpcHandlers {
     },
     @inject(TOKENS.AUTH_SECRETS_SERVICE)
     private readonly authSecrets: IAuthSecretsService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
-    private readonly activeProviderResolver: ActiveProviderResolver,
+    @inject(ConnectionCheckRecorder)
+    private readonly connectionChecks: ConnectionCheckRecorder,
     /**
      * Ambient-capture invalidation (#1715). Optional on purpose: this is a
      * shared handler library, and a host that has not bound the port must
@@ -249,6 +270,13 @@ export class LlmRpcHandlers {
       isOptional: true,
     })
     private readonly ambientCredentials?: AmbientCredentialInvalidatorPort,
+    @inject(NativeApiKeyAccess, { isOptional: true })
+    private readonly nativeApiKeys?: NativeApiKeyAccess,
+    /** Null unless the host admits provider-session profiles. */
+    @inject(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, { isOptional: true })
+    private readonly providerSessionAuth?: ProviderSessionAuthStatusProbe | null,
+    @inject(SDK_TOKENS.RUNTIME_HOST_CAPABILITIES, { isOptional: true })
+    private readonly hostCapabilities?: RuntimeHostCapabilities,
   ) {}
 
   /**
@@ -319,11 +347,11 @@ export class LlmRpcHandlers {
           const configManager = this.getConfigManager();
           const defaultProvider =
             configManager.get<string>('llm.defaultProvider') ?? 'anthropic';
-          const isClaudeCli =
-            this.activeProviderResolver.resolveActiveAuth().authMethod ===
-            'claudeCli';
 
-          const catalogue = buildStatusProviderList();
+          const catalogue = buildStatusProviderList(
+            !!this.nativeApiKeys && !!this.providerSessionAuth,
+            !!this.nativeApiKeys && this.hostCapabilities?.nativeCodex === true,
+          );
 
           const providers: LlmGetProviderStatusEntry[] = await Promise.all(
             catalogue.map(async (entry) => {
@@ -337,12 +365,12 @@ export class LlmRpcHandlers {
 
               const baseUrlOverridden = override !== null;
               const baseUrl = override ?? entry.defaultBaseUrl;
-              let authType: LlmProviderAuthMode = entry.authTypeDefault;
-              if (entry.id === ANTHROPIC_DIRECT_PROVIDER_ID && isClaudeCli) {
-                authType = 'cli';
-              }
+              const authType = entry.authTypeDefault;
               let hasApiKey = false;
-              if (
+              if (isNativeApiProviderId(entry.id)) {
+                const native = await this.nativeApiKeys?.status(entry.id);
+                hasApiKey = native?.status === 'saved';
+              } else if (
                 authType === 'apiKey' ||
                 entry.supportsOptionalApiKey ||
                 entry.apiKeyFallback
@@ -416,6 +444,14 @@ export class LlmRpcHandlers {
             error: 'provider and apiKey are required',
           };
         }
+        // Native keys are written only by `auth:setApiKey`, which advances
+        // the key revision. The slot name is refused too.
+        if (
+          isNativeApiProviderId(params.provider) ||
+          isNativeApiKeySlot(params.provider)
+        ) {
+          return { success: false, error: NATIVE_KEY_WRITE_REFUSED };
+        }
         const refusal = providerSessionRefusal(params.provider);
         if (refusal) return refusal;
 
@@ -480,14 +516,18 @@ export class LlmRpcHandlers {
     key: string,
   ): Promise<void> {
     const configManager = this.getConfigManager();
-    if (provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
+    const direct = provider === ANTHROPIC_DIRECT_PROVIDER_ID;
+    const method = direct ? 'apiKey' : 'thirdParty';
+    const previousMethod = normalizeAuthMethod(configManager.get<string>('authMethod'));
+    if (direct) {
       await this.authSecrets.setCredential('apiKey', key);
-      await configManager.set('authMethod', 'apiKey');
-      return;
+    } else {
+      await this.authSecrets.setProviderKey(provider, key);
     }
-    await this.authSecrets.setProviderKey(provider, key);
-    await configManager.set('authMethod', 'thirdParty');
-    await configManager.set('anthropicProviderId', provider);
+    this.connectionChecks.clear(provider);
+    await configManager.set('authMethod', method);
+    if (previousMethod !== method) this.connectionChecks.clearClaudeConnections();
+    if (!direct) await configManager.set('anthropicProviderId', provider);
   }
 
   /**
@@ -514,11 +554,22 @@ export class LlmRpcHandlers {
         // the key there, the only value this delete could still remove is one
         // the user exported in their own shell — and the lanes read the stored
         // credential, so removing it from storage is what takes effect.
-        if (params.provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
+        const nativeSlot = isNativeApiKeySlot(params.provider)
+          ? params.provider
+          : nativeApiKeySlotFor(params.provider);
+        if (nativeSlot) {
+          // The delete goes through the key access so the revision advances.
+          if (!(await this.nativeApiKeys?.delete(nativeSlot))) {
+            return { success: false, error: NATIVE_KEY_REMOVE_FAILED };
+          }
+          const connectionId = nativeApiProviderIdForSlot(nativeSlot);
+          if (connectionId) this.connectionChecks.clear(connectionId);
+        } else if (params.provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
           await this.authSecrets.deleteCredential('apiKey');
         } else {
           await this.authSecrets.deleteProviderKey(params.provider);
         }
+        this.connectionChecks.clear(params.provider);
 
         // Deleting the stored credential above is not enough: AuthManager
         // holds a captured copy of the ambient credentials that survives the

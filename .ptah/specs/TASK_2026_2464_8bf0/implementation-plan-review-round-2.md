@@ -1,0 +1,33 @@
+APPROVED
+
+# Gate 2 · TASK_2026_2464_8bf0 · Round 2
+
+The nine requested fixes are closed. Both assumptions are safe to carry into decomposition on the terms below. No Serious or Moderate defect remains in scope. No escalation is required.
+
+I reviewed the frozen 1,731-line `implementation-plan.md` against the cited source. Ptah's log showed `dbdb59041b`, but its tracked diff against `45c09c4a64` was empty. The source ranges contain the #1798 changes. Plan and source references below use the revision memo's abbreviations. This was a plan review. No build or tests ran.
+
+| Item | Status | Plan lines | Evidence and decision |
+| --- | --- | --- | --- |
+| 1 · A1 and visible absence | closed | 865–962, 979–1042, 1240–1252 | I agree with the branch correction. Only the Codex unsupported-host branch passes a credential dash (STATE:805). The fourth and fifth arguments are credential and last check (678–684). Home missing uses `stored` then a time dash (852–862). The time dashes at 815, 829 and 946 cannot select `hidden`. A1 also covers the bare activating key, all `stored` forms, paid, external, rejected and both inactivity forms (751–759, 806–835, 871–958). Only the needs-key look sets the absence flag. The main-agent prefix preserves it and the external spread clears it (469–476, 689–691, 926–937). B1 suppresses the absence row only while that look is visible. B2 accounts for failed and deferred checks (OVERVIEW:93–111, 196–215, 322–332). |
+| 2 · Inactivity and M-04 | closed | 991–1002, 1044–1059, 1145–1150, 1241–1254, 1688 | STATE:949–958 selects `INACTIVE_KEY` for saved signed-out, other-account and key-inactive. All three omit D1 via `inactive`. Missing signed-out uses `none`, and activation failure stays saved with `inactive: false` (898–907, 940–947). When route status is `check-failed`, OVERVIEW:322–332 suppresses the native line while 196–200 still reads native state. D2 then owns “Saved key unreadable” alone. D1 remains empty on Overview and Credentials. The block owns Credentials and D1 owns Models & Tiers. AC4 checks all three tabs. |
+| 5 · Assertion migration | closed | 1228–1255, 1515–1530, 1594–1674 | I agree with **27**. The 20 STATE.spec lines exactly match 1602, including 941, 970, 982 and 995. Fixtures 899 and 912 inherit 719. The driver loop at 948–960 retains the expected facts. DRAWER.spec:102, 148 and 298–299 add three sites, OVERVIEW.spec:735 and CARD.spec:1006 add one each, PAGE.spec:640 and 2008 add two. Each spec has one migration writer, with earlier edits serialized. T-02 retains all fixtures and distinctions. T-04 replaces 148 with a literal hint assertion, checks omission at 102 and preserves both unreadable assertions and the negative list at 303. No deletion or DOM-to-object comparison is planned. |
+| 7 · Stage T | closed | 1173–1205, 1443–1458, 1467–1488, 1497–1506 | Structural checks finish first. The producer initially checks only its own spec and files. CARD:648 and OVERVIEW:199 migrate before the joint three-spec and two-project type gate. Drawer and page assertions wait for their writers. CS-7b-CARD is explicitly upstream of CS-7b-PAGE at 1203, 1456 and 1505. |
+| Moderate A · Consent | closed | 1689 | CKEY.spec:68–89 mounts only the block. DRAWER.spec now owns combined D1 + D3 with the real block. Both negatives target current-account claims in CKEY:34–54 and allow the future billing warning at 71–80. |
+| Moderate B · Add and Save | closed | 1094–1098, 1144, 1689 | The card owns the planned “Add key” action (CARD:706–708, STATE:573). The missing-key drawer opens the field with “Save key” (CKEY:97–98, 162–163 and GKEY:81–82, 135). |
+| N-1 · Missing home | closed | 142, 901, 920–947, 989–1002, 1053–1055, 1116–1126, 1156–1171, 1212, 1246–1249, 1645–1647, 1689, 1726 | Both detection paths reach STATE:852–862. Without a key, M-03 uses `needs-key`, no subtitle and no D2 under that status. With a key, M-01 uses `not-checked`, the saved hint without payer, the saved subtitle and inactive block text. Usage and driver behavior survive. STATE.spec:895–960 covers the three fixtures. The drawer pairs and store-only save case agree with CONFIRM:73–77, 94–97. |
+| N-2 · Completed terminology | closed | 19–22, 142, 839–861, 1179–1184, 1218–1219, 1237–1239, 1666, 1727 | LABELS:50, DRAWER:312 and 330, and CREDS:310 already say “No key saved”. CS-7a excludes all four replacements. Drawer changes concern omission only. The four requested parity-inventory.md rows 282, 365, 367 and 385 agree. Historical text and negative lists make no claim of a current mismatch. |
+| N-3 · Cancel and retry | closed | 756–771, 1100–1115, 1144, 1413–1420, 1689, 1728 | Neither closed-drawer run has Cancel. If opened, run 1 has no replacement field and run 2 has an empty hidden draft. Replacement, trimmed text or visibility enables rendering (CKEY:103–105, 161–167). The busy retry remains focusable with both ARIA attributes and blocked clicks (CKEY:68–70, button-host.ts:47–60, 66–74). |
+| AS-7 | closed | 141, 155, 911–918, 939–946 | Safe as verified contract E-47. Gemini's four statuses and early returns leave only saved for the default credential branch (STATE:363–364, 584–588, 655–664). The Codex hidden branch is explicit. |
+| AS-8 | closed | 156, 1022–1042, 1185–1189, 1250–1252 | Safe as a **residual assumption**. CS-7a-2 must inspect the whole Overview template and drawer slot before editing for any other absence statement. The effective-status decision has dedicated base, failed and deferred cases (DRAWER:103–111, OVERVIEW:49, 93–111, 322–332). |
+
+## Items still open
+
+None of the requested remedies needs another revision. AS-8 retains its assigned implementation check.
+
+## New defects by severity
+
+- **Serious and Moderate** — none.
+- **Minor** — `implementation-plan.md:1107–1110` omits the enabled “Save key” stop from the conditional DOM order. Once the draft contains non-whitespace text and checking is idle, it follows visibility and precedes “Save without activating” or Cancel (CKEY:89–105). Neither requested fixture starts in that state.
+- **Minor coverage gap** — `implementation-plan.md:890–900, 991, 1056` assumes a visible native line always names an unreadable key. STATE:806–823 checks busy first. If a busy home and unreadable slot coexist, the line says “Switching home…” and `stored` carries unreadable (751–759). The reviewed ranges do not establish that this combination occurs on the host. Pin that invariant or show the cause in D2 for that combination. The displaced-line case requested in finding 2 has exactly one owner.
+
+WROTE: /home/<user>/projects/PtahCode/.claude-worktrees/feat-providers-grouped-vendor-cards-ed33ce282bdb/.ptah/specs/TASK_2026_2464_8bf0/implementation-plan-review-round-2.md APPROVED

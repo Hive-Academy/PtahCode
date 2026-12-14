@@ -133,6 +133,13 @@ export class CommandCenterRecordsService {
       .sort((a, b) => a.startedAt - b.startedAt);
   }
 
+  /** Read roots across all validated run manifests in this workspace. */
+  readRunManifestRootIds(workspacePath: string): readonly string[] {
+    return Object.values(this.read(workspacePath).runs).map(
+      (manifest) => manifest.rootSdkId,
+    );
+  }
+
   writeRunManifest(
     workspacePath: string,
     value: CommandCenterRunManifest,

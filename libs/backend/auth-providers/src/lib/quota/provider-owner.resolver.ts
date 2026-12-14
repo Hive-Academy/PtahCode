@@ -22,7 +22,15 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inject, injectable } from 'tsyringe';
-import { OLLAMA_CLOUD_DIRECT_BASE_URL } from '@ptah-extension/shared';
+import {
+  CONNECTION_DISPLAY_NAMES,
+  isClaudeConnectionProviderId,
+  isNativeApiKeySlot,
+  isNativeApiProviderId,
+  nativeApiKeySlotFor,
+  OLLAMA_CLOUD_DIRECT_BASE_URL,
+  toCatalogueProviderId,
+} from '@ptah-extension/shared';
 import {
   Logger,
   TOKENS,
@@ -91,6 +99,7 @@ const PLACEHOLDER_CREDENTIALS: ReadonlySet<string> = new Set([
 const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   [CLAUDE_PROVIDER_ID]: 'Claude',
   [CODEX_PROVIDER_ID]: 'Codex',
+  'codex-api': CONNECTION_DISPLAY_NAMES['codex-api'],
   'ollama-cloud': 'Ollama Cloud',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode',
@@ -98,6 +107,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   antigravity: 'Antigravity',
   grok: 'Grok',
   kimi: 'Kimi Code',
+  'gemini-api': 'Gemini',
 };
 
 const KIND_LABEL_SUFFIX: Readonly<Record<QuotaOwnerIdentityKind, string>> = {
@@ -223,7 +233,8 @@ export function unknownOwnerKey(
 /**
  * Lowercase slug accepted by `parseQuotaOwnerRef`
  * (`/^[a-z0-9][a-z0-9._-]{0,63}$/`). Anything outside it becomes `-`; an id
- * with nothing usable left becomes `unknown`.
+ * with nothing usable left becomes `unknown`. A native API connection keeps
+ * its own id: it shares a catalogue, never an owner, with its CLI sibling.
  */
 export function normaliseOwnerProviderId(providerId: string): string {
   const slug = providerId
@@ -232,7 +243,8 @@ export function normaliseOwnerProviderId(providerId: string): string {
     .replace(/[^a-z0-9._-]/g, '-')
     .replace(/^[^a-z0-9]+/, '')
     .slice(0, MAX_PROVIDER_ID_LENGTH);
-  return slug.length > 0 ? slug : UNROUTED_PROVIDER_ID;
+  if (slug.length === 0) return UNROUTED_PROVIDER_ID;
+  return isNativeApiProviderId(slug) ? slug : toCatalogueProviderId(slug);
 }
 
 /**
@@ -308,6 +320,19 @@ export function ptahCliKeySlot(ptahCliId: string): string {
   return `${PTAH_CLI_KEY_PREFIX}.${ptahCliId}`;
 }
 
+/**
+ * The secret slot that holds a provider's own key, or `null` when the provider
+ * owns none. A native API connection reads its mapped slot. That slot's name
+ * and the Antigravity CLI connection never read a saved API key (D-12).
+ */
+function providerKeySlot(providerId: string): string | null {
+  const nativeSlot = nativeApiKeySlotFor(providerId);
+  if (nativeSlot) return nativeSlot;
+  return isNativeApiKeySlot(providerId) || providerId === 'antigravity-cli'
+    ? null
+    : providerId;
+}
+
 /** A stored key that identifies someone, or `null` for absent / placeholder. */
 function realCredential(raw: string | undefined): string | null {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
@@ -354,9 +379,17 @@ export class ProviderOwnerResolver {
    * The owner of the key stored for a provider. A main session routed through
    * a proxy carries only a placeholder, so its owner is this stored key — the
    * same one the proxy sends upstream.
+   *
+   * This is the key stored now. Spend of a `gemini-api` run uses
+   * {@link ownerForCredential} with the key bound at launch instead.
    */
   async ownerForProviderKey(providerId: string): Promise<QuotaOwnerRef> {
-    const credential = await this.readSecret(providerId, providerId);
+    if (providerId === 'codex-api') return this.ownerForCodexApiHome();
+    if (providerId === CODEX_PROVIDER_ID) return this.ownerForCodexHome();
+    const slot = providerKeySlot(providerId);
+    const credential = slot
+      ? await this.readSecret(slot, providerId)
+      : null;
     const owner = quotaOwnerRefFromKey(
       credential
         ? credentialOwnerKey(providerId, credential)
@@ -379,6 +412,8 @@ export class ProviderOwnerResolver {
    * correct for the key it actually billed with.
    */
   ownerForCredential(providerId: string, rawCredential: string): QuotaOwnerRef {
+    if (providerId === 'codex-api') return this.ownerForCodexApiHome();
+    if (providerId === CODEX_PROVIDER_ID) return this.ownerForCodexHome();
     const credential = realCredential(rawCredential);
     return quotaOwnerRefFromKey(
       credential
@@ -456,28 +491,43 @@ export class ProviderOwnerResolver {
    */
   ownerForCodexHome(home?: string): QuotaOwnerRef {
     const key = this.codexAccountUsage.currentOwnerKey(home);
-    let ownerHome = home ?? this.codexHome.path;
-    if (!key && home !== undefined) {
+    if (key) return quotaOwnerRefFromKey(key);
+    const owner = quotaOwnerRefFromKey(
+      unknownOwnerKey(CODEX_PROVIDER_ID, this.codexOwnerHome(home)),
+    );
+    return this.mark(
+      { ...owner, label: 'Codex identity unavailable' },
+      { unknownReason: 'codex-not-read' },
+    );
+  }
+
+  /** Snapshot identity only. Saved and externally confirmed keys share the home. */
+  ownerForCodexApiHome(home?: string): QuotaOwnerRef {
+    return {
+      ...quotaOwnerRefFromKey(unknownOwnerKey('codex-api', this.codexOwnerHome(home))),
+      label: CONNECTION_DISPLAY_NAMES['codex-api'],
+    };
+  }
+
+  /** Keep all API spend at the original home address across key replacements. */
+  codexApiSpendOwnerKey(home?: string): string {
+    return unknownOwnerKey(CODEX_PROVIDER_ID, this.codexOwnerHome(home));
+  }
+
+  private codexOwnerHome(home?: string): string {
+    if (home !== undefined) {
       try {
         if (
           normalizeCodexHomeKey(home, process.platform) ===
           normalizeCodexHomeKey(this.codexHome.path, process.platform)
         ) {
-          ownerHome = this.codexHome.path;
+          return this.codexHome.path;
         }
       } catch {
         // Invalid homes remain isolated unknown owners, without failing discovery.
       }
     }
-    const owner = quotaOwnerRefFromKey(
-      key ?? unknownOwnerKey(CODEX_PROVIDER_ID, ownerHome),
-    );
-    return key
-      ? owner
-      : this.mark(
-          { ...owner, label: 'Codex identity unavailable' },
-          { unknownReason: 'codex-not-read' },
-        );
+    return home ?? this.codexHome.path;
   }
 
   /**
@@ -597,9 +647,21 @@ export class ProviderOwnerResolver {
               ? 'unrouted-daemon'
               : 'unresolved-route',
           nativeClaudeRoute:
-            route?.providerId === CLAUDE_PROVIDER_ID &&
-            route.routeKind === 'unknown',
+            route?.routeKind === 'unknown' &&
+            isClaudeConnectionProviderId(route.providerId ?? ''),
         },
+      );
+    }
+    if (route.providerId === 'codex-api') return this.ownerForCodexApiHome();
+    // The route records no launch key. Reading the current slot would move
+    // spend when the key is replaced, so the run stays unattributed.
+    if (isNativeApiProviderId(route.providerId)) {
+      const owner = quotaOwnerRefFromKey(
+        unknownOwnerKey(route.providerId, sessionMaterial),
+      );
+      return this.mark(
+        { ...owner, label: `${owner.label} (launch key not bound)` },
+        { unknownReason: 'unresolved-route' },
       );
     }
     switch (route.routeKind) {
@@ -650,7 +712,7 @@ export class ProviderOwnerResolver {
     providerId: string,
   ): Promise<string | undefined | null> {
     try {
-      if (slot === CLAUDE_PROVIDER_ID) {
+      if (isClaudeConnectionProviderId(slot)) {
         const stored = await this.authSecrets.getCredential('apiKey');
         // The startup seed, not live `process.env` (scrubbed at startup, D-1).
         return stored?.trim()

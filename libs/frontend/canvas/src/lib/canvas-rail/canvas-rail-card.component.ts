@@ -6,12 +6,15 @@ import {
   EnvironmentInjector,
   Injector,
   afterNextRender,
+  afterRenderEffect,
   computed,
+  effect,
   forwardRef,
   inject,
   input,
   output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
@@ -21,6 +24,7 @@ import {
   SendToMessagingComponent,
   SESSION_CARD_ACTIONS,
   SESSION_FORCED_CARD,
+  SessionOrganizationCache,
   TabManagerService,
   SessionOrganizerService,
   SessionRowActionsService,
@@ -28,20 +32,23 @@ import {
   WorkflowBadgeComponent,
   type SessionCardActions,
 } from '@ptah-extension/chat';
+import { validCommandCenterOrigin } from '@ptah-extension/chat-state';
 import {
   COMPACT_RAIL_CARD_HEIGHT,
   compactRailStateLabel,
   type CompactRailDensity,
+  type CompactRailRelation,
   type CompactRailState,
 } from '@ptah-extension/chat-ui';
-import { NativePopoverComponent, PtahInputDirective, PtahButtonDirective } from '@ptah-extension/ui';
+import { NativePopoverComponent, PtahInputDirective, PtahButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
 import { LoggingService, type AttentionItem } from '@ptah-extension/core';
 import { AttentionPermissionActionsComponent } from '@ptah-extension/notification-center';
 import { CircleAlert, LucideAngularModule } from 'lucide-angular';
 import { CanvasStore } from '../canvas.store';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import { isIgnoredCardClick } from '../canvas-card-click';
-import { focusMenuItem, handleMenuKeydown, railMoveKey } from './canvas-rail-keyboard';
+import { focusMenuItem, handleMenuKeydown } from './canvas-rail-keyboard';
+import { CanvasRailRenameSessions, type RailRenameEntry } from './canvas-rail-rename-sessions';
 import { isPrimaryAttentionAction } from './rail-attention-action';
 
 /** B6: the board has fewer than two sessions, so there is nothing to split with. */
@@ -52,13 +59,13 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
   'This session is already in the focused pane';
 
 @Component({
-  // A native li keeps the rail's role=list semantics without a wrapper node.
   // eslint-disable-next-line @angular-eslint/component-selector
-  selector: 'li[ptah-canvas-rail-card]',
+  selector: '[ptah-canvas-rail-card]',
   standalone: true,
   imports: [
     PtahButtonDirective,
     PtahInputDirective,
+    PtahBadgeDirective,
     CompactSessionCardComponent,
     NgTemplateOutlet,
     NativePopoverComponent,
@@ -77,19 +84,17 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
   ],
   host: {
     'data-rail-card': '',
+    'data-rail-row': '',
+    '[attr.data-workflow-extra]': 'tab()?.workflow && !collapsed() ? 20 : 0',
     '[attr.data-tab-id]': 'tabId()',
     '[attr.data-attention-count]': 'attentionItems().length',
     '[attr.data-attention-extra]': 'attentionExtra()',
     '[attr.data-state]': 'state()',
     '[style.height.px]':
       'collapsed() ? 56 : cardHeight() + (tab()?.workflow ? 20 : 0) + attentionExtra()',
-    // The host click is a pointer shortcut; its keyboard equivalent is the
-    // card's select button (or the collapsed button), so the li stays a listitem.
-    role: 'listitem',
     class: 'flex relative cursor-pointer',
     '[class.flex-col]': '!collapsed() && (!!tab()?.workflow || !!attentionItems().length)',
     '(click)': 'onClick($event)',
-    '(keydown)': 'onKeydown($event)',
   },
   styles: [
     `
@@ -121,7 +126,7 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
         outline: 2px solid var(--ring, oklch(var(--bc)));
         outline-offset: 2px;
       }
-      /* The collapsed li fills the 56 px rail, so its rings sit inside. */
+      /* The collapsed card fills the 56 px rail, so its rings sit inside. */
       .rail-collapsed:focus-visible,
       .rail-actions-trigger:focus-visible {
         outline: 2px solid var(--ring, oklch(var(--bc)));
@@ -131,7 +136,7 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
       .rail-collapsed:hover {
         border-color: var(--rail-state-ink);
       }
-      .rail-collapsed[aria-current='true'] {
+      .rail-collapsed.rail-current {
         background-color: var(--rail-active-fill);
       }
       .rail-attention-frame {
@@ -151,6 +156,11 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
         box-shadow: none;
         background: transparent;
       }
+      /* The overlay shares the compact card's fixed title row. Leave room
+         for it before the title, following the state dot and its gap. */
+      :host(:has(.rail-origin-overlay)) ::ng-deep .rc-title > .rc-ellipsis {
+        margin-inline-start: 28px;
+      }
     `,
   ],
   template: `
@@ -162,6 +172,10 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
           [tab]="current"
           variant="rail"
           [density]="density()"
+          [railRelation]="relation()"
+          [railNameId]="nameId()"
+          [railTintParentId]="tintParentId()"
+          [railRowFocused]="rowFocused()"
           [focused]="false"
           [tabStop]="false"
           (railState)="onRailState($event)"
@@ -169,12 +183,13 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
         <button
           type="button"
           class="rail-collapsed flex h-14 w-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-base-content/10 text-xs"
+          [class.flex-col]="isCommandCenter()"
           [attr.aria-label]="
-            current.title + ', ' + (attentionItems().length ? 'Needs input, ' + attentionItems().length : compactRailStateLabel(state())) + (focused() ? ', in focus' : '')
+            current.title + (isCommandCenter() ? ', Command Center' : '') + ', ' + (attentionItems().length ? 'Needs input, ' + attentionItems().length : compactRailStateLabel(state())) + (focused() ? ', in focus' : '')
           "
-          [attr.aria-current]="focused() ? 'true' : null"
-          [attr.title]="current.title + ', ' + compactRailStateLabel(state())"
-          [tabIndex]="tabStop() ? 0 : -1"
+          [class.rail-current]="focused()"
+          [attr.title]="current.title + (isCommandCenter() ? ', Command Center' : '') + ', ' + compactRailStateLabel(state())"
+          [tabIndex]="-1"
           (click)="openSession()"
         >
           <span
@@ -182,14 +197,34 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
             [style.background]="attentionItems().length ? 'var(--state-ink-need)' : 'var(--rail-state-ink)'"
             aria-hidden="true"
           ></span>
+          @if (isCommandCenter()) {
+            <span ptahBadge size="xs" aria-hidden="true" data-testid="rail-command-center-badge">CC</span>
+          }
           <span class="sr-only">{{ current.title }}</span>
         </button>
       } @else {
         @if (current.workflow) {
-          <ptah-workflow-badge
-            class="ml-4 shrink-0 self-start"
-            [workflow]="current.workflow"
-          />
+          @if (isCommandCenter()) {
+            <div class="ml-4 flex min-w-0 shrink-0 items-center gap-1 self-stretch">
+              <ptah-workflow-badge class="min-w-0 truncate" [workflow]="current.workflow" />
+              <span ptahBadge size="xs" title="Command Center" aria-hidden="true" data-testid="rail-command-center-badge">CC</span>
+            </div>
+          } @else {
+            <ptah-workflow-badge
+              class="ml-4 shrink-0 self-start"
+              [workflow]="current.workflow"
+            />
+          }
+        } @else if (isCommandCenter()) {
+          <span
+            ptahBadge
+            size="xs"
+            class="rail-origin-overlay absolute start-7 z-10 w-[24px] justify-center"
+            title="Command Center"
+            aria-hidden="true"
+            [style.top.px]="density() === 'comfortable' ? 10 : 9"
+            data-testid="rail-command-center-badge"
+          >CC</span>
         }
         @if (attentionItems().length) {
           <div class="rail-attention-frame relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-base-content/10" data-testid="rail-attention-frame">
@@ -200,23 +235,23 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
               @if (attentionItems()[0].kind === 'permission') {
                 <!-- One instance per request, so an open menu or a typed reason never carries over to the next request. -->
                 @for (item of attentionItems().slice(0, 1); track item.key + ':' + item.generation) {
-                  <ptah-attention-permission-actions class="mt-1 block" [item]="item" [compact]="true"
+                  <ptah-attention-permission-actions class="mt-1 block" [item]="item" [compact]="true" [tabbable]="tabStop()"
                     [busy]="submittingKeys().has(item.key) || blockedKeys().has(item.key)"
                     (selected)="attentionAction.emit({item, actionId: $event.actionId, reason: $event.reason})" />
                 }
-                @if (attentionItems().length > 1) { <button ptahButton variant="ghost" size="xs" type="button" class="min-h-11" (click)="otherRequests.emit()">+{{ attentionItems().length - 1 }} more</button> }
+                @if (attentionItems().length > 1) { <button ptahButton variant="ghost" size="xs" type="button" class="min-h-11" [tabIndex]="tabStop() ? 0 : -1" (click)="otherRequests.emit()">+{{ attentionItems().length - 1 }} more</button> }
               } @else {
               <div class="mt-1 flex flex-wrap gap-1">
                 @for (action of attentionItems()[0].actions; track action.id) {
                   @if (action.id === 'answer' || action.id === 'allow' || action.id === 'deny' || action.id === 'open') {
-                    <button ptahButton type="button" size="sm" class="min-h-11" [variant]="isPrimaryAttentionAction(attentionItems()[0], action) ? 'primary' : 'ghost'" [disabled]="!!action.disabledReason || submittingKeys().has(attentionItems()[0].key) || blockedKeys().has(attentionItems()[0].key)"
+                    <button ptahButton type="button" size="sm" class="min-h-11" [tabIndex]="tabStop() ? 0 : -1" [variant]="isPrimaryAttentionAction(attentionItems()[0], action) ? 'primary' : 'ghost'" [disabled]="!!action.disabledReason || submittingKeys().has(attentionItems()[0].key) || blockedKeys().has(attentionItems()[0].key)"
                       [attr.title]="action.disabledReason ?? null"
                       [attr.aria-describedby]="action.disabledReason ? 'rail-card-attention-reason-' + tabId() : null"
                       [attr.aria-label]="action.label + ' for ' + (attentionItems()[0].sessionTitle ?? current.title) + ' in ' + (attentionItems()[0].workspaceName || 'Workspace unavailable')"
                       (click)="attentionAction.emit({item: attentionItems()[0], actionId: action.id})">{{ action.label }}</button>
                   }
                 }
-                @if (attentionItems().length > 1) { <button ptahButton variant="ghost" size="xs" type="button" class="min-h-11" (click)="otherRequests.emit()">+{{ attentionItems().length - 1 }} more</button> }
+                @if (attentionItems().length > 1) { <button ptahButton variant="ghost" size="xs" type="button" class="min-h-11" [tabIndex]="tabStop() ? 0 : -1" (click)="otherRequests.emit()">+{{ attentionItems().length - 1 }} more</button> }
               </div>
               }
               @if (firstDisabledReason(); as reason) { <span class="sr-only" [id]="'rail-card-attention-reason-' + tabId()">{{ reason }}</span> }
@@ -226,11 +261,18 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
           <ng-container [ngTemplateOutlet]="expandedCard" />
         }
         <ng-template #expandedCard>
+        @if (isCommandCenter()) {
+          <span #originName hidden>, Command Center</span>
+        }
         <ptah-compact-session-card
           class="min-w-0 flex-1"
           [tab]="current"
           variant="rail"
           [density]="density()"
+          [railRelation]="relation()"
+          [railNameId]="nameId()"
+          [railTintParentId]="tintParentId()"
+          [railRowFocused]="rowFocused()"
           [focused]="focused()"
           [tabStop]="tabStop()"
           [reserveActionCorner]="true"
@@ -363,8 +405,8 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
                 class="font-normal"
                 [class.opacity-60]="!canMoveUp()"
                 [attr.aria-disabled]="canMoveUp() ? null : 'true'"
-                [attr.aria-label]="canMoveUp() ? 'Move up' : 'Move up, first in group'"
-                [attr.title]="canMoveUp() ? null : 'First in group'"
+                [attr.aria-label]="canMoveUp() ? 'Move up' : moveUpBoundary()"
+                [attr.title]="canMoveUp() ? null : moveUpBoundary()"
                 (click)="moveUp()"
               >
                 Move up
@@ -377,8 +419,8 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
                 class="font-normal"
                 [class.opacity-60]="!canMoveDown()"
                 [attr.aria-disabled]="canMoveDown() ? null : 'true'"
-                [attr.aria-label]="canMoveDown() ? 'Move down' : 'Move down, last in group'"
-                [attr.title]="canMoveDown() ? null : 'Last in group'"
+                [attr.aria-label]="canMoveDown() ? 'Move down' : moveDownBoundary()"
+                [attr.title]="canMoveDown() ? null : moveDownBoundary()"
                 (click)="moveDown()"
               >
                 Move down
@@ -412,6 +454,20 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
               </button>
             }
             <div role="separator" class="my-1 border-t border-base-content/10"></div>
+            @if (clearFinishedCount() >= 1) {
+              <button
+                type="button"
+                role="menuitem"
+                data-action="clear-finished"
+                aria-haspopup="dialog"
+                ptahButton variant="ghost" size="sm" density="compact" align="start"
+                class="font-normal"
+                [attr.title]="clearFinishedTitle()"
+                (click)="requestClearFinished()"
+              >
+                Clear finished ({{ clearFinishedCount() }})
+              </button>
+            }
             <button
               type="button"
               role="menuitem"
@@ -427,7 +483,7 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
           </div>
           <div content class="w-72 max-w-[calc(100vw-1rem)] p-4" role="dialog" aria-label="Rename session">
             <h3 class="mb-3 text-sm font-semibold text-base-content-muted">Rename session</h3>
-            <input #renameInput type="text" ptahInput size="sm" class="mb-3 w-full" aria-label="Session name" [attr.aria-describedby]="renameError() ? 'rail-rename-error-' + tabId() : null" [maxLength]="nameMaxLength" [value]="renameDraft()" [readOnly]="renaming()" (input)="onRenameInput(renameInput.value)" (keydown.enter)="onRenameEnter($event)" />
+            <input #renameInput type="text" ptahInput size="sm" class="mb-3 w-full" aria-label="Session name" [attr.aria-describedby]="renameError() ? 'rail-rename-error-' + tabId() : null" [maxLength]="nameMaxLength" [value]="renameDraft()" [readOnly]="renaming()" (input)="onRenameInput(renameInput.value)" (compositionstart)="onRenameComposition(true)" (compositionend)="onRenameComposition(false)" (keydown.enter)="onRenameEnter($event)" />
             @if (renameError(); as error) {
               <p class="mb-3 text-xs text-error" [id]="'rail-rename-error-' + tabId()">{{ error }}</p>
             }
@@ -449,6 +505,7 @@ export class CanvasRailCardComponent implements SessionCardActions {
   private readonly detail = inject(CanvasDetailService);
   readonly organizer = inject(SessionOrganizerService);
   private readonly rowActions = inject(SessionRowActionsService);
+  private readonly renameSessions = inject(CanvasRailRenameSessions);
   private readonly chatStore = inject(ChatStore);
   private readonly logger = inject(LoggingService);
   private readonly injector = inject(Injector);
@@ -482,6 +539,10 @@ export class CanvasRailCardComponent implements SessionCardActions {
   readonly density = input<CompactRailDensity>('comfortable');
   readonly focused = input(false);
   readonly tabStop = input(false);
+  readonly relation = input<CompactRailRelation | null>(null);
+  readonly nameId = input<string | null>(null);
+  readonly tintParentId = input<string | null | undefined>(undefined);
+  readonly rowFocused = input<boolean | undefined>(undefined);
   readonly compactRailStateLabel = compactRailStateLabel;
   readonly collapsed = input(false);
   readonly index = input(1);
@@ -491,6 +552,19 @@ export class CanvasRailCardComponent implements SessionCardActions {
   readonly reorderable = input(true);
   readonly canMoveUp = input(false);
   readonly canMoveDown = input(false);
+  readonly moveScope = input<'group' | 'parent'>('group');
+  readonly moveUpBoundary = computed(() =>
+    this.moveScope() === 'group' ? 'Move up — first in group' : 'Move up — first under parent',
+  );
+  readonly moveDownBoundary = computed(() =>
+    this.moveScope() === 'group' ? 'Move down — last in group' : 'Move down — last under parent',
+  );
+  readonly clearFinishedCount = input(0);
+  readonly clearFinishedTitle = computed(() => {
+    const count = this.clearFinishedCount();
+    return `Close the ${count} finished child ${count === 1 ? 'session' : 'sessions'} of this session`;
+  });
+  readonly clearFinishedRequested = output<string>();
   /** Why Open beside is unavailable for this card; null when it is available. */
   readonly splitDisabledReason = input<string | null>(null);
   readonly focusRequested = output<string>();
@@ -504,7 +578,36 @@ export class CanvasRailCardComponent implements SessionCardActions {
   readonly closeRequested = output<string>();
   readonly announcement = signal('');
   private announcementTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly originName = viewChild<ElementRef<HTMLElement>>('originName');
   constructor() {
+    // Self-reference keeps the compact card's live aria-label as the first
+    // part of the name, including later state, branch and focus changes.
+    afterRenderEffect((onCleanup) => {
+      const suffix = this.originName()?.nativeElement;
+      if (!suffix) return;
+      const button = this.host.nativeElement.querySelector<HTMLElement>('.rc-select');
+      if (!button) return;
+      button.id ||= 'rail-select-' + crypto.randomUUID();
+      suffix.id = button.id + '-origin';
+      button.setAttribute('aria-labelledby', button.id + ' ' + suffix.id);
+      onCleanup(() => button.removeAttribute('aria-labelledby'));
+    });
+    let previous: RailRenameEntry | null = null;
+    effect(() => {
+      const entry = this.renameEntry();
+      const before = previous;
+      previous = entry;
+      untracked(() => {
+        if (!entry && before) {
+          this.host.nativeElement.ownerDocument.removeEventListener('keydown', this.renameKeydown);
+          queueMicrotask(() => this.focusActionTrigger());
+        }
+        if (entry?.error && entry.token !== before?.token) {
+          this.announce(entry.error);
+          this.renameInput()?.nativeElement.focus();
+        }
+      });
+    });
     this.destroyRef.onDestroy(() => {
       clearTimeout(this.announcementTimer);
       this.host.nativeElement.ownerDocument.removeEventListener('keydown', this.renameKeydown);
@@ -513,13 +616,13 @@ export class CanvasRailCardComponent implements SessionCardActions {
   readonly menuOpen = signal(false);
   /** The element focused before a pointer opened the menu; null for a keyboard open. */
   private focusBeforeMenu: Element | null = null;
-  readonly renameOpen = signal(false);
-  readonly renameDraft = signal('');
-  readonly renameError = signal('');
-  /** A `session:rename` is in flight: Enter and Save are ignored, the field is read-only (D74). */
-  readonly renaming = signal(false);
-  /** Bumped per Rename open, so a late save result never closes a later popover. */
-  private renameOpenCount = 0;
+  private readonly renameForTab = computed(() => this.renameSessions.entry(this.tabId()));
+  private readonly renameEntry = computed(() => this.renameForTab()());
+  private freshRenameToken: number | undefined;
+  readonly renameOpen = computed(() => this.renameEntry() !== null);
+  readonly renameDraft = computed(() => this.renameEntry()?.draft ?? '');
+  readonly renameError = computed(() => this.renameEntry()?.error ?? '');
+  readonly renaming = computed(() => this.renameEntry()?.renaming ?? false);
   readonly nameMaxLength = SESSION_NAME_MAX_LENGTH;
   readonly draftReason = 'Send a first message to save this session.';
   readonly cardHeight = computed(
@@ -539,6 +642,20 @@ export class CanvasRailCardComponent implements SessionCardActions {
     () => this.tabs.findTabByIdAcrossWorkspaces(this.tabId())?.tab ?? null,
   );
   readonly sessionId = computed(() => this.tab()?.claudeSessionId ?? null);
+  protected readonly isCommandCenter = computed(() => {
+    const tab = this.tab();
+    if (!tab || tab.agentOrigin) return false;
+
+    const sessionId = this.sessionId();
+    const organization = sessionId && this.chatStore.organizationAvailable?.()
+      ? this.injector.get(SessionOrganizationCache).organizationFor(sessionId)()
+      : null;
+    if (organization?.parentSessionId || organization?.startedBy === 'agent') return false;
+
+    // The default chat origin may be cached before the root stamp succeeds.
+    return organization?.origin === 'command-center' ||
+      validCommandCenterOrigin(tab.commandCenterOrigin);
+  });
   /** This card's session is running: the menu offers Stop session. */
   readonly running = computed(() => this.canvasStore.isSessionRunning(this.tabId()));
   /**
@@ -589,30 +706,6 @@ export class CanvasRailCardComponent implements SessionCardActions {
       return;
     if (!isIgnoredCardClick(event, this.host.nativeElement)) this.openSession();
   }
-  onKeydown(event: KeyboardEvent): void {
-    const target = event.target;
-    const onSelect =
-      target === this.host.nativeElement ||
-      (target instanceof Element &&
-        target.matches('.rc-select, .rail-collapsed'));
-    const move = railMoveKey(event);
-    if (move && onSelect) {
-      if (!this.reorderable()) return;
-      if (move === 'up' && this.canMoveUp()) {
-        this.moveUpRequested.emit(this.tabId());
-        event.preventDefault();
-      } else if (move === 'down' && this.canMoveDown()) {
-        this.moveDownRequested.emit(this.tabId());
-        event.preventDefault();
-      }
-      return;
-    }
-    if (event.key === 'Enter' && target === this.host.nativeElement) {
-      this.openSession();
-      event.preventDefault();
-    }
-  }
-
   openBeside(): void {
     if (this.splitDisabledReason()) return;
     this.closeMenu();
@@ -648,6 +741,10 @@ export class CanvasRailCardComponent implements SessionCardActions {
       afterNextRender(() => { if (before.isConnected) before.focus(); }, { injector: this.appInjector });
     this.closeRequested.emit(this.tabId());
   }
+  requestClearFinished(): void {
+    this.closeMenu();
+    this.clearFinishedRequested.emit(this.tabId());
+  }
   /** A press on the trigger runs before it takes focus: remember the focused element. */
   onTriggerPointerDown(): void {
     this.focusBeforeMenu = this.host.nativeElement.ownerDocument.activeElement;
@@ -670,40 +767,37 @@ export class CanvasRailCardComponent implements SessionCardActions {
     if (!this.sessionId()) return;
     clearTimeout(this.announcementTimer);
     this.announcement.set('');
-    this.renameError.set('');
-    this.renameDraft.set(this.tab()?.title ?? '');
-    this.renameOpenCount++;
     this.closeMenu();
-    afterNextRender(() => {
-      if (!this.menuOpen()) this.renameOpen.set(true);
-    }, { injector: this.injector });
+    this.freshRenameToken = this.renameSessions.open(this.tabId(), this.tab()?.title ?? '');
   }
   onRenameOpened(): void {
-    if (!this.renameOpen()) return;
+    const entry = this.renameEntry();
+    if (!entry) return;
     this.renamePopover()?.panel()?.nativeElement.classList.add('p-0');
     this.host.nativeElement.ownerDocument.addEventListener('keydown', this.renameKeydown);
     const input = this.renameInput()?.nativeElement;
-    input?.focus();
-    input?.select();
+    if (input) {
+      input.focus();
+      if (entry.token === this.freshRenameToken) input.select();
+      else input.setSelectionRange(input.value.length, input.value.length);
+    }
+    this.freshRenameToken = undefined;
   }
   cancelRename(): void {
-    this.host.nativeElement.ownerDocument.removeEventListener('keydown', this.renameKeydown);
-    this.renameOpen.set(false);
-    this.renameError.set('');
-    queueMicrotask(() => this.focusActionTrigger());
+    const entry = this.renameEntry();
+    if (entry) this.renameSessions.close(entry.tabId, entry.token);
   }
   onRenameInput(value: string): void {
-    this.renameDraft.set(value);
-    this.renameError.set('');
+    const entry = this.renameEntry();
+    if (entry) this.renameSessions.setDraft(entry.tabId, entry.token, value);
+  }
+  onRenameComposition(composing: boolean): void {
+    const entry = this.renameEntry();
+    if (entry) this.renameSessions.setComposing(entry.tabId, entry.token, composing);
   }
   onRenameEnter(event: Event): void {
-    if (
-      event instanceof KeyboardEvent &&
-      (event.isComposing || event.keyCode === 229)
-    ) {
-      return;
-    }
-    void this.saveRename();
+    if (event instanceof KeyboardEvent && (event.isComposing || event.keyCode === 229)) return;
+    this.saveRename();
   }
   onRenameKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Tab') return;
@@ -724,30 +818,14 @@ export class CanvasRailCardComponent implements SessionCardActions {
       event.preventDefault();
     }
   }
-  async saveRename(): Promise<void> {
-    // Enter repeat, or Enter then Save, must not send overlapping renames:
-    // their write order and resolve order can disagree (D74).
-    if (this.renaming()) return;
+  saveRename(): void {
+    const entry = this.renameEntry();
     const id = this.sessionId();
     const current = this.tab();
-    if (!id || !current) return;
-    const openCount = this.renameOpenCount;
-    this.renaming.set(true);
-    try {
-      const result = await this.rowActions.rename(id, current.title, this.renameDraft());
-      // Closed meanwhile (Cancel, Escape, backdrop) or reopened: leave focus alone.
-      if (this.renameOpen() && openCount === this.renameOpenCount) {
-        if (result === 'failed') {
-          this.renameError.set("Couldn't rename. Try again.");
-          this.announce("Couldn't rename. Try again.");
-          this.renameInput()?.nativeElement.focus();
-          return;
-        }
-        this.cancelRename();
-      }
-    } finally {
-      this.renaming.set(false);
-    }
+    if (!entry || !id || !current) return;
+    const { title } = current;
+    const rowActions = this.rowActions;
+    this.renameSessions.submit(entry.tabId, entry.token, name => rowActions.rename(id, title, name));
   }
   async startOrganize(): Promise<void> {
     const id = this.sessionId();
@@ -767,8 +845,7 @@ export class CanvasRailCardComponent implements SessionCardActions {
   private focusActionTrigger(): void {
     const trigger = this.trigger()?.nativeElement;
     if (trigger?.isConnected) trigger.focus();
-    else (this.host.nativeElement.querySelector<HTMLElement>('.rail-collapsed')
-      ?? this.host.nativeElement.querySelector<HTMLElement>('.rc-select'))?.focus();
+    else this.host.nativeElement.closest<HTMLElement>('[role="treeitem"]')?.focus();
   }
   /** Escape, a backdrop click or a chosen item: close and return to the trigger. */
   closeMenu(): void {

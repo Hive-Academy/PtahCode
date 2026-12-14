@@ -1,4 +1,16 @@
+// Module namespace properties are not configurable on every platform, so
+// jest.spyOn(fs, 'statSync') throws on Linux CI. Mock with a pass-through instead.
+jest.mock('node:fs', () => {
+  const actual = jest.requireActual<typeof import('node:fs')>('node:fs');
+  return {
+    ...actual,
+    statSync: jest.fn(actual.statSync),
+    lstatSync: jest.fn(actual.lstatSync),
+  };
+});
+import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { CodexExecutableUnavailableError } from './select-codex-executable';
 import {
   CodexAccountProbe,
   codexQuotaExhausted,
@@ -97,6 +109,27 @@ function harness(
 }
 
 describe('CodexAccountProbe', () => {
+  it.each(['apiKey', 'unrecognized'])('never requests quota for %s', async (type) => {
+    const h = harness({ account: { account: { type } } });
+    const result = await h.probe.probe(home, { refresh: true, includeQuota: true });
+    expect(result).toMatchObject(type === 'apiKey'
+      ? { status: 'signed-in', account: { type } }
+      : { status: 'unavailable', stage: 'request' });
+    expect(h.created[0].requests).toEqual(['account/read']);
+    expect(h.created[0].process.request).toHaveBeenCalledWith(
+      'account/read', { refreshToken: false }, 1000,
+    );
+  });
+
+  it('distinguishes a missing executable without returning selection errors', async () => {
+    const probe = new CodexAccountProbe(jest.fn(), Date.now, 1000, async () => {
+      throw new CodexExecutableUnavailableError('SENTINEL');
+    });
+    const result = await probe.probe(home);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'start', missingExecutable: true });
+    expect(JSON.stringify(result)).not.toContain('SENTINEL');
+  });
+
   it('reports a signed-in account without its email and skips quota by default', async () => {
     const h = harness();
     const result = await h.probe.probe(home);
@@ -231,6 +264,66 @@ describe('CodexAccountProbe', () => {
       stage,
     });
     expect(h.created[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it('flags a home mismatch thrown by start() itself as homeMissing when the home genuinely does not exist', async () => {
+    const missingHome = resolve('never-configured-probe-home');
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    await expect(h.probe.probe(missingHome)).resolves.toMatchObject({
+      status: 'unavailable',
+      stage: 'home',
+      homeMissing: true,
+    });
+  });
+
+  it('does not flag a home mismatch thrown by start() as homeMissing when the home exists but is corrupt', async () => {
+    const existingHome = resolve(__dirname);
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    const result = await h.probe.probe(existingHome);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'home' });
+    expect(result).not.toHaveProperty('homeMissing');
+  });
+
+  it('does not flag a home as missing when its existence check fails for another reason', async () => {
+    const unknownHome = resolve('permission-denied-probe-home');
+    jest.mocked(lstatSync).mockImplementationOnce(() => {
+      const error = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+      error.code = 'EACCES';
+      throw error;
+    });
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    const result = await h.probe.probe(unknownHome);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'home' });
+    expect(result).not.toHaveProperty('homeMissing');
+  });
+
+  it('does not flag a home as missing when it is a dangling symlink (something is present, even if its target is not)', async () => {
+    const danglingLinkHome = resolve('dangling-symlink-probe-home');
+    jest.mocked(lstatSync).mockImplementationOnce(
+      () => ({ isSymbolicLink: () => true }) as ReturnType<typeof lstatSync>,
+    );
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    const result = await h.probe.probe(danglingLinkHome);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'home' });
+    expect(result).not.toHaveProperty('homeMissing');
+  });
+
+  // review follow-up: `lstat` only skips the final path component — a dangling
+  // symlink higher up the chain also makes the leaf unreachable (ENOENT), which
+  // would otherwise look identical to a genuinely missing leaf. The parent
+  // directory being unreachable too (second ENOENT) is what tells them apart.
+  it('does not flag a home as missing when an ancestor directory is a dangling symlink', async () => {
+    const brokenAncestorHome = resolve('broken-ancestor-probe-home/nested/.codex');
+    const enoent = () => {
+      const error = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+      error.code = 'ENOENT';
+      throw error;
+    };
+    jest.mocked(lstatSync).mockImplementationOnce(enoent).mockImplementationOnce(enoent);
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    const result = await h.probe.probe(brokenAncestorHome);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'home' });
+    expect(result).not.toHaveProperty('homeMissing');
   });
 
   it('refuses a child whose verified home differs', async () => {

@@ -2,8 +2,7 @@
  * Real-SQLite harness for the session-organization specs (test-only; excluded
  * from the lib build).
  *
- * Opens an isolated `:memory:` database with the shipped migrations 1..50 and
- * 0063, so the stores run against the exact schema they ship with.
+ * Opens an isolated `:memory:` database with the shipped migrations 1..50, 0063 and 0095, so the stores run against the exact schema they ship with.
  * better-sqlite3 is tried first; when its native ABI cannot load under Jest,
  * Node's built-in `node:sqlite` (same engine) is used, with `transaction`
  * supplied the way better-sqlite3 provides it.
@@ -103,7 +102,7 @@ export function openTestConnection(
   }
   const db = withTransaction(opener());
   for (const migration of MIGRATIONS.filter(
-    (m) => m.version <= 50 || m.version === 63,
+    (m) => m.version <= 50 || m.version === 63 || m.version === 95,
   )) {
     if (migration.sql) db.exec(migration.sql);
   }
@@ -112,14 +111,14 @@ export function openTestConnection(
   const connection: TestConnection = {
     db,
     isOpen,
-    lastMigrationVersion: isOpen ? 63 : 0,
+    lastMigrationVersion: isOpen ? 95 : 0,
     onDidOpen(listener) {
       listeners.add(listener);
       return { dispose: () => listeners.delete(listener) };
     },
     open() {
       connection.isOpen = true;
-      connection.lastMigrationVersion = 63;
+      connection.lastMigrationVersion = 95;
       for (const listener of [...listeners]) listener();
     },
     close() {

@@ -21,6 +21,7 @@ import {
 } from '@ptah-extension/codex-runtime';
 import {
   CLI_REASONING_EFFORT_VALUES,
+  isCodexConnectionId,
   type CliAdapterManifest,
   type CliDetectionResult,
   type CliOutputSegment,
@@ -128,10 +129,7 @@ export interface CodexLaneRuntimeProvider {
     selection: CodexSelection | undefined,
     secrets: CodexMcpSecrets,
   ): Promise<CodexContext>;
-  /**
-   * Sign-in and optional quota of one Codex home, read without a model turn. Hosts
-   * that omit it skip the pre-lane account check.
-   */
+  /** A confirmed account on the selected home is required for execution. */
   probeAccount?(
     binaryPath: string,
     home: string,
@@ -141,6 +139,7 @@ export interface CodexLaneRuntimeProvider {
 
 /** Host resolves account, paths, budgets and trusted user MCP names. */
 export interface CodexLaneProfileResolver {
+  usageRefForHome?(home: string): Promise<string | undefined>;
   resolve(
     options: CliCommandOptions,
     variant: 'first-turn' | 'resume',
@@ -368,7 +367,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       accountHome,
       binary.selection,
     );
-    if (result.status === 'signed-in') return 'fresh';
+    if (result.status === 'signed-in')
+      return result.account?.type === 'apiKey' || result.account?.type === 'chatgpt'
+        ? 'fresh' : 'unreadable';
     if (result.status === 'signed-out') return 'missing';
     return 'unreadable';
   }
@@ -433,49 +434,32 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     return stripAnsiCodes(raw).replace(/\r(?!\n)/g, '');
   }
 
-  /**
-   * Runs before the runtime opens a thread, so an unusable account is found
-   * without spending a model turn. Only a definite answer blocks the lane;
-   * a probe that fails or cannot answer lets the lane start.
-   */
   private async assertAccountUsable(
     binaryPath: string,
     home: string,
     selection: CodexSelection | undefined,
+    providerId: string,
   ): Promise<void> {
-    if (!this.runtime.probeAccount) return;
+    if (!isCodexConnectionId(providerId) || !this.runtime.probeAccount)
+      throw new Error('Codex lane account unavailable.');
     let result: CodexAccountProbeResult;
     try {
       result = await this.runtime.probeAccount(binaryPath, home, selection);
-    } catch (error: unknown) {
-      // degradation-audit: reported - the account check is advisory; the lane starts and the warning is logged.
-      this.logger.warn(
-        '[CodexAppServerLaneAdapter] Codex account check failed',
-        {
-          errorClass:
-            error instanceof Error ? error.constructor.name : typeof error,
-        },
-      );
-      return;
+    } catch {
+      // degradation-audit: reported - never expose native probe errors to the lane.
+      throw new Error('Codex lane account unavailable.');
     }
     if (result.status === 'signed-out')
       throw new Error(
         'Codex is not signed in. Sign in to Codex before starting a lane.',
       );
-    if (result.status === 'signed-in') {
-      if (codexQuotaExhausted(result.quota))
-        throw new Error(
-          'Codex usage limit reached. Wait for the limit to reset before starting a lane.',
-        );
-      return;
-    }
-    this.logger.warn(
-      '[CodexAppServerLaneAdapter] Codex account check gave no answer',
-      {
-        status: result.status,
-        ...(result.status === 'unavailable' ? { stage: result.stage } : {}),
-      },
-    );
+    const expected = providerId === 'codex-api' ? 'apiKey' : 'chatgpt';
+    if (result.status !== 'signed-in' || result.account?.type !== expected)
+      throw new Error('Codex lane account unavailable.');
+    if (expected === 'chatgpt' && codexQuotaExhausted(result.quota))
+      throw new Error(
+        'Codex usage limit reached. Wait for the limit to reset before starting a lane.',
+      );
   }
 
   async runSdk(options: CliCommandOptions): Promise<SdkHandle> {
@@ -490,15 +474,19 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       options,
       options.resumeSessionId ? 'resume' : 'first-turn',
     );
+    const { providerId, normalizedHome } = resolved.lane.identity;
     await this.assertAccountUsable(
       binary.path,
-      resolved.lane.identity.normalizedHome,
+      normalizedHome,
       binary.selection,
+      providerId,
     );
+    // A lookup failure fails the launch: a row written without its account stays in the legacy scope.
+    const codexUsageRef = await this.profiles.usageRefForHome?.(normalizedHome);
     const userServers = await readCodexUserMcpServerNames(
       resolved.lane.config.workingDirectory,
       {
-        codexHome: resolved.lane.identity.normalizedHome,
+        codexHome: normalizedHome,
       },
     );
     if (userServers.warnings.length > 0)
@@ -712,6 +700,28 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       if (resume && this.writers.get(resume.threadId) === reservation)
         this.writers.delete(resume.threadId);
     };
+    let generation: number;
+    const requireLiveAccount = async <T>(
+      source: CodexContext,
+      dispatch: (identity: CodexThreadIdentity) => T,
+    ): Promise<T> => {
+      const expected = providerId === 'codex-api' ? 'api-key' : 'subscription';
+      let mode: 'api-key' | 'subscription' | 'unknown' | undefined;
+      try {
+        mode = await source.readBillingMode?.();
+      } catch {
+        // degradation-audit: reported - reject with a fixed message below.
+        mode = 'unknown';
+      }
+      const current = source.identity;
+      if (mode !== expected || source !== context || closed || abort.signal.aborted ||
+          current.providerId !== providerId || current.normalizedHome !== profile.normalizedHome ||
+          current.processGeneration !== generation) {
+        await close();
+        throw new Error('Codex lane account unavailable.');
+      }
+      return dispatch(current);
+    };
     const openContext = async (
       identity: CodexThreadIdentity | undefined,
       fallbackMethod?: string,
@@ -771,8 +781,9 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         (identity && openedIdentity.data.threadId !== identity.threadId)
       )
         throw new CodexLaneResumeIdentityError();
+      generation = openedIdentity.data.processGeneration;
+      await requireLiveAccount(context, (current) => this.identities.persist(current));
       sessionId = context.identity.threadId;
-      await this.identities.persist(context.identity);
       const prior = this.writers.get(sessionId);
       if (prior && prior !== reservation && prior !== writer)
         throw new CodexLaneWriterConflictError();
@@ -1048,12 +1059,12 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const start = async (): Promise<void> => {
           try {
             const startTurn = () =>
-              opened.startTurn({
+              requireLiveAccount(opened, () => opened.startTurn({
                 text,
                 signal: abort.signal,
                 ...(attachments && { attachments }),
                 ...(skill && { skill }),
-              });
+              }));
             let receipt: CodexTurnReceipt;
             try {
               receipt = await withCodexLaneStartupTimeout(startTurn(), abort);
@@ -1187,7 +1198,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const runCompact = async (): Promise<number> => {
       compacting = true;
       try {
-        await opened.compact();
+        await requireLiveAccount(opened, () => opened.compact());
         return 0;
       } finally {
         compacting = false;
@@ -1392,6 +1403,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       abort,
       done,
       providerId: profile.providerId,
+      ...(codexUsageRef === undefined ? {} : { codexUsageRef }),
       ...(options.accountBinding
         ? { accountBinding: options.accountBinding }
         : {}),
@@ -1445,14 +1457,19 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const skill = leadingLaneCommand(message)
           ? await resolveRawSkill(message)
           : undefined;
-        const receipt = await context.steer(
-          {
-            text: message,
-            ...(attachments && { attachments }),
-            ...(skill && { skill }),
-          },
-          expectedTurnId,
-        );
+        const source = context;
+        const receipt = await requireLiveAccount(source, () => {
+          if (active?.receipt.turnId !== expectedTurnId)
+            throw new Error('Codex active turn changed');
+          return source.steer(
+            {
+              text: message,
+              ...(attachments && { attachments }),
+              ...(skill && { skill }),
+            },
+            expectedTurnId,
+          );
+        });
         if (
           receipt.turnId !== expectedTurnId ||
           active?.receipt.turnId !== expectedTurnId

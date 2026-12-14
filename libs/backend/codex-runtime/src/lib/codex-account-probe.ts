@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { dirname } from 'node:path';
 import { buildCodexExecutionProfile, type CodexExecutionProfileInput } from './codex-execution-profile';
 import type { CodexHomeAuthEvent } from './codex-home-auth-reader';
 import { usageResult } from './codex-account-usage-client';
@@ -11,6 +12,7 @@ import {
   type CodexAppServerHandlers,
 } from './codex-app-server-process';
 import { normalizeCodexHomeKey } from './codex-home-path';
+import { CodexExecutableUnavailableError } from './select-codex-executable';
 import type { CodexRequestResult } from './codex-protocol-validator';
 import type {
   CodexExecutableSource,
@@ -38,6 +40,13 @@ type CodexAccountProbeBody =
   | {
       readonly status: 'unavailable';
       readonly stage: 'start' | 'home' | 'request';
+      readonly missingExecutable?: true;
+      /**
+       * `stage: 'home'` only: the Codex home directory itself does not exist
+       * (first run, nothing configured yet) rather than existing but failing
+       * to verify (a real error). Absent means the home exists.
+       */
+      readonly homeMissing?: true;
     }
   | { readonly status: 'timeout' };
 
@@ -47,7 +56,7 @@ export type CodexAccountProbeResult = {
 } & CodexAccountProbeBody;
 
 export interface CodexAccountProbeOptions {
-  /** Also read `account/rateLimits/read` when the account is signed in. */
+  /** Also read `account/rateLimits/read` for a verified ChatGPT account. */
   readonly includeQuota?: boolean;
   /** Start a new App Server read even if a cached answer or flight exists. */
   readonly refresh?: boolean;
@@ -181,9 +190,9 @@ export class CodexAccountProbe {
           timer.unref?.();
         });
         executable = await Promise.race([this.selectExecutable(), timeout]);
-      } catch {
+      } catch (error) {
         // degradation-audit: reported - executable selection is part of startup.
-        return this.result({ status: 'unavailable', stage: 'start' });
+        return this.startFailure(error);
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
@@ -206,7 +215,7 @@ export class CodexAccountProbe {
       this.now() - cached.checkedAt < CODEX_ACCOUNT_PROBE_CACHE_MS &&
       (!includeQuota ||
         cached.status === 'signed-out' ||
-        cached.account === undefined ||
+        cached.account?.type !== 'chatgpt' ||
         cached.quota !== undefined)
     )
       return cached;
@@ -330,6 +339,31 @@ export class CodexAccountProbe {
     }
   }
 
+  /**
+   * `key` is the normalized home the caller requested, when known. It lets a
+   * `CodexHomeMismatchError` from `child.start()` itself (the real first-run
+   * path: the App Server's `initialize` rejects before any home was
+   * verified) report `homeMissing` the same way the `verifiedCodexHome`
+   * mismatch below does.
+   */
+  private startFailure(error: unknown, key?: string): CodexAccountProbeResult {
+    const homeMismatch = error instanceof CodexHomeMismatchError;
+    return this.result({
+      status: 'unavailable',
+      stage: homeMismatch ? 'home' : 'start',
+      ...(error instanceof CodexExecutableUnavailableError ||
+      (error instanceof Error && 'code' in error && error.code === 'ENOENT')
+        ? { missingExecutable: true as const }
+        : {}),
+      // A home that does not exist yet is a neutral first run, not a real
+      // failure; only flag the ones that exist but still could not be
+      // verified (or whose existence cannot be determined) as unknown.
+      ...(homeMismatch && key !== undefined && homeConfirmedMissing(key)
+        ? { homeMissing: true as const }
+        : {}),
+    });
+  }
+
   private async read(
     child: CodexAccountProbeProcess,
     key: string,
@@ -339,16 +373,20 @@ export class CodexAccountProbe {
       await child.start();
     } catch (error) {
       // degradation-audit: reported - start failures are the `start` or `home` stage of the result.
-      return this.result({
-        status: 'unavailable',
-        stage: error instanceof CodexHomeMismatchError ? 'home' : 'start',
-      });
+      return this.startFailure(error, key);
     }
     if (
       child.verifiedCodexHome === undefined ||
       normalizeCodexHomeKey(child.verifiedCodexHome, process.platform) !== key
     )
-      return this.result({ status: 'unavailable', stage: 'home' });
+      return this.result({
+        status: 'unavailable',
+        stage: 'home',
+        // The App Server could not confirm this home. A home that does not
+        // exist yet is a neutral first run, not a real failure; only flag
+        // the ones that exist but still could not be verified as unknown.
+        ...(homeConfirmedMissing(key) ? { homeMissing: true as const } : {}),
+      });
     let read: CodexRequestResult<'account/read'>;
     try {
       read = await child.request(
@@ -366,12 +404,14 @@ export class CodexAccountProbe {
         status: read.requiresOpenaiAuth === false ? 'signed-in' : 'signed-out',
       });
     }
+    if (read.account?.type !== 'chatgpt' && read.account?.type !== 'apiKey')
+      return this.result({ status: 'unavailable', stage: 'request' });
     const account = {
       type: read.account.type,
       ...(read.account.planType ? { planType: read.account.planType } : {}),
     };
     let quota: CodexAccountUsageResult | undefined;
-    if (includeQuota) {
+    if (includeQuota && account.type === 'chatgpt') {
       try {
         quota = usageResult(
           await child.request('account/rateLimits/read', {}, this.timeoutMs),
@@ -387,6 +427,44 @@ export class CodexAccountProbe {
       account,
       ...(quota ? { quota } : {}),
     });
+  }
+}
+
+/**
+ * Whether `path` is confirmed to not exist, i.e. nothing at all is present at
+ * that path. Uses `lstatSync` (does not follow a symlink) so a dangling
+ * symlink — something IS present at `path`, it just points nowhere — is a
+ * real, unresolved condition, not a confirmed "never configured" first run.
+ * Any other outcome (the path exists, or a different error such as permission
+ * denied) also returns `false`.
+ *
+ * `lstat` only skips following the final path component; every ancestor
+ * component is still resolved by the OS. A dangling symlink higher up the
+ * chain also makes every descendant unreachable (`ENOENT`), which would
+ * otherwise look identical to a genuinely missing leaf. Re-checking the
+ * immediate parent tells the two apart: if the parent itself cannot be
+ * `lstat`-ed either, the problem is further up the chain, not a confirmed
+ * "never configured" leaf — any single broken ancestor makes the parent
+ * unreachable too, so this one extra check covers the whole chain.
+ */
+function homeConfirmedMissing(path: string): boolean {
+  return isEnoent(path) && !isEnoent(dirname(path));
+}
+
+function isEnoent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    // A native fs error does not reliably satisfy `instanceof Error` across a
+    // realm boundary (e.g. Jest's sandboxed test environment); check `code`
+    // directly, as the rest of the codebase already does for fs errors.
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === 'ENOENT'
+    );
   }
 }
 

@@ -93,6 +93,7 @@ import {
   ProviderGetAccountUsageResult,
   ProviderGetPlanLimitsParams,
   ProviderGetPlanLimitsResult,
+  CLAUDE_CLI_PROVIDER_ID,
   getModelPricingDescription,
   getModelContextWindow,
   isDirectAnthropic,
@@ -101,6 +102,7 @@ import {
   getPtahCliLaneProvider,
   getProviderSessionProfile,
   PROVIDER_SESSION_PROVIDER_IDS,
+  isNativeApiProviderId,
 } from '@ptah-extension/shared';
 import type {
   BackgroundEligibilityResult,
@@ -180,7 +182,10 @@ export class ProviderRpcHandlers {
     @inject(ClaudeAmbientLoginStatusReader)
     private readonly ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
     @inject(BackgroundEligibilityService)
-    private readonly eligibility: Pick<BackgroundEligibilityService, 'getEligibility'>,
+    private readonly eligibility: Pick<
+      BackgroundEligibilityService,
+      'getEligibility'
+    >,
     /**
      * The host's admitted runtimes. The Electron bootstrap registers the final
      * value before the RPC surface (and so this handler) is resolved; absent in
@@ -226,16 +231,26 @@ export class ProviderRpcHandlers {
       ProviderGetBackgroundEligibilityParams,
       BackgroundEligibilityResult
     >('provider:getBackgroundEligibility', async (params) => {
-      const validated = z.object({
-        workspaceRoot: z.string().min(1).optional(),
-      }).safeParse(params ?? {});
+      const validated = z
+        .object({
+          workspaceRoot: z.string().min(1).optional(),
+        })
+        .safeParse(params ?? {});
       if (!validated.success) {
-        throw new RpcUserError('Invalid background eligibility parameters.', 'INVALID_PARAMS');
+        throw new RpcUserError(
+          'Invalid background eligibility parameters.',
+          'INVALID_PARAMS',
+        );
       }
       try {
-        return await this.eligibility.getEligibility(validated.data.workspaceRoot);
+        return await this.eligibility.getEligibility(
+          validated.data.workspaceRoot,
+        );
       } catch {
-        throw new RpcUserError('Could not check background provider eligibility.', 'MODEL_NOT_AVAILABLE');
+        throw new RpcUserError(
+          'Could not check background provider eligibility.',
+          'MODEL_NOT_AVAILABLE',
+        );
       }
     });
   }
@@ -407,6 +422,8 @@ export class ProviderRpcHandlers {
   private registerProviderSessionDynamicFetchers(): void {
     const admitted = this.hostCapabilities?.providerSessions ?? [];
     for (const providerId of PROVIDER_SESSION_PROVIDER_IDS) {
+      // The shared agy catalogue needs only one CLI fetcher.
+      if (providerId === 'gemini-api') continue;
       const profile = getProviderSessionProfile(providerId);
       if (!profile || !admitted.includes(profile)) continue;
       this.providerModels.registerDynamicFetcher(providerId, async () => {
@@ -422,9 +439,7 @@ export class ProviderRpcHandlers {
           // degradation-audit: reported - rethrown below as a classified ModelListError unless sign-in decides first.
           failure = classifyModelListFailure(error);
           this.logger.debug(
-            `[ProviderRpc] ${providerId} model catalog unavailable: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+            `[ProviderRpc] ${providerId} model catalog unavailable: ${failure}`,
           );
         }
         if (catalog.length > 0) {
@@ -553,9 +568,7 @@ export class ProviderRpcHandlers {
       }));
     };
 
-    // The virtual 'anthropic' direct provider and the native 'claude-cli'
-    // ptah-cli provider share the same auth path — both resolve models from the
-    // host's Claude login via the SDK (no API key needed).
+    // Keep separate cache entries and sign-in gates for the API and CLI.
     // While the native Claude login supplies the credential (the fetcher's
     // `usesNativeLogin` case), a login signed out since the last fetch must
     // not serve the cached list. An API key or OAuth token authenticates for
@@ -592,7 +605,7 @@ export class ProviderRpcHandlers {
       return status.state === 'signed-out' ? false : undefined;
     };
     this.providerModels.registerDynamicFetcher(
-      'claude-cli',
+      CLAUDE_CLI_PROVIDER_ID,
       async () => {
         const models = await this.sdkAdapter.getLiveNativeClaudeModels();
         if (models.length === 0) {
@@ -710,7 +723,11 @@ export class ProviderRpcHandlers {
           providerId,
           toolUseOnly: validated.toolUseOnly,
         });
-        const apiKey = await this.authSecretsService.getProviderKey(providerId);
+        // A native connection has no generic key slot, and listing its
+        // catalogue never needs its key.
+        const apiKey = isNativeApiProviderId(providerId)
+          ? undefined
+          : await this.authSecretsService.getProviderKey(providerId);
         const result = await this.providerModels.fetchModels(
           providerId,
           apiKey ?? null,

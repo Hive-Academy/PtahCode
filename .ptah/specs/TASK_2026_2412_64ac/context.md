@@ -67,10 +67,38 @@ fields (phases 1–4).
 | 0 / P5b follow-up: sibling board staleness, multi-root refresh | TASK_2026_2434_eb52 | #1750 | merged |
 | 0 / P4 retirement queue | TASK_2026_2433_642b | #1743 | merged |
 | 0 / P4 follow-up: retirement edge cases (r2-5, r2-7, r4) | TASK_2026_2436_9ec6 | #1751 | merged |
+| 0 follow-up: narrow hygiene deferral + reason code (2436 r4 F1, F2) | TASK_2026_2440_1cb2 | – | backlog |
+| 0 follow-up: startup worktree provenance + owners prune (2420 r3 F-2) | TASK_2026_2441_189e | – | backlog |
+| 0 follow-up: admission vs `resolveGuardedTaskFile` w/o visibility (2420 r3 F-3) | TASK_2026_2442_0ff3 | – | backlog |
 | 1 TaskSource port + overlay store | – | – | not started |
 | 2 GitHub Issues | – | – | not started |
 | 3 GitHub Projects v2 | – | – | not started |
 | 4 Other providers | – | – | not started |
+
+## Phase 0 wrap-up state (2026-12-12)
+
+- Final reviews: `TASK_2026_2436_9ec6/code-logic-review-r4.md` and
+  `TASK_2026_2420_ca52/code-logic-review-r3.md`, both APPROVED WITH FOLLOW-UPS (listed in
+  draft PR #1753). All findings are Minor or Moderate and do not block.
+- Follow-ups filed (verified on main at 9dd5f545e1), all in backlog with `relates_to` this task:
+  - TASK_2026_2440_1cb2: 2436 r4 F1 + F2. A predecessor that does not apply defers every
+    applied row, and each deferred row reuses `changed-since-preview`
+    (`task-hygiene-batch.service.ts:652-664`).
+  - TASK_2026_2441_189e: 2420 r3 F-2. Startup restore does not seed worktree provenance
+    (`workspace-restore.ts:76-89`), and `owners` in `worktree-registration.ts:8` is never pruned.
+  - TASK_2026_2442_0ff3: 2420 r3 F-3. `task-root-admission.ts:70-71` falls back to
+    `ordinary`, while `file-link-root-policy.ts:295-296` rejects with `root-not-open`.
+- Dropped: 2420 r3 F-1 (no spec for a pinned inspector that survives 65 lookups). Main already
+  has it: `session-task-reader.spec.ts:1021-1043` mounts the reader, which pins its entry
+  (`session-task-reader.ts:549`), runs 65 other lookups and asserts the same entry and a ready
+  preview. The spec landed in 53f96252f4 (#1752). Not filed: 2436 r4 F3 and 2420 r3 F-4
+  (reviewers asked for no action).
+- Done: Electron visual check of #1750 (sibling board staleness, multi-root refresh), PASS
+  WITH MINOR FINDINGS. Report:
+  [`TASK_2026_2447_d531/visual-review.md`](../TASK_2026_2447_d531/visual-review.md). One
+  Moderate design note (D1: "also in N worktrees" on almost every card) and Minor text items;
+  no issue filed.
+- Retirement pass: optional, not run.
 
 ## CLI Lanes
 

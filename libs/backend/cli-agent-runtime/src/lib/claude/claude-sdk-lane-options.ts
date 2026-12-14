@@ -99,6 +99,11 @@ export function buildClaudeLaneBootstrapOptions(
   return options;
 }
 
+interface LanePolicyRegistration {
+  routingId: string;
+  denyWindowMs: number;
+}
+
 export interface ClaudeSdkLaneOptionsInput {
   assembly: PtahSpawnAssembly;
   authEnv: AuthEnv;
@@ -121,6 +126,8 @@ export interface ClaudeSdkLaneOptionsInput {
   >;
   /** Effective lane permission, when a lane policy was resolved. */
   lanePermissionLevel?: LanePermissionMode;
+  /** Install a lane-local policy and return its unique callback routing hint. */
+  registerUnattended?: (cwd: string) => LanePolicyRegistration;
   logger: Logger;
   processSpawner: ISdkProcessSpawner;
   /** Ambient executable; a named lane uses the certified one instead. */
@@ -186,6 +193,7 @@ export function buildClaudeSdkLaneOptions(
     cliAgentResolver,
     permissionHandler,
     lanePermissionLevel,
+    registerUnattended,
     logger,
     processSpawner,
     executable,
@@ -232,11 +240,12 @@ export function buildClaudeSdkLaneOptions(
     );
   }
 
+  const effectiveCwd = certified ? certified.cwd : cwd;
   const options: Options = {
     abortController,
     model,
     effort: effort || undefined,
-    cwd: certified ? certified.cwd : cwd,
+    cwd: effectiveCwd,
     systemPrompt:
       assembly.systemPromptMode === 'standalone' && assembly.systemPromptContent
         ? assembly.systemPromptContent
@@ -272,11 +281,13 @@ export function buildClaudeSdkLaneOptions(
     ...resolveClaudeLanePermissionOptions(
       permissionHandler,
       logger,
-      blankToUndefined(resumeSessionId) ??
-        blankToUndefined(parentSessionId) ??
+      // The owner has the prompt tab. The SDK still resumes the lane's own session.
+      blankToUndefined(parentSessionId) ??
+        blankToUndefined(resumeSessionId) ??
         routingId,
       cliAgentResolver,
       lanePermissionLevel,
+      registerUnattended && (() => registerUnattended(effectiveCwd)),
     ),
     settingSources: certified
       ? [...certified.settingSources]
@@ -319,6 +330,7 @@ export function resolveClaudeLanePermissionOptions(
   routingId: string,
   cliAgentResolver?: () => string | undefined,
   lanePermissionLevel?: LanePermissionMode,
+  registerUnattended?: () => LanePolicyRegistration,
 ): {
   permissionMode: Options['permissionMode'];
   canUseTool?: ReturnType<SdkPermissionHandler['createCallback']>;
@@ -347,15 +359,20 @@ export function resolveClaudeLanePermissionOptions(
     };
   }
 
-  // Two wrong branches used to live here. A non-UUID routing id (`''` from a
-  // caller that minted an empty parent session) collapsed to `undefined`,
-  // which makes the request unroutable and auto-denies every tool prompt on
-  // timeout; anything else non-UUID (the `ptah-cli:${id}` fallback) reached
-  // `SessionId.from`, which THROWS — taking the whole spawn down. Parse once,
-  // keep the raw id as the routing hint so out-of-band observers can still
-  // match the prompt, and say out loud when there is no routable surface.
   const routableSessionId = SessionId.safeParse(routingId) ?? undefined;
-  if (!routableSessionId) {
+  // Never share a policy across lanes with the same malformed session id.
+  const policy = !routableSessionId && level === 'auto-edit'
+    ? registerUnattended?.()
+    : undefined;
+  if (policy) {
+    const { denyWindowMs } = policy;
+    const outcome = denyWindowMs > 0
+      ? `prompt for up to ${denyWindowMs} ms, then deny without approval (deny earlier if delivery fails)`
+      : 'deny immediately without a prompt (0 ms)';
+    logger.info(`[ClaudeLane] Unattended policy for out-of-policy calls: ${outcome}`, {
+      routingHint: policy.routingId, sdkMode, level, denyWindowMs,
+    });
+  } else if (!routableSessionId) {
     logger.warn(
       `[PtahCliRegistry] Spawned agent has no routable session id — tool prompts reach the agent monitor panel only, and auto-deny on timeout if that panel is not listening`,
       { routingHint: routingId, sdkMode, level },
@@ -372,7 +389,7 @@ export function resolveClaudeLanePermissionOptions(
       cliAgentResolver,
       undefined,
       lanePermissionLevel === undefined ? undefined : () => lanePermissionLevel,
-      routingId,
+      policy?.routingId ?? routingId,
     ),
   };
 }

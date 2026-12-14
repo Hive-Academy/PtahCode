@@ -1,6 +1,7 @@
 import type { AuthStrategyType } from '../auth-strategy.types';
 import type { ProviderModelTier } from './rpc-providers.types';
 import type { ProviderSessionProfileId } from '../provider-session-profile.types';
+import type { NativeApiProviderId } from '../../providers/native-connection-ids';
 
 /**
  * Authentication RPC Type Definitions
@@ -97,14 +98,75 @@ export interface CodexLoginState {
   readonly error?: string;
 }
 
-/** Parameters for auth:codexLogin RPC method; an empty object remains valid. */
+/** Safe projection of the host snapshot. Only the host resolves the home. */
+export interface CodexHomeSnapshot {
+  readonly homeAccount:
+    | 'chatgpt'
+    | 'apiKey'
+    | 'signedOut'
+    | 'unknown'
+    | 'homeMissing';
+  readonly installed: boolean;
+  readonly ptahActivated: boolean;
+  readonly activeAccountConfirmed: boolean;
+  readonly revision: number;
+  readonly busy: boolean;
+  readonly reason?:
+    | 'missing-executable'
+    | 'unknown'
+    | 'home-missing'
+    | 'storage'
+    | 'slot'
+    | 'stale';
+}
+
+export type CodexActivationConfirmation = 'A' | 'F' | 'H';
+export type CodexKeyIntent = 'store-only' | 'store-and-activate';
+
+export interface AuthActivateSavedCodexKeyParams {
+  readonly expectedRevision: number;
+  readonly confirmation: CodexActivationConfirmation;
+}
+
+export type AuthSetCodexActiveAccountConsentParams = {
+  readonly expectedRevision: number;
+} & (
+  | { readonly use: true; readonly confirmation: 'E' }
+  | { readonly use: false; readonly confirmation?: never }
+);
+
+/** For a key mutation, success describes storage even if login or logout fails. */
+export interface CodexCommandResult {
+  readonly success: boolean;
+  readonly codexHome: CodexHomeSnapshot;
+  readonly storage: 'unchanged' | 'saved' | 'deleted' | 'failed';
+  readonly activation: 'unchanged' | 'activated' | 'failed' | 'unconfirmed';
+  readonly logout: 'unchanged' | 'signed-out' | 'skipped' | 'failed';
+  readonly reason?:
+    | 'confirmation-required'
+    | 'busy'
+    | 'unavailable'
+    | 'key-missing'
+    | 'key-unreadable'
+    | 'storage-failed'
+    | 'activation-failed'
+    | 'ownership-unconfirmed'
+    | 'logout-failed'
+    | 'consent-failed';
+}
+
+/** B is required when switching away from an API or unknown account. */
 export interface AuthCodexLoginParams {
+  readonly expectedRevision: number;
+  readonly confirmation?: 'B';
   readonly mode?: CodexLoginMode;
   readonly restart?: boolean;
 }
 
 /** Response from auth:codexLogin RPC method */
 export interface AuthCodexLoginResponse {
+  readonly codexHome?: CodexHomeSnapshot;
+  readonly reason?: CodexCommandResult['reason'];
   /** With state, true for a live or succeeded attempt; false for failed or cancelled. */
   success: boolean;
   /** Fixed copy for failed attempts; absent for cancelled attempts. */
@@ -235,6 +297,11 @@ export interface AnthropicProviderInfo {
  */
 export type StoredKeyHint = string;
 
+/** Storage evidence only. A saved key does not establish authentication. */
+export type NativeApiKeyStatus =
+  | { readonly status: 'saved'; readonly keyHint?: StoredKeyHint }
+  | { readonly status: 'missing' | 'unreadable' | 'disabled' };
+
 /**
  * Response from auth:getAuthStatus RPC method
  *
@@ -244,6 +311,7 @@ export type StoredKeyHint = string;
  * characters).
  */
 export interface AuthGetAuthStatusResponse {
+  readonly codexHome?: CodexHomeSnapshot;
   /** Whether API key is configured in SecretStorage */
   hasApiKey: boolean;
   /** Masked hint of the stored Claude API key; see {@link StoredKeyHint}. */
@@ -262,6 +330,8 @@ export interface AuthGetAuthStatusResponse {
   codexAuthenticated?: boolean;
   /** Whether the Codex OAuth token is expired/stale */
   codexTokenStale?: boolean;
+  /** The Codex home does not exist yet (first run) — distinct from a real read error. */
+  codexHomeMissing?: boolean;
   /** Whether Claude CLI is installed and detected on the system */
   claudeCliInstalled?: boolean;
   /**
@@ -271,6 +341,8 @@ export interface AuthGetAuthStatusResponse {
   providerSessionStatus?: Partial<
     Record<ProviderSessionProfileId, ProviderSessionAuthStatus>
   >;
+  /** Per connection, independent of the CLI profile's sign-in state. */
+  nativeApiKeyStatus?: Partial<Record<NativeApiProviderId, NativeApiKeyStatus>>;
 }
 
 /** Install and sign-in state of one provider-session profile. */
@@ -304,6 +376,8 @@ export interface AuthClearWorkspaceOverrideResult {
  */
 export interface EffectiveRouteProvider {
   id: string;
+  /** Only for the selected native API connection. */
+  nativeApiKeyStatus?: NativeApiKeyStatus;
   /**
    * Auth modality reported by the registry. Mirrors
    * `LlmGetProviderStatusEntry.authType` after the local-* split:
@@ -344,7 +418,8 @@ export type ConnectionCheckFailureReason =
   | ProbeFailureReason
   | 'authentication-deferred' // ACP checks sign-in when the session opens
   | 'signed-out' // Copilot / Codex: no valid sign-in
-  | 'not-installed'; // Claude CLI: not detected
+  | 'not-installed' // Claude CLI: not detected
+  | 'method-unsupported'; // ACP: the agent did not offer the API-key auth method
 
 /**
  * The result of one explicit connection check, held in memory per host
@@ -352,6 +427,7 @@ export type ConnectionCheckFailureReason =
  * finishes late never does.
  */
 export interface ConnectionCheckRecord {
+  readonly codexHome?: CodexHomeSnapshot;
   status: 'verified' | 'failed';
   /** `null` only when `status` is `'verified'`. */
   reason: ConnectionCheckFailureReason | null;
@@ -668,14 +744,33 @@ export interface AuthCancelDraftVerificationResult {
   cancelled: boolean;
 }
 
-/** Parameters for auth:deleteStoredKey RPC method */
+/** Only the physical codex slot interprets consent fields. */
+export interface AuthSetApiKeyParams {
+  provider: string;
+  apiKey: string;
+  intent?: CodexKeyIntent;
+  expectedRevision?: number;
+  confirmation?: CodexActivationConfirmation;
+}
+
+export interface AuthSetApiKeyResult extends Partial<CodexCommandResult> {
+  success: boolean;
+  error?: string;
+}
+
+/** Codex deletion requires C, D or I and never activates a key. */
 export interface AuthDeleteStoredKeyParams {
   providerId: string;
+  intent?: CodexKeyIntent;
+  expectedRevision?: number;
+  confirmation?: 'C' | 'D' | 'I';
 }
 
 /** One provider row of auth:getApiKeyStatus. */
 export interface AuthApiKeyStatusEntry {
   provider: string;
+  /** API connection owning this physical slot, when applicable. */
+  nativeApiProviderId?: NativeApiProviderId;
   displayName: string;
   hasApiKey: boolean;
   isDefault: boolean;
@@ -702,7 +797,7 @@ export interface AuthGetApiKeyStatusResult {
 }
 
 /** Response from auth:deleteStoredKey RPC method */
-export interface AuthDeleteStoredKeyResult {
+export interface AuthDeleteStoredKeyResult extends Partial<CodexCommandResult> {
   success: boolean;
   error?: string;
 }

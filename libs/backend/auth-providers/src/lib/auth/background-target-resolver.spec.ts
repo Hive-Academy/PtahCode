@@ -26,7 +26,7 @@ const request: BackgroundTargetRequest = {
   workspaceRoot,
 };
 
-function harness(active = 'z-ai') {
+function harness(active = 'z-ai', credentials = 'both') {
   const logger = createMockLogger() as unknown as Logger;
   const values: Record<string, unknown> = {
     authMethod: 'thirdParty',
@@ -51,7 +51,7 @@ function harness(active = 'z-ai') {
     getCachedModelIds,
   } as unknown as ProviderModelsService;
   const secrets = createMockAuthSecretsService({
-    credentials: { apiKey: 'test-anthropic' },
+    credentials: credentials === 'CLI only' ? {} : { apiKey: 'test-anthropic' },
     providerKeys: {
       'z-ai': 'test-zai', 'ollama-cloud': 'test-ollama', sakana: 'test-sakana',
       requesty: 'test-requesty', 'opencode-zen': 'test-zen', 'opencode-go': 'test-go',
@@ -72,8 +72,8 @@ function harness(active = 'z-ai') {
     buildProfileForPath: jest.fn(async (_path: string, model: string) =>
       profileFor(activeProvider.resolveActiveAuthForPath(_path).providerId, model)),
     getSetupCredentialProbe: () => ({
-      hasAnthropicApiKey: async () => true,
-      isClaudeCliConnected: async () => true,
+      hasAnthropicApiKey: async () => credentials !== 'CLI only',
+      isClaudeCliConnected: async () => credentials !== 'API only',
     }),
     buildProfileForProvider: jest.fn(async (providerId: string, _path: string, model: string) => profileFor(providerId, model)),
     buildSetupProfile: jest.fn(async ({ providerId }: { providerId: string }, _path: string, model: string) => ({
@@ -92,12 +92,56 @@ function harness(active = 'z-ai') {
   const resolveAuth = jest.spyOn(providerAuth, 'resolve');
   const resolver = new BackgroundTargetResolver(providerAuth, workspace, models, logger, registry);
   return {
-    resolver, workspace, providerAuth, profile, quota, settings, resolveAuth,
+    resolver, workspace, providerAuth, profile, quota, settings, resolveAuth, secrets,
     resolveEffectiveTiers, getModelTiers, getCachedModelIds, logger, registry, availability,
   };
 }
 
 describe('BackgroundTargetResolver', () => {
+  describe.each(['memory-curator', 'enhancement'] as const)('%s saved connections', (role) => {
+    it.each([
+      ['anthropic', 'API only', 'anthropic'],
+      ['anthropic', 'CLI only', 'claude-cli'],
+      ['anthropic', 'both', 'claude-cli'],
+      ['apiKey', 'API only', 'anthropic'],
+      ['apiKey', 'CLI only', null],
+      ['apiKey', 'both', 'anthropic'],
+      ['claude-cli', 'API only', null],
+      ['claude-cli', 'CLI only', 'claude-cli'],
+      ['claude-cli', 'both', 'claude-cli'],
+    ] as const)('resolves %s with %s', async (pin, credentials, providerId) => {
+      const { resolver, settings, resolveAuth } = harness('z-ai', credentials);
+      await settings.writeForPath('authMethod', workspaceRoot, 'claudeCli');
+      const target = resolver.resolveTarget({ ...request, role, providerId: pin, model: 'sonnet' });
+      if (!providerId) {
+        await expect(target).rejects.toMatchObject({ cause: 'auth' });
+        expect(resolveAuth).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(target).resolves.toMatchObject({ providerId, model: 'sonnet' });
+      expect(resolveAuth).toHaveBeenCalledWith(providerId, 'lane');
+    });
+  });
+
+  it('checks the recorded owner quota for CLI pins and dispatch, retaining CLI cooldowns', async () => {
+    const { resolver, quota, settings, workspace, getModelTiers } = harness();
+    await settings.writeForPath('authMethod', workspaceRoot, 'claudeCli');
+    const pin = { providerId: 'claude-cli', model: 'sonnet' };
+    const target = await resolver.resolveTarget({ ...request, ...pin });
+    expect(getModelTiers).toHaveBeenCalledWith('anthropic', 'lane');
+    await expect(resolver.resolveTarget({ ...request, providerId: 'claudeCli', model: 'sonnet' }))
+      .resolves.toMatchObject({ providerId: 'claude-cli' });
+    quota.recordRateLimit('anthropic', '90');
+    await expect(resolver.resolveSetupTarget(workspaceRoot, { provider: 'claude-cli', model: 'sonnet' }))
+      .resolves.toMatchObject({ state: { cause: 'cooling-down', provider: 'claude-cli' } });
+    await expect(resolver.assertTargetDispatchable(target)).rejects.toBeInstanceOf(ProviderQuotaError);
+    await expect(resolver.resolveTarget({ ...request, ...pin })).rejects.toBeInstanceOf(ProviderQuotaError);
+    quota.recordSuccess('anthropic');
+    quota.recordRateLimit('claude-cli', '90');
+    await expect(workspace.resolveBackgroundForPath('setup', workspaceRoot, 'mainAgent', 'sonnet'))
+      .resolves.toMatchObject({ snapshot: { providerId: 'claude-cli', cooldownMs: expect.any(Number) } });
+  });
+
   it('rejects a pinned ambient SDK target if the foreground provider has changed', async () => {
     const { resolver, settings } = harness('z-ai');
     const target = await resolver.resolveTarget({ ...request, providerId: 'z-ai' });
@@ -115,15 +159,41 @@ describe('BackgroundTargetResolver', () => {
   it.each([
     ['openai-codex', 'codex-app-server'], ['kimi-cli', 'provider-session'],
     ['antigravity-cli', 'provider-session'], ['copilot-cli', 'provider-session'],
+    ['gemini-api', 'provider-session'], ['codex-api', 'codex-app-server'],
   ])('routes %s to %s without SDK auth and preserves the pin', async (providerId, runtime) => {
-    const { resolver, resolveAuth, profile } = harness();
+    const { resolver, resolveAuth, profile, secrets } = harness();
     const target = await resolver.resolveTarget({ ...request, providerId });
+    expect(secrets.getProviderKey).not.toHaveBeenCalled();
+    expect(secrets.hasProviderKey).not.toHaveBeenCalled();
     expect(target).toEqual({
       providerId, runtime, model: 'pinned-model', modelSource: 'pinned', authSource: 'pinned', scope: 'lane',
     });
     expect(Object.isFrozen(target)).toBe(true);
     expect(resolveAuth).not.toHaveBeenCalled();
     expect(profile.buildProfileForProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['gemini-api', 'antigravity-cli'],
+    ['codex-api', 'openai-codex'],
+  ])('keeps %s as the Setup and dispatch target while sharing %s tiers', async (provider, catalogue) => {
+    const { resolver, getModelTiers, resolveEffectiveTiers, getCachedModelIds, availability, quota, resolveAuth } = harness();
+    const model = 'native-test';
+    getCachedModelIds.mockReturnValue([model]);
+    resolveEffectiveTiers.mockReturnValue({ opus: model });
+    quota.recordRateLimit(catalogue, '90');
+    const target = await resolver.resolveTarget({ ...request, providerId: provider, model: '' });
+    expect(target).toMatchObject({ providerId: provider, model, modelSource: 'tier' });
+    expect(getModelTiers).toHaveBeenCalledWith(catalogue, 'lane');
+    await expect(resolver.resolveSetupTarget(workspaceRoot, { provider, model }))
+      .resolves.toMatchObject({ kind: 'ready-native', target: { providerId: provider, model } });
+    expect(availability).toHaveBeenCalledWith(provider);
+    await expect(resolver.resolveSetupTarget(workspaceRoot, { provider, model: 'retired' }))
+      .resolves.toMatchObject({ state: { provider, model: 'retired', cause: 'model-stale' } });
+    quota.recordSuccess(catalogue);
+    quota.recordRateLimit(provider, '90');
+    await expect(resolver.assertTargetDispatchable(target)).rejects.toBeInstanceOf(ProviderQuotaError);
+    expect(resolveAuth).not.toHaveBeenCalled();
   });
 
   it('inherits from the supplied root and shares the effective pair with the workspace preview', async () => {
@@ -286,10 +356,10 @@ describe('BackgroundTargetResolver', () => {
   });
 
   it.each([
-    'apiKey', 'anthropic', 'claudeCli', 'claude-cli', 'z-ai', 'openrouter', 'ollama',
+    'claude-cli', 'z-ai', 'openrouter', 'ollama',
     'ollama-cloud', 'lm-studio', 'sakana', 'requesty', 'opencode-zen', 'opencode-go',
   ])('captures the same SDK auth as resolve() for %s', async (providerId) => {
-    const { resolver, providerAuth, resolveAuth } = harness('anthropic');
+    const { resolver, providerAuth, resolveAuth } = harness('kimi-cli');
     const expected = await providerAuth.resolve(providerId, 'lane');
     resolveAuth.mockClear();
     const target = await resolver.resolveTarget({ ...request, providerId });

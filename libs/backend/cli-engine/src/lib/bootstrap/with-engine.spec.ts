@@ -56,6 +56,7 @@ import {
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { LANE_OUTCOME_TOKENS } from '@ptah-extension/lane-outcomes';
+import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 
 // ---------------------------------------------------------------------------
@@ -1407,6 +1408,33 @@ describe('withEngine', () => {
       expect(result).toBe('ran');
       expect(disposeThothMock).not.toHaveBeenCalled();
       stderrSpy.mockRestore();
+    });
+
+    it('closes an account database a lane reopened after the Thoth open failed', async () => {
+      // `activateThoth` records no connection when its own open fails, so
+      // `disposeThoth` closes nothing. A Codex lane opens the same connection
+      // by itself afterwards, and that handle must not outlive the run.
+      const { bootstrap: inner } = makeFakeBootstrap();
+      const connection = { isOpen: true, close: jest.fn(() => { connection.isOpen = false; }) };
+      const bootstrap = (options: CliBootstrapOptions): CliBootstrapResult => {
+        const result = inner(options);
+        const fake = result.container as unknown as FakeContainer;
+        const { __sdkAdapter: sdkAdapter } = fake;
+        fake.isRegistered = jest.fn(
+          (token: unknown) => token === PERSISTENCE_TOKENS.SQLITE_CONNECTION,
+        );
+        fake.resolve = jest.fn((token: unknown) =>
+          token === PERSISTENCE_TOKENS.SQLITE_CONNECTION ? connection : sdkAdapter,
+        );
+        return result;
+      };
+      activateThothMock.mockResolvedValue({ marker: 'thoth-refs', sqliteConnection: null });
+
+      await withEngine(baseGlobals, { mode: 'full', thoth: 'oneshot', bootstrap }, async () => undefined);
+
+      expect(disposeThothMock).toHaveBeenCalledTimes(1);
+      expect(connection.close).toHaveBeenCalledTimes(1);
+      expect(connection.isOpen).toBe(false);
     });
   });
 });

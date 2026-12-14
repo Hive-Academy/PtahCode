@@ -8,7 +8,7 @@
  * without an explicit model check the stored one here first.
  */
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
+  isClaudeConnectionProviderId,
   getAllAnthropicProviders,
 } from '@ptah-extension/shared';
 
@@ -62,7 +62,7 @@ export function isStoredModelOffered(
 ): boolean {
   if (isClaudeModel(model)) return true;
   if (
-    servingProviderId !== ANTHROPIC_DIRECT_PROVIDER_ID &&
+    !isClaudeConnectionProviderId(servingProviderId) &&
     isOfferedBy(servingProviderId, model, cachedModelIds)
   ) {
     return true;

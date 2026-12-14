@@ -1,14 +1,22 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import { getAllAnthropicProviders } from '@ptah-extension/agent-sdk';
-import { isProviderSessionProviderId } from '@ptah-extension/shared';
+import {
+  isCodexConnectionId,
+  isProviderSessionProviderId,
+} from '@ptah-extension/shared';
 import type { ClaudeCliDetector } from '@ptah-extension/agent-sdk';
-import type { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import type {
+  ActiveProviderResolver,
+  CodexHomeAuthService,
+} from '@ptah-extension/auth-providers';
+import { resolveCodexHome } from '@ptah-extension/codex-runtime';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type {
   AuthGetAuthStatusParams,
   AuthGetAuthStatusResponse,
+  CodexHomeSnapshot,
 } from '@ptah-extension/shared';
-import type { AuthStatusProbes } from './auth-status-probes';
+import type { AuthStatusProbes, CodexProbeResult } from './auth-status-probes';
 import { ClaudeCliHealthProbe } from './claude-cli-health-probe';
 import type { ClaudeCliHealth } from './claude-cli-health-probe';
 
@@ -33,6 +41,7 @@ export interface AuthStatusCacheDeps {
   readonly activeProviderResolver: ActiveProviderResolver;
   readonly cliDetector: ClaudeCliDetector;
   readonly probes: AuthStatusProbes;
+  readonly codexHomeAuth?: Pick<CodexHomeAuthService, 'snapshot'>;
 }
 
 /**
@@ -79,6 +88,21 @@ export class AuthStatusCache {
    * write nothing if the world moved on.
    */
   private cacheGeneration = 0;
+  private codexGeneration = 0;
+  private pendingCodexTransitions = 0;
+
+  /** The home service serializes commands. Count queued commands here too so
+   * finishing one cannot expose a cached payer while another is pending. */
+  async duringCodexTransition<T>(command: () => Promise<T>): Promise<T> {
+    this.pendingCodexTransitions++;
+    try {
+      this.invalidateCodex();
+      return await command();
+    } finally {
+      this.pendingCodexTransitions--;
+      this.invalidateCodex();
+    }
+  }
 
   private readonly claudeCli: ClaudeCliHealthProbe;
 
@@ -133,16 +157,35 @@ export class AuthStatusCache {
     // Captured BEFORE the first await. Everything this computation writes
     // back is conditional on it still being current when the write happens.
     const generation = this.cacheGeneration;
+    const codexGeneration = this.codexGeneration;
     const pending: Promise<AuthGetAuthStatusResponse> = this.computeAuthStatus(
       safeParams,
       generation,
     )
       .then((value) => {
-        // An invalidation landed while we were probing: this payload is a
-        // snapshot of the PRE-change world. The caller that asked for it
-        // still gets it (it is the honest answer to a question asked
-        // before the change), but it must not become the cached answer for
-        // everyone else.
+        // A late reply can repaint the original caller's card even if we
+        // never cache it. Withhold both routes' evidence from that caller.
+        if (
+          codexGeneration !== this.codexGeneration ||
+          this.pendingCodexTransitions ||
+          value.codexHome?.busy ||
+          value.codexHome?.reason === 'stale'
+        ) {
+          const nativeApiKeyStatus = { ...value.nativeApiKeyStatus };
+          delete nativeApiKeyStatus['codex-api'];
+          const { codexHome } = value;
+          return {
+            ...value,
+            ...(codexHome && { codexHome: this.staleHome(codexHome) }),
+            nativeApiKeyStatus,
+            codexAuthenticated: false,
+            codexTokenStale: undefined,
+            codexHomeMissing: false,
+          };
+        }
+        if (generation !== this.cacheGeneration) return value;
+        // Explicit Codex checks must reconcile the home on every request.
+        if (isCodexConnectionId(safeParams.providerId)) return value;
         // A payload whose provider-session probe timed out before its first
         // result carries no rows (unknown, not absent). It is cached only
         // briefly, to absorb a burst: a full TTL would show every
@@ -151,16 +194,14 @@ export class AuthStatusCache {
         const rowsUnknown =
           value.providerSessionStatus === undefined &&
           this.deps.probes.hasProviderSessionProbe === true;
-        if (generation === this.cacheGeneration) {
-          this.statusCache.set(key, {
-            value,
-            expiresAt:
-              Date.now() +
-              (rowsUnknown
-                ? AUTH_STATUS_ROWS_UNKNOWN_TTL_MS
-                : AUTH_STATUS_CACHE_TTL_MS),
-          });
-        }
+        this.statusCache.set(key, {
+          value,
+          expiresAt:
+            Date.now() +
+            (rowsUnknown
+              ? AUTH_STATUS_ROWS_UNKNOWN_TTL_MS
+              : AUTH_STATUS_CACHE_TTL_MS),
+        });
         return value;
       })
       .finally(() => {
@@ -192,6 +233,62 @@ export class AuthStatusCache {
     this.deps.probes.forgetSharedProviderSessionProbe?.();
   }
 
+  invalidateCodex(): void {
+    this.codexGeneration++;
+    this.invalidate();
+  }
+
+  private staleHome(home: CodexHomeSnapshot): CodexHomeSnapshot {
+    return {
+      installed: home.installed,
+      revision: home.revision,
+      homeAccount: 'unknown',
+      ptahActivated: false,
+      activeAccountConfirmed: false,
+      busy: home.busy || this.pendingCodexTransitions > 0,
+      reason: 'stale',
+    };
+  }
+
+  /** Uncached for explicit connection checks. Project only the public RPC fields. */
+  async readCodexHome(): Promise<CodexHomeSnapshot | undefined> {
+    const { codexHomeAuth } = this.deps;
+    if (!codexHomeAuth) return undefined;
+    const generation = this.codexGeneration;
+    try {
+      const home = await codexHomeAuth.snapshot(resolveCodexHome());
+      if (
+        generation !== this.codexGeneration ||
+        this.pendingCodexTransitions ||
+        home.busy ||
+        home.reason === 'stale'
+      )
+        return this.staleHome(home);
+      const {
+        homeAccount,
+        installed,
+        ptahActivated,
+        activeAccountConfirmed,
+        revision,
+        busy,
+        reason,
+      } = home;
+      return {
+        homeAccount,
+        installed,
+        ptahActivated,
+        activeAccountConfirmed,
+        revision,
+        busy,
+        ...(reason ? { reason } : {}),
+      };
+    } catch {
+      // degradation-audit: optional-capability - Auth status omits an unavailable home snapshot so clients cannot act on unverified home details.
+      // A host error can contain credential or path details.
+      return undefined;
+    }
+  }
+
   /**
    * Build one `auth:getAuthStatus` payload. The independent probes
    * (Copilot, Codex, Claude CLI, provider sessions) run in
@@ -212,21 +309,38 @@ export class AuthStatusCache {
     // holding the only configured key must still flip `hasAnyProviderKey`.
     const allProviders = getAllAnthropicProviders();
 
-    const [
-      secrets,
-      codex,
-      claudeCliInstalled,
-      providerSessionStatus,
-    ] = await Promise.all([
-      // A provider session (Antigravity) never holds a stored key.
-      probes.probeSecrets(
-        checkProviderId,
-        allProviders.filter((p) => !isProviderSessionProviderId(p.id)),
-      ),
-      probes.probeCodex(),
-      this.claudeCli.probe(generation),
-      probes.probeProviderSessions(),
+    const [secrets, codex, claudeCliInstalled, providerSessionStatus] =
+      await Promise.all([
+        // A provider session (Antigravity) never holds a stored key.
+        probes.probeSecrets(
+          checkProviderId,
+          allProviders.filter((p) => !isProviderSessionProviderId(p.id)),
+        ),
+        this.pendingCodexTransitions
+          ? ({
+              codexAuthenticated: false,
+              codexTokenStale: undefined,
+            } as CodexProbeResult)
+          : probes.probeCodex(),
+        this.claudeCli.probe(generation),
+        probes.probeProviderSessions(),
+      ]);
+    const [nativeApiKeyStatus, codexHome] = await Promise.all([
+      probes.probeNativeApiKeys(providerSessionStatus),
+      this.readCodexHome(),
     ]);
+    // A native API key lives in its physical slot, not in the generic
+    // provider-key store, so add it to both answers here.
+    const geminiKeySaved = nativeApiKeyStatus['gemini-api']?.status === 'saved';
+    const codexKeySaved = nativeApiKeyStatus['codex-api']?.status === 'saved';
+    const hasOpenRouterKey =
+      checkProviderId === 'gemini-api'
+        ? geminiKeySaved
+        : checkProviderId === 'codex-api'
+          ? codexKeySaved
+          : secrets.hasOpenRouterKey;
+    const hasAnyProviderKey =
+      secrets.hasAnyProviderKey || geminiKeySaved || codexKeySaved;
 
     // The read model behind BOTH the webview tile grid and the TUI tile
     // list. Sourcing it from the static array is what made user-defined
@@ -254,8 +368,8 @@ export class AuthStatusCache {
 
     this.deps.logger.debug('RPC: auth:getAuthStatus result', {
       hasApiKey: secrets.hasApiKey,
-      hasOpenRouterKey: secrets.hasOpenRouterKey,
-      hasAnyProviderKey: secrets.hasAnyProviderKey,
+      hasOpenRouterKey,
+      hasAnyProviderKey,
       authMethod,
       anthropicProviderId,
       codexAuthenticated: codex.codexAuthenticated,
@@ -267,13 +381,16 @@ export class AuthStatusCache {
     return {
       hasApiKey: secrets.hasApiKey,
       ...(secrets.apiKeyHint ? { apiKeyHint: secrets.apiKeyHint } : {}),
-      hasOpenRouterKey: secrets.hasOpenRouterKey,
-      hasAnyProviderKey: secrets.hasAnyProviderKey,
+      hasOpenRouterKey,
+      hasAnyProviderKey,
       authMethod,
       anthropicProviderId,
       availableProviders,
+      nativeApiKeyStatus,
+      ...(codexHome ? { codexHome } : {}),
       codexAuthenticated: codex.codexAuthenticated,
       codexTokenStale: codex.codexTokenStale,
+      codexHomeMissing: codex.codexHomeMissing,
       claudeCliInstalled,
       // Absent unless the host admits a profile: no row, no card.
       ...(providerSessionStatus ? { providerSessionStatus } : {}),

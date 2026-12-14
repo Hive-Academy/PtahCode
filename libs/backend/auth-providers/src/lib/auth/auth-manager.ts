@@ -51,7 +51,7 @@ import type {
 } from '@ptah-extension/agent-sdk';
 import {
   getAnthropicProvider,
-  ANTHROPIC_DIRECT_PROVIDER_ID,
+  claudeConnectionProviderId,
 } from '@ptah-extension/shared';
 import { normalizeAuthMethod } from './auth-method.utils';
 import {
@@ -590,17 +590,10 @@ export class AuthManager implements IAuthEnvProvider {
     providerId: string;
     strategyType: AuthStrategyType;
   } {
-    if (authMethod === 'claudeCli') {
+    if (authMethod === 'claudeCli' || authMethod === 'apiKey') {
       return {
-        providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
-        strategyType: resolveStrategy('claudeCli'),
-      };
-    }
-
-    if (authMethod === 'apiKey') {
-      return {
-        providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
-        strategyType: resolveStrategy('apiKey'),
+        providerId: claudeConnectionProviderId(authMethod),
+        strategyType: resolveStrategy(authMethod),
       };
     }
     const providerId =

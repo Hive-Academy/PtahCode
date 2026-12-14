@@ -35,6 +35,7 @@ import type {
 import {
   type McpHttpServerOverride,
   codexSandboxModeSchema,
+  isCodexConnectionId,
   DEFAULT_CODEX_SANDBOX_MODE,
   type PermissionResponse,
   type PermissionLevel,
@@ -66,14 +67,21 @@ export interface CodexChatHostPortsDeps
     sessionId: SessionId,
   ): Promise<CodexThreadIdentity | undefined>;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
-  /** Compatibility for contexts without a connection-scoped account read. */
-  readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome'>;
+  /** Return the reference already admitted for this open on hosts with separate admission. */
+  usageRefFor?(
+    input: Parameters<CodexChatAdapterPorts['profile']>[0],
+    sessionId?: SessionId,
+  ): string | undefined;
+  usageRefForHome?(home: string): Promise<string | undefined>;
+  /** A billing read alone cannot authorize a native dispatch. */
+  readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome' | 'admit'>;
   /**
    * Names the owner an API-key home bills, so its usage reaches the spend
    * ledger (issue #1583). Absent: API-key usage is recorded without an owner,
    * which the ledger ignores, as before.
    */
-  readonly codexOwner?: Pick<ProviderOwnerResolver, 'ownerForCodexHome'>;
+  readonly codexOwner?: Pick<ProviderOwnerResolver, 'ownerForCodexHome'> &
+    Partial<Pick<ProviderOwnerResolver, 'ownerForCodexApiHome' | 'codexApiSpendOwnerKey'>>;
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
   mcpCredentials?: IMcpCallerCredentials;
@@ -221,7 +229,7 @@ function userMcpServers(
 
 export async function resolveBillingMode(
   home: string,
-  auth: CodexChatHostPortsDeps['billingAuth'],
+  auth: Pick<CodexHomeAuthService, 'forHome'> | undefined,
   logger: Pick<CodexChatHostPortsDeps['logger'], 'error'>,
   context?: CodexContext,
   signal?: AbortSignal,
@@ -242,28 +250,30 @@ export async function resolveBillingMode(
   }
 }
 
-/**
- * The owner key of an API-key home, the same `ownerForCodexHome` key plan
- * discovery reads its spend under. Synchronous and in-memory; any failure
- * leaves the session unattributed rather than failing the open.
- */
-export function resolveApiKeyOwnerKey(
+/** API display identity and the historical home spend address are distinct. */
+export function resolveCodexBillingOwner(
   home: string,
+  providerId: string,
   billingMode: 'api-key' | 'subscription' | 'unknown',
   owners: CodexChatHostPortsDeps['codexOwner'],
   logger: Pick<CodexChatHostPortsDeps['logger'], 'warn'>,
-): string | undefined {
-  if (billingMode !== 'api-key' || !owners) return undefined;
+): { owner?: ReturnType<ProviderOwnerResolver['ownerForCodexHome']>; ownerKey?: string } {
+  if (!owners) return {};
   try {
-    return owners.ownerForCodexHome(home).key;
-  } catch (error: unknown) {
-    // degradation-audit: reported - the session opens; only its spend
-    // attribution is skipped, and the failure is logged here.
-    logger.warn('[CodexChatHostPorts] API-key owner unresolved; spend not attributed', {
-      kind: error instanceof Error ? error.name : 'unknown',
-    });
-    return undefined;
+    if (providerId === 'openai-codex' && billingMode === 'subscription')
+      return { owner: owners.ownerForCodexHome(home) };
+    if (providerId === 'codex-api' && billingMode === 'api-key' &&
+        owners.ownerForCodexApiHome && owners.codexApiSpendOwnerKey) {
+      return {
+        owner: owners.ownerForCodexApiHome(home),
+        ownerKey: owners.codexApiSpendOwnerKey(home),
+      };
+    }
+  } catch {
+    // degradation-audit: reported - keep usage unattributed on resolver failure.
+    logger.warn('[CodexChatHostPorts] Codex owner unresolved. Usage is unattributed.');
   }
+  return {};
 }
 
 export function createCodexChatHostPorts(
@@ -297,10 +307,10 @@ export function createCodexChatHostPorts(
       const billingMode = await resolveBillingMode(
         home, deps.billingAuth, deps.logger, context, signal,
       );
-      const ownerKey = resolveApiKeyOwnerKey(
-        home, billingMode, deps.codexOwner, deps.logger,
+      const attribution = resolveCodexBillingOwner(
+        home, context.identity.providerId, billingMode, deps.codexOwner, deps.logger,
       );
-      return { billingMode, ...(ownerKey && { ownerKey }) };
+      return { billingMode, ...attribution };
     },
     checkOptions(config) {
       const { rejected } = classifyCodexChatOptions(
@@ -583,7 +593,7 @@ export function createCodexChatHostPorts(
             .filter((part) => part !== undefined)
             .join('\n\n');
         }
-        const profile = buildCodexExecutionProfile({
+        const validated = buildCodexExecutionProfile({
           ...profileInput,
           session: {
             ...profileInput.session,
@@ -596,6 +606,18 @@ export function createCodexChatHostPorts(
               ),
             ),
           },
+        });
+        // Bind the selected connection after validation. Only the in-memory
+        // runtime gets this gate, never the fingerprint, identity or wire data.
+        const { normalizedHome, providerId } = validated;
+        const auth = deps.billingAuth;
+        const profile = Object.freeze({
+          ...validated,
+          admitChatDispatch: (home: string, connection: string) =>
+            auth && home === normalizedHome && connection === providerId &&
+            isCodexConnectionId(providerId)
+              ? auth.admit(normalizedHome, providerId)
+              : Promise.resolve(false),
         });
         if (
           resume &&
@@ -631,20 +653,22 @@ export function createCodexChatHostPorts(
                   evidence?.catalogRequestedAt !== undefined;
               }
             : undefined;
-        return secrets.size > 0
-          ? {
-              profile,
-              resume,
-              secrets,
-              ...(awaitPtahCatalog && { awaitPtahCatalog }),
-              ...(releasePtahCredential && { releasePtahCredential }),
-            }
-          : {
-              profile,
-              resume,
-              ...(awaitPtahCatalog && { awaitPtahCatalog }),
-              ...(releasePtahCredential && { releasePtahCredential }),
-            };
+        let usageRef =
+          'usageRef' in execution && typeof execution.usageRef === 'string'
+            ? execution.usageRef
+            : deps.usageRefFor?.(input, sessionId);
+        if (usageRef === undefined && deps.usageRefForHome) {
+          // Fail the open: a turn written without its account would stay in the legacy scope.
+          usageRef = await deps.usageRefForHome(seed.home);
+        }
+        return {
+          profile,
+          resume,
+          ...(usageRef === undefined ? {} : { usageRef }),
+          ...(secrets.size > 0 && { secrets }),
+          ...(awaitPtahCatalog && { awaitPtahCatalog }),
+          ...(releasePtahCredential && { releasePtahCredential }),
+        };
       } catch (error) {
         try {
           releasePtahCredential?.();

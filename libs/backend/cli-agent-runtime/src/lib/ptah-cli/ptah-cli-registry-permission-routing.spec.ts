@@ -290,7 +290,7 @@ describe('PtahCliRegistry.spawnAgent — permission routing identity', () => {
     );
   });
 
-  it('prefers the resumed session over the parent', async () => {
+  it('routes resumed lane prompts to the parent tab', async () => {
     const { registry, createCallback } = buildHarness();
     const resumed = '99999999-8888-4777-8666-555555555555';
 
@@ -300,7 +300,9 @@ describe('PtahCliRegistry.spawnAgent — permission routing identity', () => {
       parentSessionId: PARENT_SESSION,
     });
 
-    expect(createCallback.mock.calls[0][0]).toBe(resumed);
+    const [sessionId, , , , routingHint] = createCallback.mock.calls[0];
+    expect(sessionId).toBe(PARENT_SESSION);
+    expect(routingHint).toBe(PARENT_SESSION);
   });
 });
 

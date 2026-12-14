@@ -30,3 +30,35 @@ describe('session usage contribution dimensions', () => {
     expect(parseSessionUsageContribution({ ...contribution, executorType: 'invalid' })).toBeNull();
   });
 });
+
+describe('session usage contribution account references', () => {
+  it.each([
+    ['named', 'profile-a'],
+    ['scoped ambient', 'ambient:' + 'a'.repeat(64)],
+  ])('preserves a %s reference', (_kind, accountRef) => {
+    expect(parseSessionUsageContribution({ ...contribution, accountRef })).toStrictEqual({
+      ...contribution,
+      accountRef,
+    });
+  });
+
+  it.each([1, 128])('accepts a reference of length %i', (length) => {
+    const accountRef = 'a'.repeat(length);
+    expect(parseSessionUsageContribution({ ...contribution, accountRef })?.accountRef).toBe(accountRef);
+  });
+
+  it.each([0, 129])('refuses a reference of length %i', (length) => {
+    expect(parseSessionUsageContribution({
+      ...contribution,
+      accountRef: 'a'.repeat(length),
+    })).toBeNull();
+  });
+
+  it('preserves a contribution without an account reference', () => {
+    expect(parseSessionUsageContribution(contribution)).toStrictEqual(contribution);
+  });
+
+  it('still refuses unknown fields', () => {
+    expect(parseSessionUsageContribution({ ...contribution, unexpected: true })).toBeNull();
+  });
+});

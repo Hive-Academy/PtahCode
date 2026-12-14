@@ -515,6 +515,7 @@ export class AgentToolDispatcher {
             task: p.task,
             cli: p.cli,
             ptahCliId: p.ptahCliId,
+            nativeConnectionId: p.nativeConnectionId,
             workingDirectory: p.workingDirectory,
             timeout: p.timeout,
             files: p.files,

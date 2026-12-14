@@ -31,7 +31,7 @@ const sessionId = 'before-switch' as SessionId;
 describe('chat host routing after a connection switch', () => {
   it.each(['global', 'workspace'] as const)('%s settings keep a stored Claude session on its original provider', async (applyTo) => {
     const store: { authMethod: 'claudeCli' | 'thirdParty'; anthropicProviderId: string } = {
-      authMethod: 'claudeCli', anthropicProviderId: 'anthropic',
+      authMethod: 'claudeCli', anthropicProviderId: 'claude-cli',
     };
     const logger = { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() };
     const reset = jest.fn().mockResolvedValue(undefined);
@@ -68,12 +68,13 @@ describe('chat host routing after a connection switch', () => {
       sdkAdapter: { reset, applyWorkspaceAuthChange },
       scopeResolver: {
         getActivePath: () => workspace,
+        read: (key: string) => key === 'authMethod' ? store.authMethod : store.anthropicProviderId,
         write: async (key: string, value: string) => { if (key === 'authMethod') store.authMethod = value as typeof store.authMethod; if (key === 'anthropicProviderId') store.anthropicProviderId = value; },
         clearMoreSpecific: jest.fn().mockResolvedValue(undefined),
       },
       authSecretsService: {},
       providerModels: { getModelTiers: () => ({}), setModelTier: jest.fn().mockResolvedValue(undefined), clearCache: jest.fn() },
-      connectionChecks: { clear: jest.fn() },
+      connectionChecks: { clear: jest.fn(), clearClaudeConnections: jest.fn() },
       connectionChecker: {},
       invalidateAuthStatusCache: jest.fn(),
     } as unknown as ConstructorParameters<typeof ConnectionSettingsMethods>[0]);

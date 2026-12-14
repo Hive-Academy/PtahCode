@@ -3,7 +3,7 @@
  *
  * The 5 strategies map 1:1 to actual authentication flows:
  * - api-key:       Direct API key (Anthropic, OpenRouter, Z.AI)
- * - oauth-proxy:   Native OAuth routing (Codex)
+ * - oauth-proxy:   OAuth routing and native Codex refusal
  * - local-native:  Local server speaking Anthropic API (Ollama v0.14+)
  * - local-proxy:   Local server + translation proxy (LM Studio)
  * - cli:           AMBIENT credentials — the host's `~/.claude` login created by
@@ -11,6 +11,8 @@
  *                  no base-url override, no auth token, no reachability probe.
  *                  The Agent SDK stays on its default credential chain.
  */
+
+import { isCodexConnectionId } from '../providers/native-connection-ids';
 
 /** The 5 auth strategies, each corresponding to a distinct authentication flow */
 export type AuthStrategyType =
@@ -40,6 +42,7 @@ export type LegacyAuthMethod = 'apiKey' | 'claudeCli' | 'thirdParty';
  *   legacyMethod === 'claudeCli'                              → 'cli'
  *   legacyMethod === 'apiKey'                                 → 'api-key'
  *   legacyMethod === 'thirdParty' (i.e., "use a provider"):
+ *     provider.id is a Codex connection                       → 'oauth-proxy'
  *     provider.nativeAuth === true                            → 'cli'
  *     provider.authType === 'oauth' && provider.requiresProxy → 'oauth-proxy'
  *     provider.authType === 'none'  && !provider.requiresProxy→ 'local-native'
@@ -61,6 +64,7 @@ export type LegacyAuthMethod = 'apiKey' | 'claudeCli' | 'thirdParty';
 export function resolveStrategy(
   legacyMethod: LegacyAuthMethod,
   provider?: {
+    id?: string;
     authType?: 'apiKey' | 'oauth' | 'none';
     requiresProxy?: boolean;
     nativeAuth?: boolean;
@@ -69,6 +73,10 @@ export function resolveStrategy(
   if (legacyMethod === 'claudeCli') return 'cli';
   if (legacyMethod === 'apiKey') return 'api-key';
   if (!provider) return 'api-key'; // fallback when no provider metadata
+
+  // This strategy refuses SDK auth for both App Server connections. Its
+  // historical name implies neither a proxy nor a shared credential.
+  if (isCodexConnectionId(provider.id)) return 'oauth-proxy';
 
   // Ambient/subscription credentials (`claude-cli`): leave the Agent SDK on
   // its default credential chain. Checked before authType/proxy because a

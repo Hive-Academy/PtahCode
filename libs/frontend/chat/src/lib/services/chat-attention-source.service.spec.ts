@@ -79,8 +79,8 @@ describe('ChatAttentionSourceService', () => {
     if (!item) throw new Error('Missing attention item');
     expect(item).toMatchObject({ kind: 'permission', workspacePath: '/ws/one', soundEligible: false });
     expect(item.actions.find(action => action.id === 'open')?.label).toBe('Show in canvas');
-    expect(item).toMatchObject({ sessionTitle: 'Fix notifications', provider: 'Claude', detail: 'Tool: Write' });
-    expect(item.context).toBe('Claude · Fix notifications · Tool: Write');
+    expect(item).toMatchObject({ sessionTitle: 'Fix notifications', provider: 'Claude (subscription)', detail: 'Tool: Write' });
+    expect(item.context).toBe('Claude (subscription) · Fix notifications · Tool: Write');
     expect(item.title).not.toContain('private details');
     expect(source.getLive(item.key, item.generation)?.target.kind).toBe('permission');
     permissions.set([]);
@@ -236,13 +236,13 @@ describe('ChatAttentionSourceService', () => {
       .toEqual(['answer', 'open']);
     expect(items.find(item => item.kind === 'lane-permission')?.actions.map((action: { id: string }) => action.id))
       .toEqual(['allow', 'deny', 'open']);
-    expect(items.find(item => item.kind === 'question')?.context).toMatch(/^Claude · Fix notifications · Which option should we choose\?/);
-    expect(items.find(item => item.kind === 'question')).toMatchObject({ sessionTitle: 'Fix notifications', provider: 'Claude' });
+    expect(items.find(item => item.kind === 'question')?.context).toMatch(/^Claude \(subscription\) · Fix notifications · Which option should we choose\?/);
+    expect(items.find(item => item.kind === 'question')).toMatchObject({ sessionTitle: 'Fix notifications', provider: 'Claude (subscription)' });
     expect(items.find(item => item.kind === 'question')?.detail).toMatch(/^Which option should we choose\?/);
     expect(items.find(item => item.kind === 'question')?.context).toHaveLength(80);
     expect(items.find(item => item.kind === 'question')?.context).toMatch(/…$/);
     expect(items.find(item => item.kind === 'lane-permission')?.context)
-      .toBe('Claude · Fix notifications · Tool: Bash');
+      .toBe('Claude (subscription) · Fix notifications · Tool: Bash');
     expect(items.find(item => item.kind === 'lane-permission')?.detail).toBe('Tool: Bash');
   });
 
@@ -322,7 +322,7 @@ describe('ChatAttentionSourceService', () => {
       '0123456789abcdef0123456789abcdef']) {
       tabs.set([{ ...tabs()[0], title }]);
       TestBed.tick();
-      expect(upsert.mock.lastCall?.[0].context).toBe('Claude · Tool: Read');
+      expect(upsert.mock.lastCall?.[0].context).toBe('Claude (subscription) · Tool: Read');
     }
   });
 
@@ -343,7 +343,7 @@ describe('ChatAttentionSourceService', () => {
       'ghp_abcdef123456', 'xoxb-1234-abcdef']) {
       questions.set([{ ...request, questions: [{ ...request.questions[0], question }] }]);
       TestBed.tick();
-      expect(upsert.mock.lastCall?.[0].context).toBe('Claude · Fix notifications');
+      expect(upsert.mock.lastCall?.[0].context).toBe('Claude (subscription) · Fix notifications');
     }
   });
 
@@ -352,7 +352,7 @@ describe('ChatAttentionSourceService', () => {
     permissions.set([{ id: 'malformed-tool', toolName: 42 as unknown as string,
       toolInput: {}, timestamp: 1, timeoutAt: 0, description: '', tabId: 'tab-1' }]);
     expect(() => TestBed.tick()).not.toThrow();
-    expect(upsert.mock.lastCall?.[0].context).toBe('Claude · Fix notifications');
+    expect(upsert.mock.lastCall?.[0].context).toBe('Claude (subscription) · Fix notifications');
   });
 
   it('caps the complete provider, title, and tool context at 80 characters', () => {
@@ -363,7 +363,7 @@ describe('ChatAttentionSourceService', () => {
     TestBed.tick();
     const context = upsert.mock.lastCall?.[0].context;
     expect(context).toHaveLength(80);
-    expect(context).toMatch(/^Claude · .*… · Tool: Bash$/);
+    expect(context).toMatch(/^Claude \(subscription\) · .*… · Tool: Bash$/);
   });
 
   it('omits a lane permission default session title', () => {
@@ -373,7 +373,7 @@ describe('ChatAttentionSourceService', () => {
       { requestId: 'default-lane', toolName: 'Bash', timestamp: 1 },
     ] }]);
     TestBed.tick();
-    expect(upsert.mock.lastCall?.[0].context).toBe('Claude · Tool: Bash');
+    expect(upsert.mock.lastCall?.[0].context).toBe('Claude (subscription) · Tool: Bash');
   });
 
   it('resolves a lane permission by session in an unpartitioned tab set', () => {
@@ -387,7 +387,7 @@ describe('ChatAttentionSourceService', () => {
     TestBed.tick();
     expect(upsert.mock.lastCall?.[0]).toMatchObject({
       workspacePath: '', workspaceName: 'electron', tabId: 'tab-1',
-      context: 'Claude · Fix notifications · Tool: Bash',
+      context: 'Claude (subscription) · Fix notifications · Tool: Bash',
     });
   });
 

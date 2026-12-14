@@ -1,3 +1,4 @@
+import { SentenceChunker } from './sentence-chunker';
 import { replyExcerpt, toSpokenText } from './spoken-text';
 
 describe('toSpokenText', () => {
@@ -25,26 +26,152 @@ describe('toSpokenText', () => {
 
   it('removes an unfenced unified diff but keeps adjacent prose', () => {
     const spoken = toSpokenText(
-      'I fixed it.\ndiff --git a/file.ts b/file.ts\nindex abc123..def456 100644\n--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old line\n+new line\n\nThe change is ready.',
+      '<!-- spoken: I fixed it.\ndiff --git a/file.ts b/file.ts\nindex abc123..def456 100644\n--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old line\n+new line\n\nThe change is ready. -->',
     );
     expect(spoken).toContain('I fixed it.');
     expect(spoken).toContain('The change is ready.');
     expect(spoken).not.toMatch(/diff --git|index|file\.ts|old line|new line/);
   });
 
-  it('caps replies at four sentences and 600 characters with a cue', () => {
-    expect(toSpokenText('One. Two. Three. Four. Five.')).toBe(
-      'One. Two. Three. Four. See text for the rest',
-    );
-    const long = toSpokenText('word '.repeat(200));
-    expect(long.length).toBeLessThanOrEqual(600);
-    expect(long).toContain('See text for the rest');
+  it('speaks the authored Arabic reply and captions its first sentence', () => {
+    const body =
+      'خلصت المراجعة. المهمة اتنفذت والـ pull request جاهز، ومفيش حاجة منعتني.';
+    const written = [
+      '### الرسالة كانت المفروض تنتهي بالآتي',
+      '- ملخص لكلامك: الـ main agent المفروض ينسّق بس، وأنا في السيشن دي عملت الشغل كله بنفسي ومفيش حاجة منعتني.',
+      '- راجع `.ptah/specs/TASK_2026_2451_91e5/screenshots/before/` هنا. https://example.com/x/y',
+    ].join('\n');
+    const reply = `<!-- spoken: ${body} -->\n${written}`;
+    expect(toSpokenText(reply)).toBe(body);
+    expect(replyExcerpt(reply)).toBe('خلصت المراجعة.');
+    for (const input of [reply, written]) {
+      const clean = toSpokenText(input);
+      expect(clean).toContain('ومفيش حاجة منعتني');
+      expect(clean).not.toMatch(/\.ptah|TASK_|https|See text for the rest/);
+      expect(clean).toMatch(/\.$/);
+      const chunker = new SentenceChunker();
+      expect([...chunker.push(clean), ...chunker.flush()].join(' ')).toBe(
+        clean,
+      );
+    }
   });
 
-  it('caps status at 180 characters', () => {
-    const spoken = toSpokenText('running '.repeat(100), 'status');
-    expect(spoken.length).toBeLessThanOrEqual(180);
-    expect(spoken).toContain('See text for the rest');
+  it('keeps even a twelve-sentence spoken block whole across paragraphs', () => {
+    const sentences = Array.from(
+      { length: 12 },
+      (_, i) =>
+        `Review ${i} is complete and the team has finished checking the results for every change in this release.`,
+    );
+    const body = sentences.join(' ');
+    expect(body.length).toBeGreaterThan(1200);
+    expect(
+      toSpokenText(`<!-- spoken: ${sentences.join('\n\n')} --> Written.`),
+    ).toBe(body);
+  });
+
+  it.each([
+    [
+      'Written. <!-- other --> <!-- \nSpOkEn\n First. Second! Third? --> <!-- spoken: Later. -->',
+      'First. Second! Third?',
+    ],
+    ['<!-- spoken: Before -- after. --> Written.', 'Before -- after.'],
+    ['<!-- spoken: -->\nWritten. <!-- spoken: Later. -->', 'Written.'],
+    ['<!-- spoken: unfinished\n\nWritten.', ''],
+    ['<!-- spoken: unfinished\n\nWritten src/app.ts', ''],
+    ['Written. <!-- spoken: unfinished', 'Written.'],
+    ['<!-- spoken: unfinished', ''],
+    ['<!-- other -->First. <!-- secret --> Next.\n\nDetails.', 'First. Next.'],
+    [
+      'First paragraph without punctuation\n\nMore.',
+      'First paragraph without punctuation',
+    ],
+    ['## Title\n\n`code`\n\nhttps://example.com\n\nReady.\n\nMore.', 'Ready.'],
+    ['First.\n\nSecond.', 'First.'],
+  ])('selects speech from %s', (input, expected) => {
+    expect(toSpokenText(input)).toBe(expected);
+  });
+
+  it.each(['.', '!', '?', '؟', '۔', '…'])(
+    'bounds fallback at %s only',
+    (end) => {
+      const first = 'Complete' + end;
+      const long = 'more '.repeat(260).trim();
+      expect(toSpokenText(`${first} ${long}.`)).toBe(first);
+      expect(toSpokenText(long)).toBe(long);
+      expect(toSpokenText(`${long}. And more.`)).toBe(`${long}. And more.`);
+    },
+  );
+
+  it('treats a list item newline as a boundary', () => {
+    expect(toSpokenText('- Finished\n- ' + 'details '.repeat(180))).toBe(
+      'Finished.',
+    );
+  });
+
+  it('bounds status at 180 unless the first sentence needs more room', () => {
+    const long = 'running '.repeat(40).trim();
+    expect(toSpokenText(`Done. ${long}.`, 'status')).toBe('Done.');
+    expect(toSpokenText(`${long}؟ More.`, 'status')).toBe(long + '؟');
+    expect(toSpokenText(long, 'status')).toBe(long);
+  });
+
+  it('preserves slash-separated words in spoken blocks and fallback prose', () => {
+    const prose = 'Read/write and/or نعم/لا 24/7 yes/no.';
+    expect(toSpokenText(prose)).toBe(prose);
+    expect(toSpokenText('<!-- spoken: ' + prose + ' --> Written.')).toBe(prose);
+  });
+
+  it('preserves ordinary words and numbers that use only hex characters', () => {
+    const prose = 'defaced acceded effaced 1000000 20261212.';
+    expect(toSpokenText(prose)).toBe(prose);
+  });
+
+  it.each([
+    'https://example.com/x/y',
+    'x://host',
+    '~/work',
+    'C:/work',
+    'folder\\item',
+    'folder/item.xyz',
+    'libs/frontend',
+    'www.example.org/foo',
+    '"C:\\Program Files\\app\\report.txt"',
+    'report.pdf',
+    'ab1234567890ghij',
+    '/home/user/file.ts',
+    './src/a.ts',
+    '../file.txt',
+    'libs/foo/bar.ts',
+    '.ptah/specs/test/',
+    'C:\\work\\file.ts',
+    'TASK_2026_2451_91e5',
+    'd34db33',
+    '0123456789abcdef0123456789abcdef01234567',
+    'a'.repeat(32),
+    '0123456789abcdef'.repeat(2),
+    '12345678-1234-abcd-1234-0123456789ab',
+    'z9'.repeat(19),
+    '`doSomething()`',
+  ])('drops %s from authored speech', (token) => {
+    expect(toSpokenText(`<!-- spoken: Checked ${token}. Ready! -->`)).toBe(
+      'Checked. Ready!',
+    );
+  });
+
+  it('drops standalone links, declarations and dangling multiline comments', () => {
+    expect(
+      toSpokenText(
+        'Done. https://example.org/info.\nconst secret = 123;\n<!--\nspoken: hidden',
+      ),
+    ).toBe('Done.');
+  });
+
+  it('pauses at headings and items, keeps callout prose and drops unfinished fences', () => {
+    expect(
+      toSpokenText(
+        '## Review\n- **Passed**\n> [!NOTE]\n> _All_ *clear*.\n```ts\nconst value = 3;\n\nhidden',
+      ),
+    ).toBe('Review. Passed. All clear.');
   });
 });
 
@@ -64,22 +191,20 @@ describe('toSpokenText Markdown normalization (R-P1-4)', () => {
     );
   });
 
-  it('reads table rows as header and cell pairs and drops the separator', () => {
+  it('drops tables from spoken blocks', () => {
     const spoken = toSpokenText(
       [
-        'Results:',
+        '<!-- spoken: Results:',
         '',
         '| Agent | Result |',
         '| :--- | ---: |',
         '| Grok | passed |',
         '| Kimi | |',
         '',
-        'All set.',
+        'All set. -->',
       ].join('\n'),
     );
-    expect(spoken).toBe(
-      'Results: Agent: Grok, Result: passed. Agent: Kimi. All set.',
-    );
+    expect(spoken).toBe('Results: All set.');
     expect(spoken).not.toMatch(/\||---/);
   });
 
@@ -101,16 +226,14 @@ describe('toSpokenText Markdown normalization (R-P1-4)', () => {
 
   it('drops quote markers and horizontal rules', () => {
     expect(
-      toSpokenText(
-        ['> Quoted note.', '', '---', '', 'After the rule.'].join('\n'),
-      ),
+      toSpokenText(['> Quoted note.', '---', 'After the rule.'].join('\n')),
     ).toBe('Quoted note. After the rule.');
   });
 
   it('leaves Markdown inside code blocks and diffs out of speech', () => {
     const spoken = toSpokenText(
       [
-        'Here it is.',
+        '<!-- spoken: Here it is.',
         '```md',
         '| a | b |',
         '|---|---|',
@@ -120,7 +243,7 @@ describe('toSpokenText Markdown normalization (R-P1-4)', () => {
         '-- old',
         '+- new',
         '',
-        'Done.',
+        'Done. -->',
       ].join('\n'),
     );
     expect(spoken).toBe('Here it is. Done.');
@@ -165,7 +288,7 @@ describe('toSpokenText bookkeeping filter (R-P1-5)', () => {
     expect(toSpokenText('Budget monitor completed.', 'status')).toBe('');
   });
 
-  it('filters bookkeeping list items before the four-sentence cap', () => {
+  it('filters bookkeeping list items without losing outcomes', () => {
     expect(
       toSpokenText(
         [

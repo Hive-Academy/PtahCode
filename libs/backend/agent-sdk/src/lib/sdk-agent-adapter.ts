@@ -47,6 +47,7 @@ import {
   type AuthEnv,
   type QuotaOwnerRef,
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  isClaudeConnectionProviderId,
   blankToUndefined,
   isDirectAnthropic,
   isSubscriptionCoveredProvider,
@@ -62,6 +63,7 @@ import {
   type ActiveAuthEnvView,
 } from '@ptah-extension/auth-providers-tokens';
 import { AuthRequiredError, SdkError } from './errors';
+import { assertNotProviderSession } from './errors/auth-required.error';
 import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
 import { isRootBusy, whenRootQuiet } from './helpers/session-lifecycle/root-quiet';
@@ -162,6 +164,18 @@ const SDK_PROVIDER_INFO: ProviderInfo = {
 
 /** Bound on the once-per-run owner lookup of an API-key run (a secret read). */
 const RUN_OWNER_RESOLVE_TIMEOUT_MS = 2_000;
+
+/**
+ * Only direct Claude connections share invalidation: saving the Anthropic key
+ * can flip an unconfigured default between the CLI login and the key.
+ * Native connections share model catalogues but have separate credentials.
+ */
+function keyOwnerMatches(changed: string, active: string): boolean {
+  return (
+    changed === active ||
+    (isClaudeConnectionProviderId(changed) && isClaudeConnectionProviderId(active))
+  );
+}
 
 @injectable()
 export class SdkAgentAdapter implements IAgentAdapter {
@@ -422,9 +436,16 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * reconfigure runs).
    */
   private usesProvider(providerId: string): boolean {
-    if (this.lastConfiguredAuth?.providerId === providerId) return true;
+    if (
+      this.lastConfiguredAuth &&
+      keyOwnerMatches(providerId, this.lastConfiguredAuth.providerId)
+    )
+      return true;
     try {
-      return this.authManager.resolveActiveAuth().providerId === providerId;
+      return keyOwnerMatches(
+        providerId,
+        this.authManager.resolveActiveAuth().providerId,
+      );
     } catch {
       // degradation-audit: optional-capability - when the active auth cannot
       // be read, re-initializing is the safe answer, as before this gate.
@@ -464,9 +485,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   private workspaceUsesProvider(root: string, providerId: string): boolean {
     try {
-      return (
-        this.authManager.resolveActiveAuthForPath(root).providerId ===
-        providerId
+      return keyOwnerMatches(
+        providerId,
+        this.authManager.resolveActiveAuthForPath(root).providerId,
       );
     } catch {
       // degradation-audit: optional-capability - an unreadable workspace auth
@@ -1078,6 +1099,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   private assertSharedAuthReady(profile?: ProviderProfile, selection?: ProviderAccountSelection): void {
+    if (profile?.providerId) assertNotProviderSession(profile.providerId);
     if (this.sharedProxyRefresh && !profile && selection?.kind !== 'named') {
       throw new SdkError('Shared authentication is refreshing. Retry after sessions using the previous connection finish.');
     }

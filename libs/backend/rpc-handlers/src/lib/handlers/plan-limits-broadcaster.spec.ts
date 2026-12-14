@@ -5,7 +5,7 @@
  * Contracts: subscribes to the ledger on construction; one 500 ms timer folds
  * a burst of changes into one push of the full snapshot; an overlapping
  * older push is dropped; failures are debug-logged and not retried; one push
- * is bounded by 10 s, after which `pushing` clears and the next change pushes
+ * has bounded snapshot and transport waits, after which the next change pushes
  * again; `dispose()` is synchronous, idempotent, clears the timer and
  * unsubscribes.
  */
@@ -27,6 +27,7 @@ import {
 import { MESSAGE_TYPES, type PlanLimitsSnapshot } from '@ptah-extension/shared';
 
 import {
+  PLAN_LIMITS_BROADCAST_BOUND_MS,
   PLAN_LIMITS_PUSH_BOUND_MS,
   PLAN_LIMITS_PUSH_DELAY_MS,
   PlanLimitsBroadcaster,
@@ -262,7 +263,7 @@ describe('PlanLimitsBroadcaster', () => {
     s.emit();
     await jest.advanceTimersByTimeAsync(PLAN_LIMITS_PUSH_DELAY_MS);
     s.emit();
-    await jest.advanceTimersByTimeAsync(PLAN_LIMITS_PUSH_BOUND_MS);
+    await jest.advanceTimersByTimeAsync(PLAN_LIMITS_BROADCAST_BOUND_MS);
 
     expect(s.logger.debug).toHaveBeenCalledWith(
       '[PlanLimitsBroadcaster] push timed out',

@@ -15,7 +15,6 @@ import {
   type IMcpServerStatus,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
-import { ANTHROPIC_DIRECT_PROVIDER_ID } from '@ptah-extension/shared';
 import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
 import { BackgroundEligibilityService } from '../background-run/background-eligibility.service';
 import {
@@ -47,6 +46,16 @@ const CURATOR_PROVIDER_KEY = 'memory.curatorProvider';
 // Bounds admission and native runs. The SDK query has its own queue timeout and turn ceiling.
 const CURATOR_BACKGROUND_TIMEOUT_MS = 120_000;
 const CURATOR_MAX_TOOL_EVENTS = 48;
+/**
+ * D-12: each native connection has one credential. A failed pin never moves to its
+ * sibling, because the sibling bills another credential (CLI sign-in vs API key).
+ */
+const NATIVE_SIBLING: Readonly<Record<string, string>> = {
+  'antigravity-cli': 'gemini-api',
+  'gemini-api': 'antigravity-cli',
+  'openai-codex': 'codex-api',
+  'codex-api': 'openai-codex',
+};
 
 // Input schemas describe the JSON before the curator normalizes individual drafts.
 const extractSchema = z.toJSONSchema(ExtractedResponseSchema.extend({
@@ -176,13 +185,13 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     let result: BackgroundRunResult;
     try {
       try {
-        result = await this.dispatch(request, false);
+        result = await this.dispatch(request, null);
       } catch (error) {
         if (!providerId || !isBackgroundRunError(error) || error.cause !== 'auth' ||
             error.code === 'active-provider-changed') throw error;
         originalPin = providerId;
         try {
-          result = await this.dispatch({ ...request, providerId: '', model: '' }, true);
+          result = await this.dispatch({ ...request, providerId: '', model: '' }, providerId);
         } catch (fallbackError) {
           if (isBackgroundRunError(fallbackError) &&
               (fallbackError.cause === 'cancelled' || fallbackError.code === 'queue-slot-timeout' ||
@@ -225,8 +234,10 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
 
   private dispatch(
     request: BackgroundRunRequest & { readonly lane: string },
-    fallback: boolean,
+    /** The failed pin when this is the fallback run; null for the first run. */
+    fallbackFrom: string | null,
   ): Promise<BackgroundRunResult> {
+    const fallback = fallbackFrom !== null;
     // Only this job sees these options. The router reads them after its resolution callback.
     const launch = {
       ...request,
@@ -235,7 +246,7 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     };
     return this.runner.runWithResolution(launch, async (signal) => {
       const target = fallback
-        ? await this.resolveFallback(request, signal)
+        ? await this.resolveFallback(request, fallbackFrom, signal)
         : await this.targetResolver.resolveTarget(request, signal);
 
       if (target.runtime !== 'claude-sdk') return target;
@@ -256,13 +267,18 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
     });
   }
 
-  private async resolveFallback(request: BackgroundRunRequest, signal: AbortSignal): Promise<BackgroundRunTarget> {
+  private async resolveFallback(
+    request: BackgroundRunRequest,
+    pinnedProviderId: string,
+    signal: AbortSignal,
+  ): Promise<BackgroundRunTarget> {
     const target = await this.targetResolver.resolveFallbackTarget(request.role, request.workspaceRoot, signal);
     signal.throwIfAborted();
-    const providerId = target.runtime === 'claude-sdk' && target.providerId === ANTHROPIC_DIRECT_PROVIDER_ID
-      ? 'claude-cli'
-      : target.providerId;
-    const admission = await this.eligibility.decideCell('memory-curator', providerId, {
+    // The caller reports the original pinned auth failure for this refusal.
+    if (NATIVE_SIBLING[pinnedProviderId] === target.providerId) {
+      throw new BackgroundRunError('auth', { providerId: pinnedProviderId });
+    }
+    const admission = await this.eligibility.decideCell('memory-curator', target.providerId, {
       workspaceRoot: request.workspaceRoot,
       signal,
     });

@@ -57,6 +57,7 @@ import {
   formatInstantTitle,
   formatResetAbsolute,
   formatResetRelative,
+  formatResetSpan,
   formatUpdatedAgo,
   isProviderInstant,
 } from './limits-format';
@@ -84,22 +85,67 @@ export interface LimitRowVm {
   readonly state: LimitRowState;
   /** Clamped 0..100 for the bar; `null` draws no fill. */
   readonly percent: number | null;
+  /**
+   * The window's own reading, clamped 0..100; `null` when nothing was read.
+   * It is not {@link percent}: a window the provider reports as exhausted
+   * carries a full bar whatever it last measured, so the two differ whenever
+   * an exhaustion signal contradicts the percentage. Read this one to judge
+   * what the window measured, never the bar.
+   */
+  readonly measuredPercent: number | null;
+  /** Percent text ("62%", "<1%") or "No reading"/"Disabled" (§6.2). */
   readonly valueText: string;
+  /**
+   * Amount window only: "$12.40 / $50", "1,200 / 5,000 req". The percent is
+   * in `valueText`, so the amount opens line 3 of the row (§6.2). `null` for
+   * a percent window and for a window with no amount.
+   */
+  readonly amountText: string | null;
   readonly remainingText: string | null;
   readonly tone: LimitTone;
   readonly stripes: boolean;
   /** Aged reading: the bar is dimmed. */
   readonly dimmed: boolean;
   readonly resetRelative: string | null;
+  /**
+   * Compact reset for the row's one-line status column: "3h", "2d", "14m".
+   * `null` for a passed or unknown reset. The full relative and absolute
+   * instants stay in {@link resetRelative}, {@link resetAbsolute} and
+   * {@link detail}.
+   */
+  readonly resetSpan: string | null;
   readonly resetAbsolute: string | null;
   readonly resetTitle: string | null;
   readonly updatedText: string | null;
   readonly updatedTitle: string | null;
+  /**
+   * Row badges, "At limit" only. Near limit reads from the bar tone, and the
+   * other states read from {@link detail}; a row that carries three badges
+   * competes with the number beside it.
+   */
   readonly badges: readonly LimitBadgeVm[];
   readonly pace: PaceVm | null;
   readonly history: readonly number[] | null;
+  /**
+   * Everything the one-line row does not print: the amount, the share left,
+   * the pace, the projected limit, the exact reset and the dropped badges.
+   * The row shows it as a tooltip and in its Details disclosure, so no fact
+   * is lost. Empty when the row has nothing more to say.
+   */
+  readonly detail: string;
   readonly ariaLabel: string;
   readonly ariaValueText: string;
+}
+
+/**
+ * The windows of a pool that have no bar to draw, folded into one muted line
+ * (design-spec §5.3): "2 windows with no reading". {@link title} names each
+ * one with its reason, so the pool keeps the facts without a row each.
+ */
+export interface LimitUnreadableVm {
+  readonly count: number;
+  readonly text: string;
+  readonly title: string;
 }
 
 export interface LimitPoolVm {
@@ -111,7 +157,12 @@ export interface LimitPoolVm {
   readonly shortLabel: string | null;
   readonly active: boolean;
   readonly badges: readonly LimitBadgeVm[];
+  /** Every window of the pool, read or not. */
   readonly rows: readonly LimitRowVm[];
+  /** The rows the pool draws a bar for: {@link rows} without the unread ones. */
+  readonly readableRows: readonly LimitRowVm[];
+  /** The rest of {@link rows} as one line, or `null` when every row reads. */
+  readonly unreadable: LimitUnreadableVm | null;
   readonly missing: boolean;
 }
 
@@ -133,8 +184,10 @@ export interface BuildLimitPoolsInput {
 const ROW_DEVIATION_MS = 5 * 60_000;
 const HISTORY_MIN = 3;
 const HISTORY_MAX = 24;
-const MAX_ROW_BADGES = 2;
 const DEFAULT_POOL = 'default';
+
+/** A window the plan does not apply right now; the only word that row has. */
+const DISABLED_DETAIL = 'Not applied right now';
 
 const KIND_ORDER: Readonly<Record<PlanWindowKind, number>> = {
   five_hour: 0,
@@ -279,6 +332,7 @@ function buildRow(
     return {
       ...emptyRow(id, label, 'disabled', 'Disabled'),
       badges: [],
+      detail: DISABLED_DETAIL,
       ariaLabel: `${prefix}${label}: disabled; this limit does not apply right now.`,
       ariaValueText: 'Disabled',
     };
@@ -315,6 +369,8 @@ function buildRow(
     resetsAt === undefined || resetPassed
       ? null
       : formatResetRelative(resetsAt, ctx.now);
+  const resetSpan =
+    resetsAt === undefined || resetPassed ? null : formatResetSpan(resetsAt, ctx.now);
   const nextResetText = isProviderInstant(nextResetAt)
     ? formatResetAbsolute(nextResetAt, ctx.now, ctx.time)
     : null;
@@ -344,7 +400,11 @@ function buildRow(
     amountText = currency
       ? `${money(used.amount)} / ${money(used.limit)}`
       : `${NUMBER.format(used.amount)} / ${NUMBER.format(used.limit)}${amountUnit ? ` ${amountUnit}` : ''}`;
-    valueText = amountText;
+    // §6.2: the value column shows the percent; the amount moves to line 3.
+    valueText =
+      percent === undefined || state === 'reset-usage-unknown'
+        ? 'No reading'
+        : percentText(percent);
     if (used.limit > 0) {
       const left = Math.max(0, used.limit - used.amount);
       remainingText = currency
@@ -367,8 +427,15 @@ function buildRow(
     valueText = 'No reading';
     remainingText = previousText;
   }
+  // The spoken value keeps naming the amount of an amount window even though
+  // the value column now shows its percent (§6.3: the sentences are unchanged).
+  const spokenValue = amountText ?? valueText;
 
   const limitReached = state === 'limit-reached';
+  // The reading itself, kept apart from the bar: `barPercent` fills a reached
+  // window completely, which says nothing about what it measured.
+  const measuredPercent =
+    percent !== undefined && state !== 'reset-usage-unknown' ? clamp(percent) : null;
   const barPercent = unknownUsage
     ? limitReached
       ? 100
@@ -395,24 +462,32 @@ function buildRow(
     ctx.cardObservedAt - observedAt > ROW_DEVIATION_MS;
   const updatedText = deviates ? formatUpdatedAgo(observedAt, ctx.now) : null;
 
-  // Badges: state first, then a deviating source.
-  const badges: LimitBadgeVm[] = [];
-  if (limitReached) badges.push(atLimitBadge(resetRelative, resetAbsolute));
-  else if (state === 'near-limit' && percent !== undefined)
-    badges.push(nearLimitBadge(percent));
-  if (state === 'reset-usage-unknown') badges.push(RESET_PASSED_BADGE);
-  else if (state === 'usage-unknown') badges.push(NO_READING_BADGE);
-  if (
+  // One row badge only: "At limit". Near limit reads from the bar tone, and
+  // every other state keeps its word in `detail`, which the row prints as a
+  // tooltip and in its Details disclosure. Three badges beside a number read
+  // as noise, which is what this pass removes.
+  const badges: readonly LimitBadgeVm[] = limitReached
+    ? [atLimitBadge(resetRelative, resetAbsolute)]
+    : [];
+  const stale =
     state === 'aged' ||
-    (isProviderInstant(observedAt) && ctx.now - observedAt > FRESHNESS_MS && !unknownUsage)
-  )
-    badges.push(staleBadge(updatedTitle));
-  if (
+    (isProviderInstant(observedAt) && ctx.now - observedAt > FRESHNESS_MS && !unknownUsage);
+  const sourceDiffers =
     window.usedSource !== undefined &&
     ctx.cardSource !== null &&
-    window.usedSource !== ctx.cardSource
-  )
-    badges.push(SOURCE_BADGES[window.usedSource]);
+    window.usedSource !== ctx.cardSource;
+  const notes = [
+    state === 'near-limit' && percent !== undefined ? nearLimitBadge(percent).text : null,
+    state === 'reset-usage-unknown'
+      ? RESET_PASSED_BADGE.text
+      : state === 'usage-unknown'
+        ? NO_READING_BADGE.text
+        : null,
+    stale ? staleBadge(updatedTitle).text : null,
+    sourceDiffers && window.usedSource !== undefined
+      ? SOURCE_BADGES[window.usedSource].text
+      : null,
+  ];
 
   // Pace (needs a percent and a live window).
   let pace =
@@ -428,17 +503,43 @@ function buildRow(
         });
   if (pace !== null && limitReached) pace = { ...pace, projectedLimitText: null };
 
+  // Everything the one-line row drops. After a passed reset the stale amount
+  // is already named by `remainingText` ("Previous reading $12.40 / $50");
+  // the bare amount is left out, because beside a live figure it reads as
+  // this window's current usage.
+  const detail = [
+    // The state word leads: the detail is also the only text a folded window
+    // gets, and there the reason has to come first.
+    ...notes,
+    state === 'reset-usage-unknown' ? null : amountText,
+    remainingText,
+    pace?.text,
+    pace?.projectedLimitText,
+    resetRelative,
+    // A measured window can report utilization and no reset instant at all;
+    // Claude sends `resets_at: null` after an idle spell. The status column
+    // stays empty by design, so the detail names the reason, as the row line
+    // did before the window moved onto one line.
+    resetRelative === null && !resetPassed && !unknownUsage ? 'Reset time unknown' : null,
+    // The exact instant, not the short "Today 18:00" the row used to print:
+    // the detail is where a reader goes for the precise date and time.
+    resetTitle,
+    updatedText,
+  ]
+    .filter((part): part is string => !!part)
+    .join(' · ');
+
   // Accessible sentences.
   const usageSentence = unknownUsage
     ? previousText === null
       ? 'no reading'
       : `no reading; previous reading ${amountText}`
-    : `${valueText} used${remainingText ? `, ${remainingText}` : ''}`;
+    : `${spokenValue} used${remainingText ? `, ${remainingText}` : ''}`;
   const ariaValueText = unknownUsage
     ? limitReached
       ? 'At limit'
       : 'No reading'
-    : `${valueText} used${remainingText ? `, ${remainingText}` : ''}`;
+    : `${spokenValue} used${remainingText ? `, ${remainingText}` : ''}`;
   const resetSentence =
     resetRelative === null
       ? resetPassed
@@ -462,19 +563,23 @@ function buildRow(
     label,
     state,
     percent: barPercent,
+    measuredPercent,
     valueText,
+    amountText,
     remainingText,
     tone,
     stripes,
     dimmed,
     resetRelative: resetPassed ? 'Reset passed' : resetRelative,
+    resetSpan,
     resetAbsolute,
     resetTitle,
     updatedText,
     updatedTitle,
-    badges: badges.slice(0, MAX_ROW_BADGES),
+    badges,
     pace,
     history: unknownUsage ? null : history(ctx, id),
+    detail,
     ariaLabel,
     ariaValueText,
   };
@@ -491,12 +596,15 @@ function emptyRow(
     label,
     state,
     percent: null,
+    measuredPercent: null,
     valueText,
+    amountText: null,
     remainingText: null,
     tone: 'neutral',
     stripes: false,
     dimmed: false,
     resetRelative: null,
+    resetSpan: null,
     resetAbsolute: null,
     resetTitle: null,
     updatedText: null,
@@ -504,6 +612,7 @@ function emptyRow(
     badges: [],
     pace: null,
     history: null,
+    detail: '',
     ariaLabel: '',
     ariaValueText: valueText,
   };
@@ -550,6 +659,49 @@ function poolRows(
   return [...real, ...placeholders]
     .sort((a, b) => a.order - b.order)
     .map((entry) => entry.row);
+}
+
+/**
+ * The reason a row has no bar, for the folded line. The row's detail comes
+ * with it: a window can have no reading and still know its next reset, and
+ * the folded line is the only place that window is named.
+ */
+function unreadableReason(row: LimitRowVm): string {
+  if (row.detail !== '') return row.detail;
+  return row.state === 'reset-usage-unknown' ? RESET_PASSED_BADGE.text : NO_READING_BADGE.text;
+}
+
+/**
+ * Split a pool's rows into the ones that draw a bar and one muted line for
+ * the rest (design-spec §5.3). A row with no percent draws an empty track, a
+ * dash and a sentence of its own; three of them bury the one window that
+ * does read. The count stays visible and the title names each window.
+ */
+function foldUnreadable(rows: readonly LimitRowVm[]): {
+  readonly readableRows: readonly LimitRowVm[];
+  readonly unreadable: LimitUnreadableVm | null;
+} {
+  const readableRows = rows.filter((row) => row.percent !== null);
+  const unread = rows.filter((row) => row.percent === null);
+  if (unread.length === 0) return { readableRows, unreadable: null };
+  const notApplied = unread.filter((row) => row.state === 'disabled');
+  const noReading = unread.length - notApplied.length;
+  const clauses = [
+    noReading > 0 ? `${noReading} ${noReading === 1 ? 'window' : 'windows'} with no reading` : null,
+    notApplied.length > 0
+      ? `${notApplied.length} not applied right now`
+      : null,
+  ].filter((clause): clause is string => clause !== null);
+  return {
+    readableRows,
+    unreadable: {
+      count: unread.length,
+      text: clauses.join(' · '),
+      // " | " between windows, because each window's own text already uses
+      // " · " between its parts.
+      title: unread.map((row) => `${row.label}: ${unreadableReason(row)}`).join(' | '),
+    },
+  };
 }
 
 function compareWindows(a: PlanLimitWindow, b: PlanLimitWindow): number {
@@ -680,6 +832,7 @@ export function buildLimitPools(input: BuildLimitPoolsInput): readonly LimitPool
       active,
       badges,
       rows,
+      ...foldUnreadable(rows),
       missing,
     });
   }
@@ -694,6 +847,7 @@ export function buildLimitPools(input: BuildLimitPoolsInput): readonly LimitPool
       active: false,
       badges: [],
       rows,
+      ...foldUnreadable(rows),
       missing: false,
     });
   }
@@ -708,7 +862,23 @@ export function buildLimitPools(input: BuildLimitPoolsInput): readonly LimitPool
 export function limitsHeadline(pools: readonly LimitPoolVm[]): LimitBadgeVm | null {
   const active = pools.filter((pool) => pool.active);
   if (active.length > 0) {
-    return stateBadge(poolWorst(active.flatMap((pool) => pool.rows)));
+    const worst = poolWorst(active.flatMap((pool) => pool.rows));
+    // The badge reports the pool in use, and the metric beside it can come
+    // from another pool: a card can read "36% used · Weekly · Gemini" while
+    // the pool in use is out of quota. A bare "At limit" then names no pool
+    // at all, so the badge takes the name of the pool it describes. The name
+    // is dropped when every other pool holds the same state, because the
+    // provider as a whole is in it then; that is the rule the pooled branch
+    // below follows.
+    const others = pools.filter((pool) => !pool.active && pool.heading !== null);
+    const name = active.length === 1 ? (active[0].shortLabel ?? undefined) : undefined;
+    if (others.length === 0 || name === undefined || worst === 'aged') {
+      return stateBadge(worst);
+    }
+    const othersUnread = others.some((pool) => pool.missing);
+    const allSame =
+      !othersUnread && others.every((pool) => poolWorst(pool.rows) === worst);
+    return allSame ? stateBadge(worst) : stateBadge(worst, name, othersUnread);
   }
   // Every configured pool counts, read or not: an unread pool is never
   // assumed to share (or escape) another pool's limit.
@@ -735,3 +905,10 @@ export function limitsHeadline(pools: readonly LimitPoolVm[]): LimitBadgeVm | nu
   }
   return stateBadge(poolWorst(pools.flatMap((pool) => pool.rows)));
 }
+
+// The primary metric lives in its own module; re-exported so consumers keep one path.
+export {
+  buildLimitPrimary,
+  pickPrimaryRow,
+  type PlanLimitPrimaryVm,
+} from './limit-primary';

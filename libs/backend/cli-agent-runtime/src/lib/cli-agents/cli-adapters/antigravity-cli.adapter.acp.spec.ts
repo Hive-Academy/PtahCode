@@ -7,7 +7,7 @@
  */
 import 'reflect-metadata';
 import { EventEmitter } from 'events';
-import { prewarmAntigravityCliUsage } from '@ptah-extension/auth-providers';
+import { NativeApiKeyAccess, prewarmAntigravityCliUsage } from '@ptah-extension/auth-providers';
 import { existsSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -33,6 +33,7 @@ const mockResolveCliPath = jest.fn();
 const mockProbeCliVersion = jest.fn();
 
 jest.mock('@ptah-extension/auth-providers', () => ({
+  NativeApiKeyAccess: jest.requireActual('@ptah-extension/auth-providers').NativeApiKeyAccess,
   prewarmAntigravityCliUsage: jest.fn(),
 }));
 
@@ -174,6 +175,19 @@ describe('AntigravityCliAdapter — detection', () => {
     expect(manifest.permissionModes.ask?.state).toBe('unsupported');
   });
 
+  it('strips inherited Gemini keys from installation probes', async () => {
+    const spawnProcess = jest.fn();
+    mockProbeCliVersion.mockResolvedValue('1.5.13');
+    const adapter = new AntigravityCliAdapter({ spawnProcess });
+    await adapter.detect();
+    const probes: IProcessSpawner = mockProbeCliVersion.mock.calls[0][3];
+    probes.spawnProcess({
+      command: 'agy', args: ['--version'],
+      env: { PATH: '/bin', GEMINI_API_KEY: 'sentinel', Gemini_Api_Key: 'sentinel' },
+    });
+    expect(spawnProcess.mock.calls[0][0].env).toEqual({ PATH: '/bin' });
+  });
+
   it('still reports an agy below the floor as installed', async () => {
     mockProbeCliVersion.mockResolvedValue('1.4.2');
     const adapter = new AntigravityCliAdapter(fakeSpawner);
@@ -288,8 +302,8 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     readonly script?: (agent: FakeAcpAgent) => void;
     readonly seam?: Partial<AntigravityAcpSeam>;
     readonly logger?: Logger;
-    /** The stored-key reader the adapter gets (production: `IAuthSecretsService`). */
-    readonly authSecrets?: { getProviderKey(id: string): Promise<string | undefined> };
+    readonly nativeKeys?: NativeApiKeyAccess;
+    readonly owners?: ConstructorParameters<typeof AntigravityCliAdapter>[4];
   }
 
   /** One adapter and every ACP agent its lanes opened, in spawn order. */
@@ -335,7 +349,7 @@ describe('AntigravityCliAdapter — ACP lane', () => {
         return transport;
       },
       ...setup.seam,
-    }, setup.authSecrets);
+    }, setup.nativeKeys, setup.owners);
     return { adapter, agents, transports, spawns };
   }
 
@@ -413,32 +427,128 @@ describe('AntigravityCliAdapter — ACP lane', () => {
   });
 
   describe('stored Gemini API key', () => {
-    it('puts the stored antigravity key in the agent env as GEMINI_API_KEY', async () => {
-      const getProviderKey = jest.fn(async () => '  AIza-test  ');
-      const rig = laneRig(TOOL_USE, () => 'result', { authSecrets: { getProviderKey } });
-      const lane = await runLane(rig);
+    const sentinel = 'stored-key-sentinel';
+    const inherited = 'inherited-key-sentinel';
+
+    function keyAccess(value: string | undefined) {
+      const getProviderKey = jest.fn(async () => value);
+      const nativeKeys = new NativeApiKeyAccess({
+        getProviderKey, setProviderKey: jest.fn(), deleteProviderKey: jest.fn(),
+      });
+      return { nativeKeys, getProviderKey };
+    }
+
+    it.each([undefined, 'antigravity-cli'] as const)(
+      'uses sign-in without reading or inheriting a key for %s',
+      async (nativeConnectionId) => {
+        const { nativeKeys, getProviderKey } = keyAccess(sentinel);
+        const revision = jest.spyOn(nativeKeys, 'revision');
+        const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
+        const original = process.env['GEMINI_API_KEY'];
+        process.env['GEMINI_API_KEY'] = inherited;
+        try {
+          const lane = await runLane(rig, { nativeConnectionId });
+          await expect(lane.handle.done).resolves.toBe(0);
+          lane.handle.abort.abort();
+          expect(lane.handle.nativeConnectionId).toBe('antigravity-cli');
+          expect(lane.handle.launchOwner).toBeUndefined();
+          expect(revision).not.toHaveBeenCalled();
+          expect(getProviderKey).not.toHaveBeenCalled();
+          expect(lane.spawn().env).not.toHaveProperty('GEMINI_API_KEY');
+          expect(JSON.stringify(rig.spawns)).not.toContain(sentinel);
+          expect(JSON.stringify(rig.spawns)).not.toContain(inherited);
+        } finally {
+          if (original === undefined) delete process.env['GEMINI_API_KEY'];
+          else process.env['GEMINI_API_KEY'] = original;
+        }
+      },
+    );
+
+    it('puts the stored antigravity key only in the gemini-api child env', async () => {
+      const { nativeKeys, getProviderKey } = keyAccess(`  ${sentinel}  `);
+      const logger = createMockLogger();
+      const owner = {
+        key: 'gemini-api#credential:0123456789abcdef', providerId: 'gemini-api',
+        identityKind: 'credential', label: 'Gemini API',
+      } as const;
+      const ownerForCredential = jest.fn(() => owner);
+      const rig = laneRig(TOOL_USE, () => 'result', {
+        nativeKeys,
+        owners: { ownerForCredential },
+        logger: logger as unknown as Logger,
+        script: (agent) => {
+          agent.handle('initialize', () => ({ result: recordedResult(TOOL_USE, 'initialize') }));
+          agent.handle('authenticate', () => ({ result: {} }));
+        },
+      });
+      const lane = await runLane(rig, { nativeConnectionId: 'gemini-api' });
       await expect(lane.handle.done).resolves.toBe(0);
       lane.handle.abort.abort();
+      expect(lane.handle.nativeConnectionId).toBe('gemini-api');
+      expect(ownerForCredential).toHaveBeenCalledTimes(1);
+      expect(ownerForCredential).toHaveBeenCalledWith('gemini-api', sentinel);
+      expect(lane.handle.launchOwner).toEqual(owner);
+      expect(JSON.stringify(lane.handle.launchOwner)).not.toContain(sentinel);
+      expect(prewarmAntigravityCliUsage).not.toHaveBeenCalled();
+      expect(getProviderKey).toHaveBeenCalledTimes(1);
       expect(getProviderKey).toHaveBeenCalledWith('antigravity');
-      expect(lane.spawn().env['GEMINI_API_KEY']).toBe('AIza-test');
+      expect(lane.spawn().env['GEMINI_API_KEY']).toBe(sentinel);
+      expect(JSON.stringify(rig.spawns).split(sentinel)).toHaveLength(2);
+      expect(lane.agent().received[1]).toMatchObject({
+        method: 'authenticate', params: { methodId: 'gemini-api-key' },
+      });
+      const logs = Object.values(logger).filter(jest.isMockFunction).map((fn) => fn.mock.calls);
+      expect(JSON.stringify([logs, lane.agent().received, lane.segments, lane.stream])).not.toContain(sentinel);
+    });
+
+    it('keeps resolver errors out of spawn failures', async () => {
+      const { nativeKeys } = keyAccess(sentinel);
+      const rig = laneRig(TOOL_USE, () => 'result', {
+        nativeKeys, owners: { ownerForCredential: () => { throw new Error(sentinel); } },
+      });
+      await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
+        /^Antigravity \(API\) credential identity unavailable\.$/,
+      );
+      expect(rig.spawns).toHaveLength(0);
+    });
+
+    it('rejects an unreadable key without exposing the storage error', async () => {
+      const { nativeKeys, getProviderKey } = keyAccess(sentinel);
+      getProviderKey.mockRejectedValueOnce(new Error(sentinel));
+      const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
+      await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
+        /^Antigravity \(API\) requires a saved, current API key\.$/,
+      );
+      expect(rig.spawns).toHaveLength(0);
     });
 
     it.each([
-      ['no stored key', { getProviderKey: async () => undefined }],
-      ['a blank stored key', { getProviderKey: async () => '   ' }],
+      ['no stored key', keyAccess(undefined).nativeKeys],
+      ['a blank stored key', keyAccess('   ').nativeKeys],
       ['no key reader', undefined],
-    ])('leaves GEMINI_API_KEY to the host env with %s', async (_label, authSecrets) => {
-      const realKey = process.env['GEMINI_API_KEY'];
-      delete process.env['GEMINI_API_KEY'];
-      try {
-        const rig = laneRig(TOOL_USE, () => 'result', { authSecrets });
-        const lane = await runLane(rig);
-        await expect(lane.handle.done).resolves.toBe(0);
-        lane.handle.abort.abort();
-        expect(lane.spawn().env['GEMINI_API_KEY']).toBeUndefined();
-      } finally {
-        if (realKey !== undefined) process.env['GEMINI_API_KEY'] = realKey;
-      }
+    ] as const)('refuses gemini-api with %s', async (_label, nativeKeys) => {
+      const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
+      await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
+        'Antigravity (API) requires a saved, current API key.',
+      );
+      expect(rig.spawns).toHaveLength(0);
+      expect(prewarmAntigravityCliUsage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { nativeConnectionId: 'codex-api' },
+      { nativeConnectionId: null },
+      { credentialKind: 'api-key' },
+      { apiKeyEnv: { GEMINI_API_KEY: sentinel } },
+      { env: { GEMINI_API_KEY: sentinel } },
+    ])('rejects conflicting or untrusted options before launch %#', async (override) => {
+      const { nativeKeys, getProviderKey } = keyAccess(sentinel);
+      const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
+      await expect(runLane(rig, override as Partial<CliCommandOptions>)).rejects.toThrow(
+        /^Unsupported agy connection or credential override\.$/,
+      );
+      expect(getProviderKey).not.toHaveBeenCalled();
+      expect(rig.spawns).toHaveLength(0);
     });
   });
 

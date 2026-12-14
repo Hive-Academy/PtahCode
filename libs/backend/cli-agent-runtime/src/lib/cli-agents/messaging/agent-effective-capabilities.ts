@@ -154,7 +154,7 @@ const APPROVAL_SOURCE: Readonly<Record<NonNullable<NonNullable<AgentProcessInfo[
   spawn: 'Set when the lane was spawned.',
   saved: 'Set at spawn from the saved lane default.',
   'built-in': 'Set at spawn from the built-in default.',
-  'parent-plan': 'Set at spawn from the parent plan mode.',
+  'parent-plan': "Set at spawn from the parent session's level.",
 };
 
 function approvalOf(

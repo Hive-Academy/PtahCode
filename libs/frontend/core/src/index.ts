@@ -5,6 +5,7 @@ export * from './lib/services/main-connection-target';
 export * from './lib/services/codex-login';
 export * from './lib/services/codex-commands';
 export * from './lib/services/codex-sign-in.service';
+export * from './lib/services/connection-credential-labels';
 export * from './lib/services/cli-setup.service';
 export {
   SURFACE_FOCUS_ROUTER,
@@ -25,6 +26,7 @@ export {
   type NoticeActionHandler,
 } from './lib/tokens/notice-action-handler.token';
 export * from './lib/services/providers-settings-state.service';
+export * from './lib/services/api-spend-usage';
 export { ProvidersConnectionSetupService } from './lib/services/providers-connection-setup.service';
 export { PeerSessionFacade } from './lib/services/peer-session.facade';
 export {
@@ -84,4 +86,7 @@ export {
 export { ORCHESTRA_CANVAS_COMPONENT } from './lib/tokens/lazy-view-components.token';
 
 export * from './lib/routing';
-export { UnavailableGitRootsStore, UNAVAILABLE_GIT_ROOT_MS } from './lib/services/unavailable-git-roots.store';
+export {
+  UnavailableGitRootsStore,
+  UNAVAILABLE_GIT_ROOT_MS,
+} from './lib/services/unavailable-git-roots.store';

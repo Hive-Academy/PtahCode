@@ -1,4 +1,5 @@
 import { createMockLogger } from '@ptah-extension/shared/testing';
+import { ProviderSessionUsageLedger } from './provider-session-usage-ledger';
 import type { SessionUsageSink, SessionUsageTotals } from '../session-stats/session-usage-sink';
 import {
   createPricingGate,
@@ -21,7 +22,7 @@ it('persists the basis of a subscription valuation alongside its authority', () 
     sessionId: 'session', providerId: 'antigravity', model: 'gemini-4-hydrogen',
     usage: { inputTokens: 100, outputTokens: 10 },
     recorded: {
-      runId: 'run', runTurn: 1, revision: 1,
+      runId: 'run', runTurn: 1, revision: 1, billingMode: 'subscription',
       turnPrice: { totalCost: 0.0003, costBasis: 'covered-by-subscription', pricingCoverage: 'full' },
     },
     startedAtMs: 10, endedAtMs: 20,
@@ -30,6 +31,64 @@ it('persists the basis of a subscription valuation alongside its authority', () 
     totalCostMicroUsd: 300, totalCostAuthority: 'model-priced', totalCostBasis: 'covered-by-subscription',
     models: [{ knownCostMicroUsd: 300, costAuthority: 'model-priced', costBasis: 'covered-by-subscription' }],
   });
+});
+
+it('persists explicit Gemini basis, launch owner and replay identity through the sink boundary', () => {
+  const target = sink(async () => totals);
+  const persistence = createProviderSessionUsagePersistence(target, createMockLogger());
+  const usage = { inputTokens: 100, outputTokens: 10, cacheReadTokens: 4, cacheWriteTokens: 3 };
+  const ledger = new ProviderSessionUsageLedger('session', 'api-key', false, { profile: 'antigravity' });
+  const turn = {
+    sessionId: 'session', providerId: 'gemini-api', ownerKey: 'gemini-api#credential:first',
+    model: 'claude-sonnet-5-5', usage, startedAtMs: 10, endedAtMs: 20,
+    recorded: ledger.record('claude-sonnet-5-5', usage, 10, undefined),
+  };
+  persistence.record(turn);
+  expect(target.recordUsage).toHaveBeenCalledTimes(1);
+  expect(target.recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+    ownerKey: turn.ownerKey, billingMode: 'api-key', totalCostBasis: 'estimated',
+    eventKey: ledger.runId + '#1', totalCostMicroUsd: expect.any(Number),
+    models: [expect.objectContaining({ costBasis: 'estimated', cacheReadTokens: 4, cacheCreationTokens: 3 })],
+  }));
+  const replay = providerSessionUsageContribution(turn);
+  expect(replay['eventKey']).toBe(ledger.runId + '#1');
+  const reopened = new ProviderSessionUsageLedger('session', 'api-key', true, {
+    seed: { ...totals, maxRevision: turn.recorded.revision },
+  });
+  const next = providerSessionUsageContribution({
+    ...turn, ownerKey: 'gemini-api#credential:second', model: 'missing',
+    recorded: reopened.record('missing', usage, 10, undefined),
+  });
+  expect(next).toMatchObject({ ownerKey: 'gemini-api#credential:second', totalCostMicroUsd: null,
+    totalCostBasis: 'unknown', totalCostAuthority: 'unpriced' });
+  expect(next['eventKey']).not.toBe(replay['eventKey']);
+  expect(next['revision']).toBeGreaterThan(turn.recorded.revision);
+  for (const providerId of ['antigravity-cli', 'openai-codex']) {
+    expect(providerSessionUsageContribution({ ...turn, providerId })).not.toHaveProperty('ownerKey');
+  }
+  const sentinel = 'sentinel-raw-key';
+  expect(JSON.stringify(providerSessionUsageContribution({ ...turn, ownerKey: sentinel }))).not.toContain(sentinel);
+});
+
+it('does not echo rejected sink input into logs or errors', async () => {
+  const sentinel = 'sentinel-rejected-input';
+  const logger = createMockLogger();
+  const recordUsage = jest.fn()
+    .mockRejectedValueOnce(new Error(sentinel))
+    .mockImplementationOnce(() => { throw new Error(sentinel); });
+  const capture = createProviderSessionUsagePersistence({ ...sink(async () => null), recordUsage }, logger);
+  const usage = { inputTokens: 10, outputTokens: 3, costUsd: 0.001 };
+  const ledger = new ProviderSessionUsageLedger('s', 'api-key', false);
+  for (let i = 0; i < 2; i++) {
+    capture.record({
+      sessionId: 's', providerId: 'gemini-api', ownerKey: 'gemini-api#credential:first',
+      usage, startedAtMs: 1, endedAtMs: 2, recorded: ledger.record('model', usage, 1, undefined),
+    });
+  }
+  await Promise.resolve();
+  expect(logger.error).toHaveBeenCalledTimes(2);
+  for (const [, error] of logger.error.mock.calls) expect(String(error)).not.toContain(sentinel);
+  expect(JSON.stringify([recordUsage.mock.calls, logger.error.mock.calls])).not.toContain(sentinel);
 });
 
 describe('provider-session usage restore', () => {

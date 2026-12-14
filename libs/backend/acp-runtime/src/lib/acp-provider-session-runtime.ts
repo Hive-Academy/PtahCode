@@ -115,7 +115,7 @@ export function createAcpProviderSessionRuntime(
 
 async function openAcpProviderSession(
   deps: AcpProviderSessionRuntimeDeps,
-  request: ProviderSessionOpenRequest,
+  request: ProviderSessionOpenRequest & Pick<AcpSessionOptions, 'credentialKind'>,
   signal?: AbortSignal,
 ): Promise<ProviderSession> {
   const profile = deps.profiles.find(
@@ -146,7 +146,10 @@ async function openAcpProviderSession(
     agentId: request.runId,
     mcp: request.mcp,
     ...(request.instructions ? { instructions: request.instructions } : {}),
-    ...(request.apiKeyEnv ? { apiKeyEnv: request.apiKeyEnv } : {}),
+    credentialKind: request.credentialKind,
+    ...(request.credentialKind === 'api-key' && request.apiKeyEnv
+      ? { apiKeyEnv: request.apiKeyEnv }
+      : {}),
     ...(request.promptTimeoutMs
       ? { promptTimeoutMs: request.promptTimeoutMs }
       : {}),

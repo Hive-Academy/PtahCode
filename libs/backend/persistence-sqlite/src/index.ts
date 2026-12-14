@@ -8,6 +8,7 @@
  * memory-curator.
  */
 export { SqliteConnectionService } from './lib/sqlite-connection.service';
+export { defaultBetterSqlite3Factory } from './lib/sqlite-connection.service';
 export type {
   SqliteDatabase,
   SqliteStatement,
@@ -125,6 +126,7 @@ export { SessionStoreDatabase } from './lib/session-store/session-store-database
 export type { SessionStoreLogger } from './lib/session-store-logger';
 export { SqliteSessionRecordRepository } from './lib/session-store/sqlite-session-record-repository';
 export { SqliteHostRunLeaseRepository } from './lib/session-store/sqlite-host-run-lease-repository';
+export { CodexUsageScopeRepository } from './lib/session-store/codex-usage-scope.repository';
 export {
   SessionStatsRepository,
   ANALYTICS_VALUATION_LIMIT,

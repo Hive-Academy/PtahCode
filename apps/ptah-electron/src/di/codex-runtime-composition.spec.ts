@@ -1,17 +1,28 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BackgroundRunOwner, type BackgroundRunRequest, type BackgroundRunTarget } from '@ptah-extension/agent-sdk';
+import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
+import { AUTH_PROVIDERS_TOKENS, CodexAccountRefService, CodexHomeAuthService } from '@ptah-extension/auth-providers';
 import {
   CODEX_RUNTIME_TOKENS,
   CodexActiveSkillCatalog,
+  CodexRuntime,
+  type CodexContext,
   CodexSelectionSnapshot,
 } from '@ptah-extension/codex-runtime';
 import { CHAT_TOKENS } from '@ptah-extension/rpc-handlers';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { SessionId } from '@ptah-extension/shared';
 import {
+  createElectronCodexBackgroundPorts,
   createElectronCodexDriverGate,
+  createElectronCodexHomeAuth,
   createElectronCodexRouting,
   createElectronCodexScopeFactory,
+  resolveElectronCodexUsageRef,
 } from './codex-runtime-composition';
 
 const platforms = ['linux', 'darwin', 'win32'] as const;
@@ -34,7 +45,195 @@ function snapshot(installedVersion: string) {
   });
 }
 
+/**
+ * `resolveElectronCodexUsageRef` is now one delegation to the single resolution path. The rules it
+ * delegates to (named, ambient, degraded) are tested on the service and the registry; the cases
+ * covering the error text and the launched-home listing live in `codex-usage-roots.spec.ts`.
+ */
+describe('Electron Codex usage references', () => {
+  it('resolves a selected home that discovery does not list', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
+    try {
+      const child = container.createChildContainer();
+      const claimForHome = jest.fn().mockResolvedValue({
+        ref: 'resolved-ref', profileId: null, canonicalPath: home, routeFingerprint: 'ab',
+      });
+      child.registerInstance(CodexAccountRefService, { claimForHome } as unknown as CodexAccountRefService);
+      await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home)).resolves.toBe('resolved-ref');
+      expect(claimForHome).toHaveBeenCalledWith(home);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when the service cannot establish ownership', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
+    try {
+      const child = container.createChildContainer();
+      const refused = Object.assign(new Error('The local account operation could not be completed.'), {
+        code: 'unavailable-storage',
+      });
+      const claimForHome = jest.fn().mockRejectedValue(refused);
+      child.registerInstance(CodexAccountRefService, { claimForHome } as unknown as CodexAccountRefService);
+      // The refusal must propagate: a guessed reference would pool two accounts in one ledger scope.
+      await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home))
+        .rejects.toMatchObject({ code: 'unavailable-storage' });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Electron Codex background admission', () => {
+  const selection = {
+    selected: { path: '/fake/codex', version: 'test', source: 'bundled', reason: 'test' },
+  } as const;
+
+  function fixture(type: string, allowed = true) {
+    const probe = jest.fn().mockResolvedValue({
+      status: 'signed-in', account: { type }, source: 'provider-cli', checkedAt: 1,
+    });
+    const admit = jest.fn().mockResolvedValue(allowed);
+    const requirePayer = jest.fn().mockResolvedValue(undefined);
+    const ports = createElectronCodexBackgroundPorts(
+      { probe }, { admit, requirePayer },
+      { spawnProcess: jest.fn(() => { throw new Error('Unexpected spawn'); }) },
+      { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    );
+    return { ports, probe, admit, requirePayer };
+  }
+
+  it.each([
+    ['openai-codex', 'chatgpt', true, 'signed-in'],
+    ['codex-api', 'apiKey', true, 'signed-in'],
+    ['openai-codex', 'apiKey', true, 'signed-out'],
+    ['codex-api', 'chatgpt', true, 'signed-out'],
+    ['codex-api', 'unknown', true, 'signed-out'],
+    ['openai-codex', 'chatgpt', false, 'signed-out'],
+    ['codex-api', 'apiKey', false, 'signed-out'],
+  ] as const)('checks %s against %s with admission %s', async (providerId, type, allowed, status) => {
+    const { ports, probe, admit } = fixture(type, allowed);
+    const codexHome = 'test-home';
+    const signal = new AbortController().signal;
+    await expect(ports.readAccount({ codexHome, providerId, selection, signal })).resolves.toEqual({ status });
+    expect(probe).toHaveBeenCalledWith(codexHome, { executable: selection.selected, refresh: true });
+    if (status === 'signed-in' || !allowed) expect(admit).toHaveBeenCalledWith(codexHome, providerId);
+    else expect(admit).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('forwards the exit promise and checks for displacement during admission (%s)', async (displaced) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'codex-scope-'));
+    const { ports, requirePayer } = fixture('apiKey');
+    const target: BackgroundRunTarget = {
+      providerId: 'codex-api', model: 'test', runtime: 'codex-app-server',
+      scope: 'mainAgent', modelSource: 'pinned', authSource: 'pinned',
+    };
+    const signal = new AbortController().signal;
+    const request = {
+      providerId: target.providerId, model: target.model, scope: target.scope, role: 'enhancement',
+      cwd, workspaceRoot: cwd, prompt: 'test', toolPolicy: 'none', ptahMcp: 'off', signal,
+      maxTurns: 1, maxCorrections: 0, maxToolEvents: 10, timeoutMs: 5000,
+    } as BackgroundRunRequest;
+    const owner = new BackgroundRunOwner(request, signal);
+    owner.setTarget(target);
+    const identity = {
+      contextId: owner.jobId, normalizedHome: cwd, processGeneration: 1,
+      providerId: target.providerId, threadId: 'root', workspaceId: cwd, profileFingerprint: 'fixture',
+    };
+    if (displaced) requirePayer.mockImplementationOnce(async () => { identity.processGeneration++; });
+    const exited = Promise.resolve();
+    const live = {
+      identity, exited, readBillingMode: async () => 'api-key',
+      reportedSettings: () => ({ model: 'test', effort: null }),
+      listModels: async () => [{ model: 'test' }],
+      startTurn: jest.fn(async () => ({ threadId: 'root', turnId: 'turn', revision: 0 })),
+      async *events() {
+        yield { ...identity, turnId: 'turn', type: 'textFinal', itemId: 'answer', text: 'Done' };
+        yield { ...identity, turnId: 'turn', type: 'terminal', status: 'completed' };
+      },
+      close: jest.fn(async () => undefined),
+    };
+    const open = jest.spyOn(CodexRuntime.prototype, 'open').mockResolvedValue(live as unknown as CodexContext);
+    let receipt: unknown;
+    const runner = new CodexBackgroundRunner({
+      ...ports,
+      resolveExecutable: async () => selection,
+      capturePaths: async () => ({
+        codexHome: cwd,
+        paths: {
+          platform: process.platform === 'win32' ? 'win32' : 'posix',
+          baseDirectory: cwd, entries: { [cwd]: { kind: 'directory', realpath: cwd } },
+        },
+      }),
+      attachmentFactory: { acquire: jest.fn() },
+      createScope: async (input) => {
+        const scope = await ports.createScope(input);
+        return {
+          ...scope,
+          runtime: {
+            async open(...args) {
+              const session = await scope.runtime.open(...args);
+              receipt = 'exited' in session && session.exited;
+              return session;
+            },
+          },
+        };
+      },
+    });
+    try {
+      const run = runner.run(request, target, owner);
+      if (displaced) {
+        await expect(run).rejects.toThrow();
+        expect(live.startTurn).not.toHaveBeenCalled();
+      } else {
+        await expect(run).resolves.toMatchObject({ text: 'Done' });
+        expect(live.startTurn).toHaveBeenCalledTimes(1);
+      }
+      expect(receipt).toBeInstanceOf(Promise);
+      expect(receipt).toBe(exited);
+      expect(requirePayer).toHaveBeenCalledWith({ providerId: target.providerId, normalizedHome: cwd }, 'api-key');
+    } finally {
+      open.mockRestore();
+      await owner.settle();
+      await rm(cwd, { recursive: true, force: true });
+    }
+    expect(live.close).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Electron Codex runtime composition', () => {
+  it('rejects late billing evidence and fences both routes during a home transition', async () => {
+    const child = container.createChildContainer();
+    const gate = createElectronCodexHomeAuth(child);
+    const home = 'codex-test-home';
+    const chat = { normalizedHome: home, providerId: 'openai-codex' };
+    const api = { normalizedHome: home, providerId: 'codex-api' };
+    const probe = jest.fn(async () => ({
+      source: 'provider-cli' as const, checkedAt: 1, status: 'signed-in' as const,
+      account: { type: 'chatgpt' },
+    }));
+    const owner = new CodexHomeAuthService(() => ({
+      probe, clearCache: jest.fn(), watch: () => ({ dispose: jest.fn() }),
+    }));
+    child.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, { useValue: owner });
+    const { revision } = await owner.snapshot(home);
+    let finish!: (ok: boolean) => void;
+    const terminal = new Promise<boolean>((resolve) => { finish = resolve; });
+    const late = gate.requirePayer(chat, 'subscription');
+    const command = owner.transition(home, revision, 'chatgpt', () => terminal);
+    await expect(late).rejects.toThrow('Codex account unavailable');
+    await expect(gate.requirePayer(api, 'api-key')).rejects.toThrow('Codex account unavailable');
+    expect(await gate.admit(home, 'openai-codex')).toBe(false);
+    expect(await gate.admit(home, 'codex-api')).toBe(false);
+    finish(false);
+    await expect(command).resolves.toBe(false);
+    await expect(gate.requirePayer(chat, 'subscription')).resolves.toBeUndefined();
+    await expect(gate.requirePayer(chat, 'api-key')).rejects.toThrow('Codex account unavailable');
+    await expect(gate.requirePayer(api, 'subscription')).rejects.toThrow('Codex account unavailable');
+    expect(await gate.admit(home, 'codex')).toBe(false);
+    await child.dispose();
+  });
+
   it('resolves the native driver coordinator when admitting a session', async () => {
     const child = container.createChildContainer();
     const driver = createElectronCodexDriverGate(child);

@@ -1,5 +1,13 @@
 import {
   Ban,
+  Check,
+  Circle,
+  CircleQuestionMark,
+  Ellipsis,
+  Play,
+  Slash,
+  Sparkle,
+  X,
   CircleCheck,
   CircleDashed,
   CircleX,
@@ -8,6 +16,19 @@ import {
 } from 'lucide-angular';
 import type { LucideIconData } from 'lucide-angular';
 import type { CommandWorkState } from '../model/command-center.store';
+
+/** Match canvas badges. Idle uses an empty ring for its compact trigger. */
+export const PLATE_STATE_ICONS: Record<CommandWorkState, LucideIconData> = {
+  idle: Circle,
+  unknown: CircleQuestionMark,
+  queued: Ellipsis,
+  starting: Sparkle,
+  running: Play,
+  'awaiting input': CircleQuestionMark,
+  completed: Check,
+  failed: X,
+  cancelled: Slash,
+};
 
 export function stateIcon(state: CommandWorkState): LucideIconData {
   switch (state) {

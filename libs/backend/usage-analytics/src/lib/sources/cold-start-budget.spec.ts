@@ -12,6 +12,7 @@ import type { UsageContribution } from '../usage-source.types';
 jest.mock('node:fs/promises', () => ({
   ...jest.requireActual('node:fs/promises'),
   readdir: jest.fn(jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises').readdir),
+  realpath: jest.fn(jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises').realpath),
 }));
 
 describe('cold start scan budget', () => {
@@ -19,6 +20,7 @@ describe('cold start scan budget', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     jest.mocked(fs.readdir).mockImplementation(jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises').readdir);
+    jest.mocked(fs.realpath).mockImplementation(jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises').realpath);
   });
 
   beforeEach(async () => {
@@ -106,6 +108,8 @@ describe('cold start scan budget', () => {
     const readdir = jest.mocked(fs.readdir);
     readdir.mockClear();
     readdir.mockImplementation((async (_folder: PathLike) => names) as typeof fs.readdir);
+    const actualRealpath = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises').realpath;
+    jest.mocked(fs.realpath).mockImplementation((async (target: PathLike) => String(target).endsWith('.jsonl') ? String(target) : actualRealpath(target)) as typeof fs.realpath);
     jest.spyOn(FileFactsCache.prototype, 'read').mockResolvedValue({ facts: [], malformed: 0, partial: false });
     const result = await new CodexSource(home).read(home, 0, 2 * 86_400_000);
     expect(result.status).toMatchObject({ status: 'partial', scannedFiles: 10_000 });

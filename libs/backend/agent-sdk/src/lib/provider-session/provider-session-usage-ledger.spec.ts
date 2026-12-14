@@ -185,8 +185,8 @@ describe('ProviderSessionUsageLedger (issue #1459)', () => {
     expect(snapshot.costBasis).toBe('covered-by-subscription');
   });
 
-  it('uses a provider-reported cost as reported', () => {
-    const ledger = new ProviderSessionUsageLedger('s1', 'subscription', false);
+  it('uses a provider-reported API cost as reported', () => {
+    const ledger = new ProviderSessionUsageLedger('s1', 'api-key', false);
     const { turnPrice } = ledger.record(
       'gemini-4-neon',
       { inputTokens: 5, outputTokens: 5, costUsd: 0.002 },
@@ -225,6 +225,21 @@ describe('ProviderSessionUsageLedger (issue #1459)', () => {
     ledger.record('gemini-4-hydrogen-low', { inputTokens: 1, outputTokens: 1 }, 1, undefined);
     const { snapshot } = ledger.record(undefined, { inputTokens: 1, outputTokens: 1 }, 1, undefined);
     expect(snapshot.costUnavailableReason).toBeUndefined();
+  });
+
+  it('keeps sign-in value covered even with conflicting evidence and leaves missing API evidence unknown', () => {
+    const usage = { inputTokens: 5, outputTokens: 5, costUsd: 0.002 };
+    for (const provider of ['antigravity-cli', 'openai-codex']) {
+      const mode = providerSessionBillingMode('antigravity', 'api-key', provider);
+      expect(mode).toBe('subscription');
+      expect(priceTurn(PRICED, usage, mode)).toMatchObject({
+        totalCost: 0.002, costBasis: 'covered-by-subscription',
+      });
+    }
+    const missing = providerSessionBillingMode('antigravity', undefined, 'gemini-api');
+    expect(priceTurn(PRICED, usage, missing)).toMatchObject({
+      totalCost: null, costUnavailableReason: 'billing-unknown',
+    });
   });
 
   it('records the latest context frame against the agent-reported window', () => {
@@ -315,6 +330,22 @@ describe('Antigravity effort-suffixed model pricing', () => {
     expect(price.totalCost).toBeCloseTo(1000 * 1e-6 + 100 * 4e-6 + 500 * 2e-7, 9);
     expect(price.costBasis).toBe('covered-by-subscription');
     expect(price.priceProvenance?.modelIdUsed).toBe('google/gemini-4-hydrogen');
+  });
+
+  it('prices API effort variants with cache reads and writes and keeps missing prices partial', () => {
+    registerProviderPricing({ 'google/gemini-4-hydrogen': {
+      ...rate, cacheCreationCostPerToken: 2e-6, catalogVersion: 'test-version',
+    } });
+    const mode = providerSessionBillingMode('antigravity', 'api-key', 'gemini-api');
+    const ledger = new ProviderSessionUsageLedger('s', mode, false, { profile: 'antigravity' });
+    const priced = ledger.record('gemini-4-hydrogen-low', { ...usage, cacheWriteTokens: 10 }, 1, undefined);
+    expect(priced.turnPrice).toMatchObject({
+      costBasis: 'estimated', totalCost: expect.closeTo(0.00152, 9),
+      priceProvenance: { modelIdUsed: 'google/gemini-4-hydrogen', catalogVersion: 'test-version' },
+    });
+    const missing = ledger.record('missing-model-high', usage, 1, undefined);
+    expect(missing.turnPrice.totalCost).toBeNull();
+    expect(missing.snapshot).toMatchObject({ pricingCoverage: 'partial', totalCost: null, knownCost: 0.00152 });
   });
 
   it('keeps an effort variant unpriced outside the antigravity profile', () => {

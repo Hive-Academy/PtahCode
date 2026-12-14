@@ -10,6 +10,9 @@ import {
   type PlanLimitsSnapshot,
 } from '@ptah-extension/shared';
 
+import { AuthStateService } from './auth-state.service';
+import { ProvidersSettingsStateService } from './providers-settings-state.service';
+import { WorkspaceScopeService } from './workspace-scope.service';
 import { ClaudeRpcService, type RpcResult } from './claude-rpc.service';
 import {
   PLAN_LIMITS_CLOCK_TICK_MS,
@@ -50,6 +53,21 @@ function owner(key: string, used?: number): PlanLimitOwnerSnapshot {
   };
 }
 
+function account(providerId: string, key: string, asOf?: number): PlanLimitOwnerSnapshot {
+  const base = owner(key);
+  return {
+    ...base,
+    owner: { ...base.owner, providerId },
+    windows: [],
+    ...(asOf === undefined ? {} : {
+      apiKeyUsage: {
+        kind: 'api-spend', availability: 'available', revision: 1, asOf,
+        periods: null, cumulative: null, coverage: 'none', budget: null, creditEvidence: [],
+      },
+    }),
+  };
+}
+
 function snapshot(
   generatedAt: number,
   owners: PlanLimitOwnerSnapshot[],
@@ -78,7 +96,11 @@ describe('PlanLimitsStore', () => {
     rpc = createMockRpcService();
     consoleWarn = jest.spyOn(console, 'warn').mockImplementation();
     TestBed.configureTestingModule({
-      providers: [{ provide: ClaudeRpcService, useValue: rpc }],
+      providers: [
+        { provide: ClaudeRpcService, useValue: rpc },
+        { provide: AuthStateService, useValue: { persistedAuthMethod: () => 'gemini-api' } },
+        WorkspaceScopeService,
+      ],
     });
     store = TestBed.inject(PlanLimitsStore);
   });
@@ -111,6 +133,101 @@ describe('PlanLimitsStore', () => {
   function sentScopes(): unknown[] {
     return rpc.call.mock.calls.map((call) => call[1]);
   }
+
+  it('selects one current Gemini owner in Settings and keeps the inactive CLI and stale key', async () => {
+    const cli = account('antigravity', 'shared');
+    const first = account('gemini-api', 'shared', T0);
+    const newer = account('gemini-api', 'shared', T0 + 1);
+    const stale = { ...account('gemini-api', 'old', T0 + 3), staleSince: T0 };
+    const tied = account('gemini-api', 'other', T0 + 1);
+    const rows = [cli, first, stale, tied, newer, { ...newer, staleSince: T0 }];
+    rpc.call.mockResolvedValueOnce(rpcSuccess(snapshot(T0, rows)) as RpcResult<never>);
+    await store.load({ providerId: 'antigravity-cli' });
+
+    TestBed.inject(WorkspaceScopeService).switchTo('/workspace');
+    const settings = TestBed.inject(ProvidersSettingsStateService);
+    expect(settings.planAccounts().some((row) => row.selected)).toBe(false);
+    rpc.call.mockResolvedValueOnce(rpcSuccess({
+      route: 'provider', ready: true, driverProviderId: 'gemini-api',
+      providers: [{ id: 'gemini-api', status: 'connected' }],
+      blockers: [], storedAuthMethodDiagnostic: null,
+    }) as RpcResult<never>);
+    await settings.refreshRoute();
+    expect(settings.planAccounts()).toEqual([
+      { providerId: 'antigravity-cli', owner: cli, selected: false },
+      { providerId: 'gemini-api', owner: newer, selected: true },
+      { providerId: 'gemini-api', owner: stale, selected: false },
+      { providerId: 'gemini-api', owner: tied, selected: false },
+    ]);
+    expect(store.accountsFor('antigravity-cli').filter((row) => row.selected))
+      .toEqual([{ providerId: 'antigravity-cli', owner: cli, selected: true }]);
+    expect(store.ownerByKey('old', 'antigravity-cli')).toBeNull();
+  });
+
+  it('tells Settings loading, failed and confirmed reads apart', async () => {
+    TestBed.inject(WorkspaceScopeService).switchTo('/workspace');
+    const settings = TestBed.inject(ProvidersSettingsStateService);
+    expect(settings.planAccountsStatus()).toBe('loading');
+    rpc.call.mockRejectedValueOnce(new Error('SENTINEL'));
+    await store.load();
+    expect(settings.planAccountsStatus()).toBe('error');
+    rpc.call.mockResolvedValueOnce(rpcSuccess(snapshot(T0, [])) as RpcResult<never>);
+    await store.load();
+    expect(settings.planAccountsStatus()).toBe('ready');
+  });
+
+  it('keeps same-home ChatGPT windows separate from Codex API spend on push', () => {
+    const chat = account('openai-codex', 'home');
+    const spend = account('openai-codex', 'home', T0);
+    const expired = { ...owner('home').windows[0], resetsAt: T0 + 1 };
+    store.handleMessage({
+      type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+      payload: snapshot(T0, [{ ...chat, windows: [expired] }, spend]),
+    });
+    store.handleMessage({
+      type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+      payload: snapshot(T0 + 2, [spend, chat, account('codex-api', 'home', T0 - 1)]),
+    });
+
+    expect(store.ownerByKey('home')).toBeNull();
+    expect(store.ownerByKey('home', 'codex-api')).toBe(spend);
+    expect(store.ownerByKey('home', 'openai-codex')?.windows).toEqual([expired]);
+    expect(store.accountsFor('codex-api').map((row) => row.selected)).toEqual([true, false]);
+    expect(store.accountsFor('openai-codex').map((row) => row.selected)).toEqual([false, true]);
+  });
+
+  it('does not carry a reset window between distinct plans with the same opaque key', () => {
+    const chat = account('openai-codex', 'shared');
+    const cli = account('antigravity', 'shared');
+    const expired = { ...owner('shared').windows[0], resetsAt: T0 + 1 };
+    store.handleMessage({
+      type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+      payload: snapshot(T0, [cli, { ...chat, windows: [expired] }]),
+    });
+    store.handleMessage({
+      type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+      payload: snapshot(T0 + 2, [cli, chat]),
+    });
+    expect(store.ownerByKey('shared', 'antigravity-cli')).toBe(cli);
+    expect(store.ownerByKey('shared', 'openai-codex')?.windows).toEqual([expired]);
+  });
+
+  it('never substitutes API usage for missing sign-in accounts or exposes a failed read', async () => {
+    const sentinel = 'SENTINEL_ONLY';
+    store.handleMessage({
+      type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+      payload: snapshot(T0, [account('gemini-api', 'a', T0), account('openai-codex', 'b', T0)]),
+    });
+    rpc.call.mockRejectedValueOnce(Object.assign(new Error(sentinel), { name: sentinel }));
+    await store.load();
+    expect(store.loadError()).toBe(true);
+    for (const id of ['antigravity-cli', 'openai-codex']) {
+      const rows = store.accountsFor(id);
+      expect(rows.some((row) => row.selected)).toBe(false);
+      expect(JSON.stringify([rows, store.loadError(), consoleWarn.mock.calls, rpc.call.mock.calls]))
+        .not.toContain(sentinel);
+    }
+  });
 
   it('handles only planLimits:changed', () => {
     expect(store.handledMessageTypes).toEqual([
@@ -147,6 +264,31 @@ describe('PlanLimitsStore', () => {
     let random: jest.SpyInstance;
     beforeEach(() => { random = jest.spyOn(Math, 'random').mockReturnValue(0); });
     afterEach(() => random.mockRestore());
+
+    it('reloads once for a Claude timeout and replaces only the expired allowance', async () => {
+      const a = owner('a', 37);
+      const retryAfter = T0 + 20_000;
+      const b = {
+        ...backedOff('b', 'cli-timeout', retryAfter),
+        windows: [{ ...owner('b', 82).windows[0], observedAt: T0 - 60_000, resetsAt: T0 - 1 }],
+      };
+      const fresh = {
+        ...owner('b'),
+        windows: [{ ...owner('b', 4).windows[0], observedAt: retryAfter, resetsAt: retryAfter + 60_000 }],
+      };
+      rpc.call.mockResolvedValueOnce(answer(snapshot(T0, [a, b])))
+        .mockResolvedValue(answer(snapshot(retryAfter, [a, fresh])));
+
+      await store.load();
+      await jest.advanceTimersByTimeAsync(19_999);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+      expect(store.ownerByKey('b')).toEqual(b);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(store.ownerByKey('a')).toEqual(a);
+      expect(store.ownerByKey('b')).toEqual(fresh);
+      await jest.advanceTimersByTimeAsync(10 * 60_000);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+    });
 
     it('reloads once when the earliest backoff ends', async () => {
       rpc.call.mockResolvedValueOnce(answer(snapshot(T0, [
@@ -385,6 +527,25 @@ describe('PlanLimitsStore', () => {
 
       rpc.call.mockResolvedValue(rpcSuccess(good) as RpcResult<never>);
       await store.load();
+      expect(store.loadError()).toBe(false);
+    });
+
+    it('keeps the failure when an older pushed snapshot is ignored', async () => {
+      const held = snapshot(T0 + 20, [owner('a', 10)]);
+      rpc.call.mockResolvedValue(rpcSuccess(held) as RpcResult<never>);
+      await store.load();
+      rpc.call.mockResolvedValue(rpcError('boom') as RpcResult<never>);
+      await store.load();
+      expect(store.loadError()).toBe(true);
+
+      const older = snapshot(T0 + 10, [owner('a', 99)]);
+      store.handleMessage({ type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED, payload: older });
+      expect(store.snapshot()).toBe(held);
+      expect(store.loadError()).toBe(true);
+
+      const newer = snapshot(T0 + 30, [owner('a', 20)]);
+      store.handleMessage({ type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED, payload: newer });
+      expect(store.snapshot()?.generatedAt).toBe(T0 + 30);
       expect(store.loadError()).toBe(false);
     });
 

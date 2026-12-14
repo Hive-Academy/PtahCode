@@ -88,6 +88,7 @@ describe('SESSION_ORGANIZATION_DEFAULTS', () => {
       status: 'active',
       pinned: false,
       startedBy: 'user',
+      origin: 'chat',
     });
   });
 

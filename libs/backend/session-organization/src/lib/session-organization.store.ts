@@ -40,6 +40,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   SESSION_ORGANIZATION_DEFAULTS,
+  SESSION_ORIGINS,
   SESSION_PRIORITIES,
   SESSION_PR_LINK_SOURCES,
   SESSION_PR_STATES,
@@ -49,6 +50,7 @@ import {
   SESSION_WORKFLOW_STATUSES,
 } from '@ptah-extension/shared';
 import type {
+  SessionOrigin,
   SessionPrLinkSource,
   SessionPrState,
   SessionPriority,
@@ -116,6 +118,7 @@ export interface StoredOrganization {
   parentSessionId: string | null;
   forkOfSessionId: string | null;
   startedBy: SessionStartedBy;
+  origin: SessionOrigin;
   /** Epoch ms of the last write; null when only link rows exist. */
   updatedAt: number | null;
   tasks: StoredTaskLink[];
@@ -137,6 +140,14 @@ export interface SessionOrganizationPatch {
   parentSessionId?: string | null;
   forkOfSessionId?: string | null;
   startedBy?: SessionStartedBy;
+  origin?: SessionOrigin;
+}
+
+export class SessionOriginRequiresRootError extends Error {
+  constructor() {
+    super('command-center origin requires a root session');
+    this.name = 'SessionOriginRequiresRootError';
+  }
 }
 
 /** Input of `linkTask`. */
@@ -204,6 +215,7 @@ interface RawOrganizationRow {
   parent_session_id: string | null;
   fork_of_session_id: string | null;
   started_by: string;
+  origin: string;
   updated_at: number | bigint;
 }
 
@@ -245,7 +257,7 @@ interface RawSessionIdRow {
 const SQL = {
   selectOrganizations: `
     SELECT session_id, priority, status, pinned, worktree_path, branch,
-           parent_session_id, fork_of_session_id, started_by, updated_at
+           parent_session_id, fork_of_session_id, started_by, origin, updated_at
       FROM session_organization
      WHERE workspace_root = ?
      ORDER BY session_id`,
@@ -262,7 +274,7 @@ const SQL = {
      ORDER BY task_id, created_at, session_id`,
   selectOrganization: `
     SELECT session_id, priority, status, pinned, worktree_path, branch,
-           parent_session_id, fork_of_session_id, started_by, updated_at
+           parent_session_id, fork_of_session_id, started_by, origin, updated_at
       FROM session_organization
      WHERE workspace_root = ? AND session_id = ?`,
   selectSessionTaskLinks: `
@@ -315,6 +327,8 @@ const SQL = {
   setForkOfSessionId: `UPDATE session_organization SET fork_of_session_id = ?
      WHERE workspace_root = ? AND session_id = ?`,
   setStartedBy: `UPDATE session_organization SET started_by = ?
+     WHERE workspace_root = ? AND session_id = ?`,
+  setOrigin: `UPDATE session_organization SET origin = ?
      WHERE workspace_root = ? AND session_id = ?`,
   demoteOtherPrimary: `
     UPDATE session_task_links SET role = 'related'
@@ -371,9 +385,27 @@ const SQL = {
   hasOrganization: `
     SELECT 1 AS present FROM session_organization
      WHERE workspace_root = ? AND session_id = ?`,
+  preserveCommandCenterOrigin: `
+    UPDATE session_organization SET origin = 'command-center'
+     WHERE workspace_root = ? AND session_id = ?
+       AND parent_session_id IS NULL AND started_by <> 'agent'
+       AND EXISTS (
+         SELECT 1 FROM session_organization AS source
+          WHERE source.workspace_root = ? AND source.session_id = ?
+            AND source.origin = 'command-center')`,
   moveOrganization: `
     UPDATE session_organization SET session_id = ?
      WHERE workspace_root = ? AND session_id = ?`,
+  /**
+   * Defensive, not reachable through the known rekey paths today: a root can
+   * never keep a `command-center` origin once it has a parent or was
+   * started by an agent, however that lineage got onto the row.
+   */
+  enforceOriginInvariant: `
+    UPDATE session_organization SET origin = 'chat'
+     WHERE workspace_root = ? AND session_id = ?
+       AND origin = 'command-center'
+       AND (parent_session_id IS NOT NULL OR started_by = 'agent')`,
   /**
    * The old primary's task is already linked under the new id (so its link
    * will not move): the new id's link takes the primary role, keeping its own
@@ -447,6 +479,7 @@ const PATCH_COLUMNS: ReadonlyArray<{
     bind: (p) => p.forkOfSessionId ?? null,
   },
   { key: 'startedBy', sql: SQL.setStartedBy, bind: (p) => p.startedBy ?? null },
+  { key: 'origin', sql: SQL.setOrigin, bind: (p) => p.origin ?? null },
 ];
 
 // ── Tolerant read helpers ────────────────────────────────────────────────────
@@ -494,6 +527,7 @@ function emptyOrganization(sessionId: string): StoredOrganization {
     parentSessionId: null,
     forkOfSessionId: null,
     startedBy: SESSION_ORGANIZATION_DEFAULTS.startedBy,
+    origin: SESSION_ORGANIZATION_DEFAULTS.origin,
     updatedAt: null,
     tasks: [],
     prLinks: [],
@@ -506,19 +540,51 @@ const MAX_RELATED_SESSIONS = 256;
 
 // ── Store ────────────────────────────────────────────────────────────────────
 
+function normalizedWorktreePath(value: string): string {
+  const resolved = path.resolve(value).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 @injectable()
 export class SessionOrganizationStore {
+  repairChildWorktreeClaims(now: number): Map<string, string[]> {
+    const repaired = new Map<string, string[]>();
+    this.db.transaction(() => {
+      const rows = this.db.prepare(`
+        SELECT p.workspace_root, p.session_id, p.worktree_path, c.worktree_path AS child_path
+        FROM session_organization c
+        JOIN session_organization p ON p.workspace_root = c.workspace_root
+          AND p.session_id = c.parent_session_id AND p.session_id <> c.session_id
+        WHERE p.worktree_path IS NOT NULL AND c.worktree_path IS NOT NULL
+      `).all() as Array<{
+        workspace_root: string;
+        session_id: string;
+        worktree_path: string;
+        child_path: string;
+      }>;
+      const update = this.db.prepare(`
+        UPDATE session_organization SET worktree_path = NULL, branch = NULL, updated_at = ?
+        WHERE workspace_root = ? AND session_id = ? AND worktree_path = ?
+      `);
+      for (const row of rows) {
+        if (normalizedWorktreePath(row.worktree_path) !== normalizedWorktreePath(row.child_path)) continue;
+        if (update.run(now, row.workspace_root, row.session_id, row.worktree_path).changes > 0) {
+          const ids = repaired.get(row.workspace_root) ?? [];
+          ids.push(row.session_id);
+          repaired.set(row.workspace_root, ids);
+        }
+      }
+    })();
+    return repaired;
+  }
+
   clearRemovedWorktree(worktreePath: string, now: number): Map<string, string[]> {
     const matches = new Map<string, string[]>();
-    const normalized = (value: string): string => {
-      const resolved = path.resolve(value).replace(/[\\/]+$/, '');
-      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-    };
-    const target = normalized(worktreePath);
+    const target = normalizedWorktreePath(worktreePath);
     const rows = this.db.prepare(
       'SELECT workspace_root, session_id, worktree_path FROM session_organization WHERE worktree_path IS NOT NULL',
     ).all() as Array<{ workspace_root: string; session_id: string; worktree_path: string }>;
-    const matching = rows.filter((row) => normalized(row.worktree_path) === target);
+    const matching = rows.filter((row) => normalizedWorktreePath(row.worktree_path) === target);
     this.db.transaction(() => {
       const update = this.db.prepare(
         'UPDATE session_organization SET worktree_path = NULL, updated_at = ? WHERE workspace_root = ? AND session_id = ? AND worktree_path = ?',
@@ -662,6 +728,28 @@ export class SessionOrganizationStore {
     ).map((row) => row.session_id);
   }
 
+  hasOtherWorktreeOwner(
+    workspaceRoot: string,
+    worktreePath: string,
+    excludeSessionId: string,
+    onMatch?: (sessionId: string) => void,
+  ): boolean {
+    const target = normalizedWorktreePath(worktreePath);
+    const rows = this.db.prepare(`
+      SELECT session_id, worktree_path FROM session_organization
+      WHERE workspace_root = ? AND session_id <> ? AND worktree_path IS NOT NULL
+    `).all(workspaceRoot, excludeSessionId) as Array<{
+      session_id: string;
+      worktree_path: string;
+    }>;
+    for (const row of rows) {
+      if (normalizedWorktreePath(row.worktree_path) !== target) continue;
+      onMatch?.(row.session_id);
+      return true;
+    }
+    return false;
+  }
+
   /** Other sessions recorded in the same worktree, with their primary link. */
   listWorktreePeers(
     workspaceRoot: string,
@@ -781,17 +869,18 @@ export class SessionOrganizationStore {
 
   /**
    * Change only the patched columns. The row is created with the column
-   * defaults on the first write (L12); `updated_at` is set to `now` either way.
+   * defaults on the first write (L12). Returns false for an unchanged
+   * origin-only patch, which leaves the row and its timestamp untouched.
    */
   upsertOrganization(
     workspaceRoot: string,
     sessionId: string,
     patch: SessionOrganizationPatch,
     now: number,
-  ): void {
-    this.db.transaction(() => {
-      this.applyPatch(workspaceRoot, sessionId, patch, now);
-    })();
+  ): boolean {
+    return this.db.transaction(() =>
+      this.applyPatch(workspaceRoot, sessionId, patch, now),
+    )();
   }
 
   /**
@@ -1012,6 +1101,7 @@ export class SessionOrganizationStore {
     const conflict =
       this.db.prepare(SQL.hasOrganization).get(root, newId) !== undefined;
     if (conflict) {
+      this.db.prepare(SQL.preserveCommandCenterOrigin).run(root, newId, root, oldId);
       this.db.prepare(SQL.deleteOrganization).run(root, oldId);
     } else {
       this.db.prepare(SQL.moveOrganization).run(newId, root, oldId);
@@ -1031,6 +1121,7 @@ export class SessionOrganizationStore {
 
     this.db.prepare(SQL.rewriteParent).run(newId, newId, root, oldId);
     this.db.prepare(SQL.rewriteForkOf).run(newId, newId, root, oldId);
+    this.db.prepare(SQL.enforceOriginInvariant).run(root, newId);
     return conflict;
   }
 
@@ -1040,7 +1131,30 @@ export class SessionOrganizationStore {
     sessionId: string,
     patch: SessionOrganizationPatch,
     now: number,
-  ): void {
+  ): boolean {
+    if (patch.origin !== undefined) {
+      const row = this.db.prepare(SQL.selectOrganization).get(
+        workspaceRoot,
+        sessionId,
+      ) as RawOrganizationRow | undefined;
+      const parentSessionId = patch.parentSessionId === undefined
+        ? (row?.parent_session_id ?? null)
+        : patch.parentSessionId;
+      const startedBy = patch.startedBy ?? row?.started_by;
+      if (patch.origin === 'command-center' &&
+          (parentSessionId !== null || startedBy === 'agent')) {
+        throw new SessionOriginRequiresRootError();
+      }
+      if (
+        patch.origin === (row?.origin ?? SESSION_ORGANIZATION_DEFAULTS.origin) &&
+        PATCH_COLUMNS.every(({ key }) => key === 'origin' || patch[key] === undefined)
+      ) {
+        return false;
+      }
+    }
+    if (patch.parentSessionId != null || patch.startedBy === 'agent') {
+      patch = { ...patch, origin: SESSION_ORGANIZATION_DEFAULTS.origin };
+    }
     this.db.prepare(SQL.ensureOrganization).run(workspaceRoot, sessionId, now);
     for (const column of PATCH_COLUMNS) {
       if (patch[column.key] === undefined) continue;
@@ -1048,6 +1162,7 @@ export class SessionOrganizationStore {
         .prepare(column.sql)
         .run(column.bind(patch), workspaceRoot, sessionId);
     }
+    return true;
   }
 
   /** One session's task links in creation order. */
@@ -1125,6 +1240,11 @@ export class SessionOrganizationStore {
         SESSION_STARTED_BY,
         row.started_by,
         SESSION_ORGANIZATION_DEFAULTS.startedBy,
+      ),
+      origin: tally.pick(
+        SESSION_ORIGINS,
+        row.origin,
+        SESSION_ORGANIZATION_DEFAULTS.origin,
       ),
       updatedAt: toNumber(row.updated_at),
       tasks: [],

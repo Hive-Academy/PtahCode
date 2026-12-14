@@ -77,6 +77,18 @@ describe('buildRemoteTranscript (plan A7 fallback)', () => {
     ]);
   });
 
+  it('removes voice metadata before escaping remote HTML', () => {
+    const events = TOOL_TURN.map((event) =>
+      event.eventType === 'text_delta'
+        ? { ...event, delta: '<!-- spoken: hidden -->\nListing files.' }
+        : event,
+    );
+    const [item] = buildRemoteTranscript(toTranscriptEvents(events), stats);
+    expect(
+      item.node.children.find((child) => child.type === 'text')?.content,
+    ).toBe('Listing files.');
+  });
+
   it('a tool call carries its parsed input and its result', () => {
     const [item] = buildRemoteTranscript(toTranscriptEvents(TOOL_TURN), stats);
     const tool = item.node.children.find((child) => child.type === 'tool');

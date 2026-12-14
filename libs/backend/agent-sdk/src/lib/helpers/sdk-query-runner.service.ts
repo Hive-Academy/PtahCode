@@ -49,6 +49,8 @@ import {
   type ICapabilityResolver,
   type ModelPair,
   type ResolvedProviderEnv,
+  createResolvedProviderEnv,
+  emptyResolvedProviderEnv,
 } from '@ptah-extension/shared';
 import {
   PLATFORM_TOKENS,
@@ -65,11 +67,11 @@ import {
   AUTH_PROVIDERS_TOKENS,
   type ProviderAccountAdmissionPort,
 } from '@ptah-extension/auth-providers-tokens';
+import { CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, SdkError } from '../errors';
 import {
-  AuthRequiredError,
-  CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-  SdkError,
-} from '../errors';
+  assertNotProviderSession,
+  assertSdkAuthProvider,
+} from '../errors/auth-required.error';
 import { SdkModuleLoader } from './sdk-module-loader';
 import { SdkModelService } from './sdk-model-service';
 import { SdkRuntimeStateService } from './sdk-runtime-state.service';
@@ -95,6 +97,7 @@ import {
   describeAmbientRouting,
   shouldReportAmbientRouting,
 } from './compose-child-env';
+import { providerEnvStripSet } from './host-env-allowlist';
 import { AmbientEnvSeed } from './ambient-env-seed';
 import { authViewOf } from './auth-view';
 import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness';
@@ -149,6 +152,50 @@ export interface OneShotAuthOverride {
   readonly baseUrl?: string;
   /** Canonical provider ID for the isolated credentials, when known. */
   readonly providerId?: string;
+}
+
+/**
+ * The provider env of an override that names no provider.
+ *
+ * Such an override is self-contained: a draft connection the setup wizard is
+ * verifying, or a workspace snapshot, whose env already holds the route and
+ * the credential to use. The per-scope resolver cannot stand in for it. It
+ * resolves from a provider id alone and answers from the STORED credentials
+ * of that provider, so a draft key probe ran with the stored key (or failed
+ * when none was stored), and a draft endpoint lost its base URL.
+ *
+ * The override's own non-blank provider variables are the child's provider
+ * env. Only provider names are taken ({@link providerEnvStripSet}): an
+ * override built by `ProviderAuthResolver` is a copy of the whole host env
+ * with the provider slots set, and the rest of that copy (PATH, tokens of
+ * other tools) is not provider env and may be stale. Blank slots are
+ * dropped: a resolved env is positive only, and {@link composeChildEnv}
+ * already strips every provider name from the host env. The provider id is
+ * a label for provenance, from the same heuristic the override-less fallback
+ * uses.
+ */
+export function selfContainedOverrideEnv(
+  auth: OneShotAuthOverride,
+  platform: NodeJS.Platform = process.platform,
+): ResolvedProviderEnv {
+  const providerId = authEnvProviderId(auth.env);
+  assertSdkAuthProvider(providerId);
+  const providerNames = providerEnvStripSet(platform);
+  const vars: Record<string, string> = {};
+  for (const [name, value] of Object.entries(auth.env)) {
+    const folded = platform === 'win32' ? name.toUpperCase() : name;
+    if (!providerNames.has(folded)) continue;
+    if (typeof value === 'string' && value.trim().length > 0) {
+      vars[name] = value;
+    }
+  }
+  return Object.keys(vars).length > 0
+    ? createResolvedProviderEnv({ providerId, scopeKind: 'one-shot', vars })
+    : emptyResolvedProviderEnv(
+        providerId,
+        'one-shot',
+        'The override carries no provider variables, so the child uses its own credential store.',
+      );
 }
 
 /**
@@ -404,9 +451,7 @@ export class SdkQueryRunner {
       (options.env ?? process.env)['ANTHROPIC_AUTH_TOKEN'] ===
       CODEX_PROXY_TOKEN_PLACEHOLDER
     ) {
-      throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
-        providerId: 'openai-codex',
-      });
+      assertSdkAuthProvider('openai-codex');
     }
     const startedAt = Date.now();
     const result = invoke();
@@ -447,6 +492,12 @@ export class SdkQueryRunner {
       cwd: this.resolveSafeCwd(rawInput.cwd),
     };
 
+    if (
+      input.dispatch?.providerSource === 'override' &&
+      input.dispatch.overrideProviderId
+    ) {
+      assertNotProviderSession(input.dispatch.overrideProviderId.trim());
+    }
     this.verifyHealth(input.auth);
 
     const cliJsPath =
@@ -474,6 +525,7 @@ export class SdkQueryRunner {
     try {
       input.assertAmbientProviderCurrent?.();
       const resolvedProviderEnv = await this.resolveOneShotProviderEnv(input);
+      assertSdkAuthProvider(resolvedProviderEnv.providerId);
       const options = this.buildOneShotOptions(
         input,
         abortController,
@@ -719,10 +771,14 @@ export class SdkQueryRunner {
   private async resolveOneShotProviderEnv(
     input: OneShotRunInput,
   ): Promise<ResolvedProviderEnv> {
+    if (input.auth && !input.auth.providerId) {
+      return selfContainedOverrideEnv(input.auth);
+    }
     const providerId =
       input.auth?.providerId ??
       this.authEnvProvider?.resolveActiveAuth().providerId ??
-      authEnvProviderId(input.auth?.env ?? {});
+      authEnvProviderId({});
+    assertSdkAuthProvider(providerId);
     const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
     return this.providerEnvResolver.resolve(oneShotScope);
   }

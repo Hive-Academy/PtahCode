@@ -249,7 +249,7 @@ describe('composeChildEnv identity exclusion (review finding 1)', () => {
     const child = composeChildEnv(
       userShell,
       seedFrom(userShell),
-      resolvedFor('claudeCli'),
+      resolvedFor('claude-cli'),
       'linux',
     );
     expect(child).toEqual(userShell);

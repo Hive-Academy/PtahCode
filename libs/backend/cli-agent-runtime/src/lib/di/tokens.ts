@@ -63,6 +63,7 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
    */
   SESSION_HANDOFF: Symbol.for('SessionHandoff'),
   SESSION_HANDOFF_ACK_STORE: Symbol.for('SessionHandoffAckStore'),
+  CHILD_TAB_CLOSER: Symbol.for('ChildTabCloser'),
   HANDOFF_PREDECESSOR_CLOSER: Symbol.for('HandoffPredecessorCloser'),
   /**
    * `IHandoffTurnFlush` on the same `SessionHandoffService` singleton as
@@ -99,6 +100,9 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
   LANE_LIMIT_LOOKUP: Symbol.for('LaneLimitLookup'),
   /** Which quota owners the dashboard and a session view show. */
   PLAN_LIMIT_OWNER_DISCOVERY: Symbol.for('PlanLimitOwnerDiscovery'),
+  // Keep this key in sync with LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG.
+  // Importing lane-routing here would close a runtime cycle.
+  LANE_ROUTING_DECISION_MODEL_CONFIG: Symbol.for('LaneRoutingDecisionModelConfig'),
 
   // Guided CLI install and sign-in (TASK_2026_2421). See `cli-setup/`. Bound
   // by the Electron composition only; other hosts leave `cliSetup` off.

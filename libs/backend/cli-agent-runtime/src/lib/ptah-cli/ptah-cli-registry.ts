@@ -28,6 +28,7 @@ import {
   OLLAMA_CLOUD_DIRECT_BASE_URL,
   PTAH_CLI_PERMISSION_CAPABILITIES,
   getPtahCliLaneProvider,
+  isGeminiConnectionId,
   isProviderSessionProviderId,
   laneDeliverablesPlanRefusal,
 } from '@ptah-extension/shared';
@@ -96,6 +97,22 @@ import {
   sanitizeErrorMessage,
 } from './helpers/ptah-cli-registry.utils';
 
+function rejectNativeOverrides(input: object): void {
+  if ('nativeConnectionId' in input || 'apiKey' in input || 'env' in input ||
+      'apiKeyEnv' in input || 'credentialKind' in input || 'GEMINI_API_KEY' in input ||
+      'OPENAI_API_KEY' in input) {
+    throw new SdkError('Unsupported native connection or credential override.');
+  }
+}
+
+function nativeRuntimeRefusal(id: string): string | undefined {
+  if (id === 'openai-codex' || id === 'codex-api') return CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE;
+  if (isGeminiConnectionId(id) || isProviderSessionProviderId(id)) {
+    return 'This connection requires its native runtime and cannot run as a Ptah CLI agent.';
+  }
+  return undefined;
+}
+
 /**
  * Resolves the provider definition for a Ptah CLI lane. The direct Anthropic
  * lane is lane-only and lives outside the main-agent provider registry. A
@@ -103,7 +120,7 @@ import {
  * Claude SDK, so it never backs a Ptah CLI agent.
  */
 function resolveLaneProvider(id: string): AnthropicProvider | undefined {
-  if (isProviderSessionProviderId(id)) return undefined;
+  if (nativeRuntimeRefusal(id)) return undefined;
   return id === 'anthropic-api'
     ? getPtahCliLaneProvider(id)
     : getAnthropicProvider(id);
@@ -287,11 +304,12 @@ export class PtahCliRegistry {
         async (
           agentConfig,
         ): Promise<PtahCliSummary & { manifest: CliAdapterManifest }> => {
+          const refusal = nativeRuntimeRefusal(agentConfig.providerId);
           const provider = resolveLaneProvider(agentConfig.providerId);
           const trulyLocal = this.isTrulyLocal(provider);
-          const hasStoredKey = parsePtahCliCredentialSource(agentConfig.providerId, agentConfig.credentialSource) === 'shared-connection'
+          const hasStoredKey = !refusal && (parsePtahCliCredentialSource(agentConfig.providerId, agentConfig.credentialSource) === 'shared-connection'
             ? !!(await this.authSecrets.getCredential('apiKey'))?.trim()
-            : await this.authSecrets.hasProviderKey(`${PTAH_CLI_KEY_PREFIX}.${agentConfig.id}`);
+            : await this.authSecrets.hasProviderKey(`${PTAH_CLI_KEY_PREFIX}.${agentConfig.id}`));
           // Runnable: truly-local, key stored, or signin-capable (authType none).
           const hasKey =
             trulyLocal || hasStoredKey || provider?.authType === 'none';
@@ -307,7 +325,7 @@ export class PtahCliRegistry {
           return {
             id: agentConfig.id,
             name: agentConfig.name,
-            providerName: provider?.name ?? 'Unknown',
+            providerName: refusal ?? provider?.name ?? 'Unknown',
             providerId: agentConfig.providerId,
             credentialSource: agentConfig.credentialSource ?? 'instance',
             hasApiKey: hasKey,
@@ -374,6 +392,8 @@ export class PtahCliRegistry {
     credentialSource?: PtahCliConfig['credentialSource'],
   ): Promise<PtahCliSummary> {
     await this.configPersistence.ensureMigrated();
+    const refusal = nativeRuntimeRefusal(providerId);
+    if (refusal) throw new SdkError(refusal);
     const provider = resolveLaneProvider(providerId);
     if (!provider) {
       throw new SdkError(`Unknown provider: ${providerId}`);
@@ -468,6 +488,12 @@ export class PtahCliRegistry {
     }
 
     const existing = configs[index];
+    const refusal = nativeRuntimeRefusal(existing.providerId);
+    if (refusal) throw new SdkError(refusal);
+    rejectNativeOverrides(updates);
+    if ('providerId' in updates && updates.providerId !== existing.providerId) {
+      throw new SdkError('Cannot change the provider of a Ptah CLI agent.');
+    }
     const source = parsePtahCliCredentialSource(
       existing.providerId,
       updates.credentialSource ?? existing.credentialSource,
@@ -557,18 +583,15 @@ export class PtahCliRegistry {
       return undefined;
     }
 
+    const refusal = nativeRuntimeRefusal(agentConfig.providerId);
+    if (refusal) {
+      this.logger.warn(`[PtahCliRegistry] getProfile: ${refusal}`);
+      return undefined;
+    }
     const provider = resolveLaneProvider(agentConfig.providerId);
     if (!provider) {
       this.logger.warn(
         `[PtahCliRegistry] getProfile: unknown provider: ${agentConfig.providerId}`,
-      );
-      return undefined;
-    }
-    // Codex runs only through the native Codex runtime; the registry has no
-    // Codex translation proxy, so a profile can never serve it.
-    if (agentConfig.providerId === 'openai-codex') {
-      this.logger.warn(
-        `[PtahCliRegistry] getProfile: ${CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE}`,
       );
       return undefined;
     }
@@ -624,19 +647,13 @@ export class PtahCliRegistry {
         return { success: false, error: 'Agent configuration not found' };
       }
 
+      const refusal = nativeRuntimeRefusal(agentConfig.providerId);
+      if (refusal) return { success: false, error: refusal };
       const testProvider = resolveLaneProvider(agentConfig.providerId);
       if (!testProvider) {
         return {
           success: false,
           error: `Unknown provider: ${agentConfig.providerId}`,
-        };
-      }
-      // Codex runs only through the native Codex runtime; the registry has no
-      // Codex translation proxy, so the connection test can never succeed.
-      if (agentConfig.providerId === 'openai-codex') {
-        return {
-          success: false,
-          error: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
         };
       }
       const credential = await this.resolveAgentCredential(id, testProvider, agentConfig);
@@ -732,7 +749,7 @@ export class PtahCliRegistry {
    */
   getAvailableProviders(): AnthropicProvider[] {
     return getAllAnthropicProviders().filter(
-      (provider) => !isProviderSessionProviderId(provider.id),
+      (provider) => !nativeRuntimeRefusal(provider.id),
     );
   }
 
@@ -806,12 +823,16 @@ export class PtahCliRegistry {
       };
     }
 
+    const refusal = nativeRuntimeRefusal(agentConfig.providerId);
+    if (refusal) throw new AuthRequiredError(refusal, { providerId: agentConfig.providerId });
+    if (options) rejectNativeOverrides(options);
     const lanePolicy = AgentSpawnEnvironment.resolveLanePolicy(
       {
         name: 'ptah-cli',
         capabilities: () => this.capabilities(agentConfig.providerId),
       },
       { permission: options?.permission, network: options?.network, parentLevel: options?.parentLevel, resumePolicy: options?.resumePolicy },
+      this.logger,
       this.laneWorkspace?.getConfiguration<unknown>('ptah', 'agentOrchestration.cliLaneDefaults', {}) ?? {},
     );
 
@@ -837,14 +858,6 @@ export class PtahCliRegistry {
       };
     }
     const provider = resolveLaneProvider(agentConfig.providerId);
-    // Codex runs only through the native Codex runtime. Refuse on the
-    // provider id: no Codex proxy factory exists here, so the placeholder
-    // token never appears in a freshly built auth env.
-    if (agentConfig.providerId === 'openai-codex') {
-      throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
-        providerId: 'openai-codex',
-      });
-    }
     const credential = await this.resolveAgentCredential(id, provider, agentConfig);
     if (!credential) {
       this.logger.warn(

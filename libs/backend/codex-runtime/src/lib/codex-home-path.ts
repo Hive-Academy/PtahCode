@@ -1,5 +1,25 @@
 import { homedir } from 'node:os';
-import { join, posix, resolve, win32 } from 'node:path';
+import { isAbsolute, join, posix, resolve, win32 } from 'node:path';
+
+/**
+ * The configured Codex home as every reader must use it, or undefined when the
+ * value is absent or blank.
+ *
+ * An absolute value keeps every character. A Codex lane passes CODEX_HOME to
+ * the App Server verbatim, and a trimmed copy of a path that ends in a space
+ * names another directory: a reader of the trimmed copy then reports the
+ * history of that other directory as the history of the lane. Any other value
+ * is trimmed, so a blank one reaches the default home instead of naming a
+ * directory under the working directory.
+ */
+export function configuredCodexHome(
+  value: string | undefined,
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (isAbsolute(value)) return value;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
 
 /** Resolve the configured Codex home or the OS profile's default. */
 export function resolveCodexHome(
@@ -7,7 +27,8 @@ export function resolveCodexHome(
   homeDirectory: () => string = homedir,
 ): string {
   return resolve(
-    environment['CODEX_HOME']?.trim() || join(homeDirectory(), '.codex'),
+    configuredCodexHome(environment['CODEX_HOME']) ??
+      join(homeDirectory(), '.codex'),
   );
 }
 

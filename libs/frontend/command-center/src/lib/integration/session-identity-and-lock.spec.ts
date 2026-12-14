@@ -1,3 +1,4 @@
+import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import { TestBed } from '@angular/core/testing';
 import { CommandCenterSendLockService } from '@ptah-extension/chat-state';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
@@ -24,12 +25,12 @@ describe('Command Center session integration', () => {
     fixture.destroy();
   });
 
-  it('keeps the session identity across page voice exit and a new page open', async () => {
+  it('keeps the session identity across voice stop and a new page open', async () => {
     const { fixture } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
-    await page.exit();
+    await TestBed.inject(CommandCenterVoiceService).endVoice();
     expect(page.store.sessionId()).toBe('11111111-1111-4111-8111-111111111111');
     expect(await page.open()).toBeNull();
     page.coordinator.chooseCurrentTab();
@@ -110,7 +111,6 @@ describe('Command Center session integration', () => {
       expect(aborts()).toBe(0);
       expect(await page.voice.start()).toBe(true);
       expect(held()).toBe(true);
-      await page.exit();
       fixture.destroy();
     });
 
@@ -127,7 +127,6 @@ describe('Command Center session integration', () => {
       expect(aborts()).toBe(0);
       expect(await page.voice.start()).toBe(true);
       expect(held()).toBe(true);
-      await page.exit();
       fixture.destroy();
     });
 
@@ -140,7 +139,6 @@ describe('Command Center session integration', () => {
       expect(held()).toBe(false);
       expect(captureStop).toHaveBeenCalled();
       expect(aborts()).toBe(0);
-      await page.exit();
       fixture.destroy();
     });
 
@@ -155,7 +153,6 @@ describe('Command Center session integration', () => {
       expect(page.store.draft().text).toBe('Keep this draft');
       expect(page.store.voiceOutputState()).toBe('muted');
       expect(aborts()).toBe(0);
-      await page.exit();
       fixture.destroy();
     });
   });

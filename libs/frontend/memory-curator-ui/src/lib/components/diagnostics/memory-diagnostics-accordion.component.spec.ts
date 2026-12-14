@@ -832,13 +832,13 @@ describe('MemoryDiagnosticsAccordionComponent', () => {
           success: false,
           outcome: 'stalled',
           reason: 'provider-unsupported',
-          error: 'The memory curator cannot run on OpenAI Codex.',
+          error: 'The memory curator cannot run on Codex (subscription).',
         }),
       );
       const status = statusOf(render());
       expect(status?.getAttribute('role')).toBe('alert');
       expect(textOf(status)).toBe(
-        'Did not run · The memory curator cannot run on OpenAI Codex.',
+        'Did not run · The memory curator cannot run on Codex (subscription).',
       );
     });
 

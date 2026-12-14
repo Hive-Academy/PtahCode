@@ -185,6 +185,16 @@ describe('limitLookupDeadlineMs', () => {
     );
   });
 
+  it('gives Ollama Cloud a deadline past its 5 s endpoint timeout', () => {
+    // The reader allows 5 s on the balance endpoint and 5 s on the usage
+    // endpoint. A 3 s deadline discarded a valid answer and left the card
+    // unavailable until the next load.
+    const endpointTimeoutMs = 5_000;
+    const deadline = limitLookupDeadlineMs('ollama-cloud');
+    expect(deadline).toBeGreaterThan(endpointTimeoutMs);
+    expect(deadline).toBe(SLOW_LIMIT_LOOKUP_DEADLINE_MS);
+  });
+
   it('keeps the ordinary deadline for other providers', () => {
     expect(limitLookupDeadlineMs('anthropic', undefined)).toBe(
       LIMIT_LOOKUP_DEADLINE_MS,

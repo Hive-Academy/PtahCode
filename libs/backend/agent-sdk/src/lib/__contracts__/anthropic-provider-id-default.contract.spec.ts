@@ -93,8 +93,7 @@ describe('anthropicProviderId unset-install default (TASK_2026_250 follow-up B)'
    * all: `resolveAuthProviderKey` returns the auth method verbatim unless it is
    * `'thirdParty'`. With the shipped `'claudeCli'` default, a never-configured
    * install resolves the key `provider.claudeCli.selectedModel` and the provider
-   * id above is inert (`'apiKey'` and `'claudeCli'` both map to `anthropic`). Pinning this is what makes "the mismatch is latent, not
-   * live" a checked statement rather than a claim in a report.
+   * id above is inert. The settings key still uses the auth method.
    */
   it('ships a non-thirdParty authMethod (claudeCli), which keeps the provider id off the unset path', () => {
     expect(FILE_BASED_SETTINGS_DEFAULTS['authMethod']).toBe('claudeCli');

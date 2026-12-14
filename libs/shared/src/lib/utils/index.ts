@@ -1,3 +1,4 @@
+export { stripSpokenBlock } from './strip-spoken-block';
 export { Result } from './result';
 export { mergeHarnessConfigUpdates } from './merge-harness-config-updates';
 export * from './retry.utils';
@@ -213,6 +214,7 @@ export {
   type PlanWindowState,
   // Plan-limit view model (TASK_2026_2402)
   buildLimitPools,
+  buildLimitPrimary,
   computePace,
   dominantWindowSource,
   formatElapsed,
@@ -228,6 +230,7 @@ export {
   limitsHeadline,
   newestObservedAt,
   ownerLimitHitBadge,
+  pickPrimaryRow,
   scopedLimitRowId,
   SELECTED_BADGE,
   sourceBadge,
@@ -242,6 +245,8 @@ export {
   type LimitRowVm,
   type LimitsDensity,
   type LimitTone,
+  type LimitUnreadableVm,
   type PaceInput,
   type PaceVm,
+  type PlanLimitPrimaryVm,
 } from './plan-limits';

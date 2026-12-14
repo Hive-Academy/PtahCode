@@ -23,6 +23,7 @@ import {
   AgentSpawnArgsSchema,
   MAX_EFFORT_LENGTH,
   agentSpawnAccountRefusal,
+  agentSpawnConnectionRefusal,
 } from '../mcp-core/agent-spawn-args.schema';
 import { publicSpawnRouting, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
 import type { AgentSpawnEnvironment, TrustedSpawnRouteFacts } from '@ptah-extension/cli-agent-runtime';
@@ -373,6 +374,36 @@ function assertAccountSelection(
 }
 
 /**
+ * Credential and environment keys no spawn caller may set. The host alone
+ * resolves a lane's credential, from the selected connection.
+ */
+const CREDENTIAL_OVERRIDE_FIELDS = [
+  'env',
+  'apiKey',
+  'apiKeyEnv',
+  'credentialKind',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'CODEX_API_KEY',
+  'OPENAI_API_KEY',
+] as const;
+
+/**
+ * `nativeConnectionId` and credential overrides at the `execute_code`
+ * boundary, with the refusal rules of the MCP spawn schema. No value is echoed.
+ */
+function assertNativeConnection(request: UntypedSpawnRequest): void {
+  const override = CREDENTIAL_OVERRIDE_FIELDS.find((key) => key in request);
+  const refusal =
+    override !== undefined
+      ? `"${override}" is not a spawn field; a caller cannot set a lane's credential or environment.`
+      : agentSpawnConnectionRefusal(request);
+  if (refusal !== undefined) {
+    throw new Error(`ptah.agent.spawn: ${refusal} The agent was not spawned.`);
+  }
+}
+
+/**
  * `effort` at the `execute_code` boundary: the same string, 1..32 rule the
  * MCP spawn schema applies (`agent-spawn-args.schema.ts`), so the `Lane
  * policy` log line that echoes an ignored effort stays bounded. The value
@@ -529,6 +560,7 @@ export function buildAgentNamespace(
       const resolutionStartedAt = performance.now();
       try {
         if (request.phase) parsePhaseDispatch(request.phase);
+        assertNativeConnection(request);
         assertEffort(request.effort);
         assertPlanDeliverables(request);
         assertOutcomeField('taskKind', request.taskKind, OUTCOME_TASK_KINDS);

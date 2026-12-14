@@ -1,3 +1,4 @@
+import type { GeminiConnectionId } from '../providers/native-connection-ids';
 import type { AgentActionNotice } from './agent-action.types';
 import type { AgentDeliveryReceipt } from './agent-messaging.types';
 /**
@@ -360,6 +361,8 @@ export interface AgentProcessInfo {
   readonly ptahCliId?: string;
   /** Provider configured for this Ptah CLI lane at spawn; stable even before quota owner discovery. */
   readonly providerId?: string;
+  /** Native agy connection bound at spawn and retained for resume. */
+  readonly nativeConnectionId?: GeminiConnectionId;
   /** When set, this agent is a resumed version of the given previous agent.
    *  Frontend uses this to replace the old card instead of creating a new one. */
   readonly resumedFromAgentId?: string;
@@ -594,6 +597,8 @@ export interface SpawnAgentRequest {
   readonly task: string;
   /** Which CLI to use (auto-detected if omitted) */
   readonly cli?: CliType;
+  /** Standalone agy defaults to antigravity-cli. Only gemini-api selects a key. */
+  readonly nativeConnectionId?: GeminiConnectionId;
   /** Working directory (defaults to workspace root) */
   readonly workingDirectory?: string;
   /**
@@ -770,6 +775,8 @@ export interface CliDetectionResult {
   readonly providerName?: string;
   /** Provider ID (e.g., 'openrouter', 'z-ai') — only set when cli === 'ptah-cli' */
   readonly providerId?: string;
+  /** Native agy connection bound at spawn and retained for resume. */
+  readonly nativeConnectionId?: GeminiConnectionId;
   /**
    * Lane family of this row (`laneFamilyOf` over cli / ptahCliId /
    * providerId), the key the outcome pipeline groups and reports this lane
@@ -985,6 +992,8 @@ export interface CliSessionReference {
   readonly ptahCliName?: string;
   /** Provider the Ptah CLI lane ran through (only set when cli === 'ptah-cli'). Absent in older sessions. */
   readonly providerId?: string;
+  /** Native agy connection bound at spawn and retained for resume. */
+  readonly nativeConnectionId?: GeminiConnectionId;
   /** Real SDK session UUID. Enables the SessionImporterService to cross-reference
    *  JSONL files against known child sessions and skip re-importing them. */
   readonly sdkSessionId?: string;

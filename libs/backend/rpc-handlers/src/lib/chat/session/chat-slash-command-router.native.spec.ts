@@ -249,7 +249,7 @@ describe('native slash runtime routing', () => {
       model: 'sonnet',
       providerProfile: profile,
     });
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId });
+    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
     expect(h.executeSlashCommand).toHaveBeenCalledWith(
       sessionId,
       '/compact',

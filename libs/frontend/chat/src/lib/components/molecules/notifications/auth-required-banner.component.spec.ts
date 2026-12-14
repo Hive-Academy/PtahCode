@@ -257,6 +257,19 @@ describe('AuthRequiredBannerComponent', () => {
     expect(reauth).toHaveBeenCalledTimes(1);
   });
 
+  it('offers "Open Settings", not the CLI check, for the Gemini API key (D-12)', () => {
+    const host = render({ providerId: 'gemini-api', message: 'The saved Gemini API key was rejected.' });
+    expect(host.textContent).toContain('Antigravity (API)');
+    const reauth = jest.fn();
+    fixture.componentInstance.reauth.subscribe(reauth);
+
+    const labels = buttons(host).map((b) => b.textContent?.trim());
+    expect(labels).toContain('Open Settings');
+    expect(labels).not.toContain('Check again');
+    buttons(host).find((b) => b.textContent?.trim() === 'Open Settings')?.click();
+    expect(reauth).toHaveBeenCalledTimes(1);
+  });
+
   it('disables "Check again" while the check runs', () => {
     const host = render({ providerId: 'antigravity-cli' });
     fixture.componentRef.setInput('reauthBusy', true);

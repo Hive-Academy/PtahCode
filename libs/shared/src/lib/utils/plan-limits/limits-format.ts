@@ -125,6 +125,22 @@ export function formatResetRelative(resetsAt: number, now: number): string | nul
   return `Resets ${formatRelative(resetsAt, now)}`;
 }
 
+/**
+ * Coarse reset span for the row's status column: "3h", "2d", "14m", "<1m".
+ * One unit only, so the column stays narrow enough for a one-line row; the
+ * row's tooltip keeps {@link formatResetRelative} and the absolute instant.
+ * `null` for a passed or unknown reset.
+ */
+export function formatResetSpan(resetsAt: number, now: number): string | null {
+  if (!isProviderInstant(resetsAt) || !isClock(now) || resetsAt <= now) return null;
+  const minutes = Math.floor((resetsAt - now) / MS_PER_MINUTE);
+  if (minutes < 1) return '<1m';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
 function spanText(ms: number): string {
   // formatRelative(now + ms, now) is "in 1h 40m"; keep the span only.
   return formatRelative(ms, 0).replace(/^in /, '');

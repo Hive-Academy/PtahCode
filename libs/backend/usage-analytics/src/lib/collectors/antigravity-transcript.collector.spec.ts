@@ -166,6 +166,33 @@ describe('AntigravityTranscriptCollector', () => {
     expect(file).toContain(path.join('logs', 'transcript_full.jsonl'));
   });
 
+  it('keeps replay identity independent of credential claims in transcript data', async () => {
+    summaries([['conv-1', [pathToFileURL(workspace).href]]]);
+    const sentinel = 'SENTINEL_TRANSCRIPT_KEY';
+    const lines = ['antigravity-cli', 'gemini-api'].map((providerId) => JSON.stringify({
+      ...JSON.parse(modelStep(1)), providerId, billingMode: 'api-key', ownerKey: sentinel,
+      content: sentinel, costBasis: 'estimated', totalCostMicroUsd: 500,
+    }));
+    const file = await transcript('conv-1', lines);
+    const chunk = await collector.collect(file, null, 1024 * 1024);
+    expect(JSON.stringify(chunk)).not.toContain(sentinel);
+    expect(chunk.events).toHaveLength(2);
+    for (const event of chunk.events) {
+      expect(event).toMatchObject({
+        sessionId: 'conv-1', nativeThreadId: 'conv-1', runId: 'conv-1',
+        eventKey: 'agy:conv-1:1:gemini-test', providerId: 'antigravity', source: 'replay',
+        totalCostMicroUsd: null, totalCostAuthority: 'unpriced',
+      });
+      expect(event.billingMode).toBeUndefined();
+      expect(event.ownerKey).toBeUndefined();
+      expect(event.totalCostBasis).toBeUndefined();
+      expect(event.models[0]?.costBasis).toBeUndefined();
+    }
+    const ledger = new FakeLedger();
+    ledger.upsert(chunk.events);
+    expect(ledger.rows.size).toBe(1);
+  });
+
   it('skips and counts MODEL steps without token fields, ignores other sources and counts malformed lines', async () => {
     summaries([['conv-1', [pathToFileURL(workspace).href]]]);
     const noModel = JSON.stringify({ step_index: 7, source: 'MODEL', input_tokens: 3 });

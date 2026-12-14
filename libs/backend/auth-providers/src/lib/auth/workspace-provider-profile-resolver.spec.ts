@@ -116,6 +116,7 @@ interface Harness {
   /** Mutable: what the shared AuthEnv is configured for. */
   shared: { auth: ActiveAuth | null };
   logger: ReturnType<typeof createMockLogger>;
+  getProviderKey: IAuthSecretsService['getProviderKey'];
   /** The ambient Claude CLI login read. */
   ambientRead: jest.Mock<Promise<ProviderAmbientClaudeStatus>, []>;
 }
@@ -213,6 +214,7 @@ function createHarness(opts: {
     shared,
     configureAuthentication,
     logger: mockLogger,
+    getProviderKey: authSecrets.getProviderKey,
     ambientRead,
   };
 }
@@ -636,24 +638,26 @@ describe('WorkspaceProviderProfileResolver — cross-workspace isolation', () =>
 
 describe('WorkspaceProviderProfileResolver — no snapshot', () => {
   it.each([
-    'resolveProviderProfileForWorkspace',
-    'buildProfileForPath',
+    ['resolveProviderProfileForWorkspace', 'openai-codex'],
+    ['buildProfileForPath', 'openai-codex'],
+    ['resolveProviderProfileForWorkspace', 'codex-api'],
+    ['buildProfileForPath', 'codex-api'],
   ] as const)(
-    '%s rejects Codex before a legacy SDK profile or shared env can be used',
-    async (method) => {
+    '%s rejects %s before a legacy SDK profile or shared env can be used',
+    async (method, providerId) => {
       const h = createHarness({
         workspaceSettings: {
           authMethod: 'thirdParty',
-          anthropicProviderId: 'openai-codex',
+          anthropicProviderId: providerId,
         },
-        sharedAuth: { authMethod: 'thirdParty', providerId: 'openai-codex' },
+        sharedAuth: { authMethod: 'thirdParty', providerId },
       });
 
       await expect(
         h.resolver[method](WORKSPACE, 'default'),
       ).rejects.toMatchObject({
         name: 'AuthRequiredError',
-        providerId: 'openai-codex',
+        providerId,
         message: 'Codex chat requires a host with the native Codex runtime.',
         recoveryHint:
           'Use the Ptah desktop app (Electron) with native Codex enabled.',
@@ -773,7 +777,7 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
       );
 
       expect(ambientRead).not.toHaveBeenCalled();
-      expect(profile?.providerId).toBe('anthropic');
+      expect(profile?.providerId).toBe('claude-cli');
       expect(profile?.authEnv.ANTHROPIC_API_KEY).toBe('');
       expect(profile?.authEnv.ANTHROPIC_BASE_URL).toBe('');
       expect(profile?.model).toBe('default');
@@ -808,7 +812,7 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
       'default',
     );
 
-    expect(profile?.providerId).toBe('anthropic');
+    expect(profile?.providerId).toBe('claude-cli');
     expect(profile?.authEnv.ANTHROPIC_API_KEY).toBe('');
   });
 
@@ -826,7 +830,7 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
         'default',
       );
 
-      expect(profile?.providerId).toBe('anthropic');
+      expect(profile?.providerId).toBe('claude-cli');
       expect(profile?.authEnv.ANTHROPIC_API_KEY).toBe('');
       expect(profile?.model).toBe('default');
       expect(ambientRead).not.toHaveBeenCalled();
@@ -841,7 +845,7 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
 
     const profile = await resolver.buildProfileForPath(WORKSPACE, 'default');
 
-    expect(profile?.providerId).toBe('anthropic');
+    expect(profile?.providerId).toBe('claude-cli');
     expect(profile?.authEnv.ANTHROPIC_API_KEY).toBe('');
   });
 });
@@ -860,6 +864,7 @@ describe('WorkspaceProviderProfileResolver — direct Anthropic', () => {
       'default',
     );
 
+    expect(profile?.providerId).toBe('claude-cli');
     expect(profile?.model).toBe('default');
   });
 });
@@ -888,6 +893,79 @@ describe('resolveExecutionProfile', () => {
       },
     });
   }
+
+  it.each(['openai-codex', 'codex-api'])('seeds %s without materializing a saved key', async (providerId) => {
+    const sentinel = 'sentinel-codex-secret';
+    const { resolver, getProviderKey } = createHarness({
+      workspaceSettings: {
+        authMethod: 'thirdParty',
+        anthropicProviderId: providerId,
+      },
+      providerKeys: { codex: sentinel },
+    });
+    const execution = await resolver.resolveExecutionProfile(input);
+    expect(execution).toMatchObject({
+      runtime: 'codex-app-server',
+      seed: { providerId },
+    });
+    expect(getProviderKey).not.toHaveBeenCalled();
+    expect(JSON.stringify(execution)).not.toContain(sentinel);
+  });
+
+  it.each([
+    ['apiKey', 'anthropic', 'claude-cli'],
+    ['claudeCli', 'claude-cli', 'anthropic'],
+    ['apiKey', 'anthropic', undefined],
+    ['claudeCli', 'claude-cli', undefined],
+  ] as const)(
+    'resumes under %s (%s) with stored provider %s',
+    async (authMethod, providerId, stored) => {
+      const { resolver } = createHarness({
+        workspaceSettings: { authMethod },
+        apiKey: 'sk-ant-stored',
+        ambientState: 'connected',
+      });
+      await expect(
+        resolver.resolveExecutionProfile({
+          ...input,
+          requestedModel: 'default',
+          existingIdentity: {
+            version: 1,
+            sessionId: 'stored-claude' as SessionRuntimeIdentity['sessionId'],
+            runtime: 'claude-sdk',
+            // The session reader synthesizes claude-cli for unstamped rows.
+            providerId: stored ?? 'claude-cli',
+            workspaceId: WORKSPACE,
+          },
+        }),
+      ).resolves.toMatchObject({
+        runtime: 'claude-sdk',
+        providerProfile: { providerId },
+      });
+    },
+  );
+
+  it('keeps a pinned Claude CLI login free of local provider placeholders', async () => {
+    const { resolver } = createHarness({ ambientState: 'connected' });
+    const expected = {
+      providerId: 'claude-cli',
+      authEnv: {
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_AUTH_TOKEN: '',
+        ANTHROPIC_BASE_URL: '',
+      },
+    };
+    await expect(
+      resolver.buildProfileForProvider('claude-cli', WORKSPACE, 'default'),
+    ).resolves.toMatchObject(expected);
+    await expect(
+      resolver.buildSetupProfile(
+        { authMethod: 'thirdParty', providerId: 'claude-cli' },
+        WORKSPACE,
+        'claude-sonnet-4-6',
+      ),
+    ).resolves.toMatchObject({ ok: true, profile: expected });
+  });
 
   it('refuses a stored Claude session when the workspace now selects Codex', async () => {
     const h = nativeHarness();
@@ -1123,6 +1201,26 @@ describe('resolveExecutionProfile', () => {
       expect(active).toHaveBeenCalledWith(WORKSPACE);
     },
   );
+
+  it('keeps the API connection pinned on resume under ChatGPT', async () => {
+    const h = nativeHarness();
+    await expect(h.resolver.resolveExecutionProfile({
+      ...input,
+      existingIdentity: { ...identity, providerId: 'codex-api' },
+    })).resolves.toMatchObject({ seed: { providerId: 'codex-api' } });
+    expect(h.getProviderKey).not.toHaveBeenCalled();
+    expect(h.configureAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('rejects unsupported API execution without a legacy credential lookup', async () => {
+    const h = nativeHarness('codex-api');
+    await expect(h.resolver.resolveExecutionProfile({
+      ...input,
+      hostCapabilities: { nativeCodex: false },
+    })).rejects.toMatchObject({ providerId: 'codex-api' });
+    expect(h.getProviderKey).not.toHaveBeenCalled();
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
 
   it('resumes after a workspace provider switch without reading the active provider', async () => {
     const h = nativeHarness('z-ai');
@@ -1428,7 +1526,7 @@ describe('WorkspaceProviderProfileResolver — resolveStoredModel', () => {
     );
     expect(logger.info).toHaveBeenCalledWith(FALLBACK_LOG, {
       storedModel: 'gpt-6-luna',
-      providerId: 'anthropic',
+      providerId: 'claude-cli',
       workspacePath: WORKSPACE,
     });
   });
@@ -1693,14 +1791,15 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
           ambientState: authMethod === 'claudeCli' ? 'connected' : 'signed-out',
           apiKey: authMethod === 'apiKey' ? 'sk-ant-stored' : undefined,
         });
+        const providerId = authMethod === 'claudeCli' ? 'claude-cli' : 'anthropic';
         const res = await resolver.buildSetupProfile(
-          { authMethod, providerId: 'anthropic' },
+          { authMethod, providerId },
           WORKSPACE,
           alias,
         );
         expect(res).toMatchObject({
           ok: true,
-          profile: { providerId: 'anthropic', model },
+          profile: { providerId, model },
         });
       },
     );
@@ -1724,13 +1823,13 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
     it('requires connected Claude CLI for claudeCli and rejects signed-out/unknown', async () => {
       const connectedH = createHarness({ ambientState: 'connected' });
       const ok = await connectedH.resolver.buildSetupProfile(
-        { authMethod: 'claudeCli', providerId: 'anthropic' },
+        { authMethod: 'claudeCli', providerId: 'claude-cli' },
         WORKSPACE,
         'claude-sonnet-4-6',
       );
       expect(ok.ok).toBe(true);
       if (ok.ok) {
-        expect(ok.profile.providerId).toBe('anthropic');
+        expect(ok.profile.providerId).toBe('claude-cli');
         expect(ok.profile.model).toBe('claude-sonnet-4-6');
         expect(ok.profile.authEnv.ANTHROPIC_API_KEY).toBe('');
         expect(ok.profile.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('');
@@ -1743,7 +1842,7 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
       });
       await expect(
         signedOutH.resolver.buildSetupProfile(
-          { authMethod: 'claudeCli', providerId: 'anthropic' },
+          { authMethod: 'claudeCli', providerId: 'claude-cli' },
           WORKSPACE,
           'claude-sonnet-4-6',
         ),
@@ -1871,6 +1970,25 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
         expect(ollamaRes.profile.model).toBe('devstral');
         expect(ollamaRes.profile.providerId).toBe('ollama');
       }
+    });
+
+    it('keeps the Gemini key out of generic setup profiles', async () => {
+      const sentinel = 'sentinel-setup-secret';
+      const { resolver, getProviderKey } = createHarness({
+        providerKeys: { antigravity: sentinel },
+      });
+      const result = await resolver.buildSetupProfile(
+        { authMethod: 'thirdParty', providerId: 'gemini-api' },
+        WORKSPACE,
+        'gemini-3',
+      );
+      expect(result).toEqual({
+        ok: false,
+        kind: 'invalid',
+        cause: 'provider-unsupported',
+      });
+      expect(getProviderKey).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).not.toContain(sentinel);
     });
 
     it('rejects unsupported and unknown providers with typed causes', async () => {

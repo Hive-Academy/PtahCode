@@ -1439,26 +1439,44 @@ export class PtahAPIBuilder {
    * (TASK_2026_2415). Resolves the caller's own canonical session id and
    * workspace root rather than trusting the raw event fields, which can be a
    * worktree path (`ptah_task_create({ worktreePath })`) or a webview tab
-   * id that `SessionOrganizationStore` does not key rows by. When an
+   * id that `SessionOrganizationStore` does not key rows by. A child MCP
+   * root is its worktree, so use metadata.workspaceId to find the row
+   * the recorder stored under the main repository root. When an
    * explicit `worktreePath` was requested, only link if it matches the
    * caller's own registered worktree — otherwise a session in one worktree
    * could link a task created inside a different one. Never throws: a link
    * failure must not turn an already-committed task creation into an error.
    */
-  private linkTaskForCaller(event: {
+  private async linkTaskForCaller(event: {
     taskId: string;
     worktreePath?: string;
-  }): void {
+  }): Promise<void> {
     try {
       const liveSessionId = this.resolveCallerLiveSessionId();
       if (!liveSessionId) return;
       const sessionRoot = this.resolveSessionWorkspaceRoot();
-      if (!sessionRoot) return;
+      let root = sessionRoot;
+      try {
+        const metadata = await this.sessionMetadata?.get(liveSessionId);
+        root = metadata?.workspaceId?.trim() || sessionRoot;
+      } catch (error: unknown) {
+        // degradation-audit: reported - the session root can still identify the caller's row.
+        this.logger.debug(
+          '[PtahAPIBuilder] Metadata lookup failed, using the session root for task linking',
+          error,
+        );
+      }
+      if (!root) return;
       const callerWorktreePath = this.taskSessionStore?.getOrganization(
-        normalizeWorkspaceRoot(sessionRoot),
+        normalizeWorkspaceRoot(root),
         liveSessionId,
       )?.worktreePath;
-      if (!callerWorktreePath) return;
+      if (!callerWorktreePath) {
+        this.logger.debug(
+          `[PtahAPIBuilder] No registered worktree for session ${liveSessionId}, skipping link for task ${event.taskId}`,
+        );
+        return;
+      }
       if (
         event.worktreePath &&
         this.canonicalWorktreePath(callerWorktreePath) !==
@@ -1468,7 +1486,7 @@ export class PtahAPIBuilder {
       }
       this.sessionOrganizationRecorder?.linkTask({
         sessionId: liveSessionId,
-        workspaceRootHint: sessionRoot,
+        workspaceRootHint: root,
         taskId: event.taskId,
         role: 'primary',
         source: 'agent',

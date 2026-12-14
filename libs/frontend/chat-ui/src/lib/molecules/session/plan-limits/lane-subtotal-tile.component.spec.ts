@@ -57,7 +57,7 @@ describe('LaneSubtotalTileComponent', () => {
       expect(row?.querySelectorAll('lucide-angular[aria-hidden="true"]')).toHaveLength(3);
       expect(visible(by(root, 'lane-subtotal-tokens'))).toBe('≥2.6k');
       expect(visible(by(root, 'lane-subtotal-cost'))).toBe('≥$0.02');
-      expect(row?.className).toContain('text-[10.5px]');
+      expect(row?.className).toContain('text-xs');
       expect(visible(row)).not.toMatch(/Known subtotal|tokens known|known cost|lane|run|unknown/);
     });
 
@@ -97,7 +97,7 @@ describe('LaneSubtotalTileComponent', () => {
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       expect(toggle.getAttribute('aria-controls')).toBe(detail?.id);
       expect(visible(detail)).toBe(details);
-      expect(detail?.className).toContain('text-[10.5px]');
+      expect(detail?.className).toContain('text-xs');
 
       toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       fixture.detectChanges();

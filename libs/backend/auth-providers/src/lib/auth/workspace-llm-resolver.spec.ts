@@ -20,6 +20,7 @@ import {
   AuthRequiredError,
   resetSharedAmbientEnvSeedForTests,
 } from '@ptah-extension/agent-sdk';
+import { resolveContextCapacity } from '@ptah-extension/shared';
 import type {
   AuthEnv,
   ProviderAmbientClaudeStatus,
@@ -144,7 +145,7 @@ const GLOBAL = {
 };
 
 describe('WorkspaceLlmResolver background snapshot', () => {
-  it.each(['openai-codex', 'kimi-cli'])('reads the %s pair for the requested root without building an SDK profile', async (providerId) => {
+  it.each(['openai-codex', 'codex-api', 'kimi-cli', 'gemini-api', 'antigravity-cli'])('reads the %s pair for the requested root without building an SDK profile', async (providerId) => {
     const { resolver, buildProfileForPath, buildProfileForProvider } = await harness({
       global: GLOBAL,
       activePath: WS_B,
@@ -158,6 +159,21 @@ describe('WorkspaceLlmResolver background snapshot', () => {
       .resolves.toEqual({ kind: 'native', providerId, model: 'workspace-model', modelSource: 'workspace' });
     expect(buildProfileForPath).not.toHaveBeenCalled();
     expect(buildProfileForProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['codex-api', 'openai-codex'],
+    ['openai-codex', 'codex-api'],
+    ['gemini-api', 'antigravity-cli'],
+    ['antigravity-cli', 'gemini-api'],
+  ])('only blocks %s on its own retry-after', async (providerId, otherId) => {
+    const { resolver } = await harness({
+      global: { ...GLOBAL, anthropicProviderId: providerId },
+      cooldowns: { [providerId]: 30_000 },
+    });
+    expect(() => resolver.assertBackgroundQuota(otherId)).not.toThrow();
+    await expect(resolver.resolveBackgroundForPath('enhancement', WS_A, 'mainAgent', ''))
+      .rejects.toMatchObject({ providerId, retryAfterMs: 30_000 });
   });
 
   it('builds a single isolated SDK snapshot for the provider and pin it selected', async () => {
@@ -328,19 +344,22 @@ describe('WorkspaceLlmResolver', () => {
     expect(snapshot.auth).toBeUndefined();
   });
 
-  it('fails explicitly for a Codex workspace instead of riding the process-wide auth', async () => {
+  it.each(['openai-codex', 'codex-api'])('fails explicitly for a %s workspace instead of riding the process-wide auth', async (providerId) => {
     const codexError = new AuthRequiredError(
       'Codex chat requires a host with the native Codex runtime.',
-      { providerId: 'openai-codex' },
+      { providerId },
     );
+    const refuse = () => {
+      throw codexError;
+    };
     const { resolver } = await harness({
-      global: GLOBAL,
-      profile: () => {
-        throw codexError;
-      },
+      global: { ...GLOBAL, anthropicProviderId: providerId },
+      profile: refuse,
+      profileForProvider: refuse,
     });
 
     await expect(resolver.resolveForPath(WS_B)).rejects.toBe(codexError);
+    await expect(resolver.resolveForProvider(providerId, WS_B)).rejects.toBe(codexError);
   });
 
   it('still degrades to the process-wide auth when a non-Codex snapshot build throws', async () => {
@@ -566,6 +585,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       name: id,
       description: '',
       contextLength: 200_000,
+      contextLengthSource: 'provider',
       supportsToolUse: true,
     })),
     timestamp: Date.now(),
@@ -618,6 +638,28 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
   });
 
   describe('claudeCli / apiKey / anthropic disambiguation', () => {
+    it.each([
+      ['anthropic', 'API only', 'anthropic'],
+      ['anthropic', 'CLI only', 'claude-cli'],
+      ['anthropic', 'both', 'claude-cli'],
+      ['apiKey', 'API only', 'anthropic'],
+      ['apiKey', 'CLI only', null],
+      ['apiKey', 'both', 'anthropic'],
+      ['claude-cli', 'API only', null],
+      ['claude-cli', 'CLI only', 'claude-cli'],
+      ['claude-cli', 'both', 'claude-cli'],
+    ] as const)('resolves Setup pin %s with %s', async (provider, credentials, providerId) => {
+      const { resolver } = await setupHarness({
+        global: { 'setup.provider': provider, 'setup.model': 'sonnet' },
+        workspaceA: { authMethod: 'claudeCli' },
+        apiKey: credentials === 'CLI only' ? undefined : 'sk-ant-stored',
+        ambientState: credentials === 'API only' ? 'signed-out' : 'connected',
+      });
+      await expect(resolver.resolveSetup(WS_A)).resolves.toMatchObject(providerId
+        ? { kind: 'set', snapshot: { providerId, model: 'sonnet' } }
+        : { kind: 'invalid', cause: 'not-signed-in' });
+    });
+
     it('claudeCli requires connected Claude CLI and does not fall back to a stored API key', async () => {
       const h = await setupHarness({
         global: {
@@ -686,7 +728,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       const cliRes = await fallbackCli.resolver.resolveSetup(WS_A);
       expect(cliRes.kind).toBe('set');
       if (cliRes.kind === 'set') {
-        expect(cliRes.snapshot.providerId).toBe('anthropic');
+        expect(cliRes.snapshot.providerId).toBe('claude-cli');
         expect(cliRes.snapshot.auth.env.ANTHROPIC_API_KEY).toBe('');
       }
 
@@ -816,15 +858,13 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       });
     });
 
-    // #1546: direct Anthropic has no registry tiers and no live catalogue, so
-    // the unset workspace model resolves to the tier alias the Claude CLI
-    // itself resolves, as chat does, instead of `model-missing`.
+    // #1546: a fresh CLI login can resolve the sonnet alias without a live list.
     it('resolves unset Setup on a fresh Claude Code profile with no saved model to the sonnet tier', async () => {
       const h = await setupHarness({ ambientState: 'connected' });
       const res = await h.resolver.resolveSetup(WS_A);
       expect(res).toMatchObject({
         kind: 'unset',
-        snapshot: { providerId: 'anthropic', model: 'sonnet' },
+        snapshot: { providerId: 'claude-cli', model: 'sonnet' },
       });
       if (res.kind === 'unset') {
         expect(res.snapshot.auth.env.ANTHROPIC_API_KEY).toBe('');
@@ -851,7 +891,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         });
         await expect(h.resolver.resolveSetup(WS_A)).resolves.toMatchObject({
           kind: 'unset',
-          snapshot: { providerId: 'anthropic', model },
+          snapshot: { providerId: authMethod === 'apiKey' ? 'anthropic' : 'claude-cli', model },
         });
       },
     );
@@ -869,7 +909,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     });
 
     it('returns invalid/provider-unsupported with source="workspace" for Codex and provider sessions', async () => {
-      for (const unsupported of ['openai-codex', 'antigravity-cli']) {
+      for (const unsupported of ['openai-codex', 'codex-api', 'antigravity-cli', 'gemini-api']) {
         const h = await setupHarness({
           workspaceA: {
             authMethod: 'thirdParty',
@@ -1058,19 +1098,19 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       });
     });
 
-    it('refuses to inherit or pin an unsupported active provider even with a stored model preference', async () => {
+    it.each(['openai-codex', 'codex-api'])('refuses to inherit or pin %s even with a stored model preference', async (provider) => {
       const h = await setupHarness({
         global: { 'setup.model': 'sonnet' },
         workspaceA: {
           authMethod: 'thirdParty',
-          anthropicProviderId: 'openai-codex',
+          anthropicProviderId: provider,
         },
       });
 
       await expect(h.resolver.resolveSetup(WS_A)).resolves.toEqual({
         kind: 'invalid',
         source: 'workspace',
-        provider: 'openai-codex',
+        provider,
         model: 'sonnet',
         cause: 'provider-unsupported',
         storedPair: { provider: '', model: 'sonnet' },
@@ -1207,7 +1247,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         cause: 'provider-unknown',
       });
 
-      for (const unsupported of ['openai-codex', 'antigravity-cli']) {
+      for (const unsupported of ['openai-codex', 'codex-api', 'antigravity-cli', 'gemini-api']) {
         const h = await setupHarness({
           global: {
             'setup.provider': unsupported,
@@ -1265,12 +1305,34 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         expect(res).toMatchObject({
           kind: 'set',
           storedPair: { provider, model: alias },
-          snapshot: { providerId: 'anthropic', model },
+          snapshot: { providerId: provider === 'apiKey' ? 'anthropic' : 'claude-cli', model },
         });
       },
     );
 
-    it("accepts Set direct-Anthropic ('claude-cli') with a concrete model validated against its own catalogue (#1546)", async () => {
+    it.each([
+      ['claude-cli', 'claude-sonnet-4-5-20250929', 'set'],
+      ['claude-cli', 'claude-opus-4-1', 'invalid'],
+      ['anthropic', 'claude-opus-4-1', 'set'],
+      ['anthropic', 'claude-sonnet-4-5-20250929', 'invalid'],
+    ])('checks a legacy anthropic pin against the winning %s list for %s (%s)', async (winner, model, kind) => {
+      const h = await setupHarness({
+        global: { 'setup.provider': 'anthropic', 'setup.model': model },
+        ambientState: winner === 'claude-cli' ? 'connected' : 'signed-out',
+        apiKey: winner === 'anthropic' ? 'sk-ant-stored' : undefined,
+        configValues: {
+          'provider.anthropic.modelCatalog': catalog(['claude-opus-4-1']),
+          'provider.claude-cli.modelCatalog': catalog(['claude-sonnet-4-5-20250929']),
+        },
+      });
+      expect(await h.resolver.resolveSetup(WS_A)).toMatchObject(
+        kind === 'set'
+          ? { kind, snapshot: { providerId: winner, model } }
+          : { kind, cause: 'model-stale' },
+      );
+    });
+
+    it('keeps a CLI-only model when the populated API catalogue differs', async () => {
       const h = await setupHarness({
         global: {
           'setup.provider': 'claude-cli',
@@ -1278,6 +1340,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         },
         ambientState: 'connected',
         configValues: {
+          'provider.anthropic.modelCatalog': catalog(['claude-opus-4-1']),
           'provider.claude-cli.modelCatalog': catalog([
             'claude-sonnet-4-5-20250929',
           ]),
@@ -1287,8 +1350,12 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       expect(res).toMatchObject({
         kind: 'set',
         storedPair: { provider: 'claude-cli', model: 'claude-sonnet-4-5-20250929' },
-        snapshot: { providerId: 'anthropic', model: 'claude-sonnet-4-5-20250929' },
+        snapshot: { providerId: 'claude-cli', model: 'claude-sonnet-4-5-20250929' },
       });
+      expect(resolveContextCapacity({
+        route: { kind: 'native', providerId: 'claude-cli' },
+        model: 'claude-sonnet-4-5-20250929',
+      })).toMatchObject({ source: 'provider-catalog', tokens: 200_000 });
     });
 
     it('validateSetupPair accepts an explicit claudeCli sonnet pair (#1546)', async () => {
@@ -1300,7 +1367,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         }),
       ).resolves.toMatchObject({
         kind: 'set',
-        snapshot: { providerId: 'anthropic', model: 'sonnet' },
+        snapshot: { providerId: 'claude-cli', model: 'sonnet' },
       });
     });
 

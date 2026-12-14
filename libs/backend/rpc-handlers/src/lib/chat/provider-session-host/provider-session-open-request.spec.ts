@@ -56,6 +56,7 @@ function harness(
 
 const input = {
   sessionId,
+  providerId: 'grok-cli',
   profile: 'grok' as const,
   workspacePath: '/workspace',
   nativeSessionId: 'native-1',
@@ -103,32 +104,69 @@ describe('provider-session open requests', () => {
     expect(JSON.stringify(h.logger.info.mock.calls)).not.toContain(token);
   });
 
-  it('adds the profile API-key env read at build, and none without one', async () => {
-    const apiKeyEnv = jest.fn(async (profile: string) =>
-      profile === 'antigravity' ? { GEMINI_API_KEY: 'AIza-test' } : undefined,
-    );
-    const requests = createProviderSessionOpenRequests({
-      cliDetection: {
-        getDetection: async () =>
-          ({ installed: true, path: '/bin/agy' }) as CliDetectionResult,
-      },
-      readSavedPermissionLevel: () => 'auto-edit',
-      mcpServerRunning: () => false,
-      baseEnv: () => ({ PATH: '/bin' }),
-      apiKeyEnv,
-      logger: { debug: jest.fn(), info: jest.fn() },
-    });
-    const request = requests.request({ ...input, profile: 'antigravity' });
-    expect(apiKeyEnv).not.toHaveBeenCalled();
-    const open = await request.build({});
-    expect(apiKeyEnv).toHaveBeenCalledWith('antigravity');
-    expect(open.apiKeyEnv).toEqual({ GEMINI_API_KEY: 'AIza-test' });
-    // The key stays out of the inherited base env.
-    expect(open.baseEnv).toEqual({ PATH: '/bin' });
+  const agy = { ...input, profile: 'antigravity' as const, model: 'same-model' };
+  const gemini = { ...agy, providerId: 'gemini-api' };
+  const cli = { ...agy, providerId: 'antigravity-cli' };
+  const agyDeps = {
+    cliDetection: {
+      getDetection: async () => ({ installed: true, path: '/bin/agy' }) as CliDetectionResult,
+    },
+    readSavedPermissionLevel: () => 'auto-edit' as const,
+    mcpServerRunning: () => false,
+    baseEnv: () => ({ PATH: '/bin', GEMINI_API_KEY: 'inherited-sentinel' }),
+    logger: { debug: jest.fn(), info: jest.fn() },
+  };
 
-    const grok = await requests.request(input).build({});
-    expect(grok).not.toHaveProperty('apiKeyEnv');
+  it('never consults a key source for CLI sign-in or unrelated profiles', async () => {
+    const requests = createProviderSessionOpenRequests({
+      ...agyDeps,
+      get keyRevision(): never { throw new Error('unexpected revision'); },
+      get apiKeyEnv(): never { throw new Error('unexpected launch'); },
+    });
+    const open = await requests.request(cli).build({});
+    expect(open.credentialKind).toBe('cli-sign-in');
+    expect(open).not.toHaveProperty('apiKeyEnv');
+    expect(open.baseEnv).toEqual({ PATH: '/bin' });
+    expect(await requests.request(input).build({})).not.toHaveProperty('apiKeyEnv');
     expect(await harness().requests.request(input).build({})).not.toHaveProperty('apiKeyEnv');
+  });
+
+  it('isolates same-model opens, reads only at API launch and fences old requests', async () => {
+    let revision = 0;
+    const apiKeyEnv = jest.fn(async () => ({ GEMINI_API_KEY: ' sentinel-key ' }));
+    const requests = createProviderSessionOpenRequests({
+      ...agyDeps, keyRevision: () => revision, apiKeyEnv,
+    });
+    const apiRequest = requests.request(gemini);
+    const cliRequest = requests.request(cli);
+    expect(apiRequest.openOptionsKey).not.toBe(cliRequest.openOptionsKey);
+    expect(apiKeyEnv).not.toHaveBeenCalled();
+    const [open, signIn] = await Promise.all([apiRequest.build({}), cliRequest.build({})]);
+    expect(apiKeyEnv).toHaveBeenCalledTimes(1);
+    expect(apiKeyEnv).toHaveBeenCalledWith('gemini-api', 0);
+    expect(open.credentialKind).toBe('api-key');
+    expect(open.apiKeyEnv).toEqual({ GEMINI_API_KEY: 'sentinel-key' });
+    expect(open.baseEnv).toEqual({ PATH: '/bin' });
+    expect(JSON.stringify([apiRequest, signIn, agyDeps.logger.info.mock.calls])).not.toContain('sentinel');
+    revision++;
+    expect(requests.request(gemini).openOptionsKey).not.toBe(apiRequest.openOptionsKey);
+    expect(requests.request(cli).openOptionsKey).toBe(cliRequest.openOptionsKey);
+    await expect(apiRequest.build({})).rejects.toMatchObject({ code: 'unavailable' });
+    expect(apiKeyEnv).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    undefined,
+    async () => undefined,
+    async () => ({ GEMINI_API_KEY: '  ' }),
+    async () => { throw new Error('unreadable-sentinel'); },
+  ])('blocks absent, blank or unreadable API credentials without disclosure (%#)', async apiKeyEnv => {
+    const requests = createProviderSessionOpenRequests({
+      ...agyDeps, keyRevision: () => 1, apiKeyEnv,
+    });
+    const opening = Promise.resolve(requests.request(gemini).build({}));
+    await expect(opening).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(opening).rejects.not.toThrow('sentinel');
   });
 
   it('uses the supplied permission without reading the saved level', async () => {

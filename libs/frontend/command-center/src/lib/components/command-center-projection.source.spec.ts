@@ -1,7 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { ChatStore } from '@ptah-extension/chat';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import {
+  type LivenessStatus,
+  SessionLivenessRegistry,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
+import type { SessionTurnPhase } from '@ptah-extension/shared';
 import {
   AgentMonitorStore,
   type MonitoredAgent,
@@ -11,14 +16,28 @@ import { CommandCenterProjectionSource } from './command-center-projection.sourc
 import { projectOwnedWork } from '../model/work-projection';
 
 describe('CommandCenterProjectionSource', () => {
-  function inputForTab(tab: TabState, agents: MonitoredAgent[] = []) {
+  function inputForTab(
+    tab: TabState,
+    agents: MonitoredAgent[] = [],
+    livePhase?: SessionTurnPhase,
+  ) {
     const tabs = Object.assign(Object.create(null) as TabManagerService, {
       tabs: signal([tab]),
       activeWorkspacePath: '/workspace',
     });
     const chat = Object.assign(Object.create(null) as ChatStore, {
       questionRequests: signal([]),
-      sessions: signal([]),
+      sessions: signal(
+        livePhase
+          ? [
+              {
+                id: 'saved',
+                organization: { parentSessionId: 'root' },
+                livePhase,
+              },
+            ]
+          : [],
+      ),
     });
     const monitor = Object.assign(Object.create(null) as AgentMonitorStore, {
       agents: signal(agents),
@@ -26,7 +45,6 @@ describe('CommandCenterProjectionSource', () => {
     });
     TestBed.configureTestingModule({
       providers: [
-        CommandCenterProjectionSource,
         { provide: TabManagerService, useValue: tabs },
         { provide: ChatStore, useValue: chat },
         { provide: AgentMonitorStore, useValue: monitor },
@@ -37,6 +55,27 @@ describe('CommandCenterProjectionSource', () => {
       2,
     );
   }
+
+  it.each([
+    ['idle', 'generating', 'idle'],
+    ['streaming', 'idle', 'running'],
+    [undefined, 'generating', 'running'],
+  ] as const)('prefers registry %s to row %s', (tracked, phase, expected) => {
+    const statuses = new Map<string, LivenessStatus>();
+    if (tracked !== undefined) statuses.set('saved', tracked);
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: SessionLivenessRegistry,
+          useValue: { statuses: signal(statuses) },
+        },
+      ],
+    });
+    const input = inputForTab(restoredTab([]), [], phase);
+    const { nodes } = projectOwnedWork(input);
+    expect(nodes[1]).toMatchObject({ id: 'child:saved', state: expected });
+    expect(nodes[0].state).toBe(expected);
+  });
 
   function restoredTab(
     modelUsageList: NonNullable<
@@ -159,11 +198,73 @@ describe('CommandCenterProjectionSource', () => {
     ).toBe('anthropic');
   });
 
+  describe('SDK subagent branding', () => {
+    function sdkProviderFor(tab: TabState): string | undefined {
+      const tabs = Object.assign(Object.create(null) as TabManagerService, {
+        tabs: signal([tab]),
+        activeWorkspacePath: '/workspace',
+      });
+      const chat = Object.assign(Object.create(null) as ChatStore, {
+        questionRequests: signal([]),
+        sessions: signal([]),
+      });
+      const monitor = Object.assign(Object.create(null) as AgentMonitorStore, {
+        agents: signal([]),
+        subagents: signal(
+          new Map([
+            [
+              'toolu_a',
+              {
+                parentToolUseId: 'toolu_a',
+                agentId: 'sub-1',
+                parentSessionId: 'root',
+                status: 'running',
+                startedAt: 1,
+              },
+            ],
+          ]),
+        ),
+      });
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: TabManagerService, useValue: tabs },
+          { provide: ChatStore, useValue: chat },
+          { provide: AgentMonitorStore, useValue: monitor },
+        ],
+      });
+      return TestBed.inject(CommandCenterProjectionSource).input(
+        { tabId: 'root-tab', sessionId: 'root' },
+        2,
+      ).agents[0]?.providerId;
+    }
+
+    it.each(['anthropic', 'claude-cli'])(
+      'follows the parent connection %s',
+      (providerId) => {
+        const tab = {
+          ...restoredTab([]),
+          sessionModel: undefined,
+          providerId,
+        } as TabState;
+        expect(sdkProviderFor(tab)).toBe(providerId);
+      },
+    );
+
+    it('falls back to the Claude CLI when the parent connection is unknown', () => {
+      expect(sdkProviderFor(restoredTab([]))).toBe('claude-cli');
+    });
+  });
+
   it('includes live and persisted descendants and their agents without following unrelated sessions or cycling', () => {
     const tabs = Object.assign(Object.create(null) as TabManagerService, {
       tabs: signal(
         [
-          { id: 'root-tab', claudeSessionId: 'root', status: 'running' },
+          {
+            id: 'root-tab',
+            claudeSessionId: 'root',
+            status: 'running',
+            lastActivityAt: 1234,
+          },
           {
             id: 'child-tab',
             claudeSessionId: 'child',
@@ -191,6 +292,28 @@ describe('CommandCenterProjectionSource', () => {
       sessions: signal([
         { id: 'child', organization: { parentSessionId: 'root' } },
         { id: 'grandchild', organization: { parentSessionId: 'child' } },
+        {
+          id: 'failed',
+          organization: { parentSessionId: 'root' },
+          livePhase: 'failed',
+          isActive: false,
+        },
+        {
+          id: 'active',
+          organization: { parentSessionId: 'root' },
+          isActive: true,
+        },
+        {
+          id: 'inactive',
+          organization: { parentSessionId: 'root' },
+          isActive: false,
+        },
+        {
+          id: 'settled',
+          organization: { parentSessionId: 'root' },
+          livePhase: 'idle',
+          isActive: true,
+        },
         { id: 'other', organization: { parentSessionId: 'absent' } },
         { id: 'other-child', organization: { parentSessionId: 'other' } },
         { id: 'cycle-a', organization: { parentSessionId: 'cycle-b' } },
@@ -218,7 +341,6 @@ describe('CommandCenterProjectionSource', () => {
     });
     TestBed.configureTestingModule({
       providers: [
-        CommandCenterProjectionSource,
         { provide: TabManagerService, useValue: tabs },
         { provide: ChatStore, useValue: chat },
         { provide: AgentMonitorStore, useValue: monitor },
@@ -241,6 +363,20 @@ describe('CommandCenterProjectionSource', () => {
       input.persistedChildren.map((child) => child.sessionId),
     ).not.toContain('cycle-a');
     const nodes = projectOwnedWork(input).nodes;
+    expect(input.rootUpdatedAt).toBe(1234);
+    expect(nodes[0].updatedAt).toBe(1234);
+    expect(nodes.find((node) => node.id === 'child:failed')?.state).toBe(
+      'failed',
+    );
+    expect(nodes.find((node) => node.id === 'child:active')?.state).toBe(
+      'idle',
+    );
+    expect(nodes.find((node) => node.id === 'child:inactive')?.state).toBe(
+      'idle',
+    );
+    expect(nodes.find((node) => node.id === 'child:settled')?.state).toBe(
+      'idle',
+    );
     expect(nodes.find((node) => node.id === 'child:grandchild')?.parentId).toBe(
       'child:child',
     );
@@ -302,7 +438,6 @@ describe('CommandCenterProjectionSource', () => {
     });
     TestBed.configureTestingModule({
       providers: [
-        CommandCenterProjectionSource,
         { provide: TabManagerService, useValue: tabs },
         { provide: ChatStore, useValue: chat },
         { provide: AgentMonitorStore, useValue: monitor },
@@ -344,4 +479,84 @@ describe('CommandCenterProjectionSource', () => {
     ]);
   });
 
+  describe('stored session provider fallback', () => {
+    function nodesFor(
+      childTab: Partial<TabState> | null,
+      storedProviderId: string | undefined,
+    ) {
+      const rootTab = Object.assign({} as TabState, {
+        id: 'root-tab',
+        claudeSessionId: 'root',
+        status: 'running',
+      });
+      const tabs = Object.assign(Object.create(null) as TabManagerService, {
+        tabs: signal(
+          childTab
+            ? [
+                rootTab,
+                Object.assign({} as TabState, {
+                  id: 'child-tab',
+                  claudeSessionId: 'child',
+                  agentOrigin: { parentTabId: 'root-tab' },
+                  status: 'running',
+                  ...childTab,
+                }),
+              ]
+            : [rootTab],
+        ),
+        activeWorkspacePath: '/workspace',
+      });
+      const chat = Object.assign(Object.create(null) as ChatStore, {
+        questionRequests: signal([]),
+        sessions: signal([
+          {
+            id: 'child',
+            providerId: storedProviderId,
+            organization: { parentSessionId: 'root' },
+          },
+        ]),
+      });
+      const monitor = Object.assign(Object.create(null) as AgentMonitorStore, {
+        agents: signal([]),
+        subagents: signal(new Map()),
+      });
+      TestBed.configureTestingModule({
+        providers: [
+          CommandCenterProjectionSource,
+          { provide: TabManagerService, useValue: tabs },
+          { provide: ChatStore, useValue: chat },
+          { provide: AgentMonitorStore, useValue: monitor },
+        ],
+      });
+      const input = TestBed.inject(CommandCenterProjectionSource).input(
+        { tabId: 'root-tab', sessionId: 'root' },
+        2,
+      );
+      return projectOwnedWork(input).nodes.find(
+        (node) => node.id === 'child:child',
+      );
+    }
+
+    it('uses the stored provider for a child that has no tab', () => {
+      expect(nodesFor(null, 'codex-cli')?.providerId).toBe('codex-cli');
+    });
+
+    it('uses the stored provider when the child tab has no provider', () => {
+      expect(nodesFor({}, 'codex-cli')?.providerId).toBe('codex-cli');
+    });
+
+    it('keeps a known tab provider ahead of the stored provider', () => {
+      expect(
+        nodesFor({ providerId: 'openrouter' }, 'codex-cli')?.providerId,
+      ).toBe('openrouter');
+    });
+
+    it('stays unknown when no tab and no stored session has a provider', () => {
+      expect(nodesFor(null, undefined)?.providerId).toBeNull();
+    });
+
+    it('ignores a stored provider that has no brand mark', () => {
+      expect(nodesFor({}, 'not-a-provider')?.providerId).toBeNull();
+    });
+  });
 });

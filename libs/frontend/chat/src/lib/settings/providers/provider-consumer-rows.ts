@@ -1,10 +1,14 @@
+import { connectionDisplayName } from '@ptah-extension/shared';
 import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   decideBackgroundAdmission,
   decideRoleAdmission,
   getAnthropicProvider,
+  isGeminiConnectionId,
   providerRuntimeFor,
   retiredProviderSuccessor,
-  toBackgroundMatrixProviderId,
+  claudeConnectionProviderId,
   type BackgroundAdmissionCause,
   type BackgroundDisclosureKey,
   type BackgroundEligibilityResult,
@@ -12,9 +16,11 @@ import {
   type ProviderModelTier,
   type SetupPairState,
 } from '@ptah-extension/shared';
+import { credentialLabels } from '@ptah-extension/core';
 import type {
   BackgroundSaveRejection,
   ProvidersBackgroundEligibilitySection,
+  ProvidersConnection,
   ProvidersSettingsPatch,
   ProvidersSettingsSection,
   ProvidersSetupRowState,
@@ -71,7 +77,9 @@ export function toBackendEnhancementModel(model: string | undefined | null): str
 }
 
 /** Human-readable provider name, falling back gracefully for custom/unregistered IDs. */
-export function formatProviderDisplayName(id: string): string {
+export function formatProviderDisplayName(id: string, connectionName?: string): string {
+  const label = connectionDisplayName(id) ?? connectionName;
+  if (label) return label;
   const meta = getAnthropicProvider(id);
   if (meta?.name) return meta.name;
   if (id.toLowerCase() === 'openai') return 'OpenAI';
@@ -113,20 +121,44 @@ const SAVE_WITHOUT_ELIGIBILITY: BackgroundRoleAdmissionDecision = {
   saveable: true,
 };
 
+function connectionId(id: string): string {
+  return id === 'apiKey' || id === 'claudeCli' ? claudeConnectionProviderId(id) : id;
+}
+
 export function decideConsumerAdmission(
   role: ProviderConsumerId,
   providerId: string,
   eligibility: BackgroundEligibilityResult | null,
   isSavedPin = false,
+  activeProvider = eligibility?.inherited[role]?.providerId ?? '',
 ): BackgroundRoleAdmissionDecision {
-  const matrixId = toBackgroundMatrixProviderId(providerId);
+  if (isSavedPin && providerId === ANTHROPIC_DIRECT_PROVIDER_ID && eligibility) {
+    // Legacy bare pins follow WorkspaceLlmResolver.disambiguateDirectAnthropic.
+    // Probe as picker choices because disconnected saved pins remain selectable for display.
+    const apiFirst = connectionId(activeProvider) === ANTHROPIC_DIRECT_PROVIDER_ID;
+    const first = apiFirst ? ANTHROPIC_DIRECT_PROVIDER_ID : CLAUDE_CLI_PROVIDER_ID;
+    const other = apiFirst ? CLAUDE_CLI_PROVIDER_ID : ANTHROPIC_DIRECT_PROVIDER_ID;
+    const preferred = connectionAdmission(role, first, eligibility, false);
+    if (preferred.selectable) return preferred;
+    const fallback = connectionAdmission(role, other, eligibility, false);
+    return fallback.selectable ? fallback : connectionAdmission(role, first, eligibility, true);
+  }
+  return connectionAdmission(role, connectionId(providerId), eligibility, isSavedPin);
+}
+
+function connectionAdmission(
+  role: ProviderConsumerId,
+  id: string,
+  eligibility: BackgroundEligibilityResult | null,
+  isSavedPin: boolean,
+): BackgroundRoleAdmissionDecision {
   if (!eligibility) {
-    return !providerId || providerRuntimeFor(matrixId) === 'claude-sdk'
+    return !id || (!credentialLabels(id) && providerRuntimeFor(id) === 'claude-sdk')
       ? SAVE_WITHOUT_ELIGIBILITY
       : AVAILABILITY_UNCHECKED;
   }
-  const facts = Object.hasOwn(eligibility.facts, matrixId)
-    ? eligibility.facts[matrixId]
+  const facts = Object.hasOwn(eligibility.facts, id)
+    ? eligibility.facts[id]
     : undefined;
   const normalizedFacts = facts ?? {
     connection: 'disconnected',
@@ -135,14 +167,14 @@ export function decideConsumerAdmission(
   };
   const entries = eligibility.roleCells[role].map((cell) => [
     cell,
-    Object.hasOwn(eligibility.cells[cell], matrixId)
-      ? eligibility.cells[cell][matrixId]
+    Object.hasOwn(eligibility.cells[cell], id)
+      ? eligibility.cells[cell][id]
       : undefined,
   ] as const);
   if (role === 'setup') {
     return decideRoleAdmission(
       role,
-      matrixId,
+      id,
       Object.fromEntries(entries.map(([cell, entry]) => [cell, entry?.cell])),
       normalizedFacts,
       Object.fromEntries(entries.map(([cell, entry]) => [cell, entry?.host])),
@@ -152,7 +184,7 @@ export function decideConsumerAdmission(
   const entry = entries[0]?.[1];
   return decideBackgroundAdmission({
     role,
-    providerId: matrixId,
+    providerId: id,
     cell: entry?.cell,
     host: entry?.host,
     facts: normalizedFacts,
@@ -180,6 +212,8 @@ function admissionReason(
   decision: BackgroundRoleAdmissionDecision,
 ): string {
   if (!eligibility) return 'could not check availability';
+  if (provider === 'gemini-api' && decision.reasonKey === 'signed-out')
+    return 'the Gemini API key is unavailable';
   return retiredProviderMessage(role, provider, eligibility) ??
     (decision.reasonKey ? ADMISSION_REASONS[decision.reasonKey] : 'the provider is unavailable');
 }
@@ -265,9 +299,13 @@ const AUTH_MODALITY_LABELS: Readonly<Record<string, string>> = {
   local: 'Local',
 };
 
-export function inheritedConsumerProvider(route: ConsumerRouteInfo | null) {
+type ConsumerConnections = readonly Pick<ProvidersConnection, 'id'>[];
+
+export function inheritedConsumerProvider(route: ConsumerRouteInfo | null, _connections?: ConsumerConnections) {
   const id = route?.driverProviderId;
   if (!id) return null;
+  const native = credentialLabels(id)?.usedBy ?? connectionDisplayName(id);
+  if (native) return { id, name: native };
   const provider = formatProviderDisplayName(id);
   const modality = AUTH_MODALITY_LABELS[route.resolvedAuthModality ?? ''];
   return {
@@ -285,6 +323,7 @@ export function inheritedConsumerProvider(route: ConsumerRouteInfo | null) {
 export function setupInheritedProvider(
   state: SetupPairState | undefined,
   route: ConsumerRouteInfo | null,
+  connections?: ConsumerConnections,
 ): { readonly id: string; readonly name: string } | null {
   const id =
     state?.kind === 'unset'
@@ -293,7 +332,7 @@ export function setupInheritedProvider(
         ? state.provider
         : null;
   if (id) return { id, name: formatProviderDisplayName(id) };
-  return inheritedConsumerProvider(route);
+  return inheritedConsumerProvider(route, connections);
 }
 
 /** A setting key's source as `ProvidersSettingsStateService.scopeEntry` reports it. */
@@ -325,10 +364,11 @@ export function formatResolvedSummary(
   provider: string,
   model: string,
   defaultTier: ProviderModelTier,
+  connections?: ConsumerConnections,
 ): string {
   const modelStr = model || `Default (${defaultTier} tier)`;
   if (!provider)
-    return `Follows main agent → ${inheritedConsumerProvider(route)?.name ?? 'Active provider'} → ${modelStr}`;
+    return `Follows main agent → ${inheritedConsumerProvider(route, connections)?.name ?? 'Active provider'} → ${modelStr}`;
   return `${formatProviderDisplayName(provider)} · ${modelStr}`;
 }
 
@@ -338,7 +378,7 @@ function makeRow(
   scopeOf: ScopeLookup,
   eligibility: BackgroundEligibilityResult | null,
   providerIds: readonly string[],
-  workspaceProvider = inheritedConsumerProvider(route),
+  workspaceProvider: ReturnType<typeof inheritedConsumerProvider>,
 ): BackgroundConsumerRow {
   const { id, name, provider, model, tier } = spec;
   // Provenance not known renders as Mixed sources (Decision 6); never a guessed 'global' source badge.
@@ -350,13 +390,17 @@ function makeRow(
     modelOverride = modelSource?.hasOverride === true;
   const inherited = eligibility?.inherited[id];
   const activeProvider = inherited &&
-    toBackgroundMatrixProviderId(inherited.providerId) !== toBackgroundMatrixProviderId(workspaceProvider?.id ?? '')
+    inherited.providerId !== workspaceProvider?.id
     ? { id: inherited.providerId, name: formatProviderDisplayName(inherited.providerId) }
     : workspaceProvider;
   const inheritedId = activeProvider?.id ?? '';
   const inheritedDecision = decideConsumerAdmission(id, inheritedId, eligibility);
   const readiness = providerReadiness(id, provider, eligibility, !!provider, inheritedId);
-  const fallbackProvider = id === 'memory-curator' && provider && provider !== inheritedId &&
+  // A curator auth failure cannot switch to the other credential for the same runtime.
+  const sibling = (isGeminiConnectionId(provider) && isGeminiConnectionId(inheritedId)) ||
+    (provider === 'openai-codex' && inheritedId === 'codex-api') ||
+    (provider === 'codex-api' && inheritedId === 'openai-codex');
+  const fallbackProvider = id === 'memory-curator' && provider && provider !== inheritedId && !sibling &&
     readiness?.cause === 'signed-out' && inheritedDecision.dispatchable
       ? activeProvider
       : null;
@@ -373,7 +417,7 @@ function makeRow(
   const reasons: [string, string][] = [];
   const notices = new Map<string, readonly string[]>();
   for (const candidate of new Set([...providerIds, provider, inheritedId].filter(Boolean))) {
-    const decision = decideConsumerAdmission(id, candidate, eligibility, candidate === provider);
+    const decision = decideConsumerAdmission(id, candidate, eligibility, candidate === provider, inheritedId);
     if (decision.cause === 'stale-credentials' && candidate !== provider) {
       omittedProviders.push(candidate);
     }
@@ -381,9 +425,13 @@ function makeRow(
       unsupportedProviders.push(candidate);
       reasons.push([candidate, admissionReason(id, candidate, eligibility, decision)]);
     } else {
-      const copy = decision.disclosures.map((key) => DISCLOSURE_COPY[key]);
+      const copy = decision.disclosures.map((key) =>
+        candidate === 'gemini-api' && key === 'checked-on-open'
+          ? 'The Gemini API key is checked when the job starts.'
+          : DISCLOSURE_COPY[key],
+      );
       const toolsOffCell = id === 'setup' &&
-        eligibility?.cells['setup-tools-off'][toBackgroundMatrixProviderId(candidate)]?.cell;
+        eligibility?.cells['setup-tools-off'][connectionId(candidate)]?.cell;
       if (toolsOffCell && toolsOffCell.status === 'supported' &&
           decision.disclosures.includes('native-automatic-mode')) {
         copy.push('Setup’s tools-off steps run with no tools.');
@@ -453,7 +501,9 @@ export function buildConsumerRows(
   scopeOf: ScopeLookup,
   availability: ProvidersBackgroundEligibilitySection,
   providerIds: readonly string[] = Object.keys(availability.data?.facts ?? {}),
+  connections?: ConsumerConnections,
 ): readonly BackgroundConsumerRow[] {
+  const mainProvider = inheritedConsumerProvider(route, connections);
   const { setup, memory, enhancement } = sources;
   const eligibility = availability.data;
   const committed = setup.data?.committed;
@@ -495,7 +545,7 @@ export function buildConsumerRows(
       () => ({ scope: 'global', hasOverride: false }),
       eligibility,
       providerIds,
-      setupInheritedProvider(state, route),
+      setupInheritedProvider(state, route, connections),
     ),
     resolvedSummary: summary,
     cellLabel: state?.kind === 'invalid' && state.cause === 'model-stale'
@@ -522,6 +572,7 @@ export function buildConsumerRows(
     scopeOf,
     eligibility,
     providerIds,
+    mainProvider,
   );
   const enhancementRow = makeRow(
     {
@@ -541,6 +592,7 @@ export function buildConsumerRows(
     scopeOf,
     eligibility,
     providerIds,
+    mainProvider,
   );
   return [setupRow, memoryRow, enhancementRow];
 }
@@ -548,6 +600,7 @@ export function buildConsumerRows(
 export function setupModelIssue(
   state: SetupPairState | undefined,
   eligibility: BackgroundEligibilityResult | null,
+  activeProvider?: string,
 ): {
   readonly message: string;
   readonly action: 'provider' | 'model' | 'sign-in' | 'retry';
@@ -559,13 +612,17 @@ export function setupModelIssue(
   const name = provider ? formatProviderDisplayName(provider) : '';
   const subject = source === 'setup' ? 'Setup' : 'The workspace model';
   const canUseWorkspace = source === 'setup';
-  const decision = provider && decideConsumerAdmission('setup', provider, eligibility);
+  const decision = provider && decideConsumerAdmission(
+    'setup', provider, eligibility, source === 'setup', activeProvider,
+  );
   const reasonKey = decision ? decision.reasonKey : undefined;
   if (cause === 'not-signed-in') {
     return {
-      message: reasonKey === 'stale-credentials'
-        ? `${name} is not ready: ${ADMISSION_REASONS[reasonKey]}.`
-        : `${name} is not signed in for ${source === 'setup' ? 'Setup' : 'the workspace model'}.`,
+      message: provider === 'gemini-api'
+        ? `${name} is not ready. Check the Gemini API key.`
+        : reasonKey === 'stale-credentials'
+          ? `${name} is not ready: ${ADMISSION_REASONS[reasonKey]}.`
+          : `${name} is not signed in for ${source === 'setup' ? 'Setup' : 'the workspace model'}.`,
       action: 'sign-in',
       provider,
       canUseWorkspace,
@@ -654,7 +711,7 @@ export function providerReadiness(
     };
   }
 
-  const decision = decideConsumerAdmission(role, target, eligibility, isSavedPin);
+  const decision = decideConsumerAdmission(role, target, eligibility, isSavedPin, inheritedProvider || undefined);
   if (decision.saveable) return null;
   const name = formatProviderDisplayName(target);
   const retired = eligibility && retiredProviderMessage(role, target, eligibility);

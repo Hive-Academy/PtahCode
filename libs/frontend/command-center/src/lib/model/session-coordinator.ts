@@ -1,5 +1,9 @@
-import { DestroyRef, Injectable, inject, signal } from '@angular/core';
-import { ChatStore, MessageSenderService } from '@ptah-extension/chat';
+import { DestroyRef, Injectable, InjectionToken, inject, signal } from '@angular/core';
+import {
+  ChatStore,
+  CommandCenterOriginStampAdapter,
+  MessageSenderService,
+} from '@ptah-extension/chat';
 import {
   CommandCenterRecordsService,
   CommandCenterSendLockService,
@@ -7,14 +11,36 @@ import {
   TabManagerService,
   commandCenterPersonaFor,
 } from '@ptah-extension/chat-state';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
+import type { SendMessageOptions } from '@ptah-extension/chat-types';
 import { SessionId, type ChatSessionSummary } from '@ptah-extension/shared';
 import { CommandCenterStore } from './command-center.store';
 import { buildStatusContext } from './status-context';
 
-/** Owns only the marked tab for one Command Center page lifetime. */
-// eslint-disable-next-line @angular-eslint/use-injectable-provided-in -- page-scoped, provided by the Command Center page component.
-@Injectable()
+const BACKFILL_CONCURRENCY = 4;
+const BACKFILL_WAIT_MS = 5_000;
+
+/** What the page's attachment tray hands the coordinator for one send. */
+export interface CommandCenterAttachmentsSnapshot {
+  readonly options: Pick<SendMessageOptions, 'files' | 'images'>;
+  readonly removeSent: () => void;
+}
+
+// The canvas owns live tile state. Keep its successful adoption replies
+// across page instances so returning to Command Center does not requeue them.
+const ADOPTED_TABS = new InjectionToken<Set<string>>('Command Center adopted tabs', {
+  factory: () => {
+    const adopted = new Set<string>();
+    const unsubscribe = inject(TabManagerService).onTabClosed?.((closed) => {
+      if (closed && closed.kind !== 'reset') adopted.delete(closed.tabId);
+    });
+    if (unsubscribe) inject(DestroyRef).onDestroy(unsubscribe);
+    return adopted;
+  },
+});
+
+/** Owns the marked Command Center tab across page visits. */
+@Injectable({ providedIn: 'root' })
 export class CommandCenterSessionCoordinator {
   private readonly tabs = inject(TabManagerService);
   private readonly records = inject(CommandCenterRecordsService);
@@ -22,10 +48,15 @@ export class CommandCenterSessionCoordinator {
   private readonly sender = inject(MessageSenderService);
   private readonly chat = inject(ChatStore);
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly originStamp = inject(CommandCenterOriginStampAdapter);
+  private readonly appState = inject(AppStateManager);
   private readonly store = inject(CommandCenterStore);
   private readonly destroyRef = inject(DestroyRef);
   private readonly ownerToken = crypto.randomUUID();
+  private readonly adoptedTabs = inject(ADOPTED_TABS);
+  private backfillToken: { workspace: string } | null = null;
   private sessionListRequest = 0;
+  private openGeneration = 0;
   private readonly _sessions = signal<readonly ChatSessionSummary[]>([]);
   public readonly sessions = this._sessions.asReadonly();
   private readonly _listStatus = signal<'loading' | 'ready' | 'error'>(
@@ -39,6 +70,9 @@ export class CommandCenterSessionCoordinator {
   public readonly recordedSessionId = signal<string | null>(null);
   private statusContextProvider: (() => string | null) | null = () =>
     buildStatusContext(this.store.nodes());
+  /** Set by the page from its own attachment tray; read once per send. */
+  private attachmentsProvider: (() => CommandCenterAttachmentsSnapshot) | null =
+    null;
 
   public constructor() {
     this.destroyRef.onDestroy(() => this.releaseVoice());
@@ -50,9 +84,26 @@ export class CommandCenterSessionCoordinator {
     this.statusContextProvider = provider;
   }
 
+  /**
+   * The page's attachment tray, consulted by `send` on every real turn.
+   * Returns a release callback the page must call on destroy; the release
+   * only clears the registration if a newer page has not since replaced it.
+   */
+  public setAttachmentsProvider(
+    provider: (() => CommandCenterAttachmentsSnapshot) | null,
+  ): () => void {
+    this.attachmentsProvider = provider;
+    return () => {
+      if (this.attachmentsProvider === provider) this.attachmentsProvider = null;
+    };
+  }
+
   /** Enter the page without selecting a session. */
   public async openStart(): Promise<string | null> {
     const workspace = this.tabs.activeWorkspacePath;
+    if (this.backfillToken?.workspace !== workspace) this.backfillToken = null;
+    const generation = ++this.openGeneration;
+    const request = ++this.sessionListRequest;
     this.stopVoiceLocally();
     this.store.setSession(null, null, workspace);
     this.showAll.set(false);
@@ -65,37 +116,132 @@ export class CommandCenterSessionCoordinator {
       return null;
     }
     this.store.setSessionStatus('idle');
-    const activeId = this.records.readActiveTabId(workspace);
-    const current = this.tabs
+    this._listStatus.set('loading');
+    const markedTabs = this.tabs
       .tabs()
-      .find(
+      .filter(
         (tab) =>
-          tab.id === activeId &&
           tab.commandCenterOrigin?.workspaceId === workspace &&
           commandCenterPersonaFor(tab) !== undefined,
       );
+    const activeId = this.records.readActiveTabId(workspace);
+    const current = markedTabs.find((tab) => tab.id === activeId);
     this.currentTabId.set(current?.id ?? null);
     this.currentSessionId.set(current?.claudeSessionId ?? null);
-    this.recordedSessionId.set(
-      this.records.readLastSession(workspace)?.sdkSessionId ?? null,
-    );
-    await this.refreshSessions(workspace);
+    const recordedId = this.records.readLastSession(workspace)?.sdkSessionId;
+    this.recordedSessionId.set(recordedId ?? null);
+
+    const ids = new Set<string>();
+    for (const tab of markedTabs) {
+      if (tab.claudeSessionId) ids.add(tab.claudeSessionId);
+      // A draft or an already loaded tab can retry a refused tile on page entry.
+      if (!tab.claudeSessionId || tab.hasLiveSession || tab.messages.length > 0) {
+        this.requestTile(tab.id, workspace);
+      }
+    }
+    if (recordedId) ids.add(recordedId);
+    for (const rootId of this.records.readRunManifestRootIds(workspace)) {
+      ids.add(rootId);
+    }
+    let lateWork: Promise<void> | null = null;
+    if (ids.size) {
+      const token = (this.backfillToken ??= { workspace });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const work = this.backfill([...ids], token);
+      // Bound only the wait for the first list.
+      try {
+        const timedOut = await Promise.race([
+          work.then(() => false),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(true), BACKFILL_WAIT_MS);
+          }),
+        ]);
+        if (timedOut) lateWork = work;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    if (this.isListRequestCurrent(request, workspace)) {
+      const read = this.refreshSessions(workspace);
+      // refreshSessions takes its request id synchronously, so a load that
+      // starts while this read is pending is newer than listRequest.
+      const listRequest = this.sessionListRequest;
+      await read;
+      if (lateWork) {
+        this.refreshAfterLateStamps(lateWork, generation, workspace, listRequest);
+      }
+    }
     return null;
+  }
+
+  /**
+   * The page does not follow organization pushes, so roots stamped after the
+   * deadline need one more filtered read. A newer page entry, any newer list
+   * load (a user refresh or pagination) or the All sessions mode cancels it.
+   */
+  private refreshAfterLateStamps(
+    work: Promise<void>,
+    generation: number,
+    workspace: string,
+    listRequest: number,
+  ): void {
+    // degradation-audit: reported — refreshSessions shows its own list error state
+    void work
+      .then(() => {
+        if (
+          !this.destroyRef.destroyed &&
+          generation === this.openGeneration &&
+          listRequest === this.sessionListRequest &&
+          !this.showAll() &&
+          this.tabs.activeWorkspacePath === workspace
+        ) {
+          return this.refreshSessions(workspace);
+        }
+        return undefined;
+      })
+      .catch(() => undefined);
+  }
+
+  private async backfill(roots: string[], token: { workspace: string }): Promise<void> {
+    const { workspace } = token;
+    for (let i = 0; i < roots.length; i += BACKFILL_CONCURRENCY) {
+      if (
+        this.destroyRef.destroyed ||
+        token !== this.backfillToken ||
+        this.tabs.activeWorkspacePath !== workspace
+      ) return;
+      await Promise.allSettled(
+        roots
+          .slice(i, i + BACKFILL_CONCURRENCY)
+          .map(async (id) => this.originStamp.stampAndWait(workspace, id)),
+      );
+    }
+  }
+
+  private isListRequestCurrent(request: number, workspace: string): boolean {
+    return (
+      !this.destroyRef.destroyed &&
+      request === this.sessionListRequest &&
+      this.tabs.activeWorkspacePath === workspace
+    );
   }
 
   public async refreshSessions(
     workspace = this.tabs.activeWorkspacePath,
   ): Promise<void> {
+    if (this.backfillToken?.workspace !== workspace) this.backfillToken = null;
+    const request = ++this.sessionListRequest;
     if (!workspace) {
       this._listStatus.set('error');
       return;
     }
-    const request = ++this.sessionListRequest;
     this._listStatus.set('loading');
     try {
-      const sessions: ChatSessionSummary[] = [];
+      const sessions = new Map<string, ChatSessionSummary>();
       const all = this.showAll();
       const limit = all ? 50 : 10;
+      let filtered = true;
+      let offset = 0;
       let hasMore: boolean;
       do {
         const controller = new AbortController();
@@ -104,37 +250,40 @@ export class CommandCenterSessionCoordinator {
         try {
           result = await this.rpc.call(
             'session:list',
-            { workspacePath: workspace, limit, offset: sessions.length },
+            {
+              workspacePath: workspace,
+              limit,
+              offset,
+              ...(filtered ? { origin: ['command-center'] } : {}),
+            },
             { signal: controller.signal },
           );
         } finally {
           clearTimeout(timeout);
         }
-        if (
-          request !== this.sessionListRequest ||
-          this.tabs.activeWorkspacePath !== workspace
-        )
-          return;
+        if (!this.isListRequestCurrent(request, workspace)) return;
         if (!result.success || !Array.isArray(result.data?.sessions))
           throw new Error('session list unavailable');
-        sessions.push(...result.data.sessions);
+        if (filtered && result.data.organizationAvailable !== true) {
+          if (offset !== 0) throw new Error('session organization unavailable');
+          // Discard the probe and restart the entire list in legacy mode.
+          filtered = false;
+          hasMore = true;
+          continue;
+        }
+        for (const session of result.data.sessions) {
+          if (!sessions.has(session.id)) sessions.set(session.id, session);
+        }
+        offset += result.data.sessions.length;
         hasMore = all && result.data.hasMore && result.data.sessions.length > 0;
       } while (hasMore);
-      if (
-        request !== this.sessionListRequest ||
-        this.tabs.activeWorkspacePath !== workspace
-      )
-        return;
-      this._sessions.set(
-        sessions.sort((a, b) => b.lastActivityAt - a.lastActivityAt),
-      );
+      const rows = [...sessions.values()];
+      if (!filtered) rows.sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+      this._sessions.set(rows);
       this._listStatus.set('ready');
     } catch {
       // degradation-audit: reported — the start view shows a retry control without exposing RPC errors
-      if (
-        request === this.sessionListRequest &&
-        this.tabs.activeWorkspacePath === workspace
-      )
+      if (this.isListRequestCurrent(request, workspace))
         this._listStatus.set('error');
     }
   }
@@ -181,6 +330,7 @@ export class CommandCenterSessionCoordinator {
             ? 'running'
             : 'idle',
         );
+        this.requestTile(current.id, workspace);
         return current.id;
       }
       const openTab = this.tabs.findTabBySessionId(sessionId);
@@ -208,6 +358,7 @@ export class CommandCenterSessionCoordinator {
             ? 'running'
             : 'idle',
         );
+        this.requestTile(tabId, workspace);
         return tabId;
       } catch {
         // degradation-audit: reported — restore failure is shown through a fixed message
@@ -241,6 +392,7 @@ export class CommandCenterSessionCoordinator {
     this.tabs.switchTab(tab.id);
     this.store.setSession(tab.id, null, workspace);
     this.store.setSessionStatus('idle');
+    this.requestTile(tab.id, workspace);
     return tab.id;
   }
 
@@ -255,7 +407,24 @@ export class CommandCenterSessionCoordinator {
     this.tabs.switchTab(tabId);
     this.store.setSession(tabId, null, workspace);
     this.store.setSessionStatus('idle');
+    this.requestTile(tabId, workspace);
     return tabId;
+  }
+
+  private requestTile(tabId: string, workspace: string): void {
+    if (
+      this.adoptedTabs.has(tabId) ||
+      this.appState.canvasTabRequests().some((request) => request.tabId === tabId)
+    ) {
+      return;
+    }
+    const adoptedTabs = this.adoptedTabs;
+    void this.appState.requestCanvasTab(tabId, workspace, 'Command Center', false).then(
+      (adopted) => {
+        if (adopted) adoptedTabs.add(tabId);
+      },
+      () => { /* A failed adoption can retry on the next entry. */ },
+    );
   }
 
   /** Engage the capture send lock for the selected tab. Mic and output state belong to the voice loop. */
@@ -314,9 +483,14 @@ export class CommandCenterSessionCoordinator {
 
   /**
    * Send the human-readable request. A status context travels privately on
-   * this send's system prompt, never in the message text.
+   * this send's system prompt, never in the message text. The page's pending
+   * attachments ride along unless `attach` is false (the silent status ping).
    */
-  public async send(content: string, statusContext?: string): Promise<boolean> {
+  public async send(
+    content: string,
+    statusContext?: string,
+    options?: { readonly attach?: boolean },
+  ): Promise<boolean> {
     if (
       this.store.markedTabId() &&
       this.store.workspace() !== this.tabs.activeWorkspacePath
@@ -344,17 +518,21 @@ export class CommandCenterSessionCoordinator {
     const bindingIsCurrent = () =>
       this.store.markedTabId() === tabId &&
       this.store.workspace() === workspace;
+    const attachments =
+      options?.attach !== false ? this.attachmentsProvider?.() : undefined;
     try {
       const result = await this.sender.send(content, {
         tabId,
         ownerToken: this.ownerToken,
         ...(statusContext ? { commandCenterStatusContext: statusContext } : {}),
+        ...attachments?.options,
       });
       if (!result.success) {
         if (bindingIsCurrent())
           this.fail('Could not send the Command Center message.');
         return false;
       }
+      attachments?.removeSent();
       if (!bindingIsCurrent()) return true;
       const sessionId =
         this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ??
@@ -371,7 +549,9 @@ export class CommandCenterSessionCoordinator {
   }
 
   public sendStatusTurn(content: string): Promise<boolean> {
-    return this.send(content, this.statusContextProvider?.() ?? undefined);
+    return this.send(content, this.statusContextProvider?.() ?? undefined, {
+      attach: false,
+    });
   }
 
   public sendLaunchTurn(content: string): Promise<boolean> {

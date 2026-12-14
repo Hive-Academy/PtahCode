@@ -9,6 +9,9 @@
  */
 
 export * from './provider-registry';
+export * from './claude-connection-ids';
+export * from './native-connection-ids';
+export * from './native-session-restore';
 export { ANTHROPIC_API_LANE_ENTRY } from './entries/anthropic-api-lane-entry';
 export * from './provider-base-url';
 export * from './provider-env-vars';

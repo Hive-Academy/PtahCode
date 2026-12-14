@@ -44,6 +44,18 @@ describe('legacyClaudeSessionRuntimeIdentity', () => {
 });
 
 describe('resolveSessionRuntimeIdentity', () => {
+  it.each([
+    ['anthropic', 'claude-cli'],
+    ['claude-cli', 'anthropic'],
+    [undefined, 'anthropic'],
+    [undefined, 'claude-cli'],
+  ] as const)('resumes stored Claude provider %s under %s', (providerId, active) => {
+    const persisted = legacyClaudeSessionRuntimeIdentity({ sessionId: id, workspaceId: '/workspace', providerId });
+    const live = { ...legacy, providerId: active };
+    expect(resolveSessionRuntimeIdentity({ lookup: () => ({ persisted, live }) }, id)).toBe(live);
+    expect(persisted.providerId).toBe(providerId ?? 'claude-cli');
+  });
+
   it('allows unknown tab and pre-metadata session ids to use legacy', () => {
     const lookup = jest.fn(() => undefined);
     expect(
@@ -85,6 +97,8 @@ describe('resolveSessionRuntimeIdentity', () => {
   });
 
   it.each([
+    [{ live: legacy, persisted: { ...legacy, providerId: 'sakana' } }, 'providerId'],
+    [{ live: legacy, persisted: { ...legacy, providerId: 'claude-cli', workspaceId: '/other' } }, 'workspaceId'],
     [{ live: native, persisted: legacy }, 'providerId'],
     [{ live: { ...native, sessionId: 'other' as SessionId } }, 'sessionId'],
     [

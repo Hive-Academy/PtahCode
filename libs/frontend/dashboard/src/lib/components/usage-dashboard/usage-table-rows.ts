@@ -14,7 +14,7 @@ import {
   formatShare,
   formatTableUsd,
   formatTokenCount,
-  providerDisplayName,
+  usageFamilyDisplayName,
 } from './usage-formatting';
 import type {
   DayBreakdownRow,
@@ -110,7 +110,7 @@ export function buildModelTableRows(
   return rows.map((row) => ({
     key: `${row.providerId}:${row.modelId}`,
     providerId: row.providerId,
-    providerName: providerDisplayName(row.providerId),
+    providerName: usageFamilyDisplayName(row.providerId),
     accent: providerAccent(row.providerId),
     modelDisplayName: row.modelDisplayName,
     costLabel: formatCostCell(row.costUsd, row.unpriced),

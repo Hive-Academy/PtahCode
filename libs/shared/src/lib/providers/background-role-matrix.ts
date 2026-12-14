@@ -1,5 +1,8 @@
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  isClaudeConnectionProviderId,
+} from './claude-connection-ids';
+import {
   isCustomProviderId,
   type AnthropicProviderId,
   type ProviderSessionProviderId,
@@ -52,7 +55,7 @@ const SDK_CELL = {
   observation: 'inferred',
 } as const satisfies MatrixCell;
 
-type NativeProviderId = 'openai-codex' | ProviderSessionProviderId;
+type NativeProviderId = 'openai-codex' | 'codex-api' | ProviderSessionProviderId;
 type SdkProviderId = Exclude<AnthropicProviderId, NativeProviderId>;
 
 const SDK_CELLS = {
@@ -61,7 +64,7 @@ const SDK_CELLS = {
   ollama: SDK_CELL,
   'ollama-cloud': SDK_CELL,
   'lm-studio': SDK_CELL,
-  'claude-cli': SDK_CELL,
+  [CLAUDE_CLI_PROVIDER_ID]: SDK_CELL,
   sakana: SDK_CELL,
   requesty: SDK_CELL,
   'opencode-zen': SDK_CELL,
@@ -93,39 +96,47 @@ const DEFERRED_CELL = {
   reasonKey: 'deferred-provider',
 } as const satisfies MatrixCell;
 
+function codexCells(cell: MatrixCell) {
+  return { 'openai-codex': cell, 'codex-api': cell } as const;
+}
+
+function geminiCells(cell: MatrixCell) {
+  return { 'antigravity-cli': cell, 'gemini-api': cell } as const;
+}
+
 export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
   'setup-tools': {
     ...SDK_CELLS,
-    'openai-codex': {
+    ...codexCells({
       status: 'supported',
       evidence: ['P2'],
       observation: 'observed',
       disclosures: CODEX_DISCLOSURES,
-    },
+    }),
     'kimi-cli': {
       status: 'supported',
       evidence: ['P1', 'P2'],
       observation: 'observed',
       disclosures: ACP_DISCLOSURES,
     },
-    'antigravity-cli': {
+    ...geminiCells({
       status: 'supported',
       evidence: ['P1', 'P2'],
       observation: 'observed',
       disclosures: ACP_DISCLOSURES,
-    },
+    }),
     'copilot-cli': COPILOT_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },
   'setup-tools-off': {
     ...SDK_CELLS,
-    'openai-codex': {
+    ...codexCells({
       status: 'supported',
       // P3b observed no shell calls. Disabling user MCP by name is inferred.
       evidence: ['P3b', 'P4'],
       observation: 'inferred',
-    },
+    }),
     'kimi-cli': {
       status: 'supported-with-difference',
       // P3 observed built-in reads in plan mode.
@@ -134,13 +145,13 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       differenceRef: 'tools-off-reads-workspace',
       disclosures: ACP_TOOLS_OFF_DISCLOSURES,
     },
-    'antigravity-cli': {
+    ...geminiCells({
       status: 'supported-with-difference',
       evidence: ['P3', 'Capability decision 4'],
       observation: 'observed',
       differenceRef: 'tools-off-reads-workspace',
       disclosures: ACP_TOOLS_OFF_DISCLOSURES,
-    },
+    }),
     'copilot-cli': {
       ...COPILOT_CELL,
       differenceRef: 'tools-off-reads-workspace',
@@ -151,35 +162,35 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
   },
   'memory-curator': {
     ...SDK_CELLS,
-    'openai-codex': {
+    ...codexCells({
       status: 'supported',
       evidence: ['Q2', 'P2', 'P5a', 'P5b'],
       observation: 'observed',
       disclosures: CODEX_DISCLOSURES,
-    },
+    }),
     'kimi-cli': {
       status: 'supported',
       evidence: ['Q8', 'P1', 'P2', 'P5a', 'P5b'],
       observation: 'observed',
       disclosures: ACP_DISCLOSURES,
     },
-    'antigravity-cli': {
+    ...geminiCells({
       status: 'supported',
       evidence: ['Q8', 'P1', 'P2', 'P5a', 'P5b'],
       observation: 'observed',
       disclosures: ACP_DISCLOSURES,
-    },
+    }),
     'copilot-cli': COPILOT_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },
   enhancement: {
     ...SDK_CELLS,
-    'openai-codex': {
+    ...codexCells({
       status: 'supported',
       evidence: ['P3b', 'P4'],
       observation: 'inferred',
-    },
+    }),
     'kimi-cli': {
       status: 'supported-with-difference',
       evidence: ['P3', 'P4'],
@@ -187,13 +198,13 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       differenceRef: 'tools-off-reads-workspace',
       disclosures: ACP_TOOLS_OFF_DISCLOSURES,
     },
-    'antigravity-cli': {
+    ...geminiCells({
       status: 'supported-with-difference',
       evidence: ['P3', 'P4'],
       observation: 'observed',
       differenceRef: 'tools-off-reads-workspace',
       disclosures: ACP_TOOLS_OFF_DISCLOSURES,
-    },
+    }),
     'copilot-cli': {
       ...COPILOT_CELL,
       differenceRef: 'tools-off-reads-workspace',
@@ -205,13 +216,14 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
 };
 
 /**
- * The matrix, the eligibility facts and the pickers key Claude by its picker
- * id. The direct transport id (`anthropic`: API key, OAuth or CLI login) is
- * the same provider, so every cell or fact lookup maps it first.
+ * Both direct Claude connections share a matrix key. Older saved choices
+ * can also contain auth method names.
  */
 export function toBackgroundMatrixProviderId(providerId: string): string {
-  return providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey' || providerId === 'claudeCli'
-    ? 'claude-cli'
+  return isClaudeConnectionProviderId(providerId) ||
+    providerId === 'apiKey' ||
+    providerId === 'claudeCli'
+    ? CLAUDE_CLI_PROVIDER_ID
     : providerId;
 }
 

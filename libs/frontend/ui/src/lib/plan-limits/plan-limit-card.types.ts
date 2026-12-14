@@ -1,5 +1,17 @@
-import type { LimitBadgeVm, LimitPoolVm } from '@ptah-extension/shared';
+import type {
+  LimitBadgeVm,
+  LimitPoolVm,
+  PlanLimitPrimaryVm,
+} from '@ptah-extension/shared';
 import type { PtahDescriptionItem } from '../patterns/description-list/description-list.component';
+
+/**
+ * Zone 2 of the card (design-spec §2.2, §11). Declared in `@ptah-extension/shared`
+ * beside `buildLimitPrimary`, which builds it for limit cards: `scope:shared`
+ * may not depend on `scope:webview`, so the shape cannot live here. Re-exported
+ * so a card consumer imports the whole view model from one place.
+ */
+export type { PlanLimitPrimaryVm };
 
 /** A host-defined card action ("Go to chat", "Open Settings"). */
 export interface PlanLimitCardAction {
@@ -59,8 +71,13 @@ export interface PlanLimitCardVm {
   /** Short account chip ("#c91f"); dense density only. */
   readonly accountChip: string | null;
   readonly selected: boolean;
-  /** One worst-state badge for the card header, or none. */
+  /** One worst-state badge, rendered beside the primary metric (§1.1). */
   readonly status: LimitBadgeVm | null;
+  /**
+   * Zone 2: the worst window's percent, or the usage-only headline figure.
+   * `null` only when the card has nothing to put there.
+   */
+  readonly primary: PlanLimitPrimaryVm | null;
   readonly sourceBadge: LimitBadgeVm | null;
   readonly pools: readonly LimitPoolVm[];
   readonly usageOnly: PlanLimitUsageOnlyVm | null;
@@ -70,6 +87,4 @@ export interface PlanLimitCardVm {
   readonly updatedTitle: string | null;
   readonly details: readonly PtahDescriptionItem[];
   readonly action: PlanLimitCardAction | null;
-  /** Pooled provider: may span two grid columns with pools side by side. */
-  readonly wide: boolean;
 }

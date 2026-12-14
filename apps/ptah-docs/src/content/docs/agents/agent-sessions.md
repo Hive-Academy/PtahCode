@@ -79,8 +79,13 @@ The reply names the session that was stopped (or notes that it had already ended
 | Argument     | Required | Description                                                                                             |
 | ------------ | -------- | ------------------------------------------------------------------------------------------------------- |
 | `sessionIds` | No       | Up to 50 child session ids to clear. Omit to clear every finished (terminal) child session of the caller. |
+| `closeTabs`  | No       | Set to `true` to also close the renderer tabs of cleared children when safe. Defaults to `false`. |
 
-Removes finished (terminal) child sessions of the caller from the session list. Live children are never removed, and worktrees, branches, transcripts and tabs are never deleted. Returns the count and ids cleared, plus any skipped ids with their reason (`live`, `held-completion`, `unknown-child` or `not-a-child-of-caller`). A child whose completion was not delivered yet is skipped; that completion comes in the same reply, so the next call clears the child.
+The reply lists the number and ids of finished children removed from the session list. Each skipped id has a reason (`live`, `held-completion`, `unknown-child` or `not-a-child-of-caller`). If a completion is still pending, the reply delivers it. Call again to clear that child.
+
+By default, tabs stay open. With `closeTabs: true`, the reply identifies which tabs closed, which stayed open and why, and which were not open. A tab with unsent input, a live turn, queued messages, background work or a pending permission request stays open. Clearing never affects skipped children's tabs.
+
+Transcripts stay in **Previous sessions**. Clearing never deletes worktrees or branches.
 
 ## How a child reports back
 

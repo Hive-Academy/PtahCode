@@ -1,4 +1,5 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { deriveChosen, type ProviderReadinessState, type ProviderReadinessView, type SelectionView } from './provider-readiness.derive';
 import { ReadyStripComponent } from './ready-strip.component';
 import type { ReadyStripSettingsWord } from './ready-strip-state';
@@ -10,7 +11,7 @@ describe('ReadyStripComponent', () => {
     current: 1 | 2 | 3,
     settings: ReadyStripSettingsWord = 'next',
   ): HTMLElement {
-    TestBed.configureTestingModule({ imports: [ReadyStripComponent] });
+    TestBed.configureTestingModule({ imports: [ReadyStripComponent], providers: [provideRouter([])] });
     fixture = TestBed.createComponent(ReadyStripComponent);
     fixture.componentRef.setInput('current', current);
     const readiness: ProviderReadinessView = { provider: 'claude-cli', state: 'ready',
@@ -29,7 +30,7 @@ describe('ReadyStripComponent', () => {
     const readiness = (provider: ProviderReadinessView['provider'], state: ProviderReadinessState): ProviderReadinessView => ({
       provider, state, errorCause: null, failedFact: null, path: null, version: null, source: null,
     });
-    TestBed.configureTestingModule({ imports: [ReadyStripComponent] });
+    TestBed.configureTestingModule({ imports: [ReadyStripComponent], providers: [provideRouter([])] });
     fixture = TestBed.createComponent(ReadyStripComponent);
     fixture.componentRef.setInput('current', 1);
     fixture.componentRef.setInput('settings', 'next');
@@ -61,6 +62,29 @@ describe('ReadyStripComponent', () => {
     expect(item(el, 1).textContent).toContain(`1 Codex`);
     expect(item(el, 1).textContent).toContain(word);
     expect(item(el, 1).getAttribute('data-marker')).toBe(marker);
+  });
+
+  describe('step links', () => {
+    const href = (el: HTMLElement, step: number): string | null =>
+      item(el, step).querySelector('a[data-testid="ready-strip-link"]')?.getAttribute('href') ?? null;
+
+    it.each([
+      [1, null, '/onboarding/ready/settings'],
+      [2, '/onboarding/ready', null],
+      [3, '/onboarding/ready', '/onboarding/ready/settings'],
+    ] as const)('on step %s, steps 1 and 2 link to their pages unless current', (current, first, second) => {
+      const el = render(current);
+      expect(href(el, 1)).toBe(first);
+      expect(href(el, 2)).toBe(second);
+    });
+
+    it('never links step 3 and keeps the whole label inside the link', () => {
+      const el = render(1);
+      expect(item(el, 3).querySelector('a')).toBeNull();
+      const link = item(el, 2).querySelector('a');
+      expect(link?.textContent).toContain('2 Providers and tools');
+      expect(link?.textContent).toContain('Next');
+    });
   });
 
   it('ignores the nonchosen provider', () => {

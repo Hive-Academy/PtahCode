@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * System Namespace Builders
  *
@@ -556,8 +557,9 @@ exist is per-machine — call list() first rather than assuming a vendor.
 
 LIFECYCLE:
 - spawn(request) - Launch a CLI agent with a task
-  request: { task: string, cli?: ${SYSTEM_CLI_TYPES.map((cli) => `'${cli}'`).join('|')}, ptahCliId?: string, workingDirectory?: string, timeout?: number, files?: string[], taskFolder?: string, model?: string, modelTier?: 'opus'|'sonnet'|'haiku', resumeSessionId?: string, accountSelection?: { kind: 'omitted'|'ambient'|'named', profileId?: string } }
+  request: { task: string, cli?: ${SYSTEM_CLI_TYPES.map((cli) => `'${cli}'`).join('|')}, ptahCliId?: string, nativeConnectionId?: string, workingDirectory?: string, timeout?: number, files?: string[], taskFolder?: string, model?: string, modelTier?: 'opus'|'sonnet'|'haiku', resumeSessionId?: string, accountSelection?: { kind: 'omitted'|'ambient'|'named', profileId?: string } }
   returns: { agentId, cli, status, startedAt }
+  nativeConnectionId: cli antigravity only: 'antigravity-cli' (default, ${CONNECTION_DISPLAY_NAMES['antigravity-cli']}, agy CLI sign-in) or 'gemini-api' (${CONNECTION_DISPLAY_NAMES['gemini-api']}, saved Gemini API key).
   cli 'claude' is the system Claude lane (Claude Agent SDK session, Ptah tools
   over MCP; resumeSessionId continues its SDK session). modelTier applies only
   to ptahCliId lanes; system lanes ignore it. accountSelection is accepted only

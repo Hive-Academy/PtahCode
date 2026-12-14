@@ -1,0 +1,66 @@
+# Gate 1.7 independent design review
+
+**REVISE · 2 blocking, 7 serious, 4 moderate, 1 minor**
+
+Locations below use design-spec.md line numbers, prototype/index.html (HTML), and file basenames under libs/frontend/command-center/src/lib. I reviewed the supplied HTML, README and both PNGs, ran the prototype in headless Chromium at 1280×900, switched themes, selected a node, enabled reduced motion and exercised the count slider. I called the page's solver directly for smaller scene rectangles. No Electron run, build, Nx or verification wrapper. The host offered neither ui-ux-designer nor angular-frontend-patterns as loadable skills. This review covers independent document, source, arithmetic and prototype checks.
+
+## Blocking
+
+1. **The fallback returns collisions inside the target range.** Design 116–123, 186 and HTML 179–243. At 1280×610 the slider gave 25 nodes, scale 1 and zero violations. At 640×400, `solve(buildNodes(25),640,400)` gave scale 0.5 and three violations. Owned nodes n3496-20 and n10877-23 at (272.72,35.49) and (283.17,70.70) are 36.73 px apart. Their two 26 px footprints overlap by 15.27 px and require 62 px spacing. Even 17 nodes fail twice. At x=320, y=200,306.5,365.5 the gaps are 106.5 and 59 against minima 114.5 and 67. HTML uses fractional cluster reserves, only planned rings, a clamped fallback and the last factor, with no grid guarantee. It visits only initial owners, unlike the recursive queue in scene-layout.ts:315–364. **Fix** by validating all descendants after bounds checks at each factor, retrying alternate owner positions and packing the entire failed cluster on a deterministic grid. Never accept a colliding score in the target fixtures. Assert exact placed IDs, bounds and every pair, including these cases, seven siblings and a nested owner. Specify overflow outside supported cases.
+
+2. **The proposed disambiguator can leave identical visible names.** Design 127–130, 188–189, HTML 114,138–150. Both `abcdefghij-red-12345` and `abcdefghij-blue-12345` lose the distinguishing middle. IDs `child:one-ab12` and `child:two-ab12` both yield #ab12. Even different calculated strings such as `WWWWWWWWW123456A` and `WWWWWWWWW123456B` can lose the last letter to the real nested truncate span (command-overlay.component.ts:104–128). The 144 px row must also hold icons, gaps and any chip. HTML 38–39,396 omits the production title constraints. **Fix** by reserving measured icon and chip width, fitting grapheme-safe head and tail runs to the remaining width, preserving a differing segment when possible and grouping by final visible text. Extend colliding suffixes deterministically through unique ID characters, with a stable fallback for short or normalized-identical IDs. Recheck fit after tagging and test both examples, reorder, accessible name and actual browser widths. Keep the wrapping title already present in command-node-detail.component.ts:38–42.
+
+## Serious
+
+3. **The 25-node gate can pass on fewer nodes or be impossible to run.** Design 123,148,186,192–197. scene-layout.ts:113–116,148–153,174 limits non-root IDs to 23 and adds one root. At most 24 render, including the voice-only root. **Fix** by distinguishing projected, rendered and running counts. Assert 24 rendered plus overflow for 25 projected under current policy. Use synthetic 25-delegate snapshots for the renderer stress test and specify a reachable Electron fixture, or explicitly propose a reviewed cap change.
+
+4. **The hard plate cap removes keyboard controls.** Design 120–121,163,187 vs scene-layout.ts:399–405,482–495 and command-overlay.component.ts:81–99,320–335. With room for a root and 12 failed delegates, today's must-have path attempts all 13. The cap suppresses a focusable pin trigger even when space exists. HTML 429–432 actually allows 99 must-have plates. The existing forced root fallback also conflicts with AC-L2. **Fix** by keeping priority controls exempt pending explicit approval of any removal, limiting ordinary plates, dropping forced collisions and testing focus handoff for a hidden focused plate, including unpinned focus. Use the same policy in the prototype and AC-L2.
+
+5. **Provider fallback is missing from the plan.** context.md:12,16,18 vs design 170–197. command-center-projection.source.ts:95–119 reads only tabProvider for tab children and drops providerId from persisted summaries. **Fix** by adding a projection batch and regression cases for absent tab, absent tab provider, known tab provider taking precedence and both absent. Carry summary providerId through the persisted path and retain the documented headless idle limitation in the PR plan.
+
+6. **The proposed cache can return stale or wrong artwork.** Design 154–156,174–176. SpriteCache.get (sprite-cache.ts:103–143) returns on identity before computing the signature. The current signature lacks kind as well as ink and state. SceneNode.kind collapses all delegates (scene-layout.ts:23). Persisted styling depends on work-node kind, absent tabId and unknown state, including a dashed silver ring and CS mark (command-scene-renderer.ts:553–562,587–601). HTML 93,324,367 treats every unknown child alike and shows CC. **Fix** by including work-node kind, persistence predicate, state and resolved ink values in both lookup paths, retaining logo readiness and palette keys. Bake body dimming once, restore full opacity before rings and retain CS. Test same-object ink changes, live versus persisted unknown and prune unused halo keys across sizes and DPR (sprite-cache.ts:69–85). The two cached images are feasible with those changes.
+
+7. **Interaction state has no return path to the scene.** Design 88–100,175–180. command-center-page.component.html:96–125 binds hover from scene to overlay. command-scene.component.ts:465–469 owns canvas hover, while command-overlay.component.ts:247–248,398–412 owns pin and plate hover. Adding inputs alone leaves them disconnected. HTML 399–404,480–485,607 substitutes a global pinned switch for the real pin action. **Fix** by naming the parent template wiring for plate enter/leave, focus-visible/blur and pinned ID to scene setters, clearing stale IDs on relayout and preserving canvas hover independently. Use one pinnedId contract. Test Tab, Enter, Escape, pointer transfer and neighbor clicks with the real card open.
+
+8. **Arc limits conflict with retained features.** Design 26–29,150,192–193. command-scene-renderer.ts:302–343,346–374,458–469,515–517,608–635 clears and redraws the full scene, reuses prepared links and backdrop, and strokes owner orbits and interaction rings. A selected running owner with startedAt already needs two status arcs, an orbit and selection. No shadowBlur was found in the scene. drawRootGlow creates one radial gradient per paint (command-scene-decoration.ts:55–84). HTML 451–485,524–545 draws halo then body per node and paints root glow last, unlike design 159. **Fix** by counting warm status calls separately from interactions, unique owner/radius orbits, backdrop, pulses and voice. Reset counters after snapshot preparation. Draw once per distinct owner/radius for multi-ring tethers. Implement the same two-pass order in the prototype and benchmark full Electron paints separately from cache misses. The meter samples a frame every 500 ms (renderer:663–670).
+
+9. **Reduced motion still depends on time and arcs overwrite glyphs.** Design 75–77,166,194. command-scene-status.ts:41–62 computes elapsed from frame time even when reduced. HTML 469–475 reads Date.now() and draws both arcs over the baked badge. A frozen running arc from −90° through +39° crosses the −45° badge just 2 px from its centre. Scaling the whole sprite by 1.04² also moves a 35 px track to 37.86 px while the arc stays at 35. **Fix** by sampling elapsed at snapshot change under reduced motion, retaining the five-minute calculation and testing two paints with a recent startedAt. Apply a common transform and clip arcs away from the badge or reserve a topmost badge pass with explicit cost. Verify glyphs at peak scale and in static frames.
+
+## Moderate
+
+10. **Plate and interaction exclusions disagree.** Design 93–98,108–120,187. In scene-layout.ts:407–409,460–469 a delegate's own plate may start at r+8 and skip self-exclusion, versus required r+18. Even at r+18 a plate can cover the r+22 tick. Two r=29 delegates 96 px apart pass the minimum, yet a selected tick extends 51 px toward a neighbor whose focus underlay reaches 50 px. Root focus reaches r+36. **Fix** by testing every rounded plate rect against its own and adjacent nodes, reserving maximum interaction extents or explicitly clipping decorations, and testing simultaneous focus and selection. Include minimum-radius 24 px hit targets.
+
+11. **The accessibility claims exceed the evidence.** Design 49–64,82,139,165,195. The solid pairs below agree, but the blanket 6.04 minimum excludes state text such as dark error at 4.92. Dark glyphs on light done and idle inks reach 3.05 and 3.28, so only some fail. The prototype uses a 28% decorative track and composited halos (HTML 274,340–343,457–464). Real plates use 95% opacity and glass (command-overlay.component.ts:64, .css:15–18). The nine work states have distinct pattern/glyph combinations, but reduced speaking and error voice rings share [17,7] and differ only by colour on the ring (command-scene-status.ts:170–209). HTML 65,498–504 omits error, muted, stopped and the separate non-idle r+24 ring (renderer:578–584). **Fix** by qualifying the minimum, distinguishing decorative tracks from essential marks, checking composited pixels at maximum boost and providing a distinct voice pattern or adjacent text for each ambiguous pair. Exercise all voice modes.
+
+12. **Motion limits and prototype controls disagree.** Design 68–84,158,194 vs HTML 349–356,460,473,530–557,601–604. The product of 1.3 s and 4.1 s sine terms includes a 1/1.3 + 1/4.1 ≈ 1.013 Hz component. This contradicts the stated ceiling without establishing a flash hazard. Only breathing uses calm, orbit phases are synchronized, pulse scale starts at 1.033 and the OS preference is read once. In Chromium reduced mode settled at rafId 0 while the meter still said 60 fps. **Fix** by using a bounded waveform, defining a shared animated count, applying phase and normalized depth consistently, listening for preference changes, and updating the static meter on the last paint without another frame.
+
+13. **Unrequested requirements are attributed to the user or left untagged.** context.md:6–21 vs design 148–159,184–197,210–231. The request supports atmospheric nodes, interactivity, overlap repair, distinct labels and provider fallback. It does not prescribe the exact truncation method, 25-node target, root treatment, state table, cache architecture or focus model. The 4 ms/60 fps gate, operation limits, 40 passes, shrink schedule, 72 angles, motion constants and mandatory icon alignment lack clear individual or grouped provenance. **Fix** by tagging these as proposals or citing a project rule for each inherited constraint, separating retained behavior from user intent and explicitly recording provider fallback. Do not infer approval for capability removal from these tags.
+
+## Minor
+
+14. **Shared icon tests and references are incomplete.** Design 82,173,181 points to §9 step 2 instead of §11 step 2. command-state-icon.ts:12–27 maps running and starting to LoaderCircle and queued to CircleDashed. command-state-icon.spec.ts:39–44 asserts those exact choices and command-node-detail.component.ts:52 consumes the shared mapping. **Fix** by scoping a plate mapping or updating affected consumers and tests together. Reference the actual contrast test at apps/ptah-extension-webview/src/app/scene-contrast.spec.ts:7–25.
+
+## Verification and parity
+
+I linearized each sRGB channel, calculated L with weights 0.2126, 0.7152 and 0.0722, then divided lighter L + 0.05 by darker L + 0.05. The following recomputed solid pairs match design 55–61 to two decimals.
+
+| Pair | Dark | Light |
+|---|---:|---:|
+| Run / stage | 4.71 | 5.42 |
+| Need / stage | 6.18 | 5.21 |
+| Error / stage | 4.60 | 5.47 |
+| Done / stage | 5.25 | 5.09 |
+| Idle / stage | 6.82 | 4.73 |
+| Silver / stage | 5.20 | 3.53 |
+| Selection / stage | 12.46 | 4.79 |
+| Focus / stage | 13.89 | 14.21 |
+| Error / plate | 4.92 | 6.12 |
+| Muted / plate | 6.05 | 6.04 |
+
+Design 72–100,139–142,174–180 retains elapsed time, replaces queued dashes with a dotted dash pattern, retains the awaiting diamond and waiting halo, check/X/slash outcomes, voice ring, selection, hover, unknown dimming, hit test and plate outline. No listed state cue is wholly absent from the written plan. Findings 4, 6, 7, 9 and 11 identify losses or incomplete equivalents. Hit testing remains max(r+8,24) (renderer:213–222). HTML 30–36,579–585 adds no pointer-catching scene layer. The real overlay already has pointer-active bridge and card elements (command-overlay.component.ts:187–199), so the prototype cannot establish that neighboring clicks survive.
+
+## Decisions
+
+I used context.md as the evidence for user intent and kept the current visibility cap as the baseline instead of assuming a cap increase. Both classifications can be revised if the coordinator supplies explicit scope evidence. No removal is authorized by this review.
+
+Verdict: REVISE

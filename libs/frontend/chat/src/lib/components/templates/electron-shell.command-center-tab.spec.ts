@@ -42,6 +42,8 @@ import {
   VSCodeService,
 } from '@ptah-extension/core';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
+import { CommandCenterVoiceSessionService } from '@ptah-extension/chat-state';
+import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-indicator.component';
 import { ElectronShellComponent } from './electron-shell.component';
 
 describe('ElectronShellComponent Command Center tab', () => {
@@ -64,6 +66,7 @@ describe('ElectronShellComponent Command Center tab', () => {
     dismissThothFirstRun: jest.fn(),
   };
   const surfaceRouterStub = {
+    currentSurface: signal('chat'),
     remountActiveSurface: jest.fn(),
     pendingSurface: jest.fn(() => null),
   };
@@ -77,7 +80,9 @@ describe('ElectronShellComponent Command Center tab', () => {
   }
 
   beforeEach(async () => {
+    surfaceRouterStub.currentSurface.set('chat');
     layoutStub.hasWorkspaceFolders.set(true);
+    layoutStub.workspaceResolved.set(true);
     appStateStub.currentView.set('chat');
     appStateStub.openConfigurationSurface.set(null);
     appStateStub.configurationSurfaceRemountTick.set(0);
@@ -101,7 +106,10 @@ describe('ElectronShellComponent Command Center tab', () => {
       ],
     })
       .overrideComponent(ElectronShellComponent, {
-        set: { imports: [RouterOutlet], schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+        set: {
+          imports: [RouterOutlet, CommandCenterVoiceIndicatorComponent],
+          schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        },
       })
       .compileComponents();
     fixture = TestBed.createComponent(ElectronShellComponent);
@@ -162,6 +170,43 @@ describe('ElectronShellComponent Command Center tab', () => {
     appStateStub.currentView.set('apps');
     fixture.detectChanges();
     expect(commandCenterTab().getAttribute('aria-selected')).toBe('false');
+  });
+
+  it.each([
+    ['chat', true],
+    ['command-center', false],
+  ] as const)('shows active voice on %s only outside Command Center', (surface, visible) => {
+    surfaceRouterStub.currentSurface.set(surface);
+    TestBed.inject(CommandCenterVoiceSessionService).publishPresence({
+      state: 'listening',
+      micOpen: true,
+      muted: false,
+    });
+    fixture.detectChanges();
+    const status = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-glass-surface="bar"] > ptah-command-center-voice-indicator [role="status"]',
+    );
+    expect(Boolean(status)).toBe(visible);
+  });
+
+  it('keeps active voice visible when the workspace tab strip disappears', () => {
+    TestBed.inject(CommandCenterVoiceSessionService).publishPresence({
+      state: 'listening',
+      micOpen: true,
+      muted: false,
+    });
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const indicator = host.querySelector('ptah-command-center-voice-indicator');
+    expect(indicator?.nextElementSibling?.getAttribute('role')).toBe('tablist');
+
+    layoutStub.hasWorkspaceFolders.set(false);
+    layoutStub.workspaceResolved.set(false);
+    fixture.detectChanges();
+
+    expect(host.querySelector('.electron-tabs')).toBeNull();
+    expect(host.querySelector('ptah-command-center-voice-indicator')).toBe(indicator);
+    expect(indicator?.querySelector('[role="status"]')?.textContent).toContain('Listening');
   });
 
   it('requests the Command Center view on click', () => {

@@ -576,9 +576,10 @@ export class FollowUpQueueService {
   /**
    * A session on the Claude Agent SDK, whose "Send now" is interrupt-and-send.
    * Native runtimes (Codex, provider sessions) steer instead. The active
-   * provider id for Claude is `anthropic` (AuthStateService.activeProviderId),
-   * which resolves to the Claude SDK like every other non-native id; the
-   * backend refuses an unsupported session.
+   * provider id for Claude is `anthropic` (API key) or `claude-cli` (CLI
+   * login) (AuthStateService.activeProviderId); both resolve to the Claude SDK
+   * like every other non-native id; the backend refuses an unsupported
+   * session.
    */
   isClaudeSession(tabId: string): boolean {
     const tab = this.findTab(tabId);

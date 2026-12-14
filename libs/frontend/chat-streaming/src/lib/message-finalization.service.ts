@@ -177,10 +177,10 @@ export class MessageFinalizationService {
     isAborted = false,
     isInterrupted = false,
     stopCause?: ExecutionChatMessage['stopCause'],
-  ): void {
+  ): string | null {
     this.batchedUpdate.flushSync();
     const targetTabId = tabId ?? this.tabManager.activeTabId();
-    if (!targetTabId) return;
+    if (!targetTabId) return null;
     // isAborted controls only the tree's visual state. A retained session can
     // interrupt P while Q remains queued; TurnStateApplier retires P by id.
     const targetTab = tabId
@@ -206,7 +206,7 @@ export class MessageFinalizationService {
           stopCause,
         );
       }
-      return;
+      return null;
     }
     const stateCopy = this.deepCopyStreamingState(streamingState);
     const cacheKey = `tab-${targetTabId}`;
@@ -261,7 +261,7 @@ export class MessageFinalizationService {
             : undefined,
           stopCause,
         );
-        return;
+        return null;
       }
       // Nothing renderable reached a root message. This used to mint an
       // assistant message with `streamingState: null` anyway, and that is
@@ -291,10 +291,10 @@ export class MessageFinalizationService {
         if (this.tabManager.activeTabId() === targetTabId) {
           this.sessionManager.setStatus('loaded');
         }
-        return;
+        return null;
       }
       this.tabManager.clearStreamingForLoaded(targetTabId);
-      return;
+      return null;
     } else {
       // The turn's stats belong on its last NEW message. The last root can be
       // an already-finalized message from a reused state, which is skipped.
@@ -314,7 +314,9 @@ export class MessageFinalizationService {
             id: tree.id,
             role: 'assistant',
             streamingState: tree,
-            ...(isLast && isInterrupted ? { isInterrupted: true, stopCause } : {}),
+            ...(isLast && isInterrupted
+              ? { isInterrupted: true, stopCause }
+              : {}),
             sessionId: targetTab?.claudeSessionId ?? undefined,
             ...(startTimestamp !== undefined
               ? { timestamp: startTimestamp }
@@ -341,10 +343,10 @@ export class MessageFinalizationService {
             : undefined,
           stopCause,
         );
-        return;
+        return null;
       }
       this.tabManager.clearStreamingForLoaded(targetTabId);
-      return;
+      return null;
     }
     this.tabManager.applyFinalizedTurn(
       targetTabId,
@@ -363,6 +365,19 @@ export class MessageFinalizationService {
     if (this.tabManager.activeTabId() === targetTabId) {
       this.sessionManager.setStatus('loaded');
     }
+    if (isAborted || isInterrupted) return null;
+    // The builder places reply blocks directly under each message root.
+    for (let i = newMessages.length - 1; i >= 0; i--) {
+      const root = newMessages[i].streamingState;
+      if (!root) continue;
+      const blocks = root.type === 'message' ? root.children : [root];
+      if (
+        blocks.some((block) => block.type === 'text' && block.content?.trim())
+      ) {
+        return newMessages[i].id;
+      }
+    }
+    return null;
   }
 
   /**
@@ -382,14 +397,23 @@ export class MessageFinalizationService {
       insertAt--;
     }
     const previous = messages[insertAt - 1];
-    if ((!stopCause || stopCause === 'internal-abort') && previous?.role !== 'assistant') {
+    if (
+      (!stopCause || stopCause === 'internal-abort') &&
+      previous?.role !== 'assistant'
+    ) {
       this.tabManager.clearStreamingForLoaded(tabId);
       return;
     }
-    if (previous?.role === 'assistant' && previous.isInterrupted && !stats) return;
+    if (previous?.role === 'assistant' && previous.isInterrupted && !stats)
+      return;
     const marker =
       previous?.role === 'assistant'
-        ? { ...previous, isInterrupted: true, stopCause: stopCause ?? previous.stopCause, ...(stats ?? {}) }
+        ? {
+            ...previous,
+            isInterrupted: true,
+            stopCause: stopCause ?? previous.stopCause,
+            ...(stats ?? {}),
+          }
         : createExecutionChatMessage({
             id: `interrupted-${tabId}-${previous?.id ?? 'empty'}`,
             role: 'assistant',

@@ -296,12 +296,12 @@ describe('ReadySettingsStepPage', () => {
     const el = await render('/onboarding/ready/settings', state);
     const banner = q(el, 'connection-readiness-banner');
     expect(banner !== null).toBe(shown);
-    if (banner) expect(banner.textContent).toContain('Fix Claude Code');
+    if (banner) expect(banner.textContent).toContain('Fix Claude (subscription)');
   });
 
   it('shows Codex as the chosen connection on stage 2', async () => {
     const el = await render('/onboarding/ready/settings', 'missing', { kind: 'openai-codex' });
-    expect(el.textContent).toContain('Choose what Ptah can use besides Codex.');
+    expect(el.textContent).toContain('Choose what Ptah can use besides Codex (subscription).');
     expect(q(el, 'connection-readiness-banner')?.textContent).toContain('Fix Codex');
     expect(el.querySelector('li[data-step="1"]')?.textContent).toContain('Codex');
   });

@@ -1,5 +1,6 @@
 import type {
   CliDetectionResult,
+  CodexHomeSnapshot,
   PtahCliSummary,
 } from '@ptah-extension/shared';
 import type { ProviderConsumerId } from './provider-consumer-rows';
@@ -33,6 +34,16 @@ export interface ConnectionUsageSources {
   /** Ptah CLI agents; each uses its own provider connection. */
   readonly cliAgents:
     readonly Pick<PtahCliSummary, 'id' | 'name' | 'providerId'>[] | null;
+  /**
+   * Account kind determines attribution even when the connection needs repair.
+   * `undefined` = the connections read that carries it has not loaded yet; `null` = loaded, and no
+   * connection carries a Codex home at all (nobody has ever linked one) — a confirmed empty answer,
+   * not a pending one, so it does not keep usage incomplete. A defined snapshot can itself be a
+   * settled "no owner" answer (`homeAccount: 'homeMissing'`, the home does not exist; `'signedOut'`,
+   * an existing home with nobody authenticated; or any other definitively-read state) rather than a
+   * pending or failed read; see `codexHomeSettled`.
+   */
+  readonly codexHome?: CodexHomeSnapshot | null;
   /** The system CLIs' detection and on/off policy (`agent:getConfig`); `null` while it loads or after it failed. */
   readonly systemClis: {
     readonly detectedClis: readonly Pick<
@@ -43,8 +54,28 @@ export interface ConnectionUsageSources {
   } | null;
 }
 
-/** The OpenAI Codex connection: the Codex CLI sign-in, read through the Codex App Server. */
-const CODEX_PROVIDER_ID = 'openai-codex';
+function codexOwner(home?: CodexHomeSnapshot | null) {
+  if (!home?.installed || home.busy || home.reason === 'stale' || home.reason === 'unknown')
+    return null;
+  if (home.homeAccount === 'chatgpt') return 'openai-codex';
+  return home.homeAccount === 'apiKey' ? 'codex-api' : null;
+}
+
+/**
+ * A Codex home read that settled — not busy, not stale, not unknown — mirroring the exact
+ * guard `codexOwner` uses before it decides there is no owner. A settled read is a final
+ * answer even when it resolves to no owner (`'homeMissing'` (S1), `'signedOut'`, or any other
+ * definitively-read state), so it must not keep usage incomplete.
+ */
+function codexHomeSettled(home?: CodexHomeSnapshot | null): boolean {
+  return (
+    !!home?.installed &&
+    !home.busy &&
+    home.homeAccount !== 'unknown' &&
+    home.reason !== 'stale' &&
+    home.reason !== 'unknown'
+  );
+}
 
 /** The Codex CLI is installed and not switched off. */
 function codexCliEnabled(
@@ -73,9 +104,7 @@ export interface ConnectionUsage {
  * Builds the usage map in a fixed order per connection: main agent, memory curator,
  * Enhancement, Ptah CLI agents in list order, then the Codex CLI.
  *
- * System CLIs authenticate on their own and are not listed, with one exception: the Codex CLI counts
- * under OpenAI Codex, the sign-in it shares, while it is installed and enabled (task.md "Gate V 28
- * (2026-10-01, user)", which reverses Batch 19 decision (a)). Copilot, Cursor and the others stay out.
+ * Only the enabled system Codex CLI follows the home. Literal assignments survive a switch.
  */
 export function connectionUsage(
   sources: ConnectionUsageSources,
@@ -120,8 +149,10 @@ export function connectionUsage(
       });
     }
   }
-  if (sources.systemClis && codexCliEnabled(sources.systemClis)) {
-    add(CODEX_PROVIDER_ID, {
+  const enabled = sources.systemClis && codexCliEnabled(sources.systemClis);
+  const owner = codexOwner(sources.codexHome);
+  if (enabled && owner) {
+    add(owner, {
       id: 'codex-cli',
       label: 'Codex CLI',
       kind: 'system-cli',
@@ -135,6 +166,26 @@ export function connectionUsage(
       sources.curatorProvider !== null &&
       sources.enhancementProvider !== null &&
       Array.isArray(sources.cliAgents) &&
-      sources.systemClis !== null,
+      sources.systemClis !== null &&
+      (!enabled || owner !== null || sources.codexHome === null ||
+        codexHomeSettled(sources.codexHome)),
   };
+}
+
+/**
+ * The consumers the D-14 hint reads for one connection: its Used By entries plus the effective Setup pin,
+ * which is not a "Used by" consumer of the card or the drawer. `null` while either source is incomplete.
+ *
+ * @param setupProvider the stored Setup pin (`''` = none); `null` while it loads or after it failed.
+ */
+export function siblingHintConsumers(
+  usage: ConnectionUsage,
+  connectionId: string,
+  setupProvider: string | null,
+): readonly Pick<UsedBy, 'kind'>[] | null {
+  if (!usage.complete || setupProvider === null) return null;
+  const users = usage.byProvider[connectionId] ?? [];
+  return setupProvider.trim() === connectionId
+    ? [...users, { kind: 'background-role' }]
+    : users;
 }

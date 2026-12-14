@@ -152,7 +152,7 @@ describe('provider readiness derivation', () => {
         deriveClaudeReadiness({ detection, ambient: ambient(null, { localFailure: true }) }),
         deriveCodexReadiness(codex(response('signed-out'))),
         { 'antigravity-cli': ready });
-      expect(chosen).toMatchObject({ provider: 'antigravity-cli', name: 'Antigravity' });
+      expect(chosen).toMatchObject({ provider: 'antigravity-cli', name: 'Antigravity (subscription)' });
       expect(chosen.readiness?.state).toBe('ready');
     });
 

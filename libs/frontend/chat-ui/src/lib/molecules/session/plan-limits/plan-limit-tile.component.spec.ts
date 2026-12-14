@@ -617,7 +617,7 @@ describe('PlanLimitTileComponent (variant="inspector")', () => {
     expect(root.innerHTML).not.toContain('pl-[4.5rem]');
   });
 
-  it('keeps an accessible h-2 usage bar beside the value, reset line below (AC 7.4)', () => {
+  it('keeps an accessible h-1.5 usage bar beside the value, reset line below (AC 7.4)', () => {
     const root = render(windowTile());
     const host = byTestId(root, 'plan-limit-progress');
     const progress = host.querySelector<HTMLElement>('[role="progressbar"]') as HTMLElement;
@@ -630,8 +630,8 @@ describe('PlanLimitTileComponent (variant="inspector")', () => {
     expect(progress.getAttribute('aria-valuemax')).toBe('100');
     expect(progress.getAttribute('aria-valuetext')).toBe('94% used');
     expect(progress.getAttribute('aria-label')).toBe('5-hour plan usage');
-    expect(progress.classList).toContain('h-2');
-    expect(progress.classList).not.toContain('h-1.5');
+    expect(progress.classList).toContain('h-1.5');
+    expect(progress.classList).not.toContain('h-2');
     expect(fillOf(root)?.style.width).toBe('94%');
     expect(value.textContent).toBe('94% used');
     expect(value.parentElement).toBe(host.parentElement);

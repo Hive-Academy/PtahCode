@@ -1,7 +1,16 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
-import { CodexSignInService } from '@ptah-extension/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, afterRenderEffect, computed, inject, input, signal, viewChild } from '@angular/core';
+import { CodexSignInService, ProvidersSettingsStateService } from '@ptah-extension/core';
 import type { CodexLoginState } from '@ptah-extension/shared';
 import { PtahButtonDirective } from '@ptah-extension/ui';
+
+import { codexConnectionConfirmation, confirmedCodexCommand, type CodexConfirmation, type CodexConnectionCommand } from '../codex-connection-confirmation';
+import { connectionUsage } from '../connection-usage';
+
+interface SwitchSelection {
+  request: NonNullable<ReturnType<CodexSignInService['pendingSwitch']>>;
+  command: CodexConnectionCommand;
+  prompt: CodexConfirmation;
+}
 
 const isRunning = (state: CodexLoginState | null): boolean =>
   state?.status === 'starting' || state?.status === 'running' || state?.status === 'awaiting-user';
@@ -13,8 +22,29 @@ const isRunning = (state: CodexLoginState | null): boolean =>
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PtahButtonDirective],
   template: `
-    @if (phase() !== 'ready' || layout() === 'panel' || copyMessage()) {
-    <div class="rounded-xl border p-3 text-sm" [class.border-error]="failure() && connectionRole() === 'chosen'"
+    @if (selection(); as selected) {
+      <div #prompt role="group" tabindex="-1" [attr.aria-label]="selected.prompt.title"
+        class="space-y-[var(--ptah-gap-controls)] rounded-xl border border-warning p-[var(--ptah-gap-heading)] text-sm">
+        <p class="font-semibold">{{ selected.prompt.title }}</p>
+        <p>{{ selected.prompt.body }}</p>
+        <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
+          <button type="button" ptahButton variant="primary" (click)="confirm(selected)">{{ selected.prompt.confirm }}</button>
+          <button type="button" ptahButton (click)="dismiss()">{{ selected.prompt.cancel }}</button>
+        </div>
+      </div>
+    } @else {
+    @if (issue(); as reason) {
+      <div #status tabindex="-1" role="alert" class="space-y-[var(--ptah-gap-controls)] text-sm">
+        @switch (reason) {
+          @case ('busy') { <p>Codex is busy. Wait for the current operation to finish, then check again.</p> }
+          @case ('confirmation-required') { <p>The Codex account changed. Check again before signing in.</p> }
+          @default { <p>Ptah could not check this Codex home. Make sure Codex is installed.</p> }
+        }
+        <button type="button" ptahButton (click)="recheck()">Check again</button>
+      </div>
+    }
+    @if (running() || (!issue() && (phase() !== 'ready' || layout() === 'panel' || copyMessage()))) {
+    <div #status tabindex="-1" class="rounded-xl border p-3 text-sm" [class.border-error]="failure() && connectionRole() === 'chosen'"
       [class.border-dashed]="failure() && connectionRole() === 'information'"
       [class.border-base-300]="!failure() || connectionRole() === 'information'"
       [attr.role]="failure() && connectionRole() === 'chosen' ? 'alert' : phase() === 'ready' ? null : 'status'"
@@ -22,7 +52,7 @@ const isRunning = (state: CodexLoginState | null): boolean =>
       @switch (phase()) {
         @case ('ready') {
           @if (layout() === 'panel') {
-            <button type="button" ptahButton variant="primary" (click)="start()">Sign in with Codex</button>
+            <button type="button" ptahButton variant="primary" #signIn (click)="start()">Sign in with ChatGPT</button>
             <p class="mt-2 text-xs text-base-content-muted">Opens your browser. Ptah never sees your password.</p>
             @if (terminalCommand(); as command) {
               <div class="mt-2 flex items-center gap-2 rounded border border-base-300 p-2">
@@ -112,6 +142,7 @@ const isRunning = (state: CodexLoginState | null): boolean =>
       @if (copyMessage(); as message) { <p role="status" class="mt-1 text-xs">{{ message }}</p> }
     </div>
     }
+    }
   `,
   styles: [`@media (prefers-reduced-motion: no-preference) { .codex-loader { animation: spin 1s linear infinite; } }`],
 })
@@ -123,6 +154,39 @@ export class CodexSignInBlockComponent {
   readonly executablePath = input<string | null>(null);
   private readonly service = inject(CodexSignInService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
+  private readonly prompt = viewChild<ElementRef<HTMLElement>>('prompt');
+  private readonly status = viewChild<ElementRef<HTMLElement>>('status');
+  private readonly signIn = viewChild<ElementRef<HTMLButtonElement>>('signIn');
+  readonly selection = computed<SwitchSelection | null>(() => {
+    const request = this.service.pendingSwitch?.();
+    if (!request) return null;
+    const choice = codexConnectionConfirmation('login', {
+      home: request.home, slot: request.key ?? { status: 'disabled' }, ...this.consumers(),
+    });
+    return choice?.prompt ? { request, command: choice.command, prompt: choice.prompt } : null;
+  });
+  readonly issue = computed(() => this.service.pendingSwitch?.() && !this.selection()
+    ? 'unavailable' : this.service.signInIssue?.());
+  private readonly consumers = computed(() => {
+    const state = this.injector.get(ProvidersSettingsStateService);
+    const route = state.route(), memory = state.memory(), enhancement = state.enhancement();
+    const agents = state.cliAgents(), clis = state.orchestration();
+    const usage = connectionUsage({
+      mainProviderId: route.status !== 'ready' ? undefined : route.data?.route === 'unresolved' ? null : route.data?.driverProviderId ?? null,
+      curatorProvider: memory.status === 'ready' ? memory.data?.curatorProvider ?? '' : null,
+      enhancementProvider: enhancement.status === 'ready' ? enhancement.data?.provider ?? '' : null,
+      cliAgents: agents.status === 'ready' ? agents.data : null,
+      codexHome: this.service.home(),
+      systemClis: clis.status === 'ready' ? clis.data : null,
+    });
+    const labels = (usage.byProvider['codex-api'] ?? []).map(user => user.label);
+    if (!usage.complete) labels.push('some assignments could not be checked');
+    return {
+      apiConsumers: labels,
+      subscriptionConsumers: (usage.byProvider['openai-codex'] ?? []).map(user => user.label),
+    };
+  });
   readonly state = this.service.state;
   readonly running = computed(() => isRunning(this.state()));
   readonly code = computed(() => this.state()?.userCode ?? null);
@@ -154,9 +218,40 @@ export class CodexSignInBlockComponent {
     return 'Codex sign-in could not be completed. You are still not signed in.';
   });
   readonly copyMessage = signal<string | null>(null);
+  private focusResult = false;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
-  constructor() { this.destroyRef.onDestroy(() => { if (this.copyTimer) clearTimeout(this.copyTimer); }); }
-  start(): void { void this.service.start(); }
+  constructor() {
+    this.destroyRef.onDestroy(() => { if (this.copyTimer) clearTimeout(this.copyTimer); });
+    let trigger: HTMLElement | null = null;
+    afterRenderEffect(() => {
+      const prompt = this.prompt()?.nativeElement;
+      if (prompt) {
+        const active = prompt.ownerDocument.activeElement;
+        trigger = active instanceof HTMLElement ? active : null;
+        prompt.focus();
+      } else if (this.focusResult && (this.issue() || this.phase() !== 'ready')) {
+        this.status()?.nativeElement.focus();
+        trigger = null;
+        this.focusResult = false;
+      } else if (trigger) {
+        const target = this.signIn()?.nativeElement ?? (trigger.isConnected ? trigger : this.status()?.nativeElement);
+        target?.focus();
+        trigger = null;
+      }
+    });
+  }
+  confirm(selected: SwitchSelection): void {
+    this.focusResult = true;
+    const home = this.service.home();
+    const command = home && confirmedCodexCommand('login', {
+      home, slot: this.service.key() ?? { status: 'disabled' }, ...this.consumers(),
+    }, selected.command);
+    void this.service.confirmSwitch(selected.request, command?.action === 'login' && command.confirmation === 'B'
+      ? { expectedRevision: command.expectedRevision, confirmation: command.confirmation } : null);
+  }
+  dismiss(): void { this.focusResult = false; this.service.dismissSwitch(); }
+  recheck(): void { this.dismiss(); void this.service.recheckHome(); }
+  start(): void { this.focusResult = true; void this.service.start(); }
   restart(): void { void this.service.restart(); }
   restartDevice(): void { void this.service.restart('device'); }
   cancel(): void { void this.service.cancel(); }

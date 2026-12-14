@@ -39,6 +39,8 @@ const PRICING_WAIT_MS = 3_000;
 export interface ProviderSessionUsageTurn {
   readonly sessionId: string;
   readonly providerId: string;
+  /** Opaque identity captured from the process which handled this turn. */
+  readonly ownerKey?: string;
   readonly nativeThreadId?: string;
   readonly workspacePath?: string;
   readonly turnId?: string;
@@ -53,13 +55,14 @@ export interface ProviderSessionUsageTurn {
 export function providerSessionUsageContribution(
   turn: ProviderSessionUsageTurn,
 ): Record<string, unknown> {
-  const { turnPrice } = turn.recorded;
+  const { turnPrice, billingMode } = turn.recorded;
   const knownCostMicroUsd =
     turnPrice.totalCost === null ? null : usdToMicroUsd(turnPrice.totalCost);
   const costAuthority =
     knownCostMicroUsd === null
       ? 'unpriced'
-      : turnPrice.costBasis === 'reported'
+      : turnPrice.costBasis === 'reported' ||
+          (billingMode === 'subscription' && turn.usage.costUsd === turnPrice.totalCost)
         ? 'provider-reported'
         : 'model-priced';
   const pricingVersion = turnPrice.priceProvenance?.catalogVersion;
@@ -75,6 +78,9 @@ export function providerSessionUsageContribution(
     parentSessionId: null,
     subagentId: null,
     providerId: turn.providerId,
+    billingMode,
+    ...(billingMode === 'api-key' && turn.providerId === 'gemini-api' &&
+      turn.ownerKey?.startsWith('gemini-api#credential:') ? { ownerKey: turn.ownerKey } : {}),
     occurredAtMs: turn.endedAtMs,
     revision: turn.recorded.revision,
     models: [
@@ -128,20 +134,16 @@ export function createProviderSessionUsagePersistence(
           );
           return;
         }
-        void Promise.resolve(sink.recordUsage(contribution)).catch(
-          (error: unknown) => {
-            logger.error(
-              '[ProviderSessionChatAdapter] Usage capture failed',
-              error instanceof Error ? error : new Error(String(error)),
-            );
-          },
-        );
-      } catch (error: unknown) {
+        // Sink failures can quote rejected input. Never log the payload.
+        void Promise.resolve(sink.recordUsage(contribution)).catch(() => {
+          logger.error('[ProviderSessionChatAdapter] Usage capture failed', new Error('Usage sink rejected write'));
+        });
+      } catch {
         // degradation-audit: reported - persistence never breaks the turn
         // it observed; the in-memory snapshot is already delivered.
         logger.error(
           '[ProviderSessionChatAdapter] Usage capture failed; the turn is unaffected',
-          error instanceof Error ? error : new Error(String(error)),
+          new Error('Usage contribution could not be recorded'),
         );
       }
     },

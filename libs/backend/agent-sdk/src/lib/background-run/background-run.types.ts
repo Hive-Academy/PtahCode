@@ -94,6 +94,11 @@ export interface BackgroundRunResult {
   readonly toolCalls: readonly { readonly name: string }[];
   /** The SDK returned its final assistant text at the curator's turn ceiling. */
   readonly hitTurnCeiling?: true;
+  /**
+   * Opaque spend owner of the credential bound at launch. Set by the host
+   * for API-key runs only; never a key or a key prefix.
+   */
+  readonly ownerKey?: string;
 }
 
 export type BackgroundTargetResolution = (signal: AbortSignal) => Promise<BackgroundRunTarget>;

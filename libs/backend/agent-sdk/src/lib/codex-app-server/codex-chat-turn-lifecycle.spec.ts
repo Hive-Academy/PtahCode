@@ -74,17 +74,19 @@ function mockLogger(): Logger {
 
 function setup(
   consumer: 'chat' | 'gateway' = 'chat',
-  billingMode: 'api-key' | 'subscription' | 'unknown' = 'unknown',
+  billingMode: 'api-key' | 'subscription' | 'unknown' = 'subscription',
   model = 'gpt',
   checkpoint?: CodexUsageCheckpoint,
 ) {
+  const providerId = billingMode === 'api-key' ? 'codex-api' : 'openai-codex';
+  const liveIdentity = { ...identity, providerId };
   const logger = mockLogger();
   const turnState = new SessionTurnStateRegistry();
   const context: jest.Mocked<CodexContext> = {
     listModels: jest.fn(async () => [
       { id: 'catalog-gpt', model: 'gpt', displayName: 'GPT', isDefault: true },
     ]),
-    identity,
+    identity: liveIdentity,
     turnPermissionLevel: profile.permissionLevel,
     events: jest.fn<
       ReturnType<CodexContext['events']>,
@@ -194,10 +196,10 @@ function setup(
         functionCalling: true,
       },
     },
+    resolveBilling: jest.fn(async () => ({ billingMode })),
     profile: jest.fn(async (_config, resumeId) => ({
-      profile: { ...profile, consumer, model },
-      billingMode,
-      ...(resumeId ? { resume: identity } : {}),
+      profile: { ...profile, consumer, model, providerId },
+      ...(resumeId ? { resume: liveIdentity } : {}),
     })),
     createScope: (value) => {
       sink = value;
@@ -670,24 +672,13 @@ describe('Codex chat turn lifecycle', () => {
     await h.adapter.dispose();
   });
 
-  it('keeps a known rate unavailable when auth mode is unknown', async () => {
+  it('refuses a known model when live auth mode is unknown', async () => {
     const h = setup('chat', 'unknown', 'gpt-4o');
-    const stats = jest.fn();
-    h.adapter.setResultStatsCallback(stats);
-    h.context.events.mockImplementation(() =>
-      (async function* () {
-        yield { ...terminal, evidence };
-      })(),
-    );
-    await collect(await h.adapter.startChatSession({ tabId }));
-    expect(stats).toHaveBeenCalledWith(
-      expect.objectContaining({
-        turnCost: null,
-        costBasis: 'unknown',
-        pricingCoverage: 'none',
-        sessionStats: expect.objectContaining({ totalCost: null }),
-      }),
-    );
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({
+      code: 'unavailable',
+    });
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+    expect(h.persistUsage).not.toHaveBeenCalled();
     await h.adapter.dispose();
   });
 

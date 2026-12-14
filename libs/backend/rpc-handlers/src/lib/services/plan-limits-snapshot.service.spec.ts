@@ -24,16 +24,22 @@ import type {
 } from '@ptah-extension/cli-agent-runtime';
 import type {
   PlanLimitOwnerSnapshot,
+  PlanLimitSessionOwner,
   QuotaOwnerRef,
   SessionRuntimeIdentity,
 } from '@ptah-extension/shared';
-import { SessionId } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  SessionId,
+  SLOW_LIMIT_LOOKUP_DEADLINE_MS,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
-import { PlanLimitsSnapshotService } from './plan-limits-snapshot.service';
+import { PLAN_LIMITS_PUSH_BOUND_MS, PLAN_LIMITS_PUSH_DELAY_MS, PlanLimitsBroadcaster } from '../handlers/plan-limits-broadcaster';
+import { PlanLimitsSnapshotService, type PlanLimitsLedgerReader } from './plan-limits-snapshot.service';
 
 const CODEX: QuotaOwnerRef = {
   key: 'openai-codex#cli-store:a1',
@@ -41,6 +47,13 @@ const CODEX: QuotaOwnerRef = {
   identityKind: 'cli-store',
   label: 'Codex account',
 };
+const CODEX_API: QuotaOwnerRef = {
+  key: 'codex-api#unknown:1111111111111111',
+  providerId: 'codex-api',
+  identityKind: 'unknown',
+  label: 'Codex API',
+};
+const SPEND_KEY = 'openai-codex#unknown:1111111111111111';
 const OLLAMA: QuotaOwnerRef = {
   key: 'ollama-cloud#credential:b2',
   providerId: 'ollama-cloud',
@@ -71,7 +84,12 @@ function build(
       providerSessionExecution?: SessionRuntimeIdentity;
     } | null>;
   },
-  ownerResolver?: { ownerForCodexHome(home?: string): QuotaOwnerRef },
+  ownerResolver?: {
+    ownerForCodexHome(home?: string): QuotaOwnerRef;
+    ownerForCodexApiHome?(home?: string): QuotaOwnerRef;
+    codexApiSpendOwnerKey?(home?: string): string;
+  },
+  sessionOwners: Record<string, PlanLimitSessionOwner> = {},
 ) {
   const logger: MockLogger = createMockLogger();
   const discoverTargets = jest.fn<Promise<DiscoveredPlanOwner[]>, [unknown, number?]>(
@@ -89,19 +107,25 @@ function build(
     Promise<PlanLimitOwnerSnapshot>,
     [PlanOwnerTarget, unknown]
   >(async (target) => available(target.ownerRef));
+  const snapshotFor = jest.fn<ReturnType<PlanLimitsLedgerReader['snapshotFor']>, [string]>();
   const service = new PlanLimitsSnapshotService(
     logger as unknown as Logger,
     { discoverTargets, discoverSelectedProvider },
     { getOwnerSnapshot },
     {
-      snapshotFor: jest.fn(() => undefined),
-      sessionOwners: jest.fn(() => ({})),
+      snapshotFor,
+      sessionOwners: jest.fn(() => sessionOwners),
     },
     metadata,
-    ownerResolver,
+    ownerResolver && {
+      ownerForCodexApiHome: () => CODEX_API,
+      codexApiSpendOwnerKey: () => SPEND_KEY,
+      ...ownerResolver,
+    },
   );
   return {
     service,
+    snapshotFor,
     discoverTargets,
     discoverSelectedProvider,
     getOwnerSnapshot,
@@ -173,7 +197,9 @@ describe('PlanLimitsSnapshotService', () => {
       ]);
       s.getOwnerSnapshot.mockImplementationOnce(() => new Promise(() => undefined));
       const first = s.service.snapshot({});
-      await jest.advanceTimersByTimeAsync(3_000);
+      // Ollama Cloud holds the slow deadline, because its own endpoints allow
+      // 5 s each; the read is cut only after that.
+      await jest.advanceTimersByTimeAsync(SLOW_LIMIT_LOOKUP_DEADLINE_MS);
       await expect(first).resolves.toMatchObject({ owners: [{ status: 'service-unavailable' }] });
       await expect(s.service.snapshot({})).resolves.toMatchObject({ owners: [{ status: 'available' }] });
       expect(s.discoverTargets).toHaveBeenCalledTimes(2);
@@ -197,9 +223,13 @@ describe('PlanLimitsSnapshotService', () => {
     const s = build();
     const incomplete = Object.assign([] as DiscoveredPlanOwner[], { discoveryIncomplete: true });
     await s.service.snapshot({});
-    s.discoverTargets.mockResolvedValueOnce(incomplete);
+    s.discoverTargets.mockResolvedValueOnce(incomplete).mockResolvedValueOnce([
+      { kind: 'known', origin: 'configured-provider', snapshot: available(OLLAMA) },
+    ]);
     await expect(s.service.snapshot({ refresh: true })).resolves.toMatchObject({ discoveryIncomplete: true });
-    await s.service.snapshot({});
+    await expect(s.service.snapshot({})).resolves.toMatchObject({
+      discoveryIncomplete: false, owners: [available(OLLAMA)],
+    });
     expect(s.discoverTargets).toHaveBeenCalledTimes(3);
   });
 
@@ -311,6 +341,164 @@ describe('PlanLimitsSnapshotService', () => {
         [nativeId]: { ownerKey: ambientOwner.key },
         [otherId]: { ownerKey: null },
       } });
+  });
+
+  it('uses only the Gemini credential bound to that session, including after rotation and refresh', async () => {
+    const id = SessionId.from('32345678-1234-4234-8234-123456789abc');
+    const other = SessionId.from('42345678-1234-4234-8234-123456789abc');
+    const cli: QuotaOwnerRef = {
+      key: 'antigravity#cli-store:d4', providerId: 'antigravity',
+      identityKind: 'cli-store', label: 'Antigravity',
+    };
+    const launch: QuotaOwnerRef = {
+      key: 'gemini-api#credential:11', providerId: 'gemini-api',
+      identityKind: 'credential', label: 'Gemini',
+    };
+    const replacement = { ...launch, key: 'gemini-api#credential:22' };
+    const metadata = { get: jest.fn(async (sessionId: string) => ({
+      providerSessionExecution: {
+        version: 1 as const, sessionId: SessionId.from(sessionId),
+        runtime: 'provider-session' as const, providerId: 'gemini-api', workspaceId: '/work',
+        providerSession: { profile: 'antigravity' as const },
+      },
+    })) };
+    const s = build(metadata, undefined, { [id]: { ownerKey: launch.key, modelScope: null } });
+    const entries: DiscoveredPlanOwner[] = [
+      { kind: 'read', origin: 'cli-store', target: { providerId: 'antigravity', ownerRef: cli } },
+      { kind: 'known', origin: 'selected-provider', snapshot: available(replacement) },
+    ];
+    s.discoverTargets.mockResolvedValueOnce([
+      ...entries, { kind: 'known', origin: 'lane', snapshot: available(launch) },
+    ]).mockResolvedValue(entries);
+    const scope = { providerId: 'gemini-api', sessionIds: [id, other], ownerKeys: [replacement.key] };
+    await expect(s.service.snapshot(scope)).resolves.toMatchObject({ sessionOwners: {
+      [id]: { ownerKey: launch.key }, [other]: { ownerKey: null },
+    } });
+    await expect(s.service.snapshot({ ...scope, refresh: true })).resolves.toMatchObject({
+      sessionOwners: { [id]: { ownerKey: null }, [other]: { ownerKey: null } },
+    });
+    expect(s.getOwnerSnapshot).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ refresh: false }));
+  });
+
+  it('forces refresh only for the requested session’s exact home among Codex owners', async () => {
+    const other = { ...CODEX, key: 'openai-codex#cli-store:b2' };
+    const s = build(undefined, undefined, {
+      requested: { ownerKey: CODEX.key, modelScope: null },
+      unrelated: { ownerKey: other.key, modelScope: null },
+    });
+    s.discoverTargets.mockResolvedValue([
+      { kind: 'read', origin: 'lane', target: { providerId: CODEX.providerId, ownerRef: other } },
+      { kind: 'read', origin: 'selected-provider', target: { providerId: CODEX.providerId, ownerRef: CODEX } },
+    ]);
+    await s.service.snapshot({ providerId: 'openai-codex', sessionIds: ['requested'], refresh: true });
+    expect(s.getOwnerSnapshot.mock.calls.map(([, options]) => options)).toEqual([
+      expect.objectContaining({ refresh: false }), expect.objectContaining({ refresh: true }),
+    ]);
+  });
+
+  it('rejects a CLI discovery for an API lookup without reading its plan', async () => {
+    const s = build();
+    s.discoverTargets.mockResolvedValue([
+      { kind: 'read', origin: 'selected-provider', target: { providerId: CODEX.providerId, ownerRef: CODEX } },
+    ]);
+    await expect(s.service.ownerSnapshotForProvider('codex-api', true)).resolves.toEqual({ kind: 'no-owner' });
+    expect(s.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('separates ChatGPT and API sessions on the same home and rejects mismatched session ids', async () => {
+    const api = SessionId.from('32345678-1234-4234-8234-123456789abc');
+    const chat = SessionId.from('42345678-1234-4234-8234-123456789abc');
+    const wrong = SessionId.from('52345678-1234-4234-8234-123456789abc');
+    const s = build({ get: async (id) => ({ codexExecution: {
+      version: 1, sessionId: id === chat ? chat : api, runtime: 'codex-app-server',
+      providerId: id === chat ? 'openai-codex' : 'codex-api', workspaceId: '/work',
+      codex: { normalizedHome: '/home/codex' },
+    } }) }, { ownerForCodexHome: () => CODEX });
+    const spend: PlanLimitOwnerSnapshot = {
+      ...available(CODEX_API), windowSetEstablished: false,
+      apiKeyUsage: { kind: 'api-spend', availability: 'unavailable', revision: 0, asOf: 0,
+        periods: null, cumulative: null, coverage: 'none', budget: null, creditEvidence: [] },
+    };
+    s.discoverTargets.mockResolvedValueOnce([
+      { kind: 'known', origin: 'selected-provider', snapshot: spend, spendOwnerKey: SPEND_KEY },
+      { kind: 'known', origin: 'lane', snapshot: available(CODEX) },
+    ]).mockResolvedValue([{ kind: 'known', origin: 'selected-provider', snapshot: available(CODEX) }]);
+    const sessionIds = [api, chat, wrong];
+    await expect(s.service.snapshot({ sessionIds })).resolves.toMatchObject({ sessionOwners: {
+      [api]: { ownerKey: CODEX_API.key }, [chat]: { ownerKey: CODEX.key }, [wrong]: { ownerKey: null },
+    } });
+    await expect(s.service.snapshot({ sessionIds, refresh: true })).resolves.toMatchObject({ sessionOwners: {
+      [api]: { ownerKey: null }, [chat]: { ownerKey: CODEX.key }, [wrong]: { ownerKey: null },
+    } });
+    s.discoverTargets.mockResolvedValue([
+      { kind: 'known', origin: 'selected-provider', snapshot: { ...spend, owner: CODEX } },
+    ]);
+    await expect(s.service.ownerSnapshotForProvider('codex-api', true)).resolves.toEqual({ kind: 'no-owner' });
+    await expect(s.service.ownerSnapshotForProvider('openai-codex', true)).resolves.toEqual({ kind: 'no-owner' });
+    await expect(s.service.snapshot({ sessionIds, refresh: true })).resolves.toMatchObject({ sessionOwners: {
+      [api]: { ownerKey: null }, [chat]: { ownerKey: null },
+    } });
+  });
+
+  it('prefers the API display owner and scopes legacy spend matches to known API entries', async () => {
+    const id = SessionId.from('32345678-1234-4234-8234-123456789abc');
+    const home = '/home/codex';
+    const resolver = {
+      ownerForCodexHome: jest.fn(() => CODEX),
+      ownerForCodexApiHome: jest.fn(() => CODEX_API),
+      codexApiSpendOwnerKey: jest.fn(() => SPEND_KEY),
+    };
+    const s = build({ get: async () => ({ codexExecution: {
+      version: 1, sessionId: id, runtime: 'codex-app-server', providerId: 'codex-api',
+      workspaceId: '/work', codex: { normalizedHome: home },
+    } }) }, resolver, { [id]: { ownerKey: SPEND_KEY, modelScope: null } });
+    const collision: DiscoveredPlanOwner = {
+      kind: 'known', origin: 'lane', spendOwnerKey: SPEND_KEY,
+      snapshot: available({ ...CODEX, identityKind: 'unknown', key: SPEND_KEY }),
+    };
+    const other = { ...CODEX_API, key: 'codex-api#unknown:2222222222222222' };
+    const alias: DiscoveredPlanOwner = {
+      kind: 'known', origin: 'lane', spendOwnerKey: SPEND_KEY, snapshot: available(other),
+    };
+    const exact: DiscoveredPlanOwner = {
+      kind: 'known', origin: 'selected-provider',
+      snapshot: { ...available(CODEX_API), status: 'unsupported-auth', windowSetEstablished: false },
+    };
+    const request = { providerId: 'codex-api', sessionIds: [id], refresh: true };
+    s.discoverTargets.mockResolvedValue([collision, alias, exact]);
+    await expect(s.service.snapshot(request)).resolves.toMatchObject({
+      owners: [collision.snapshot, alias.snapshot, exact.snapshot],
+      sessionOwners: { [id]: { ownerKey: CODEX_API.key } },
+    });
+    await expect(s.service.ownerSnapshotForProvider('codex-api', true))
+      .resolves.toEqual({ kind: 'snapshot', snapshot: exact.snapshot });
+    s.discoverTargets.mockResolvedValue([collision, alias]);
+    await expect(s.service.snapshot(request)).resolves.toMatchObject({
+      sessionOwners: { [id]: { ownerKey: other.key } },
+    });
+    s.discoverTargets.mockResolvedValue([collision, { ...alias, spendOwnerKey: 'other-home' }]);
+    await expect(s.service.snapshot(request)).resolves.toMatchObject({
+      sessionOwners: { [id]: { ownerKey: null } },
+    });
+    expect(resolver.ownerForCodexApiHome).toHaveBeenCalledWith(home);
+    expect(resolver.codexApiSpendOwnerKey).toHaveBeenCalledWith(home);
+    expect(resolver.ownerForCodexHome).not.toHaveBeenCalled();
+    expect(s.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('keeps API owner lookup errors out of snapshots and logs', async () => {
+    const id = SessionId.from('32345678-1234-4234-8234-123456789abc');
+    const sentinel = 'SENTINEL_PRIVATE_VALUE';
+    const s = build({ get: async () => ({ codexExecution: {
+      version: 1, sessionId: id, runtime: 'codex-app-server', providerId: 'codex-api',
+      workspaceId: '/work', codex: { normalizedHome: '/home/codex' },
+    } }) }, {
+      ownerForCodexHome: () => CODEX,
+      ownerForCodexApiHome: () => { throw new Error(sentinel); },
+    });
+    const result = await s.service.snapshot({ sessionIds: [id] });
+    expect(result.sessionOwners[id].ownerKey).toBeNull();
+    expect(JSON.stringify([result, s.logger.warn.mock.calls, s.logger.debug.mock.calls])).not.toContain(sentinel);
   });
 
   it('binds a provider-session (Antigravity) session to its listed CLI account (issue #1459)', async () => {
@@ -683,6 +871,151 @@ describe('PlanLimitsSnapshotService', () => {
       );
     });
 
+    it('keeps a configured Ollama Cloud answer that arrives after 3 s', async () => {
+      const s = build();
+      const cloud: QuotaOwnerRef = {
+        key: 'ollama-cloud#credential:dddddddddddddddd', identityKind: 'credential',
+        providerId: 'ollama-cloud', label: 'Ollama Cloud',
+      };
+      // The reader allows 5 s on each of its two endpoints. A read that ends
+      // at 4 s is a valid answer, not a timeout, so the aggregate must wait
+      // for it instead of publishing an unavailable card.
+      s.getOwnerSnapshot.mockImplementation(
+        (target, options) =>
+          new Promise((resolve, reject) => {
+            const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+            const timer = setTimeout(() => resolve(available(target.ownerRef)), 4_000);
+            signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              const error = new Error('aborted');
+              error.name = 'AbortError';
+              reject(error);
+            });
+          }),
+      );
+      s.discoverTargets.mockResolvedValue([
+        {
+          kind: 'read',
+          origin: 'configured-provider',
+          target: { providerId: 'ollama-cloud', ownerRef: cloud },
+        },
+      ]);
+
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(4_000);
+
+      await expect(pending).resolves.toMatchObject({
+        owners: [{ owner: cloud, status: 'available' }],
+      });
+    });
+
+    const a: QuotaOwnerRef = {
+      key: 'anthropic#account:aa', identityKind: 'account', providerId: 'anthropic', label: 'Session',
+    };
+    const b: QuotaOwnerRef = { ...a, key: 'anthropic#account:bb', label: 'Stored' };
+    const session: DiscoveredPlanOwner = {
+      kind: 'read', origin: 'session',
+      target: { providerId: 'anthropic', ownerRef: a, sessionHandle: { kind: 'session', sessionId: 'a' } },
+    };
+    const stored: DiscoveredPlanOwner = {
+      kind: 'read', origin: 'named-account',
+      target: {
+        providerId: 'anthropic', ownerRef: b,
+        claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
+      },
+    };
+    const reading = (owner: QuotaOwnerRef, percent: number): PlanLimitOwnerSnapshot => ({
+      ...available(owner),
+      windows: [{
+        key: 'five_hour', kind: 'five_hour', label: 'Session', observedAt: 100,
+        used: { kind: 'percent', percent },
+      }],
+    });
+
+    it.each([false, true])('broadcasts stored Claude after slow discovery (hung: %s)', async hung => {
+      const s = build();
+      s.discoverTargets.mockImplementation(() => new Promise(resolve =>
+        setTimeout(() => resolve([stored]), 12_000),
+      ));
+      s.getOwnerSnapshot.mockImplementation(() => new Promise(resolve => {
+        if (!hung) setTimeout(() => resolve(reading(b, 42)), 11_999);
+      }));
+      const broadcastMessage = jest.fn(async () => undefined);
+      let emit!: () => void;
+      const broadcaster = new PlanLimitsBroadcaster(
+        s.logger as unknown as Logger,
+        {
+          onChange: listener => {
+            emit = () => listener({ kind: 'owner', ownerKey: b.key });
+            return () => undefined;
+          },
+        },
+        s.service,
+        { broadcastMessage },
+      );
+      try {
+        emit();
+        await jest.advanceTimersByTimeAsync(PLAN_LIMITS_PUSH_DELAY_MS + PLAN_LIMITS_PUSH_BOUND_MS);
+        expect(broadcastMessage).toHaveBeenCalledWith(
+          MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+          expect.objectContaining({ owners: [
+            hung ? expect.objectContaining({ owner: b, status: 'service-unavailable' }) : reading(b, 42),
+          ] }),
+        );
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        broadcaster.dispose();
+      }
+    });
+
+    it('keeps a four-second stored Claude reading on pull and push when only A refreshes', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([session, stored]);
+      s.getOwnerSnapshot.mockImplementation(async target => {
+        if (target.sessionHandle) return reading(a, 11);
+        await new Promise(resolve => setTimeout(resolve, 4_000));
+        return reading(b, 72);
+      });
+      const pull = s.service.snapshot({ ownerKeys: [a.key], refresh: true });
+      await jest.advanceTimersByTimeAsync(4_000);
+      expect((await pull).owners).toEqual([reading(a, 11), reading(b, 72)]);
+      const push = s.service.currentSnapshot();
+      await jest.advanceTimersByTimeAsync(4_000);
+      expect((await push).owners).toEqual([reading(a, 11), reading(b, 72)]);
+      expect(s.getOwnerSnapshot.mock.calls.map(([, options]) => options)).toMatchObject([
+        { refresh: true }, { refresh: false }, { refresh: false }, { refresh: false },
+      ]);
+    });
+
+    it('times out stored Claude with its own evidence and retries the next pull', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([session, stored]);
+      s.snapshotFor.mockImplementation(key => key === b.key ? reading(b, 52) : undefined);
+      s.getOwnerSnapshot.mockResolvedValueOnce(reading(a, 11))
+        .mockImplementationOnce(() => new Promise(() => undefined));
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(12_000);
+      await expect(pending).resolves.toMatchObject({ owners: [
+        reading(a, 11),
+        { owner: b, status: 'service-unavailable', statusReason: 'cli-timeout', windows: reading(b, 52).windows },
+      ] });
+      expect((await s.service.snapshot({})).owners[1]).toEqual(available(b));
+    });
+
+    it('reports exhausted budget without starting a read and retries the next pull', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([stored]).mockImplementationOnce(
+        () => new Promise(resolve => setTimeout(() => resolve([stored]), 24_000)),
+      );
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(24_000);
+      await expect(pending).resolves.toMatchObject({ owners: [
+        { owner: b, status: 'service-unavailable', statusReason: 'usage-budget-exhausted' },
+      ] });
+      expect(s.getOwnerSnapshot).not.toHaveBeenCalled();
+      expect((await s.service.snapshot({})).owners).toEqual([available(b)]);
+    });
+
     it('a plan-limits snapshot gives Codex a 12-second deadline', async () => {
       const s = build();
       slowRead(s);
@@ -711,20 +1044,22 @@ describe('PlanLimitsSnapshotService', () => {
       });
     });
 
-    it('still cuts a non-Codex owner read at 3 seconds', async () => {
+    it('still cuts an ordinary-deadline owner read at 3 seconds', async () => {
       const s = build();
       slowRead(s);
+      // OpenCode reads local state, so it keeps the 3 s deadline. Ollama
+      // Cloud does not: its own endpoints allow 5 s each.
       s.discoverTargets.mockResolvedValue([
         {
           kind: 'read',
           origin: 'selected-provider',
-          target: { providerId: 'ollama-cloud', ownerRef: OLLAMA },
+          target: { providerId: 'opencode', ownerRef: OPENCODE },
         },
       ]);
-      const pending = s.service.snapshot({ providerId: 'ollama-cloud' });
+      const pending = s.service.snapshot({ providerId: 'opencode' });
       await jest.advanceTimersByTimeAsync(3_000);
       await expect(pending).resolves.toMatchObject({
-        owners: [{ owner: OLLAMA, status: 'service-unavailable' }],
+        owners: [{ owner: OPENCODE, status: 'service-unavailable' }],
       });
     });
   });

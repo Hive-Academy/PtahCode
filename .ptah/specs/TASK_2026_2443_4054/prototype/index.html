@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en" data-theme="ptah-glass">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>#1732 Gemini API / Codex API cards — prototype</title>
+<style>
+/* Token values copied from apps/ptah-extension-webview/tailwind.config.js (ptah-glass, ptah-glass-light),
+   libs/frontend/ui/src/lib/tokens/ptah-tokens.css and apps/ptah-extension-webview/src/styles.css:247-252. */
+:root{--ptah-space-1:.25rem;--ptah-space-2:.5rem;--ptah-space-3:.75rem;--ptah-space-4:1rem;--ptah-space-6:1.5rem;
+--ptah-gap-inline:var(--ptah-space-2);--ptah-gap-label:var(--ptah-space-1);--ptah-gap-controls:var(--ptah-space-2);--ptah-gap-field:var(--ptah-space-4);
+--ptah-control-h-xs:1.5rem;--ptah-control-h-sm:2rem;--ptah-control-h-field:3.25rem;--ptah-card-grid-min-wide:27rem;--ptah-card-grid-gap:.75rem;
+--font:Inter,system-ui,-apple-system,sans-serif;--mono:'JetBrains Mono','Fira Code',Menlo,monospace}
+[data-theme=ptah-glass]{color-scheme:dark;--b1:#17191d;--b2:#202329;--b3:#2a2e35;--bc:#f2f2f1;--bcm:#dcdee3;--p:#e4b94a;--pc:#1b1403;
+--su:#3fd08a;--wa:#ff9f45;--er:#ff6b6b;--in:#6aa6ff;--need:#ffb066;--err:#ff9696;--run:#93bdff;--rb:1.5rem;--rbtn:9999px;--rbadge:9999px;
+--border:rgb(255 255 255 / .12);--border-strong:rgb(255 255 255 / .2)}
+[data-theme=ptah-glass-light]{color-scheme:light;--b1:#f7f3fd;--b2:#eee8f8;--b3:#e2daf1;--bc:#1e1936;--bcm:#5b5379;--p:#7c5700;--pc:#fff8e6;
+--su:#167a45;--wa:#f59a3a;--er:#cf3a3a;--in:#2a5fd0;--need:#8f5200;--err:#a31f26;--run:#2449b0;--rb:1.5rem;--rbtn:9999px;--rbadge:9999px;
+--border:color-mix(in srgb,var(--bc) 14%,transparent);--border-strong:color-mix(in srgb,var(--bc) 22%,transparent)}
+*{box-sizing:border-box}
+body{margin:0;font:400 .875rem/1.25rem var(--font);background:var(--b1);color:var(--bc)}
+.toolbar{position:sticky;top:0;z-index:50;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.5rem 1rem;background:var(--b2);border-bottom:1px solid var(--border);font-size:.75rem}
+.toolbar label{display:flex;gap:.25rem;align-items:center}
+.toolbar select,.toolbar button{font:inherit;color:var(--bc);background:var(--b1);border:1px solid var(--border-strong);border-radius:.5rem;padding:.2rem .5rem}
+.page{margin:0 auto;padding:var(--ptah-space-6)}
+.page[data-w="400"]{max-width:400px}.page[data-w="784"]{max-width:784px}.page[data-w="1168"]{max-width:1168px}.page[data-w="1920"]{max-width:1920px}
+h1{font-size:1.25rem;line-height:1.75rem;font-weight:600;margin:0 0 1rem}
+h2{font-size:1rem;line-height:1.5rem;font-weight:600;margin:0}
+.muted{color:var(--bcm)}.xs{font-size:.75rem;line-height:1rem}
+.head{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;justify-content:space-between;margin-bottom:.75rem}
+.badge{display:inline-flex;align-items:center;gap:.25rem;height:1.25rem;padding:0 .5rem;border-radius:var(--rbadge);background:var(--b3);font-size:.6875rem;font-weight:500;white-space:nowrap}
+.badge.outline{background:transparent;border:1px solid var(--border-strong)}
+.grid{display:grid;align-items:start;gap:var(--ptah-card-grid-gap);grid-template-columns:repeat(auto-fill,minmax(min(var(--ptah-card-grid-min-wide),100%),1fr))}
+.card{position:relative;border:1px solid var(--border);background:var(--b2);border-radius:var(--rb);padding:var(--ptah-space-2) var(--ptah-space-3);overflow:hidden}
+.card:hover{border-color:var(--border-strong)}
+.card[data-tone=primary]{border-color:color-mix(in srgb,var(--p) 55%,transparent)}
+.card[data-tone=warning]{border-color:color-mix(in srgb,var(--wa) 55%,transparent)}
+.card[data-tone=error]{border-color:color-mix(in srgb,var(--er) 55%,transparent)}
+.card[data-spine=true]::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px}
+.card[data-spine=true][data-tone=primary]::before{background:var(--p)}.card[data-spine=true][data-tone=warning]::before{background:var(--wa)}.card[data-spine=true][data-tone=error]::before{background:var(--er)}
+.trigger{position:absolute;inset:0;z-index:0;width:100%;background:transparent;border:0;cursor:pointer;border-radius:var(--rb)}
+.trigger:focus-visible,button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--bc);outline-offset:2px}
+.trigger:focus-visible{outline-offset:-2px}
+.face{position:relative;z-index:1;pointer-events:none;display:grid;grid-template-columns:auto minmax(7rem,1fr) minmax(0,auto);column-gap:var(--ptah-gap-inline);align-items:center;min-height:40px}
+.face button,.face a{pointer-events:auto}
+.avatar{grid-row:1/3;width:2rem;height:2rem;display:flex;align-items:center;justify-content:center;border-radius:.25rem;border:1px solid;font-size:.75rem;font-weight:700}
+.t0{border-color:color-mix(in srgb,var(--p) 30%,transparent);background:color-mix(in srgb,var(--p) 10%,transparent)}
+.t1{border-color:color-mix(in srgb,var(--in) 40%,transparent);background:color-mix(in srgb,var(--in) 10%,transparent)}
+.t2{border-color:color-mix(in srgb,var(--su) 35%,transparent);background:color-mix(in srgb,var(--su) 10%,transparent)}
+.name{grid-column:2;grid-row:1;font-weight:600;font-size:.875rem;margin:0}
+.right{grid-column:3;grid-row:1;display:flex;align-items:center;justify-content:flex-end;gap:var(--ptah-gap-inline);font-size:.75rem;min-width:0}
+.prov{grid-column:2/-1;grid-row:2;font-size:.75rem;line-height:1rem;color:var(--bcm)}
+.blk{grid-column:2/-1;grid-row:3;display:flex;align-items:center;gap:var(--ptah-gap-inline);font-size:.75rem;line-height:1rem;font-weight:500;margin-top:.25rem}
+.blk .ico{margin-right:0}
+.hint{grid-column:2/-1;grid-row:4;display:block;font-size:.75rem;line-height:1rem;margin-top:.25rem}
+.status{display:flex;align-items:center;gap:var(--ptah-gap-inline);font-weight:500}
+.dot{width:.5rem;height:.5rem;border-radius:9999px;flex:none;background:var(--bcm)}
+.dot.su{background:var(--su)}.dot.wa{background:var(--wa)}.dot.er{background:var(--er)}.dot.in{background:var(--in);animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{transform:scale(.8);opacity:.45}50%{transform:scale(1);opacity:1}}
+@media (prefers-reduced-motion:reduce){.dot.in{animation:none}}
+.ico{width:.875rem;height:.875rem;flex:none;vertical-align:-2px;margin-right:.25rem}
+.card{container-type:inline-size}
+@container (max-width:26rem){.face .right{grid-column:2/-1;grid-row:3;justify-content:flex-start;flex-wrap:wrap;margin-top:.25rem}.face .blk{grid-row:4}.face .hint{grid-row:5}.face .avatar{grid-row:1/3;align-self:start}}.ico.need{color:var(--need)}.ico.info{color:var(--in)}.ico.err{color:var(--err)}
+.mono{font-family:var(--mono);font-size:.8125rem}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.25rem;height:var(--ptah-control-h-sm);padding:0 var(--ptah-space-3);border-radius:var(--rbtn);border:1px solid var(--border-strong);background:var(--b3);color:var(--bc);font:500 .8125rem/1 var(--font);cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--bcm)}
+.btn.primary{background:var(--p);color:var(--pc);border-color:transparent}
+.btn.warn{background:var(--wa);color:#231000;border-color:transparent}
+[data-theme=ptah-glass-light] .btn.warn{color:#2a1300}
+.btn.ghost{background:transparent;border-color:transparent}.btn.ghost:hover{background:var(--b3)}
+.btn.danger{background:transparent;border-color:transparent;color:var(--err)}
+.btn.xs{height:var(--ptah-control-h-xs);padding:0 var(--ptah-space-2);font-size:.75rem}
+.btn.link{background:none;border:0;height:auto;padding:0;color:var(--in);text-decoration:underline;font-size:.75rem}
+.btn[disabled]{opacity:.48;cursor:not-allowed}
+.btn[aria-busy=true]{opacity:.8}
+.controls{display:flex;flex-wrap:wrap;gap:var(--ptah-gap-inline);align-items:center;margin:.5rem 0}
+.state-sw{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;font-size:.75rem;margin:.75rem 0;padding:.5rem;border:1px dashed var(--border-strong);border-radius:.75rem}
+/* drawer */
+.scrim{position:fixed;inset:0;background:color-mix(in srgb,var(--bc) 28%,transparent);z-index:60;display:none}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(30rem,100%);background:var(--b2);border-left:1px solid var(--border-strong);z-index:61;display:none;flex-direction:column;box-shadow:0 30px 70px -26px rgb(0 0 0 / .5)}
+.open .scrim{display:block}.open .drawer{display:flex}
+.dh{display:flex;gap:.625rem;align-items:center;padding:1rem;border-bottom:1px solid var(--border)}
+.dh h2{font-size:.875rem}
+.tabs{display:flex;gap:.25rem;padding:.5rem 1rem 0;border-bottom:1px solid var(--border)}
+.tab{background:none;border:0;color:var(--bcm);padding:.5rem .75rem;border-radius:9999px 9999px 0 0;font:500 .8125rem var(--font);cursor:pointer}
+.tab[aria-selected=true]{color:var(--bc);box-shadow:inset 0 -2px 0 var(--p)}
+.db{flex:1;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:1rem}
+.df{display:flex;justify-content:flex-end;gap:.5rem;padding:.75rem 1rem;border-top:1px solid var(--border)}
+.panel{border:1px solid var(--border);background:var(--b1);border-radius:.75rem;padding:var(--ptah-space-3);display:flex;flex-direction:column;gap:var(--ptah-gap-controls)}
+.panel>p{margin:0}
+.ttl{font-weight:600;margin:0}
+.alert{display:flex;gap:.5rem;align-items:flex-start;border:1px solid var(--border-strong);border-radius:.75rem;padding:.5rem .75rem;font-size:.75rem;line-height:1rem;background:var(--b1)}
+.alert.info{border-color:color-mix(in srgb,var(--in) 45%,transparent)}
+.alert.warn{border-color:color-mix(in srgb,var(--need) 55%,transparent)}
+.alert.err{border-color:color-mix(in srgb,var(--err) 55%,transparent)}
+.alert p{margin:0}
+.field{position:relative;border:1px solid var(--border-strong);border-radius:.75rem;background:var(--b1);height:var(--ptah-control-h-field);padding:1.1rem 2.25rem .25rem .75rem}
+.field label{position:absolute;left:.75rem;top:.35rem;font-size:.6875rem;color:var(--bcm)}
+.field input{width:100%;border:0;background:transparent;color:var(--bc);font:400 .8125rem var(--mono);outline:none}
+.field:focus-within{outline:2px solid var(--bc);outline-offset:2px}
+.reveal{position:absolute;right:.35rem;top:.35rem}
+.fhint{font-size:.75rem;color:var(--bcm);margin:.25rem 0 0 .75rem}
+dl{display:grid;grid-template-columns:auto 1fr;gap:.375rem .75rem;margin:0;font-size:.75rem}dt{color:var(--bcm)}dd{margin:0}
+.confirm{border:1px solid var(--border-strong);border-radius:.75rem;padding:.75rem;display:flex;flex-direction:column;gap:.5rem}
+.confirm p{margin:0;font-size:.75rem}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.legend{font-size:.75rem;margin-top:1rem}
+</style>
+</head>
+<body>
+<div class="toolbar" role="region" aria-label="Prototype controls">
+  <strong>#1732 prototype</strong>
+  <label>Theme <select id="theme"><option value="ptah-glass">dark (ptah-glass)</option><option value="ptah-glass-light">light (ptah-glass-light)</option></select></label>
+  <label>Width <select id="width"><option>400</option><option>784</option><option selected>1168</option><option>1920</option></select></label>
+  <label>Gemini API state <select id="gstate"></select></label>
+  <label>Codex API state <select id="cstate"></select></label>
+  <label>C7 re-read home <select id="c7home"><option value="chatgpt">chatgpt (confirm A)</option><option value="apiKey">apiKey (confirm F)</option><option value="signedOut">signedOut (confirm H)</option></select></label>
+  <label><input type="checkbox" id="agyUsed" checked /> Antigravity used (main/role)</label>
+  <label><input type="checkbox" id="codexUsed" checked /> OpenAI Codex pinned to a role (Setup)</label>
+  <label><input type="checkbox" id="failSave" /> Simulate save failure</label>
+  <label>Main agent <select id="main"><option value="claude-cli">Claude (Subscription)</option><option value="anthropic">Claude API</option><option value="antigravity-cli">Antigravity</option><option value="gemini-api">Gemini API</option><option value="openai-codex">OpenAI Codex</option><option value="codex-api">Codex API</option></select></label>
+</div>
+
+<main class="page" id="page" data-w="1168">
+  <h1>Providers</h1>
+  <div class="head">
+    <div style="display:flex;gap:.5rem;align-items:center"><h2 id="connections-h">Connections</h2><span class="badge" id="count"></span></div>
+    <div class="field" style="width:13rem;height:2.5rem;padding-top:.9rem"><label for="filter">Filter connections</label><input id="filter" type="search" style="font-family:var(--font)" /></div>
+  </div>
+  <div class="grid" id="grid" aria-labelledby="connections-h"></div>
+  <p class="muted xs" id="empty" hidden role="status"></p>
+  <p class="legend muted">Pairs: by default the API card comes first, then its sign-in card. The active card leads its pair, also when it is the sign-in card, and that pair moves to the top. Click a card to open its drawer.</p>
+  <div id="live" class="sr" role="status" aria-live="polite"></div>
+</main>
+
+<div id="drawerWrap">
+  <div class="scrim" id="scrim"></div>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="dtitle" id="drawer">
+    <div class="dh"><span class="avatar" id="davatar" aria-hidden="true"></span><div><h2 id="dtitle"></h2><p class="xs muted" id="dsub" style="margin:0"></p></div></div>
+    <div class="tabs" role="tablist" aria-label="Connection details sections" id="tabs"></div>
+    <div class="db" id="dbody" role="tabpanel"></div>
+    <div class="df"><button class="btn ghost" id="dclose">Close</button></div>
+  </aside>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+const ICON={info:'<svg class="ico info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>',
+warn:'<svg class="ico need" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></svg>',
+eye:'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>'};
+const HINT={g:'···· 8f21',c:'···· 3c7a'};
+/* §6.1 / §6.2 rows: [id,label,status,dot,tone,spine,credential,lastCheck,action,mainEligible,key] key: none|stored|unreadable|error */
+const G=[
+['G1','Not configured','Needs API key','wa','warning',1,'API key · No key saved','—','Add API key',0,'none'],
+['G2','Key saved, not checked','Not checked','','neutral',0,'API key '+HINT.g+' · pay-as-you-go','Never','Check connection',1,'stored'],
+['G3','Checking','Checking…','in','neutral',0,'API key '+HINT.g+' · pay-as-you-go','Never','',1,'stored'],
+['G4','Ready','Connected','su','neutral',0,'API key '+HINT.g+' · pay-as-you-go','Checked 2 min ago','',1,'stored'],
+['G6','Auth checked on open','Key checked on open','','neutral',0,'API key '+HINT.g+' · pay-as-you-go','Deferred until a session opens','Check connection',1,'stored'],
+['G7','Key rejected','Credential rejected','er','error',0,'API key '+HINT.g+' · rejected','Failed 1 min ago: Google rejected the key','Replace key',0,'stored'],
+['G8','Runtime missing (agy)','Not installed','','neutral',0,'API key '+HINT.g+' · pay-as-you-go','agy not found','Check again',0,'stored'],
+['G9','Method unsupported / timeout','Check failed','er','error',1,'API key '+HINT.g+' · pay-as-you-go','Failed: agy did not offer API-key sign-in','Retry',0,'stored'],
+['G10','Unreadable key store','Could not read the stored key.','!','neutral',0,'API key · Stored key unreadable','unchanged','Retry',0,'unreadable'],
+['G11','Key status read failed','Check unavailable','','neutral',0,'API key · Status unavailable','unchanged','Retry',0,'error'],
+['G13','Disabled (host)','Not available on this host','','neutral',0,'API key · pay-as-you-go','—','',0,'none']];
+/* §6.2 Codex rows add two columns: home (App Server account/read kind: chatgpt | apiKey | signedOut | unknown)
+   and ptahActivated (1 = Ptah's own account/login/start put the saved key in the home: known owner, F4.6). */
+const C=[
+['C1','Not configured, home on ChatGPT','Needs API key','wa','warning',1,'API key · No key saved','—','Add API key',0,'none','chatgpt',0],
+['C2','Key saved, home uses ChatGPT','Key not active','','neutral',0,'API key '+HINT.c+' · not active','Home signed in with ChatGPT','Activate key',0,'stored','chatgpt',0],
+['C3','Activating','Switching home…','in','neutral',0,'API key '+HINT.c,'—','',0,'stored','chatgpt',0],
+['C4','Checking','Checking…','in','neutral',0,'API key '+HINT.c+' · pay-as-you-go','Checked 1 h ago','',1,'stored','apiKey',1],
+['C5','Ready','Connected','su','neutral',0,'API key '+HINT.c+' · pay-as-you-go','Checked just now','',1,'stored','apiKey',1],
+['C7','Activation failed','Activation failed','er','error',1,'API key '+HINT.c+' · saved, not active','Failed: Codex could not switch to this key','Retry',0,'stored','chatgpt',0],
+['C8','Key rejected','Credential rejected','er','error',0,'API key '+HINT.c+' · rejected','Failed: OpenAI rejected the key','Replace key',0,'stored','apiKey',1],
+['C9','Runtime missing (Codex)','Not installed','','neutral',0,'API key '+HINT.c+' · saved','Codex not found','Check again',0,'stored','unknown',0],
+['C10','Home unreadable / timeout, key saved','Check failed','er','error',1,'API key '+HINT.c+' · saved','Could not read the Codex home','Retry',0,'stored','unknown',0],
+['C10n','Home unreadable / timeout, no key','Check failed','er','error',1,'API key · No key saved','Could not read the Codex home','Retry',0,'none','unknown',0],
+['C11','Unreadable key store','Could not read the stored key.','!','neutral',0,'API key · Stored key unreadable','unchanged','Retry',0,'unreadable','chatgpt',0],
+['C12','API key active, not saved in Ptah','API key active, not saved in Ptah','wa','warning',1,'API key · Active in Codex, not saved in Ptah','Home uses an API key','Save key',0,'none','apiKey',0],
+['C14','Disabled (host)','Not available on this host','','neutral',0,'API key · pay-as-you-go','—','',0,'none','chatgpt',0],
+['C15','Home signed out, no key','Needs API key','wa','warning',1,'API key · No key saved','Codex home is signed out','Add API key',0,'none','signedOut',0],
+['C16','Home signed out, key saved','Key not active','','neutral',0,'API key '+HINT.c+' · not active','Codex home is signed out','Activate key',0,'stored','signedOut',0],
+['C17','Using the active API account (after confirm E)','Using active account','su','neutral',0,'API key · Active in Codex, not saved in Ptah','Confirmed just now','',1,'none','apiKey',0],
+['C18','Key saved, home on another API account','Key not active','','neutral',0,'API key '+HINT.c+' · not active','Home uses another API account','Activate key',0,'stored','apiKey',0]];
+const S={g:'G4',c:'C2',main:'claude-cli',agyUsed:true,codexUsed:true,filter:'',drawer:null,tab:'credentials',edit:null,confirm:null,pending:null,reveal:false,msg:null,draft:'',checking:null,failSave:false,c7home:'chatgpt'};
+const row=(set,id)=>set.find(r=>r[0]===id);
+for(const [sel,set,val] of [['#gstate',G,S.g],['#cstate',C,S.c]]){const el=$(sel);set.forEach(r=>{const o=document.createElement('option');o.value=r[0];o.textContent=r[0]+' '+r[1];el.appendChild(o)});el.value=val}
+const cr=()=>row(C,S.c);const home=()=>S.c==='C7'?S.c7home:cr()[11];const own=()=>cr()[12]===1;
+/* Used By: role pins and the main agent are user selections; the Codex CLI lane is a system lane (F6.2). */
+const used={'claude-cli':['Main agent'],'anthropic':[],'antigravity-cli':['Memory curator'],'gemini-api':['Enhancement'],'openai-codex':['Codex CLI lane','Setup'],'codex-api':[]};
+const SYSTEM_LANES=['Codex CLI lane'];
+function usedBy(id){let u=[...(used[id]||[])];if(id==='antigravity-cli'&&!S.agyUsed)u=[];if(id==='openai-codex'&&!S.codexUsed)u=u.filter(x=>x!=='Setup');
+ if(id==='openai-codex'&&home()==='apiKey')u=u.filter(x=>x!=='Codex CLI lane');if(id==='codex-api'&&home()==='apiKey')u.push('Codex CLI lane');
+ if(S.main===id&&!u.includes('Main agent'))u.unshift('Main agent');if(S.main!==id)u=u.filter(x=>x!=='Main agent');return u}
+/* §8.1 (M-3): the hint needs a user selection; a system CLI lane alone never counts. */
+const selected=id=>usedBy(id).some(x=>!SYSTEM_LANES.includes(x));
+function cards(){const g=row(G,S.g),c=cr(),h=home();
+ const oc={chatgpt:['Connected','su','neutral',0,'ChatGPT sign-in · plan · dev@example.com',''],
+  apiKey:['Home uses an API key','','neutral',0,'ChatGPT sign-in · plan','Sign in with ChatGPT'],
+  signedOut:['Sign-in required','wa','warning',1,'ChatGPT sign-in · signed out','Sign in with ChatGPT'],
+  unknown:['Check failed','er','error',1,'ChatGPT sign-in · Could not read the Codex home','Retry']}[h];
+ /* §6.3 O6 (M-6): a missing Codex App Server is Not installed; O4 Could not read is C10 only. */
+ const ocState=S.c==='C9'?['Not installed','','neutral',0,'ChatGPT sign-in · Codex not found','Check again']:oc;
+ const list=[
+ {id:'anthropic',name:'Claude API',av:'CA',t:'t0',badge:'API key',status:'Connected',dot:'su',tone:'neutral',spine:0,prov:'API key ···· 91be · pay-as-you-go',action:''},
+ {id:'claude-cli',name:'Claude (Subscription)',av:'CS',t:'t2',badge:'CLI',status:'Connected',dot:'su',tone:'neutral',spine:0,prov:'CLI subscription · Claude CLI login',action:''},
+ {id:'gemini-api',name:'Gemini API',av:'GA',t:'t1',badge:'API key',status:g[2],dot:g[3],tone:g[4],spine:g[5],prov:g[6],action:g[8],eligible:g[9],row:g},
+ {id:'antigravity-cli',name:'Antigravity',av:'AN',t:'t0',badge:'CLI',status:'Connected',dot:'su',tone:'neutral',spine:0,prov:'CLI sign-in · Antigravity CLI',action:'',hint:g[10]==='stored'&&selected('antigravity-cli')?{k:'Gemini',t:'gemini-api',p:'Antigravity still uses your CLI sign-in.'}:null},
+ {id:'codex-api',name:'Codex API',av:'CA',t:'t2',badge:'API key',status:c[2],dot:c[3],tone:c[4],spine:c[5],prov:c[6],action:c[8],eligible:c[9],row:c},
+ {id:'openai-codex',name:'OpenAI Codex',av:'OC',t:'t1',badge:'ChatGPT',status:ocState[0],dot:ocState[1],tone:ocState[2],spine:ocState[3],prov:ocState[4],action:ocState[5],eligible:h==='chatgpt',
+  hint:h==='chatgpt'&&c[10]==='stored'&&selected('openai-codex')?{k:'Codex',t:'codex-api',p:'OpenAI Codex still uses your ChatGPT sign-in.'}:null}];
+ if(S.checking){const x=list.find(z=>z.id===S.checking);if(x){x.status='Checking…';x.dot='in';x.tone='neutral';x.spine=0;x.action=''}}
+ return list}
+const PAIRS=[['anthropic','claude-cli'],['gemini-api','antigravity-cli'],['codex-api','openai-codex']];
+/* §4.1: API card first by default; the active card leads its pair (also when it is the sign-in card). */
+function ordered(list){const by=Object.fromEntries(list.map(c=>[c.id,c]));let pairs=PAIRS.map(p=>[...p]);
+ const i=pairs.findIndex(p=>p.includes(S.main));if(i>=0){const p=pairs.splice(i,1)[0];if(p[1]===S.main)p.reverse();pairs.unshift(p)}return pairs.flat().map(id=>by[id])}
+function render(){const list=ordered(cards()).map(c=>{const blocked=S.main===c.id&&(c.eligible===0||c.eligible===false);
+  const active=S.main===c.id&&!blocked&&(c.status==='Connected'||c.status==='Using active account');
+  if(active){c.status='Active for main agent';c.tone='primary';c.spine=1}
+  if(blocked){c.tone='warning';c.spine=1}c.blocked=blocked;return c})
+ .filter(c=>!S.filter||(c.name+' '+c.id).toLowerCase().includes(S.filter.toLowerCase()));
+ $('#count').textContent=list.filter(c=>!c.status.startsWith('Needs')&&c.status!=='Not available on this host').length+' configured';
+ $('#grid').innerHTML=list.map(cardHtml).join('');$('#empty').hidden=!!list.length;$('#empty').textContent=list.length?'':'No connections match “'+S.filter+'”.';
+ document.querySelectorAll('[data-open]').forEach(b=>b.onclick=e=>{e.stopPropagation();openDrawer(b.dataset.open,b.dataset.tab||'overview',b,b.dataset.confirm)});
+ document.querySelectorAll('[data-check]').forEach(b=>b.onclick=e=>{e.stopPropagation();cardCheck(b.dataset.check)});
+ if(S.drawer)renderDrawer()}
+/* §12 (m-2, S-5): Check connection / Check again / Retry run in place; C7 Retry is an activation, so it opens the confirm for the re-read home (A chatgpt, F apiKey, H signedOut; never A unless the read is chatgpt). */
+const C7_CONFIRM={chatgpt:'A',apiKey:'F',signedOut:'H'};
+const IN_PLACE=['Check connection','Check again','Retry'];
+const inPlace=c=>IN_PLACE.includes(c.action)&&!(c.id==='codex-api'&&S.c==='C7');
+function cardHtml(c){const u=usedBy(c.id);const unread=c.status.startsWith('Could not read');
+ const st=c.blocked?'':'<span class="status">'+(unread?ICON.warn:'<span class="dot '+(c.dot||'')+'" aria-hidden="true"></span>')+'<span>'+c.status+'</span></span>';
+ const blk=c.blocked?'<div class="blk">'+ICON.warn+'<span>Main agent · Needs attention · '+c.status+'</span></div>':'';
+ const prov=c.prov+' · Used by '+u.length+(u.length?' · Used for: '+u.join(', '):'');
+ const lbl=' aria-label="'+c.action+' for '+c.name+'">'+c.action+'</button>';
+ const action=!c.action?'':inPlace(c)?'<button class="btn ghost xs" data-check="'+c.id+'"'+lbl:'<button class="btn ghost xs" data-open="'+c.id+'" data-tab="credentials"'+(c.id==='codex-api'&&S.c==='C7'?' data-confirm="'+C7_CONFIRM[home()]+'"':'')+lbl;
+ const hint=c.hint?'<div class="hint">'+ICON.info+'<span>A '+c.hint.k+' API key is saved. '+c.hint.p+'</span> <button class="btn link" data-open="'+c.hint.t+'" data-tab="credentials" aria-label="Open '+c.hint.k+' API connection">Open '+c.hint.k+' API</button></div>':'';
+ return '<div class="card" data-tone="'+c.tone+'" data-spine="'+(c.spine?'true':'false')+'" data-connection-id="'+c.id+'"><button class="trigger" data-open="'+c.id+'" aria-label="'+c.name+': '+(c.blocked?'main agent needs attention, ':'')+c.status+'. Open connection details."></button>'+
+ '<div class="face"><span class="avatar '+c.t+'" aria-hidden="true">'+c.av+'</span><p class="name">'+c.name+'</p><div class="right">'+st+action+'<span class="badge outline">'+c.badge+'</span></div><div class="prov">'+prov+'</div>'+blk+hint+'</div></div>'}
+const CHECK_RESULT={G2:'G4',G6:'G6',G8:'G8',G9:'G4',G10:'G2',G11:'G2',C9:'C9',C10:'C2',C10n:'C1',C11:'C2'};
+function cardCheck(id){const name=cards().find(x=>x.id===id).name;S.checking=id;render();say('Checking '+name+'…');
+ setTimeout(()=>{S.checking=null;if(id==='gemini-api')setG(CHECK_RESULT[S.g]||S.g);else setC(CHECK_RESULT[S.c]||S.c);render();
+  const now=cards().find(x=>x.id===id);say(name+': '+now.status+'.');const t=document.querySelector('[data-connection-id="'+id+'"] .trigger');t&&t.focus()},900)}
+/* ---------- drawer ---------- */
+let opener=null;
+function openDrawer(id,tab,from,confirm){opener=from;S.drawer=id;S.tab=tab;S.edit=null;S.confirm=confirm||null;S.pending=confirm?'activate':null;S.reveal=false;S.msg=null;S.draft='';$('#drawerWrap').classList.add('open');renderDrawer();setTimeout(()=>{const f=confirm?$('.confirm .btn'):$('#tabs [aria-selected=true]');f&&f.focus()},0)}
+function closeDrawer(){$('#drawerWrap').classList.remove('open');S.drawer=null;opener&&document.contains(opener)?opener.focus():document.querySelector('[data-connection-id] .trigger').focus()}
+$('#dclose').onclick=closeDrawer;$('#scrim').onclick=closeDrawer;document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.drawer)closeDrawer()});
+const SUB={'gemini-api':()=>{const k=row(G,S.g)[10];return k==='stored'?'API key · Stored locally':k==='unreadable'?'API key · Stored key unreadable':'API key · No key stored'},
+'codex-api':()=>{const r=cr();return (r[0]==='C12'||r[0]==='C17')?'API key · Active in Codex, not saved in Ptah':r[10]==='unreadable'?'API key · Stored key unreadable':r[10]==='none'?'API key · No key stored':(home()==='apiKey'&&r[12])?'API key · Stored locally':'API key · Not active'},
+'antigravity-cli':()=>'CLI sign-in · Antigravity CLI',
+'openai-codex':()=>({chatgpt:'ChatGPT sign-in · dev@example.com',apiKey:'ChatGPT sign-in · home uses an API key',signedOut:'ChatGPT sign-in · signed out',unknown:'ChatGPT sign-in · account unknown'})[home()],
+'anthropic':()=>'API key · Stored locally','claude-cli':()=>'CLI subscription · Claude CLI login'};
+function renderDrawer(){const c=cards().find(x=>x.id===S.drawer);$('#dtitle').textContent=c.name;$('#dsub').textContent=SUB[c.id]();$('#davatar').className='avatar '+c.t;$('#davatar').textContent=c.av;
+ const tabs=[['overview','Overview & Used By'],['credentials','Credentials'],['models','Models & Tiers']];
+ $('#tabs').innerHTML=tabs.map(([id,l])=>'<button class="tab" role="tab" aria-selected="'+(S.tab===id)+'" data-tab="'+id+'">'+l+'</button>').join('');
+ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{S.tab=t.dataset.tab;renderDrawer()});
+ $('#dbody').innerHTML=S.tab==='overview'?overview(c):S.tab==='models'?models(c):creds(c);wire()}
+function overview(c){const u=usedBy(c.id);const r=c.row;
+ return hintAlert(c)+'<dl><dt>Status</dt><dd>'+c.status+'</dd><dt>Authentication mode</dt><dd>'+({'gemini-api':'Gemini API key','codex-api':'OpenAI API key','antigravity-cli':'CLI sign-in','openai-codex':'ChatGPT sign-in'}[c.id]||c.badge)+'</dd><dt>Credential</dt><dd>'+c.prov+'</dd><dt>Last check</dt><dd>'+(r?r[7]:'Checked 5 min ago')+'</dd><dt>Billing</dt><dd>'+billing(c.id)+'</dd><dt>Used by</dt><dd>'+(u.length?u.map(x=>'<button class="btn link">'+x+'</button>').join(', '):'No roles or agents use this connection.')+'</dd></dl>'+
+ (c.id==='codex-api'?'<p class="xs muted">Codex home total, all keys. Not split by key.</p>':'')}
+function models(c){const fam=c.id.includes('codex')?'OpenAI Codex':'Antigravity';return '<p class="xs">'+(c.id.endsWith('-api')?'Same models as '+fam+'. Usage and limits are tracked separately.':'Models come from the '+c.name+' catalogue.')+'</p>'}
+function billing(id){return {'gemini-api':'Billing: API key · pay-as-you-go. Google bills this key\'s usage.','codex-api':'Billing: API key · pay-as-you-go. OpenAI bills this key\'s usage.','antigravity-cli':'Billed to your Antigravity plan','openai-codex':'Billed to your ChatGPT plan'}[id]||'—'}
+function hintAlert(c){if(c.id==='antigravity-cli'||c.id==='openai-codex'){if(c.hint)return '<div class="alert info" role="note">'+ICON.info+'<div><p><strong>'+c.hint.k+' API key saved.</strong> '+c.name+' uses your '+(c.id==='antigravity-cli'?'CLI':'ChatGPT')+' sign-in and never bills the key. To bill the key, choose '+c.hint.k+' API'+(c.hint.k==='Codex'?' and activate the key.':' for the main agent or a role.')+'</p><button class="btn link" data-open-drawer="'+c.hint.t+'">Open '+c.hint.k+' API</button></div></div>';
+ if(c.id==='openai-codex'){const t={apiKey:'This Codex home uses an API key. Sign in with ChatGPT to use your plan.',signedOut:'This Codex home is signed out. Sign in with ChatGPT to use your plan.',unknown:S.c==='C9'?'Codex is not installed. Install Codex, then check again.':'Ptah could not read which account this Codex home uses. Retry before you sign in.'}[home()];
+  if(t)return '<div class="alert warn" role="note">'+ICON.warn+'<p>'+t+'</p></div>'}}return ''}
+function creds(c){if(c.id==='antigravity-cli')return hintAlert(c)+'<div class="panel"><p class="ttl">CLI sign-in session</p><p class="xs"><span class="dot su" style="display:inline-block"></span> Antigravity is signed in on this machine.</p><p class="xs muted">Sign-in is managed by the Antigravity CLI. It runs as a chat and agent runtime only.</p><div><button class="btn">Check again</button></div></div>'+(c.hint?'':pointer('Gemini','gemini-api'));
+ if(c.id==='openai-codex')return codexSignIn(c);if(c.id==='gemini-api')return keyBlock('g');if(c.id==='codex-api')return keyBlock('c');return '<p class="xs">Unchanged.</p>'}
+function pointer(k,t){return '<div class="panel"><p class="xs">'+k+' API key: moved to the '+k+' API connection. <button class="btn link" data-open-drawer="'+t+'">Open '+k+' API</button></p></div>'}
+const affected=id=>'Affected now: '+(usedBy(id).join(', ')||'nothing')+'.';
+/* §9.1 B: names who pays after the switch; variant by home and by whether Ptah holds a key. */
+function confirmB(){const h=home(),r=cr();
+ const lead=h==='unknown'?'Ptah could not read which account this Codex home uses. Signing in with ChatGPT replaces whatever account it uses now.'
+  :'Codex keeps one account per home. Signing in with ChatGPT signs the home out of '+(r[12]?'the API account of your saved key '+HINT.c:'an API account that Ptah '+(r[10]==='stored'?'did not activate':'did not save'))+'.';
+ const keep=h==='unknown'?'':r[10]==='stored'?' Your saved Codex API key stays in Ptah, not active; you can activate it again later.':' Ptah has no saved key for that account, so there is no key to keep. To use an API key later, save one in Codex API.';
+ return confirmBox('B',h==='unknown'?'Sign this Codex home in with ChatGPT?':'Switch this Codex home to ChatGPT?',lead+' From then on your ChatGPT plan pays for Codex.'+keep+' Codex API stops working. '+affected('codex-api'),'Continue to ChatGPT sign-in','primary')}
+function codexSignIn(c){const h=home();let body=hintAlert(c);
+ if(S.confirm==='B')body+=confirmB();
+ const st={chatgpt:'<span class="dot su" style="display:inline-block"></span> Signed in with ChatGPT · dev@example.com',apiKey:'<span class="dot" style="display:inline-block"></span> Not signed in with ChatGPT. The home uses an API key.',signedOut:'<span class="dot wa" style="display:inline-block"></span> Signed out. Sign-in required.',unknown:S.c==='C9'?'<span class="dot" style="display:inline-block"></span> Codex not found. Not installed.':ICON.warn+' Could not read the Codex home.'}[h];
+ body+='<div class="panel"><p class="ttl" id="signin-status" tabindex="-1">'+st+'</p><p class="xs muted">Ptah reads the ChatGPT sign-in through the Codex App Server.</p><div class="controls">'+(h==='unknown'?'<button class="btn" data-act="homeRetry">'+(S.c==='C9'?'Check again':'Retry')+'</button>':'')+(S.confirm==='B'||S.c==='C9'?'':'<button class="btn '+(h==='apiKey'||h==='signedOut'?'primary':'')+'" data-act="signin">Sign in with ChatGPT</button>')+'</div></div>';
+ if(!c.hint)body+=pointer('Codex','codex-api');body+='<div class="panel"><p class="ttl">Agent behavior</p><p class="xs muted">Sandbox and approval settings for Codex agents (unchanged; the only editor of these settings).</p></div>';return body}
+const canActivate=(h,mine)=>h==='chatgpt'||h==='signedOut'||(h==='apiKey'&&!mine);
+function homeNote(h,mine){return {chatgpt:'This Codex home is signed in with ChatGPT. Activate the key to use Codex API.',signedOut:'This Codex home is signed out. Activate the key to use Codex API.',unknown:'Ptah could not read the Codex home. Check again before you activate the key.',apiKey:mine?'':'This Codex home uses another API account. Activate the key to use Codex API.'}[h]}
+function saveWarn(h){const t={chatgpt:'Saving a key switches this Codex home to the API key. Codex stops using your ChatGPT plan, and OpenAI bills every request to the key\'s API account.',
+ apiKey:'Saving a key replaces the API account this Codex home uses now. OpenAI bills every request to the new key\'s API account.',
+ signedOut:'Saving a key signs this Codex home in with it. OpenAI bills every request to the key\'s API account.',
+ unknown:'Ptah could not read the Codex home, so the key is saved without activating it. Check again, then activate it.'}[h];
+ return '<p class="xs">'+ICON.warn+' '+t+(h==='unknown'?'':' You confirm before anything changes.')+'</p>'}
+function confirmCopy(id){const r=cr(),h=home();
+ const cur=r[12]?'the API account of your saved key '+HINT.c:'an API account that Ptah '+(r[10]==='stored'?'did not activate':'did not save')+'. Ptah cannot see which key it is';
+ return {A:['Switch this Codex home to the API key?','Codex keeps one account per home. This signs the home out of ChatGPT. OpenAI Codex stops working until you sign in with ChatGPT again, and OpenAI bills every Codex request from Ptah to this key\'s API account. '+affected('openai-codex'),'Activate key','warn'],
+ F:['Replace the API account in this Codex home?','Codex keeps one account per home. It is signed in now with '+cur+'. This key replaces it, and OpenAI bills every Codex request from Ptah to this key\'s API account. '+affected('codex-api'),'Use this key','warn'],
+ H:['Sign this Codex home in with the API key?','The Codex home is signed out. Ptah signs it in with this key, and OpenAI bills every Codex request from Ptah to this key\'s API account. OpenAI Codex stays signed out until you sign in with ChatGPT.','Activate key','warn'],
+ C:['Remove the active Codex API key?','Ptah deletes the key and signs this Codex home out of it. Codex API stops. To use your plan, sign in with ChatGPT on OpenAI Codex.','Remove key','danger'],
+ D:['Remove the saved Codex API key?','The key is not active. '+(h==='signedOut'?'The Codex home stays signed out.':'Your ChatGPT sign-in stays as it is.'),'Remove key','danger'],
+ I:['Remove the saved Codex API key?','Ptah cannot confirm that this Codex home uses this key. Ptah deletes the key from Ptah only and does not sign the home out. '+(h==='unknown'?'Check again after removal to see which account the home uses.':'The home keeps the API account it uses now.'),'Remove key','danger'],
+ E:['Use the API account already active in Codex?','Codex is signed in with an API key that Ptah did not save. Ptah cannot see which key it is and does not copy or save it. OpenAI bills Codex API runs to that account.','Use active account','warn'],
+ G:['Remove the Gemini API key?','Gemini API stops working. Antigravity keeps using your CLI sign-in.','Remove key','danger']}[id]}
+function keyBlock(k){const isC=k==='c';const r=isC?cr():row(G,S.g);const name=isC?'Codex API':'Gemini API';const key=r[10];const h=isC?home():null;const mine=isC&&r[12]===1;
+ let out='';if(S.msg)out+='<div class="alert '+S.msg[0]+'" role="'+(S.msg[0]==='err'?'alert':'status')+'" tabindex="-1" id="msg">'+(S.msg[0]==='err'?ICON.warn:ICON.info)+'<p>'+S.msg[1]+'</p></div>';
+ out+='<section class="panel" aria-labelledby="kh"><p class="ttl" id="kh">'+name+' key</p>';
+ if(r[0]==='C3')out+='<p class="xs" role="status">Switching this Codex home to the API key…</p>';
+ else if(key==='error')out+='<p class="xs" role="alert">Could not read the stored '+name+' key.</p><div><button class="btn xs" data-act="retry">Retry</button></div>';
+ else if(key==='unreadable')out+='<p class="xs" role="alert">'+ICON.warn+' Could not read the stored key.</p><div class="controls"><button class="btn xs" data-act="retry">Retry</button></div>';
+ else if(r[0]==='C12')out+='<p class="xs">'+ICON.warn+' Codex is signed in with an API key that is not saved in Ptah. Ptah cannot see which key it is.</p>';
+ else if(r[0]==='C17')out+='<p class="xs"><span class="dot su" style="display:inline-block"></span> Codex API uses the API account already active in Codex.</p><p class="xs">Active in Codex, not saved in Ptah. Ptah has no copy of that key and cannot see which key it is. OpenAI bills Codex API runs to that account.</p>';
+ else if(key==='none')out+='<p class="xs"><span class="dot" style="display:inline-block"></span> No API key saved. '+name+' needs a key to run.</p>';
+ else out+='<p class="xs"><span class="dot su" style="display:inline-block"></span> API key saved <span class="mono">'+HINT[k]+'</span>'+(isC?' · '+(h==='apiKey'&&mine?'Active':h==='unknown'?'Status unknown':'Not active'):'')+'</p><p class="xs">'+billing(isC?'codex-api':'gemini-api')+'</p>'+(isC&&homeNote(h,mine)?'<p class="xs muted">'+homeNote(h,mine)+'</p>':'');
+ const editing=S.edit||(key==='none'&&r[0]!=='C17'&&r[0]!=='C3');
+ if(S.confirm)out+=confirmBox(S.confirm,...confirmCopy(S.confirm));
+ else if(editing){out+=(isC?saveWarn(h):'')+
+  '<div><div class="field"><label for="kin">'+(isC?'OpenAI API key':'Gemini API key')+'</label><input id="kin" type="'+(S.reveal?'text':'password')+'" autocomplete="off" spellcheck="false" placeholder="'+(isC?'sk-...':'Paste the API key')+'" /><span class="reveal"><button class="btn ghost xs" data-act="reveal" aria-pressed="'+S.reveal+'" aria-label="'+(S.reveal?'Hide API key':'Show API key')+'">'+ICON.eye+'</button></span></div><p class="fhint">Stored encrypted on this device.</p></div>'+
+  '<div class="controls"><button class="btn primary" data-act="save" disabled>Save key</button>'+(isC&&h==='chatgpt'?'<button class="btn ghost" data-act="saveOnly" disabled>Save without activating</button>':'')+(S.edit?'<button class="btn ghost" data-act="cancel">Cancel</button>':'')+'</div>'}
+ else if(r[0]==='C17')out+='<div class="controls"><button class="btn" data-act="newKey">Save a key in Ptah</button><button class="btn ghost" data-act="stopActive">Stop using the active account</button></div>';
+ else if(r[0]!=='C3'&&(key==='stored'||key==='unreadable'))out+='<div class="controls">'+(isC&&key==='stored'&&canActivate(h,mine)?'<button class="btn primary" data-act="activate">Activate key</button>':'')+(isC&&h==='unknown'?'<button class="btn" data-act="homeRetry">Check again</button>':'')+'<button class="btn" data-act="replace">Replace key</button><button class="btn danger" data-act="remove">Remove key</button></div>';
+ if(r[0]==='C12'&&!S.confirm&&!S.edit)out+='<div class="controls"><button class="btn ghost" data-act="useActive">Use the active API account</button></div>';
+ out+='</section>';if(isC)out+='<div class="panel"><p class="xs">Agent behavior and sandbox: edited on OpenAI Codex. <button class="btn link" data-open-drawer="openai-codex">Open OpenAI Codex</button></p></div>';
+ else out+='<div class="panel"><p class="xs muted">Antigravity keeps using your CLI sign-in. <button class="btn link" data-open-drawer="antigravity-cli">Open Antigravity</button></p></div>';return out}
+function confirmBox(id,t,b,ok,tone){return '<div class="confirm" role="group" aria-label="'+t+'"><p><strong>'+t+'</strong></p><p>'+b+'</p><div class="controls"><button class="btn '+tone+'" data-act="ok'+id+'">'+ok+'</button><button class="btn ghost" data-act="cancelConfirm">Cancel</button></div></div>'}
+function say(t){$('#live').textContent=t}
+function setC(id){S.c=id;$('#cstate').value=id}function setG(id){S.g=id;$('#gstate').value=id}
+function wire(){document.querySelectorAll('[data-open-drawer]').forEach(b=>b.onclick=()=>openDrawer(b.dataset.openDrawer,'credentials',opener));
+ const inp=$('#kin');if(inp){inp.value=S.draft;const sync=()=>document.querySelectorAll('[data-act=save],[data-act=saveOnly]').forEach(b=>b.disabled=!inp.value.trim());sync();
+  inp.oninput=()=>{S.draft=inp.value;sync()};inp.onkeydown=e=>{if(e.key==='Enter'&&inp.value.trim())act('save')}}
+ document.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>act(b.dataset.act));const m=$('#msg');if(m)m.focus()}
+/* §10.1 (m-1): save failure text; no key material, no store error detail, the entry stays in the field. */
+const SAVE_FAIL={c:'Could not save the Codex API key. Nothing was stored and the Codex home was not changed. Your entry is still in the field; try again.',g:'Could not save the Gemini API key. Nothing was stored. Your entry is still in the field; try again.'};
+function act(a){const isC=S.drawer==='codex-api';
+ const focus=sel=>setTimeout(()=>{const e=document.querySelector(sel);e&&e.focus()},0);
+ const ask=(id,pending)=>{S.confirm=id;S.pending=pending;renderDrawer();focus('.confirm .btn')};
+ const fail=()=>{S.confirm=null;S.pending=null;S.edit=S.edit||'new';S.msg=['err',SAVE_FAIL[isC?'c':'g']];renderDrawer();focus('#kin')};
+ const done=(id,t)=>{S.confirm=null;S.pending=null;S.edit=null;S.draft='';setC(id);S.msg=['info',t];render();focus('#kin')};
+ switch(a){
+ case 'reveal':S.reveal=!S.reveal;renderDrawer();focus('[data-act=reveal]');return;
+ case 'replace':S.edit='replace';S.msg=null;renderDrawer();focus('#kin');return;
+ case 'newKey':S.edit='new';S.msg=null;renderDrawer();focus('#kin');return;
+ case 'cancel':S.edit=null;S.reveal=false;S.draft='';renderDrawer();focus('[data-act=replace],[data-act=newKey]');return;
+ case 'remove':{const h=home();ask(!isC?'G':h==='apiKey'&&own()?'C':h==='apiKey'||h==='unknown'?'I':'D','remove');return}
+ case 'cancelConfirm':{const was=S.confirm,p=S.pending;S.confirm=null;S.pending=null;renderDrawer();focus(was==='B'?'[data-act=signin]':p==='save'?'#kin':p==='activate'?'[data-act=activate]':was==='E'?'[data-act=useActive]':'[data-act=remove]');return}
+ case 'activate':ask({chatgpt:'A',signedOut:'H',apiKey:'F'}[home()],'activate');return;
+ case 'useActive':ask('E','useActive');return;
+ case 'homeRetry':setC(CHECK_RESULT[S.c]||S.c);say('Codex home read again.');if(S.drawer==='openai-codex'){S.msg=null;render();focus('#signin-status');return}S.msg=['info','Codex home read again.'];break;
+ case 'retry':S.msg=null;if(isC)setC('C2');else setG('G2');say('Key status read again.');break;
+ case 'save':{if(!S.draft.trim())return;
+  if(isC&&home()!=='unknown'){S.edit=S.edit||'new';ask({chatgpt:'A',apiKey:'F',signedOut:'H'}[home()],'save');return}
+  if(S.failSave)return fail();
+  if(isC){setC(S.c==='C10n'?'C10':S.c);S.msg=['info','Key saved. Ptah could not read the Codex home, so the key is not active. Check again, then activate it.']}
+  else{setG('G2');S.msg=['info','Gemini API key saved. Check the connection to verify it.']}S.edit=null;S.draft='';S.reveal=false;break}
+ case 'saveOnly':if(S.failSave)return fail();setC('C2');S.edit=null;S.draft='';S.msg=['info','Key saved. It is not active; this Codex home still uses ChatGPT.'];break;
+ case 'okA':case 'okF':case 'okH':{if(S.pending==='save'&&S.failSave)return fail();
+  S.confirm=null;S.pending=null;S.edit=null;S.draft='';S.reveal=false;setC('C3');render();say('Switching this Codex home to the API key…');
+  setTimeout(()=>{setC('C5');S.msg=['info',a==='okA'?'Codex now uses the API key. OpenAI Codex is signed out.':a==='okF'?'Codex now uses this API key. The previous API account is no longer used.':'Codex now uses the API key. OpenAI Codex stays signed out.'];render()},1200);return}
+ case 'okC':done('C15','Key removed and this Codex home signed out of it. OpenAI Codex needs a ChatGPT sign-in.');return;
+ case 'okD':{const so=home()==='signedOut';done(so?'C15':'C1',so?'Key removed. The Codex home stays signed out.':'Key removed. Your ChatGPT sign-in is unchanged.');return}
+ case 'okI':done(home()==='apiKey'?'C12':'C10n','Key removed. Ptah could not confirm that Codex uses this key, so Codex was not signed out.');return;
+ case 'okG':S.confirm=null;S.pending=null;setG('G1');S.msg=['info','Gemini API key removed. Antigravity still uses your CLI sign-in.'];render();focus('#kin');return;
+ case 'okE':S.confirm=null;S.pending=null;setC('C17');S.msg=['info','Codex API now uses the API account already active in Codex. Ptah did not save a key.'];break;
+ case 'stopActive':setC('C12');S.msg=['info','Codex API no longer uses the active API account. Codex was not signed out.'];break;
+ case 'signin':{const h=home();if(h==='apiKey'||h==='unknown'){ask('B','signin');return}say('ChatGPT sign-in opens (existing browser / device flow).');return}
+ case 'okB':S.confirm=null;S.pending=null;setC(cr()[10]==='stored'?'C2':'C1');say('ChatGPT sign-in completed (simulated).');render();focus('#signin-status');return}
+ render()}
+$('#theme').onchange=e=>{document.documentElement.dataset.theme=e.target.value};
+$('#width').onchange=e=>{$('#page').dataset.w=e.target.value};
+$('#gstate').onchange=e=>{S.g=e.target.value;S.msg=null;render()};$('#cstate').onchange=e=>{S.c=e.target.value;S.msg=null;render()};$('#c7home').onchange=e=>{S.c7home=e.target.value;S.msg=null;render()};
+$('#agyUsed').onchange=e=>{S.agyUsed=e.target.checked;render()};$('#codexUsed').onchange=e=>{S.codexUsed=e.target.checked;render()};
+$('#failSave').onchange=e=>{S.failSave=e.target.checked};
+$('#main').onchange=e=>{S.main=e.target.value;render()};$('#filter').oninput=e=>{S.filter=e.target.value;render()};
+/* URL params for screenshots: ?theme=light&w=784&drawer=codex-api&tab=credentials&g=G4&c=C12&main=openai-codex
+   &confirm=A|B|C|D|E|F|G|H|I&pending=save|activate|remove|signin&edit=replace&codexRole=0&fail=1&draft=sk-demo */
+const q=new URLSearchParams(location.search);if(q.get('theme')==='light'){document.documentElement.dataset.theme='ptah-glass-light';$('#theme').value='ptah-glass-light'}
+if(q.get('w')){$('#page').dataset.w=q.get('w');$('#width').value=q.get('w')}if(q.get('g'))setG(q.get('g'));if(q.get('c'))setC(q.get('c'));if(q.get('main')){S.main=q.get('main');$('#main').value=S.main}
+if(q.get('codexRole')==='0'){S.codexUsed=false;$('#codexUsed').checked=false}if(q.get('fail')==='1'){S.failSave=true;$('#failSave').checked=true}
+render();if(q.get('drawer')){openDrawer(q.get('drawer'),q.get('tab')||'credentials',null);if(q.get('draft'))S.draft=q.get('draft');if(q.get('edit'))S.edit=q.get('edit');
+ if(q.get('confirm')){S.confirm=q.get('confirm');S.pending=q.get('pending')||{B:'signin',E:'useActive',C:'remove',D:'remove',G:'remove',I:'remove'}[S.confirm]||'activate'}renderDrawer()}
+</script>
+</body>
+</html>

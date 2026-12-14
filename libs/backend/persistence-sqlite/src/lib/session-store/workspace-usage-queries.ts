@@ -3,7 +3,7 @@ import { SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_I
 import {
   ANALYTICS_VALUATION_LIMIT, analyticsAuthoritySql, analyticsCostSql, analyticsInputSql, analyticsModelSql,
   billableAnalyticsUsageSql, canonicalProviderSql, joinOverridesSql, overridesSql, replayExclusionArg, replayExclusionSql,
-  safeInteger, sqlLiteral, text, workspaceKeyInput,
+  safeInteger, sqlLiteral, text, turnAccountRefSql, workspaceKeyInput,
   type AnalyticsUsageOverride, type UsageReadFilter, type UsageStore,
 } from './usage-analytics-sql';
 
@@ -18,6 +18,7 @@ const valuationRowSchema = z.object({
   timestampMs: safeInteger,
   providerId: z.string(),
   modelId: z.string(),
+  accountRef: z.string(),
   nativeSessionId: z.string().nullable(),
   inputTokens: safeInteger.nullable(),
   outputTokens: safeInteger.nullable(),
@@ -88,7 +89,7 @@ async function readAnalyticsValuationRows(
   const unattributedCodex = `(${provider} = 'openai-codex' AND t.model_id = '${UNATTRIBUTED_MODEL_ID}')`;
   const rows: unknown[] = db.prepare(`
     SELECT t.rowid AS rowId, t.revision, t.occurred_at_ms AS timestampMs,
-      ${provider} AS providerId, t.model_id AS modelId,
+      ${provider} AS providerId, t.model_id AS modelId, ${turnAccountRefSql('t')} AS accountRef,
       COALESCE(t.native_thread_id, CASE WHEN t.producer = 'codex-checkpoint' THEN t.run_id ELSE t.session_id END) AS nativeSessionId,
       ${analyticsInputSql} AS inputTokens, t.output_tokens AS outputTokens,
       t.cache_read_tokens AS cacheReadTokens, t.cache_write_tokens AS cacheWriteTokens, ${needsPrice} AS needsPrice
@@ -109,12 +110,31 @@ export async function getWorkspaceUsageGroups(
   overrides: readonly AnalyticsUsageOverride[] = [],
   filter: UsageReadFilter = {},
 ): Promise<SessionUsageGroup[]> {
+  // Validate before the connection opens, as before; the body parses again on its own.
+  replayExclusionArg(filter);
+  workspaceKeyInput.parse(workspaceKey);
+  if (safeInteger.parse(untilMs) <= safeInteger.parse(fromMs)) throw new Error('Usage range must be increasing');
+  const db = await store.ready();
+  return readWorkspaceUsageGroups(db, workspaceKey, fromMs, untilMs, overrides, filter);
+}
+
+/**
+ * Synchronous body of `getWorkspaceUsageGroups`, for a caller that already
+ * holds the connection (a read transaction that must not await).
+ */
+export function readWorkspaceUsageGroups(
+  db: Awaited<ReturnType<UsageStore['ready']>>,
+  workspaceKey: string,
+  fromMs: number,
+  untilMs: number,
+  overrides: readonly AnalyticsUsageOverride[] = [],
+  filter: UsageReadFilter = {},
+): SessionUsageGroup[] {
   const excluded = replayExclusionArg(filter);
   const scope = workspaceKeyInput.parse(workspaceKey);
   const from = safeInteger.parse(fromMs);
   const until = safeInteger.parse(untilMs);
   if (until <= from) throw new Error('Usage range must be increasing');
-  const db = await store.ready();
   const rows: unknown[] = db
     .prepare(
       `WITH ${overridesSql}

@@ -33,6 +33,7 @@ import {
   unknownOwnerKey,
   type ClaudeAccountInfo,
 } from './provider-owner.resolver';
+import { PlanCredentialSource } from './plan-credential.source';
 import { resetOpenCodeGoCredentialCacheForTests } from './opencode-go-credential';
 
 jest.mock('node:fs', () => ({ readFileSync: jest.fn(), statSync: jest.fn() }));
@@ -275,15 +276,15 @@ describe('ProviderOwnerResolver', () => {
       resetSharedAmbientEnvSeedForTests();
     });
 
-    it('reads the dedicated apiKey credential, not a provider-key slot', async () => {
+    it.each(['anthropic', 'claude-cli'])('uses the direct API credential for the %s key owner', async (providerId) => {
       delete process.env['ANTHROPIC_API_KEY'];
       resetSharedAmbientEnvSeedForTests();
       const { resolver, getProviderKey, getCredential } = harness({
         apiKeyCredential: SECRET,
       });
-      const stored = await resolver.ownerForProviderKey('anthropic');
+      const stored = await resolver.ownerForProviderKey(providerId);
       expect(getCredential).toHaveBeenCalledWith('apiKey');
-      expect(getProviderKey).not.toHaveBeenCalledWith('anthropic');
+      expect(getProviderKey).not.toHaveBeenCalledWith(providerId);
       expect(stored.identityKind).toBe('credential');
       expect(stored.key).toBe(credentialOwnerKey('anthropic', SECRET));
       expectRestorable(stored);
@@ -494,6 +495,50 @@ describe('ProviderOwnerResolver', () => {
     expect(unknown.key).toBe(unknownOwnerKey('openai-codex', codexHome.path));
     expect(unknown.label).toBe('Codex identity unavailable');
     expectRestorable(unknown);
+  });
+
+  it('uses the same home material for Codex snapshots and the legacy API ledger', () => {
+    const { resolver, codexHome } = harness();
+    const other = resolve('other-codex-home');
+    for (const home of [undefined, codexHome.path, codexHome.path + '/.', other]) {
+      const material = home === other ? other : codexHome.path;
+      const api = resolver.ownerForCodexApiHome(home);
+      expectRestorable(api);
+      expect(api.key).toBe(unknownOwnerKey('codex-api', material));
+      const spend = resolver.codexApiSpendOwnerKey(home);
+      expect(spend).toBe(unknownOwnerKey('openai-codex', material));
+      expect(spend).toBe(resolver.ownerForCodexHome(home).key);
+      expect(spend).not.toBe(api.key);
+    }
+    expect(resolver.codexApiSpendOwnerKey(other)).not.toBe(resolver.codexApiSpendOwnerKey());
+    expect(resolver.ownerForCodexApiHome(other)).not.toEqual(resolver.ownerForCodexApiHome());
+  });
+
+  it('keeps API spend independent of cached ChatGPT identity and key replacement', async () => {
+    const known = accountOwnerKey('openai-codex', EMAIL);
+    const h = harness({
+      codexOwnerKey: known,
+      keys: { codex: 'sentinel-codex-first' },
+      route: { providerId: 'codex-api', routeKind: 'proxy' } as SessionQuotaRoute,
+    });
+    const current = jest.spyOn(h.codexAccountUsage, 'currentOwnerKey');
+    const api = h.resolver.ownerForCodexApiHome();
+    const spend = h.resolver.codexApiSpendOwnerKey();
+    expect(spend).toBe(unknownOwnerKey('openai-codex', h.codexHome.path));
+    expect(spend).not.toBe(known);
+    expect(api.providerId).toBe('codex-api');
+    await expect(h.resolver.ownerForProviderKey('codex-api')).resolves.toEqual(api);
+    await expect(h.resolver.ownerForSession('session-1')).resolves.toEqual(api);
+    for (const key of ['sentinel-codex-first', 'sentinel-codex-second']) {
+      expect(h.resolver.ownerForCredential('codex-api', key)).toEqual(api);
+      expect(h.resolver.codexApiSpendOwnerKey()).toBe(spend);
+    }
+    expect(current).not.toHaveBeenCalled();
+    expect(h.codexAccountUsage.getAccountUsage).not.toHaveBeenCalled();
+    expect(h.resolver.ownerForCodexHome().key).toBe(known);
+    await expect(h.resolver.ownerForProviderKey('openai-codex')).resolves.toMatchObject({ key: known });
+    expect(h.getProviderKey).not.toHaveBeenCalled();
+    expect(JSON.stringify({ api, spend, logger: h.logger })).not.toContain('sentinel-codex');
   });
 
   it('reads Codex account usage before resolving its discovery owner', async () => {
@@ -732,11 +777,12 @@ describe('ProviderOwnerResolver', () => {
       expectRestorable(owner);
     });
 
-    it('marks an unresolved Anthropic route without guessing account identity', async () => {
+    it.each(['anthropic', 'claude-cli'])('keeps the owner prefix for an unresolved %s route', async (providerId) => {
       const { resolver } = harness({
-        route: { providerId: 'anthropic', routeKind: 'unknown' },
+        route: { providerId, routeKind: 'unknown' },
       });
       const owner = await resolver.ownerForSession('s1');
+      expect(owner.key).toBe(unknownOwnerKey('anthropic', 'session:s1'));
       expect(resolver.detailsFor(owner)).toMatchObject({
         unknownReason: 'unresolved-route',
         nativeClaudeRoute: true,
@@ -918,4 +964,93 @@ describe('Codex explicit-home owner resolution', () => {
     );
     expect(h.codexAccountUsage.getAccountUsage).toHaveBeenCalledWith({ home });
   });
+});
+
+describe('native Gemini API key ownership (D-12)', () => {
+  const FIRST = 'sentinel-gemini-key-first';
+  const SECOND = 'sentinel-gemini-key-second';
+  const geminiRoute: SessionQuotaRoute = {
+    routeKind: 'direct-key',
+    providerId: 'gemini-api',
+  } as SessionQuotaRoute;
+
+  function expectNoSentinel(value: unknown): void {
+    expect(JSON.stringify(value)).not.toContain('sentinel');
+    expect(JSON.stringify(value)).not.toContain(FIRST.slice(0, 8));
+  }
+
+  it('keeps gemini-api apart from the Antigravity catalogue id', () => {
+    expect(normaliseOwnerProviderId('gemini-api')).toBe('gemini-api');
+    const { resolver } = harness();
+    const owner = resolver.ownerForCredential('gemini-api', FIRST);
+    expect(owner).toEqual(
+      quotaOwnerRefFromKey(credentialOwnerKey('gemini-api', FIRST)),
+    );
+    expect(owner.providerId).toBe('gemini-api');
+    expect(owner.label).toBe('Gemini API key');
+    expectRestorable(owner);
+    expectNoSentinel(owner);
+  });
+
+  it('keeps the launch-bound owner when the stored key is replaced', async () => {
+    const keys = { antigravity: FIRST };
+    const { resolver, getProviderKey } = harness({ keys });
+    const launched = resolver.ownerForCredential('gemini-api', FIRST);
+    keys.antigravity = SECOND;
+    expect(launched.key).toBe(credentialOwnerKey('gemini-api', FIRST));
+    expect(getProviderKey).not.toHaveBeenCalled();
+    const current = await resolver.ownerForProviderKey('gemini-api');
+    expect(getProviderKey).toHaveBeenCalledWith('antigravity');
+    expect(getProviderKey).not.toHaveBeenCalledWith('gemini-api');
+    expect(current.key).toBe(credentialOwnerKey('gemini-api', SECOND));
+    expectNoSentinel([launched, current]);
+  });
+
+  it('leaves a gemini-api session unattributed without reading the slot', async () => {
+    const { resolver, getProviderKey } = harness({
+      keys: { antigravity: FIRST },
+      route: geminiRoute,
+    });
+    const owner = await resolver.ownerForSession('session-1');
+    expect(owner.key).toBe(unknownOwnerKey('gemini-api', 'session:session-1'));
+    expect(resolver.detailsFor(owner).unknownReason).toBe('unresolved-route');
+    expect(getProviderKey).not.toHaveBeenCalled();
+    expectNoSentinel(owner);
+  });
+
+  it.each(['antigravity-cli', 'antigravity'])(
+    'never reads a saved Gemini key for %s',
+    async (providerId) => {
+      const { resolver, getProviderKey } = harness({
+        keys: { antigravity: FIRST, 'antigravity-cli': FIRST },
+      });
+      const owner = await resolver.ownerForProviderKey(providerId);
+      expect(owner.identityKind).toBe('unknown');
+      expect(getProviderKey).not.toHaveBeenCalled();
+      expectNoSentinel(owner);
+    },
+  );
+
+  it('keeps a failed key read out of logs and the owner', async () => {
+    const { resolver, logger } = harness({ keyReadFails: true });
+    const owner = await resolver.ownerForProviderKey('gemini-api');
+    expect(owner.identityKind).toBe('unknown');
+    expectNoSentinel([owner, logger.warn.mock.calls]);
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(SECRET);
+  });
+
+  it.each(['gemini-api', 'antigravity'])(
+    'refuses %s as a generic plan key without reading it',
+    async (providerId) => {
+      const getProviderKey = jest.fn(async () => FIRST);
+      const source = new PlanCredentialSource(
+        createMockLogger() as unknown as Logger,
+        { getProviderKey } as unknown as IAuthSecretsService,
+      );
+      await expect(
+        source.resolve({ kind: 'provider-key', providerId }),
+      ).resolves.toEqual({ kind: 'unavailable', status: 'unsupported-auth' });
+      expect(getProviderKey).not.toHaveBeenCalled();
+    },
+  );
 });

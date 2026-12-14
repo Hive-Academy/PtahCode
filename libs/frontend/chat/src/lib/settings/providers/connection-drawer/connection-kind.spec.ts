@@ -1,9 +1,19 @@
 import type { ProvidersConnection } from '@ptah-extension/core';
-import { connectionDrawerTabs, connectionKind, type ConnectionKind } from './connection-kind';
+import {
+  connectionDrawerTabs, connectionKind, geminiApiCardInput, type ConnectionKind, type GeminiApiCardContext,
+} from './connection-kind';
 
 type KindInput = Pick<ProvidersConnection, 'authMode' | 'custom'>;
 
 describe('connectionKind', () => {
+  it.each<KindInput>([
+    { authMode: 'cli', custom: false },
+    { authMode: 'oauth', custom: false },
+    { authMode: 'custom', custom: true },
+  ])('the native Gemini API id overrides $authMode and custom flags', (input) => {
+    expect(connectionKind({ id: 'gemini-api', ...input })).toBe('api-key');
+  });
+
   it.each<[string, KindInput, ConnectionKind]>([
     ['Claude subscription / GitHub Copilot (native CLI)', { authMode: 'cli', custom: false }, 'claude-cli'],
     ['Claude API / Kimi Code / Ollama Cloud (key)', { authMode: 'apiKey', custom: false }, 'api-key'],
@@ -27,6 +37,38 @@ describe('connectionKind', () => {
       expect(connectionKind({ authMode, custom: true })).toBe('custom');
     },
   );
+});
+
+describe('geminiApiCardInput', () => {
+  const context: GeminiApiCardContext = {
+    statusReadFailed: false, lastCheck: null, checking: false, isDriver: false, usedByCount: null, now: 1234,
+  };
+
+  it.each([
+    ['missing', { hasKey: false }, false],
+    ['saved', { hasKey: true }, false],
+    ['unreadable', { hasKey: true, keyUnreadable: true }, false],
+    ['unavailable', { hasKey: true, keyUnreadable: true }, true],
+  ] as const)('maps key status to %s and preserves unknown usage', (keyStatus, connection, statusReadFailed) => {
+    expect(geminiApiCardInput(connection, { ...context, statusReadFailed })).toEqual({
+      keyStatus, keyHint: null, hostSupported: true, runtimeInstalled: false,
+      lastCheck: null, checking: false, isDriver: false, usedByCount: null, now: context.now,
+    });
+  });
+
+  const checkedAt = '2026-12-12T10:01:00.000Z';
+  it.each([
+    { status: 'verified', reason: null, latencyMs: 42, checkedAt },
+    { status: 'failed', reason: 'method-unsupported', latencyMs: null, checkedAt },
+  ] as const)('passes through the $status check and completed usage count', (lastCheck) => {
+    expect(geminiApiCardInput(
+      { hasKey: true, keyHint: 'sentinel-hint', runtimeInstalled: true, nativeUnavailable: true },
+      { ...context, lastCheck, checking: true, isDriver: true, usedByCount: 0 },
+    )).toEqual({
+      keyStatus: 'saved', keyHint: 'sentinel-hint', hostSupported: false, runtimeInstalled: true,
+      lastCheck, checking: true, isDriver: true, usedByCount: 0, now: context.now,
+    });
+  });
 });
 
 describe('connectionDrawerTabs', () => {

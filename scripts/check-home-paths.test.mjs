@@ -12,7 +12,11 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { checkFiles, findHomePathHits, isAllowedSegment } from './check-home-paths.mjs';
+import {
+  checkFiles,
+  findHomePathHits,
+  isAllowedSegment,
+} from './check-home-paths.mjs';
 
 const BS = String.fromCharCode(92);
 const WIN = `C:${BS}Users${BS}`;
@@ -64,6 +68,71 @@ test('ignores paths that only contain the folder names as a part', () => {
   assert.deepEqual(findHomePathHits(`/app${LINUX}${NAME}/x`), []);
 });
 
+test('ignores REST routes whose user segment is a placeholder', () => {
+  assert.deepEqual(findHomePathHits('"/users/:id": { GET: {} }'), []);
+  assert.deepEqual(
+    findHomePathHits('const r = await api.request("/users/:id", "GET");'),
+    [],
+  );
+  assert.deepEqual(findHomePathHits('GET /users/{id}'), []);
+  assert.deepEqual(findHomePathHits('GET /users/<id>'), []);
+  assert.deepEqual(findHomePathHits('see /home_office/setup for details'), []);
+});
+
+test('flags lowercase real-name paths on every platform style', () => {
+  for (const sample of [
+    `/users/${NAME}/proj`,
+    `/c/users/${NAME}/proj`,
+    `/home/${NAME}/proj`,
+    `${MAC.toUpperCase()}${NAME}/x`,
+  ]) {
+    const hits = findHomePathHits(sample);
+    assert.equal(hits.length, 1, sample);
+    assert.equal(hits[0].segment, NAME);
+  }
+});
+
+test('the colon route parameter exemption covers only the /Users patterns', () => {
+  assert.deepEqual(findHomePathHits('GET /users/:user_id'), []);
+  assert.deepEqual(findHomePathHits('GET /c/users/:id'), []);
+  for (const sample of [
+    `HOME=${LINUX}:data/x`,
+    `HOME=${LINUX}:id/x`,
+    `C:${BS}Users${BS}:id${BS}x`,
+    '/us' + 'ers/:',
+    '/us' + 'ers/:1a',
+  ]) {
+    assert.equal(findHomePathHits(sample).length, 1, sample);
+  }
+});
+
+test('a concrete lowercase /users route is flagged: write /users/:id', () => {
+  assert.equal(findHomePathHits('GET /us' + 'ers/123').length, 1);
+  assert.equal(findHomePathHits('GET /us' + 'ers/profile').length, 1);
+  assert.deepEqual(findHomePathHits('GET /users/:id'), []);
+});
+
+test('still flags a real home path next to a REST route', () => {
+  assert.deepEqual(
+    findHomePathHits(`cwd=${MAC}${NAME}/proj and "/users/:id"`),
+    [{ line: 1, segment: NAME }],
+  );
+});
+
+test('Windows drive paths stay case-insensitive', () => {
+  const lowerDrive = `c:${BS}users${BS}${NAME}${BS}proj`;
+  const hits = findHomePathHits(lowerDrive);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].segment, NAME);
+});
+
+test('a Git Bash mounted drive path stays case-insensitive', () => {
+  const lowerMount = `/c/users/${NAME}/proj`;
+  const hits = findHomePathHits(lowerMount);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].segment, NAME);
+});
+
 test('reports the line number', () => {
   const hits = findHomePathHits(`one\ntwo ${WIN}${NAME}${BS}x\nthree`);
   assert.deepEqual(hits, [{ line: 2, segment: NAME }]);
@@ -80,7 +149,10 @@ test('checkFiles skips binary and missing files and flags text files', () => {
     const bad = path.join(dir, 'bad.txt');
     const binary = path.join(dir, 'bin.dat');
     fs.writeFileSync(bad, `${WIN}${NAME}${BS}x`);
-    fs.writeFileSync(binary, Buffer.concat([Buffer.from([0]), Buffer.from(`${WIN}${NAME}${BS}x`)]));
+    fs.writeFileSync(
+      binary,
+      Buffer.concat([Buffer.from([0]), Buffer.from(`${WIN}${NAME}${BS}x`)]),
+    );
     const failures = checkFiles([bad, binary, path.join(dir, 'missing.txt')]);
     assert.equal(failures.length, 1);
     assert.equal(failures[0].file, bad);
@@ -90,8 +162,12 @@ test('checkFiles skips binary and missing files and flags text files', () => {
 });
 
 test('the CLI fails on an unknown flag and on missing files', () => {
-  const script = fileURLToPath(new URL('./check-home-paths.mjs', import.meta.url));
-  const unknownFlag = spawnSync(process.execPath, [script, '--al'], { encoding: 'utf8' });
+  const script = fileURLToPath(
+    new URL('./check-home-paths.mjs', import.meta.url),
+  );
+  const unknownFlag = spawnSync(process.execPath, [script, '--al'], {
+    encoding: 'utf8',
+  });
   assert.equal(unknownFlag.status, 2);
   const noFiles = spawnSync(process.execPath, [script], { encoding: 'utf8' });
   assert.equal(noFiles.status, 2);

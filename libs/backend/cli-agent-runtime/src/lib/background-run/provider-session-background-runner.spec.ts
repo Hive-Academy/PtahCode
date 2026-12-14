@@ -5,6 +5,7 @@ import {
   ACP_AUTH_REQUIRED_CODE,
   ANTIGRAVITY_ACP_PTAH_MCP_NAME,
   antigravityAcpProfile,
+  createAcpSession,
   copilotAcpProfile,
   kimiAcpProfile,
 } from '@ptah-extension/acp-runtime';
@@ -27,6 +28,11 @@ import {
   type ProviderSessionBackgroundRunnerOptions,
 } from './provider-session-background-runner';
 
+jest.mock('@ptah-extension/acp-runtime', () => {
+  const actual = jest.requireActual<typeof import('@ptah-extension/acp-runtime')>('@ptah-extension/acp-runtime');
+  return { ...actual, createAcpSession: jest.fn(actual.createAcpSession) };
+});
+
 jest.mock('@ptah-extension/platform-core', () => ({
   ...jest.requireActual('@ptah-extension/platform-core'),
   killProcessTree: jest.fn(async () => undefined),
@@ -35,11 +41,14 @@ jest.mock('@ptah-extension/platform-core', () => ({
 const WORKSPACE = join(__dirname, '..');
 const SESSION = 'background-session';
 const BEARER = 'fake-scoped-credential';
+const KEY = 'sentinel-gemini-key';
+const INHERITED_KEY = 'sentinel-inherited-key';
 const OLD_MODEL = 'old-model';
 const MODEL = 'background-model';
 const profiles = {
   'kimi-cli': kimiAcpProfile,
   'antigravity-cli': antigravityAcpProfile,
+  'gemini-api': antigravityAcpProfile,
   'copilot-cli': copilotAcpProfile,
 };
 
@@ -100,6 +109,9 @@ interface HarnessOptions {
   readonly acquireDelay?: Promise<void>;
   readonly holdStop?: boolean;
   readonly child?: SpawnedProcessHandle;
+  /** `gemini-api` only. `null` builds the binding without a key source. */
+  readonly apiKeyEnv?: NonNullable<ProviderSessionBackgroundRunnerOptions['providers'][BackgroundAcpProviderId]>['apiKeyEnv'] | null;
+  readonly baseEnv?: Readonly<Record<string, string>>;
 }
 
 function harness(options: HarnessOptions = {}) {
@@ -134,6 +146,13 @@ function harness(options: HarnessOptions = {}) {
     await sendText(agent, 'validated answer');
     return { result: { stopReason: 'end_turn' } };
   });
+  if (providerId === 'gemini-api') {
+    agent.handle('initialize', () => ({ result: {
+      protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } },
+      authMethods: [{ id: 'gemini-api-key', name: 'Gemini API key' }],
+    } }));
+    agent.handle('authenticate', () => ({ result: {} }));
+  }
   const transport = createFakeAcpTransport(agent);
   const stop = deferred();
   if (!options.holdStop) stop.resolve();
@@ -153,11 +172,21 @@ function harness(options: HarnessOptions = {}) {
     });
   const profile = profiles[providerId];
   const buildSpawn = jest.fn(profile.buildSpawn);
+  const apiKeyEnv = jest.fn(options.apiKeyEnv ?? (async () => ({ GEMINI_API_KEY: KEY })));
+  const binding = { profile: { ...profile, buildSpawn }, detect };
+  if (providerId !== 'gemini-api') {
+    // Any read of a key source by another connection fails the run.
+    Object.defineProperty(binding, 'apiKeyEnv', { get: () => { throw new Error('key source read'); } });
+  } else if (options.apiKeyEnv !== null) {
+    Object.assign(binding, { apiKeyEnv });
+  }
+  const onTurnUsage = jest.fn();
   const runner = createProviderSessionBackgroundRunner({
-    providers: { [providerId]: { profile: { ...profile, buildSpawn }, detect } },
+    onTurnUsage,
+    providers: { [providerId]: binding },
     transportFactory: spawn,
     ...(options.child && { spawner: { spawnProcess: () => options.child as SpawnedProcessHandle } }),
-    baseEnv: () => ({}),
+    baseEnv: () => options.baseEnv ?? {},
     logger,
     mcpFactory: { acquire },
   });
@@ -166,12 +195,53 @@ function harness(options: HarnessOptions = {}) {
   const calls = (method: string) => agent.received.filter(frame => frame.method === method);
   const next = (method: string) => agent.next(frame => frame.method === method);
   return {
-    owner, agent, transport, stop, logger, release, acquire, url, detect, spawn, buildSpawn, run, calls, next, abort, runner,
+    owner, agent, transport, stop, logger, release, acquire, url, detect, spawn, buildSpawn, apiKeyEnv, run, calls, next, abort, runner,
+    onTurnUsage,
   };
 }
 
 describe('ProviderSessionBackgroundRunner', () => {
-  it.each(['antigravity-cli', 'kimi-cli', 'copilot-cli'] as const)(
+  it.each([false, true])('captures each completed correction once (terminal only: %s)', async terminalOnly => {
+    if (terminalOnly) {
+      const actual = jest.requireActual<typeof import('@ptah-extension/acp-runtime')>('@ptah-extension/acp-runtime');
+      jest.mocked(createAcpSession).mockImplementationOnce(config => actual.createAcpSession({
+        ...config, onEvent(event) {
+          if (event.type !== 'usage') config.onEvent(event);
+        },
+      }));
+    }
+    const onEvent = jest.fn();
+    const h = harness({ providerId: 'gemini-api', request: {
+      maxCorrections: 1, validateText: () => ({ ok: false }), onEvent,
+    } });
+    let prompt = 0;
+    h.agent.handle('session/prompt', async () => {
+      await sendText(h.agent, 'retry');
+      return { result: { stopReason: 'end_turn', _meta: {
+        usage: { inputTokens: ++prompt, outputTokens: 3, cacheReadTokens: 2 },
+      } } };
+    });
+    await expect(h.run()).rejects.toMatchObject({ cause: 'bad-output' });
+    expect(h.onTurnUsage.mock.calls.map(([usage]) => usage)).toEqual([1, 2].map(inputTokens =>
+      expect.objectContaining({ inputTokens, outputTokens: 3, cacheReadTokens: 2, model: MODEL })));
+    expect(onEvent.mock.calls.filter(([event]) => event.type === 'usage')).toHaveLength(terminalOnly ? 0 : 2);
+    expect(JSON.stringify(h.onTurnUsage.mock.calls)).not.toContain(KEY);
+  });
+
+  it('does not synthesize usage for a cancelled or unobserved prompt', async () => {
+    const h = harness();
+    h.agent.handle('session/prompt', () => ({ hold: true }));
+    const pending = h.run();
+    await h.next('session/prompt');
+    h.abort.abort();
+    await expect(pending).rejects.toMatchObject({ cause: 'cancelled' });
+    expect(h.onTurnUsage).not.toHaveBeenCalled();
+    const quiet = harness();
+    await quiet.run();
+    expect(quiet.onTurnUsage).not.toHaveBeenCalled();
+  });
+
+  it.each(['antigravity-cli', 'gemini-api', 'kimi-cli', 'copilot-cli'] as const)(
     'confirms the live %s mode and model before the first prompt', async providerId => {
       const h = harness({ providerId });
       await expect(h.run()).resolves.toMatchObject({
@@ -179,7 +249,7 @@ describe('ProviderSessionBackgroundRunner', () => {
       });
       expect(h.buildSpawn).toHaveBeenCalledWith(expect.objectContaining({ autoApprove: true }));
       expect(h.spawn.mock.calls[0]?.[0].args.includes('--dangerously-skip-permissions'))
-        .toBe(providerId === 'antigravity-cli');
+        .toBe(providerId === 'antigravity-cli' || providerId === 'gemini-api');
       expect(h.agent.received.filter(frame => frame.method?.startsWith('session/')).map(frame => frame.method))
         .toEqual(['session/new', 'session/set_config_option', 'session/set_mode', 'session/prompt']);
       expect(h.calls('session/set_mode')[0]?.params).toMatchObject({ modeId: 'auto' });
@@ -195,6 +265,7 @@ describe('ProviderSessionBackgroundRunner', () => {
     ['copilot-cli', 'refused'],
     ['copilot-cli', 'missing'],
     ['antigravity-cli', 'refused'],
+    ['gemini-api', 'refused'],
   ] as const)('prevents a %s prompt when automatic mode is %s', async (providerId, outcome) => {
     const h = harness({
       providerId,
@@ -241,6 +312,7 @@ describe('ProviderSessionBackgroundRunner', () => {
   it.each([
     ['kimi-cli', 'default'],
     ['antigravity-cli', 'plan'],
+    ['gemini-api', 'plan'],
     ['copilot-cli', 'plan'],
   ] as const)(
     'requires a confirmed asking mode and refuses tool approvals for tools-off %s (%s)', async (providerId, mode) => {
@@ -258,7 +330,7 @@ describe('ProviderSessionBackgroundRunner', () => {
       expect(h.calls('session/set_mode')[0]?.params).toMatchObject({ modeId: mode });
       expect(h.buildSpawn).toHaveBeenCalledWith(expect.objectContaining({
         autoApprove: false,
-        ...(providerId === 'antigravity-cli' && { permission: 'plan' }),
+        ...((providerId === 'antigravity-cli' || providerId === 'gemini-api') && { permission: 'plan' }),
       }));
       expect(h.spawn.mock.calls[0]?.[0].args).not.toContain('--dangerously-skip-permissions');
       expect(h.acquire).not.toHaveBeenCalled();
@@ -439,7 +511,7 @@ describe('ProviderSessionBackgroundRunner', () => {
     expect(h.release).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['kimi-cli', 'antigravity-cli', 'copilot-cli'] as const)(
+  it.each(['kimi-cli', 'antigravity-cli', 'gemini-api', 'copilot-cli'] as const)(
     'maps a structured %s rate limit to quota',
     async providerId => {
       const h = harness({ providerId });
@@ -452,8 +524,8 @@ describe('ProviderSessionBackgroundRunner', () => {
     },
   );
 
-  it('uses the reported Antigravity reset when the ACP failure supplies only vendor wording', async () => {
-    const h = harness({ providerId: 'antigravity-cli' });
+  it.each(['antigravity-cli', 'gemini-api'] as const)('uses the reported %s reset when the ACP failure supplies only vendor wording', async providerId => {
+    const h = harness({ providerId });
     h.agent.handle('session/prompt', () => ({
       error: { code: -32603, message: 'Internal error', data: { message: 'Error 429 RESOURCE_EXHAUSTED: quota exceeded, reset after 1h.' } },
     }));
@@ -635,5 +707,65 @@ describe('ProviderSessionBackgroundRunner', () => {
     expect(onEvent.mock.calls.some(([event]) => event.type === 'text-delta')).toBe(false);
     expect(h.release).toHaveBeenCalledTimes(1);
   });
-});
 
+  it('passes the saved key only to the gemini-api child and its advertised method', async () => {
+    const h = harness({ providerId: 'gemini-api', baseEnv: { GEMINI_API_KEY: INHERITED_KEY } });
+    const result = await h.run();
+    expect(result).toMatchObject({ providerId: 'gemini-api' });
+    expect(h.apiKeyEnv).toHaveBeenCalledTimes(1);
+    expect(h.spawn.mock.calls[0]?.[0].env['GEMINI_API_KEY']).toBe(KEY);
+    expect(h.buildSpawn).toHaveBeenCalledWith(expect.objectContaining({ credentialKind: 'api-key' }));
+    expect(JSON.stringify(result)).not.toContain(KEY);
+    for (const level of Object.values(h.logger)) expect(JSON.stringify(level.mock.calls)).not.toContain(KEY);
+  });
+
+  it('keeps an antigravity-cli pin on the CLI sign-in with no key source and no inherited key', async () => {
+    const h = harness({ providerId: 'antigravity-cli', baseEnv: { GEMINI_API_KEY: INHERITED_KEY } });
+    await expect(h.run()).resolves.toMatchObject({ providerId: 'antigravity-cli' });
+    expect(h.apiKeyEnv).not.toHaveBeenCalled();
+    expect(h.spawn.mock.calls[0]?.[0].env).not.toHaveProperty('GEMINI_API_KEY');
+    expect(h.buildSpawn).toHaveBeenCalledWith(expect.objectContaining({ credentialKind: 'cli-sign-in' }));
+    expect(h.calls('authenticate')).toHaveLength(0);
+  });
+
+  it('denies a gemini-api binding without a key source before detection or spawn', async () => {
+    const h = harness({ providerId: 'gemini-api', apiKeyEnv: null });
+    expect(h.runner.availability('gemini-api')).toBe('not-admitted');
+    await expect(h.run()).rejects.toMatchObject({ cause: 'unsupported-on-host' });
+    expect(h.detect).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+
+  it('never lets an antigravity-cli binding serve a gemini-api target', async () => {
+    const h = harness({ providerId: 'antigravity-cli' });
+    expect(h.runner.availability('gemini-api')).toBe('not-admitted');
+  });
+
+  it.each([
+    ['missing', async (): Promise<undefined> => undefined],
+    ['blank', async () => ({ GEMINI_API_KEY: '   ' })],
+    ['unreadable', async () => { throw new Error(KEY); }],
+  ] as const)('denies a %s Gemini key before a process starts', async (_label, apiKeyEnv) => {
+    const h = harness({ providerId: 'gemini-api', apiKeyEnv });
+    const outcome: unknown = await h.run().catch((error: unknown) => error);
+    expect(outcome).toMatchObject({ cause: 'auth', code: 'signed-out' });
+    expect(String(outcome)).not.toContain(KEY);
+    expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.calls('session/prompt')).toHaveLength(0);
+    expect(h.release).toHaveBeenCalledTimes(1);
+    for (const level of Object.values(h.logger)) expect(JSON.stringify(level.mock.calls)).not.toContain(KEY);
+  });
+
+  it('refuses an answer that echoes the Gemini key', async () => {
+    const onEvent = jest.fn();
+    const h = harness({ providerId: 'gemini-api', request: { onEvent } });
+    h.agent.handle('session/prompt', async () => {
+      await sendText(h.agent, `answer ${KEY}`);
+      return { result: { stopReason: 'end_turn' } };
+    });
+    const outcome: unknown = await h.run().catch((error: unknown) => error);
+    expect(outcome).toMatchObject({ cause: 'bad-output' });
+    expect(String(outcome)).not.toContain(KEY);
+    expect(JSON.stringify(onEvent.mock.calls)).not.toContain(KEY);
+  });
+});

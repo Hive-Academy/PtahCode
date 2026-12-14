@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Logger } from '@ptah-extension/vscode-core';
-import { EFFORT_LEVELS, SessionId } from '@ptah-extension/shared';
+import { EFFORT_LEVELS } from '@ptah-extension/shared';
 import type {
   CliAdapterManifest,
   EffectiveCapabilitySet,
@@ -19,12 +19,13 @@ import type {
   SdkModuleLoader,
   SdkModelService,
   SdkPermissionHandler,
+  UnattendedSessionPolicy,
+  UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
   buildClaudeLaneBootstrapOptions,
   buildClaudeSdkLaneOptions,
 } from '../../claude/claude-sdk-lane-options';
-import { gateLaneCanUseTool } from '../../claude/lane-admission-gate';
 import {
   ClaudeNamedLaneAdmission,
   claudeLaneRefusal,
@@ -62,12 +63,22 @@ export const CLAUDE_NATIVE_LANE_TURN_INPUT: LaneTurnInputCapabilities = {
 };
 
 
+export function claudeLaneBashAllowlist(childAllowlist: readonly string[]): readonly string[] {
+  const entries = childAllowlist.filter((entry) => !/^git\s+(?:add|commit|push)/i.test(entry));
+  return [...new Set([...entries, 'npx jest', 'npx tsc', 'npx eslint'])];
+}
+
 export interface ClaudeCliAdapterDependencies {
   readonly loader: Pick<
     SdkModuleLoader,
     'getQueryFunction' | 'getCliJsPath' | 'cachedCliVersionFor'
   >;
   readonly assembly: Pick<PtahCliSpawnOptions, 'assembleSpawnOptions'>;
+  readonly unattended?: () => {
+    registry: Pick<UnattendedSessionPolicyRegistry, 'register'>;
+    bashAllowlist: UnattendedSessionPolicy['bashAllowlist'];
+    permissionDenyWindowMs: number;
+  };
   readonly runner: Pick<ClaudeSdkLaneRunner, 'run'>;
   readonly permissionHandler: Pick<
     SdkPermissionHandler,
@@ -202,6 +213,13 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       throw new Error(LANE_IMAGES_NAMED_RESUME_TEXT);
     const abortController = new AbortController();
     const named = await this.prepareNamed(input, abortController);
+    let releasePolicy: (() => void) | undefined;
+    let runnerOwnsPolicy = false;
+    const disposePolicy = () => {
+      abortController.signal.removeEventListener('abort', disposePolicy);
+      releasePolicy?.();
+      releasePolicy = undefined;
+    };
     // Fixed word for the host step a named refusal happened in; the
     // admission reports its own sub-stage inside `bootstrap` and `launch`.
     let hostStep:
@@ -272,6 +290,8 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         canUsePtahMcp: !!input.agentId && !!assembly.mcpServers['ptah'],
         includeMessaging: true,
       });
+      const agentName = input.role?.name ?? this.displayName;
+      const unattended = this.deps.unattended;
       const options = buildClaudeSdkLaneOptions({
         assembly: {
           ...assembly,
@@ -285,7 +305,19 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         model,
         effort,
         cwd: input.workingDirectory,
-        agentName: input.role?.name ?? this.displayName,
+        agentName,
+        registerUnattended: unattended && ((writableRoot) => {
+          const { registry, bashAllowlist, permissionDenyWindowMs } = unattended();
+          releasePolicy = registry.register(routingId, {
+            bashAllowlist: claudeLaneBashAllowlist(bashAllowlist),
+            writableRoot,
+            denyWindowMs: permissionDenyWindowMs,
+            ownerLabel: 'the Claude CLI lane spawner',
+            childLabel: agentName,
+          });
+          abortController.signal.addEventListener('abort', disposePolicy, { once: true });
+          return { routingId, denyWindowMs: permissionDenyWindowMs };
+        }),
         agentId: input.agentId,
         routingId,
         resumeSessionId: input.resumeSessionId,
@@ -309,25 +341,6 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         if (lanePolicy.requested.permission === 'yolo') {
           options.allowDangerouslySkipPermissions = true;
           delete options.canUseTool;
-        } else if (
-          (lanePolicy.requested.permission === 'ask' ||
-            lanePolicy.requested.permission === 'auto-edit') &&
-          !options.canUseTool
-        ) {
-          const permissionRoutingId = input.resumeSessionId ?? input.parentSessionId ?? routingId;
-          const laneLevel = lanePolicy.requested.permission;
-          const routed = this.deps.permissionHandler.createCallback(
-            SessionId.safeParse(permissionRoutingId) ?? undefined,
-            () => agentIdHolder.value,
-            undefined,
-            () => laneLevel,
-            permissionRoutingId,
-          );
-          // Installed after the shared builder gated the options, so it is
-          // gated here; the yolo branch above relies on the PreToolUse hook.
-          options.canUseTool = input.laneToolGate
-            ? gateLaneCanUseTool(routed, input.laneToolGate)
-            : routed;
         }
       }
       // An unresolved native model is the SDK default, never a tier alias.
@@ -361,7 +374,10 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
       const streamCallbacks: Array<(event: FlatStreamEventUnion) => void> = [];
       const segments: CliOutputSegment[] = [];
       const events: FlatStreamEventUnion[] = [];
+      // handle.done settles the first turn. The runner disposes callbacks
+      // only when the whole lane ends, including stream errors and aborts.
       const disposeCallbacks = () => {
+        disposePolicy();
         outputCallbacks.length =
           segmentCallbacks.length =
           streamCallbacks.length =
@@ -376,7 +392,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
           options: { ...options, abortController },
           mailbox,
           providerId: 'claude-cli',
-          agentName: input.role?.name ?? this.displayName,
+          agentName,
           agentIdHolder,
           lanePlanLimits,
           outputCallbacks,
@@ -411,6 +427,7 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
           // The runner exposes steer only when the manifest supports it.
           manifestSteer: this.capabilities().messaging.steer,
         }).handle;
+        runnerOwnsPolicy = true;
         return {
           ...handle,
           ...(input.reasoningEffort !== undefined && effort === undefined && {
@@ -447,6 +464,8 @@ export class ClaudeCliAdapter implements ClaudeCliAdapterContract {
         throw claudeLaneRefusal(code);
       }
       throw error;
+    } finally {
+      if (!runnerOwnsPolicy) disposePolicy();
     }
   }
 

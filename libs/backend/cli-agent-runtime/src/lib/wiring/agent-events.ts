@@ -683,6 +683,7 @@ export function persistCliSessionReference(
         ? { replacesCliSessionIds: info.replacesCliSessionIds }
         : {}),
       cli: info.cli,
+      ...(info.nativeConnectionId ? { nativeConnectionId: info.nativeConnectionId } : {}),
       ...(info.model ? { model: info.model } : {}),
       agentId: info.agentId,
       task: info.task,
