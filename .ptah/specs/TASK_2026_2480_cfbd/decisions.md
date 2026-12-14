@@ -60,21 +60,25 @@
   (incremental scope note: "Both prior open failures persist on unchanged paths" refers to the
   two pre-existing dismissed/held items from the first pass, not a regression). It surfaced one
   new inline finding:
-  - **Minor — recorded, not fixed.** "Gateway recovery offers a fresh session on a main-chat-only
-    provider" (`gateway-chat-bridge.ts:526`): `rejectStoredProviderMismatch`'s `recoveryHint`
-    always says "...or start a new session on ${activeName}", but when the active provider is a
-    provider-session id (`PROVIDER_SESSION_PROVIDER_IDS`, e.g. `antigravity-cli`, `gemini-api`),
-    that provider can only run in Ptah's main chat (`provider-session-execution.ts`'s
-    `consumer !== 'chat'` guard), so a gateway user cannot actually act on that half of the hint,
-    and the error's own `providerId` carries the *stored* provider, not the active one, so the
-    gateway bridge cannot even check this itself without new plumbing.
-    Not fixed in this round: the real fix needs the resolver to know its consumer (gateway vs.
-    chat) to tailor the hint, which changes `WorkspaceProviderProfileResolver`'s call contract
-    across `ChatRuntimeProfileService`, `ChatSessionService` and `GatewayTurnPreparation` — not a
-    one-file, no-contract-change fix, so per the Minor-severity rule it is recorded here as a
-    follow-up task rather than fixed now. The main chat banner (the task's primary target) is
-    unaffected: it always runs with `consumer: 'chat'`, so "start a new session" is always valid
-    there.
+  - **Minor — fixed (corrected an earlier, wrong locality call).** "Gateway recovery offers a
+    fresh session on a main-chat-only provider" (`gateway-chat-bridge.ts:526`):
+    `rejectStoredProviderMismatch`'s `recoveryHint` always said "...or start a new session on
+    ${activeName}", but when the active provider is a provider-session id
+    (`PROVIDER_SESSION_PROVIDER_IDS`, e.g. `antigravity-cli`, `gemini-api`), that provider can
+    only run in Ptah's main chat (`provider-session-execution.ts`'s `consumer !== 'chat'` guard),
+    so a gateway user could not act on that half of the hint. The automated reviewer's own follow-up
+    comment on this entry correctly pointed out the "not local" reasoning below was wrong: the
+    `resolveExecutionProfile` call site that reaches `rejectStoredProviderMismatch` for a gateway
+    turn (`workspace-provider-profile-resolver.ts:425`, via `GatewayTurnPreparation.prepareTurn`'s
+    `consumer: 'gateway'`) already has `input.consumer` in scope, so no public contract change was
+    needed. Fixed by adding an optional `consumer` parameter to the private
+    `rejectStoredProviderMismatch` and passing it through at that one call site; when
+    `consumer === 'gateway'` and the active provider is `isProviderSessionProviderId(...)`, the
+    hint drops the "start a new session" clause. The other call site
+    (`resolveProviderProfileForWorkspace`, a public method with no gateway callers) is untouched,
+    so its hint text and the main chat banner's wording are unaffected. Added a regression test.
+    ~~Not fixed in this round...~~ (superseded; kept here struck through so the "not local" mistake
+    is visible rather than silently erased).
 - `git-real-git (macos-latest)` CI check was cancelled (not failed) after 18m46s on this head,
   while its ubuntu/windows matrix siblings passed in ~5 min each; `gh run rerun` refused both the
   single job and the whole run ("workflow file may be broken" / "cannot be rerun"), a known `gh`

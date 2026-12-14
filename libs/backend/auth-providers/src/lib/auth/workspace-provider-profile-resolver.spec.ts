@@ -995,6 +995,33 @@ describe('resolveExecutionProfile', () => {
     expect(h.acquire).not.toHaveBeenCalled();
   });
 
+  it('does not offer a fresh session on a main-chat-only provider for a gateway mismatch', async () => {
+    const h = nativeHarness('antigravity-cli');
+    const storedClaude: SessionRuntimeIdentity = {
+      version: 1,
+      sessionId: 'stored-claude' as SessionRuntimeIdentity['sessionId'],
+      runtime: 'claude-sdk',
+      providerId: 'anthropic',
+      workspaceId: WORKSPACE,
+    };
+
+    await expect(
+      h.resolver.resolveExecutionProfile({
+        ...input,
+        consumer: 'gateway',
+        existingIdentity: storedClaude,
+      }),
+    ).rejects.toMatchObject({
+      name: 'AuthRequiredError',
+      providerId: 'anthropic',
+      kind: 'provider-mismatch',
+      message: expect.stringContaining(
+        'This session runs on Claude (API); this workspace now uses Antigravity (subscription).',
+      ),
+      recoveryHint: 'Restore Claude (API) for this workspace in Settings.',
+    });
+  });
+
   it('refuses a stored legacy Codex identity without a proxy profile', async () => {
     const h = nativeHarness('z-ai');
     const storedLegacyCodex: SessionRuntimeIdentity = {

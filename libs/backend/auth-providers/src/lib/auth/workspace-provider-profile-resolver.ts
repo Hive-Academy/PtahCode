@@ -425,6 +425,7 @@ export class WorkspaceProviderProfileResolver {
         this.rejectStoredProviderMismatch(
           existingIdentity.providerId,
           active.providerId,
+          input.consumer,
         );
       }
     }
@@ -964,15 +965,24 @@ export class WorkspaceProviderProfileResolver {
   private rejectStoredProviderMismatch(
     storedProviderId: string,
     activeProviderId: string,
+    consumer?: RuntimeConsumer,
   ): never {
     const storedName = connectionDisplayName(storedProviderId) ?? storedProviderId;
     const activeName = connectionDisplayName(activeProviderId) ?? activeProviderId;
+    // A provider-session id (e.g. antigravity-cli, gemini-api) only runs in
+    // Ptah's main chat (see provider-session-execution.ts's `consumer !==
+    // 'chat'` guard), so offering "start a new session on X" to a gateway
+    // turn would point at an action the gateway can never perform.
+    const freshSessionOffer =
+      consumer === 'gateway' && isProviderSessionProviderId(activeProviderId)
+        ? ''
+        : `, or start a new session on ${activeName}`;
     throw new AuthRequiredError(
       `This session runs on ${storedName}; this workspace now uses ${activeName}.`,
       {
         kind: 'provider-mismatch',
         providerId: storedProviderId,
-        recoveryHint: `Restore ${storedName} for this workspace in Settings, or start a new session on ${activeName}.`,
+        recoveryHint: `Restore ${storedName} for this workspace in Settings${freshSessionOffer}.`,
       },
     );
   }
