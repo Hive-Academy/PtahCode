@@ -63,7 +63,9 @@ function setup() {
     admission,
     manager,
     store,
-    refusals: new RefusalLog(clock, log),
+    // Widened to the dependency the endpoint declares, so a test can replace it
+    // with a sink of its own without claiming to be the whole class.
+    refusals: new RefusalLog(clock, log) as Pick<RefusalLog, 'record'>,
     listenerInstanceId: 'one',
     isAccepting: jest.fn(() => true),
     onPaired: jest.fn(),
@@ -92,6 +94,9 @@ function setup() {
   }
   return {
     ...deps,
+    // The endpoint holds this exact object, so a test that REPLACES a top-level
+    // dependency has to write through it, not through the spread copy above.
+    deps,
     log,
     advance,
     bumpEpoch,
@@ -338,3 +343,50 @@ it.each([true, false])(
     expect(deps.onPaired).toHaveBeenCalledWith('my phone');
   },
 );
+// The diagnostic sits behind the reply, so it can never change what the client
+// gets. Found by the independent code-logic review of this task.
+const brokenSink = {
+  record: () => {
+    throw Error('sink down');
+  },
+};
+it('keeps the refusal status and body when the diagnostic sink throws', async () => {
+  const deps = setup();
+  deps.deps.refusals = brokenSink;
+  const req = deps.request();
+  req.input.end('{"code":"wrong"}');
+  await req.done;
+  expect(req.status()).toBe(400);
+  expect(req.res.end).toHaveBeenCalledWith(
+    JSON.stringify({ reason: 'rejected' }),
+  );
+});
+it('still reports a failed save when the diagnostic sink throws', async () => {
+  // A throwing recorder used to reject the endpoint before onSaveFailed ran, so
+  // the host never reported the store path and the client got 500, not 503.
+  const deps = setup();
+  deps.store.createDevice.mockRejectedValue(Error());
+  deps.deps.refusals = brokenSink;
+  const req = deps.request();
+  req.input.end(deps.body);
+  await req.done;
+  expect(req.status()).toBe(503);
+  expect(deps.onSaveFailed).toHaveBeenCalledWith('device-file');
+  expect(deps.onPaired).not.toHaveBeenCalled();
+});
+it('ends the response before it records the refusal', async () => {
+  const deps = setup();
+  const order: string[] = [];
+  deps.deps.refusals = {
+    record: () => {
+      order.push('record');
+    },
+  };
+  const req = deps.request();
+  req.res.end.mockImplementation(() => {
+    order.push('end');
+  });
+  req.input.end('{"code":"wrong"}');
+  await req.done;
+  expect(order).toEqual(['end', 'record']);
+});

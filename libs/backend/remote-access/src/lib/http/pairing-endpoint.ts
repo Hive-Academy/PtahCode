@@ -78,10 +78,25 @@ export async function pairingEndpoint(
     // NOT by the pairing attempt budget: 415, 413, the re-check 403, the early
     // 503s and an already-paused 429 all refuse before attempt() is ever called,
     // so PAIRING.attemptsPerCode and the global pause bound none of them.
-    deps.refusals.record(stage);
-    if (!req.complete) res.shouldKeepAlive = false;
-    res.writeHead(status, securityHeaders('api'));
-    res.end(JSON.stringify({ reason }));
+    //
+    // The diagnostic must never change the reply. It records AFTER the response
+    // is committed, so a slow host sink cannot sit in front of the client's
+    // bytes, and inside its own guard, so a throwing recorder cannot replace the
+    // status with the 500 of HttpHost.handle or skip the onSaveFailed report
+    // that follows a 503. `finally` keeps the record even when the response
+    // write itself fails, which is how a destroyed response stays diagnosable.
+    try {
+      if (!req.complete) res.shouldKeepAlive = false;
+      res.writeHead(status, securityHeaders('api'));
+      res.end(JSON.stringify({ reason }));
+    } finally {
+      try {
+        deps.refusals.record(stage);
+      } catch {
+        // degradation-audit: optional-capability - a diagnostic that cannot be
+        // written is dropped; the client already has its refusal.
+      }
+    }
   }
   if (
     req.headers['content-type']?.split(';')[0].trim().toLowerCase() !==

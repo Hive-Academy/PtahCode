@@ -22,6 +22,8 @@ C short-circuits F, so `admission-generation` and `epoch` cannot both be reporte
 condition wins. An earlier note in `context.md` that a manual sign-out makes "C and F fire together"
 is wrong and the codex trace corrected it (`root-cause-trace-codex.md`, answer 4).
 
+| 13 | The pull request targets `feat/remote-browser-access`, not `main`. | `main` is not an ancestor of this branch, and a pull request against `main` would propose 92 commits of unrelated remote-access P1 and P2 work. The prior round's 9 commits on this branch are already merged upstream as PR #1814, and this branch is exactly 6 commits ahead of `origin/feat/remote-browser-access`. PRs #1810, #1812 and #1814 all used that base, and `.github/workflows/ci.yml` on this line was configured to run the CI gate for pull requests into it. The request said `main`, so the conflict went to the user, who chose `feat/remote-browser-access`. | 3 User |
+
 ## Named follow-up, not part of this fix
 
 **A rejected exchange still displays as "paired".** `pairing-endpoint.ts` calls `onExchangeRejected`,
