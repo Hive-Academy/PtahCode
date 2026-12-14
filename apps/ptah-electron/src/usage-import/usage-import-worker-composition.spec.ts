@@ -173,7 +173,7 @@ function legacyCodexRoot(root: string) {
 }
 
 function snapshot(roots: Partial<UsageImportRootsSnapshot>): UsageImportRootsSnapshot {
-  return { claudeRoots: [], codexRoots: [], coverage: COMPLETE, ...roots };
+  return { claudeRoots: [], codexRoots: [], coverage: COMPLETE, epoch: 1, ...roots };
 }
 
 async function composeWorker(dbPath: string, roots: UsageImportRootsSnapshot): Promise<ComposedWorker> {

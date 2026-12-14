@@ -190,6 +190,60 @@ describe('Codex reconciliation roots', () => {
       expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: null });
     });
 
+    it('discards a collected chunk when the host replaced the roots before the commit', async () => {
+      // An account removal leaves the home and its sessions path untouched, so only the epoch of
+      // the listing tells the pass that the reference it would commit under is no longer the owner.
+      const { service, codex, store, sources, statuses } = await cachedRoot();
+      let epoch = 1;
+      sources.codexRootsEpoch = () => epoch;
+      jest.mocked(codex.collect).mockImplementationOnce(async () => {
+        epoch += 1;
+        return { next: cursor, events: [], more: false };
+      });
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).not.toHaveBeenCalled();
+      expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: null });
+    });
+
+    it('discards the chunk when the roots change while the home check awaits I/O', async () => {
+      const { service, codex, store, sources, statuses } = await cachedRoot();
+      // The validation after the chunk reads the epoch twice: once before it reads the home, once
+      // after. Only the second read sees the replacement, which is the window this covers.
+      let collected = false;
+      let readsAfterChunk = 0;
+      sources.codexRootsEpoch = () => {
+        if (!collected) return 1;
+        readsAfterChunk += 1;
+        return readsAfterChunk <= 1 ? 1 : 2;
+      };
+      jest.mocked(codex.collect).mockImplementationOnce(async () => {
+        collected = true;
+        return { next: cursor, events: [], more: false };
+      });
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).not.toHaveBeenCalled();
+      expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: null });
+    });
+
+    it('commits the chunk while the roots epoch stays the same', async () => {
+      const { service, codex, store, sources } = await cachedRoot();
+      sources.codexRootsEpoch = () => 7;
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).toHaveBeenCalledTimes(1);
+    });
+
     it('refuses a home with an empty fingerprint before importing', async () => {
       const { service, entry, codex, listCodexFiles, statuses, store } = await cachedRoot();
       entry.routeFingerprint = '';

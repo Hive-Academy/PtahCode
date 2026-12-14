@@ -37,6 +37,7 @@ export type {
 export {
   claudeRootCoverage,
   codexRootListing,
+  codexRootsEpoch,
   UsageImportWorkerRuntime,
 } from './lib/import-worker/usage-import-worker-runtime';
 export type {

@@ -14,10 +14,14 @@
  *   path, the Claude and Codex roots from the reconciliation sources, and the
  *   coverage of each provider's listing (partial after an omission, a dropped
  *   root or truncation at `MAX_IMPORT_ROOTS`).
- * - Returns a handle whose `dispose()` cancels a pending start and disposes the
- *   client, or `null` when this host has no session store or no client.
+ * - After the start it subscribes to account removals, so the worker re-resolves
+ *   its roots at once instead of keeping the removed owner for up to 10 minutes.
+ * - Returns a handle whose `dispose()` cancels a pending start, drops that
+ *   subscription and disposes the client, or `null` when this host has no
+ *   session store or no client.
  */
 import type { DependencyContainer } from 'tsyringe';
+import { ProviderAccountService } from '@ptah-extension/auth-providers';
 import {
   PLATFORM_TOKENS,
   type ISessionStoreGate,
@@ -83,6 +87,26 @@ export function startUsageImportAfterMigrations(
 
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let removals: (() => void) | null = null;
+  /**
+   * An account removal leaves the home path and its identity unchanged, so the
+   * worker cannot see it: only a new roots listing names the current owner.
+   */
+  const watchRemovals = (): (() => void) | null => {
+    try {
+      if (!container.isRegistered(ProviderAccountService, true)) return null;
+      return container
+        .resolve(ProviderAccountService)
+        .onProfileRemoved(() => client.invalidateRoots());
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; without the subscription
+      // the worker still re-checks its roots on its own interval.
+      logger.warn(`${LOG_PREFIX} Account removals will not refresh the usage roots`, {
+        error: errorMessage(error),
+      });
+      return null;
+    }
+  };
   const init = async (): Promise<UsageImportInitPayload> => {
     const claudeRoots = await sources.listClaudeRoots();
     const claudeCoverage = (await sources.claudeRootCoverage?.()) ?? 'complete';
@@ -112,6 +136,7 @@ export function startUsageImportAfterMigrations(
       timer = null;
       if (disposed || signal.aborted) return;
       client.start(init);
+      removals = watchRemovals();
     }, delayMs);
     timer.unref?.();
   };
@@ -130,6 +155,8 @@ export function startUsageImportAfterMigrations(
         clearTimeout(timer);
         timer = null;
       }
+      removals?.();
+      removals = null;
       await client.dispose();
     },
   };

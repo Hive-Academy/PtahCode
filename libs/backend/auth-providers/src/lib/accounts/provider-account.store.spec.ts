@@ -120,6 +120,26 @@ describe('ProviderAccountStore transactions', () => {
     expect(a.rename(work.profile_id, work.revision, 'WORK', 'openai-codex').label).toBe('WORK');
   });
 
+  it('reports each committed removal to its listeners and stops after the unsubscribe', () => {
+    const heard: string[] = [];
+    const stop = a.onProfileRemoved(profileId => heard.push(profileId));
+    const failing = a.onProfileRemoved(() => { throw new Error('listener'); });
+    const work = a.add('openai-codex', 'codex-0001', 'Work', join(root, 'codex'));
+    // A refused removal commits nothing, so it reports nothing.
+    refuses(() => a.remove(work.profile_id, work.revision + 1, 'openai-codex'), 'conflict');
+    expect(heard).toEqual([]);
+    // One listener that fails must not report the removal as refused.
+    a.remove(work.profile_id, work.revision, 'openai-codex');
+    expect(heard).toEqual([work.profile_id]);
+    expect(a.find(work.profile_id, 'openai-codex')?.removed_at).toEqual(expect.any(Number));
+
+    stop();
+    failing();
+    const personal = a.add('openai-codex', 'codex-0002', 'Personal', join(root, 'codex-personal'));
+    a.remove(personal.profile_id, personal.revision, 'openai-codex');
+    expect(heard).toEqual([work.profile_id]);
+  });
+
   it('refuses named Codex labels that match an ambient label of the same provider', () => {
     const routeFingerprint = 'b'.repeat(64);
     a.createAmbientRoute(routeFingerprint, join(root, 'ambient-home'), 'openai-codex');

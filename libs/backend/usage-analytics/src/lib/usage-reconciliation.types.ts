@@ -84,6 +84,13 @@ export interface ReconciliationSources {
    * about. A host without it reports complete coverage, as before.
    */
   claudeRootCoverage?(): Promise<CodexImportCoverage>;
+  /**
+   * The version of the Codex roots this source answers from. It rises whenever
+   * the host replaces them, so a pass can tell that a descriptor it listed is
+   * no longer current and must not commit usage under its account reference.
+   * A host that lists live roots on every pass omits it, and nothing changes.
+   */
+  codexRootsEpoch?(): number;
   listClaudeFiles(root: string, startAfter?: string): AsyncIterable<string>;
   listCodexFiles(root: string, startAfter?: string): AsyncIterable<string>;
   realpath(path: string): Promise<string>;

@@ -280,6 +280,14 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
     return this.summary(this.store.rename(profileId, expectedRevision, label, provider));
   }
 
+  /**
+   * Hears every removal this host committed, for a reader that holds a snapshot
+   * of the account routes. See `ProviderAccountStore.onProfileRemoved`.
+   */
+  onProfileRemoved(listener: (profileId: string) => void): () => void {
+    return this.store.onProfileRemoved(listener);
+  }
+
   remove(profileId: string, expectedRevision: number): void;
   remove(provider: ProviderAccountProvider, profileId: string, expectedRevision: number): void;
   remove(...args: [string, number] | [ProviderAccountProvider, string, number]): void {

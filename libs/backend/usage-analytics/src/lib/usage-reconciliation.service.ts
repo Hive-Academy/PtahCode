@@ -67,7 +67,7 @@ const FIRST_IMPORT_INDEX = 2;
 
 /** Where discovery resumes. Persisted together with the cycle's start time. */
 type DiscoveryKey = { source: number; root: string; file: string; pending?: boolean; pendingPasses?: number };
-type CodexScanRoot = CodexImportRoot & { canonicalRoot: string; dropped?: boolean };
+type CodexScanRoot = CodexImportRoot & { canonicalRoot: string; dropped?: boolean; epoch?: number };
 type ScanRoot = { root: string; accountRef?: never; canonicalRoot?: never } | CodexScanRoot;
 
 /**
@@ -538,14 +538,28 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     return (await resolveCodexSessions(homePath, entry.root, entry.routeFingerprint)).root;
   }
 
+  /**
+   * The host replaced the roots after this descriptor was listed. The account that owned it may be
+   * gone, while its home and its sessions path are unchanged, so no check of the home itself can
+   * see that. The next pass lists the home again under its current owner.
+   */
+  private staleEpoch(entry: CodexScanRoot): boolean {
+    return entry.epoch !== undefined && entry.epoch !== this.sources.codexRootsEpoch?.();
+  }
+
   /** Once a descriptor fails, never retry it within the same pass. */
   private async validateRoot(entry?: ScanRoot): Promise<boolean> {
     if (!entry?.canonicalRoot || !entry.homePath) return true;
     if (entry.dropped) return false;
-    try {
-      if (await this.currentSessions(entry, entry.homePath) === entry.canonicalRoot) return true;
-    } catch {
-      // An unreadable home or sessions entry also invalidates this descriptor.
+    if (!this.staleEpoch(entry)) {
+      try {
+        // Check the epoch again after the read: the roots can be replaced while it awaits I/O, and
+        // the caller commits as soon as this returns true.
+        if (await this.currentSessions(entry, entry.homePath) === entry.canonicalRoot
+          && !this.staleEpoch(entry)) return true;
+      } catch {
+        // An unreadable home or sessions entry also invalidates this descriptor.
+      }
     }
     entry.dropped = true;
     this.cycleIncomplete.add(CODEX_INDEX);
@@ -555,6 +569,9 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private async listCodexRoots(): Promise<CodexScanRoot[]> {
     const roots = new Map<string, CodexScanRoot>();
     const conflicts = new Set<string>();
+    // Read the epoch before the listing: a later change raises it, so every entry of this listing
+    // is checked again before it commits. Reading it after could stamp a new epoch on old roots.
+    const epoch = this.sources.codexRootsEpoch?.();
     const listing = await this.sources.listCodexRoots();
     if (listing.coverage === 'partial') this.cycleIncomplete.add(CODEX_INDEX);
     for (const value of listing.roots) {
@@ -579,7 +596,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
       }
       const previous = roots.get(canonical);
       if (!previous) {
-        roots.set(canonical, { ...entry, canonicalRoot: canonical });
+        roots.set(canonical, { ...entry, canonicalRoot: canonical, epoch });
       } else if (previous.accountRef !== entry.accountRef) {
         if (!conflicts.has(canonical) && !this.codexRootConflicts.has(canonical)) {
           this.logger.warn('Usage reconciliation found a Codex import root assigned to multiple accounts; keeping the first');

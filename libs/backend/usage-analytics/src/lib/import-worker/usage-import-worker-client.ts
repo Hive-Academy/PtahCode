@@ -12,6 +12,8 @@
  *   60 s, and re-checks the roots at most every 10 min, sending `roots` when
  *   the roots or their coverage changed. A re-check that fails keeps the
  *   previous roots and marks both providers `'partial'` until one succeeds.
+ * - `invalidateRoots()` re-checks the roots at once, outside that interval, for
+ *   a host that has just changed which account owns a home.
  * - `onPassChanged` runs on main after 60 s without a data-changing pass, and
  *   at most once every 5 min, so a long import does not refresh the UI after
  *   every pass. `onPassDataChanged` runs at once for every such pass.
@@ -119,6 +121,10 @@ export class UsageImportWorkerClient
   private lastRefreshAt = 0;
   private lastRootsCheckAt = 0;
   private rootsCheckInFlight = false;
+  /** One more roots check, for a change that arrived while a check was in flight. */
+  private rootsRecheckQueued = false;
+  /** An ownership change whose roots this host has not confirmed yet. */
+  private rootsOwnerChanged = false;
   private sentRootsKey = '';
   /** The roots the running worker holds; a failed re-check resends them as partial. */
   private sentRoots: ParsedUsageImportRoots | null = null;
@@ -159,6 +165,25 @@ export class UsageImportWorkerClient
       this.lastRootsCheckAt = now;
       void this.checkRoots(child);
     }
+  }
+
+  /**
+   * Re-resolve the provider roots now, outside the 10 min re-check interval.
+   *
+   * The host calls it after it changed which account owns a home, above all
+   * after a removal: the worker holds the roots of the previous owner, and the
+   * home path and its identity are unchanged, so no check inside the worker can
+   * see that change. A check already in flight started before this call, so a
+   * second one is queued after it. A worker that is still starting cannot take
+   * the message, and its own init payload may have been read before the change
+   * committed, so the check runs as soon as it reports `ready`.
+   */
+  invalidateRoots(): void {
+    this.rootsOwnerChanged = true;
+    const child = this.process;
+    if (this.health !== 'running' || !child) return;
+    this.lastRootsCheckAt = Date.now();
+    void this.checkRoots(child);
   }
 
   /** Shut the worker down and stop respawning. Bounded by `exitWaitMs`. Idempotent. */
@@ -256,6 +281,12 @@ export class UsageImportWorkerClient
       case 'ready':
         this.health = 'running';
         this.logger.info(`${LOG_PREFIX} ready`);
+        // An ownership change that arrived while this worker was starting could
+        // not reach it, and its init payload may predate that change.
+        if (this.rootsOwnerChanged) {
+          this.lastRootsCheckAt = Date.now();
+          void this.checkRoots(child);
+        }
         this.clearTimer('healthyTimer');
         this.healthyTimer = setTimeout(() => {
           this.healthyTimer = null;
@@ -320,10 +351,20 @@ export class UsageImportWorkerClient
 
   private async checkRoots(child: IUsageImportWorkerProcess): Promise<void> {
     const init = this.init;
-    if (!init || this.rootsCheckInFlight) return;
+    if (!init) return;
+    if (this.rootsCheckInFlight) {
+      // The check in flight read the account store before this call, so it can miss the change
+      // that caused it. One more check runs after it, with no second check queued behind that.
+      this.rootsRecheckQueued = true;
+      return;
+    }
     this.rootsCheckInFlight = true;
+    // Read before the await: this check answers the change known now, and a
+    // change that arrives while it runs queues a check of its own.
+    const ownerChanged = this.rootsOwnerChanged;
     try {
       const payload = usageImportInitPayloadSchema.parse(await init());
+      if (ownerChanged) this.rootsOwnerChanged = false;
       this.sendRoots(child, payload);
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the worker keeps its
@@ -331,16 +372,31 @@ export class UsageImportWorkerClient
       // on those roots reports complete coverage, and the next check retries.
       this.logger.warn(`${LOG_PREFIX} could not re-resolve usage roots`, { error: errorMessage(error) });
       const previous = this.sentRoots;
-      if (previous) this.sendRoots(child, { ...previous, coverage: { claude: 'partial', codex: 'partial' } });
+      const partial = { claude: 'partial', codex: 'partial' } as const;
+      // After an ownership change the previous Codex roots name an owner this host can no longer
+      // confirm, so they are dropped rather than kept: a root this host cannot attribute must not
+      // keep acquiring rows. The send is forced, so the worker raises its roots epoch even when the
+      // message repeats, which stops a chunk that is already in flight. `rootsOwnerChanged` stays
+      // set, so the next check restores the roots it can confirm.
+      if (previous && ownerChanged) this.sendRoots(child, { ...previous, codexRoots: [], coverage: partial }, true);
+      else if (previous) this.sendRoots(child, { ...previous, coverage: partial });
     } finally {
       this.rootsCheckInFlight = false;
+      if (this.rootsRecheckQueued) {
+        this.rootsRecheckQueued = false;
+        if (child === this.process && !this.disposed) void this.checkRoots(child);
+      }
     }
   }
 
-  /** Posts `roots` when the roots or their coverage differ from what the worker holds. */
-  private sendRoots(child: IUsageImportWorkerProcess, roots: ParsedUsageImportRoots): void {
+  /**
+   * Posts `roots` when the roots or their coverage differ from what the worker
+   * holds. `force` posts a repeated message as well, which raises the worker's
+   * roots epoch and so stops a Codex chunk that is already in flight.
+   */
+  private sendRoots(child: IUsageImportWorkerProcess, roots: ParsedUsageImportRoots, force = false): void {
     const key = rootsKey(roots);
-    if (child !== this.process || this.disposed || key === this.sentRootsKey) return;
+    if (child !== this.process || this.disposed || (key === this.sentRootsKey && !force)) return;
     if (this.post(child, toRootsMessage(roots))) {
       this.sentRootsKey = key;
       this.sentRoots = { claudeRoots: roots.claudeRoots, codexRoots: roots.codexRoots, coverage: roots.coverage };

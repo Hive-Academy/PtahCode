@@ -143,6 +143,20 @@ export class ProviderAccountStore {
     return () => { this.reclaimListeners.delete(listener); };
   }
 
+  private readonly removalListeners = new Set<(profileId: string) => void>();
+
+  /**
+   * Hears every profile this store removed, after its transaction committed.
+   * A reader that holds a snapshot of the account routes, such as the usage
+   * import, re-reads them: removal alone changes no home path and no home
+   * identity, so nothing it can check tells it that the owner is gone.
+   * Returns the unsubscribe.
+   */
+  onProfileRemoved(listener: (profileId: string) => void): () => void {
+    this.removalListeners.add(listener);
+    return () => { this.removalListeners.delete(listener); };
+  }
+
   private atomic<T>(work: (db: SqliteDatabase) => T): T {
     let db: SqliteDatabase | undefined;
     let started = false;
@@ -449,6 +463,17 @@ export class ProviderAccountStore {
         .run(now, provider, profileId);
       db.prepare('DELETE FROM provider_account_last_picks WHERE provider = ? AND account_ref = ?').run(provider, profileId);
     });
+    for (const listener of [...this.removalListeners]) {
+      try {
+        listener(profileId);
+      } catch (error: unknown) {
+        // degradation-audit: reported — the removal is committed; one listener that fails must not
+        // report the removal as refused. The logger is diagnostics only and holds no path.
+        this.logger?.warn('[ProviderAccountStore] A profile-removal listener failed', {
+          reason: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+    }
   }
 
   selection(workspaceRoot: string, scope: ProviderAccountScope): StoredAccountSelection;

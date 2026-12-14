@@ -12,6 +12,7 @@ import type { UsageImportWorkerOutbound } from './usage-import-worker-protocol';
 import {
   claudeRootCoverage,
   codexRootListing,
+  codexRootsEpoch,
   UsageImportWorkerRuntime,
   type UsageImportCompose,
   type UsageImportComposeHooks,
@@ -194,10 +195,13 @@ describe('UsageImportWorkerRuntime', () => {
     await flush();
     fixture.runtime.handle({ type: 'refresh' });
     expect(fixture.service.requestRefresh).toHaveBeenCalledTimes(1);
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots, codexRoots: [ambient, record], coverage: complete });
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots, codexRoots: [ambient, record], coverage: complete, epoch: 1 });
     const reassigned = { ...record, accountRef: 'personal' };
     fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [reassigned, legacyRoot] });
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots: [], codexRoots: [reassigned, ambient], coverage: complete });
+    // Each swap raises the epoch, so a pass cannot commit a chunk it listed under the old roots.
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots: [], codexRoots: [reassigned, ambient], coverage: complete, epoch: 2 });
+    const swapped = fixture.roots();
+    expect(swapped && codexRootsEpoch(swapped.current())).toBe(2);
   });
 
   it('preserves coverage through init and roots updates and exposes it to the pass', async () => {
@@ -206,7 +210,7 @@ describe('UsageImportWorkerRuntime', () => {
     fixture.runtime.handle({ ...init, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' } });
     await flush();
     const holder = fixture.roots();
-    expect(holder?.current()).toEqual({ claudeRoots: init.claudeRoots, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' } });
+    expect(holder?.current()).toEqual({ claudeRoots: init.claudeRoots, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' }, epoch: 1 });
     expect(holder && codexRootListing(holder.current())).toEqual({ roots: [record], coverage: 'partial' });
     expect(holder && claudeRootCoverage(holder.current())).toBe('complete');
 
@@ -220,6 +224,7 @@ describe('UsageImportWorkerRuntime', () => {
       claudeRoots: [],
       codexRoots: [{ root: '/tmp/codex-home-b/sessions', accountRef: 'ambient', routeFingerprint: '' }],
       coverage: complete,
+      epoch: 3,
     });
     fixture.runtime.handle({ type: 'shutdown' });
   });
@@ -229,7 +234,8 @@ describe('UsageImportWorkerRuntime', () => {
     fixture.runtime.handle({ ...init, coverage: { claude: 'partial' } });
     await flush();
     fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [], coverage: { claude: 'unknown' } });
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots: init.claudeRoots, codexRoots: [], coverage: { claude: 'partial', codex: 'complete' } });
+    // The invalid message changes nothing, including the epoch, so a pass in flight keeps running.
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots: init.claudeRoots, codexRoots: [], coverage: { claude: 'partial', codex: 'complete' }, epoch: 1 });
     fixture.runtime.handle({ type: 'shutdown' });
   });
 

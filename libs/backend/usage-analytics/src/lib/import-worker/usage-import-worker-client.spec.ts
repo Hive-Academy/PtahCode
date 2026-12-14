@@ -134,6 +134,122 @@ describe('UsageImportWorkerClient', () => {
     expect(f.latest().posted.filter((msg) => (msg as { type: string }).type === 'roots')).toHaveLength(1);
   });
 
+  it('re-sends roots at once on invalidateRoots, inside the 10 min interval', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    child.emit({ type: 'ready' });
+    f.client.requestRefresh();
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(1);
+
+    // The removed account no longer owns its home: the roots must not wait for the interval.
+    f.init.mockResolvedValue({ ...payload, codexRoots: ['/synthetic/codex'] });
+    f.client.invalidateRoots();
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(2);
+    expect(child.posted).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: ['/synthetic/codex'], coverage: complete,
+    });
+    await f.client.dispose();
+  });
+
+  it('re-checks the roots again when invalidateRoots arrives during a check', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    child.emit({ type: 'ready' });
+    // The check in flight read the account store before the removal committed.
+    let release: () => void = () => undefined;
+    f.init.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return payload;
+    });
+    const spawned = f.init.mock.calls.length;
+    f.client.invalidateRoots();
+    await settle();
+    f.init.mockResolvedValue({ ...payload, codexRoots: ['/synthetic/codex'] });
+    f.client.invalidateRoots();
+    release();
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(spawned + 2);
+    expect(child.posted).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: ['/synthetic/codex'], coverage: complete,
+    });
+    await f.client.dispose();
+  });
+
+  it('checks the roots on ready when the removal arrived while the worker was starting', async () => {
+    const f = fixture();
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    // The init payload was read before the removal committed, and the worker cannot take a
+    // message yet, so the check has to run as soon as it reports ready.
+    f.init.mockResolvedValue({ ...payload, codexRoots: ['/synthetic/codex'] });
+    f.client.invalidateRoots();
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(1);
+    child.emit({ type: 'ready' });
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(2);
+    expect(child.posted).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: ['/synthetic/codex'], coverage: complete,
+    });
+    await f.client.dispose();
+  });
+
+  it('drops the Codex roots when the check after a removal cannot resolve them', async () => {
+    const f = fixture();
+    const root = resolve('synthetic/codex');
+    f.init.mockResolvedValue({ ...payload, codexRoots: [root] });
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    child.emit({ type: 'ready' });
+
+    f.init.mockRejectedValue(new Error('SQLITE_BUSY'));
+    f.client.invalidateRoots();
+    await settle();
+    // The previous roots name an owner this host can no longer confirm, so they are dropped and
+    // the coverage of both providers is partial.
+    expect(child.posted).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [],
+      coverage: { claude: 'partial', codex: 'partial' },
+    });
+    // A second failed check still re-sends, so the worker raises its roots epoch again and a chunk
+    // in flight cannot commit under the removed owner.
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.invalidateRoots();
+    await settle();
+    expect(child.posted.filter((msg) => (msg as { type: string }).type === 'roots')).toHaveLength(2);
+
+    // The next check that succeeds restores the roots this host can confirm.
+    f.init.mockResolvedValue({ ...payload, codexRoots: [root] });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    expect(child.posted).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [root], coverage: complete,
+    });
+    await f.client.dispose();
+  });
+
+  it('starts nothing on invalidateRoots before the worker runs', async () => {
+    const f = fixture();
+    f.client.invalidateRoots();
+    await settle();
+    expect(f.factory.spawn).not.toHaveBeenCalled();
+    expect(f.init).not.toHaveBeenCalled();
+    // The spawn resolves the init payload itself, so the first roots are already current.
+    f.client.start(f.init);
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(1);
+    await f.client.dispose();
+  });
+
   it('keys a legacy root as ambient and re-sends it when the account changes', async () => {
     const f = fixture();
     const root = resolve('synthetic/codex');

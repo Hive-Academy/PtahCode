@@ -9,7 +9,9 @@
  *   `init-failed` and the host kills this process and backs off.
  * - `refresh` asks the service for a pass (it keeps its own 60 s throttle);
  *   `roots` swaps the provider roots, and their coverage, that the service
- *   lists on its next pass. A message without coverage means complete.
+ *   lists on its next pass. A message without coverage means complete. Each
+ *   swap raises the snapshot epoch, so the pass in flight cannot commit a Codex
+ *   chunk under an account reference the host has just replaced.
  * - `shutdown` stops the service, waits up to `SHUTDOWN_DRAIN_MS` for the pass
  *   in flight to reach its chunk boundary, then closes the database and posts
  *   `stopped`. Closing first would let the pass write after `stopped`.
@@ -57,6 +59,13 @@ export interface UsageImportRootsSnapshot {
   readonly claudeRoots: readonly string[];
   readonly codexRoots: readonly CodexImportRoot[];
   readonly coverage: Readonly<UsageImportRootCoverage>;
+  /**
+   * Rises with every `roots` message. A pass that listed its Codex descriptors
+   * under an earlier epoch stops before it commits them: the host may have
+   * removed the account that owned a home whose path and identity are
+   * unchanged, which no check on the home itself can see.
+   */
+  readonly epoch: number;
 }
 
 /** The current provider roots; replaced whenever the host sends `roots`. */
@@ -67,6 +76,11 @@ export interface UsageImportRootsHolder {
 /** The Codex listing a reconciliation pass reads from a roots snapshot. */
 export function codexRootListing(snapshot: UsageImportRootsSnapshot): CodexRootListing {
   return { roots: snapshot.codexRoots, coverage: snapshot.coverage.codex };
+}
+
+/** The epoch a reconciliation pass checks before it commits a Codex chunk. */
+export function codexRootsEpoch(snapshot: UsageImportRootsSnapshot): number {
+  return snapshot.epoch;
 }
 
 /** The Claude coverage a reconciliation pass reads from a roots snapshot. */
@@ -132,6 +146,7 @@ export class UsageImportWorkerRuntime {
     claudeRoots: [],
     codexRoots: [],
     coverage: { claude: 'complete', codex: 'complete' },
+    epoch: 0,
   };
   private readonly rootsHolder: UsageImportRootsHolder = { current: () => this.roots };
   private readonly now: () => number;
@@ -183,6 +198,7 @@ export class UsageImportWorkerRuntime {
       claudeRoots,
       codexRoots: codexRoots.map(toCodexImportRoot),
       coverage: { claude: coverage.claude, codex: coverage.codex },
+      epoch: this.roots.epoch + 1,
     };
   }
 

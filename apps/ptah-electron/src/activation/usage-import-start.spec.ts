@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
+import { ProviderAccountService } from '@ptah-extension/auth-providers';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
 import {
@@ -23,6 +24,26 @@ const CODEX_ROOT = {
 interface FakeClient {
   start: jest.Mock<void, [() => Promise<UsageImportInitPayload>]>;
   dispose: jest.Mock<Promise<void>, []>;
+  invalidateRoots: jest.Mock<void, []>;
+}
+
+/** The account removals the host reports, as `ProviderAccountService` does. */
+function makeAccounts(): {
+  service: { onProfileRemoved: (listener: (profileId: string) => void) => () => void };
+  remove: (profileId: string) => void;
+  listeners: () => number;
+} {
+  const listeners = new Set<(profileId: string) => void>();
+  return {
+    service: {
+      onProfileRemoved: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+    remove: (profileId) => { for (const listener of listeners) listener(profileId); },
+    listeners: () => listeners.size,
+  };
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -73,7 +94,7 @@ function makeContainer(options: {
 }
 
 function makeClient(): FakeClient {
-  return { start: jest.fn(), dispose: jest.fn(async () => undefined) };
+  return { start: jest.fn(), dispose: jest.fn(async () => undefined), invalidateRoots: jest.fn() };
 }
 
 /** Let the gate and `ready()` promises settle under fake timers. */
@@ -183,6 +204,37 @@ describe('startUsageImportAfterMigrations', () => {
     const payload = await initPayload(container, client);
     expect(payload.codexRoots).toEqual([CODEX_ROOT]);
     expect(payload.coverage).toEqual({ claude: 'partial', codex: 'partial' });
+  });
+
+  it('re-resolves the usage roots as soon as an account is removed', async () => {
+    const client = makeClient();
+    const accounts = makeAccounts();
+    const { container } = makeContainer({ client });
+    container.register<unknown>(ProviderAccountService, { useValue: accounts.service });
+    const handle = startUsageImportAfterMigrations(container, new AbortController().signal);
+    await flush();
+    jest.advanceTimersByTime(USAGE_IMPORT_START_DELAY_MS);
+    expect(client.start).toHaveBeenCalledTimes(1);
+    expect(accounts.listeners()).toBe(1);
+
+    // The home path and its identity do not change, so only a new listing names the current owner.
+    accounts.remove('profile-one');
+    expect(client.invalidateRoots).toHaveBeenCalledTimes(1);
+
+    await handle?.dispose();
+    expect(accounts.listeners()).toBe(0);
+    accounts.remove('profile-two');
+    expect(client.invalidateRoots).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the import without the subscription when no account service is registered', async () => {
+    const client = makeClient();
+    const { container, logger } = makeContainer({ client });
+    startUsageImportAfterMigrations(container, new AbortController().signal);
+    await flush();
+    jest.advanceTimersByTime(USAGE_IMPORT_START_DELAY_MS);
+    expect(client.start).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('cancels a pending start and disposes the client', async () => {
