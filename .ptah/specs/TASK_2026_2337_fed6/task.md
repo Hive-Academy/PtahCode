@@ -5,7 +5,7 @@ type: FEATURE
 title: Restore a supported start for Setup agent generation
 depends_on: []
 created: "2026-11-28T18:13:34.567Z"
-updated: "2026-11-28T18:13:34.567Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Choose an agent template source, then add a template-list RPC and an analyze/agents selection and preview page on the bound start APIs."
 estimate: M
 labels:

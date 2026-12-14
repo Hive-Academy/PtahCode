@@ -5,7 +5,7 @@ type: BUGFIX
 title: Close MCP follow-up gaps
 depends_on: []
 created: '2026-12-04T14:39:41.568Z'
-updated: '2026-12-04T14:57:12.154Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Review merged MCP intent changes and fix gateway alias permissions and
   concurrent CLI secret-store writes.

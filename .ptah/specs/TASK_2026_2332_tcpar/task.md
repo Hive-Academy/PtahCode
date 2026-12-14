@@ -5,7 +5,7 @@ type: FEATURE
 title: Give Codex and agy tool cards parity with the Claude tree
 depends_on: []
 created: "2026-11-27T05:30:00.000Z"
-updated: "2026-11-27T05:30:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Normalize ACP/Codex tool events before the flat stream projector so tool cards match the Claude execution tree."
 executor: codex
 estimate: M

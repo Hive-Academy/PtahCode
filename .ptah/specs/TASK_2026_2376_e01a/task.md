@@ -10,6 +10,7 @@ estimate: S
 labels:
   - bug
   - setup
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 Full context and acceptance live in context.md and batches.md.

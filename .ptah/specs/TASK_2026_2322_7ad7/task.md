@@ -5,7 +5,7 @@ type: BUGFIX
 title: Harden the code index after PR 1491 and benchmark findings
 depends_on: []
 created: "2026-11-23T20:08:39.746Z"
-updated: "2026-11-23T20:08:39.746Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Approval waits stop holding background work; index status after background runs; twin, symlink, mjs/cjs/cts, stats and migration hardening."
 estimate: L
 relates_to:

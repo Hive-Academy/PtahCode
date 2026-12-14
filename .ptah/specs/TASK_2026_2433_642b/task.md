@@ -5,7 +5,7 @@ type: FEATURE
 title: Retirement queue for superseded tasks (phase 0 P4)
 depends_on: []
 created: "2026-12-09T13:05:48.757Z"
-updated: "2026-12-09T13:05:48.757Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "P4 of TASK_2026_2412_64ac: superseded_by + archive tag, doctor retirement rows with restore, harvest guard, archived filter in the board. Folds in the doctor TASK_*-only follow-up."
 parent: TASK_2026_2412_64ac
 estimate: XL

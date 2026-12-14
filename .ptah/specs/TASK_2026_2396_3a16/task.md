@@ -7,7 +7,7 @@ description: >-
   The ptah_inspect tool schema uses a regex lookahead that the antigravity CLI rejects, so every antigravity lane fails at start.
 depends_on: []
 created: 2026-12-03T17:49:29.000Z
-updated: 2026-12-03T17:49:29.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

@@ -5,7 +5,7 @@ type: FEATURE
 title: Let agents manage scheduled jobs and redesign Schedules
 depends_on: []
 created: '2026-11-18T12:00:00.000Z'
-updated: '2026-11-18T12:00:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Issue #1400 Part 1: ptah_cron_* MCP tools, execute_code cron namespace, one
   validation path, job creator, permission prompt. Redesign the Schedules UI

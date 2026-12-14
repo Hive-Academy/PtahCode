@@ -5,7 +5,7 @@ type: REFACTORING
 title: Single source of truth for ptah tool substitution guidance
 depends_on: []
 created: "2026-11-22T11:51:33.893Z"
-updated: "2026-11-22T11:51:33.893Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "One typed substitution table; generate core prompt, lane policy, MCP instructions, agent block; drift specs"
 estimate: L
 ---

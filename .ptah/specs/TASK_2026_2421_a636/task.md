@@ -5,7 +5,7 @@ type: FEATURE
 title: Guided CLI install and login onboarding
 depends_on: []
 created: "2026-12-07T14:17:28.766Z"
-updated: "2026-12-07T14:17:28.766Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Help users without provider CLI experience install Claude Code / Codex etc. and log in from the setup wizard
 estimate: L
 labels:

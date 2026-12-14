@@ -5,7 +5,7 @@ type: BUGFIX
 title: Fix child session model and effort dropdown
 depends_on: []
 created: "2026-11-11T21:13:02.065Z"
-updated: "2026-11-11T21:13:02.065Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Composer dropdowns of a host-opened child session show default model/effort
 ---
 

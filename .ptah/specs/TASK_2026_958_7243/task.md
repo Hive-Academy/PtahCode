@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Clear the main checkout: task statuses and leaked skill folders"
 depends_on: []
 created: "2026-11-11T20:14:51.892Z"
-updated: "2026-11-11T20:14:51.892Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Commit the done statuses of merged tasks, audit stale task statuses, and find why skills installed in another workspace appear in this repository."
 estimate: S
 ---

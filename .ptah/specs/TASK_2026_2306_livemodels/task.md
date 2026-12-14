@@ -6,7 +6,7 @@ title: Live-only provider model lists, delete static fallbacks (closes #1455)
 depends_on: []
 relatesTo: []
 created: '2026-11-22T13:00:00.000Z'
-updated: '2026-11-22T13:00:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Delete every hardcoded provider model list (staticModels in provider
   entries, OPENCODE_MODEL_ROUTES, KNOWN_CLOUD_MODELS, Copilot/Kimi/Sakana

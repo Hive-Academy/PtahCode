@@ -5,7 +5,7 @@ type: FEATURE
 title: Make host lane routing automatic and data-backed
 depends_on: []
 created: "2026-11-29T11:46:37.690Z"
-updated: "2026-11-29T11:46:37.690Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Route lane spawns in the host by ranking, limit state and a refreshable benchmark seed, and send the routing reminder without a loaded decision model."
 estimate: XL
 labels:

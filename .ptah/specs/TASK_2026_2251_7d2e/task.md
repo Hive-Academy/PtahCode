@@ -5,7 +5,7 @@ type: FEATURE
 title: Add a live Windows test for root exit cleanup of P3 batches 5 and 6
 depends_on: []
 created: "2026-11-17T08:30:00.000Z"
-updated: "2026-11-17T08:30:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Add a live Windows process test for the root exit cleanup of P3 batches 5 and 6, including a daemon that must survive its root.
 estimate: M
 relates_to:

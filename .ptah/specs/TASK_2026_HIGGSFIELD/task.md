@@ -9,7 +9,7 @@ description: >-
   the Ptah connectors catalog.
 depends_on: []
 created: 2026-11-24T00:00:00.000Z
-updated: 2026-11-24T00:00:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

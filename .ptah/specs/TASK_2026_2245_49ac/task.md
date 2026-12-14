@@ -5,7 +5,7 @@ type: REFACTORING
 title: Rebuild only changed task folders in the task index
 depends_on: []
 created: "2026-11-16T21:52:59.028Z"
-updated: "2026-11-16T21:52:59.028Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "P5 PR 2: watcher and writer triggers rebuild only changed task folders; activation and reindex keep the full scan."
 executor: codex
 estimate: M

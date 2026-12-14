@@ -5,7 +5,7 @@ type: RESEARCH
 title: Investigate handoff successor early stop and false interrupt
 depends_on: []
 created: '2026-11-20T17:12:20.442Z'
-updated: '2026-11-20T17:27:09.320Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Find why a handoff successor ended turn 1 early and why a turn showed
   "interrupted by user" without user action.

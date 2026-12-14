@@ -5,7 +5,7 @@ type: BUGFIX
 title: Stop idle child sessions from handing off without need
 depends_on: []
 created: '2026-11-13T04:20:52.654Z'
-updated: '2026-11-13T06:13:40.543Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Idle child sessions hit the runtime cap and hand off at once; runtime warning
   wakes idle children; budget handoff gives no reason.

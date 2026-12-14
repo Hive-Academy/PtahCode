@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Fix skill store scope, dev isolation and gitignore of synced skills"
 depends_on: []
 created: "2026-11-11T20:27:36.659Z"
-updated: "2026-11-11T20:27:36.659Z"
+updated: '2026-12-14T00:00:00.000Z'
 estimate: M
 ---
 

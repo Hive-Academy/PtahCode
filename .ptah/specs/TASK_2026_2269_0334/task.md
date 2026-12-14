@@ -6,7 +6,7 @@ title: Redesign the skills page of the setup wizard
 depends_on:
   - TASK_2026_2260_f6dc
 created: '2026-11-18T07:57:06.115Z'
-updated: '2026-11-18T12:17:25.051Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Redesign layout, skill cards, actions and page concept of the skills step.
   Design proposal first, then implementation.

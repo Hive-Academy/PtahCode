@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Defer only the stale chain, not the whole batch, in retirement apply"
 depends_on: []
 created: "2026-12-11T13:01:46.060Z"
-updated: "2026-12-11T13:01:46.060Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "9ec6 r4 F1+F2: a stale-predecessor deferral defers the whole batch instead of its chain; deferred rows share the changed-since-preview reason code."
 estimate: S
 labels:

@@ -5,7 +5,7 @@ type: BUGFIX
 title: 'Fix watchdog stop labels, recovery and session attach refusal'
 depends_on: []
 created: '2026-11-21T06:34:57.905Z'
-updated: '2026-11-21T07:31:25.317Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Watchdog/SDK retry race follow-ups B-E and ptah_session_start attach to
   finished child worktree

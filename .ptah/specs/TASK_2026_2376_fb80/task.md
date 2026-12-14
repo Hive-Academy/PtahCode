@@ -5,7 +5,7 @@ type: FEATURE
 title: Machine security profiles in Add machine (Step 1)
 depends_on: []
 created: "2026-12-01T14:47:11.147Z"
-updated: "2026-12-01T14:47:11.147Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Per-machine security profile, host-key pinning, tunnel-only SSH key install, folder selection, keyring-only tokens"
 estimate: L
 labels:

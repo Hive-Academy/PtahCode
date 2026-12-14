@@ -5,7 +5,7 @@ type: RESEARCH
 title: Electron visual check of task worktree badges and Start reason
 depends_on: []
 created: "2026-12-11T13:01:48.261Z"
-updated: "2026-12-11T13:01:48.261Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "eb52 UI: verify worktree badges in board/list and the named Start-in-chat disabled reason in the detail header, in Electron only."
 estimate: S
 labels:

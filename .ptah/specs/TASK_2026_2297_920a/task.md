@@ -5,7 +5,7 @@ type: REFACTORING
 title: Replace automatic agent stops with cooperative handoff
 depends_on: []
 created: "2026-11-21T20:38:16.567Z"
-updated: "2026-11-21T20:38:16.567Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Thresholds ask agents to hand off and return normally; no stopTask in normal paths; pause never kill; clear stop reasons."
 estimate: XL
 labels:

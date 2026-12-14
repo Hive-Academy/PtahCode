@@ -5,7 +5,7 @@ type: DOCUMENTATION
 title: Replace the CLAUDE.md analysis imports with an index
 depends_on: []
 created: '2026-11-18T16:15:35.187Z'
-updated: '2026-11-18T16:30:18.094Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Stop loading ~150k characters of analysis into every agent and worktree; list
   the files instead.

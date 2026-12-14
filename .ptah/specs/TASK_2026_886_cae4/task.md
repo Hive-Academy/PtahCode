@@ -5,7 +5,7 @@ type: FEATURE
 title: Add a task-end hook that disposes the worktree and runs background curation
 depends_on: []
 created: "2026-11-06T17:27:28.061Z"
-updated: "2026-11-06T17:27:28.061Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "When a task ends, close the task, dispose its worktree under strict safety rules, then queue the curator, the indexer and skill/memory extraction in a bounded background worker."
 estimate: L
 labels:

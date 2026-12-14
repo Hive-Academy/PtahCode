@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Fix command center canvas loop, round plan-limit stats, tidy lanes table"
 depends_on: []
 created: "2026-11-30T14:48:44.515Z"
-updated: "2026-11-30T14:48:44.515Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "NG0103 loop hides command center canvas; unrounded percent/price stats; lanes model popover overlap and column order"
 estimate: M
 ---

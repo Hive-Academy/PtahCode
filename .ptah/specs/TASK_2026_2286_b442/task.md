@@ -5,7 +5,7 @@ type: BUGFIX
 title: Fix Antigravity usage reader and redesign analytics tables
 depends_on: []
 created: "2026-11-20T15:43:23.493Z"
-updated: "2026-11-20T15:43:23.493Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Antigravity plan usage reader fails (service unavailable); move the provider-reported stats to a full row under the charts; redesign the Breakdown and Top sessions tables."
 estimate: M
 ---

@@ -5,7 +5,7 @@ type: BUGFIX
 title: Choose a capable model for child sessions that do code work
 depends_on: []
 created: '2026-11-18T15:38:51.486Z'
-updated: '2026-11-18T17:12:55.507Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Host ranking started code-editing child sessions on claude-haiku-4-5 at low
   effort; rank by task kind instead.

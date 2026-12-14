@@ -5,7 +5,7 @@ type: BUGFIX
 title: Fix skill preview timeout and redesign Choose skills tables
 depends_on: []
 created: "2026-12-02T13:28:04.349Z"
-updated: "2026-12-02T13:28:04.349Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Review button fails (30s RPC timeout vs ~115s sequential staging); replace large skill cards with compact tables."
 estimate: L
 labels:

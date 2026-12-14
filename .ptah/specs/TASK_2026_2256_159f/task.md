@@ -5,7 +5,7 @@ type: FEATURE
 title: 'Settings wide layout: fluid content, all lane columns, in-card loading'
 depends_on: []
 created: '2026-11-17T19:58:50.363Z'
-updated: '2026-11-17T21:25:59.917Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   PR B of the settings fix program: fluid settings content, lanes table columns
   on wide panels, loading states in cards.

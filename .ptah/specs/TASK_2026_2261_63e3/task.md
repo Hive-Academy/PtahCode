@@ -5,7 +5,7 @@ type: FEATURE
 title: Define bots (Phase 7) and close the phase table of the program
 depends_on: []
 created: '2026-11-17T21:44:07.328Z'
-updated: '2026-11-18T05:29:25.442Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Definition of bots as the identity for persistent sessions; update of the
   stale phase table of TASK_2026_977_0876.

@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Permissions follow-ups: typed probe and flaky test fixes"
 depends_on: []
 created: "2026-11-14T20:43:10.145Z"
-updated: "2026-11-14T20:43:10.145Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Remove getAttempt cast in timeoutDetail and make 3 load-only test flakes deterministic
 estimate: S
 relates_to:

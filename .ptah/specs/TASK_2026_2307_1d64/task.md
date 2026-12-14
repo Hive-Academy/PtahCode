@@ -5,7 +5,7 @@ type: REFACTORING
 title: Polish the Providers settings page and settings sidebar
 depends_on: []
 created: "2026-11-22T16:34:53.122Z"
-updated: "2026-11-22T16:34:53.122Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Fix select chevron, badge position, icon alignment, connect flow, discard modal, API key toggle, main agent section, dropdown sync, capabilities layout and sidebar polish."
 estimate: L
 ---

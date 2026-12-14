@@ -6,7 +6,7 @@ title: Extract provider-session contracts and acp-runtime libs (P1)
 depends_on: [TASK_2026_2288_acp1]
 relatesTo: [TASK_2026_2288_acp1]
 created: '2026-11-20T23:00:00.000Z'
-updated: '2026-11-20T23:00:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Phase P1 of TASK_2026_2288_acp1. Add provider-session-contracts and
   acp-runtime libs, move the ACP runner and Grok profile out of

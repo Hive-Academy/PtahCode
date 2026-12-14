@@ -5,7 +5,7 @@ type: FEATURE
 title: "Make the harvest learning loop feed skills, memory and the router"
 depends_on: []
 created: "2026-12-02T14:26:31.847Z"
-updated: "2026-12-02T14:26:31.847Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Fix close-out/harvest so merged tasks produce skill grades (subagents and CLI lanes), curated memories and lane-routing signals."
 estimate: L
 labels:

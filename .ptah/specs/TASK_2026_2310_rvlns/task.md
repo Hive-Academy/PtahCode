@@ -5,7 +5,7 @@ type: FEATURE
 title: Review lane pool with per-role pins and family diversity (closes #1481)
 depends_on: []
 created: "2026-11-23T10:07:31.000Z"
-updated: "2026-11-23T18:20:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Let the user set the lanes and models that review PRs (ordered pool plus optional per-role pins) and fix lane selection so lenses spread across families"
 estimate: L
 labels:

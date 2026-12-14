@@ -13,6 +13,7 @@ labels:
   - reliability
 relatesTo:
   - TASK_2026_2355_0c89
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 # Reproduce false tool cancellation in hosted sessions

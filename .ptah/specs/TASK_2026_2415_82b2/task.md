@@ -5,7 +5,7 @@ type: BUGFIX
 title: Link tasks to sessions so close-out can reconcile merged work
 depends_on: []
 created: '2026-12-06T16:42:31.765Z'
-updated: '2026-12-06T18:21:57.722Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Link tasks to their creating/starting session with worktreePath+branch, and
   allow explicit close-out from merged PR evidence when no live link exists;

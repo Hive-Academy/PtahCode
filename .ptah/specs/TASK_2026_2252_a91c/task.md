@@ -5,7 +5,7 @@ type: FEATURE
 title: Add a Windows job object spawn adapter for managed roots
 depends_on: []
 created: "2026-11-17T14:38:46.000Z"
-updated: "2026-11-17T14:38:46.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Owned N-API module (win32-x64) that starts a managed root suspended inside a kill-on-close job, with the snapshot cleanup as fallback.
 estimate: L
 relates_to:

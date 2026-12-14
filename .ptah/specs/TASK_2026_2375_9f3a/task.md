@@ -5,7 +5,7 @@ type: BUGFIX
 title: Route child questions/plan to parent tab; lanes respect parent full-auto level
 depends_on: []
 created: '2026-12-01T00:00:00.000Z'
-updated: '2026-12-01T18:53:23.499Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Route a child session's AskUserQuestion and plan approval to the parent (main)
   session tab, and make CLI lanes inherit the parent's full-auto permission

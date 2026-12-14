@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Fix provider pricing, usage and Claude API model list"
 depends_on: []
 created: "2026-12-04T16:01:59.684Z"
-updated: "2026-12-04T16:01:59.684Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Claude API key model list/pricing/usage, Unknown provider attribution in analytics, Kimi/Antigravity pricing in sidebar and analytics"
 estimate: L
 ---

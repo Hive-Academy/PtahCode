@@ -5,7 +5,7 @@ type: DOCUMENTATION
 title: Put the settings prototype and visual gate in git
 depends_on: []
 created: '2026-11-17T20:00:19.336Z'
-updated: '2026-11-17T20:05:56.323Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   PR F of the settings fix program: track the rev-2 prototype, design spec,
   apply plan and the visual gate under docs/design-system/settings.

@@ -5,7 +5,7 @@ type: FEATURE
 title: Task doctor batch and hygiene delivery (phase 0 P3)
 depends_on: []
 created: '2026-12-06T18:27:35.605Z'
-updated: '2026-12-07T12:46:49.872Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   0c: hygiene git port, doctor repairs, TaskHygieneBatchService + RPC, Electron
   adapter, doctor batch dialog.

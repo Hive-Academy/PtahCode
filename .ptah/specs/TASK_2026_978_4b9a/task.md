@@ -5,7 +5,7 @@ type: REFACTORING
 title: "Form controls adoption batch 10 (machines-ui, messaging-gateway-ui, declarative-dashboard)"
 depends_on: []
 created: "2026-11-12T10:28:18.894Z"
-updated: "2026-11-12T10:28:18.894Z"
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

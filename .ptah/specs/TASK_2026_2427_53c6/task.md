@@ -5,7 +5,7 @@ type: FEATURE
 title: "Task cleanup screens: git reconcile report and doctor batch dialog"
 depends_on: []
 created: "2026-12-07T19:55:25.303Z"
-updated: "2026-12-07T19:55:25.303Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "P2.B4 renderer for tasks:gitReconcileReport and P3.B4 doctor batch dialog, so stale tasks can be reviewed and repaired from the board."
 estimate: M
 labels:

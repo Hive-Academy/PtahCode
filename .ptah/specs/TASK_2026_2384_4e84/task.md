@@ -5,7 +5,7 @@ type: BUGFIX
 title: Refuse plan+deliverables on the Ptah CLI spawn path
 depends_on: []
 created: '2026-12-02T13:34:40.993Z'
-updated: '2026-12-02T13:49:57.384Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Forward deliverables into PtahCliRegistry.spawnAgent and call
   laneDeliverablesPlanRefusal against the resolved permission, mirroring

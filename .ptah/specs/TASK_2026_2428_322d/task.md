@@ -5,7 +5,7 @@ type: REFACTORING
 title: Redesign provider auth env scoping without global process.env writes
 depends_on: []
 created: '2026-12-07T20:20:12.041Z'
-updated: '2026-12-07T20:23:00.838Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Issue #1715: provider auth/routing env leaks via global process.env; redesign
   into immutable per-session/per-lane resolved env

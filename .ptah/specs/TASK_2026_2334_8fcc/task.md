@@ -5,7 +5,7 @@ type: BUGFIX
 title: Claude - remove OAuth plan-usage reader, use official SDK/CLI usage surface
 depends_on: []
 created: "2026-11-28T00:00:00.000Z"
-updated: "2026-11-28T00:00:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Remove Claude Code OAuth token reuse and private /api/oauth/* calls; get plan usage from official SDK rate_limit_event and a zero-turn CLI/SDK usage probe."
 estimate: M
 ---

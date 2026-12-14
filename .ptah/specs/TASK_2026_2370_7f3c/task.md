@@ -6,6 +6,7 @@ status: done
 estimate: M
 relatesTo:
   - TASK_2026_2337_6d89
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 P7 of program TASK_2026_2337_6d89: remove the last vendor credential-file reads (Codex

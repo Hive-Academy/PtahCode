@@ -5,7 +5,7 @@ type: BUGFIX
 title: Fix duplicated and growing context in main-chat prompts
 depends_on: []
 created: '2026-11-24T09:27:02.582Z'
-updated: '2026-11-24T10:08:51.489Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Dedup CLAUDE.md loads in sdk-ts sessions, explain +5k/turn Ptah growth, add
   prompt budget specs

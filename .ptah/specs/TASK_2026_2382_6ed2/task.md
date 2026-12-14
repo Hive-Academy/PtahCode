@@ -5,7 +5,7 @@ type: BUGFIX
 title: Fix git status timeout toast on session switch (Electron)
 depends_on: []
 created: "2026-12-02T11:53:38.405Z"
-updated: "2026-12-02T11:53:38.405Z"
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

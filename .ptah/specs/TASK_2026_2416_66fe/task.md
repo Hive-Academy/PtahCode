@@ -5,7 +5,7 @@ type: FEATURE
 title: Task index and UI hygiene (phase 0 P1)
 depends_on: []
 created: '2026-12-06T18:27:29.127Z'
-updated: '2026-12-07T12:01:53.589Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   0a: claim lift, excluded persistence (migration 0091), PR-scan status,
   tasks:rows delta refresh, drawer counters.

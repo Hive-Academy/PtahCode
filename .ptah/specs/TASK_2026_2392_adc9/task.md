@@ -5,7 +5,7 @@ type: BUGFIX
 title: Keep MCP bearer tokens out of child-process argv
 depends_on: []
 created: "2026-12-03T17:38:42.972Z"
-updated: "2026-12-03T19:05:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Move MCP bearer tokens from spawned argv to env vars or 0600 temp files for SDK sessions and all CLI lanes
 estimate: M
 labels:

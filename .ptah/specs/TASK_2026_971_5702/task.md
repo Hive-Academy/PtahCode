@@ -5,7 +5,7 @@ type: BUGFIX
 title: Align and restyle the list and detail pattern
 depends_on: []
 created: "2026-11-12T00:41:42.528Z"
-updated: "2026-11-12T00:41:42.528Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "ptah-list-detail, ptah-toolbar and ptah-list-row: common inset, one toolbar grid, back button only when narrow, clear row states."
 estimate: S
 labels:

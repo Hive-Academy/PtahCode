@@ -5,7 +5,7 @@ type: RESEARCH
 title: Study t3code unified ACP adapters for Antigravity, Grok, OpenCode
 depends_on: []
 created: '2026-11-20T20:00:00.000Z'
-updated: '2026-11-20T20:00:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Research how t3code drives every provider through one adapter contract
   (ACP, Codex App Server, Claude Agent SDK), how it talks to Grok and

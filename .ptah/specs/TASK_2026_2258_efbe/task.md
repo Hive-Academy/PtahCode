@@ -5,7 +5,7 @@ type: FEATURE
 title: ptah-table column priority and a wide detail row
 depends_on: []
 created: "2026-11-17T20:02:43.682Z"
-updated: "2026-11-17T20:02:43.682Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "PR C of the settings fix program: per-column priority, reflow guard, wide detail row in ptah-table."
 estimate: M
 relates_to:

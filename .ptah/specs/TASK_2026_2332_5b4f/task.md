@@ -5,7 +5,7 @@ type: FEATURE
 title: Raise Ptah MCP tool adoption in chat agents and CLI lanes
 depends_on: []
 created: "2026-11-26T21:07:38.239Z"
-updated: "2026-11-26T21:07:38.239Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Fix measured causes of native-tool fallback (grep schema, deferred lifecycle tools, worktree scope, missing substitutions, read limit, stale role files), add a tool-call ledger, and add one new batch inspection tool; measure live with lanes."
 estimate: L
 labels:

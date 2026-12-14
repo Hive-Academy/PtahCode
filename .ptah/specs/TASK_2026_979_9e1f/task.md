@@ -7,7 +7,7 @@ description: >-
   Fix #1466, #1468, #1469 - connector overrides missing on scheduled runs and on SDK resume, duplicate MCP servers by URL, harness sync dirtying child worktrees.
 depends_on: []
 created: 2026-11-23T00:00:00.000Z
-updated: 2026-11-23T00:00:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

@@ -5,7 +5,7 @@ type: FEATURE
 title: "Bots phase 1: audit, record store and manual editor"
 depends_on: []
 created: "2026-11-18T12:28:47.627Z"
-updated: "2026-11-18T12:28:47.627Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Consumer and storage audit, validated bot record with immutable revisions, CRUD RPC, Electron Bots list and create/edit form. Execution stays disabled."
 estimate: XL
 relates_to:

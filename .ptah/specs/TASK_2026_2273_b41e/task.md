@@ -7,7 +7,7 @@ depends_on: []
 relatesTo:
   - TASK_2026_2271_7a3e
 created: '2026-11-18T15:10:00.000Z'
-updated: '2026-11-18T17:45:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Phase 2 of the Thoth redesign: Memory panel with a graph view on shared
   components, plus the new memory:graph RPC.

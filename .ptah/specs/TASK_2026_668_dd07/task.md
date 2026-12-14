@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Remove prompt excerpt from chat:continue stop log"
 depends_on: []
 created: "2026-10-14T17:08:12.431Z"
-updated: "2026-11-07T00:00:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   chat-session.service.ts logs the first 80 characters of a user prompt in the chat:continue
   stop-intent path. Prompt text must not go to logs.

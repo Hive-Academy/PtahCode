@@ -5,7 +5,7 @@ type: FEATURE
 title: Score lane models from real outcomes and auto-discover catalogs
 depends_on: []
 created: "2026-11-25T11:48:36.077Z"
-updated: "2026-11-25T11:48:36.077Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Rank provider/model/effort choices for CLI lanes and the decision model from recorded real-world outcomes and funnels, and discover each provider's model catalog automatically instead of one settings default."
 estimate: XL
 labels:

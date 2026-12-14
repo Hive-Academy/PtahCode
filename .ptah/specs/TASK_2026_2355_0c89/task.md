@@ -12,6 +12,7 @@ estimate: M
 labels:
   - cli-lanes
   - mcp
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 # Fix Ptah MCP attachment for codex and antigravity lanes

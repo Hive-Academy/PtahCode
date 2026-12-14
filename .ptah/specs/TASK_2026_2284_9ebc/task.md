@@ -5,7 +5,7 @@ type: BUGFIX
 title: Map new model family names to child-session tiers
 depends_on: []
 created: '2026-11-18T22:55:09.673Z'
-updated: '2026-11-18T23:01:54.829Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   childModelTier() does not know astra/sol/terra/luna (OpenAI), aragon
   (Antigravity) and puts them all in tier 1.

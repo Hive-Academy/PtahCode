@@ -5,7 +5,7 @@ type: RESEARCH
 title: Find why the decision model on chappie is slow for route_decide
 depends_on: []
 created: "2026-11-24T15:55:44.667Z"
-updated: "2026-11-24T15:55:44.667Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Investigate decision-model host chappie, tunnel and Ptah settings; measure latency; find root cause."
 estimate: S
 relates_to:

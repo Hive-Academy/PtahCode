@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Fix sidebar \"Task folder not found\" for worktree tasks (P5a)"
 depends_on: []
 created: "2026-12-06T16:42:00.228Z"
-updated: "2026-12-06T18:30:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Phase 0 P5a: resolve a session's linked task from its worktree (S1, incl. session:list), worktree-scoped per-task reads."
 parent: TASK_2026_2412_64ac
 estimate: M

@@ -5,7 +5,7 @@ type: BUGFIX
 title: Recover from phantom tool cancellations after CLI stream exit
 depends_on: []
 created: '2026-12-05T21:47:20.140Z'
-updated: '2026-12-05T22:10:08.082Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Resume the session and deliver the guard's queued auto-continuation when the
   Claude CLI exits after an ambiguous cancellation; add CLI stderr/debug,

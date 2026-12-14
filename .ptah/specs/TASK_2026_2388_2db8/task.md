@@ -5,7 +5,7 @@ type: BUGFIX
 title: Notify host when a tab closes while another tab shows the session
 depends_on: []
 created: '2026-12-02T19:44:59.875Z'
-updated: '2026-12-02T20:34:11.311Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Fix #1577: renderer skips any host notification when a closed tab's session is
   still shown elsewhere, stranding tab bindings and stream-end records.

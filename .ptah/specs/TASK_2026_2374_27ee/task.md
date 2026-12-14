@@ -5,7 +5,7 @@ type: BUGFIX
 title: Fix provider/pricing dashboard bugs before v2.0.0 release
 depends_on: []
 created: '2026-11-30T20:37:15.145Z'
-updated: '2026-11-30T21:14:44.199Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Fix unpriced/unknown models, plan-limit card grid layout, and missing Claude
   API-key usage card on the pricing dashboard.

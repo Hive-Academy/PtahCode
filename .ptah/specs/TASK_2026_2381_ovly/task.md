@@ -4,7 +4,7 @@ status: done
 type: BUGFIX
 title: Fix overlay backdrop mismatch and popover resize shift
 created: '2026-12-02T09:56:37.000Z'
-updated: '2026-12-02T09:56:37.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Align the non-glass modal and drawer backdrop (rgba(0,0,0,.32) no blur vs
   rgba(0,0,0,.6)+blur(2px)) under one shared rule, and stop the rich-select

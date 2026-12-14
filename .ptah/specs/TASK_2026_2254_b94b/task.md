@@ -5,7 +5,7 @@ type: BUGFIX
 title: Stop the usage transcript scan from blocking the main process
 depends_on: []
 created: '2026-11-17T19:17:07.194Z'
-updated: '2026-11-17T20:12:46.655Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Remove the automatic usage reconciliation scan from the start sequence; keep
   the reactive per-turn usage path for Ptah sessions.

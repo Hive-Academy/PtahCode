@@ -5,7 +5,7 @@ type: REFACTORING
 title: Retire Smithery connector support
 depends_on: []
 created: "2026-12-03T17:39:06.740Z"
-updated: "2026-12-03T17:39:06.740Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Inventory and remove the obsolete Smithery MCP directory/connector integration (follow-up #3 of lane MCP parity)."
 estimate: M
 labels:

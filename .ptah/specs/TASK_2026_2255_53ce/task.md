@@ -5,7 +5,7 @@ type: RESEARCH
 title: 'Gap analysis: merged Settings redesign vs agreed prototype'
 depends_on: []
 created: '2026-11-17T19:30:38.309Z'
-updated: '2026-11-17T19:51:46.603Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Read-only gap analysis of the merged Settings redesign against the agreed
   prototype, with a fix plan.

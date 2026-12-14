@@ -5,7 +5,7 @@ type: BUGFIX
 title: Expose compact threshold in Settings and unset the 200k Claude default
 depends_on: []
 created: "2026-11-18T05:48:36.338Z"
-updated: "2026-11-18T05:48:36.338Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Add a compaction.threshold control to Settings and stop sending a 200k auto-compact window for Claude by default, which causes autocompact thrashing on 1M models."
 estimate: S
 ---

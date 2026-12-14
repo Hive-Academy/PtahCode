@@ -5,7 +5,7 @@ type: BUGFIX
 title: Surface MCP intent recovery and redact parse diagnostics
 depends_on: []
 created: '2026-12-04T15:00:34.500Z'
-updated: '2026-12-04T15:19:04.663Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Apply the confirmed recovery and telemetry findings from the independent
   review of merged PR #1653.

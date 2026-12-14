@@ -5,7 +5,7 @@ type: BUGFIX
 title: Stop watches and reads for removed worktree folders
 depends_on: []
 created: "2026-11-11T21:59:04.772Z"
-updated: "2026-11-11T21:59:04.772Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Git watcher pool, root resolver and session git stats stop on missing worktree folders; log triage report"
 estimate: M
 ---

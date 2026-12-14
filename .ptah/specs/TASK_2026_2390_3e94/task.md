@@ -5,7 +5,7 @@ type: BUGFIX
 title: "Fix Kimi Code tier model mapping (#1587)"
 depends_on: []
 created: "2026-12-02T19:55:28.764Z"
-updated: "2026-12-02T19:55:28.764Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "kimiAcpProfile has no sessionConfig, so a lane's resolved model/tier never reaches the Kimi CLI session."
 labels:
   - "1587"

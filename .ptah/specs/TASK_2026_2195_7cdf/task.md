@@ -5,7 +5,7 @@ type: FEATURE
 title: Build missing shared UI components used by product
 depends_on: []
 created: '2026-11-16T05:13:06.116Z'
-updated: '2026-11-16T05:28:50.824Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Warning button tone, ptah-table, disclosure in libs/frontend/ui, built only
   where use sites exist

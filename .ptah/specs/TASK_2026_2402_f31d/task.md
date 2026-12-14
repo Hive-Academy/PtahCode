@@ -5,7 +5,7 @@ type: BUGFIX
 title: Verify and fix Ptah tool adherence across CLI lanes
 depends_on: []
 created: '2026-12-04T22:00:53.657Z'
-updated: '2026-12-04T23:21:09.788Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Trace effective guidance, actual MCP catalogs and observed calls, then correct
   proven delivery or instruction gaps.

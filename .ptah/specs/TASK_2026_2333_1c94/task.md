@@ -5,7 +5,7 @@ type: DOCUMENTATION
 title: Make CI the full verification gate in CLAUDE.md
 depends_on: []
 created: "2026-11-26T22:27:10.115Z"
-updated: "2026-11-26T22:27:10.115Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Agents run focused checks only; PR CI runs the full lint/test/typecheck gate."
 estimate: XS
 ---

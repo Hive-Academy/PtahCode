@@ -5,7 +5,7 @@ type: BUGFIX
 title: Stop the OpenRouter pricing fetch storm after a failed catalog fetch
 depends_on: []
 created: "2026-11-16T14:31:49.399Z"
-updated: "2026-11-16T14:31:49.399Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "ensureCatalog keeps no failed result, so each price lookup starts a new fetch while the network is down"
 estimate: XS
 relates_to:

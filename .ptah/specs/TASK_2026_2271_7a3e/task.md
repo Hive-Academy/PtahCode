@@ -5,7 +5,7 @@ type: FEATURE
 title: Redesign the Thoth Memory and Skills panels with a memory graph
 depends_on: []
 created: '2026-11-18T13:57:35.000Z'
-updated: '2026-11-18T18:00:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Design spec and prototype for Thoth Memory and Skills panels on shared
   components; Memory gets a semantic graph view.

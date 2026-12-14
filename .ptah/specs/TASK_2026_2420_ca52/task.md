@@ -5,7 +5,7 @@ type: BUGFIX
 title: Drop a removed worktree root from cached task links
 depends_on: []
 created: "2026-12-07T12:01:41.046Z"
-updated: "2026-12-07T12:01:41.046Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "PR #1697 finding 8: after a worktree is removed, the chat inspector and session organization cache keep reading the removed root for a task link."
 estimate: M
 relates_to:

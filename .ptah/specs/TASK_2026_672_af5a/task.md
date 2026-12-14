@@ -5,7 +5,7 @@ type: FEATURE
 title: Add compaction.subagentAutoStop setting
 depends_on: []
 created: "2026-10-14T19:33:47.288Z"
-updated: "2026-11-07T00:00:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Boolean setting compaction.subagentAutoStop (default true) that turns off the automatic subagent
   budget stop without turning off compaction, with one toggle in the advanced settings UI.

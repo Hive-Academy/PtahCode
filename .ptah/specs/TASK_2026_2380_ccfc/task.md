@@ -5,7 +5,7 @@ type: BUGFIX
 title: Restore Kimi plan usage meter via official kimi web API
 depends_on: []
 created: '2026-12-01T18:56:44.274Z'
-updated: '2026-12-01T20:30:23.766Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Replace the deleted private-endpoint Kimi quota reader with one that uses the
   official kimi web --json local server and GET /api/v1/oauth/usage.

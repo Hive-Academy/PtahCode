@@ -5,7 +5,7 @@ type: FEATURE
 title: Allow worker to serve with auto-approving autopilot
 depends_on: []
 created: "2026-12-01T14:27:24.159Z"
-updated: "2026-12-01T14:27:24.159Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Remove the worker start/turn refusal for autopilot yolo/auto-edit; design token and machine hardening"
 estimate: S
 labels:

@@ -7,7 +7,7 @@ description: >-
   The automatic session handoff at the budget limit must wait for running subagents and lanes and must tell the agent to finish its milestone first.
 depends_on: []
 created: 2026-12-03T17:49:29.000Z
-updated: 2026-12-03T17:49:29.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

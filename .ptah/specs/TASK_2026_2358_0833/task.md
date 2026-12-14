@@ -13,6 +13,7 @@ labels:
   - setup
   - onboarding
   - release-blocker
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 # Fix five Setup first-run bugs before v2.0.0 release

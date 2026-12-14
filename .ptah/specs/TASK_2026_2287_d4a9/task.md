@@ -5,7 +5,7 @@ type: REFACTORING
 title: Clear the degradation audit with one logging and error-handling standard
 depends_on: []
 created: '2026-11-20T19:40:00.000Z'
-updated: '2026-11-20T19:40:00.000Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Define one standard for logging and exception handling and apply it to the
   223 sites the degradation audit flags across 36 directories.
