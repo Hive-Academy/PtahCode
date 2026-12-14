@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_1161_9efb
-status: in_progress
+status: done
 type: FEATURE
 title: "Phase 2: Executor neutrality"
 depends_on: []
 created: "2026-11-12T18:32:04.421Z"
-updated: "2026-11-12T18:32:04.421Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Phase 2: Make phases executor-neutral. Each executor (session, lane, subagent) accepts phase definitions and skill lists. Adapt routing, tool profiles and outcome classification."
 parent: TASK_2026_977_0876
 estimate: L

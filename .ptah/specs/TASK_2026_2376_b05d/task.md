@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2376_b05d
-status: in_review
+status: done
 type: BUGFIX
 title: Fix first-frame misplacement of all CDK overlays
 depends_on: []
 created: "2026-12-01T14:52:21.648Z"
-updated: "2026-12-01T14:52:21.648Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "CDK popovers, dropdowns, selects, menus, tooltips, modals and drawers paint at a wrong position for one frame, then jump into place."
 executor: frontend-developer
 estimate: M

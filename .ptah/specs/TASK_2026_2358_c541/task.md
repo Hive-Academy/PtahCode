@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2358_c541
-status: in_review
+status: done
 type: BUGFIX
 title: Mark scheduled runs incomplete when required outputs are missing
 description: >-
@@ -9,6 +9,7 @@ description: >-
 estimate: M
 labels:
   - cron
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 # Mark scheduled runs incomplete when required outputs are missing

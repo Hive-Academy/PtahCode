@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_1193_1e41
-status: backlog
+status: done
 type: BUGFIX
 title: Fix MCP handshake race and Antigravity adapter
 depends_on: []
 created: "2026-11-15T00:18:03.538Z"
-updated: "2026-11-15T00:18:03.538Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Resolve MCP 0 startup race and Antigravity MCP handshake
 estimate: M
 relates_to:

@@ -1,13 +1,13 @@
 ---
 id: TASK_2026_2382_878f
-status: in_review
+status: done
 type: BUGFIX
 title: >-
   Classify provider lane failures correctly (agy quota, review deadline, inspect
   schema, claude reset)
 depends_on: []
 created: '2026-12-02T11:15:05.442Z'
-updated: '2026-12-02T11:18:03.733Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   agy 429 quota recorded as bad-output; review lane deadline recorded as
   user-stop; ptah_inspect lookahead rejected by antigravity; claude usage-limit

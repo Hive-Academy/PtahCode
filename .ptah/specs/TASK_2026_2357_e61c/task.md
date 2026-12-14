@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2357_e61c
-status: in_review
+status: done
 type: RESEARCH
 title: Reproduce false "user doesn't want" tool cancellation in hosted sessions
 description: >-
@@ -13,6 +13,7 @@ labels:
   - reliability
 relatesTo:
   - TASK_2026_2355_0c89
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 # Reproduce false tool cancellation in hosted sessions

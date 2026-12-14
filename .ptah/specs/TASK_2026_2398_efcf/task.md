@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2398_efcf
-status: backlog
+status: done
 type: BUGFIX
 title: Stop review runs timing out on partial-clone lazy fetch
 depends_on: []
 created: "2026-12-04T16:39:45.259Z"
-updated: "2026-12-04T16:39:45.259Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Review worktree presence check triggers a full-history lazy fetch in a blob:none partial clone and times out (git-timeout)."
 estimate: S
 labels:

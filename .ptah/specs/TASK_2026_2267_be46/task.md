@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2267_be46
-status: in_review
+status: done
 type: FEATURE
 title: Move decision-model settings to Decision matrix and match the prototype
 depends_on: []
 created: '2026-11-18T06:17:20.206Z'
-updated: '2026-11-18T09:36:52.843Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Move routing/lane-choice settings from Context Management to Decision matrix;
   make both Settings pages match the rev 2 prototype.

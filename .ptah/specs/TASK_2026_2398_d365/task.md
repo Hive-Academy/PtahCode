@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2398_d365
-status: in_review
+status: done
 type: RESEARCH
 title: Find why the task index cold start takes 30-40 s
 depends_on: []
 created: "2026-12-04T13:24:38.699Z"
-updated: "2026-12-04T13:24:38.699Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Profile TaskIndexService.ensureStarted cold start and propose a fix
 estimate: M
 ---

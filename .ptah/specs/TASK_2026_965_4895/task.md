@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_965_4895
-status: in_review
+status: done
 type: BUGFIX
 title: Fix unintended user-stop of working child sessions
 depends_on: []
 created: "2026-11-11T21:15:25.351Z"
-updated: "2026-11-11T21:15:25.351Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Find and fix the path that ends a working session with cause user-stop without a user action; check the parent completion signal."
 ---
 

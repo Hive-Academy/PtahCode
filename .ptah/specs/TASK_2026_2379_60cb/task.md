@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2379_60cb
-status: in_review
+status: done
 type: FEATURE
 title: 'Enforce host decision routing with spawn, Stop and plan-approval hooks'
 depends_on: []
 created: '2026-12-01T17:41:50.902Z'
-updated: '2026-12-01T17:42:59.931Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Spawn-time routing advise/enforce, Stop-turn bypass audit, host-run gate-0.1
   at plan approval; dogfood routing on this task.

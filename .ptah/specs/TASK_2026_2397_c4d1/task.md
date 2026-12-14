@@ -1,13 +1,13 @@
 ---
 id: TASK_2026_2397_c4d1
-status: in_review
+status: done
 type: BUGFIX
 title: ptah_task_create with worktreePath always times out in readiness
 description: >-
   Every ptah_task_create call with a worktreePath ends with TASK_CREATE_TIMEOUT (phase readiness) after exactly 10 s, so agents allocate task folders by hand.
 depends_on: []
 created: 2026-12-03T18:30:00.000Z
-updated: 2026-12-03T18:30:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

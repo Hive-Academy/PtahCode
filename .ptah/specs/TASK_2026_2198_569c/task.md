@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2198_569c
-status: in_review
+status: done
 type: BUGFIX
 title: Stop main-loop stalls from usage summary and repository backfill
 depends_on: []
 created: "2026-11-16T09:41:20.954Z"
-updated: "2026-11-16T09:41:20.954Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Electron main loop blocks 30-55 s per minute around analytics:spendSummary and the repository identity backfill."
 executor: codex
 estimate: M
