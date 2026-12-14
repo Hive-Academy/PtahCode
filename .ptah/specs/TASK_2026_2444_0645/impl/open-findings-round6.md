@@ -178,3 +178,23 @@ side, and neither names a usable home.
   and lint, `validate-skill`, ui-class-audit test and lint, `test:scripts` plus `clean-stale-nx`,
   and `nx affected -t validate-deps`: all exit 0. `nx affected -t build` stays not-run by the
   project rule of D-53, which is not the same as passed; CI runs it.
+
+## Owner follow-up: a launch on a default-options engine (2026-12-14)
+
+The owner asked for one more test of the CLI finding: a Codex lane launch through a default-options
+CLI engine composition, and not only through the unit doubles of
+`codex-lane-runtime-composition.spec.ts`. `codex-lane-account-database.integration.spec.ts`
+composes the registrars the CLI container composes for that path — real `persistence-sqlite`
+services against a temporary database, the real session store, the real auth-provider services, and
+the real Codex lane factory — and activates no Thoth runtime, which is what the default options do.
+Two doubles stay: the Codex home coordinator, whose default opens a database under the real user
+home, and the Codex home resolver, which points at the fixture home.
+
+- The account database is closed after composition, the launch opens and migrates it by itself, and
+  `usageRefForHome` returns the ambient reference. A second launch of the same home returns the same
+  reference.
+- Both tests fail against the unfixed code with `ProviderAccountStoreError('unavailable-storage')`,
+  the same refusal the reviewer reported.
+- `npx jest --config libs/backend/cli-engine/jest.config.cjs --runInBand --coverage=false
+  --runTestsByPath <both Codex lane specs>`: 15 passed.
+- `npm run verify -- -t lint,typecheck -p cli-engine`: 2 tasks, 2 succeeded.
