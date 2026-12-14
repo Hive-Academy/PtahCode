@@ -668,10 +668,9 @@ export class RemoteAccessService implements RemoteAccessShutdown {
           this.changed();
           if (check !== 'pass') return { ok: false, reason: check };
           if (url !== this.getStatus().urls.tailnet) return pending;
-        } else if (scope === undefined && status.newConnectionsPaused)
+        } else if (status.newConnectionsPaused)
           return { ok: false, reason: 'check-unknown' };
         else if (
-          scope === undefined &&
           status.manual.origin &&
           !status.manual.exclusiveConfirmed &&
           !status.hostRewritten
