@@ -138,8 +138,8 @@ describe('chat host routing after a connection switch', () => {
     await expect(service['autoResumeIfInactive'](sessionId, 'tab', 'continue', {
       sessionId, tabId: 'tab',
     })).resolves.toMatchObject({ error: {
-      success: false, sessionId, errorCode: 'AUTH_REQUIRED',
-      error: expect.stringContaining('provider (anthropic) differs'),
+      success: false, sessionId, errorCode: 'PROVIDER_MISMATCH',
+      error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
       providerId: 'anthropic',
     } });
     expect(resumeSession).not.toHaveBeenCalled();

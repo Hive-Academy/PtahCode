@@ -307,18 +307,19 @@ export class MessageSenderService {
     origin?: AuthRequiredBannerOrigin,
   ): boolean {
     const code = result.errorCode ?? result.data?.errorCode;
-    if (code !== 'AUTH_REQUIRED') return false;
+    if (code !== 'AUTH_REQUIRED' && code !== 'PROVIDER_MISMATCH') return false;
     const providerId = result.data?.providerId ?? null;
     const message =
       result.data?.error ?? result.error ?? 'Authentication required.';
     if (!origin) {
-      this.authState.flagAuthRequired(providerId, message);
+      this.authState.flagAuthRequired(providerId, message, undefined, code);
       return true;
     }
     const generation = this.authState.flagAuthRequired(
       providerId,
       message,
       origin,
+      code,
     );
     this.requestCarryOverOffer(generation);
     return true;

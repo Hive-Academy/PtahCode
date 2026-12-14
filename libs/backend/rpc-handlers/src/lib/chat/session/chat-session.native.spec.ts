@@ -862,8 +862,8 @@ describe('chat native session preparation', () => {
       error: {
         success: false,
         sessionId,
-        errorCode: 'AUTH_REQUIRED',
-        error: expect.stringContaining('provider (anthropic) differs'),
+        errorCode: 'PROVIDER_MISMATCH',
+        error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
         providerId: 'anthropic',
       },
     });
@@ -891,7 +891,7 @@ describe('chat native session preparation', () => {
    * AC 1.5, 5.5, 6.3: the carry-over never writes the stored session, so a
    * later chat:continue keeps refusing with exactly this five-key shape.
    */
-  it('pins the exact chat:continue AUTH_REQUIRED refusal shape after a provider switch', async () => {
+  it('pins the exact chat:continue PROVIDER_MISMATCH refusal shape after a provider switch', async () => {
     const workspace = resolve(originalWorkspace);
     const resolver: WorkspaceProviderProfileResolver = Object.assign(
       Object.create(WorkspaceProviderProfileResolver.prototype),
@@ -930,10 +930,8 @@ describe('chat native session preparation', () => {
     const expected = {
       success: false,
       sessionId,
-      error:
-        "Cannot resume this session: its provider (anthropic) differs from the workspace's " +
-        "active provider (openai-codex). Restore the session's provider in Settings and retry.",
-      errorCode: 'AUTH_REQUIRED',
+      error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
+      errorCode: 'PROVIDER_MISMATCH',
       providerId: 'anthropic',
     };
 

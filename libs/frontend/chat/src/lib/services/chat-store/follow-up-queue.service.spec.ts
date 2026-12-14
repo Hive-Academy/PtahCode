@@ -811,6 +811,24 @@ describe('FollowUpQueueService', () => {
       expect(JSON.stringify(logWarn.mock.calls)).not.toContain('private password');
     });
 
+    it('a provider-mismatch push failure names the real cause, not a generic one', async () => {
+      const ref = service.enqueue('tab-1', 'please keep me')!;
+      await flush();
+      service.handleStateEvent({
+        sessionId: S1,
+        tabId: 'tab-1',
+        clientMessageId: ref.clientMessageId,
+        state: 'failed',
+        reason: 'provider mismatch',
+        errorCode: 'PROVIDER_MISMATCH',
+      });
+
+      expect(showError).toHaveBeenCalledWith(
+        "A queued message was not sent (the session's provider changed). It is back in the composer.",
+        'tab-1',
+      );
+    });
+
     it('a definite rejected chat:continue drafts the text', async () => {
       submit.mockResolvedValueOnce({ success: false, error: 'boom' });
       service.enqueue('tab-1', 'first');

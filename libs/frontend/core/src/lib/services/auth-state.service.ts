@@ -121,6 +121,7 @@ export interface AuthRequiredBannerOrigin {
 
 /** The auth-required banner shown on the chat surface. */
 export interface AuthRequiredBanner {
+  errorCode: 'AUTH_REQUIRED' | 'PROVIDER_MISMATCH';
   providerId: string | null;
   message: string;
   /** Increments on every `flagAuthRequired`; identifies this refusal. */
@@ -1150,20 +1151,20 @@ export class AuthStateService {
   }
 
   /**
-   * Flag that a chat operation failed because the provider requires
-   * (re-)authentication. Surfaces an inline banner on the chat surface. Called
-   * from the chat orchestrator when an RPC returns errorCode 'AUTH_REQUIRED'.
+   * Show the chat banner for a credential failure or a provider mismatch.
    */
   flagAuthRequired(
     providerId: string | null,
     message: string,
     origin?: AuthRequiredBannerOrigin,
+    errorCode: AuthRequiredBanner['errorCode'] = 'AUTH_REQUIRED',
   ): number {
-    if (providerId === 'openai-codex') {
+    if (providerId === 'openai-codex' && errorCode !== 'PROVIDER_MISMATCH') {
       this._codexTokenStale.set(true);
     }
     const generation = ++this.authRequiredGeneration;
     this._authRequiredBanner.set({
+      errorCode,
       providerId,
       message,
       generation,
