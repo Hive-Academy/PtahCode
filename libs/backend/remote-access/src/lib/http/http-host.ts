@@ -15,6 +15,7 @@ import { BIND_HOST, HTTP_LIMITS } from '../remote-access.constants';
 import { WsHost, rejectUpgrade } from '../ws/ws-host';
 import type { RemoteClientHub } from '../ws/remote-client-hub';
 import { HostObservation } from './host-observation';
+import { RefusalLog } from './refusal-log';
 import {
   classifyRequest,
   type Classification,
@@ -29,7 +30,7 @@ import type { AllowedAuthority } from './origin-policy';
 
 export interface HttpHostOptions extends Omit<
   PairingDeps,
-  'listenerInstanceId' | 'isAccepting' | 'store' | 'log'
+  'listenerInstanceId' | 'isAccepting' | 'store' | 'refusals'
 > {
   host?: string;
   rendererDir: string;
@@ -63,6 +64,7 @@ export class HttpHost {
   );
   private readonly files: StaticResolver;
   private readonly observation: HostObservation;
+  private readonly refusals: RefusalLog;
   private readonly ws: WsHost;
   private started = false;
   private stopping?: Promise<void>;
@@ -71,6 +73,7 @@ export class HttpHost {
       throw Error('IPv4 loopback required');
     this.files = createStaticResolver(options.rendererDir, options.assetsDir);
     this.observation = new HostObservation(options.clock, options.log);
+    this.refusals = new RefusalLog(options.clock, options.log);
     this.ws = new WsHost({
       ...options,
       listenerInstanceId: this.listenerInstanceId,
@@ -185,6 +188,7 @@ export class HttpHost {
       if (target.name === 'pair')
         return pairingEndpoint(req, res, matched, {
           ...options,
+          refusals: this.refusals,
           listenerInstanceId,
           isAccepting: (id) => this.isAccepting(id),
         });

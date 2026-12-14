@@ -3,8 +3,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { PairingCodeManager } from '../pairing/pairing-code-manager';
 import { AdmissionControl } from '../service/admission-control';
 import { AdmissionClosedError } from '../store/device-store';
+import { PAIRING } from '../remote-access.constants';
 import { AllowedAuthorities } from './origin-policy';
 import { pairingEndpoint } from './pairing-endpoint';
+import { RefusalLog, REFUSAL_WINDOW_MS } from './refusal-log';
 function deferred() {
   let resolve!: () => void, reject!: () => void;
   const promise = new Promise<void>((done, fail) => {
@@ -14,10 +16,19 @@ function deferred() {
   return { promise, resolve, reject };
 }
 function setup() {
-  const clock = { now: Date.now };
+  // A movable clock: RefusalLog throttles each refusal stage to one host-log
+  // event a minute, so a test that expects two events of the SAME stage has to
+  // leave that stage's window first.
+  let nowMs = Date.now();
+  const clock = { now: () => nowMs };
+  const advance = (ms: number) => {
+    nowMs += ms;
+  };
   const allowed = new AllowedAuthorities(7777, clock);
   const manager = new PairingCodeManager(clock);
-  const { code } = manager.create(60, { kind: 'loopback' });
+  // The longest allowed lifetime, so a test that steps the clock past a refusal
+  // window keeps the same live code the real flow has.
+  const { code } = manager.create(PAIRING.codeTtlMaxSec, { kind: 'loopback' });
   const attempt = jest.spyOn(manager, 'attempt');
   const store = {
     path: 'device-file',
@@ -43,13 +54,16 @@ function setup() {
     stopAccepting: jest.fn(),
     fallback: jest.fn().mockResolvedValue(undefined),
   });
+  // A real RefusalLog on a mock sink, so every stage assertion below proves the
+  // emitted host-log event, not just a call into a double.
+  const log = { event: jest.fn() };
   const deps = {
     clock,
     allowed,
     admission,
     manager,
     store,
-    log: { event: jest.fn() },
+    refusals: new RefusalLog(clock, log),
     listenerInstanceId: 'one',
     isAccepting: jest.fn(() => true),
     onPaired: jest.fn(),
@@ -78,6 +92,8 @@ function setup() {
   }
   return {
     ...deps,
+    log,
+    advance,
     bumpEpoch,
     attempt,
     request,
@@ -85,7 +101,7 @@ function setup() {
   };
 }
 it('rejects bad media types and content lengths without attempting a code', async () => {
-  const { request, attempt, log } = setup();
+  const { request, attempt, log, advance } = setup();
   const media = request({ 'content-type': 'text/plain' }),
     large = request({ 'content-length': '4097' });
   await Promise.all([media.done, large.done]);
@@ -97,6 +113,8 @@ it('rejects bad media types and content lengths without attempting a code', asyn
   expect(log.event).toHaveBeenNthCalledWith(2, 'pair-refused', {
     reason: 'too-large',
   });
+  // A second `too-large` inside the same minute would be counted, not emitted.
+  advance(REFUSAL_WINDOW_MS);
   const streamed = request();
   streamed.input.write(Buffer.alloc(4096));
   streamed.input.write('x');
@@ -108,8 +126,12 @@ it('rejects bad media types and content lengths without attempting a code', asyn
   expect(attempt).not.toHaveBeenCalled();
 });
 it('counts malformed bodies and wrong codes uniformly and pauses', async () => {
-  const { request, attempt, log } = setup();
+  const { request, attempt, log, advance } = setup();
   for (let i = 0; i < 11; i++) {
+    // One refusal window per request, so each stage is emitted rather than
+    // counted and the per-request stage below stays provable. The global
+    // failure window is ten minutes, so eleven minutes of refusals still pause.
+    if (i > 0) advance(REFUSAL_WINDOW_MS);
     const req = request();
     req.input.end(i % 2 ? '{"code":"wrong"}' : '{');
     await req.done;
@@ -229,6 +251,25 @@ it('never carries the stage in the response body', async () => {
     reason: 'code',
   });
 });
+it('refuses an authority that stops matching during the body read', async () => {
+  const deps = setup();
+  const req = deps.request();
+  // The initial match already happened; the endpoint's own re-check after the
+  // body read is the next lookup, and it misses.
+  jest.spyOn(deps.allowed, 'matchHost').mockReturnValueOnce(null);
+  req.input.end(deps.body);
+  await req.done;
+  expect(req.status()).toBe(403);
+  expect(req.res.end).toHaveBeenCalledWith(
+    JSON.stringify({ reason: 'forbidden' }),
+  );
+  expect(deps.attempt).not.toHaveBeenCalled();
+  expect(deps.manager.active).not.toBeNull();
+  expect(deps.log.event).toHaveBeenCalledTimes(1);
+  expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
+    reason: 'forbidden-host',
+  });
+});
 it('TASK_2026_2468_8d81 names the scope stage for the right code at the wrong authority', async () => {
   const deps = setup();
   // A tailnet-scoped code presented through the loopback listener: the digest
@@ -241,8 +282,10 @@ it('TASK_2026_2468_8d81 names the scope stage for the right code at the wrong au
   req.input.end(JSON.stringify({ code, label: 'my phone' }));
   await req.done;
   expect(req.status()).toBe(400);
+  // Reaching this branch needs the correct live code, so the browser may be told
+  // the address is wrong; a plain wrong code still gets only `rejected`.
   expect(req.res.end).toHaveBeenCalledWith(
-    JSON.stringify({ reason: 'rejected' }),
+    JSON.stringify({ reason: 'wrong-address' }),
   );
   expect(deps.log.event).toHaveBeenCalledTimes(1);
   expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {

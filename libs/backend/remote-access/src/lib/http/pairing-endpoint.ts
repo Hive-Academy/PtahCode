@@ -1,17 +1,20 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { PAIRING } from '../remote-access.constants';
+import {
+  PAIRING,
+  PAIR_WRONG_ADDRESS_REASON,
+} from '../remote-access.constants';
 import type { PairingCodeManager } from '../pairing/pairing-code-manager';
 import { AdmissionClosedError, type DeviceStore } from '../store/device-store';
 import type { AdmissionControl } from '../service/admission-control';
 import type { Clock } from '../ports';
-import type { RemoteLog } from '../log';
 import {
   originKind,
   sameAuthority,
   type AllowedAuthority,
   type AllowedAuthorities,
 } from './origin-policy';
+import type { RefusalLog, RefusalStage } from './refusal-log';
 import { securityHeaders } from './security-headers';
 
 export interface PairingDeps {
@@ -20,7 +23,7 @@ export interface PairingDeps {
   admission: AdmissionControl;
   allowed: AllowedAuthorities;
   clock: Pick<Clock, 'now'>;
-  log: Pick<RemoteLog, 'event'>;
+  refusals: Pick<RefusalLog, 'record'>;
   listenerInstanceId: string;
   isAccepting: (id: string) => boolean;
   onPairingChanged?: () => void;
@@ -28,21 +31,6 @@ export interface PairingDeps {
   onPaired: (label: string) => void;
   onSaveFailed: (path: string) => void;
 }
-/** Names the refusal path for the host log only; never sent to the client. */
-type RefusalStage =
-  | 'unsupported-media-type'
-  | 'too-large'
-  | 'store-failed'
-  | 'forbidden-host'
-  | 'paused'
-  | 'code'
-  | 'scope'
-  | 'admission-closed'
-  | 'admission-generation'
-  | 'unavailable'
-  | 'code-generation'
-  | 'epoch'
-  | 'response-destroyed';
 const schema = z.strictObject({
   code: z.string().max(32),
   label: z.string().max(PAIRING.labelMaxChars).optional(),
@@ -82,15 +70,15 @@ export async function pairingEndpoint(
 ): Promise<void> {
   const { manager, admission, store, listenerInstanceId, clock } = deps;
   function reply(status: number, reason: string, stage: RefusalStage) {
-    // The stage goes ONLY to the host log: the status and the body below are
-    // unchanged, so an unauthenticated client learns nothing new from it. The
+    // The stage goes ONLY to the host log: the status and the body below do not
+    // depend on it, so an unauthenticated client learns nothing new from it. The
     // event carries the fixed stage string alone - no code material, token,
-    // device id, authority, header value or label. Exactly one event per refused
-    // request, and the request count is already bounded by
-    // PAIRING.attemptsPerCode and the global pause that follows - except for the
-    // uncounted 'scope' stage, which needs the correct live code to reach and so
-    // is bounded by that code's lifetime - so this needs no rate limit of its own.
-    deps.log.event('pair-refused', { reason: stage });
+    // device id, authority, header value or label. At most one record per refused
+    // request, and the log volume is bounded by RefusalLog's per-stage throttle,
+    // NOT by the pairing attempt budget: 415, 413, the re-check 403, the early
+    // 503s and an already-paused 429 all refuse before attempt() is ever called,
+    // so PAIRING.attemptsPerCode and the global pause bound none of them.
+    deps.refusals.record(stage);
     if (!req.complete) res.shouldKeepAlive = false;
     res.writeHead(status, securityHeaders('api'));
     res.end(JSON.stringify({ reason }));
@@ -133,10 +121,17 @@ export async function pairingEndpoint(
   if (!attempt.ok) {
     deps.onPairingChanged?.();
     if (attempt.paused) return reply(429, 'paused', 'paused');
-    // The status and the body are intentionally unchanged for a scope mismatch:
-    // only the host-log stage separates it from a wrong code. Whether the client
-    // may be told that the address was wrong is a pending product decision.
-    return reply(400, 'rejected', attempt.mismatch);
+    // A scope mismatch may tell the browser that the address is wrong: reaching
+    // this branch requires the caller to already hold the correct live code, so
+    // the reply discloses nothing the caller does not have. The status stays 400
+    // and the host-log stage stays `scope`; a plain wrong code still says only
+    // `rejected`, which is all an unauthenticated guesser may learn.
+    const wrongAddress = attempt.mismatch === 'scope';
+    return reply(
+      400,
+      wrongAddress ? PAIR_WRONG_ADDRESS_REASON : 'rejected',
+      attempt.mismatch,
+    );
   }
   const generation = admission.generation;
   const epochAtCompare = store.epoch;

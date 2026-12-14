@@ -189,13 +189,19 @@ function post(code: string, host = loop(), extra: Record<string, string> = {}) {
     JSON.stringify({ code, label: 'browser' }),
   );
 }
-/** Stages of every `pair-refused` host-log event captured from `cursor` on. */
+/**
+ * Stages of every `pair-refused` host-log event captured from `cursor` on. The
+ * optional `count=` tail is the per-stage throttle's summary of repeats it
+ * suppressed inside the previous window.
+ */
 function refusalStages(cursor = 0): string[] {
   return log.mock.calls
     .slice(cursor)
     .map(
       ([line]) =>
-        /^\[remote-access\] pair-refused reason=(\S+)$/.exec(String(line))?.[1],
+        /^\[remote-access\] pair-refused reason=(\S+)(?: count=\d+)?$/.exec(
+          String(line),
+        )?.[1],
     )
     .filter((stage): stage is string => stage !== undefined);
 }
@@ -544,7 +550,9 @@ it('TASK_2026_2466_f5f4 rejects a tailnet-scoped code redeemed from loopback', a
   const res = await post(code, loop());
   expect(res.status).toBe(400);
   // The characters are right and only the scope differs, so the host log names
-  // the `scope` stage; the client still sees the unchanged 400 `rejected`.
+  // the `scope` stage and the client is told the address is wrong - which it
+  // could only reach by already holding the correct code.
+  expect(res.body).toBe(JSON.stringify({ reason: 'wrong-address' }));
   expect(refusalStages()).toEqual(['scope']);
 });
 it('TASK_2026_2466_f5f4 rejects a loopback-scoped code redeemed from tailnet', async () => {
@@ -553,6 +561,7 @@ it('TASK_2026_2466_f5f4 rejects a loopback-scoped code redeemed from tailnet', a
   const code = await issue('loopback');
   const res = await post(code, managed);
   expect(res.status).toBe(400);
+  expect(res.body).toBe(JSON.stringify({ reason: 'wrong-address' }));
   expect(refusalStages()).toEqual(['scope']);
 });
 it('TASK_2026_2468_8d81 a real loopback pairing succeeds and refuses nothing', async () => {
@@ -589,11 +598,10 @@ it('TASK_2026_2468_8d81 repeated scope mismatches neither destroy the code nor p
     expect((await post(second, loop())).status).toBe(400);
   // More mismatches than the global failure limit, and still no 429 pause.
   expect((await post(second, managed)).status).toBe(200);
-  expect(refusalStages(cursor)).toEqual(
-    Array<string>(
-      PAIRING.attemptsPerCode + PAIRING.globalFailureLimit + 1,
-    ).fill('scope'),
-  );
+  // The whole burst costs the host log one line: the per-stage throttle emits
+  // the first `scope` refusal and counts the rest, and this clock never leaves
+  // that minute, so no counted summary is due yet.
+  expect(refusalStages(cursor)).toEqual(['scope']);
 });
 it('TASK_2026_2468_8d81 a scope mismatch leaves the pairing panel active', async () => {
   cli = { path: '/fake', run };
