@@ -1,6 +1,6 @@
 # Batches - TASK_2026_2466_f5f4
 
-Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 14/25
+Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 15/25
 
 `W` = `/home/dev/projects/PtahCode/.claude-worktrees/feat-remote-access-p2-capabilities-939c5ef6d097`.
 Every path below is `W/...`; the orchestrator expands `W` to the absolute path in each prompt.
@@ -715,7 +715,7 @@ vscode.service.spec.ts electron-layout.service.spec.ts` (182/182) and `npm run v
 --related -p @ptah-extension/core` then `-t lint,typecheck -p @ptah-extension/core` — both
 exit 0.
 
-## Batch 15: chat-ui consumers (yolo row, Always allow) — PENDING
+## Batch 15: chat-ui consumers (yolo row, Always allow) — COMPLETE
 
 - Shape: logic | Projects: `@ptah-extension/chat-ui`
 - Write set: MODIFY `W/libs/frontend/chat-ui/src/lib/molecules/chat-input/autopilot-popover.component.ts`,
@@ -731,8 +731,21 @@ exit 0.
 - Acceptance: on remote, the yolo row is disabled with "Not available from a remote browser" and
   "Always allow" is hidden. Desktop behavior is unchanged (spec cases cover both).
 
-### Task 15.1: Popover — PENDING
-### Task 15.2: Permission card and compact callout — PENDING
+### Task 15.1: Popover — IMPLEMENTED
+### Task 15.2: Permission card and compact callout — IMPLEMENTED
+
+Implemented on a codex lane, commit `20db84397d` on `feat/remote-access-p2-phase-b`, per a
+design this session decided: `autopilot-popover.component.ts` disables the `yolo` row with
+`[disabled]="level.id === 'yolo' && isRemoteClient()"` and renders "Not available from a remote
+browser" right after the level list (unconditional on `selectedLevel`, since the row is always
+disabled when remote). `permission-request-card.component.ts` gates the Always-allow button on a
+new `alwaysAllowAvailable` computed (`!vscode.isRemoteClient`); `compact-session-callout.component.ts`
+adds the same condition directly to its `actions` array builder. Independently re-verified: read
+the full diff (all 3 components), confirmed against all 3 acceptance criteria, then re-ran `npx
+jest --runTestsByPath` on all 3 specs (24/24) and `npm run verify -- --related -p
+@ptah-extension/chat-ui` then `-t lint,typecheck -p @ptah-extension/chat-ui` — both exit 0.
+`typecheck-templates -p ptah-extension-webview` and the Electron visual check of the popover
+(both themes) are coordinator steps, run once after Batch 16 also lands (same renderer surface).
 
 ## Batch 16: chat and command-center consumers — PENDING
 
