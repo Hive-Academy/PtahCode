@@ -18,4 +18,24 @@ describe('stripSpokenBlock', () => {
   ])('strips only spoken metadata (%#)', (input, expected) => {
     expect(stripSpokenBlock(input)).toBe(expected);
   });
+
+  it('keeps a decoy spoken comment inside a fence and strips the real one outside it', () => {
+    const input =
+      '```\nExample: <!-- spoken: decoy --> stays as documentation.\n```\n<!-- spoken: real -->Body';
+    expect(stripSpokenBlock(input)).toBe(
+      '```\nExample: <!-- spoken: decoy --> stays as documentation.\n```\nBody',
+    );
+  });
+
+  it('strips a spoken comment that is the only match even when it sits inside a fence', () => {
+    const input = '```\n<!-- spoken: only -->\n```\nBody';
+    expect(stripSpokenBlock(input)).toBe('```\n\n```\nBody');
+  });
+
+  it('strips only the unfenced match when one of two matches is fenced', () => {
+    const input = '~~~\n<!-- spoken: fenced -->\n~~~\n<!-- spoken: outside -->Body';
+    expect(stripSpokenBlock(input)).toBe(
+      '~~~\n<!-- spoken: fenced -->\n~~~\nBody',
+    );
+  });
 });

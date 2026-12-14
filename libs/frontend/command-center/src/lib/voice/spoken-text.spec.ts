@@ -158,6 +158,17 @@ describe('toSpokenText', () => {
     );
   });
 
+  it('prefers a real spoken directive outside a fence over a decoy inside it', () => {
+    const input =
+      '```\nExample: <!-- spoken: decoy --> stays as documentation.\n```\n<!-- spoken: real one -->';
+    expect(toSpokenText(input)).toBe('real one');
+  });
+
+  it('falls back to a spoken directive inside a fence when it is the only one', () => {
+    const input = '```\n<!-- spoken: Checked `doSomething()`. Ready! -->\n```';
+    expect(toSpokenText(input)).toBe('Checked. Ready!');
+  });
+
   it('drops standalone links, declarations and dangling multiline comments', () => {
     expect(
       toSpokenText(

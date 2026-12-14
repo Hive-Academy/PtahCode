@@ -1,6 +1,25 @@
+import { isInsideFence } from '@ptah-extension/shared';
+
 export type SpokenTextKind = 'reply' | 'status';
 
-const SPOKEN_COMMENT = /<!--\s*spoken\b\s*:?\s*([\s\S]*?)-->/i;
+const SPOKEN_COMMENT = /<!--\s*spoken\b\s*:?\s*([\s\S]*?)-->/gi;
+
+/**
+ * First `<!-- spoken -->` directive outside any fenced code block, or — only
+ * when every directive in the text is fenced — the first fenced one. A decoy
+ * directive inside a fence never wins over a real one outside it, but a
+ * directive that is the only occurrence is still found even if fenced.
+ */
+function firstSpokenComment(text: string): string | null {
+  let fallback: string | null = null;
+  for (const match of text.matchAll(SPOKEN_COMMENT)) {
+    if (match.index === undefined) continue;
+    const captured = match[1].trim();
+    if (!isInsideFence(text, match.index)) return captured;
+    fallback ??= captured;
+  }
+  return fallback;
+}
 const SENTENCE_END = /[.!?؟۔…](?=\s|$)/gu;
 const HEADING = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/u;
 
@@ -243,7 +262,7 @@ export function toSpokenText(
   text: string,
   kind: SpokenTextKind = 'reply',
 ): string {
-  const spoken = kind === 'reply' && SPOKEN_COMMENT.exec(text)?.[1].trim();
+  const spoken = kind === 'reply' && firstSpokenComment(text);
   if (spoken) return sanitize(removeNonProse(spoken));
 
   const prose = removeNonProse(text);

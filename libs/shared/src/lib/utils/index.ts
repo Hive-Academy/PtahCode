@@ -1,4 +1,5 @@
 export { stripSpokenBlock } from './strip-spoken-block';
+export { isInsideFence } from './markdown-fence';
 export { Result } from './result';
 export { mergeHarnessConfigUpdates } from './merge-harness-config-updates';
 export * from './retry.utils';
