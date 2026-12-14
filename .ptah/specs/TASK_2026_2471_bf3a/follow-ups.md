@@ -68,6 +68,18 @@
   part of ending the session, so neither a dead "Retry send" state nor a non-functional "Undo"
   button survives. A toast with any other action, or a later shutdown-error toast set after
   `exit()` settles, is left untouched.
+- **End voice overwrote newer edits made during microphone shutdown, and could restore a draft
+  whose send was accepted** (PtahCode review, `command-center-page.controller.ts:162/164`, two
+  Major findings on the same root cause): the draft-restore fix above snapshotted the composer
+  text before calling `service.endVoice()` and blindly restored it afterward, with no check of
+  what happened to the draft during that async teardown. `CommandCenterPageController.endVoice()`
+  now (a) never snapshots at all when `store.micState() === 'sending'` at the moment voice ends
+  (the existing signal `editDraft`/`undoCancel`/`retryClip` already guard on), so a draft whose
+  send may be accepted during teardown is never offered for a duplicate send, and (b) only
+  restores the snapshot if the composer is still empty by the time `service.endVoice()` resolves,
+  so text typed during teardown is never silently overwritten by the older snapshot. Regression:
+  `command-center-page.controller.spec.ts` ("never restores a draft that was being sent when
+  voice ended", "never overwrites text typed while voice is tearing down").
 
 ## F2: stripping a sole, incomplete fenced example can remove its own closing fence marker (codex review, Minor, deferred)
 - Problem: a bounded (incomplete, no real `-->` anywhere) fenced match's `end` is the fence's own
@@ -97,3 +109,28 @@
 - Not fixed here: recorded as a named follow-up rather than fixed in this round, consistent with
   the blockquote fix already landed; a future task can extend `CONTAINER_PREFIX` to list markers
   using the same closing-prefix-must-match rule already used for blockquotes.
+
+## F4: a closing fence with a different (but equivalent) quote-prefix spacing does not close (PtahCode review, Minor, deferred)
+- Problem: `fenceSpans` compares an opener's and a closer's blockquote prefix by exact string
+  equality (`prefix === open.prefix`). `CONTAINER_PREFIX`'s optional trailing space after `>` is
+  part of the captured string, so `"> "` (with the optional space) and `">"` (without it) are
+  CommonMark-equivalent nesting depths but compare as different strings — a closer at the same
+  blockquote depth with different trailing whitespace never closes the fence its opener started.
+- Impact: low — requires a blockquoted fence whose opening and closing marker lines differ only
+  in that one optional space, a stylistic inconsistency an author is unlikely to introduce
+  deliberately, but possible from hand-edited or copy-pasted Markdown.
+- Not fixed here: the correct fix compares nesting depth (count of `>` markers) rather than the
+  exact prefix string, which needs `fenceSpans` to track a depth number alongside (or instead of)
+  the literal prefix — a small but real change to its matching rule, deferred alongside F3 rather
+  than risked in this round.
+
+## F5: End voice restores a settled microphone transcript as plain typed text, losing its voice provenance (PtahCode review, Minor, deferred)
+- Problem: the draft-restore fix (F1 above) snapshots the composer's full visible text, which
+  includes settled microphone-clip segments, not just manually-typed text, and restores it
+  through `editDraft`, which re-inserts it as a single plain `'text'`-source segment.
+- Impact: low — the user's words are not lost, only the metadata that some of them came from a
+  voice transcription; a draft that started as spoken input looks identical to one typed by hand
+  after End voice.
+- Not fixed here: distinguishing segment provenance across `exit()`'s reset would need the
+  snapshot/restore path to carry `NarrationDraftSnapshot`'s full segment list instead of its
+  flattened `text`, a larger change than this round's fix; recorded rather than attempted here.

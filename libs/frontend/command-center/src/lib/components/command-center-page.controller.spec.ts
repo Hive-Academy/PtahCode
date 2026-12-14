@@ -780,6 +780,28 @@ describe('CommandCenterPageController', () => {
     expect(editDraft).not.toHaveBeenCalled();
   });
 
+  it('never restores a draft that was being sent when voice ended (PtahCode review: End voice restores a draft whose send is accepted)', async () => {
+    page.voice.editDraft('being sent');
+    page.store.setMicState('sending');
+    const editDraft = jest.spyOn(page.voice, 'editDraft');
+    await page.endVoice();
+    expect(editDraft).not.toHaveBeenCalled();
+  });
+
+  it('never overwrites text typed while voice is tearing down (PtahCode review: End voice overwrites edits made during microphone shutdown)', async () => {
+    page.voice.editDraft('stale draft');
+    let resolveEndVoice!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resolveEndVoice = resolve;
+    });
+    jest.spyOn(service, 'endVoice').mockReturnValue(pending);
+    const ending = page.endVoice();
+    page.voice.editDraft('fresh typed text');
+    resolveEndVoice();
+    await ending;
+    expect(page.store.draft().text).toBe('fresh typed text');
+  });
+
   it.each(['stopWork', 'endVoice'] as const)(
     'clears armed turns on %s',
     async (action) => {

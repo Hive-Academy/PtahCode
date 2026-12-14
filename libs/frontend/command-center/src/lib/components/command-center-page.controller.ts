@@ -156,12 +156,18 @@ export class CommandCenterPageController {
   /**
    * Ends the voice session on its own; chat history and running agents are
    * untouched. Exit clears the composer draft along with capture state, so an
-   * unsent typed draft is restored once voice has fully stopped.
+   * unsent typed draft is restored once voice has fully stopped. A draft
+   * already being sent when voice ends is never snapshotted (its send may
+   * be accepted during teardown, and restoring already-sent text would
+   * offer it for a duplicate send); the snapshot is restored only if the
+   * composer is still empty afterward, so text typed during teardown is
+   * never overwritten by the older snapshot.
    */
   public async endVoice(): Promise<void> {
-    const text = this.store.draft().text;
+    const text =
+      this.store.micState() === 'sending' ? '' : this.store.draft().text;
     await this.service.endVoice();
-    if (text) this.voice.editDraft(text);
+    if (text && !this.store.draft().text) this.voice.editDraft(text);
   }
   public submitDraft(
     text: string,
