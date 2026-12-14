@@ -513,3 +513,52 @@ all) or a result-shaped `data.success === false` the session service itself retu
 may not mean "nothing was accepted"). That service's own failure taxonomy was not traced this
 round, so extending the same `unclaimPending` treatment there is left for a dedicated round rather
 than guessed at.
+
+## 12. Round 7 (PR #1818 CI + review, fourth pass, on top of `c5597f824c`)
+
+A fourth PtahCode Review round posted 4 findings (`2026-12-14T14:47:38Z`). Triage:
+
+- **FIXED, Minor, remote attachment host paths in chat debug logs:** `chat:start` and
+  `chat:continue` in `chat-session.service.ts` each logged their full `files` array at debug
+  level (`RPC: ... received files`). For a remote turn, `rewriteRemoteAttachments` has already
+  replaced each file reference with the host's absolute upload path, salted device directory
+  included, before the RPC reaches this handler — so the debug log carried that host filesystem
+  detail even though the gateway's own `dispatchRpc` call passes `diagnostics: 'redacted'` (which
+  only governs `RpcHandler.handleMessage`'s own error-shaping, not a downstream handler's own log
+  calls). Fixed: both log calls keep their existing `fileCount` field and drop the `files` field
+  itself. No behavior change; no existing test asserted on that field's content (`git grep
+  "received files"` found only the two call sites, no spec).
+- **Duplicate of the already-recorded round-6 gap, pre-admission chat refusal consumes
+  attachments:** this finding's evidence (the `FOLLOW_UP_ID_CONFLICT` path in
+  `chat-session.service.ts`, `electron-remote-gateway.ts`'s `data['success'] === false` check, and
+  `remote-upload-store.ts`'s `agent:sendMessage`-only branch at line ~810) is the same gap
+  recorded above as "New recorded gap" at the end of round 6. Not re-investigated; still needs the
+  parent's decision on whether to fix it now, per round 6's note.
+- **NOT YET IMPLEMENTED, needs a scoping decision, idempotent lane retries blocked by an
+  exclusive attachment claim:** `rewriteRemoteAttachments` in `remote-attachment-refs.ts` claims
+  every referenced file exclusively (`claims.claimMessage`) before the call ever reaches
+  `AgentMessageCoordinator`'s idempotency lookup (`findByKey`, keyed on the sender + lineage +
+  idempotency key). A first call that is accepted but whose response is lost leaves its files in
+  a non-pending state, so a reconnecting client's retry with the same idempotency key is refused
+  at the claim step before the coordinator ever gets a chance to return the original receipt. A
+  fix needs the attachment-ref layer to recognize and look up an already-committed receipt for
+  the same sender/lineage/idempotency key before attempting a new claim — a new code path, not a
+  one-line change. Left for the parent to scope; not attempted this round.
+- **REVIEWED, not a bug, lost-image send-now ordering:** the finding claims `sendQueuedNow`
+  cancels the queued envelope before it is known that the envelope's images cannot be resent.
+  Reading `takeQueued`/`sendQueuedNow` in `lane-delivery.controller.ts`: the `lostImages` flag is
+  computed from `recoverQueuedMessage`'s result inside `takeQueued`, before that same method calls
+  `cancelMessage` — so detection already precedes the cancel. The queued entry must leave the
+  queue either way (to send immediately, or to move into the composer for the user to re-attach),
+  and `restoreFor` (via `restore` or `holdForLane`) always places the recovered text/snapshot
+  somewhere the user can act on it, with an explicit `lostImagesText` error shown. The actual data
+  loss (the image bytes themselves) already happened earlier, on the host side, when the images
+  were redacted out of the stored turn — this method only surfaces that pre-existing loss to the
+  user; it does not cause it. No change made; will reply on the thread with this reasoning rather
+  than a speculative fix.
+
+CI: the `git-real-git (macos-latest)` job reported failed on the run for `d7792517a5` in round
+6's notes; checking that run's full job list (`gh run view <id> --json jobs`) shows it was
+actually `cancelled`, not failed — GitHub's concurrency cancellation from the `c5597f824c` push
+that superseded it mid-run, same as `6fac803d08b8e9d4a22f272eb27f8173d46554bb`'s run being
+cancelled by `6a6a56e590`'s successor earlier. Not a real CI failure; no action needed.
