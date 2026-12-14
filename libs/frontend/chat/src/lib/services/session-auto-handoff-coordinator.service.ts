@@ -349,18 +349,21 @@ export class SessionAutoHandoffCoordinatorService {
         this.deferCompaction(candidate);
         return;
       }
+      const owner = () => this.autoHandoff.entry(sessionId)?.queued?.tabId ?? tabId;
       const queued = this.injector.get(FollowUpQueueService).enqueueBudgetAdvisory({
         tabId,
         sessionId,
         content: buildHandoffAdvisory(qualified.budget),
         automatic: true,
-        isBlocked: () => this.compacting(tabId) || this.messageDispatch.hasPendingPermissionForTab(tabId),
+        onAdopted: (id) => this.autoHandoff.adoptQueued(sessionId, id),
+        isBlocked: () => this.compacting(owner()) || this.messageDispatch.hasPendingPermissionForTab(owner()),
         onSettled: (outcome) => {
           if (outcome === 'delivered') {
-            this.awaitingSettlement.set(sessionId, { tabId, streamed: false });
+            const ownerTabId = owner();
+            this.awaitingSettlement.set(sessionId, { tabId: ownerTabId, streamed: false });
             this.autoHandoff.transition(sessionId, 'delivered');
-            this.logger.info(LOG_CONTEXT, 'budget hand-off advisory delivered', { sessionId, tabId });
-            this.scheduleReconcile(tabId, sessionId, 0);
+            this.logger.info(LOG_CONTEXT, 'budget hand-off advisory delivered', { sessionId, tabId: ownerTabId });
+            this.scheduleReconcile(ownerTabId, sessionId, 0);
             return;
           }
           if (outcome === 'failed') {

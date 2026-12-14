@@ -54,7 +54,7 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
     TestBed.configureTestingModule({ providers: [
       SessionBudgetActionsService, SessionAutoHandoffService, QueuedFollowUpStore,
       { provide: FollowUpQueueService, useValue: {
-        withdrawBudgetAdvisory: withdraw, enqueueBudgetAdvisory: enqueue, budgetAdvisoryWait: () => null,
+        prepareBudgetAdvisoryRetry: jest.fn(), withdrawBudgetAdvisory: withdraw, enqueueBudgetAdvisory: enqueue, budgetAdvisoryWait: () => null,
       } },
       { provide: ChatStore, useValue: { isCompactingForTab: () => false } },
       { provide: SessionHandoffSkillService, useValue: { probe: jest.fn() } },
@@ -67,6 +67,19 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('keeps the failed claim until Retry confirms the original advisory is clear', async () => {
+    seed();
+    autoHandoff.transition(SESSION, 'failed');
+    const prepare = TestBed.inject(FollowUpQueueService).prepareBudgetAdvisoryRetry as jest.Mock;
+    prepare.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await service.retryHandoff();
+    expect(prepare).toHaveBeenCalledWith(SESSION, TAB, ref.clientMessageId);
+    expect(autoHandoff.entry(SESSION)?.state).toBe('failed');
+    expect(enqueue).not.toHaveBeenCalled();
+    await service.retryHandoff();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
 
   it('projects one pending hand-off in every view and clears on delivery', () => {
     const second = Injector.create({ providers: [SessionBudgetActionsService],

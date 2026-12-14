@@ -127,3 +127,14 @@ On head 90472e47fb the PtahCode Review lanes failed with "Review source is dirty
 `visual/` folder (screenshot scenario and JSON) sat in the task folder. The folder moved to the
 ignored `.ptah/tmp/visual-2485/`; the screenshots stay in the PR comment. This commit gives the
 review a new, clean head. CodeRabbit skipped the PR on its free-review limit.
+
+## D12 — PR review on 534378da85: fix round
+
+PtahCode PR review (codex, antigravity, claude, codex lenses): 3 Major, 3 Minor, all in
+follow-up-queue.service.ts. Major: Cancel lost in phase 'confirming'; Retry after receipt
+transport failures can queue a second advisory; tracking keyed to the captured tabId breaks on
+adoption, close and /clear (was F5, deferred in D9 as Moderate; the PR review shows a repeating
+failing RPC and a lost Cancel, so it is fixed now). Minor: reload leaks the advisory into the
+composer (F7) is fixed in the same round. The macOS `git-real-git` job was cancelled at 15 min
+(runner timeout; Ubuntu and Windows passed; no git code changed); it reruns on the next push.
+User authorized an admin merge once CI is green and the review shows no open Major finding.

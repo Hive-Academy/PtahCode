@@ -359,6 +359,7 @@ function makeHarness(
   const streamingTabIdsSig = signal<Set<string>>(new Set());
   const tabManagerStub = {
     activeTabId: activeTabIdSig.asReadonly(),
+    backgroundTabsRevision: signal(0).asReadonly(),
     activeTab: activeTabMock,
     activeTabSessionId: signal<string | null>(sessionId).asReadonly(),
     activeTabStatus: signal<string | null>(null).asReadonly(),

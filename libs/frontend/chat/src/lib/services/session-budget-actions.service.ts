@@ -201,10 +201,22 @@ export class SessionBudgetActionsService {
     });
   }
 
-  retryHandoff(): Promise<void> {
+  async retryHandoff(): Promise<void> {
     const sessionId = this.budget()?.sessionId;
-    if (sessionId) this.autoHandoff.retry(sessionId);
-    if (sessionId) this.setWrapUpSent(sessionId, false);
+    const tabId = this.view().tabId();
+    if (!sessionId || !tabId) return;
+    const previous = this.autoHandoff.entry(sessionId);
+    if (previous?.clientMessageId) {
+      if (previous.state !== 'failed') return;
+      const ready = await this.followUps.prepareBudgetAdvisoryRetry(sessionId, tabId, previous.clientMessageId);
+      if (!this.stillTargets(tabId, sessionId) || this.autoHandoff.entry(sessionId) !== previous) return;
+      if (!ready) {
+        this.actionBanner.showError('Could not confirm the previous handoff was cleared. Check the transcript before retrying.', tabId);
+        return;
+      }
+    }
+    this.autoHandoff.retry(sessionId);
+    this.setWrapUpSent(sessionId, false);
     return this.requestWrapUp();
   }
 

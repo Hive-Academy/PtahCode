@@ -118,6 +118,7 @@ describe('FollowUpQueueService', () => {
             streamingTabIds,
             removedWorkspace$: signal(null),
             isTabStreaming: (id: string) => streamingTabIds().has(id),
+            findTabBySessionId: (id: string) => tabs().find((t) => t.claudeSessionId === id) ?? null,
             findTabByIdAcrossWorkspaces: (id: string) => {
               const found = tabs().find((t) => t.id === id);
               return found ? { tab: found, workspacePath: '/ws' } : null;
@@ -320,6 +321,104 @@ describe('FollowUpQueueService', () => {
         expect(tab().messages[0]?.id).toBe(ref.clientMessageId);
         expect(recordBoundary).toHaveBeenCalledTimes(1);
       }
+    });
+
+    it.each(['push', 'receipt'])('keeps Cancel through confirmation until a queued %s', async (source) => {
+      const settled = jest.fn();
+      submit.mockRejectedValueOnce(new Error('disconnected'));
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      const cancel = service.withdrawBudgetAdvisory(ref);
+      expect(service.withdrawBudgetAdvisory(ref)).toBe(cancel);
+      expect(rpcCall).not.toHaveBeenCalled();
+      if (source === 'receipt') {
+        rpcCall.mockResolvedValueOnce({ success: true, data: { items: [], receipt: 'queued' } });
+      }
+      rpcCall.mockResolvedValueOnce({ success: true, data: { withdrawn: true } });
+      if (source === 'push') service.handleStateEvent({ ...ref, state: 'queued' });
+      else await jest.advanceTimersByTimeAsync(2_000);
+      expect(await cancel).toBe(true);
+      expect(rpcCall).toHaveBeenLastCalledWith('chat:queued-withdraw', ref);
+      expect(settled.mock.calls).toEqual([['withdrawn']]);
+    });
+
+    it('keeps confirming through transport, RPC, empty and pending responses until delivery wins Cancel', async () => {
+      const settled = jest.fn();
+      submit.mockResolvedValueOnce({ success: false, errorCode: 'SEND_TIMEOUT' });
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      const cancel = service.withdrawBudgetAdvisory(ref);
+      rpcCall.mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ success: false })
+        .mockResolvedValueOnce({ success: true })
+        .mockResolvedValue({ success: true, data: { items: [], receipt: 'pending' } });
+      await jest.advanceTimersByTimeAsync(150_000);
+      expect(rpcCall).toHaveBeenCalledTimes(8);
+      expect(settled).not.toHaveBeenCalled();
+      service.handleStateEvent({ ...ref, state: 'delivered' });
+      expect(await cancel).toBe(false);
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+
+    it('rechecks the original id after definite misses and withdraws it before Retry', async () => {
+      const settled = jest.fn();
+      submit.mockRejectedValueOnce(new Error('timeout'));
+      const ref = enqueueAutomatic(settled);
+      rpcCall.mockResolvedValue({ success: true, data: { items: [] } });
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(settled.mock.calls).toEqual([['failed']]);
+      rpcCall.mockResolvedValueOnce({ success: false });
+      expect(await service.prepareBudgetAdvisoryRetry(S1, 'tab-1', ref.clientMessageId)).toBe(false);
+      rpcCall.mockResolvedValueOnce({ success: true, data: { items: [{ ...ref, content }] } })
+        .mockResolvedValueOnce({ success: true, data: { withdrawn: true } });
+      expect(await service.prepareBudgetAdvisoryRetry(S1, 'tab-1', ref.clientMessageId)).toBe(true);
+      expect(rpcCall.mock.calls.slice(-2)).toEqual([['chat:queued-list', ref], ['chat:queued-withdraw', ref]]);
+    });
+
+    it.each(['push', 'reconcile', 'rebind', 'close'])('moves receipt and Cancel to the adopter on %s', async (source) => {
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      const moved = { ...ref, tabId: 'tab-2' };
+      tabs.set([tab(), makeTab({ id: 'tab-2' as TabState['id'] })]);
+      rpcCall.mockResolvedValue({ success: true, data: { items: [{ ...moved, content }] } });
+      if (source === 'push') service.handleStateEvent({ ...moved, state: 'queued' });
+      if (source === 'reconcile') await service.reconcile('tab-2', S1);
+      if (source === 'rebind') patchTab('tab-1', { claudeSessionId: S2 as TabState['claudeSessionId'] });
+      if (source === 'close') closedListeners.forEach((listener) => listener({ tabId: 'tab-1', sessionId: S1, kind: 'close' }));
+      await flush();
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(rpcCall).toHaveBeenLastCalledWith('chat:queued-list', moved);
+      expect(rpcCall).not.toHaveBeenCalledWith('chat:queued-withdraw', expect.anything());
+      rpcCall.mockResolvedValueOnce({ success: true, data: { withdrawn: true } });
+      expect(await service.withdrawBudgetAdvisory(ref)).toBe(true);
+      expect(rpcCall).toHaveBeenLastCalledWith('chat:queued-withdraw', moved);
+      expect(settled.mock.calls).toEqual([['withdrawn']]);
+    });
+
+    it.each(['close', 'reset', 'rebind'] as const)('stops once on %s without an adopter even if withdrawal fails', async (kind) => {
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      rpcCall.mockResolvedValue({ success: false });
+      if (kind === 'rebind') patchTab('tab-1', { claudeSessionId: S2 as TabState['claudeSessionId'] });
+      else closedListeners.forEach((listener) => listener({ tabId: 'tab-1', sessionId: S1, kind }));
+      await flush();
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(rpcCall.mock.calls).toEqual([['chat:queued-withdraw', ref]]);
+      expect(settled.mock.calls).toEqual([['stopped']]);
+    });
+
+    it('excludes an untracked monitor prompt after reload from both the queue and Stop restore', async () => {
+      const items = [
+        { tabId: 'tab-1', clientMessageId: 'monitor', content: 'Ptah budget monitor requested a handoff when this session reached 50M tokens.' },
+        { tabId: 'tab-1', clientMessageId: 'user', content: 'keep me' },
+      ];
+      rpcCall.mockResolvedValueOnce({ success: true, data: { items } });
+      await service.reconcile('tab-1', S1);
+      expect(store.entries().map((item) => item.content)).toEqual(['keep me']);
+      service.restoreAfterStop('tab-1', items, []);
+      expect(restore.pendingFor('tab-1')).toBe('keep me');
     });
 
     it('settles a held automatic advisory as stopped before its first timer tick', async () => {

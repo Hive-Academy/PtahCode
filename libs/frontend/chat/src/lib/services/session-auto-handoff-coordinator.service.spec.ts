@@ -550,6 +550,22 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('checks blockers and tracks delivery on the adopted tab', async () => {
+    startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
+    await run();
+    const request = send.mock.calls[0][0];
+    request.onAdopted('reopened');
+    expect(handoff.entry(SESSION)?.queued?.tabId).toBe('reopened');
+    expect(handoff.entry(SESSION)?.attempts).toBe(1);
+    const check = jest.spyOn(TestBed.inject(ChatStore), 'isCompactingForTab');
+    expect(request.isBlocked()).toBe(false);
+    expect(check).toHaveBeenCalledWith('reopened');
+    request.onSettled('delivered');
+    expect(info).toHaveBeenCalledWith(expect.anything(), 'budget hand-off advisory delivered', {
+      sessionId: SESSION, tabId: 'reopened',
+    });
+  });
+
   it('keeps the session cancelled after Stop withdraws its advisory', async () => {
     startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
     await run();

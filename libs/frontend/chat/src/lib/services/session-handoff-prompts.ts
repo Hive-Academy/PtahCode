@@ -30,8 +30,10 @@ export function reachesAutoHandoffStage(stage: SessionBudgetStage): boolean {
   return stage === 'handoff' || stage === 'limit';
 }
 
+export const HANDOFF_ADVISORY_PREFIX = 'Ptah budget monitor requested a handoff';
+
 export function buildHandoffAdvisory(budget: SessionBudgetState | null): string {
-  return `Ptah budget monitor requested a handoff ${handoffTiming(budget)}.
+  return `${HANDOFF_ADVISORY_PREFIX} ${handoffTiming(budget)}.
 
 The session budget is advisory. Finish your current task or milestone and save its results before handing off. Let foreground and background subagents and shell tasks finish and collect their results before opening or closing a session. Record any scheduled wakeup that needs to be recreated. Record running CLI lanes and child sessions with their IDs and how to read their results. Then run the session-handoff skill in this session. Leave this session open if the transfer of running work cannot be verified.`;
 }

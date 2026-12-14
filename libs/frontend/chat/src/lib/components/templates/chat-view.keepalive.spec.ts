@@ -360,6 +360,7 @@ function mountRail(
 
   const tabManager = {
     activeTabId: activeTabId.asReadonly(),
+    backgroundTabsRevision: signal(0).asReadonly(),
     activeTab: jest.fn(() => null),
     activeTabSessionId: signal<string | null>('session-1').asReadonly(),
     activeTabStatus: signal<string | null>(null).asReadonly(),
