@@ -18,7 +18,10 @@ function socket() {
   };
 }
 let hub: RemoteClientHub;
-const store = { touch: jest.fn() };
+const store = {
+  touch: jest.fn(),
+  confirmDevice: jest.fn(() => Promise.resolve()),
+};
 beforeEach(() => {
   jest.useFakeTimers({ now: 0 });
   store.touch.mockClear();

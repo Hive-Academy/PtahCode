@@ -42,7 +42,7 @@ export class RemoteClientHub implements RemotePushSink {
   private pongTimer?: NodeJS.Timeout;
   constructor(
     private readonly clock: Clock,
-    private readonly store: Pick<DeviceStore, 'touch'>,
+    private readonly store: Pick<DeviceStore, 'touch' | 'confirmDevice'>,
     private readonly log: RemoteLog,
     private readonly onChange: () => void = () => undefined,
   ) {}
@@ -85,6 +85,14 @@ export class RemoteClientHub implements RemotePushSink {
     }
     client.authenticate(record);
     this.live.add(client);
+    // First successful login: the browser has the token, so it no longer
+    // blocks the one-device slot as "unconfirmed." Idempotent after that.
+    // degradation-audit: reported - a failed confirm leaves the device
+    // supersedable by a later pairing until it reconnects; logged so a
+    // stuck confirm is visible instead of silent.
+    void this.store
+      .confirmDevice(record.deviceId)
+      .catch(() => this.log.event('device-confirm-failed'));
     if (!client.canDeliver()) return false;
     if (!this.heartbeat)
       this.heartbeat = this.clock.setInterval(() => {

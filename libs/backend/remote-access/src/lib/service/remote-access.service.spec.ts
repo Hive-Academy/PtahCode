@@ -519,17 +519,29 @@ it.each([
 it('refuses a pairing code while a device is already paired', async () => {
   await service.enable();
   const devices = service['devices'];
+  const { record } = await devices.createDevice({
+    label: 'phone',
+    originKind: 'tailnet',
+    listenerInstanceId: null,
+    epochAtCompare: devices.epoch,
+  });
+  await devices.confirmDevice(record.deviceId);
+  expect(await service.createPairingCode()).toEqual({
+    ok: false,
+    reason: 'already-paired',
+  });
+  expect(service['manager'].active).toBeNull();
+});
+it('issues a new pairing code when the only device never confirmed its token', async () => {
+  await service.enable();
+  const devices = service['devices'];
   await devices.createDevice({
     label: 'phone',
     originKind: 'tailnet',
     listenerInstanceId: null,
     epochAtCompare: devices.epoch,
   });
-  expect(await service.createPairingCode()).toEqual({
-    ok: false,
-    reason: 'already-paired',
-  });
-  expect(service['manager'].active).toBeNull();
+  expect(await service.createPairingCode()).toMatchObject({ ok: true });
 });
 it('reports not-running, not already-paired, when a live device survives a failed revoke', async () => {
   cli = { path: '/fake', run };

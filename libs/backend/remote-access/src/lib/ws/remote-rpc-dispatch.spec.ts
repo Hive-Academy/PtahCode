@@ -35,7 +35,7 @@ function setup() {
     (line) => lines.push(line),
     () => 'cid#abcdefab',
   );
-  const store = { touch: jest.fn() };
+  const store = { touch: jest.fn(), confirmDevice: jest.fn(() => Promise.resolve()) };
   const hub = new RemoteClientHub(clock, store, log);
   const client = hub.open(ws);
   hub.authenticate(client, {
