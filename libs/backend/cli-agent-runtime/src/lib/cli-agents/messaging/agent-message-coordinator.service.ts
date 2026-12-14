@@ -219,6 +219,24 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
   }
 
   /**
+   * The committed receipt already stored for this exact sender, lineage and
+   * idempotency key, if one exists. Read-only: makes no envelope and claims
+   * no attachment. Lets a caller recognize an `agent:sendMessage` retry
+   * before reserving uploads for it, exactly as `send`'s own duplicate
+   * check would (P2 round 7, idempotent lane retries after a lost response).
+   */
+  async findDuplicate(
+    agentId: AgentId,
+    idempotencyKey: string,
+    sender: AgentMessageSender,
+  ): Promise<AgentMessageOutcome | undefined> {
+    const lineage = await this.deps.aliases.rootOf(agentId);
+    const senderKey = agentMessageSenderKey(sender);
+    const existing = await this.findByKey(senderKey, lineage, idempotencyKey);
+    return existing ? this.duplicate(existing, agentId) : undefined;
+  }
+
+  /**
    * The sender comes from the transport (renderer, MCP request context), never
    * from arguments. A lane sender also needs `laneSender`, the verified
    * credential binding it came from; the lane policy decides whether it may

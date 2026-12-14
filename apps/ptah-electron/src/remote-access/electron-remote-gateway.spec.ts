@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { container } from 'tsyringe';
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  type AgentMessageCoordinator,
+} from '@ptah-extension/cli-agent-runtime';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { RpcHandler, TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
@@ -110,6 +114,13 @@ async function setup() {
   scope.registerInstance(TOKENS.RPC_HANDLER, rpc);
   scope.registerInstance(TOKENS.LOGGER, logger);
   scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE, {});
+  const agentMessages: Pick<AgentMessageCoordinator, 'findDuplicate'> = {
+    findDuplicate: jest.fn(async () => undefined),
+  };
+  scope.registerInstance(
+    CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR,
+    agentMessages,
+  );
   registerRemoteAccess(scope);
   const path = resolve(__dirname, '../renderer/index.html');
   const sender = {
@@ -149,6 +160,7 @@ async function setup() {
     sender,
     service,
     claims,
+    agentMessages,
     setUploadClaims,
     messages,
     run: (frame: unknown, via = gateway) =>
@@ -352,6 +364,36 @@ describe('ElectronRemoteGateway attachment refs', () => {
       kind: 'lane',
       envelopeId: 'env-1',
     });
+  });
+
+  it('recovers an agent:sendMessage retry from its own receipt instead of reclaiming attachments', async () => {
+    const agentId = '33333333-3333-4333-8333-333333333333';
+    const duplicate = {
+      mode: 'queue-next-turn' as const,
+      deduplicated: true,
+      messageId: 'env-1',
+    };
+    jest.mocked(h.agentMessages.findDuplicate).mockResolvedValueOnce(duplicate);
+    const handler = jest.fn(async () => ({ mode: 'queue-next-turn', messageId: 'env-1' }));
+    h.rpc.registerMethod('agent:sendMessage', handler);
+    await h.run(
+      call('agent:sendMessage', {
+        agentId,
+        message: '',
+        idempotencyKey: 'retry-1',
+        turn: { images: [{ uploadId: IMAGE }] },
+      }),
+    );
+    expect(h.agentMessages.findDuplicate).toHaveBeenCalledWith(
+      agentId,
+      'retry-1',
+      { kind: 'user' },
+    );
+    expect(h.messages.at(-1)).toMatchObject({ success: true, data: duplicate });
+    expect(handler).not.toHaveBeenCalled();
+    expect(rewriteRemoteAttachments).not.toHaveBeenCalled();
+    expect(h.claims.claimMessage).not.toHaveBeenCalled();
+    expect(h.claims.observeDispatch).not.toHaveBeenCalled();
   });
 
   it.each([

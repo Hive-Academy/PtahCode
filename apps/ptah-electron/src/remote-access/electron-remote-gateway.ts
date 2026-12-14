@@ -4,9 +4,16 @@ import {
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import { runWithRpcSource } from '@ptah-extension/rpc-handlers';
-import type {
-  AgentDeliveryReceiptState,
-  AgentMessageEnvelopeState,
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  type AgentMessageCoordinator,
+} from '@ptah-extension/cli-agent-runtime';
+import {
+  AgentId,
+  type AgentDeliveryReceiptState,
+  type AgentMessageEnvelopeState,
+  type AgentMessageOutcome,
+  type AgentMessageSender,
 } from '@ptah-extension/shared';
 import type {
   DispatchOutcome,
@@ -42,6 +49,40 @@ function refusal(call: RpcCall, error: string): RpcResponseEnvelope {
 
 function isPlain(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * `agent:sendMessage`'s own RPC handler always calls `coordinator.send`
+ * with this exact sender, local or remote (`agent-message-rpc.handlers.ts`).
+ * The idempotency pre-check below must use the same one, or it would never
+ * find the envelope `send` itself would recognize as a duplicate.
+ */
+const AGENT_MESSAGE_SENDER: AgentMessageSender = { kind: 'user' };
+
+/**
+ * A committed receipt already stored for this exact `agentId` +
+ * `idempotencyKey`, read before any attachment claim (P2 round 7). `params`
+ * is read defensively: the method's own RPC schema has not validated it yet
+ * at this point in the dispatch.
+ */
+async function findDuplicateOutcome(
+  coordinator: Pick<AgentMessageCoordinator, 'findDuplicate'>,
+  params: unknown,
+): Promise<AgentMessageOutcome | undefined> {
+  if (!isPlain(params)) return undefined;
+  const { agentId, idempotencyKey } = params;
+  if (
+    typeof agentId !== 'string' ||
+    !AgentId.validate(agentId) ||
+    typeof idempotencyKey !== 'string' ||
+    idempotencyKey.length === 0
+  )
+    return undefined;
+  return coordinator.findDuplicate(
+    AgentId.from(agentId),
+    idempotencyKey,
+    AGENT_MESSAGE_SENDER,
+  );
 }
 
 /**
@@ -107,8 +148,10 @@ function dispatchOutcome(
   if (method === 'agent:sendMessage')
     return isPlain(data) ? laneOutcome(data) : { kind: 'lane' };
   if (!isPlain(data)) return { kind: 'replied' };
-  if (data['cancelled'] === true) return { kind: 'cancelled' };
-  if (data['success'] === false) return { kind: 'failed' };
+  const neverAdmitted =
+    data['attachmentsNeverAdmitted'] === true ? { neverAdmitted: true as const } : {};
+  if (data['cancelled'] === true) return { kind: 'cancelled', ...neverAdmitted };
+  if (data['success'] === false) return { kind: 'failed', ...neverAdmitted };
   const { sessionId, settled, queueState, enqueued, deduplicated } = data;
   return {
     kind: 'replied',
@@ -163,6 +206,28 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
               path: admission.switchPath,
             },
           };
+    // Before claiming any attachment: a retry of an already-accepted
+    // `agent:sendMessage` call must recover its own receipt, not be refused
+    // because this call's files are no longer pending (P2 round 7).
+    if (admitted.method === 'agent:sendMessage') {
+      const duplicate = await findDuplicateOutcome(
+        this.container.resolve<AgentMessageCoordinator>(
+          CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR,
+        ),
+        admitted.params,
+      );
+      if (duplicate !== undefined) {
+        return runWithRpcSource(source, async () => {
+          this.bridge.flushPendingPushes();
+          return {
+            success: true,
+            data: duplicate,
+            type: 'rpc:response' as const,
+            correlationId: call.correlationId,
+          };
+        });
+      }
+    }
     const claims = this.uploadClaims;
     const attachments = await rewriteRemoteAttachments(
       admitted.method,

@@ -295,6 +295,22 @@ describe('AgentMessageCoordinator', () => {
       expect(anonymous.receipt).toMatchObject({ state: 'failed', hasRecoverableBody: false });
       expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     });
+
+    it('findDuplicate recovers a committed receipt without sending or touching the router again', async () => {
+      const h = harness();
+      const first = await h.coordinator.send({ agentId: h.agentId, message: 'x', idempotencyKey: 'k' }, user);
+      const found = await h.coordinator.findDuplicate(h.agentId, 'k', user);
+      expect(found).toMatchObject({ deduplicated: true, messageId: idOf(first) });
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it('findDuplicate finds nothing for an unknown key, a different sender, or before any send', async () => {
+      const h = harness();
+      expect(await h.coordinator.findDuplicate(h.agentId, 'k', user)).toBeUndefined();
+      await h.coordinator.send({ agentId: h.agentId, message: 'x', idempotencyKey: 'k' }, user);
+      expect(await h.coordinator.findDuplicate(h.agentId, 'other-key', user)).toBeUndefined();
+      expect(await h.coordinator.findDuplicate(h.agentId, 'k', parentA)).toBeUndefined();
+    });
   });
 
   describe('retry and cancel', () => {
