@@ -598,6 +598,19 @@ multi-URL string the first recheck round never tried. Fixed (`decisions.md` P2-D
 independently verified the same way; this round's recheck is clean. Full narrative: `decisions.md`
 P2-D33 through P2-D45.
 
+**PR A opened**: https://github.com/Hive-Academy/PtahCode/pull/1810 (branch
+`feat/remote-access-p2-phase-a`, base `feat/remote-browser-access`), carrying Batches 1-11
+(excluding Batch 4) plus every fix-round commit.
+
+**First CI push**: 3 gates failed (`checks`' home-paths privacy guard, `test (shard 2/4)`'s
+`contract.guard.spec.ts` literal-allowlist check, and the downstream `main` gate), and the
+automated `PtahCode Review` returned 1 Major + 5 Minor (2 duplicate reports of one root cause).
+All 9 items fixed and independently verified (`decisions.md` P2-D46 through P2-D51); one more
+item (credential-bearing custom-provider `baseUrl` exposed unredacted) was found by direct code
+reading while fixing the Major finding and fixed alongside it (P2-D48). The parent coordinator
+also reviewed the same CI failures directly and rejected the task-specs fix's allowlist
+approach, requiring the fixture to reference the real doc-file constant instead (P2-D46
+revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushing and re-watching CI.
 ## Batch 12: Capability snapshot on `auth:ok` (component 9, backend) — PENDING
 
 - Shape: contract | Projects: `@ptah-extension/shared`, `@ptah-extension/remote-access`
