@@ -13,6 +13,8 @@ export const RPC_USER_ERROR_CODES = [
   'MESSAGE_ID_NOT_FOUND',
   'MODEL_NOT_AVAILABLE',
   'AUTH_REQUIRED',
+  /** The session's stored provider differs from the workspace's active provider; the credential itself is fine. */
+  'PROVIDER_MISMATCH',
   'PERSISTENCE_UNAVAILABLE',
   /** `/session-handoff` refused because session work is still running; the renderer holds the command. */
   'HANDOFF_WORK_RUNNING',

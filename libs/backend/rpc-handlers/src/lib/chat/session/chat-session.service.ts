@@ -1122,12 +1122,13 @@ export class ChatSessionService {
    * of treating an expired/missing token as a generic failure.
    */
   private authErrorFields(error: unknown): {
-    errorCode?: 'AUTH_REQUIRED';
+    errorCode?: 'AUTH_REQUIRED' | 'PROVIDER_MISMATCH';
     providerId?: string;
   } {
     if (error instanceof AuthRequiredError) {
       return {
-        errorCode: 'AUTH_REQUIRED',
+        errorCode:
+          error.kind === 'provider-mismatch' ? 'PROVIDER_MISMATCH' : 'AUTH_REQUIRED',
         ...(error.providerId ? { providerId: error.providerId } : {}),
       };
     }

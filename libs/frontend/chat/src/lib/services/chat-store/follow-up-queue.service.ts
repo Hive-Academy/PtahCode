@@ -114,6 +114,7 @@ const FAILURE_REASON = {
   SESSION_NOT_FOUND: 'the session changed',
   SESSION_ENDED: 'the session ended',
   AUTH_REQUIRED: 'sign-in is needed',
+  PROVIDER_MISMATCH: "the session's provider changed",
   SEND_TIMEOUT: 'the request timed out',
   CODEX_UNAVAILABLE: 'the provider is not connected',
   SESSION_DRIVEN_ELSEWHERE: 'the session is connected elsewhere',

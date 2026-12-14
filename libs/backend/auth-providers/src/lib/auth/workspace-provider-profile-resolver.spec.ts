@@ -985,9 +985,12 @@ describe('resolveExecutionProfile', () => {
     ).rejects.toMatchObject({
       name: 'AuthRequiredError',
       providerId: 'anthropic',
+      kind: 'provider-mismatch',
       message: expect.stringContaining(
-        "differs from the workspace's active provider",
+        'This session runs on Claude (API); this workspace now uses Codex (subscription).',
       ),
+      recoveryHint:
+        'Restore Claude (API) for this workspace in Settings, or start a new session on Codex (subscription).',
     });
     expect(h.acquire).not.toHaveBeenCalled();
   });

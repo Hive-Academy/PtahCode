@@ -32,6 +32,35 @@ describe('InProcessRpc', () => {
     },
   );
 
+  it.each(['chat:start', 'chat:continue', 'chat:abort'] as const)(
+    '%s maps a provider mismatch to NO_PROVIDER_READY, not INTERNAL',
+    async (method) => {
+      const handler = {
+        handleMessage: jest.fn(async () => ({
+          success: true,
+          data: {
+            success: false,
+            errorCode: 'PROVIDER_MISMATCH',
+            error: 'This session runs on Claude (subscription); this workspace now uses Codex (subscription).',
+          },
+        })),
+      };
+      const rpc = new InProcessRpc(handler);
+      const result = await rpc.call(
+        method,
+        {} as never,
+        IN_PROCESS_SPECS[method] as never,
+      );
+      expect(result).toEqual({
+        ok: false,
+        error: expect.objectContaining({
+          code: 'NO_PROVIDER_READY',
+          message: WORKER_ERROR_MESSAGES.NO_PROVIDER_READY,
+        }),
+      });
+    },
+  );
+
   it('validates session:list result shape', async () => {
     const rpc = new InProcessRpc({
       handleMessage: async () => ({ success: true, data: { sessions: 'bad' } }),

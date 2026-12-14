@@ -471,8 +471,8 @@ describe('native slash runtime routing', () => {
     await expect(h.service.routeFollowUpSlashCommand('/review', sessionId, 'tab', workspace, {
       prompt: '/review', sessionId, tabId: 'tab',
     })).resolves.toMatchObject({
-      success: false, sessionId, errorCode: 'AUTH_REQUIRED',
-      error: expect.stringContaining('provider (anthropic) differs'),
+      success: false, sessionId, errorCode: 'PROVIDER_MISMATCH',
+      error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
       providerId: 'anthropic',
     });
     expect(h.executeSlashCommand).not.toHaveBeenCalled();
@@ -487,7 +487,7 @@ describe('native slash runtime routing', () => {
   });
 
   /** AC 1.5, 5.5, 6.3: /compact on a switched Claude session keeps this exact shape. */
-  it('pins the exact /compact AUTH_REQUIRED refusal shape after a provider switch', async () => {
+  it('pins the exact /compact PROVIDER_MISMATCH refusal shape after a provider switch', async () => {
     const workspace = resolve('/original-workspace');
     const resolver: WorkspaceProviderProfileResolver = Object.assign(
       Object.create(WorkspaceProviderProfileResolver.prototype),
@@ -520,10 +520,8 @@ describe('native slash runtime routing', () => {
     expect(result).toStrictEqual({
       success: false,
       sessionId,
-      error:
-        "Cannot resume this session: its provider (anthropic) differs from the workspace's " +
-        'active provider (openai-codex). Restore the session\'s provider in Settings and retry.',
-      errorCode: 'AUTH_REQUIRED',
+      error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
+      errorCode: 'PROVIDER_MISMATCH',
       providerId: 'anthropic',
     });
     expect(Object.keys(result ?? {}).sort()).toEqual(

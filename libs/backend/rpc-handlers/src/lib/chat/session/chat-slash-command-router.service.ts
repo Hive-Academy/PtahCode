@@ -561,7 +561,10 @@ export class ChatSlashCommandRouterService {
           error: message,
           ...(slashError instanceof AuthRequiredError
             ? {
-                errorCode: 'AUTH_REQUIRED' as const,
+                errorCode:
+                  slashError.kind === 'provider-mismatch'
+                    ? 'PROVIDER_MISMATCH'
+                    : 'AUTH_REQUIRED',
                 ...(slashError.providerId
                   ? { providerId: slashError.providerId }
                   : {}),

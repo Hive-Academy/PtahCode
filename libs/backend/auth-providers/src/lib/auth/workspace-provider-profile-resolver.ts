@@ -1,4 +1,4 @@
-import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
 /**
  * Workspace Provider Profile Resolver
  *
@@ -965,11 +965,14 @@ export class WorkspaceProviderProfileResolver {
     storedProviderId: string,
     activeProviderId: string,
   ): never {
+    const storedName = connectionDisplayName(storedProviderId) ?? storedProviderId;
+    const activeName = connectionDisplayName(activeProviderId) ?? activeProviderId;
     throw new AuthRequiredError(
-      `Cannot resume this session: its provider (${storedProviderId}) differs from the workspace's active provider (${activeProviderId}). Restore the session's provider in Settings and retry.`,
+      `This session runs on ${storedName}; this workspace now uses ${activeName}.`,
       {
+        kind: 'provider-mismatch',
         providerId: storedProviderId,
-        recoveryHint: `Select ${storedProviderId} for this workspace in Settings and retry.`,
+        recoveryHint: `Restore ${storedName} for this workspace in Settings, or start a new session on ${activeName}.`,
       },
     );
   }
