@@ -56,6 +56,17 @@ integration branch between PR B and PR C. It also implemented the user's P2-Q1 d
 ("Block proxied loopback"): a loopback-class request carrying a forwarded or identity header is
 now refused on every route. Phase C's branch starts from the integration branch at that commit.
 
+Phase C (Batches 17-24) is implemented, per-batch verified and pushed to
+`feat/remote-access-p2-phase-c` as of 2026-12-14 09:3x UTC (commits through `94780e56d8`): the
+upload store state machine, RT-06 route and endpoint, service lifecycle wiring, the broadcaster
+`onTurnState` hook, the gateway's attachment-ref rewrite and atomic claim, retention wiring, the
+bridge upload helper, and the renderer fallback plus queued-chip placeholder. The mandatory
+Electron visual check (attachment-tray placeholder, both themes) is running. Still open: the
+phase-level code-logic review (parent spawns the codex lane per their own instruction — naming
+the upload retention state machine, `claimMessage` atomicity, the quota race, Batch 22 event
+wiring, and `chat:queued-list` shape), opening PR C, and watching its CI. Batch 25 (phone-width
+fixes) is conditional and not yet evaluated.
+
 ### P1 progress (coordinator log)
 
 Gates: Gate 1 APPROVED (requirements rev 3), Gate 1.7 APPROVED (design rev 3), Gate 2
