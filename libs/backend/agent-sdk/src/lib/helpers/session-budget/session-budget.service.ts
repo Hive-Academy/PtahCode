@@ -8,10 +8,9 @@
  * the user a button that sends an ordinary chat message asking the agent to
  * write its own handoff.
  *
- * The one stage action: at `tighten` the session's auto-compact window is
- * lowered through session control, ONLY when the user set
- * `tightenWindowTokens`; otherwise the stage is advisory and the window
- * reports `reason: 'disabled'`.
+ * At `tighten`, session control receives an auto-compact window request
+ * using `tightenWindowTokens`, which defaults to 200,000 tokens. An explicit
+ * `null` keeps the stage advisory and records `reason: 'disabled'`.
  *
  * State is keyed by `snapshot.sessionId` (the real SDK id, F1), held in memory
  * (one entry per live session, released on session end) and never persisted:
@@ -81,7 +80,7 @@ export type SessionBudgetLiveStage = 'handoff' | 'limit' | null | undefined;
 
 /**
  * `window.target` when the tighten stage is advisory only
- * (`tightenWindowTokens` unset): no window was requested.
+ * (`tightenWindowTokens` is explicitly `null`).
  */
 export const SESSION_BUDGET_NO_WINDOW_TARGET = 0;
 
@@ -457,7 +456,7 @@ export class SessionBudgetService {
   ): Promise<void> {
     const target = config.tightenWindowTokens;
     if (target === null) {
-      // Advisory only (A1 defaults stay null): nothing is sent.
+      // An explicit null opts out of the window request at tighten.
       entry.window = {
         target: SESSION_BUDGET_NO_WINDOW_TARGET,
         applied: false,

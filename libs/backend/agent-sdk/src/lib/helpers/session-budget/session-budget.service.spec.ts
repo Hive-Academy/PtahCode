@@ -226,8 +226,8 @@ describe('SessionBudgetService.observe', () => {
 });
 
 describe('SessionBudgetService — tighten', () => {
-  it('advisory only by default: window reason disabled, nothing sent', async () => {
-    const h = harness();
+  it('uses advisory-only tightening when the window is explicitly null', async () => {
+    const h = harness({ tightenWindowTokens: null });
     h.service.observe(at(50, 1));
     await flush();
     const state = h.service.observe(at(51, 2));
@@ -239,9 +239,9 @@ describe('SessionBudgetService — tighten', () => {
     expect(h.applyWindow).not.toHaveBeenCalled();
   });
 
-  it('applies the configured window once per stage entry', async () => {
-    const h = harness({ tightenWindowTokens: 200_000 });
-    h.service.observe(at(55, 1));
+  it('applies the default window once on entering tighten', async () => {
+    const h = harness();
+    expect(h.service.observe(at(50, 1))?.stage).toBe('tighten');
     h.service.observe(at(60, 2));
     await flush();
     expect(h.applyWindow).toHaveBeenCalledTimes(1);

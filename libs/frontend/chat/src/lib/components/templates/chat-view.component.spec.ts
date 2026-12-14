@@ -359,6 +359,7 @@ function makeHarness(
   const streamingTabIdsSig = signal<Set<string>>(new Set());
   const tabManagerStub = {
     activeTabId: activeTabIdSig.asReadonly(),
+    backgroundTabsRevision: signal(0).asReadonly(),
     activeTab: activeTabMock,
     activeTabSessionId: signal<string | null>(sessionId).asReadonly(),
     activeTabStatus: signal<string | null>(null).asReadonly(),
@@ -4028,7 +4029,9 @@ describe('ChatViewComponent — session budget banner wiring', () => {
     await view.onBudgetWrapUp();
 
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
-      content: expect.stringContaining('Ptah budget monitor requested a handoff because this session used 41.2M tokens.'),
+      content: expect.stringContaining(
+        'Ptah budget monitor requested a handoff when this session reached 41.2M tokens (82.4% of its 50.0M-token budget).',
+      ),
       tabId: 'tab-abc', sessionId: SESSION, automatic: false,
     }));
     expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
