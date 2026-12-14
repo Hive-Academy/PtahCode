@@ -181,6 +181,11 @@ it('blocks a loopback Host carrying forwarded headers (P2-Q1), without cancellin
       'tailnet-manual',
     );
   }
+  // The diagnostic that exists to catch exactly this pattern still fires even though the
+  // request is now refused, not served.
+  expect(options.log.event).toHaveBeenCalledWith('host-observation', {
+    result: 'rewritten',
+  });
 });
 it('pairs, checks the bearer and authenticates on the same listener', async () => {
   const { code } = options.manager.create(60, { kind: 'loopback' });
