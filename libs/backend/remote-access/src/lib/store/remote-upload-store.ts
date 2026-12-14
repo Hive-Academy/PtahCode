@@ -1385,10 +1385,13 @@ export class RemoteUploadStore {
   /**
    * L2: frees the quota at once and keeps the files in the device's retained
    * pool, releasing whole claims oldest first while the pool exceeds
-   * `retainedBytes`. A reopened claim is never released by the cap; its bytes
-   * still count. Already retained and not reopened: no change, because the
-   * envelope store repeats a terminal record on every later write and the age
-   * must not reset. Reopened: the envelope failed again, so a fresh clock.
+   * `retainedBytes` or `deviceFiles` (the same per-device file-count cap the
+   * active quota uses) — a run of empty or small failed uploads must still
+   * evict on count, not just payload size. A reopened claim is never
+   * released by either cap; its bytes and files still count. Already
+   * retained and not reopened: no change, because the envelope store repeats
+   * a terminal record on every later write and the age must not reset.
+   * Reopened: the envelope failed again, so a fresh clock.
    */
   private retain(claim: ClaimRecord): void {
     const binding = claim.binding;
@@ -1403,26 +1406,33 @@ export class RemoteUploadStore {
       claim: ClaimRecord;
       order: number;
       bytes: number;
+      files: number;
       reopened: boolean;
     }> = [];
     let bytes = 0;
+    let files = 0;
     for (const held of this.claims.values()) {
       const retained = held.binding?.retained;
       if (held.deviceRef !== claim.deviceRef || !retained) continue;
-      const size = this.claimUploads(held).reduce((n, u) => n + u.bytes, 0);
+      const uploads = this.claimUploads(held);
+      const size = uploads.reduce((n, u) => n + u.bytes, 0);
       pool.push({
         claim: held,
         order: retained.order,
         bytes: size,
+        files: uploads.length,
         reopened: retained.reopened,
       });
       bytes += size;
+      files += uploads.length;
     }
     pool.sort((a, b) => a.order - b.order);
     for (const oldest of pool) {
-      if (bytes <= this.limits.retainedBytes) break;
+      if (bytes <= this.limits.retainedBytes && files <= this.limits.deviceFiles)
+        break;
       if (oldest.reopened) continue;
       bytes -= oldest.bytes;
+      files -= oldest.files;
       this.evictRetained(oldest.claim, 'cap');
     }
   }

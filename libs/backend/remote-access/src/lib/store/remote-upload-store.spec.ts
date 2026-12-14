@@ -1563,6 +1563,25 @@ describe('lane envelopes (L1 to L3)', () => {
     expect(store.claimSnapshot(live.claimId)?.envelopeId).toBe(live.envelopeId);
   });
 
+  it('D: the retained pool also evicts oldest-first once it holds more files than the active quota, bytes aside', () => {
+    // Every failure retains a 1-byte file before the next one is reserved,
+    // so the active quota (also deviceFiles) never refuses the upload; the
+    // pool stays far under retainedBytes throughout, so only a file-count
+    // ceiling can evict it.
+    const lanes = Array.from({ length: UPLOAD_LIMITS.deviceFiles + 1 }, () => {
+      const lane = boundLane(1);
+      store.observeEnvelopeTerminal(env(lane.envelopeId, 'failed'));
+      return lane;
+    });
+    expect(store.claimSnapshot(lanes[0].claimId)).toBeUndefined();
+    for (let i = 1; i < lanes.length; i++)
+      expect(store.claimSnapshot(lanes[i].claimId)?.retainedAt).toBeDefined();
+    // Evicted from the retained pool is a release: the sweep deletes it later.
+    purge();
+    expect(removals(lanes[0].path)).toBe(1);
+    for (let i = 1; i < lanes.length; i++) expect(removals(lanes[i].path)).toBe(0);
+  });
+
   it('D: a reopen that fits clears retained status, and the next failure retains anew', () => {
     const lane = boundLane();
     store.observeEnvelopeTerminal(env(lane.envelopeId, 'failed'));
