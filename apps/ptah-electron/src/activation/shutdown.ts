@@ -785,6 +785,9 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
  * listener.
  */
 export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
+  nonFatal('Remote upload retention dispose', () =>
+    deps.refs.remoteUploadRetention?.dispose(),
+  );
   const remote = deps.refs.remoteAccess;
   const remoteStopped = remote
     ? withBudget(
@@ -977,6 +980,9 @@ export function handleWillQuit(deps: QuitSequenceDeps): boolean {
     //
     // The run-check kill is discarded for the same reason: false also means no
     // check was running, so it has no tree to kill.
+    nonFatal('Remote upload retention dispose', () =>
+      deps.refs.remoteUploadRetention?.dispose(),
+    );
     nonFatal('Remote access close', () => deps.refs.remoteAccess?.closeNow());
     void disposeBeforePersistence(deps);
     void disposeAfterPersistence(deps);

@@ -14,7 +14,11 @@ import type {
   Logger,
 } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, setPtahMcpPort } from '@ptah-extension/agent-sdk';
-import type { SessionLifecycleManager } from '@ptah-extension/agent-sdk';
+import type {
+  SdkAdapterEvents,
+  SessionLifecycleManager,
+} from '@ptah-extension/agent-sdk';
+import type { IAgentAdapter } from '@ptah-extension/shared';
 import {
   LANE_OUTCOME_TOKENS,
   type LaneOutcomesDisposer,
@@ -52,6 +56,10 @@ import {
 import { MachinesService } from '@ptah-extension/remote-machines';
 import { createHeavyServicesBooter } from './boot-heavy-services';
 import { bootStep } from './boot-trace';
+import {
+  RemoteUploadRetention,
+  type RetentionSources,
+} from '../remote-access/remote-upload-retention';
 
 /**
  * How much heap the embedder warmup may ADD to the Electron MAIN process.
@@ -402,6 +410,27 @@ export async function wireRuntimePreWindow(
     REMOTE_ACCESS_SERVICE,
   );
   refs.remoteAccess = remoteAccess;
+  // Built here, not inside the REMOTE_ACCESS_SERVICE factory: at factory time
+  // (bootstrap's `wireRemoteAccess`) WEBVIEW_MANAGER is not registered yet and
+  // the native chat core has not finished, so resolving the broadcaster or the
+  // agent adapter there would throw / block later registration. By here both
+  // are ready.
+  const retentionSources: RetentionSources = {
+    broadcaster: container.resolve<RetentionSources['broadcaster']>(
+      CHAT_TOKENS.STREAM_BROADCASTER,
+    ),
+    adapter: container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER),
+    sdkAdapterEvents: container.resolve<SdkAdapterEvents>(
+      SDK_TOKENS.SDK_ADAPTER_EVENTS,
+    ),
+    followUpQueue: container.resolve<RetentionSources['followUpQueue']>(
+      CHAT_TOKENS.FOLLOW_UP_QUEUE,
+    ),
+  };
+  refs.remoteUploadRetention = new RemoteUploadRetention(
+    retentionSources,
+    remoteAccess.uploadClaims,
+  );
   void reconnectRemoteMachines(container, coordinator, rpcLogger);
   bootStep('RPC surface registered');
 
