@@ -1,4 +1,12 @@
-# Open findings after the CI-green push (head `d314326548`)
+# Findings after the CI-green push (head `d314326548`) — FIXED in `85379190dd`
+
+> **Resolution (child session 2026-12-14).** All three findings are fixed. Neither candidate below
+> was taken as written: Option A was rejected because the Electron lane composes its own
+> environment, so the host's ambient home is not a safe comparison for a lane home. The claim of the
+> launch is compared instead, and a changed claim evicts the entry. Decision D-55 records the
+> mechanism, the rejected option and the evidence. The analysis below is kept as written for the
+> record.
+
 
 PtahCode Review ran all four lenses on `d314326548` and posted three findings. CI itself is
 green. These are NOT yet fixed. The threads are open on pull request 1769.
