@@ -19,20 +19,20 @@ No build, serve, dev, package or e2e target ran. Electron visual review remains 
 
 ## Files
 
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/dashboard/src/lib/components/plan-limits/plan-limits-panel.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/index.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-badge.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-card.component.spec.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-card.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-metric.component.spec.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-pool.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-ring-row.component.spec.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-ring-row.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-row.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-usage-rows.component.spec.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/frontend/ui/src/lib/plan-limits/plan-limit-usage-rows.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/shared/src/lib/utils/index.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/shared/src/lib/utils/plan-limits/index.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/shared/src/lib/utils/plan-limits/limit-badges.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/libs/shared/src/lib/utils/plan-limits/limits-view.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/.ptah/specs/TASK_2026_2482_d8c6/agent-output-dc6c4d1b-09bc-470b-b281-cdd7924ad615.md`
+- `libs/frontend/dashboard/src/lib/components/plan-limits/plan-limits-panel.component.ts`
+- `libs/frontend/ui/src/lib/plan-limits/index.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-badge.component.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-card.component.spec.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-card.component.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-metric.component.spec.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-pool.component.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-ring-row.component.spec.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-ring-row.component.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-row.component.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-usage-rows.component.spec.ts`
+- `libs/frontend/ui/src/lib/plan-limits/plan-limit-usage-rows.component.ts`
+- `libs/shared/src/lib/utils/index.ts`
+- `libs/shared/src/lib/utils/plan-limits/index.ts`
+- `libs/shared/src/lib/utils/plan-limits/limit-badges.ts`
+- `libs/shared/src/lib/utils/plan-limits/limits-view.ts`
+- `.ptah/specs/TASK_2026_2482_d8c6/agent-output-dc6c4d1b-09bc-470b-b281-cdd7924ad615.md`

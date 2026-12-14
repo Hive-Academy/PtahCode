@@ -159,4 +159,4 @@ I checked branch `feat/plan-limits-ring-gauge-redesign`. References below use un
 
 P:26–28 proposes zero removals. P:11,18,22 are three presentation flags despite the stated two. A shared component with density and layout inputs is a reasonable option for architecture. P:10’s contract at plan-limit-card.types.ts:51–90 remains intact on paper. Keep identity, account, selection, pools, usage, notice, source and age titles, details and action accessible. P:24’s card field is at stats-limit-view-model.types.ts:320–335. Extra tiles stay at provider-lane-limit-tile.component.ts:26–27,85–89. Replacing repeated measured figures with one centered value and trust pills with text is justified. Loss of promoted metrics, independent status, detail/history and grouped presentation is unapproved and blocks this gate.
 
-WROTE: /home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/.ptah/specs/TASK_2026_2482_d8c6/design-spec-review.md
+WROTE: .ptah/specs/TASK_2026_2482_d8c6/design-spec-review.md

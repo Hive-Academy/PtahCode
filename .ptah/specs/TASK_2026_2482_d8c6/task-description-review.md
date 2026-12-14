@@ -127,4 +127,4 @@ I checked branch `feat/plan-limits-ring-gauge-redesign`. References below use un
 
 P:10–24,26–28 proposes zero removals. The three flags cover anatomy, usage presentation and density routing. Each can be resolved in architecture without loss. D:60,109–133,154–159,257–261 would suppress promoted metrics and row detail, stack groups and repeat a single-window row. Only eliminating redundant window figures is justified by B:67. The other changes lack approval. Preserve the dense empty exception and non-window tiles at provider-lane-limit-tile.component.ts:26–27,85–89.
 
-WROTE: /home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-ring-gauge-redesign-7c75e9ef5efb/.ptah/specs/TASK_2026_2482_d8c6/task-description-review.md
+WROTE: .ptah/specs/TASK_2026_2482_d8c6/task-description-review.md

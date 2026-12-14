@@ -388,7 +388,7 @@ export class PlanLimitCardComponent {
     // `plan-limit-primary` and `plan-limit-status` test ids
     // (code-logic-review.md finding 11).
     if (this.showMetric() || (this.dense() && this.vm().pools.length)) return null;
-    return this.rings() ? this.statusBadge() : this.vm().status;
+    return this.statusBadge();
   });
 
   protected readonly selectedBadge = SELECTED_BADGE;
