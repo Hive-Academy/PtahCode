@@ -18,6 +18,11 @@ import { STORAGE_FILES } from '../remote-access.constants';
  * message-bound retention (P2-D23, P2-D28). Every decision is synchronous, so
  * a single-threaded caller gets atomicity without a lock. File removal is the
  * only asynchronous effect and never feeds back into state.
+ *
+ * Release and deletion are two decisions (P2-D63). A release frees the quota
+ * at once and keeps the file in the device's released pool; only the sweep
+ * deletes it, after `releasedMs` or oldest-released first above the pool's
+ * cap. Device revoke, a host-wide stop and an aborted write still delete at once.
  */
 export const UPLOAD_LIMITS = {
   imageBytes: MAX_IMAGE_SIZE_BYTES,
@@ -28,11 +33,18 @@ export const UPLOAD_LIMITS = {
   messageBytes: 50 * 1024 * 1024,
   unusedMs: 3_600_000,
   /**
-   * A reservation still `writing` after 10 minutes is reclaimed by the sweep.
-   * A real upload (25 MiB at most) finishes well within that even on a slow
-   * link; anything older lost its writer (a stalled or leaked request).
+   * A reservation still `writing` after 10 minutes loses its quota to the
+   * sweep. A real upload (25 MiB at most) finishes well within that even on a
+   * slow link; anything older lost its writer (a stalled or leaked request).
+   * Only the writer knows whether it created the file, so the file is removed
+   * by its own `abort`, never by the sweep.
    */
   writingMs: 600_000,
+  /** A released file stays on disk this long before the sweep deletes it. */
+  releasedMs: 86_400_000,
+  /** Per device, released files kept on disk; above it the sweep deletes oldest-released first. */
+  releasedBytes: 10 * 50 * 1024 * 1024,
+  releasedFiles: 10 * 10,
   /** A chat claim is probed by the sweep from 24 hours; lane claims never are. */
   claimBackstopMs: 86_400_000,
   /** A chat claim whose liveness stays unknown is collected at 7 days. */
@@ -301,10 +313,26 @@ export interface UploadClaimSnapshot {
   phase?: ClaimPhase;
   /** Set while the claim's files sit in the retained pool, outside the quota. */
   retainedAt?: number;
+  /** Retained, but its envelope was reopened: exempt from every eviction. */
+  reopened?: boolean;
 }
 
-/** `retained`: claimed by a failed or expired lane envelope; not charged to the quota. */
-type UploadState = 'writing' | 'pending' | 'claimed' | 'retained' | 'revoked';
+/**
+ * `retained`: claimed by a failed or expired lane envelope; not charged to the quota.
+ * `released`: no consumer holds it any more; not charged, deleted only by the sweep.
+ */
+type UploadState =
+  'writing' | 'pending' | 'claimed' | 'retained' | 'released' | 'revoked';
+/** A release mark: when, and the release it belongs to (one per claim). */
+interface ReleaseMark {
+  readonly at: number;
+  readonly order: number;
+}
+/** A write the sweep took the quota from; only its writer's `abort` removes the file. */
+interface AbandonedWrite {
+  readonly path: string;
+  readonly at: number;
+}
 interface UploadRecord {
   readonly uploadId: string;
   readonly deviceRef: string;
@@ -317,6 +345,8 @@ interface UploadRecord {
   bytes: number;
   mediaType?: string;
   publishedAt?: number;
+  /** Set with state `released`: the sweep deletes the file `releasedMs` after `at`. */
+  released?: ReleaseMark;
 }
 interface ClaimBinding {
   readonly method: ClaimAdmission['method'];
@@ -328,8 +358,13 @@ interface ClaimBinding {
   phase: ClaimPhase;
   /** Consumed by the session's running turn, whose terminal names another id. */
   steered?: boolean;
-  /** In the retained pool since `at`; `order` breaks ties for oldest-first eviction. */
-  retained?: { at: number; order: number };
+  /**
+   * Outside the quota since `at`; `order` breaks ties for oldest-first
+   * eviction. `reopened`: Retry made the envelope live again while its files
+   * did not fit the quota. Such a claim is exempt from age and cap eviction,
+   * and the envelope's next failure re-retains it on a fresh clock.
+   */
+  retained?: { at: number; order: number; reopened: boolean };
 }
 interface ClaimRecord {
   readonly claimId: string;
@@ -349,8 +384,10 @@ export class RemoteUploadStore {
   private readonly uploads = new Map<string, UploadRecord>();
   private readonly claims = new Map<string, ClaimRecord>();
   private readonly generations = new Map<string, number>();
+  private readonly abandonedWrites = new Map<string, AbandonedWrite>();
   private liveness?: UploadLivenessProbe;
   private retainedOrder = 0;
+  private releasedOrder = 0;
   private timer?: NodeJS.Timeout;
 
   constructor(
@@ -378,7 +415,7 @@ export class RemoteUploadStore {
     return join(this.root, deviceRef);
   }
 
-  /** Files and bytes the device holds against its quota; retained files are not charged. */
+  /** Files and bytes the device holds against its quota; retained and released files are not charged. */
   usage(deviceRef: string): { files: number; bytes: number } {
     let files = 0;
     let bytes = 0;
@@ -386,7 +423,8 @@ export class RemoteUploadStore {
       if (
         record.deviceRef === deviceRef &&
         record.state !== 'revoked' &&
-        record.state !== 'retained'
+        record.state !== 'retained' &&
+        record.state !== 'released'
       ) {
         files++;
         bytes += record.bytes;
@@ -474,8 +512,16 @@ export class RemoteUploadStore {
    * Failure, abort or refused publish: frees the reservation, and removes the
    * partial file only when this request created it. A failed exclusive create
    * never created the file at the path, so it must not delete what is there.
+   * A writer whose reservation the sweep already took (its `extend` answered
+   * `gone`) still removes the file it created here.
    */
   abort(uploadId: string, options: { fileCreated: boolean }): void {
+    const abandoned = this.abandonedWrites.get(uploadId);
+    if (abandoned) {
+      this.abandonedWrites.delete(uploadId);
+      if (options.fileCreated) void this.remove(abandoned.path, false);
+      return;
+    }
     const upload = this.uploads.get(uploadId);
     if (!upload || (upload.state !== 'writing' && upload.state !== 'revoked'))
       return;
@@ -498,7 +544,7 @@ export class RemoteUploadStore {
     let total = 0;
     for (const [id, kind] of wanted) {
       const upload = this.uploads.get(id);
-      if (!upload || upload.state === 'revoked')
+      if (!upload || upload.state === 'revoked' || upload.state === 'released')
         return { ok: false, reason: 'missing' };
       if (upload.deviceRef !== deviceRef)
         return { ok: false, reason: 'foreign' };
@@ -538,38 +584,53 @@ export class RemoteUploadStore {
   releaseImages(claimId: string): void {
     const claim = this.claims.get(claimId);
     if (!claim) return;
+    const mark = this.releaseMark();
     for (const id of [...claim.uploadIds]) {
       const upload = this.uploads.get(id);
       if (upload?.kind !== 'image') continue;
       claim.uploadIds.delete(id);
-      this.releaseUpload(upload);
+      this.releaseUpload(upload, mark);
     }
     if (claim.uploadIds.size === 0) this.claims.delete(claimId);
   }
 
-  /** Releases the whole claim once; every later call is a no-op. */
+  /**
+   * Releases the whole claim once; every later call is a no-op. The quota is
+   * freed now; the files stay in the released pool until the sweep deletes them.
+   */
   releaseClaim(claimId: string): void {
     const claim = this.claims.get(claimId);
     if (!claim) return;
     this.claims.delete(claimId);
+    const mark = this.releaseMark();
     for (const id of claim.uploadIds) {
       const upload = this.uploads.get(id);
-      if (upload) this.releaseUpload(upload);
+      if (upload) this.releaseUpload(upload, mark);
     }
     claim.uploadIds.clear();
   }
 
   /**
    * Records the owning message before dispatch; observation starts here.
-   * D6: refuses a continue whose `(sessionId, clientMessageId)` a live claim
-   * already holds unless it is a `queueIntent` repeat, because one consumer
-   * terminal would release both.
+   * D6: refuses a chat message whose client message id a live chat claim of
+   * the same tab or session already holds, whatever either method, because
+   * one consumer terminal would release both. Only a `queueIntent` continue
+   * may repeat the id, and only of live continues on its own session: the
+   * handler dedups exactly that shape.
    */
   admit(claimId: string, admission: ClaimAdmission): boolean {
     const claim = this.claims.get(claimId);
     if (!claim || claim.binding) return false;
     switch (admission.method) {
       case 'chat:start':
+        if (
+          this.messageHolders(
+            admission.tabId,
+            undefined,
+            admission.clientMessageId,
+          ).length > 0
+        )
+          return false;
         claim.binding = {
           method: admission.method,
           tabId: admission.tabId,
@@ -577,12 +638,20 @@ export class RemoteUploadStore {
           phase: 'admitted',
         };
         break;
-      case 'chat:continue':
-        if (
-          admission.queueIntent !== true &&
-          this.holdsMessage(admission.sessionId, admission.clientMessageId)
-        )
-          return false;
+      case 'chat:continue': {
+        const holders = this.messageHolders(
+          admission.tabId,
+          admission.sessionId,
+          admission.clientMessageId,
+        );
+        const dedupRepeat =
+          admission.queueIntent === true &&
+          holders.every(
+            (held) =>
+              held.method === 'chat:continue' &&
+              held.sessionId === admission.sessionId,
+          );
+        if (holders.length > 0 && !dedupRepeat) return false;
         claim.binding = {
           method: admission.method,
           tabId: admission.tabId,
@@ -591,6 +660,7 @@ export class RemoteUploadStore {
           phase: 'admitted',
         };
         break;
+      }
       case 'agent:sendMessage':
         claim.binding = { method: admission.method, phase: 'admitted' };
         break;
@@ -738,8 +808,9 @@ export class RemoteUploadStore {
 
   /**
    * L3: Retry reopened a failed or expired envelope. Its retained files are
-   * charged to the quota again when they fit; otherwise they stay retained and
-   * nothing is deleted.
+   * charged to the quota again when they fit. Otherwise they stay outside the
+   * quota, but the claim is marked reopened on a fresh clock: the envelope is
+   * live again, so neither the age nor the cap eviction may take its files.
    */
   observeEnvelopeReopened(envelope: EnvelopeTransition): EnvelopeReopenResult {
     const claim = this.laneClaim(envelope.id);
@@ -748,8 +819,14 @@ export class RemoteUploadStore {
     if (!binding.retained) return { ok: true, charged: true };
     const held = this.claimUploads(claim);
     const bytes = held.reduce((sum, upload) => sum + upload.bytes, 0);
-    if (!this.fits(claim.deviceRef, bytes, held.length))
+    if (!this.fits(claim.deviceRef, bytes, held.length)) {
+      binding.retained = {
+        at: this.clock.now(),
+        order: this.retainedOrder++,
+        reopened: true,
+      };
       return { ok: true, charged: false };
+    }
     for (const upload of held) upload.state = 'claimed';
     binding.retained = undefined;
     return { ok: true, charged: true };
@@ -764,9 +841,12 @@ export class RemoteUploadStore {
   }
 
   /**
-   * The backstop: never-claimed uploads after `unusedMs`, writes stuck past
-   * `writingMs`, retained files past `retainedMs`, unbound claims past
-   * `claimBackstopMs`, and chat claims past `claimBackstopMs` whose consumer
+   * The backstop and the only deleter of released files: never-claimed
+   * uploads after `unusedMs`; the quota of writes stuck past `writingMs`;
+   * released files past `releasedMs`, then oldest-released first above the
+   * per-device released cap; retained files past `retainedMs`, unless their
+   * envelope was reopened; and the release of unbound claims past
+   * `claimBackstopMs`, and of chat claims past `claimBackstopMs` whose consumer
    * the probe says is gone, or past `claimCeilingMs` when it cannot say.
    * Lane claims are never collected by time.
    */
@@ -778,31 +858,47 @@ export class RemoteUploadStore {
         upload.publishedAt !== undefined &&
         now - upload.publishedAt >= this.limits.unusedMs
       )
-        this.releaseUpload(upload);
+        this.deleteUpload(upload);
       else if (
         upload.state === 'writing' &&
         now - upload.createdAt >= this.limits.writingMs
       ) {
-        // A writer that never reached publish or abort. Whether it created the
-        // file is unknown here; the reserved UUID name is the store's own.
+        // A writer that never reached publish or abort. Only it knows whether
+        // its exclusive create made the file, so the sweep frees the quota and
+        // leaves the path to the writer's abort (its next extend says `gone`).
         this.log.event('upload-writing-backstop', {
           deviceRef: upload.deviceRef,
           ageMs: now - upload.createdAt,
         });
         this.uploads.delete(upload.uploadId);
-        void this.remove(upload.path, false);
+        this.abandonedWrites.set(upload.uploadId, {
+          path: upload.path,
+          at: now,
+        });
       } else if (
         upload.state === 'revoked' &&
         now - upload.createdAt >= this.limits.unusedMs
       ) {
         this.uploads.delete(upload.uploadId);
         void this.remove(upload.path, false);
-      }
+      } else if (
+        upload.state === 'released' &&
+        upload.released !== undefined &&
+        now - upload.released.at >= this.limits.releasedMs
+      )
+        this.deleteUpload(upload);
     }
+    for (const [uploadId, abandoned] of [...this.abandonedWrites])
+      if (now - abandoned.at >= this.limits.releasedMs)
+        // The writer never came back; the startup wipe removes what it left.
+        this.abandonedWrites.delete(uploadId);
     for (const claim of [...this.claims.values()]) {
       const binding = claim.binding;
       if (binding?.retained) {
-        if (now - binding.retained.at >= this.limits.retainedMs)
+        if (
+          !binding.retained.reopened &&
+          now - binding.retained.at >= this.limits.retainedMs
+        )
           this.evictRetained(claim, 'age');
         continue;
       }
@@ -826,6 +922,7 @@ export class RemoteUploadStore {
       });
       this.releaseClaim(claim.claimId);
     }
+    this.capReleased();
   }
 
   /** Service start: forgets every upload, wipes the uploads root and starts the sweep. */
@@ -877,6 +974,7 @@ export class RemoteUploadStore {
         envelopeId: binding.envelopeId,
         phase: binding.phase,
         retainedAt: binding.retained?.at,
+        reopened: binding.retained?.reopened,
       }),
     };
   }
@@ -916,10 +1014,73 @@ export class RemoteUploadStore {
     return { ok: true, upload };
   }
 
-  private releaseUpload(upload: UploadRecord): void {
+  /** Frees the quota and keeps the file for the sweep; never unlinks. */
+  private releaseUpload(upload: UploadRecord, mark: ReleaseMark): void {
+    if (
+      this.uploads.get(upload.uploadId) !== upload ||
+      upload.state === 'released'
+    )
+      return;
+    upload.state = 'released';
+    upload.released = mark;
+  }
+
+  private releaseMark(): ReleaseMark {
+    return { at: this.clock.now(), order: this.releasedOrder++ };
+  }
+
+  /** Sweep only: forgets the upload and unlinks its file. */
+  private deleteUpload(upload: UploadRecord): void {
     if (this.uploads.get(upload.uploadId) !== upload) return;
     this.uploads.delete(upload.uploadId);
     void this.remove(upload.path, false);
+  }
+
+  /**
+   * Sweep only: while a device's released files exceed `releasedBytes` or
+   * `releasedFiles`, deletes whole releases, oldest first. Only released
+   * files are counted or touched: a live, retained or reopened claim's files
+   * are never in this pool.
+   */
+  private capReleased(): void {
+    const pools = new Map<string, UploadRecord[]>();
+    for (const upload of this.uploads.values()) {
+      if (upload.state !== 'released') continue;
+      const pool = pools.get(upload.deviceRef);
+      if (pool) pool.push(upload);
+      else pools.set(upload.deviceRef, [upload]);
+    }
+    for (const [deviceRef, pool] of pools) {
+      let bytes = pool.reduce((sum, upload) => sum + upload.bytes, 0);
+      let count = pool.length;
+      if (
+        bytes <= this.limits.releasedBytes &&
+        count <= this.limits.releasedFiles
+      )
+        continue;
+      pool.sort((a, b) => (a.released?.order ?? 0) - (b.released?.order ?? 0));
+      let evicted = 0;
+      for (let i = 0; i < pool.length;) {
+        if (
+          bytes <= this.limits.releasedBytes &&
+          count <= this.limits.releasedFiles
+        )
+          break;
+        // A release (one claim) goes as a whole.
+        const order = pool[i].released?.order;
+        for (; i < pool.length && pool[i].released?.order === order; i++) {
+          bytes -= pool[i].bytes;
+          count--;
+          this.deleteUpload(pool[i]);
+        }
+        evicted++;
+      }
+      this.log.event('upload-released-evicted', {
+        deviceRef,
+        reason: 'cap',
+        count: evicted,
+      });
+    }
   }
 
   /**
@@ -943,18 +1104,29 @@ export class RemoteUploadStore {
     return live === false;
   }
 
-  /** D6: a live continue claim already bound to `(sessionId, clientMessageId)`. */
-  private holdsMessage(sessionId: string, clientMessageId: string): boolean {
+  /**
+   * D6: the live chat claims, start or continue, that already hold
+   * `clientMessageId` on `tabId` or on `sessionId`. T3 matches a start by its
+   * tab, so a shared id on one tab would let one terminal release both.
+   */
+  private messageHolders(
+    tabId: string,
+    sessionId: string | undefined,
+    clientMessageId: string,
+  ): ClaimBinding[] {
+    const holders: ClaimBinding[] = [];
     for (const claim of this.claims.values()) {
       const binding = claim.binding;
       if (
-        binding?.method === 'chat:continue' &&
-        binding.sessionId === sessionId &&
-        binding.clientMessageId === clientMessageId
+        binding !== undefined &&
+        binding.method !== 'agent:sendMessage' &&
+        binding.clientMessageId === clientMessageId &&
+        (binding.tabId === tabId ||
+          (sessionId !== undefined && binding.sessionId === sessionId))
       )
-        return true;
+        holders.push(binding);
     }
-    return false;
+    return holders;
   }
 
   private laneClaim(envelopeId: string): ClaimRecord | undefined {
@@ -988,32 +1160,53 @@ export class RemoteUploadStore {
 
   /**
    * L2: frees the quota at once and keeps the files in the device's retained
-   * pool, evicting whole claims oldest first while the pool exceeds
-   * `retainedBytes`. Already retained: no change, so the age is not reset.
+   * pool, releasing whole claims oldest first while the pool exceeds
+   * `retainedBytes`. A reopened claim is never released by the cap; its bytes
+   * still count. Already retained and not reopened: no change, because the
+   * envelope store repeats a terminal record on every later write and the age
+   * must not reset. Reopened: the envelope failed again, so a fresh clock.
    */
   private retain(claim: ClaimRecord): void {
     const binding = claim.binding;
-    if (!binding || binding.retained) return;
+    if (!binding || (binding.retained && !binding.retained.reopened)) return;
     for (const upload of this.claimUploads(claim)) upload.state = 'retained';
-    binding.retained = { at: this.clock.now(), order: this.retainedOrder++ };
-    const pool: Array<{ claim: ClaimRecord; order: number; bytes: number }> =
-      [];
+    binding.retained = {
+      at: this.clock.now(),
+      order: this.retainedOrder++,
+      reopened: false,
+    };
+    const pool: Array<{
+      claim: ClaimRecord;
+      order: number;
+      bytes: number;
+      reopened: boolean;
+    }> = [];
     let bytes = 0;
     for (const held of this.claims.values()) {
       const retained = held.binding?.retained;
       if (held.deviceRef !== claim.deviceRef || !retained) continue;
       const size = this.claimUploads(held).reduce((n, u) => n + u.bytes, 0);
-      pool.push({ claim: held, order: retained.order, bytes: size });
+      pool.push({
+        claim: held,
+        order: retained.order,
+        bytes: size,
+        reopened: retained.reopened,
+      });
       bytes += size;
     }
     pool.sort((a, b) => a.order - b.order);
     for (const oldest of pool) {
       if (bytes <= this.limits.retainedBytes) break;
+      if (oldest.reopened) continue;
       bytes -= oldest.bytes;
       this.evictRetained(oldest.claim, 'cap');
     }
   }
 
+  /**
+   * `cap` (from `retain`): a release; the files join the released pool.
+   * `age` (sweep only): the 7-day window has passed, so the files go now.
+   */
   private evictRetained(claim: ClaimRecord, reason: 'age' | 'cap'): void {
     const since = claim.binding?.retained?.at;
     this.log.event('upload-retained-evicted', {
@@ -1021,7 +1214,13 @@ export class RemoteUploadStore {
       reason,
       ...(since === undefined ? {} : { ageMs: this.clock.now() - since }),
     });
-    this.releaseClaim(claim.claimId);
+    if (reason === 'cap') {
+      this.releaseClaim(claim.claimId);
+      return;
+    }
+    this.claims.delete(claim.claimId);
+    for (const upload of this.claimUploads(claim)) this.deleteUpload(upload);
+    claim.uploadIds.clear();
   }
 
   private revokeState(deviceRef: string): void {
