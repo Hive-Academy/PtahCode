@@ -80,12 +80,16 @@ export class PairingCodeManager {
     );
     if (this.paused) return { ok: false, paused: true };
     const active = this.active;
+    // A loopback request is already authenticated by the Host-header authority
+    // check before attempt() runs (same machine, same bound port), so it is
+    // accepted against any active code, loopback- or tailnet-scoped. A tailnet
+    // request still needs the code's own tailnet scope with a matching authority.
     if (
       matches &&
       active &&
-      active.scope.kind === ctx.authorityClass &&
-      (active.scope.kind === 'loopback' ||
-        sameAuthority(active.scope.authority, ctx.authority))
+      (ctx.authorityClass === 'loopback' ||
+        (active.scope.kind === 'tailnet' &&
+          sameAuthority(active.scope.authority, ctx.authority)))
     ) {
       this.current = null;
       return { ok: true, generation: active.generation, scope: active.scope };

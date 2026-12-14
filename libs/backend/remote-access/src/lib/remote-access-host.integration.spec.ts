@@ -507,6 +507,21 @@ it('H6 rechecks a changed DNS name on restart before admitting the new authority
   await refused(old, host);
   expect((await session(await pair(host), host)).status).toBe(200);
 });
+it('TASK_2026_2466_f5f4 redeems a tailnet-preferred code from the loopback address shown alongside it', async () => {
+  // createPairingCode() scopes the one active code to tailnet whenever a tailnet
+  // address exists, but the Advanced section always also shows the loopback
+  // address for the same code. Pairing through that loopback address must still
+  // work (P1 regression: it returned 400 before the fix).
+  cli = { path: '/fake', run };
+  await service.enable();
+  expect(service.getStatus().urls).toMatchObject({
+    tailnet: 'https://' + managed,
+    loopback: expect.stringContaining('127.0.0.1'),
+  });
+  const code = await issue();
+  const res = await post(code, loop());
+  expect(res.status).toBe(200);
+});
 it('H8 secrets stay out of logs on malformed traffic and CLI errors', async () => {
   const dummy = 'ptr1.invalidSecret';
   const code = '1234-4567';
