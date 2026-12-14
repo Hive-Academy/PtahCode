@@ -219,6 +219,27 @@ describe('buildLimitPools — one-line rows', () => {
     expect(span(NOW + 20_000)).toBe('<1m');
   });
 
+  it('keeps a sub-minute, sub-hour or sub-day span below its unit, never rounded up', () => {
+    const span = (resetsAt: number) =>
+      pools([win({ key: 'weekly', kind: 'weekly', resetsAt })])[0].rows[0].resetSpan;
+    expect(span(NOW + 40_000)).toBe('<1m');
+    expect(span(NOW + MIN - 1)).toBe('<1m');
+    expect(span(NOW + MIN)).toBe('1m');
+    expect(span(NOW + HOUR - 20_000)).toBe('59m');
+    expect(span(NOW + HOUR)).toBe('1h');
+    expect(span(NOW + DAY - 20_000)).toBe('23h');
+    expect(span(NOW + DAY)).toBe('1d');
+  });
+
+  it('never prints a zero span for a positive reset under one minute', () => {
+    const span = (resetsAt: number) =>
+      pools([win({ key: 'weekly', kind: 'weekly', resetsAt })])[0].rows[0].resetSpan;
+    for (const ms of [1, 1_000, 30_000, 59_999]) {
+      expect(span(NOW + ms)).toBe('<1m');
+      expect(span(NOW + ms)).not.toBe('0m');
+    }
+  });
+
   it('keeps the amount, the share left and the pace in the detail', () => {
     const row = pools([
       win({
