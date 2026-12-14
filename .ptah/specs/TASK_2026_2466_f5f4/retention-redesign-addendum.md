@@ -514,6 +514,10 @@ may not mean "nothing was accepted"). That service's own failure taxonomy was no
 round, so extending the same `unclaimPending` treatment there is left for a dedicated round rather
 than guessed at.
 
+Fixed in round 7 (section 12 below): the taxonomy was traced and `attachmentsNeverAdmitted` now
+marks every pre-acceptance refusal from `startSession`/`continueSessionUnderIntent`/
+`autoResumeIfInactive`, read by `observeDispatch` to unclaim instead of release.
+
 ## 12. Round 7 (PR #1818 CI + review, fourth pass, on top of `c5597f824c`)
 
 A fourth PtahCode Review round posted 4 findings (`2026-12-14T14:47:38Z`). Triage:
@@ -528,37 +532,61 @@ A fourth PtahCode Review round posted 4 findings (`2026-12-14T14:47:38Z`). Triag
   calls). Fixed: both log calls keep their existing `fileCount` field and drop the `files` field
   itself. No behavior change; no existing test asserted on that field's content (`git grep
   "received files"` found only the two call sites, no spec).
-- **Duplicate of the already-recorded round-6 gap, pre-admission chat refusal consumes
-  attachments:** this finding's evidence (the `FOLLOW_UP_ID_CONFLICT` path in
-  `chat-session.service.ts`, `electron-remote-gateway.ts`'s `data['success'] === false` check, and
-  `remote-upload-store.ts`'s `agent:sendMessage`-only branch at line ~810) is the same gap
-  recorded above as "New recorded gap" at the end of round 6. Not re-investigated; still needs the
-  parent's decision on whether to fix it now, per round 6's note.
-- **NOT YET IMPLEMENTED, needs a scoping decision, idempotent lane retries blocked by an
-  exclusive attachment claim:** `rewriteRemoteAttachments` in `remote-attachment-refs.ts` claims
-  every referenced file exclusively (`claims.claimMessage`) before the call ever reaches
-  `AgentMessageCoordinator`'s idempotency lookup (`findByKey`, keyed on the sender + lineage +
-  idempotency key). A first call that is accepted but whose response is lost leaves its files in
-  a non-pending state, so a reconnecting client's retry with the same idempotency key is refused
-  at the claim step before the coordinator ever gets a chance to return the original receipt. A
-  fix needs the attachment-ref layer to recognize and look up an already-committed receipt for
-  the same sender/lineage/idempotency key before attempting a new claim — a new code path, not a
-  one-line change. Left for the parent to scope; not attempted this round.
-- **REVIEWED, not a bug, lost-image send-now ordering:** the finding claims `sendQueuedNow`
-  cancels the queued envelope before it is known that the envelope's images cannot be resent.
-  Reading `takeQueued`/`sendQueuedNow` in `lane-delivery.controller.ts`: the `lostImages` flag is
-  computed from `recoverQueuedMessage`'s result inside `takeQueued`, before that same method calls
-  `cancelMessage` — so detection already precedes the cancel. The queued entry must leave the
-  queue either way (to send immediately, or to move into the composer for the user to re-attach),
-  and `restoreFor` (via `restore` or `holdForLane`) always places the recovered text/snapshot
-  somewhere the user can act on it, with an explicit `lostImagesText` error shown. The actual data
-  loss (the image bytes themselves) already happened earlier, on the host side, when the images
-  were redacted out of the stored turn — this method only surfaces that pre-existing loss to the
-  user; it does not cause it. No change made; will reply on the thread with this reasoning rather
-  than a speculative fix.
+- **FIXED, pre-admission chat refusal consumes attachments:** this finding's evidence (the
+  `FOLLOW_UP_ID_CONFLICT` path in `chat-session.service.ts`, `electron-remote-gateway.ts`'s
+  `data['success'] === false` check, and `remote-upload-store.ts`'s `agent:sendMessage`-only
+  branch at line ~810) is the same gap recorded above as "New recorded gap" at the end of round
+  6. The parent decided to fix it rather than accept it: traced the full `startSession` /
+  `continueSessionUnderIntent` / `autoResumeIfInactive` failure taxonomy and added
+  `attachmentsNeverAdmitted` to `ChatStartResult`/`ChatContinueResult`, set at every return site
+  that happens before the turn reaches the SDK/CLI (including `FOLLOW_UP_ID_CONFLICT`).
+  `RemoteUploadStore.observeDispatch` reads the flag and unclaims the files/images to pending
+  instead of the normal 24h released hold. Inlined images still delete only after admission.
+  Fixed in `69254d785e`.
+- **FIXED, idempotent lane retries blocked by an exclusive attachment claim:**
+  `rewriteRemoteAttachments` in `remote-attachment-refs.ts` claims every referenced file
+  exclusively (`claims.claimMessage`) before the call ever reaches `AgentMessageCoordinator`'s
+  idempotency lookup (`findByKey`, keyed on the sender + lineage + idempotency key), so a
+  reconnecting client's retry after a lost response was refused at the claim step before the
+  coordinator ever got a chance to return the original receipt. The parent decided to fix it:
+  added a public `AgentMessageCoordinator.findDuplicate(agentId, idempotencyKey, sender)`,
+  read-only, built on the existing private `findByKey`/`duplicate` helpers. For
+  `agent:sendMessage`, `ElectronRemoteGateway.dispatchRpc` now calls it before any attachment
+  claim (using the same constant `{kind:'user'}` sender the RPC handler always uses) and, on a
+  hit, returns the cached outcome directly without ever touching `rewriteRemoteAttachments` or
+  the upload store. Fixed in `d6c339301d`.
+- **FIXED, lost-image send-now ordering:** re-reviewed after the parent's own read of
+  `takeQueued`/`sendQueuedNow`: `lostImages` is computed before `cancelMessage` runs, but
+  `sendQueuedNow` only reacts to it *after* `takeQueued` has already cancelled the queued
+  message — so by the time the lost-images check fires, the only queued copy is gone, and a
+  failed "Send now" leaves nothing to resend but a text-only restore into the composer. Fixed:
+  `takeQueued` takes a `keepQueuedIfLostImages` option and returns the message without cancelling
+  it when set and `lostImages` is present; `sendQueuedNow` passes that option and shows
+  `lostImagesText` without ever touching the composer. `withdraw` (Edit) keeps the unconditional
+  cancel. Fixed in `74b07d80d9`.
 
 CI: the `git-real-git (macos-latest)` job reported failed on the run for `d7792517a5` in round
 6's notes; checking that run's full job list (`gh run view <id> --json jobs`) shows it was
 actually `cancelled`, not failed — GitHub's concurrency cancellation from the `c5597f824c` push
 that superseded it mid-run, same as `6fac803d08b8e9d4a22f272eb27f8173d46554bb`'s run being
-cancelled by `6a6a56e590`'s successor earlier. Not a real CI failure; no action needed.
+cancelled by `6a6a56e590`'s successor earlier. Not a real CI failure; no action needed. CI run
+`49313631903` (on `c5597f824c`) is the same kind of concurrency cancellation: overall conclusion
+`cancelled`, every job `cancelled` except `docs-build`, superseded by the `74b07d80d9` push.
+
+All three findings above, plus the debug-log leak, were pushed together as 3 commits
+(`d6c339301d`, `69254d785e`, `74b07d80d9`) on top of this round's docs commit. Scoped verify
+(`--related` and `lint,typecheck` for `ptah-electron`, `@ptah-extension/remote-access`,
+`@ptah-extension/chat`, `@ptah-extension/rpc-handlers`, `@ptah-extension/cli-agent-runtime`,
+`@ptah-extension/shared`) passed, and `node scripts/check-home-paths.mjs --all` found 0 hits.
+Fixing the pre-admission-refusal taxonomy required updating 27 pre-existing exact-equality test
+assertions across 6 `chat-session.*.spec.ts` files that now see the new `attachmentsNeverAdmitted`
+field; all were updated and re-verified passing rather than loosened.
+
+A second PtahCode Review round posted `2026-12-14T15:24:07Z` against the pre-push head
+(`c08f9025df`) re-raised the two Major findings above (same root cause, different evidence
+lines) and surfaced 3 findings outside this round's scope: a Major (Electron startup wipes the
+whole uploads root even though the lane journal restores queued envelopes that still reference
+those files by path) and 2 Minors (failed lane attachments bypass the per-device upload
+file-count quota; upload-cleanup failures are reported as "unreadable settings"). Replied on the
+two duplicate threads noting the fix; the other 3 are reported to the parent for a scoping
+decision and not attempted this round.
