@@ -172,6 +172,10 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
   private startup?: Promise<void>;
   /** Per-lineage last served catalog, so a stopped lane still has its command list. */
   private readonly catalogs = new Map<AgentId, LaneTurnOptionsView>();
+  /** Envelope ids whose Retry is writing its reopen right now. */
+  private readonly reopening = new Set<string>();
+  /** Reopening envelopes whose files the host no longer holds (`withdrawHeldFiles`). */
+  private readonly withdrawnFiles = new Set<string>();
 
   constructor(private readonly deps: AgentMessageCoordinatorDeps) {
     this.clock = deps.clock ?? Date.now;
@@ -362,7 +366,9 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
       if (body === undefined) return this.unsupportedFor(await this.failWithoutBody(current), 'body-unavailable');
       this.deps.scheduler.unschedule?.(messageId);
       let committed = false;
+      let filesWithdrawn: boolean;
       let reopened: AgentMessageEnvelope | undefined;
+      this.reopening.add(messageId);
       try {
         // Persist first: a failed write leaves the parked router entry untouched.
         reopened = await this.deps.store.transition(messageId, {
@@ -375,14 +381,38 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
         }
         committed = true;
       } finally {
+        // The reopen listeners ran inside that write; no mark outlives this Retry.
+        this.reopening.delete(messageId);
+        filesWithdrawn = this.withdrawnFiles.delete(messageId);
         if (!committed) await this.rearmHeld(messageId);
       }
-      // A failed message kept its images for Retry; they are held again until it ends.
-      this.deps.attachments?.keep(messageId);
       // A flush that took the entry meanwhile is gated by `markDispatching`'s from-states.
       removeParkedEntry(this.deps.manager, envelopeLane(current), messageId);
+      if (filesWithdrawn) return this.failWithdrawnFiles(reopened);
+      // A failed message kept its images for Retry; they are held again until it ends.
+      this.deps.attachments?.keep(messageId);
       return this.routeHeld(reopened, body, reopened.delivery, false);
     });
+  }
+
+  /**
+   * Called by the host from an envelope store `reopened` listener, which runs
+   * inside Retry's own reopen write: the files that envelope's turn names are
+   * no longer held (a remote upload evicted while the message sat failed).
+   * That Retry then fails `attachments-unavailable` with its text kept,
+   * instead of forwarding paths that are gone or may be deleted mid-turn.
+   * Outside a Retry of `messageId` this does nothing.
+   */
+  withdrawHeldFiles(messageId: string): void {
+    if (this.reopening.has(messageId)) this.withdrawnFiles.add(messageId);
+  }
+
+  /** Option A: a reopened message whose files are gone fails with its body kept. */
+  private async failWithdrawnFiles(envelope: AgentMessageEnvelope): Promise<AgentMessageOutcome> {
+    const failed = await this.deps.store.transition(envelope.id, {
+      state: 'failed', reason: 'attachments-unavailable', nextRetryAt: undefined,
+    }, [envelope.state]);
+    return this.unsupportedFor(failed ?? envelope, 'attachments-unavailable');
   }
 
   /**

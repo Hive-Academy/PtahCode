@@ -331,6 +331,33 @@ describe('AgentMessageCoordinator', () => {
       expect(retried).toMatchObject({ mode: 'queue-next-turn', messageId: idOf(failed) });
       expect(retried.receipt).toMatchObject({ state: 'accepted', attemptCount: 1 });
     });
+
+    it('fails a Retry attachments-unavailable, body kept, when the reopen listener withdraws its files', async () => {
+      const h = harness();
+      h.sendToAgent.mockResolvedValueOnce({ mode: 'unsupported', reasonCode: 'start-turn-failed' });
+      const failed = await h.coordinator.send({ agentId: h.agentId, message: 'x' }, anonymousParent);
+      h.store.subscribe({ reopened: (envelope) => h.coordinator.withdrawHeldFiles(envelope.id) });
+      h.sendToAgent.mockClear();
+
+      const retried = await h.coordinator.retry(h.agentId, idOf(failed), user);
+
+      expect(retried).toMatchObject({ mode: 'unsupported', reasonCode: 'attachments-unavailable', messageId: idOf(failed) });
+      expect(retried.receipt).toMatchObject({ state: 'failed', reason: 'attachments-unavailable', hasRecoverableBody: true });
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      await expect(h.coordinator.getBody(h.agentId, idOf(failed), user)).resolves.toBe('x');
+    });
+
+    it('ignores a files withdrawal made outside a Retry of that message', async () => {
+      const h = harness();
+      h.sendToAgent.mockResolvedValueOnce({ mode: 'unsupported', reasonCode: 'start-turn-failed' });
+      const failed = await h.coordinator.send({ agentId: h.agentId, message: 'x' }, anonymousParent);
+      h.coordinator.withdrawHeldFiles(idOf(failed));
+
+      const retried = await h.coordinator.retry(h.agentId, idOf(failed), user);
+
+      expect(retried).toMatchObject({ mode: 'queue-next-turn', messageId: idOf(failed) });
+      expect(retried.receipt).toMatchObject({ state: 'accepted' });
+    });
   });
 
   describe('cancel and retry persist before touching the router', () => {

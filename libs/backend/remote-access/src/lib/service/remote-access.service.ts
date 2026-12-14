@@ -70,6 +70,7 @@ export interface RemoteAccessOptions {
  */
 export type RemoteUploadClaims = Pick<
   RemoteUploadStore,
+  | 'root'
   | 'deviceRef'
   | 'claimMessage'
   | 'releaseImages'

@@ -427,6 +427,12 @@ export async function wireRuntimePreWindow(
     envelopes: container.resolve<AgentMessageEnvelopeStore>(
       CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_ENVELOPE_STORE,
     ),
+    lanes: container.resolve<RetentionSources['lanes']>(
+      CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR,
+    ),
+    ptahCliSessions: container.resolve<RetentionSources['ptahCliSessions']>(
+      CHAT_TOKENS.PTAH_CLI,
+    ),
   };
   refs.remoteUploadRetention = new RemoteUploadRetention(
     retentionSources,

@@ -1,6 +1,7 @@
 import type { SdkAdapterTurnFailedEvent } from '@ptah-extension/agent-sdk';
 import type { AgentMessageEnvelope } from '@ptah-extension/cli-agent-runtime';
 import type {
+  EnvelopeReopenResult,
   TurnStateObservation,
   UploadLivenessProbe,
 } from '@ptah-extension/remote-access';
@@ -29,6 +30,8 @@ class FakeBus<T> {
 
 type EnvelopeListener = Parameters<RetentionSources['envelopes']['subscribe']>[0];
 
+const ROOT = '/data/remote-access/uploads';
+
 function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
   const turnStates = new FakeBus<TurnStateObservation>();
   const queueStates = new FakeBus<QueuedFollowUpStateChange>();
@@ -36,12 +39,19 @@ function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
   const envelopeListeners = new Set<EnvelopeListener>();
   const hasLiveClientMessage = jest.fn(() => false);
   let probe: UploadLivenessProbe | undefined;
+  const reopenResult = jest.fn<EnvelopeReopenResult, []>(() => ({
+    ok: true,
+    charged: true,
+  }));
+  const ptahCliKeys = new Set<string>();
+  const withdrawHeldFiles = jest.fn();
   const claims = {
+    root: ROOT,
     observeTurnState: jest.fn(),
     observeQueueState: jest.fn(),
     observeTurnFailed: jest.fn(),
     observeEnvelopeTerminal: jest.fn(),
-    observeEnvelopeReopened: jest.fn(() => ({ ok: true as const, charged: true })),
+    observeEnvelopeReopened: jest.fn((_: unknown) => reopenResult()),
     useLivenessProbe: jest.fn((next: UploadLivenessProbe) => {
       probe = next;
       return () => {
@@ -69,6 +79,8 @@ function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
         return () => envelopeListeners.delete(listener);
       },
     },
+    lanes: { withdrawHeldFiles },
+    ptahCliSessions: { hasSession: (key) => ptahCliKeys.has(key) },
   };
   return {
     turnStates,
@@ -76,6 +88,9 @@ function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
     turnFailures,
     envelopeListeners,
     hasLiveClientMessage,
+    reopenResult,
+    ptahCliKeys,
+    withdrawHeldFiles,
     claims,
     sources,
     probe: () => probe,
@@ -197,6 +212,59 @@ describe('RemoteUploadRetention', () => {
     new RemoteUploadRetention(withProbe.sources, withProbe.claims);
     expect(withProbe.probe()?.('tab-1', 'cm-1')).toBeUndefined();
     expect(withProbe.hasLiveClientMessage).not.toHaveBeenCalled();
+  });
+
+  it('gives no liveness answer for a Ptah CLI session, whose sends carry no id (C)', () => {
+    const h = harness();
+    h.ptahCliKeys.add(SESSION);
+    new RemoteUploadRetention(h.sources, h.claims);
+
+    expect(h.probe()?.(SESSION, 'cm-1')).toBeUndefined();
+    expect(h.hasLiveClientMessage).not.toHaveBeenCalled();
+
+    // Another, SDK-routed session still gets the adapter's answer.
+    const other = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+    expect(h.probe()?.(other, 'cm-2')).toBe(false);
+    expect(h.hasLiveClientMessage).toHaveBeenCalledWith(other, 'cm-2');
+  });
+
+  describe('Retry of an envelope whose claim is gone (E)', () => {
+    function reopenWith(files: string[] | undefined, result: EnvelopeReopenResult) {
+      const h = harness();
+      h.reopenResult.mockReturnValue(result);
+      new RemoteUploadRetention(h.sources, h.claims);
+      const [listener] = [...h.envelopeListeners];
+      listener.reopened?.({
+        id: 'env-1',
+        state: 'not-started',
+        ...(files ? { turn: { files } } : {}),
+      } as AgentMessageEnvelope);
+      return h;
+    }
+    const gone = { ok: false, reason: 'gone' } as const;
+
+    it('withdraws the files of a turn that names an evicted upload', () => {
+      const h = reopenWith(['/work/notes.md', `${ROOT}/dev-1/u-1/report.pdf`], gone);
+      expect(h.withdrawHeldFiles).toHaveBeenCalledWith('env-1');
+    });
+
+    it('leaves a desktop lane, whose files were never uploads, to retry', () => {
+      const h = reopenWith(['/work/notes.md', `${ROOT}-other/x.txt`], gone);
+      expect(h.withdrawHeldFiles).not.toHaveBeenCalled();
+    });
+
+    it('leaves a turn with no files, or one whose claim still holds them, to retry', () => {
+      expect(reopenWith(undefined, gone).withdrawHeldFiles).not.toHaveBeenCalled();
+      expect(
+        reopenWith([`${ROOT}/dev-1/u-1/report.pdf`], { ok: true, charged: false })
+          .withdrawHeldFiles,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('does not treat a path that climbs out of the uploads root as an upload', () => {
+      const h = reopenWith([`${ROOT}/../secrets.txt`], gone);
+      expect(h.withdrawHeldFiles).not.toHaveBeenCalled();
+    });
   });
 
   it('detaches every subscription and the liveness probe on dispose', () => {
