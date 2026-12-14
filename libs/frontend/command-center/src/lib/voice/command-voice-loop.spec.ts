@@ -1068,6 +1068,21 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.toast()?.message).toBe('Unrelated notice');
     });
 
+    it('sendInFlight is true only once submitDraft is actually called, not from mic state alone (PtahCode review: End voice discards unsent text while finish waits for transcription)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Ship it');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      expect(h.loop.sendInFlight).toBe(false);
+      const finishing = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      expect(h.loop.sendInFlight).toBe(true);
+      send.resolve('sent');
+      expect(await finishing).toBe('sent');
+      expect(h.loop.sendInFlight).toBe(false);
+    });
+
     it('exit retires a pending finish so the next session can send (4813966810)', async () => {
       const h = createHarness('tap');
       h.loop.editDraft('From session A');

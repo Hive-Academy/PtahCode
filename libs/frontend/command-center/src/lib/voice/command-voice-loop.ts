@@ -312,6 +312,16 @@ export class CommandVoiceLoop {
   }
 
   /**
+   * True from the moment a finish actually calls `submitDraft` until that call
+   * settles. Unlike `micState() === 'sending'`, which a finish sets well before
+   * it reaches `submitDraft`, this is false while a finish is still waiting on a
+   * trailing clip or transcription and may yet abort without ever submitting.
+   */
+  public get sendInFlight(): boolean {
+    return this.submitWindow.isOpen;
+  }
+
+  /**
    * Shows an unspoken reply excerpt as the agent caption. It replaces any pending
    * linger, so an earlier user line cannot fade the reply out early, and then
    * lingers and fades like a spoken agent line (no audio end will clear it).

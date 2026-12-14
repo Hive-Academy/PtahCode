@@ -791,6 +791,15 @@ describe('CommandCenterPageController', () => {
     expect(page.store.draft().text).toBe('typed while mic settles');
   });
 
+  it('never restores a draft whose send is already in flight, even though the mic state alone cannot tell (PtahCode review: End voice restores a draft whose send is accepted)', async () => {
+    page.voice.editDraft('being sent');
+    page.store.setMicState('sending');
+    page.voice['submitWindow'].open();
+    const editDraft = jest.spyOn(page.voice, 'editDraft');
+    await page.endVoice();
+    expect(editDraft).not.toHaveBeenCalled();
+  });
+
   it('never overwrites text typed while voice is tearing down (PtahCode review: End voice overwrites edits made during microphone shutdown)', async () => {
     page.voice.editDraft('stale draft');
     let resolveEndVoice!: () => void;

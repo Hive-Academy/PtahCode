@@ -156,21 +156,18 @@ export class CommandCenterPageController {
   /**
    * Ends the voice session on its own; chat history and running agents are
    * untouched. Exit clears the composer draft along with capture state, so an
-   * unsent typed draft is restored once voice has fully stopped. The mic
-   * state reaching "sending" does not mean a send was accepted: a pending
-   * finish can still abort without ever submitting once exit() moves the
-   * draft generation on, so the draft is always snapshotted here rather than
-   * skipped while sending. The snapshot is restored only if the composer is
-   * still empty afterward, so text typed during teardown is never
-   * overwritten by the older snapshot. A send that is accepted while exit()
-   * is racing it can still have this snapshot restored over the cleared
-   * draft before the controller learns the send succeeded; this known,
-   * narrow duplicate-offer risk is tracked in follow-ups.md rather than
-   * fixed here, because fixing it would require discarding a draft that, in
-   * the far more common case, a finish never submits at all.
+   * unsent typed draft is restored once voice has fully stopped. Whether the
+   * send was accepted comes from `voice.sendInFlight`, not mic state: a
+   * finish sets `micState()` to "sending" well before it actually calls
+   * `submitDraft`, and can still abort without ever submitting once exit()
+   * moves the draft generation on. `sendInFlight` is true only once
+   * `submitDraft` has actually been called and has not yet settled, so a
+   * draft is snapshotted here unless a send already claimed it. The snapshot
+   * is restored only if the composer is still empty afterward, so text typed
+   * during teardown is never overwritten by the older snapshot.
    */
   public async endVoice(): Promise<void> {
-    const text = this.store.draft().text;
+    const text = this.voice.sendInFlight ? '' : this.store.draft().text;
     await this.service.endVoice();
     if (text && !this.store.draft().text) this.voice.editDraft(text);
   }
