@@ -304,3 +304,78 @@ hours); none were touched. The throwaway spec was deleted; `git status --porcela
   write access to `libs/backend/remote-access/src/lib/pairing/pairing-code-manager.ts` and
   `.../http/pairing-endpoint.ts` either reproduces this with instrumentation or points out what
   this review's black-box testing missed.
+
+### Follow-up: the blocker above is fixed, real-remote-client screenshots now taken
+
+Branch `fix/remote-access-pairing-exchange`, commit `d4e7763cdb1d` ("fix(remote-access,chat):
+make the pairing code scope explicit, not inferred"). An earlier commit on this branch,
+`b3b35455bd1d`, had tried a different fix (relaxing `PairingCodeManager.attempt()` to accept any
+loopback-class request against any active code); the parent session rejected that approach for a
+security reason — Tailscale Serve preserves the Host header, so a tailnet peer forwarded through
+Serve could present `Host: 127.0.0.1:<port>` and be misclassified as loopback, letting it redeem a
+tailnet-scoped code as a loopback device. Commit `d4e7763cdb1d` reverts that relaxation and
+replaces it with the explicit-scope design described below. PR for this branch is pending at the
+time of this note (the coordinating session opens it); update this line with its number once
+opened.
+
+The root cause was in `PairingCodeManager.attempt()`: the one active pairing code was scoped to
+whichever authority (`tailnet` or `loopback`) `createPairingCode()` inferred at creation time —
+tailnet whenever a tailnet address existed, even though the Advanced panel always also showed a
+loopback address and instructions for that same code. A browser pairing over the shown loopback
+address was rejected because its authority class did not match the code's inferred scope. The fix
+makes the scope an explicit, schema-validated parameter (`'loopback' | 'tailnet'`) that the pairing
+panel now asks for, with a new address switch (`remote-access-pair-scope-loopback` /
+`remote-access-pair-scope-tailnet`) shown whenever both addresses exist.
+
+**Real proof, same machine, same method this section used before (real Tailscale connection
+already up — `tailscale status` showed a live tailnet IP for this host, so both a tailnet and a
+loopback address were genuinely offered at once, the exact condition that caused the original
+bug):** real `build-dev`/`copy-renderer-dev` build, real `launchPtah` Electron app with a fresh
+isolated profile, Settings → Advanced → remote access on, "Pair a device" → switched the code to
+loopback scope with the new switch, read the real plaintext code from
+`[data-testid="remote-access-pairing-code"]`, and submitted it from a genuine separate
+`chromium.launch()` browser (not `_electron`) via `fetch('/api/pair', ...)` (the same `pair.js`
+call path). **`POST /api/pair` returned HTTP 200**, reproduced on every run of this session's
+throwaway spec (multiple fresh codes, all accepted). The same browser then loaded the app at the
+loopback root URL and confirmed `window.ptahConfig.isRemoteClient === true` before proceeding.
+
+With that real, paired remote-client browser, the three previously-missing states are now
+screenshotted (`screenshots/`):
+
+- `remote-autopilot-popover-disabled-dark.png`, `remote-autopilot-popover-disabled-light.png` —
+  the autopilot popover opened on the real remote client. "Full Auto" (the default selected level)
+  is disabled and the "Not available from a remote browser" reason text is visible, in both themes.
+- `remote-permission-card-no-always-allow-dark.png`,
+  `remote-permission-card-no-always-allow-light.png` — a pending tool permission (`Bash`, `echo
+  hello`) synthesized on this real remote client's own active tab via the same window `message`
+  event path the repository's own `UiDriver.pushEvent`/`ui.pushEvent({type:'permission:request',
+  ...})` test convention already uses (see the skipped "Attention bell" case in
+  `apps/ptah-electron-e2e/src/docs-screenshots/v2-surfaces.shot.ts`), dispatched directly into this
+  page rather than over Electron IPC. `sessionId` was set equal to the real active tab id (not
+  omitted) so the card's own `request().sessionId` truthy-check does not itself hide the button —
+  the capture shows "Always allow" genuinely absent because `alwaysAllowAvailable()` (`=
+  !isRemoteClient`) is false on this real remote connection, with only Allow / Deny / Deny... shown,
+  in both themes.
+- The third state, the `window.open` link-fallback behavior
+  (`VSCodeService.openExternalLinkFallback`, called from `command-rail-display.component.ts` and
+  `display-window.component.ts`), was **not** captured. Both call sites live inside the
+  Display/Artifacts rail, which only mounts once a real tool run has published an artifact with a
+  link; this throwaway harness has no configured LLM provider to produce one, and pushing
+  `switchView` to `'command-center'` (not a recognized `ElectronView` in the current build, and not
+  one of the app's navigable tabs either) did not mount `ptah-command-rail-display`, so the method
+  could not be invoked via `window.ng.getComponent` on that element either, even though the
+  `window.ng` devtools API itself was confirmed present (`hasNg: true`). This state remains
+  unverified on a real remote client; the
+  existing `command-rail-display.component.spec.ts` / `display-window.component.spec.ts` /
+  `vscode.service.spec.ts` TestBed coverage of `openExternalLinkFallback` is unchanged and is still
+  the only verification of this branch.
+
+Evidence: `real-remote-pair-result.json` (status 200, the code used, the loopback URL, and
+timestamp) and `real-remote-link-fallback-attempt.json` (the `window.ng` probe result recorded
+above), both alongside `screenshots/` in this task folder.
+
+Cleanup: the throwaway spec
+(`apps/ptah-electron-e2e/src/visual-parity/fixpr-remote-pairing-throwaway.spec.ts`) was deleted
+after the run; `git status --porcelain` for `apps/ptah-electron-e2e/src/visual-parity/` is empty.
+No `ptah-electron` or `playwright` process remained afterward (`pgrep -af
+'ptah-electron|playwright'` → empty, aside from the grep command itself).
