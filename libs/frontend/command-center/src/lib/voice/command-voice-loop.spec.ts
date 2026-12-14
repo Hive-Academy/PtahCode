@@ -1045,6 +1045,44 @@ describe('CommandVoiceLoop', () => {
   });
 
   describe('PtahReview fixes', () => {
+    it('exit clears a stale send error and undo toast (CodeRabbit review: obsolete draft-recovery controls after End voice)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Ship it');
+      h.submitDraft.mockRejectedValueOnce(new Error('down'));
+      expect(await h.loop.finishDraft()).toBe('failed');
+      expect(h.store.sendError()).toBe('failed');
+      await h.loop.exit();
+      expect(h.store.sendError()).toBeNull();
+    });
+
+    it('exit clears a dangling undo toast but leaves an unrelated toast alone', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Discard me');
+      h.loop.cancelDraft();
+      expect(h.store.toast()?.action).toBe('undo');
+      await h.loop.exit();
+      expect(h.store.toast()).toBeNull();
+
+      h.store.setToast({ message: 'Unrelated notice', tone: 'info' });
+      await h.loop.exit();
+      expect(h.store.toast()?.message).toBe('Unrelated notice');
+    });
+
+    it('sendInFlight is true only once submitDraft is actually called, not from mic state alone (PtahCode review: End voice discards unsent text while finish waits for transcription)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Ship it');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      expect(h.loop.sendInFlight).toBe(false);
+      const finishing = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      expect(h.loop.sendInFlight).toBe(true);
+      send.resolve('sent');
+      expect(await finishing).toBe('sent');
+      expect(h.loop.sendInFlight).toBe(false);
+    });
+
     it('exit retires a pending finish so the next session can send (4813966810)', async () => {
       const h = createHarness('tap');
       h.loop.editDraft('From session A');

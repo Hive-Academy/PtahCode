@@ -767,6 +767,53 @@ describe('CommandCenterPageController', () => {
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
+  it('restores an unsent typed draft after ending voice (PtahCode review: End voice erases the unsent typed draft)', async () => {
+    page.voice.editDraft('unsent draft');
+    expect(page.store.draft().text).toBe('unsent draft');
+    await page.endVoice();
+    expect(page.store.draft().text).toBe('unsent draft');
+  });
+
+  it('does not touch the draft when ending voice with nothing typed', async () => {
+    const editDraft = jest.spyOn(page.voice, 'editDraft');
+    await page.endVoice();
+    expect(editDraft).not.toHaveBeenCalled();
+  });
+
+  it('restores a typed draft even when the mic already shows "sending" (PtahCode review: End voice discards unsent text while finish waits for transcription)', async () => {
+    page.voice.editDraft('typed while mic settles');
+    page.store.setMicState('sending');
+    jest.spyOn(service, 'endVoice').mockImplementation(async () => {
+      page.store.setMicState('idle');
+      page.voice.editDraft('');
+    });
+    await page.endVoice();
+    expect(page.store.draft().text).toBe('typed while mic settles');
+  });
+
+  it('never restores a draft whose send is already in flight, even though the mic state alone cannot tell (PtahCode review: End voice restores a draft whose send is accepted)', async () => {
+    page.voice.editDraft('being sent');
+    page.store.setMicState('sending');
+    page.voice['submitWindow'].open();
+    const editDraft = jest.spyOn(page.voice, 'editDraft');
+    await page.endVoice();
+    expect(editDraft).not.toHaveBeenCalled();
+  });
+
+  it('never overwrites text typed while voice is tearing down (PtahCode review: End voice overwrites edits made during microphone shutdown)', async () => {
+    page.voice.editDraft('stale draft');
+    let resolveEndVoice!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resolveEndVoice = resolve;
+    });
+    jest.spyOn(service, 'endVoice').mockReturnValue(pending);
+    const ending = page.endVoice();
+    page.voice.editDraft('fresh typed text');
+    resolveEndVoice();
+    await ending;
+    expect(page.store.draft().text).toBe('fresh typed text');
+  });
+
   it.each(['stopWork', 'endVoice'] as const)(
     'clears armed turns on %s',
     async (action) => {
