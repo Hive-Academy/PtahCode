@@ -42,8 +42,8 @@ completion.
 
 | Phase | Task ID | Pull request | State |
 | --- | --- | --- | --- |
-| P1 transport + WS host + pairing | TASK_2026_2458_c54c | #1792 | in_review |
-| P2 capability registry + fallbacks | - | - | backlog |
+| P1 transport + WS host + pairing | TASK_2026_2458_c54c | #1792 | merged |
+| P2 capability registry + fallbacks | TASK_2026_2466_f5f4 | - | in_progress |
 | P3 multi-client fan-out + resync | - | - | backlog |
 | P4 settings page + docs | - | - | backlog |
 
