@@ -11,7 +11,13 @@ describe(PermissionRequestCardComponent.name, () => {
   let clockIntervals: Array<ReturnType<typeof setInterval>>;
   let clearIntervalSpy: jest.SpyInstance;
   const postMessage = jest.fn();
-  const vscode = { postMessage, isRemoteClient: false };
+  const vscode = {
+    postMessage,
+    isRemoteClient: false,
+    get alwaysAllowAvailable() {
+      return !this.isRemoteClient;
+    },
+  };
 
   const request = (timeoutAt: number, id = 'permission-1'): PermissionRequest => ({
     id,

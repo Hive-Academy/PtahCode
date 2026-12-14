@@ -65,11 +65,6 @@ export class ChatAttentionSourceService {
   private readonly surfaceRouters = inject(SURFACE_FOCUS_ROUTER, { optional: true }) ?? [];
   private readonly live = new Map<string, LiveAttention>();
   private readonly sessionWorkspaces = new Map<string, string>();
-
-  /** "Always allow" needs a desktop session; a remote client cannot see it. */
-  private get alwaysAllowAvailable(): boolean {
-    return !this.vscode.isRemoteClient;
-  }
   private generationSequence = 0;
 
   constructor() {
@@ -203,7 +198,7 @@ export class ChatAttentionSourceService {
       : [{ id: 'allow', label: 'Allow', ...(kind !== 'permission' && (!tabId || !canAllow) && { disabledReason: !tabId ? 'Session unavailable' : 'Unknown tool' }) },
           ...(kind === 'permission' && target.kind === 'permission' &&
             target.request.sessionId && target.request.canAlwaysAllow !== false &&
-            this.alwaysAllowAvailable
+            this.vscode.alwaysAllowAvailable
             ? [{ id: 'always_allow', label: 'Always allow in session' }] : []),
           { id: 'deny', label: 'Deny', ...(kind !== 'permission' && !tabId && { disabledReason: 'Session unavailable' }) }];
     if (kind === 'permission') actions.push({ id: 'deny_with_message', label: 'Deny with message' });

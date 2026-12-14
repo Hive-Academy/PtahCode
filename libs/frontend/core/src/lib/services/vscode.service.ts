@@ -1,15 +1,11 @@
 import { Injectable, inject, signal } from '@angular/core';
 import {
-  BROWSER_FALLBACK_METHOD_NAMES,
+  isSafeExternalUrl,
   MESSAGE_TYPES,
   type RemoteCapabilitySnapshot,
 } from '@ptah-extension/shared';
 import { LoggingService } from './logging.service';
 import type { MessageHandler } from './message-router.types';
-
-const BROWSER_FALLBACK_METHODS: ReadonlySet<string> = new Set(
-  BROWSER_FALLBACK_METHOD_NAMES,
-);
 
 /**
  * Webview Configuration
@@ -215,26 +211,38 @@ export class VSCodeService implements MessageHandler {
     return this._config().remoteCapabilities;
   }
 
+  /** "Always allow" needs a desktop session; a remote client cannot see it. */
+  get alwaysAllowAvailable(): boolean {
+    return !this.isRemoteClient;
+  }
+
+  /**
+   * Whether a remote client can reach `method` on the host right now. Always
+   * true on desktop. On a remote client, a missing or `incomplete` snapshot
+   * means we do not yet know which methods the host allows, so every method
+   * is treated as unavailable until a real snapshot arrives — the host's own
+   * RPC gate refuses a disallowed method regardless, so failing closed here
+   * only hides a UI affordance, never a security boundary.
+   */
   isAvailableRemotely(method: string): boolean {
     if (!this.isRemoteClient) return true;
 
     const capabilities = this.remoteCapabilities;
-    if (!capabilities || 'incomplete' in capabilities) {
-      return !BROWSER_FALLBACK_METHODS.has(method);
-    }
+    if (!capabilities || 'incomplete' in capabilities) return false;
     return !capabilities.unavailable.some((entry) => entry.method === method);
   }
 
   /**
    * Opens `url` directly in a browser tab when a remote client cannot reach
    * `artifacts:openLink` on the host. Returns true when it handled the open
-   * itself; false when the caller should still request the host RPC (a
-   * non-http(s) URL also falls through, so the host's own scheme check is
-   * what reports the error).
+   * itself; false when the caller should still request the host RPC. A
+   * non-http(s) URL is rejected here too (`isSafeExternalUrl`, the same rule
+   * the host's own `ArtifactOpenLinkMessageSchema` enforces), as a local
+   * backstop rather than relying on the host round-trip to catch it.
    */
   openExternalLinkFallback(url: string): boolean {
     if (this.isAvailableRemotely('artifacts:openLink')) return false;
-    if (!/^https?:\/\//i.test(url)) return false;
+    if (!isSafeExternalUrl(url)) return false;
     window.open(url, '_blank', 'noopener,noreferrer');
     return true;
   }

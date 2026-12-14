@@ -128,7 +128,7 @@ export class CompactSessionCalloutComponent {
   private readonly vscode = inject(VSCodeService);
   /** "Always allow" needs a desktop session; a remote client cannot see it. */
   protected readonly alwaysAllowAvailable = computed(
-    () => !this.vscode.isRemoteClient,
+    () => this.vscode.alwaysAllowAvailable,
   );
   readonly callout = input<CompactCallout>(null);
   readonly decide = output<CompactPermissionDecision>();

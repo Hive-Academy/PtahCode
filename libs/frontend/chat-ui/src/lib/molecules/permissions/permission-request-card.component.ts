@@ -206,7 +206,7 @@ export class PermissionRequestCardComponent {
   protected readonly ClockIcon = Clock;
   private readonly clockNow = inject(WallClockService).now('second');
   private readonly vscode = inject(VSCodeService);
-  protected readonly alwaysAllowAvailable = computed(() => !this.vscode.isRemoteClient);
+  protected readonly alwaysAllowAvailable = computed(() => this.vscode.alwaysAllowAvailable);
   readonly expired = computed(() => {
     const timeout = this.request().timeoutAt;
     return timeout > 0 && this.clockNow() >= timeout;

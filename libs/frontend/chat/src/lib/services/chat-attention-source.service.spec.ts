@@ -24,7 +24,11 @@ describe('ChatAttentionSourceService', () => {
   const setSnackbarSuppressed = jest.fn();
   const dismissPresentation = jest.fn();
   const voice = jest.fn<boolean, [string]>(() => false);
-  const vscode = { config: () => ({ workspaceRoot: configuredWorkspaceRoot() }), isRemoteClient: false };
+  const vscode = {
+    config: () => ({ workspaceRoot: configuredWorkspaceRoot() }),
+    isRemoteClient: false,
+    alwaysAllowAvailable: true,
+  };
 
   beforeEach(() => {
     tabs.set([{ id: 'tab-1', claudeSessionId: 'session-1', title: 'Fix notifications',
@@ -105,7 +109,9 @@ describe('ChatAttentionSourceService', () => {
   });
 
   it('omits always allow for a remote client even when the session permits it', () => {
-    TestBed.overrideProvider(VSCodeService, { useValue: { ...vscode, isRemoteClient: true } });
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: { ...vscode, isRemoteClient: true, alwaysAllowAvailable: false },
+    });
     TestBed.inject(ChatAttentionSourceService);
     permissions.set([{
       id: 'remote', toolName: 'Write', toolInput: {}, timestamp: 1,

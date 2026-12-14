@@ -308,20 +308,25 @@ describe('VSCodeService', () => {
           alwaysAllow: false,
         } as const,
       },
-    ])('blocks only browser fallbacks with $state capabilities', ({ capabilities }) => {
-      setup(true, capabilities);
-      for (const method of BROWSER_FALLBACK_METHOD_NAMES) {
-        expect(service.isAvailableRemotely(method)).toBe(false);
-      }
-      for (const method of [
-        'workspace:registerFolder',
-        'remoteAccess:enable',
-        'workspace:listRecent',
-        'file:pick-other',
-      ]) {
-        expect(service.isAvailableRemotely(method)).toBe(true);
-      }
-    });
+    ])(
+      'fails closed for every method with $state capabilities',
+      ({ capabilities }) => {
+        setup(true, capabilities);
+        // A host-only method the client has no fallback for either.
+        expect(service.isAvailableRemotely('workspace:registerFolder')).toBe(
+          false,
+        );
+        // Every known browser-fallback method.
+        for (const method of BROWSER_FALLBACK_METHOD_NAMES) {
+          expect(service.isAvailableRemotely(method)).toBe(false);
+        }
+        // A method that would otherwise be shared is also blocked: the
+        // snapshot is not trusted at all until a real one arrives.
+        expect(service.isAvailableRemotely('workspace:listRecent')).toBe(
+          false,
+        );
+      },
+    );
   });
 
   describe('openExternalLinkFallback()', () => {
