@@ -209,8 +209,8 @@ export function registerCliCodexLaneFactory(
       if (prior && prior.providerId !== providerId)
         throw new Error('Codex lane account unavailable.');
       const budgets = options.laneBudgets ?? {
-        // floor(agentBudget.warnRatio 0.85 x agentBudget.handoffContextTokens 150000)
-        autoCompactTokens: 127500,
+        // floor(agentBudget.warnRatio 0.85 x agentBudget.handoffContextTokens 600000)
+        autoCompactTokens: 510000,
         toolOutputTokenLimit: 2500,
         webSearch: true,
       };

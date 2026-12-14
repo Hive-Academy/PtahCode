@@ -910,7 +910,7 @@ describe('isFileBasedSettingKey', () => {
       'compaction.rotationSuggestTokens': 300000,
       'agentBudget.warnRatio': 0.85,
       'agentBudget.stopWeightedTokens': 3000000,
-      'agentBudget.handoffContextTokens': 150000,
+      'agentBudget.handoffContextTokens': 600000,
       'agentBudget.maxDurationMin': 90,
       'compaction.idleCompactionEnabled': true,
       'compaction.idleCompactionMinTokens': 750000,

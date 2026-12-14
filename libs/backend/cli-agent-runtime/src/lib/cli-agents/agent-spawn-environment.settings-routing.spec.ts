@@ -224,7 +224,7 @@ describe('AgentSpawnEnvironment — agentOrchestration settings routing (D8)', (
     });
     expect(environment.resolveReasoningEffort('pi').effort).toBeUndefined();
     expect(environment.resolveLaneBudgets()).toEqual({
-      autoCompactTokens: 127500,
+      autoCompactTokens: 510000,
       toolOutputTokenLimit: 2500,
       webSearch: true,
     });
@@ -269,7 +269,7 @@ describe('agent budget settings routing', () => {
     });
     expect(environment.resolveAgentBudgetSettings()).toEqual({
       warnRatio: 0.85, stopWeightedTokens: 3_000_000,
-      handoffContextTokens: 150_000, maxDurationMin: 90,
+      handoffContextTokens: 600_000, maxDurationMin: 90,
     });
   });
 });

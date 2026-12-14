@@ -17,7 +17,7 @@ import type { CliLaneBudgets } from '../cli-adapter.interface';
 
 /** Derived from registered global defaults (pinned by the spec). */
 export const CODEX_DEFAULT_LANE_BUDGETS: CliLaneBudgets = {
-  autoCompactTokens: 127500,
+  autoCompactTokens: 510000,
   toolOutputTokenLimit: 2500,
   webSearch: true,
 };
@@ -68,7 +68,7 @@ function autoCompactBudget(raw: RawCodexLaneBudgets | undefined, warnings: strin
     return CODEX_DEFAULT_LANE_BUDGETS.autoCompactTokens;
   }
   const effectiveRatio = typeof ratio === 'number' ? ratio : 0.85;
-  const effectiveContext = typeof context === 'number' ? context : 150000;
+  const effectiveContext = typeof context === 'number' ? context : 600000;
   // The epsilon keeps float error (0.29 * 100 = 28.999...) from flooring one token low;
   // the floor of 1 keeps a tiny product from becoming 0, which Codex treats as "unset".
   return Math.max(1, Math.floor(effectiveRatio * effectiveContext + 1e-9));
