@@ -2364,37 +2364,40 @@ SIDEBAR-OPTIMIZED DAISYUI COMPONENT OVERRIDES
   color: oklch(var(--bc));
 }
 .alert.alert-info {
-  background-color: color-mix(in oklch, oklch(var(--in)) 16%, oklch(var(--b1)));
+  background-color: color-mix(in oklab, oklch(var(--in)) 16%, oklch(var(--b1)));
   border-color: color-mix(in oklch, oklch(var(--in)) 55%, transparent);
 }
 .alert.alert-success {
-  background-color: color-mix(in oklch, oklch(var(--su)) 16%, oklch(var(--b1)));
+  background-color: color-mix(in oklab, oklch(var(--su)) 16%, oklch(var(--b1)));
   border-color: color-mix(in oklch, oklch(var(--su)) 55%, transparent);
 }
 .alert.alert-warning {
-  background-color: color-mix(in oklch, oklch(var(--wa)) 16%, oklch(var(--b1)));
+  background-color: color-mix(in oklab, oklch(var(--wa)) 16%, oklch(var(--b1)));
   border-color: color-mix(in oklch, oklch(var(--wa)) 55%, transparent);
 }
 .alert.alert-error {
-  background-color: color-mix(in oklch, oklch(var(--er)) 16%, oklch(var(--b1)));
+  background-color: color-mix(in oklab, oklch(var(--er)) 16%, oklch(var(--b1)));
   border-color: color-mix(in oklch, oklch(var(--er)) 55%, transparent);
 }
 /* Aqua: its base-content clears only 4.73:1 on its own mid-blue base-100,
    so a 16% tone tint over base-100 drops success / warning / error to
    4.19 / 4.31 / 4.09:1. Tint over Aqua's darker base-300 instead, which
-   holds every tone at >= 5.21:1. Every shipped theme is re-measured against
-   whichever rule applies to it by alert-tone-contrast.spec.ts. */
+   holds every tone above 5:1. Every shipped theme is re-measured against
+   whichever rule applies to it by alert-tone-contrast.spec.ts.
+   All tone fills mix in OKLAB, not OKLCH: an OKLCH mix with a near-grey base
+   interpolates the hue toward the base's hue (0), so info tinted pink and
+   success peach on the light themes. OKLAB keeps the tone's hue. */
 [data-theme='aqua'] .alert.alert-info {
-  background-color: color-mix(in oklch, oklch(var(--in)) 16%, oklch(var(--b3)));
+  background-color: color-mix(in oklab, oklch(var(--in)) 16%, oklch(var(--b3)));
 }
 [data-theme='aqua'] .alert.alert-success {
-  background-color: color-mix(in oklch, oklch(var(--su)) 16%, oklch(var(--b3)));
+  background-color: color-mix(in oklab, oklch(var(--su)) 16%, oklch(var(--b3)));
 }
 [data-theme='aqua'] .alert.alert-warning {
-  background-color: color-mix(in oklch, oklch(var(--wa)) 16%, oklch(var(--b3)));
+  background-color: color-mix(in oklab, oklch(var(--wa)) 16%, oklch(var(--b3)));
 }
 [data-theme='aqua'] .alert.alert-error {
-  background-color: color-mix(in oklch, oklch(var(--er)) 16%, oklch(var(--b3)));
+  background-color: color-mix(in oklab, oklch(var(--er)) 16%, oklch(var(--b3)));
 }
 
 /* Compact cards */

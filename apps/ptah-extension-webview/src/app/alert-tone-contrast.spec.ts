@@ -18,7 +18,7 @@
  * | error   | 3.87:1 (FAIL)                    | 4.12:1 (FAIL)|
  *
  * `styles.css` now keeps `base-content` as the alert text colour and tints
- * the surface with the tone (`color-mix(in oklch, <tone> <pct>%, <base-100>)`)
+ * the surface with the tone (`color-mix(in oklab, <tone> <pct>%, <base-100>)`)
  * instead of painting it solid.
  *
  * This spec does NOT just recompute that formula in isolation — a code
@@ -127,7 +127,7 @@ interface ToneMixRule {
 }
 
 /**
- * The `<scope>.alert.alert-<tone> { background-color: color-mix(in oklch,
+ * The `<scope>.alert.alert-<tone> { background-color: color-mix(in oklab,
  * <tone> <pct>%, <base>) }` rule, or `undefined` when there is none. The
  * selector must start the rule, so the unscoped lookup never matches a
  * theme-scoped override. Pass comment-stripped CSS.
@@ -138,7 +138,7 @@ function findToneMixRule(
   scope = '',
 ): ToneMixRule | undefined {
   const pattern = new RegExp(
-    `(?:^|\\})\\s*${escapeRegExp(scope)}\\.alert\\.alert-${tone}\\s*\\{[^}]*background-color:\\s*color-mix\\(in oklch,\\s*oklch\\(var\\(--(\\w+)\\)\\)\\s*(\\d+(?:\\.\\d+)?)%,\\s*oklch\\(var\\((--\\w+)\\)\\)\\)`,
+    `(?:^|\\})\\s*${escapeRegExp(scope)}\\.alert\\.alert-${tone}\\s*\\{[^}]*background-color:\\s*color-mix\\(in oklab,\\s*oklch\\(var\\(--(\\w+)\\)\\)\\s*(\\d+(?:\\.\\d+)?)%,\\s*oklch\\(var\\((--\\w+)\\)\\)\\)`,
   );
   const match = pattern.exec(css);
   if (!match) return undefined;
@@ -154,7 +154,7 @@ function readToneMixRule(css: string, tone: string): ToneMixRule {
   const rule = findToneMixRule(css, tone);
   if (!rule) {
     throw new Error(
-      `No ".alert.alert-${tone} { background-color: color-mix(in oklch, ` +
+      `No ".alert.alert-${tone} { background-color: color-mix(in oklab, ` +
         `oklch(var(--${TONE_VAR[tone]})) <pct>%, oklch(var(<base>))); }" rule found ` +
         'in styles.css — the alert tone-contrast fix was moved, weakened or ' +
         'reverted; update this spec with it rather than deleting the guard.',
@@ -206,13 +206,13 @@ function readBuiltInPalette(
   return palette;
 }
 
-/** `color-mix(in oklch, tone <pct>%, base <100-pct>%)`, culori direction-checked. */
+/** `color-mix(in oklab, tone <pct>%, base <100-pct>%)`, culori direction-checked. */
 function mixedBackground(base: string, tone: string, pct: number) {
   // culori's interpolate([a, b], mode)(t) returns `a` at t=0 and `b` at
   // t=1, so the base (t=0) must be first and the tone (t=1) second for
   // `t = pct / 100` to land on "pct% tone, (100-pct)% base" — the same
-  // weighting `color-mix(in oklch, tone pct%, base (100-pct)%)` uses.
-  return interpolate([base, tone], 'oklch')(pct / 100);
+  // weighting `color-mix(in oklab, tone pct%, base (100-pct)%)` uses.
+  return interpolate([base, tone], 'oklab')(pct / 100);
 }
 
 /** WCAG contrast of `theme`'s base-content on its `tone` alert under `css`. */
