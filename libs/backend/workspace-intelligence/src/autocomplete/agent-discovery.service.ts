@@ -377,10 +377,18 @@ export class AgentDiscoveryService {
   ): Promise<AgentInfo[]> {
     const realDir = await realpathWithin(dir, root);
     if (realDir === null) {
-      this.reportScanFailure(
-        dir,
-        new Error('Cannot resolve agent directory within workspace'),
-      );
+      // Distinguish an absent optional directory from a rejected link for
+      // logging, the same way command-discovery's resolveScanDirectory does.
+      // Never list the unresolved path.
+      try {
+        await fs.lstat(dir);
+        this.reportScanFailure(
+          dir,
+          new Error('Cannot resolve agent directory within workspace'),
+        );
+      } catch (error) {
+        this.reportScanFailure(dir, error);
+      }
       return [];
     }
 

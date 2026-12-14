@@ -48,6 +48,7 @@ describe('project agent containment', () => {
   let user: string;
   let service: AgentDiscoveryService;
   let warn: jest.Mock;
+  let debug: jest.Mock;
 
   beforeEach(() => {
     temp = mkdtempSync(join(tmpdir(), 'agent-discovery-'));
@@ -59,11 +60,12 @@ describe('project agent containment', () => {
     mkdirSync(user, { recursive: true });
     jest.spyOn(os, 'homedir').mockReturnValue(home);
     warn = jest.fn();
+    debug = jest.fn();
     type Args = ConstructorParameters<typeof AgentDiscoveryService>;
     service = new AgentDiscoveryService(
       { getWorkspaceRoot: () => root } as Args[0],
       {} as Args[1],
-      { warn, debug: jest.fn() } as unknown as Args[2],
+      { warn, debug } as unknown as Args[2],
     );
   });
 
@@ -100,6 +102,17 @@ describe('project agent containment', () => {
     expect(open).toHaveBeenCalledTimes(1);
     expect(open.mock.calls[0][0]).toBe(
       await fs.realpath(join(project, 'local.md')),
+    );
+  });
+
+  it('treats an absent project agents directory as the ordinary miss, not a warning', async () => {
+    writeAgent(join(user, 'user.md'), 'user-agent', 'available');
+    const result = await service.discoverAgents(root);
+    expect(result.success).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ dir: project, code: 'ENOENT' }),
     );
   });
 
