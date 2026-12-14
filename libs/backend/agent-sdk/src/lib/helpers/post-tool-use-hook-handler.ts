@@ -224,7 +224,9 @@ export class PostToolUseHookHandler {
               );
               this.fanOut(input, sessionId, cwd);
               const rewritten = cappedOutput !== input.tool_response;
-              const notice = this.takeNotice(input, sessionId);
+              const notice = options?.signal?.aborted
+                ? undefined
+                : this.takeNotice(input, sessionId);
               const tag = this.runTag(input, sessionId);
               const additionalContext = [notice, tag]
                 .filter(

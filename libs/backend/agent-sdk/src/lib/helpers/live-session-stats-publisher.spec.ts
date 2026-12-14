@@ -125,6 +125,7 @@ function setup(
   options: {
     callback?: ((payload: SessionStatsLivePayload) => unknown) | null;
     context?: MainContextReading | null;
+    onBudgetUsage?: (snapshot: SessionStatsLivePayload['sessionStats']) => void;
     statsGeneration?: number | null;
   } = {},
 ) {
@@ -163,6 +164,7 @@ function setup(
         : options.statsGeneration,
     runToken: RUN,
     ...(options.callback !== null && { onLiveStats }),
+    onBudgetUsage: options.onBudgetUsage,
     logger: logger as unknown as Logger,
     readMainContext: () => context,
     clock,
@@ -204,6 +206,44 @@ function withShownEstimate(context: MainContextReading | null = null) {
 
 describe('LiveSessionStatsPublisher', () => {
   describe('estimate', () => {
+    it('writes each increase immediately and rereads without advancing revision at flush', () => {
+      const onBudgetUsage = jest.fn();
+      const { publisher, clock, payloads, owner } = setup({ onBudgetUsage });
+      const publish = jest.spyOn(owner, 'publishLive');
+      publisher.observe(assistant('m', { input: 10, cacheRead: 4 }));
+      expect(onBudgetUsage).not.toHaveBeenCalled();
+      publisher.setSessionKey(SESSION);
+      clock.advance(10);
+      publisher.observe(assistant('m', { input: 8, output: 3 }));
+      publisher.observe(assistant('m', { input: 8, output: 1 }));
+      publisher.observe(assistant('child', { cacheCreation: 5 }, { parent: 'a' }));
+      expect(onBudgetUsage).toHaveBeenCalledTimes(3);
+      expect(onBudgetUsage).toHaveBeenLastCalledWith(expect.objectContaining({
+        tokens: { input: 10, output: 3, cacheRead: 4, cacheCreation: 5 },
+      }));
+      expect(payloads).toHaveLength(1);
+      clock.advance(LIVE_STATS_INTERVAL_MS);
+      expect(payloads).toHaveLength(2);
+      expect(last(payloads).sessionStats).toEqual(onBudgetUsage.mock.calls[2][0]);
+      expect(publish.mock.calls.filter((args) => args[3])).toHaveLength(3);
+      publisher.onResult();
+      publisher.settle();
+      publisher.observe(assistant('m', { input: 1 }));
+      expect(onBudgetUsage).toHaveBeenLastCalledWith(expect.objectContaining({ tokenCount: 1 }));
+    });
+
+    it('keeps host updates when the budget callback throws and retries a pending owner', () => {
+      const onBudgetUsage = jest.fn(() => { throw new Error('budget'); });
+      const { publisher, owner, payloads, logger } = setup({ onBudgetUsage });
+      publisher.setSessionKey(SESSION);
+      jest.spyOn(owner, 'publishLive').mockReturnValueOnce(null);
+      publisher.observe(assistant('m', { input: 3 }));
+      publisher.observe(assistant('m', { input: 4 }));
+      expect(last(payloads).sessionStats.tokenCount).toBe(3);
+      expect(onBudgetUsage).toHaveBeenCalledTimes(2);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+    });
+
     it('counts one message id once, with its latest counts', () => {
       const { publisher, payloads, clock } = setup();
       publisher.setSessionKey(SESSION);

@@ -98,8 +98,8 @@ export interface SessionBudgetState {
   /** Present while the session-rotation advisory is in force. */
   readonly rotation?: SessionBudgetRotation;
   /**
-   * True when `sessionBudget.autoHandoffAtLimit` enables queuing `/session-handoff`
-   * once at `handoff`, reached via `handoffPercent` or `handoffAfterCompactions`.
+   * Effective permission to queue the next-turn request at handoff or limit.
+   * False after an in-turn delivery even when autoHandoffAtLimit remains enabled.
    */
   readonly autoHandoff: boolean;
 }

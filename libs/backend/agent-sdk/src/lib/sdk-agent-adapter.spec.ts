@@ -224,6 +224,7 @@ function createMockSessionLifecycle(): jest.Mocked<
     | 'getLiveWorkspaceRoots'
     | 'disposeSessionsForWorkspace'
     | 'onRecordRemoved'
+    | 'findMatches'
     | 'dispose'
     | 'endSession'
     | 'find'
@@ -249,7 +250,8 @@ function createMockSessionLifecycle(): jest.Mocked<
     getSessionIdsForWorkspace: jest.fn().mockReturnValue([]),
     getLiveWorkspaceRoots: jest.fn().mockReturnValue([]),
     disposeSessionsForWorkspace: jest.fn().mockResolvedValue(undefined),
-    onRecordRemoved: jest.fn(),
+    onRecordRemoved: jest.fn().mockReturnValue(jest.fn()),
+    findMatches: jest.fn().mockReturnValue([]),
     dispose: jest.fn(),
     endSession: jest.fn().mockResolvedValue(undefined),
     find: jest.fn().mockReturnValue(undefined),
@@ -403,12 +405,22 @@ interface AdapterHarness {
 function createMockSessionBudget(): jest.Mocked<
   Pick<
     SessionBudgetService,
-    'observe' | 'observeLive' | 'recordCompaction' | 'release' | 'clearAll'
+    | 'observe'
+    | 'observeLive'
+    | 'observeInTurn'
+    | 'onBudgetStreamEnd'
+    | 'recordCompaction'
+    | 'release'
+    | 'clearAll'
+    | 'setBoundaryPublisher'
   >
 > {
   return {
     observe: jest.fn().mockReturnValue(undefined),
     observeLive: jest.fn(),
+    observeInTurn: jest.fn(),
+    onBudgetStreamEnd: jest.fn(),
+    setBoundaryPublisher: jest.fn(),
     recordCompaction: jest.fn(),
     release: jest.fn(),
     clearAll: jest.fn(),
@@ -422,6 +434,8 @@ function makeAdapter(
     workspaceRoot?: string | null;
     budgetWindow?: number | null;
     budgetEnvWindow?: number | null;
+    budgetService?: SessionBudgetService;
+    broadcastMessage?: jest.Mock;
     ownerResolver?: {
       ownerForSession: jest.Mock;
       ownerForCredential?: jest.Mock;
@@ -480,7 +494,7 @@ function makeAdapter(
     sessionIdResolvedRegistry,
     statsOwner,
     historyReader as unknown as SessionHistoryReaderService,
-    sessionBudget,
+    options.budgetService ?? sessionBudget,
     activeAuthView,
     {
       getConfig: () => ({
@@ -491,6 +505,7 @@ function makeAdapter(
     },
     agentNoticeRegistry,
     options.ownerResolver ?? null,
+    options.broadcastMessage ? { broadcastMessage: options.broadcastMessage } : null,
   );
 
   return {
@@ -3495,6 +3510,8 @@ describe('SdkAgentAdapter', () => {
       };
       for (const config of configs) {
         expect(typeof config.onLiveStats).toBe('function');
+        expect(typeof config.onBudgetUsage).toBe('function');
+        expect(typeof config.onBudgetStreamEnd).toBe('function');
         expect(config.onLiveStats).not.toBe(onLive);
         config.onLiveStats?.(payload);
       }
@@ -3635,6 +3652,7 @@ describe('SdkAgentAdapter', () => {
       await h.adapter.initialize();
       if (onStats) h.adapter.setResultStatsCallback(onStats);
       h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+        sessionToken: 'budget-run',
         sdkQuery: createFakeQuery(),
         initialModel: 'claude-sonnet-4-20250514',
         abortController: new AbortController(),
@@ -3644,6 +3662,13 @@ describe('SdkAgentAdapter', () => {
       } as ExecuteQueryResult);
       // Tracking id `tab_1` differs from the real SDK id (AS-1, F1).
       await h.adapter.startChatSession(makeSessionConfig());
+      h.sessionLifecycle.find.mockReturnValue({
+        token: 'budget-run',
+        tabId: 'tab_1',
+        realSessionId: null,
+        turnInFlight: true,
+        abortController: new AbortController(),
+      } as ReturnType<SessionLifecycleManager['find']>);
       return h.streamTransformer.transform.mock.calls[0][0];
     }
 
@@ -3656,6 +3681,193 @@ describe('SdkAgentAdapter', () => {
         ...(sessionStats && { sessionStats }),
       };
     }
+
+    function budgetRecord(h: AdapterHarness) {
+      const record = h.sessionLifecycle.find('tab_1');
+      if (!record)
+        throw new Error('Expected the budget session to be registered');
+      return record;
+    }
+
+    it('publishes an interrupted result when no successor turn is running', async () => {
+      const h = makeAdapter();
+      const onStats = jest.fn();
+      const arg = await startNewSession(h, onStats);
+      const record = budgetRecord(h);
+      record.turnInFlight = false;
+      record.lastResultWasInterruptedLate = true;
+      const snapshot = snapshotFor(REAL_ID);
+      const budget = budgetFor(REAL_ID);
+      h.sessionBudget.observe.mockReturnValueOnce(budget);
+      (arg.onResultStats as ResultStatsCallback)(resultStats(snapshot));
+      expect(h.sessionBudget.observe).toHaveBeenCalledWith(snapshot);
+      expect(onStats).toHaveBeenCalledWith({
+        ...resultStats(snapshot),
+        budget,
+      });
+    });
+
+    it.each(['remove', 'stop'])(
+      'protects a shared SDK budget on second-tab %s',
+      async (action) => {
+        const h = makeAdapter();
+        await h.adapter.initialize();
+        const registry = new SessionRegistry(asLogger(h.logger));
+        const first = registry.register(
+          'first',
+          {},
+          new AbortController(),
+          REAL_ID,
+        );
+        const lease = h.statsOwner.startNew(REAL_ID);
+        first.turnInFlight = true;
+        const second = registry.register(
+          'second',
+          {},
+          new AbortController(),
+          REAL_ID,
+        );
+        h.sessionLifecycle.find.mockImplementation((key) => registry.find(key));
+        h.sessionLifecycle.findMatches.mockImplementation((key) =>
+          registry.findMatches(key),
+        );
+        registry.onRecordRemoved(
+          h.sessionLifecycle.onRecordRemoved.mock.calls[0][0],
+        );
+        if (action === 'stop')
+          await h.adapter.interruptSession('second' as SessionId);
+        registry.remove(second);
+        expect(registry.find(REAL_ID)).toBeUndefined();
+        expect(registry.findMatches(REAL_ID)).toEqual([first]);
+        expect(h.statsOwner.leaseOf(REAL_ID)).toEqual(lease);
+        expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith(
+          'second',
+        );
+        expect(h.sessionBudget.onBudgetStreamEnd).not.toHaveBeenCalledWith(
+          REAL_ID,
+        );
+        registry.remove(first);
+        expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith(REAL_ID);
+      },
+    );
+
+    it.each(['stop', 'retire', 'stream error'])(
+      'publishes a snapshot-only boundary on %s',
+      async (end) => {
+        const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+        const confirmed: SessionStatsEntry = {
+          sessionId: REAL_ID,
+          revision: 8,
+          model: 'claude-test',
+          totalCost: null,
+          tokenCount: 82,
+          messageCount: 1,
+          status: 'ok',
+          tokens: { input: 82, output: 0, cacheRead: 0, cacheCreation: 0 },
+        };
+        const service = new SessionBudgetService(
+          asLogger(createMockLogger()),
+          {
+            getConfig: () => ({
+              ...SESSION_BUDGET_DEFAULT_CONFIG,
+              tokenMeasure: 'raw',
+              tokens: 100,
+            }),
+          },
+          { leaseOf: () => null, snapshot: () => confirmed },
+          { applySessionAutoCompactWindow: jest.fn() },
+          { evaluate: jest.fn(), current: jest.fn(), release: jest.fn() },
+        );
+        const h = makeAdapter({ budgetService: service, broadcastMessage });
+        const onStats = jest.fn();
+        const arg = await startNewSession(h, onStats);
+        const record = budgetRecord(h);
+        record.realSessionId = REAL_ID;
+        service.observe({ ...confirmed, revision: 5 });
+        arg.onBudgetUsage?.({
+          ...confirmed,
+          provisional: true,
+          tokenCount: 91,
+        });
+        if (end === 'stop')
+          await h.adapter.interruptSession('tab_1' as SessionId);
+        if (end === 'retire') {
+          h.sessionLifecycle.find.mockReturnValue(undefined);
+          h.sessionLifecycle.onRecordRemoved.mock.calls[0][0](record);
+        }
+        if (end === 'stream error') arg.onBudgetStreamEnd?.();
+        expect(broadcastMessage).toHaveBeenCalledWith('session:stats', {
+          sessionId: REAL_ID,
+          sessionStats: confirmed,
+          budget: expect.objectContaining({
+            autoHandoff: true,
+            stage: 'handoff',
+            percent: 82,
+          }),
+        });
+        arg.onBudgetStreamEnd?.();
+        expect(broadcastMessage).toHaveBeenCalledTimes(1);
+        expect(onStats).not.toHaveBeenCalled();
+      },
+    );
+
+    it('settles the budget under both aliases before Stop awaits teardown', async () => {
+      const h = makeAdapter();
+      await startNewSession(h);
+      budgetRecord(h).realSessionId = REAL_ID;
+      const stopping = h.adapter.interruptSession('tab_1' as SessionId);
+      expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith(REAL_ID);
+      expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith('tab_1');
+      await stopping;
+      expect(h.sessionBudget.release).not.toHaveBeenCalled();
+    });
+
+    it('settles a retired interrupt before stream cleanup and protects a replacement', async () => {
+      const h = makeAdapter();
+      const arg = await startNewSession(h);
+      const record = budgetRecord(h);
+      record.realSessionId = REAL_ID;
+      const removed = h.sessionLifecycle.onRecordRemoved.mock.calls[0]?.[0];
+      h.sessionLifecycle.find.mockReturnValue(undefined);
+      removed?.(record);
+      expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith(REAL_ID);
+      h.sessionBudget.onBudgetStreamEnd.mockClear();
+      h.sessionLifecycle.find.mockReturnValue({ ...record, token: 'new' });
+      removed?.(record);
+      arg.onBudgetStreamEnd?.();
+      expect(h.sessionBudget.onBudgetStreamEnd).not.toHaveBeenCalled();
+    });
+
+    it('feeds only the active record without a live listener and guards late cleanup', async () => {
+      const h = makeAdapter();
+      const arg = await startNewSession(h);
+      const snapshot = { ...snapshotFor(REAL_ID), provisional: true };
+      const record = {
+        token: arg.runToken, turnInFlight: true, realSessionId: REAL_ID,
+        abortController: new AbortController(), lastResultWasInterruptedLate: false,
+      };
+      h.sessionLifecycle.find.mockReturnValue(record as ReturnType<SessionLifecycleManager['find']>);
+      arg.onBudgetUsage?.(snapshot);
+      expect(h.sessionBudget.observeInTurn).toHaveBeenCalledWith(snapshot);
+      record.turnInFlight = false;
+      arg.onBudgetUsage?.(snapshot);
+      arg.onCompactBoundary?.(REAL_ID as SessionId);
+      expect(h.sessionBudget.recordCompaction).not.toHaveBeenCalled();
+      record.turnInFlight = true;
+      record.lastResultWasInterruptedLate = true;
+      (arg.onResultStats as ResultStatsCallback)(resultStats(snapshotFor(REAL_ID)));
+      expect(h.sessionBudget.observe).not.toHaveBeenCalled();
+      record.abortController.abort();
+      arg.onBudgetUsage?.(snapshot);
+      arg.onBudgetStreamEnd?.();
+      expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith(REAL_ID);
+      record.token = 'replacement';
+      record.abortController = new AbortController();
+      arg.onBudgetUsage?.(snapshot);
+      arg.onBudgetStreamEnd?.();
+      expect(h.sessionBudget.observeInTurn).toHaveBeenCalledTimes(1);
+      expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledTimes(1);
+    });
 
     it('observes the snapshot and forwards it by IDENTICAL reference with the budget beside it', async () => {
       const h = makeAdapter();
@@ -3846,6 +4058,9 @@ describe('SdkAgentAdapter', () => {
         const h = makeAdapter({ budgetEnvWindow: envWindow });
         const arg = await startNewSession(h, undefined, true);
         h.sessionLifecycle.find.mockReturnValue({
+          token: arg.runToken,
+          turnInFlight: true,
+          abortController: new AbortController(),
           tabId: 'tab_1',
           realSessionId: REAL_ID,
           autoCompactOverride: override,

@@ -64,7 +64,7 @@ import { isSubagentMessage } from './session-lifecycle/root-quiet';
 import type { IPricingProvider } from '../pricing.port';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
 import { attributeProviderToolResults } from '../message-transform/user-message.transformer';
-import { LiveSessionStatsPublisher } from './live-session-stats-publisher';
+import { hasParentToolUse, LiveSessionStatsPublisher } from './live-session-stats-publisher';
 import type { SessionMcpStatusCallbackRegistry } from './session-mcp-status-callback-registry';
 import type { SessionPlanLimitCallbackRegistry } from './plan-limits/session-plan-limit-callback-registry';
 import {
@@ -228,10 +228,11 @@ export interface StreamTransformConfig {
    * In-turn session-stats estimates (TASK_2026_626): the owner's provisional
    * snapshot, throttled to one per interval, then one authoritative settle
    * payload when the estimate ends (result, owner release, stream end). Never
-   * a completion signal; the session budget never sees it. Absent: nothing
-   * live is computed.
+   * a completion signal. Budget observations have their own synchronous path.
    */
   onLiveStats?: LiveStatsCallback;
+  onBudgetUsage?: (snapshot: SessionStatsEntry) => void;
+  onBudgetStreamEnd?: () => void;
   /**
    * Fired on the SDK `result` message — the turn boundary — BEFORE any stats
    * work. Deliberately separate from `onResultStats`, which is skipped when
@@ -641,6 +642,7 @@ export class StreamTransformer {
           statsGeneration,
           runToken,
           onLiveStats,
+          onBudgetUsage: config.onBudgetUsage,
           logger,
           readMainContext: () => {
             const model = currentStreamModel;
@@ -1175,7 +1177,7 @@ export class StreamTransformer {
                 resultNeedsSettle = true;
               }
             }
-            if (isCompactBoundary(sdkMessage)) {
+            if (isCompactBoundary(sdkMessage) && !hasParentToolUse(sdkMessage)) {
               lastTurnContextByModel.clear();
               onCompactBoundary?.(effectiveSessionId);
             }
@@ -1324,6 +1326,14 @@ export class StreamTransformer {
               '[StreamTransformer] beforeLiveStatsDispose callback failed; teardown continues',
               { sessionId },
               beforeLiveStatsDispose,
+            );
+          }
+          if (config.onBudgetStreamEnd) {
+            runGuardedCallback(
+              logger,
+              '[StreamTransformer] budget cleanup failed; teardown continues',
+              { sessionId },
+              config.onBudgetStreamEnd,
             );
           }
           // Cancels the throttle timer, detaches the owner watcher and settles
