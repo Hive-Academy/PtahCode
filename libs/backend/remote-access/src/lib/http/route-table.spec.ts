@@ -115,6 +115,10 @@ const PROXY_HEADER_SAMPLES: Record<string, string> = {
   'X-Forwarded-For': '100.64.0.1',
   'X-Forwarded-Host': 'node.ts.net',
   'X-Forwarded-Proto': 'https',
+  // Not in any fixed list: proves the X-Forwarded-* rule is a prefix match.
+  'X-Forwarded-Port': '443',
+  'X-Forwarded-Foo': 'bar',
+  'x-FORWARDED-server': 'proxy.example',
   Forwarded: 'for=100.64.0.1',
   'Tailscale-User-Login': 'owner',
 };
@@ -145,6 +149,18 @@ it('still routes a plain loopback request carrying no forwarded or identity head
     expect(
       classifyRequest({ host, origin, method, isUpgrade, rawUrl }, a, files),
     ).toMatchObject({ outcome: 'route', authority: { class: 'loopback' } });
+});
+it('does not treat a header that only contains x-forwarded- (not as a prefix) as proxied', () => {
+  const a = new AllowedAuthorities(47811, Date);
+  for (const name of ['X-Not-X-Forwarded-For', 'X-Forwarded', 'Forwarded-For'])
+    for (const [rawUrl, method, isUpgrade] of LOOPBACK_ROUTES)
+      expect(
+        classifyRequest(
+          { host, origin, method, isUpgrade, rawUrl, headers: { [name]: 'x' } },
+          a,
+          files,
+        ),
+      ).toMatchObject({ outcome: 'route', authority: { class: 'loopback' } });
 });
 it('still routes a tailnet Host carrying the headers Serve always adds', () => {
   const a = new AllowedAuthorities(47811, Date);

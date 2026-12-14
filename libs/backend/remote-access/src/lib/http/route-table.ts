@@ -116,23 +116,21 @@ function lookup(
     }
   }
 }
-const PROXY_HEADER_NAMES = [
-  'x-forwarded-for',
-  'x-forwarded-host',
-  'x-forwarded-proto',
-  'forwarded',
-];
 /**
  * True if any header marks the request as proxied or tailnet-identified (Tailscale
- * Serve). Used only to REFUSE the loopback authority class (P2-Q1, user decision
- * 2026-12-14); it never grants or selects an authority.
+ * Serve): any `X-Forwarded-*` header (prefix match, so unlisted names such as
+ * `X-Forwarded-Port` count), `Forwarded`, or any `Tailscale-User-*` header. Header
+ * names are compared case-insensitively. Used only to REFUSE the loopback authority
+ * class (P2-Q1, user decision 2026-12-14); it never grants or selects an authority.
  */
 function isProxied(headers: Record<string, unknown> | undefined): boolean {
   if (!headers) return false;
   return Object.keys(headers).some((name) => {
     const lower = name.toLowerCase();
     return (
-      PROXY_HEADER_NAMES.includes(lower) || lower.startsWith('tailscale-user-')
+      lower === 'forwarded' ||
+      lower.startsWith('x-forwarded-') ||
+      lower.startsWith('tailscale-user-')
     );
   });
 }

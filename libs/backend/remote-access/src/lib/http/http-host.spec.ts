@@ -187,6 +187,21 @@ it('blocks a loopback Host carrying forwarded headers (P2-Q1), without cancellin
     result: 'rewritten',
   });
 });
+it('refuses a loopback request carrying any X-Forwarded-* header, not only the common ones (P2-Q1)', async () => {
+  const origin = 'http://' + host;
+  const cases = [
+    ['/', 'GET', {}],
+    ['/api/upload', 'POST', { origin }],
+  ] as const;
+  // Baseline: without a proxy header neither request is refused with 403.
+  for (const [path, method, base] of cases)
+    expect((await send(path, method, { ...base })).status).not.toBe(403);
+  for (const name of ['x-forwarded-port', 'x-forwarded-foo'])
+    for (const [path, method, base] of cases)
+      expect(
+        (await send(path, method, { ...base, [name]: '443' })).status,
+      ).toBe(403);
+});
 it('observe() never logs a raw Host, forwarded or identity header value', async () => {
   const secretHost = 'evil-secret-host.example';
   const secretForwardedHost = 'forwarded-secret-value.example';
