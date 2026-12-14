@@ -131,8 +131,10 @@ function projectUrl(url: string): string {
   }
 
   if (SCP_REMOTE_PATTERN.test(url)) return url;
-  const absolute = /^(?:\/|[A-Za-z]:[\\/])/.test(url);
-  return absolute && !/[?#@]/.test(url) && !url.includes('::') ? url : hidden;
+  // Neither a scheme nor scp-shorthand remote: a local filesystem path, which
+  // can be relative ("../shared.git") just as legitimately as absolute.
+  // redactUrl's own recheck below still catches anything secret-shaped here.
+  return !/[?#@]/.test(url) && !url.includes('::') ? url : hidden;
 }
 
 function redactUrl(url: string): string {

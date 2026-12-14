@@ -251,6 +251,7 @@ describe('git:remotes', () => {
     'git@github.com:org/repo.git', 'git@host:/srv/r.git', 'https://[::1]:8443/r.git',
     '/srv/git/r.git', 'C:\\git\\r.git', 'C:/git/r.git', '', 'file:///srv/r.git',
     'ssh://host/r.git', 'git://host/r.git', 'http://host/r.git',
+    '../shared.git', './sibling-repo', 'shared.git',
   ])('preserves "%s"', (url) => {
     expect(redactGitRemotes(fixture(url))).toStrictEqual(fixture(url));
   });
