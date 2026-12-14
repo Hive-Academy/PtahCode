@@ -187,6 +187,39 @@ it('blocks a loopback Host carrying forwarded headers (P2-Q1), without cancellin
     result: 'rewritten',
   });
 });
+it('observe() never logs a raw Host, forwarded or identity header value', async () => {
+  const secretHost = 'evil-secret-host.example';
+  const secretForwardedHost = 'forwarded-secret-value.example';
+  const secretTailscaleUser = 'tailscale-secret-user.example';
+  // A matching manual authority so the forwarded-host value actually reaches the log call,
+  // instead of being filtered out before `log.event` is ever invoked.
+  options.allowed.setManual({ host: secretForwardedHost, port: 443 }, true);
+  await send('/', 'GET', { host: secretHost }); // wholly unmatched Host: generic 'http' log only
+  await send('/', 'GET', {
+    'x-forwarded-host': secretForwardedHost,
+    'x-forwarded-proto': 'https',
+  }); // loopback Host + forwarded headers: refused (P2-Q1) and logs 'host-observation'
+  await send('/', 'GET', { 'tailscale-user-login': secretTailscaleUser }); // refused (P2-Q1)
+  const calls = (options.log.event as jest.Mock).mock.calls;
+  expect(calls.filter(([event]) => event === 'host-observation')).toEqual([
+    ['host-observation', { result: 'rewritten' }],
+  ]);
+  const logged = JSON.stringify(calls);
+  for (const secret of [secretHost, secretForwardedHost, secretTailscaleUser])
+    expect(logged).not.toContain(secret);
+});
+it('observe() stays rate-limited to once a minute under a flood of qualifying refusals', async () => {
+  options.allowed.setManual({ host: 'ptah.example', port: 443 }, true);
+  for (let i = 0; i < 20; i++)
+    await send('/', 'GET', {
+      'x-forwarded-host': 'ptah.example',
+      'x-forwarded-proto': 'https',
+    });
+  const observed = (options.log.event as jest.Mock).mock.calls.filter(
+    ([event]) => event === 'host-observation',
+  );
+  expect(observed).toHaveLength(1);
+});
 it('pairs, checks the bearer and authenticates on the same listener', async () => {
   const { code } = options.manager.create(60, { kind: 'loopback' });
   const origin = 'http://' + host;
