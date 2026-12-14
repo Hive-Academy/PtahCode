@@ -9,6 +9,7 @@ import {
   redactAuthStatus,
   redactGitRemotes,
   redactQueuedList,
+  redactQueuedMessageBody,
 } from './remote-redactions';
 import { checkRemoteRpc, isSafeRemoteId } from './remote-rpc-gate';
 
@@ -278,6 +279,11 @@ it.each(['config:model-set', 'config:autopilot-toggle', 'session:rename'])(
 it.each([
   ['auth:getAuthStatus', {}, redactAuthStatus],
   ['auth:getApiKeyStatus', {}, redactApiKeyStatus],
+  [
+    'agent:getQueuedMessageBody',
+    { agentId: '22222222-3333-4444-8555-666666666666', messageId: '33333333-4444-4555-8666-777777777777' },
+    redactQueuedMessageBody,
+  ],
   ['chat:queued-list', { sessionId: 'session-1', tabId: 'tab-1' }, redactQueuedList],
   ['git:remotes', { workspaceRoot: '/workspace' }, redactGitRemotes],
 ] as const)('returns the registered redaction for %s', (method, params, redact) => {

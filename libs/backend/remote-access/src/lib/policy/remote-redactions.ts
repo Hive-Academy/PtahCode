@@ -1,5 +1,6 @@
 import {
   CustomProviderEntrySchema,
+  type AgentGetQueuedMessageBodyResult,
   type AuthGetApiKeyStatusResult,
   type AuthGetAuthStatusResponse,
   type GitRemotesResult,
@@ -188,14 +189,17 @@ function redactFile(file: string): string {
   return match ? 'ptah-upload:' + match[1] : '(host file)';
 }
 
+const redactedFiles = z.array(z.string().transform(redactFile));
+const redactedImages = z.array(plain.pipe(z.object({
+  mediaType: z.string(),
+  data: z.string().transform(() => ''),
+})));
+
 const queuedItem = plain.pipe(z.object({
   clientMessageId: z.string(),
   content: z.string(),
-  files: z.array(z.string().transform(redactFile)).optional(),
-  images: z.array(plain.pipe(z.object({
-    mediaType: z.string(),
-    data: z.string().transform(() => ''),
-  }))).optional(),
+  files: redactedFiles.optional(),
+  images: redactedImages.optional(),
 }));
 
 const queuedList = plain.pipe(z.object({
@@ -211,4 +215,32 @@ export function redactQueuedList(data: unknown): unknown {
   if (result.receiptErrorCode === undefined) delete result.receiptErrorCode;
   if (result.receiptCommitted === undefined) delete result.receiptCommitted;
   return result;
+}
+
+// agent:getQueuedMessageBody returns the stored turn verbatim: its files are
+// host paths (profile dir, device dir, file name) and its images are held
+// bytes. Project them the same way chat:queued-list does.
+const queuedMessageBody = plain.pipe(z.object({
+  text: z.string(),
+  turn: plain.pipe(z.object({
+    model: z.string().optional(),
+    reasoningEffort: z.string().optional(),
+    files: redactedFiles.optional(),
+    images: redactedImages.optional(),
+  })).optional(),
+}));
+
+export function redactQueuedMessageBody(data: unknown): unknown {
+  const { text, turn } = project(queuedMessageBody, data);
+  if (turn === undefined) return { text } satisfies AgentGetQueuedMessageBodyResult;
+  const { model, reasoningEffort, files, images } = turn;
+  return {
+    text,
+    turn: {
+      ...(model !== undefined ? { model } : {}),
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      ...(files !== undefined ? { files } : {}),
+      ...(images !== undefined ? { images } : {}),
+    },
+  } satisfies AgentGetQueuedMessageBodyResult;
 }

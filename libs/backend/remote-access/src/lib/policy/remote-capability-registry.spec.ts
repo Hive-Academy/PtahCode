@@ -23,6 +23,7 @@ import {
   redactAuthStatus,
   redactGitRemotes,
   redactQueuedList,
+  redactQueuedMessageBody,
 } from './remote-redactions';
 
 describe('remote capability registry', () => {
@@ -72,6 +73,7 @@ describe('remote capability registry', () => {
   it.each([
     ['auth:getAuthStatus', redactAuthStatus],
     ['auth:getApiKeyStatus', redactApiKeyStatus],
+    ['agent:getQueuedMessageBody', redactQueuedMessageBody],
     ['chat:queued-list', redactQueuedList],
     ['git:remotes', redactGitRemotes],
   ] as const)('redacts remote responses for %s', (method, redact) => {
