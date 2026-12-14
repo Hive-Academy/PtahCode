@@ -54,3 +54,29 @@
     `.message` (and its exact task-specified wording) unchanged. Added a regression test in
     `gateway-chat-bridge.spec.ts`. Verified via `npm run verify -- --related -p
     @ptah-extension/gateway-chat-bridge` and `-t lint,typecheck -p @ptah-extension/gateway-chat-bridge`.
+
+## Second automated-review pass (commit `584d4bc4`, after the gateway fix above)
+- The `PtahCode Review` status re-ran on the new head and confirmed the prior major finding gone
+  (incremental scope note: "Both prior open failures persist on unchanged paths" refers to the
+  two pre-existing dismissed/held items from the first pass, not a regression). It surfaced one
+  new inline finding:
+  - **Minor — recorded, not fixed.** "Gateway recovery offers a fresh session on a main-chat-only
+    provider" (`gateway-chat-bridge.ts:526`): `rejectStoredProviderMismatch`'s `recoveryHint`
+    always says "...or start a new session on ${activeName}", but when the active provider is a
+    provider-session id (`PROVIDER_SESSION_PROVIDER_IDS`, e.g. `antigravity-cli`, `gemini-api`),
+    that provider can only run in Ptah's main chat (`provider-session-execution.ts`'s
+    `consumer !== 'chat'` guard), so a gateway user cannot actually act on that half of the hint,
+    and the error's own `providerId` carries the *stored* provider, not the active one, so the
+    gateway bridge cannot even check this itself without new plumbing.
+    Not fixed in this round: the real fix needs the resolver to know its consumer (gateway vs.
+    chat) to tailor the hint, which changes `WorkspaceProviderProfileResolver`'s call contract
+    across `ChatRuntimeProfileService`, `ChatSessionService` and `GatewayTurnPreparation` — not a
+    one-file, no-contract-change fix, so per the Minor-severity rule it is recorded here as a
+    follow-up task rather than fixed now. The main chat banner (the task's primary target) is
+    unaffected: it always runs with `consumer: 'chat'`, so "start a new session" is always valid
+    there.
+- `git-real-git (macos-latest)` CI check was cancelled (not failed) after 18m46s on this head,
+  while its ubuntu/windows matrix siblings passed in ~5 min each; `gh run rerun` refused both the
+  single job and the whole run ("workflow file may be broken" / "cannot be rerun"), a known `gh`
+  limitation with dynamically generated Nx-affected workflows. Treated as an infra flake unrelated
+  to this change, not a real regression; reported as-is rather than forced through.
