@@ -67,7 +67,7 @@ If there are no scores, the section shows **No capability matrix yet**.
 | Field | Default | Range | What it does |
 | ----- | ------- | ----- | ------------ |
 | **Tool output size** | `2,500` tokens | 100–200,000 | A tool result longer than this is cut down before the model sees it |
-| **Subagent handoff size** | `600,000` tokens | 1,000–2,000,000 | When a subagent context reaches this size, PtahCode stops it and gives the main chat a handoff to continue the work |
+| **Subagent handoff size** | `600,000` tokens | 1,000–2,000,000 | When a subagent's single request reaches this size times the warning ratio, PtahCode advises the subagent to hand off to the main chat at its next milestone. PtahCode never pauses or stops the subagent |
 | **Suggest a new session at** | `300,000` tokens | 1,000–5,000,000 | When a chat context reaches this size, PtahCode suggests a new session |
 | **Subagent stop size** | `3,000,000` weighted tokens | 1,000–100,000,000 | PtahCode stops a subagent when its weighted token total reaches this size |
 | **Compact a chat at** | Model default (unset) | 100,000 to 1,000,000 tokens | The model runtime summarizes a chat when its context reaches this size. Clear the field to use the model's own limit |
