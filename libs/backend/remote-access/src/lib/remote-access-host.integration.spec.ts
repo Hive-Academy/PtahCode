@@ -4,7 +4,7 @@ import { connect, createServer } from 'node:net';
 import { HttpHost } from './http/http-host';
 import WebSocket from 'ws';
 import { DeviceStore } from './store/device-store';
-import { TOKENS, WS_LIMITS } from './remote-access.constants';
+import { PAIRING, TOKENS, WS_LIMITS } from './remote-access.constants';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -543,8 +543,9 @@ it('TASK_2026_2466_f5f4 rejects a tailnet-scoped code redeemed from loopback', a
   const code = await issue('tailnet');
   const res = await post(code, loop());
   expect(res.status).toBe(400);
-  // The characters are right; only the scope differs, yet it is a `code` refusal.
-  expect(refusalStages()).toEqual(['code']);
+  // The characters are right and only the scope differs, so the host log names
+  // the `scope` stage; the client still sees the unchanged 400 `rejected`.
+  expect(refusalStages()).toEqual(['scope']);
 });
 it('TASK_2026_2466_f5f4 rejects a loopback-scoped code redeemed from tailnet', async () => {
   cli = { path: '/fake', run };
@@ -552,7 +553,7 @@ it('TASK_2026_2466_f5f4 rejects a loopback-scoped code redeemed from tailnet', a
   const code = await issue('loopback');
   const res = await post(code, managed);
   expect(res.status).toBe(400);
-  expect(refusalStages()).toEqual(['code']);
+  expect(refusalStages()).toEqual(['scope']);
 });
 it('TASK_2026_2468_8d81 a real loopback pairing succeeds and refuses nothing', async () => {
   cli = { path: '/fake', run };
@@ -572,29 +573,36 @@ it('TASK_2026_2468_8d81 a scope mismatch with the correct code does not consume 
   const cursor = log.mock.calls.length;
   expect((await post(code, loop())).status).toBe(400);
   expect((await post(code, managed)).status).toBe(200);
-  expect(refusalStages(cursor)).toEqual(['code']);
+  expect(refusalStages(cursor)).toEqual(['scope']);
 });
-it('TASK_2026_2468_8d81 five scope mismatches with the correct code destroy it, and ten push the host into the global pause', async () => {
+it('TASK_2026_2468_8d81 repeated scope mismatches neither destroy the code nor pause the host', async () => {
   cli = { path: '/fake', run };
   await service.enable();
   const code = await issue('tailnet');
   const cursor = log.mock.calls.length;
-  for (let i = 0; i < 5; i++)
+  for (let i = 0; i < PAIRING.attemptsPerCode; i++)
     expect((await post(code, loop())).status).toBe(400);
-  // The correct code at the right address is now dead: the budget is spent.
-  expect((await post(code, managed)).status).toBe(400);
+  // A whole attempt budget of mismatches later, the right address still pairs.
+  expect((await post(code, managed)).status).toBe(200);
   const second = await issue('tailnet');
-  for (let i = 0; i < 3; i++)
+  for (let i = 0; i <= PAIRING.globalFailureLimit; i++)
     expect((await post(second, loop())).status).toBe(400);
-  // Failures so far: 5 + 1 (dead code) + 3 = 9; the tenth starts the pause.
-  expect((await post(second, loop())).status).toBe(429);
-  expect((await post(second, managed)).status).toBe(429);
-  expect(refusalStages(cursor)).toEqual([
-    ...Array<string>(6).fill('code'),
-    ...Array<string>(3).fill('code'),
-    'paused',
-    'paused',
-  ]);
+  // More mismatches than the global failure limit, and still no 429 pause.
+  expect((await post(second, managed)).status).toBe(200);
+  expect(refusalStages(cursor)).toEqual(
+    Array<string>(
+      PAIRING.attemptsPerCode + PAIRING.globalFailureLimit + 1,
+    ).fill('scope'),
+  );
+});
+it('TASK_2026_2468_8d81 a scope mismatch leaves the pairing panel active', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const code = await issue('tailnet');
+  expect((await post(code, loop())).status).toBe(400);
+  // The code is still live, so the panel must not fall back to `locked`.
+  expect(service.getStatus().pairing.state).toBe('active');
+  expect((await post(code, managed)).status).toBe(200);
 });
 it('TASK_2026_2468_8d81 a tailnet peer with the preserved Host header pairs a tailnet-scoped code', async () => {
   cli = { path: '/fake', run };

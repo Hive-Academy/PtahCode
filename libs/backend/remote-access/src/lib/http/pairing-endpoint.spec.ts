@@ -55,6 +55,7 @@ function setup() {
     onPaired: jest.fn(),
     onSaveFailed: jest.fn(),
     onExchangeRejected: jest.fn(),
+    onPairingChanged: jest.fn(),
   };
   function request(headers: Record<string, string> = {}) {
     const input = Object.assign(new PassThrough(), {
@@ -227,6 +228,30 @@ it('never carries the stage in the response body', async () => {
   expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
     reason: 'code',
   });
+});
+it('TASK_2026_2468_8d81 names the scope stage for the right code at the wrong authority', async () => {
+  const deps = setup();
+  // A tailnet-scoped code presented through the loopback listener: the digest
+  // matches, only the authority class does not.
+  const { code } = deps.manager.create(60, {
+    kind: 'tailnet',
+    authority: { host: 'node.ts.net', port: 443 },
+  });
+  const req = deps.request();
+  req.input.end(JSON.stringify({ code, label: 'my phone' }));
+  await req.done;
+  expect(req.status()).toBe(400);
+  expect(req.res.end).toHaveBeenCalledWith(
+    JSON.stringify({ reason: 'rejected' }),
+  );
+  expect(deps.log.event).toHaveBeenCalledTimes(1);
+  expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
+    reason: 'scope',
+  });
+  expect(deps.onPairingChanged).toHaveBeenCalledTimes(1);
+  // The code survived, so PairingStatus keeps the panel on `active`.
+  expect(deps.manager.active).not.toBeNull();
+  expect(deps.onPaired).not.toHaveBeenCalled();
 });
 it.each([true, false])(
   'waits for overlapping sign-outs during body read, last save = %s',

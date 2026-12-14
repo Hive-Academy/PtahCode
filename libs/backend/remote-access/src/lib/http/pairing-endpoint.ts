@@ -36,6 +36,7 @@ type RefusalStage =
   | 'forbidden-host'
   | 'paused'
   | 'code'
+  | 'scope'
   | 'admission-closed'
   | 'admission-generation'
   | 'unavailable'
@@ -86,8 +87,9 @@ export async function pairingEndpoint(
     // event carries the fixed stage string alone - no code material, token,
     // device id, authority, header value or label. Exactly one event per refused
     // request, and the request count is already bounded by
-    // PAIRING.attemptsPerCode and the global pause that follows, so this needs
-    // no rate limit of its own.
+    // PAIRING.attemptsPerCode and the global pause that follows - except for the
+    // uncounted 'scope' stage, which needs the correct live code to reach and so
+    // is bounded by that code's lifetime - so this needs no rate limit of its own.
     deps.log.event('pair-refused', { reason: stage });
     if (!req.complete) res.shouldKeepAlive = false;
     res.writeHead(status, securityHeaders('api'));
@@ -130,9 +132,11 @@ export async function pairingEndpoint(
   });
   if (!attempt.ok) {
     deps.onPairingChanged?.();
-    return attempt.paused
-      ? reply(429, 'paused', 'paused')
-      : reply(400, 'rejected', 'code');
+    if (attempt.paused) return reply(429, 'paused', 'paused');
+    // The status and the body are intentionally unchanged for a scope mismatch:
+    // only the host-log stage separates it from a wrong code. Whether the client
+    // may be told that the address was wrong is a pending product decision.
+    return reply(400, 'rejected', attempt.mismatch);
   }
   const generation = admission.generation;
   const epochAtCompare = store.epoch;

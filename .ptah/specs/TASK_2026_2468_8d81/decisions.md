@@ -22,6 +22,24 @@ C short-circuits F, so `admission-generation` and `epoch` cannot both be reporte
 condition wins. An earlier note in `context.md` that a manual sign-out makes "C and F fire together"
 is wrong and the codex trace corrected it (`root-cause-trace-codex.md`, answer 4).
 
+## Named follow-up, not part of this fix
+
+**A rejected exchange still displays as "paired".** `pairing-endpoint.ts` calls `onExchangeRejected`,
+`remote-access-status.ts:181` maps it to `end('consumed')`, and the pairing panel maps `consumed` to
+`end('paired')` (`remote-access-pairing-panel.component.ts:577,637`). The desktop therefore claims
+the device paired while the browser received 400. The independent codex trace found the same defect.
+
+It stays out of this task for a reason that the root cause changed. A scope mismatch is a
+PRE-exchange failure, so it calls `onPairingChanged`, not `onExchangeRejected`. After the scope fix,
+the misleading display only affects the rare post-exchange paths (`admission-closed`,
+`admission-generation`, `unavailable`, `code-generation`, `epoch`, `response-destroyed`), each of
+which needs a sign-out or a listener stop during the device save.
+
+The fix needs a new end reason in two shared unions (`RemoteAccessStatusView.pairing.state` and the
+`REMOTE_ACCESS_PAIRING_CODE_ENDED` reason), the mapping in `PairingStatus.callbacks()`, and a new
+panel end state with its own copy. It changes a rendered surface, so it also needs a visual check in
+both themes.
+
 ## Open runtime questions the diagnostic must answer
 
 1. Did a desktop sign-out overlap the exchange? A `signed-out` event with reason `manual` would show it.
