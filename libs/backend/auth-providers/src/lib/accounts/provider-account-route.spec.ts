@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { providerRouteFingerprint } from '@ptah-extension/auth-providers-tokens';
 import { ProviderAccountStoreError, resolveProviderAccountRoute, revalidateProviderAccountRoute,
   withNewProviderAccountDirectory } from './provider-account-route';
 
@@ -19,6 +20,16 @@ describe('canonical provider account routes', () => {
     expect(resolveProviderAccountRoute(alias).canonicalPath).toBe(route.canonicalPath);
     expect(Object.isFrozen(route)).toBe(true);
     expect(Object.isFrozen(route.filesystemIdentity)).toBe(true);
+  });
+
+  it('returns the shared route fingerprint of the stat values of the directory', () => {
+    const directory = join(root, 'account');
+    mkdirSync(directory);
+    const route = resolveProviderAccountRoute(directory);
+    const stat = statSync(route.canonicalPath, { bigint: true });
+    expect(route.fingerprint).toBe(providerRouteFingerprint({ volumeId: String(stat.dev),
+      fileId: String(stat.ino), birthtimeNs: String(stat.birthtimeNs) }));
+    expect(route.filesystemIdentity).toEqual({ volumeId: String(stat.dev), fileId: String(stat.ino) });
   });
 
   it('preserves case distinctions when the filesystem supports them', () => {

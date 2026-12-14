@@ -100,7 +100,7 @@ describe('SqliteUsageCursorRepository', () => {
       expect(await cursors.loadDiscoveryIndex()).toBe(0);
     } finally { raw.close(); }
   });
-  it('upgrades a populated version-4 ledger once and skips S0005 to S0014 on rerun', async () => {
+  it('upgrades a populated version-4 ledger once and skips S0005 to S0015 on rerun', async () => {
     const { raw, db } = openStore(4);
     try {
       raw.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
@@ -118,7 +118,7 @@ describe('SqliteUsageCursorRepository', () => {
       logger.debug = jest.fn();
       const runner = new SqliteMigrationRunner(db as SqliteDatabase, logger);
       expect((await runner.applyAll(SESSION_STORE_MIGRATIONS, { vecExtensionLoaded: false })).appliedVersions)
-        .toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        .toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
       expect((await runner.applyAll(SESSION_STORE_MIGRATIONS, { vecExtensionLoaded: false })).appliedVersions)
         .toEqual([]);
       expect(raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns').get()).toMatchObject({ count: 1 });
@@ -127,6 +127,19 @@ describe('SqliteUsageCursorRepository', () => {
   });
 
   describe('import status', () => {
+    it('keeps incomplete coverage through error and progress patches until explicitly cleared', async () => {
+      const { raw, cursors } = openStore();
+      try {
+        await cursors.saveImportStatus('claude-jsonl', { state: 'importing', cycleIncomplete: true });
+        await cursors.saveImportStatus('claude-jsonl', { state: 'error', lastError: 'Read failed' });
+        expect(await cursors.loadImportStatus('claude-jsonl')).toMatchObject({ state: 'error', cycleIncomplete: true });
+        await cursors.saveImportStatus('claude-jsonl', { state: 'importing', lastError: null });
+        expect(await cursors.loadImportStatus('claude-jsonl')).toMatchObject({ state: 'importing', cycleIncomplete: true });
+        await cursors.saveImportStatus('claude-jsonl', { state: 'caught-up', cycleIncomplete: false });
+        expect(await cursors.loadImportStatus('claude-jsonl')).toMatchObject({ state: 'caught-up', cycleIncomplete: false });
+      } finally { raw.close(); }
+    });
+
     it('loads null, then tracks state while keeping the first import window', async () => {
       const { raw, cursors } = openStore();
       try {
@@ -134,7 +147,7 @@ describe('SqliteUsageCursorRepository', () => {
 
         await cursors.saveImportStatus('grok-updates', { state: 'importing', firstPassStartedAtMs: 1_000 });
         expect(await cursors.loadImportStatus('grok-updates')).toEqual({
-          sourceId: 'grok-updates', state: 'importing', windowStartMs: null,
+          sourceId: 'grok-updates', state: 'importing', cycleIncomplete: false, windowStartMs: null,
           firstPassStartedAtMs: 1_000, caughtUpAtMs: null, lastPassAtMs: null, lastError: null,
           malformedRecords: 0, skippedRecords: 0, updatedAtMs: expect.any(Number),
         });

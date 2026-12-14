@@ -118,10 +118,10 @@ import {
   readCliPreflightTimeoutMs,
 } from './bootstrap/harness-boot';
 import { shutdownHostRuntime } from './bootstrap/shutdown-host-runtime.js';
-import { registerAuthProvidersServices } from '@ptah-extension/auth-providers';
+import { CodexAccountRefService, registerAuthProvidersServices } from '@ptah-extension/auth-providers';
 import { registerUsageAnalytics, UsageReconciliationService, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
 import { ClaudeJsonlUsageCollector, ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
-import { CodexRolloutUsageCollector, selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
+import { CodexRolloutUsageCollector, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
 import { SqliteUsageCursorRepository } from '@ptah-extension/persistence-sqlite';
 import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
 import { RepositoryIdentityResolver, ReadOnlyGit } from '@ptah-extension/task-end-hook';
@@ -327,6 +327,24 @@ export function attachCliHostAttention(
     );
     return undefined;
   }
+}
+
+export function createCliReconciliationSources(c: DependencyContainer): ReconciliationSources {
+  return {
+    listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
+    listCodexRoots: async () => {
+      try {
+        // The account store may become available after this factory runs.
+        return await c.resolve(CodexAccountRefService).usageRoots();
+      } catch {
+        // degradation-audit: reported - incomplete attribution must remain visible to reconciliation.
+        return { roots: [], coverage: 'partial' };
+      }
+    },
+    listClaudeFiles: listCliClaudeProjectFiles,
+    listCodexFiles,
+    realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
+  };
 }
 
 export class CliDIContainer {
@@ -747,13 +765,7 @@ export class CliDIContainer {
     });
     container.register(USAGE_RECONCILIATION_TOKENS.CURSOR_STORE, { useToken: SqliteUsageCursorRepository });
     container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
-      useFactory: (c) => ({
-        listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
-        listCodexRoots: async () => selectedCodexUsageRoots(),
-        listClaudeFiles: listCliClaudeProjectFiles,
-        listCodexFiles,
-        realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
-      }),
+      useFactory: createCliReconciliationSources,
     });
     container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
     container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: UsageReconciliationService });

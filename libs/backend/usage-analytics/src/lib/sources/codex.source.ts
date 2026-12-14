@@ -7,7 +7,8 @@ import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { isUsageSentinelModelId } from '@ptah-extension/shared';
 import type { UsageSource, UsageSourceResult, UsageContribution } from '../usage-source.types';
-import type { CodexImportRoot, ReconciliationSources } from '../usage-reconciliation.types';
+import type { CodexImportRoot, CodexRootListing } from '@ptah-extension/auth-providers-tokens';
+import type { ReconciliationSources } from '../usage-reconciliation.types';
 import { FileFactsCache, inRange, workspaceMatches, type ParsedFile } from './file-facts';
 
 const usage = z.object({ input_tokens: z.number().int().nonnegative().default(0), cached_input_tokens: z.number().int().nonnegative().default(0), cache_write_input_tokens: z.number().int().nonnegative().default(0), output_tokens: z.number().int().nonnegative().default(0) }).passthrough();
@@ -22,9 +23,10 @@ const MAX_CACHED_LEDGER_MODELS = 20_000;
 
 const importRootSchema = z.object({
   root: z.string().refine((root) => path.isAbsolute(root)),
+  homePath: z.string().refine((home) => path.isAbsolute(home)).optional(),
   accountRef: z.string().min(1).max(128),
   routeFingerprint: z.string().regex(/^[0-9a-f]*$/u),
-});
+}).refine(({ homePath, routeFingerprint }) => homePath === undefined || routeFingerprint.length > 0);
 
 export function normalizeCodexImportRoot(value: unknown): CodexImportRoot | undefined {
   const candidate = typeof value === 'string'
@@ -32,6 +34,38 @@ export function normalizeCodexImportRoot(value: unknown): CodexImportRoot | unde
     : value;
   const parsed = importRootSchema.safeParse(candidate);
   return parsed.success ? parsed.data : undefined;
+}
+
+function inside(parent: string, child: string): boolean {
+  return child !== parent && child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+}
+
+/** A host may send the resolved target. Check the sessions entry itself even then. */
+export async function resolveCodexSessions(homePath: string, sessionsPath: string) {
+  const home = await fs.realpath(homePath);
+  const sessions = path.join(home, 'sessions');
+  const root = await fs.realpath(sessions);
+  if (!inside(home, root) || (sessionsPath !== sessions && await fs.realpath(sessionsPath) !== root)) {
+    throw new Error('Codex sessions boundary changed');
+  }
+  return { home, root };
+}
+
+class SessionsBoundaryError extends Error {}
+
+async function checkedPath(entry: CodexImportRoot, candidate: string): Promise<string> {
+  if (!entry.homePath) return candidate;
+  // A missing sessions boundary invalidates the root. A missing date folder is normal.
+  const current = await resolveCodexSessions(entry.homePath, entry.root).catch(() => undefined);
+  if (current?.root !== entry.root) throw new SessionsBoundaryError();
+  if (candidate === entry.root) return entry.root;
+  const resolved = await fs.realpath(candidate);
+  if (!inside(entry.root, resolved)) throw new Error('Codex rollout outside sessions');
+  return resolved;
+}
+
+function ambientHome(): string {
+  return process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex');
 }
 
 export function codexModelKey(accountRef: string | undefined, threadId: string): string {
@@ -43,27 +77,52 @@ export class CodexSource implements UsageSource {
   // The host's singleton analytics service owns this cache across requests.
   private readonly ledgerModels = new Map<string, string>();
   constructor(
-    private readonly homes: string | Pick<ReconciliationSources, 'listCodexRoots'> =
-      process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex'),
+    private readonly homes: string | Pick<ReconciliationSources, 'listCodexRoots'> = ambientHome(),
   ) {}
 
-  private async roots(onSkipped?: () => void): Promise<CodexImportRoot[]> {
+  private async roots(): Promise<CodexRootListing> {
     // Host roots are sessions directories; a string constructor argument is a Codex home.
-    const entries = typeof this.homes === 'string' ? [path.join(this.homes, 'sessions')] : await this.homes.listCodexRoots(onSkipped);
+    const listing = typeof this.homes === 'string'
+      ? { roots: [path.join(this.homes, 'sessions')], coverage: 'complete' as const }
+      : await this.homes.listCodexRoots();
+    let coverage = listing.coverage;
     const roots = new Map<string, CodexImportRoot>();
-    for (const entry of entries) {
-      const normalized = normalizeCodexImportRoot(entry);
-      if (!normalized) { onSkipped?.(); continue; }
-      const canonical = await fs.realpath(normalized.root).catch(() => path.normalize(normalized.root));
-      if (!roots.has(canonical)) roots.set(canonical, { ...normalized, root: canonical });
+    for (const value of listing.roots) {
+      const entry = normalizeCodexImportRoot(value);
+      if (!entry) { coverage = 'partial'; continue; }
+      try {
+        const canonical = entry.homePath
+          ? (await resolveCodexSessions(entry.homePath, entry.root)).root
+          : await fs.realpath(entry.root).catch(() => path.normalize(entry.root));
+        if (!roots.has(canonical)) roots.set(canonical, { ...entry, root: canonical });
+      } catch {
+        coverage = 'partial';
+      }
     }
-    return [...roots.values()];
+    return { roots: [...roots.values()], coverage };
+  }
+
+  private async defaultModelHome() {
+    const { roots } = await this.roots();
+    if (roots.some((root) => root.homePath)) {
+      const ambient = await fs.realpath(ambientHome()).catch(() => undefined);
+      const match = ambient && roots.find((root) => root.homePath === ambient);
+      if (match) return match;
+    }
+    return roots.find((root) => root.accountRef === 'ambient');
   }
 
   async readAccountModels(threads: ReadonlyMap<string, ReadonlySet<string>>, signal: AbortSignal,
-    onUnavailable?: (accountRef: string) => void) {
+    onUnavailable?: (accountRef?: string) => void) {
     const models = new Map<string, string | null>();
-    for (const home of await this.roots()) {
+    const { roots, coverage } = await this.roots();
+    if (coverage === 'partial') {
+      const available = new Set(roots.map((root) => root.accountRef));
+      const omitted = [...threads.keys()].filter((ref) => !available.has(ref));
+      if (!omitted.length) onUnavailable?.();
+      for (const ref of omitted) onUnavailable?.(ref);
+    }
+    for (const home of roots) {
       if (signal.aborted) break;
       const ids = threads.get(home.accountRef);
       if (!ids) continue;
@@ -86,9 +145,11 @@ export class CodexSource implements UsageSource {
   /** The ledger already scoped these native IDs. This lookup only supplies model evidence. */
   async readLedgerModels(threadIds: ReadonlySet<string>, signal: AbortSignal, home?: CodexImportRoot): Promise<ReadonlyMap<string, string | null>> {
     const models = new Map<string, string | null>();
-    const resolved = home ?? (await this.roots()).find((root) => root.accountRef === 'ambient');
+    const resolved = home ?? await this.defaultModelHome();
     if (!resolved) return models;
-    const cacheKey = (id: string) => JSON.stringify([resolved.root, resolved.accountRef, id]);
+    const root = resolved.homePath ? (await resolveCodexSessions(resolved.homePath, resolved.root)).root : resolved.root;
+    const entry = { ...resolved, root };
+    const cacheKey = (id: string) => JSON.stringify([root, resolved.accountRef, id]);
     const missing = new Set<string>();
     for (const id of threadIds) {
       const cached = this.ledgerModels.get(cacheKey(id));
@@ -98,15 +159,15 @@ export class CodexSource implements UsageSource {
     if (signal.aborted || !missing.size) return models;
 
     const unreadableIds = new Set<string>();
-    const root = resolved.root;
-    for await (const folder of rolloutFolders(root, signal)) {
-      const names = await readRolloutDirectory(folder);
+    for await (const folder of rolloutFolders(entry, signal)) {
+      const names = await readRolloutDirectory(await checkedPath(entry, folder));
       for (const name of names) {
         if (signal.aborted) return models;
         const threadId = rolloutThread.exec(name.name)?.[1];
         if (!threadId || !missing.has(threadId) || !name.isFile()) continue;
+        const file = await checkedPath(entry, path.join(folder, name.name));
         try {
-          const model = await readRolloutModel(path.join(folder, name.name), threadId, signal);
+          const model = await readRolloutModel(file, threadId, signal);
           if (model === undefined) continue;
           models.set(threadId, !models.has(threadId) || models.get(threadId) === model ? model : null);
         } catch {
@@ -132,40 +193,44 @@ export class CodexSource implements UsageSource {
 
   async read(workspacePath: string, since: number, until: number, signal?: AbortSignal): Promise<UsageSourceResult> {
     const facts: UsageContribution[] = [];
-    let malformed = 0; let partial = false; let scannedFiles = 0;
+    let malformed = 0; let scannedFiles = 0;
     let available = false;
-    for (const home of await this.roots(() => { partial = true; })) {
+    const { roots, coverage } = await this.roots();
+    let partial = coverage === 'partial';
+    for (const home of roots) {
       if (signal?.aborted || scannedFiles >= 10_000) { partial = true; break; }
       const root = home.root;
       try { await fs.access(root); } catch (error) {
         // A named account without sessions yet is not a partial read.
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
+        if (home.homePath || (error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
         continue;
       }
       available = true;
-      const result = await this.scan(root, home.accountRef, workspacePath, since, until, 10_000 - scannedFiles, signal);
+      const result = await this.scan(home, workspacePath, since, until, 10_000 - scannedFiles, signal);
       for (const fact of result.facts) facts.push(fact);
       malformed += result.malformed;
       scannedFiles += result.scannedFiles;
       partial ||= result.partial;
     }
-    if (!available && !signal?.aborted) {
+    if (!available && !partial && !signal?.aborted) {
       return { contributions: [], status: { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing' } };
     }
     return { contributions: facts, status: { sourceId: 'codex', status: partial || malformed ? 'partial' : 'complete', scannedFiles, malformedRecords: malformed, ...(partial ? { reason: signal?.aborted ? 'time-budget' : 'Some files or workspace metadata were unavailable' } : {}) } };
   }
 
-  private async scan(root: string, accountRef: string, workspacePath: string, since: number, until: number,
+  private async scan(home: CodexImportRoot, workspacePath: string, since: number, until: number,
     limit: number, signal?: AbortSignal) {
     const facts: UsageContribution[] = [];
     let malformed = 0; let partial = false; let scannedFiles = 0;
+    const { root, accountRef } = home;
     for (let day = Math.floor(since / 86_400_000) * 86_400_000; day < until; day += 86_400_000) {
       if (signal?.aborted || scannedFiles >= limit) { partial = true; break; }
       const date = new Date(day);
       const folder = path.join(root, String(date.getUTCFullYear()), String(date.getUTCMonth() + 1).padStart(2, '0'), String(date.getUTCDate()).padStart(2, '0'));
       let names: string[];
-      try { names = (await fs.readdir(folder)).filter((n) => /^rollout-.*\.jsonl$/.test(n)); }
+      try { names = (await fs.readdir(await checkedPath(home, folder))).filter((n) => /^rollout-.*\.jsonl$/.test(n)); }
       catch (error) {
+        if (error instanceof SessionsBoundaryError) { partial = true; break; }
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
         continue;
       }
@@ -173,7 +238,8 @@ export class CodexSource implements UsageSource {
         if (signal?.aborted) { partial = true; break; }
         if (scannedFiles >= limit) { partial = true; break; }
         try {
-          const file = await fs.realpath(path.join(folder, name));
+          const candidate = path.join(folder, name);
+          const file = home.homePath ? await checkedPath(home, candidate) : await fs.realpath(candidate);
           const relative = path.relative(root, file);
           if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
             partial = true;
@@ -186,7 +252,10 @@ export class CodexSource implements UsageSource {
           for (const fact of dated) {
             if (workspaceMatches(fact.workspaceRoot, workspacePath)) facts.push({ ...fact, accountRef });
           }
-        } catch { partial = true; malformed++; }
+        } catch (error) {
+          if (error instanceof SessionsBoundaryError) return { facts, malformed, partial: true, scannedFiles };
+          partial = true; malformed++;
+        }
       }
     }
     return { facts, malformed, partial, scannedFiles };
@@ -275,11 +344,11 @@ async function readRolloutDirectory(folder: string) {
   }
 }
 
-async function* rolloutFolders(root: string, signal: AbortSignal, depth = 0): AsyncGenerator<string> {
+async function* rolloutFolders(home: CodexImportRoot, signal: AbortSignal, root = home.root, depth = 0): AsyncGenerator<string> {
   if (signal.aborted) return;
   if (depth === 3) { yield root; return; }
-  const entries = await readRolloutDirectory(root);
+  const entries = await readRolloutDirectory(await checkedPath(home, root));
   const pattern = depth === 0 ? /^\d{4}$/ : /^\d{2}$/;
   const names = entries.filter((entry) => entry.isDirectory() && pattern.test(entry.name)).map((entry) => entry.name);
-  for (const name of names.sort().reverse()) yield* rolloutFolders(path.join(root, name), signal, depth + 1);
+  for (const name of names.sort().reverse()) yield* rolloutFolders(home, signal, path.join(root, name), depth + 1);
 }

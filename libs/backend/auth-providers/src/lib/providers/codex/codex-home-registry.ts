@@ -1,5 +1,5 @@
 import { lstatSync, statSync } from 'node:fs';
-import type { CodexHomeRef } from '@ptah-extension/auth-providers-tokens';
+import type { CodexHomeRef, CodexImportCoverage } from '@ptah-extension/auth-providers-tokens';
 import {
   CODEX_AMBIENT_DEFAULT_LABEL,
   PROVIDER_ACCOUNT_PROVIDERS,
@@ -28,6 +28,17 @@ export interface CodexBoundHome {
   readonly credentialRevision: number;
 }
 
+export type CodexHomeIdentity =
+  | { kind: 'named'; profileId: string; routeFingerprint: string; canonicalPath: string }
+  | { kind: 'ambient'; routeFingerprint: string; canonicalPath: string }
+  | { kind: 'degraded' };
+
+export type CodexUsageRoot = Pick<CodexBoundHome, 'canonicalPath' | 'routeFingerprint' | 'profileId' | 'registered'>;
+
+function matchesHome(profile: StoredProviderAccount, path: string, fingerprint: string): boolean {
+  return profile.canonical_route === path || profile.route_fingerprint === fingerprint;
+}
+
 export interface CodexHomeListEntry extends CodexBoundHome {
   readonly aliasOf: string | null;
 }
@@ -40,8 +51,6 @@ const SELECTED_ACCOUNT_LABEL = 'Selected Codex account';
 
 /** Pickers show entries with a non-null aliasOf as duplicates. Named resolution refuses those aliases. */
 export class CodexHomeRegistry {
-  private warnedUsageDegradation = false;
-
   constructor(
     private readonly ambientResolver: CodexHomeResolver,
     private readonly store?: Pick<ProviderAccountStore, 'find' | 'list' | 'getAmbientRoute'>,
@@ -95,45 +104,71 @@ export class CodexHomeRegistry {
     return [...roots.values()];
   }
 
-  /** Usage discovery needs route identity only, even when credential coordination is offline. */
-  distinctUsageRoots(onDegraded?: () => void): readonly Pick<
-    CodexBoundHome, 'canonicalPath' | 'routeFingerprint' | 'profileId' | 'registered'
-  >[] {
-    const roots = [];
-    const seen = new Set<string>();
-    const warnOnce = () => {
-      if (!onDegraded || this.warnedUsageDegradation) return;
-      this.warnedUsageDegradation = true;
-      onDegraded();
-    };
-    // The ambient home is listed without its registration: usage ownership does not depend on it.
+  /** Check stored ownership before revalidation so a changed named home cannot claim ambient usage. */
+  identifyHome(canonicalHome: string): CodexHomeIdentity {
     try {
-      const ambient = this.ambientRoute();
-      if (ambient) {
-        seen.add(ambient.fingerprint);
-        roots.push({ canonicalPath: ambient.canonicalPath, routeFingerprint: ambient.fingerprint, profileId: null, registered: false });
+      const { canonicalPath, fingerprint: routeFingerprint } = resolveProviderAccountRoute(canonicalHome);
+      const matches = this.usageProfiles().filter(profile => matchesHome(profile, canonicalPath, routeFingerprint));
+      if (matches.length > 1) return { kind: 'degraded' };
+      const profile = matches[0];
+      if (profile) {
+        const route = this.namedRoute(profile);
+        if (route.fingerprint !== routeFingerprint) return { kind: 'degraded' };
+        return { kind: 'named', profileId: profile.profile_id, canonicalPath, routeFingerprint };
       }
-    } catch {
-      warnOnce();
-    }
 
+      return { kind: 'ambient', canonicalPath, routeFingerprint };
+    } catch {
+      return { kind: 'degraded' };
+    }
+  }
+
+  /** Usage discovery needs route identity only, even when credential coordination is offline. */
+  distinctUsageRoots(): { roots: readonly CodexUsageRoot[]; coverage: CodexImportCoverage } {
+    const roots: CodexUsageRoot[] = [];
+    let coverage: CodexImportCoverage = 'complete';
     let profiles: readonly StoredProviderAccount[];
     try {
-      profiles = this.registeredNamedProfiles(SELECTED_ACCOUNT_LABEL);
+      profiles = this.usageProfiles();
     } catch {
-      warnOnce();
-      return roots;
+      // Without the ownership records even the default home might belong to a named profile.
+      return { roots, coverage: 'partial' };
+    }
+
+    let ambient: CanonicalProviderAccountRoute | undefined;
+    try {
+      ambient = this.ambientRoute();
+    } catch {
+      coverage = 'partial';
+    }
+
+    // Reserve named paths and fingerprints even if their revalidation subsequently fails.
+    if (ambient) {
+      const { canonicalPath, fingerprint: routeFingerprint } = ambient;
+      if (!profiles.some(profile => matchesHome(profile, canonicalPath, routeFingerprint))) {
+        roots.push({ canonicalPath, routeFingerprint, profileId: null, registered: false });
+      }
     }
     for (const profile of profiles) {
-      if (profile.provider === 'claude') continue;
-      const route = this.readableNamedRoute(profile);
-      if (!route || seen.has(route.fingerprint)) continue;
-      seen.add(route.fingerprint);
-      roots.push({
-        canonicalPath: route.canonicalPath, routeFingerprint: route.fingerprint, profileId: profile.profile_id, registered: true,
-      });
+      if (profiles.some(other => other !== profile && matchesHome(other, profile.canonical_route, profile.route_fingerprint))) {
+        coverage = 'partial';
+        continue;
+      }
+      try {
+        const route = this.namedRoute(profile);
+        roots.push({
+          canonicalPath: route.canonicalPath, routeFingerprint: route.fingerprint, profileId: profile.profile_id, registered: true,
+        });
+      } catch {
+        coverage = 'partial';
+      }
     }
-    return roots;
+    return { roots, coverage };
+  }
+
+  private usageProfiles(): readonly StoredProviderAccount[] {
+    if (!this.store) throw new ProviderAccountStoreError('unavailable-storage');
+    return this.registeredNamedProfiles(SELECTED_ACCOUNT_LABEL).filter(profile => profile.provider !== 'claude');
   }
 
   private readableNamedRoute(profile: StoredProviderAccount): CanonicalProviderAccountRoute | undefined {

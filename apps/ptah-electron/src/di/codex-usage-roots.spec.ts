@@ -1,0 +1,225 @@
+import 'reflect-metadata';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { container as rootContainer, type DependencyContainer } from 'tsyringe';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  CodexUsageRefResolver,
+  type CodexHomeIdentity,
+  type CodexUsageRoot,
+} from '@ptah-extension/auth-providers';
+import {
+  electronCodexUsageRef,
+  electronCodexUsageRoots,
+  registerElectronCodexLaunchedHomes,
+} from './codex-usage-roots';
+
+const posixIt = process.platform === 'win32' ? it.skip : it;
+
+/** A stand-in for the route fingerprint; the real one hashes the physical identity. */
+const fingerprint = (path: string) => createHash('sha256').update(path).digest('hex');
+
+interface Fixture {
+  scope: DependencyContainer;
+  resolve: jest.Mock;
+  registry: {
+    identifyHome: jest.Mock<CodexHomeIdentity, [string]>;
+    distinctUsageRoots: jest.Mock<{ roots: readonly CodexUsageRoot[]; coverage: 'complete' | 'partial' }, []>;
+  };
+  named: Map<string, string>;
+}
+
+describe('Electron Codex usage roots', () => {
+  let base: string;
+
+  function home(name: string, sessions = true): string {
+    const path = join(base, name);
+    mkdirSync(path);
+    if (sessions) mkdirSync(join(path, 'sessions'));
+    return path;
+  }
+
+  function usageRoot(path: string, profileId: string | null = null): CodexUsageRoot {
+    return { canonicalPath: path, routeFingerprint: fingerprint(path), profileId, registered: profileId !== null };
+  }
+
+  function fixture(listed: CodexUsageRoot[] = [], coverage: 'complete' | 'partial' = 'complete'): Fixture {
+    const scope = rootContainer.createChildContainer();
+    const named = new Map<string, string>();
+    // Mirrors the registry verdict: a missing or non-directory home is degraded, never ambient.
+    const identifyHome = jest.fn((candidate: string): CodexHomeIdentity => {
+      try {
+        const canonicalPath = realpathSync.native(candidate);
+        if (!statSync(canonicalPath).isDirectory()) return { kind: 'degraded' };
+        const routeFingerprint = fingerprint(canonicalPath);
+        const profileId = named.get(canonicalPath);
+        return profileId
+          ? { kind: 'named', profileId, canonicalPath, routeFingerprint }
+          : { kind: 'ambient', canonicalPath, routeFingerprint };
+      } catch {
+        return { kind: 'degraded' };
+      }
+    });
+    const registry = {
+      identifyHome,
+      distinctUsageRoots: jest.fn(() => ({ roots: listed, coverage })),
+    };
+    const resolve = jest.fn(async ({ routeFingerprint, profileId }: { routeFingerprint: string; profileId: string | null }) =>
+      profileId ?? `ambient:${routeFingerprint}`);
+    scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, registry);
+    scope.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
+    registerElectronCodexLaunchedHomes(scope);
+    return { scope, resolve, registry, named };
+  }
+
+  const logger = { warn: jest.fn() };
+
+  beforeEach(() => {
+    base = realpathSync.native(mkdtempSync(join(tmpdir(), 'codex-usage-roots-')));
+    logger.warn.mockClear();
+  });
+
+  afterEach(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  it('returns the service listing with import descriptors and complete coverage', async () => {
+    const ambient = home('codex-home-a');
+    const named = home('codex-home-b');
+    const { scope } = fixture([usageRoot(ambient), usageRoot(named, 'profile-b')]);
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({
+      coverage: 'complete',
+      roots: [
+        { root: join(ambient, 'sessions'), accountRef: `ambient:${fingerprint(ambient)}`, routeFingerprint: fingerprint(ambient), homePath: ambient },
+        { root: join(named, 'sessions'), accountRef: 'profile-b', routeFingerprint: fingerprint(named), homePath: named },
+      ],
+    });
+  });
+
+  it('keeps the healthy roots and reports partial on every named-home metadata failure', async () => {
+    const ambient = home('codex-home-a');
+    // The registry omits the named home whose metadata failed and reports partial coverage.
+    const { scope, registry } = fixture([usageRoot(ambient)], 'partial');
+    for (let call = 0; call < 3; call++) {
+      await expect(electronCodexUsageRoots(scope)).resolves.toMatchObject({
+        coverage: 'partial', roots: [{ homePath: ambient }],
+      });
+    }
+    expect(registry.distinctUsageRoots).toHaveBeenCalledTimes(3);
+  });
+
+  posixIt('does not list a sessions entry that links out of its home, and reports partial', async () => {
+    const healthy = home('codex-home-a');
+    const escaped = home('codex-home-b', false);
+    const outside = home('outside');
+    symlinkSync(outside, join(escaped, 'sessions'));
+    const { scope } = fixture([usageRoot(healthy), usageRoot(escaped, 'profile-b')]);
+    const listing = await electronCodexUsageRoots(scope);
+    expect(listing.coverage).toBe('partial');
+    expect(listing.roots.map(root => root.homePath)).toEqual([healthy]);
+    expect(JSON.stringify(listing)).not.toContain(outside);
+  });
+
+  it('drops and reports a root whose account lookup fails', async () => {
+    const healthy = home('codex-home-a');
+    const failing = home('codex-home-b');
+    const { scope, resolve } = fixture([usageRoot(healthy), usageRoot(failing, 'profile-b')]);
+    resolve.mockImplementation(async ({ routeFingerprint, profileId }) => {
+      if (profileId === 'profile-b') throw new Error('ledger unavailable');
+      return `ambient:${routeFingerprint}`;
+    });
+    await expect(electronCodexUsageRoots(scope)).resolves.toMatchObject({
+      coverage: 'partial', roots: [{ homePath: healthy }],
+    });
+  });
+
+  it('lists no roots and reports partial when the registry read throws', async () => {
+    const { scope, registry } = fixture();
+    registry.distinctUsageRoots.mockImplementation(() => {
+      throw new Error('store offline');
+    });
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'partial' });
+  });
+
+  it('resolves a launched home that discovery did not list and then lists it for import', async () => {
+    const selected = home('codex-home-a');
+    const { scope } = fixture([]);
+    await expect(electronCodexUsageRef(scope, logger, selected)).resolves.toBe(`ambient:${fingerprint(selected)}`);
+    for (let call = 0; call < 2; call++) {
+      await expect(electronCodexUsageRoots(scope)).resolves.toEqual({
+        coverage: 'complete',
+        roots: [{ root: join(selected, 'sessions'), accountRef: `ambient:${fingerprint(selected)}`, routeFingerprint: fingerprint(selected), homePath: selected }],
+      });
+    }
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a launched home with complete coverage until its first sessions entry', async () => {
+    const selected = home('codex-home-a', false);
+    const { scope, resolve } = fixture();
+    await electronCodexUsageRef(scope, logger, selected);
+    resolve.mockClear();
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ coverage: 'complete', roots: [] });
+    expect(resolve).not.toHaveBeenCalled();
+    mkdirSync(join(selected, 'sessions'));
+    await expect(electronCodexUsageRoots(scope)).resolves.toMatchObject({
+      coverage: 'complete', roots: [{ homePath: selected }],
+    });
+  });
+
+  it('shares the launched-home set with a child scope of the host container', async () => {
+    const selected = home('codex-home-a');
+    const { scope } = fixture([]);
+    await electronCodexUsageRef(scope.createChildContainer(), logger, selected);
+    await expect(electronCodexUsageRoots(scope)).resolves.toMatchObject({ roots: [{ homePath: selected }] });
+  });
+
+  it('does not duplicate a launched home that discovery already lists', async () => {
+    const ambient = home('codex-home-a');
+    const named = home('codex-home-b');
+    const { scope, named: owners } = fixture([usageRoot(ambient), usageRoot(named, 'profile-b')]);
+    owners.set(named, 'profile-b');
+    await expect(electronCodexUsageRef(scope, logger, named)).resolves.toBe('profile-b');
+    await electronCodexUsageRef(scope, logger, ambient);
+    const listing = await electronCodexUsageRoots(scope);
+    expect(listing.roots.map(root => root.homePath)).toEqual([ambient, named]);
+    expect(listing.coverage).toBe('complete');
+  });
+
+  it('reports partial when a launched home can no longer be identified', async () => {
+    const selected = home('codex-home-a');
+    const { scope } = fixture([]);
+    await electronCodexUsageRef(scope, logger, selected);
+    rmSync(selected, { recursive: true, force: true });
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'partial' });
+  });
+
+  it('reports partial for a launched home with a dangling sessions link', async () => {
+    const selected = home('codex-home-a', false);
+    symlinkSync(join(selected, 'missing'), join(selected, 'sessions'), 'junction');
+    const { scope } = fixture([]);
+    await expect(electronCodexUsageRef(scope, logger, selected)).resolves.toBe(`ambient:${fingerprint(selected)}`);
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'partial' });
+  });
+
+  it('refuses a pre-login home that does not exist, without a path in the error, and does not list it', async () => {
+    const missing = join(base, 'codex-home-missing');
+    const { scope, resolve } = fixture([]);
+    const error = await electronCodexUsageRef(scope, logger, missing).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'unavailable-storage' });
+    expect(String((error as Error).message)).not.toContain(base);
+    expect(resolve).not.toHaveBeenCalled();
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+  });
+
+  it('refuses a launch when the ledger lookup fails, and does not list the home', async () => {
+    const selected = home('codex-home-a');
+    const { scope, resolve } = fixture([]);
+    resolve.mockRejectedValue(new Error('ledger unavailable'));
+    await expect(electronCodexUsageRef(scope, logger, selected)).rejects.toMatchObject({ code: 'unavailable-storage' });
+    resolve.mockImplementation(async ({ routeFingerprint }) => `ambient:${routeFingerprint}`);
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+  });
+});

@@ -8,7 +8,8 @@
  * - `init` composes, starts the service and posts `ready`; a failure posts
  *   `init-failed` and the host kills this process and backs off.
  * - `refresh` asks the service for a pass (it keeps its own 60 s throttle);
- *   `roots` swaps the provider roots the service lists on its next pass.
+ *   `roots` swaps the provider roots, and their coverage, that the service
+ *   lists on its next pass. A message without coverage means complete.
  * - `shutdown` stops the service, waits up to `SHUTDOWN_DRAIN_MS` for the pass
  *   in flight to reach its chunk boundary, then closes the database and posts
  *   `stopped`. Closing first would let the pass write after `stopped`.
@@ -20,16 +21,22 @@
  *
  * `handle` never throws: every failure is posted as `log` or `init-failed`.
  */
-import type { CodexImportRoot, ReconciliationCursorStore } from '../usage-reconciliation.types';
+import type {
+  CodexImportCoverage,
+  CodexImportRoot,
+  CodexRootListing,
+  ReconciliationCursorStore,
+} from '../usage-reconciliation.types';
 import type { UsageReconciliationPassOutcome } from '../usage-reconciliation.service';
 import type { UsageImportWorkerLogger } from './usage-import-worker.port';
 import {
   toCodexImportRoot,
   toTransferableLogContext,
   usageImportWorkerInboundSchema,
-  type UsageImportInitPayload,
+  type ParsedUsageImportInitPayload,
+  type ParsedUsageImportRoots,
   type UsageImportLogLevel,
-  type UsageImportRoots,
+  type UsageImportRootCoverage,
   type UsageImportWorkerOutbound,
 } from './usage-import-worker-protocol';
 
@@ -45,9 +52,26 @@ export const SLOW_COMMIT_MS = 100;
  */
 export const SHUTDOWN_DRAIN_MS = 1_000;
 
+/** The provider roots the worker holds, normalized, with the coverage of each list. */
+export interface UsageImportRootsSnapshot {
+  readonly claudeRoots: readonly string[];
+  readonly codexRoots: readonly CodexImportRoot[];
+  readonly coverage: Readonly<UsageImportRootCoverage>;
+}
+
 /** The current provider roots; replaced whenever the host sends `roots`. */
 export interface UsageImportRootsHolder {
-  current(): UsageImportRoots;
+  current(): UsageImportRootsSnapshot;
+}
+
+/** The Codex listing a reconciliation pass reads from a roots snapshot. */
+export function codexRootListing(snapshot: UsageImportRootsSnapshot): CodexRootListing {
+  return { roots: snapshot.codexRoots, coverage: snapshot.coverage.codex };
+}
+
+/** The Claude coverage a reconciliation pass reads from a roots snapshot. */
+export function claudeRootCoverage(snapshot: UsageImportRootsSnapshot): CodexImportCoverage {
+  return snapshot.coverage.claude;
 }
 
 /** The slice of `UsageReconciliationService` the worker drives. */
@@ -104,7 +128,11 @@ export class UsageImportWorkerRuntime {
   readonly logger: UsageImportWorkerLogger;
   private state: RuntimeState = 'idle';
   private composition: UsageImportComposition | null = null;
-  private roots: { claudeRoots: string[]; codexRoots: CodexImportRoot[] } = { claudeRoots: [], codexRoots: [] };
+  private roots: UsageImportRootsSnapshot = {
+    claudeRoots: [],
+    codexRoots: [],
+    coverage: { claude: 'complete', codex: 'complete' },
+  };
   private readonly rootsHolder: UsageImportRootsHolder = { current: () => this.roots };
   private readonly now: () => number;
 
@@ -149,11 +177,16 @@ export class UsageImportWorkerRuntime {
     }
   }
 
-  private setRoots({ claudeRoots, codexRoots }: UsageImportRoots): void {
-    this.roots = { claudeRoots, codexRoots: codexRoots.map(toCodexImportRoot) };
+  /** Swaps roots and coverage together, so a pass never sees one without the other. */
+  private setRoots({ claudeRoots, codexRoots, coverage }: ParsedUsageImportRoots): void {
+    this.roots = {
+      claudeRoots,
+      codexRoots: codexRoots.map(toCodexImportRoot),
+      coverage: { claude: coverage.claude, codex: coverage.codex },
+    };
   }
 
-  private async init(payload: UsageImportInitPayload): Promise<void> {
+  private async init(payload: ParsedUsageImportInitPayload): Promise<void> {
     if (this.state !== 'idle') {
       this.logger.warn(`${LOG_PREFIX} ignoring a second init`, { state: this.state });
       return;

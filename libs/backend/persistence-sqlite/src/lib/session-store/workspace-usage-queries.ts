@@ -110,12 +110,31 @@ export async function getWorkspaceUsageGroups(
   overrides: readonly AnalyticsUsageOverride[] = [],
   filter: UsageReadFilter = {},
 ): Promise<SessionUsageGroup[]> {
+  // Validate before the connection opens, as before; the body parses again on its own.
+  replayExclusionArg(filter);
+  workspaceKeyInput.parse(workspaceKey);
+  if (safeInteger.parse(untilMs) <= safeInteger.parse(fromMs)) throw new Error('Usage range must be increasing');
+  const db = await store.ready();
+  return readWorkspaceUsageGroups(db, workspaceKey, fromMs, untilMs, overrides, filter);
+}
+
+/**
+ * Synchronous body of `getWorkspaceUsageGroups`, for a caller that already
+ * holds the connection (a read transaction that must not await).
+ */
+export function readWorkspaceUsageGroups(
+  db: Awaited<ReturnType<UsageStore['ready']>>,
+  workspaceKey: string,
+  fromMs: number,
+  untilMs: number,
+  overrides: readonly AnalyticsUsageOverride[] = [],
+  filter: UsageReadFilter = {},
+): SessionUsageGroup[] {
   const excluded = replayExclusionArg(filter);
   const scope = workspaceKeyInput.parse(workspaceKey);
   const from = safeInteger.parse(fromMs);
   const until = safeInteger.parse(untilMs);
   if (until <= from) throw new Error('Usage range must be increasing');
-  const db = await store.ready();
   const rows: unknown[] = db
     .prepare(
       `WITH ${overridesSql}

@@ -13,7 +13,7 @@
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { resolve, join } from 'node:path';
 import { resolveReviewRootsForPath } from '../services/review/resolve-review-roots-for-path';
-import { codexUsageRoots } from './codex-usage-roots';
+import { electronCodexUsageRoots, registerElectronCodexLaunchedHomes } from './codex-usage-roots';
 import { registerElectronCodexAccountProbe } from './codex-account-probe-composition';
 import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 import { registerElectronCliSetup } from './cli-setup-composition';
@@ -322,33 +322,13 @@ export function registerPhase2Libraries(
   // and cursor-store tokens are not bound here; SOURCES is, because the
   // import start reads the provider roots from it for the worker's init.
   registerUsageAnalytics(container);
+  // One launched-home set on the host container, shared by chat, lanes and the import listing.
+  registerElectronCodexLaunchedHomes(container);
   container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
     useFactory: (c) => ({
       listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
-      listCodexRoots: async (onSkipped) => {
-        const roots = [];
-        try {
-          for (const { canonicalPath, routeFingerprint, resolveRef } of codexUsageRoots(c, logger)) {
-            try {
-              const accountRef = await resolveRef();
-              roots.push({ root: path.join(canonicalPath, 'sessions'), routeFingerprint, accountRef });
-            } catch (error) {
-              onSkipped?.();
-              logger.warn('[Usage import] Skipping Codex home because its usage reference is unavailable', {
-                error: error instanceof Error ? error.name : 'unknown',
-              });
-            }
-          }
-        } catch (error) {
-          // Never fall back to a bare ambient root: that could pool two accounts.
-          logger.warn('[Usage import] Codex homes are unavailable; no Codex roots are listed', {
-            error: error instanceof Error ? error.name : 'unknown',
-          });
-          onSkipped?.();
-          roots.length = 0;
-        }
-        return roots;
-      },
+      // The service owns resolution, containment and coverage; launched homes join the listing.
+      listCodexRoots: () => electronCodexUsageRoots(c),
       listClaudeFiles: listClaudeProjectFiles,
       listCodexFiles,
       realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),

@@ -39,6 +39,8 @@ import {
 } from '@ptah-extension/cli-agent-runtime';
 import { ElectronFileSystemProvider } from '@ptah-extension/platform-electron';
 import {
+  claudeRootCoverage,
+  codexRootListing,
   createImportCollectors,
   UsageReconciliationService,
   type ReconciliationSources,
@@ -70,7 +72,9 @@ function createSources(
 ): ReconciliationSources {
   return {
     listClaudeRoots: async () => roots.current().claudeRoots,
-    listCodexRoots: async () => roots.current().codexRoots,
+    // Pass the host's coverage through, so a pass over an incomplete listing is never caught up.
+    listCodexRoots: async () => codexRootListing(roots.current()),
+    claudeRootCoverage: async () => claudeRootCoverage(roots.current()),
     listClaudeFiles: listClaudeProjectFiles,
     listCodexFiles,
     realpath: (file) => fileSystem.realpath(file),

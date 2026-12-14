@@ -5,7 +5,7 @@ import {
   createElectronCodexShutdownStore,
   createElectronCodexBindingHandle,
 } from './codex-session-binding';
-import { codexUsageRoots } from './codex-usage-roots';
+import { electronCodexUsageRef } from './codex-usage-roots';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -844,11 +844,9 @@ export async function resolveElectronCodexUsageRef(
   logger: Pick<Logger, 'warn'>,
   home: string,
 ): Promise<string | undefined> {
-  const canonicalHome = realpathSync.native(home);
-  const root = codexUsageRoots(container, logger).find(entry => entry.canonicalPath === canonicalHome);
-  // Fail closed: a turn written without its account would stay in the legacy scope.
-  if (!root) throw new Error('Codex home is not a known usage root');
-  return root.resolveRef();
+  // One path for chat and lanes: the service fails closed on a degraded registry or ledger, and a
+  // home that no profile claims resolves as ambient even when discovery did not list it.
+  return electronCodexUsageRef(container, logger, home);
 }
 
 /** Resolve lazily so every consumer uses the host's shared transition queue. */

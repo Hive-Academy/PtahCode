@@ -168,6 +168,9 @@ export function registerElectronCodexLaneFactory(
     throw new Error('Codex lane account unavailable.');
   }
   const profiles: CodexLaneProfileResolver = {
+    // The adapter passes the lane's selected physical home (`identity.normalizedHome` from `home()`),
+    // so admission and usage use one home. A home that discovery did not list still resolves, and
+    // the host then lists it for import (design note 2.3, Discoverability).
     usageRefForHome: (home) => resolveElectronCodexUsageRef(container, logger, home),
     resolve: async (options, variant) => {
       const selectedHome = await home();

@@ -1,5 +1,6 @@
 import {
   AUTH_PROVIDERS_TOKENS,
+  CodexAccountRefService,
   type CodexHomeAuthService,
 } from '@ptah-extension/auth-providers';
 import {
@@ -189,6 +190,8 @@ export function registerCliCodexLaneFactory(
     throw new Error('Codex lane account unavailable.');
   }
   const profiles: CodexLaneProfileResolver = {
+    // SQLite may register after lane composition. Resolve ownership at launch.
+    usageRefForHome: (home) => container.resolve(CodexAccountRefService).refForHome(home),
     resolve: async (options, variant) => {
       const selectedHome = await home();
       const cwd = canonical(options.workingDirectory);

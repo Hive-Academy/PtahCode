@@ -45,6 +45,7 @@ import {
   CodexHomeRegistry,
   type CodexCredentialRevisionReader,
 } from './codex/codex-home-registry';
+import { CodexAccountRefService } from './codex/codex-account-ref.service';
 import { CodexUsageRefResolver } from './codex/codex-usage-ref.resolver';
 import { ProviderAccountStore } from '../accounts/provider-account.store';
 import type { ApiKeyProxyBinding } from '../auth/auth-strategy.types';
@@ -160,6 +161,9 @@ export function registerProviders(container: DependencyContainer): void {
   }
   if (!container.isRegistered(CodexUsageRefResolver, true)) {
     container.registerSingleton(CodexUsageRefResolver);
+  }
+  if (!container.isRegistered(CodexAccountRefService, true)) {
+    container.registerSingleton(CodexAccountRefService);
   }
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH,

@@ -74,34 +74,75 @@ describe('CodexHomeRegistry', () => {
   it('lists usage roots without opening the credential revision store', () => {
     revisionReader.currentEpoch.mockImplementation(() => { throw new Error('offline'); });
     const homes = registry();
-    expect(homes.distinctUsageRoots()).toEqual([
+    expect(homes.distinctUsageRoots()).toEqual({ coverage: 'complete', roots: [
       { canonicalPath: ambientPath, routeFingerprint: resolveProviderAccountRoute(ambientPath).fingerprint, profileId: null, registered: false },
       { canonicalPath: namedPath, routeFingerprint: profile.route_fingerprint, profileId: profile.profile_id, registered: true },
-    ]);
+    ] });
     expect(revisionReader.currentEpoch).not.toHaveBeenCalled();
     expect(() => homes.distinctRoots()).toThrow();
-    expect(registry(namedPath).distinctUsageRoots()).toMatchObject([{ profileId: null }]);
+  });
+
+  it('uses named usage ownership when the default points to the registered home', () => {
+    const homes = registry(namedPath);
+    expect(homes.identifyHome(namedPath)).toEqual({
+      kind: 'named', profileId: profile.profile_id, canonicalPath: namedPath, routeFingerprint: profile.route_fingerprint,
+    });
+    expect(homes.distinctUsageRoots()).toMatchObject({
+      coverage: 'complete', roots: [{ profileId: profile.profile_id }],
+    });
   });
 
   it('lists the ambient root even when its registration cannot be read', () => {
     const homes = new CodexHomeRegistry(new CodexHomeResolver(ambientPath), {
       ...store, getAmbientRoute: () => { throw new Error('offline'); },
     }, revisionReader);
-    expect(homes.distinctUsageRoots()).toMatchObject([
+    expect(homes.distinctUsageRoots().roots).toMatchObject([
       { profileId: null }, { profileId: profile.profile_id, registered: true },
     ]);
   });
 
-  it('warns once and keeps the named roots when the ambient path cannot be inspected', () => {
-    const warn = jest.fn();
+  it('keeps the named roots and reports partial on every failed ambient read', () => {
     const homes = registry();
     jest.spyOn(homes as unknown as { ambientRoute(): unknown }, 'ambientRoute').mockImplementation(() => {
       throw new Error('unreadable');
     });
     for (let i = 0; i < 2; i++) {
-      expect(homes.distinctUsageRoots(warn)).toMatchObject([{ profileId: profile.profile_id }]);
+      expect(homes.distinctUsageRoots()).toMatchObject({
+        coverage: 'partial', roots: [{ profileId: profile.profile_id }],
+      });
     }
-    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains healthy roots on every named metadata failure and recovers', () => {
+    const homes = registry();
+    profiles = [{ ...profile, physical_identity: 'invalid' }];
+    for (let i = 0; i < 2; i++) {
+      expect(homes.distinctUsageRoots()).toMatchObject({
+        coverage: 'partial', roots: [{ canonicalPath: ambientPath, profileId: null }],
+      });
+    }
+    profiles = [profile];
+    expect(homes.distinctUsageRoots().coverage).toBe('complete');
+  });
+
+  it('refuses a fingerprint match even when the stored path can no longer be read', () => {
+    profiles = [{ ...profile, canonical_route: join(root, 'missing') }];
+    const homes = registry(namedPath);
+    expect(homes.identifyHome(namedPath)).toEqual({ kind: 'degraded' });
+    expect(homes.distinctUsageRoots()).toEqual({ coverage: 'partial', roots: [] });
+  });
+
+  it('refuses conflicting stored owners and keeps the unrelated default', () => {
+    profiles.push({ ...profile, profile_id: 'profile-two' });
+    const homes = registry();
+    expect(homes.identifyHome(namedPath)).toEqual({ kind: 'degraded' });
+    expect(homes.distinctUsageRoots()).toMatchObject({
+      coverage: 'partial', roots: [{ canonicalPath: ambientPath }],
+    });
+  });
+
+  it('degrades for an unreadable candidate', () => {
+    expect(registry().identifyHome(join(root, 'missing'))).toEqual({ kind: 'degraded' });
   });
 
   it('binds a live named profile and reads the current revision by physical fingerprint', () => {
@@ -133,6 +174,8 @@ describe('CodexHomeRegistry', () => {
   it('refuses a replacement directory at the same named path', () => {
     renameSync(namedPath, join(root, 'previous'));
     mkdirSync(namedPath);
+    expect(registry().identifyHome(namedPath)).toEqual({ kind: 'degraded' });
+    expect(registry(namedPath).distinctUsageRoots()).toEqual({ coverage: 'partial', roots: [] });
     expectRefusal(() => registry().resolve(named), 'route-changed', profile.label, root);
     expect(registry().list().map(home => home.profileId)).toEqual([null]);
   });

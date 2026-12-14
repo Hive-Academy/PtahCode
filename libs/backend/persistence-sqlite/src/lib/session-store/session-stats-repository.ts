@@ -20,8 +20,22 @@ export {
   REPOSITORY_WORKTREE_LIMIT, type RepositoryUsageTotals, type RepositoryWorktreeTotals, type RepositoryWorktreeUsage,
   type UnresolvedRepositoryUsageRow,
 } from './repository-usage-queries';
-export type { GrokReplayCostEvidence, GrokReplayCostRow, TurnMatch, WorkspaceGrokTurnMatch } from './provider-turn-queries';
+export type {
+  CodexLaneWindow, CodexOwnershipEvidence, CodexThreadEvidence, GrokReplayCostEvidence, GrokReplayCostRow, TurnMatch,
+  WorkspaceGrokTurnMatch,
+} from './provider-turn-queries';
 export type { SessionUsageGroup, TopUsageSession } from './workspace-usage-queries';
+
+/**
+ * The ledger totals of a workspace range and every Codex fallback suppression
+ * input, read from one database state (one read transaction).
+ */
+export interface WorkspaceUsageSnapshot {
+  /** The workspace usage groups, as `getWorkspaceUsageGroups` returns them. */
+  readonly groups: workspaceUsage.SessionUsageGroup[];
+  /** Codex checkpoint membership, lane windows and replay multiplicities per account and thread. */
+  readonly codexThreads: providerTurns.CodexOwnershipEvidence;
+}
 
 export const usagePhaseKindSchema = z.enum(PHASE_KINDS);
 export const usageExecutorTypeSchema: z.ZodType<UsageExecutorType> = z.enum(['sdk-subagent', 'session', 'lane']);
@@ -165,6 +179,40 @@ export class SessionStatsRepository {
     return workspaceUsage.getWorkspaceUsageGroups(this.store, workspaceKey, fromMs, untilMs, overrides, filter);
   }
 
+  /**
+   * The workspace usage groups and the Codex ownership evidence (checkpoint
+   * membership, lane windows, replay multiplicities) for the whole range, from
+   * ONE database state. The connection is awaited once, outside; the reads then
+   * run synchronously inside one deferred read transaction, so no write can
+   * land between the totals and any suppression input, including a later write
+   * that changes an existing row's billable flag in place.
+   */
+  async readWorkspaceUsageSnapshot(workspaceKey: string, fromMs: number, untilMs: number,
+    overrides?: readonly AnalyticsUsageOverride[], filter?: UsageReadFilter): Promise<WorkspaceUsageSnapshot> {
+    const db = await this.store.ready();
+    return this.readInTransaction(db, () => ({
+      groups: workspaceUsage.readWorkspaceUsageGroups(db, workspaceKey, fromMs, untilMs, overrides, filter),
+      codexThreads: providerTurns.readCodexOwnershipEvidence(db, workspaceKey, fromMs, untilMs),
+    }));
+  }
+
+  /**
+   * Runs synchronous reads in one deferred transaction: every read inside sees
+   * the same database state. `read` must not await (the transaction would stay
+   * open across other work on this connection).
+   */
+  private readInTransaction<T>(db: Pick<SqliteDatabase, 'exec'>, read: () => T): T {
+    db.exec('BEGIN DEFERRED');
+    try {
+      const result = read();
+      db.exec('COMMIT');
+      return result;
+    } catch (error: unknown) {
+      this.rollbackTransaction(db, 'usage read');
+      throw error;
+    }
+  }
+
   getWorkspaceTopSessions(workspaceKey: string, fromMs: number, untilMs: number,
     overrides?: readonly AnalyticsUsageOverride[], filter?: UsageReadFilter) {
     return workspaceUsage.getWorkspaceTopSessions(this.store, workspaceKey, fromMs, untilMs, overrides, filter);
@@ -198,13 +246,8 @@ export class SessionStatsRepository {
     return providerTurns.getGrokReplayCostEvidence(this.store, workspaceKey, fromMs, untilMs);
   }
 
-  codexReplayCounts(workspaceKey: string, threadId: string, accountRef: string, fromMs: number, untilMs: number,
-    maxRowId?: number) {
-    return providerTurns.codexReplayCounts(this.store, workspaceKey, threadId, accountRef, fromMs, untilMs, maxRowId);
-  }
-
-  usageTurnHighWater() {
-    return providerTurns.usageTurnHighWater(this.store);
+  codexReplayCounts(workspaceKey: string, threadId: string, accountRef: string, fromMs: number, untilMs: number) {
+    return providerTurns.codexReplayCounts(this.store, workspaceKey, threadId, accountRef, fromMs, untilMs);
   }
 
   hasWorkspaceCodexRun(
@@ -247,14 +290,14 @@ export class SessionStatsRepository {
    * SQLite already rolled back (disk full, I/O error), ROLLBACK itself throws;
    * that failure is logged here so the caller can rethrow the original error.
    */
-  rollbackTransaction(db: Pick<SqliteDatabase, 'exec'>): void {
+  rollbackTransaction(db: Pick<SqliteDatabase, 'exec'>, operation = 'usage write'): void {
     try {
       db.exec('ROLLBACK');
     } catch (rollbackError: unknown) {
       // degradation-audit: reported - logged at error; the caller rethrows the
-      // write's own error, which is the failure that explains the rollback.
+      // operation's own error, which is the failure that explains the rollback.
       this.logger?.error(
-        '[persistence-sqlite] ROLLBACK after a failed usage write also failed',
+        `[persistence-sqlite] ROLLBACK after a failed ${operation} also failed`,
         rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError)),
       );
     }
@@ -664,7 +707,7 @@ export class SessionStatsRepository {
       first_pass_started_at_ms AS firstPassStartedAtMs, caught_up_at_ms AS caughtUpAtMs,
       last_pass_at_ms AS lastPassAtMs, last_error AS lastError,
       malformed_records AS malformedRecords, skipped_records AS skippedRecords,
-      updated_at_ms AS updatedAtMs FROM usage_import_status ORDER BY source_id`).all();
+      updated_at_ms AS updatedAtMs, cycle_incomplete AS cycleIncomplete FROM usage_import_status ORDER BY source_id`).all();
     return rows.map((row) => importStatusRowSchema.parse(row));
   }
 

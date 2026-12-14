@@ -25,7 +25,8 @@ function fixture(): { raw: DatabaseSync; repository: SessionStatsRepository } {
     CREATE TABLE usage_import_status (source_id TEXT PRIMARY KEY, state TEXT NOT NULL,
       window_start_ms INTEGER, first_pass_started_at_ms INTEGER, caught_up_at_ms INTEGER,
       last_pass_at_ms INTEGER, last_error TEXT, malformed_records INTEGER NOT NULL DEFAULT 0,
-      skipped_records INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL);`);
+      skipped_records INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL,
+      cycle_incomplete INTEGER NOT NULL DEFAULT 0);`);
   const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
     exec: (sql) => raw.exec(sql),
     prepare: (sql) => {
@@ -87,7 +88,7 @@ describe('repository usage identity', () => {
         VALUES ('/repo/main', 1, 2)`).run();
       expect(await repository.getUsageImportStatuses()).toEqual([{ sourceId: 'grok-updates', state: 'caught-up',
         windowStartMs: 10, firstPassStartedAtMs: null, caughtUpAtMs: 20, lastPassAtMs: 20, lastError: null,
-        malformedRecords: 0, skippedRecords: 0, updatedAtMs: 21 }]);
+        cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: 21 }]);
       await expect(repository.getWorkspaceCoverage('/repo/main')).resolves.toBeNull();
     } finally { raw.close(); }
   });

@@ -10,7 +10,8 @@
  *   After 5 failures inside one hour it stops respawning; health is `failed`.
  * - `requestRefresh()` posts `refresh` while the worker runs, at most once per
  *   60 s, and re-checks the roots at most every 10 min, sending `roots` when
- *   they changed.
+ *   the roots or their coverage changed. A re-check that fails keeps the
+ *   previous roots and marks both providers `'partial'` until one succeeds.
  * - `onPassChanged` runs on main after 60 s without a data-changing pass, and
  *   at most once every 5 min, so a long import does not refresh the UI after
  *   every pass. `onPassDataChanged` runs at once for every such pass.
@@ -32,8 +33,9 @@ import {
   toCodexImportRoot,
   usageImportInitPayloadSchema,
   usageImportWorkerOutboundSchema,
+  type ParsedUsageImportInitPayload,
+  type ParsedUsageImportRoots,
   type UsageImportInitPayload,
-  type UsageImportRoots,
   type UsageImportWorkerInbound,
   type UsageImportWorkerOutbound,
 } from './usage-import-worker-protocol';
@@ -68,8 +70,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function rootsKey(roots: UsageImportRoots): string {
-  return JSON.stringify([roots.claudeRoots, roots.codexRoots.map(toCodexImportRoot)]);
+/** Coverage joins the key, so a coverage change is sent even when the roots did not change. */
+function rootsKey(roots: ParsedUsageImportRoots): string {
+  return JSON.stringify([
+    roots.claudeRoots,
+    roots.codexRoots.map(toCodexImportRoot),
+    [roots.coverage.claude, roots.coverage.codex],
+  ]);
+}
+
+function toRootsMessage({ claudeRoots, codexRoots, coverage }: ParsedUsageImportRoots): UsageImportWorkerInbound {
+  return { type: 'roots', claudeRoots, codexRoots, coverage };
 }
 
 /** Log a worker `log` message at its own level on the host logger. */
@@ -109,6 +120,8 @@ export class UsageImportWorkerClient
   private lastRootsCheckAt = 0;
   private rootsCheckInFlight = false;
   private sentRootsKey = '';
+  /** The roots the running worker holds; a failed re-check resends them as partial. */
+  private sentRoots: ParsedUsageImportRoots | null = null;
   private readonly exitWaitMs: number;
 
   constructor(
@@ -183,7 +196,7 @@ export class UsageImportWorkerClient
     const init = this.init;
     if (this.disposed || !init) return;
     this.health = 'starting';
-    let payload: UsageImportInitPayload;
+    let payload: ParsedUsageImportInitPayload;
     try {
       payload = usageImportInitPayloadSchema.parse(await init());
     } catch (error: unknown) {
@@ -217,6 +230,7 @@ export class UsageImportWorkerClient
       this.onFailure();
     });
     this.sentRootsKey = rootsKey(payload);
+    this.sentRoots = payload;
     this.lastRootsCheckAt = Date.now();
     this.logger.info(`${LOG_PREFIX} forked`, { attempt: this.consecutiveFailures + 1 });
     const initMessage: UsageImportWorkerInbound = { type: 'init', ...payload };
@@ -310,17 +324,26 @@ export class UsageImportWorkerClient
     this.rootsCheckInFlight = true;
     try {
       const payload = usageImportInitPayloadSchema.parse(await init());
-      const key = rootsKey(payload);
-      if (child !== this.process || this.disposed || key === this.sentRootsKey) return;
-      if (this.post(child, { type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: payload.codexRoots })) {
-        this.sentRootsKey = key;
-      }
+      this.sendRoots(child, payload);
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the worker keeps its
-      // previous roots and the next check retries.
+      // previous roots, both providers are marked partial so no cycle built
+      // on those roots reports complete coverage, and the next check retries.
       this.logger.warn(`${LOG_PREFIX} could not re-resolve usage roots`, { error: errorMessage(error) });
+      const previous = this.sentRoots;
+      if (previous) this.sendRoots(child, { ...previous, coverage: { claude: 'partial', codex: 'partial' } });
     } finally {
       this.rootsCheckInFlight = false;
+    }
+  }
+
+  /** Posts `roots` when the roots or their coverage differ from what the worker holds. */
+  private sendRoots(child: IUsageImportWorkerProcess, roots: ParsedUsageImportRoots): void {
+    const key = rootsKey(roots);
+    if (child !== this.process || this.disposed || key === this.sentRootsKey) return;
+    if (this.post(child, toRootsMessage(roots))) {
+      this.sentRootsKey = key;
+      this.sentRoots = { claudeRoots: roots.claudeRoots, codexRoots: roots.codexRoots, coverage: roots.coverage };
     }
   }
 

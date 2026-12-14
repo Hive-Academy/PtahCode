@@ -25,11 +25,20 @@ describe('normalizeCodexImportRoot', () => {
     });
   });
 
+  it('accepts an empty fingerprint only without a home path', () => {
+    const legacy = { ...record, routeFingerprint: '' };
+    expect(normalizeCodexImportRoot(legacy)).toEqual(legacy);
+    expect(normalizeCodexImportRoot({ ...legacy, homePath: path.dirname(root) })).toBeUndefined();
+  });
+
   it('keeps the values of a valid record', () => {
     expect(normalizeCodexImportRoot(record)).toEqual(record);
+    const structured = { ...record, homePath: path.dirname(root) };
+    expect(normalizeCodexImportRoot(structured)).toEqual(structured);
   });
 
   it.each([
+    { ...record, homePath: 'relative-home' },
     { ...record, root: 'relative-path' },
     { ...record, accountRef: '' },
     { ...record, accountRef: 'a'.repeat(129) },
@@ -78,12 +87,86 @@ describe('CodexSource', () => {
     return { owner, folder, since: Date.parse(timestamp) };
   }
 
+  it.each(['outside', 'self', 'prefix'])('rejects a sessions link to %s for usage and models', async (kind) => {
+    const homePath = path.join(home, 'base');
+    const target = kind === 'self' ? homePath : path.join(home, kind === 'prefix' ? 'base-extra' : 'other');
+    await fs.mkdir(homePath);
+    const root = path.join(homePath, 'sessions');
+    const folder = path.join(target, '2026', '10', '20');
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, rolloutName('thread')), modelHead('thread'));
+    await fs.symlink(target, root, 'junction');
+    const entry = { root, homePath, accountRef: 'fixture', routeFingerprint: 'ab' };
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
+    const since = Date.parse('2026-10-20T00:00:00Z');
+    const result = await source.read('', since, since + 1);
+    expect(result.status).toMatchObject({ status: 'partial', scannedFiles: 0 });
+    const unavailable = jest.fn();
+    const ids = new Set(['thread']);
+    const signal = new AbortController().signal;
+    expect(await source.readAccountModels(new Map([[entry.accountRef, ids]]), signal, unavailable)).toEqual(new Map());
+    expect(unavailable).toHaveBeenCalledWith(entry.accountRef);
+    await expect(source.readLedgerModels(ids, signal, entry)).rejects.toThrow();
+    expect(createReadStream).not.toHaveBeenCalled();
+    const legacy = new CodexSource({ listCodexRoots: async () => ({
+      roots: [{ root, accountRef: 'ambient', routeFingerprint: 'ab' }], coverage: 'complete',
+    }) });
+    expect(await legacy.readLedgerModels(ids, signal)).toEqual(new Map([['thread', 'gpt-5']]));
+  });
+
+  it('rechecks the sessions link even for a canonical descriptor and cached model', async () => {
+    const { owner, since } = await namedRollout();
+    const entry = { ...owner, homePath: home, root: path.join(home, 'inside') };
+    await fs.rename(owner.root, entry.root);
+    await fs.symlink(entry.root, owner.root, 'junction');
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
+    const ids = new Set(['thread']);
+    const signal = new AbortController().signal;
+    expect((await source.read('', since, since + 1)).status.status).toBe('complete');
+    expect(await source.readLedgerModels(ids, signal, entry)).toEqual(new Map([['thread', 'gpt-5']]));
+    await fs.unlink(owner.root);
+    await fs.symlink(path.dirname(home), owner.root, 'junction');
+    expect(await source.read('', since, since + 1)).toMatchObject({ contributions: [], status: { status: 'partial' } });
+    await expect(source.readLedgerModels(ids, signal, entry)).rejects.toThrow();
+  });
+
+  it('prefers the canonical host override and respects an explicit model home and exact ambient fallback', async () => {
+    const { owner, since } = await namedRollout();
+    const entry = { ...owner, homePath: await fs.realpath(home) };
+    const ambient = { ...owner, accountRef: 'ambient', root: path.join(home, 'legacy') };
+    const legacy = path.join(ambient.root, '2026', '10', '20');
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, rolloutName('thread')), modelHead('thread').replace('gpt-5', 'gpt-4'));
+    const alias = path.join(home, 'override');
+    await fs.symlink(home, alias, 'junction');
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [ambient, entry], coverage: 'complete' }) });
+    const ids = new Set(['thread']);
+    const signal = new AbortController().signal;
+    const previous = process.env['CODEX_HOME'];
+    try {
+      process.env['CODEX_HOME'] = alias;
+      const result = await source.read('', since, since + 1);
+      expect(result.status.status).toBe('complete');
+      expect(result.contributions).toHaveLength(1);
+      expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['thread', 'gpt-5']]));
+      expect(await source.readLedgerModels(ids, signal, ambient)).toEqual(new Map([['thread', 'gpt-4']]));
+      process.env['CODEX_HOME'] = path.join(home, 'other');
+      expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['thread', 'gpt-4']]));
+    } finally {
+      if (previous === undefined) delete process.env['CODEX_HOME'];
+      else process.env['CODEX_HOME'] = previous;
+    }
+  });
+
   it('reports partial coverage when discovery skips ambient but resolves a named home', async () => {
     const { owner, since } = await namedRollout();
-    const source = new CodexSource({ listCodexRoots: async (onSkipped) => {
-      onSkipped?.();
-      return [owner];
-    } });
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [owner], coverage: 'partial' }) });
+    const unavailable = jest.fn();
+    const ids = new Set(['thread']);
+    const models = await source.readAccountModels(new Map([[owner.accountRef, ids], ['ambient', ids]]),
+      new AbortController().signal, unavailable);
+    expect(unavailable).toHaveBeenCalledWith('ambient');
+    expect(models.get(codexModelKey(owner.accountRef, 'thread'))).toBe('gpt-5');
     const result = await source.read('', since, since + 1);
     expect(result.status.status).toBe('partial');
     expect(result.contributions).toEqual([expect.objectContaining({ accountRef: owner.accountRef })]);
@@ -93,7 +176,7 @@ describe('CodexSource', () => {
     const { owner } = await namedRollout();
     const broken = { root: path.join(home, 'broken'), accountRef: 'named-b', routeFingerprint: 'cd' };
     await fs.writeFile(broken.root, '');
-    const source = new CodexSource({ listCodexRoots: async () => [broken, owner] });
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [broken, owner], coverage: 'complete' }) });
     const unavailable = jest.fn();
     const ids = new Set(['thread']);
     const models = await source.readAccountModels(new Map([[owner.accountRef, ids], [broken.accountRef, ids]]),
@@ -108,7 +191,7 @@ describe('CodexSource', () => {
     const month = path.join(other.root, '2026', '10');
     await fs.mkdir(month, { recursive: true });
     await fs.symlink(folder, path.join(month, '20'), 'junction');
-    const source = new CodexSource({ listCodexRoots: async () => [other, owner] });
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [other, owner], coverage: 'complete' }) });
     const result = await source.read('', since, since + 1);
     expect(result.status.status).toBe('partial');
     expect(result.contributions).toEqual([expect.objectContaining({ accountRef: owner.accountRef })]);
@@ -123,10 +206,11 @@ describe('CodexSource', () => {
     const owner = { root: path.join(home, 'sessions'), accountRef: 'ambient', routeFingerprint: 'ab' };
     const alias = path.join(home, 'alias');
     await fs.symlink(owner.root, alias, 'junction');
-    const listCodexRoots = jest.fn().mockResolvedValueOnce([
+    const listCodexRoots = jest.fn().mockResolvedValueOnce({ coverage: 'complete', roots: [
       owner, owner, { root: alias, accountRef: 'profile-2', routeFingerprint: 'cd' },
-    ])
-      .mockResolvedValueOnce([{ ...owner, accountRef: 'ambient:ab' }]).mockResolvedValue([]);
+    ] })
+      .mockResolvedValueOnce({ roots: [{ ...owner, accountRef: 'ambient:ab' }], coverage: 'complete' })
+      .mockResolvedValue({ roots: [], coverage: 'complete' });
     const source = new CodexSource({ listCodexRoots });
     const read = async () => (await source.read('', Date.parse(timestamp), Date.parse(timestamp) + 1)).contributions;
     expect(await read()).toEqual([expect.objectContaining({ accountRef: 'ambient' })]);
@@ -141,10 +225,10 @@ describe('CodexSource', () => {
       timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5 } } },
     }));
     const fresh = path.join(home, 'fresh-account', 'sessions');
-    const listCodexRoots = async () => [
+    const listCodexRoots = async () => ({ coverage: 'complete' as const, roots: [
       { root: path.join(home, 'sessions'), accountRef: 'ambient', routeFingerprint: 'ab' },
       { root: fresh, accountRef: 'named-1', routeFingerprint: 'cd' },
-    ];
+    ] });
     const result = await new CodexSource({ listCodexRoots }).read('', Date.parse(timestamp), Date.parse(timestamp) + 1);
     expect(result.contributions).toEqual([expect.objectContaining({ accountRef: 'ambient' })]);
     expect(result.status.status).toBe('complete');

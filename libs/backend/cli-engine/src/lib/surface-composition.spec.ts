@@ -35,6 +35,8 @@
  */
 
 import 'reflect-metadata';
+import { CodexAccountRefService } from '@ptah-extension/auth-providers';
+import { createCliReconciliationSources } from './container';
 import { USER_LAYER_COMPOSITION_TOKENS } from '@ptah-extension/user-layer-composition';
 
 it('exposes the CLI bootstrap composition token', () => {
@@ -46,6 +48,45 @@ import { UsageReconciliationService, USAGE_RECONCILIATION_TOKENS, registerUsageA
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 
 describe('CLI usage reconciliation composition', () => {
+  it.each(['complete', 'partial'] as const)('preserves scoped Codex roots and %s coverage', async (coverage) => {
+    const c = rootContainer.createChildContainer();
+    try {
+      const sources = createCliReconciliationSources(c);
+      const listing = {
+        roots: [
+          { root: '/tmp/codex-home-a/sessions', homePath: '/tmp/codex-home-a', accountRef: 'scope-a', routeFingerprint: 'route-a' },
+          { root: '/tmp/codex-home-b/sessions', accountRef: 'scope-b', routeFingerprint: 'route-b' },
+        ],
+        coverage,
+      };
+      const useFactory = jest.fn(() => ({ usageRoots: async () => listing }));
+      c.register<Pick<CodexAccountRefService, 'usageRoots'>>(CodexAccountRefService, { useFactory });
+      await expect(sources.listCodexRoots()).resolves.toEqual(listing);
+      await expect(sources.listCodexRoots()).resolves.toEqual(listing);
+      expect(useFactory).toHaveBeenCalledTimes(2);
+    } finally {
+      await c.dispose();
+    }
+  });
+
+  it('reports empty partial coverage on Codex service resolution or listing failure', async () => {
+    const c = rootContainer.createChildContainer();
+    try {
+      const sources = createCliReconciliationSources(c);
+      const missing = { roots: [], coverage: 'partial' };
+      c.register(CodexAccountRefService, {
+        useFactory: () => { throw new Error('service unavailable'); },
+      });
+      await expect(sources.listCodexRoots()).resolves.toEqual(missing);
+      const usageRoots = jest.fn().mockRejectedValue(new Error('listing unavailable'));
+      c.registerInstance<Pick<CodexAccountRefService, 'usageRoots'>>(CodexAccountRefService, { usageRoots });
+      await expect(sources.listCodexRoots()).resolves.toEqual(missing);
+      expect(usageRoots).toHaveBeenCalledTimes(1);
+    } finally {
+      await c.dispose();
+    }
+  });
+
   it('registers the producer token and starts only backfill after lane outcomes', () => {
     const source = fs.readFileSync(path.join(__dirname, 'container.ts'), 'utf8');
     expect(source).toContain('PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER');
@@ -66,7 +107,7 @@ describe('CLI usage reconciliation composition', () => {
       c.register(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR, { useValue: { sourceId: 'claude-jsonl', collect: jest.fn() } });
       c.register(USAGE_RECONCILIATION_TOKENS.CODEX_COLLECTOR, { useValue: { sourceId: 'codex-rollout', collect: jest.fn() } });
       c.register(USAGE_RECONCILIATION_TOKENS.CURSOR_STORE, { useValue: { load: jest.fn(), commit: jest.fn() } });
-      c.register(USAGE_RECONCILIATION_TOKENS.SOURCES, { useValue: { listClaudeRoots, listCodexRoots: async () => [], listClaudeFiles: async function* () { yield* []; }, listCodexFiles: async function* () { yield* []; }, realpath: async (file: string) => file } });
+      c.register(USAGE_RECONCILIATION_TOKENS.SOURCES, { useValue: { listClaudeRoots, listCodexRoots: async () => ({ roots: [], coverage: 'complete' }), listClaudeFiles: async function* () { yield* []; }, listCodexFiles: async function* () { yield* []; }, realpath: async (file: string) => file } });
       registerUsageAnalytics(c);
       c.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
       c.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: UsageReconciliationService });

@@ -1,3 +1,4 @@
+import type { CodexImportCoverage, CodexRootListing } from '@ptah-extension/auth-providers-tokens';
 import type { UsageImportStatus, UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import type { UsageLedgerChangedPayload } from '@ptah-extension/shared';
@@ -67,16 +68,22 @@ export interface ReconciliationCursorStore {
   saveImportStatus?(sourceId: string, patch: UsageImportStatusPatch): Promise<void>;
 }
 
-export interface CodexImportRoot {
-  root: string;
-  /** Non-secret account reference. Legacy roots use 'ambient'. */
-  accountRef: string;
-  routeFingerprint: string;
-}
+// The import root contract has one owner, `auth-providers-tokens`, shared by the
+// producer (`auth-providers`) and this consumer; it is re-exported, never redeclared.
+export type { CodexImportCoverage, CodexImportRoot, CodexRootListing } from '@ptah-extension/auth-providers-tokens';
 
 export interface ReconciliationSources {
   listClaudeRoots(): Promise<readonly string[]>;
-  listCodexRoots(onSkipped?: () => void): Promise<readonly (string | CodexImportRoot)[]>;
+  /**
+   * The Codex roots and whether that list is complete. Coverage is data: a
+   * root the host omitted, truncated or dropped makes the listing `'partial'`.
+   */
+  listCodexRoots(): Promise<CodexRootListing>;
+  /**
+   * Whether the last `listClaudeRoots()` held every Claude root the host knows
+   * about. A host without it reports complete coverage, as before.
+   */
+  claudeRootCoverage?(): Promise<CodexImportCoverage>;
   listClaudeFiles(root: string, startAfter?: string): AsyncIterable<string>;
   listCodexFiles(root: string, startAfter?: string): AsyncIterable<string>;
   realpath(path: string): Promise<string>;

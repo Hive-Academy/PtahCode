@@ -49,3 +49,10 @@ export type {
   CodexHomeRef,
   CodexRunEvidence,
 } from './lib/codex-account-admission.port';
+export { providerRouteFingerprint } from './lib/provider-route-fingerprint';
+export type { ProviderRouteIdentity } from './lib/provider-route-fingerprint';
+export type {
+  CodexImportCoverage,
+  CodexImportRoot,
+  CodexRootListing,
+} from './lib/codex-import-root';

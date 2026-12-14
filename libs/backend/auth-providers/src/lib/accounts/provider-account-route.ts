@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, lstatSync, mkdirSync, realpathSync, rmdirSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import type { ClaudeAccountFilesystemIdentity } from '@ptah-extension/auth-providers-tokens';
+import { providerRouteFingerprint, type ClaudeAccountFilesystemIdentity } from '@ptah-extension/auth-providers-tokens';
 import { PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY, type ProviderAccountResultCode } from '@ptah-extension/shared';
 
 /**
@@ -38,8 +37,8 @@ export function resolveProviderAccountRoute(directory: string): CanonicalProvide
       throw new ProviderAccountStoreError('unsupported-store');
     }
     const filesystemIdentity = Object.freeze({ volumeId: String(stat.dev), fileId: String(stat.ino) });
-    const fingerprint = createHash('sha256')
-      .update(JSON.stringify([filesystemIdentity.volumeId, filesystemIdentity.fileId, String(stat.birthtimeNs)])).digest('hex');
+    const fingerprint = providerRouteFingerprint({ volumeId: filesystemIdentity.volumeId,
+      fileId: filesystemIdentity.fileId, birthtimeNs: String(stat.birthtimeNs) });
     return Object.freeze({ requestedPath: directory, canonicalPath, filesystemIdentity, fingerprint });
   } catch (error: unknown) {
     if (error instanceof ProviderAccountStoreError) throw error;

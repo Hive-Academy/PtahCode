@@ -27,12 +27,29 @@ export type {
   IUsageImportWorkerProcessFactory,
   UsageImportWorkerLogger,
 } from './lib/import-worker/usage-import-worker.port';
-export { MAX_IMPORT_ROOTS } from './lib/import-worker/usage-import-worker-protocol';
-export type { UsageImportInitPayload, UsageImportRoots } from './lib/import-worker/usage-import-worker-protocol';
-export { UsageImportWorkerRuntime } from './lib/import-worker/usage-import-worker-runtime';
+export { MAX_IMPORT_ROOTS, toUsageImportRoots } from './lib/import-worker/usage-import-worker-protocol';
+export type {
+  ParsedUsageImportInitPayload,
+  UsageImportInitPayload,
+  UsageImportRootCoverage,
+  UsageImportRoots,
+} from './lib/import-worker/usage-import-worker-protocol';
+export {
+  claudeRootCoverage,
+  codexRootListing,
+  UsageImportWorkerRuntime,
+} from './lib/import-worker/usage-import-worker-runtime';
 export type {
   UsageImportCompose,
   UsageImportComposeHooks,
   UsageImportComposition,
   UsageImportRootsHolder,
+  UsageImportRootsSnapshot,
 } from './lib/import-worker/usage-import-worker-runtime';
+// Re-exported from auth-providers-tokens through the reconciliation contract so a host needs one
+// import for the roots it supplies and the coverage it reports.
+export type {
+  CodexImportCoverage,
+  CodexImportRoot,
+  CodexRootListing,
+} from './lib/usage-reconciliation.types';

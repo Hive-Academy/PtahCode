@@ -1,11 +1,11 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackgroundRunOwner, type BackgroundRunRequest, type BackgroundRunTarget } from '@ptah-extension/agent-sdk';
 import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
-import { AUTH_PROVIDERS_TOKENS, CodexHomeAuthService, CodexUsageRefResolver } from '@ptah-extension/auth-providers';
+import { AUTH_PROVIDERS_TOKENS, CodexAccountRefService, CodexHomeAuthService } from '@ptah-extension/auth-providers';
 import {
   CODEX_RUNTIME_TOKENS,
   CodexActiveSkillCatalog,
@@ -45,41 +45,37 @@ function snapshot(installedVersion: string) {
   });
 }
 
+/**
+ * `resolveElectronCodexUsageRef` is now one delegation to the single resolution path. The rules it
+ * delegates to (named, ambient, degraded) are tested on the service and the registry; the cases
+ * covering the error text and the launched-home listing live in `codex-usage-roots.spec.ts`.
+ */
 describe('Electron Codex usage references', () => {
-  it.each([
-    [null, false, true],
-    [null, true, true],
-    ['profile-id', true, false],
-  ] as const)('maps the canonical home for profile %s with registration %s', async (profileId, registered, legacyEligible) => {
+  it('resolves a selected home that discovery does not list', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
     try {
       const child = container.createChildContainer();
-      const canonicalPath = await realpath(home);
-      const routeFingerprint = 'a'.repeat(64);
-      const resolve = jest.fn().mockResolvedValue('resolved-ref');
-      child.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, {
-        distinctUsageRoots: () => [
-          { canonicalPath: join(canonicalPath, 'other'), routeFingerprint: 'b'.repeat(64), profileId: null, registered: true },
-          { canonicalPath, routeFingerprint, profileId, registered },
-        ],
-      });
-      child.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
+      const refForHome = jest.fn().mockResolvedValue('resolved-ref');
+      child.registerInstance(CodexAccountRefService, { refForHome } as unknown as CodexAccountRefService);
       await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home)).resolves.toBe('resolved-ref');
-      expect(resolve).toHaveBeenCalledWith({ routeFingerprint, profileId, legacyEligible });
+      expect(refForHome).toHaveBeenCalledWith(home);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
   });
 
-  it('fails closed when the home is not a known usage root', async () => {
+  it('fails closed when the service cannot establish ownership', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
     try {
       const child = container.createChildContainer();
-      const resolve = jest.fn();
-      child.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, { distinctUsageRoots: () => [] });
-      child.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
-      await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home)).rejects.toThrow('not a known usage root');
-      expect(resolve).not.toHaveBeenCalled();
+      const refused = Object.assign(new Error('The local account operation could not be completed.'), {
+        code: 'unavailable-storage',
+      });
+      const refForHome = jest.fn().mockRejectedValue(refused);
+      child.registerInstance(CodexAccountRefService, { refForHome } as unknown as CodexAccountRefService);
+      // The refusal must propagate: a guessed reference would pool two accounts in one ledger scope.
+      await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home))
+        .rejects.toMatchObject({ code: 'unavailable-storage' });
     } finally {
       await rm(home, { recursive: true, force: true });
     }

@@ -14,9 +14,11 @@ import {
   startUsageImportAfterMigrations,
 } from './usage-import-start';
 
-const DB_PATH = '/home/user/.ptah/state/sessions.sqlite';
-const CLAUDE_ROOT = '/home/user/.claude';
-const CODEX_ROOT = '/home/user/.codex';
+const DB_PATH = '/tmp/ptah-fixture/state/sessions.sqlite';
+const CLAUDE_ROOT = '/tmp/claude-home-a';
+const CODEX_ROOT = {
+  root: '/tmp/codex-home-a/sessions', accountRef: 'ambient', routeFingerprint: 'a'.repeat(64), homePath: '/tmp/codex-home-a',
+};
 
 interface FakeClient {
   start: jest.Mock<void, [() => Promise<UsageImportInitPayload>]>;
@@ -41,6 +43,9 @@ function makeContainer(options: {
   gate?: Promise<void>;
   ready?: () => Promise<unknown>;
   codexRoots?: unknown[];
+  codexCoverage?: 'complete' | 'partial';
+  claudeRoots?: string[];
+  claudeCoverage?: 'complete' | 'partial';
 } = {}): { container: DependencyContainer; logger: ReturnType<typeof makeLogger> } {
   const container = rootContainer.createChildContainer();
   const logger = makeLogger();
@@ -57,8 +62,11 @@ function makeContainer(options: {
   }
   container.register(USAGE_RECONCILIATION_TOKENS.SOURCES, {
     useValue: {
-      listClaudeRoots: async () => [CLAUDE_ROOT],
-      listCodexRoots: async () => options.codexRoots ?? [CODEX_ROOT],
+      listClaudeRoots: async () => options.claudeRoots ?? [CLAUDE_ROOT],
+      listCodexRoots: async () => ({
+        roots: options.codexRoots ?? [CODEX_ROOT], coverage: options.codexCoverage ?? 'complete',
+      }),
+      ...(options.claudeCoverage ? { claudeRootCoverage: async () => options.claudeCoverage } : {}),
     },
   });
   return { container, logger };
@@ -111,31 +119,70 @@ describe('startUsageImportAfterMigrations', () => {
     expect(client.start).toHaveBeenCalledTimes(1);
   });
 
-  it('sends the store path and the provider roots as the init payload', async () => {
-    const client = makeClient();
-    const { container } = makeContainer({ client });
+  async function initPayload(container: DependencyContainer, client: FakeClient): Promise<UsageImportInitPayload> {
     startUsageImportAfterMigrations(container, new AbortController().signal);
     await flush();
     jest.advanceTimersByTime(USAGE_IMPORT_START_DELAY_MS);
-    const init = client.start.mock.calls[0][0];
-    await expect(init()).resolves.toEqual({
+    return client.start.mock.calls[0][0]();
+  }
+
+  it('sends the store path, the provider roots and complete coverage as the init payload', async () => {
+    const client = makeClient();
+    const { container, logger } = makeContainer({ client });
+    await expect(initPayload(container, client)).resolves.toEqual({
       dbPath: DB_PATH,
       claudeRoots: [CLAUDE_ROOT],
       codexRoots: [CODEX_ROOT],
+      coverage: { claude: 'complete', codex: 'complete' },
     });
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  it('caps an over-long Codex root list and warns instead of failing the whole payload', async () => {
+  it('keeps a legacy plain string Codex root valid', async () => {
+    const client = makeClient();
+    const { container } = makeContainer({ client, codexRoots: ['/tmp/codex-home-a/sessions'] });
+    const payload = await initPayload(container, client);
+    expect(payload.codexRoots).toEqual(['/tmp/codex-home-a/sessions']);
+    expect(payload.coverage).toEqual({ claude: 'complete', codex: 'complete' });
+  });
+
+  it('marks only Codex partial and carries it in the payload when its roots pass the cap', async () => {
     const client = makeClient();
     const codexRoots = Array.from({ length: MAX_IMPORT_ROOTS + 1 }, (_, i) => `/tmp/codex-${i}/sessions`);
     const { container, logger } = makeContainer({ client, codexRoots });
-    startUsageImportAfterMigrations(container, new AbortController().signal);
-    await flush();
-    jest.advanceTimersByTime(USAGE_IMPORT_START_DELAY_MS);
-    const payload = await client.start.mock.calls[0][0]();
+    const payload = await initPayload(container, client);
     expect(payload.codexRoots).toHaveLength(MAX_IMPORT_ROOTS);
     expect(payload.claudeRoots).toEqual([CLAUDE_ROOT]);
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Codex roots exceed'), { found: MAX_IMPORT_ROOTS + 1, limit: MAX_IMPORT_ROOTS });
+    expect(payload.coverage).toEqual({ claude: 'complete', codex: 'partial' });
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Codex usage roots are incomplete'), {
+      found: MAX_IMPORT_ROOTS + 1, limit: MAX_IMPORT_ROOTS,
+    });
+  });
+
+  it('marks only Claude partial when its roots pass the cap', async () => {
+    const client = makeClient();
+    const claudeRoots = Array.from({ length: MAX_IMPORT_ROOTS + 1 }, (_, i) => `/tmp/claude-${i}`);
+    const { container } = makeContainer({ client, claudeRoots });
+    const payload = await initPayload(container, client);
+    expect(payload.claudeRoots).toHaveLength(MAX_IMPORT_ROOTS);
+    expect(payload.coverage).toEqual({ claude: 'partial', codex: 'complete' });
+  });
+
+  it('drops a root the wire schema refuses and reports Codex partial instead of failing the payload', async () => {
+    const client = makeClient();
+    const bad = { root: '/tmp/codex-home-b/sessions', accountRef: '', routeFingerprint: 'b'.repeat(64) };
+    const { container } = makeContainer({ client, codexRoots: [CODEX_ROOT, bad] });
+    const payload = await initPayload(container, client);
+    expect(payload.codexRoots).toEqual([CODEX_ROOT]);
+    expect(payload.coverage).toEqual({ claude: 'complete', codex: 'partial' });
+  });
+
+  it('carries partial coverage that the host listing reported, for example a failed account lookup', async () => {
+    const client = makeClient();
+    const { container } = makeContainer({ client, codexCoverage: 'partial', claudeCoverage: 'partial' });
+    const payload = await initPayload(container, client);
+    expect(payload.codexRoots).toEqual([CODEX_ROOT]);
+    expect(payload.coverage).toEqual({ claude: 'partial', codex: 'partial' });
   });
 
   it('cancels a pending start and disposes the client', async () => {

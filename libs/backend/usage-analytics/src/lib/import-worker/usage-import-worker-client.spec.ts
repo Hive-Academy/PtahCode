@@ -42,6 +42,7 @@ class FakeProcess implements IUsageImportWorkerProcess {
 const payload: UsageImportInitPayload = {
   dbPath: '/synthetic/ptah.sqlite', claudeRoots: ['/synthetic/claude'], codexRoots: [],
 };
+const complete = { claude: 'complete', codex: 'complete' } as const;
 
 function fixture(options: { onPassChanged?: () => void } = {}) {
   const processes: FakeProcess[] = [];
@@ -75,7 +76,7 @@ describe('UsageImportWorkerClient', () => {
     f.client.start(f.init);
     await settle();
     expect(f.client.getImportHealth()).toBe('starting');
-    expect(f.latest().posted).toEqual([{ type: 'init', ...payload }]);
+    expect(f.latest().posted).toEqual([{ type: 'init', ...payload, coverage: complete }]);
     f.latest().emit({ type: 'ready' });
     expect(f.client.getImportHealth()).toBe('running');
     f.client.start(f.init);
@@ -126,7 +127,7 @@ describe('UsageImportWorkerClient', () => {
     f.client.requestRefresh();
     await settle();
     expect(f.init).toHaveBeenCalledTimes(2);
-    expect(f.latest().posted).toContainEqual({ type: 'roots', claudeRoots: ['/synthetic/claude'], codexRoots: ['/synthetic/codex'] });
+    expect(f.latest().posted).toContainEqual({ type: 'roots', claudeRoots: ['/synthetic/claude'], codexRoots: ['/synthetic/codex'], coverage: complete });
     await jest.advanceTimersByTimeAsync(10 * 60_000);
     f.client.requestRefresh();
     await settle();
@@ -155,7 +156,7 @@ describe('UsageImportWorkerClient', () => {
     await jest.advanceTimersByTimeAsync(10 * 60_000);
     f.client.requestRefresh();
     await settle();
-    expect(child.posted).toContainEqual({ type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [reassigned] });
+    expect(child.posted).toContainEqual({ type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [reassigned], coverage: complete });
     await f.client.dispose();
   });
 
@@ -174,7 +175,7 @@ describe('UsageImportWorkerClient', () => {
     f.client.requestRefresh();
     await settle();
 
-    expect(child.posted).toContainEqual({ type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [updated] });
+    expect(child.posted).toContainEqual({ type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [updated], coverage: complete });
     await f.client.dispose();
   });
 
@@ -248,6 +249,70 @@ describe('UsageImportWorkerClient', () => {
     f.latest().exit(1);
     await jest.advanceTimersByTimeAsync(5_000);
     expect(f.factory.spawn).toHaveBeenCalledTimes(4);
+  });
+
+  it('re-sends roots when only the coverage changes', async () => {
+    const f = fixture();
+    const record = { root: '/tmp/codex-home-a/sessions', accountRef: 'work', routeFingerprint: 'abcd', homePath: '/tmp/codex-home-a' };
+    f.init.mockResolvedValue({ ...payload, codexRoots: [record] });
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    child.emit({ type: 'ready' });
+
+    f.init.mockResolvedValue({ ...payload, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' } });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    expect(child.posted).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' },
+    });
+
+    // The same roots with complete coverage again is a change too.
+    f.init.mockResolvedValue({ ...payload, codexRoots: [record] });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    const roots = child.posted.filter((msg) => (msg as { type: string }).type === 'roots');
+    expect(roots).toHaveLength(2);
+    expect(roots[1]).toEqual({ type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [record], coverage: complete });
+    await f.client.dispose();
+  });
+
+  it('marks both providers partial and keeps the previous roots when a re-check throws', async () => {
+    const f = fixture();
+    const codexRoots = ['/tmp/codex-home-a/sessions'];
+    f.init.mockResolvedValue({ ...payload, codexRoots });
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    child.emit({ type: 'ready' });
+
+    f.init.mockRejectedValueOnce(new Error('registry unavailable'));
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    expect(f.logger.warn).toHaveBeenCalledWith('[usage-import-worker] could not re-resolve usage roots', { error: 'registry unavailable' });
+    expect(child.posted).toContainEqual({
+      type: 'roots', claudeRoots: payload.claudeRoots, codexRoots, coverage: { claude: 'partial', codex: 'partial' },
+    });
+
+    // A second failure changes nothing: the worker already holds the partial roots.
+    f.init.mockRejectedValueOnce(new Error('registry unavailable'));
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    expect(child.posted.filter((msg) => (msg as { type: string }).type === 'roots')).toHaveLength(1);
+
+    // A re-check that succeeds restores complete coverage.
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    const roots = child.posted.filter((msg) => (msg as { type: string }).type === 'roots');
+    expect(roots).toHaveLength(2);
+    expect(roots[1]).toEqual({ type: 'roots', claudeRoots: payload.claudeRoots, codexRoots, coverage: complete });
+    expect(f.client.getImportHealth()).toBe('running');
+    await f.client.dispose();
   });
 
   it('counts a failed init payload or spawn as a failure', async () => {

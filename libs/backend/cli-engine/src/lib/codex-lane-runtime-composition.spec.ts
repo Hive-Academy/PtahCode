@@ -2,7 +2,11 @@ import 'reflect-metadata';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  CodexAccountRefService,
+  CodexUsageRefResolver,
+} from '@ptah-extension/auth-providers';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { container as rootContainer } from 'tsyringe';
 import {
@@ -25,6 +29,71 @@ import { registerCliCodexLaneFactory } from './codex-lane-runtime-composition';
 
 describe('CLI Codex lane composition', () => {
   const logger = Object.create(Logger.prototype) as Logger;
+
+  it('resolves the account service after composition and again for each home', async () => {
+    const scope = rootContainer.createChildContainer();
+    try {
+      registerCliCodexLaneFactory(scope, logger, {
+        env: {},
+        platform: { platform: 'linux', arch: 'x64' },
+      });
+      const { profiles } = scope
+        .resolve<CodexAdapterFactory>(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)
+        .create() as unknown as { profiles: CodexLaneProfileResolver };
+      expect(profiles.usageRefForHome).toEqual(expect.any(Function));
+      const refForHome = jest.fn(async (home: string) =>
+        home === '/tmp/codex-home-a' ? 'scope-a' : 'scope-b',
+      );
+      const useFactory = jest.fn(() => ({ refForHome }));
+      scope.register<Pick<CodexAccountRefService, 'refForHome'>>(CodexAccountRefService, { useFactory });
+
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home-a')).resolves.toBe('scope-a');
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home-b')).resolves.toBe('scope-b');
+      expect(refForHome.mock.calls).toEqual([['/tmp/codex-home-a'], ['/tmp/codex-home-b']]);
+      expect(useFactory).toHaveBeenCalledTimes(2);
+    } finally {
+      await scope.dispose();
+    }
+  });
+
+  it('refuses launch before opening a runtime when ownership is degraded', async () => {
+    const scope = rootContainer.createChildContainer();
+    const home = realpathSync(tmpdir());
+    const open = jest.spyOn(CodexRuntime.prototype, 'open');
+    try {
+      scope.registerInstance(CODEX_RUNTIME_TOKENS.SelectionSnapshot, {
+        selectForOpen: async () => ({ selected: { path: '/tmp/codex' } }),
+      });
+      scope.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, {});
+      scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+        getConfiguration: (_section: string, _key: string, fallback: unknown) => fallback,
+      });
+      jest.spyOn(CodexAccountProbe, 'forHost').mockReturnValue({
+        probe: async () => ({ status: 'signed-in', account: { type: 'chatgpt' } }),
+      } as unknown as CodexAccountProbe);
+      scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, {
+        identifyHome: () => ({ kind: 'degraded' }),
+      });
+      scope.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, {
+        resolve: jest.fn(),
+      });
+      registerCliCodexLaneFactory(scope, logger, {
+        env: { CODEX_HOME: home },
+        platform: { platform: 'linux', arch: 'x64' },
+      });
+      const lane = scope
+        .resolve<CodexAdapterFactory>(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)
+        .create();
+      await expect(lane.runSdk?.({ workingDirectory: home, task: 'fixture' })).rejects.toMatchObject({
+        name: 'ProviderAccountStoreError',
+        code: 'unavailable-storage',
+      });
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      await scope.dispose();
+    }
+  });
 
   it.each([{ env: { CODEX_HOME: '' } }, { env: { HOME: '' } }])(
     'reports an explicitly empty Codex home as not installed for $env',

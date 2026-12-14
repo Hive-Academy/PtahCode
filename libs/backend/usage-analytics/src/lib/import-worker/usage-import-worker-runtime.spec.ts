@@ -10,6 +10,8 @@ import type {
 } from '../usage-reconciliation.types';
 import type { UsageImportWorkerOutbound } from './usage-import-worker-protocol';
 import {
+  claudeRootCoverage,
+  codexRootListing,
   UsageImportWorkerRuntime,
   type UsageImportCompose,
   type UsageImportComposeHooks,
@@ -34,6 +36,7 @@ const cursor: ReconciliationCursor = {
   mtimeMs: 1, byteOffset: 8, lastEventKey: null,
 };
 const event = { eventKey: 'synthetic-turn' } as unknown as SessionUsageContribution;
+const complete = { claude: 'complete', codex: 'complete' } as const;
 const init = { type: 'init', dbPath: '/synthetic/ptah.sqlite', claudeRoots: ['/synthetic/claude'], codexRoots: [] };
 
 /** A real `UsageReconciliationService` over in-memory fakes; `steps` records commit/checkpoint order. */
@@ -69,7 +72,7 @@ function realServiceFixture(options: { commitMs?: number; codexFile?: string } =
   const compose: UsageImportCompose = jest.fn(async (_dbPath, roots, logger, hooks: UsageImportComposeHooks) => {
     const sources: ReconciliationSources = {
       listClaudeRoots: async () => roots.current().claudeRoots,
-      listCodexRoots: async () => roots.current().codexRoots,
+      listCodexRoots: async () => codexRootListing(roots.current()),
       async *listClaudeFiles() { yield '/synthetic/claude/usage.jsonl'; },
       async *listCodexFiles() {
         if (options.codexFile) yield options.codexFile;
@@ -191,10 +194,43 @@ describe('UsageImportWorkerRuntime', () => {
     await flush();
     fixture.runtime.handle({ type: 'refresh' });
     expect(fixture.service.requestRefresh).toHaveBeenCalledTimes(1);
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots, codexRoots: [ambient, record] });
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots, codexRoots: [ambient, record], coverage: complete });
     const reassigned = { ...record, accountRef: 'personal' };
     fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [reassigned, legacyRoot] });
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots: [], codexRoots: [reassigned, ambient] });
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots: [], codexRoots: [reassigned, ambient], coverage: complete });
+  });
+
+  it('preserves coverage through init and roots updates and exposes it to the pass', async () => {
+    const fixture = fakeServiceFixture();
+    const record = { root: '/tmp/codex-home-a/sessions', accountRef: 'work', routeFingerprint: 'ab', homePath: '/tmp/codex-home-a' };
+    fixture.runtime.handle({ ...init, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' } });
+    await flush();
+    const holder = fixture.roots();
+    expect(holder?.current()).toEqual({ claudeRoots: init.claudeRoots, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' } });
+    expect(holder && codexRootListing(holder.current())).toEqual({ roots: [record], coverage: 'partial' });
+    expect(holder && claudeRootCoverage(holder.current())).toBe('complete');
+
+    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [record], coverage: { claude: 'partial', codex: 'complete' } });
+    expect(holder && codexRootListing(holder.current())).toEqual({ roots: [record], coverage: 'complete' });
+    expect(holder && claudeRootCoverage(holder.current())).toBe('partial');
+
+    // An older host sends no coverage: that means complete.
+    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: ['/tmp/codex-home-b/sessions'] });
+    expect(holder?.current()).toEqual({
+      claudeRoots: [],
+      codexRoots: [{ root: '/tmp/codex-home-b/sessions', accountRef: 'ambient', routeFingerprint: '' }],
+      coverage: complete,
+    });
+    fixture.runtime.handle({ type: 'shutdown' });
+  });
+
+  it('keeps the previous roots and coverage when a roots message is invalid', async () => {
+    const fixture = fakeServiceFixture();
+    fixture.runtime.handle({ ...init, coverage: { claude: 'partial' } });
+    await flush();
+    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [], coverage: { claude: 'unknown' } });
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots: init.claudeRoots, codexRoots: [], coverage: { claude: 'partial', codex: 'complete' } });
+    fixture.runtime.handle({ type: 'shutdown' });
   });
 
   it('passes the account reference from an init message to the Codex collector', async () => {

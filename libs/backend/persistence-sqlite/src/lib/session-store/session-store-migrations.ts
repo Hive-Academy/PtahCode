@@ -300,6 +300,10 @@ CREATE TABLE IF NOT EXISTS codex_import_key_scope (
 );
 `;
 
+const S0015_USAGE_IMPORT_COVERAGE = `
+ALTER TABLE usage_import_status ADD COLUMN cycle_incomplete INTEGER NOT NULL DEFAULT 0;
+`;
+
 export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'S0001_sessions', sql: S0001_SESSIONS },
   { version: 2, name: 'S0002_session_stats', sql: S0002_SESSION_STATS },
@@ -315,4 +319,5 @@ export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 12, name: 'S0012_usage_import_status', sql: S0012_USAGE_IMPORT_STATUS },
   { version: 13, name: 'S0013_usage_live_owner_lookup', sql: S0013_USAGE_LIVE_OWNER_LOOKUP },
   { version: 14, name: 'S0014_usage_turn_accounts', sql: S0014_USAGE_TURN_ACCOUNTS },
+  { version: 15, name: 'S0015_usage_import_coverage', sql: S0015_USAGE_IMPORT_COVERAGE },
 ];

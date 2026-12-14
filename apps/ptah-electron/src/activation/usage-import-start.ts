@@ -11,7 +11,9 @@
  *   own open and migration, then for `USAGE_IMPORT_START_DELAY_MS` on an
  *   unref'd timer, so the fork and the first scan never compete with boot I/O.
  * - The init payload is resolved on main, again on every respawn: the store
- *   path plus the Claude and Codex roots from the reconciliation sources.
+ *   path, the Claude and Codex roots from the reconciliation sources, and the
+ *   coverage of each provider's listing (partial after an omission, a dropped
+ *   root or truncation at `MAX_IMPORT_ROOTS`).
  * - Returns a handle whose `dispose()` cancels a pending start and disposes the
  *   client, or `null` when this host has no session store or no client.
  */
@@ -25,6 +27,7 @@ import { SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
 import {
   MAX_IMPORT_ROOTS,
   USAGE_RECONCILIATION_TOKENS,
+  toUsageImportRoots,
   type ReconciliationSources,
   type UsageImportInitPayload,
   type UsageImportWorkerClient,
@@ -81,19 +84,24 @@ export function startUsageImportAfterMigrations(
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const init = async (): Promise<UsageImportInitPayload> => {
-    const claudeRoots = [...(await sources.listClaudeRoots())];
-    const codexRoots = [...(await sources.listCodexRoots())];
-    // The worker protocol caps each list; an over-long list would fail the whole payload and stop
-    // the import for every provider, so keep the first roots and warn about the rest.
-    for (const [name, roots] of [['Claude', claudeRoots], ['Codex', codexRoots]] as const) {
-      if (roots.length > MAX_IMPORT_ROOTS) {
-        logger.warn(`${LOG_PREFIX} ${name} roots exceed the import limit; the extra roots are not imported`, {
-          found: roots.length, limit: MAX_IMPORT_ROOTS,
+    const claudeRoots = await sources.listClaudeRoots();
+    const claudeCoverage = (await sources.claudeRootCoverage?.()) ?? 'complete';
+    const codex = await sources.listCodexRoots();
+    // The worker protocol caps each list and refuses a malformed root. The shared helper keeps the
+    // first valid roots and marks only the affected provider partial, so the worker never records a
+    // truncated or filtered pass as complete coverage.
+    const roots = toUsageImportRoots({ roots: claudeRoots, coverage: claudeCoverage }, codex);
+    for (const [name, found, coverage] of [
+      ['Claude', claudeRoots.length, roots.coverage.claude],
+      ['Codex', codex.roots.length, roots.coverage.codex],
+    ] as const) {
+      if (coverage === 'partial') {
+        logger.warn(`${LOG_PREFIX} ${name} usage roots are incomplete; the import reports partial coverage`, {
+          found, limit: MAX_IMPORT_ROOTS,
         });
-        roots.length = MAX_IMPORT_ROOTS;
       }
     }
-    return { dbPath: database.path, claudeRoots, codexRoots };
+    return { dbPath: database.path, ...roots };
   };
 
   const arm = async (): Promise<void> => {
