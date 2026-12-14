@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
+import { providerRouteFingerprint } from '@ptah-extension/auth-providers-tokens';
 import { CodexSource, codexModelKey, normalizeCodexImportRoot } from './codex.source';
 
 jest.mock('node:fs', () => {
@@ -25,6 +26,12 @@ function vanish(target: string): void {
     if (candidate === target) throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
     return realpathOf(candidate, options as undefined);
   }) as typeof fs.realpath);
+}
+
+/** The route fingerprint a host listing carries for a home, computed from its own directory. */
+async function fingerprintOf(homePath: string): Promise<string> {
+  const { dev, ino, birthtimeNs } = await fs.stat(await realpathOf(homePath), { bigint: true });
+  return providerRouteFingerprint({ volumeId: String(dev), fileId: String(ino), birthtimeNs: String(birthtimeNs) });
 }
 
 /** Resolves one path elsewhere, as when a rollout is swapped for a link out of its sessions root. */
@@ -110,6 +117,11 @@ describe('CodexSource', () => {
     return { owner, folder, since: Date.parse(timestamp) };
   }
 
+  /** The descriptor a host listing produces for this home, fingerprint included. */
+  async function ownedEntry(owner: { root: string; accountRef: string }, homePath = home) {
+    return { ...owner, homePath: await fs.realpath(homePath), routeFingerprint: await fingerprintOf(homePath) };
+  }
+
   it.each(['outside', 'self', 'prefix'])('rejects a sessions link to %s for usage and models', async (kind) => {
     const homePath = path.join(home, 'base');
     const target = kind === 'self' ? homePath : path.join(home, kind === 'prefix' ? 'base-extra' : 'other');
@@ -119,7 +131,8 @@ describe('CodexSource', () => {
     await fs.mkdir(folder, { recursive: true });
     await fs.writeFile(path.join(folder, rolloutName('thread')), modelHead('thread'));
     await fs.symlink(target, root, 'junction');
-    const entry = { root, homePath, accountRef: 'fixture', routeFingerprint: 'ab' };
+    // The home itself is intact, so only the sessions link may refuse this descriptor.
+    const entry = { root, homePath, accountRef: 'fixture', routeFingerprint: await fingerprintOf(homePath) };
     const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
     const since = Date.parse('2026-10-20T00:00:00Z');
     const result = await source.read('', since, since + 1);
@@ -137,9 +150,37 @@ describe('CodexSource', () => {
     expect(await legacy.readLedgerModels(ids, signal)).toEqual(new Map([['thread', 'gpt-5']]));
   });
 
+  it('refuses a replacement home at the same path for usage and for model evidence', async () => {
+    const base = path.join(home, 'base');
+    const day = path.join(base, 'sessions', '2026', '10', '20');
+    const timestamp = '2026-10-20T00:00:00Z';
+    const rollout = modelHead('thread') + JSON.stringify({
+      timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5 } } },
+    });
+    await fs.mkdir(day, { recursive: true });
+    await fs.writeFile(path.join(day, rolloutName('thread')), rollout);
+    const entry = await ownedEntry({ root: path.join(base, 'sessions'), accountRef: 'named-a' }, base);
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
+    const since = Date.parse(timestamp);
+    const ids = new Set(['thread']);
+    const signal = new AbortController().signal;
+    expect((await source.read('', since, since + 1)).contributions).toHaveLength(1);
+
+    // Another directory takes the same path. Its threads belong to whoever owns it now.
+    await fs.rename(base, path.join(home, 'previous'));
+    await fs.mkdir(day, { recursive: true });
+    await fs.writeFile(path.join(day, rolloutName('thread')), rollout);
+    const result = await source.read('', since, since + 1);
+    expect(result).toMatchObject({ contributions: [], status: { status: 'partial' } });
+    await expect(source.readLedgerModels(ids, signal, entry)).rejects.toThrow();
+    const unavailable = jest.fn();
+    expect(await source.readAccountModels(new Map([[entry.accountRef, ids]]), signal, unavailable)).toEqual(new Map());
+    expect(unavailable).toHaveBeenCalledWith(entry.accountRef);
+  });
+
   it('rechecks the sessions link even for a canonical descriptor and cached model', async () => {
     const { owner, since } = await namedRollout();
-    const entry = { ...owner, homePath: home, root: path.join(home, 'inside') };
+    const entry = { ...owner, homePath: home, root: path.join(home, 'inside'), routeFingerprint: await fingerprintOf(home) };
     await fs.rename(owner.root, entry.root);
     await fs.symlink(entry.root, owner.root, 'junction');
     const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
@@ -155,7 +196,7 @@ describe('CodexSource', () => {
 
   it('prefers the canonical host override and respects an explicit model home and exact ambient fallback', async () => {
     const { owner, since } = await namedRollout();
-    const entry = { ...owner, homePath: await fs.realpath(home) };
+    const entry = await ownedEntry(owner);
     const ambient = { ...owner, accountRef: 'ambient', root: path.join(home, 'legacy') };
     const legacy = path.join(ambient.root, '2026', '10', '20');
     await fs.mkdir(legacy, { recursive: true });
@@ -344,7 +385,7 @@ describe('CodexSource', () => {
   it('keeps the model evidence of other threads when one rollout vanishes before its path check', async () => {
     const { owner, folder } = await namedRollout();
     await fs.writeFile(path.join(folder, rolloutName('vanished')), modelHead('vanished'));
-    const entry = { ...owner, homePath: await fs.realpath(home) };
+    const entry = await ownedEntry(owner);
     vanish(path.join(folder, rolloutName('vanished')));
     const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
     const ids = new Set(['thread', 'vanished']);
@@ -361,7 +402,7 @@ describe('CodexSource', () => {
     const newer = path.join(path.dirname(folder), '21');
     await fs.mkdir(newer);
     await fs.writeFile(path.join(newer, rolloutName('newer')), modelHead('newer'));
-    const entry = { ...owner, homePath: await fs.realpath(home) };
+    const entry = await ownedEntry(owner);
     vanish(newer);
     const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
     expect(await source.readLedgerModels(new Set(['thread', 'newer']), new AbortController().signal, entry))
@@ -370,7 +411,7 @@ describe('CodexSource', () => {
 
   it('fails the whole home closed when one rollout path escapes the sessions root', async () => {
     const { owner, folder } = await namedRollout();
-    const entry = { ...owner, homePath: await fs.realpath(home) };
+    const entry = await ownedEntry(owner);
     const outside = path.join(home, 'outside.jsonl');
     await fs.writeFile(outside, modelHead('thread'));
     resolveTo(path.join(folder, rolloutName('thread')), outside);
@@ -389,7 +430,7 @@ describe('CodexSource', () => {
     const { owner } = await namedRollout();
     const month = path.join(home, 'sessions', '2026', '11');
     await fs.mkdir(path.join(month, '01'), { recursive: true });
-    const entry = { ...owner, homePath: await fs.realpath(home) };
+    const entry = await ownedEntry(owner);
     vanish(month);
     const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
     expect(await source.readLedgerModels(new Set(['thread']), new AbortController().signal, entry))

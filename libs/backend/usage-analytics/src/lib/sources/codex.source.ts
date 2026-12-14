@@ -7,7 +7,7 @@ import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { isUsageSentinelModelId } from '@ptah-extension/shared';
 import type { UsageSource, UsageSourceResult, UsageContribution } from '../usage-source.types';
-import type { CodexImportRoot, CodexRootListing } from '@ptah-extension/auth-providers-tokens';
+import { providerRouteFingerprint, type CodexImportRoot, type CodexRootListing } from '@ptah-extension/auth-providers-tokens';
 import type { ReconciliationSources } from '../usage-reconciliation.types';
 import { FileFactsCache, inRange, workspaceMatches, type ParsedFile } from './file-facts';
 
@@ -40,9 +40,24 @@ function inside(parent: string, child: string): boolean {
   return child !== parent && child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 }
 
-/** A host may send the resolved target. Check the sessions entry itself even then. */
-export async function resolveCodexSessions(homePath: string, sessionsPath: string) {
+/** The physical identity of a home, so a replacement directory at the same path is refused. */
+export async function codexHomeFingerprint(home: string): Promise<string> {
+  const { dev, ino, birthtimeNs } = await fs.stat(home, { bigint: true });
+  return providerRouteFingerprint({ volumeId: String(dev), fileId: String(ino), birthtimeNs: String(birthtimeNs) });
+}
+
+/**
+ * A host may send the resolved target. Check the sessions entry itself even then.
+ *
+ * With a route fingerprint, the home must still be the same directory. A path and a containment
+ * check cannot see a replacement home at the same path, and reading it would attribute its threads
+ * to the account that owned the path before.
+ */
+export async function resolveCodexSessions(homePath: string, sessionsPath: string, routeFingerprint?: string) {
   const home = await fs.realpath(homePath);
+  if (routeFingerprint && await codexHomeFingerprint(home) !== routeFingerprint) {
+    throw new Error('Codex home identity changed');
+  }
   const sessions = path.join(home, 'sessions');
   const root = await fs.realpath(sessions);
   if (!inside(home, root) || (sessionsPath !== sessions && await fs.realpath(sessionsPath) !== root)) {
@@ -67,7 +82,7 @@ async function checkedPath(entry: CodexImportRoot, candidate: string): Promise<s
   // A missing sessions boundary invalidates the root. A missing date folder is normal.
   // Rethrow as the boundary error rather than returning a sentinel: the caller
   // drops the root and marks the cycle incomplete, so the failure is never lost.
-  const current = await resolveCodexSessions(entry.homePath, entry.root).catch(() => {
+  const current = await resolveCodexSessions(entry.homePath, entry.root, entry.routeFingerprint).catch(() => {
     throw new SessionsBoundaryError();
   });
   if (current.root !== entry.root) throw new SessionsBoundaryError();
@@ -105,7 +120,7 @@ export class CodexSource implements UsageSource {
       if (!entry) { coverage = 'partial'; continue; }
       try {
         const canonical = entry.homePath
-          ? (await resolveCodexSessions(entry.homePath, entry.root)).root
+          ? (await resolveCodexSessions(entry.homePath, entry.root, entry.routeFingerprint)).root
           : await fs.realpath(entry.root).catch(() => path.normalize(entry.root));
         if (!roots.has(canonical)) roots.set(canonical, { ...entry, root: canonical });
       } catch {
@@ -166,7 +181,9 @@ export class CodexSource implements UsageSource {
     const models = new Map<string, string | null>();
     const resolved = home ?? await this.defaultModelHome();
     if (!resolved) return models;
-    const root = resolved.homePath ? (await resolveCodexSessions(resolved.homePath, resolved.root)).root : resolved.root;
+    const root = resolved.homePath
+      ? (await resolveCodexSessions(resolved.homePath, resolved.root, resolved.routeFingerprint)).root
+      : resolved.root;
     const entry = { ...resolved, root };
     const cacheKey = (id: string) => JSON.stringify([root, resolved.accountRef, id]);
     const missing = new Set<string>();

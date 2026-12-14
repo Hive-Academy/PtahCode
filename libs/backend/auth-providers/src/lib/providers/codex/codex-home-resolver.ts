@@ -22,6 +22,9 @@ export class CodexHomeResolver {
   ) {
     const env = environment ?? process.env;
     const home = homeDirectory ?? homedir;
-    this.path = resolve(override || env['CODEX_HOME'] || resolve(home(), '.codex'));
+    // Trim first: a blank CODEX_HOME must fall back to the default home. Resolved as written, it
+    // names a directory under the working directory, and the default sessions tree stops importing.
+    const selected = (override ?? '').trim() || (env['CODEX_HOME'] ?? '').trim();
+    this.path = resolve(selected || resolve(home(), '.codex'));
   }
 }

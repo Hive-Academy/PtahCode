@@ -1,4 +1,3 @@
-import { statSync } from 'node:fs';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { isAbsolute, normalize, relative, sep } from 'node:path';
 import { inject, injectable } from 'tsyringe';
@@ -6,7 +5,7 @@ import { z } from 'zod';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { UsageReconciliationTrigger } from '@ptah-extension/platform-core';
 import type { UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
-import { providerRouteFingerprint, type CodexImportRoot } from '@ptah-extension/auth-providers-tokens';
+import type { CodexImportRoot } from '@ptah-extension/auth-providers-tokens';
 import { normalizeCodexImportRoot, resolveCodexSessions } from './sources/codex.source';
 import {
   USAGE_RECONCILIATION_TOKENS,
@@ -534,14 +533,9 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   }
 
   private async currentSessions(entry: CodexImportRoot, homePath: string): Promise<string> {
+    // The fingerprint is the identity check itself, so a descriptor without one cannot be trusted.
     if (!entry.routeFingerprint) throw new Error('Codex home identity changed');
-    const { home, root } = await resolveCodexSessions(homePath, entry.root);
-    const { dev, ino, birthtimeNs } = statSync(home, { bigint: true });
-    const fingerprint = providerRouteFingerprint({
-      volumeId: String(dev), fileId: String(ino), birthtimeNs: String(birthtimeNs),
-    });
-    if (fingerprint !== entry.routeFingerprint) throw new Error('Codex home identity changed');
-    return root;
+    return (await resolveCodexSessions(homePath, entry.root, entry.routeFingerprint)).root;
   }
 
   /** Once a descriptor fails, never retry it within the same pass. */
