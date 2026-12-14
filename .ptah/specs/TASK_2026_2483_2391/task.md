@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2483_2391
-status: in_progress
+status: in_review
 type: FEATURE
 title: "Remote access P4: single-client safety minimal scope"
 depends_on: []
