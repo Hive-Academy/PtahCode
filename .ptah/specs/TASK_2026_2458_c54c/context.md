@@ -45,10 +45,16 @@ completion.
 | P1 transport + WS host + pairing | TASK_2026_2458_c54c | #1792 | merged |
 | P2 capability registry + fallbacks (ships as 3 PRs; see `TASK_2026_2466_f5f4/batches.md`) | TASK_2026_2466_f5f4 | - | in_progress |
 | &nbsp;&nbsp;PR A (Phase A, Batches 1-11) | | #1810 | merged |
-| &nbsp;&nbsp;PR B (Phase B, Batch 4 + Batches 12-16) | | - | in_progress |
-| &nbsp;&nbsp;PR C (Phase C, Batches 17-24, conditional 25) | | - | backlog |
+| &nbsp;&nbsp;PR B (Phase B, Batch 4 + Batches 12-16) | | #1812 | merged |
+| &nbsp;&nbsp;PR C (Phase C, Batches 17-24, conditional 25) | TASK_2026_2467_97e9 | - | in_progress |
 | P3 multi-client fan-out + resync | - | - | backlog |
 | P4 settings page + docs | - | - | backlog |
+
+PR #1814 (`fix/remote-access-pairing-exchange`, merged `852f8f50e6`) was a P1 pairing-exchange bug
+fix discovered while verifying Phase B, not one of the three P2 phase PRs above; it landed on the
+integration branch between PR B and PR C. It also implemented the user's P2-Q1 decision
+("Block proxied loopback"): a loopback-class request carrying a forwarded or identity header is
+now refused on every route. Phase C's branch starts from the integration branch at that commit.
 
 ### P1 progress (coordinator log)
 
