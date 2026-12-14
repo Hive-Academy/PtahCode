@@ -10,13 +10,15 @@ export type SpokenTextKind = 'reply' | 'status';
  * opener inside a fence can never reach past the fence and consume the
  * closing delimiter of a separate directive outside it, so a quoted code
  * example can never override or expose a real directive. A dangling,
- * unterminated opener outside every fence (not an authored directive, just
- * a stray `<!--`) yields no match at all, leaving the text to fall through
- * to ordinary prose extraction.
+ * unterminated opener (not an authored directive, just a stray `<!--` with
+ * no real closer anywhere) is never a candidate for speech: it is skipped
+ * entirely rather than used as a fallback, so literal broken-looking
+ * example text in a fence can never reach TTS.
  */
 function firstSpokenComment(text: string): string | null {
   let fallback: string | null = null;
   for (const match of scanSpokenDirectives(text, { allowUnboundedTail: false })) {
+    if (!match.complete) continue;
     const captured = match.content.trim();
     if (!match.fenced) return captured;
     fallback ??= captured;

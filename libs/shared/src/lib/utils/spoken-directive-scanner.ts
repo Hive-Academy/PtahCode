@@ -7,6 +7,11 @@ export interface SpokenDirectiveMatch {
   readonly end: number;
   readonly content: string;
   readonly fenced: boolean;
+  /** False when `end` is a synthetic boundary (a fence's end, or the end of
+   * `text`), not a real `-->` the author wrote. An incomplete match is a
+   * literal, broken-looking opener, not an authored directive — a caller
+   * selecting text for speech must never use one, fenced or not. */
+  readonly complete: boolean;
 }
 
 /**
@@ -43,6 +48,7 @@ export function scanSpokenDirectives(
         end: closerIndex + 3,
         content: text.slice(contentStart, closerIndex),
         fenced: !!span,
+        complete: true,
       });
       searchFrom = closerIndex + 3;
     } else if (span) {
@@ -51,6 +57,7 @@ export function scanSpokenDirectives(
         end: span[1],
         content: text.slice(contentStart, span[1]),
         fenced: true,
+        complete: false,
       });
       searchFrom = span[1];
     } else if (allowUnboundedTail) {
@@ -59,6 +66,7 @@ export function scanSpokenDirectives(
         end: text.length,
         content: text.slice(contentStart),
         fenced: false,
+        complete: false,
       });
       break;
     } else {

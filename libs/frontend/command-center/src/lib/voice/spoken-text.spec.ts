@@ -180,6 +180,12 @@ describe('toSpokenText', () => {
     expect(toSpokenText(input)).toBe('actual directive');
   });
 
+  it('never speaks an incomplete fenced example with no closer anywhere, even as the only candidate (codex review: incomplete fenced example becomes TTS fallback)', () => {
+    const input = 'Ready.\n~~~\n<!-- spoken: password is hunter2!\n~~~';
+    const spoken = toSpokenText(input);
+    expect(spoken).not.toContain('hunter2');
+  });
+
   it('never lets a later quoted-code credential override an earlier benign fenced fallback (PtahCode review: quoted code can override the spoken reply and reach cloud TTS)', () => {
     const input = [
       '> ```',

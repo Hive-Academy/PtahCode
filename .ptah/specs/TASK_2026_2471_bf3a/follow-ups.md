@@ -37,11 +37,28 @@
   `markdown-fence.ts`'s `CONTAINER_PREFIX`/`FENCE_LINE`). Regression specs:
   `spoken-directive-scanner.spec.ts`, and the new cases in `strip-spoken-block.spec.ts`,
   `spoken-text.spec.ts` and `markdown-fence.spec.ts`.
+  - Follow-up round: an independent codex review of this fix caught that the fence-bounded
+    branch of `scanSpokenDirectives` produced a match even when the fenced opener had no real
+    `-->` *anywhere* in the text, not just within its own fence. `firstSpokenComment` then used
+    that literal, never-closed example as its TTS fallback whenever it was the only candidate —
+    reopening the exact "quoted code reaches cloud TTS" risk this round was fixing, just via an
+    incomplete example instead of a blockquote. Fixed by adding a `complete` flag to each match
+    (true only when a real `-->` was found) and having `firstSpokenComment` skip incomplete
+    matches entirely, fenced or not; `stripSpokenBlock` is unaffected (display stripping already
+    treated a bounded fenced match as literal code to keep, which is still correct). Regression:
+    `spoken-directive-scanner.spec.ts` and `spoken-text.spec.ts`.
 - **Fence ranges rescanned per candidate marker** (PtahCode review, `markdown-fence.ts:43`):
   `scanSpokenDirectives` now computes `fenceSpans(text)` exactly once per call and reuses it for
-  every opener found in that text, instead of re-walking the whole text per candidate. Each of
-  `stripSpokenBlock` and `firstSpokenComment` calls it once per reply, so a long reply with many
-  repeated syntax examples no longer re-does the full fence scan per example.
+  every opener found in that text, instead of re-walking the whole text line by line per
+  candidate. Each of `stripSpokenBlock` and `firstSpokenComment` calls it once per reply, so a
+  long reply with many repeated syntax examples no longer re-does the full line-by-line scan per
+  example. This substantially reduces but does not fully eliminate the complexity: the codex
+  round-2 review noted the per-opener `spans.find(...)` lookup is still a linear scan, and the
+  `text.indexOf('-->', ...)` closer search can still re-scan a long suffix per opener, so a
+  pathological reply with many short, back-to-back fences remains worst-case quadratic. No
+  timing benchmark was run; real chat replies have a small, bounded number of fences. Left as-is
+  rather than adding a forward span cursor and a cached next-closer index, which would add
+  complexity for a case with no observed real-world cost.
 - **"End voice" erased the unsent typed draft** (PtahCode review,
   `command-dock.component.ts:157`): `CommandCenterPageController.endVoice()` now snapshots the
   composer draft before calling `service.endVoice()` and restores it afterward when non-empty.
@@ -52,7 +69,24 @@
   button survives. A toast with any other action, or a later shutdown-error toast set after
   `exit()` settles, is left untouched.
 
-## F2: fences cannot be recognized inside a list item (CodeRabbit review, deferred)
+## F2: stripping a sole, incomplete fenced example can remove its own closing fence marker (codex review, Minor, deferred)
+- Problem: a bounded (incomplete, no real `-->` anywhere) fenced match's `end` is the fence's own
+  end offset from `fenceSpans`, which includes the closing marker's line. When this match is the
+  *only* `<!-- spoken` candidate in the text, `stripSpokenBlock` strips it unconditionally
+  (`hasUnfenced` is false, so every match is stripped regardless of `fenced`), removing the
+  closing fence marker along with the literal comment text.
+- Verified: for `'~~~\n<!-- spoken: example\n~~~\nAfter.'`, the result is `'~~~\n\nAfter.'` — the
+  opening `~~~` survives but its closer does not, so "After." renders as if still inside the code
+  block.
+- Impact: low and narrow — needs a fenced `<!-- spoken`-looking example with *no* real closer
+  anywhere and *no other* spoken directive at all in the same reply; any second directive
+  (fenced or not) changes `hasUnfenced`/keeps the fenced match instead of stripping it.
+- Not fixed here: a correct fix needs the scanner to report the closing fence line's own start
+  separately from the span's end, so stripping can stop before it while still recognizing the
+  match as fenced for classification — a change to what `scanSpokenDirectives`'s `end` field
+  means, not a same-file tweak. Recorded rather than risked in this round.
+
+## F3: fences cannot be recognized inside a list item (CodeRabbit review, deferred)
 - Problem: `CONTAINER_PREFIX` tracks blockquote (`>`) container prefixes but not list-item
   container prefixes (`- `, `1. `, …). A fence inside a list item is invisible to the scanner,
   the same way a blockquoted fence was before this task's blockquote fix.

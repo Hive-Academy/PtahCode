@@ -4,7 +4,7 @@ describe('scanSpokenDirectives', () => {
   it('matches a plain unfenced directive', () => {
     const text = '<!-- spoken: hello -->Body';
     expect(scanSpokenDirectives(text, { allowUnboundedTail: false })).toEqual([
-      { start: 0, end: 22, content: 'hello ', fenced: false },
+      { start: 0, end: 22, content: 'hello ', fenced: false, complete: true },
     ]);
   });
 
@@ -13,6 +13,7 @@ describe('scanSpokenDirectives', () => {
     const matches = scanSpokenDirectives(text, { allowUnboundedTail: false });
     expect(matches).toHaveLength(1);
     expect(matches[0].fenced).toBe(false);
+    expect(matches[0].complete).toBe(true);
     expect(matches[0].content).toContain('```');
     expect(matches[0].end).toBe(text.length);
   });
@@ -21,7 +22,7 @@ describe('scanSpokenDirectives', () => {
     const text = '```\n<!-- spoken: decoy -->\n```';
     const matches = scanSpokenDirectives(text, { allowUnboundedTail: false });
     expect(matches).toEqual([
-      { start: 4, end: 26, content: 'decoy ', fenced: true },
+      { start: 4, end: 26, content: 'decoy ', fenced: true, complete: true },
     ]);
   });
 
@@ -36,9 +37,19 @@ describe('scanSpokenDirectives', () => {
     const matches = scanSpokenDirectives(text, { allowUnboundedTail: false });
     expect(matches).toHaveLength(2);
     expect(matches[0].fenced).toBe(true);
+    expect(matches[0].complete).toBe(false);
     expect(matches[0].content).not.toContain('actual directive');
     expect(matches[1].fenced).toBe(false);
+    expect(matches[1].complete).toBe(true);
     expect(matches[1].content.trim()).toBe('actual directive');
+  });
+
+  it('marks a fenced opener with no closer anywhere in the text as incomplete, not just bounded (codex review: incomplete fenced example becomes TTS fallback)', () => {
+    const text = 'Ready.\n~~~\n<!-- spoken: password is hunter2!\n~~~';
+    const matches = scanSpokenDirectives(text, { allowUnboundedTail: false });
+    expect(matches).toHaveLength(1);
+    expect(matches[0].fenced).toBe(true);
+    expect(matches[0].complete).toBe(false);
   });
 
   it('yields no match for a dangling unfenced opener without allowUnboundedTail', () => {
@@ -52,5 +63,6 @@ describe('scanSpokenDirectives', () => {
     expect(matches).toHaveLength(1);
     expect(matches[0].end).toBe(text.length);
     expect(matches[0].fenced).toBe(false);
+    expect(matches[0].complete).toBe(false);
   });
 });
