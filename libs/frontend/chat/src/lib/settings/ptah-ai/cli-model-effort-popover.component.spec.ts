@@ -16,6 +16,7 @@ import {
   SAVE_REFUSED_MESSAGE,
   SettingsSaveFeedbackService,
 } from '../feedback/settings-save-feedback.service';
+import { CliInstanceModelsLoader } from '../providers/cli-instance-models-loader.service';
 import { CliModelEffortPopoverComponent } from './cli-model-effort-popover.component';
 import type {
   CliMatrixCellField,
@@ -146,6 +147,8 @@ describe('CliModelEffortPopoverComponent', () => {
   let fixture: ComponentFixture<Host>;
   let state: StateStub;
   let feedback: SettingsSaveFeedbackService;
+  let providerModelsLoader: { listModels: jest.Mock };
+  let instanceModelsLoader: { listModels: jest.Mock };
   const query = <T extends HTMLElement = HTMLElement>(id: string) =>
     fixture.nativeElement.querySelector(`[data-testid="${id}"]`) as T | null;
   const effortButtons = () =>
@@ -174,16 +177,18 @@ describe('CliModelEffortPopoverComponent', () => {
       value: jest.fn(),
     });
     state = new StateStub();
+    providerModelsLoader = {
+      listModels: jest.fn(async () => ({ models: [], totalCount: 0 })),
+    };
+    instanceModelsLoader = {
+      listModels: jest.fn(async () => ({ models: [], source: 'unavailable' })),
+    };
     TestBed.configureTestingModule({
       imports: [Host],
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
-        {
-          provide: PROVIDER_MODELS_LOADER,
-          useValue: {
-            listModels: jest.fn(async () => ({ models: [], totalCount: 0 })),
-          },
-        },
+        { provide: PROVIDER_MODELS_LOADER, useValue: providerModelsLoader },
+        { provide: CliInstanceModelsLoader, useValue: instanceModelsLoader },
         SettingsSaveFeedbackService,
       ],
     });
@@ -544,6 +549,49 @@ describe('CliModelEffortPopoverComponent', () => {
       expect(picker.fixedProvider()).toBe('ollama-cloud');
       expect(picker.searchable()).toBe(true);
       expect(picker.model()).toBe('glm-5.3:cloud');
+    });
+
+    it('TASK_2026_2476 F1: lists the instance\'s own models through CliInstanceModelsLoader, not the provider-wide slot', async () => {
+      instanceModelsLoader.listModels.mockResolvedValue({
+        models: [
+          { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+          { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
+        ],
+        source: 'live',
+      });
+      create(
+        instance({
+          id: 'claude-api-code',
+          providerId: 'anthropic-api',
+          selectedModel: '',
+        }),
+        'model',
+      );
+      await flush();
+      expect(instanceModelsLoader.listModels).toHaveBeenCalledWith(
+        'claude-api-code',
+      );
+      expect(providerModelsLoader.listModels).not.toHaveBeenCalled();
+      expect(searchField().options().map((option) => option.id)).toEqual([
+        'claude-opus-5-5',
+        'claude-sonnet-5-5',
+      ]);
+    });
+
+    it('TASK_2026_2476 F1: shows the instance\'s own no-key error, never the provider-wide one', async () => {
+      instanceModelsLoader.listModels.mockResolvedValue({
+        models: [],
+        source: 'unavailable',
+        failureReason: 'no-key',
+        error: 'Add an API key for the instance in Settings.',
+      });
+      create(instance(), 'model');
+      await flush();
+      expect(
+        fixture.debugElement.query(
+          By.css('[data-testid="provider-model-picker-error"]'),
+        )?.nativeElement.textContent,
+      ).toContain('Add an API key for the instance in Settings.');
     });
 
     it('saves the pick as ptahCli:update.selectedModel with Undo', async () => {
