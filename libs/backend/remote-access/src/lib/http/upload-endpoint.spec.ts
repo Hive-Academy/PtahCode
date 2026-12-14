@@ -5,6 +5,7 @@ import {
   readdir,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -390,14 +391,73 @@ describe('failure, abort and revoke', () => {
       open: async (target, path) => {
         await mkdir(target, { recursive: true });
         await writeFile(path, 'existing');
-        return nodeUploadWriter.open(target, path);
+        existing = path;
+        return nodeUploadWriter(uploads.guard).open(target, path);
       },
     };
+    let existing: string | undefined;
     const write = jest.spyOn(writer, 'open');
+    const abort = jest.spyOn(uploads, 'abort');
     const out = await upload({}, [Buffer.from('abc')], { writer });
     expect(write).toHaveBeenCalledTimes(1);
     expect(out.status()).toBe(500);
     expect(uploads.usage(deviceRef)).toEqual({ files: 0, bytes: 0 });
+    // The failed exclusive create frees the slot but never deletes the file it did not create.
+    expect(abort).toHaveBeenCalledWith(expect.any(String), {
+      fileCreated: false,
+    });
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(await readFile(existing as string, 'utf8')).toBe('existing');
+  });
+  it('refuses to create the file through a symlinked device directory', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'ptah-upload-outside-'));
+    try {
+      await mkdir(uploads.root, { recursive: true });
+      await symlink(outside, uploads.deviceDir(deviceRef), 'dir');
+      const out = await upload({}, [Buffer.from('abc')]);
+      expect(out.status()).toBe(500);
+      expect(await readdir(outside)).toEqual([]);
+      expect(uploads.usage(deviceRef)).toEqual({ files: 0, bytes: 0 });
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+  it('releases the reservation when the client goes away while the file is being opened', async () => {
+    let opened!: () => void;
+    const gate = new Promise<void>((r) => (opened = r));
+    const handle = {
+      write: jest.fn(async () => undefined),
+      close: jest.fn(async () => undefined),
+    };
+    const writer: UploadWriter = {
+      open: async () => {
+        await gate;
+        return handle;
+      },
+    };
+    const abort = jest.spyOn(uploads, 'abort');
+    const { req, read } = body({});
+    const out = response();
+    const done = run(req, out.res, { writer });
+    await until(() => uploads.usage(deviceRef).files === 1);
+    req.destroy();
+    await until(() => req.destroyed);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    opened();
+    await done;
+    expect(read).not.toHaveBeenCalled();
+    expect(handle.write).not.toHaveBeenCalled();
+    expect(handle.close).toHaveBeenCalledTimes(1);
+    expect(abort).toHaveBeenCalledWith(expect.any(String), {
+      fileCreated: true,
+    });
+    expect(uploads.usage(deviceRef)).toEqual({ files: 0, bytes: 0 });
+    expect(out.res.writeHead).not.toHaveBeenCalled();
+    expect(log.event).toHaveBeenCalledWith(
+      'upload-aborted',
+      expect.objectContaining({ routeId: 'RT-06', count: 0 }),
+    );
+    expect(req.listenerCount('close')).toBe(0);
   });
   it('aborts the reservation when the client goes away mid-body', async () => {
     const abort = jest.spyOn(uploads, 'abort');

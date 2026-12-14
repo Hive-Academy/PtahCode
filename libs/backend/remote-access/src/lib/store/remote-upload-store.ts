@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import type { Stats } from 'node:fs';
+import { lstat, mkdir, realpath, rm } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import {
   MAX_IMAGE_SIZE_BYTES,
   isTerminalTurnPhase,
@@ -26,6 +27,12 @@ export const UPLOAD_LIMITS = {
   messageRefs: 10,
   messageBytes: 50 * 1024 * 1024,
   unusedMs: 3_600_000,
+  /**
+   * A reservation still `writing` after 10 minutes is reclaimed by the sweep.
+   * A real upload (25 MiB at most) finishes well within that even on a slow
+   * link; anything older lost its writer (a stalled or leaked request).
+   */
+  writingMs: 600_000,
   claimBackstopMs: 3_600_000,
   sweepIntervalMs: 60_000,
 } as const;
@@ -43,10 +50,79 @@ export interface UploadFiles {
   removeFile(path: string): Promise<void>;
   removeTree(path: string): Promise<void>;
 }
-export const nodeUploadFiles: UploadFiles = {
-  removeFile: (path) => rm(path, { force: true }),
-  removeTree: (path) => rm(path, { recursive: true, force: true }),
-};
+
+/** A path under the uploads root that is, or passes through, something other than a directory the store made. */
+export class UploadPathRefused extends Error {
+  constructor() {
+    super('upload path refused');
+  }
+}
+
+/**
+ * Confines file effects to the uploads root. The real path of the root's
+ * parent is pinned by the first effect (the startup wipe, in the service);
+ * every later effect refuses to run when that parent now resolves elsewhere
+ * (an ancestor was swapped for a symlink) or when the root or any component
+ * below it is a symlink. Effects then use the returned symlink-free real path.
+ * Node has no `openat`, so a swap between the check and the effect remains
+ * possible; the check closes every substitution made before it.
+ */
+export class UploadRootGuard {
+  private parent?: Promise<string>;
+
+  constructor(readonly root: string) {}
+
+  /** The symlink-free real path of `path`, a path at or below the root. */
+  async resolve(path: string): Promise<string> {
+    const rel = relative(this.root, path);
+    if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel))
+      throw new UploadPathRefused();
+    const pinned = await this.pinnedParent();
+    if ((await realpath(dirname(this.root))) !== pinned)
+      throw new UploadPathRefused();
+    const segments = rel === '' ? [] : rel.split(sep);
+    let current = join(pinned, basename(this.root));
+    for (let i = 0; ; i++) {
+      let stats: Stats;
+      try {
+        stats = await lstat(current);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        // The rest does not exist yet; the caller creates it below `current`.
+        break;
+      }
+      if (stats.isSymbolicLink()) throw new UploadPathRefused();
+      if (i === segments.length) break;
+      if (!stats.isDirectory()) throw new UploadPathRefused();
+      current = join(current, segments[i]);
+    }
+    return join(pinned, basename(this.root), ...segments);
+  }
+
+  private async pinnedParent(): Promise<string> {
+    const parent = dirname(this.root);
+    const pinning = (this.parent ??= mkdir(parent, {
+      recursive: true,
+      mode: 0o700,
+    }).then(() => realpath(parent)));
+    try {
+      return await pinning;
+    } catch (error) {
+      // A failed pin is retried by the next effect instead of pinning nothing.
+      if (this.parent === pinning) this.parent = undefined;
+      throw error;
+    }
+  }
+}
+
+/** File effects confined by `guard`: `rm` never runs on, or through, a symlink. */
+export function nodeUploadFiles(guard: UploadRootGuard): UploadFiles {
+  return {
+    removeFile: async (path) => rm(await guard.resolve(path), { force: true }),
+    removeTree: async (path) =>
+      rm(await guard.resolve(path), { recursive: true, force: true }),
+  };
+}
 
 /** `ChatFollowUpQueueService.receipt` shape, supplied by the retention wiring. */
 export type UploadReceiptLookup = (
@@ -202,6 +278,8 @@ const tabKey = (id: string) => 't:' + id;
 
 export class RemoteUploadStore {
   readonly root: string;
+  /** Shared with the upload writer so file creation is confined to the same pinned root. */
+  readonly guard: UploadRootGuard;
   private readonly limits: UploadLimits;
   private readonly files: UploadFiles;
   private readonly salt: Buffer;
@@ -220,7 +298,8 @@ export class RemoteUploadStore {
   ) {
     this.root = join(userDataDir, STORAGE_FILES.dir, UPLOADS_DIR);
     this.limits = { ...UPLOAD_LIMITS, ...options.limits };
-    this.files = options.files ?? nodeUploadFiles;
+    this.guard = new UploadRootGuard(this.root);
+    this.files = options.files ?? nodeUploadFiles(this.guard);
     this.salt = options.salt ?? randomBytes(32);
   }
 
@@ -324,13 +403,17 @@ export class RemoteUploadStore {
     return { ok: true, upload: info(upload) };
   }
 
-  /** Failure, abort or refused publish: frees the reservation and removes the partial file. */
-  abort(uploadId: string): void {
+  /**
+   * Failure, abort or refused publish: frees the reservation, and removes the
+   * partial file only when this request created it. A failed exclusive create
+   * never created the file at the path, so it must not delete what is there.
+   */
+  abort(uploadId: string, options: { fileCreated: boolean }): void {
     const upload = this.uploads.get(uploadId);
     if (!upload || (upload.state !== 'writing' && upload.state !== 'revoked'))
       return;
     this.uploads.delete(uploadId);
-    void this.remove(upload.path, false);
+    if (options.fileCreated) void this.remove(upload.path, false);
   }
 
   /** Validates and claims the whole ref set of one message, or changes nothing. */
@@ -542,7 +625,7 @@ export class RemoteUploadStore {
     };
   }
 
-  /** The backstop: never-claimed uploads after 1 hour, missed-terminal claims under P2-D28's conditions. */
+  /** The backstop: never-claimed uploads after 1 hour, writes stuck past `writingMs`, missed-terminal claims under P2-D28's conditions. */
   sweep(): void {
     const now = this.clock.now();
     for (const upload of [...this.uploads.values()]) {
@@ -553,6 +636,18 @@ export class RemoteUploadStore {
       )
         this.releaseUpload(upload);
       else if (
+        upload.state === 'writing' &&
+        now - upload.createdAt >= this.limits.writingMs
+      ) {
+        // A writer that never reached publish or abort. Whether it created the
+        // file is unknown here; the reserved UUID name is the store's own.
+        this.log.event('upload-writing-backstop', {
+          deviceRef: upload.deviceRef,
+          ageMs: now - upload.createdAt,
+        });
+        this.uploads.delete(upload.uploadId);
+        void this.remove(upload.path, false);
+      } else if (
         upload.state === 'revoked' &&
         now - upload.createdAt >= this.limits.unusedMs
       ) {

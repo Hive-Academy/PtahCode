@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import {
   SessionId,
   type QueuedFollowUpState,
@@ -10,6 +21,7 @@ import type { Clock } from '../ports';
 import {
   RemoteUploadStore,
   UPLOAD_LIMITS,
+  UploadPathRefused,
   type ClaimAdmission,
   type UploadFiles,
   type UploadLimits,
@@ -279,10 +291,22 @@ describe('reservation (P2-D23)', () => {
   it('abort releases the reservation and removes the partial file once', () => {
     const reserved = store.reserve(device, { kind: 'file', contentLength: 50 });
     if (!reserved.ok) throw Error('refused');
-    store.abort(reserved.uploadId);
-    store.abort(reserved.uploadId);
+    store.abort(reserved.uploadId, { fileCreated: true });
+    store.abort(reserved.uploadId, { fileCreated: true });
     expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
     expect(removals(reserved.path)).toBe(1);
+    expect(store.publish(reserved.uploadId, { size: 50 })).toEqual({
+      ok: false,
+      reason: 'gone',
+    });
+  });
+
+  it('abort of a file this request never created frees the slot and leaves the path alone', () => {
+    const reserved = store.reserve(device, { kind: 'file', contentLength: 50 });
+    if (!reserved.ok) throw Error('refused');
+    store.abort(reserved.uploadId, { fileCreated: false });
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+    expect(removals(reserved.path)).toBe(0);
     expect(store.publish(reserved.uploadId, { size: 50 })).toEqual({
       ok: false,
       reason: 'gone',
@@ -315,7 +339,7 @@ describe('revoke generation', () => {
       store.claimMessage(device, { files: [reserved.uploadId], images: [] }),
     ).toEqual({ ok: false, reason: 'missing' });
     expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
-    store.abort(reserved.uploadId);
+    store.abort(reserved.uploadId, { fileCreated: true });
     expect(removals(reserved.path)).toBe(1);
     expect(files.removeTree).toHaveBeenCalledTimes(1);
   });
@@ -721,6 +745,31 @@ describe('backstop sweep and lifecycle (11)', () => {
     expect(removals(unused.path)).toBe(1);
   });
 
+  it('reclaims a reservation still writing after writingMs, once, and logs it', () => {
+    const stuck = store.reserve(device, { kind: 'file', contentLength: 100 });
+    if (!stuck.ok) throw Error('refused');
+    jest.advanceTimersByTime(
+      UPLOAD_LIMITS.writingMs - UPLOAD_LIMITS.sweepIntervalMs,
+    );
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 100 });
+    expect(removals(stuck.path)).toBe(0);
+    jest.advanceTimersByTime(UPLOAD_LIMITS.sweepIntervalMs);
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+    expect(removals(stuck.path)).toBe(1);
+    expect(log.event).toHaveBeenCalledWith('upload-writing-backstop', {
+      deviceRef: device,
+      ageMs: UPLOAD_LIMITS.writingMs,
+    });
+    // The late writer learns its upload is gone; its abort is a no-op.
+    expect(store.extend(stuck.uploadId, 1)).toEqual({
+      ok: false,
+      reason: 'gone',
+    });
+    store.abort(stuck.uploadId, { fileCreated: true });
+    jest.advanceTimersByTime(HOUR);
+    expect(removals(stuck.path)).toBe(1);
+  });
+
   it('keeps a queued claim older than 1 hour', () => {
     const b = admittedB();
     store.observeDispatch(b.claimId, { kind: 'replied', queueState: 'queued' });
@@ -817,5 +866,107 @@ describe('backstop sweep and lifecycle (11)', () => {
     expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
       kind: 'file',
     });
+  });
+});
+
+describe('upload root confinement (symlinks)', () => {
+  let tmp: string;
+  let outside: string;
+  let real: RemoteUploadStore;
+  let ref: string;
+  const exists = (path: string) =>
+    stat(path).then(
+      () => true,
+      () => false,
+    );
+  /** A file outside the uploads root that no effect may touch. */
+  async function keep(dir: string, name = 'keep.txt') {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, name), 'outside');
+    return join(dir, name);
+  }
+
+  beforeEach(async () => {
+    jest.useRealTimers();
+    tmp = await mkdtemp(join(tmpdir(), 'ptah-upload-root-'));
+    outside = await mkdtemp(join(tmpdir(), 'ptah-upload-outside-'));
+    real = new RemoteUploadStore(join(tmp, 'user'), clock, log);
+    ref = real.deviceRef('device-a');
+  });
+  afterEach(async () => {
+    real.stop();
+    await rm(tmp, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  });
+
+  it('deletes a real device directory', async () => {
+    await real.start();
+    const file = await keep(real.deviceDir(ref), 'upload.txt');
+    await real.revokeDevice(ref);
+    expect(await exists(file)).toBe(false);
+    expect(log.event).not.toHaveBeenCalled();
+  });
+
+  it('refuses to resolve, write through or recurse-delete a symlinked device directory', async () => {
+    await real.start();
+    const kept = await keep(outside);
+    await mkdir(real.root, { recursive: true });
+    await symlink(outside, real.deviceDir(ref), 'dir');
+    await expect(
+      real.guard.resolve(join(real.deviceDir(ref), 'new.txt')),
+    ).rejects.toBeInstanceOf(UploadPathRefused);
+
+    const reserved = real.reserve(ref, { kind: 'file', contentLength: 1 });
+    if (!reserved.ok) throw Error('refused');
+    const twin = await keep(outside, basename(reserved.path));
+    real.abort(reserved.uploadId, { fileCreated: true });
+    await real.revokeDevice(ref);
+    await real.revokeAll();
+    await real.start();
+
+    expect(await readFile(kept, 'utf8')).toBe('outside');
+    expect(await readFile(twin, 'utf8')).toBe('outside');
+    expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
+      kind: 'file',
+    });
+    expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
+      kind: 'directory',
+    });
+  });
+
+  it('refuses every effect once an ancestor of the root was swapped for a symlink', async () => {
+    await real.start();
+    const parent = dirname(real.root);
+    const kept = await keep(join(outside, basename(real.root), ref));
+    await rename(parent, join(tmp, 'moved'));
+    await symlink(outside, parent, 'dir');
+
+    await expect(
+      real.guard.resolve(real.deviceDir(ref)),
+    ).rejects.toBeInstanceOf(UploadPathRefused);
+    await real.revokeDevice(ref);
+    await real.start();
+
+    expect(await readFile(kept, 'utf8')).toBe('outside');
+    expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
+      kind: 'directory',
+    });
+  });
+
+  it('refuses to wipe a root that is itself a symlink at start', async () => {
+    const kept = await keep(outside);
+    await mkdir(dirname(real.root), { recursive: true });
+    await symlink(outside, real.root, 'dir');
+    await real.start();
+    expect(await readFile(kept, 'utf8')).toBe('outside');
+    expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
+      kind: 'directory',
+    });
+  });
+
+  it('refuses a path outside the root', async () => {
+    await expect(
+      real.guard.resolve(join(real.root, '..', 'devices.json')),
+    ).rejects.toBeInstanceOf(UploadPathRefused);
   });
 });
