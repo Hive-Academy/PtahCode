@@ -1,6 +1,6 @@
 # Batches - TASK_2026_2466_f5f4
 
-Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 15/25
+Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 16/25
 
 `W` = `/home/dev/projects/PtahCode/.claude-worktrees/feat-remote-access-p2-capabilities-939c5ef6d097`.
 Every path below is `W/...`; the orchestrator expands `W` to the absolute path in each prompt.
@@ -747,7 +747,7 @@ jest --runTestsByPath` on all 3 specs (24/24) and `npm run verify -- --related -
 `typecheck-templates -p ptah-extension-webview` and the Electron visual check of the popover
 (both themes) are coordinator steps, run once after Batch 16 also lands (same renderer surface).
 
-## Batch 16: chat and command-center consumers — PENDING
+## Batch 16: chat and command-center consumers — COMPLETE
 
 - Shape: logic | Projects: `@ptah-extension/chat`, `@ptah-extension/command-center`
 - Write set: MODIFY `W/libs/frontend/chat/src/lib/services/chat-attention-source.service.ts`,
@@ -762,8 +762,30 @@ jest --runTestsByPath` on all 3 specs (24/24) and `npm run verify -- --related -
 - Acceptance: "Always allow" is omitted for remote. Remote links open with
   `window.open(url,'_blank','noopener,noreferrer')`. The report lists the A7 and A8 results.
 
-### Task 16.1: Assumptions A7 (`file:save-dialog` callers) and A8 (voice recorder). Report the results only — PENDING
-### Task 16.2: Attention source, display window, command rail, with specs — PENDING
+### Task 16.1: Assumptions A7 (`file:save-dialog` callers) and A8 (voice recorder). Report the results only — DONE
+
+- **A7**: no `file:save-dialog` caller exists in `libs/frontend` yet (`grep -rn "'file:save-dialog'"
+  libs/frontend` finds only the `BROWSER_FALLBACK_METHODS` literal in `vscode.service.ts` and its
+  own spec, neither a real caller) — the browser-download save/export fallback has no current
+  call site to change; nothing to do in this batch.
+- **A8**: voice recording already uses the browser's own `getUserMedia` directly in the renderer
+  (`command-voice-loop.ts`, `pcm-capture.ts`, `voice-input.service.ts`, plus their specs), not a
+  host capture RPC — no change needed for remote voice capture.
+
+### Task 16.2: Attention source, display window, command rail, with specs — IMPLEMENTED
+
+Implemented on a codex lane, commit `bb0aa122e3` on `feat/remote-access-p2-phase-b`.
+`chat-attention-source.service.ts` adds `&& !this.vscode.isRemoteClient` to the existing
+always-allow condition (reusing its already-injected `VSCodeService`). `display-window.component.ts`
+and `command-rail-display.component.ts`'s `openExternal` each call `window.open(url, '_blank',
+'noopener,noreferrer')` instead of the `artifacts:openLink` RPC when
+`isRemoteClient && !isAvailableRemotely('artifacts:openLink')`, otherwise unchanged; the command
+rail reused its existing `VSCodeService` injection rather than adding a second one. Independently
+re-verified: read the full diff (all 3 files), confirmed against both acceptance criteria, then
+re-ran `npx jest --runTestsByPath` across all 3 specs (70/70: 51 in `@ptah-extension/chat`, 19 in
+`@ptah-extension/command-center`) and `npm run verify -- --related -p
+@ptah-extension/chat,@ptah-extension/command-center` then `-t lint,typecheck` on the same
+projects — both exit 0.
 
 ## Batch 17: Upload store, quota, claim and retention state machine (component 11) — PENDING
 
