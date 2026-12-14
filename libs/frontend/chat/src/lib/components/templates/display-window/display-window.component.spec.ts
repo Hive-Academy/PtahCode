@@ -7,7 +7,7 @@ import {
   type DisplaySurface,
 } from '@ptah-extension/chat-ui/display-panel';
 import type { SurfaceViewState } from '@ptah-extension/declarative-dashboard';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import type { ArtifactRecord } from '@ptah-extension/shared';
 import type { DisplayFileItem } from '@ptah-extension/chat-ui';
 import {
@@ -85,7 +85,10 @@ describe('DisplayWindowComponent', () => {
     );
     TestBed.configureTestingModule({
       imports: [DisplayWindowComponent],
-      providers: [{ provide: ClaudeRpcService, useValue: { call } }],
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call } },
+        { provide: VSCodeService, useValue: { isRemoteClient: false } },
+      ],
     });
     TestBed.overrideComponent(DisplayWindowComponent, {
       remove: { imports: [DisplayPanelComponent] },
@@ -241,6 +244,32 @@ describe('DisplayWindowComponent', () => {
       },
     ]);
   });
+
+  it.each([false, true])(
+    'routes remote links with artifacts:openLink available=%s',
+    async (available) => {
+      const isAvailableRemotely = jest.fn(() => available);
+      TestBed.overrideProvider(VSCodeService, {
+        useValue: { isRemoteClient: true, isAvailableRemotely },
+      });
+      const fixture = await render();
+      const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+      const url = 'https://example.com';
+      try {
+        panel(fixture).openExternal.emit(url);
+        expect(isAvailableRemotely).toHaveBeenCalledWith('artifacts:openLink');
+        if (available) {
+          expect(call).toHaveBeenCalledWith('artifacts:openLink', { url });
+          expect(open).not.toHaveBeenCalled();
+        } else {
+          expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+          expect(call).not.toHaveBeenCalledWith('artifacts:openLink', expect.anything());
+        }
+      } finally {
+        open.mockRestore();
+      }
+    },
+  );
 
   it('opens links through artifacts:openLink and reports a refusal', async () => {
     replies['artifacts:openLink'] = { success: true, data: { opened: false } };
