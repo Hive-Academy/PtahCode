@@ -48,3 +48,31 @@ both themes.
 2. Was there exactly one completed pairing request, and did a device-paired notification accompany
    the panel transition?
 3. Did the selected code scope and the browser's actual authority class agree?
+
+## Decision 14 — neutral home segments in the committed task files
+
+CI run 49285470815 failed the `checks` job at its first step,
+`check-home-paths (privacy guard + self-test)`, with 4 hits. Every later step of that job
+(di-lint, degradation-audit, role-census, validate-skill, ui-class-audit, `scripts/` tests,
+`nx affected -t build`, lint, validate-deps, the eager-closure gate) was **skipped**, so the
+run proves nothing about them. The `main` job only aggregates: its log reads
+`checks=failure docs-build=success typecheck=success test-shard=success`.
+
+The guard allows a home path only with a neutral segment (`ALLOWED_SEGMENTS`, which is why the
+`/home/amun/...` stubs already on `main` pass). The 4 hits all carry a real account name, which
+the task brief forbids.
+
+- `batch-4-pair-page-message.md:103,117` — the two `MODIFIED` entries became repository-relative
+  paths. A document should name a file that way in any checkout.
+- The two `subagent-handoff-backend-developer-*.md` stubs — the account segment became `<user>`.
+  The stubs say "Never edit this file", but the guard's own message ("Replace the user segment
+  with `dev` or `<user>`") is the project rule that governs a committed file, and the repository
+  convention is to commit these stubs. Both records are already `status: dismissed` and both live
+  under the git-ignored `.ptah/subagent-handoffs/`, so no clone could follow the pointer anyway.
+  Deleting the stubs would have broken the convention for no gain.
+
+Verified locally: `node --test scripts/check-home-paths.test.mjs` 14/14 pass, and
+`node scripts/check-home-paths.mjs --all` exits 0 with no hits. Because the ratchet that governs
+the swallowed `catch` added to `reply()` never ran in CI, `degradation-audit:self-test` and
+`degradation-audit:lint` were also run locally; both exit 0. Lint, build and validate-deps stay
+unverified until the next CI run reaches them.

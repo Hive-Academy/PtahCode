@@ -100,7 +100,7 @@ releases the form into the unreachable (F10) state rather than hanging.
 
 ## Change per file
 
-- MODIFIED `/home/abdo/projects/PtahCode/.claude-worktrees/fix-pairing-400-after-code-match-e0f192608ad9/apps/ptah-electron/src/assets/remote-access/pair.js`
+- MODIFIED `apps/ptah-electron/src/assets/remote-access/pair.js`
   - `COPY`: added `wrongAddress` and `wrongAddressHint` after `rejected`.
   - `onReply`: a new first branch for `reason === 'wrong-address'` that shows the focused
     warn banner; the existing `status === 400 || status === 401` branch is byte-identical
@@ -114,7 +114,7 @@ releases the form into the unreachable (F10) state rather than hanging.
   - No change to `pair.html`, `pair.css` or any constant, so
     `remote-access/browser/asset-parity.spec.ts` keeps passing (it reads `STORAGE_KEYS` and
     `UNAUTHORIZED_REASONS`, both untouched and both ahead of `COPY`).
-- MODIFIED `/home/abdo/projects/PtahCode/.claude-worktrees/fix-pairing-400-after-code-match-e0f192608ad9/apps/ptah-electron/src/remote-access/browser/pair.spec.ts`
+- MODIFIED `apps/ptah-electron/src/remote-access/browser/pair.spec.ts`
   - Added the `notJson(status)` helper beside `makeResponse`, for a body that is present but
     unparsable. `makeResponse(400)` already covers the absent body, because its `json()`
     rejects.
