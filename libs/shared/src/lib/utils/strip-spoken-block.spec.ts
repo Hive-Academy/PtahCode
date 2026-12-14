@@ -38,4 +38,21 @@ describe('stripSpokenBlock', () => {
       '~~~\n<!-- spoken: fenced -->\n~~~\nBody',
     );
   });
+
+  it('strips a merged match that only starts inside a fence but reaches past its close, never leaking the tail (PtahCode review: unfinished fenced comment reaches external chat)', () => {
+    const input = [
+      '<!-- spoken: real narration -->',
+      'Written explanation.',
+      '~~~',
+      '<!-- spoken: decoy',
+      '~~~',
+      'Keep this paragraph visible.',
+      '<!-- spoken: metadata that must not leak -->',
+    ].join('\n');
+    // The match is unterminated, so it merges through to the final `-->` and
+    // the whole span is removed as one unit (matching the pre-fence-aware
+    // behavior for this malformed-input case) rather than leaking its tail.
+    expect(stripSpokenBlock(input)).toBe('Written explanation.\n~~~\n');
+    expect(stripSpokenBlock(input)).not.toContain('metadata that must not leak');
+  });
 });

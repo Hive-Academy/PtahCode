@@ -59,4 +59,15 @@ describe('isInsideFence', () => {
     expect(isInsideFence(text, text.indexOf('decoy'))).toBe(true);
     expect(isInsideFence(text, text.indexOf('real'))).toBe(false);
   });
+
+  it('recognizes a fence quoted inside a blockquote', () => {
+    const text = '> ~~~\n> <!-- spoken: decoy -->\n> ~~~\n<!-- spoken: real -->';
+    expect(isInsideFence(text, text.indexOf('decoy'))).toBe(true);
+    expect(isInsideFence(text, text.indexOf('real'))).toBe(false);
+  });
+
+  it('does not close a blockquoted fence with a line outside the blockquote', () => {
+    const text = '> ~~~\n> <!-- spoken -->\n~~~';
+    expect(isInsideFence(text, text.indexOf('<!-- spoken'))).toBe(true);
+  });
 });

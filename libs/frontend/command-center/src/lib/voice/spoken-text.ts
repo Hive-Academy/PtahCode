@@ -8,14 +8,19 @@ const SPOKEN_COMMENT = /<!--\s*spoken\b\s*:?\s*([\s\S]*?)-->/gi;
  * First `<!-- spoken -->` directive outside any fenced code block, or — only
  * when every directive in the text is fenced — the first fenced one. A decoy
  * directive inside a fence never wins over a real one outside it, but a
- * directive that is the only occurrence is still found even if fenced.
+ * directive that is the only occurrence is still found even if fenced. A
+ * directive that only starts inside a fence but reaches past its close (an
+ * unterminated comment merging into real content) is never treated as
+ * fenced, so it is picked immediately rather than held back as a fallback.
  */
 function firstSpokenComment(text: string): string | null {
   let fallback: string | null = null;
   for (const match of text.matchAll(SPOKEN_COMMENT)) {
     if (match.index === undefined) continue;
     const captured = match[1].trim();
-    if (!isInsideFence(text, match.index)) return captured;
+    if (!isInsideFence(text, match.index, match.index + match[0].length)) {
+      return captured;
+    }
     fallback ??= captured;
   }
   return fallback;

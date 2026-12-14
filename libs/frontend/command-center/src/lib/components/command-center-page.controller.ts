@@ -153,9 +153,15 @@ export class CommandCenterPageController {
   public stopWork(): Promise<boolean> {
     return this.service.stopWork();
   }
-  /** Ends the voice session on its own; chat history and running agents are untouched. */
-  public endVoice(): Promise<void> {
-    return this.service.endVoice();
+  /**
+   * Ends the voice session on its own; chat history and running agents are
+   * untouched. Exit clears the composer draft along with capture state, so an
+   * unsent typed draft is restored once voice has fully stopped.
+   */
+  public async endVoice(): Promise<void> {
+    const text = this.store.draft().text;
+    await this.service.endVoice();
+    if (text) this.voice.editDraft(text);
   }
   public submitDraft(
     text: string,

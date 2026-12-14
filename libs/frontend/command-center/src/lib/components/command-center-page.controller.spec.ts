@@ -767,6 +767,19 @@ describe('CommandCenterPageController', () => {
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
+  it('restores an unsent typed draft after ending voice (PtahCode review: End voice erases the unsent typed draft)', async () => {
+    page.voice.editDraft('unsent draft');
+    expect(page.store.draft().text).toBe('unsent draft');
+    await page.endVoice();
+    expect(page.store.draft().text).toBe('unsent draft');
+  });
+
+  it('does not touch the draft when ending voice with nothing typed', async () => {
+    const editDraft = jest.spyOn(page.voice, 'editDraft');
+    await page.endVoice();
+    expect(editDraft).not.toHaveBeenCalled();
+  });
+
   it.each(['stopWork', 'endVoice'] as const)(
     'clears armed turns on %s',
     async (action) => {
