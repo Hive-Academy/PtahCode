@@ -835,6 +835,20 @@ Re-verified after all four fixes: `npm run verify -- --related -p
 (18 tasks succeeded), `-t lint,typecheck` on the same 7 projects (14 tasks succeeded),
 `degradation-audit` (0 unsuppressed sites), `check-home-paths.mjs --all` (0 hits).
 
+**Parent-directed strengthening** (see `decisions.md` P2-D59 through P2-D62): the parent
+reviewed P2-D55/D57 and asked for 2 of the 4 fixes to go further. `REMOTE_METHOD_POLICIES`'s
+browser-fallback rows are now compiler-derived from a `Record<BrowserFallbackMethodName,
+RemoteMethodPolicy>` keyed by the shared type (P2-D59), `isAvailableRemotely` fails closed for
+every method (not just the curated five) when the snapshot is degraded (P2-D60), the http(s)
+URL check is a named, reused `isSafeExternalUrl` helper in `@ptah-extension/shared` that the
+host's own `ArtifactOpenLinkMessageSchema` now also uses (P2-D61), and `VSCodeService.alwaysAllowAvailable`
+is the single definition of the "Always allow" rule, consumed by all 3 of its call sites
+(P2-D62). Fixing P2-D60 surfaced 2 frontend spec mocks missing the new getter; both updated.
+Re-verified again: `--related` on the same 7 projects (18 tasks succeeded), `-t lint,typecheck`
+on the same 7 (14 tasks succeeded), `degradation-audit` (0 unsuppressed sites, after adding one
+`optional-capability` suppression comment to the new helper's fail-closed catch),
+`check-home-paths.mjs --all` (0 hits).
+
 ## Batch 17: Upload store, quota, claim and retention state machine (component 11) — PENDING
 
 - Shape: logic | Projects: `@ptah-extension/remote-access`
