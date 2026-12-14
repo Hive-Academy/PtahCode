@@ -1,45 +1,31 @@
-import { isInsideFence } from './markdown-fence';
-
-const spokenBlock = /<!--\s*spoken\b[\s\S]*?(?:-->|$)/gi;
-
-/** True when a match's whole span, not just its start, stays inside one fence. */
-function isFenced(text: string, match: RegExpMatchArray): boolean {
-  return (
-    match.index !== undefined &&
-    isInsideFence(text, match.index, match.index + match[0].length)
-  );
-}
+import { scanSpokenDirectives } from './spoken-directive-scanner';
 
 /**
  * Hide voice metadata, including the unfinished tail of a streamed reply.
  *
  * A match outside any fenced code block is always stripped. A match inside a
  * fence is stripped only when every match in the text is fenced — a decoy
- * inside a fence stays in place when a genuine marker exists outside one. A
- * match that only starts inside a fence but reaches past its close (an
- * unterminated comment that merges into real content) is never treated as
- * fenced, so it is always stripped rather than leaked into display.
+ * inside a fence stays in place when a genuine marker exists outside one.
  */
 export function stripSpokenBlock(text: string): string {
   if (!text.includes('<!--')) return text;
-  const matches = [...text.matchAll(spokenBlock)];
+  const matches = scanSpokenDirectives(text, { allowUnboundedTail: true });
   if (matches.length === 0) return text;
 
-  const hasUnfenced = matches.some((match) => !isFenced(text, match));
+  const hasUnfenced = matches.some((match) => !match.fenced);
 
   const parts: string[] = [];
   let cursor = 0;
   let current = '';
   for (const match of matches) {
-    if (match.index === undefined) continue;
-    current += text.slice(cursor, match.index);
-    cursor = match.index + match[0].length;
-    const strip = hasUnfenced ? !isFenced(text, match) : true;
+    current += text.slice(cursor, match.start);
+    cursor = match.end;
+    const strip = hasUnfenced ? !match.fenced : true;
     if (strip) {
       parts.push(current);
       current = '';
     } else {
-      current += match[0];
+      current += text.slice(match.start, match.end);
     }
   }
   current += text.slice(cursor);

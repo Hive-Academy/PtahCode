@@ -39,7 +39,7 @@ describe('stripSpokenBlock', () => {
     );
   });
 
-  it('strips a merged match that only starts inside a fence but reaches past its close, never leaking the tail (PtahCode review: unfinished fenced comment reaches external chat)', () => {
+  it('never lets an unterminated fenced comment consume a later unfenced directive (PtahCode review: unfinished fenced comment reaches external chat)', () => {
     const input = [
       '<!-- spoken: real narration -->',
       'Written explanation.',
@@ -49,10 +49,29 @@ describe('stripSpokenBlock', () => {
       'Keep this paragraph visible.',
       '<!-- spoken: metadata that must not leak -->',
     ].join('\n');
-    // The match is unterminated, so it merges through to the final `-->` and
-    // the whole span is removed as one unit (matching the pre-fence-aware
-    // behavior for this malformed-input case) rather than leaking its tail.
-    expect(stripSpokenBlock(input)).toBe('Written explanation.\n~~~\n');
+    // Each directive is matched within its own Markdown region: the fenced
+    // opener has no closer before the fence ends, so it stays inside the
+    // fence (kept, as literal code) instead of reaching across to steal the
+    // later directive's closing "-->". Both real directives are stripped
+    // from display and the paragraph between them survives untouched.
+    expect(stripSpokenBlock(input)).toBe(
+      'Written explanation.\n~~~\n<!-- spoken: decoy\n~~~\nKeep this paragraph visible.\n',
+    );
     expect(stripSpokenBlock(input)).not.toContain('metadata that must not leak');
+  });
+
+  it('never lets a literal comment opener inside a fence consume a real directive outside it (PtahCode review: literal comment opener consumes the real directive)', () => {
+    const input = [
+      'Written explanation.',
+      '~~~',
+      '<!-- spoken: literal example text in the docs',
+      '~~~',
+      '<!-- spoken: actual directive -->',
+    ].join('\n');
+    const result = stripSpokenBlock(input);
+    expect(result).toBe(
+      'Written explanation.\n~~~\n<!-- spoken: literal example text in the docs\n~~~\n',
+    );
+    expect(result).not.toContain('actual directive');
   });
 });

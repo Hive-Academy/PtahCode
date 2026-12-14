@@ -70,4 +70,11 @@ describe('isInsideFence', () => {
     const text = '> ~~~\n> <!-- spoken -->\n~~~';
     expect(isInsideFence(text, text.indexOf('<!-- spoken'))).toBe(true);
   });
+
+  it('does not count a leading tab as indentation within the 0-3 column fence budget (CodeRabbit review)', () => {
+    const text =
+      '\t~~~\n\n<!-- spoken: Actual. -->\n~~~\n<!-- spoken: Decoy. -->\n~~~';
+    expect(isInsideFence(text, text.indexOf('Actual'))).toBe(false);
+    expect(isInsideFence(text, text.indexOf('Decoy'))).toBe(true);
+  });
 });

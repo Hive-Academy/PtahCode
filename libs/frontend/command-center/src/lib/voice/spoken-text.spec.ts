@@ -169,6 +169,32 @@ describe('toSpokenText', () => {
     expect(toSpokenText(input)).toBe('Checked. Ready!');
   });
 
+  it('never lets a literal comment opener inside a fence consume a real directive outside it (PtahCode review: literal comment opener consumes the real directive)', () => {
+    const input = [
+      'Written explanation.',
+      '~~~',
+      '<!-- spoken: literal example text in the docs',
+      '~~~',
+      '<!-- spoken: actual directive -->',
+    ].join('\n');
+    expect(toSpokenText(input)).toBe('actual directive');
+  });
+
+  it('never lets a later quoted-code credential override an earlier benign fenced fallback (PtahCode review: quoted code can override the spoken reply and reach cloud TTS)', () => {
+    const input = [
+      '> ```',
+      '> <!-- spoken: benign narration -->',
+      '> ```',
+      'Written explanation.',
+      '> ```',
+      '> <!-- spoken: password is hunter2! -->',
+      '> ```',
+    ].join('\n');
+    const spoken = toSpokenText(input);
+    expect(spoken).toBe('benign narration');
+    expect(spoken).not.toContain('hunter2');
+  });
+
   it('drops standalone links, declarations and dangling multiline comments', () => {
     expect(
       toSpokenText(

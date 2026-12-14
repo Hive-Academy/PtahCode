@@ -1038,6 +1038,8 @@ export class CommandVoiceLoop {
     this.cancelled = null;
     this.pttPressedAt = null;
     this.publishDraft();
+    this.store.setSendError(null);
+    if (this.store.toast()?.action === 'undo') this.store.setToast(null);
     this.playback.clear();
     if (this.outputMuted) this.toggleOutputMute();
     this.narrator.clear();

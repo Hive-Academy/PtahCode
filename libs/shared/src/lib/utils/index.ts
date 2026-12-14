@@ -1,5 +1,9 @@
 export { stripSpokenBlock } from './strip-spoken-block';
 export { isInsideFence } from './markdown-fence';
+export {
+  scanSpokenDirectives,
+  type SpokenDirectiveMatch,
+} from './spoken-directive-scanner';
 export { Result } from './result';
 export { mergeHarnessConfigUpdates } from './merge-harness-config-updates';
 export * from './retry.utils';

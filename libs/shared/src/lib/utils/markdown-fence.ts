@@ -1,8 +1,11 @@
 // A run of blockquote markers (each ">" with up to 3 leading spaces and an
 // optional single space after it) is a container prefix, not indentation —
 // only a literal ">" counts, so ordinary indented code never matches this.
-const CONTAINER_PREFIX = /^(?:[ \t]{0,3}>[ \t]?)*/;
-const FENCE_LINE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
+// The leading indentation budget counts only spaces: a tab advances to the
+// next 4-column stop (CommonMark), so a single leading tab already exceeds
+// it and never opens a fence, even though the raw character count is 1.
+const CONTAINER_PREFIX = /^(?:[ ]{0,3}>[ \t]?)*/;
+const FENCE_LINE = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
 
 /**
  * Start/end offsets (end-exclusive) of every fenced code block (``` or ~~~) in
@@ -16,7 +19,7 @@ const FENCE_LINE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
  * tilde fence's info string has no such restriction. An opened block that is
  * never closed runs to the end of the text.
  */
-function fenceSpans(text: string): Array<readonly [number, number]> {
+export function fenceSpans(text: string): Array<readonly [number, number]> {
   const spans: Array<[number, number]> = [];
   let open: { char: string; length: number; start: number; prefix: string } | null = null;
   let offset = 0;
