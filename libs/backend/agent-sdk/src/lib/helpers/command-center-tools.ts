@@ -19,6 +19,8 @@ export const COMMAND_CENTER_DISALLOWED_TOOLS = [
   ].map((name) => `mcp__ptah__${name}`),
 ] as const;
 
+const disallowedTools = new Set<string>(COMMAND_CENTER_DISALLOWED_TOOLS);
+
 const lookups = new Set([
   'Read', 'Grep', 'Glob', 'mcp__ptah__ptah_grep', 'mcp__ptah__ptah_read_symbol',
   'mcp__ptah__ptah_inspect', 'mcp__ptah__ptah_code_search_symbols',
@@ -44,11 +46,15 @@ export function createCommandCenterHooks() {
   const gate: HookCallback = async (input) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
     const tool = input.tool_name;
+    if (typeof tool !== 'string') return {};
     let reason: string;
     if (requiresBackground(tool, input.tool_input)) {
       reason = 'Run subagents with run_in_background: true.';
     } else if (!input.agent_id && tool.startsWith('mcp__ptah__ptah_browser_')) {
       reason = 'Browser work must be delegated.';
+    } else if (disallowedTools.has(tool)) {
+      // S-3: Enforce the list even if SDK subagents don't inherit disallowedTools.
+      reason = 'That tool is not available in this role.';
     } else if (!input.agent_id && (lookups.has(tool) || tool.startsWith('mcp__ptah__ptah_lsp_'))) {
       if (++reads <= 5) return {};
       reason = 'Read budget used (5 per turn). Put your question in the brief.';

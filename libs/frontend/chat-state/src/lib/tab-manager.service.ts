@@ -1286,6 +1286,7 @@ export class TabManagerService {
         payload.fromTabId,
         payload.fromSessionId,
       ),
+      sourceTab,
     );
 
     if (source.workspacePath === null) {
@@ -1438,8 +1439,25 @@ export class TabManagerService {
     tabId: TabId,
     payload: SessionHandoffOpenedPayload,
     handoffFrom: readonly TabHandoffLink[],
+    sourceTab: TabState | null,
   ): TabState {
+    // A handoff from a Command Center tab stays a Command Center tab. The
+    // backend carries the session role to the successor, so the header must
+    // show the same Hands-on switch. Without the origin the renderer treats
+    // the tab as an ordinary chat, omits `sessionRole` on the next turn, and
+    // the backend reads that as a switch to Hands-on: the restriction is lifted
+    // with no user action (TASK_2026_2470, review finding on S-1).
+    const origin = sourceTab?.commandCenterOrigin;
+    const commandCenter: Partial<TabState> = validCommandCenterOrigin(origin)
+      ? {
+          commandCenterOrigin: origin,
+          ...(sourceTab?.commandCenterHandsOn
+            ? { commandCenterHandsOn: true }
+            : {}),
+        }
+      : {};
     return {
+      ...commandCenter,
       id: tabId,
       // Bound when the backend resolves the new session's SDK id.
       claudeSessionId: null,

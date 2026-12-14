@@ -126,6 +126,7 @@ interface Harness {
   captureException: jest.Mock;
   logger: ReturnType<typeof createMockLogger>;
   metadataGet: jest.Mock;
+  registerEnd: jest.Mock;
 }
 function makeHarness(
   opts: {
@@ -185,6 +186,8 @@ function makeHarness(
     ),
   };
   const metadataGet = jest.fn().mockResolvedValue(opts.metadata ?? null);
+  /** Holds the session-end subscriber, so a test can end a source session. */
+  const registerEnd = jest.fn().mockReturnValue(() => undefined);
   const service = new ChatSessionService(
     logger as unknown as Logger,
     { broadcastMessage: jest.fn().mockResolvedValue(undefined) } as never,
@@ -231,7 +234,7 @@ function makeHarness(
     { resolveSessionFields } as never,
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
-    { register: jest.fn().mockReturnValue(() => undefined) } as never,
+    { register: registerEnd } as never,
     undefined,
     undefined,
     undefined,
@@ -262,9 +265,12 @@ function makeHarness(
     captureException,
     logger,
     metadataGet,
+    registerEnd,
   };
 }
 const HANDOFF_TAB = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
+/** The handing-off session, whose role the successor must inherit. */
+const SOURCE_TAB = '2b3c4d5e-6f70-4b8c-9dae-1f2a3b4c5d6e';
 const HANDOFF_CWD = join(ROOT, 'packages', 'parser');
 const HANDOFF_PROMPT = 'SECRET-CONTINUATION continue the parser work';
 function handoffParams(
@@ -1055,6 +1061,86 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
         handoffParams({ permissionLevel: undefined }),
       );
       expect(startConfig(h)).not.toHaveProperty('permissionLevel');
+    });
+    // TASK_2026_2470 (review finding S-1): the successor continues the
+    // handing-off session's work, so it must also continue under its role.
+    // Without the carry it received Edit, Write and Bash, and the restricted
+    // orchestrator could lift its own restriction with one handoff.
+    describe('session role carry (TASK_2026_2470)', () => {
+      async function startSource(
+        h: Harness,
+        sessionRole?: 'command-center',
+      ): Promise<void> {
+        const result = await h.service.startSession({
+          tabId: SOURCE_TAB,
+          prompt: 'delegate the parser work',
+          workspacePath: ROOT,
+          ...(sessionRole ? { sessionRole } : {}),
+        });
+        expect(result).toMatchObject({ success: true });
+      }
+      /** The successor's launch config: the handoff is always the last launch. */
+      function handoffConfig(h: Harness): Record<string, unknown> {
+        const calls = h.startChatSession.mock.calls;
+        expect(calls.length).toBeGreaterThan(1);
+        return calls[calls.length - 1][0] as Record<string, unknown>;
+      }
+      /**
+       * End the source session, keeping a recovery record only. The subscriber
+       * does its role bookkeeping first and then persists resume state, which
+       * this harness does not stub. The later failure is not what these tests
+       * cover, and each one asserts the role outcome, so a move of the role
+       * bookkeeping past that point still fails the test.
+       */
+      function endSource(h: Harness): void {
+        try {
+          h.registerEnd.mock.calls[0][0]({
+            sessionId: SOURCE_TAB,
+            workspaceRoot: ROOT,
+            pendingContinuation: { tabId: SOURCE_TAB, text: 'rest', yieldedAt: 1 },
+          });
+        } catch {
+          // Resume-state persistence needs a registry this harness has no stub for.
+        }
+      }
+      it('carries the source session role to the successor', async () => {
+        const h = makeHarness();
+        await startSource(h, 'command-center');
+        const result = await h.service.startHandoffSession(
+          handoffParams({ sourceSessionId: SOURCE_TAB as never }),
+        );
+        expect(result).toEqual({ success: true });
+        expect(handoffConfig(h)['sessionRole']).toBe('command-center');
+      });
+      it('starts the successor without a role when the source had none', async () => {
+        const h = makeHarness();
+        await startSource(h);
+        await h.service.startHandoffSession(
+          handoffParams({ sourceSessionId: SOURCE_TAB as never }),
+        );
+        expect(handoffConfig(h)).not.toHaveProperty('sessionRole');
+      });
+      it('drops a stale recovery role when the tab starts an ordinary session', async () => {
+        const h = makeHarness();
+        await startSource(h, 'command-center');
+        endSource(h);
+        await startSource(h);
+        const result = await h.service.startHandoffSession(
+          handoffParams({ sourceSessionId: SOURCE_TAB as never }),
+        );
+        // Without this the two source launches alone satisfy the call count
+        // below, so a refused handoff would pass the assertion vacuously.
+        expect(result).toEqual({ success: true });
+        expect(h.startChatSession).toHaveBeenCalledTimes(3);
+        expect(handoffConfig(h)).not.toHaveProperty('sessionRole');
+      });
+      it('starts the successor without a role when the handoff names no source', async () => {
+        const h = makeHarness();
+        await h.service.startHandoffSession(
+          handoffParams({ sourceSessionId: undefined }),
+        );
+        expect(startConfig(h)).not.toHaveProperty('sessionRole');
+      });
     });
     it('derives mcpServerRunning from the server port', async () => {
       const h = makeHarness({ port: null });

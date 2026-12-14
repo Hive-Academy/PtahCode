@@ -217,7 +217,10 @@ export interface AgentChildSessionStartParams extends MainSessionAccountSelectio
 
 /** Input of {@link ChatSessionService.startHandoffSession} (TASK_2026_655). */
 export interface HandoffSessionStartParams extends MainSessionAccountSelection {
-  /** Original SDK id: a fresh context still inherits its account binding. */
+  /**
+   * Original SDK id: a fresh context still inherits its account binding and
+   * the session role the source ran under.
+   */
   readonly sourceSessionId?: SessionId;
   /** Backend-minted tab id of the new session: the stream key and MCP routing id. */
   readonly tabId: string;
@@ -484,17 +487,47 @@ export class ChatSessionService {
     return (this.sessionRoles ??= new Map());
   }
 
+  /**
+   * What a turn that asked for `requested` reports back about enforcement.
+   * The answer is `false` whenever the live query does not carry the role: an
+   * unsupported runtime, a follow-up that needs no stream, or a restart that
+   * could not run. Reporting nothing instead was a fail-open — the header
+   * showed the role while the query still had every tool, and the renderer had
+   * no evidence to warn with (TASK_2026_2470, review finding S-2). A restart
+   * that is still coming never reaches this point: the caller reports
+   * `sessionRolePending` for it.
+   */
   private roleEvidence(sessionId: SessionId, tabId: string, requested: ChatSessionRole) {
-    const role = this.appliedRole(sessionId, tabId);
-    if (role === requested) return { sessionRoleEnforced: true };
-    if (role === 'unsupported' || this.sessionRuntimeRouter?.acceptsFollowUpWithoutStream(sessionId)) {
-      return { sessionRoleEnforced: false };
-    }
-    return {};
+    return { sessionRoleEnforced: this.appliedRole(sessionId, tabId) === requested };
   }
 
   private appliedRole(sessionId: string, tabId: string) {
     return this.appliedRoles.get(sessionId) ?? this.appliedRoles.get(tabId);
+  }
+
+  /**
+   * The role a session runs under, for a caller that knows only one of its
+   * ids.
+   *
+   * A start keys the role by tab until the SDK resolves the session id, and by
+   * the session id after that. A caller can hold either id, and the migration
+   * can happen between the two, so every id the lifecycle record knows is
+   * tried. `appliedRoles` then loses the entry when the stream exits, so the
+   * recovery record is the last fallback, as the watchdog path does. An
+   * `unsupported` record means the runtime never enforced the role, so there
+   * is nothing to carry.
+   */
+  private carriedRole(sessionId: string | undefined): ChatSessionRole | undefined {
+    if (!sessionId) return undefined;
+    const record = this.handoffLifecycle?.find(sessionId);
+    const ids = [sessionId, record?.realSessionId, record?.tabId].filter(
+      (id): id is string => typeof id === 'string' && id.length > 0,
+    );
+    const applied = ids.map((id) => this.appliedRoles.get(id)).find(Boolean);
+    if (applied === 'unsupported') return undefined;
+    return (
+      applied ?? ids.map((id) => this.recoveryRoles?.get(id)?.role).find(Boolean)
+    );
   }
 
   private canRestartQuery(sessionId: SessionId): boolean {
@@ -1793,6 +1826,14 @@ export class ChatSessionService {
     const { tabId, workspaceRoot, cwd, prompt, sessionName, model } = params;
     const { permissionLevel } = params;
     try {
+      // The successor continues the handing-off session's work, so it must
+      // also continue under its role. Without this the restricted orchestrator
+      // handed off to a successor that had Edit, Write and Bash, and the user
+      // saw no toggle change (TASK_2026_2470, review finding S-1).
+      //
+      // Read before the first await: the source session may resolve its SDK id
+      // during the preflight below, which moves the role to the new key.
+      const sessionRole = this.carriedRole(params.sourceSessionId);
       const refused = this.authorizeAgentSessionPaths(
         tabId,
         workspaceRoot,
@@ -1819,6 +1860,7 @@ export class ChatSessionService {
         cwd,
         mcpServerRunning,
         permissionLevel,
+        sessionRole,
       });
 
       await this.launchSdkSession({
@@ -1836,6 +1878,7 @@ export class ChatSessionService {
         permissionLevel,
         surfaceMode: undefined,
         accountSelection,
+        ...(sessionRole ? { sessionRole } : {}),
       });
 
       return { success: true };
@@ -1905,7 +1948,14 @@ export class ChatSessionService {
    */
   private async launchSdkSession(input: SdkSessionLaunch) {
     const { logLabel, tabId, workspaceId, projectPath, options } = input;
-    if (!input.sessionRole) this.appliedRoles.delete(tabId);
+    if (!input.sessionRole) {
+      this.appliedRoles.delete(tabId);
+      // A reused tab must not inherit the role of the session that left it.
+      // The recovery record is keyed by the tab until the SDK resolves the
+      // session id, so clearing only `appliedRoles` left a stale restriction
+      // that `carriedRole` would read back (TASK_2026_2470).
+      this.recoveryRoles?.delete(tabId);
+    }
     if (input.pluginConfigAncestorRoots !== undefined) {
       await validateSessionPolicyRoot(
         workspaceId,
