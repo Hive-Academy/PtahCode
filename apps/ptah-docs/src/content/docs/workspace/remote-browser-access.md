@@ -84,6 +84,7 @@ A remote browser can use only the features that are safe for the host:
 - **The pairing code is refused.** The code expired or was used. Make a new code on the desktop.
 - **The tab shows "Opened on another tab or device".** Another tab or device took over the connection. Select **Retry** to use PtahCode in this tab again.
 - **The browser shows a certificate warning.** PtahCode needs an HTTPS certificate for the address that you open. Use the tailnet address that the desktop app shows.
+- **Pairing fails after you entered the code, and a new pairing says a device is already paired.** The desktop app made a device record before the browser finished saving it. Select **Sign out all devices** on the desktop, then pair again.
 
 ## Related
 
