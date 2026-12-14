@@ -2352,9 +2352,13 @@ SIDEBAR-OPTIMIZED DAISYUI COMPONENT OVERRIDES
    `-content` is dark text, not light.
    Fix: keep `base-content` as the alert text colour and tint the surface
    with the tone instead of painting it solid. Contrast then tracks the UI's
-   own text/surface ratio — verified >= 4.5:1 on every shipped theme by
-   alert-tone-contrast.spec.ts (Aqua needs the override below) — rather than a tone/content pairing that is
-   not guaranteed to clear 4.5:1. The `data-glass='on'` override further
+   own text/surface ratio — verified >= 4.5:1 for these non-glass rules on
+   every shipped theme by alert-tone-contrast.spec.ts (Aqua needs the
+   override below) — rather than a tone/content pairing that is not
+   guaranteed to clear 4.5:1. The spec does not cover glass themes: with
+   glass on, the more specific glass alert rule sets both text and fill
+   (measured in Electron at > 11:1 on ptah-glass and ptah-glass-light, PR
+   #1800 visual check). The `data-glass='on'` override further
    down already uses this same tint approach and is unaffected: its selector
    is strictly more specific (an extra `[data-glass='on']` attribute). */
 .alert.alert-info,
