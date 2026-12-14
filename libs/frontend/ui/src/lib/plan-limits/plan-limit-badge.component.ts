@@ -1,6 +1,15 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
-import type { LimitBadgeIcon, LimitBadgeVm } from '@ptah-extension/shared';
 import {
+  atLimitBadge,
+  healthyBadge,
+  nearLimitBadge,
+  staleBadge,
+  type LimitBadgeIcon,
+  type LimitBadgeVm,
+  type LimitRowVm,
+} from '@ptah-extension/shared';
+import {
+  CircleCheck,
   Clock,
   Info,
   LucideAngularModule,
@@ -18,6 +27,7 @@ import { PtahTooltipDirective } from '../button/tooltip.directive';
 const ICONS: Readonly<Record<Exclude<LimitBadgeIcon, null>, LucideIconData>> = {
   'octagon-alert': OctagonAlert,
   'triangle-alert': TriangleAlert,
+  'circle-check': CircleCheck,
   clock: Clock,
   'shield-check': ShieldCheck,
   'shield-question': ShieldQuestionMark,
@@ -43,8 +53,14 @@ const ICONS: Readonly<Record<Exclude<LimitBadgeIcon, null>, LucideIconData>> = {
        \`ptah-badge.css\`, which reads them, and changes nothing outside this
        component: no new token, no global edit. */
     :host {
+      max-width: 100%;
       --ptah-text-caption-size: 0.75rem;
       --ptah-text-caption-weight: 600;
+    }
+    [ptahBadge] {
+      height: auto;
+      white-space: normal;
+      overflow-wrap: break-word;
     }
   `,
   template: `
@@ -52,7 +68,7 @@ const ICONS: Readonly<Record<Exclude<LimitBadgeIcon, null>, LucideIconData>> = {
       ptahBadge
       size="xs"
       [tone]="badge().tone"
-      class="inline-flex items-center gap-0.5 whitespace-nowrap focus-visible:outline focus-visible:outline-base-content"
+      class="inline-flex items-center gap-0.5 focus-visible:outline focus-visible:outline-base-content"
       role="group"
       tabindex="0"
       [attr.aria-label]="badge().text + '. ' + badge().title"
@@ -80,4 +96,20 @@ export class PlanLimitBadgeComponent {
     const icon = this.badge().icon;
     return icon === null ? null : ICONS[icon];
   });
+}
+
+/**
+ * Only fresh, measured readings qualify for a healthy status. `stale` is
+ * checked before tone so an aged reading keeps its own cue instead of
+ * reading as plain "Near limit" (code-logic-review.md finding 4). An `err`
+ * tone with no row badge (for example an estimate at 100%) still gets a
+ * word, never a red ring or bar with nothing beside it.
+ */
+export function statusBadgeFor(row: LimitRowVm): LimitBadgeVm | null {
+  if (row.badges.length > 0) return row.badges[0];
+  if (row.stale) return staleBadge(row.updatedTitle);
+  if (row.tone === 'err') return atLimitBadge(row.resetRelative, row.resetAbsolute);
+  if (row.tone === 'warn') return nearLimitBadge(row.measuredPercent ?? row.percent ?? 0);
+  if (row.tone === 'ok' && !row.dimmed && row.percent !== null) return healthyBadge();
+  return null;
 }

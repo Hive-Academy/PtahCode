@@ -9,6 +9,7 @@ import { NEAR_LIMIT_PERCENT } from './evidence-precedence';
 export type LimitBadgeId =
   | 'at-limit'
   | 'near-limit'
+  | 'healthy'
   | 'stale'
   | 'reset-passed'
   | 'usage-unknown'
@@ -25,6 +26,7 @@ export type LimitBadgeId =
 export type LimitBadgeIcon =
   | 'octagon-alert'
   | 'triangle-alert'
+  | 'circle-check'
   | 'clock'
   | 'shield-check'
   | 'shield-question'
@@ -157,5 +159,20 @@ export function staleBadge(updatedTitle: string | null): LimitBadgeVm {
     tone: 'neutral',
     icon: 'clock',
     title: `Last reading ${updatedTitle ?? 'time unknown'}; older than 15 minutes.`,
+  };
+}
+
+/**
+ * A current, non-stale reading below the near-limit threshold (design-spec
+ * §1 "New, flagged"). Status is never color alone, so a healthy ring or row
+ * needs its own icon+word, the same as `nearLimitBadge`/`atLimitBadge`.
+ */
+export function healthyBadge(): LimitBadgeVm {
+  return {
+    id: 'healthy',
+    text: 'OK',
+    tone: 'ok',
+    icon: 'circle-check',
+    title: 'Usage is below the near-limit threshold.',
   };
 }

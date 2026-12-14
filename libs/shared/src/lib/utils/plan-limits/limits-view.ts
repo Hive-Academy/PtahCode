@@ -42,8 +42,12 @@ import {
   type LimitBadgeVm,
 } from './limit-badges';
 export {
+  atLimitBadge,
+  healthyBadge,
   IN_USE_BADGE,
+  nearLimitBadge,
   SELECTED_BADGE,
+  staleBadge,
   sourceBadge,
   USAGE_ONLY_BADGE,
   type LimitBadgeIcon,
@@ -135,6 +139,14 @@ export interface LimitRowVm {
   readonly detail: string;
   readonly ariaLabel: string;
   readonly ariaValueText: string;
+  /**
+   * Optional, additive (design-spec §0.1; user-authorized, decisions.md #8):
+   * the reading is older than {@link FRESHNESS_MS}, independent of
+   * {@link dimmed} (which reflects only `state === 'aged'`). Lets a
+   * presentation layer show an explicit stale cue even on a row that is not
+   * `dimmed`. `undefined` on `emptyRow`/`placeholderRow` (no reading to age).
+   */
+  readonly stale?: boolean;
 }
 
 /**
@@ -582,6 +594,7 @@ function buildRow(
     detail,
     ariaLabel,
     ariaValueText,
+    stale,
   };
 }
 

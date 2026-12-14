@@ -45,7 +45,7 @@ import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
           >@if (p.lowerBound) {<span aria-hidden="true">≥ </span><span class="sr-only">at least </span>}{{ p.value }}</span
         >
         <span
-          class="min-w-0 flex-1 truncate text-xs font-normal tabular-nums text-base-content-muted"
+          class="min-w-0 flex-1 break-words text-xs font-normal tabular-nums text-base-content-muted"
           [attr.title]="p.title"
           data-testid="plan-limit-primary-caption"
           >{{ p.caption }}</span
