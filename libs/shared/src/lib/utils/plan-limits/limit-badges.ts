@@ -128,7 +128,17 @@ export function sourceBadge(source: PlanLimitSource): LimitBadgeVm {
   return SOURCE_BADGES[source];
 }
 
-export function atLimitBadge(relative: string | null, absolute: string | null): LimitBadgeVm {
+/**
+ * `estimated` keeps the short badge word unchanged (an estimate still means
+ * "stop now"), but names the uncertainty in `title` — the badge's accessible
+ * name and tooltip — so a full estimate never reads as a confirmed hit
+ * (PtahCode review: a full estimate reported as a confirmed quota hit).
+ */
+export function atLimitBadge(
+  relative: string | null,
+  absolute: string | null,
+  estimated = false,
+): LimitBadgeVm {
   const when =
     relative === null
       ? 'Reset time unknown.'
@@ -138,7 +148,7 @@ export function atLimitBadge(relative: string | null, absolute: string | null): 
     text: 'At limit',
     tone: 'err',
     icon: 'octagon-alert',
-    title: `Limit reached. ${when}`,
+    title: `Limit reached${estimated ? ' (estimated)' : ''}. ${when}`,
   };
 }
 

@@ -479,7 +479,7 @@ function buildRow(
   // tooltip and in its Details disclosure. Three badges beside a number read
   // as noise, which is what this pass removes.
   const badges: readonly LimitBadgeVm[] = limitReached
-    ? [atLimitBadge(resetRelative, resetAbsolute)]
+    ? [atLimitBadge(resetRelative, resetAbsolute, stripes)]
     : [];
   const stale =
     state === 'aged' ||

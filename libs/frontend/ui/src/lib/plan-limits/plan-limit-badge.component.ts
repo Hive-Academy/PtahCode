@@ -108,7 +108,7 @@ export class PlanLimitBadgeComponent {
 export function statusBadgeFor(row: LimitRowVm): LimitBadgeVm | null {
   if (row.badges.length > 0) return row.badges[0];
   if (row.stale) return staleBadge(row.updatedTitle);
-  if (row.tone === 'err') return atLimitBadge(row.resetRelative, row.resetAbsolute);
+  if (row.tone === 'err') return atLimitBadge(row.resetRelative, row.resetAbsolute, row.stripes);
   if (row.tone === 'warn') return nearLimitBadge(row.measuredPercent ?? row.percent ?? 0);
   if (row.tone === 'ok' && !row.dimmed && row.percent !== null) return healthyBadge();
   return null;
