@@ -1,6 +1,6 @@
 # Batches - TASK_2026_2466_f5f4
 
-Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 13/25
+Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 14/25
 
 `W` = `/home/dev/projects/PtahCode/.claude-worktrees/feat-remote-access-p2-capabilities-939c5ef6d097`.
 Every path below is `W/...`; the orchestrator expands `W` to the absolute path in each prompt.
@@ -682,7 +682,7 @@ every rejection reason), then re-ran `npx jest --runTestsByPath bridge.spec.ts` 
 `npm run verify -- --related -p ptah-electron` then `-t lint,typecheck -p ptah-electron` — both
 exit 0.
 
-## Batch 14: Renderer capability service and folder fallback — PENDING
+## Batch 14: Renderer capability service and folder fallback — COMPLETE
 
 - Shape: contract | Projects: `@ptah-extension/core`
 - Write set: MODIFY `W/libs/frontend/core/src/lib/services/vscode.service.ts` (+ spec),
@@ -697,8 +697,23 @@ exit 0.
 - Acceptance: on desktop, `isAvailableRemotely` is always true. On remote, the add-folder path
   uses `workspace:listRecent` and `workspace:switch` and never calls `workspace:addFolder`.
 
-### Task 14.1: `remoteCapabilities` and `isAvailableRemotely` with spec — PENDING
-### Task 14.2: Known-workspaces fallback in electron-layout with spec — PENDING
+### Task 14.1: `remoteCapabilities` and `isAvailableRemotely` with spec — IMPLEMENTED
+### Task 14.2: Known-workspaces fallback in electron-layout with spec — IMPLEMENTED
+
+Implemented on a codex lane, commit `b0c182cb11` on `feat/remote-access-p2-phase-b`, per a
+design this session decided (not left to the lane): `isAvailableRemotely(method)` is always
+`true` on desktop; on remote with a valid snapshot, `false` iff `method` is in `unavailable`
+(any reason); on remote with a missing/`incomplete` snapshot, `false` only for the 5 literal
+browser-fallback method names (`file:save-dialog`, `workspace:addFolder`, `file:pick`,
+`file:pick-images`, `artifacts:openLink`). `addFolder()` checks this before ever calling
+`workspace:addFolder`; when unavailable, `addFolderFromRecent()` calls `workspace:listRecent`,
+picks the first recent entry not already open, pushes it and calls the existing
+`switchWorkspace(index)` (which already triggers `workspace:switch` internally) — desktop
+behavior is untouched. Independently re-verified: read the full diff (both service files),
+confirmed against all 6 acceptance criteria, then re-ran `npx jest --runTestsByPath
+vscode.service.spec.ts electron-layout.service.spec.ts` (182/182) and `npm run verify --
+--related -p @ptah-extension/core` then `-t lint,typecheck -p @ptah-extension/core` — both
+exit 0.
 
 ## Batch 15: chat-ui consumers (yolo row, Always allow) — PENDING
 
