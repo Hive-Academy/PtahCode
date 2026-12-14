@@ -6,6 +6,7 @@ jest.mock('../../../../workspace-intelligence/src/ast/wasm-bundle-dir', () => ({
 
 import { PERMISSION_BEARING_METHODS } from '@ptah-extension/rpc-handlers';
 import {
+  BROWSER_FALLBACK_METHOD_NAMES,
   REMOTE_ACCESS_RPC_METHOD_NAMES,
   REMOTE_ACCESS_RPC_PREFIX,
   RPC_METHOD_NAMES,
@@ -56,6 +57,9 @@ describe('remote capability registry', () => {
       return row.policy === 'remote-fallback' && row.via === 'browser';
     });
     expect(browserMethods.sort()).toEqual(Object.keys(alternatives).sort());
+    // Guards the frontend's degraded-snapshot fallback set against drifting
+    // from the registry: both import BROWSER_FALLBACK_METHOD_NAMES.
+    expect(browserMethods.sort()).toEqual([...BROWSER_FALLBACK_METHOD_NAMES].sort());
     for (const [method, fallback] of Object.entries(alternatives)) {
       expect(remotePolicyOf(method as RpcMethodName)).toEqual({
         policy: 'remote-fallback',

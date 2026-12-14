@@ -126,6 +126,10 @@ import type {
 })
 export class CompactSessionCalloutComponent {
   private readonly vscode = inject(VSCodeService);
+  /** "Always allow" needs a desktop session; a remote client cannot see it. */
+  protected readonly alwaysAllowAvailable = computed(
+    () => !this.vscode.isRemoteClient,
+  );
   readonly callout = input<CompactCallout>(null);
   readonly decide = output<CompactPermissionDecision>();
   readonly answer = output<void>();
@@ -149,7 +153,7 @@ export class CompactSessionCalloutComponent {
       actionable: true, soundEligible: false,
       actions: [
         { id: 'allow', label: 'Allow' },
-        ...(session && request.canAlwaysAllow !== false && !this.vscode.isRemoteClient ? [{ id: 'always_allow', label: 'Always allow in session' }] : []),
+        ...(session && request.canAlwaysAllow !== false && this.alwaysAllowAvailable() ? [{ id: 'always_allow', label: 'Always allow in session' }] : []),
         { id: 'deny', label: 'Deny' },
         ...(session ? [{ id: 'deny_with_message', label: 'Deny with message' }] : []),
       ],

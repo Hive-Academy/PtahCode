@@ -29,6 +29,23 @@ export interface RemoteCapabilitySnapshot {
   readonly alwaysAllow: false;
 }
 
+/**
+ * Single source of truth for the RPC methods with a browser-side fallback
+ * (`remote-fallback` + `via: 'browser'` in the backend's remote capability
+ * registry). The backend registry test and the frontend's degraded-snapshot
+ * fallback both import this instead of re-listing the method names, so the
+ * two cannot silently drift apart.
+ */
+export const BROWSER_FALLBACK_METHOD_NAMES = [
+  'file:save-dialog',
+  'workspace:addFolder',
+  'file:pick',
+  'file:pick-images',
+  'artifacts:openLink',
+] as const satisfies readonly RpcMethodName[];
+export type BrowserFallbackMethodName =
+  (typeof BROWSER_FALLBACK_METHOD_NAMES)[number];
+
 export type RemoteAccessState =
   | 'stopped'
   | 'checking'

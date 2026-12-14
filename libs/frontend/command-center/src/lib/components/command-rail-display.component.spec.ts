@@ -165,7 +165,7 @@ describe('CommandRailDisplayComponent', () => {
   function mount(
     desktop = false,
     bindingKind: RailBindingKind = 'tab',
-    client?: Pick<VSCodeService, 'isRemoteClient' | 'isAvailableRemotely'>,
+    client?: Pick<VSCodeService, 'openExternalLinkFallback'>,
   ) {
     dock = new DisplayDockState();
     TestBed.configureTestingModule({
@@ -315,8 +315,12 @@ describe('CommandRailDisplayComponent', () => {
   it.each([false, true])(
     'routes remote links with artifacts:openLink available=%s',
     async (available) => {
-      const isAvailableRemotely = jest.fn(() => available);
-      const fixture = mount(false, 'tab', { isRemoteClient: true, isAvailableRemotely });
+      const openExternalLinkFallback = jest.fn((url: string) => {
+        if (available) return false;
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return true;
+      });
+      const fixture = mount(false, 'tab', { openExternalLinkFallback });
       dock.setSurfaces('tab-1', { surfaces: [surface('id:chart')], statuses: new Map() });
       const panel = await settle(fixture);
       if (available) call.mockResolvedValueOnce({ success: true, data: { opened: true } });
@@ -324,7 +328,7 @@ describe('CommandRailDisplayComponent', () => {
       const url = 'https://example.com';
       try {
         panel?.openExternal.emit(url);
-        expect(isAvailableRemotely).toHaveBeenCalledWith('artifacts:openLink');
+        expect(openExternalLinkFallback).toHaveBeenCalledWith(url);
         if (available) {
           expect(call).toHaveBeenCalledWith('artifacts:openLink', { url });
           expect(open).not.toHaveBeenCalled();

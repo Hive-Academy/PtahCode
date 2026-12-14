@@ -266,6 +266,19 @@ describe('remote capabilities from auth:ok', () => {
     expect(remoteCapabilities()).toStrictEqual(capabilities);
   });
 
+  it('deep-freezes the validated snapshot so a later script cannot unblock a method', () => {
+    load();
+    authOk(lastSocket(), snapshot);
+    const capabilities = remoteCapabilities() as {
+      unavailable: readonly unknown[];
+    };
+    expect(Object.isFrozen(capabilities)).toBe(true);
+    expect(Object.isFrozen(capabilities.unavailable)).toBe(true);
+    expect(capabilities.unavailable.every((entry) => Object.isFrozen(entry))).toBe(
+      true,
+    );
+  });
+
   it.each<[string, unknown]>([
     ['missing', undefined],
     ['null', null],
@@ -287,6 +300,7 @@ describe('remote capabilities from auth:ok', () => {
       permissionCeiling: 'auto-edit',
       alwaysAllow: false,
     });
+    expect(Object.isFrozen(remoteCapabilities())).toBe(true);
   });
 });
 

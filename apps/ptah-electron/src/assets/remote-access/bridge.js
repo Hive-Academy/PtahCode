@@ -447,10 +447,14 @@
         );
       })
     ) {
-      return capabilities;
+      // Deep-freeze: any script with execution in this page must not be able
+      // to mutate `unavailable` in place and make a blocked method appear available.
+      for (const entry of capabilities.unavailable) Object.freeze(entry);
+      Object.freeze(capabilities.unavailable);
+      return Object.freeze(capabilities);
     }
     // An empty unavailable list would imply that every method is available.
-    return { incomplete: true, permissionCeiling: 'auto-edit', alwaysAllow: false };
+    return Object.freeze({ incomplete: true, permissionCeiling: 'auto-edit', alwaysAllow: false });
   }
 
   function buildConfig(config, capabilities) {

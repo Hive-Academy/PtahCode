@@ -87,7 +87,10 @@ describe('DisplayWindowComponent', () => {
       imports: [DisplayWindowComponent],
       providers: [
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: VSCodeService, useValue: { isRemoteClient: false } },
+        {
+          provide: VSCodeService,
+          useValue: { openExternalLinkFallback: () => false },
+        },
       ],
     });
     TestBed.overrideComponent(DisplayWindowComponent, {
@@ -248,16 +251,20 @@ describe('DisplayWindowComponent', () => {
   it.each([false, true])(
     'routes remote links with artifacts:openLink available=%s',
     async (available) => {
-      const isAvailableRemotely = jest.fn(() => available);
+      const openExternalLinkFallback = jest.fn((url: string) => {
+        if (available) return false;
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return true;
+      });
       TestBed.overrideProvider(VSCodeService, {
-        useValue: { isRemoteClient: true, isAvailableRemotely },
+        useValue: { openExternalLinkFallback },
       });
       const fixture = await render();
       const open = jest.spyOn(window, 'open').mockImplementation(() => null);
       const url = 'https://example.com';
       try {
         panel(fixture).openExternal.emit(url);
-        expect(isAvailableRemotely).toHaveBeenCalledWith('artifacts:openLink');
+        expect(openExternalLinkFallback).toHaveBeenCalledWith(url);
         if (available) {
           expect(call).toHaveBeenCalledWith('artifacts:openLink', { url });
           expect(open).not.toHaveBeenCalled();

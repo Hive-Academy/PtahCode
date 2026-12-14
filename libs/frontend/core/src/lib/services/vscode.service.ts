@@ -1,15 +1,15 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { MESSAGE_TYPES, type RemoteCapabilitySnapshot } from '@ptah-extension/shared';
+import {
+  BROWSER_FALLBACK_METHOD_NAMES,
+  MESSAGE_TYPES,
+  type RemoteCapabilitySnapshot,
+} from '@ptah-extension/shared';
 import { LoggingService } from './logging.service';
 import type { MessageHandler } from './message-router.types';
 
-const BROWSER_FALLBACK_METHODS: ReadonlySet<string> = new Set([
-  'file:save-dialog',
-  'workspace:addFolder',
-  'file:pick',
-  'file:pick-images',
-  'artifacts:openLink',
-]);
+const BROWSER_FALLBACK_METHODS: ReadonlySet<string> = new Set(
+  BROWSER_FALLBACK_METHOD_NAMES,
+);
 
 /**
  * Webview Configuration
@@ -223,6 +223,20 @@ export class VSCodeService implements MessageHandler {
       return !BROWSER_FALLBACK_METHODS.has(method);
     }
     return !capabilities.unavailable.some((entry) => entry.method === method);
+  }
+
+  /**
+   * Opens `url` directly in a browser tab when a remote client cannot reach
+   * `artifacts:openLink` on the host. Returns true when it handled the open
+   * itself; false when the caller should still request the host RPC (a
+   * non-http(s) URL also falls through, so the host's own scheme check is
+   * what reports the error).
+   */
+  openExternalLinkFallback(url: string): boolean {
+    if (this.isAvailableRemotely('artifacts:openLink')) return false;
+    if (!/^https?:\/\//i.test(url)) return false;
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return true;
   }
 
   /**

@@ -213,13 +213,7 @@ export class DisplayWindowComponent {
 
   /** Open locally when the remote host cannot handle the link. */
   protected openExternal(url: string): void {
-    if (
-      this.vscode.isRemoteClient &&
-      !this.vscode.isAvailableRemotely('artifacts:openLink')
-    ) {
-      window.open(url, '_blank', 'noopener,noreferrer');
-      return;
-    }
+    if (this.vscode.openExternalLinkFallback(url)) return;
     void this.rpc.call('artifacts:openLink', { url }).then(
       (result) => {
         if (!(result.success && result.data?.opened === true))

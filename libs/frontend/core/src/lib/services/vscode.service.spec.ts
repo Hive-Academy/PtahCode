@@ -8,7 +8,7 @@
  */
 
 import { TestBed } from '@angular/core/testing';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { BROWSER_FALLBACK_METHOD_NAMES, MESSAGE_TYPES } from '@ptah-extension/shared';
 import { LoggingService } from './logging.service';
 import {
   VSCodeService,
@@ -310,13 +310,7 @@ describe('VSCodeService', () => {
       },
     ])('blocks only browser fallbacks with $state capabilities', ({ capabilities }) => {
       setup(true, capabilities);
-      for (const method of [
-        'file:save-dialog',
-        'workspace:addFolder',
-        'file:pick',
-        'file:pick-images',
-        'artifacts:openLink',
-      ]) {
+      for (const method of BROWSER_FALLBACK_METHOD_NAMES) {
         expect(service.isAvailableRemotely(method)).toBe(false);
       }
       for (const method of [
@@ -327,6 +321,52 @@ describe('VSCodeService', () => {
       ]) {
         expect(service.isAvailableRemotely(method)).toBe(true);
       }
+    });
+  });
+
+  describe('openExternalLinkFallback()', () => {
+    function setup(
+      isRemoteClient: boolean,
+      remoteCapabilities: WebviewConfig['remoteCapabilities'],
+    ) {
+      installVsCodeApi({ isElectron: true, isRemoteClient, remoteCapabilities });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+    }
+
+    afterEach(() => {
+      (window.open as jest.Mock | undefined)?.mockRestore?.();
+    });
+
+    it('opens the link itself and returns true when the host route is unavailable', () => {
+      setup(true, undefined);
+      const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
+      expect(
+        service.openExternalLinkFallback('https://example.com/doc'),
+      ).toBe(true);
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://example.com/doc',
+        '_blank',
+        'noopener,noreferrer',
+      );
+    });
+
+    it('returns false without opening anything on desktop', () => {
+      setup(false, undefined);
+      const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
+      expect(service.openExternalLinkFallback('https://example.com')).toBe(
+        false,
+      );
+      expect(openSpy).not.toHaveBeenCalled();
+    });
+
+    it('returns false without opening anything for a non-http(s) URL', () => {
+      setup(true, undefined);
+      const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
+      expect(
+        service.openExternalLinkFallback('javascript:alert(1)'),
+      ).toBe(false);
+      expect(openSpy).not.toHaveBeenCalled();
     });
   });
 
