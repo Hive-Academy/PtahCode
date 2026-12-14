@@ -11,7 +11,7 @@ import { KEY_UNREADABLE_TEXT } from '../provider-connection-card.state';
 
 /** Physical slot, never a connection id. */
 export const CODEX_API_KEY_PROVIDER_ID = 'codex';
-const SAVE_FAILED = 'Could not save the Codex API key. Nothing was stored and the Codex home was not changed. Your entry is still in the field; try again.';
+const SAVE_FAILED = 'Could not save the OpenAI API key. Nothing was saved and the Codex home was not changed. Your entry is still in the field; try again.';
 const CHECK_AGAIN = 'Could not confirm the Codex account. Check again.';
 type Selection = NonNullable<ReturnType<typeof codexConnectionConfirmation>>;
 type KeyAction = Exclude<CodexConnectionAction, 'login'>;
@@ -24,27 +24,27 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
   template: `
     <section class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 bg-base-200 p-[var(--ptah-card-padding-sm)] text-sm"
       aria-labelledby="codex-api-key-heading" data-testid="codex-api-key-block">
-      <p id="codex-api-key-heading" class="font-semibold text-base-content">Codex API key</p>
+      <p id="codex-api-key-heading" class="font-semibold text-base-content">OpenAI API key</p>
       @if (checking() && !available()) {
-        <p role="status">Checking for a stored key...</p>
+        <p role="status">Checking for a saved key...</p>
       } @else if (!available()) {
-        <p role="alert">{{ readFailed() || !slot() ? 'Could not read the stored Codex API key.' : checkAgain }}</p>
+        <p role="alert">{{ readFailed() || !slot() ? 'Could not read the saved OpenAI API key.' : checkAgain }}</p>
         <button type="button" ptahButton (click)="check()" data-testid="codex-api-key-retry">{{ readFailed() ? 'Retry' : 'Check again' }}</button>
       } @else {
         <div #status tabindex="-1" class="text-xs space-y-[var(--ptah-gap-label)]" data-testid="codex-api-key-status">
           @if (home()?.activeAccountConfirmed) {
             <p><span aria-hidden="true" class="inline-block h-2 w-2 rounded-full bg-success"></span>
-              {{ name }} uses the API account already active in Codex.</p>
-            <p>Active in Codex, not saved in Ptah. Ptah has no copy of that key and cannot see which key it is. OpenAI bills {{ name }} runs to that account.</p>
+              {{ name }} uses the API account already active in Codex. Ptah has no copy of that key and cannot see which key it is. OpenAI bills {{ name }} runs to that account.</p>
           } @else if (slot()?.status === 'saved') {
             <p><span aria-hidden="true" class="inline-block h-2 w-2 rounded-full bg-success"></span>
-              API key saved @if (hint(); as masked) { <span class="select-none font-mono">{{ masked }}</span> }
-              · {{ home()?.ptahActivated ? 'Active' : 'Not active' }}</p>
-            <p data-testid="codex-api-key-billing">Billing: API key · pay-as-you-go. OpenAI bills this key's usage.</p>
+              @if (hint(); as masked) { <span class="select-none font-mono">{{ masked }}</span> ·&ngsp; }{{ home()?.ptahActivated ? 'Active' : 'Not active' }}</p>
+            <p data-testid="codex-api-key-billing">OpenAI bills this key's usage.</p>
           } @else if (slot()?.status === 'unreadable') {
             <p role="alert">{{ unreadable }}</p>
+          } @else if (home()?.homeAccount === 'apiKey') {
+            <p>An API key is active in this Codex home and is not saved in Ptah. Ptah has no copy of that key and cannot see which key it is.</p>
           } @else {
-            <p>No API key saved. {{ name }} needs a key to run.</p>
+            <p>No key saved. {{ name }} needs a key to run.</p>
           }
           @if (progress()) {
             <p role="status" aria-live="polite">{{ progress() }}</p>
@@ -66,7 +66,7 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
           </div>
         } @else {
           @if (slot()?.status === 'unreadable' || home()?.homeAccount === 'unknown' || notice()?.ok === false) {
-            <button type="button" ptahButton [disabled]="busy()" (click)="check()" data-testid="codex-api-key-retry">{{ slot()?.status === 'unreadable' ? 'Retry' : 'Check again' }}</button>
+            <button type="button" ptahButton [busy]="busy()" (click)="check()" data-testid="codex-api-key-retry">{{ slot()?.status === 'unreadable' ? 'Retry' : 'Check again' }}</button>
           }
           @if (editing()) {
             <p class="text-xs" data-testid="codex-api-key-warning">
@@ -76,10 +76,10 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
                 @case ('signedOut') { Saving a key signs this Codex home in with it. OpenAI bills every request to the key's API account. }
                 @case ('unknown') { Ptah could not read the Codex home, so the key is saved without activating it. Check again, then activate it. }
               }
-              @if (home()?.homeAccount !== 'unknown') { You confirm before anything changes. }
+              @if (home()?.homeAccount !== 'unknown' && home()?.homeAccount !== 'homeMissing') { You confirm before anything changes. }
             </p>
             <div class="relative">
-              <ptah-field label="OpenAI API key" hint="Stored encrypted on this device.">
+              <ptah-field label="Key" hint="Saved encrypted on this machine.">
                 <input #field ptahInput id="codex-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono"
                   class="w-full pr-[calc(var(--ptah-control-h-xs)+var(--ptah-gap-heading))]" autocomplete="off" spellcheck="false"
                   placeholder="sk-..." [value]="keyDraft()" [readOnly]="saving()" (input)="keyDraft.set(field.value)"
@@ -100,7 +100,9 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
                 <button type="button" ptahButton variant="ghost" [disabled]="busy() || !keyDraft().trim()"
                   (click)="select('save-only')">Save without activating</button>
               }
-              <button type="button" ptahButton variant="ghost" [disabled]="busy()" (click)="abandon()">Cancel</button>
+              @if (canCancel()) {
+                <button type="button" ptahButton variant="ghost" [disabled]="busy()" (click)="abandon()">Cancel</button>
+              }
               @if (canConsent()) {
                 <button #consent type="button" ptahButton variant="ghost" [disabled]="busy()" (click)="select('consent')">Use active account</button>
               }
@@ -156,9 +158,13 @@ export class CodexApiKeyBlockComponent implements OnInit {
   protected readonly notice = signal<SettingsGenericWriteResult | null>(null);
   protected readonly keyDraft = signal('');
   protected readonly keyVisible = signal(false);
-  private readonly replacing = signal(false);
+  protected readonly replacing = signal(false);
   protected readonly editing = computed(() => this.replacing() ||
     (this.slot()?.status === 'missing' && !this.home()?.activeAccountConfirmed));
+  // review follow-up: Cancel must also show for a first-time (non-replacing) draft that has
+  // something to discard — typed text or revealed visibility — not only during replacement.
+  protected readonly canCancel = computed(() => this.replacing() ||
+    !!this.keyDraft().trim() || this.keyVisible());
   protected readonly hint = computed(() => {
     const slot = this.slot();
     return slot?.status === 'saved' && slot.keyHint && /^•••• [\w-]{4}$/.test(slot.keyHint) ? slot.keyHint : null;
@@ -283,7 +289,7 @@ export class CodexApiKeyBlockComponent implements OnInit {
     const saving = action === 'save' || action === 'save-only';
     this.progress.set(action === 'activate' || (action === 'save' && selected.prompt) ? CODEX_ACTIVATING : 'Updating Codex…');
     await this.feedback.saveGeneric({
-      label: 'Codex API key', undo: null,
+      label: 'OpenAI API key', undo: null,
       write: async () => {
         // degradation-audit: reported - A missing reply produces a fixed failure notice for the requested key action.
         const reply = await this.send(command).catch(() => null);
@@ -294,7 +300,7 @@ export class CodexApiKeyBlockComponent implements OnInit {
         const message = reply && codexCommandMessage(command, reply);
         const ok = !!reply?.success && reply.activation !== 'failed' && reply.activation !== 'unconfirmed' && reply.logout !== 'failed';
         const failure = saving && (!reply || reply.storage === 'failed') ? SAVE_FAILED :
-          action === 'delete' ? 'Could not remove the Codex API key. Check again.' : CHECK_AGAIN;
+          action === 'delete' ? 'Could not remove the OpenAI API key. Check again.' : CHECK_AGAIN;
         const result = { ok, message: message ?? (ok && action === 'save-only' ? 'Key saved. Your ChatGPT sign-in is unchanged.' : failure) };
         this.notice.set(result);
         return result;

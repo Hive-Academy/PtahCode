@@ -87,13 +87,13 @@ const STATUS_DOT: Readonly<Record<StatsChipTone, string>> = {
         @if (small) {
           <span class="flex min-w-0 items-center gap-2" data-testid="lane-row-grid">
             <span
-              class="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-base-content"
+              class="min-w-0 flex-1 truncate text-xs font-semibold text-base-content"
               [attr.title]="nameTitle()"
               data-testid="lane-name"
               >{{ t.label }}</span
             >
             <span
-              class="inline-flex shrink-0 items-center gap-0.5 text-[10.5px]"
+              class="inline-flex shrink-0 items-center gap-0.5 text-xs"
               [attr.title]="tokensTitle()"
               data-testid="lane-tokens"
             >
@@ -102,7 +102,7 @@ const STATUS_DOT: Readonly<Record<StatsChipTone, string>> = {
               <ptah-lane-bound-value [text]="t.tokensValue" [unknownLabel]="empty.usage" />
             </span>
             <span
-              class="inline-flex shrink-0 items-center gap-0.5 text-[10.5px]"
+              class="inline-flex shrink-0 items-center gap-0.5 text-xs"
               [attr.title]="t.costLine || costUnknown"
               data-testid="lane-cost"
             >
@@ -111,7 +111,7 @@ const STATUS_DOT: Readonly<Record<StatsChipTone, string>> = {
               <ptah-lane-bound-value [text]="t.costValue" [unknownLabel]="costUnknown" />
             </span>
             <span
-              class="inline-flex min-w-0 max-w-[6.5rem] items-center gap-1 text-[10.5px] text-base-content-muted"
+              class="inline-flex min-w-0 max-w-[6.5rem] items-center gap-1 text-xs text-base-content-muted"
               [attr.title]="t.runChip.text"
               data-testid="lane-run-chip"
             >
@@ -177,7 +177,7 @@ const STATUS_DOT: Readonly<Record<StatsChipTone, string>> = {
         }
         @if (!captionShared()) {
           <span
-            class="block text-[10px] leading-tight text-base-content-muted"
+            class="block text-xs leading-tight text-base-content-muted"
             [class.truncate]="!open()"
             [attr.title]="t.caption"
             data-testid="lane-caption"
@@ -187,7 +187,7 @@ const STATUS_DOT: Readonly<Record<StatsChipTone, string>> = {
       </button>
       <div
         [id]="panelId"
-        [class]="small ? 'collapse-content px-2 pb-1.5 text-[10.5px]' : 'collapse-content px-2 pb-1.5 text-xs'"
+        class="collapse-content px-2 pb-1.5 text-xs"
         [hidden]="!open()"
         data-testid="lane-usage-panel"
       >
@@ -217,7 +217,7 @@ const STATUS_DOT: Readonly<Record<StatsChipTone, string>> = {
               data-testid="lane-subgroup"
             >
               @if (several) {
-                <h4 [class]="small ? 'flex flex-wrap items-center gap-1 text-[10.5px] font-semibold' : 'flex flex-wrap items-center gap-1 text-xs font-semibold'">
+                <h4 class="flex flex-wrap items-center gap-1 text-xs font-semibold">
                   {{ group.heading }}
                   <!-- With no known limit the summary already says "Limit unavailable": state it once. -->
                   @if (t.limitChips.length || group.stateChip.text !== empty.limit) {
@@ -231,7 +231,7 @@ const STATUS_DOT: Readonly<Record<StatsChipTone, string>> = {
                 </h4>
               }
               @let cols = group.columns;
-              <table [class]="small ? 'table table-xs mt-0.5 !w-auto text-[10.5px]' : 'table table-xs mt-0.5'" data-testid="lane-run-table">
+              <table [class]="small ? 'table table-xs mt-0.5 !w-auto text-xs' : 'table table-xs mt-0.5'" data-testid="lane-run-table">
                 <thead>
                   <tr class="text-base-content-muted">
                     <th scope="col" class="w-6 text-right">#</th>
@@ -332,10 +332,10 @@ const STATUS_DOT: Readonly<Record<StatsChipTone, string>> = {
                 <ptah-plan-window-detail [window]="window" />
               }
               @for (line of group.evidenceLines; track $index) {
-                <p [class]="small ? 'text-[10.5px] text-base-content-muted mt-0.5' : 'text-[11px] text-base-content-muted mt-0.5'">{{ line }}</p>
+                <p class="text-xs text-base-content-muted mt-0.5">{{ line }}</p>
               }
               @if (group.cooldownLine) {
-                <p [class]="small ? 'text-[10.5px] text-base-content-muted mt-0.5' : 'text-[11px] text-base-content-muted mt-0.5'">{{ group.cooldownLine }}</p>
+                <p class="text-xs text-base-content-muted mt-0.5">{{ group.cooldownLine }}</p>
               }
               @if (group.footnote) {
                 @if (small) {

@@ -285,7 +285,7 @@ describe('SettingScopeRowComponent', () => {
     it('shows the machine secret store line, or the host description, separately from scope', () => {
       const stored = createComponent({ ...WORKSPACE_OVERRIDE, credentialSource: 'machine-secret-store' });
       openPopover(stored);
-      expect(query(stored, 'scope-credential')?.textContent?.trim()).toBe('Credential: stored on this machine');
+      expect(query(stored, 'scope-credential')?.textContent?.trim()).toBe('Credential: saved on this machine');
       stored.destroy();
 
       const host = createComponent({ ...WORKSPACE_OVERRIDE, credentialSource: 'host-supplied', credentialDescription: 'Credential: managed by the CLI login' });

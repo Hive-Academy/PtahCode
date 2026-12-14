@@ -1,9 +1,9 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { AppStateManager, WallClockService } from '@ptah-extension/core';
-import type { ConnectionCheckRecord } from '@ptah-extension/shared';
+import type { CodexHomeSnapshot, ConnectionCheckRecord } from '@ptah-extension/shared';
 import type { UsedBy } from '../connection-usage';
-import { resolveGeminiApiCardState } from '../provider-connection-card.state';
+import { resolveCodexApiCardState, resolveGeminiApiCardState } from '../provider-connection-card.state';
 import { connectionDrawerTabs, connectionKind, geminiApiCardInput, type GeminiApiCardContext } from './connection-kind';
 import {
   OverviewTabComponent,
@@ -79,6 +79,13 @@ describe('overviewCheckedStatus (Batch 28d: the recorded check on the status lin
       'connected',
       null,
       CONNECTED,
+    ],
+    [
+      'a deferred check keeps the neutral sign-in status',
+      CONNECTED,
+      'connected',
+      failed('authentication-deferred'),
+      { label: 'Sign-in checked on open', tone: 'neutral' },
     ],
     [
       'verified: the latency in the prototype format',
@@ -225,9 +232,10 @@ describe('overviewStatus', () => {
       'Not checked',
       'neutral',
     ],
+    ['deferred sign-in', 'authentication-deferred', null, false, 'Sign-in checked on open', 'neutral'],
     ['skipped', 'skipped', null, false, 'Check unavailable', 'neutral'],
     ['unreachable', 'unreachable', null, false, 'Unreachable', 'warning'],
-    ['needs key', 'needs-key', null, false, 'Needs API key', 'warning'],
+    ['needs key', 'needs-key', null, false, 'Needs key', 'warning'],
     ['a check in flight', 'checking', false, false, 'Checking…', 'neutral'],
     [
       'a failed check (route read error)',
@@ -365,7 +373,7 @@ describe('OverviewTabComponent', () => {
     );
     const check = query('connection-check') as HTMLButtonElement;
     expect(isDisabledControl(check)).toBe(false);
-    expect(check.textContent?.trim()).toBe('Retry check');
+    expect(check.textContent?.trim()).toBe('Retry');
     check.click();
     expect(requested).toHaveBeenCalledTimes(1);
   });
@@ -431,7 +439,7 @@ describe('OverviewTabComponent', () => {
           ?.className,
       ).toContain('bg-error');
       expect(query('connection-last-checked')?.textContent?.trim()).toBe(
-        'The provider rejected the stored key. Checked just now',
+        'The provider rejected the saved key. Checked just now',
       );
       expect(element.textContent).not.toContain('verified');
       expect(query('connection-check')?.textContent?.trim()).toBe(
@@ -520,7 +528,7 @@ describe('OverviewTabComponent', () => {
       query('connection-credential-storage')
         ?.textContent?.replace(/\s+/g, ' ')
         .trim(),
-    ).toBe('•••• 8f21 (stored on this machine)');
+    ).toBe('•••• 8f21');
     expect(
       element.querySelector(
         'button[aria-label*="Copy"], [data-testid*="copy"]',
@@ -531,6 +539,38 @@ describe('OverviewTabComponent', () => {
     expect(query('connection-credential-storage')?.textContent?.trim()).toBe(
       'Stored on this machine',
     );
+  });
+
+  it.each([null, ''])('omits the credential row when the label is %p and there is no hint', (credentialLabel) => {
+    render({ credentialLabel, keyHint: null });
+    expect(query('connection-credential-storage')).toBeNull();
+  });
+
+  describe('missing key with an effective status', () => {
+    it('omits the storage row when the status already says the key is needed', () => {
+      render({ status: 'needs-key', keyAbsent: true, credentialLabel: null });
+      expect(query('connection-status')?.textContent?.trim()).toBe('Needs key');
+      expect(query('connection-credential-storage')).toBeNull();
+    });
+
+    it.each([
+      ['unreachable', 'Check failed'],
+      ['authentication-deferred', 'Sign-in checked on open'],
+    ] as const)('shows the storage row when a %s check replaces the needs-key status', (reason, label) => {
+      render({ status: 'needs-key', keyAbsent: true, credentialLabel: null, lastCheck: failed(reason) });
+      expect(query('connection-status')?.textContent?.trim()).toBe(label);
+      expect(query('connection-credential-storage')?.textContent?.trim()).toBe('No key saved');
+    });
+
+    it('states the missing key once in the check detail when the check found no stored credential', () => {
+      render({
+        status: 'needs-key', keyAbsent: true, credentialLabel: null, lastCheck: failed('no-stored-credential'),
+      });
+      expect(query('connection-status')?.textContent?.trim()).toBe('Check failed');
+      expect(query('connection-last-checked')?.textContent).toContain('No key saved.');
+      expect(query('connection-credential-storage')).toBeNull();
+      expect(element.textContent?.match(/No key saved/g)).toHaveLength(1);
+    });
   });
 
   describe('Used-by states', () => {
@@ -684,6 +724,13 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   };
   const native = (connection: Partial<Connection> = {}, context: Partial<GeminiApiCardContext> = {}) =>
     resolveGeminiApiCardState(geminiApiCardInput({ ...CONNECTION, ...connection }, { ...CONTEXT, ...context }));
+  const codexMissingKey = (home: Partial<CodexHomeSnapshot>) => resolveCodexApiCardState({
+    hostSupported: true, keyStatus: 'missing', keyHint: null, isDriver: false, usedByCount: 0, now: NOW,
+    codexHome: {
+      homeAccount: 'signedOut', installed: true, ptahActivated: false, activeAccountConfirmed: false,
+      revision: 1, busy: false, ...home,
+    },
+  });
 
   let fixture: ComponentFixture<OverviewTabComponent>;
   let element: HTMLElement;
@@ -732,24 +779,61 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
     });
     expect(text('connection-status')).toBe('Credential rejected');
     expect(query('connection-status')?.querySelector('[aria-hidden="true"]')?.className).toContain('bg-error');
-    expect(text('connection-credential')).toBe('API key •••• 8f21 · rejected');
+    expect(text('connection-credential')).toBe('•••• 8f21');
     expect(text('connection-native-last-check')).toBe(state.lastCheck);
     expect(query('connection-credential-storage')).toBeNull();
     expect(query('connection-last-checked')).toBeNull();
     expect(element.innerHTML).not.toContain(SENTINEL);
   });
 
-  it('an unreadable key shows the warning icon and offers Retry check', () => {
+  it('an unreadable key shows the warning icon and offers Retry', () => {
     render({ nativeState: native({ keyUnreadable: true as const }) });
-    expect(text('connection-status')).toBe('Could not read the stored key.');
+    expect(text('connection-status')).toBe('Could not read the saved key.');
     expect(query('connection-status')?.querySelector('lucide-angular')).not.toBeNull();
-    expect(text('connection-check')).toBe('Retry check');
+    expect(text('connection-check')).toBe('Retry');
+    expect(query('connection-credential')).toBeNull();
+  });
+
+  it('states the unreadable cause in the credential row when the native line is displaced', () => {
+    render({ nativeState: native({ keyUnreadable: true }), status: 'check-failed' });
+    expect(text('connection-status')).toBe('Check failed');
+    expect(text('connection-credential')).toBe('Saved key unreadable');
+    expect(element.textContent?.match(/Saved key unreadable/g)).toHaveLength(1);
+  });
+
+  it('omits the missing-key row while the native status is visible and restores it when displaced', () => {
+    render({ nativeState: native({ hasKey: false, keyHint: undefined }) });
+    expect(text('connection-status')).toBe('Needs key');
+    expect(query('connection-credential')).toBeNull();
+
+    render({ status: 'check-failed' });
+    expect(text('connection-status')).toBe('Check failed');
+    expect(text('connection-credential')).toBe('No key saved');
+  });
+
+  it.each<[Partial<CodexHomeSnapshot>, string]>([
+    [{ homeAccount: 'signedOut' }, 'home-signed-out'],
+    [{ homeAccount: 'homeMissing', reason: 'home-missing' }, 'needs-key'],
+  ])('omits the Codex credential row for %p when the status says Needs key', (home, expectedState) => {
+    const state = codexMissingKey(home);
+    render({ nativeState: state });
+    expect(state.state).toBe(expectedState);
+    expect(text('connection-status')).toBe('Needs key');
+    expect(query('connection-credential')).toBeNull();
+    expect(element.textContent).not.toContain('No key saved');
+  });
+
+  it('states the missing key once when the native status only says Codex is not installed', () => {
+    render({ nativeState: codexMissingKey({ homeAccount: 'unknown', installed: false, reason: 'missing-executable' }) });
+    expect(text('connection-status')).toBe('Not installed');
+    expect(text('connection-credential')).toBe('No key saved');
+    expect(element.textContent?.match(/No key saved/g)).toHaveLength(1);
   });
 
   it('a failed check request still reads "Check failed"', () => {
     render({ nativeState: native(), status: 'check-failed' });
     expect(text('connection-status')).toBe('Check failed');
-    expect(text('connection-check')).toBe('Retry check');
+    expect(text('connection-check')).toBe('Retry');
   });
 
   it('a host without native support disables the check', () => {

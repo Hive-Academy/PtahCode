@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2319_5f47
-status: in_review
+status: done
 type: BUGFIX
 title: Fix watchdog race with SDK first-byte wait and close P2 follow-ups
 depends_on: []
 created: '2026-11-23T16:11:46.553Z'
-updated: '2026-11-23T16:48:39.347Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Size the no-activity guard above the SDK first-byte wait; close follow-ups (e)
   and (f) of TASK_2026_2297_920a.

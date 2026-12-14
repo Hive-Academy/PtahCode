@@ -21,7 +21,13 @@ export interface ICodexAuthService {
   isAuthenticated(): Promise<boolean>;
   clearCache(): void;
   /** Compatibility shape for auth RPC consumers. */
-  getTokenStatus(): Promise<{ authenticated: boolean; stale: boolean; unavailable?: true }>;
+  getTokenStatus(): Promise<{
+    authenticated: boolean;
+    stale: boolean;
+    unavailable?: true;
+    /** Set only when `unavailable` is set because the Codex home does not exist yet (first run), not for a real read error. */
+    homeMissing?: true;
+  }>;
   getBillingMode(): Promise<'api-key' | 'subscription' | undefined>;
   getSignInOutcome(): Promise<Exclude<CodexSignInOutcome, 'timeout'>>;
 }

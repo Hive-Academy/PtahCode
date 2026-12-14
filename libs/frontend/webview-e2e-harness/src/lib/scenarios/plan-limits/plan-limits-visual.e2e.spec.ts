@@ -15,7 +15,9 @@
  *
  * Flow per theme and width: boot on the pop-out session path, which loads one
  * session through `session:load` + `chat:resume` (two restored lane runs);
- * push three live lane runs over `agent-monitor:*`; capture the inspector's
+ * push three live lane runs over `agent-monitor:*`; capture the restored
+ * cards, which include the configured Ollama Cloud account and the Grok
+ * usage-only card; then capture the inspector's
  * "Near" alert from the `provider:getPlanLimits` answer; push one
  * `planLimits:changed` (the session moves to Opus, whose weekly window is at
  * its limit) and capture the "At limit" alert; open one plan
@@ -148,12 +150,30 @@ test.describe('plan limits > session inspector', () => {
         const providerRows = limits.locator('ptah-provider-lane-limit-tile');
         const providerRow = (cli: string) =>
           providerRows.locator(`[data-provider-id="provider:${cli}"]`);
-        await expect(providerRows).toHaveCount(5);
+        await expect(providerRows).toHaveCount(7);
         await expect(providerRow('codex')).toContainText('38%');
         // No usage source: a usage-only card, never a plan meter.
         await expect(providerRow('opencode')).toContainText('Usage only');
         await expect(providerRow('opencode').locator('[data-testid="plan-limit-row"]')).toHaveCount(0);
         await expect(providerRow('copilot')).toContainText('Usage not tracked');
+        const cloud = providerRows.locator('[data-provider-id^="provider:owner:ollama-cloud#"]');
+        await expect(cloud).toContainText('40%');
+        const grok = providerRows.locator('[data-provider-id^="provider:owner:grok#"]');
+        const usage = grok.getByTestId('plan-limit-usage-only');
+        // No run of this chat binds the owner, so its local totals stay hidden:
+        // the reason promises no machine usage and the body carries no figure.
+        // The redesigned body (§1.2) leads with the reason; a leak of the
+        // owner-keyed local reading would add "Showing usage from this
+        // machine." and a usage value row here.
+        await expect(usage.getByTestId('plan-limit-usage-reason')).toHaveText(
+          'Grok does not report plan limits.',
+        );
+        await expect(usage.getByTestId('plan-limit-usage-value')).toHaveCount(0);
+        await expect(grok.getByTestId('plan-limit-row')).toHaveCount(0);
+        // The restored cards, including the two that this task brings back.
+        await fitViewportHeight(page, limits, width);
+        await capture(limits, shotPath('session-inspector', 'restored', theme, width));
+        await page.setViewportSize({ width, height: HEIGHT });
         await expect(providerRow('ptah-cli')).toContainText('Multiple accounts');
         await capture(stats, shotPath('session-inspector', 'near', theme, width));
 
@@ -165,7 +185,7 @@ test.describe('plan limits > session inspector', () => {
 
         // (b) Session plan tiles and one limit row per CLI family.
         const planTiles = sessionCard.locator('[data-testid="plan-limit-row"]');
-        await expect(providerRows).toHaveCount(5);
+        await expect(providerRows).toHaveCount(7);
         await expect(planTiles.first()).toBeVisible();
         await expect(providerRow('ptah-cli')).toContainText('Multiple accounts');
         const agents = inspector.locator('ptah-inspector-agents-section');

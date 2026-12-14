@@ -1,4 +1,8 @@
 import 'reflect-metadata';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { providerRouteFingerprint, type CodexImportRoot } from '@ptah-extension/auth-providers-tokens';
 import { ZodError } from 'zod';
 import type { UsageImportStatus, UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
 import {
@@ -25,7 +29,7 @@ function fixture() {
   };
   const sources: ReconciliationSources = {
     listClaudeRoots: jest.fn().mockResolvedValue(['/synthetic']),
-    listCodexRoots: jest.fn().mockResolvedValue([]),
+    listCodexRoots: jest.fn().mockResolvedValue({ roots: [], coverage: 'complete' }),
     async *listClaudeFiles() { yield '/synthetic/usage.jsonl'; },
     async *listCodexFiles() { /* no synthetic rollout */ },
     realpath: jest.fn().mockImplementation(async (path: string) => path),
@@ -36,7 +40,7 @@ function fixture() {
   };
   const logger = { debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const service = new UsageReconciliationService(collector, codex, sources, store, logger);
-  return { service, collector, sources, store, logger };
+  return { service, collector, codex, sources, store, logger };
 }
 
 const { setImmediate: realImmediate } = jest.requireActual<typeof import('node:timers')>('node:timers');
@@ -54,6 +58,392 @@ function savedKey(position: object) {
   const fields = JSON.stringify(position).slice(0, -1).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
   return expect.stringMatching(new RegExp(`^${fields},"cycleStartedAtMs":\\d+\\}$`));
 }
+
+const rolloutName = 'rollout-2026-10-20T00-00-00-00000000-0000-0000-0000-000000000001.jsonl';
+const namedRoot = { root: '/codex/named', accountRef: 'profile-1', routeFingerprint: 'a0' };
+const secondRoot = { root: '/codex/second', accountRef: 'ambient:b1', routeFingerprint: 'b1' };
+
+function rolloutPath(root: string): string {
+  return `${root}/sessions/2026/10/20/${rolloutName}`;
+}
+
+function codexFixture(roots: (string | CodexImportRoot)[]) {
+  const ctx = fixture();
+  jest.mocked(ctx.sources.listClaudeRoots).mockResolvedValue([]);
+  // Exercise legacy wire strings before normalization as well as the current listing.
+  ctx.sources.listCodexRoots = jest.fn().mockResolvedValue({ roots, coverage: 'complete' });
+  const listCodexFiles = jest.fn(async function* (root: string, _startAfter?: string) {
+    yield rolloutPath(root);
+  });
+  ctx.sources.listCodexFiles = listCodexFiles;
+  return { ...ctx, listCodexFiles };
+}
+
+describe('Codex reconciliation roots', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it.each([
+    { entry: '/codex/legacy', root: '/codex/legacy', accountRef: 'ambient' },
+    { entry: namedRoot, root: namedRoot.root, accountRef: namedRoot.accountRef },
+  ])('passes $accountRef to the collector for $root', async ({ entry, root, accountRef }) => {
+    const { service, codex, listCodexFiles } = codexFixture([entry]);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).toHaveBeenCalledWith(root, undefined);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(codex.collect).toHaveBeenCalledWith(rolloutPath(root), null, 262_144, { accountRef });
+  });
+
+  it('discards a legacy root chunk when the host replaced the roots before the commit', async () => {
+    // A legacy descriptor carries no home to re-read, so the epoch of its listing is the only
+    // check that can see the replacement. Without it the chunk commits under a retired owner.
+    const { service, codex, sources, store } = codexFixture(['/codex/legacy']);
+    let epoch = 1;
+    sources.codexRootsEpoch = () => epoch;
+    jest.mocked(codex.collect).mockImplementationOnce(async () => {
+      epoch += 1;
+      return { next: cursor, events: [], more: false };
+    });
+    service.start();
+    await flush();
+    service.stop();
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(store.commit).not.toHaveBeenCalled();
+  });
+
+  describe('cached descriptors', () => {
+    let temp: string;
+    beforeEach(async () => { temp = await fs.mkdtemp(path.join(os.tmpdir(), 'usage-scan-')); });
+    afterEach(async () => { await fs.rm(temp, { recursive: true, force: true }); });
+
+    async function cachedRoot() {
+      const homePath = path.join(temp, 'fixture');
+      const root = path.join(homePath, 'sessions');
+      const file = path.join(root, rolloutName);
+      const create = async () => {
+        await fs.mkdir(root, { recursive: true });
+        await fs.writeFile(file, '');
+      };
+      await create();
+      const identity = await fs.stat(homePath, { bigint: true });
+      const routeFingerprint = providerRouteFingerprint({
+        volumeId: String(identity.dev), fileId: String(identity.ino), birthtimeNs: String(identity.birthtimeNs),
+      });
+      const entry = { homePath, root, routeFingerprint, accountRef: 'fixture' };
+      const ctx = codexFixture([entry]);
+      const memory = memoryStore();
+      Object.assign(ctx.store, memory.store);
+      ctx.sources.realpath = (name) => fs.realpath(name);
+      ctx.listCodexFiles.mockImplementation(async function* () { yield file; });
+      const replace = async () => {
+        await fs.rename(homePath, path.join(temp, 'original'));
+        await create();
+        expect((await fs.stat(homePath, { bigint: true })).ino).not.toBe(identity.ino);
+      };
+      return { ...ctx, ...memory, entry, replace };
+    }
+
+    it.each([false, true])('drops a replacement home between scans (pending=%s)', async (pending) => {
+      const { service, codex, store, listCodexFiles, replace, discovery, statuses } = await cachedRoot();
+      if (pending) jest.mocked(codex.collect).mockResolvedValueOnce({
+        next: cursor, events: [], consumedBytes: 4 * MIB, more: true,
+      });
+      service.start();
+      await flush();
+      await service.whenIdle();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).toHaveBeenCalledTimes(1);
+      expect(discovery()?.includes('"pending":true') ?? false).toBe(pending);
+      const previous = statuses.get('codex-rollout')?.lastPassAtMs;
+      await replace();
+      await jest.advanceTimersByTimeAsync(pending ? 2_001 : 15 * 60_000);
+      await service.whenIdle();
+      expect(listCodexFiles).toHaveBeenCalledTimes(1);
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).toHaveBeenCalledTimes(1);
+      if (pending) {
+        expect(discovery()).toContain('"incomplete":[1]');
+        await jest.advanceTimersByTimeAsync(2_001);
+        await service.whenIdle();
+      }
+      expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: previous ?? null });
+      service.stop();
+    });
+
+    it.each([false, true])('rechecks the home after loading the cursor (pending=%s)', async (pending) => {
+      const { service, codex, store, replace, statuses, entry, discovery } = await cachedRoot();
+      if (pending) store.loadDiscoveryKey.mockResolvedValueOnce(JSON.stringify({
+        source: 1, root: entry.root, file: path.join(entry.root, rolloutName), pending, cycleStartedAtMs: T0,
+      }));
+      store.load.mockImplementationOnce(async () => {
+        await replace();
+        return null;
+      });
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(store.load).toHaveBeenCalledTimes(1);
+      expect(codex.collect).not.toHaveBeenCalled();
+      expect(store.commit).not.toHaveBeenCalled();
+      if (pending) expect(discovery()).toContain('"incomplete":[1]');
+      else expect(statuses.get('codex-rollout')?.state).toBe('importing');
+    });
+
+    it('discards a collected chunk if the home changes before commit', async () => {
+      const { service, codex, store, replace, statuses } = await cachedRoot();
+      jest.mocked(codex.collect).mockImplementationOnce(async () => {
+        await replace();
+        return { next: cursor, events: [], more: false };
+      });
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).not.toHaveBeenCalled();
+      expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: null });
+    });
+
+    it('discards a collected chunk when the host replaced the roots before the commit', async () => {
+      // An account removal leaves the home and its sessions path untouched, so only the epoch of
+      // the listing tells the pass that the reference it would commit under is no longer the owner.
+      const { service, codex, store, sources, statuses } = await cachedRoot();
+      let epoch = 1;
+      sources.codexRootsEpoch = () => epoch;
+      jest.mocked(codex.collect).mockImplementationOnce(async () => {
+        epoch += 1;
+        return { next: cursor, events: [], more: false };
+      });
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).not.toHaveBeenCalled();
+      expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: null });
+    });
+
+    it('discards the chunk when the roots change while the home check awaits I/O', async () => {
+      const { service, codex, store, sources, statuses } = await cachedRoot();
+      // The validation after the chunk reads the epoch twice: once before it reads the home, once
+      // after. Only the second read sees the replacement, which is the window this covers.
+      let collected = false;
+      let readsAfterChunk = 0;
+      sources.codexRootsEpoch = () => {
+        if (!collected) return 1;
+        readsAfterChunk += 1;
+        return readsAfterChunk <= 1 ? 1 : 2;
+      };
+      jest.mocked(codex.collect).mockImplementationOnce(async () => {
+        collected = true;
+        return { next: cursor, events: [], more: false };
+      });
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).not.toHaveBeenCalled();
+      expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: null });
+    });
+
+    it('commits the chunk while the roots epoch stays the same', async () => {
+      const { service, codex, store, sources } = await cachedRoot();
+      sources.codexRootsEpoch = () => 7;
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(store.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a home with an empty fingerprint before importing', async () => {
+      const { service, entry, codex, listCodexFiles, statuses, store } = await cachedRoot();
+      entry.routeFingerprint = '';
+      await expect(service['currentSessions'](entry, entry.homePath)).rejects.toThrow('Codex home identity changed');
+      service.start();
+      await flush();
+      await service.whenIdle();
+      service.stop();
+      expect(listCodexFiles).not.toHaveBeenCalled();
+      expect(codex.collect).not.toHaveBeenCalled();
+      expect(store.commit).not.toHaveBeenCalled();
+      expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: null });
+    });
+
+    it('rechecks sessions containment between scans', async () => {
+      const { service, entry, codex, listCodexFiles, statuses } = await cachedRoot();
+      service.start();
+      await flush();
+      await service.whenIdle();
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      const previous = statuses.get('codex-rollout')?.lastPassAtMs;
+      await fs.rename(entry.root, path.join(temp, 'fixture-extra'));
+      await fs.symlink(path.join(temp, 'fixture-extra'), entry.root, 'junction');
+      await jest.advanceTimersByTimeAsync(15 * 60_000);
+      await service.whenIdle();
+      service.stop();
+      expect(listCodexFiles).toHaveBeenCalledTimes(1);
+      expect(codex.collect).toHaveBeenCalledTimes(1);
+      expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', lastPassAtMs: previous });
+    });
+  });
+
+  it('passes both homes to the collector when their rollout thread ids match', async () => {
+    const { service, codex } = codexFixture([namedRoot, secondRoot]);
+    service.start();
+    await flush();
+    service.stop();
+    expect(codex.collect).toHaveBeenCalledTimes(2);
+    for (const { root, accountRef } of [namedRoot, secondRoot]) {
+      expect(codex.collect).toHaveBeenCalledWith(rolloutPath(root), null, 262_144, { accountRef });
+    }
+  });
+
+  it('imports a cross-home rollout alias only through its owning root', async () => {
+    const { service, codex, sources, listCodexFiles, logger } = codexFixture([namedRoot, secondRoot]);
+    const ownedFile = rolloutPath(namedRoot.root);
+    jest.mocked(sources.realpath).mockImplementation(async (path) =>
+      path === rolloutPath(secondRoot.root) ? ownedFile : path);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).toHaveBeenNthCalledWith(1, secondRoot.root, undefined);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(codex.collect).toHaveBeenCalledWith(ownedFile, null, 262_144, { accountRef: namedRoot.accountRef });
+    expect(logger.warn.mock.calls).toEqual([['Usage reconciliation skipped a Codex rollout outside its import root']]);
+  });
+
+  it('lists a duplicate root once', async () => {
+    const { service, codex, listCodexFiles, logger } = codexFixture([namedRoot, { ...namedRoot }]);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).toHaveBeenCalledTimes(1);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first account for aliases of the same physical root and warns once', async () => {
+    const { service, codex, sources, listCodexFiles, logger } = codexFixture([
+      namedRoot, secondRoot, { ...secondRoot, accountRef: 'profile-3' },
+    ]);
+    jest.mocked(sources.realpath).mockImplementation(async (path) => path === secondRoot.root ? namedRoot.root : path);
+    service.start();
+    await flush();
+    expect(listCodexFiles).toHaveBeenCalledTimes(1);
+    expect(listCodexFiles).toHaveBeenCalledWith(namedRoot.root, undefined);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(codex.collect).toHaveBeenCalledWith(rolloutPath(namedRoot.root), null, 262_144, { accountRef: namedRoot.accountRef });
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+    service.stop();
+    expect(listCodexFiles).toHaveBeenCalledTimes(2);
+    expect(logger.warn.mock.calls).toEqual([
+      ['Usage reconciliation found a Codex import root assigned to multiple accounts; keeping the first'],
+    ]);
+  });
+
+  it('skips an invalid record and logs a path-free diagnostic', async () => {
+    const { service, codex, listCodexFiles, logger } = codexFixture([{ ...namedRoot, root: 'relative-path' }, secondRoot]);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles.mock.calls).toEqual([[secondRoot.root, undefined]]);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(logger.warn.mock.calls).toEqual([['Usage reconciliation skipped an invalid Codex import root']]);
+  });
+
+  it('lists a missing root at its configured path and skips an unresolvable root', async () => {
+    const missingRoot = { ...namedRoot, root: '/codex/missing/../missing' };
+    const { service, codex, sources, listCodexFiles, logger } = codexFixture([missingRoot, secondRoot]);
+    jest.mocked(sources.realpath).mockImplementation(async (path) => {
+      if (path === missingRoot.root) throw Object.assign(new Error(path), { code: 'ENOENT' });
+      if (path === secondRoot.root) throw Object.assign(new Error(path), { code: 'EACCES' });
+      return path;
+    });
+    listCodexFiles.mockImplementation(async function* () { yield* []; });
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles.mock.calls).toEqual([[missingRoot.root, undefined]]);
+    expect(codex.collect).not.toHaveBeenCalled();
+    expect(logger.warn.mock.calls).toEqual([['Usage reconciliation could not resolve a Codex import root']]);
+  });
+
+  it('keeps file order and the saved discovery key format for a single legacy string root', async () => {
+    const root = '/codex/legacy';
+    const newest = `${root}/c.jsonl`;
+    const next = `${root}/b.jsonl`;
+    const oldest = `${root}/a.jsonl`;
+    const { service, codex, store, listCodexFiles } = codexFixture([root]);
+    const position = { source: 1, root, file: newest, cycleStartedAtMs: 1_000 };
+    store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify(position));
+    store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
+    listCodexFiles.mockImplementation(async function* (_root, startAfter) {
+      for (const file of [newest, next, oldest]) {
+        if (startAfter === undefined || file < startAfter) yield file;
+      }
+    });
+    jest.mocked(store.commit).mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }));
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles.mock.calls).toEqual([[root, newest]]);
+    expect(jest.mocked(codex.collect).mock.calls.map(([file]) => file)).toEqual([next, oldest]);
+    expect(store.saveDiscoveryKey).toHaveBeenLastCalledWith(JSON.stringify({
+      source: 1, root, file: oldest, pending: true, pendingPasses: 0, cycleStartedAtMs: 1_000,
+    }));
+  });
+
+  it('recovers the account reference when resuming a pending Codex file', async () => {
+    const { service, codex, store, listCodexFiles } = codexFixture([namedRoot]);
+    const file = rolloutPath(namedRoot.root);
+    store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
+      source: 1, root: namedRoot.root, file, pending: true, cycleStartedAtMs: 1_000,
+    }));
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).not.toHaveBeenCalled();
+    expect(codex.collect).toHaveBeenCalledWith(file, null, 262_144, { accountRef: namedRoot.accountRef });
+  });
+
+  it('clears pending from the saved position for a removed Codex root', async () => {
+    const { service, codex, store, listCodexFiles } = codexFixture([secondRoot]);
+    const position = { source: 1, root: namedRoot.root, file: rolloutPath(namedRoot.root) };
+    store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
+      ...position, pending: true, cycleStartedAtMs: 1_000,
+    }));
+    store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).not.toHaveBeenCalled();
+    expect(codex.collect).not.toHaveBeenCalled();
+    expect(store.saveDiscoveryKey).toHaveBeenCalledTimes(1);
+    expect(store.saveDiscoveryKey).toHaveBeenCalledWith(JSON.stringify({ ...position, cycleStartedAtMs: 1_000 }));
+  });
+
+  it('skips a pending Codex file that now resolves outside its root', async () => {
+    const { service, codex, sources, store, logger } = codexFixture([namedRoot, secondRoot]);
+    const file = rolloutPath(secondRoot.root);
+    jest.mocked(sources.realpath).mockImplementation(async (path) => path === file ? rolloutPath(namedRoot.root) : path);
+    store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
+      source: 1, root: secondRoot.root, file, pending: true, cycleStartedAtMs: 1_000,
+    }));
+    service.start();
+    await flush();
+    service.stop();
+    expect(codex.collect).not.toHaveBeenCalled();
+    expect(logger.warn.mock.calls).toEqual([['Usage reconciliation skipped a Codex rollout outside its import root']]);
+  });
+});
 
 describe('usage reconciliation', () => {
   beforeEach(() => jest.useFakeTimers());
@@ -430,6 +820,7 @@ function memoryStore(initial: { discoveryKey?: string | null; statuses?: UsageIm
       statuses.set(sourceId, {
         sourceId,
         state: patch.state,
+        cycleIncomplete: keep(patch.cycleIncomplete, previous?.cycleIncomplete, false),
         windowStartMs: previous?.windowStartMs ?? patch.windowStartMs ?? null,
         firstPassStartedAtMs: keep(patch.firstPassStartedAtMs, previous?.firstPassStartedAtMs, null),
         caughtUpAtMs: keep(patch.caughtUpAtMs, previous?.caughtUpAtMs, null),
@@ -473,7 +864,7 @@ function importFixture(imports: readonly ImportCollector[], store: Reconciliatio
   };
   const sources: ReconciliationSources = {
     listClaudeRoots: jest.fn().mockResolvedValue(files.claude ? ['/claude'] : []),
-    listCodexRoots: jest.fn().mockResolvedValue(files.codex ? ['/codex'] : []),
+    listCodexRoots: jest.fn().mockResolvedValue({ roots: files.codex ? ['/codex'] : [], coverage: 'complete' }),
     listClaudeFiles: list(files.claude ?? []),
     listCodexFiles: list(files.codex ?? []),
     realpath: jest.fn().mockImplementation(async (path: string) => path),
@@ -497,6 +888,78 @@ describe('usage reconciliation import collectors', () => {
     jest.setSystemTime(T0);
   });
   afterEach(() => jest.useRealTimers());
+
+  it('keeps independent provider watermarks across incomplete listings', async () => {
+    const { store, statuses } = memoryStore();
+    const { service, sources } = importFixture([], store, { claude: ['/claude/a'], codex: ['/codex/a'] });
+    service.start();
+    await flush();
+    expect(statuses.get('claude-jsonl')).toMatchObject({ state: 'caught-up', lastError: null });
+    expect(statuses.get('codex-rollout')).toMatchObject({ state: 'caught-up', lastError: null });
+    expect(statuses.get('codex-rollout')?.lastPassAtMs).toBe(T0);
+    jest.mocked(sources.listCodexRoots).mockResolvedValueOnce({ roots: [], coverage: 'partial' });
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+    expect(store.saveImportStatus).toHaveBeenCalledWith('codex-rollout', { state: 'importing', cycleIncomplete: true });
+    expect(statuses.get('codex-rollout')).toMatchObject({
+      state: 'importing', cycleIncomplete: true, lastPassAtMs: T0, caughtUpAtMs: T0,
+    });
+    const claudeTime = T0 + 15 * 60_000;
+    expect(statuses.get('claude-jsonl')).toMatchObject({ cycleIncomplete: false, lastPassAtMs: claudeTime });
+    sources.claudeRootCoverage = async () => 'partial';
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+    service.stop();
+    expect(store.saveImportStatus).toHaveBeenCalledWith('claude-jsonl', { state: 'importing', cycleIncomplete: true });
+    expect(statuses.get('claude-jsonl')).toMatchObject({
+      state: 'importing', cycleIncomplete: true, lastPassAtMs: claudeTime, caughtUpAtMs: claudeTime,
+    });
+    expect(statuses.get('codex-rollout')).toMatchObject({
+      state: 'caught-up', cycleIncomplete: false, lastPassAtMs: T0 + 30 * 60_000,
+    });
+  });
+
+  it('clears incomplete coverage when a full listing confirms no roots', async () => {
+    const { store, statuses } = memoryStore();
+    const { service, sources } = importFixture([], store);
+    jest.mocked(sources.listCodexRoots).mockResolvedValueOnce({ roots: [], coverage: 'partial' });
+    service.start();
+    await flush();
+    expect(statuses.get('codex-rollout')).toMatchObject({ state: 'importing', cycleIncomplete: true });
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+    service.stop();
+    expect(statuses.get('codex-rollout')).toMatchObject({ state: 'missing', cycleIncomplete: false });
+  });
+
+  it('keeps partial coverage through a bounded restart until a fully covered cycle', async () => {
+    const { store, statuses, discovery } = memoryStore();
+    const files = { codex: ['/codex/a'], claude: ['/claude/a'] };
+    const first = importFixture([], store, files);
+    first.sources.claudeRootCoverage = async () => 'partial';
+    jest.mocked(first.sources.listCodexRoots).mockResolvedValue({
+      roots: [{ ...namedRoot, root: '/codex' }], coverage: 'partial',
+    });
+    store.commit.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }));
+    first.service.start();
+    await flush();
+    first.service.stop();
+    expect(discovery()).toContain('"incomplete":[0,1]');
+    const { service } = importFixture([], store, files);
+    service.start();
+    await flush();
+    await jest.advanceTimersByTimeAsync(2_001);
+    await flush();
+    expect(discovery()).toBeNull();
+    for (const id of ['claude-jsonl', 'codex-rollout']) {
+      expect(statuses.get(id)).toMatchObject({ state: 'importing', cycleIncomplete: true, lastPassAtMs: null, caughtUpAtMs: null });
+    }
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+    service.stop();
+    expect(statuses.get('claude-jsonl')).toMatchObject({ state: 'caught-up', lastError: null });
+    expect(statuses.get('codex-rollout')).toMatchObject({ state: 'caught-up', lastError: null });
+  });
 
   it('loads a persisted Codex discovery key and runs appended collectors after Codex', async () => {
     const { store } = memoryStore({ discoveryKey: JSON.stringify({ source: 1, root: '/codex', file: '/codex/b.jsonl', cycleStartedAtMs: T0 - 60_000 }) });
@@ -610,7 +1073,7 @@ describe('usage reconciliation import collectors', () => {
       statuses: [{
         sourceId: 'grok-updates', state: 'error', windowStartMs: null, firstPassStartedAtMs: T0 - 60_000,
         caughtUpAtMs: null, lastPassAtMs: T0 - 1_000, lastError: 'Root scan failed (EACCES)',
-        malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - 1_000,
+        cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - 1_000,
       }],
     });
     const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] });
@@ -703,7 +1166,7 @@ describe('usage reconciliation import collectors', () => {
       statuses: [{
         sourceId: 'grok-updates', state: 'error', windowStartMs: T0 - 90 * DAY_MS, firstPassStartedAtMs: T0 - DAY_MS,
         caughtUpAtMs: T0 - DAY_MS, lastPassAtMs: T0 - DAY_MS, lastError: 'File read failed (EBUSY)',
-        malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - DAY_MS,
+        cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - DAY_MS,
       }],
     });
     const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] });
@@ -722,7 +1185,7 @@ describe('usage reconciliation import collectors', () => {
       statuses: [{
         sourceId: 'grok-updates', state: 'caught-up', windowStartMs: T0 - 90 * DAY_MS, firstPassStartedAtMs: T0 - DAY_MS,
         caughtUpAtMs: T0 - DAY_MS, lastPassAtMs: T0 - 2 * 60_000, lastError: null,
-        malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - 60_000,
+        cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - 60_000,
       }],
     });
     const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] }, async () => {
@@ -745,7 +1208,7 @@ describe('usage reconciliation import collectors', () => {
     const { store, statuses, cursors } = memoryStore({
       statuses: [{
         sourceId: 'grok-updates', state: 'caught-up', windowStartMs: T0 - 90 * DAY_MS, firstPassStartedAtMs: P,
-        caughtUpAtMs: P, lastPassAtMs: P, lastError: null, malformedRecords: 0, skippedRecords: 0, updatedAtMs: P,
+        caughtUpAtMs: P, lastPassAtMs: P, lastError: null, cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: P,
       }],
     });
     // Each file is a list of turn times; a turn is TURN_BYTES long.
@@ -793,7 +1256,7 @@ describe('usage reconciliation import collectors', () => {
     const { store, statuses } = memoryStore({
       statuses: [{
         sourceId: 'grok-updates', state: 'missing', windowStartMs: null, firstPassStartedAtMs: T0 - DAY_MS,
-        caughtUpAtMs: null, lastPassAtMs: T0 - DAY_MS, lastError: null, malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - DAY_MS,
+        caughtUpAtMs: null, lastPassAtMs: T0 - DAY_MS, lastError: null, cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - DAY_MS,
       }],
     });
     const grok = importCollector('grok-updates', { '/grok': ['/grok/big.jsonl'] }, async (path, previous) => ({

@@ -42,7 +42,7 @@ export interface TaskCloseOutServiceLike {
     branch: string;
     merged: true;
     sessionIds: string[];
-    /** `false` for the evidence-only path: no live link, confirmed by branch only. */
+    /** `false` when the confirmed branch belongs to no recorded link with a worktree. */
     linked: boolean;
     autoRemoveMergedWorktreeAndBranch: boolean;
   }, manual?: boolean): CloseOutStartLike;
@@ -65,7 +65,7 @@ export interface TaskCloseOutDeps {
   getPrStatus?: (
     root: string,
     branch: string,
-  ) => Promise<{ kind: string; number?: number; url?: string }>;
+  ) => Promise<{ kind: string; number?: number; url?: string; readonly lookupFailed?: boolean }>;
   allowRemoval?: () => boolean;
   logger?: { error(message: string, error: Error): void };
 }
@@ -75,8 +75,8 @@ export interface TaskCloseOutNamespace {
     taskId: string;
     workspaceRoot: string;
     /**
-     * Without a live session link, this branch must have a confirmed merged PR.
-     * Ignored when a live link's own branch is found.
+     * The live link branch is tried first. If it has no confirmed merged PR
+     * or no live link exists, this branch is a fallback except for in_progress tasks.
      */
     branch?: string;
     /** Optional cross-check against the resolved PR's own number. */
@@ -160,43 +160,55 @@ export function buildTaskCloseOutNamespace(
             reason: 'Repository identity is unavailable.',
           };
         const links = deps.getLinks?.(workspaceRoot, taskId) ?? [];
-        const candidate = links.find(
+        // Use the newest live link, as the automatic PR reconciliation scan does.
+        const liveLink = [...links].reverse().find(
           (link) => link.worktreePath && link.branch,
         );
-        const liveLink = candidate?.worktreePath && candidate.branch
-          ? { worktreePath: candidate.worktreePath, branch: candidate.branch }
-          : null;
-        const linked = liveLink !== null;
-        // A caller-supplied branch cannot establish which task is in progress.
-        // The automatic scan also requires a host-recorded link for this status.
-        if (!linked && task.status === 'in_progress')
+        if (!liveLink && task.status === 'in_progress')
           return {
             status: 'refused',
             reason: 'Without a session link, the task must be in review or done.',
           };
-        // No live session link: fall back to the caller's explicit branch
-        // evidence. Never guess a worktree path or probe disk for this case.
-        const branch = liveLink ? liveLink.branch : explicitBranch?.trim();
-        if (!branch)
+        const branches: string[] = [];
+        if (liveLink?.branch) branches.push(liveLink.branch);
+        const linkBranch = liveLink?.branch?.trim();
+        const callerBranch = explicitBranch?.trim();
+        // Only the host-recorded branch can close an in-progress task because it identifies the active work.
+        if (callerBranch && callerBranch !== linkBranch && task.status !== 'in_progress')
+          branches.push(callerBranch);
+        if (branches.length === 0)
           return {
             status: 'refused',
             reason: 'No linked task worktree and branch.',
           };
-        const pr = await deps.getPrStatus?.(workspaceRoot, branch);
-        if (pr?.kind !== 'merged' || !pr.number || !pr.url)
+        let confirmedPr: { branch: string; number: number; url: string } | undefined;
+        for (const branch of branches) {
+          const pr = await deps.getPrStatus?.(workspaceRoot, branch);
+          // Honor lookupFailed to match the automatic scan in task-pr-reconcile-scan.ts.
+          if (pr?.kind === 'unknown' && pr.lookupFailed === true) return failed;
+          if (pr?.kind === 'merged' && pr.number && pr.url) {
+            confirmedPr = { branch, number: pr.number, url: pr.url };
+            break;
+          }
+        }
+        if (!confirmedPr)
           return {
             status: 'refused',
             reason: 'A merged PR could not be confirmed.',
           };
-        if (expectedPrNumber !== undefined && pr.number !== expectedPrNumber)
+        const { branch, number: prNumber, url: prUrl } = confirmedPr;
+        if (expectedPrNumber !== undefined && prNumber !== expectedPrNumber)
           return { status: 'refused', reason: 'pr-number-mismatch' };
+        // Search newest first, matching live-link selection and the automatic scan.
+        const worktreePath = [...links].reverse().find((link) => link.branch === branch && link.worktreePath)?.worktreePath;
+        const linked = Boolean(worktreePath);
         const result = service.start({
           repoId,
           taskId,
-          prNumber: pr.number,
-          prUrl: pr.url,
+          prNumber,
+          prUrl,
           mainRoot: workspaceRoot,
-          worktreePath: liveLink ? liveLink.worktreePath : UNLINKED_WORKTREE_PATH,
+          worktreePath: worktreePath || UNLINKED_WORKTREE_PATH,
           branch,
           merged: true,
           sessionIds: links.map((link) => link.sessionId),

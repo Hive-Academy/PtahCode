@@ -1,3 +1,4 @@
+import { NO_OPEN_SESSION_LABEL, PLAN_LIMIT_REASON_LABELS } from '@ptah-extension/shared';
 import type { PlanLimitOwnerSnapshot, PlanLimitWindow } from '@ptah-extension/shared';
 import { providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 
@@ -54,6 +55,14 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
     expect(vm.accountChip).toBe('#c91f');
     expect(vm.updatedText).toBe('Updated 3m ago');
     expect(vm.usageOnly).toBeNull();
+    // §2.2: the metric repeats the worst readable row. The pool in use has
+    // no confirmed reading here, so the figure falls back to the other pool
+    // and the caption names it: the card lists pools in configured order, so
+    // the heading under the metric is not always the metric's own pool.
+    expect(vm.primary?.value).toBe('100%');
+    expect(vm.primary?.caption).toBe('used · Weekly · Claude and GPT');
+    expect(vm.primary?.title).toBe(vm.primary?.caption);
+    expect(vm.primary?.ariaText).toBe('100% used, Weekly, Claude and GPT');
     expect(JSON.stringify(vm)).not.toContain('?');
   });
 
@@ -76,6 +85,8 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
     expect(vm.pools).toEqual([]);
     expect(vm.status).toBeNull();
     expect(vm.notice).toBeNull();
+    // The lane cost is the card's one figure; the body keeps only its reason.
+    expect(vm.primary).toMatchObject({ value: '$0.04', caption: 'Cost', muted: false });
   });
 
   it('keeps a bare usage-only line when no usage value is known', () => {
@@ -83,12 +94,34 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
       title: 'Grok', usage: { costValue: '', tokensValue: '' },
     });
     expect(vm.usageOnly).toMatchObject({ cells: [], summary: 'Usage only' });
+    // Unknown usage is never shown as a zero.
+    expect(vm.primary).toMatchObject({ value: '—', caption: 'No usage recorded', muted: true });
+  });
+
+  it('falls back to the token count when only it is known', () => {
+    const vm = card(null, snapshot('grok', [], 'no-usage-source'), {
+      title: 'Grok', usage: { costValue: '', tokensValue: '20.9k' },
+    });
+    expect(vm.primary).toMatchObject({ value: '20.9k', caption: 'Tokens', muted: false });
   });
 
   it('shows "Limits not tracked" for an owner with no windows and no usage', () => {
     const vm = card(null, snapshot('claude', []));
     expect(vm.usageOnly).toBeNull();
     expect(vm.notice).toBe('Limits not tracked');
+    expect(vm.primary).toBeNull();
+  });
+
+  it('builds a card for a provider with no owner snapshot at all (C2)', () => {
+    const vm = providerLimitCardVm({
+      id: 'provider:codex', title: 'Codex', snapshot: null, activePoolKey: null,
+      now: NOW, time: UTC, notice: 'Usage not tracked',
+    });
+    expect(vm.pools).toEqual([]);
+    expect(vm.usageOnly).toBeNull();
+    expect(vm.primary).toBeNull();
+    expect(vm.notice).toBe('Usage not tracked');
+    expect(vm.title).toBe('Codex');
   });
 
   // Review fix: a usage-only card still shows an active owner-level limit hit.
@@ -128,5 +161,50 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
     expect(sharedActivePoolKey('antigravity', [
       { modelScope: 'antigravity/gemini' }, { modelScope: 'antigravity/claude-gpt' },
     ])).toBeNull();
+  });
+});
+
+describe('usage-only reason priority', () => {
+  const grok = {
+    ...snapshot('grok', [], 'no-usage-source'),
+    unavailableReason: 'no-open-session' as const,
+  };
+
+  it('keeps the Grok no-source explanation beside a live hit', () => {
+    const vm = card(null, grok, {
+      title: 'Grok',
+      evidence: [{ source: 'stream-event', observedAt: NOW - MIN, resetsAt: NOW + MIN }],
+    });
+    expect(vm.notice).toContain('Limit hit');
+    expect(vm.notice).not.toContain(NO_OPEN_SESSION_LABEL);
+    // This card carries no totals, so the sentence promises none.
+    expect(vm.usageOnly?.reason).toBe('Grok does not report plan limits.');
+  });
+
+  it('offers the machine usage sentence only with totals to show', () => {
+    const vm = card(null, grok, {
+      title: 'Grok',
+      usage: { tokensValue: '720', costValue: '$0.42' },
+    });
+    expect(vm.usageOnly?.reason).toBe(
+      'Grok does not report plan limits. Showing usage from this machine.',
+    );
+    expect(vm.usageOnly?.summary).toBe('Usage only · $0.42 · 720 tok');
+  });
+
+  it('explains an unavailable account even without local usage', () => {
+    const vm = card(null, { ...grok, status: 'service-unavailable' });
+    expect(vm.notice).toBe(NO_OPEN_SESSION_LABEL);
+  });
+
+  it('prefers the credential reason over no session', () => {
+    const vm = card(null, {
+      ...grok,
+      owner: { ...grok.owner, identityKind: 'credential', key: 'grok#credential:aaaaaaaaaaaaaaaa' },
+      statusReason: 'api-key-no-subscription-quota',
+    }, { title: 'Grok' });
+    const reason = PLAN_LIMIT_REASON_LABELS['api-key-no-subscription-quota'];
+    expect(vm.notice).toBe(reason);
+    expect(vm.usageOnly?.reason).toBe(reason);
   });
 });

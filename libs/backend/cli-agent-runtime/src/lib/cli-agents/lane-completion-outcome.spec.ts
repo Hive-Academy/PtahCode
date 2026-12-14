@@ -247,6 +247,26 @@ describe('recordLaneUsageOutcome model attribution', () => {
   jest.spyOn(logger, 'warn').mockImplementation();
   jest.spyOn(logger, 'error').mockImplementation();
 
+  it.each(['ambient', `ambient:${'b'.repeat(64)}`, 'profile-1'])('uses the admitted Codex reference %s', (usageRef) => {
+    const recordUsage = jest.fn();
+    recordLaneUsageOutcome({ recordUsage }, logger, {
+      ...info, cli: 'codex', codexAccount: { route: { usageRef } },
+    }, '2026-11-08T00:01:00.000Z', { inputTokens: 10, outputTokens: 2 });
+    expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ accountRef: usageRef }));
+  });
+
+  it.each([undefined, { route: {} }, { route: { usageRef: '' } }, { route: { usageRef: 'x'.repeat(129) } }])(
+    'omits accountRef without a usable Codex admission (%j)',
+    (codexAccount) => {
+      const records: SessionUsageContribution[] = [];
+      recordLaneUsageOutcome({ recordUsage: value => { records.push(value); } }, logger, {
+        ...info, cli: 'codex', codexAccount,
+      }, '2026-11-08T00:01:00.000Z', undefined);
+      expect(records).toHaveLength(1);
+      expect(records[0]).not.toHaveProperty('accountRef');
+    },
+  );
+
   it.each([
     ['one model', 'actual-model', 'actual-model'],
     ['mixed models', undefined, null],

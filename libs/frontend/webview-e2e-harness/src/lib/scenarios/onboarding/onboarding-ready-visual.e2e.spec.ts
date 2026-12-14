@@ -23,6 +23,8 @@
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../../test-fixtures';
+import { openCardDetails } from '../../open-card-details';
+import { card } from '../settings/settings-drawer.reach';
 import { gotoSettingsTab } from '../settings/settings.fixtures';
 import {
   FLAG_DONE,
@@ -480,11 +482,11 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       });
       await expect(page.locator('[data-testid="settings-back"]')).toBeVisible();
       await gotoSettingsTab(page, 'Providers');
-      await page
-        .locator('[data-testid="provider-connection-card"]')
-        .filter({ hasText: 'Claude (subscription)' })
-        .locator('[data-testid="provider-card-details-trigger"]')
-        .click({ position: { x: 12, y: 12 } });
+  await openCardDetails(
+    card(page, 'Claude (subscription)').locator(
+      '[data-testid="provider-card-details-trigger"]',
+    ),
+  );
       await waitForDrawerOpened(page);
       await page.getByRole('tab', { name: 'Credentials', exact: true }).click();
       const commands = page.locator(

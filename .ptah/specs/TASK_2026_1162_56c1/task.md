@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_1162_56c1
-status: in_review
+status: done
 type: FEATURE
 title: 'Phase 3: Setup skills by tech stack'
 depends_on: []
 created: '2026-11-12T18:32:31.192Z'
-updated: '2026-11-13T00:32:45.645Z'
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

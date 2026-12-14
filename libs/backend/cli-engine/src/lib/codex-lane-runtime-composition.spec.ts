@@ -2,8 +2,13 @@ import 'reflect-metadata';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  CodexAccountRefService,
+  CodexUsageRefResolver,
+} from '@ptah-extension/auth-providers';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { container as rootContainer } from 'tsyringe';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
@@ -25,6 +30,185 @@ import { registerCliCodexLaneFactory } from './codex-lane-runtime-composition';
 
 describe('CLI Codex lane composition', () => {
   const logger = Object.create(Logger.prototype) as Logger;
+
+  it('resolves the account service after composition and again for each home', async () => {
+    const scope = rootContainer.createChildContainer();
+    try {
+      registerCliCodexLaneFactory(scope, logger, {
+        env: {},
+        platform: { platform: 'linux', arch: 'x64' },
+      });
+      const { profiles } = scope
+        .resolve<CodexAdapterFactory>(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)
+        .create() as unknown as { profiles: CodexLaneProfileResolver };
+      expect(profiles.usageRefForHome).toEqual(expect.any(Function));
+      const refForHome = jest.fn(async (home: string) =>
+        home === '/tmp/codex-home-a' ? 'scope-a' : 'scope-b',
+      );
+      const useFactory = jest.fn(() => ({ refForHome }));
+      scope.register<Pick<CodexAccountRefService, 'refForHome'>>(CodexAccountRefService, { useFactory });
+
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home-a')).resolves.toBe('scope-a');
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home-b')).resolves.toBe('scope-b');
+      expect(refForHome.mock.calls).toEqual([['/tmp/codex-home-a'], ['/tmp/codex-home-b']]);
+      expect(useFactory).toHaveBeenCalledTimes(2);
+    } finally {
+      await scope.dispose();
+    }
+  });
+
+  it('opens the account database once before it reads ownership, and retries a failed open', async () => {
+    const scope = rootContainer.createChildContainer();
+    try {
+      const order: string[] = [];
+      let open = false;
+      let failNext = true;
+      const openAndMigrate = jest.fn(async () => {
+        order.push('open');
+        if (failNext) {
+          failNext = false;
+          throw new Error('migration failed');
+        }
+        open = true;
+      });
+      scope.register(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
+        useValue: {
+          get isOpen() {
+            return open;
+          },
+          openAndMigrate,
+        },
+      });
+      const refForHome = jest.fn(async () => {
+        order.push(open ? 'ref' : 'ref-without-database');
+        return 'ambient:fixture';
+      });
+      scope.register<Pick<CodexAccountRefService, 'refForHome'>>(CodexAccountRefService, {
+        useValue: { refForHome } as Pick<CodexAccountRefService, 'refForHome'>,
+      });
+      registerCliCodexLaneFactory(scope, logger, {
+        env: {},
+        platform: { platform: 'linux', arch: 'x64' },
+      });
+      const { profiles } = scope
+        .resolve<CodexAdapterFactory>(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)
+        .create() as unknown as { profiles: CodexLaneProfileResolver };
+
+      // The first open fails: the lookup still runs and fails closed by itself.
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home')).resolves.toBe('ambient:fixture');
+      // The next launch retries the open, and a third one reuses the open connection.
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home')).resolves.toBe('ambient:fixture');
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home')).resolves.toBe('ambient:fixture');
+      expect(openAndMigrate).toHaveBeenCalledTimes(2);
+      expect(order).toEqual(['open', 'ref-without-database', 'open', 'ref', 'ref']);
+    } finally {
+      await scope.dispose();
+    }
+  });
+
+  it('reads ownership without a database when the host registers none, and opens one that registers later', async () => {
+    const scope = rootContainer.createChildContainer();
+    try {
+      const refForHome = jest.fn(async () => 'ambient:fixture');
+      scope.register<Pick<CodexAccountRefService, 'refForHome'>>(CodexAccountRefService, {
+        useValue: { refForHome } as Pick<CodexAccountRefService, 'refForHome'>,
+      });
+      registerCliCodexLaneFactory(scope, logger, {
+        env: {},
+        platform: { platform: 'linux', arch: 'x64' },
+      });
+      const { profiles } = scope
+        .resolve<CodexAdapterFactory>(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)
+        .create() as unknown as { profiles: CodexLaneProfileResolver };
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home')).resolves.toBe('ambient:fixture');
+      expect(refForHome).toHaveBeenCalledTimes(1);
+
+      // SQLite registers after lane composition, and after a launch that found none.
+      let open = false;
+      const openAndMigrate = jest.fn(async () => { open = true; });
+      scope.register(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
+        useValue: { get isOpen() { return open; }, openAndMigrate },
+      });
+      await expect(profiles.usageRefForHome?.('/tmp/codex-home')).resolves.toBe('ambient:fixture');
+      expect(openAndMigrate).toHaveBeenCalledTimes(1);
+    } finally {
+      await scope.dispose();
+    }
+  });
+
+  it('opens the account database once for two launches at the same time', async () => {
+    const scope = rootContainer.createChildContainer();
+    try {
+      let open = false;
+      let finish: () => void = () => undefined;
+      const openAndMigrate = jest.fn(async () => {
+        await new Promise<void>((resolve) => { finish = resolve; });
+        open = true;
+      });
+      scope.register(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
+        useValue: { get isOpen() { return open; }, openAndMigrate },
+      });
+      const refForHome = jest.fn(async () => (open ? 'ambient:fixture' : 'ref-without-database'));
+      scope.register<Pick<CodexAccountRefService, 'refForHome'>>(CodexAccountRefService, {
+        useValue: { refForHome } as Pick<CodexAccountRefService, 'refForHome'>,
+      });
+      registerCliCodexLaneFactory(scope, logger, {
+        env: {},
+        platform: { platform: 'linux', arch: 'x64' },
+      });
+      const { profiles } = scope
+        .resolve<CodexAdapterFactory>(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)
+        .create() as unknown as { profiles: CodexLaneProfileResolver };
+      const first = profiles.usageRefForHome?.('/tmp/codex-home-a');
+      const second = profiles.usageRefForHome?.('/tmp/codex-home-b');
+      await Promise.resolve();
+      finish();
+      await expect(first).resolves.toBe('ambient:fixture');
+      await expect(second).resolves.toBe('ambient:fixture');
+      expect(openAndMigrate).toHaveBeenCalledTimes(1);
+    } finally {
+      await scope.dispose();
+    }
+  });
+
+  it('refuses launch before opening a runtime when ownership is degraded', async () => {
+    const scope = rootContainer.createChildContainer();
+    const home = realpathSync(tmpdir());
+    const open = jest.spyOn(CodexRuntime.prototype, 'open');
+    try {
+      scope.registerInstance(CODEX_RUNTIME_TOKENS.SelectionSnapshot, {
+        selectForOpen: async () => ({ selected: { path: '/tmp/codex' } }),
+      });
+      scope.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, {});
+      scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+        getConfiguration: (_section: string, _key: string, fallback: unknown) => fallback,
+      });
+      jest.spyOn(CodexAccountProbe, 'forHost').mockReturnValue({
+        probe: async () => ({ status: 'signed-in', account: { type: 'chatgpt' } }),
+      } as unknown as CodexAccountProbe);
+      scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, {
+        identifyHome: () => ({ kind: 'degraded' }),
+      });
+      scope.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, {
+        resolve: jest.fn(),
+      });
+      registerCliCodexLaneFactory(scope, logger, {
+        env: { CODEX_HOME: home },
+        platform: { platform: 'linux', arch: 'x64' },
+      });
+      const lane = scope
+        .resolve<CodexAdapterFactory>(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY)
+        .create();
+      await expect(lane.runSdk?.({ workingDirectory: home, task: 'fixture' })).rejects.toMatchObject({
+        name: 'ProviderAccountStoreError',
+        code: 'unavailable-storage',
+      });
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      await scope.dispose();
+    }
+  });
 
   it.each([{ env: { CODEX_HOME: '' } }, { env: { HOME: '' } }])(
     'reports an explicitly empty Codex home as not installed for $env',

@@ -69,6 +69,7 @@ export class EffectiveRouteMethod {
     const statusSchema = z.object({
       codexAuthenticated: z.boolean().optional(),
       codexTokenStale: z.boolean().optional(),
+      codexHomeMissing: z.boolean().optional(),
       nativeApiKeyStatus: z.object({
         'gemini-api': z.union([
           z.object({
@@ -178,8 +179,11 @@ export class EffectiveRouteMethod {
                 return {
                   id: provider.name,
                   type: 'oauth',
-                  status: auth.data.codexAuthenticated && !auth.data.codexTokenStale
-                    ? 'connected' : 'unauthenticated',
+                  status: auth.data.codexHomeMissing
+                    ? 'missing'
+                    : auth.data.codexAuthenticated && !auth.data.codexTokenStale
+                      ? 'connected'
+                      : 'unauthenticated',
                 };
               }
               if (

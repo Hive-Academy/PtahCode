@@ -139,6 +139,7 @@ export interface CodexLaneRuntimeProvider {
 
 /** Host resolves account, paths, budgets and trusted user MCP names. */
 export interface CodexLaneProfileResolver {
+  usageRefForHome?(home: string): Promise<string | undefined>;
   resolve(
     options: CliCommandOptions,
     variant: 'first-turn' | 'resume',
@@ -473,17 +474,19 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       options,
       options.resumeSessionId ? 'resume' : 'first-turn',
     );
-    const { providerId } = resolved.lane.identity;
+    const { providerId, normalizedHome } = resolved.lane.identity;
     await this.assertAccountUsable(
       binary.path,
-      resolved.lane.identity.normalizedHome,
+      normalizedHome,
       binary.selection,
       providerId,
     );
+    // A lookup failure fails the launch: a row written without its account stays in the legacy scope.
+    const codexUsageRef = await this.profiles.usageRefForHome?.(normalizedHome);
     const userServers = await readCodexUserMcpServerNames(
       resolved.lane.config.workingDirectory,
       {
-        codexHome: resolved.lane.identity.normalizedHome,
+        codexHome: normalizedHome,
       },
     );
     if (userServers.warnings.length > 0)
@@ -1400,6 +1403,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       abort,
       done,
       providerId: profile.providerId,
+      ...(codexUsageRef === undefined ? {} : { codexUsageRef }),
       ...(options.accountBinding
         ? { accountBinding: options.accountBinding }
         : {}),

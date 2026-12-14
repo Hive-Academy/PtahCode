@@ -5,6 +5,7 @@ import {
   createElectronCodexShutdownStore,
   createElectronCodexBindingHandle,
 } from './codex-session-binding';
+import { electronCodexUsageRef } from './codex-usage-roots';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -838,6 +839,16 @@ export function createElectronCodexDriverGate(
   };
 }
 
+export async function resolveElectronCodexUsageRef(
+  container: DependencyContainer,
+  logger: Pick<Logger, 'warn'>,
+  home: string,
+): Promise<string | undefined> {
+  // One path for chat and lanes: the service fails closed on a degraded registry or ledger, and a
+  // home that no profile claims resolves as ambient even when discovery did not list it.
+  return electronCodexUsageRef(container, logger, home);
+}
+
 /** Resolve lazily so every consumer uses the host's shared transition queue. */
 export function createElectronCodexHomeAuth(container: DependencyContainer) {
   const owner = () => container.resolve<CodexHomeAuthService>(
@@ -901,6 +912,7 @@ function createElectronCodexAdapterPorts(
   const ports = createCodexChatHostPorts({
     ...deps,
     billingAuth,
+    usageRefForHome: (home) => resolveElectronCodexUsageRef(container, logger, home),
     // Resolved per open, not at composition, so DI order never matters here.
     codexOwner: {
       ownerForCodexHome: (home) =>

@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_1165_2766
-status: in_review
+status: done
 type: BUGFIX
 title: Fix false user-stop end of child sessions
 depends_on: []
 created: '2026-11-13T00:33:17.743Z'
-updated: '2026-11-13T06:11:29.574Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Child sessions end with cause user-stop although the user did not stop them;
   find the trigger and record honest causes.

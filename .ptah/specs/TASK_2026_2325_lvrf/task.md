@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2325_lvrf
-status: in_review
+status: done
 type: FEATURE
 title: Live test the lane parity follow-ups and flip Claude steer
 description: >-
@@ -10,7 +10,7 @@ description: >-
   L4 passes.
 depends_on: []
 created: 2026-11-25T12:00:00.000Z
-updated: 2026-11-25T12:00:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Prose belongs in ./context.md. -->

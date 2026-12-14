@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_896_1ec9
-status: backlog
+status: done
 type: BUGFIX
 title: Make review lanes honor lane settings and providers
 depends_on: []
 created: "2026-11-10T15:05:22.048Z"
-updated: "2026-11-10T15:05:22.048Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Review lanes ignore disabledClis and Ptah CLI agents, accept broken CLI shims and overflow argv with large prompts"
 estimate: M
 labels:

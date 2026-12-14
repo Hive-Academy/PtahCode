@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_1173_c17f
-status: in_review
+status: done
 type: BUGFIX
 title: Show native Codex subagents in the subagent UI
 depends_on: []
 created: '2026-11-13T18:40:01.785Z'
-updated: '2026-11-14T10:29:07.098Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Phase C of TASK_2026_1168_7335: map native Codex app-server collab subagents
   into the same UI surfaces as Claude subagents.

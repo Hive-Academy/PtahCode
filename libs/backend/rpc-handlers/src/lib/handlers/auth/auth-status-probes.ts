@@ -26,6 +26,8 @@ export const SHARED_FIRST_PROBE_MAX_AGE_MS = 30_000;
 export interface CodexProbeResult {
   codexAuthenticated?: boolean;
   codexTokenStale?: boolean;
+  /** The Codex home does not exist yet (first run) — distinct from a real read error. */
+  codexHomeMissing?: boolean;
 }
 
 /** Secret-store half of the status payload. */
@@ -153,7 +155,8 @@ export class AuthStatusProbes {
   private async runCodexProbe(): Promise<CodexProbeResult> {
     try {
       const codexStatus = await this.deps.codexAuth.getTokenStatus();
-      if (codexStatus.unavailable) return {};
+      if (codexStatus.unavailable)
+        return codexStatus.homeMissing ? { codexHomeMissing: true } : {};
       return {
         codexAuthenticated: codexStatus.authenticated,
         codexTokenStale: codexStatus.stale,

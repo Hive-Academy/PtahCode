@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_964_0832
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix sidebar missing child sessions after a stale joined session:list read'
 depends_on: []
 created: '2026-11-11T21:13:09.910Z'
-updated: '2026-11-11T21:32:29.296Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   A loadSessions caller that joined an in-flight session:list got the old list,
   so a new child session stayed out of the sidebar.

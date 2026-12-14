@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_917_bfa3
-status: backlog
+status: done
 type: BUGFIX
 title: Make canvas lane composer wrapper transparent
 depends_on: []
 created: "2026-11-10T13:01:30.656Z"
-updated: "2026-11-10T13:01:30.656Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Electron canvas lane view: remove the opaque background behind the agent continue input so no hard box shows around the composer card."
 estimate: XS
 ---

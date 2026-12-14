@@ -83,6 +83,55 @@ describe('usage analytics SQL', () => {
     });
   });
 
+  describe('Codex replay overlap accounts', () => {
+    const thread = 'shared-thread';
+    const readBillableReplays = (raw: DatabaseSync) =>
+      raw.prepare(`SELECT t.event_key FROM session_usage_turns t
+        WHERE t.source = 'replay' AND ${billableAnalyticsUsageSql('t')} ORDER BY t.event_key`).all();
+
+    it.each([
+      ['checkpoint native thread', 'codex-checkpoint', thread],
+      ['checkpoint run-id fallback', 'codex-checkpoint', null],
+      ['lane native thread', 'cli-lane', thread],
+    ] as const)('filters only the matching account through the %s probe', async (_label, producer, nativeThreadId) => {
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        await repository.recordUsage({
+          ...base, producer, runId: thread, nativeThreadId, providerId: 'openai-codex', accountRef: 'profile-a',
+        });
+        const replay = imported('codex-cli', thread);
+        await repository.recordUsage({ ...replay, eventKey: 'same', accountRef: 'profile-a' });
+        await repository.recordUsage({ ...replay, eventKey: 'other', accountRef: 'profile-b' });
+        await repository.recordUsage({ ...replay, eventKey: 'ambient' });
+
+        // Historical rows can still be marked billable. Exercise the read predicate independently.
+        store.raw.exec("UPDATE session_usage_turns SET billable = 1 WHERE source = 'replay'");
+        expect(readBillableReplays(store.raw)).toEqual([{ event_key: 'ambient' }, { event_key: 'other' }]);
+      } finally {
+        store.close();
+      }
+    });
+
+    it.each([
+      ['Codex legacy ambient', 'openai-codex', undefined, undefined],
+      ['native-id provider with different accounts', 'grok', 'profile-a', 'profile-b'],
+    ] as const)('still filters a matching thread for %s', async (_label, providerId, liveRef, replayRef) => {
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        await repository.recordUsage({
+          ...base, producer: 'cli-lane', nativeThreadId: thread, providerId, accountRef: liveRef,
+        });
+        await repository.recordUsage({ ...imported(providerId, thread), accountRef: replayRef });
+        store.raw.exec("UPDATE session_usage_turns SET billable = 1 WHERE source = 'replay'");
+        expect(readBillableReplays(store.raw)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    });
+  });
+
   describe('replay exclusion', () => {
     it('binds each canonical provider with its stored aliases', () => {
       expect(JSON.parse(replayExclusionArg({ excludeReplayProviders: ['kimi-cli', 'grok'] }))).toEqual(['kimi-cli', 'kimi', 'grok']);

@@ -1,0 +1,398 @@
+[
+  {
+    "theme": "dark",
+    "width": 1200,
+    "cards": [
+      {
+        "id": "anthropic",
+        "title": "Claude (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "claude-cli",
+        "title": "Claude (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Main agent · Needs attention ·\nSign-in required"
+      },
+      {
+        "id": "gemini-api",
+        "title": "Antigravity (API)",
+        "avatar": "AA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "antigravity-cli",
+        "title": "Antigravity (subscription)",
+        "avatar": "AS",
+        "hasSvg": false,
+        "status": "Not checked"
+      },
+      {
+        "id": "codex-api",
+        "title": "Codex (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Check failed"
+      },
+      {
+        "id": "openai-codex",
+        "title": "Codex (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Sign-in required"
+      },
+      {
+        "id": "copilot-cli",
+        "title": "GitHub Copilot",
+        "avatar": "GC",
+        "hasSvg": false,
+        "status": "Not installed"
+      },
+      {
+        "id": "kimi-cli",
+        "title": "Kimi Code",
+        "avatar": "KC",
+        "hasSvg": false,
+        "status": "Connected"
+      }
+    ],
+    "drawerId": "anthropic",
+    "tab": [
+      "Credentials"
+    ]
+  },
+  {
+    "theme": "dark",
+    "width": 800,
+    "cards": [
+      {
+        "id": "anthropic",
+        "title": "Claude (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "claude-cli",
+        "title": "Claude (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Main agent · Needs attention ·\nSign-in required"
+      },
+      {
+        "id": "gemini-api",
+        "title": "Antigravity (API)",
+        "avatar": "AA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "antigravity-cli",
+        "title": "Antigravity (subscription)",
+        "avatar": "AS",
+        "hasSvg": false,
+        "status": "Not checked"
+      },
+      {
+        "id": "codex-api",
+        "title": "Codex (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Check failed"
+      },
+      {
+        "id": "openai-codex",
+        "title": "Codex (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Sign-in required"
+      },
+      {
+        "id": "copilot-cli",
+        "title": "GitHub Copilot",
+        "avatar": "GC",
+        "hasSvg": false,
+        "status": "Not installed"
+      },
+      {
+        "id": "kimi-cli",
+        "title": "Kimi Code",
+        "avatar": "KC",
+        "hasSvg": false,
+        "status": "Connected"
+      }
+    ],
+    "drawerId": "anthropic",
+    "tab": [
+      "Credentials"
+    ]
+  },
+  {
+    "theme": "dark",
+    "width": 560,
+    "cards": [
+      {
+        "id": "anthropic",
+        "title": "Claude (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "claude-cli",
+        "title": "Claude (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Main agent · Needs attention ·\nSign-in required"
+      },
+      {
+        "id": "gemini-api",
+        "title": "Antigravity (API)",
+        "avatar": "AA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "antigravity-cli",
+        "title": "Antigravity (subscription)",
+        "avatar": "AS",
+        "hasSvg": false,
+        "status": "Not checked"
+      },
+      {
+        "id": "codex-api",
+        "title": "Codex (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Check failed"
+      },
+      {
+        "id": "openai-codex",
+        "title": "Codex (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Sign-in required"
+      },
+      {
+        "id": "copilot-cli",
+        "title": "GitHub Copilot",
+        "avatar": "GC",
+        "hasSvg": false,
+        "status": "Not installed"
+      },
+      {
+        "id": "kimi-cli",
+        "title": "Kimi Code",
+        "avatar": "KC",
+        "hasSvg": false,
+        "status": "Connected"
+      }
+    ],
+    "drawerId": "anthropic",
+    "tab": [
+      "Credentials"
+    ]
+  },
+  {
+    "theme": "light",
+    "width": 1200,
+    "cards": [
+      {
+        "id": "anthropic",
+        "title": "Claude (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "claude-cli",
+        "title": "Claude (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Main agent · Needs attention ·\nSign-in required"
+      },
+      {
+        "id": "gemini-api",
+        "title": "Antigravity (API)",
+        "avatar": "AA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "antigravity-cli",
+        "title": "Antigravity (subscription)",
+        "avatar": "AS",
+        "hasSvg": false,
+        "status": "Not checked"
+      },
+      {
+        "id": "codex-api",
+        "title": "Codex (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Check failed"
+      },
+      {
+        "id": "openai-codex",
+        "title": "Codex (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Sign-in required"
+      },
+      {
+        "id": "copilot-cli",
+        "title": "GitHub Copilot",
+        "avatar": "GC",
+        "hasSvg": false,
+        "status": "Not installed"
+      },
+      {
+        "id": "kimi-cli",
+        "title": "Kimi Code",
+        "avatar": "KC",
+        "hasSvg": false,
+        "status": "Connected"
+      }
+    ],
+    "drawerId": "anthropic",
+    "tab": [
+      "Credentials"
+    ]
+  },
+  {
+    "theme": "light",
+    "width": 800,
+    "cards": [
+      {
+        "id": "anthropic",
+        "title": "Claude (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "claude-cli",
+        "title": "Claude (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Main agent · Needs attention ·\nSign-in required"
+      },
+      {
+        "id": "gemini-api",
+        "title": "Antigravity (API)",
+        "avatar": "AA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "antigravity-cli",
+        "title": "Antigravity (subscription)",
+        "avatar": "AS",
+        "hasSvg": false,
+        "status": "Not checked"
+      },
+      {
+        "id": "codex-api",
+        "title": "Codex (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Check failed"
+      },
+      {
+        "id": "openai-codex",
+        "title": "Codex (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Sign-in required"
+      },
+      {
+        "id": "copilot-cli",
+        "title": "GitHub Copilot",
+        "avatar": "GC",
+        "hasSvg": false,
+        "status": "Not installed"
+      },
+      {
+        "id": "kimi-cli",
+        "title": "Kimi Code",
+        "avatar": "KC",
+        "hasSvg": false,
+        "status": "Connected"
+      }
+    ],
+    "drawerId": "anthropic",
+    "tab": [
+      "Credentials"
+    ]
+  },
+  {
+    "theme": "light",
+    "width": 560,
+    "cards": [
+      {
+        "id": "anthropic",
+        "title": "Claude (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "claude-cli",
+        "title": "Claude (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Main agent · Needs attention ·\nSign-in required"
+      },
+      {
+        "id": "gemini-api",
+        "title": "Antigravity (API)",
+        "avatar": "AA",
+        "hasSvg": false,
+        "status": "Needs API key"
+      },
+      {
+        "id": "antigravity-cli",
+        "title": "Antigravity (subscription)",
+        "avatar": "AS",
+        "hasSvg": false,
+        "status": "Not checked"
+      },
+      {
+        "id": "codex-api",
+        "title": "Codex (API)",
+        "avatar": "CA",
+        "hasSvg": false,
+        "status": "Check failed"
+      },
+      {
+        "id": "openai-codex",
+        "title": "Codex (subscription)",
+        "avatar": "CS",
+        "hasSvg": false,
+        "status": "Sign-in required"
+      },
+      {
+        "id": "copilot-cli",
+        "title": "GitHub Copilot",
+        "avatar": "GC",
+        "hasSvg": false,
+        "status": "Not installed"
+      },
+      {
+        "id": "kimi-cli",
+        "title": "Kimi Code",
+        "avatar": "KC",
+        "hasSvg": false,
+        "status": "Connected"
+      }
+    ],
+    "drawerId": "anthropic",
+    "tab": [
+      "Credentials"
+    ]
+  }
+]

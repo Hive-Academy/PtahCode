@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2299_d6f5
-status: in_review
+status: done
 type: FEATURE
 title: Improve ptah MCP navigation tools and benchmark them
 depends_on: []
 created: "2026-11-21T21:36:00.121Z"
-updated: "2026-11-21T21:36:00.121Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Add symbol-body read, rg-backed text search, richer symbol hits, smaller outputs; benchmark vs shell"
 estimate: XL
 ---

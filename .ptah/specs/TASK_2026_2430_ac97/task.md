@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2430_ac97
-status: in_review
+status: done
 type: FEATURE
 title: "Lane routing: subscription burn, lane health, decision inputs, cron gaps (#1734)"
 depends_on: []
 created: "2026-12-08T17:42:53.279Z"
-updated: "2026-12-08T17:42:53.279Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Verify the 10 items of issue #1734 against main and fix the open ones."
 estimate: XL
 labels:

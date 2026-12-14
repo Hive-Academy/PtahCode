@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_1188_6f6f
-status: backlog
+status: done
 type: BUGFIX
 title: Fix MCP handshake race and Antigravity adapter issues
 depends_on: []
 created: "2026-11-14T23:58:54.810Z"
-updated: "2026-11-14T23:58:54.810Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Fix two MCP attachment defects for CLI agent lanes: MCP 0 startup race and Antigravity MCP handshake completion"
 estimate: M
 relates_to:

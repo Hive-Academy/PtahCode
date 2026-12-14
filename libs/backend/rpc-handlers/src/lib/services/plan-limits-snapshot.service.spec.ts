@@ -28,13 +28,18 @@ import type {
   QuotaOwnerRef,
   SessionRuntimeIdentity,
 } from '@ptah-extension/shared';
-import { SessionId } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  SessionId,
+  SLOW_LIMIT_LOOKUP_DEADLINE_MS,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
-import { PlanLimitsSnapshotService } from './plan-limits-snapshot.service';
+import { PLAN_LIMITS_PUSH_BOUND_MS, PLAN_LIMITS_PUSH_DELAY_MS, PlanLimitsBroadcaster } from '../handlers/plan-limits-broadcaster';
+import { PlanLimitsSnapshotService, type PlanLimitsLedgerReader } from './plan-limits-snapshot.service';
 
 const CODEX: QuotaOwnerRef = {
   key: 'openai-codex#cli-store:a1',
@@ -102,12 +107,13 @@ function build(
     Promise<PlanLimitOwnerSnapshot>,
     [PlanOwnerTarget, unknown]
   >(async (target) => available(target.ownerRef));
+  const snapshotFor = jest.fn<ReturnType<PlanLimitsLedgerReader['snapshotFor']>, [string]>();
   const service = new PlanLimitsSnapshotService(
     logger as unknown as Logger,
     { discoverTargets, discoverSelectedProvider },
     { getOwnerSnapshot },
     {
-      snapshotFor: jest.fn(() => undefined),
+      snapshotFor,
       sessionOwners: jest.fn(() => sessionOwners),
     },
     metadata,
@@ -119,6 +125,7 @@ function build(
   );
   return {
     service,
+    snapshotFor,
     discoverTargets,
     discoverSelectedProvider,
     getOwnerSnapshot,
@@ -190,7 +197,9 @@ describe('PlanLimitsSnapshotService', () => {
       ]);
       s.getOwnerSnapshot.mockImplementationOnce(() => new Promise(() => undefined));
       const first = s.service.snapshot({});
-      await jest.advanceTimersByTimeAsync(3_000);
+      // Ollama Cloud holds the slow deadline, because its own endpoints allow
+      // 5 s each; the read is cut only after that.
+      await jest.advanceTimersByTimeAsync(SLOW_LIMIT_LOOKUP_DEADLINE_MS);
       await expect(first).resolves.toMatchObject({ owners: [{ status: 'service-unavailable' }] });
       await expect(s.service.snapshot({})).resolves.toMatchObject({ owners: [{ status: 'available' }] });
       expect(s.discoverTargets).toHaveBeenCalledTimes(2);
@@ -214,9 +223,13 @@ describe('PlanLimitsSnapshotService', () => {
     const s = build();
     const incomplete = Object.assign([] as DiscoveredPlanOwner[], { discoveryIncomplete: true });
     await s.service.snapshot({});
-    s.discoverTargets.mockResolvedValueOnce(incomplete);
+    s.discoverTargets.mockResolvedValueOnce(incomplete).mockResolvedValueOnce([
+      { kind: 'known', origin: 'configured-provider', snapshot: available(OLLAMA) },
+    ]);
     await expect(s.service.snapshot({ refresh: true })).resolves.toMatchObject({ discoveryIncomplete: true });
-    await s.service.snapshot({});
+    await expect(s.service.snapshot({})).resolves.toMatchObject({
+      discoveryIncomplete: false, owners: [available(OLLAMA)],
+    });
     expect(s.discoverTargets).toHaveBeenCalledTimes(3);
   });
 
@@ -858,6 +871,151 @@ describe('PlanLimitsSnapshotService', () => {
       );
     });
 
+    it('keeps a configured Ollama Cloud answer that arrives after 3 s', async () => {
+      const s = build();
+      const cloud: QuotaOwnerRef = {
+        key: 'ollama-cloud#credential:dddddddddddddddd', identityKind: 'credential',
+        providerId: 'ollama-cloud', label: 'Ollama Cloud',
+      };
+      // The reader allows 5 s on each of its two endpoints. A read that ends
+      // at 4 s is a valid answer, not a timeout, so the aggregate must wait
+      // for it instead of publishing an unavailable card.
+      s.getOwnerSnapshot.mockImplementation(
+        (target, options) =>
+          new Promise((resolve, reject) => {
+            const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+            const timer = setTimeout(() => resolve(available(target.ownerRef)), 4_000);
+            signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              const error = new Error('aborted');
+              error.name = 'AbortError';
+              reject(error);
+            });
+          }),
+      );
+      s.discoverTargets.mockResolvedValue([
+        {
+          kind: 'read',
+          origin: 'configured-provider',
+          target: { providerId: 'ollama-cloud', ownerRef: cloud },
+        },
+      ]);
+
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(4_000);
+
+      await expect(pending).resolves.toMatchObject({
+        owners: [{ owner: cloud, status: 'available' }],
+      });
+    });
+
+    const a: QuotaOwnerRef = {
+      key: 'anthropic#account:aa', identityKind: 'account', providerId: 'anthropic', label: 'Session',
+    };
+    const b: QuotaOwnerRef = { ...a, key: 'anthropic#account:bb', label: 'Stored' };
+    const session: DiscoveredPlanOwner = {
+      kind: 'read', origin: 'session',
+      target: { providerId: 'anthropic', ownerRef: a, sessionHandle: { kind: 'session', sessionId: 'a' } },
+    };
+    const stored: DiscoveredPlanOwner = {
+      kind: 'read', origin: 'named-account',
+      target: {
+        providerId: 'anthropic', ownerRef: b,
+        claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
+      },
+    };
+    const reading = (owner: QuotaOwnerRef, percent: number): PlanLimitOwnerSnapshot => ({
+      ...available(owner),
+      windows: [{
+        key: 'five_hour', kind: 'five_hour', label: 'Session', observedAt: 100,
+        used: { kind: 'percent', percent },
+      }],
+    });
+
+    it.each([false, true])('broadcasts stored Claude after slow discovery (hung: %s)', async hung => {
+      const s = build();
+      s.discoverTargets.mockImplementation(() => new Promise(resolve =>
+        setTimeout(() => resolve([stored]), 12_000),
+      ));
+      s.getOwnerSnapshot.mockImplementation(() => new Promise(resolve => {
+        if (!hung) setTimeout(() => resolve(reading(b, 42)), 11_999);
+      }));
+      const broadcastMessage = jest.fn(async () => undefined);
+      let emit!: () => void;
+      const broadcaster = new PlanLimitsBroadcaster(
+        s.logger as unknown as Logger,
+        {
+          onChange: listener => {
+            emit = () => listener({ kind: 'owner', ownerKey: b.key });
+            return () => undefined;
+          },
+        },
+        s.service,
+        { broadcastMessage },
+      );
+      try {
+        emit();
+        await jest.advanceTimersByTimeAsync(PLAN_LIMITS_PUSH_DELAY_MS + PLAN_LIMITS_PUSH_BOUND_MS);
+        expect(broadcastMessage).toHaveBeenCalledWith(
+          MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+          expect.objectContaining({ owners: [
+            hung ? expect.objectContaining({ owner: b, status: 'service-unavailable' }) : reading(b, 42),
+          ] }),
+        );
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        broadcaster.dispose();
+      }
+    });
+
+    it('keeps a four-second stored Claude reading on pull and push when only A refreshes', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([session, stored]);
+      s.getOwnerSnapshot.mockImplementation(async target => {
+        if (target.sessionHandle) return reading(a, 11);
+        await new Promise(resolve => setTimeout(resolve, 4_000));
+        return reading(b, 72);
+      });
+      const pull = s.service.snapshot({ ownerKeys: [a.key], refresh: true });
+      await jest.advanceTimersByTimeAsync(4_000);
+      expect((await pull).owners).toEqual([reading(a, 11), reading(b, 72)]);
+      const push = s.service.currentSnapshot();
+      await jest.advanceTimersByTimeAsync(4_000);
+      expect((await push).owners).toEqual([reading(a, 11), reading(b, 72)]);
+      expect(s.getOwnerSnapshot.mock.calls.map(([, options]) => options)).toMatchObject([
+        { refresh: true }, { refresh: false }, { refresh: false }, { refresh: false },
+      ]);
+    });
+
+    it('times out stored Claude with its own evidence and retries the next pull', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([session, stored]);
+      s.snapshotFor.mockImplementation(key => key === b.key ? reading(b, 52) : undefined);
+      s.getOwnerSnapshot.mockResolvedValueOnce(reading(a, 11))
+        .mockImplementationOnce(() => new Promise(() => undefined));
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(12_000);
+      await expect(pending).resolves.toMatchObject({ owners: [
+        reading(a, 11),
+        { owner: b, status: 'service-unavailable', statusReason: 'cli-timeout', windows: reading(b, 52).windows },
+      ] });
+      expect((await s.service.snapshot({})).owners[1]).toEqual(available(b));
+    });
+
+    it('reports exhausted budget without starting a read and retries the next pull', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([stored]).mockImplementationOnce(
+        () => new Promise(resolve => setTimeout(() => resolve([stored]), 24_000)),
+      );
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(24_000);
+      await expect(pending).resolves.toMatchObject({ owners: [
+        { owner: b, status: 'service-unavailable', statusReason: 'usage-budget-exhausted' },
+      ] });
+      expect(s.getOwnerSnapshot).not.toHaveBeenCalled();
+      expect((await s.service.snapshot({})).owners).toEqual([available(b)]);
+    });
+
     it('a plan-limits snapshot gives Codex a 12-second deadline', async () => {
       const s = build();
       slowRead(s);
@@ -886,20 +1044,22 @@ describe('PlanLimitsSnapshotService', () => {
       });
     });
 
-    it('still cuts a non-Codex owner read at 3 seconds', async () => {
+    it('still cuts an ordinary-deadline owner read at 3 seconds', async () => {
       const s = build();
       slowRead(s);
+      // OpenCode reads local state, so it keeps the 3 s deadline. Ollama
+      // Cloud does not: its own endpoints allow 5 s each.
       s.discoverTargets.mockResolvedValue([
         {
           kind: 'read',
           origin: 'selected-provider',
-          target: { providerId: 'ollama-cloud', ownerRef: OLLAMA },
+          target: { providerId: 'opencode', ownerRef: OPENCODE },
         },
       ]);
-      const pending = s.service.snapshot({ providerId: 'ollama-cloud' });
+      const pending = s.service.snapshot({ providerId: 'opencode' });
       await jest.advanceTimersByTimeAsync(3_000);
       await expect(pending).resolves.toMatchObject({
-        owners: [{ owner: OLLAMA, status: 'service-unavailable' }],
+        owners: [{ owner: OPENCODE, status: 'service-unavailable' }],
       });
     });
   });

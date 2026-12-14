@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2194_5e2d
-status: in_review
+status: done
 type: BUGFIX
 title: "Enable ptah-core plugin by default for new workspaces"
 depends_on: []
 created: "2026-11-15T19:40:00.000Z"
-updated: "2026-11-15T19:40:00.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Fresh workspaces have no /orchestrate because bundled plugins are opt-in; enable ptah-core by default"
 estimate: S
 relates_to:

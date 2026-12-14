@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2298_049c
-status: in_review
+status: done
 type: BUGFIX
 title: Deliver child session reports to the parent after a session handoff
 depends_on: []
 created: "2026-11-21T21:14:17.114Z"
-updated: "2026-11-21T21:14:17.114Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "ptah_agent_report from a child session chain is refused (parent-session-not-active, unattributed-caller) after child or parent handoffs."
 estimate: M
 relates_to:

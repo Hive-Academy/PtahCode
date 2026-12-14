@@ -1,9 +1,11 @@
 import 'reflect-metadata';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
+import { ProviderAccountService } from '@ptah-extension/auth-providers';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
 import {
+  MAX_IMPORT_ROOTS,
   USAGE_RECONCILIATION_TOKENS,
   type UsageImportInitPayload,
 } from '@ptah-extension/usage-analytics';
@@ -13,13 +15,35 @@ import {
   startUsageImportAfterMigrations,
 } from './usage-import-start';
 
-const DB_PATH = '/home/user/.ptah/state/sessions.sqlite';
-const CLAUDE_ROOT = '/home/user/.claude';
-const CODEX_ROOT = '/home/user/.codex';
+const DB_PATH = '/tmp/ptah-fixture/state/sessions.sqlite';
+const CLAUDE_ROOT = '/tmp/claude-home-a';
+const CODEX_ROOT = {
+  root: '/tmp/codex-home-a/sessions', accountRef: 'ambient', routeFingerprint: 'a'.repeat(64), homePath: '/tmp/codex-home-a',
+};
 
 interface FakeClient {
   start: jest.Mock<void, [() => Promise<UsageImportInitPayload>]>;
   dispose: jest.Mock<Promise<void>, []>;
+  invalidateRoots: jest.Mock<void, []>;
+}
+
+/** The account removals the host reports, as `ProviderAccountService` does. */
+function makeAccounts(): {
+  service: { onProfileRemoved: (listener: (profileId: string) => void) => () => void };
+  remove: (profileId: string) => void;
+  listeners: () => number;
+} {
+  const listeners = new Set<(profileId: string) => void>();
+  return {
+    service: {
+      onProfileRemoved: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+    remove: (profileId) => { for (const listener of listeners) listener(profileId); },
+    listeners: () => listeners.size,
+  };
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -39,6 +63,10 @@ function makeContainer(options: {
   sessionStore?: boolean;
   gate?: Promise<void>;
   ready?: () => Promise<unknown>;
+  codexRoots?: unknown[];
+  codexCoverage?: 'complete' | 'partial';
+  claudeRoots?: string[];
+  claudeCoverage?: 'complete' | 'partial';
 } = {}): { container: DependencyContainer; logger: ReturnType<typeof makeLogger> } {
   const container = rootContainer.createChildContainer();
   const logger = makeLogger();
@@ -55,15 +83,18 @@ function makeContainer(options: {
   }
   container.register(USAGE_RECONCILIATION_TOKENS.SOURCES, {
     useValue: {
-      listClaudeRoots: async () => [CLAUDE_ROOT],
-      listCodexRoots: async () => [CODEX_ROOT],
+      listClaudeRoots: async () => options.claudeRoots ?? [CLAUDE_ROOT],
+      listCodexRoots: async () => ({
+        roots: options.codexRoots ?? [CODEX_ROOT], coverage: options.codexCoverage ?? 'complete',
+      }),
+      ...(options.claudeCoverage ? { claudeRootCoverage: async () => options.claudeCoverage } : {}),
     },
   });
   return { container, logger };
 }
 
 function makeClient(): FakeClient {
-  return { start: jest.fn(), dispose: jest.fn(async () => undefined) };
+  return { start: jest.fn(), dispose: jest.fn(async () => undefined), invalidateRoots: jest.fn() };
 }
 
 /** Let the gate and `ready()` promises settle under fake timers. */
@@ -109,18 +140,101 @@ describe('startUsageImportAfterMigrations', () => {
     expect(client.start).toHaveBeenCalledTimes(1);
   });
 
-  it('sends the store path and the provider roots as the init payload', async () => {
-    const client = makeClient();
-    const { container } = makeContainer({ client });
+  async function initPayload(container: DependencyContainer, client: FakeClient): Promise<UsageImportInitPayload> {
     startUsageImportAfterMigrations(container, new AbortController().signal);
     await flush();
     jest.advanceTimersByTime(USAGE_IMPORT_START_DELAY_MS);
-    const init = client.start.mock.calls[0][0];
-    await expect(init()).resolves.toEqual({
+    return client.start.mock.calls[0][0]();
+  }
+
+  it('sends the store path, the provider roots and complete coverage as the init payload', async () => {
+    const client = makeClient();
+    const { container, logger } = makeContainer({ client });
+    await expect(initPayload(container, client)).resolves.toEqual({
       dbPath: DB_PATH,
       claudeRoots: [CLAUDE_ROOT],
       codexRoots: [CODEX_ROOT],
+      coverage: { claude: 'complete', codex: 'complete' },
     });
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps a legacy plain string Codex root valid', async () => {
+    const client = makeClient();
+    const { container } = makeContainer({ client, codexRoots: ['/tmp/codex-home-a/sessions'] });
+    const payload = await initPayload(container, client);
+    expect(payload.codexRoots).toEqual(['/tmp/codex-home-a/sessions']);
+    expect(payload.coverage).toEqual({ claude: 'complete', codex: 'complete' });
+  });
+
+  it('marks only Codex partial and carries it in the payload when its roots pass the cap', async () => {
+    const client = makeClient();
+    const codexRoots = Array.from({ length: MAX_IMPORT_ROOTS + 1 }, (_, i) => `/tmp/codex-${i}/sessions`);
+    const { container, logger } = makeContainer({ client, codexRoots });
+    const payload = await initPayload(container, client);
+    expect(payload.codexRoots).toHaveLength(MAX_IMPORT_ROOTS);
+    expect(payload.claudeRoots).toEqual([CLAUDE_ROOT]);
+    expect(payload.coverage).toEqual({ claude: 'complete', codex: 'partial' });
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Codex usage roots are incomplete'), {
+      found: MAX_IMPORT_ROOTS + 1, limit: MAX_IMPORT_ROOTS,
+    });
+  });
+
+  it('marks only Claude partial when its roots pass the cap', async () => {
+    const client = makeClient();
+    const claudeRoots = Array.from({ length: MAX_IMPORT_ROOTS + 1 }, (_, i) => `/tmp/claude-${i}`);
+    const { container } = makeContainer({ client, claudeRoots });
+    const payload = await initPayload(container, client);
+    expect(payload.claudeRoots).toHaveLength(MAX_IMPORT_ROOTS);
+    expect(payload.coverage).toEqual({ claude: 'partial', codex: 'complete' });
+  });
+
+  it('drops a root the wire schema refuses and reports Codex partial instead of failing the payload', async () => {
+    const client = makeClient();
+    const bad = { root: '/tmp/codex-home-b/sessions', accountRef: '', routeFingerprint: 'b'.repeat(64) };
+    const { container } = makeContainer({ client, codexRoots: [CODEX_ROOT, bad] });
+    const payload = await initPayload(container, client);
+    expect(payload.codexRoots).toEqual([CODEX_ROOT]);
+    expect(payload.coverage).toEqual({ claude: 'complete', codex: 'partial' });
+  });
+
+  it('carries partial coverage that the host listing reported, for example a failed account lookup', async () => {
+    const client = makeClient();
+    const { container } = makeContainer({ client, codexCoverage: 'partial', claudeCoverage: 'partial' });
+    const payload = await initPayload(container, client);
+    expect(payload.codexRoots).toEqual([CODEX_ROOT]);
+    expect(payload.coverage).toEqual({ claude: 'partial', codex: 'partial' });
+  });
+
+  it('re-resolves the usage roots as soon as an account is removed', async () => {
+    const client = makeClient();
+    const accounts = makeAccounts();
+    const { container } = makeContainer({ client });
+    container.register<unknown>(ProviderAccountService, { useValue: accounts.service });
+    const handle = startUsageImportAfterMigrations(container, new AbortController().signal);
+    await flush();
+    jest.advanceTimersByTime(USAGE_IMPORT_START_DELAY_MS);
+    expect(client.start).toHaveBeenCalledTimes(1);
+    expect(accounts.listeners()).toBe(1);
+
+    // The home path and its identity do not change, so only a new listing names the current owner.
+    accounts.remove('profile-one');
+    expect(client.invalidateRoots).toHaveBeenCalledTimes(1);
+
+    await handle?.dispose();
+    expect(accounts.listeners()).toBe(0);
+    accounts.remove('profile-two');
+    expect(client.invalidateRoots).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the import without the subscription when no account service is registered', async () => {
+    const client = makeClient();
+    const { container, logger } = makeContainer({ client });
+    startUsageImportAfterMigrations(container, new AbortController().signal);
+    await flush();
+    jest.advanceTimersByTime(USAGE_IMPORT_START_DELAY_MS);
+    expect(client.start).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
   it('cancels a pending start and disposes the client', async () => {

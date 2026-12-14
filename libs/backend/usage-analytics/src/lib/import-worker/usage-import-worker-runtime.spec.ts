@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { resolve } from 'node:path';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import { UsageReconciliationService } from '../usage-reconciliation.service';
 import type {
@@ -9,6 +10,9 @@ import type {
 } from '../usage-reconciliation.types';
 import type { UsageImportWorkerOutbound } from './usage-import-worker-protocol';
 import {
+  claudeRootCoverage,
+  codexRootListing,
+  codexRootsEpoch,
   UsageImportWorkerRuntime,
   type UsageImportCompose,
   type UsageImportComposeHooks,
@@ -33,10 +37,11 @@ const cursor: ReconciliationCursor = {
   mtimeMs: 1, byteOffset: 8, lastEventKey: null,
 };
 const event = { eventKey: 'synthetic-turn' } as unknown as SessionUsageContribution;
+const complete = { claude: 'complete', codex: 'complete' } as const;
 const init = { type: 'init', dbPath: '/synthetic/ptah.sqlite', claudeRoots: ['/synthetic/claude'], codexRoots: [] };
 
 /** A real `UsageReconciliationService` over in-memory fakes; `steps` records commit/checkpoint order. */
-function realServiceFixture(options: { commitMs?: number } = {}) {
+function realServiceFixture(options: { commitMs?: number; codexFile?: string } = {}) {
   const steps: string[] = [];
   let clock = 1_000;
   const collector: ReconciliationCollector = {
@@ -45,7 +50,13 @@ function realServiceFixture(options: { commitMs?: number } = {}) {
       .mockResolvedValueOnce({ events: [event], next: cursor, more: false })
       .mockResolvedValue({ events: [], next: cursor, more: false }),
   };
-  const codex: ReconciliationCollector = { sourceId: 'codex-rollout', collect: jest.fn() };
+  const codexCollect = jest.fn<ReturnType<ReconciliationCollector['collect']>, Parameters<ReconciliationCollector['collect']>>()
+    .mockImplementation(async (sourcePath) => ({
+      events: [],
+      next: { ...cursor, sourceId: 'codex-rollout', sourcePath },
+      more: false,
+    }));
+  const codex: ReconciliationCollector = { sourceId: 'codex-rollout', collect: codexCollect };
   const store: ReconciliationCursorStore = {
     load: jest.fn().mockResolvedValue(null),
     commit: jest.fn().mockImplementation(async () => {
@@ -62,9 +73,11 @@ function realServiceFixture(options: { commitMs?: number } = {}) {
   const compose: UsageImportCompose = jest.fn(async (_dbPath, roots, logger, hooks: UsageImportComposeHooks) => {
     const sources: ReconciliationSources = {
       listClaudeRoots: async () => roots.current().claudeRoots,
-      listCodexRoots: async () => roots.current().codexRoots,
+      listCodexRoots: async () => codexRootListing(roots.current()),
       async *listClaudeFiles() { yield '/synthetic/claude/usage.jsonl'; },
-      async *listCodexFiles() { /* none */ },
+      async *listCodexFiles() {
+        if (options.codexFile) yield options.codexFile;
+      },
       realpath: async (path: string) => path,
     };
     const service = new UsageReconciliationService(collector, codex, sources, hooks.instrumentCursorStore(store), logger);
@@ -79,7 +92,7 @@ function realServiceFixture(options: { commitMs?: number } = {}) {
     compose,
     now: () => clock,
   });
-  return { runtime, posted, steps, compose, store, pragma };
+  return { runtime, posted, steps, compose, store, pragma, codexCollect };
 }
 
 /** A fake service, for message sequencing without a real scan. */
@@ -172,15 +185,93 @@ describe('UsageImportWorkerRuntime', () => {
 
   it('forwards refresh to the service and swaps the roots holder', async () => {
     const fixture = fakeServiceFixture();
+    const claudeRoots = [resolve('synthetic/claude')];
+    const record = { root: resolve('synthetic/work-codex'), accountRef: 'work', routeFingerprint: 'abcd' };
+    const legacyRoot = resolve('synthetic/codex');
+    const ambient = { root: legacyRoot, accountRef: 'ambient', routeFingerprint: '' };
     fixture.runtime.handle({ type: 'refresh' });
     expect(fixture.service.requestRefresh).not.toHaveBeenCalled();
-    fixture.runtime.handle(init);
+    fixture.runtime.handle({ ...init, claudeRoots, codexRoots: [legacyRoot, record] });
     await flush();
     fixture.runtime.handle({ type: 'refresh' });
     expect(fixture.service.requestRefresh).toHaveBeenCalledTimes(1);
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots: ['/synthetic/claude'], codexRoots: [] });
-    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: ['/synthetic/codex'] });
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots: [], codexRoots: ['/synthetic/codex'] });
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots, codexRoots: [ambient, record], coverage: complete, epoch: 1 });
+    const reassigned = { ...record, accountRef: 'personal' };
+    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [reassigned, legacyRoot] });
+    // Each swap raises the epoch, so a pass cannot commit a chunk it listed under the old roots.
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots: [], codexRoots: [reassigned, ambient], coverage: complete, epoch: 2 });
+    const swapped = fixture.roots();
+    expect(swapped && codexRootsEpoch(swapped.current())).toBe(2);
+  });
+
+  it('preserves coverage through init and roots updates and exposes it to the pass', async () => {
+    const fixture = fakeServiceFixture();
+    const record = { root: '/tmp/codex-home-a/sessions', accountRef: 'work', routeFingerprint: 'ab', homePath: '/tmp/codex-home-a' };
+    fixture.runtime.handle({ ...init, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' } });
+    await flush();
+    const holder = fixture.roots();
+    expect(holder?.current()).toEqual({ claudeRoots: init.claudeRoots, codexRoots: [record], coverage: { claude: 'complete', codex: 'partial' }, epoch: 1 });
+    expect(holder && codexRootListing(holder.current())).toEqual({ roots: [record], coverage: 'partial' });
+    expect(holder && claudeRootCoverage(holder.current())).toBe('complete');
+
+    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [record], coverage: { claude: 'partial', codex: 'complete' } });
+    expect(holder && codexRootListing(holder.current())).toEqual({ roots: [record], coverage: 'complete' });
+    expect(holder && claudeRootCoverage(holder.current())).toBe('partial');
+
+    // An older host sends no coverage: that means complete.
+    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: ['/tmp/codex-home-b/sessions'] });
+    expect(holder?.current()).toEqual({
+      claudeRoots: [],
+      codexRoots: [{ root: '/tmp/codex-home-b/sessions', accountRef: 'ambient', routeFingerprint: '' }],
+      coverage: complete,
+      epoch: 3,
+    });
+    fixture.runtime.handle({ type: 'shutdown' });
+  });
+
+  it('keeps the previous roots and coverage when a roots message is invalid', async () => {
+    const fixture = fakeServiceFixture();
+    fixture.runtime.handle({ ...init, coverage: { claude: 'partial' } });
+    await flush();
+    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [], coverage: { claude: 'unknown' } });
+    // The invalid message changes nothing, including the epoch, so a pass in flight keeps running.
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots: init.claudeRoots, codexRoots: [], coverage: { claude: 'partial', codex: 'complete' }, epoch: 1 });
+    fixture.runtime.handle({ type: 'shutdown' });
+  });
+
+  it('passes the account reference from an init message to the Codex collector', async () => {
+    const root = resolve('synthetic/work-codex');
+    const codexFile = resolve(root, 'rollout.jsonl');
+    const fixture = realServiceFixture({ codexFile });
+
+    fixture.runtime.handle({
+      ...init,
+      codexRoots: [{ root, accountRef: 'work', routeFingerprint: 'abcd' }],
+    });
+    await flush();
+
+    expect(fixture.codexCollect).toHaveBeenCalledWith(codexFile, null, expect.any(Number), { accountRef: 'work' });
+    fixture.runtime.handle({ type: 'shutdown' });
+  });
+
+  it('passes the account reference from a roots message to the Codex collector', async () => {
+    const root = resolve('synthetic/work-codex');
+    const codexFile = resolve(root, 'rollout.jsonl');
+    const fixture = realServiceFixture({ codexFile });
+    fixture.runtime.handle(init);
+    await flush();
+    expect(fixture.codexCollect).not.toHaveBeenCalled();
+
+    fixture.runtime.handle({
+      type: 'roots',
+      claudeRoots: [],
+      codexRoots: [{ root, accountRef: 'work', routeFingerprint: 'abcd' }],
+    });
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+
+    expect(fixture.codexCollect).toHaveBeenCalledWith(codexFile, null, expect.any(Number), { accountRef: 'work' });
+    fixture.runtime.handle({ type: 'shutdown' });
   });
 
   it('answers a malformed message with a log and never throws', () => {

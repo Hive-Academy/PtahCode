@@ -3,6 +3,16 @@ import { TestBed } from '@angular/core/testing';
 import { InspectorLimitsLanesComponent } from './inspector-limits-lanes.component';
 import { buildStatsLimitViewModel } from '../plan-limits/stats-limit-view-model';
 import type { PlanLimitTileModel, StatsLimitLaneRun } from '../plan-limits/stats-limit-view-model.types';
+import type { PlanLimitCardVm } from '@ptah-extension/ui';
+
+/** A dense card view model that carries only an official source badge. */
+const cardVm = (title: string): PlanLimitCardVm => ({
+  id: title, providerId: 'codex', title, accountLine: null, accountChip: null,
+  selected: false, status: null, primary: null,
+  sourceBadge: { id: 'official', text: 'Provider API', tone: 'neutral', icon: 'shield-check', title: 'Provider API' },
+  pools: [], usageOnly: null, notice: null, updatedText: null, updatedTitle: null,
+  details: [], action: null,
+});
 
 const now = Date.UTC(2026, 9, 26, 23, 30);
 const run = (runId: string, role: string): StatsLimitLaneRun => ({
@@ -46,11 +56,15 @@ describe('InspectorLimitsLanesComponent', () => {
     });
     TestBed.configureTestingModule({ imports: [InspectorLimitsLanesComponent] });
     const fixture = TestBed.createComponent(InspectorLimitsLanesComponent);
+    // TASK_2026_2460 C2: every provider row renders the shared card, so the
+    // source badge each row shows is the card's, not a hand-written chip.
     fixture.componentRef.setInput('limits', { ...base,
       sessionProviderLabel: 'Claude',
+      sessionProviderCard: cardVm('Claude'),
       planTiles: [tile('claude', 'Claude account · 227d')],
       providerLimits: [{ id: 'provider:codex', label: 'Codex CLI', ownerState: 'single',
-        windows: [tile('codex', 'Codex account · 58b5')], message: '', ownerDetails: [] }],
+        windows: [tile('codex', 'Codex account · 58b5')], message: '', ownerDetails: [],
+        card: cardVm('Codex CLI') }],
     });
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
@@ -189,16 +203,23 @@ describe('Plan Limits provider states', () => {
     const session = root.querySelector('ptah-provider-lane-limit-tile');
     expect(session?.querySelector('[data-testid="plan-limit-notice"]')?.textContent?.trim())
       .toBe('Sign in to the Grok CLI (run grok login)');
-    expect(session?.querySelector('[data-testid="plan-limit-usage-only"]')?.textContent).toContain('Usage only');
+    // Design-spec §1.1: "Usage only" is the Zone 2 state label now, in the
+    // same slot where a limit card shows "Near limit"; the body below it
+    // carries the reason instead of a one-line digest (§1.2).
+    expect(session?.querySelector('[data-testid="plan-limit-status"]')?.textContent).toContain('Usage only');
+    expect(session?.querySelector('[data-testid="plan-limit-usage-only"]')).not.toBeNull();
     expect(session?.textContent).not.toMatch(/No usage source|[0-9]+%/i);
     expect(root.querySelector('ptah-meter')).toBeNull();
   });
 
-  it('keeps the generic no-source wording for an owned Grok without a reason and untracked for an unowned lane', () => {
-    const root = render({ owner: grok, status: 'no-usage-source',
+  it('keeps the generic no-source wording for a Grok CLI store without an open session and untracked for an unowned lane', () => {
+    const root = render({
+      owner: { providerId: 'grok', key: 'grok#cli-store:eeeeeeeeeeeeeeee', identityKind: 'cli-store', label: 'Grok' },
+      status: 'no-usage-source', unavailableReason: 'no-open-session',
       windowSetEstablished: false, ownerEvidence: [], windows: [] }, null);
     const [session, lane] = root.querySelectorAll('ptah-provider-lane-limit-tile');
     expect(session.textContent).toContain('No usage source');
+    expect(session.textContent).not.toMatch(/No open session|[0-9]+%/i);
     expect(lane.textContent).toContain('Usage not tracked');
     expect(lane.textContent).not.toContain('No usage source');
     expect(root.querySelector('ptah-meter')).toBeNull();
@@ -244,11 +265,21 @@ describe('Plan Limits provider states', () => {
     const headings = [...session?.querySelectorAll('[data-testid="plan-limit-pool-heading"]') ?? []];
     const rows = [...session?.querySelectorAll('[data-testid="plan-limit-row"]') ?? []];
     expect(headings.map(node => node.textContent?.trim())).toEqual(['Gemini Models', 'Claude and GPT models']);
-    // Review fix: each pool keeps its weekly row as a placeholder when only
-    // the five-hour window was read.
-    expect(rows.map(row => row.querySelector('[data-testid="plan-limit-row-label"]')?.textContent)).toEqual(['Gemini 5h', 'Weekly', 'Claude and GPT 5h', 'Weekly']);
-    expect(rows.map(row => row.getAttribute('data-state'))).toEqual([expect.not.stringMatching('placeholder'), 'placeholder', expect.not.stringMatching('placeholder'), 'placeholder']);
-    expect(new Set(rows.map(row => row.getAttribute('data-row-id'))).size).toBe(4);
+    // Each pool still accounts for the weekly window it did not report; the
+    // second pass folds that unread window into one muted line per pool
+    // instead of a row of empty track and dash.
+    expect(rows.map(row => row.querySelector('[data-testid="plan-limit-row-label"]')?.textContent)).toEqual(['Gemini 5h', 'Claude and GPT 5h']);
+    expect(rows.map(row => row.getAttribute('data-state'))).toEqual([
+      expect.not.stringMatching('placeholder'),
+      expect.not.stringMatching('placeholder'),
+    ]);
+    expect(new Set(rows.map(row => row.getAttribute('data-row-id'))).size).toBe(2);
+    const folded = [...session?.querySelectorAll('[data-testid="plan-limit-unreadable"]') ?? []];
+    expect(folded.map(node => node.textContent?.trim())).toEqual([
+      '1 window with no reading',
+      '1 window with no reading',
+    ]);
+    expect(folded[0].getAttribute('aria-label')).toContain('Weekly: No reading');
   });
 
   it('shows an unconfirmed reading plainly, without a "?" mark', () => {
@@ -281,13 +312,17 @@ describe('Plan Limits provider states', () => {
     expect(meter?.getAttribute('aria-valuetext')).toBe('12 / 40 requests used, 28 requests left');
   });
 
-  it('shows No reading on an empty track for unknown usage, never 0%', () => {
+  it('folds a window with unknown usage into one line, never 0%', () => {
     const root = render({ owner: ollama, status: 'available', windowSetEstablished: true, ownerEvidence: [],
       windows: [{ ...hourly, used: undefined }],
     });
-    const row = root.querySelector('[data-testid="plan-limit-row"]');
-    expect(row?.querySelector('[data-testid="plan-limit-row-value"]')?.textContent?.trim()).toBe('No reading');
-    expect(row?.querySelector('[data-testid="plan-limit-empty-track"]')?.getAttribute('aria-label')).toMatch(/5 hours: no reading/);
-    expect(row?.querySelector('ptah-meter')).toBeNull();
+    // Second pass: an unread window draws no bar, no dash and no row of its
+    // own. The pool states the count and names the window for a reader.
+    expect(root.querySelector('[data-testid="plan-limit-row"]')).toBeNull();
+    const folded = root.querySelector('[data-testid="plan-limit-unreadable"]');
+    expect(folded?.textContent?.trim()).toBe('1 window with no reading');
+    expect(folded?.getAttribute('aria-label')).toMatch(/5 hours: No reading/);
+    expect(root.textContent).not.toMatch(/0%/);
+    expect(root.querySelector('ptah-meter')).toBeNull();
   });
 });

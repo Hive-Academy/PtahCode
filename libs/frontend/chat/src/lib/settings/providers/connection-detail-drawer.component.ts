@@ -6,7 +6,7 @@ import {
 import {
   connectionDisplayName, isNativeApiProviderId, isProviderSessionProviderId, toCatalogueProviderId, type ConnectionCheckRecord,
 } from '@ptah-extension/shared';
-import { NativeDrawerComponent, NativeTabGroupComponent, PtahButtonDirective } from '@ptah-extension/ui';
+import { NativeDrawerComponent, NativeTabGroupComponent, ProviderMarkComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import type { UsedBy } from './connection-usage';
 import {
   cliLoginName, connectionDrawerTabs, connectionKind, geminiApiCardInput, type ConnectionDrawerTabId,
@@ -20,15 +20,15 @@ import {
 import { ModelsTiersTabComponent } from './connection-drawer/models-tiers-tab.component';
 import { AdvancedTabComponent } from './connection-drawer/advanced-tab.component';
 import { AccountsTabComponent } from './accounts/accounts-tab.component';
-// The card uses the same avatar, so a connection looks the same on the card and in its drawer.
+// Share brand mark resolution and the initials fallback with the connection card.
 import {
-  connectionAvatarTone, connectionInitials, KEY_UNREADABLE_TEXT, resolveGeminiApiCardState,
+  connectionAvatarTone, connectionInitials, connectionMarkProviderId, nativeDrawerSubtitle, resolveGeminiApiCardState,
   resolveCodexApiCardState, type CodexApiCardInput, type NativeCardState, type SiblingKeyHint,
 } from './provider-connection-card.state';
 import { SiblingKeyHintComponent } from './sibling-key-hint.component';
 
 const AUTH_MODE_LABELS: Readonly<Record<ConnectionKind, string>> = {
-  'claude-cli': 'CLI subscription',
+  'claude-cli': 'CLI sign-in',
   'api-key': 'API key',
   oauth: 'OAuth',
   local: 'Local server',
@@ -72,17 +72,23 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [NativeDrawerComponent, NativeTabGroupComponent, OverviewTabComponent, CredentialsTabComponent,
     ModelsTiersTabComponent, AdvancedTabComponent, AccountsTabComponent,
-    PtahButtonDirective, SiblingKeyHintComponent],
+    ProviderMarkComponent, PtahButtonDirective, SiblingKeyHintComponent],
   template: `
     <ptah-native-drawer [isOpen]="connection() !== null" widthClass="w-full max-w-lg"
       [ariaLabel]="heading() + ' connection details'" (closed)="closed.emit()">
       <!-- One projectable node per @if: a multi-node @if cannot project into the drawer's slots (NG8011). -->
       @if (connection()) {
         <div drawer-header class="flex items-center gap-2.5" data-testid="connection-detail-drawer">
-          <span [class]="avatarClass()" aria-hidden="true" data-testid="connection-drawer-avatar">{{ initials() }}</span>
+          @if (markId(); as id) {
+            <ptah-provider-mark data-testid="connection-drawer-mark" [providerId]="id" />
+          } @else {
+            <span [class]="avatarClass()" aria-hidden="true" data-testid="connection-drawer-avatar">{{ initials() }}</span>
+          }
           <div class="min-w-0">
             <h2 class="text-sm font-semibold text-base-content break-words" data-testid="connection-drawer-title">{{ heading() }}</h2>
-            <p class="text-xs text-base-content-muted" data-testid="connection-drawer-subtitle">{{ subtitle() }}</p>
+            @if (subtitle(); as subtitle) {
+              <p class="text-xs text-base-content-muted" data-testid="connection-drawer-subtitle">{{ subtitle }}</p>
+            }
           </div>
         </div>
       }
@@ -105,9 +111,9 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
                     [targetId]="hint.targetId" (openRequested)="openSiblingRequested.emit($event)" />
                 }
                 <ptah-connection-overview-tab [nativeState]="nativeState()" [billingLine]="billingLine()"
-                  [siblingLink]="siblingLink()" (openSiblingRequested)="openSiblingRequested.emit($event)" [status]="status()" [positiveProbeEvidence]="positiveProbeEvidence()"
+                   [siblingLink]="siblingLink()" (openSiblingRequested)="openSiblingRequested.emit($event)" [status]="overviewStatus()" [positiveProbeEvidence]="positiveProbeEvidence()"
                   [isActive]="isActive()" [kind]="kind()" [authModeLabel]="authModeRowLabel()" [credentialLabel]="credentialLabel()"
-                  [keyHint]="overviewKeyHint()" [lastCheck]="lastCheck()"
+                   [keyHint]="overviewKeyHint()" [keyAbsent]="keyAbsent()" [lastCheck]="overviewLastCheck()"
                   [loading]="loading()" [checking]="checking()" [saving]="saving()" [usedBy]="usedBy()" [usageComplete]="usageComplete()"
                   [usageError]="usageError()" (checkConnectionRequested)="checkFromOverview()"
                   (retryUsageRequested)="retryUsageRequested.emit()" (roleLinkOpened)="closed.emit()" />
@@ -120,6 +126,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
                     [targetId]="hint.targetId" (openRequested)="openSiblingRequested.emit($event)" />
                 }
                 <ptah-connection-credentials-tab [connection]="current" [kind]="kind()" [isActiveDriver]="isDriver()"
+                   [keyUnreadableInSubtitle]="keyUnreadableInSubtitle()"
                   [showingSiblingHint]="siblingKeyHint() !== null" (openSiblingRequested)="openSiblingRequested.emit($event)"
                   [saving]="saving()" [setup]="credentialsSetup()" [setupError]="credentialsSetupError()" [commit]="credentialsCommit()"
                   [externalAuth]="externalAuth()" [verifyDraftConnection]="verifyDraftConnection()"
@@ -290,47 +297,73 @@ export class ConnectionDetailDrawerComponent {
   /** Overview "Authentication mode" value: a custom endpoint names its key when it stores one. */
   protected readonly authModeRowLabel = computed(() =>
     this.kind() === 'custom' && this.connection()?.hasKey ? 'API key (custom endpoint)' : this.authModeLabel());
+  protected readonly markId = computed(() =>
+    connectionMarkProviderId(this.connection()?.id ?? '', this.connection()?.custom === true));
   protected readonly initials = computed(() => connectionInitials(this.heading()));
   protected readonly avatarClass = computed(() =>
     `flex h-8 w-8 shrink-0 items-center justify-center rounded border text-xs font-bold text-base-content ${connectionAvatarTone(this.connection()?.id ?? '')}`);
-  /**
-   * Header subtitle (prototype "API key · Stored locally", "Custom gateway · OpenAI-compatible").
-   * Built only from non-secret connection metadata; a part the state does not know is left out.
-   */
-  protected readonly subtitle = computed(() => {
+  private readonly genericKeyUnreadable = computed(() => {
     const current = this.connection();
-    const subtitle = this.labels()?.drawerSubtitle;
-    if (subtitle) return subtitle;
+    return !!current?.keyUnreadable && !isNativeApiProviderId(current.id);
+  });
+  protected readonly keyUnreadableInSubtitle = computed(() => {
+    const kind = this.kind();
+    return this.genericKeyUnreadable() && (kind === 'api-key' || kind === 'custom' || kind === 'local');
+  });
+  // The route or a previous probe may report an absent key while the credential read failed.
+  protected readonly overviewStatus = computed(() =>
+    this.genericKeyUnreadable() && this.status() === 'needs-key' ? 'not-checked' : this.status());
+  protected readonly overviewLastCheck = computed(() => {
+    const check = this.lastCheck();
+    return this.genericKeyUnreadable() && check?.reason === 'no-stored-credential' ? null : check;
+  });
+  protected readonly subtitle = computed<string | null>(() => {
+    const native = this.nativeState();
+    if (native) return nativeDrawerSubtitle(native, this.activeTabId());
+    const labels = this.labels();
+    if (labels) return labels.drawerSubtitle;
+    const current = this.connection();
+    const unreadable = this.keyUnreadableInSubtitle() ? 'Saved key unreadable' : null;
     switch (this.kind()) {
       case 'custom': {
         const protocol = this.customProtocol();
         // Host data is not trusted to stay inside the type: an unknown protocol is left out.
         const label = protocol && Object.hasOwn(PROTOCOL_LABELS, protocol) ? PROTOCOL_LABELS[protocol] : null;
-        return label ? `Custom gateway · ${label}` : 'Custom gateway';
+        return ['Custom gateway', label, unreadable].filter(Boolean).join(' · ');
       }
-      case 'api-key': return current?.hasKey ? 'API key · Stored locally'
-        : current?.keyUnreadable ? 'API key · Stored key unreadable' : 'API key · No key stored';
+      case 'api-key': return unreadable ?? (current?.hasKey ? 'Key saved on this machine' : null);
       case 'oauth':
         return current?.accountLabel ? `OAuth · ${current.accountLabel}` : 'OAuth';
-      case 'local': return current?.hasKey ? 'Local server · Key stored locally'
-        : current?.keyUnreadable ? 'Local server · Stored key unreadable' : 'Local server';
-      default: return `CLI subscription · ${current ? cliLoginName(current) : 'Claude CLI'} login`;
+      case 'local': return unreadable ? `Local server · ${unreadable}`
+        : current?.hasKey ? 'Local server · Optional key saved on this machine' : 'Local server';
+      default: return current ? cliLoginName(current) : 'Claude CLI';
     }
   });
-  protected readonly credentialLabel = computed(() => {
+  protected readonly keyAbsent = computed(() => {
     const current = this.connection();
-    const credential = this.labels()?.overviewCredential;
-    if (credential) return credential;
+    const kind = this.kind();
+    return !!current && !isNativeApiProviderId(current.id) && (kind === 'api-key' || kind === 'custom')
+      && !current.hasKey && !current.keyUnreadable;
+  });
+  protected readonly credentialLabel = computed<string | null>(() => {
+    const current = this.connection();
+    const labels = this.labels();
+    if (labels) return labels.overviewCredential;
     switch (this.kind()) {
-      case 'claude-cli': return `${current ? cliLoginName(current) : 'Claude CLI'} login session`;
+      case 'claude-cli': return `Managed by the ${current ? cliLoginName(current) : 'Claude CLI'}`;
       case 'oauth':
         return current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'OAuth session';
-      case 'local': return current?.hasKey ? 'Optional key stored on this machine'
-        : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key needed';
-      default: return current?.hasKey ? 'Stored on this machine' : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key stored';
+      case 'local': return current?.keyUnreadable ? null : 'No key needed';
+      // A custom connection states a saved key here. Unlike `api-key`, its subtitle
+      // carries the gateway and the protocol, never the key, so without this row a
+      // short key (no masked hint, `maskKeyHint`) would go unstated. The hint still
+      // wins when the host reports one, and D1 states an unreadable key.
+      case 'custom':
+        return current?.hasKey && !current.keyUnreadable ? 'Key saved on this machine' : null;
+      case 'api-key': return null;
     }
   });
-  /** Overview "Credential storage" shows a stored key's masked hint (prototype "•••• 8f21 (stored on this machine)"). */
+  /** Overview "Credential storage" shows only the masked hint when one is available. */
   protected readonly overviewKeyHint = computed(() => {
     const current = this.connection();
     return current?.hasKey && (this.kind() === 'api-key' || this.kind() === 'custom')

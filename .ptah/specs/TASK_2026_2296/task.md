@@ -1,5 +1,5 @@
 ---
-status: in_review
+status: done
 type: bugfix
 title: One predictable queued-message flow
 description: >-
@@ -8,6 +8,7 @@ description: >-
   now (Codex). Queuing no longer denies open permission prompts, and a tab the
   UI thinks is idle but whose backend turn still runs no longer gets a silent
   hold or an interrupting normal send.
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 User decisions (2026-11-21): queue only, never deny permission prompts; card

@@ -7,6 +7,8 @@ import type { SessionRecord } from '@ptah-extension/platform-core';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { resolveSessionStoreDbPath } from './session-store-db-path';
 import { SessionStoreDatabase } from './session-store-database';
+import { SessionStatsRepository } from './session-stats-repository';
+import { SqliteUsageCursorRepository } from './usage-cursor-repository';
 import { SqliteSessionRecordRepository } from './sqlite-session-record-repository';
 import { SqliteHostRunLeaseRepository } from './sqlite-host-run-lease-repository';
 import { SESSION_STORE_MIGRATIONS } from './session-store-migrations';
@@ -173,7 +175,7 @@ describeDb('SessionStoreDatabase', () => {
     const status = db.prepare('PRAGMA table_info(usage_import_status)').all() as { name: string; notnull: number; pk: number }[];
     expect(status.map((column) => column.name)).toEqual([
       'source_id', 'state', 'window_start_ms', 'first_pass_started_at_ms', 'caught_up_at_ms',
-      'last_pass_at_ms', 'last_error', 'malformed_records', 'skipped_records', 'updated_at_ms',
+      'last_pass_at_ms', 'last_error', 'malformed_records', 'skipped_records', 'updated_at_ms', 'cycle_incomplete',
     ]);
     expect(status.find((column) => column.name === 'source_id')?.pk).toBe(1);
     const coverage = db.prepare('PRAGMA table_info(session_usage_coverage)').all() as { name: string; notnull: number }[];
@@ -186,6 +188,38 @@ describeDb('SessionStoreDatabase', () => {
     expect(() => db.prepare(`INSERT INTO usage_import_status (source_id, state, updated_at_ms)
       VALUES ('grok-updates', 'done', 1)`).run()).toThrow();
     store.close();
+  });
+
+  it('upgrades version 14 with complete-by-default coverage and retains partial coverage across restart', async () => {
+    const file = path.join(dir, 'upgrade-v14.sqlite');
+    const oldDb = openDb(file);
+    try {
+      await new SqliteMigrationRunner(oldDb, logger).applyAll(
+        SESSION_STORE_MIGRATIONS.filter(migration => migration.version <= 14), { vecExtensionLoaded: false },
+      );
+      oldDb.exec(`INSERT INTO usage_import_status (source_id, state, last_pass_at_ms, caught_up_at_ms, updated_at_ms)
+        VALUES ('codex-rollout', 'caught-up', 10, 20, 30)`);
+    } finally { oldDb.close(); }
+
+    const store = new SessionStoreDatabase(file, logger, openDb);
+    const times = { lastPassAtMs: 10, caughtUpAtMs: 20 };
+    try {
+      const stats = new SessionStatsRepository(store);
+      expect(await stats.getUsageImportStatuses()).toEqual([
+        expect.objectContaining({ ...times, state: 'caught-up', cycleIncomplete: false, updatedAtMs: 30 }),
+      ]);
+      const cursors = new SqliteUsageCursorRepository(store, stats);
+      await cursors.saveImportStatus('codex-rollout', { state: 'importing', cycleIncomplete: true });
+    } finally { store.close(); }
+
+    const restarted = new SessionStoreDatabase(file, logger, openDb);
+    try {
+      const stats = new SessionStatsRepository(restarted);
+      const cursors = new SqliteUsageCursorRepository(restarted, stats);
+      const row = await cursors.loadImportStatus('codex-rollout');
+      expect(row).toMatchObject({ ...times, state: 'importing', cycleIncomplete: true });
+      expect(await stats.getUsageImportStatuses()).toEqual([row]);
+    } finally { restarted.close(); }
   });
 
   it('upgrades a populated version 11 store: live-only coverage and native ids from detail_json', async () => {

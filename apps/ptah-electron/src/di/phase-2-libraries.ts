@@ -13,6 +13,7 @@
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { resolve, join } from 'node:path';
 import { resolveReviewRootsForPath } from '../services/review/resolve-review-roots-for-path';
+import { electronCodexUsageRoots, registerElectronCodexLaunchedHomes } from './codex-usage-roots';
 import { registerElectronCodexAccountProbe } from './codex-account-probe-composition';
 import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 import { registerElectronCliSetup } from './cli-setup-composition';
@@ -91,7 +92,7 @@ import {
 } from '@ptah-extension/auth-providers';
 import { registerUsageAnalytics, RepositoryIdentityBackfillService, USAGE_ANALYTICS_TOKENS, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageLedgerChangedSink, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
 import { ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
-import { selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
+import { listCodexFiles } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
 import { RepositoryIdentityResolver, ReadOnlyGit, TASK_END_TOKENS, type GitReadRunner } from '@ptah-extension/task-end-hook';
 import { createLiveChatSessionResolver, toClaudeLiveChatSession } from './live-chat-session-resolver';
@@ -321,10 +322,13 @@ export function registerPhase2Libraries(
   // and cursor-store tokens are not bound here; SOURCES is, because the
   // import start reads the provider roots from it for the worker's init.
   registerUsageAnalytics(container);
+  // One launched-home set on the host container, shared by chat, lanes and the import listing.
+  registerElectronCodexLaunchedHomes(container);
   container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
     useFactory: (c) => ({
       listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
-      listCodexRoots: async () => selectedCodexUsageRoots(),
+      // The service owns resolution, containment and coverage; launched homes join the listing.
+      listCodexRoots: () => electronCodexUsageRoots(c),
       listClaudeFiles: listClaudeProjectFiles,
       listCodexFiles,
       realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),

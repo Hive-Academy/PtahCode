@@ -92,6 +92,48 @@ export const PLAN_USAGE_MAX_OWNERS = 64;
 /** Providers that have an owner but no source reporting its limits. */
 const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['grok']);
 
+/**
+ * Providers whose local reading describes one CLI session, not the account.
+ * Such a reading belongs to the session that produced it, so both the settled
+ * cache and the in-flight reads of these providers are kept per session.
+ */
+const SESSION_SCOPED_LOCAL_USAGE: ReadonlySet<string> = new Set(['grok']);
+
+/**
+ * The identity of one read: the quota owner, and for a session-scoped
+ * provider the CLI session as well. The cache and the flight map both use it,
+ * so a reading taken for one session never answers a read of another session
+ * or an account-only read, and no such read can join another session's flight.
+ *
+ * The account-wide scope is `null`, not a word: a CLI session may carry any
+ * id, and a word would collide with the session that happens to use it.
+ */
+function usageScopeKey(target: PlanOwnerTarget): string {
+  const ownerKey = target.ownerRef.key;
+  if (!SESSION_SCOPED_LOCAL_USAGE.has(normaliseOwnerProviderId(target.providerId))) {
+    return ownerKey;
+  }
+  return JSON.stringify([ownerKey, target.cliSessionId ?? null]);
+}
+
+/**
+ * Drops a local reading that the current target cannot claim. The scope key
+ * already keeps each session's reading apart; this is the last gate, so an
+ * account-wide read never carries session totals even if a reader supplies
+ * them.
+ */
+function sessionScopedReading<T extends { localUsage?: unknown }>(
+  target: PlanOwnerTarget,
+  reading: T,
+): T {
+  if (!SESSION_SCOPED_LOCAL_USAGE.has(normaliseOwnerProviderId(target.providerId))) {
+    return reading;
+  }
+  if (reading.localUsage === undefined || target.cliSessionId !== undefined) return reading;
+  const { localUsage: _unclaimed, ...rest } = reading;
+  return rest as T;
+}
+
 /** Legacy reader origins; multi-source readers will report their own winner. */
 const READER_SOURCE_LABELS: Readonly<Record<string, UsageSourceLabel>> = {
   anthropic: 'session-sdk',
@@ -148,6 +190,8 @@ interface CachedReading {
 interface Flight {
   readonly key: string;
   readonly ownerKey: string;
+  /** The cache identity this read settles into; see `usageScopeKey`. */
+  readonly scopeKey: string;
   readonly sequence: number;
   readonly promise: Promise<PlanLimitOwnerSnapshot>;
   readonly controller: AbortController;
@@ -185,18 +229,25 @@ export class PlanUsageService {
     reading: PlanUsageReading,
     consecutiveFailures: number,
     seq: number,
-  ): void {
+  ): PlanUsageReading {
     const current = this.claudeProbeCache.get(key);
-    if (current && current.seq > seq) return;
+    const { retryAfter: _retryAfter, ...probe } = reading;
+    if (current && current.seq > seq) return probe;
     const ttl = consecutiveFailures === 0
       ? PLAN_USAGE_CACHE_TTL_MS
       : Math.min(300_000, PLAN_USAGE_CACHE_TTL_MS * 2 ** (consecutiveFailures - 1));
+    const until = this.now() + ttl;
+    const result = consecutiveFailures > 0 && isTransientFailure(probe) &&
+      !probe.sourceInvalid && CLAUDE_RETRY_REASONS.has(probe.statusReason ?? '')
+      ? { ...probe, retryAfter: until }
+      : probe;
     this.claudeProbeCache.delete(key);
-    this.claudeProbeCache.set(key, { reading, until: this.now() + ttl, consecutiveFailures, seq });
+    this.claudeProbeCache.set(key, { reading: result, until, consecutiveFailures, seq });
     if (this.claudeProbeCache.size > PLAN_USAGE_MAX_OWNERS) {
       const oldest = this.claudeProbeCache.keys().next().value;
       if (oldest !== undefined) this.claudeProbeCache.delete(oldest);
     }
+    return result;
   }
 
   constructor(
@@ -226,7 +277,9 @@ export class PlanUsageService {
         const key = claudeProbeSourceKey(target);
         const memo = this.claudeProbeCache.get(key);
         if (memo && this.now() < memo.until) {
-          if (memo.consecutiveFailures > 0) return target.claudeUsageDir ? memo.reading : live;
+          if (memo.consecutiveFailures > 0) {
+            return target.claudeUsageDir ? memo.reading : withProbeRetry(live, memo.reading);
+          }
           if (!request.refresh) return memo.reading;
         }
 
@@ -241,19 +294,18 @@ export class PlanUsageService {
         }
         if (request.signal?.aborted) return live;
         if (reading.status === 'available' && reading.windows.length > 0) {
-          this.rememberClaudeProbe(key, reading, 0, probeSeq);
-          return reading;
+          return this.rememberClaudeProbe(key, reading, 0, probeSeq);
         }
 
         // Re-read the current entry: a concurrent, newer probe may have written
         // since `memo` was captured, and its failure count is the right baseline.
         const latest = this.claudeProbeCache.get(key);
-        this.rememberClaudeProbe(key, reading, (latest?.consecutiveFailures ?? 0) + 1, probeSeq);
+        reading = this.rememberClaudeProbe(key, reading, (latest?.consecutiveFailures ?? 0) + 1, probeSeq);
         if (reading.sourceInvalid && this.cache.get(target.ownerRef.key)?.reading.source === 'provider-cli') {
           this.cache.delete(target.ownerRef.key);
           this.failingSince.delete(target.ownerRef.key);
         }
-        return reading.sourceInvalid || target.claudeUsageDir ? reading : live;
+        return reading.sourceInvalid || target.claudeUsageDir ? reading : withProbeRetry(live, reading);
       },
       'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
@@ -301,7 +353,7 @@ export class PlanUsageService {
       ...(target.claudeRoute && { claudeRoute: { ...target.claudeRoute } }),
       ...(target.claudeUsageDir && { claudeUsageDir: { ...target.claudeUsageDir } }),
     };
-    const key = target.ownerRef.key;
+    const key = usageScopeKey(target);
     const cached = this.cache.get(key);
     if (
       target.claudeRoute?.kind !== 'named' &&
@@ -320,7 +372,7 @@ export class PlanUsageService {
         refresh: false,
         hits: this.cacheHits, joins: this.flightJoins, starts: this.flightStarts,
       });
-      return Promise.resolve(this.assemble(target.ownerRef, cached.reading));
+      return Promise.resolve(this.assemble(target.ownerRef, sessionScopedReading(target, cached.reading)));
     }
     const bypass = target.claudeRoute?.kind === 'named' ? 'named-route'
       : target.claudeUsageDir ? 'usage-dir'
@@ -377,6 +429,7 @@ export class PlanUsageService {
     const flight: Flight = {
       key,
       ownerKey: target.ownerRef.key,
+      scopeKey: usageScopeKey(target),
       sequence,
       controller,
       cancellable: 0,
@@ -448,26 +501,28 @@ export class PlanUsageService {
     const reader = this.readers[providerId];
     const noAccountSource = NO_USAGE_SOURCE_PROVIDERS.has(providerId);
     if (!reader && !noAccountSource) {
-      return this.settle(owner, statusOnly('provider-unsupported'), sequence);
+      return this.settle(target, statusOnly('provider-unsupported'), sequence);
     }
 
     let credential: PlanSecret | undefined;
     if (target.credentialRef && providerId !== 'grok' && providerId !== 'antigravity') {
       const resolution = await this.credentials.resolve(target.credentialRef);
       if (resolution.kind === 'unavailable') {
-        return this.settle(owner, statusOnly(resolution.status), sequence);
+        return this.settle(target, statusOnly(resolution.status), sequence);
       }
       credential = resolution.secret;
-      // An Ollama Cloud agent's owner and key are read from its slot at
-      // different times (the slot may switch between its own key and the
-      // shared sign-in key); if it changed in between, this key bills another
-      // account. Only its fingerprint is compared; the key is not kept.
+      // An Ollama Cloud owner is the fingerprint of the key that gets billed,
+      // and the owner and the key are read from the slot at different times:
+      // the slot may switch between its own key and the shared sign-in key, or
+      // an empty slot may gain a key after discovery named a keyless owner.
+      // Either way this key answers for another owner, so the read stops and
+      // the next discovery pass names the owner the key belongs to. Only the
+      // fingerprint is compared; the key is not kept.
       if (
         providerId === 'ollama-cloud' &&
-        owner.identityKind === 'credential' &&
         credentialOwnerKey(providerId, credential.reveal()) !== owner.key
       ) {
-        return this.settle(owner, statusOnly('service-unavailable'), sequence);
+        return this.settle(target, statusOnly('service-unavailable'), sequence);
       }
     }
 
@@ -530,7 +585,7 @@ export class PlanUsageService {
         providerId,
         reason: errorKind(error),
       });
-      return this.settle(owner, statusOnly('service-unavailable'), sequence);
+      return this.settle(target, statusOnly('service-unavailable'), sequence);
     }
     // A failure caused by the cancellation itself is not the owner's state.
     if (signal.aborted) throw abortError();
@@ -545,7 +600,7 @@ export class PlanUsageService {
         readAt: reading.readAt ?? reading.fetchedAt ?? this.now(),
       };
     }
-    return this.settle(owner, reading, sequence);
+    return this.settle(target, reading, sequence);
   }
 
   private invalidateAntigravityReading(owner: QuotaOwnerRef, sequence: number): void {
@@ -566,15 +621,20 @@ export class PlanUsageService {
     this.ledger.removeAntigravityCliWindowEvidence(owner);
   }
 
-  /** Apply the cache and stale rules to one reading. */
+  /**
+   * Apply the cache and stale rules to one reading. The entry is kept under
+   * the target's own scope key, so a session-scoped reading never settles
+   * where another session or an account-only read would find it.
+   */
   private settle(
-    owner: QuotaOwnerRef,
+    target: PlanOwnerTarget,
     reading: PlanUsageReading,
     sequence: number,
   ): PlanLimitOwnerSnapshot {
     if (this.disposed) throw abortError();
+    const owner = target.ownerRef;
     if (reading.sourceInvalid) return this.assemble(owner, reading);
-    const key = owner.key;
+    const key = usageScopeKey(target);
     const cached = this.cache.get(key);
     if (cached && cached.sequence > sequence) return this.assemble(owner, cached.reading);
     if (isTransientFailure(reading)) {
@@ -651,7 +711,7 @@ export class PlanUsageService {
         .filter(
           ([key]) =>
             ![...this.flights.values()].some(
-              (flight) => flight.ownerKey === key,
+              (flight) => flight.scopeKey === key,
             ),
         )
         .sort(([, left], [, right]) => left.readAt - right.readAt)[0];
@@ -703,6 +763,18 @@ export class PlanUsageService {
       ...(reading.retryAfter !== undefined && { retryAfter: reading.retryAfter }),
     };
   }
+}
+
+// Only advertise retryAfter together with a reason PlanLimitsStore.inBackoff
+// schedules. Other Claude failures keep their cooldown local to the probe cache.
+const CLAUDE_RETRY_REASONS: ReadonlySet<string> = new Set([
+  'cli-backoff', 'cli-timeout', 'cli-unavailable', 'cli-exit-error', 'cli-not-signed-in',
+]);
+
+function withProbeRetry(live: PlanUsageReading, probe: PlanUsageReading): PlanUsageReading {
+  return probe.retryAfter === undefined
+    ? live
+    : { ...live, statusReason: probe.statusReason, retryAfter: probe.retryAfter };
 }
 
 /**
@@ -775,5 +847,5 @@ function flightKey(target: PlanOwnerTarget): string {
       ])
     : target.claudeUsageDir
       ? JSON.stringify(['usage-dir', claudeProbeSourceKey(target)])
-      : target.ownerRef.key;
+      : usageScopeKey(target);
 }

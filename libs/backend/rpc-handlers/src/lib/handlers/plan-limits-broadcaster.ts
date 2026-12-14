@@ -17,7 +17,7 @@
  * - When two pushes overlap, only the newest one is sent.
  * - A failed snapshot or broadcast is logged at debug level and not retried;
  *   the next change, or the view's own 30 s load, recovers.
- * - One push is bounded by {@link PLAN_LIMITS_PUSH_BOUND_MS}: a snapshot or
+ * - Each push leg is bounded: a snapshot or
  *   broadcast that never settles clears `pushing` after the bound instead of
  *   wedging the pipeline, logs a debug line, and the next change pushes again.
  *   A snapshot that settles after its push gave up is not broadcast; a
@@ -32,20 +32,17 @@ import {
   type PlanLimitLedgerService,
 } from '@ptah-extension/auth-providers';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
-import { PlanLimitsSnapshotService } from '../services/plan-limits-snapshot.service';
+import { PlanLimitsSnapshotService, SNAPSHOT_BUDGET_MS } from '../services/plan-limits-snapshot.service';
 import type { WebviewBroadcaster } from './session-lifecycle-notifier';
 
 /** Window over which ledger changes are folded into one push. */
 export const PLAN_LIMITS_PUSH_DELAY_MS = 500;
 
-/**
- * Upper bound on one push's snapshot and broadcast (Decision 5). A push that
- * exceeds it gives up, so `pushing` can never stay wedged; it stays below the
- * ledger's own slowest recovery paths (the next change re-pushes).
- */
-export const PLAN_LIMITS_PUSH_BOUND_MS = 10_000;
+/** Allow the full snapshot budget plus one second for assembly and timer dispatch. */
+export const PLAN_LIMITS_PUSH_BOUND_MS = SNAPSHOT_BUDGET_MS + 1_000;
+export const PLAN_LIMITS_BROADCAST_BOUND_MS = 10_000;
 
-/** Error name reported for a push leg that exceeded {@link PLAN_LIMITS_PUSH_BOUND_MS}. */
+/** Error name reported for a push leg that exceeded its bound. */
 const PLAN_LIMITS_PUSH_TIMEOUT = 'PlanLimitsPushTimeout';
 
 /** Rejection {@link withinBound} uses when its bound expires. */
@@ -155,7 +152,7 @@ export class PlanLimitsBroadcaster {
           MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
           snapshot,
         ),
-        PLAN_LIMITS_PUSH_BOUND_MS,
+        PLAN_LIMITS_BROADCAST_BOUND_MS,
       );
     } catch (error: unknown) {
       // Only the failure kind: a snapshot or transport error may quote a

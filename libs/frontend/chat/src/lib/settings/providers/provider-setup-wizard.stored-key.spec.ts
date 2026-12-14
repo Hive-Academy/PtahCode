@@ -146,7 +146,7 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
       selectProvider(providerId);
       loadSetup(providerId, SAVED);
       click('wizard-continue');
-      expect(q('wizard-local-stored-key')?.textContent).toContain('Key stored');
+      expect(q('wizard-local-stored-key')?.textContent).toContain('Key saved');
       click('wizard-continue');
       click('wizard-verify-start');
       expect(lastParams()).toMatchObject({
@@ -157,7 +157,7 @@ describe('ProviderSetupWizardComponent — stored key with a saved endpoint', ()
       await settle();
       click('wizard-continue');
       click('wizard-continue');
-      expect(q('wizard-review-credential')?.textContent?.trim()).toBe('Stored key (unchanged)');
+      expect(q('wizard-review-credential')?.textContent?.trim()).toBe('Saved key (unchanged)');
     },
   );
 

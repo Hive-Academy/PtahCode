@@ -1,8 +1,11 @@
+import { codexModelKey } from './sources/codex.source';
 import { isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageTopSessionSchema } from '@ptah-extension/shared';
 import type { UsageSourceStatus, UsageSummary } from '@ptah-extension/shared';
 import { ANALYTICS_VALUATION_LIMIT, type AnalyticsUsageOverride, type SessionStatsRepository, type UsageImportStatus, type WorkspaceGrokTurnMatch } from '@ptah-extension/persistence-sqlite';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import type { ImportProviderId } from './collectors';
+import type { RootListedSourceId } from './collectors/import-collector-ids';
+import type { CodexImportCoverage } from './usage-reconciliation.types';
 import { ABORTED, untilAborted } from './usage-deadline';
 import type { UsagePricingService } from './usage-pricing.service';
 import type { UsageContribution } from './usage-source.types';
@@ -63,11 +66,52 @@ export function importedProviderStatuses(
   });
 }
 
+/** Reason of a provider whose last cycle did not cover every root; see `importStatusRowStatus`. */
+export const PARTIAL_COVERAGE_REASON = 'Some local histories were not scanned in the last import cycle; totals may be incomplete';
+
 function importedProviderStatus(sourceId: ImportProviderId, row: UsageImportStatus | undefined, hasRows: boolean): UsageSourceStatus {
+  return importStatusRowStatus(sourceId, row, hasRows, 'complete');
+}
+
+/**
+ * Status of a root-listed provider (Claude or Codex) from its `usage_import_status`
+ * row and the coverage of its import cycle. Pass the coverage of the last cycle,
+ * not of the live listing: a recovered listing does not cover the cycle that
+ * already ran without some roots.
+ */
+export function rootListedProviderStatus(
+  sourceId: RootListedSourceId,
+  row: UsageImportStatus | undefined,
+  hasRows: boolean,
+  coverage: CodexImportCoverage,
+): UsageSourceStatus {
+  return importStatusRowStatus(sourceId, row, hasRows, coverage);
+}
+
+/**
+ * - No row, or a first cycle still running: partial, importing.
+ * - Partial coverage outranks a stale complete result: a caught-up timestamp from
+ *   an earlier cycle and zero malformed records do not make it complete, and a
+ *   partial cycle is never reported missing. A durable `error` keeps its reason.
+ *   `partial` is a summary value only; the stored states do not change.
+ * - Otherwise caught-up (or a later importing cycle) is complete unless records
+ *   were malformed.
+ */
+function importStatusRowStatus(
+  sourceId: string,
+  row: UsageImportStatus | undefined,
+  hasRows: boolean,
+  coverage: CodexImportCoverage,
+): UsageSourceStatus {
   const coverageStart = row?.windowStartMs != null ? { coverageStart: dayOf(row.windowStartMs) } : {};
   // A later cycle of a provider that already caught up keeps its imported totals.
   if (!row || (row.state === 'importing' && row.caughtUpAtMs === null)) {
     return { sourceId, status: 'partial', ...coverageStart, reason: 'Importing local history; totals may be incomplete',
+      reasonCode: 'importing', severity: 'actionable' };
+  }
+  if (coverage === 'partial' && row.state !== 'error') {
+    const malformed = row.malformedRecords > 0 ? { malformedRecords: row.malformedRecords } : {};
+    return { sourceId, status: 'partial', ...coverageStart, ...malformed, reason: PARTIAL_COVERAGE_REASON,
       reasonCode: 'importing', severity: 'actionable' };
   }
   if (row.state === 'caught-up' || row.state === 'importing') {
@@ -198,7 +242,7 @@ export async function valueLedgerRows(
     }
     if (signal.aborted) { timedOut = true; break; }
     const observedModel = row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID && row.nativeSessionId
-      ? models.get(row.nativeSessionId) : undefined;
+      ? models.get(codexModelKey(row.accountRef, row.nativeSessionId)) : undefined;
     const resolvedModel = observedModel && usableModel(observedModel) ? observedModel : undefined;
     const modelId = resolvedModel ?? row.modelId;
     const { rowId, revision, timestampMs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = row;

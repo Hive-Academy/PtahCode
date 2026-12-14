@@ -76,9 +76,29 @@ describe('GeminiApiKeyBlockComponent', () => {
 
   it('shows a neutral description and no plan warning', async () => {
     await render();
-    expect(query('gemini-api-key-description')?.textContent).toContain('Google bills this key');
+    expect(query('gemini-api-key-description')?.textContent?.trim()).toBe("Pay-as-you-go: Google bills this key's usage to its API account.");
     expect(element.textContent).not.toContain('stops using');
-    expect(query('gemini-api-key-status')?.textContent).toContain('No API key saved');
+    expect(query('gemini-api-key-status')?.textContent).toContain('No key saved');
+  });
+
+  it('clears a revealed draft on destroy while a save is outstanding', async () => {
+    await render();
+    const component = fixture.componentInstance;
+    typeKey(sentinel);
+    query('gemini-api-key-visibility')?.click();
+    fixture.detectChanges();
+    expect(component.keyVisible()).toBe(true);
+    let finishWrite: (result: RpcResult<unknown>) => void = () => undefined;
+    responses['auth:setApiKey'] = () => new Promise<RpcResult<unknown>>(resolve => { finishWrite = resolve; });
+    const save = component.save();
+    expect(calls('auth:setApiKey')).toHaveLength(1);
+    fixture.destroy();
+    expect(component.keyDraft()).toBe('');
+    expect(component.keyVisible()).toBe(false);
+    const focus = jest.spyOn(HTMLElement.prototype, 'focus');
+    finishWrite(new RpcResult(true, { success: true }));
+    await save;
+    expect(focus).not.toHaveBeenCalled();
   });
 
   it('saves the key under the antigravity provider id, not the registry id', async () => {
@@ -87,8 +107,8 @@ describe('GeminiApiKeyBlockComponent', () => {
     query('gemini-api-key-save')?.click();
     await settle();
     expect(calls('auth:setApiKey')).toEqual([{ provider: 'antigravity', apiKey: sentinel }]);
-    expect(query('gemini-api-key-status')?.textContent).toContain('API key saved');
-    expect(query('gemini-api-key-billing')?.textContent).toContain('API key · pay-as-you-go');
+    expect(query('gemini-api-key-replace')?.textContent?.trim()).toBe('Replace key');
+    expect(query('gemini-api-key-billing')?.textContent?.trim()).toBe("Pay-as-you-go: Google bills this key's usage to its API account.");
     expect(feedback.toast()?.message).toBe('Saved Gemini API key.');
     expect(refreshConnections).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.keyDraft()).toBe('');
@@ -107,7 +127,7 @@ describe('GeminiApiKeyBlockComponent', () => {
     expect(input.placeholder).toBe('Paste the API key');
     expect(input.getAttribute('autocomplete')).toBe('off');
     expect(input.getAttribute('spellcheck')).toBe('false');
-    expect(element.textContent).toContain('Stored encrypted on this device.');
+    expect(element.textContent).toContain('Saved encrypted on this machine.');
     typeKey('   ');
     enter();
     expect(calls('auth:setApiKey')).toEqual([]);
@@ -134,7 +154,7 @@ describe('GeminiApiKeyBlockComponent', () => {
     typeKey(sentinel);
     query('gemini-api-key-save')?.click();
     await settle();
-    const message = 'Could not save the Gemini API key. Nothing was stored. Your entry is still in the field; try again.';
+    const message = 'Could not save the Gemini API key. Nothing was saved. Your entry is still in the field; try again.';
     expect(element.querySelector('[role="alert"]')?.textContent).toBe(message);
     expect(feedback.toast()?.message).toBe(message);
     expect(document.activeElement).toBe(query('gemini-api-key-input'));
@@ -149,11 +169,11 @@ describe('GeminiApiKeyBlockComponent', () => {
   it('retries a safe read error and ignores an unmasked hint', async () => {
     responses['auth:getApiKeyStatus'] = () => fail(sentinel);
     await render();
-    expect(element.querySelector('[role="alert"]')?.textContent).toBe('Could not read the stored Gemini API key.');
+    expect(element.querySelector('[role="alert"]')?.textContent).toBe('Could not read the saved Gemini API key.');
     responses['auth:getApiKeyStatus'] = statusWith([{ provider: 'antigravity', hasApiKey: true, keyHint: sentinel }]);
     query('gemini-api-key-retry')?.click();
     await settle();
-    expect(element.textContent).toContain('API key saved');
+    expect(query('gemini-api-key-replace')?.textContent?.trim()).toBe('Replace key');
     expect(element.innerHTML).not.toContain(sentinel);
   });
 
@@ -164,6 +184,7 @@ describe('GeminiApiKeyBlockComponent', () => {
     await render();
     query('gemini-api-key-replace')?.click();
     fixture.detectChanges();
+    expect(document.activeElement).toBe(query('gemini-api-key-input'));
     expect(query<HTMLInputElement>('gemini-api-key-input')?.value).toBe('');
     typeKey(sentinel);
     const toggle = query('gemini-api-key-visibility');
@@ -191,7 +212,7 @@ describe('GeminiApiKeyBlockComponent', () => {
       { provider: 'antigravity-cli', displayName: 'Antigravity (subscription)', hasApiKey: true, isDefault: false },
     ]);
     await render();
-    expect(query('gemini-api-key-status')?.textContent).toContain('No API key saved');
+    expect(query('gemini-api-key-status')?.textContent).toContain('No key saved');
     fixture.destroy();
     TestBed.resetTestingModule();
     responses['auth:getApiKeyStatus'] = statusWith([
@@ -201,13 +222,63 @@ describe('GeminiApiKeyBlockComponent', () => {
     expect(query('gemini-api-key-status')?.textContent).toContain('•••• 9a1c');
   });
 
-  it('shows an unreadable key as unknown, never as "No API key saved"', async () => {
+  it('shows an unreadable key as unknown, never as "No key saved"', async () => {
     responses['auth:getApiKeyStatus'] = statusWith([
       { provider: 'antigravity', displayName: 'Antigravity (subscription)', hasApiKey: false, isDefault: false, keyUnreadable: true },
     ]);
     await render();
-    expect(query('gemini-api-key-status')?.textContent).toContain('Could not read the stored key.');
+    expect(query('gemini-api-key-status')?.textContent).toContain('Could not read the saved key.');
     expect(query('gemini-api-key-delete')).not.toBeNull();
+    expect(query('gemini-api-key-retry')).not.toBeNull();
+    expect(query('gemini-api-key-replace')).not.toBeNull();
+    expect(element.textContent).not.toMatch(/No key saved|Needs key|Add key/);
+  });
+
+  it.each<[string, RegExp]>([
+    ['missing', /No key saved/],
+    ['saved', /•••• abcd/],
+    ['unreadable', /Could not read the (?:stored|saved) key/],
+    ['error', /could not|unavailable/i],
+    ['loading', /Checking for a saved key/],
+  ])('states Gemini billing once while the slot is %s', async (state, status) => {
+    const savedRow = { provider: 'antigravity', hasApiKey: true, keyHint: '•••• abcd' };
+    if (state === 'saved') responses['auth:getApiKeyStatus'] = statusWith([savedRow]);
+    if (state === 'unreadable') responses['auth:getApiKeyStatus'] = statusWith([{ ...savedRow, hasApiKey: false, keyUnreadable: true }]);
+    if (state === 'error') responses['auth:getApiKeyStatus'] = () => fail('Status unavailable');
+    if (state === 'loading') responses['auth:getApiKeyStatus'] = () => new Promise(() => undefined);
+    await render();
+
+    expect(query('gemini-api-key-status')?.textContent).toMatch(status);
+    const sentence = "Pay-as-you-go: Google bills this key's usage to its API account.";
+    expect(element.textContent?.split(sentence)).toHaveLength(2);
+  });
+
+  it('disables an unreadable-key retry while replacing, confirming removal or saving', async () => {
+    responses['auth:getApiKeyStatus'] = statusWith([
+      { provider: 'antigravity', hasApiKey: false, keyUnreadable: true },
+    ]);
+    await render();
+    const retry = () => query<HTMLButtonElement>('gemini-api-key-retry');
+    expect(retry()?.disabled).toBe(false);
+    query('gemini-api-key-replace')?.click();
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(query('gemini-api-key-input'));
+    expect(retry()?.disabled).toBe(true);
+    query('gemini-api-key-cancel')?.click();
+    fixture.detectChanges();
+    expect(retry()?.disabled).toBe(false);
+    query('gemini-api-key-delete')?.click();
+    fixture.detectChanges();
+    expect(retry()?.disabled).toBe(true);
+
+    let finish: (result: RpcResult<unknown>) => void = () => undefined;
+    responses['auth:deleteStoredKey'] = () => new Promise(resolve => { finish = resolve; });
+    query('gemini-api-key-delete-confirm-button')?.click();
+    fixture.detectChanges();
+    expect(retry()?.disabled).toBe(true);
+    expect(calls('auth:getApiKeyStatus')).toHaveLength(1);
+    finish(fail('Removal failed'));
+    await settle();
   });
 
   it('removes the key through auth:deleteStoredKey after a confirm', async () => {
@@ -215,12 +286,13 @@ describe('GeminiApiKeyBlockComponent', () => {
     await render();
     query('gemini-api-key-delete')?.click();
     fixture.detectChanges();
+    expect(document.activeElement).toBe(query('gemini-api-key-delete-confirm-button'));
     query('gemini-api-key-delete-confirm-button')?.click();
     await settle();
     expect(calls('auth:deleteStoredKey')).toEqual([{ providerId: 'antigravity' }]);
     expect(refreshConnections).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(query('gemini-api-key-input'));
-    expect(query('gemini-api-key-status')?.textContent).toContain('No API key saved');
+    expect(query('gemini-api-key-status')?.textContent).toContain('No key saved');
   });
 
   it('explains separate CLI billing and keeps the key on cancel', async () => {
@@ -238,14 +310,15 @@ describe('GeminiApiKeyBlockComponent', () => {
   });
 
   it('keeps the stored state and reports a failed removal', async () => {
-    responses['auth:getApiKeyStatus'] = statusWith([{ provider: 'antigravity', displayName: 'Antigravity (subscription)', hasApiKey: true, isDefault: false }]);
+    responses['auth:getApiKeyStatus'] = statusWith([{ provider: 'antigravity', displayName: 'Antigravity (subscription)', hasApiKey: true, isDefault: false, keyHint: '•••• 9a1c' }]);
     responses['auth:deleteStoredKey'] = () => fail('Unknown provider id');
     await render();
     query('gemini-api-key-delete')?.click();
     fixture.detectChanges();
     query('gemini-api-key-delete-confirm-button')?.click();
     await settle();
-    expect(query('gemini-api-key-status')?.textContent).toContain('API key saved');
+    expect(query('gemini-api-key-status')?.textContent?.trim()).toBe('•••• 9a1c');
     expect(feedback.toast()).toMatchObject({ tone: 'alert', message: 'Could not remove the Gemini API key.' });
+    expect(document.activeElement).toBe(query('gemini-api-key-delete-confirm-button'));
   });
 });

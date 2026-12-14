@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_1163_9c8a
-status: in_review
+status: done
 type: DEVOPS
 title: Add a two-level verify workflow and one-coordinator rule
 depends_on: []
 created: '2026-11-12T22:58:52.933Z'
-updated: '2026-11-12T23:13:58.586Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Add a --related inner loop to scripts/verify.mjs and document the two-level
   check and the one coordinator per worktree rule in CLAUDE.md
