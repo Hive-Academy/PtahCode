@@ -174,6 +174,22 @@ describe('readContainedText', () => {
     await expect(readContainedText(validated, root)).resolves.toBe('café');
   });
 
+  it('refuses a non-regular target before any open is attempted', async () => {
+    // A named pipe can be stat'd without blocking, unlike opening it for a
+    // read. containedFile must reject it using that non-blocking stat alone,
+    // so readContainedText never reaches the open call that would hang.
+    const file = join(dir, 'agent.md');
+    writeFileSync(file, 'café');
+    const root = await resolveProjectRoot(dir);
+    if (!root) throw new Error('Expected a resolved root');
+    const deps: ContainmentDeps = {
+      platform: process.platform,
+      realpath: async (candidate) => candidate,
+      stat: async () => ({ dev: 1, ino: 1, isFile: () => false }),
+    };
+    await expect(containedFile(file, root, deps)).resolves.toBeNull();
+  });
+
   it('refuses a read when the recheck sees the path leave the root', async () => {
     // containedFile's own realpath+isInside check and readContainedText's
     // open happen as two separate syscalls. If a parent directory is
@@ -188,7 +204,7 @@ describe('readContainedText', () => {
     const deps: ContainmentDeps = {
       platform: process.platform,
       realpath: async () => join(tmpdir(), 'outside.md'),
-      stat: async () => ({ dev: stat.dev, ino: stat.ino }),
+      stat: async () => ({ dev: stat.dev, ino: stat.ino, isFile: () => true }),
     };
     await expect(
       readContainedText(

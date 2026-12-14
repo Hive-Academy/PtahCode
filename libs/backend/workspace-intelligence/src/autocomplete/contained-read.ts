@@ -9,7 +9,7 @@ import * as path from 'node:path';
 export interface ContainmentDeps {
   platform: NodeJS.Platform;
   realpath(target: string): Promise<string>;
-  stat(target: string): Promise<{ dev: number; ino: number }>;
+  stat(target: string): Promise<{ dev: number; ino: number; isFile(): boolean }>;
 }
 
 const nodeDeps: ContainmentDeps = {
@@ -93,6 +93,11 @@ export async function containedFile(
     const real = comparable(await deps.realpath(candidate), deps.platform);
     if (!isInside(root[canonicalRoot], real, deps.platform)) return null;
     const info = await deps.stat(real);
+    // `stat` never blocks on a FIFO even with no writer connected, unlike
+    // `open`. Rejecting a non-regular target here means a symlink to a
+    // named pipe is refused before readContainedText ever reaches `open`,
+    // instead of hanging the caller indefinitely.
+    if (!info.isFile()) return null;
     return { realPath: real, dev: info.dev, ino: info.ino };
   } catch {
     return null;
@@ -118,7 +123,11 @@ export async function readContainedText(
   }
   const handle = await open(
     file.realPath,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+    // O_NONBLOCK: a FIFO that passed containedFile's check can still be
+    // swapped in before this open runs. Without it, opening a named pipe
+    // with no writer connected blocks indefinitely; with it, the open
+    // returns immediately and the isFile check below refuses it.
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
   );
   try {
     const opened = await handle.stat();

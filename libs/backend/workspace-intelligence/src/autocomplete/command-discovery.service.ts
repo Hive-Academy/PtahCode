@@ -561,11 +561,17 @@ export class CommandDiscoveryService {
 
           if (entry.isDirectory()) {
             await scan(fullPath);
-          } else if (
-            entry.name.endsWith('.md') &&
-            (entry.isFile() || entry.isSymbolicLink())
-          ) {
+          } else if (entry.name.endsWith('.md') && entry.isFile()) {
             files.push(fullPath);
+          } else if (entry.name.endsWith('.md') && entry.isSymbolicLink()) {
+            // The dirent only reports the link itself, not its target.
+            // `stat` follows the link without blocking on a FIFO the way
+            // the later read would, so check the target's type first.
+            try {
+              if ((await fs.stat(fullPath)).isFile()) files.push(fullPath);
+            } catch {
+              // Dangling or unreadable link target; not a markdown file to scan.
+            }
           }
         }
       } catch (error) {

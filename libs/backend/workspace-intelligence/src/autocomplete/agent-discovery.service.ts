@@ -413,10 +413,22 @@ export class AgentDiscoveryService {
   private async scanUserAgentDirectory(dir: string): Promise<AgentInfo[]> {
     try {
       const files = await fs.readdir(dir);
-      const agentFiles = files.filter((f) => f.endsWith('.md'));
+      const candidates = files.filter((f) => f.endsWith('.md'));
+
+      const agentFiles: string[] = [];
+      for (const file of candidates) {
+        const fullPath = path.join(dir, file);
+        // `stat` follows a symlink without blocking on a FIFO the way the
+        // later read would, so reject a non-regular target before reading it.
+        try {
+          if ((await fs.stat(fullPath)).isFile()) agentFiles.push(fullPath);
+        } catch {
+          // Dangling or unreadable entry; not an agent file to parse.
+        }
+      }
 
       const agents = await Promise.all(
-        agentFiles.map((file) => this.parseAgentFile(path.join(dir, file))),
+        agentFiles.map((filePath) => this.parseAgentFile(filePath)),
       );
 
       this.reportedScanFailures.delete(dir);

@@ -32,7 +32,7 @@ jest.mock('fs/promises', () => {
   // A fixed, shared dev/ino so containedFile's pre-open stat always matches
   // the fd-level stat readContainedText takes after open, in this fake FS
   // with no real race to detect.
-  const identity = { dev: 1, ino: 1 };
+  const identity = { dev: 1, ino: 1, isFile: () => true };
   return {
     readdir: state.readdir,
     readFile: state.readFile,
@@ -40,7 +40,7 @@ jest.mock('fs/promises', () => {
     stat: jest.fn(async () => ({ ...identity })),
     constants: { O_RDONLY: 0, O_NOFOLLOW: 0 },
     open: jest.fn(async (filePath: string) => ({
-      stat: async () => ({ ...identity, isFile: () => true }),
+      stat: async () => ({ ...identity }),
       readFile: async () => state.readFile(filePath, 'utf-8'),
       close: async () => undefined,
     })),
