@@ -7,11 +7,12 @@ import {
   signal,
 } from '@angular/core';
 import {
+  pickPrimaryRow,
   SELECTED_BADGE,
   USAGE_ONLY_BADGE,
   type LimitsDensity,
 } from '@ptah-extension/shared';
-import { Info, LucideAngularModule } from 'lucide-angular';
+import { ChevronDown, Info, LucideAngularModule } from 'lucide-angular';
 import { PtahButtonDirective } from '../button/button.directive';
 import { PtahTooltipDirective } from '../button/tooltip.directive';
 import { NativePopoverComponent } from '../native/popover/native-popover.component';
@@ -21,28 +22,13 @@ import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
 import type { PlanLimitCardAction, PlanLimitCardVm } from './plan-limit-card.types';
 import { PlanLimitMetricComponent } from './plan-limit-metric.component';
 import { PlanLimitPoolComponent } from './plan-limit-pool.component';
+import { PlanLimitRowComponent } from './plan-limit-row.component';
 import { PlanLimitUsageRowsComponent } from './plan-limit-usage-rows.component';
 
 let nextCardId = 0;
 const DENSE_DETAIL_ITEMS = 8;
 
-/**
- * Plan-limit card (design-spec §1): one anatomy for every provider class and
- * both densities, in four zones that are never reordered and are omitted
- * only by the empty rail card described below.
- *
- * 1. Header: provider mark, name, account line or chip, `Selected`.
- * 2. Metric: the worst window's percent as the card's one large number, with
- *    the worst-state badge beside it (§1.1, §2.2).
- * 3. Body: every pool and window, or the usage-only rows; the notice last.
- * 4. Footer: card source, observation age, and the Details popover.
- *
- * `density="dense"` is the chat-sidebar form: the same four zones, smaller
- * gaps and fewer meta lines (§8), with no reserved zone heights. A dense
- * card with nothing to show is the one exception to the four zones: it is
- * its header and its notice line (F8). It carries no surface chrome of its own
- * because the rail wraps it in the block-shadow container of TASK_2026_2451.
- */
+/** Analytics presents readable windows as rings. The rail leads with the worst window. */
 @Component({
   selector: 'ptah-plan-limit-card',
   standalone: true,
@@ -52,6 +38,7 @@ const DENSE_DETAIL_ITEMS = 8;
     PlanLimitBadgeComponent,
     PlanLimitMetricComponent,
     PlanLimitPoolComponent,
+    PlanLimitRowComponent,
     PlanLimitUsageRowsComponent,
     ProviderMarkComponent,
     PtahButtonDirective,
@@ -87,14 +74,23 @@ const DENSE_DETAIL_ITEMS = 8;
     .plan-limit-card--dense .plan-limit-body {
       gap: var(--ptah-space-2, 0.5rem);
     }
-    /* One column at every width (§P6): a pooled provider is as wide as every
-       other card, so bars stay on one scan column across the grid. */
+    /* Bars share a scan column. Ring groups can share a row. */
     .plan-limit-pools {
       display: grid;
       gap: var(--ptah-space-3, 0.75rem);
       grid-template-columns: minmax(0, 1fr);
     }
-    .plan-limit-pools > * + * {
+    .plan-limit-pools[hidden] {
+      display: none;
+    }
+    .plan-limit-pools--rings {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--ptah-ring-size-lg, 6rem) + var(--ptah-space-3, 0.75rem))), 1fr));
+    }
+    .plan-limit-card--quiet {
+      border: var(--ptah-border-width) dashed var(--ptah-border-color-strong);
+      background: transparent;
+    }
+    .plan-limit-pools:not(.plan-limit-pools--rings) > * + * {
       border-top: 1px solid var(--surface-border);
       padding-top: var(--ptah-space-3, 0.75rem);
     }
@@ -129,7 +125,8 @@ const DENSE_DETAIL_ITEMS = 8;
     <article
       class="plan-limit-card flex h-full min-w-0 flex-col"
       [class.plan-limit-card--dense]="dense()"
-      [class.surface-1]="!dense()"
+      [class.surface-1]="!dense() && !quiet()"
+      [class.plan-limit-card--quiet]="quiet()"
       [class.rounded-ptah-surface]="!dense()"
       [class.p-ptah-surface]="!dense()"
       [style.--plan-limit-accent]="accent()"
@@ -137,16 +134,16 @@ const DENSE_DETAIL_ITEMS = 8;
       data-testid="plan-limit-card"
       [attr.data-provider]="c.providerId"
     >
-      <header class="plan-limit-header flex min-w-0 items-start gap-2">
+      <header class="plan-limit-header flex min-w-0 flex-wrap items-start gap-2">
         @if (dense()) {
           <span class="plan-limit-accent-dot mt-1.5 shrink-0" aria-hidden="true"></span>
         }
         <ptah-provider-mark [providerId]="c.providerId" size="sm" aria-hidden="true" class="mt-px" />
-        <div class="flex min-w-0 flex-1 flex-col">
+        <div class="flex min-w-0 flex-1 basis-24 flex-col">
           <div class="flex min-w-0 items-center gap-1.5">
             <span
               [id]="titleId"
-              class="min-w-0 truncate text-sm font-semibold"
+              class="min-w-0 break-words text-sm font-semibold"
               [attr.title]="c.title"
               data-testid="plan-limit-title"
             >{{ c.title }}</span>
@@ -155,20 +152,22 @@ const DENSE_DETAIL_ITEMS = 8;
             }
           </div>
           @if (!dense() && c.accountLine) {
-            <span class="truncate text-xs font-normal text-base-content-muted" [attr.title]="c.accountLine" data-testid="plan-limit-account">{{ c.accountLine }}</span>
+            <span class="min-w-0 break-words text-xs font-normal text-base-content-muted" [attr.title]="c.accountLine" data-testid="plan-limit-account">{{ c.accountLine }}</span>
           }
         </div>
-        <div class="flex shrink-0 flex-wrap items-center justify-end gap-1" data-testid="plan-limit-header-badges">
+        <div class="flex min-w-0 flex-wrap items-center justify-end gap-1" data-testid="plan-limit-header-badges">
           @if (c.selected && !dense()) {
             <ptah-plan-limit-badge [badge]="selectedBadge" />
+          }
+          @if (headerStatus(); as badge) {
+            <span data-testid="plan-limit-primary">
+              <ptah-plan-limit-badge [badge]="badge" data-testid="plan-limit-status" />
+            </span>
           }
         </div>
       </header>
 
-      <!-- A rail card with nothing to show (F8) is the header and one notice
-           line. It keeps Zone 2 only for a real figure or badge, such as an
-           owner-level limit hit, and has no footer. -->
-      @if (!railEmpty() || c.primary || statusBadge()) {
+      @if (showMetric()) {
         <ptah-plan-limit-metric
           [primary]="c.primary"
           [status]="statusBadge()"
@@ -183,15 +182,54 @@ const DENSE_DETAIL_ITEMS = 8;
               [usage]="usage"
               [cardTitle]="c.title"
               [density]="density()"
+              [reasonClamped]="c.notice !== usage.reason"
             />
           } @else if (c.pools.length > 0) {
-            <div class="plan-limit-pools">
-              @for (pool of c.pools; track pool.key) {
-                <ptah-plan-limit-pool [pool]="pool" [density]="density()" />
+            @if (dense()) {
+              @if (primaryRow(); as row) {
+                <ptah-plan-limit-row
+                  data-testid="plan-limit-headline-row"
+                  [row]="row"
+                  density="dense"
+                  [adjacentStatus]="true"
+                  [statusOverride]="c.status"
+                  [valueOverride]="c.primary?.value ?? null"
+                  [labelOverride]="primaryRowLabel()"
+                />
+              } @else {
+                <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs" data-testid="plan-limit-headline-row">
+                  <div class="h-2 min-w-0 flex-1 rounded-full bg-[var(--ptah-border-color-strong)]"
+                    role="img" [attr.aria-label]="c.primary?.ariaText ?? 'No reading'"></div>
+                  <span class="font-semibold">{{ c.primary?.value ?? '—' }}</span>
+                  <span>{{ c.primary?.caption ?? 'No reading' }}</span>
+                  @if (c.status; as badge) {
+                    <ptah-plan-limit-badge [badge]="badge" data-testid="plan-limit-status" />
+                  }
+                </div>
               }
-            </div>
+              @if (windowCount() > 0) {
+                <button type="button"
+                  class="flex items-center gap-1 self-start text-xs font-semibold focus-visible:outline focus-visible:outline-base-content"
+                  [attr.aria-controls]="bodyId"
+                  [attr.aria-expanded]="expanded()"
+                  (click)="expanded.set(!expanded())"
+                >
+                  All windows ({{ windowCount() }})
+                  <lucide-angular [img]="chevron" class="size-3 motion-safe:transition-transform"
+                    [class.rotate-180]="expanded()" aria-hidden="true" />
+                </button>
+              }
+            }
+            @if (!dense() || windowCount() > 0) {
+              <div class="plan-limit-pools" [id]="bodyId" [hidden]="dense() && !expanded()"
+                [class.plan-limit-pools--rings]="rings()">
+                @for (pool of c.pools; track pool.key) {
+                  <ptah-plan-limit-pool [pool]="pool" [density]="density()" [layout]="rings() ? 'rings' : 'bars'" />
+                }
+              </div>
+            }
           }
-          @if (c.notice) {
+          @if (c.notice && c.notice !== c.usageOnly?.reason) {
             <p class="flex items-start gap-1 text-xs font-normal" data-testid="plan-limit-notice">
               <lucide-angular [img]="InfoIcon" class="mt-0.5 size-3 shrink-0" aria-hidden="true" />
               <span class="min-w-0 break-words">{{ c.notice }}</span>
@@ -202,11 +240,23 @@ const DENSE_DETAIL_ITEMS = 8;
 
       @if (!railEmpty()) {
         <footer class="plan-limit-footer mt-auto flex min-w-0 items-center gap-2">
-          @if (c.sourceBadge; as source) {
-            <ptah-plan-limit-badge [badge]="source" data-testid="plan-limit-source" />
-          }
-          @if (c.updatedText) {
-            <span class="min-w-0 truncate text-xs font-normal text-base-content-muted" [attr.title]="c.updatedTitle" data-testid="plan-limit-updated">{{ c.updatedText }}</span>
+          @if (dense()) {
+            <span class="min-w-0 break-words text-xs text-base-content-muted">
+              @if (c.sourceBadge; as source) {
+                <span data-testid="plan-limit-source" [attr.title]="source.title">{{ source.text }}</span>
+              }
+              @if (c.sourceBadge && c.updatedText) { · }
+              @if (c.updatedText) {
+                <span data-testid="plan-limit-updated" [attr.title]="c.updatedTitle">{{ c.updatedText }}</span>
+              }
+            </span>
+          } @else {
+            @if (c.sourceBadge; as source) {
+              <ptah-plan-limit-badge [badge]="source" data-testid="plan-limit-source" />
+            }
+            @if (c.updatedText) {
+              <span class="min-w-0 truncate text-xs font-normal text-base-content-muted" [attr.title]="c.updatedTitle" data-testid="plan-limit-updated">{{ c.updatedText }}</span>
+            }
           }
           <span class="ml-auto flex shrink-0 items-center gap-1">
             @if (dense()) {
@@ -263,6 +313,7 @@ const DENSE_DETAIL_ITEMS = 8;
 })
 export class PlanLimitCardComponent {
   readonly vm = input.required<PlanLimitCardVm>();
+  readonly layout = input<'bars' | 'rings'>('bars');
   readonly density = input<LimitsDensity>('comfortable');
   /** Provider accent colour (CSS value); decorative only. */
   readonly accent = input<string | null>(null);
@@ -286,6 +337,58 @@ export class PlanLimitCardComponent {
     const card = this.vm();
     return this.dense() && card.pools.length === 0 && !card.usageOnly
       && !card.sourceBadge && !card.updatedText;
+  });
+
+  protected readonly chevron = ChevronDown;
+  protected readonly bodyId = this.titleId + '-windows';
+  protected readonly expanded = signal(false);
+  protected readonly rings = computed(() => !this.dense() && this.layout() === 'rings');
+  protected readonly primaryRow = computed(() => pickPrimaryRow(this.vm().pools));
+  /**
+   * A multi-pool card's headline row names its own pool (finding 1,
+   * code-logic-review.md): without it, a figure from the fallback pool reads
+   * next to a status badge that names a different, exhausted pool.
+   */
+  protected readonly primaryRowLabel = computed(() => {
+    const row = this.primaryRow();
+    const pools = this.vm().pools;
+    if (!row || pools.length <= 1) return null;
+    const pool = pools.find((candidate) => candidate.rows.includes(row));
+    const poolName = pool?.shortLabel ?? pool?.heading ?? null;
+    return poolName ? `${row.label} · ${poolName}` : null;
+  });
+  protected readonly windowCount = computed(() => this.vm().pools.reduce((total, pool) => {
+    const real = pool.rows.filter(row => row.state !== 'placeholder').length;
+    // A wholly unreadable group folds to a single summary. Missing pools count for nothing.
+    if (!real || pool.missing) return total;
+    return total + (pool.readableRows.length ? real : Number(!!pool.unreadable));
+  }, 0));
+
+  private readonly hasRealUsageEvidence = computed(() => {
+    const primary = this.vm().primary;
+    const usage = this.vm().usageOnly;
+    // A muted 'Not priced' can still be today's promoted spend alongside older periods.
+    return primary !== null && (!primary.muted || !!usage?.spendRows?.length || !!usage?.cells.length);
+  });
+  protected readonly quiet = computed(() => this.rings() && !!this.vm().usageOnly &&
+    !this.vm().pools.length && this.hasRealUsageEvidence());
+  protected readonly showMetric = computed(() => {
+    const card = this.vm();
+    if (this.railEmpty()) return !!card.primary || !!card.status;
+    if (card.pools.length) {
+      return !this.dense() && !(this.rings() && card.pools.some(pool => pool.readableRows.length));
+    }
+    return (!this.rings() && !this.dense()) || this.hasRealUsageEvidence();
+  });
+  protected readonly headerStatus = computed(() => {
+    // The metric zone shows its own status badge (`statusBadge()` below) once
+    // it renders, so the header must not repeat it: a quiet tile always shows
+    // the metric (`quiet()` implies `hasRealUsageEvidence()`, which makes
+    // `showMetric()` true), and repeating its badge here duplicated both
+    // `plan-limit-primary` and `plan-limit-status` test ids
+    // (code-logic-review.md finding 11).
+    if (this.showMetric() || (this.dense() && this.vm().pools.length)) return null;
+    return this.statusBadge();
   });
 
   protected readonly selectedBadge = SELECTED_BADGE;
@@ -314,6 +417,10 @@ export class PlanLimitCardComponent {
     // tok") is the headline a usage card has instead of a percent, so it
     // leads the tooltip the way `ariaText` leads a limit card's.
     const headline = card.usageOnly?.summary || card.primary?.ariaText;
+    const row = this.primaryRow();
+    if (row?.detail && !details.some(item => item.includes(row.detail))) {
+      details.unshift(row.stripes ? `Estimated · ${row.detail}` : row.detail);
+    }
     return (headline ? [headline, ...details] : details).join(' · ');
   });
 }

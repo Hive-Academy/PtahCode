@@ -1,3 +1,4 @@
+import type { Type } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
@@ -37,7 +38,7 @@ function pools(windows: PlanLimitWindow[], providerId = 'claude', density: 'comf
 
 let lastFixture: { detectChanges(): void } | null = null;
 
-function render<T>(type: new (...args: never[]) => T, inputs: Record<string, unknown>): HTMLElement {
+function render<T>(type: Type<T>, inputs: Record<string, unknown>): HTMLElement {
   const fixture = TestBed.createComponent(type);
   for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
   fixture.detectChanges();
@@ -352,6 +353,18 @@ describe('PlanLimitCardComponent', () => {
     });
     const spendVm = (usageOnly: PlanLimitCardVm['usageOnly']) => cardVm({ status: null, pools: [], usageOnly });
 
+    it('keeps today’s unpriced spend beside the remaining periods in the rings layout', () => {
+      const vm = spendVm({
+        reason: 'API key', cells: [], summary: 'Today Not priced',
+        spendRows: [row('7d', '7 days'), row('30d', '30 days')],
+      });
+      const primary = { value: 'Not priced', muted: true, caption: 'Today', title: 'Today', ariaText: 'Today Not priced' };
+      const el = render(PlanLimitCardComponent, { layout: 'rings', vm: { ...vm, primary } });
+      expect(text(el.querySelector('.plan-limit-card--quiet [data-testid="plan-limit-primary-value"]'))).toBe('Not priced');
+      expect(text(el.querySelector('[data-period="7d"]'))).toContain('$1.23');
+      expect(el.querySelector('ptah-ring')).toBeNull();
+    });
+
     it('renders the three periods with cost and token columns', () => {
       const el = render(PlanLimitCardComponent, {
         vm: spendVm({
@@ -415,6 +428,28 @@ describe('PlanLimitCardComponent', () => {
         expect(el.querySelector('dl')).toBeNull();
       }
     });
+
+    // code-logic-review.md finding 2: the card hides its own notice when it
+    // repeats the usage reason, so the reason line must carry the full text
+    // without a clamp — the only remaining copy must not need a hover title.
+    it('drops the clamp on the reason when the card notice repeats it, in both densities', () => {
+      const reason =
+        'API key · pay-as-you-go. A long quota message that would otherwise run past two or three lines of a narrow card or rail.';
+      for (const density of ['comfortable', 'dense'] as const) {
+        const el = render(PlanLimitCardComponent, {
+          vm: cardVm({
+            status: null, pools: [], notice: reason,
+            usageOnly: { reason, cells: [], summary: '' },
+          }),
+          density,
+        });
+        expect(el.querySelector('[data-testid="plan-limit-notice"]')).toBeNull();
+        const reasonEl = el.querySelector('[data-testid="plan-limit-usage-reason"]');
+        expect(reasonEl?.classList).not.toContain('line-clamp-2');
+        expect(reasonEl?.classList).not.toContain('line-clamp-3');
+        expect(text(reasonEl)).toBe(reason);
+      }
+    });
   });
 
   // §8, D13: dense has the same four zones. Its footer carries the source and
@@ -432,8 +467,9 @@ describe('PlanLimitCardComponent', () => {
     expect(info?.getAttribute('aria-label')).toContain('used');
     expect(text(el)).toContain('#a6b0');
     expect(el.querySelector('[data-badge="selected"]')).toBeNull();
-    // The worst-state badge is in Zone 2 in dense too, not the header.
-    expect(el.querySelector('[data-testid="plan-limit-primary"] [data-testid="plan-limit-status"]')).not.toBeNull();
+    expect(el.querySelector('ptah-plan-limit-metric')).toBeNull();
+    expect(text(el.querySelector('[data-testid="plan-limit-headline-row"] [data-badge="near-limit"]'))).toBe('Near limit');
+    expect(footer?.querySelector('ptah-plan-limit-badge')).toBeNull();
   });
 
   // F8: the rail stacks its cards, so a card with nothing to show is its
@@ -498,6 +534,136 @@ describe('PlanLimitCardComponent', () => {
     expect(el.querySelector('[data-testid="plan-limit-primary"]')).not.toBeNull();
     expect(el.querySelector('footer.plan-limit-footer')).not.toBeNull();
     expect(text(el.querySelector('[data-testid="plan-limit-notice"]'))).toBe('Grok does not report plan limits.');
+  });
+
+  it('renders one ring per readable window with independent status, selection and notice', () => {
+    const vm = cardVm({ notice: 'Last known reading' });
+    const el = render(PlanLimitCardComponent, { vm, layout: 'rings' });
+    expect(el.querySelector('ptah-plan-limit-metric')).toBeNull();
+    expect(el.querySelectorAll('ptah-ring')).toHaveLength(2);
+    expect(el.querySelectorAll('[data-badge="healthy"]')).toHaveLength(2);
+    expect(text(el.querySelector('header [data-testid="plan-limit-status"]'))).toBe('Near limit');
+    expect(text(el.querySelector('header [data-badge="selected"]'))).toBe('Selected');
+    expect(text(el.querySelector('[data-testid="plan-limit-notice"]'))).toBe(vm.notice);
+  });
+
+  it.each(['comfortable', 'dense'])('distinguishes promoted usage from no source at %s density', density => {
+    const usageOnly = { reason: 'No provider readings', cells: [], summary: '' };
+    const primary = { value: '$12', caption: 'Today', title: 'Today', muted: false, ariaText: '$12 today' };
+    const vm = cardVm({ pools: [], usageOnly, primary, status: null });
+    const el = render(PlanLimitCardComponent, { vm, layout: 'rings', density });
+    expect(text(el.querySelector('ptah-plan-limit-metric'))).toContain('$12');
+    expect(!!el.querySelector('.plan-limit-card--quiet')).toBe(density === 'comfortable');
+    if (density === 'comfortable') {
+      // code-logic-review.md finding 11: the header must not repeat the
+      // metric zone's own badge on a quiet tile.
+      expect(el.querySelectorAll('[data-testid="plan-limit-primary"]')).toHaveLength(1);
+      expect(el.querySelectorAll('[data-testid="plan-limit-status"]')).toHaveLength(1);
+    }
+    const empty = render(PlanLimitCardComponent, {
+      vm: { ...vm, primary: { ...primary, value: '—', muted: true } }, layout: 'rings', density,
+    });
+    expect(empty.querySelector('ptah-ring, ptah-plan-limit-metric, .plan-limit-card--quiet')).toBeNull();
+    expect(text(empty)).toContain(usageOnly.reason);
+    expect(text(empty)).not.toContain('%');
+  });
+
+  function rail(groups: readonly LimitPoolVm[]) {
+    const vm = cardVm({ pools: groups, primary: buildLimitPrimary(groups), status: null });
+    const el = render(PlanLimitCardComponent, { vm, density: 'dense' });
+    const toggle = el.querySelector<HTMLButtonElement>('button[aria-controls]');
+    return { el, toggle, headline: el.querySelector('[data-testid="plan-limit-headline-row"]') };
+  }
+
+  it('keeps the worst headline while disclosing both windows, their resets and full status words', () => {
+    const groups = pools([
+      win({ key: 'five_hour', kind: 'five_hour' }),
+      win({ key: 'weekly', kind: 'weekly', used: { kind: 'percent', percent: 94 } }),
+    ]);
+    const { el, toggle, headline } = rail(groups);
+    expect(text(headline)).toContain('94%');
+    expect(text(toggle)).toBe('All windows (2)');
+    expect(toggle?.type).toBe('button');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    const body = document.getElementById(toggle?.getAttribute('aria-controls') ?? '');
+    if (!body) throw new Error('Missing disclosure target');
+    expect(body.hidden).toBe(true);
+    toggle?.click();
+    lastFixture?.detectChanges();
+    expect(body.hidden).toBe(false);
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(el.contains(headline)).toBe(true);
+    expect(body.querySelectorAll('ptah-plan-limit-row')).toHaveLength(2);
+    expect(text(body)).toContain('94%');
+    expect(text(body)).toContain('Near limit');
+    expect(text(body)).toContain('OK');
+    expect(body.querySelector('[data-badge] .sr-only')).toBeNull();
+    expect(body.querySelectorAll('[data-testid="plan-limit-reset"]')).toHaveLength(2);
+    expect(el.querySelector('[data-testid="plan-limit-info"]')?.getAttribute('aria-label')).toContain(groups[0].rows[1].detail);
+    toggle?.click();
+    lastFixture?.detectChanges();
+    expect(body.hidden).toBe(true);
+  });
+
+  // code-logic-review.md finding 1: a multi-pool card's dense headline row
+  // names the pool its figure belongs to, since the status badge beside it
+  // (`c.status`) can name a different, worse pool.
+  it('names the pool beside the figure in a multi-pool dense headline row', () => {
+    const groups = pools([
+      win({ key: 'weekly-gemini', kind: 'weekly', group: 'Gemini Models', used: { kind: 'percent', percent: 30 } }),
+      win({ key: 'weekly-claude', kind: 'weekly', group: 'Claude and GPT models', used: { kind: 'percent', percent: 94 } }),
+    ], 'antigravity');
+    const { headline } = rail(groups);
+    expect(text(headline)).toContain('94%');
+    expect(text(headline)).toContain('Claude and GPT');
+  });
+
+  it('counts mixed real readings, folding wholly unreadable pools and skipping missing pools and placeholders', () => {
+    const weekly = win({ key: 'weekly', kind: 'weekly', group: 'Gemini Models' });
+    const unread = win({ key: 'five_hour', kind: 'five_hour', group: 'Gemini Models', used: undefined });
+    const grouped = (...windows: PlanLimitWindow[]) => rail(pools(windows, 'antigravity'));
+    expect(text(grouped(weekly).toggle)).toBe('All windows (1)');
+    expect(text(grouped(weekly, unread).toggle)).toBe('All windows (2)');
+    expect(text(grouped({ ...weekly, used: undefined }, unread).toggle)).toBe('All windows (1)');
+    expect(grouped().toggle).toBeNull();
+  });
+
+  it('shows stale readings alongside their reset on both dense rows', () => {
+    const { el, headline } = rail(pools([win({ key: 'weekly', kind: 'weekly', observedAt: NOW - HOUR })]));
+    expect(text(headline)).toContain('Stale');
+    expect(el.querySelectorAll('[data-badge="stale"]')).toHaveLength(2);
+    expect(el.querySelectorAll('[data-testid="plan-limit-reset"]')).toHaveLength(2);
+    expect(el.querySelector('[data-badge="healthy"]')).toBeNull();
+  });
+
+  it('renders an explicit fallback without an empty disclosure for a null primary', () => {
+    const { toggle, headline } = rail(pools([]));
+    expect(toggle).toBeNull();
+    expect(text(headline)).toContain('—');
+    expect(text(headline)).toContain('No reading');
+  });
+
+  it('lets an unmeasured exhausted window wrap in the narrow expanded rail', () => {
+    const { el, toggle } = rail(pools([win({
+      key: 'weekly', kind: 'weekly', used: undefined,
+      exhaustion: { observedAt: NOW, source: 'stream-event', resetsAt: NOW + HOUR },
+    })]));
+    toggle?.click();
+    lastFixture?.detectChanges();
+    const value = el.querySelector('ptah-plan-limit-pool [data-testid="plan-limit-row-value"]');
+    expect(text(value)).toBe('No reading');
+    expect(value?.classList).not.toContain('whitespace-nowrap');
+    expect(value?.classList).toContain('break-words');
+    expect(text(el.querySelector('ptah-plan-limit-pool [data-badge="at-limit"]'))).toBe('At limit');
+  });
+
+  it('keeps a contradictory percentage out of the exhaustion headline', () => {
+    const { headline } = rail(pools([win({
+      key: 'weekly', kind: 'weekly',
+      exhaustion: { observedAt: NOW, source: 'stream-event', resetsAt: NOW + HOUR },
+    })]));
+    expect(text(headline)).toContain('At limit');
+    expect(text(headline?.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
   });
 
   it('emits the action', () => {

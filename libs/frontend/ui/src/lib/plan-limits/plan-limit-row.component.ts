@@ -1,11 +1,24 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
-import type { LimitRowVm, LimitsDensity } from '@ptah-extension/shared';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  input,
+  signal,
+} from '@angular/core';
+import {
+  type LimitBadgeVm,
+  type LimitRowVm,
+  type LimitsDensity,
+} from '@ptah-extension/shared';
 import { PtahTooltipDirective } from '../button/tooltip.directive';
 import type { PtahChartTone, PtahMeterTone } from '../charts/chart.types';
 import { PtahMeterComponent } from '../charts/meter.component';
 import { PtahSparklineComponent } from '../charts/sparkline.component';
-import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
+import {
+  PlanLimitBadgeComponent,
+  statusBadgeFor,
+} from './plan-limit-badge.component';
 
 let nextRowId = 0;
 
@@ -90,6 +103,27 @@ function prefersReducedMotion(): boolean {
       justify-content: flex-end;
       align-items: center;
     }
+    /* Allow reset and status to stack within the narrow rail. */
+    .plan-limit-row--dense.plan-limit-row--adjacent {
+      grid-template-columns: 3.5rem minmax(0, 1fr) 2.5rem min-content;
+    }
+    .plan-limit-row--adjacent .plan-limit-status {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: var(--ptah-space-1, 0.25rem);
+    }
+    .plan-limit-row--adjacent ptah-plan-limit-badge {
+      width: max-content;
+      max-width: 6rem;
+    }
+    /* Exhaustion is independent of the active pool accent. An inset
+       box-shadow draws the edge without consuming layout space, so the
+       label, bar and status columns stay aligned with sibling rows
+       (code-logic-review.md finding 9). */
+    .plan-limit-row--dense[data-state='limit-reached'] {
+      box-shadow: inset var(--ptah-border-width, 1px) 0 0 0
+        var(--ptah-state-err);
+    }
     .plan-limit-detail {
       grid-column: 1 / -1;
       display: flex;
@@ -108,18 +142,22 @@ function prefersReducedMotion(): boolean {
     <div
       class="plan-limit-row"
       [class.plan-limit-row--dense]="dense()"
+      [class.plan-limit-row--adjacent]="adjacentStatus()"
       data-testid="plan-limit-row"
       [attr.data-row-id]="r.id"
       [attr.data-state]="r.state"
     >
       <span
-        class="truncate text-xs font-normal"
+        class="min-w-0 text-xs font-normal"
+        [class.truncate]="!dense()"
+        [class.break-words]="dense()"
         [class.text-base-content]="emphasis()"
         [class.text-base-content-muted]="!emphasis()"
-        [attr.title]="r.label"
+        [attr.title]="displayLabel()"
         aria-hidden="true"
         data-testid="plan-limit-row-label"
-      >{{ r.label }}</span>
+        >{{ displayLabel() }}</span
+      >
 
       @if (r.percent !== null) {
         <ptah-meter
@@ -165,14 +203,19 @@ function prefersReducedMotion(): boolean {
           [ptahTooltip]="r.detail"
           (click)="toggleDetails()"
           data-testid="plan-limit-row-value"
-        >{{ columnValue() }}</button>
+        >
+          {{ columnValue() }}
+        </button>
       } @else {
         <span
-          class="whitespace-nowrap text-right text-xs font-semibold tabular-nums"
+          class="min-w-0 text-right text-xs font-semibold tabular-nums"
+          [class.whitespace-nowrap]="!dense()"
+          [class.break-words]="dense()"
           [class.text-base-content-muted]="r.percent === null"
           aria-hidden="true"
           data-testid="plan-limit-row-value"
-        >{{ columnValue() }}</span>
+          >{{ columnValue() }}</span
+        >
       }
 
       <!-- The status text: "resets in 3h" on a card, "3h" at the rail. The
@@ -181,21 +224,30 @@ function prefersReducedMotion(): boolean {
            states the reason in its detail. -->
       <ng-template #statusText>
         @if (r.resetSpan) {
-          @if (!dense()) {<span class="plan-limit-reset-word">resets in </span>}{{ r.resetSpan }}
+          @if (!dense()) {
+            <span class="plan-limit-reset-word">resets in </span>
+          }
+          {{ r.resetSpan }}
         }
       </ng-template>
 
       <span class="plan-limit-status">
-        @if (r.badges.length > 0) {
-          @for (badge of r.badges; track badge.id) {
-            <ptah-plan-limit-badge [badge]="badge" [compact]="dense()" />
-          }
-        } @else {
+        @if (status(); as badge) {
+          <ptah-plan-limit-badge
+            [badge]="badge"
+            [compact]="dense() && !adjacentStatus()"
+            [attr.data-testid]="statusOverride() ? 'plan-limit-status' : null"
+          />
+        }
+        @if (!status() || (adjacentStatus() && r.resetSpan)) {
           <span
-            class="truncate text-right text-xs font-normal leading-4 text-base-content-muted tabular-nums"
+            [class.truncate]="!dense()"
+            [class.break-words]="dense()"
+            class="text-right text-xs font-normal leading-4 text-base-content-muted tabular-nums"
             aria-hidden="true"
             data-testid="plan-limit-reset"
-          ><ng-container [ngTemplateOutlet]="statusText" /></span>
+            ><ng-container [ngTemplateOutlet]="statusText"
+          /></span>
         }
       </span>
 
@@ -205,7 +257,9 @@ function prefersReducedMotion(): boolean {
           class="plan-limit-detail text-xs font-normal leading-4 text-base-content-muted"
           data-testid="plan-limit-reset-details"
         >
-          <span class="plan-limit-detail-text tabular-nums">{{ r.detail }}</span>
+          <span class="plan-limit-detail-text tabular-nums">{{
+            r.detail
+          }}</span>
           @if (r.history; as history) {
             <ptah-sparkline
               class="w-[4.5rem] shrink-0"
@@ -226,6 +280,23 @@ export class PlanLimitRowComponent {
   readonly density = input<LimitsDensity>('comfortable');
   /** The row belongs to the pool in use: label in full contrast. */
   readonly emphasis = input(false);
+  readonly statusOverride = input<LimitBadgeVm | null>(null);
+  readonly valueOverride = input<string | null>(null);
+  /** Disambiguates a row shown apart from its pool heading (a card headline). */
+  readonly labelOverride = input<string | null>(null);
+  readonly adjacentStatus = input(false);
+
+  protected readonly status = computed(
+    () =>
+      this.statusOverride() ??
+      (this.adjacentStatus()
+        ? statusBadgeFor(this.row())
+        : this.row().badges[0]),
+  );
+
+  protected readonly displayLabel = computed(
+    () => this.labelOverride() ?? this.row().label,
+  );
 
   protected readonly animate = !prefersReducedMotion();
   protected readonly detailsId = `ptah-plan-limit-reset-${++nextRowId}`;
@@ -275,6 +346,9 @@ export class PlanLimitRowComponent {
    */
   protected readonly columnValue = computed(() => {
     const r = this.row();
-    return r.percent === null ? NO_VALUE_GLYPH : r.valueText;
+    return (
+      this.valueOverride() ??
+      (r.percent === null ? NO_VALUE_GLYPH : r.valueText)
+    );
   });
 }
