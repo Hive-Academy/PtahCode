@@ -30,7 +30,10 @@ function prefersReducedMotion(): boolean {
  * left, the pace, the projected limit and the exact reset instant — stays in
  * `row.detail`, which the status control shows as a tooltip and reveals in
  * the Details line below the row. The meter's accessible name keeps every
- * one of those facts for a screen reader.
+ * one of those facts for a screen reader. At the rail (`dense`) the row has
+ * no tooltip and no disclosure: the sentence repeated the percent a third
+ * time in a stacked card (F8), and the card's info tooltip carries the
+ * provenance there.
  */
 @Component({
   selector: 'ptah-plan-limit-row',
@@ -147,8 +150,11 @@ function prefersReducedMotion(): boolean {
            column for every row. The status column beside it holds a badge on
            an at-limit row, and a badge is focusable, so it cannot carry the
            control; putting the control here keeps the detail one tap away
-           whatever the row's state. -->
-      @if (r.detail) {
+           whatever the row's state.
+           The rail has no disclosure (F8): its detail sentence restated the
+           percent that the card's metric and this column already print. The
+           meter's accessible name keeps every fact for a screen reader. -->
+      @if (r.detail && !dense()) {
         <button
           type="button"
           class="w-full whitespace-nowrap text-right text-xs font-semibold tabular-nums focus-visible:outline focus-visible:outline-base-content"
@@ -193,7 +199,7 @@ function prefersReducedMotion(): boolean {
         }
       </span>
 
-      @if (detailsOpen() && r.detail) {
+      @if (detailsOpen() && r.detail && !dense()) {
         <p
           [id]="detailsId"
           class="plan-limit-detail text-xs font-normal leading-4 text-base-content-muted"

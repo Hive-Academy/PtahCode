@@ -168,6 +168,7 @@ export function buildStatsLimitViewModel(
   for (const snapshot of input.owners) {
     const { key, providerId } = snapshot.owner;
     if (providerId !== 'ollama-cloud' && providerId !== 'grok') continue;
+    if (snapshot.configured === false) continue;
     if (represented.has(key)) continue;
     represented.add(key);
     // A `local-cli` reading measures one CLI session on this machine, and no
