@@ -156,16 +156,21 @@ export class CommandCenterPageController {
   /**
    * Ends the voice session on its own; chat history and running agents are
    * untouched. Exit clears the composer draft along with capture state, so an
-   * unsent typed draft is restored once voice has fully stopped. A draft
-   * already being sent when voice ends is never snapshotted (its send may
-   * be accepted during teardown, and restoring already-sent text would
-   * offer it for a duplicate send); the snapshot is restored only if the
-   * composer is still empty afterward, so text typed during teardown is
-   * never overwritten by the older snapshot.
+   * unsent typed draft is restored once voice has fully stopped. The mic
+   * state reaching "sending" does not mean a send was accepted: a pending
+   * finish can still abort without ever submitting once exit() moves the
+   * draft generation on, so the draft is always snapshotted here rather than
+   * skipped while sending. The snapshot is restored only if the composer is
+   * still empty afterward, so text typed during teardown is never
+   * overwritten by the older snapshot. A send that is accepted while exit()
+   * is racing it can still have this snapshot restored over the cleared
+   * draft before the controller learns the send succeeded; this known,
+   * narrow duplicate-offer risk is tracked in follow-ups.md rather than
+   * fixed here, because fixing it would require discarding a draft that, in
+   * the far more common case, a finish never submits at all.
    */
   public async endVoice(): Promise<void> {
-    const text =
-      this.store.micState() === 'sending' ? '' : this.store.draft().text;
+    const text = this.store.draft().text;
     await this.service.endVoice();
     if (text && !this.store.draft().text) this.voice.editDraft(text);
   }

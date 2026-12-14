@@ -68,18 +68,25 @@
   part of ending the session, so neither a dead "Retry send" state nor a non-functional "Undo"
   button survives. A toast with any other action, or a later shutdown-error toast set after
   `exit()` settles, is left untouched.
-- **End voice overwrote newer edits made during microphone shutdown, and could restore a draft
-  whose send was accepted** (PtahCode review, `command-center-page.controller.ts:162/164`, two
-  Major findings on the same root cause): the draft-restore fix above snapshotted the composer
+- **End voice overwrote newer edits made during microphone shutdown** (PtahCode review,
+  `command-center-page.controller.ts:162`): the draft-restore fix above snapshotted the composer
   text before calling `service.endVoice()` and blindly restored it afterward, with no check of
   what happened to the draft during that async teardown. `CommandCenterPageController.endVoice()`
-  now (a) never snapshots at all when `store.micState() === 'sending'` at the moment voice ends
-  (the existing signal `editDraft`/`undoCancel`/`retryClip` already guard on), so a draft whose
-  send may be accepted during teardown is never offered for a duplicate send, and (b) only
-  restores the snapshot if the composer is still empty by the time `service.endVoice()` resolves,
-  so text typed during teardown is never silently overwritten by the older snapshot. Regression:
-  `command-center-page.controller.spec.ts` ("never restores a draft that was being sent when
-  voice ended", "never overwrites text typed while voice is tearing down").
+  now only restores the snapshot if the composer is still empty by the time
+  `service.endVoice()` resolves, so text typed during teardown is never silently overwritten by
+  the older snapshot. Regression: `command-center-page.controller.spec.ts` ("never overwrites
+  text typed while voice is tearing down").
+- **End voice discarded unsent text while finish waited for transcription** (PtahCode review,
+  `command-center-page.controller.ts:168`, a Major found one CI round after the fix below's first
+  version landed): a first attempt at the "restores a draft whose send was accepted" fix (see F6)
+  skipped the snapshot entirely whenever `store.micState() === 'sending'`. `CommandVoiceLoop`'s
+  `runFinish` sets that mic state before it awaits the trailing clip and transcription, well
+  before it ever calls `submitDraft`; when `exit()` moved the draft generation on first, the
+  pending finish aborted without ever submitting, and the controller had already thrown the only
+  copy of the typed text away for nothing. `endVoice()` now always snapshots the draft text
+  regardless of mic state, and still only restores it when the composer is empty afterward.
+  Regression: `command-center-page.controller.spec.ts` ("restores a typed draft even when the mic
+  already shows \"sending\"").
 
 ## F2: stripping a sole, incomplete fenced example can remove its own closing fence marker (codex review, Minor, deferred)
 - Problem: a bounded (incomplete, no real `-->` anywhere) fenced match's `end` is the fence's own
@@ -123,6 +130,32 @@
   exact prefix string, which needs `fenceSpans` to track a depth number alongside (or instead of)
   the literal prefix — a small but real change to its matching rule, deferred alongside F3 rather
   than risked in this round.
+
+## F6: End voice can restore a draft whose send was already accepted, offering it for a duplicate send (PtahCode review, Major, deferred)
+- Problem: `CommandCenterPageController.endVoice()` snapshots `store.draft().text` unconditionally
+  and restores it if the composer is empty once `service.endVoice()` resolves.
+  `CommandVoiceLoop.runFinish()` does not clear the draft (`clearAccepted`) until *after* its
+  `submitDraft` call resolves successfully; if `exit()` races in while that call is still in
+  flight, `runFinish`'s own post-await generation check returns early and skips `clearAccepted`,
+  but `exit()`'s `draft.reset()` already emptied the composer. The controller then sees an empty
+  composer and restores its snapshot — the same text that was, moments earlier, accepted by
+  `submitDraft` — back into the composer, inviting a duplicate send.
+- Verified: traced through `runFinish` (settles mic to `'sending'`, awaits `closeUtterance()` and
+  `settleInFlight()`, re-checks the generation, awaits `submitDraft`, re-checks the generation
+  again, only then calls `clearAccepted`) — a `submitDraft` resolution racing against `exit()`'s
+  `draft.reset()` lands in the one window where the send is accepted but `clearAccepted` never
+  runs.
+- Impact: low and narrow — needs the user to click "End voice" in the exact window after a send
+  is accepted by the backend but before `runFinish` resumes to clear the draft locally; the
+  practical result is a duplicate-looking message in the composer, not data loss or a secret
+  leak, and the user can see and delete it before sending again.
+- Not fixed here: this round's narrower rule is to fix only a verified Critical, or a Major where
+  code/secrets reach cloud TTS, or a typed draft is lost; this finding is neither — the earlier
+  attempt at fixing it (gating the snapshot on `micState() === 'sending'`) caused the draft-loss
+  regression above instead, so it was reverted. A correct fix needs a dedicated signal for
+  "`submitDraft` has actually been called and may still resolve", separate from the broader
+  `micState() === 'sending'` window that starts well before that call, which is a larger change
+  to `CommandVoiceLoop`'s internals than this task's scope.
 
 ## F5: End voice restores a settled microphone transcript as plain typed text, losing its voice provenance (PtahCode review, Minor, deferred)
 - Problem: the draft-restore fix (F1 above) snapshots the composer's full visible text, which
