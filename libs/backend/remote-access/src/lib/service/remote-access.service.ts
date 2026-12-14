@@ -727,11 +727,8 @@ export class RemoteAccessService implements RemoteAccessShutdown {
           return { ok: false, reason: 'not-running' };
         // Checked after not-running/denyAll: a failed revoke can leave a stale
         // live record while admission is closed, and "not-running" is the
-        // real cause the user needs to see, not "already paired." Uses
-        // `blockingDeviceCount`, not `liveRecordCount`: an unconfirmed device
-        // (the browser never completed its first login) does not hold the
-        // slot, matching `DeviceStore.createDevice`'s own check.
-        if (this.devices.blockingDeviceCount() >= 1)
+        // real cause the user needs to see, not "already paired."
+        if (this.devices.liveRecordCount() >= 1)
           return { ok: false, reason: 'already-paired' };
         if (!this.admission.isCurrent(generation)) return pending;
         if (this.manager.paused) return { ok: false, reason: 'paused' };

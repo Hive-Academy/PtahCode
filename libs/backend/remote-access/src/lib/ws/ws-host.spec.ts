@@ -48,11 +48,7 @@ beforeEach(async () => {
     type: 'rpc:response',
     success: true,
   });
-  hub = new RemoteClientHub(
-    clock,
-    { touch: jest.fn(), confirmDevice: jest.fn(() => Promise.resolve()) },
-    { event: jest.fn() },
-  );
+  hub = new RemoteClientHub(clock, { touch: jest.fn() }, { event: jest.fn() });
   const host = new WsHost({
     gateway,
     store: { verify },

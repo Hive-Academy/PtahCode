@@ -33,11 +33,8 @@ const device = z
     absoluteExpiresAt: integer,
     revokedAt: integer.nullable(),
     expiredAt: integer.nullable(),
-    // Optional: absent on a record saved before this field existed, which
-    // this store treats as already confirmed (see `confirmed` below) so an
-    // old, already-used device keeps blocking a new pairing exactly as
-    // before. A new record always sets it explicitly (`null` until the
-    // device completes its first WebSocket login, then a timestamp).
+    // Tolerated for compatibility: a withdrawn fix wrote this for a short
+    // time. No code reads or writes it anymore.
     confirmedAt: integer.nullable().optional(),
     tokenHash: z.string().regex(/^[a-f0-9]{64}$/),
     credentialEpoch: integer,
@@ -139,32 +136,6 @@ export class DeviceStore {
       (r) => (!kind || kind === r.originKind) && this.live(r, now),
     ).length;
   }
-  /** Absent (a record saved before this field existed) counts as confirmed. */
-  private confirmed(r: DeviceRecordV1): boolean {
-    return r.confirmedAt === undefined || r.confirmedAt !== null;
-  }
-  /**
-   * True when one of the given live records actually blocks a new pairing.
-   * A live device whose browser never confirmed receiving its token (it
-   * never completed a WebSocket login) does not hold the one-device slot.
-   */
-  private hasBlockingDevice(live: DeviceRecordV1[]): boolean {
-    return live.some((r) => this.confirmed(r));
-  }
-  /**
-   * Live devices that actually block a new pairing. A live device whose
-   * browser never confirmed receiving its token (it never completed a
-   * WebSocket login) does not hold the one-device slot: `createDevice`
-   * supersedes it instead of refusing the new exchange.
-   */
-  blockingDeviceCount(): number {
-    const now = this.clock.now();
-    return this.hasBlockingDevice(
-      this.state.devices.filter((r) => this.live(r, now)),
-    )
-      ? 1
-      : 0;
-  }
   verify(
     token: string,
     ctx: {
@@ -236,19 +207,12 @@ export class DeviceStore {
       this.assertReadable();
       if (input.epochAtCompare !== this.epoch || !this.canAdmit())
         throw new AdmissionClosedError();
-      const now = this.clock.now();
-      // Inside the queue: a concurrent createDevice still persisting is
-      // counted. A live device the browser never confirmed (it never
-      // completed a WebSocket login, e.g. its token-save failed) does not
-      // block a new pairing - it is superseded below instead.
-      const live = this.state.devices.filter((r) => this.live(r, now));
-      if (this.hasBlockingDevice(live)) throw new DeviceLimitError();
-      const supersede = new Set(
-        live.filter((r) => !this.confirmed(r)).map((r) => r.deviceId),
-      );
+      // Inside the queue: a concurrent createDevice still persisting is counted.
+      if (this.liveRecordCount() >= 1) throw new DeviceLimitError();
       const { token, deviceId, tokenHash } = mintDeviceToken();
       if (this.state.devices.some((d) => d.deviceId === deviceId))
         throw Error('Duplicate device');
+      const now = this.clock.now();
       const record = device.parse({
         deviceId,
         tokenHash,
@@ -257,7 +221,6 @@ export class DeviceStore {
         absoluteExpiresAt: now + TOKENS.absoluteLifetimeMs,
         revokedAt: null,
         expiredAt: null,
-        confirmedAt: null,
         originKind: input.originKind,
         listenerInstanceId: input.listenerInstanceId,
         credentialEpoch: input.epochAtCompare,
@@ -265,10 +228,10 @@ export class DeviceStore {
           .replace(/\p{Cc}/gu, '')
           .slice(0, PAIRING.labelMaxChars),
       });
-      const devices = this.state.devices.map((r) =>
-        supersede.has(r.deviceId) ? { ...r, revokedAt: now } : r,
+      await this.persist(
+        { ...this.state, devices: [...this.state.devices, record] },
+        record,
       );
-      await this.persist({ ...this.state, devices: [...devices, record] }, record);
       return { token, record: { ...record } };
     });
   }
@@ -307,13 +270,6 @@ export class DeviceStore {
   markExpired(id: string) {
     return this.change((file, now) => {
       for (const r of file.devices) if (r.deviceId === id) r.expiredAt ??= now;
-    });
-  }
-  /** Marks a device's first completed WebSocket login. Idempotent. */
-  confirmDevice(id: string) {
-    return this.change((file, now) => {
-      for (const r of file.devices)
-        if (r.deviceId === id && r.confirmedAt === null) r.confirmedAt = now;
     });
   }
   touch(id: string, now: number): void {
