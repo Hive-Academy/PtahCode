@@ -84,3 +84,17 @@
   single job and the whole run ("workflow file may be broken" / "cannot be rerun"), a known `gh`
   limitation with dynamically generated Nx-affected workflows. Treated as an infra flake unrelated
   to this change, not a real regression; reported as-is rather than forced through.
+
+## Final state (commit `6346faa1`)
+- Fixed the Minor finding above with an actual code change (not just recorded), corrected the
+  decisions.md wording the reviewer flagged as a factual error, and re-ran the full focused
+  check set for both touched projects: all green.
+- All real GitHub Actions CI checks pass on `6346faa1`: lint, typecheck, every test shard,
+  `git-real-git` on all three OSes, `electron-e2e`, `webview-e2e`, `docs-build`, `checks`,
+  `main`, `GitGuardian Security Checks`, `CodeRabbit`. The unrelated `mcp-bench` flake
+  (`host-launcher.spec.ts`'s guard-mode timing test) seen on an earlier head did not recur.
+- `PtahCode Review` shows `failure` on `6346faa1` with description "Review failed before
+  completion" — a tool-side error (no review body or findings were posted for this head), not a
+  code finding. Unlike the prior two rounds (each with a specific, fixable finding), there is
+  nothing here to act on; it reads as the review service itself erroring out on this run.
+  Reported as a failing check, not silently treated as a pass, per CLAUDE.md.
