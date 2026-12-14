@@ -53,16 +53,35 @@ const turnSchema = z.object({
   files: z.array(z.string().min(1).max(4096)).max(LANE_TURN_MAX_FILES).optional(),
   images: z.array(imageSchema).max(LANE_TURN_MAX_IMAGES).optional(),
 }).strict();
+/**
+ * `agent:sendMessage`'s idempotencyKey length limit. A remote gateway's own
+ * device-scoping of this key (P2 round 9) must refuse a key it cannot fit a
+ * device namespace onto instead of truncating it, so it reuses this exact
+ * number rather than a second copy that could drift from the regex below.
+ */
+export const SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS = 128;
 const sendSchema = z.object({
   agentId,
   message: z.string().max(AGENT_MESSAGE_MAX_CHARS),
   delivery: z.enum(['queue', 'now', 'steer']).optional(),
   allowPartialTurnLoss: z.boolean().optional(),
-  idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).optional(),
+  idempotencyKey: z.string()
+    .regex(new RegExp(`^[A-Za-z0-9._:-]{1,${SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS}}$`))
+    .optional(),
   turn: turnSchema.optional(),
 }).strict()
   // Text, or images alone (an image-only message); never neither.
   .refine((value) => value.message.trim().length > 0 || (value.turn?.images?.length ?? 0) > 0);
+/**
+ * Exported so a gateway's own duplicate pre-check (P2 round 9) can gate
+ * itself on the exact same validation `agent:sendMessage` runs, instead of
+ * a hand-rolled partial check that could accept params the real handler
+ * would refuse.
+ */
+export function isValidSendMessageParams(params: unknown): boolean {
+  return sendSchema.safeParse(params ?? {}).success;
+}
+
 const composerOptionsSchema = z.object({ agentId }).strict();
 const receiptSchema = z.object({ agentId, messageId }).strict();
 const listReceiptsSchema = z.object({ agentId: agentId.optional(), parentSessionId: parentSessionId.optional() }).strict();

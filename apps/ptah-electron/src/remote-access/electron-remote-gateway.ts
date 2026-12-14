@@ -3,7 +3,11 @@ import {
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
-import { runWithRpcSource } from '@ptah-extension/rpc-handlers';
+import {
+  isValidSendMessageParams,
+  runWithRpcSource,
+  SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS,
+} from '@ptah-extension/rpc-handlers';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
   type AgentMessageCoordinator,
@@ -61,9 +65,10 @@ const AGENT_MESSAGE_SENDER: AgentMessageSender = { kind: 'user' };
 
 /**
  * A committed receipt already stored for this exact `agentId` +
- * `idempotencyKey`, read before any attachment claim (P2 round 7). `params`
- * is read defensively: the method's own RPC schema has not validated it yet
- * at this point in the dispatch.
+ * `idempotencyKey`, read before any attachment claim (P2 round 7). The
+ * caller only reaches this once `admitted.params` has passed the method's
+ * own RPC schema (P2 round 9): a pre-check run on unvalidated params could
+ * recognize a "duplicate" of a call the real handler would instead refuse.
  */
 async function findDuplicateOutcome(
   coordinator: Pick<AgentMessageCoordinator, 'findDuplicate'>,
@@ -83,6 +88,59 @@ async function findDuplicateOutcome(
     idempotencyKey,
     AGENT_MESSAGE_SENDER,
   );
+}
+
+/**
+ * The coordinator keys a duplicate lookup by sender kind + lane lineage +
+ * `idempotencyKey`, never by device (P2 round 9 MAJOR): two remote devices
+ * sharing a key would collide, each recovering or blocking the other's
+ * send. Namespacing the key per device before both the pre-check and the
+ * dispatch gives every device its own key space without the coordinator
+ * needing to know devices exist. A key already too long to carry the
+ * namespace is refused rather than silently truncated, which would reopen
+ * the same collision between two keys that differ only past the cut.
+ */
+function namespacedSendMessageParams(
+  params: unknown,
+  deviceId: string,
+): { ok: true; params: unknown } | { ok: false } {
+  if (!isPlain(params) || typeof params['idempotencyKey'] !== 'string')
+    return { ok: true, params };
+  const key = params['idempotencyKey'];
+  if (key.length > SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS - deviceId.length - 1)
+    return { ok: false };
+  return {
+    ok: true,
+    params: { ...params, idempotencyKey: `${deviceId}:${key}` },
+  };
+}
+
+/** A shape `isValidSendMessageParams`'s literal `{ data, mediaType }` image check would pass. */
+const PLACEHOLDER_IMAGE = { data: 'AA==', mediaType: 'image/png' };
+
+/**
+ * `turn.images`'s wire shape ahead of the attachment claim is a ref
+ * (`{ uploadId }`, `remote-attachment-refs.ts`), never the literal
+ * `{ data, mediaType }` `agent:sendMessage`'s own schema checks for. The
+ * duplicate pre-check (P2 round 9 MINOR) must still gate on that real
+ * schema without the literal image data it has not claimed yet, so each
+ * ref is swapped for a placeholder that shape-validates; a malformed entry
+ * that is neither a ref nor a literal image is left alone; its own schema
+ * check is unaffected and still fails it.
+ */
+function schemaShapedSendMessageParams(params: unknown): unknown {
+  if (!isPlain(params)) return params;
+  const turn = params['turn'];
+  if (!isPlain(turn) || !Array.isArray(turn['images'])) return params;
+  let changed = false;
+  const images = turn['images'].map((entry: unknown) => {
+    if (isPlain(entry) && Object.keys(entry).length === 1 && typeof entry['uploadId'] === 'string') {
+      changed = true;
+      return PLACEHOLDER_IMAGE;
+    }
+    return entry;
+  });
+  return changed ? { ...params, turn: { ...turn, images } } : params;
 }
 
 /**
@@ -196,7 +254,7 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
       return refusal(call, 'This workspace is unavailable remotely.');
     // A remote switch runs on the registered spelling, never the caller's
     // alias, so the handler cannot record or create storage for a second name.
-    const admitted =
+    let admitted =
       admission.switchPath === undefined
         ? call
         : {
@@ -210,22 +268,38 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
     // `agent:sendMessage` call must recover its own receipt, not be refused
     // because this call's files are no longer pending (P2 round 7).
     if (admitted.method === 'agent:sendMessage') {
-      const duplicate = await findDuplicateOutcome(
-        this.container.resolve<AgentMessageCoordinator>(
-          CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR,
-        ),
+      const namespaced = namespacedSendMessageParams(
         admitted.params,
+        source.deviceId,
       );
-      if (duplicate !== undefined) {
-        return runWithRpcSource(source, async () => {
-          this.bridge.flushPendingPushes();
-          return {
-            success: true,
-            data: duplicate,
-            type: 'rpc:response' as const,
-            correlationId: call.correlationId,
-          };
-        });
+      if (!namespaced.ok) return refusal(call, 'Invalid request.');
+      if (namespaced.params !== admitted.params)
+        admitted = { ...admitted, params: namespaced.params };
+      if (isValidSendMessageParams(schemaShapedSendMessageParams(admitted.params))) {
+        let duplicate: AgentMessageOutcome | undefined;
+        try {
+          duplicate = await findDuplicateOutcome(
+            this.container.resolve<AgentMessageCoordinator>(
+              CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR,
+            ),
+            admitted.params,
+          );
+        } catch {
+          // Unavailable, not duplicate: fall through to the normal dispatch
+          // path below, where `runWithRpcSource` redacts a real failure.
+          duplicate = undefined;
+        }
+        if (duplicate !== undefined) {
+          return runWithRpcSource(source, async () => {
+            this.bridge.flushPendingPushes();
+            return {
+              success: true,
+              data: duplicate,
+              type: 'rpc:response' as const,
+              correlationId: call.correlationId,
+            };
+          });
+        }
       }
     }
     const claims = this.uploadClaims;

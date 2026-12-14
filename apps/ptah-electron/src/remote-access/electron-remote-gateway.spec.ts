@@ -163,6 +163,7 @@ async function setup() {
     agentMessages,
     setUploadClaims,
     messages,
+    gateway,
     run: (frame: unknown, via = gateway) =>
       dispatchRemoteRpc(frame, client, service.hub, via),
     unwired,
@@ -384,9 +385,11 @@ describe('ElectronRemoteGateway attachment refs', () => {
         turn: { images: [{ uploadId: IMAGE }] },
       }),
     );
+    // The device's own key, namespaced (P2 round 9): the client in `setup()`
+    // authenticates as device "phone".
     expect(h.agentMessages.findDuplicate).toHaveBeenCalledWith(
       agentId,
-      'retry-1',
+      'phone:retry-1',
       { kind: 'user' },
     );
     expect(h.messages.at(-1)).toMatchObject({ success: true, data: duplicate });
@@ -394,6 +397,132 @@ describe('ElectronRemoteGateway attachment refs', () => {
     expect(rewriteRemoteAttachments).not.toHaveBeenCalled();
     expect(h.claims.claimMessage).not.toHaveBeenCalled();
     expect(h.claims.observeDispatch).not.toHaveBeenCalled();
+  });
+
+  it('namespaces the idempotency key per device, so two devices sharing a key never collide', async () => {
+    const agentId = '44444444-4444-4444-8444-444444444444';
+    const handler = jest.fn(async (params: unknown) => ({
+      mode: 'queue-next-turn',
+      messageId: 'env-2',
+      params,
+    }));
+    h.rpc.registerMethod('agent:sendMessage', handler);
+    const other = {
+      deviceId: 'laptop',
+      lastSeenAt: Date.now(),
+      absoluteExpiresAt: Date.now() + 60000,
+    };
+    const messages: unknown[] = [];
+    const client = h.service.hub.open({
+      readyState: 1,
+      bufferedAmount: 0,
+      ping: jest.fn(),
+      terminate: jest.fn(),
+      close: jest.fn(),
+      send: jest.fn().mockImplementation((raw: string) => {
+        messages.push(JSON.parse(raw));
+      }),
+    });
+    h.service.hub.authenticate(client, other);
+    await dispatchRemoteRpc(
+      call('agent:sendMessage', {
+        agentId,
+        message: 'from laptop',
+        idempotencyKey: 'shared-key',
+      }),
+      client,
+      h.service.hub,
+      h.gateway,
+    );
+    client.dispose();
+    expect(h.agentMessages.findDuplicate).toHaveBeenCalledWith(
+      agentId,
+      'laptop:shared-key',
+      { kind: 'user' },
+    );
+    expect(handler).toHaveBeenCalledWith(
+      expect.objectContaining({ idempotencyKey: 'laptop:shared-key' }),
+    );
+  });
+
+  it('skips the duplicate pre-check for params the sendMessage schema itself would refuse, and falls through', async () => {
+    const agentId = '55555555-5555-4555-8555-555555555555';
+    const handler = jest.fn(async () => ({ mode: 'queue-next-turn', messageId: 'env-3' }));
+    h.rpc.registerMethod('agent:sendMessage', handler);
+    await h.run(
+      call('agent:sendMessage', {
+        agentId,
+        message: '',
+        idempotencyKey: 'retry-1',
+        turn: { images: [{ uploadId: IMAGE }], unexpectedField: true },
+      }),
+    );
+    expect(h.agentMessages.findDuplicate).not.toHaveBeenCalled();
+    expect(handler).toHaveBeenCalled();
+  });
+
+  it('still runs the duplicate pre-check for a retry carrying a real image ref', async () => {
+    const agentId = '66666666-6666-4666-8666-666666666666';
+    const duplicate = {
+      mode: 'queue-next-turn' as const,
+      deduplicated: true,
+      messageId: 'env-6',
+    };
+    jest.mocked(h.agentMessages.findDuplicate).mockResolvedValueOnce(duplicate);
+    const handler = jest.fn(async () => ({ mode: 'queue-next-turn', messageId: 'env-6' }));
+    h.rpc.registerMethod('agent:sendMessage', handler);
+    await h.run(
+      call('agent:sendMessage', {
+        agentId,
+        message: '',
+        idempotencyKey: 'retry-3',
+        turn: { images: [{ uploadId: IMAGE }] },
+      }),
+    );
+    expect(h.agentMessages.findDuplicate).toHaveBeenCalledWith(
+      agentId,
+      'phone:retry-3',
+      { kind: 'user' },
+    );
+    expect(h.messages.at(-1)).toMatchObject({ success: true, data: duplicate });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses an agent:sendMessage call before dispatch when its key cannot fit the device namespace', async () => {
+    const handler = jest.fn(async () => ({ mode: 'queue-next-turn', messageId: 'env-4' }));
+    h.rpc.registerMethod('agent:sendMessage', handler);
+    await h.run(
+      call('agent:sendMessage', {
+        agentId: 'agent-1',
+        message: 'hi',
+        idempotencyKey: 'k'.repeat(123),
+      }),
+    );
+    expect(h.messages.at(-1)).toEqual(forbidden);
+    expect(handler).not.toHaveBeenCalled();
+    expect(h.agentMessages.findDuplicate).not.toHaveBeenCalled();
+  });
+
+  it('falls through to the normal dispatch path when the duplicate pre-check itself rejects', async () => {
+    const agentId = '77777777-7777-4777-8777-777777777777';
+    jest.mocked(h.agentMessages.findDuplicate).mockRejectedValueOnce(new Error('store unavailable'));
+    const handler = jest.fn(async () => ({ mode: 'queue-next-turn', messageId: 'env-5' }));
+    h.rpc.registerMethod('agent:sendMessage', handler);
+    await h.run(
+      call('agent:sendMessage', {
+        agentId,
+        message: '',
+        idempotencyKey: 'retry-2',
+        turn: { images: [{ uploadId: IMAGE }] },
+      }),
+    );
+    expect(h.agentMessages.findDuplicate).toHaveBeenCalledWith(
+      agentId,
+      'phone:retry-2',
+      { kind: 'user' },
+    );
+    expect(handler).toHaveBeenCalled();
+    expect(h.messages.at(-1)).toMatchObject({ success: true });
   });
 
   it.each([

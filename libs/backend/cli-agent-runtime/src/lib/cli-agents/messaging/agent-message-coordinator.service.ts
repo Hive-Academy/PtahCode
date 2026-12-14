@@ -220,10 +220,14 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
 
   /**
    * The committed receipt already stored for this exact sender, lineage and
-   * idempotency key, if one exists. Read-only: makes no envelope and claims
-   * no attachment. Lets a caller recognize an `agent:sendMessage` retry
-   * before reserving uploads for it, exactly as `send`'s own duplicate
-   * check would (P2 round 7, idempotent lane retries after a lost response).
+   * idempotency key, if one exists. Makes no envelope and claims no
+   * attachment (`rootOf` still touches the alias registry's own
+   * last-used bookkeeping). Lets a caller recognize an `agent:sendMessage`
+   * retry before reserving uploads for it, exactly as `send`'s own
+   * duplicate check would (P2 round 7, idempotent lane retries after a lost
+   * response). Queued on the same per-lineage lane as `send` (round 9): a
+   * retry's lookup must wait for a `send` already in flight for that lane,
+   * or it can run before that send's envelope is persisted and miss it.
    */
   async findDuplicate(
     agentId: AgentId,
@@ -231,9 +235,11 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
     sender: AgentMessageSender,
   ): Promise<AgentMessageOutcome | undefined> {
     const lineage = await this.deps.aliases.rootOf(agentId);
-    const senderKey = agentMessageSenderKey(sender);
-    const existing = await this.findByKey(senderKey, lineage, idempotencyKey);
-    return existing ? this.duplicate(existing, agentId) : undefined;
+    return this.serial.run(lineage, async () => {
+      const senderKey = agentMessageSenderKey(sender);
+      const existing = await this.findByKey(senderKey, lineage, idempotencyKey);
+      return existing ? this.duplicate(existing, agentId) : undefined;
+    });
   }
 
   /**
