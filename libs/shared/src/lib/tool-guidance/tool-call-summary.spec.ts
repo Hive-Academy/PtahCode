@@ -15,7 +15,8 @@ import {
 describe('tool-call-summary (shared core)', () => {
   it('pairs Antigravity command results and counts the schema read as native discovery', () => {
     const summary = createToolCallSummary();
-    const schema = '.gemini/antigravity-cli/mcp/ptah_lane/ptah_search_files.json';
+    const schema =
+      '.gemini/antigravity-cli/mcp/ptah_lane/ptah_search_files.json';
     recordToolCall(summary, {
       type: 'tool-call',
       toolCallId: 'schema',
@@ -37,7 +38,12 @@ describe('tool-call-summary (shared core)', () => {
       toolArgs: JSON.stringify(toolInput),
       toolInput,
     });
-    recordToolSegment(summary, { type: 'command', toolCallId, toolName, content: '...' });
+    recordToolSegment(summary, {
+      type: 'command',
+      toolCallId,
+      toolName,
+      content: '...',
+    });
     expect(summary).toMatchObject({
       totalCalls: 2,
       ptahCalls: 1,
@@ -48,7 +54,8 @@ describe('tool-call-summary (shared core)', () => {
       byTool: { ptah_search_files: { calls: 1, errors: 0 } },
     });
     expect(JSON.stringify(summary)).not.toContain('CLAUDE.md');
-    expect(normalizeToolSummaryKey(toolName, 'ptah')).toBe('ptah_search_files');
+    // The public helper never unwraps titles; only recorded calls resolve them.
+    expect(normalizeToolSummaryKey(toolName, 'ptah')).toBe('ptah:other');
   });
 
   // defensive shape; not observed live
@@ -79,19 +86,121 @@ describe('tool-call-summary (shared core)', () => {
       toolInput: { ServerName: 'github', ToolName: 'x'.repeat(80) },
     });
     expect(Object.keys(summary.byTool)).toEqual(['mcp:other']);
-    expect(normalizeToolSummaryKey('tool_call', 'native', { name: 'secret.env' })).toBe('tool_call');
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolName: 'tool_call',
+      toolInput: { name: 'secret.env' },
+    });
+    expect(Object.keys(summary.byTool)).toEqual(['mcp:other', 'tool_call']);
+  });
+
+  // defensive shapes; not observed live (PR #1832 review r4)
+  it.each(['use_tool', 'tool_call'])(
+    'never builds a key from a legacy %s name field',
+    (wrapper) => {
+      const summary = createToolCallSummary();
+      recordToolCall(summary, {
+        type: 'tool-call',
+        toolName: wrapper,
+        toolInput: { name: 'mcp__secret.env__x' },
+      });
+      recordToolCall(summary, {
+        type: 'tool-call',
+        toolName: wrapper,
+        toolInput: { name: 'mcp__secret.env__x', server: 'github' },
+      });
+      expect(Object.keys(summary.byTool)).toEqual([wrapper]);
+      expect(JSON.stringify(summary)).not.toContain('secret');
+    },
+  );
+
+  it('keeps a qualified-looking agy tool apart from the real Ptah tool, for calls and errors', () => {
+    const summary = createToolCallSummary();
+    const input = { ServerName: 'github', ToolName: 'mcp__ptah__grep' };
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolCallId: 'a',
+      toolName: 'MCP Tool mcp__ptah__grep',
+      toolInput: input,
+    });
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolCallId: 'b',
+      toolName: 'call_mcp_tool',
+      toolInput: input,
+    });
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolCallId: 'c',
+      toolName: 'mcp__ptah__grep',
+    });
+    for (const toolCallId of ['a', 'b', 'c']) {
+      recordToolResult(summary, { type: 'tool-result-error', toolCallId });
+    }
+    expect(summary.byTool).toEqual({
+      mcp__github__mcp__ptah__grep: { calls: 2, errors: 2 },
+      mcp__ptah__grep: { calls: 1, errors: 1 },
+    });
+  });
+
+  // defensive shapes; not observed live (PR #1832 review r5)
+  it.each(['use_tool', 'tool_call'])(
+    'keeps %s keyed by its own name whatever its fields say',
+    (wrapper) => {
+      const summary = createToolCallSummary();
+      for (const toolInput of [
+        { name: 'mcp__secret.env__x', tool: 'grep' },
+        { name: 'mcp__secret.env__x', tool: 'grep', server: 'github' },
+        { toolName: 'mcp__secret.env__x', server: 'github' },
+      ]) {
+        recordToolCall(summary, {
+          type: 'tool-call',
+          toolName: wrapper,
+          toolInput,
+        });
+      }
+      expect(Object.keys(summary.byTool)).toEqual([wrapper]);
+      expect(JSON.stringify(summary)).not.toContain('secret');
+    },
+  );
+
+  it('namespaces an agy tool literally named call_mcp_tool', () => {
+    const summary = createToolCallSummary();
+    const input = { ServerName: 'github', ToolName: 'call_mcp_tool' };
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolName: 'call_mcp_tool',
+      toolInput: input,
+    });
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolName: 'MCP Tool call_mcp_tool',
+      toolInput: input,
+    });
+    expect(summary.byTool).toEqual({
+      mcp__github__call_mcp_tool: { calls: 2, errors: 0 },
+    });
   });
 
   it('keeps bare server names unprefixed for callers that validate a server', () => {
     // scripts/agent-usage/tool-call-share.ts validates MCP server names with this helper.
     expect(normalizeToolSummaryKey('docs', 'mcp:docs')).toBe('docs');
-    expect(normalizeToolSummaryKey('my_server', 'mcp:my_server')).toBe('my_server');
+    expect(normalizeToolSummaryKey('my_server', 'mcp:my_server')).toBe(
+      'my_server',
+    );
+    // A server name shaped like an agy title is not unwrapped to its last token.
+    expect(normalizeToolSummaryKey('mcp tool foo', 'mcp:mcp tool foo')).toBe(
+      'mcp:other',
+    );
   });
 
   // defensive shape; not observed live
   it('groups quoted MCP envelopes with direct calls and rejects argument-bearing keys', () => {
     const summary = createToolCallSummary();
-    recordToolCall(summary, { type: 'tool-call', toolName: 'ptah_search_files' });
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolName: 'ptah_search_files',
+    });
     recordToolCall(summary, {
       type: 'tool-call',
       toolName: 'call_mcp_tool',
@@ -101,8 +210,12 @@ describe('tool-call-summary (shared core)', () => {
         Arguments: '{"pattern":"CLAUDE.md"}',
       },
     });
-    expect(summary.byTool).toEqual({ ptah_search_files: { calls: 2, errors: 0 } });
-    expect(normalizeToolSummaryKey('MCP Tool ptah_x secret', 'ptah')).toBe('ptah:other');
+    expect(summary.byTool).toEqual({
+      ptah_search_files: { calls: 2, errors: 0 },
+    });
+    expect(normalizeToolSummaryKey('MCP Tool ptah_x secret', 'ptah')).toBe(
+      'ptah:other',
+    );
   });
 
   it('normalizes sensitive or malformed vendor tool names into fixed per-server buckets without truncation', () => {
@@ -300,7 +413,9 @@ describe('tool-call-summary (shared core)', () => {
       }),
     );
     const summary = summarizeToolCallSegments(segments);
-    expect(Object.keys(summary.byTool)).toHaveLength(MAX_TOOL_CALL_SUMMARY_TOOLS);
+    expect(Object.keys(summary.byTool)).toHaveLength(
+      MAX_TOOL_CALL_SUMMARY_TOOLS,
+    );
     expect(summary.byToolOverflow).toBe(3);
   });
 
@@ -310,13 +425,31 @@ describe('tool-call-summary (shared core)', () => {
       { type: 'tool-result', toolCallId: 'c1' },
       { type: 'tool-call', toolCallId: 'c2', toolName: 'ToolSearch' },
       { type: 'tool-result', toolCallId: 'c2' },
-      { type: 'tool-call', toolCallId: 'c3', toolName: 'mcp__docs__list_tools' },
+      {
+        type: 'tool-call',
+        toolCallId: 'c3',
+        toolName: 'mcp__docs__list_tools',
+      },
       { type: 'tool-result', toolCallId: 'c3' },
-      { type: 'tool-call', toolCallId: 'c4', toolName: 'mcp__my_server__do_thing' },
+      {
+        type: 'tool-call',
+        toolCallId: 'c4',
+        toolName: 'mcp__my_server__do_thing',
+      },
       { type: 'tool-result', toolCallId: 'c4' },
-      { type: 'tool-call', toolCallId: 'c5', toolName: 'Bash', toolInput: { command: "sed -i 's/a/b/' f.txt" } },
+      {
+        type: 'tool-call',
+        toolCallId: 'c5',
+        toolName: 'Bash',
+        toolInput: { command: "sed -i 's/a/b/' f.txt" },
+      },
       { type: 'tool-result', toolCallId: 'c5' },
-      { type: 'tool-call', toolCallId: 'c6', toolName: 'Bash', toolInput: { command: 'git show HEAD' } },
+      {
+        type: 'tool-call',
+        toolCallId: 'c6',
+        toolName: 'Bash',
+        toolInput: { command: 'git show HEAD' },
+      },
       { type: 'tool-result', toolCallId: 'c6' },
     ]);
 
@@ -327,9 +460,9 @@ describe('tool-call-summary (shared core)', () => {
     expect(summary.discoveryCalls).toBe(2);
     expect(summary.substitutableNative.gitRead).toBe(1);
     expect(summary.substitutableNative.fileRead).toBe(0);
-    expect(summary.ptahCalls + summary.nativeCalls + summary.otherMcpCalls).toBe(
-      summary.totalCalls,
-    );
+    expect(
+      summary.ptahCalls + summary.nativeCalls + summary.otherMcpCalls,
+    ).toBe(summary.totalCalls);
   });
 
   it('counts standalone OpenCode command segments once without leaking command text and settles Copilot command/file-change completions without settling unrelated file-change events', () => {
@@ -338,18 +471,37 @@ describe('tool-call-summary (shared core)', () => {
       // OpenCode standalone Bash commands (no preceding tool-call)
       { type: 'tool-call', toolCallId: 'p1', toolName: 'ptah_grep' },
       { type: 'tool-result', toolCallId: 'p1' },
-      { type: 'command', toolCallId: 'oc-1', toolName: `rg ${secret} src`, exitCode: 0 },
-      { type: 'command', toolCallId: 'oc-2', toolName: `cat /tmp/${secret}/a.txt`, exitCode: 2 },
+      {
+        type: 'command',
+        toolCallId: 'oc-1',
+        toolName: `rg ${secret} src`,
+        exitCode: 0,
+      },
+      {
+        type: 'command',
+        toolCallId: 'oc-2',
+        toolName: `cat /tmp/${secret}/a.txt`,
+        exitCode: 2,
+      },
       { type: 'command', toolCallId: 'oc-3', toolName: 'npm test' },
       // Copilot keyed tool-call settled by command and file-change (must not double-count)
-      { type: 'tool-call', toolCallId: 'cp-1', toolName: 'bash', toolInput: { command: 'git status' } },
+      {
+        type: 'tool-call',
+        toolCallId: 'cp-1',
+        toolName: 'bash',
+        toolInput: { command: 'git status' },
+      },
       { type: 'command', toolCallId: 'cp-1', toolName: 'bash', exitCode: 0 },
       { type: 'command', toolCallId: 'cp-1', toolName: 'bash', exitCode: 0 },
       { type: 'tool-call', toolCallId: 'cp-2', toolName: 'edit' },
       { type: 'file-change', toolCallId: 'cp-2', content: 'src/a.ts' },
       // Unrelated Codex file-change notifications (keyed or unkeyed) must not count or settle pending calls
       { type: 'tool-call', toolCallId: 'pending-1', toolName: 'Read' },
-      { type: 'file-change', toolCallId: 'codex-file-item', content: 'src/b.ts' },
+      {
+        type: 'file-change',
+        toolCallId: 'codex-file-item',
+        content: 'src/b.ts',
+      },
       { type: 'file-change', content: 'src/c.ts' },
     ]);
 
@@ -381,7 +533,12 @@ describe('tool-call-summary (shared core)', () => {
 
     // Direct recordToolSegment matches summarizeToolCallSegments.
     const live = createToolCallSummary();
-    recordToolSegment(live, { type: 'command', toolCallId: 'live-1', toolName: 'ls', exitCode: 0 });
+    recordToolSegment(live, {
+      type: 'command',
+      toolCallId: 'live-1',
+      toolName: 'ls',
+      exitCode: 0,
+    });
     releaseToolCallSummary(live);
     expect(live.totalCalls).toBe(1);
     expect(live.nativeCalls).toBe(1);
