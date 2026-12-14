@@ -188,6 +188,36 @@ describe('Electron Codex usage roots', () => {
     expect(listing.coverage).toBe('complete');
   });
 
+  it('drops a launched home whose account was removed, and keeps complete coverage', async () => {
+    const selected = home('codex-home-a');
+    const { scope, registry, resolve, named: owners } = fixture([]);
+    owners.set(selected, 'profile-a');
+    await expect(electronCodexUsageRef(scope, logger, selected)).resolves.toBe('profile-a');
+    // Removal keeps the account folder (U-5), so the home still resolves, now as unclaimed.
+    owners.delete(selected);
+    registry.identifyHome.mockClear();
+    resolve.mockClear();
+    for (let call = 0; call < 2; call++) {
+      await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+    }
+    // The stale entry is evicted, so the second cycle no longer identifies the home at all.
+    expect(registry.identifyHome).toHaveBeenCalledTimes(1);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('lists a retained folder again only after a new launch claims it as the default home', async () => {
+    const selected = home('codex-home-a');
+    const { scope, named: owners } = fixture([]);
+    owners.set(selected, 'profile-a');
+    await electronCodexUsageRef(scope, logger, selected);
+    owners.delete(selected);
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+    await expect(electronCodexUsageRef(scope, logger, selected)).resolves.toBe(`ambient:${fingerprint(selected)}`);
+    await expect(electronCodexUsageRoots(scope)).resolves.toMatchObject({
+      coverage: 'complete', roots: [{ homePath: selected, accountRef: `ambient:${fingerprint(selected)}` }],
+    });
+  });
+
   it('reports partial when a launched home can no longer be identified', async () => {
     const selected = home('codex-home-a');
     const { scope } = fixture([]);

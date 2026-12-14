@@ -170,17 +170,28 @@ export class CodexSource implements UsageSource {
 
     const unreadableIds = new Set<string>();
     for await (const folder of rolloutFolders(entry, signal)) {
-      const names = await readRolloutDirectory(await checkedPath(entry, folder));
+      let names: Awaited<ReturnType<typeof readRolloutDirectory>>;
+      try {
+        names = await readRolloutDirectory(await checkedPath(entry, folder));
+      } catch (error) {
+        // A day folder can vanish between its enumeration and this check. That drops one folder,
+        // not the whole account. A changed sessions boundary still invalidates every thread here.
+        if (error instanceof SessionsBoundaryError || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        continue;
+      }
       for (const name of names) {
         if (signal.aborted) return models;
         const threadId = rolloutThread.exec(name.name)?.[1];
         if (!threadId || !missing.has(threadId) || !name.isFile()) continue;
-        const file = await checkedPath(entry, path.join(folder, name.name));
         try {
+          // The path check belongs inside this block: one unreadable rollout must not discard the
+          // model evidence that other threads of the same account already produced.
+          const file = await checkedPath(entry, path.join(folder, name.name));
           const model = await readRolloutModel(file, threadId, signal);
           if (model === undefined) continue;
           models.set(threadId, !models.has(threadId) || models.get(threadId) === model ? model : null);
-        } catch {
+        } catch (error) {
+          if (error instanceof SessionsBoundaryError) throw error;
           if (signal.aborted) return models;
           // A rollout can disappear or be unreadable while Codex is writing it.
           unreadableIds.add(threadId);

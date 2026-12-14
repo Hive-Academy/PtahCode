@@ -123,6 +123,20 @@ describe('CodexAccountRefService', () => {
     });
   });
 
+  it('reports the account that claims a home together with the reference of that claim', async () => {
+    const { service } = host();
+    const { fingerprint } = routes.resolveProviderAccountRoute(ambient);
+    await expect(service.claimForHome(named)).resolves.toEqual({
+      ref: profile.profile_id, profileId: profile.profile_id,
+      canonicalPath: named, routeFingerprint: profile.route_fingerprint,
+    });
+    await expect(service.claimForHome(ambient)).resolves.toEqual({
+      ref: 'ambient', profileId: null, canonicalPath: ambient, routeFingerprint: fingerprint,
+    });
+    // One path: the reference of a claim is the reference the launch resolves.
+    await expect(service.refForHome(named)).resolves.toBe(profile.profile_id);
+  });
+
   it('keeps complete coverage when the named home has no sessions yet', async () => {
     rmSync(join(named, 'sessions'), { recursive: true });
     const { service } = host();

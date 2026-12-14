@@ -11,6 +11,22 @@ jest.mock('node:fs', () => {
   return { ...actual, createReadStream: jest.fn(actual.createReadStream) };
 });
 
+// `node:fs/promises` exports are not configurable, so a vanishing path needs a module mock.
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return { ...actual, realpath: jest.fn(actual.realpath) };
+});
+
+const realpathOf = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises').realpath;
+
+/** Rejects for one path, as when a rollout disappears between its enumeration and its check. */
+function vanish(target: string): void {
+  jest.mocked(fs.realpath).mockImplementation((async (candidate: string, options?: unknown) => {
+    if (candidate === target) throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+    return realpathOf(candidate, options as undefined);
+  }) as typeof fs.realpath);
+}
+
 describe('normalizeCodexImportRoot', () => {
   const root = path.resolve('synthetic-codex-home');
   const record = { root, accountRef: 'a'.repeat(128), routeFingerprint: '012abc' };
@@ -56,6 +72,7 @@ describe('CodexSource', () => {
   beforeEach(async () => { home = await fs.mkdtemp(path.join(os.tmpdir(), 'usage-codex-')); });
   afterEach(async () => {
     jest.mocked(createReadStream).mockClear();
+    jest.mocked(fs.realpath).mockImplementation(realpathOf);
     await fs.rm(home, { recursive: true, force: true });
   });
 
@@ -316,6 +333,33 @@ describe('CodexSource', () => {
     expect(jest.mocked(createReadStream).mock.results[0].value.bytesRead).toBe(256 * 1024);
     await fs.writeFile(file, modelHead('wanted'));
     expect(await source.readLedgerModels(ids, signal)).toEqual(new Map([['wanted', 'gpt-5']]));
+  });
+
+  it('keeps the model evidence of other threads when one rollout vanishes before its path check', async () => {
+    const { owner, folder } = await namedRollout();
+    await fs.writeFile(path.join(folder, rolloutName('vanished')), modelHead('vanished'));
+    const entry = { ...owner, homePath: await fs.realpath(home) };
+    vanish(path.join(folder, rolloutName('vanished')));
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
+    const ids = new Set(['thread', 'vanished']);
+    const signal = new AbortController().signal;
+    const unavailable = jest.fn();
+    expect(await source.readLedgerModels(ids, signal, entry)).toEqual(new Map([['thread', 'gpt-5']]));
+    expect(await source.readAccountModels(new Map([[entry.accountRef, ids]]), signal, unavailable))
+      .toEqual(new Map([[codexModelKey(entry.accountRef, 'thread'), 'gpt-5']]));
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
+  it('keeps the model of another day when one day folder vanishes before its check', async () => {
+    const { owner, folder } = await namedRollout();
+    const newer = path.join(path.dirname(folder), '21');
+    await fs.mkdir(newer);
+    await fs.writeFile(path.join(newer, rolloutName('newer')), modelHead('newer'));
+    const entry = { ...owner, homePath: await fs.realpath(home) };
+    vanish(newer);
+    const source = new CodexSource({ listCodexRoots: async () => ({ roots: [entry], coverage: 'complete' }) });
+    expect(await source.readLedgerModels(new Set(['thread', 'newer']), new AbortController().signal, entry))
+      .toEqual(new Map([['thread', 'gpt-5']]));
   });
 
   it('surfaces a directory walk failure', async () => {

@@ -9,6 +9,16 @@ import type { CodexHomeRegistry } from './codex-home-registry';
 import { codexSessionsRootFor } from './codex-sessions-root';
 import { CodexUsageRefResolver } from './codex-usage-ref.resolver';
 
+/** The account that claims one home, with the usage reference of that claim. */
+export interface CodexHomeClaim {
+  /** The ledger scope of the home: the profile ID of the named account, or an ambient reference. */
+  readonly ref: string;
+  /** The named account that claims the home, or null when no stored account claims it. */
+  readonly profileId: string | null;
+  readonly canonicalPath: string;
+  readonly routeFingerprint: string;
+}
+
 @injectable()
 export class CodexAccountRefService {
   constructor(
@@ -19,9 +29,16 @@ export class CodexAccountRefService {
   ) {}
 
   async refForHome(canonicalHome: string): Promise<string> {
+    return (await this.claimForHome(canonicalHome)).ref;
+  }
+
+  /** The same resolution as `refForHome`, with the claim a caller must compare later. */
+  async claimForHome(canonicalHome: string): Promise<CodexHomeClaim> {
     const identity = this.registry.identifyHome(canonicalHome);
     if (identity.kind === 'degraded') throw new ProviderAccountStoreError('unavailable-storage');
-    return this.resolveRef(identity.routeFingerprint, identity.kind === 'named' ? identity.profileId : null);
+    const profileId = identity.kind === 'named' ? identity.profileId : null;
+    const ref = await this.resolveRef(identity.routeFingerprint, profileId);
+    return { ref, profileId, canonicalPath: identity.canonicalPath, routeFingerprint: identity.routeFingerprint };
   }
 
   async usageRoots(): Promise<CodexRootListing> {

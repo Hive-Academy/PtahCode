@@ -15,6 +15,9 @@ import type { DependencyContainer } from 'tsyringe';
  * Discoverability): a home that a launch resolved is the ambient candidate for discovery too, so a
  * selected home that `usageRoots()` does not list is added to this host's own listing. Live turns
  * and imports of one home then share one ledger scope.
+ *
+ * The rule holds only while the account that launched a home still claims it. Each entry therefore
+ * carries the claim its launch observed, and discovery drops an entry whose claim changed.
  */
 export const ELECTRON_CODEX_LAUNCHED_HOMES = Symbol.for('ptah.electron.codexLaunchedHomes');
 
@@ -22,17 +25,29 @@ interface CodexHomeIdentifier {
   identifyHome(canonicalHome: string): CodexHomeIdentity;
 }
 
-/** Homes that a launch resolved in this process. Held in memory; a restart forgets them. */
-export class ElectronCodexLaunchedHomes {
-  private readonly homes = new Set<string>();
+/** The account that claimed a launched home: a profile ID, or null for an unclaimed home. */
+type LaunchedClaim = readonly [home: string, profileId: string | null];
 
-  add(home: string): boolean {
-    if (this.homes.has(home)) return false;
-    this.homes.add(home);
-    return true;
+/**
+ * Homes that a launch resolved in this process, with the claim each launch observed. Held in
+ * memory; a restart forgets them.
+ */
+export class ElectronCodexLaunchedHomes {
+  private readonly homes = new Map<string, string | null>();
+
+  /** Records the claim of the launch. Returns true only the first time this process sees the home. */
+  add(home: string, profileId: string | null): boolean {
+    const first = !this.homes.has(home);
+    this.homes.set(home, profileId);
+    return first;
   }
 
-  list(): readonly string[] {
+  /** Drops a stale entry, so one home cannot reach the listing under a second account reference. */
+  forget(home: string): void {
+    this.homes.delete(home);
+  }
+
+  list(): readonly LaunchedClaim[] {
     return [...this.homes];
   }
 }
@@ -59,17 +74,20 @@ export async function electronCodexUsageRef(
   logger: Pick<Logger, 'warn'>,
   home: string,
 ): Promise<string> {
-  const ref = await container.resolve(CodexAccountRefService).refForHome(home);
-  if (launchedHomes(container).add(home)) {
+  const claim = await container.resolve(CodexAccountRefService).claimForHome(home);
+  if (launchedHomes(container).add(home, claim.profileId)) {
     // Once per home and without its path: discovery missed a home that a launch uses.
     logger.warn('[Codex usage] A launched Codex home joined the usage root listing.');
   }
-  return ref;
+  return claim.ref;
 }
 
 /**
  * Import side: the service listing plus each launched home it did not list. Coverage is data:
  * a launched home that cannot be identified, resolved or contained marks the listing partial.
+ *
+ * A home whose claim changed since its launch is dropped instead, with complete coverage: the user
+ * removed that account on purpose, and its retained folder is out of scope for the import.
  */
 export async function electronCodexUsageRoots(container: DependencyContainer): Promise<CodexRootListing> {
   const service = container.resolve(CodexAccountRefService);
@@ -82,19 +100,28 @@ export async function electronCodexUsageRoots(container: DependencyContainer): P
   }
   const roots: CodexImportRoot[] = [...listing.roots];
   let coverage = listing.coverage;
-  const homes = launchedHomes(container).list();
+  const launched = launchedHomes(container);
+  const homes = launched.list();
   if (homes.length === 0) return { roots, coverage };
 
   const registry = container.resolve<CodexHomeIdentifier>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY);
   const knownHomes = new Set(roots.map(root => root.homePath).filter((path): path is string => !!path));
   const knownRoutes = new Set(roots.map(root => root.routeFingerprint));
-  for (const home of homes) {
+  for (const [home, launchedBy] of homes) {
     const identity = registry.identifyHome(home);
     if (identity.kind === 'degraded') {
+      // A transient identity failure keeps the entry: the next cycle can still identify the home.
       coverage = 'partial';
       continue;
     }
     const { canonicalPath, routeFingerprint } = identity;
+    if ((identity.kind === 'named' ? identity.profileId : null) !== launchedBy) {
+      // The account of the launch no longer claims this home. A removed named account keeps its
+      // folder, and `identifyHome` reports every unclaimed home as ambient, so importing it again
+      // would read the same threads under a second account reference. The next launch adds it back.
+      launched.forget(home);
+      continue;
+    }
     if (knownHomes.has(canonicalPath) || knownRoutes.has(routeFingerprint)) continue;
     try {
       const root = codexSessionsRootFor(canonicalPath);

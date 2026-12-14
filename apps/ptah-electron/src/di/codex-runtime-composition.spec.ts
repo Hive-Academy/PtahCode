@@ -55,10 +55,12 @@ describe('Electron Codex usage references', () => {
     const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
     try {
       const child = container.createChildContainer();
-      const refForHome = jest.fn().mockResolvedValue('resolved-ref');
-      child.registerInstance(CodexAccountRefService, { refForHome } as unknown as CodexAccountRefService);
+      const claimForHome = jest.fn().mockResolvedValue({
+        ref: 'resolved-ref', profileId: null, canonicalPath: home, routeFingerprint: 'ab',
+      });
+      child.registerInstance(CodexAccountRefService, { claimForHome } as unknown as CodexAccountRefService);
       await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home)).resolves.toBe('resolved-ref');
-      expect(refForHome).toHaveBeenCalledWith(home);
+      expect(claimForHome).toHaveBeenCalledWith(home);
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -71,8 +73,8 @@ describe('Electron Codex usage references', () => {
       const refused = Object.assign(new Error('The local account operation could not be completed.'), {
         code: 'unavailable-storage',
       });
-      const refForHome = jest.fn().mockRejectedValue(refused);
-      child.registerInstance(CodexAccountRefService, { refForHome } as unknown as CodexAccountRefService);
+      const claimForHome = jest.fn().mockRejectedValue(refused);
+      child.registerInstance(CodexAccountRefService, { claimForHome } as unknown as CodexAccountRefService);
       // The refusal must propagate: a guessed reference would pool two accounts in one ledger scope.
       await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home))
         .rejects.toMatchObject({ code: 'unavailable-storage' });
