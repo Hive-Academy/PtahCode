@@ -9,7 +9,8 @@
  * entry is either:
  * - `read` — read through `PlanUsageService.getOwnerSnapshot(target)`, every
  *   owner in parallel, each under its provider's `limitLookupDeadlineMs`
- *   (3 s, or 12 s for Codex and Antigravity cold starts). A read that misses
+ *   (3 s, or 12 s for stored Claude accounts and Codex and Antigravity cold
+ *   starts). A read that misses
  *   it is cancelled and the owner is still
  *   listed, as `service-unavailable` with the ledger's evidence;
  * - `known` — the snapshot is already complete and is passed through
@@ -103,7 +104,14 @@ type CodexHomeOwnerResolver = Pick<ProviderOwnerResolver,
  * would starve discovery first. `sessionOwners()` is what used to run
  * unbounded past this deadline; it is now capped by it below instead.
  */
-const SNAPSHOT_BUDGET_MS = 24_000;
+export const SNAPSHOT_BUDGET_MS = 24_000;
+
+/**
+ * Providers whose plan read is a network call with no local CLI behind it.
+ * A timeout of theirs must not claim `cli-timeout`, which `PlanLimitsStore`
+ * treats as CLI backoff and retries by reloading the whole snapshot.
+ */
+const NETWORK_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['ollama-cloud']);
 const PLAN_LIMITS_SNAPSHOT_TTL_MS = 30_000;
 const MAX_SNAPSHOT_KEYS = 32;
 const RESERVED_READ_MS = SLOW_LIMIT_LOOKUP_DEADLINE_MS;
@@ -347,8 +355,17 @@ export class PlanLimitsSnapshotService {
     onFallback?: () => void,
   ): Promise<PlanLimitOwnerSnapshot> {
     const controller = withDeadline ? new AbortController() : undefined;
+    // A Claude account can start a nine-second idle usage probe, whether a
+    // stored usage directory or an open session drives it. Three seconds
+    // aborts that probe before it can answer or memoize, and every automatic
+    // reload would repeat the same too-short deadline.
+    const claudeProbe = target.providerId === 'anthropic'
+      && (target.claudeUsageDir !== undefined || target.sessionHandle !== undefined);
+    const allowanceMs = claudeProbe
+      ? SLOW_LIMIT_LOOKUP_DEADLINE_MS
+      : limitLookupDeadlineMs(target.providerId);
     const remainingMs = controller
-      ? Math.min(limitLookupDeadlineMs(target.providerId), (deadlineAt ?? this.now()) - this.now())
+      ? Math.min(allowanceMs, (deadlineAt ?? this.now()) - this.now())
       : 0;
     if (controller && remainingMs <= 0) {
       this.logger.debug('[PlanLimitsSnapshot] owner read ended without a snapshot', {
@@ -356,7 +373,7 @@ export class PlanLimitsSnapshotService {
         reason: 'timeout',
       });
       onFallback?.();
-      return this.unreadSnapshot(target.ownerRef);
+      return this.unreadSnapshot(target.ownerRef, 'usage-budget-exhausted');
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -367,8 +384,8 @@ export class PlanLimitsSnapshotService {
       if (!controller) return await read;
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          controller.abort();
           reject(new Error('Plan limit owner read deadline'));
+          controller.abort();
         }, remainingMs);
         timer.unref?.();
       });
@@ -386,18 +403,30 @@ export class PlanLimitsSnapshotService {
         },
       );
       onFallback?.();
-      return this.unreadSnapshot(target.ownerRef);
+      // `cli-timeout` puts the renderer into CLI backoff, which reloads the
+      // whole snapshot without a named retry instant. Only a CLI-backed read
+      // retries that way; a network read keeps a plain unavailable state.
+      return this.unreadSnapshot(
+        target.ownerRef,
+        controller?.signal.aborted && !NETWORK_ONLY_PROVIDERS.has(target.providerId)
+          ? 'cli-timeout'
+          : undefined,
+      );
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
   }
 
   /** The owner as `service-unavailable`, with whatever the ledger holds. */
-  private unreadSnapshot(owner: QuotaOwnerRef): PlanLimitOwnerSnapshot {
+  private unreadSnapshot(
+    owner: QuotaOwnerRef,
+    statusReason?: 'cli-timeout' | 'usage-budget-exhausted',
+  ): PlanLimitOwnerSnapshot {
     const evidence = this.ledger.snapshotFor(owner.key);
     return {
       owner,
       status: 'service-unavailable',
+      ...(statusReason && { statusReason }),
       windowSetEstablished: false,
       windows: evidence?.windows ?? [],
       ownerEvidence: evidence?.ownerEvidence ?? [],

@@ -15,6 +15,7 @@ import {
   buildLimitPools,
   buildLimitPrimary,
   dominantWindowSource,
+  formatElapsed,
   formatInstantTitle,
   formatResetAbsolute,
   formatUpdatedAgo,
@@ -167,22 +168,33 @@ function usagePrimary(usage: ProviderLimitCardUsage | null | undefined): PlanLim
   return primaryOf(PRIMARY_NO_VALUE, ['No usage recorded'], true);
 }
 
-function usageOnlyVm(input: ProviderLimitCardVmInput): PlanLimitUsageOnlyVm | null {
+function usageOnlyVm(
+  input: ProviderLimitCardVmInput,
+  reason: string | null,
+): PlanLimitUsageOnlyVm | null {
+  // Only this chat's own runs. A snapshot's local usage is keyed by quota
+  // owner, while the Grok reader measures one CLI session, so two chats on
+  // one account would read each other's tokens and cost from it.
   const { snapshot, usage } = input;
   const hasUsage = !!usage && (usage.costValue !== '' || usage.tokensValue !== '');
   const noSource = snapshot?.status === 'no-usage-source';
   if (!noSource && !(hasUsage && (snapshot?.windows.length ?? 0) === 0)) return null;
-  const reason = (noSource && snapshot
-    ? planLimitReasonLabel(snapshot.statusReason, snapshot.owner.providerId)
-    : null) ?? `${input.title} does not report plan limits. Showing usage from this machine.`;
-  return { reason, cells: [], summary: usageSummary(usage) };
+  // Only promise usage that this card actually shows. Without a run of this
+  // chat there are no totals, so the sentence stops at the missing limits.
+  const fallback = hasUsage
+    ? `${input.title} does not report plan limits. Showing usage from this machine.`
+    : `${input.title} does not report plan limits.`;
+  return { reason: reason ?? fallback, cells: [], summary: usageSummary(usage) };
 }
 
 export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitCardVm {
   const { snapshot, now, time } = input;
   const providerId = snapshot?.owner.providerId ?? input.id;
   const windows = snapshot ? cardWindows(providerId, snapshot, input.applicableWindows) : [];
-  const usageOnly = usageOnlyVm(input);
+  const reason = snapshot?.status === 'no-usage-source'
+    ? planLimitReasonLabel(snapshot.statusReason, providerId)
+    : planLimitReasonLabel(snapshot?.statusReason ?? snapshot?.unavailableReason, providerId);
+  const usageOnly = usageOnlyVm(input, reason);
   const source = usageOnly ? null : dominantWindowSource(windows);
   const pools = usageOnly || !snapshot ? [] : buildLimitPools({
     providerId,
@@ -195,8 +207,8 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
     cardSource: source,
   });
   const observedAt = usageOnly ? null : newestObservedAt(windows);
-  // A specific reason (e.g. "Sign in to the Grok CLI") must stay visible, not only on hover.
-  const reasonNotice = usageOnly && snapshot?.statusReason ? usageOnly.reason : null;
+  // Keep specific reasons such as Grok’s API-key quota limitation visible on the card.
+  const reasonNotice = usageOnly || snapshot?.status !== 'available' ? reason : null;
   // A usage-only card keeps its body but still shows an active hit (pools is empty).
   const hitNotice = evidenceNotice(input.evidence, now, time);
   const hit = ownerLimitHitBadge(input.evidence, { providerId, pools, now, time });
@@ -218,7 +230,9 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
     pools,
     usageOnly,
     notice,
-    updatedText: formatUpdatedAgo(observedAt, now),
+    updatedText: observedAt !== null && snapshot?.status !== 'available'
+      ? `Previous reading ${formatElapsed(observedAt, now)}`
+      : formatUpdatedAgo(observedAt, now),
     updatedTitle: formatInstantTitle(observedAt ?? undefined, time),
     details: [],
     action: null,

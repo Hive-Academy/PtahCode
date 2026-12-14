@@ -265,6 +265,31 @@ describe('PlanLimitsStore', () => {
     beforeEach(() => { random = jest.spyOn(Math, 'random').mockReturnValue(0); });
     afterEach(() => random.mockRestore());
 
+    it('reloads once for a Claude timeout and replaces only the expired allowance', async () => {
+      const a = owner('a', 37);
+      const retryAfter = T0 + 20_000;
+      const b = {
+        ...backedOff('b', 'cli-timeout', retryAfter),
+        windows: [{ ...owner('b', 82).windows[0], observedAt: T0 - 60_000, resetsAt: T0 - 1 }],
+      };
+      const fresh = {
+        ...owner('b'),
+        windows: [{ ...owner('b', 4).windows[0], observedAt: retryAfter, resetsAt: retryAfter + 60_000 }],
+      };
+      rpc.call.mockResolvedValueOnce(answer(snapshot(T0, [a, b])))
+        .mockResolvedValue(answer(snapshot(retryAfter, [a, fresh])));
+
+      await store.load();
+      await jest.advanceTimersByTimeAsync(19_999);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+      expect(store.ownerByKey('b')).toEqual(b);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(store.ownerByKey('a')).toEqual(a);
+      expect(store.ownerByKey('b')).toEqual(fresh);
+      await jest.advanceTimersByTimeAsync(10 * 60_000);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+    });
+
     it('reloads once when the earliest backoff ends', async () => {
       rpc.call.mockResolvedValueOnce(answer(snapshot(T0, [
         backedOff('kimi', 'cli-backoff', T0 + 40_000),

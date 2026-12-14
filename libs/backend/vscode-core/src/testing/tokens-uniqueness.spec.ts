@@ -31,6 +31,18 @@ const INTENTIONAL_CROSS_LIB_MIRRORS = new Set<string>([
   // reason.
   'SdkSessionActivityRegistry',
   'SdkProviderAuthResolver',
+  // Declared as a literal in `cli-agent-runtime/src/lib/di/tokens.ts` so that
+  // `PlanLimitOwnerDiscoveryService` can read the configured decision model
+  // without importing `lane-routing`, which would close a
+  // `cli-agent-runtime → lane-routing → cli-agent-runtime` cycle. Same pattern
+  // and same stated reason as the entries above.
+  //
+  // Renaming either side is NOT the fix. The port is injected
+  // `{ isOptional: true }`, so a mismatch resolves `undefined` instead of
+  // throwing, and the Ollama Cloud owner then disappears from the plan-limits
+  // rail whenever it is configured only as the decision model — the exact
+  // regression this token was introduced to fix.
+  'LaneRoutingDecisionModelConfig',
 ]);
 
 function findTokensFiles(root: string): string[] {

@@ -36,7 +36,6 @@ import {
   FRESHNESS_MS,
   NEAR_LIMIT_PERCENT,
   ownerKeySuffix,
-  planLimitReasonLabel,
   resetPassage,
   windowObservedAt,
 } from '@ptah-extension/shared';
@@ -58,6 +57,20 @@ import type {
   PlanLimitTileModel,
   InspectorLaneRunDetail,
 } from './stats-limit-view-model.types';
+
+/**
+ * The snapshot an unbound provider card may show. A `local-cli` reading
+ * measures one CLI session on this machine, so a card that no run of this chat
+ * binds cannot claim it. An account-level reading (`provider-api`, such as
+ * Ollama Cloud's request meter) counts the whole account and stays.
+ */
+function unclaimedLocalUsage(
+  snapshot: StatsLimitViewModelInput['owners'][number],
+): StatsLimitViewModelInput['owners'][number] {
+  if (snapshot.localUsage?.source !== 'local-cli') return snapshot;
+  const { localUsage: _unclaimed, ...rest } = snapshot;
+  return rest;
+}
 
 export function buildStatsLimitViewModel(
   input: StatsLimitViewModelInput,
@@ -98,7 +111,9 @@ export function buildStatsLimitViewModel(
     };
   });
   const providers = new Map<string, StatsLimitViewModelInput['laneRuns'][number][]>();
+  const represented = new Set([input.sessionOwnerKey]);
   for (const run of input.laneRuns) {
+    if (run.quotaOwner) represented.add(run.quotaOwner.key);
     const key = laneProviderKey(run);
     const group = providers.get(key) ?? [];
     group.push(run);
@@ -146,24 +161,53 @@ export function buildStatsLimitViewModel(
     // account-wide windows render once.
     const ownerPlan = mergePlans(scopes.map(scope =>
       sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scope }, ctx)));
+    return providerRow(`provider:${providerKey}`, laneGroupLabel(runs), ownerPlan, ownerSnapshot, ownerDetails, runs);
+  });
+  // Include configured owners even without a lane. Empty cards have no
+  // window ids for the inspector's session tile comparison.
+  for (const snapshot of input.owners) {
+    const { key, providerId } = snapshot.owner;
+    if (providerId !== 'ollama-cloud' && providerId !== 'grok') continue;
+    if (represented.has(key)) continue;
+    represented.add(key);
+    // A `local-cli` reading measures one CLI session on this machine, and no
+    // run of this chat binds this owner, so those totals can belong to another
+    // chat. A `provider-api` reading counts the account on every machine
+    // (Ollama Cloud's request meter), so the card keeps it.
+    const shown = unclaimedLocalUsage(snapshot);
+    const owners = input.owners.map(entry => entry.owner.key === key ? shown : entry);
+    const plan = sessionPlan({ ...input, owners, sessionOwnerKey: key, sessionModelScope: null }, ctx);
+    providerLimits.push(providerRow(
+      `provider:owner:${key}`, sessionProviderLabel(shown.owner), plan, shown, [], [],
+    ));
+  }
+
+  function providerRow(
+    id: string,
+    label: string,
+    ownerPlan: SessionPlan,
+    ownerSnapshot: StatsLimitViewModelInput['owners'][number] | undefined,
+    ownerDetails: string[],
+    runs: StatsLimitViewModelInput['laneRuns'],
+  ): ProviderLaneLimitModel {
     const windows = inspectorPlanTiles(ownerPlan, input.now).filter(tile =>
       tile.kind === 'window' || tile.kind === 'cooldown' || tile.kind === 'evidence'
-      || tile.id === `plan-status:${ownerKey}` && ownerSnapshot?.status !== 'no-usage-source');
-    const noSource = ownerSnapshot?.status === 'no-usage-source'
-      ? planLimitReasonLabel(ownerSnapshot.statusReason, ownerSnapshot.owner.providerId) ?? 'No usage source'
-      : undefined;
+      // An account-level meter (Ollama Cloud's request count) describes the
+      // whole account, so the card shows it when the provider reports no
+      // allowance window. A `local-cli` tile measures one CLI session, and
+      // the lane subtotal already carries that for this chat.
+      || tile.kind === 'local-usage' && ownerSnapshot?.localUsage?.source === 'provider-api'
+      || tile.kind === 'status' && tile.id.startsWith('plan-status:') && ownerSnapshot?.status !== 'no-usage-source');
     const accountId = ownerAccountId(ownerPlan.owner);
-    const id = `provider:${providerKey}`;
-    const label = laneGroupLabel(runs);
     // Usage values the lane tiles already format, reused for a usage-only card.
-    const usage = subtotalTile(runs, 1);
+    const usage = runs.length ? subtotalTile(runs, 1) : null;
     const card = providerLimitCardVm({
       id, title: label, snapshot: ownerSnapshot ?? null,
       activePoolKey: ownerSnapshot
-        ? sharedActivePoolKey(ownerSnapshot.owner.providerId, runs.filter(run => run.quotaOwner?.key === ownerKey))
+        ? sharedActivePoolKey(ownerSnapshot.owner.providerId, runs)
         : null,
       now: input.now, time: input.time, accountId: accountId ?? undefined,
-      usage: { costValue: usage.costValue, tokensValue: usage.tokensValue },
+      usage,
       notice: cardNotice(windows) ?? (ownerSnapshot ? null : 'Usage unknown'),
       ...planApplicable(ownerPlan),
     });
@@ -173,11 +217,13 @@ export function buildStatsLimitViewModel(
       ...(accountId && { accountId }),
       ...(ownerPlan.source && { source: ownerPlan.source }),
       ...(ownerPlan.indicator && { indicator: ownerPlan.indicator }),
-      message: noSource ?? (windows.length > 0 ? '' : 'Usage unknown'),
+      message: ownerSnapshot?.status === 'no-usage-source'
+        ? card.usageOnly?.reason ?? 'No usage source'
+        : windows.length > 0 ? '' : 'Usage unknown',
       ownerDetails,
       card,
     };
-  });
+  }
   const sessionProviderAccountId = ownerAccountId(session.owner);
   const sessionSnapshot = input.owners.find(snapshot => snapshot.owner.key === input.sessionOwnerKey);
   const sessionPlanTiles = inspectorPlanTiles(session, input.now);
