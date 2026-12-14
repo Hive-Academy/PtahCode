@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2489_25d5
-status: in_progress
+status: in_review
 type: FEATURE
 title: Count session budget during a turn and send the handoff notice in-turn
 depends_on: []
