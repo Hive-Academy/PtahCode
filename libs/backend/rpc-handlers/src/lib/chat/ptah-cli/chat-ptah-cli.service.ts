@@ -235,12 +235,26 @@ export class ChatPtahCliService {
     params: ChatContinueParams,
   ): Promise<ChatContinueResult> {
     const { prompt, sessionId, tabId } = params;
-    const entry =
-      this.ptahCliSessions.get(sessionId as string) ||
-      this.ptahCliSessions.get(tabId);
+    const bySession = this.ptahCliSessions.get(sessionId as string);
+    const entry = bySession ?? this.ptahCliSessions.get(tabId);
 
     if (!entry) {
       return { success: false, error: '__NOT_PTAH_CLI__' };
+    }
+
+    // A tab fallback dispatches to `sessionId`, so that session must be this
+    // tab's own resolved one. Otherwise the files would land in a session the
+    // liveness probe cannot attribute to this Ptah CLI tab (recheck C).
+    if (!bySession && this.ptahCliSdkSessionIds.get(tabId) !== sessionId) {
+      this.logger.warn('[RPC] Ptah CLI tab does not own the continued session', {
+        sessionId,
+        tabId,
+        ptahCliAgentId: entry.agentId,
+      });
+      return {
+        success: false,
+        error: `Ptah CLI session does not belong to this tab: ${entry.agentId}`,
+      };
     }
 
     this.logger.info('[RPC] chat:continue - Ptah CLI dispatch', {
@@ -322,6 +336,20 @@ export class ChatPtahCliService {
 
   hasSession(key: string): boolean {
     return this.ptahCliSessions.has(key);
+  }
+
+  /**
+   * Whether `sessionId` is a Ptah CLI session: keyed (resumed, or keyed by its
+   * tab before the SDK id resolved) or the resolved SDK session of a Ptah CLI tab.
+   * The remote upload liveness probe asks this, because a Ptah CLI send reaches
+   * the SDK adapter without a client message id.
+   */
+  isPtahCliSession(sessionId: string): boolean {
+    if (this.ptahCliSessions.has(sessionId)) return true;
+    for (const resolved of this.ptahCliSdkSessionIds.values()) {
+      if (resolved === sessionId) return true;
+    }
+    return false;
   }
 
   getAgentId(key: string): string | undefined {

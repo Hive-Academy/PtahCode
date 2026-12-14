@@ -114,6 +114,12 @@ const TURN_OPTIONS_ERROR = 'Lane options could not be read.';
 export const ATTACHMENTS_CAPACITY_TEXT =
   'Held attachments are using all attachment storage. Remove an image or wait for earlier messages to finish.';
 
+/**
+ * Resolves true when every file a held turn names that the host vouches for
+ * is still on disk. A path the host does not own is not its concern and passes.
+ */
+export type HeldFilesCheck = (files: readonly string[]) => Promise<boolean>;
+
 type ReasonCode = NonNullable<AgentMessageOutcome['reasonCode']>;
 type RouterDelivery = 'queue' | 'now' | 'steer';
 
@@ -176,6 +182,8 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
   private readonly reopening = new Set<string>();
   /** Reopening envelopes whose files the host no longer holds (`withdrawHeldFiles`). */
   private readonly withdrawnFiles = new Set<string>();
+  /** Installed by the host (remote uploads); absent: files are not checked. */
+  private heldFilesCheck?: HeldFilesCheck;
 
   constructor(private readonly deps: AgentMessageCoordinatorDeps) {
     this.clock = deps.clock ?? Date.now;
@@ -405,6 +413,29 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
    */
   withdrawHeldFiles(messageId: string): void {
     if (this.reopening.has(messageId)) this.withdrawnFiles.add(messageId);
+  }
+
+  /** Install the check every Retry and scheduled delivery runs before dispatch. */
+  useHeldFilesCheck(check: HeldFilesCheck): () => void {
+    this.heldFilesCheck = check;
+    return () => {
+      if (this.heldFilesCheck === check) this.heldFilesCheck = undefined;
+    };
+  }
+
+  /** A rejected check is unavailability: never forward a path it could not vouch for. */
+  private async heldFilesMissing(envelope: AgentMessageEnvelope): Promise<boolean> {
+    const files = envelope.turn?.files;
+    if (!files?.length || !this.heldFilesCheck) return false;
+    try {
+      return !(await this.heldFilesCheck(files));
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; the delivery fails attachments-unavailable with its body kept.
+      this.deps.logger.warn('[AgentMessageCoordinator] Held-file check failed; failing the delivery', {
+        envelopeId: envelope.id, error: error instanceof Error ? error.name : 'unknown',
+      });
+      return true;
+    }
   }
 
   /** Option A: a reopened message whose files are gone fails with its body kept. */
@@ -786,6 +817,9 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
       }
       dispatchable = latest;
     }
+    // Every Retry and scheduled delivery: a remote upload can be gone after a
+    // restart wipe or a sweep while the envelope sat non-terminal (recheck E).
+    if (await this.heldFilesMissing(dispatchable)) return this.failWithdrawnFiles(dispatchable);
     return this.dispatcher.attempt({
       envelope: dispatchable, body, plan, info, laneId, requestedAgentId: envelope.targetAgentId, routerDelivery,
     });

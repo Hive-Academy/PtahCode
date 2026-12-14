@@ -6,6 +6,7 @@
  * are narrowed to the fields the store reads.
  */
 
+import { lstat } from 'fs/promises';
 import { isAbsolute, relative, resolve } from 'path';
 import type { SdkAdapterEvents } from '@ptah-extension/agent-sdk';
 import type {
@@ -47,15 +48,23 @@ export interface RetentionSources {
   sdkAdapterEvents: Pick<SdkAdapterEvents, 'onTurnFailed'>;
   /** `CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_ENVELOPE_STORE`: lane envelope terminal and reopen events. */
   envelopes: Pick<AgentMessageEnvelopeStore, 'subscribe'>;
-  /** `CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR`: fails a Retry whose remote files are gone. */
-  lanes: Pick<AgentMessageCoordinator, 'withdrawHeldFiles'>;
-  /** `CHAT_TOKENS.PTAH_CLI`: sessions whose sends carry no client message id. */
-  ptahCliSessions: { hasSession(key: string): boolean };
+  /**
+   * `CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR`: fails a Retry whose
+   * remote files lost their claim, and runs the on-disk check before every
+   * Retry and scheduled delivery.
+   */
+  lanes: Pick<AgentMessageCoordinator, 'withdrawHeldFiles' | 'useHeldFilesCheck'>;
+  /**
+   * `CHAT_TOKENS.PTAH_CLI`: sessions whose sends carry no client message id,
+   * keyed or a Ptah CLI tab's resolved SDK session.
+   */
+  ptahCliSessions: { isPtahCliSession(sessionId: string): boolean };
 }
 
 /**
  * `undefined` (no answer) when the adapter has no probe, the id is not a
- * session id, or the session is a Ptah CLI one; the store treats that as live,
+ * session id, or the session is a Ptah CLI one (keyed, or a CLI tab's resolved
+ * SDK session); the store treats that as live,
  * so only its ceiling collects. A Ptah CLI continue reaches the SDK adapter
  * with no client message id, so that adapter's `false` would be about an id
  * it was never told, not proof the consumer is gone.
@@ -65,17 +74,37 @@ function livenessProbe(
   ptahCliSessions: RetentionSources['ptahCliSessions'],
 ): UploadLivenessProbe {
   return (sessionId, clientMessageId) =>
-    SessionId.validate(sessionId) && !ptahCliSessions.hasSession(sessionId)
+    SessionId.validate(sessionId) && !ptahCliSessions.isPtahCliSession(sessionId)
       ? adapter.hasLiveClientMessage?.(sessionId, clientMessageId)
       : undefined;
 }
 
+/** Whether `file` lies under the uploads root. */
+function underRoot(file: string, root: string): boolean {
+  const rel = relative(root, resolve(file));
+  return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
 /** Whether the envelope's held turn names a file under the uploads root. */
 function namesRemoteUpload(envelope: AgentMessageEnvelope, root: string): boolean {
-  return (envelope.turn?.files ?? []).some((file) => {
-    const rel = relative(root, resolve(file));
-    return rel.length > 0 && !rel.startsWith('..') && !isAbsolute(rel);
-  });
+  return (envelope.turn?.files ?? []).some((file) => underRoot(file, root));
+}
+
+/** Every upload the turn names is still a regular file; other paths are not ours. */
+async function remoteUploadsPresent(
+  files: readonly string[],
+  root: string,
+): Promise<boolean> {
+  for (const file of files) {
+    if (!underRoot(file, root)) continue;
+    try {
+      if (!(await lstat(resolve(file))).isFile()) return false;
+    } catch {
+      // degradation-audit: reported - ENOENT after a restart wipe or sweep, or unreadable: the Retry fails attachments-unavailable with its text kept.
+      return false;
+    }
+  }
+  return true;
 }
 
 export class RemoteUploadRetention {
@@ -126,6 +155,12 @@ export class RemoteUploadRetention {
     );
     this.subscriptions.push(
       claims.useLivenessProbe(livenessProbe(adapter, sources.ptahCliSessions)),
+    );
+    // A non-terminal envelope never reopens, so its Retry skips the claim
+    // check above; the files themselves can still be gone after a restart
+    // wipe or a sweep (recheck E).
+    this.subscriptions.push(
+      lanes.useHeldFilesCheck((files) => remoteUploadsPresent(files, claims.root)),
     );
   }
 

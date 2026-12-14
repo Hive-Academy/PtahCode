@@ -122,6 +122,7 @@ export {
   AgentMessageCoordinator,
   CAPABILITY_METADATA_UNAVAILABLE,
   type AgentMessageCoordinatorDeps,
+  type HeldFilesCheck,
 } from './lib/cli-agents/messaging/agent-message-coordinator.service';
 export { AgentLaneResumeService } from './lib/cli-agents/messaging/agent-lane-resume.service';
 export {

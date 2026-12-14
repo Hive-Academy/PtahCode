@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import type { SdkAdapterTurnFailedEvent } from '@ptah-extension/agent-sdk';
 import type { AgentMessageEnvelope } from '@ptah-extension/cli-agent-runtime';
 import type {
@@ -32,7 +35,9 @@ type EnvelopeListener = Parameters<RetentionSources['envelopes']['subscribe']>[0
 
 const ROOT = '/data/remote-access/uploads';
 
-function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
+function harness(
+  options: { queueStates?: boolean; probe?: boolean; root?: string } = {},
+) {
   const turnStates = new FakeBus<TurnStateObservation>();
   const queueStates = new FakeBus<QueuedFollowUpStateChange>();
   const turnFailures = new FakeBus<SdkAdapterTurnFailedEvent>();
@@ -45,8 +50,12 @@ function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
   }));
   const ptahCliKeys = new Set<string>();
   const withdrawHeldFiles = jest.fn();
+  const offHeldFiles = jest.fn();
+  let heldFilesCheck:
+    | ((files: readonly string[]) => Promise<boolean>)
+    | undefined;
   const claims = {
-    root: ROOT,
+    root: options.root ?? ROOT,
     observeTurnState: jest.fn(),
     observeQueueState: jest.fn(),
     observeTurnFailed: jest.fn(),
@@ -79,8 +88,16 @@ function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
         return () => envelopeListeners.delete(listener);
       },
     },
-    lanes: { withdrawHeldFiles },
-    ptahCliSessions: { hasSession: (key) => ptahCliKeys.has(key) },
+    lanes: {
+      withdrawHeldFiles,
+      useHeldFilesCheck: jest.fn(
+        (check: (files: readonly string[]) => Promise<boolean>) => {
+          heldFilesCheck = check;
+          return offHeldFiles;
+        },
+      ),
+    },
+    ptahCliSessions: { isPtahCliSession: (id) => ptahCliKeys.has(id) },
   };
   return {
     turnStates,
@@ -94,6 +111,8 @@ function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
     claims,
     sources,
     probe: () => probe,
+    heldFilesCheck: () => heldFilesCheck,
+    offHeldFiles,
   };
 }
 
@@ -228,6 +247,16 @@ describe('RemoteUploadRetention', () => {
     expect(h.hasLiveClientMessage).toHaveBeenCalledWith(other, 'cm-2');
   });
 
+  it('asks the SDK probe for an ordinary session even while a Ptah CLI tab is registered (C)', () => {
+    const h = harness();
+    h.ptahCliKeys.add('0d1e2f3a-4b5c-4d6e-8f7a-8b9c0d1e2f3a');
+    new RemoteUploadRetention(h.sources, h.claims);
+
+    // A definite "gone" stays reachable for a session no CLI tab owns.
+    expect(h.probe()?.(SESSION, 'cm-1')).toBe(false);
+    expect(h.hasLiveClientMessage).toHaveBeenCalledWith(SESSION, 'cm-1');
+  });
+
   describe('Retry of an envelope whose claim is gone (E)', () => {
     function reopenWith(files: string[] | undefined, result: EnvelopeReopenResult) {
       const h = harness();
@@ -267,6 +296,67 @@ describe('RemoteUploadRetention', () => {
     });
   });
 
+  describe('real file check for every Retry (E)', () => {
+    let root: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), 'ptah-uploads-'));
+    });
+
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    function installedCheck(): (files: readonly string[]) => Promise<boolean> {
+      const h = harness({ root });
+      new RemoteUploadRetention(h.sources, h.claims);
+      const check = h.heldFilesCheck();
+      if (!check) throw new Error('held-file check was not installed');
+      return check;
+    }
+
+    function writeUpload(): string {
+      mkdirSync(join(root, 'dev-1', 'u-1'), { recursive: true });
+      const file = join(root, 'dev-1', 'u-1', 'report.pdf');
+      writeFileSync(file, 'x');
+      return file;
+    }
+
+    it('fails an upload the restart wipe removed', async () => {
+      const check = installedCheck();
+      await expect(check([join(root, 'dev-1', 'u-1', 'report.pdf')])).resolves.toBe(false);
+    });
+
+    it('passes an upload that is still on disk', async () => {
+      const file = writeUpload();
+      await expect(installedCheck()([file])).resolves.toBe(true);
+    });
+
+    it('does not gate desktop or provider-lane paths outside the uploads root', async () => {
+      const check = installedCheck();
+      await expect(
+        check([join(tmpdir(), 'absent-ptah-desktop-file.md'), `${root}-other/x.txt`]),
+      ).resolves.toBe(true);
+    });
+
+    it('does not treat a path that climbs out of the root as an upload', async () => {
+      await expect(installedCheck()([`${root}/../secrets.txt`])).resolves.toBe(true);
+    });
+
+    it('fails an upload path that is not a regular file', async () => {
+      const dir = join(root, 'dev-1', 'u-1', 'report.pdf');
+      mkdirSync(dir, { recursive: true });
+      await expect(installedCheck()([dir])).resolves.toBe(false);
+    });
+
+    it('fails a list with one present and one missing upload', async () => {
+      const file = writeUpload();
+      await expect(
+        installedCheck()([file, join(root, 'dev-1', 'u-2', 'gone.txt')]),
+      ).resolves.toBe(false);
+    });
+  });
+
   it('detaches every subscription and the liveness probe on dispose', () => {
     const h = harness();
     const retention = new RemoteUploadRetention(h.sources, h.claims);
@@ -281,6 +371,7 @@ describe('RemoteUploadRetention', () => {
     expect(h.turnFailures.listeners.size).toBe(0);
     expect(h.envelopeListeners.size).toBe(0);
     expect(h.probe()).toBeUndefined();
+    expect(h.offHeldFiles).toHaveBeenCalledTimes(1);
     h.turnStates.emit({ tabId: 'tab-1', sessionId: 'session-1', event: turnEvent });
     h.turnFailures.emit(failedEvent);
     expect(h.claims.observeTurnState).not.toHaveBeenCalled();

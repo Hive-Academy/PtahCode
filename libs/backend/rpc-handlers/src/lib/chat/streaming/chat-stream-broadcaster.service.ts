@@ -374,6 +374,13 @@ export class ChatStreamBroadcaster {
           const workspacePath = this.ptahCli.getWorkspacePath(tabId);
           const ptahCliAgentId = this.ptahCli.getAgentId(tabId);
           const sessionName = this.ptahCli.getSessionName(tabId);
+          // Record the resolved SDK id before the metadata write: a failed
+          // write must not leave the tab without its session, or every
+          // continue on it would be refused (recheck C).
+          this.ptahCli.setSdkSessionId(tabId, event.sessionId);
+          if (ptahCliAgentId) {
+            this.ptahCli.setSdkSessionId(ptahCliAgentId, event.sessionId);
+          }
           try {
             if (!workspacePath) {
               this.logger.warn(
@@ -391,10 +398,6 @@ export class ChatStreamBroadcaster {
                 '[RPC] Ptah CLI session name unavailable — child metadata was not replaced',
                 { tabId, sessionId: event.sessionId },
               );
-            }
-            this.ptahCli.setSdkSessionId(tabId, event.sessionId);
-            if (ptahCliAgentId) {
-              this.ptahCli.setSdkSessionId(ptahCliAgentId, event.sessionId);
             }
           } catch (err: unknown) {
             this.logger.warn(

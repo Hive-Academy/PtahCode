@@ -225,6 +225,29 @@ describe('ChatStreamBroadcaster.isStreaming', () => {
     );
   });
 
+  it('records the resolved SDK session even when the child metadata write fails (recheck C)', async () => {
+    const h = makeHarness();
+    h.ptahCli.hasSession.mockReturnValue(true);
+    h.ptahCli.getAgentId.mockReturnValue('configured-agent-id');
+    h.ptahCli.getSessionName.mockReturnValue('Review the billing flow');
+    h.sessionMetadataStore.createChild.mockRejectedValueOnce(
+      new Error('disk full'),
+    );
+
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    expect(h.sessionMetadataStore.createChild).toHaveBeenCalled();
+    expect(h.ptahCli.setSdkSessionId).toHaveBeenCalledWith(TAB_ID, SESSION_ID);
+    expect(h.ptahCli.setSdkSessionId).toHaveBeenCalledWith(
+      'configured-agent-id',
+      SESSION_ID,
+    );
+  });
+
   it('does not save child metadata when the start folder is unknown', async () => {
     const h = makeHarness();
     h.ptahCli.hasSession.mockReturnValue(true);

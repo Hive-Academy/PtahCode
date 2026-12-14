@@ -582,4 +582,127 @@ describe('AgentMessageCoordinator — turn input refusals and options', () => {
       models: [], commands: [], error: 'Lane options could not be read.',
     });
   });
+
+  describe('held files are checked on every Retry and delivery (recheck E)', () => {
+    const UPLOAD = '/uploads/dev/u/report.pdf';
+    const failedOutcome = { mode: 'unsupported', reasonCode: 'attachments-unavailable' };
+    const failedReceipt = { state: 'failed', reason: 'attachments-unavailable', hasRecoverableBody: true };
+
+    async function heldWithFile(
+      state: 'blocked-retryable' | 'not-started',
+      files: string[] | null = [UPLOAD],
+    ) {
+      const { h, coordinator } = setupTurn(null);
+      const out = await coordinator.send({
+        agentId: h.agentId, message: 'see file', ...(files ? { turn: { files } } : {}),
+      }, user);
+      const id = idOf(out);
+      await h.store.transition(id, state === 'blocked-retryable'
+        ? { state: 'blocked-retryable', reason: 'storage-unavailable' }
+        : { state: 'not-started' });
+      return { h, coordinator, id };
+    }
+
+    it('fails a Retry after a restart wiped the upload, body kept (blocked-retryable)', async () => {
+      const { h, id } = await heldWithFile('blocked-retryable');
+      const next = h.restart();
+      const check = jest.fn(async () => false);
+      next.coordinator.useHeldFilesCheck(check);
+      h.sendToAgent.mockClear();
+
+      const retried = await next.coordinator.retry(h.agentId, id, user);
+
+      expect(retried).toMatchObject({ ...failedOutcome, messageId: id });
+      expect(retried.receipt).toMatchObject(failedReceipt);
+      expect(check).toHaveBeenCalledWith([UPLOAD]);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      await expect(next.coordinator.getBody(h.agentId, id, user)).resolves.toBe('see file');
+    });
+
+    it('fails a Retry after a restart wiped the upload, body kept (not-started)', async () => {
+      const { h, id } = await heldWithFile('not-started');
+      const next = h.restart();
+      expect(await next.store.get(id)).toMatchObject({ state: 'blocked-retryable', reason: 'awaiting-resume' });
+      const check = jest.fn(async () => false);
+      next.coordinator.useHeldFilesCheck(check);
+      h.sendToAgent.mockClear();
+
+      const retried = await next.coordinator.retry(h.agentId, id, user);
+
+      expect(retried).toMatchObject({ ...failedOutcome, messageId: id });
+      expect(retried.receipt).toMatchObject(failedReceipt);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      await expect(next.coordinator.getBody(h.agentId, id, user)).resolves.toBe('see file');
+    });
+
+    it('fails a scheduled delivery whose upload is gone, body kept', async () => {
+      const { h, coordinator } = setupTurn(null);
+      const id = idOf(await coordinator.send({ agentId: h.agentId, message: 'see file', turn: { files: [UPLOAD] } }, user));
+      await h.store.transition(id, {
+        state: 'blocked-retryable', reason: 'storage-unavailable', nextRetryAt: Date.now() + 1_000,
+      });
+      coordinator.useHeldFilesCheck(async () => false);
+      h.sendToAgent.mockClear();
+
+      await coordinator.deliver(id);
+
+      expect(await h.store.get(id)).toMatchObject({ state: 'failed', reason: 'attachments-unavailable' });
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      await expect(coordinator.getBody(h.agentId, id, user)).resolves.toBe('see file');
+    });
+
+    it('forwards the files when the check vouches for them', async () => {
+      const { h, coordinator, id } = await heldWithFile('blocked-retryable');
+      coordinator.useHeldFilesCheck(async () => true);
+      h.sendToAgent.mockClear();
+
+      await coordinator.retry(h.agentId, id, user);
+
+      expect(h.sendToAgent).toHaveBeenCalledWith(h.agentId, expect.any(String), expect.anything(), id,
+        expect.any(Boolean), expect.objectContaining({ turn: expect.objectContaining({ files: [UPLOAD] }) }));
+    });
+
+    it('skips the check for a turn without files, and proceeds with no check installed', async () => {
+      const noFiles = await heldWithFile('blocked-retryable', null);
+      const check = jest.fn(async () => false);
+      noFiles.coordinator.useHeldFilesCheck(check);
+      noFiles.h.sendToAgent.mockClear();
+      await noFiles.coordinator.retry(noFiles.h.agentId, noFiles.id, user);
+      expect(check).not.toHaveBeenCalled();
+      expect(noFiles.h.sendToAgent).toHaveBeenCalledTimes(1);
+
+      const unchecked = await heldWithFile('blocked-retryable');
+      unchecked.h.sendToAgent.mockClear();
+      await unchecked.coordinator.retry(unchecked.h.agentId, unchecked.id, user);
+      expect(unchecked.h.sendToAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails closed when the check rejects', async () => {
+      const { h, coordinator, id } = await heldWithFile('blocked-retryable');
+      coordinator.useHeldFilesCheck(async () => { throw new Error('EACCES'); });
+      h.sendToAgent.mockClear();
+
+      const retried = await coordinator.retry(h.agentId, id, user);
+
+      expect(retried).toMatchObject({ ...failedOutcome, messageId: id });
+      expect(retried.receipt).toMatchObject(failedReceipt);
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      expect(h.logger.warn).toHaveBeenCalledWith(expect.stringContaining('Held-file check failed'),
+        expect.objectContaining({ envelopeId: id, error: 'Error' }));
+      await expect(coordinator.getBody(h.agentId, id, user)).resolves.toBe('see file');
+    });
+
+    it('stops checking once the installer is disposed', async () => {
+      const { h, coordinator, id } = await heldWithFile('blocked-retryable');
+      const check = jest.fn(async () => false);
+      const off = coordinator.useHeldFilesCheck(check);
+      off();
+      h.sendToAgent.mockClear();
+
+      await coordinator.retry(h.agentId, id, user);
+
+      expect(check).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    });
+  });
 });
