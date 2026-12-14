@@ -1022,6 +1022,57 @@ describe('resolveExecutionProfile', () => {
     });
   });
 
+  it('does not offer a fresh Codex session on a gateway host without native Codex gateway support', async () => {
+    const h = nativeHarness('openai-codex');
+    const storedClaude: SessionRuntimeIdentity = {
+      version: 1,
+      sessionId: 'stored-claude' as SessionRuntimeIdentity['sessionId'],
+      runtime: 'claude-sdk',
+      providerId: 'anthropic',
+      workspaceId: WORKSPACE,
+    };
+
+    await expect(
+      h.resolver.resolveExecutionProfile({
+        ...input,
+        consumer: 'gateway',
+        hostCapabilities: { nativeCodex: true },
+        existingIdentity: storedClaude,
+      }),
+    ).rejects.toMatchObject({
+      name: 'AuthRequiredError',
+      providerId: 'anthropic',
+      kind: 'provider-mismatch',
+      recoveryHint: 'Restore Claude (API) for this workspace in Settings.',
+    });
+  });
+
+  it('offers a fresh Codex session on a gateway host that does have native Codex gateway support', async () => {
+    const h = nativeHarness('openai-codex');
+    const storedClaude: SessionRuntimeIdentity = {
+      version: 1,
+      sessionId: 'stored-claude' as SessionRuntimeIdentity['sessionId'],
+      runtime: 'claude-sdk',
+      providerId: 'anthropic',
+      workspaceId: WORKSPACE,
+    };
+
+    await expect(
+      h.resolver.resolveExecutionProfile({
+        ...input,
+        consumer: 'gateway',
+        hostCapabilities: { nativeCodex: false, nativeCodexGateway: true },
+        existingIdentity: storedClaude,
+      }),
+    ).rejects.toMatchObject({
+      name: 'AuthRequiredError',
+      providerId: 'anthropic',
+      kind: 'provider-mismatch',
+      recoveryHint:
+        'Restore Claude (API) for this workspace in Settings, or start a new session on Codex (subscription).',
+    });
+  });
+
   it('refuses a stored legacy Codex identity without a proxy profile', async () => {
     const h = nativeHarness('z-ai');
     const storedLegacyCodex: SessionRuntimeIdentity = {

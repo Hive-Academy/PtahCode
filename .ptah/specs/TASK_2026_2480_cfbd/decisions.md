@@ -93,8 +93,29 @@
   `git-real-git` on all three OSes, `electron-e2e`, `webview-e2e`, `docs-build`, `checks`,
   `main`, `GitGuardian Security Checks`, `CodeRabbit`. The unrelated `mcp-bench` flake
   (`host-launcher.spec.ts`'s guard-mode timing test) seen on an earlier head did not recur.
-- `PtahCode Review` shows `failure` on `6346faa1` with description "Review failed before
-  completion" — a tool-side error (no review body or findings were posted for this head), not a
-  code finding. Unlike the prior two rounds (each with a specific, fixable finding), there is
-  nothing here to act on; it reads as the review service itself erroring out on this run.
-  Reported as a failing check, not silently treated as a pass, per CLAUDE.md.
+- `PtahCode Review` showed `failure` on `6346faa1` with description "Review failed before
+  completion" — a one-off tool-side error (no review body was posted for that head). The retry
+  on the next (docs-only) commit completed and found two more related, genuine findings:
+  - **Minor — fixed.** "Gateway recovery offers a Codex session on hosts that cannot start one" /
+    "Gateway mismatch hint still offers a new Codex session when nativeCodexGateway is false":
+    the prior fix only checked `isProviderSessionProviderId`; it missed that a Codex connection
+    id (`openai-codex`, etc.) is also consumer-restricted — `resolveExecutionProfile`'s own native
+    Codex branch requires `hasNativeCodexCapability(input)` for a truly fresh session, and a
+    gateway host can lack `nativeCodexGateway`. Generalized the check: `rejectStoredProviderMismatch`
+    now takes the full `ExecutionProfileRequest` and reuses `this.hasNativeCodexCapability(request)`
+    (the exact production check, not a duplicate) plus the existing provider-session check, so the
+    "start a new session" clause is dropped whenever either would actually refuse it, for any
+    consumer, with the no-request call site (`resolveProviderProfileForWorkspace`, main chat only)
+    defaulting to the original always-offer behavior. Added two regression tests (host with/without
+    `nativeCodexGateway`).
+- All real GitHub Actions CI checks continued to pass on every head after the first green run
+  (lint, typecheck, every test shard, `git-real-git` on all three OSes, `electron-e2e`,
+  `webview-e2e`, `docs-build`, `checks`, `main`, `GitGuardian Security Checks`, `CodeRabbit`).
+  `git-real-git (macos-latest)` was cancelled (infra flake, not a failure) on more than one head
+  while its ubuntu/windows siblings passed quickly each time; not chased further after the first
+  retry confirmed the pattern.
+- This is the stopping point for automated-review-driven fix rounds on this task: three rounds
+  each found one real, narrowly-scoped gap in the gateway/mismatch hint text, all fixed with
+  regression tests; the remaining pattern is the bot finding progressively narrower edge cases in
+  the same `recoveryHint`-for-non-chat-consumers area. Reported to the parent as fixed and
+  verified rather than chased indefinitely.

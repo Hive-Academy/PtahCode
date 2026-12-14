@@ -425,7 +425,7 @@ export class WorkspaceProviderProfileResolver {
         this.rejectStoredProviderMismatch(
           existingIdentity.providerId,
           active.providerId,
-          input.consumer,
+          input,
         );
       }
     }
@@ -965,18 +965,26 @@ export class WorkspaceProviderProfileResolver {
   private rejectStoredProviderMismatch(
     storedProviderId: string,
     activeProviderId: string,
-    consumer?: RuntimeConsumer,
+    request?: ExecutionProfileRequest,
   ): never {
     const storedName = connectionDisplayName(storedProviderId) ?? storedProviderId;
     const activeName = connectionDisplayName(activeProviderId) ?? activeProviderId;
-    // A provider-session id (e.g. antigravity-cli, gemini-api) only runs in
-    // Ptah's main chat (see provider-session-execution.ts's `consumer !==
-    // 'chat'` guard), so offering "start a new session on X" to a gateway
-    // turn would point at an action the gateway can never perform.
-    const freshSessionOffer =
-      consumer === 'gateway' && isProviderSessionProviderId(activeProviderId)
-        ? ''
-        : `, or start a new session on ${activeName}`;
+    // A fresh session on activeProviderId goes through the same checks a
+    // resumed one does: a provider-session id (e.g. antigravity-cli,
+    // gemini-api) only runs in Ptah's main chat, and a Codex connection id
+    // needs this request's native Codex capability. Offering "start a new
+    // session on X" when either would refuse it points the user at an
+    // action that cannot succeed. Without a request to check against (the
+    // other call site has none), default to offering it, as before.
+    const freshSessionBlocked =
+      !!request &&
+      ((request.consumer !== 'chat' &&
+        isProviderSessionProviderId(activeProviderId)) ||
+        (isCodexConnectionId(activeProviderId) &&
+          !this.hasNativeCodexCapability(request)));
+    const freshSessionOffer = freshSessionBlocked
+      ? ''
+      : `, or start a new session on ${activeName}`;
     throw new AuthRequiredError(
       `This session runs on ${storedName}; this workspace now uses ${activeName}.`,
       {
