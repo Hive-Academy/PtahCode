@@ -9,6 +9,7 @@ import {
   type AgentMessageCoordinator,
 } from '@ptah-extension/cli-agent-runtime';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { isValidSendMessageParams } from '@ptah-extension/rpc-handlers';
 import { RpcHandler, TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   REMOTE_ACCESS_SERVICE,
@@ -501,6 +502,27 @@ describe('ElectronRemoteGateway attachment refs', () => {
     expect(h.messages.at(-1)).toEqual(forbidden);
     expect(handler).not.toHaveBeenCalled();
     expect(h.agentMessages.findDuplicate).not.toHaveBeenCalled();
+  });
+
+  it('refuses an empty idempotency key remotely exactly as the desktop does, without namespacing it', async () => {
+    const received: unknown[] = [];
+    // Stands in for the real handler's schema check, which refuses an empty key.
+    const handler = jest.fn(async (params: unknown) => {
+      received.push(params);
+      if (!isValidSendMessageParams(params)) throw new Error('invalid');
+      return { mode: 'queue-next-turn', messageId: 'env-7' };
+    });
+    h.rpc.registerMethod('agent:sendMessage', handler);
+    const params = {
+      agentId: '88888888-8888-4888-8888-888888888888',
+      message: 'hi',
+      idempotencyKey: '',
+    };
+    await h.desktop(call('agent:sendMessage', params));
+    await h.run(call('agent:sendMessage', params));
+    expect(received).toEqual([params, params]);
+    expect(h.agentMessages.findDuplicate).not.toHaveBeenCalled();
+    expect(h.messages.at(-1)).toMatchObject({ success: false });
   });
 
   it('falls through to the normal dispatch path when the duplicate pre-check itself rejects', async () => {

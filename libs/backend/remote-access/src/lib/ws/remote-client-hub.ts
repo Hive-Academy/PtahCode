@@ -75,10 +75,11 @@ export class RemoteClientHub implements RemotePushSink {
     const peers = [...this.live].filter(
       (peer) => peer.deviceId === record.deviceId,
     );
-    if (
-      this.live.size >= WS_LIMITS.maxAuthenticated ||
-      peers.length >= WS_LIMITS.maxPerDevice
-    ) {
+    // One live connection per device: a new one takes over. close() detaches
+    // synchronously, so each evicted peer has left `live` before the cap check.
+    for (const peer of peers)
+      peer.close(REMOTE_CLOSE.OPENED_ELSEWHERE, 'opened-elsewhere');
+    if (this.live.size >= WS_LIMITS.maxAuthenticated) {
       client.close(REMOTE_CLOSE.TOO_MANY, 'too-many');
       return false;
     }

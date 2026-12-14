@@ -10,7 +10,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { atomicWrite, type AtomicWriter } from '../atomic-file';
-import { AdmissionClosedError, DeviceStore } from './device-store';
+import {
+  AdmissionClosedError,
+  DeviceLimitError,
+  DeviceStore,
+} from './device-store';
 import { TOKENS } from '../remote-access.constants';
 let dir: string, now: number, admit: boolean, store: DeviceStore;
 const clock = { now: () => now };
@@ -51,6 +55,30 @@ it('refuses expired sessions read-only and records expiry on default WS verifica
   expect(mark).toHaveBeenCalledWith(record.deviceId);
   await mark.mock.results[0].value;
 });
+it('refuses a second device while a live device exists', async () => {
+  const { token } = await store.createDevice(input);
+  await expect(store.createDevice(input)).rejects.toThrow(DeviceLimitError);
+  expect(store.liveRecordCount()).toBe(1);
+  const restart = open();
+  expect(await restart.load()).toBe('ok');
+  expect(restart.liveRecordCount()).toBe(1);
+  expect(restart.verify(token, ctx)).toMatchObject({ ok: true });
+});
+it('admits exactly one of two concurrent creations', async () => {
+  const results = await Promise.allSettled([
+    store.createDevice(input),
+    store.createDevice(input),
+  ]);
+  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  const rejected = results.filter((r) => r.status === 'rejected');
+  expect(rejected).toHaveLength(1);
+  expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
+    DeviceLimitError,
+  );
+  const restart = open();
+  expect(await restart.load()).toBe('ok');
+  expect(restart.liveRecordCount()).toBe(1);
+});
 it('saves only metadata in owner-only storage, in queue order', async () => {
   const creation = store.createDevice(input);
   const bump = store.bumpEpoch('origin-changed');
@@ -77,6 +105,9 @@ it('saves only metadata in owner-only storage, in queue order', async () => {
 });
 it('checks secret, admission, kind, listener instance and expiry in order across restart', async () => {
   const { token } = await store.createDevice(input);
+  // A store saved before the one-device limit can still hold one record of
+  // each kind; admit the second here to cover that state.
+  jest.spyOn(store, 'liveRecordCount').mockReturnValueOnce(0);
   const loop = await store.createDevice({
     ...input,
     originKind: 'loopback',

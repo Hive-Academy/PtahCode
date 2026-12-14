@@ -45,6 +45,7 @@ type NoCodeReason =
   | 'check-unknown'
   | 'manual-unconfirmed'
   | 'store-unreadable'
+  | 'already-paired'
   | 'generic';
 
 type FocusKey = 'heading' | 'urlCopy' | 'newCode' | 'done' | 'resume' | 'tryAgain';
@@ -383,6 +384,8 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
         return 'Confirm the tailnet address and that it serves only Ptah, then try again.';
       case 'store-unreadable':
         return 'Paired device data cannot be read. See the notice above.';
+      case 'already-paired':
+        return 'One device is already paired. Sign out all devices first to pair a new one.';
       case 'generic':
         return 'Ptah could not make a code. Try again.';
     }

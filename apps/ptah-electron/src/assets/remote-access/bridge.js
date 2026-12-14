@@ -39,6 +39,7 @@
     SLOW_CLIENT: 4408,
     DISABLED: 4410,
     TOO_MANY: 4429,
+    OPENED_ELSEWHERE: 4411,
     MESSAGE_TOO_BIG: 1009,
   };
   const UNAUTHORIZED_REASONS = [
@@ -116,6 +117,11 @@
     'too-many-tabs': {
       title: 'Too many open Ptah tabs for this device',
       body: 'Close other Ptah tabs on this device, then retry.',
+      action: 'retry',
+    },
+    'opened-elsewhere': {
+      title: 'Opened on another tab or device',
+      body: 'This session continued somewhere else. Select Retry to use Ptah in this tab again.',
       action: 'retry',
     },
     'address-not-allowed': {
@@ -739,6 +745,9 @@
         return;
       case REMOTE_CLOSE.TOO_MANY:
         stop('too-many-tabs');
+        return;
+      case REMOTE_CLOSE.OPENED_ELSEWHERE:
+        stop('opened-elsewhere');
         return;
       default:
         if (isAmbiguous(code, wasAuthed)) {

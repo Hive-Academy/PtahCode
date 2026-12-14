@@ -107,6 +107,9 @@ function namespacedSendMessageParams(
   if (!isPlain(params) || typeof params['idempotencyKey'] !== 'string')
     return { ok: true, params };
   const key = params['idempotencyKey'];
+  // An empty key must fail validation the same way locally and remotely;
+  // namespacing it would turn an invalid empty key into a valid-looking one.
+  if (key.length === 0) return { ok: true, params };
   if (key.length > SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS - deviceId.length - 1)
     return { ok: false };
   return {

@@ -516,6 +516,39 @@ it.each([
     });
   },
 );
+it('refuses a pairing code while a device is already paired', async () => {
+  await service.enable();
+  const devices = service['devices'];
+  await devices.createDevice({
+    label: 'phone',
+    originKind: 'tailnet',
+    listenerInstanceId: null,
+    epochAtCompare: devices.epoch,
+  });
+  expect(await service.createPairingCode()).toEqual({
+    ok: false,
+    reason: 'already-paired',
+  });
+  expect(service['manager'].active).toBeNull();
+});
+it('reports not-running, not already-paired, when a live device survives a failed revoke', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  const devices = service['devices'];
+  await devices.createDevice({
+    label: 'phone',
+    originKind: 'tailnet',
+    listenerInstanceId: null,
+    epochAtCompare: devices.epoch,
+  });
+  jest.spyOn(devices, 'bumpEpoch').mockRejectedValueOnce(Error());
+  await service.disable();
+  expect(service['admission'].denyAll).toBe(true);
+  expect(await service.createPairingCode()).toEqual({
+    ok: false,
+    reason: 'not-running',
+  });
+});
 it('rechecks before issuance and revokes when a managed mapping disappears', async () => {
   cli = { path: '/fake', run };
   await service.enable();

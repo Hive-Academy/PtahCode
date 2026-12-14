@@ -33,6 +33,9 @@ const device = z
     absoluteExpiresAt: integer,
     revokedAt: integer.nullable(),
     expiredAt: integer.nullable(),
+    // Tolerated for compatibility: a withdrawn fix wrote this for a short
+    // time. No code reads or writes it anymore.
+    confirmedAt: integer.nullable().optional(),
     tokenHash: z.string().regex(/^[a-f0-9]{64}$/),
     credentialEpoch: integer,
     originKind: z.enum(['tailnet', 'loopback']),
@@ -74,6 +77,12 @@ function deadline(r: DeviceRecordV1) {
 export class AdmissionClosedError extends Error {
   constructor() {
     super('Admission closed');
+  }
+}
+
+export class DeviceLimitError extends Error {
+  constructor() {
+    super('Device limit reached');
   }
 }
 
@@ -198,6 +207,8 @@ export class DeviceStore {
       this.assertReadable();
       if (input.epochAtCompare !== this.epoch || !this.canAdmit())
         throw new AdmissionClosedError();
+      // Inside the queue: a concurrent createDevice still persisting is counted.
+      if (this.liveRecordCount() >= 1) throw new DeviceLimitError();
       const { token, deviceId, tokenHash } = mintDeviceToken();
       if (this.state.devices.some((d) => d.deviceId === deviceId))
         throw Error('Duplicate device');

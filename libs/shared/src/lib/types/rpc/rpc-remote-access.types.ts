@@ -271,7 +271,8 @@ export type RemoteAccessCreatePairingCodeResult =
         | 'store-unreadable'
         | 'paused'
         | 'not-running'
-        | 'revocation-pending';
+        | 'revocation-pending'
+        | 'already-paired';
     };
 export type RemoteAccessSetManualOriginResult =
   { ok: true } | { ok: false; reason: 'invalid-origin' | 'not-exclusive' };

@@ -354,10 +354,10 @@ it('H2 sweeps routes, credentials, methods and raw upgrade refusal order', async
   ).toBe(403);
   expect((await send('/api/session?token=' + token)).status).not.toBe(200);
 });
-it('H3 filters admin pushes alone and inside batches on both sockets', async () => {
+it('H3 filters admin pushes alone and inside batches', async () => {
   await service.enable();
   const token = await pair();
-  const sockets = [await login(token), await login(token)];
+  const sockets = [await login(token)];
   const admin = { type: 'remoteAccess:statusChanged' };
   const event = { type: 'event', payload: 'one' };
   const batch = { type: 'batch', payload: { events: [admin, event] } };
@@ -391,6 +391,13 @@ it('H4, H7, H12 manual confirmation, rewritten Host, diagnostic GET/HEAD, durabl
   await service.setManualOrigin({ origin, exclusiveUse: true });
   const token = await pair(domain);
   const socket = await login(token, domain + ':443');
+  const start = Date.now();
+  const closing = closed(socket, 4401, 'revoked');
+  await service.signOutAllDevices();
+  await closing;
+  expect(Date.now() - start).toBeLessThan(1000);
+  await refused(token, domain);
+  // A code is issued only once no device is paired, so after the sign-out.
   const code = await issue();
   const before = service.getStatus();
   const settings = service['settings'].current;
@@ -403,12 +410,6 @@ it('H4, H7, H12 manual confirmation, rewritten Host, diagnostic GET/HEAD, durabl
   expect((await send('/ws', 'GET', { ...upgrade, origin })).status).toBe(403);
   expect(service.getStatus()).toEqual(before);
   expect(service['settings'].current).toEqual(settings);
-  const start = Date.now();
-  const closing = closed(socket, 4401, 'revoked');
-  await service.signOutAllDevices();
-  await closing;
-  expect(Date.now() - start).toBeLessThan(1000);
-  await refused(token, domain);
   expect((await post(code, domain + ':443')).status).toBe(200);
   expect(JSON.stringify(service.getStatus())).not.toContain('offCommand');
   const result = await service.recheckManualMapping();
@@ -445,13 +446,15 @@ it('H5 protocol, unauthorized, timeout, overflow, capacity, slow client and expi
   const bad = await login(token);
   bad.send('{}');
   await closed(bad, 4400);
-  const sockets = [];
-  for (let i = 0; i < WS_LIMITS.maxPerDevice; i++)
-    sockets.push(await login(token));
-  const full = await open();
-  auth(full, token);
-  await closed(full, 4429);
-  const slow = closed(sockets[0], 4408);
+  // One live connection per device: a second login takes over the first. The
+  // total maxAuthenticated cap needs more devices than pairing admits, so it
+  // is covered by the hub unit spec instead.
+  const first = await login(token);
+  const evicted = closed(first, 4411, 'opened-elsewhere');
+  const second = await login(token);
+  await evicted;
+  expect(service.hub.count).toBe(1);
+  const slow = closed(second, 4408);
   const buffered = jest
     .spyOn(WebSocket.prototype, 'bufferedAmount', 'get')
     .mockReturnValue(WS_LIMITS.backlogCloseBytes + 1);
@@ -593,6 +596,8 @@ it('TASK_2026_2468_8d81 repeated scope mismatches neither destroy the code nor p
     expect((await post(code, loop())).status).toBe(400);
   // A whole attempt budget of mismatches later, the right address still pairs.
   expect((await post(code, managed)).status).toBe(200);
+  // One device at a time: sign it out before the next code.
+  await service.signOutAllDevices();
   const second = await issue('tailnet');
   for (let i = 0; i <= PAIRING.globalFailureLimit; i++)
     expect((await post(second, loop())).status).toBe(400);
@@ -725,7 +730,13 @@ it('H9 binds loopback credentials to the killed instance while preserving tailne
     const host = loop();
     const token = await pair();
     await service.setManualOrigin({ origin, exclusiveUse: true });
+    // A store saved before the one-device limit can hold a loopback and a
+    // tailnet credential together; admit the second here to cover that state.
+    const legacy = jest
+      .spyOn(DeviceStore.prototype, 'liveRecordCount')
+      .mockReturnValue(0);
     const remote = await pair(domain);
+    legacy.mockRestore();
     await service['host']?.stopAccepting();
     service.closeNow();
     setup();
@@ -781,6 +792,8 @@ it('serializes concurrent pairing, preserves the global pause and reports failed
   expect(
     (await Promise.all([post(code), post(code)])).map((r) => r.status).sort(),
   ).toEqual([200, 400]);
+  // One device at a time: sign it out before issuing more codes.
+  await service.signOutAllDevices();
   for (let i = 0; i < 2; i++) {
     await issue();
     await Promise.all(Array.from({ length: 5 }, () => post('wrong')));
