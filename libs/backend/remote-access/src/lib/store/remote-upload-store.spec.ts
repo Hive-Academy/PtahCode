@@ -420,6 +420,54 @@ describe('revoke generation', () => {
   });
 });
 
+describe('revoke directory delete retry', () => {
+  const dirRemovals = () =>
+    files.removeTree.mock.calls.filter(([p]) => p === join(ROOT, device))
+      .length;
+  async function flush() {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  }
+
+  it('retries a failed directory delete from the sweep until it succeeds', async () => {
+    upload('file');
+    files.removeTree.mockRejectedValueOnce(new Error('EBUSY'));
+    await store.revokeDevice(device);
+    expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
+      kind: 'directory',
+    });
+    store.sweep();
+    await flush();
+    expect(dirRemovals()).toBe(2);
+    // The retry succeeded: the next sweep leaves the directory alone.
+    store.sweep();
+    await flush();
+    expect(dirRemovals()).toBe(2);
+  });
+
+  it('never retries while a new upload uses the directory again', async () => {
+    files.removeTree.mockRejectedValueOnce(new Error('EBUSY'));
+    await store.revokeDevice(device);
+    upload('file');
+    store.sweep();
+    await flush();
+    expect(dirRemovals()).toBe(1);
+    // Once the unused upload is swept, the directory is free and the retry runs.
+    jest.setSystemTime(Date.now() + UPLOAD_LIMITS.unusedMs);
+    store.sweep();
+    await flush();
+    expect(dirRemovals()).toBe(2);
+  });
+
+  it('revokeAll retries a failed directory delete the same way', async () => {
+    upload('file');
+    files.removeTree.mockRejectedValueOnce(new Error('EBUSY'));
+    await store.revokeAll();
+    store.sweep();
+    await flush();
+    expect(dirRemovals()).toBe(2);
+  });
+});
+
 describe('claimMessage (P2-D23)', () => {
   function expectAllPending(ids: { files: string[]; images: string[] }) {
     const result = store.claimMessage(device, ids);
@@ -741,9 +789,40 @@ describe('message-bound retention (P2-D28)', () => {
     expectReleasedOnce(b);
   });
 
-  it('(10c) a lane reply that stored nothing releases at once', () => {
+  it('(10c) a lane reply that stored nothing returns the files to pending', () => {
+    const file = upload('file', 1000);
+    const claimId = claim([file.id]);
+    expect(store.admit(claimId, laneB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'lane' });
+    expect(store.claimSnapshot(claimId)).toBeUndefined();
+    // Pending, not released: still charged and not in the released pool.
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    // The same draft resends the same ptah-upload:<id> reference.
+    expect(
+      store.claimMessage(device, { files: [file.id], images: [] }).ok,
+    ).toBe(true);
+  });
+
+  it('(10c) a stored-nothing refusal after the images were inlined keeps the file claimable', () => {
+    const file = upload('file', 1000);
+    const image = upload('image', 200);
+    const claimId = claim([file.id], [image.id]);
+    expect(store.admit(claimId, laneB)).toBe(true);
+    store.releaseImages(claimId);
+    expect(removals(image.path)).toBe(1);
+    expect(() =>
+      store.observeDispatch(claimId, { kind: 'lane' }),
+    ).not.toThrow();
+    expect(store.claimSnapshot(claimId)).toBeUndefined();
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    expect(
+      store.claimMessage(device, { files: [file.id], images: [] }).ok,
+    ).toBe(true);
+  });
+
+  it('(10c) a non-lane reply to an agent:sendMessage claim still releases', () => {
     const b = admittedB(laneB);
-    store.observeDispatch(b.claimId, { kind: 'lane' });
+    store.observeDispatch(b.claimId, { kind: 'replied' });
     expectReleasedOnce(b);
   });
 
@@ -1841,7 +1920,13 @@ describe('upload root confinement (symlinks)', () => {
     await real.start();
     const file = await keep(join(real.deviceDir(ref), 'u-1'), 'report.pdf');
     await expect(real.resolveUploadPath(file)).resolves.toBe(
-      join(await realpath(dirname(real.root)), basename(real.root), ref, 'u-1', 'report.pdf'),
+      join(
+        await realpath(dirname(real.root)),
+        basename(real.root),
+        ref,
+        'u-1',
+        'report.pdf',
+      ),
     );
   });
 

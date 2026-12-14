@@ -1,6 +1,13 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import type {
   ClaimAdmission,
   ClaimResult,
@@ -92,6 +99,20 @@ class FakeClaims implements AttachmentClaims {
       this.get(id).state = 'released';
     this.claims.delete(claimId);
   }
+
+  /**
+   * The store guard's ancestor/leaf rule below the test root: any symlink
+   * component refuses the path; a clean path resolves to itself.
+   */
+  readonly resolveUploadPath = jest.fn(async (path: string): Promise<string> => {
+    let current = dir;
+    for (const segment of relative(dir, path).split(sep)) {
+      current = join(current, segment);
+      if ((await lstat(current)).isSymbolicLink())
+        throw new Error('UploadPathRefused');
+    }
+    return path;
+  });
 
   releaseImages(claimId: string): void {
     this.releasedImages.push(claimId);
@@ -622,5 +643,88 @@ describe('rewriteRemoteAttachments: store refusals and failures', () => {
     expect(result).toEqual({ ok: false });
     expect(claims.releasedClaims).toEqual(['claim-1']);
     expect(claims.releasedImages).toEqual([]);
+  });
+});
+
+describe('rewriteRemoteAttachments: upload root confinement before dispatch', () => {
+  let outside: string;
+  const SWAPPED = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
+  /**
+   * A device directory swapped for a symlink to a directory outside the
+   * root that holds a same-named file, before the initial dispatch.
+   */
+  async function swappedUpload(kind: Kind, bytes: Buffer, mediaType?: string) {
+    await mkdir(join(outside, 'dev'));
+    await writeFile(join(outside, 'dev', `${SWAPPED}.bin`), bytes);
+    await symlink(join(outside, 'dev'), join(dir, 'dev'), 'dir');
+    claims.uploads.set(SWAPPED, {
+      kind,
+      deviceRef: `ref-${DEVICE}`,
+      state: 'pending',
+      path: join(dir, 'dev', `${SWAPPED}.bin`),
+      size: bytes.length,
+      ...(mediaType === undefined ? {} : { mediaType }),
+    });
+  }
+  beforeEach(async () => {
+    outside = await mkdtemp(join(tmpdir(), 'ptah-attachment-outside-'));
+  });
+  afterEach(() => rm(outside, { recursive: true, force: true }));
+
+  it('refuses a file ref under a symlinked device directory and releases the claim', async () => {
+    await swappedUpload('file', Buffer.from('outside'));
+    const result = await rewrite('chat:start', {
+      tabId: TAB,
+      options: { files: [ref(FILE_A), ref(SWAPPED)] },
+    });
+    expect(result).toEqual({ ok: false });
+    expect(claims.resolveUploadPath).toHaveBeenCalledWith(
+      join(dir, 'dev', `${SWAPPED}.bin`),
+    );
+    expect(claims.releasedClaims).toEqual(['claim-1']);
+    expect(claims.releasedImages).toEqual([]);
+    expect(claims.states()[SWAPPED]).toBe('released');
+    expect(claims.states()[FILE_A]).toBe('released');
+  });
+
+  it('refuses an image ref under a symlinked device directory and releases the claim', async () => {
+    await swappedUpload('image', PNG, 'image/png');
+    const result = await rewrite('agent:sendMessage', {
+      agentId: 'a',
+      message: '',
+      turn: { files: [ref(FILE_A)], images: [{ uploadId: SWAPPED }] },
+    });
+    expect(result).toEqual({ ok: false });
+    expect(claims.resolveUploadPath).toHaveBeenCalledWith(
+      join(dir, 'dev', `${SWAPPED}.bin`),
+    );
+    expect(claims.releasedClaims).toEqual(['claim-1']);
+    expect(claims.releasedImages).toEqual([]);
+    expect(claims.states()[SWAPPED]).toBe('released');
+  });
+
+  it('checks every claimed path of a clean claim and still dispatches it', async () => {
+    const result = await rewrite('chat:continue', {
+      sessionId: SESSION,
+      tabId: TAB,
+      prompt: 'p',
+      clientMessageId: 'msg-1',
+      files: [ref(FILE_A)],
+      images: [{ uploadId: IMAGE_A }],
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      claimId: 'claim-1',
+      params: {
+        files: [path(FILE_A)],
+        images: [inline(PNG, 'image/png')],
+      },
+    });
+    expect(claims.resolveUploadPath.mock.calls.map(([p]) => p).sort()).toEqual(
+      [path(FILE_A), path(IMAGE_A)].sort(),
+    );
+    expect(claims.releasedClaims).toEqual([]);
+    expect(claims.releasedImages).toEqual(['claim-1']);
   });
 });

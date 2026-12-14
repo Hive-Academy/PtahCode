@@ -54,6 +54,8 @@ interface AcceptedMessage {
   readonly snapshot: LaneTurnSnapshot;
   /** The composer (controller id) the message was sent from; it gets the message back first. */
   readonly owner: number;
+  /** Images the backend kept without bytes or upload; they are not in the snapshot and must be attached again. */
+  readonly lostImages?: number;
 }
 
 /** The last submission that did not reach the backend; a retry of the same content reuses its key. */
@@ -366,6 +368,10 @@ export class LaneDeliveryController {
         for (let message = this.store.takeRecoveredMessage(agentId); message;
           message = this.store.takeRecoveredMessage(agentId)) {
           const snapshot = this.snapshotFromTurn(message.turn);
+          const lost = lostImageCount(message.turn);
+          // An image the host kept without bytes cannot be sent again: say so,
+          // even when it was all the message had, so the attempt leaves a trace.
+          if (lost) this.errorFor(agentId, lostImagesText(lost));
           if (!message.text && !hasAttachments(snapshot)) continue;
           this.restore(message.text, snapshot);
           return;
@@ -533,7 +539,9 @@ export class LaneDeliveryController {
     this.cancelling.add(messageId);
     try {
       const message = await this.takeQueued(agentId, messageId);
-      if (message) this.restoreFor(agentId, message.text, message.snapshot);
+      if (message && this.restoreFor(agentId, message.text, message.snapshot) && message.lostImages) {
+        this._error.set(lostImagesText(message.lostImages));
+      }
     } finally {
       this.cancelling.delete(messageId);
       this.endBusy(op);
@@ -563,6 +571,12 @@ export class LaneDeliveryController {
     try {
       message = await this.takeQueued(agentId, messageId);
       if (!message) return;
+      if (message.lostImages) {
+        // Sending now would silently drop the images the host could not keep:
+        // put the message back so the user attaches them again first.
+        if (this.restoreFor(agentId, message.text, message.snapshot)) this._error.set(lostImagesText(message.lostImages));
+        return;
+      }
       const turn = toTurnRequest(message.snapshot);
       const outcome = await this.store.sendMessage(
         agentId, message.text, 'now', allowPartialTurnLoss,
@@ -619,7 +633,11 @@ export class LaneDeliveryController {
       else {
         try {
           const recovered = await this.store.recoverQueuedMessage(agentId, messageId);
-          message = { agentId, text: recovered.text, snapshot: this.snapshotFromTurn(recovered.turn), owner: this.id };
+          const lostImages = lostImageCount(recovered.turn);
+          message = {
+            agentId, text: recovered.text, snapshot: this.snapshotFromTurn(recovered.turn), owner: this.id,
+            ...(lostImages ? { lostImages } : {}),
+          };
         } catch {
           // degradation-audit: reported - the cancel would drop the only copy of
           // the message, so Edit stops, shows the error, and the queued message
@@ -778,7 +796,8 @@ export class LaneDeliveryController {
         tokenEstimate: 0,
       };
     });
-    const images: ComposerImage[] = (turn.images ?? []).map(({ data, mediaType }, index) => ({
+    // Images the host kept without bytes are left out: see lostImageCount.
+    const images: ComposerImage[] = (turn.images ?? []).filter(isRestorableImage).map(({ data, mediaType }, index) => ({
       id: `img_${Date.now()}_${index}_${Math.random().toString(36).slice(2, 7)}`,
       data,
       mediaType,
@@ -851,6 +870,26 @@ function imageSignature(image: InlineImageAttachment): string {
   const uploadId = (image as { uploadId?: unknown }).uploadId;
   if (typeof uploadId === 'string') return `upload:${uploadId}`;
   return `${image.mediaType}:${image.data.length}:${image.data.slice(0, 64)}`;
+}
+
+/**
+ * False for an image the host returned without bytes: a remote recovery
+ * redacts the data, and the upload it came from is already gone, so it
+ * cannot be sent again (an empty inline image is refused).
+ */
+function isRestorableImage(image: InlineImageAttachment): boolean {
+  return image.data !== '';
+}
+
+/** How many of a kept turn's images cannot be restored and must be attached again. */
+function lostImageCount(turn: LaneTurnRequest | undefined): number {
+  return (turn?.images ?? []).filter((image) => !isRestorableImage(image)).length;
+}
+
+function lostImagesText(count: number): string {
+  return count === 1
+    ? 'An image could not be restored. Attach it again.'
+    : `${count} images could not be restored. Attach them again.`;
 }
 
 /** A turn snapshot that carries files or images. */

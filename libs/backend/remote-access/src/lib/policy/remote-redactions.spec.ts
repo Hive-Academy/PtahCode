@@ -404,8 +404,8 @@ describe('agent:getQueuedMessageBody', () => {
   const agentId = '22222222-3333-4444-8555-666666666666';
   const messageId = '33333333-4444-4555-8666-777777777777';
   const uuid = '550e8400-e29b-41d4-a716-446655440000';
-  const hostFile = '/home/host-user/.ptah/private-notes.txt';
-  const uploadFile = '/home/host-user/.config/ptah/remote-access/uploads/device-ab12/' + uuid + '.png';
+  const hostFile = '/home/dev/.ptah/private-notes.txt';
+  const uploadFile = '/home/dev/.config/ptah/remote-access/uploads/device-ab12/' + uuid + '.png';
   const body = {
     text: 'retry this',
     turn: {

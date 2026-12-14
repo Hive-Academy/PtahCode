@@ -477,6 +477,71 @@ describe('LaneDeliveryController', () => {
     expect(settings.pending(AGENT)).toEqual({ model: 'opus', reasoningEffort: 'high' });
   });
 
+  describe('images the host kept without bytes (redacted remote recovery)', () => {
+    const LOST = { data: '', mediaType: 'image/png' } as const;
+    const NOTE = 'An image could not be restored. Attach it again.';
+
+    it('restores the message without the lost image and shows one note', () => {
+      recovered.set(new Map([[AGENT, {
+        text: 'Recovered',
+        turn: { files: [FILE.path], images: [LOST, { data: IMAGE.data, mediaType: 'image/png' }] },
+      }]]));
+      TestBed.tick();
+      expect(draft()).toBe('Recovered');
+      expect(attachments.files().map((file) => file.path)).toEqual([FILE.path]);
+      expect(attachments.images().map((image) => image.data)).toEqual([IMAGE.data]);
+      expect(controller.error()).toBe(NOTE);
+    });
+
+    it('counts several lost images in one note', () => {
+      recovered.set(new Map([[AGENT, { text: 'Recovered', turn: { images: [LOST, LOST] } }]]));
+      TestBed.tick();
+      expect(attachments.images()).toEqual([]);
+      expect(controller.error()).toBe('2 images could not be restored. Attach them again.');
+    });
+
+    it('still shows the note for a message whose only content was a lost image', () => {
+      // Nothing to put back, but the user sent something: the attempt must not vanish without a trace.
+      recovered.set(new Map([[AGENT, { text: '', turn: { images: [LOST] } }]]));
+      TestBed.tick();
+      expect(draft()).toBe('');
+      expect(attachments.files()).toEqual([]);
+      expect(attachments.images()).toEqual([]);
+      expect(recovered().has(AGENT)).toBe(false);
+      expect(controller.error()).toBe(NOTE);
+    });
+
+    it('shows no note when every image still has its bytes', () => {
+      recovered.set(new Map([[AGENT, {
+        text: 'Recovered', turn: { images: [{ data: IMAGE.data, mediaType: 'image/png' }] },
+      }]]));
+      TestBed.tick();
+      expect(attachments.images().map((image) => image.data)).toEqual([IMAGE.data]);
+      expect(controller.error()).toBeNull();
+    });
+
+    it('Edit after a reload restores the queued message without the lost image and shows the note', async () => {
+      const queued = receipt();
+      store.recoverQueuedMessage.mockResolvedValue({ text: 'From the host', turn: { images: [LOST] } });
+      store.cancelMessage.mockResolvedValue({ ...queued, state: 'cancelled', reason: 'cancelled-by-user' });
+      await controller.withdraw(queued.id);
+      expect(draft()).toBe('From the host');
+      expect(attachments.images()).toEqual([]);
+      expect(controller.error()).toBe(NOTE);
+    });
+
+    it('Send now after a reload puts the message back instead of sending it without the image', async () => {
+      const queued = receipt();
+      store.recoverQueuedMessage.mockResolvedValue({ text: 'From the host', turn: { images: [LOST] } });
+      store.cancelMessage.mockResolvedValue({ ...queued, state: 'cancelled', reason: 'cancelled-by-user' });
+      await controller.sendQueuedNow(queued.id);
+      expect(store.sendMessage).not.toHaveBeenCalled();
+      expect(draft()).toBe('From the host');
+      expect(attachments.images()).toEqual([]);
+      expect(controller.error()).toBe(NOTE);
+    });
+  });
+
   describe('sendQueuedNow', () => {
     async function queueOne(): Promise<AgentDeliveryReceipt> {
       const queued = receipt();

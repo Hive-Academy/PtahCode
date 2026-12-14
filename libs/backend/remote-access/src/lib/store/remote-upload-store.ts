@@ -407,6 +407,8 @@ export class RemoteUploadStore {
   private readonly claims = new Map<string, ClaimRecord>();
   private readonly generations = new Map<string, number>();
   private readonly abandonedWrites = new Map<string, AbandonedWrite>();
+  /** Revoked device directories whose delete failed; the sweep retries them. */
+  private readonly pendingDirDeletes = new Set<string>();
   private liveness?: UploadLivenessProbe;
   private retainedOrder = 0;
   private releasedOrder = 0;
@@ -663,6 +665,25 @@ export class RemoteUploadStore {
   }
 
   /**
+   * A pre-admission refusal (no envelope stored) never consumed the claim's
+   * uploads: every upload still in the claim returns to `pending`, so the same
+   * draft can resend the same `ptah-upload:<id>` references. An image upload is
+   * already gone by now (inlined and deleted before dispatch); only a file
+   * upload can still be here.
+   */
+  private unclaimPending(claimId: string): void {
+    const claim = this.claims.get(claimId);
+    if (!claim) return;
+    this.claims.delete(claimId);
+    this.dropStalePendingTerminal(claim.binding?.clientMessageId);
+    for (const id of claim.uploadIds) {
+      const upload = this.uploads.get(id);
+      if (upload && upload.state === 'claimed') upload.state = 'pending';
+    }
+    claim.uploadIds.clear();
+  }
+
+  /**
    * A pending terminal outlives no claim of its id: once the last holder is
    * gone, a later message that reuses the id must not inherit it (A).
    */
@@ -760,13 +781,13 @@ export class RemoteUploadStore {
     const binding = claim.binding;
     if (!binding) return;
     if (binding.method === 'agent:sendMessage') {
-      // A reply without an envelope id stored nothing; a deduplicated one
-      // names an earlier envelope that holds its own claim (C3).
-      if (
-        outcome.kind !== 'lane' ||
-        outcome.envelopeId === undefined ||
-        outcome.deduplicated === true
-      ) {
+      // A reply without an envelope id stored nothing, so nothing was consumed.
+      if (outcome.kind === 'lane' && outcome.envelopeId === undefined) {
+        this.unclaimPending(claimId);
+        return;
+      }
+      // A deduplicated reply names an earlier envelope that holds its own claim (C3).
+      if (outcome.kind !== 'lane' || outcome.deduplicated === true) {
         this.releaseClaim(claimId);
         return;
       }
@@ -1046,6 +1067,16 @@ export class RemoteUploadStore {
       });
       this.releaseClaim(claim.claimId);
     }
+    // A failed revoke delete is retried only while nothing uses the directory
+    // again: a new reservation or a late writer may own a path inside it.
+    for (const ref of [...this.pendingDirDeletes]) {
+      const dir = this.deviceDir(ref);
+      const stillUsed =
+        [...this.uploads.values()].some((u) => u.deviceRef === ref) ||
+        [...this.abandonedWrites.values()].some((w) => dirname(w.path) === dir);
+      if (stillUsed) continue;
+      void this.remove(dir, true, ref);
+    }
   }
 
   /** Service start: forgets every upload, wipes the uploads root and starts the sweep. */
@@ -1069,14 +1100,14 @@ export class RemoteUploadStore {
   /** Bumps the generation first, so an in-flight write can never publish, then deletes the directory. */
   revokeDevice(deviceRef: string): Promise<void> {
     this.revokeState(deviceRef);
-    return this.remove(this.deviceDir(deviceRef), true);
+    return this.remove(this.deviceDir(deviceRef), true, deviceRef);
   }
 
   async revokeAll(): Promise<void> {
     const refs = [...this.generations.keys()];
     for (const ref of refs) this.revokeState(ref);
     await Promise.all(
-      refs.map((ref) => this.remove(this.deviceDir(ref), true)),
+      refs.map((ref) => this.remove(this.deviceDir(ref), true, ref)),
     );
   }
 
@@ -1343,11 +1374,20 @@ export class RemoteUploadStore {
     this.claims.clear();
   }
 
-  private async remove(path: string, tree: boolean): Promise<void> {
+  /** `retryDeviceRef`: a revoked device's directory, retried by the sweep until it goes. */
+  private async remove(
+    path: string,
+    tree: boolean,
+    retryDeviceRef?: string,
+  ): Promise<void> {
     try {
       await (tree ? this.files.removeTree(path) : this.files.removeFile(path));
+      if (retryDeviceRef !== undefined)
+        this.pendingDirDeletes.delete(retryDeviceRef);
     } catch {
-      // degradation-audit: reported - removal is retried by the startup wipe; the failure is logged without the path.
+      // degradation-audit: reported - a revoked device directory is retried by the sweep, any other removal by the startup wipe; the failure is logged without the path.
+      if (retryDeviceRef !== undefined)
+        this.pendingDirDeletes.add(retryDeviceRef);
       this.log.event('upload-remove-failed', {
         kind: tree ? 'directory' : 'file',
       });

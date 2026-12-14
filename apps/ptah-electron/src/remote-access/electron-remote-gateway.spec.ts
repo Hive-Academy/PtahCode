@@ -87,6 +87,7 @@ function fakeClaims(dir: string) {
     admit: jest.fn(() => true),
     releaseClaim: jest.fn(),
     releaseImages: jest.fn(),
+    resolveUploadPath: jest.fn(async (path: string) => path),
     observeDispatch: jest.fn(),
   } satisfies GatewayUploadClaims;
 }

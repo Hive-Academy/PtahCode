@@ -77,12 +77,14 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-/** Yields until `done()` holds; fails the test after 200 turns. */
+/** Yields until `done()` holds; fails after 2s of wall-clock time, not turns. */
 async function until(done: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 200; i++) {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
     if (await done()) return;
     await new Promise((r) => setImmediate(r));
   }
+  if (await done()) return;
   throw Error('condition never held');
 }
 const gone = (path: string) =>

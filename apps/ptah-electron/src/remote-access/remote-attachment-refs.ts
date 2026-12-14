@@ -13,7 +13,12 @@ import type {
 /** The store operations one remote message needs before its dispatch. */
 export type AttachmentClaims = Pick<
   RemoteUploadClaims,
-  'deviceRef' | 'claimMessage' | 'admit' | 'releaseClaim' | 'releaseImages'
+  | 'deviceRef'
+  | 'claimMessage'
+  | 'admit'
+  | 'releaseClaim'
+  | 'releaseImages'
+  | 'resolveUploadPath'
 >;
 
 /**
@@ -146,13 +151,16 @@ function claimedById(uploads: readonly ClaimedUpload[]) {
 }
 
 async function inlineImage(
+  claims: Pick<AttachmentClaims, 'resolveUploadPath'>,
   upload: ClaimedUpload | undefined,
 ): Promise<InlineImageAttachment> {
   // The store records a media type for every published image; an image
   // without one is refused rather than sent with a guessed type.
   if (upload?.mediaType === undefined)
     throw new Error('Claimed image has no media type');
-  const bytes = await readFile(upload.path);
+  // The bytes never leave this call, so they are read through the guard's
+  // symlink-free real path, as the store's own file effects are.
+  const bytes = await readFile(await claims.resolveUploadPath(upload.path));
   return { data: bytes.toString('base64'), mediaType: upload.mediaType };
 }
 
@@ -165,8 +173,9 @@ async function inlineImage(
  * claimed in one synchronous step (no `await` precedes it, so a concurrent
  * dispatch with an overlapping ref finds it already claimed), admitted, and
  * rewritten: images become inline bytes and are released, files become host
- * paths that stay claimed until the message's release trigger. A read failure
- * releases the whole claim. Every other method passes through unchanged.
+ * paths that stay claimed until the message's release trigger. Every claimed
+ * path first passes the upload-root symlink guard; a refusal or a read
+ * failure releases the whole claim. Every other method passes through unchanged.
  */
 export async function rewriteRemoteAttachments(
   method: string,
@@ -205,14 +214,21 @@ export async function rewriteRemoteAttachments(
   let paths: string[];
   let inline: InlineImageAttachment[];
   try {
-    paths = files.map((id) => {
-      const upload = claimedFiles.get(id);
-      if (upload === undefined) throw new Error('Claimed file is missing');
-      return upload.path;
-    });
-    inline = await Promise.all(
-      images.map((id) => inlineImage(claimedImages.get(id))),
-    );
+    [paths, inline] = await Promise.all([
+      Promise.all(
+        files.map(async (id) => {
+          const upload = claimedFiles.get(id);
+          if (upload === undefined) throw new Error('Claimed file is missing');
+          // The ancestor/leaf symlink check refuses a substitution already
+          // made before dispatch; the recorded path is still the one
+          // forwarded, since retention matches turn files by it under the
+          // configured root (`remote-upload-retention.ts`).
+          await claims.resolveUploadPath(upload.path);
+          return upload.path;
+        }),
+      ),
+      Promise.all(images.map((id) => inlineImage(claims, claimedImages.get(id)))),
+    ]);
   } catch {
     // Not swallowed: the caller refuses the call with REMOTE_FORBIDDEN, and
     // the whole claim is freed so nothing half-succeeds.

@@ -326,3 +326,72 @@ decision:
      persistently-failing removal (e.g. a permission error) leaves an orphaned file on disk until
      the next full root wipe (a restart, or `revokeDevice`/`revokeAll`). This is the same
      fire-and-forget behavior the store has always had; it is recorded here, not changed.
+
+     **Narrowed in round 4 below:** this gap is now fixed for the one case a PR review flagged as
+     most consequential (a device's whole directory, orphaned right after sign-out, not just one
+     file). The general fire-and-forget behavior for every other delete path (an individual file
+     inside `sweep()`'s age-based deletes, `releaseImages()`'s immediate image deletes, a writer's
+     own `abort()`) is unchanged and still recorded as a gap.
+
+## 9. Round 4 (PR #1818 review, after CI and the first code review pass on `6a6a56e590`)
+
+CI found a privacy-check hit and one flaky test; the PtahCode review found four more defects, all
+fixed on top of round 3 without reopening its design:
+
+- **CI, home-path check:** `remote-redactions.spec.ts`'s `agent:getQueuedMessageBody` fixture used
+  `/home/host-user/...`, a real-looking Linux username the repo's privacy guard
+  (`scripts/check-home-paths.mjs`) correctly refuses in a public repository. Replaced with `dev`.
+- **CI, flaky test:** `upload-endpoint.spec.ts`'s `until()` helper polled a fixed 200
+  `setImmediate` turns before failing. Under CI load with coverage instrumentation, two tests
+  waiting on a stream chunk reaching `RemoteUploadStore.extend()` occasionally exhausted the budget
+  before the chunk arrived, even though `extend()`/`abort()` are fully synchronous and neither
+  `upload-endpoint.ts` nor the store's hot path changed in rounds 2 or 3. Confirmed not a
+  regression; rewrote `until()` to a 2s wall-clock deadline instead of a turn count. Verified 3x
+  with `--coverage=true`: 31/31 every run.
+- **MAJOR, resend after a pre-admission refusal:** `observeDispatch`'s `agent:sendMessage` branch
+  called `releaseClaim` (24h hold) even when the lane refused the request before storing any
+  envelope (`outcome.kind==='lane' && outcome.envelopeId===undefined`) — nothing was ever
+  consumed, yet the claim's file uploads became unreclaimable by the same draft's resend (the
+  composer's file reference is literally the string `ptah-upload:<uploadId>`). New
+  `unclaimPending(claimId)` returns the claim's remaining (file) uploads to `pending` instead,
+  scoped to exactly that one refusal case; every other outcome (a defensive non-`'lane'` kind, or
+  `deduplicated === true`, C3) still calls `releaseClaim` unchanged. An image in the same claim is
+  already gone regardless by the time this runs (`releaseImages()` deletes it the instant its
+  bytes are read, before any outcome is known) — unaffected and unchanged.
+- **MAJOR, security, initial-dispatch path containment:** the retry path
+  (`remote-upload-retention.ts`) already re-validates a claimed path through
+  `resolveUploadPath` (round 3, defect E) before trusting it, but the *initial* dispatch path
+  (`remote-attachment-refs.ts`'s `rewriteRemoteAttachments`/`inlineImage`) read and forwarded a
+  claimed upload's `path` straight from the claim with no re-check, so a device-directory symlink
+  swap made between claim and first use was accepted. Every claimed path (file and image) now
+  passes `resolveUploadPath` inside the same `try` that already refuses the whole call on failure.
+  An image is read through the resolved real path (its bytes never leave the function, so there is
+  no path identity to preserve); a file still forwards the recorded `upload.path`, not the
+  resolved one, because `remote-upload-retention.ts`'s own `underRoot` check matches a turn's files
+  by that recorded path against the configured root — resolving symlinks in an ancestor (for
+  example macOS's `/var` → `/private/var`) would otherwise make a later retry or retention pass
+  fail to recognize its own file. Same preflight-only residual as defect E above: the check runs
+  before the read, not atomically with it (Node has no `openat`).
+- **MAJOR, redacted images in recovery:** `remote-redactions.ts` correctly blanks a recovered
+  image's `data` to `''` with no upload reference at all, because by the time a turn reaches this
+  redaction the backend has already deleted the image's upload file; unlike a file (which keeps a
+  resendable `ptah-upload:<uuid>` string), an image genuinely cannot be made resendable here. The
+  bug was downstream: `lane-delivery.controller.ts`'s `snapshotFromTurn` built a real
+  `ComposerImage` from the empty bytes anyway, which `composer-attachments.service.ts` then
+  serialized as an empty inline image the gateway rejects on send, with no explanation to the
+  user. Fixed in the frontend only: `snapshotFromTurn` now drops any image with empty `data` before
+  it reaches the composer, and the controller shows a short note ("An image could not be restored.
+  Attach it again.") through its existing error-banner mechanism — including when a recovered
+  message's only remaining content was such an image (so the attempt still leaves a visible trace
+  instead of silently vanishing), and when the user chooses Edit or Send now on a message with a
+  dropped image (Send now refuses to send silently without it; it restores the draft with the
+  note instead).
+- **MINOR, orphaned directory after sign-out:** `revokeDevice`/`revokeAll` dropped every upload
+  record for a device before even attempting its directory delete, so a failed `rm` had nothing
+  left in the store's own state for `sweep()` to retry against — the directory leaked until the
+  next full root wipe (a restart). New `pendingDirDeletes` set, populated by `remove()` on failure
+  only for this revoke-triggered whole-device-directory delete (not any other delete path, which
+  stays exactly the fire-and-forget behavior gap 2 above still records); drained by `sweep()`,
+  skipping a device whose directory is back in use (a fresh reservation, or a late writer's own
+  abandoned write, already recreated or still owns a path inside it) so the retry is never
+  destructive.
