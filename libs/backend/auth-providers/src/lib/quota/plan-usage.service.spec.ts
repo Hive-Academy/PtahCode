@@ -1472,6 +1472,34 @@ describe('PlanUsageService', () => {
         fetchSpy.mockRestore();
       }
     });
+
+    it('does not read or cache Ollama Cloud for a keyless owner whose slot gained a key', async () => {
+      const h = harness();
+      // Discovery named the stable missing-key owner while the slot was
+      // empty. The slot has a key by the time this read runs, so the reading
+      // would describe an account this owner does not name.
+      const target = {
+        providerId: 'ollama-cloud',
+        ownerRef: quotaOwnerRefFromKey(
+          unknownOwnerKey('ollama-cloud', 'provider-key:ollama-cloud'),
+        ),
+        credentialRef: { kind: 'provider-key', providerId: 'ollama-cloud' },
+      } as const;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch');
+      try {
+        const snapshot = await h.service.getOwnerSnapshot(target);
+        expect(snapshot.status).toBe('service-unavailable');
+        expect(fetchSpy).not.toHaveBeenCalled();
+        // Nothing of that account settles under the keyless owner, so a later
+        // read of it cannot answer from a cached account reading.
+        const again = await h.service.getOwnerSnapshot(target);
+        expect(again.windows).toEqual([]);
+        expect(again.localUsage).toBeUndefined();
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
   });
 
   describe('cache and single flight', () => {

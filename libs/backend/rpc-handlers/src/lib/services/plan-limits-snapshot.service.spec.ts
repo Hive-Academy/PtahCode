@@ -28,7 +28,11 @@ import type {
   QuotaOwnerRef,
   SessionRuntimeIdentity,
 } from '@ptah-extension/shared';
-import { MESSAGE_TYPES, SessionId } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  SessionId,
+  SLOW_LIMIT_LOOKUP_DEADLINE_MS,
+} from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
@@ -193,7 +197,9 @@ describe('PlanLimitsSnapshotService', () => {
       ]);
       s.getOwnerSnapshot.mockImplementationOnce(() => new Promise(() => undefined));
       const first = s.service.snapshot({});
-      await jest.advanceTimersByTimeAsync(3_000);
+      // Ollama Cloud holds the slow deadline, because its own endpoints allow
+      // 5 s each; the read is cut only after that.
+      await jest.advanceTimersByTimeAsync(SLOW_LIMIT_LOOKUP_DEADLINE_MS);
       await expect(first).resolves.toMatchObject({ owners: [{ status: 'service-unavailable' }] });
       await expect(s.service.snapshot({})).resolves.toMatchObject({ owners: [{ status: 'available' }] });
       expect(s.discoverTargets).toHaveBeenCalledTimes(2);
@@ -865,6 +871,44 @@ describe('PlanLimitsSnapshotService', () => {
       );
     });
 
+    it('keeps a configured Ollama Cloud answer that arrives after 3 s', async () => {
+      const s = build();
+      const cloud: QuotaOwnerRef = {
+        key: 'ollama-cloud#credential:dddddddddddddddd', identityKind: 'credential',
+        providerId: 'ollama-cloud', label: 'Ollama Cloud',
+      };
+      // The reader allows 5 s on each of its two endpoints. A read that ends
+      // at 4 s is a valid answer, not a timeout, so the aggregate must wait
+      // for it instead of publishing an unavailable card.
+      s.getOwnerSnapshot.mockImplementation(
+        (target, options) =>
+          new Promise((resolve, reject) => {
+            const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+            const timer = setTimeout(() => resolve(available(target.ownerRef)), 4_000);
+            signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              const error = new Error('aborted');
+              error.name = 'AbortError';
+              reject(error);
+            });
+          }),
+      );
+      s.discoverTargets.mockResolvedValue([
+        {
+          kind: 'read',
+          origin: 'configured-provider',
+          target: { providerId: 'ollama-cloud', ownerRef: cloud },
+        },
+      ]);
+
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(4_000);
+
+      await expect(pending).resolves.toMatchObject({
+        owners: [{ owner: cloud, status: 'available' }],
+      });
+    });
+
     const a: QuotaOwnerRef = {
       key: 'anthropic#account:aa', identityKind: 'account', providerId: 'anthropic', label: 'Session',
     };
@@ -1000,20 +1044,22 @@ describe('PlanLimitsSnapshotService', () => {
       });
     });
 
-    it('still cuts a non-Codex owner read at 3 seconds', async () => {
+    it('still cuts an ordinary-deadline owner read at 3 seconds', async () => {
       const s = build();
       slowRead(s);
+      // OpenCode reads local state, so it keeps the 3 s deadline. Ollama
+      // Cloud does not: its own endpoints allow 5 s each.
       s.discoverTargets.mockResolvedValue([
         {
           kind: 'read',
           origin: 'selected-provider',
-          target: { providerId: 'ollama-cloud', ownerRef: OLLAMA },
+          target: { providerId: 'opencode', ownerRef: OPENCODE },
         },
       ]);
-      const pending = s.service.snapshot({ providerId: 'ollama-cloud' });
+      const pending = s.service.snapshot({ providerId: 'opencode' });
       await jest.advanceTimersByTimeAsync(3_000);
       await expect(pending).resolves.toMatchObject({
-        owners: [{ owner: OLLAMA, status: 'service-unavailable' }],
+        owners: [{ owner: OPENCODE, status: 'service-unavailable' }],
       });
     });
   });

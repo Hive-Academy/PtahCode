@@ -511,13 +511,15 @@ export class PlanUsageService {
         return this.settle(target, statusOnly(resolution.status), sequence);
       }
       credential = resolution.secret;
-      // An Ollama Cloud agent's owner and key are read from its slot at
-      // different times (the slot may switch between its own key and the
-      // shared sign-in key); if it changed in between, this key bills another
-      // account. Only its fingerprint is compared; the key is not kept.
+      // An Ollama Cloud owner is the fingerprint of the key that gets billed,
+      // and the owner and the key are read from the slot at different times:
+      // the slot may switch between its own key and the shared sign-in key, or
+      // an empty slot may gain a key after discovery named a keyless owner.
+      // Either way this key answers for another owner, so the read stops and
+      // the next discovery pass names the owner the key belongs to. Only the
+      // fingerprint is compared; the key is not kept.
       if (
         providerId === 'ollama-cloud' &&
-        owner.identityKind === 'credential' &&
         credentialOwnerKey(providerId, credential.reveal()) !== owner.key
       ) {
         return this.settle(target, statusOnly('service-unavailable'), sequence);
