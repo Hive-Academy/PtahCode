@@ -211,3 +211,18 @@
   immediately in `endVoice()`, independent of and before waiting on `sendSettled()`, which the
   reviewers' own suggested design already sketches (stop capture first, decide draft
   restore-vs-clear from the settled outcome after). Recorded rather than risked in this round.
+
+## F9: F8's impact description omits that a clip parked before "End voice" can still reach transcription (PtahCode review, Minor, deferred)
+- Problem: F8's "Impact" paragraph above describes only the extra wait as extended hands-free
+  microphone capture. It does not say that a clip already parked by `onClip()`
+  (`command-voice-loop.ts:689`) before the user clicked "End voice" is still forwarded to the
+  `voice:transcribe` RPC (`command-voice-loop.ts:694,709`; `voice-rpc.handlers.ts:881`) once the
+  pending send settles and the parked clips are flushed (`command-voice-loop.ts:840`), before
+  `submitWindow`'s release (`submit-window.ts:40`) and the shutdown continuation run.
+- Impact: documentation accuracy only, on an already-deferred finding. The behavior itself is
+  F8's own deferred behavior (extended capture window), not a new or different defect; this
+  finding only asks for a fuller description of what happens inside that window.
+- Not fixed here: per this PR's rule (fix only a new verified Critical, or a Major where a typed
+  draft is lost or text is sent twice), this is a Minor wording gap in a deferred follow-up entry,
+  not a code defect. Recorded rather than editing F8's wording under review pressure; a future fix
+  for F8 should also confirm whether post-"End voice" clips should reach transcription at all.
