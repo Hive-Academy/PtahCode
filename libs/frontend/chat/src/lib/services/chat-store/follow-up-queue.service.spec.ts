@@ -9,6 +9,7 @@
  */
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
+import { AUTOMATIC_ADVISORY_ID_PREFIX, HANDOFF_ADVISORY_PREFIX, mintAutomaticAdvisoryId } from '../session-handoff-prompts';
 import {
   AuthStateService,
   ClaudeRpcService,
@@ -159,7 +160,7 @@ describe('FollowUpQueueService', () => {
   });
 
   describe('budget advisories', () => {
-    const content = 'The session budget is advisory. Finish your current task or milestone.';
+    const content = `${HANDOFF_ADVISORY_PREFIX} when this session reached 50M tokens.`;
     const quiet = { success: true, data: { state: 'quiet' } };
     const enqueue = (onSettled: jest.Mock) => service.enqueueBudgetAdvisory({
       content, tabId: 'tab-1', sessionId: S1, automatic: false,
@@ -375,17 +376,15 @@ describe('FollowUpQueueService', () => {
       expect(rpcCall.mock.calls.slice(-2)).toEqual([['chat:queued-list', ref], ['chat:queued-withdraw', ref]]);
     });
 
-    it.each(['push', 'reconcile', 'rebind', 'close'])('moves receipt and Cancel to the adopter on %s', async (source) => {
+    it.each(['push', 'reconcile'])('moves receipt and Cancel to the adopter on %s', async (source) => {
       const settled = jest.fn();
       const ref = enqueueAutomatic(settled);
       await jest.advanceTimersByTimeAsync(0);
       const moved = { ...ref, tabId: 'tab-2' };
-      tabs.set([tab(), makeTab({ id: 'tab-2' as TabState['id'] })]);
+      tabs.set([tab(), makeTab({ id: 'tab-2' as TabState['id'], sessionBudget: tab().sessionBudget })]);
       rpcCall.mockResolvedValue({ success: true, data: { items: [{ ...moved, content }] } });
       if (source === 'push') service.handleStateEvent({ ...moved, state: 'queued' });
-      if (source === 'reconcile') await service.reconcile('tab-2', S1);
-      if (source === 'rebind') patchTab('tab-1', { claudeSessionId: S2 as TabState['claudeSessionId'] });
-      if (source === 'close') closedListeners.forEach((listener) => listener({ tabId: 'tab-1', sessionId: S1, kind: 'close' }));
+      if (source === 'reconcile') await service.reconcile('tab-1', S1);
       await flush();
       await jest.advanceTimersByTimeAsync(2_000);
       expect(rpcCall).toHaveBeenLastCalledWith('chat:queued-list', moved);
@@ -396,10 +395,11 @@ describe('FollowUpQueueService', () => {
       expect(settled.mock.calls).toEqual([['withdrawn']]);
     });
 
-    it.each(['close', 'reset', 'rebind'] as const)('stops once on %s without an adopter even if withdrawal fails', async (kind) => {
+    it.each(['close', 'reset', 'rebind'] as const)('stops once on %s with another view even if withdrawal fails', async (kind) => {
       const settled = jest.fn();
       const ref = enqueueAutomatic(settled);
       await jest.advanceTimersByTimeAsync(0);
+      tabs.set([tab(), makeTab({ id: 'tab-2' as TabState['id'] })]);
       rpcCall.mockResolvedValue({ success: false });
       if (kind === 'rebind') patchTab('tab-1', { claudeSessionId: S2 as TabState['claudeSessionId'] });
       else closedListeners.forEach((listener) => listener({ tabId: 'tab-1', sessionId: S1, kind }));
@@ -409,16 +409,47 @@ describe('FollowUpQueueService', () => {
       expect(settled.mock.calls).toEqual([['stopped']]);
     });
 
-    it('excludes an untracked monitor prompt after reload from both the queue and Stop restore', async () => {
+    it('preserves user text matching the monitor prompt in reconcile and Stop', async () => {
       const items = [
-        { tabId: 'tab-1', clientMessageId: 'monitor', content: 'Ptah budget monitor requested a handoff when this session reached 50M tokens.' },
-        { tabId: 'tab-1', clientMessageId: 'user', content: 'keep me' },
+        { tabId: 'tab-1', clientMessageId: mintAutomaticAdvisoryId(), content },
+        { tabId: 'tab-1', clientMessageId: S2, content },
+        { tabId: 'tab-1', clientMessageId: mintAutomaticAdvisoryId(), content: 'keep me' },
       ];
       rpcCall.mockResolvedValueOnce({ success: true, data: { items } });
       await service.reconcile('tab-1', S1);
-      expect(store.entries().map((item) => item.content)).toEqual(['keep me']);
+      expect(store.entries().map((item) => item.clientMessageId)).toEqual([S2, items[2].clientMessageId]);
       service.restoreAfterStop('tab-1', items, []);
-      expect(restore.pendingFor('tab-1')).toBe('keep me');
+      expect(restore.pendingFor('tab-1')).toBe(content + '\nkeep me');
+    });
+
+    it.each([true, false])('restores Cancel after reload (explicit owner: %s)', async (explicit) => {
+      const ref = { tabId: 'tab-1', sessionId: S1, clientMessageId: mintAutomaticAdvisoryId() };
+      const onSettled = jest.fn();
+      const register = jest.fn(() => ({ onSettled }));
+      service.registerAdvisoryRestorer(register);
+      const snapshot = explicit ? { ...ref, content } : { clientMessageId: ref.clientMessageId, content };
+      rpcCall.mockResolvedValue({ success: true, data: { items: [snapshot] } });
+      await service.reconcile('tab-1', S1);
+      await service.reconcile('tab-1', S1);
+      expect(register.mock.calls).toEqual([[ref]]);
+      expect(enqueue(jest.fn())).toBeNull();
+      rpcCall.mockResolvedValueOnce({ success: true, data: { withdrawn: true } });
+      expect(await service.withdrawBudgetAdvisory(ref)).toBe(true);
+      expect(rpcCall).toHaveBeenLastCalledWith('chat:queued-withdraw', ref);
+      expect(onSettled).toHaveBeenCalledWith('withdrawn');
+      expect(submit).not.toHaveBeenCalled();
+    });
+
+    it('does not fail a queued advisory on ambiguous owner receipts', async () => {
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      expect(ref.clientMessageId).toMatch(UUID_V4);
+      expect(ref.clientMessageId.startsWith(AUTOMATIC_ADVISORY_ID_PREFIX)).toBe(true);
+      rpcCall.mockResolvedValue({ success: true, data: { items: [] } });
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(settled).not.toHaveBeenCalled();
+      service.handleStateEvent({ ...ref, state: 'delivered' });
+      expect(settled).toHaveBeenCalledWith('delivered');
     });
 
     it('settles a held automatic advisory as stopped before its first timer tick', async () => {
@@ -428,7 +459,7 @@ describe('FollowUpQueueService', () => {
       service.beginStop(S1);
       expect(settled.mock.calls).toEqual([['stopped']]);
       service.endStop(S1);
-      patchTab('tab-1', { status: 'idle' });
+      patchTab('tab-1', { status: 'loaded' });
       await jest.advanceTimersByTimeAsync(2_000);
 
       expect(submit).not.toHaveBeenCalled();
@@ -449,7 +480,7 @@ describe('FollowUpQueueService', () => {
       const withdrawn = service.endStop(S1);
       service.restoreAfterStop('tab-1', withdrawn, []);
       jest.runAllTicks();
-      patchTab('tab-1', { status: 'idle' });
+      patchTab('tab-1', { status: 'loaded' });
       reply.resolve(result);
 
       expect(await withdrawal).toBe(true);
@@ -511,12 +542,14 @@ describe('FollowUpQueueService', () => {
       expect(store.entries().map((entry) => entry.clientMessageId)).toEqual(['user']);
     });
 
-    it('withdraws an already queued automatic advisory when the stage drops below handoff', async () => {
+    it.each(['tighten', 'disabled', 'off'])('withdraws queued advice when the budget changes to %s', async (mode) => {
       const settled = jest.fn();
       const ref = enqueueAutomatic(settled);
       await jest.advanceTimersByTimeAsync(0);
       patchTab('tab-1', {
-        sessionBudget: { ...tab().sessionBudget, stage: 'tighten' } as TabState['sessionBudget'],
+        sessionBudget: mode === 'disabled' ? undefined : {
+          ...tab().sessionBudget, stage: mode === 'tighten' ? 'tighten' : 'handoff', autoHandoff: mode !== 'off',
+        } as TabState['sessionBudget'],
       });
       rpcCall.mockResolvedValueOnce({ success: true, data: { withdrawn: true } });
       await jest.advanceTimersByTimeAsync(2_000);
@@ -1227,7 +1260,7 @@ describe('FollowUpQueueService', () => {
       expect(store.get(item.clientMessageId)).toBeNull();
     });
     it('restores a withdrawn item to its originating tab', async () => {
-      tabs.set([makeTab(), makeTab({ id: 'tab-2', claudeSessionId: S1 })]);
+      tabs.set([makeTab(), makeTab({ id: 'tab-2' as TabState['id'] })]);
       service.restoreAfterStop('tab-2', [
         { clientMessageId: 'a', content: 'first tab', tabId: 'tab-1' },
       ], []);
@@ -1396,7 +1429,7 @@ describe('FollowUpQueueService', () => {
     it('offers Send now for any session: interrupt for Claude SDK, steer for Codex', () => {
       patchTab('tab-1', { claudeSessionId: undefined });
       expect(service.canSendNow('tab-1')).toBe(false);
-      patchTab('tab-1', { claudeSessionId: S1, providerId: undefined });
+      patchTab('tab-1', { claudeSessionId: S1 as TabState['claudeSessionId'], providerId: undefined });
       // The real active provider id for Claude is `anthropic` (live-run regression).
       activeProviderId.set('anthropic');
       expect(service.canSendNow('tab-1')).toBe(true);

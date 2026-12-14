@@ -70,11 +70,12 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
 
   it('keeps the failed claim until Retry confirms the original advisory is clear', async () => {
     seed();
+    autoHandoff.adoptQueued(SESSION, 'original-owner');
     autoHandoff.transition(SESSION, 'failed');
     const prepare = TestBed.inject(FollowUpQueueService).prepareBudgetAdvisoryRetry as jest.Mock;
     prepare.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     await service.retryHandoff();
-    expect(prepare).toHaveBeenCalledWith(SESSION, TAB, ref.clientMessageId);
+    expect(prepare).toHaveBeenCalledWith(SESSION, 'original-owner', ref.clientMessageId);
     expect(autoHandoff.entry(SESSION)?.state).toBe('failed');
     expect(enqueue).not.toHaveBeenCalled();
     await service.retryHandoff();

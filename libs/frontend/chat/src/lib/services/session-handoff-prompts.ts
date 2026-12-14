@@ -1,4 +1,5 @@
-import type { SessionBudgetStage, SessionBudgetState } from '@ptah-extension/shared';
+import { v4 as uuidv4 } from 'uuid';
+import type { QueuedFollowUpSnapshot, SessionBudgetStage, SessionBudgetState } from '@ptah-extension/shared';
 import {
   formatPercent,
   formatTokens,
@@ -31,6 +32,17 @@ export function reachesAutoHandoffStage(stage: SessionBudgetStage): boolean {
 }
 
 export const HANDOFF_ADVISORY_PREFIX = 'Ptah budget monitor requested a handoff';
+
+export const AUTOMATIC_ADVISORY_ID_PREFIX = '0b0d9e7a';
+
+export function mintAutomaticAdvisoryId(): string {
+  return AUTOMATIC_ADVISORY_ID_PREFIX + uuidv4().slice(8);
+}
+
+export function isAutomaticAdvisorySnapshot(item: QueuedFollowUpSnapshot): boolean {
+  return item.clientMessageId.startsWith(AUTOMATIC_ADVISORY_ID_PREFIX) &&
+    item.content.startsWith(HANDOFF_ADVISORY_PREFIX);
+}
 
 export function buildHandoffAdvisory(budget: SessionBudgetState | null): string {
   return `${HANDOFF_ADVISORY_PREFIX} ${handoffTiming(budget)}.

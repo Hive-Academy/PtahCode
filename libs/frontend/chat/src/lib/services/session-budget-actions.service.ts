@@ -208,7 +208,9 @@ export class SessionBudgetActionsService {
     const previous = this.autoHandoff.entry(sessionId);
     if (previous?.clientMessageId) {
       if (previous.state !== 'failed') return;
-      const ready = await this.followUps.prepareBudgetAdvisoryRetry(sessionId, tabId, previous.clientMessageId);
+      const ready = await this.followUps.prepareBudgetAdvisoryRetry(
+        sessionId, previous.queued?.tabId ?? tabId, previous.clientMessageId,
+      );
       if (!this.stillTargets(tabId, sessionId) || this.autoHandoff.entry(sessionId) !== previous) return;
       if (!ready) {
         this.actionBanner.showError('Could not confirm the previous handoff was cleared. Check the transcript before retrying.', tabId);

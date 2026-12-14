@@ -30,8 +30,8 @@ PtahCode stores these keys in `~/.ptah/settings.json`. You can also change them 
 | `sessionBudget.tightenPercent`            | `50`         | Percent of the limit that starts the tighten stage.      |
 | `sessionBudget.handoffPercent`            | `80`         | Percent of the limit that starts the handoff stage.      |
 | `sessionBudget.handoffAfterCompactions`   | `3`          | Number of compactions that starts the handoff stage.     |
-| `sessionBudget.tightenWindowTokens`       | not set      | Auto-compact window to apply at the tighten stage.       |
-| `sessionBudget.autoHandoffAtLimit`        | `true`       | Hands off to a new session automatically at the limit.   |
+| `sessionBudget.tightenWindowTokens`       | `200,000`    | Auto-compact window at Tighten. Set to `null` to keep Tighten advisory only. |
+| `sessionBudget.autoHandoffAtLimit`        | `true`       | Requests one handoff at the Handoff stage, sent at the next turn. |
 
 After an automatic handoff, the previous tab closes when the successor acknowledges the handoff and the source tab passes the safety checks.
 

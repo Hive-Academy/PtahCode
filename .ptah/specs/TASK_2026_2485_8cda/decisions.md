@@ -138,3 +138,15 @@ failing RPC and a lost Cancel, so it is fixed now). Minor: reload leaks the advi
 composer (F7) is fixed in the same round. The macOS `git-real-git` job was cancelled at 15 min
 (runner timeout; Ubuntu and Windows passed; no git code changed); it reruns on the next push.
 User authorized an admin merge once CI is green and the review shows no open Major finding.
+
+## D13 — PR review round 2 on be52463d15
+
+Fixed: automatic advisory ids carry a fixed v4-compatible marker, and classification needs both
+the id marker and the text prefix (a user message is never treated as automatic); a reload
+re-adopts a backend-held advisory with its Cancel control; owner changes follow backend evidence
+only (no surviving-tab guess); a disabled budget withdraws a queued advisory; Retry uses the
+original owner tab; docs reference updated; degradation-audit suppression; canvas spec mock.
+Orchestrator correction: the restore hook moved to a dependency-free `BudgetAdvisoryRestorerSlot`
+so the coordinator again resolves `FollowUpQueueService` lazily (an eager inject broke
+`chat.store.question-tab.spec.ts`). The two touched services were reformatted by
+`nx format:write`, the same command the pre-commit hook runs.

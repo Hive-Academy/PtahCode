@@ -4,7 +4,11 @@ import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
 import { QueuedFollowUpStore, TabManagerService, TabWorkspacePartitionService, SessionTurnActivityStore } from '@ptah-extension/chat-state';
 import type { TabState } from '@ptah-extension/chat-types';
 import { SessionId, type SessionBudgetState, type SessionTurnState } from '@ptah-extension/shared';
-import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
+import {
+  type AdvisoryRestorer,
+  BudgetAdvisoryRestorerSlot,
+  FollowUpQueueService,
+} from './chat-store/follow-up-queue.service';
 import { MessageDispatchService } from './chat-store/message-dispatch.service';
 import { ChatStore } from './chat.store';
 import { SessionAutoHandoffService } from './session-auto-handoff.service';
@@ -71,6 +75,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     }
     start(tabs, parked);
   };
+  let restore: AdvisoryRestorer;
   const queued = () => store.forTab(TAB)[0];
   const holdProbe = () => {
     let release!: () => void;
@@ -126,7 +131,9 @@ describe('SessionAutoHandoffCoordinatorService', () => {
         hasPendingPermissionForTab: () => permission(),
       } },
       { provide: SessionHandoffSkillService, useValue: { probe: () => probe() } },
-      { provide: FollowUpQueueService, useValue: { enqueueBudgetAdvisory: send, withdrawBudgetAdvisory: withdraw } },
+      { provide: FollowUpQueueService, useValue: {
+        enqueueBudgetAdvisory: send, withdrawBudgetAdvisory: withdraw,
+      } },
       { provide: LoggingService, useValue: { info, warn: jest.fn() } },
       { provide: ClaudeRpcService, useValue: { call: statusCall } },
       { provide: ChatStore, useValue: { isCompactingForTab: () => compacting() } },
@@ -135,8 +142,22 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     store = TestBed.inject(QueuedFollowUpStore);
     handoff = TestBed.inject(SessionAutoHandoffService);
     TestBed.inject(SessionAutoHandoffCoordinatorService);
+    const slot = TestBed.inject(BudgetAdvisoryRestorerSlot).restore;
+    if (!slot) throw new Error('coordinator did not register its restorer');
+    restore = slot;
   });
   afterEach(() => { TestBed.resetTestingModule(); jest.restoreAllMocks(); });
+
+  it('reclaims a backend advisory on reload and suppresses another send', async () => {
+    const ref = { sessionId: SESSION, tabId: TAB, clientMessageId: 'restored' };
+    const callbacks = restore(ref);
+    startAfterTurn([makeTab(TAB)]);
+    await run();
+    expect(handoff.entry(SESSION)).toMatchObject({ state: 'pending', queued: ref });
+    expect(send).not.toHaveBeenCalled();
+    callbacks?.onSettled('stopped');
+    expect(handoff.entry(SESSION)?.state).toBe('cancelled');
+  });
 
   it('does not probe, claim or send for an idle reopened session at its limit', async () => {
     const claim = jest.spyOn(handoff, 'claim');
@@ -573,7 +594,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
 
     send.mock.calls[0][0].onSettled('stopped');
     expect(handoff.entry(SESSION)?.state).toBe('cancelled');
-    patch(TAB, { status: 'idle', sessionBudget: { ...BUDGET, revision: 13 } });
+    patch(TAB, { status: 'loaded', sessionBudget: { ...BUDGET, revision: 13 } });
     await run();
 
     expect(handoff.entry(SESSION)?.state).toBe('cancelled');
