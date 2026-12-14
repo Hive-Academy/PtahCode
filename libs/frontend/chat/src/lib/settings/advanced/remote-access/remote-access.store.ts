@@ -185,8 +185,10 @@ export class RemoteAccessStore implements MessageHandler {
    * The reply holds the plaintext code once. It goes to the caller (the open U2 panel) only;
    * this store keeps no reference to it.
    */
-  createPairingCode(): Promise<RemoteAccessCreatePairingCodeResult | null> {
-    return this.invoke('remoteAccess:createPairingCode', {}, RPC_TIMEOUT_MS);
+  createPairingCode(
+    scope: 'loopback' | 'tailnet',
+  ): Promise<RemoteAccessCreatePairingCodeResult | null> {
+    return this.invoke('remoteAccess:createPairingCode', { scope }, RPC_TIMEOUT_MS);
   }
 
   async cancelPairingCode(): Promise<boolean> {

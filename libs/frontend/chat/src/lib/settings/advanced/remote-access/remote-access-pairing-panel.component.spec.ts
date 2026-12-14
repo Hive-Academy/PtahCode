@@ -22,7 +22,10 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
   let element: HTMLElement;
   let status: WritableSignal<RemoteAccessStatusView | null>;
   let ended: WritableSignal<PairingCodeEnded | null>;
-  let createPairingCode: jest.Mock<Promise<RemoteAccessCreatePairingCodeResult | null>, []>;
+  let createPairingCode: jest.Mock<
+    Promise<RemoteAccessCreatePairingCodeResult | null>,
+    ['loopback' | 'tailnet']
+  >;
   let cancelPairingCode: jest.Mock<Promise<boolean>, []>;
   let resumePairing: jest.Mock<Promise<boolean>, []>;
   let refresh: jest.Mock<Promise<void>, []>;
@@ -42,9 +45,12 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
   async function mount(
     reply: RemoteAccessCreatePairingCodeResult | null = okReply(),
     mode: 'create' | 'resume' = 'create',
+    statusOverrides: Partial<RemoteAccessStatusView> = {},
   ): Promise<void> {
     jest.spyOn(Date, 'now').mockReturnValue(NOW);
-    status = signal<RemoteAccessStatusView | null>(makeStatus({ revision: 1 }));
+    status = signal<RemoteAccessStatusView | null>(
+      makeStatus({ revision: 1, ...statusOverrides }),
+    );
     ended = signal<PairingCodeEnded | null>(null);
     createPairingCode = jest.fn(async () => reply);
     cancelPairingCode = jest.fn(async () => true);
@@ -228,6 +234,54 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
     expect(element.textContent).toContain(
       'A browser paired here must pair again after Ptah quits or remote access stops.',
     );
+  });
+
+  it('asks for the tailnet scope by default when a tailnet address exists (TASK_2026_2466_f5f4)', async () => {
+    await mount();
+    expect(createPairingCode).toHaveBeenCalledWith('tailnet');
+  });
+
+  it('asks for the loopback scope by default when no tailnet address exists (TASK_2026_2466_f5f4)', async () => {
+    await mount(okReply({ kind: 'loopback' }), 'create', {
+      urls: { tailnet: null, loopback: 'http://127.0.0.1:51901' },
+    });
+    expect(createPairingCode).toHaveBeenCalledWith('loopback');
+  });
+
+  it('hides the address switch when only one address is available (TASK_2026_2466_f5f4)', async () => {
+    await mount(okReply({ kind: 'loopback' }), 'create', {
+      urls: { tailnet: null, loopback: 'http://127.0.0.1:51901' },
+    });
+    expect(element.querySelector('[data-testid="remote-access-pair-scope-loopback"]')).toBeNull();
+    expect(element.querySelector('[data-testid="remote-access-pair-scope-tailnet"]')).toBeNull();
+  });
+
+  it('switches to a new code for the other scope and shows only that code\'s own URL and instructions (TASK_2026_2466_f5f4)', async () => {
+    await mount();
+    expect(element.textContent).toContain('On the other device, open this address and enter the code.');
+    expect(element.textContent).not.toContain('This computer only');
+    expect(
+      element.querySelector('[data-testid="remote-access-pair-scope-tailnet"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    const LOOPBACK_URL = 'http://127.0.0.1:51901';
+    createPairingCode.mockResolvedValueOnce({
+      ok: true,
+      code: DUMMY_CODE,
+      expiresAt: EXPIRES,
+      kind: 'loopback',
+      url: LOOPBACK_URL,
+    });
+    click('remote-access-pair-scope-loopback');
+    await settle();
+
+    expect(createPairingCode).toHaveBeenLastCalledWith('loopback');
+    expect(element.textContent).toContain('This computer only');
+    expect(element.textContent).not.toContain('On the other device, open this address and enter the code.');
+    expect(element.querySelector('[data-testid="remote-access-pair-url"]')?.textContent).toBe(LOOPBACK_URL);
+    expect(
+      element.querySelector('[data-testid="remote-access-pair-scope-loopback"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
   });
 
   it('clears the code at once when the code is consumed and shows the paired device (P5)', async () => {

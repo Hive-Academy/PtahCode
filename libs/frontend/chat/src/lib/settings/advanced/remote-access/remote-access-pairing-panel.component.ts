@@ -136,6 +136,32 @@ const FOCUS: Readonly<Record<PairingPhase, FocusKey | null>> = {
         }
         @case ('active') {
           @if (active(); as code) {
+            @if (bothScopesAvailable()) {
+              <div class="flex gap-[var(--ptah-gap-controls)]" role="group" aria-label="Pairing address">
+                <button
+                  type="button"
+                  ptahButton
+                  [variant]="code.kind === 'loopback' ? 'primary' : 'secondary'"
+                  [attr.aria-pressed]="code.kind === 'loopback'"
+                  [busy]="busy()"
+                  (click)="switchScope('loopback')"
+                  data-testid="remote-access-pair-scope-loopback"
+                >
+                  This computer
+                </button>
+                <button
+                  type="button"
+                  ptahButton
+                  [variant]="code.kind === 'tailnet' ? 'primary' : 'secondary'"
+                  [attr.aria-pressed]="code.kind === 'tailnet'"
+                  [busy]="busy()"
+                  (click)="switchScope('tailnet')"
+                  data-testid="remote-access-pair-scope-tailnet"
+                >
+                  Other devices on your tailnet
+                </button>
+              </div>
+            }
             @if (code.kind === 'loopback') {
               <p class="font-medium">This computer only</p>
             } @else {
@@ -284,6 +310,15 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
   /** The plaintext code. Only this signal holds it (DS-10). */
   private readonly code = signal<string | null>(null);
   protected readonly active = signal<ActiveCode | null>(null);
+  /** The scope the next `createPairingCode` call asks for (TASK_2026_2466_f5f4). */
+  protected readonly scope = signal<'loopback' | 'tailnet'>(
+    this.store.status()?.urls.tailnet ? 'tailnet' : 'loopback',
+  );
+  /** Only then is there another address to switch to. */
+  protected readonly bothScopesAvailable = computed(() => {
+    const urls = this.store.status()?.urls;
+    return !!urls?.tailnet && !!urls?.loopback;
+  });
   protected readonly busy = signal(false);
   protected readonly copied = signal(false);
   private readonly noCodeReason = signal<NoCodeReason>('generic');
@@ -392,6 +427,13 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
     void this.make();
   }
 
+  /** The address switch: makes a new code for the other scope. */
+  protected switchScope(target: 'loopback' | 'tailnet'): void {
+    if (this.busy() || this.scope() === target) return;
+    this.scope.set(target);
+    void this.make();
+  }
+
   /** "Cancel" / "Cancel code": cancel the code on the host, then close. */
   protected async cancel(): Promise<void> {
     this.code.set(null);
@@ -444,7 +486,7 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
     this.active.set(null);
     this.busy.set(true);
     this.setPhase('making');
-    const reply = await this.store.createPairingCode();
+    const reply = await this.store.createPairingCode(this.scope());
     if (seq !== this.requestSeq) return;
     if (this.destroyed) {
       this.busy.set(false);

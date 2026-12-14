@@ -1,0 +1,9 @@
+{
+  "hasNg": true,
+  "fallbackProbe": {
+    "ok": false,
+    "reason": "no ptah-command-rail-display element mounted"
+  },
+  "popupOpened": false,
+  "popupUrl": null
+}

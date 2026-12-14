@@ -1,0 +1,10 @@
+{
+  "currentUrl": "http://127.0.0.1:47811/pair",
+  "bannerText": "<no banner>",
+  "statusText": "<no status>",
+  "codeErrorText": "<no code error>",
+  "codeFieldValue": "N40B-MY7T",
+  "apiStatus": 400,
+  "apiBody": "<unreadable body>",
+  "responseWaitError": null
+}

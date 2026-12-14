@@ -516,6 +516,39 @@ it('rechecks before issuance and revokes when a managed mapping disappears', asy
   });
   expect(service.getStatus().notice?.reason).toBe('origin-changed');
 });
+it('TASK_2026_2466_f5f4 refuses an explicit loopback scope while new connections are paused', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  expect(service.getStatus().urls.tailnet).toBe('https://' + managed);
+  config = null;
+  now += 180_001;
+  await service.checkExposure();
+  expect(service.getStatus().newConnectionsPaused).toBe(true);
+  expect(await service.createPairingCode({ scope: 'loopback' })).toEqual({
+    ok: false,
+    reason: 'check-unknown',
+  });
+});
+it('TASK_2026_2466_f5f4 refuses an explicit loopback scope while a manual origin is unconfirmed', async () => {
+  await service.enable();
+  await service.setManualOrigin({ origin, exclusiveUse: true });
+  cli = { path: '/fake', run };
+  const manual = web(443, local(), '/x');
+  config = {
+    ...manual,
+    Web: {
+      ...manual.Web,
+      'other.ts.net:9999': { Handlers: { '/': { Proxy: 'unrecognized' } } },
+    },
+    AllowFunnel: { 'other.ts.net:9999': true },
+  };
+  await service.checkExposure();
+  expect(service.getStatus().manual.exclusiveConfirmed).toBe(false);
+  expect(await service.createPairingCode({ scope: 'loopback' })).toEqual({
+    ok: false,
+    reason: 'manual-unconfirmed',
+  });
+});
 it('checks DNS history even when serve status is unavailable', async () => {
   cli = { path: '/fake', run };
   await service.enable();

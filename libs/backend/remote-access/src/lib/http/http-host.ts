@@ -125,12 +125,15 @@ export class HttpHost {
         host,
         origin: req.headers.origin,
         isUpgrade,
+        headers: req.headers,
       },
       this.options.allowed,
       this.files,
     );
-    if (host && !(result.outcome === 'refuse' && result.rule === 'host'))
-      this.observation.observe(req.headers, this.options.allowed);
+    // HostObservation.observe() already gates tightly on its own (loopback Host plus an
+    // https-forwarded authority); skipping it here only for a 'host' refusal would also skip
+    // the P2-Q1 proxied-loopback refusal it exists to diagnose.
+    if (host) this.observation.observe(req.headers, this.options.allowed);
     return result;
   }
   private upgrade(req: IncomingMessage, socket: Socket, head: Buffer) {
