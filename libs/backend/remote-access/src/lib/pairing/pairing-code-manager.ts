@@ -64,6 +64,7 @@ export class PairingCodeManager {
       generation: ++this.version,
       scope: structuredClone(scope),
     };
+    console.error('[pairing-debug] create generation=' + this.version);
     return { code: formatPairingCode(code), expiresAt };
   }
   cancel(_reason: PairingCancelReason): void {
@@ -74,9 +75,18 @@ export class PairingCodeManager {
     input: string,
     ctx: { authorityClass: OriginKind; authority: CanonicalAuthority },
   ): Attempt {
+    const normalized = normalizePairingCode(input);
     const matches = timingSafeEqual(
-      digest(this.salt, normalizePairingCode(input) ?? ''),
+      digest(this.salt, normalized ?? ''),
       this.hash,
+    );
+    console.error(
+      '[pairing-debug] attempt generation=' +
+        this.version +
+        ' normalizedLength=' +
+        (normalized?.length ?? -1) +
+        ' matches=' +
+        matches,
     );
     if (this.paused) return { ok: false, paused: true };
     const active = this.active;
