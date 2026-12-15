@@ -1359,7 +1359,7 @@ describe('CommandCenterPageController', () => {
       // setVoiceActive, before a zoneless host's deferred effect tick runs.
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['options'].onCaptureOpened?.();
+      page.voice['options'].onCaptureOpened?.(true);
       // The reply finishes in the gap before that first tick.
       lastTerminalPulseByTab.set(
         new Map([['root-tab', pulse(1, 'Finished during the gap.')]]),
@@ -1382,9 +1382,34 @@ describe('CommandCenterPageController', () => {
       );
       page.store.setVoiceActive(true);
       page.voice['active'] = true;
-      page.voice['options'].onCaptureOpened?.();
+      page.voice['options'].onCaptureOpened?.(true);
       TestBed.tick();
       expect(boundary).not.toHaveBeenCalled();
+    });
+
+    it('does not re-baseline over an armed turn when capture reopens for the next utterance', async () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.voice['enqueueSpoken'] = jest.fn();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      // First activation: nothing has finished yet.
+      page.voice['options'].onCaptureOpened?.(true);
+      expect(await page.sendCommand('Start the task')).toBe(true);
+      // The reply's terminal pulse lands before the matching effect's next
+      // tick, while a tap/ptt reopen fires onCaptureOpened again for the
+      // user's next utterance. That reopen must not treat the armed turn's
+      // own pulse as already seen.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Reply to the armed turn.')]]),
+      );
+      page.voice['options'].onCaptureOpened?.(false);
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(
+        'Reply to the armed turn.',
+        expect.any(Number),
+      );
     });
   });
 
@@ -1627,7 +1652,7 @@ describe('CommandCenterPageController', () => {
   it('marks the root voice session only after capture starts and clears it on exit', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     jest.spyOn(page.voice, 'start').mockImplementation(async () => {
-      page.voice['options'].onCaptureOpened?.();
+      page.voice['options'].onCaptureOpened?.(true);
       return true;
     });
     jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);

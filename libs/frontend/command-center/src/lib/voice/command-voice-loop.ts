@@ -48,8 +48,13 @@ export interface VoiceLoopOptions {
   readonly audioFactory?: AudioElementFactory;
   /** Identifies an armed turn so the service can correlate its terminal event. */
   readonly onVoiceSend?: (turnToken: number, minPulseSeq?: number) => void;
-  /** Publish the first presence synchronously, including push-to-talk starts. */
-  readonly onCaptureOpened?: () => void;
+  /**
+   * Publish the first presence synchronously, including push-to-talk starts.
+   * `justActivated` is true only on the inactive-to-active transition, so a
+   * later reopen in the same voice session (e.g. the next tap/ptt utterance)
+   * does not re-baseline over a pulse an already-armed turn is waiting for.
+   */
+  readonly onCaptureOpened?: (justActivated: boolean) => void;
   readonly onTurnsAbandoned?: () => void;
   /** Optional echo rejection override; browser AEC plus playback-mode VAD handles the default. */
   readonly isIndependentSpeech?: (samples: Float32Array) => boolean;
@@ -529,7 +534,8 @@ export class CommandVoiceLoop {
     this.store.setCaptureOpen(true);
     this.store.setVoiceError(null);
     this.store.setSendError(null);
-    if (!this.active) {
+    const justActivated = !this.active;
+    if (justActivated) {
       this.active = true;
       this.store.setVoiceActive(true);
       this.firstReplyAfterStart = true;
@@ -547,7 +553,7 @@ export class CommandVoiceLoop {
           : 'hands-free-listening',
     );
     this.updateCaptureHold();
-    this.options.onCaptureOpened?.();
+    this.options.onCaptureOpened?.(justActivated);
     return true;
   }
 

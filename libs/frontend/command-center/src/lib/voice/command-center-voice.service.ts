@@ -112,14 +112,17 @@ export class CommandCenterVoiceService {
         });
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       },
-      onCaptureOpened: () => {
+      onCaptureOpened: (justActivated) => {
         const tabId = this.store.markedTabId();
         if (tabId) this.voiceSessions.activate(tabId);
         // Baselined synchronously, in the same call stack as activation, not
         // in a deferred effect: a zoneless host schedules the effect on a
         // later tick, and a reply that finishes in that gap must still
         // speak, not be hidden behind a baseline taken after it arrived.
-        this.baselinePulseSeq();
+        // Only on the inactive-to-active transition: a later reopen (e.g.
+        // the next tap/ptt utterance) must not re-baseline over a pulse an
+        // already-armed turn is waiting for.
+        if (justActivated) this.baselinePulseSeq();
         this.publishPresence();
       },
       onTurnsAbandoned: () => this.clearArmedTurns(),

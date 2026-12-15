@@ -327,6 +327,25 @@ describe('CommandVoiceLoop', () => {
       expect(PcmCapture.prototype.stop).toHaveBeenCalled();
     });
 
+    it('reports justActivated only on the first capture open of a voice session', async () => {
+      const onCaptureOpened = jest.fn();
+      const h = createHarness('tap', { onCaptureOpened });
+      await h.loop.start();
+      expect(onCaptureOpened).toHaveBeenNthCalledWith(1, true);
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      const finished = h.loop.finishDraft();
+      await flush();
+      await h.transcribe('a', 'Run the tests');
+      expect(await finished).toBe('sent');
+      expect(h.store.micState()).toBe('idle');
+      // The device released after the send; the next utterance reopens it
+      // while the voice session itself is still active.
+      await h.loop.start();
+      expect(onCaptureOpened).toHaveBeenNthCalledWith(2, false);
+      expect(onCaptureOpened).toHaveBeenCalledTimes(2);
+    });
+
     it('shares one completion between Done and Enter', async () => {
       const h = createHarness();
       h.loop.editDraft('Typed request');
