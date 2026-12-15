@@ -1607,7 +1607,7 @@ broker therefore has a start gate with one passing state:
   disabled state with the refusal message, rather than hiding them, so the user can see that a
   feature exists and what unlocks it.
 
-**The setup step, in the user's words.** The renderer shows this text, and the same text is the
+**The setup step, as the user reads it.** The renderer shows this text, and the same text is the
 refusal message of every gated action:
 
 > Local training is off. Ptah will not store the Unsloth Studio management key on this machine,
