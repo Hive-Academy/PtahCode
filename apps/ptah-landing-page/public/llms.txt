@@ -12,7 +12,7 @@ Developers who want several AI coding agents working on one codebase at once, on
 
 - **Session rail:** one board per workspace with up to 20 session tiles; nine may run at the same time. An attention bell collects questions, permission requests, and failures across sessions.
 - **Multi-vendor orchestration:** the main chat runs on Claude's agent runtime or on Codex. Background work runs on installed coding CLIs such as Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Antigravity, Grok, and pi.
-- **Who runs the work:** a fast model classifies each job, and 90 days of local results plus hard rules decide which agent runs it. A review step never goes to a model from the same family as the one that wrote the change.
+- **Who runs the work:** a fast model classifies each job, and 90 days of local results plus hard rules decide which agent runs it. When the router knows which model wrote the change, a review step does not go to a model from the same family.
 - **Several vendors debate one call:** models from different vendors can review or debate one decision inside the chat you already have.
 - **Local memory and skills:** project memory stays on the machine, with keyword (BM25) and vector search. A skill file changes only when you apply the diff.
 - **Codebase indexing:** tree-sitter indexing for TypeScript, JavaScript, Python, Go, C#, Java, Kotlin, Rust, PHP, Ruby, and C++, with cited symbol search.
@@ -22,7 +22,7 @@ Developers who want several AI coding agents working on one codebase at once, on
 
 ## Supported model providers
 
-Claude, OpenAI Codex, GitHub Copilot, OpenRouter, and local models through Ollama, plus API providers such as Kimi, GLM, MiniMax, Qwen, and DeepSeek. Keys stay on your machine in the operating system's secure store.
+Claude, OpenAI Codex, GitHub Copilot, OpenRouter, and local models through Ollama, plus API providers such as Kimi, GLM, MiniMax, Qwen, and DeepSeek. Keys stay on your machine, encrypted with the operating system's secure store. On Linux without a keyring, that store is unavailable and keys are saved as plain text.
 
 ## Install
 
@@ -35,7 +35,7 @@ Claude, OpenAI Codex, GitHub Copilot, OpenRouter, and local models through Ollam
 ## FAQ
 
 - **Is PtahCode free?** Yes. PtahCode is free and open source under the MIT license. There is no trial, no account, and no credit card.
-- **Where do my keys and memory live?** On your machine. Keys are kept in the operating system's secure store, and project memory stays local. Code is sent only to the model providers you connect.
+- **Where do my keys and memory live?** On your machine. Keys are encrypted with the operating system's secure store where one is available (on Linux without a keyring they are saved as plain text), and project memory stays local. Code is sent only to the model providers you connect.
 - **Which models can I use?** Claude, Codex, GitHub Copilot, OpenRouter, local Ollama models, and other API providers such as Kimi and GLM.
 - **How is it different from an autocomplete tool?** PtahCode runs several agents in parallel, remembers your project between sessions, routes work across vendors, and can keep working while you are away from the desk.
 - **Which operating systems are supported?** Windows, macOS, and Linux.
