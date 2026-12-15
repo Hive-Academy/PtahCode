@@ -80,6 +80,8 @@ export class CommandCenterVoiceService {
     graceEligible: boolean;
   }[] = [];
   private deliveredPulseSeq = 0;
+  /** Tabs with a send RPC in flight, so a fast terminal pulse cannot steal the arm. */
+  private readonly pendingSendTabs = new Set<string>();
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
   private stoppedTabId: string | null = null;
   private previousMarkedTabId: string | null = null;
@@ -259,6 +261,13 @@ export class CommandCenterVoiceService {
           this.deliveredPulseSeq = candidate.seq;
           return;
         }
+        // sendCommand's own RPC can resolve at turn-start admission, before a
+        // fast reply's terminal pulse arrives, so a send already fences its
+        // own minPulseSeq ahead of this pulse. Stealing it here would arm a
+        // second, now-stale turn once that send finally calls armTypedTurn.
+        // Leave it unconsumed; sendCommand's own arm will claim it once the
+        // pending send settles (or voice deactivation marks it seen instead).
+        if (this.pendingSendTabs.has(tabId)) return;
         this.voice.armTypedTurn(this.deliveredPulseSeq);
         armed = this.armedTurns[0];
         if (!armed || armed.tabId !== tabId) return;
@@ -502,7 +511,13 @@ export class CommandCenterVoiceService {
     const workspace = this.tabs.activeWorkspacePath;
     const sessionId = this.store.sessionId();
     const minPulseSeq = this.currentPulseSeq();
-    const sent = await this.coordinator.send(content);
+    if (tabId) this.pendingSendTabs.add(tabId);
+    let sent: boolean;
+    try {
+      sent = await this.coordinator.send(content);
+    } finally {
+      if (tabId) this.pendingSendTabs.delete(tabId);
+    }
     if (
       sent &&
       generation === this.voiceGeneration &&

@@ -1280,6 +1280,44 @@ describe('CommandCenterPageController', () => {
       TestBed.tick();
       expect(boundary).not.toHaveBeenCalled();
     });
+
+    it('does not leave a stale arm when a fast reply beats the send RPC', async () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      let finishSend: ((value: boolean) => void) | undefined;
+      coordinator.send.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishSend = resolve;
+          }),
+      );
+      const pending = page.sendCommand('Start the task');
+      // The reply's terminal pulse races ahead of the still-pending send RPC.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Started.')]]),
+      );
+      TestBed.tick();
+      expect(boundary).not.toHaveBeenCalled();
+      finishSend?.(true);
+      expect(await pending).toBe(true);
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith('Started.', expect.any(Number));
+      // No phantom arm survives to misattribute an unrelated later reply.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(2, 'Task notification reply')]]),
+      );
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(2);
+      expect(boundary).toHaveBeenLastCalledWith(
+        'Task notification reply',
+        expect.any(Number),
+      );
+    });
   });
 
   it('shows only the marked tab permission and handles Approve and Deny once by request id', () => {
