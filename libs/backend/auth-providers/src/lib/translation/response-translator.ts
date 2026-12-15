@@ -267,7 +267,7 @@ export class OpenAIResponseTranslator {
    *
    * @returns Array of final SSE event strings
    */
-  finalize(): string[] {
+  finalize(options?: { readonly abnormal?: boolean }): string[] {
     if (this.finalized) {
       return [];
     }
@@ -277,7 +277,11 @@ export class OpenAIResponseTranslator {
       events.push(...this.emitMessageStart());
     }
     if (this.hardenToolCalls) {
-      events.push(...this.hardenedFlushToolCallBuffers(false));
+      // An abnormal end (upstream error or early close) cannot prove any open
+      // call finished, so it takes the same failed path as a length cut-off.
+      events.push(
+        ...this.hardenedFlushToolCallBuffers(options?.abnormal === true),
+      );
     } else {
       events.push(...this.flushToolCallBuffers());
     }
@@ -672,7 +676,7 @@ export class OpenAIResponseTranslator {
 
     const toolLabel = buffer.name ? `"${buffer.name}"` : '(unnamed tool)';
     const reason = truncated
-      ? 'its arguments were cut off at the output token limit and are not valid JSON'
+      ? 'its arguments were cut off before the call completed'
       : buffer.name
         ? 'its arguments were not valid JSON'
         : 'it had no tool name';

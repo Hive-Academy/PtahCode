@@ -579,6 +579,22 @@ describe('OpenAIResponseTranslator — hardened tool calls', () => {
     expect(stopReason(parsed)).toBe('tool_use');
   });
 
+  it('finalize({ abnormal: true }) reports an open call as failed even when it parses', () => {
+    const t = hardened();
+    const events: string[] = [];
+    events.push(
+      ...t.translateChunk(
+        toolCallChunk(0, { id: 'call_X', name: 'read', args: '{"path":"a"}' }),
+      ),
+    );
+    events.push(...t.finalize({ abnormal: true }));
+    const parsed = parseAll(events);
+
+    expect(toolUseInputs(parsed)).toEqual([]);
+    expect(textBlocks(parsed)[0]).toContain('"read"');
+    expect(stopReason(parsed)).toBe('end_turn');
+  });
+
   it.each([false, true])(
     'finalize() is a no-op on a second call (hardenToolCalls=%s)',
     (hardenToolCalls) => {

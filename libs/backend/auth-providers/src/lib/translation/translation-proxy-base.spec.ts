@@ -3200,10 +3200,12 @@ describe('TranslationProxyBase — hardened Chat Completions stream over HTTP', 
   async function runAgainst(
     hardenToolCallStreaming: boolean,
     breakUpstream: (res: http.ServerResponse) => void,
+    frames: string[] = [toolSse('{"path":')],
   ) {
     const upstream = await startUpstream((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.write(toolSse('{"path":'));
+      if (frames.length === 0) res.flushHeaders();
+      for (const frame of frames) res.write(frame);
       setTimeout(() => breakUpstream(res), 20);
     });
     const h = await startProxy({ ...DEFAULT_CONFIG, hardenToolCallStreaming });
@@ -3213,7 +3215,11 @@ describe('TranslationProxyBase — hardened Chat Completions stream over HTTP', 
         method: 'POST',
         body: JSON.stringify({ ...JSON.parse(MESSAGES_BODY), stream: true }),
       }).then(
-        (result) => ({ ok: true as const, body: result.body }),
+        (result) => ({
+          ok: true as const,
+          status: result.status,
+          body: result.body,
+        }),
         (error: unknown) => ({ ok: false as const, error }),
       );
     } finally {
@@ -3240,6 +3246,58 @@ describe('TranslationProxyBase — hardened Chat Completions stream over HTTP', 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(terminalEvents(result.body)).toEqual(['message_delta', 'message_stop']);
+  });
+
+  it.each([
+    ['a repairable fragment', '{"path":"src/a.ts"'],
+    ['already-valid JSON', '{"path":"src/a.ts"}'],
+  ])(
+    'never commits a tool_use when the upstream resets after %s',
+    async (_label, args) => {
+      const result = await runAgainst(true, (res) => res.socket?.destroy(), [
+        toolSse(args),
+      ]);
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.body).not.toContain('"tool_use"');
+      expect(result.body).toContain('was not executed');
+      expect(terminalEvents(result.body)).toEqual([
+        'message_delta',
+        'message_stop',
+      ]);
+    },
+  );
+
+  it('answers an upstream error when the upstream dies before any SSE frame', async () => {
+    const result = await runAgainst(true, (res) => res.socket?.destroy(), []);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status).toBe(502);
+    expect(result.body).not.toContain('message_start');
+    expect(JSON.parse(result.body)).toMatchObject({
+      type: 'error',
+      error: { type: 'api_error' },
+    });
+  });
+
+  it('still finalizes cleanly when output had started before the interruption', async () => {
+    const text = `data: ${JSON.stringify({
+      choices: [{ index: 0, delta: { content: 'partial answer' } }],
+    })}\n\n`;
+    const result = await runAgainst(true, (res) => res.socket?.destroy(), [
+      text,
+    ]);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status).toBe(200);
+    expect(result.body).toContain('partial answer');
+    expect(terminalEvents(result.body)).toEqual([
+      'message_delta',
+      'message_stop',
+    ]);
   });
 
   it('legacy (flag unset): an upstream socket error still resets the client', async () => {

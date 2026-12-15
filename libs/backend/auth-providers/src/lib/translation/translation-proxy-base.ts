@@ -1656,25 +1656,35 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     model: string,
     requestId: string,
   ): void | Promise<void> {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-      'Transfer-Encoding': 'chunked',
-    });
-
     const hardened = this.config.hardenToolCallStreaming === true;
+    let headersCommitted = false;
+    const commitHeaders = (): void => {
+      if (headersCommitted) return;
+      headersCommitted = true;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'Transfer-Encoding': 'chunked',
+      });
+    };
+    // Hardened streams commit the 200 only with the first client-visible
+    // event, so an upstream that fails before sending anything is reported
+    // as an error rather than as an empty successful turn.
+    if (!hardened) {
+      commitHeaders();
+    }
     const translator = new OpenAIResponseTranslator(model, requestId, {
       hardenToolCalls: hardened,
     });
     let buffer = '';
     const canWrite = (): boolean => !res.destroyed && !res.writableEnded;
-    const writeFinalEvents = (): void => {
-      for (const event of translator.finalize()) {
-        if (canWrite()) {
-          res.write(event);
-        }
+    const writeEvent = (event: string): void => {
+      if (hardened) {
+        if (!canWrite()) return;
+        commitHeaders();
       }
+      res.write(event);
     };
     // Hardened only: the caller (`forwardToApi`, with
     // `streamingOwnsUpstreamFailure`) waits on this promise, so every way the
@@ -1686,9 +1696,28 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           settleHardened = resolve;
         })
       : undefined;
-    const closeHardened = (): void => {
-      writeFinalEvents();
+    /**
+     * @param abnormal - The upstream errored or closed early: open tool calls
+     *   are reported as failed, never emitted as executable `tool_use`.
+     */
+    const closeHardened = (abnormal: boolean): void => {
+      if (abnormal && !headersCommitted) {
+        if (canWrite()) {
+          sendErrorResponse(
+            res,
+            502,
+            'api_error',
+            `${this.config.name} API connection closed before any response was streamed`,
+          );
+        }
+        settleHardened?.();
+        return;
+      }
+      for (const event of translator.finalize({ abnormal })) {
+        writeEvent(event);
+      }
       if (canWrite()) {
+        commitHeaders();
         res.end();
       }
       settleHardened?.();
@@ -1711,7 +1740,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
         if (data === '[DONE]') {
           const finalEvents = translator.finalize();
           for (const event of finalEvents) {
-            res.write(event);
+            writeEvent(event);
           }
           continue;
         }
@@ -1719,7 +1748,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           const openaiChunk = JSON.parse(data);
           const anthropicEvents = translator.translateChunk(openaiChunk);
           for (const event of anthropicEvents) {
-            res.write(event);
+            writeEvent(event);
           }
         } catch {
           this.logger.warn(
@@ -1741,9 +1770,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           try {
             const openaiChunk = JSON.parse(trimmed.slice(6));
             for (const event of translator.translateChunk(openaiChunk)) {
-              if (canWrite()) {
-                res.write(event);
-              }
+              writeEvent(event);
             }
           } catch {
             // degradation-audit: optional-capability - a garbled trailing
@@ -1756,7 +1783,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
             );
           }
         }
-        closeHardened();
+        closeHardened(false);
         this.logger.debug(
           `${this.logPrefix} [${requestId}] Streaming response complete`,
         );
@@ -1784,7 +1811,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
         `${this.logPrefix} [${requestId}] Stream error: ${err.message}`,
       );
       if (hardened) {
-        closeHardened();
+        closeHardened(true);
         return;
       }
       res.end();
@@ -1796,7 +1823,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
         this.logger.warn(
           `${this.logPrefix} [${requestId}] Upstream stream closed before completion`,
         );
-        closeHardened();
+        closeHardened(true);
       });
     }
     return hardenedDone;
