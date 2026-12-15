@@ -2,7 +2,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { GitHubRelease, GitHubReleaseService } from './github-release.service';
+import { GitHubRelease, GitHubReleaseService, RELEASE_SNAPSHOT_URL } from './github-release.service';
 
 function release(assets: readonly { name: string; browser_download_url: string }[]): GitHubRelease {
   return {
@@ -26,8 +26,13 @@ describe('GitHubReleaseService', () => {
 
   afterEach(() => httpMock.verify());
 
+  const isApi = (r: { url: string }) => r.url.startsWith('https://api.github.com/repos/Hive-Academy/PtahCode/releases');
+  const noSnapshot = () =>
+    httpMock.expectOne(RELEASE_SNAPSHOT_URL).flush('Not found', { status: 404, statusText: 'Not Found' });
+
   it('excludes the .blockmap sidecar from the macOS zip asset, so the hero CTA never offers it', () => {
     service.fetchReleases(1);
+    noSnapshot();
     const req = httpMock.expectOne((r) => r.url.startsWith('https://api.github.com/repos/Hive-Academy/PtahCode/releases'));
     req.flush([
       release([
@@ -41,5 +46,48 @@ describe('GitHubReleaseService', () => {
 
     const [parsed] = service.releases();
     expect(parsed.macos.map((asset) => asset.fileName)).toEqual(['Ptah-2.0.0-arm64-mac.zip']);
+  });
+
+  const v = (version: string): GitHubRelease => ({
+    ...release([{ name: `Ptah-${version}.AppImage`, browser_download_url: `https://example.invalid/${version}` }]),
+    tag_name: `electron-v${version}`,
+  });
+
+  it('shows the build-time snapshot at once, then replaces it with the live list', () => {
+    service.fetchReleases(3);
+    httpMock.expectOne(RELEASE_SNAPSHOT_URL).flush([v('2.1.2')]);
+    expect(service.loading()).toBe(false);
+    expect(service.releases().map((r) => r.version)).toEqual(['2.1.2']);
+
+    httpMock.expectOne(isApi).flush([v('2.1.3'), v('2.1.2')]);
+    expect(service.releases().map((r) => r.version)).toEqual(['2.1.3', '2.1.2']);
+    expect(service.error()).toBeNull();
+  });
+
+  it('keeps the snapshot on screen and flags it when the GitHub API fails', () => {
+    service.fetchReleases(3);
+    httpMock.expectOne(RELEASE_SNAPSHOT_URL).flush([v('2.1.3')]);
+    httpMock.expectOne(isApi).flush('rate limited', { status: 403, statusText: 'Forbidden' });
+
+    expect(service.releases().map((r) => r.version)).toEqual(['2.1.3']);
+    expect(service.loading()).toBe(false);
+    expect(service.error()).toBe('GitHub API rate limit reached. Please try again later.');
+  });
+
+  it('falls back to the GitHub API alone when there is no snapshot', () => {
+    service.fetchReleases(3);
+    expect(service.loading()).toBe(true);
+    noSnapshot();
+    httpMock.expectOne(isApi).flush([v('2.1.3')]);
+    expect(service.releases().map((r) => r.version)).toEqual(['2.1.3']);
+    expect(service.loading()).toBe(false);
+  });
+
+  it('ignores an empty snapshot', () => {
+    service.fetchReleases(3);
+    httpMock.expectOne(RELEASE_SNAPSHOT_URL).flush([]);
+    expect(service.loading()).toBe(true);
+    httpMock.expectOne(isApi).flush([v('2.1.3')]);
+    expect(service.releases().map((r) => r.version)).toEqual(['2.1.3']);
   });
 });

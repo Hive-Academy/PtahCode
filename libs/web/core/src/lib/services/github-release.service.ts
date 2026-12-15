@@ -36,6 +36,14 @@ export interface ParsedRelease {
 const GITHUB_API =
   'https://api.github.com/repos/Hive-Academy/PtahCode/releases';
 
+/**
+ * Same-origin copy of the newest releases, written into the build output by
+ * `scripts/landing/write-release-snapshot.mjs` at deploy time. It shows the
+ * release card without waiting on the GitHub API (which allows 60 calls an
+ * hour per visitor IP), and stays on screen if that call fails.
+ */
+export const RELEASE_SNAPSHOT_URL = '/releases.json';
+
 @Injectable({ providedIn: 'root' })
 export class GitHubReleaseService {
   private readonly http = inject(HttpClient);
@@ -44,10 +52,29 @@ export class GitHubReleaseService {
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
 
+  /**
+   * Shows the build-time snapshot first when there is one, then refreshes
+   * from the GitHub API. If the refresh fails, a snapshot already on screen
+   * stays, with `error` set so the page can say it may be out of date.
+   */
   fetchReleases(count = 3): void {
-    this.loading.set(true);
+    this.loading.set(this.releases().length === 0);
     this.error.set(null);
 
+    this.http.get<GitHubRelease[]>(RELEASE_SNAPSHOT_URL).subscribe({
+      next: (data) => {
+        if (Array.isArray(data) && data.length > 0) {
+          this.releases.set(data.slice(0, count).map((r) => this.parseRelease(r)));
+          this.loading.set(false);
+        }
+        this.fetchFromGitHub(count);
+      },
+      // No snapshot (local dev, or the build could not reach GitHub).
+      error: () => this.fetchFromGitHub(count),
+    });
+  }
+
+  private fetchFromGitHub(count: number): void {
     this.http
       .get<GitHubRelease[]>(GITHUB_API, {
         params: { per_page: count.toString() },
@@ -55,6 +82,7 @@ export class GitHubReleaseService {
       .subscribe({
         next: (data) => {
           this.releases.set(data.map((r) => this.parseRelease(r)));
+          this.error.set(null);
           this.loading.set(false);
         },
         error: (err) => {
