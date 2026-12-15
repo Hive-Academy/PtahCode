@@ -41,6 +41,7 @@ describe('PlanLimitRingRowComponent', () => {
     const { fixture, el, meter } = render(row);
     expect(meter?.getAttribute('aria-label')).toBe(row.ariaLabel);
     expect(meter?.textContent?.trim()).toBe('32%');
+    expect(el.textContent).not.toContain('Estimated usage');
     const button = el.querySelector('button');
     if (!button) throw new Error('Missing ring disclosure button');
     expect(button.type).toBe('button');
@@ -92,5 +93,20 @@ describe('PlanLimitRingRowComponent', () => {
     const row = reading();
     const el = render({ ...row, tone: 'err', badges: [], stale: false }).el;
     expect(el.textContent).toContain('At limit');
+  });
+
+  it("shows the estimated cue and names it in the ring's accessible name while collapsed", () => {
+    const row = reading({ usedSource: 'estimated' });
+    expect(row.stripes).toBe(true);
+    const { fixture, el, meter } = render(row);
+    const button = el.querySelector('button');
+    expect(button?.getAttribute('aria-expanded')).toBe('false');
+    expect(el.textContent).toContain('Estimated usage');
+    expect(meter?.getAttribute('aria-label')).toContain('Estimated reading.');
+    if (button) {
+      button.click();
+      fixture.detectChanges();
+      expect(el.textContent?.match(/Estimated usage/g)).toHaveLength(1);
+    }
   });
 });

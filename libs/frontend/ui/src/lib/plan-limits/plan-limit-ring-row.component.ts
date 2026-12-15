@@ -30,11 +30,12 @@ let nextRingId = 0;
         centerTextWeight="semibold"
         [centerText]="r.valueText"
         [valueText]="r.ariaValueText"
-        [ariaLabel]="r.ariaLabel"
+        [ariaLabel]="ringAriaLabel()"
         [centerOnly]="true"
         [showValue]="true"
       />
       <div class="flex flex-wrap items-center justify-center gap-1">
+        @if (r.stripes) { <span class="text-base-content-muted">Estimated usage</span> }
         @if (badge(); as status) {
           <ptah-plan-limit-badge [badge]="status" />
         }
@@ -54,7 +55,6 @@ let nextRingId = 0;
       </div>
       @if (detailsOpen() && r.detail) {
         <div [id]="detailsId" class="max-w-full text-base-content-muted tabular-nums">
-          @if (r.stripes) { <span>Estimated · </span> }
           {{ r.detail }}
           @if (r.history; as history) {
             <ptah-sparkline size="xs" [area]="true" [values]="history" [tone]="r.tone"
@@ -71,6 +71,10 @@ export class PlanLimitRingRowComponent {
   protected readonly detailsOpen = signal(false);
   protected readonly detailsId = `ptah-plan-limit-ring-detail-${++nextRingId}`;
   protected readonly badge = computed(() => statusBadgeFor(this.row()));
+  protected readonly ringAriaLabel = computed(() => {
+    const r = this.row();
+    return r.stripes ? `${r.ariaLabel} Estimated reading.` : r.ariaLabel;
+  });
   // Only readableRows reach this component. Their percent is always non-null.
   protected readonly value = computed(() => this.row().measuredPercent ?? this.row().percent ?? 0);
   protected readonly resetText = computed(() => {
