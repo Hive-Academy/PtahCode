@@ -26,6 +26,7 @@
 import 'reflect-metadata';
 
 import * as http from 'http';
+import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { APIError } from '@anthropic-ai/sdk';
 import { OpenRouterTranslationProxy } from '../providers/openrouter/openrouter-translation-proxy';
@@ -3067,4 +3068,116 @@ describe('TranslationProxyBase Responses tool-name guard', () => {
       expect(result.body).not.toContain(alias);
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// Chat Completions streaming: upstream error and abrupt end
+// (`hardenToolCallStreaming` opt-in, TASK_2026_2494)
+// ---------------------------------------------------------------------------
+
+describe('TranslationProxyBase — Chat Completions stream termination', () => {
+  /** Upstream response double: an emitter with the `setEncoding` the handler calls. */
+  class FakeUpstream extends EventEmitter {
+    setEncoding(): this {
+      return this;
+    }
+  }
+
+  /** Client response double recording what the handler writes. */
+  function fakeClient() {
+    const writes: string[] = [];
+    const client = {
+      writableEnded: false,
+      writeHead: jest.fn(),
+      write: jest.fn((chunk: string) => {
+        writes.push(chunk);
+        return true;
+      }),
+      end: jest.fn(() => {
+        client.writableEnded = true;
+      }),
+    };
+    return { client, writes };
+  }
+
+  function stream(hardenToolCallStreaming: boolean | undefined) {
+    const proxy = new FakeTranslationProxy(
+      createMockLogger() as unknown as Logger,
+      { ...DEFAULT_CONFIG, hardenToolCallStreaming },
+    );
+    const upstream = new FakeUpstream();
+    const { client, writes } = fakeClient();
+    (
+      proxy as unknown as {
+        handleStreamingResponse(
+          proxyRes: unknown,
+          res: unknown,
+          model: string,
+          requestId: string,
+        ): void;
+      }
+    ).handleStreamingResponse(upstream, client, 'm', 'req-stream');
+    const events = () =>
+      writes.map((w) => /^event: (\S+)/.exec(w)?.[1] ?? '?');
+    return { upstream, client, events };
+  }
+
+  const toolDelta = (args: string) =>
+    `data: ${JSON.stringify({
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: [
+              { index: 0, id: 'call_1', function: { name: 'read', arguments: args } },
+            ],
+          },
+        },
+      ],
+    })}\n\n`;
+
+  it('legacy (flag unset): an upstream error only ends the response', () => {
+    const { upstream, client, events } = stream(undefined);
+    upstream.emit('data', toolDelta('{"path":'));
+    upstream.emit('error', new Error('socket hang up'));
+
+    expect(events()).not.toContain('message_delta');
+    expect(events()).not.toContain('message_stop');
+    expect(client.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('legacy (flag unset): an abrupt end writes no terminal events', () => {
+    const { upstream, client, events } = stream(undefined);
+    upstream.emit('data', toolDelta('{"path":"a"}'));
+    upstream.emit('end');
+
+    expect(events()).not.toContain('message_stop');
+    expect(client.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('hardened: an upstream error mid-stream still writes message_delta + message_stop', () => {
+    const { upstream, client, events } = stream(true);
+    upstream.emit('data', toolDelta('{"path":'));
+    upstream.emit('error', new Error('socket hang up'));
+
+    const seq = events();
+    expect(seq.slice(-2)).toEqual(['message_delta', 'message_stop']);
+    // The half-sent call never reaches the SDK as tool_use.
+    expect(seq.filter((e) => e === 'content_block_start')).toHaveLength(1);
+    expect(client.write.mock.calls.join('')).not.toContain('"tool_use"');
+    expect(client.end).toHaveBeenCalledTimes(1);
+  });
+
+  it('hardened: an abrupt end without finish_reason finalizes the stream once', () => {
+    const { upstream, client, events } = stream(true);
+    upstream.emit('data', toolDelta('{"path":"a"}'));
+    upstream.emit('data', 'data: {"choices": [garbled');
+    upstream.emit('end');
+
+    const seq = events();
+    expect(seq.slice(-2)).toEqual(['message_delta', 'message_stop']);
+    expect(seq.filter((e) => e === 'message_stop')).toHaveLength(1);
+    expect(client.write.mock.calls.join('')).toContain('"tool_use"');
+    expect(client.end).toHaveBeenCalledTimes(1);
+  });
 });

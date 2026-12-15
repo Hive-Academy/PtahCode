@@ -89,6 +89,14 @@ export interface TranslationProxyConfig {
   responsesPath?: string;
   /** Native providers retain their versioned base when this suffix is appended. */
   messagesPath?: string;
+  /**
+   * Opt-in Chat Completions streaming hardening for local/custom
+   * OpenAI-compatible upstreams: tool-call arguments are validated before the
+   * SDK sees them, and every stream end (including an upstream error or an
+   * abrupt close) emits `message_delta` + `message_stop`. Unset keeps the
+   * legacy behavior byte-for-byte.
+   */
+  hardenToolCallStreaming?: boolean;
 }
 
 // Native providers can add fields and block types without a translator release.
@@ -1651,8 +1659,18 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       'Transfer-Encoding': 'chunked',
     });
 
-    const translator = new OpenAIResponseTranslator(model, requestId);
+    const hardened = this.config.hardenToolCallStreaming === true;
+    const translator = new OpenAIResponseTranslator(model, requestId, {
+      hardenToolCalls: hardened,
+    });
     let buffer = '';
+    const writeFinalEvents = (): void => {
+      for (const event of translator.finalize()) {
+        if (!res.writableEnded) {
+          res.write(event);
+        }
+      }
+    };
 
     proxyRes.setEncoding('utf8');
 
@@ -1695,6 +1713,32 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     });
 
     proxyRes.on('end', () => {
+      if (hardened) {
+        const trimmed = buffer.trim();
+        if (trimmed.startsWith('data: ') && trimmed.slice(6) !== '[DONE]') {
+          try {
+            const openaiChunk = JSON.parse(trimmed.slice(6));
+            for (const event of translator.translateChunk(openaiChunk)) {
+              res.write(event);
+            }
+          } catch {
+            // degradation-audit: optional-capability - a garbled trailing
+            // fragment is skipped so the stream still reaches finalize().
+            this.logger.warn(
+              `${this.logPrefix} [${requestId}] Failed to parse trailing SSE chunk: ${trimmed.substring(
+                0,
+                100,
+              )}`,
+            );
+          }
+        }
+        writeFinalEvents();
+        res.end();
+        this.logger.debug(
+          `${this.logPrefix} [${requestId}] Streaming response complete`,
+        );
+        return;
+      }
       if (buffer.trim()) {
         const trimmed = buffer.trim();
         if (trimmed.startsWith('data: ') && trimmed.slice(6) !== '[DONE]') {
@@ -1716,6 +1760,9 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       this.logger.error(
         `${this.logPrefix} [${requestId}] Stream error: ${err.message}`,
       );
+      if (hardened) {
+        writeFinalEvents();
+      }
       res.end();
     });
   }

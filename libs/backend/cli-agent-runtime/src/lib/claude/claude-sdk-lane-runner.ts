@@ -62,8 +62,10 @@ import type { SdkHandle } from '../cli-agents/cli-adapters';
 import {
   PtahCliStreamLoop,
   type PtahCliStreamLoopConfig,
+  DEFAULT_STALL_TIMEOUT_MS,
 } from '../ptah-cli/helpers/ptah-cli-stream-loop.service';
 import {
+  isLocalOrCustomProxyLaneProvider,
   isPlanBilledLaneProvider,
   type PtahCliLanePlanLimits,
 } from '../ptah-cli/helpers/ptah-cli-lane-plan-limits';
@@ -293,10 +295,32 @@ export class ClaudeSdkLaneRunner {
     abortController.signal.addEventListener('abort', closeMailbox, {
       once: true,
     });
+    // Stall guard (local/custom proxy lanes only): an approval a person is
+    // deciding sends no SDK message, so the guard pauses while one is pending.
+    const stallGuard = isLocalOrCustomProxyLaneProvider(providerId);
+    let pendingApprovals = 0;
+    const baseCanUseTool = options.canUseTool;
+    const queryOptions =
+      stallGuard && baseCanUseTool
+        ? {
+            ...options,
+            canUseTool: async (
+              ...args: Parameters<typeof baseCanUseTool>
+            ): ReturnType<typeof baseCanUseTool> => {
+              pendingApprovals++;
+              try {
+                return await baseCanUseTool(...args);
+              } finally {
+                pendingApprovals--;
+              }
+            },
+          }
+        : options;
     let sdkQuery: ReturnType<LaneQueryFunction>;
     try {
       sdkQuery =
-        context.named?.query ?? queryFn({ prompt: mailbox.prompt, options });
+        context.named?.query ??
+        queryFn({ prompt: mailbox.prompt, options: queryOptions });
     } catch (error: unknown) {
       abortController.signal.removeEventListener('abort', closeMailbox);
       closeMailbox();
@@ -435,6 +459,10 @@ export class ClaudeSdkLaneRunner {
       },
       onPlanLimitSignal: (signal) => lanePlanLimits.onSignal(signal),
       planBilledSuccess: isPlanBilledLaneProvider(providerId),
+      stallTimeoutMs: stallGuard ? DEFAULT_STALL_TIMEOUT_MS : undefined,
+      // Armed only while a turn waits on the model: an idle lane between
+      // prompts and a pending approval both legitimately send nothing.
+      isStallGuardActive: () => inFlight.length > 0 && pendingApprovals === 0,
     });
     /**
      * The in-flight turns a result frame ends. The CLI lists the uuid of
