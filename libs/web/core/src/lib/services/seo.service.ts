@@ -3,7 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Meta, Title } from '@angular/platform-browser';
 
 /** Absolute URL of the site-wide social preview image. Crawlers need an absolute og:image. */
-export const DEFAULT_OG_IMAGE = 'https://ptah.live/assets/og/ptah-og-2026.png';
+export const DEFAULT_OG_IMAGE = 'https://ptah.live/assets/og/ptah-og-2026.jpg';
 
 export interface SeoConfig {
   /** Full <title> text. */
