@@ -404,6 +404,7 @@ export class CommandVoiceLoop {
       return;
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
+    if (this.store.voiceError()?.kind === 'chat') this.store.setVoiceError(null);
     this.lastReply = toSpokenText(assistantText, 'reply');
     this.enqueueSpoken(
       this.lastReply || 'The turn finished without a spoken reply.',

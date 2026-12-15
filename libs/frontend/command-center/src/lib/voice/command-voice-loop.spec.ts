@@ -1181,6 +1181,29 @@ describe('CommandVoiceLoop', () => {
       expect(h.onVoiceSend.mock.calls[1][1]).toBe(2);
     });
 
+    it('clears a stale chat error on the next successful turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn(1);
+      h.loop.abandonTurn(h.onVoiceSend.mock.calls[0][0], 'failed');
+      expect(h.store.voiceError()?.kind).toBe('chat');
+      h.loop.armTypedTurn(2);
+      h.loop.onTurnBoundary('Done.', h.onVoiceSend.mock.calls[1][0]);
+      expect(h.store.voiceError()).toBeNull();
+    });
+
+    it('leaves an unrelated voice error in place on a successful turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.store.setVoiceError({
+        kind: 'mic-unavailable',
+        message: 'Microphone is unavailable.',
+      });
+      h.loop.armTypedTurn(1);
+      h.loop.onTurnBoundary('Done.', h.onVoiceSend.mock.calls[0][0]);
+      expect(h.store.voiceError()?.kind).toBe('mic-unavailable');
+    });
+
     it('records cold-worker then warm latency from the capture end', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
