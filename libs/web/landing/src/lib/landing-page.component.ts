@@ -40,7 +40,7 @@ import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-an
       <main>
         <ptah-hero />
         <!-- The navigation's "Features" link lands on the first section. -->
-        <ptah-command-center-section id="features" />
+        <ptah-command-center-section id="features" class="block scroll-mt-16" />
         <ptah-voice-and-apps-section />
         <ptah-decision-loop-section />
         <ptah-tribunal-section />
