@@ -1,0 +1,45 @@
+{
+  "phase": "before",
+  "railScrollers": [
+    {
+      "path": "aside.rail.rounded-xl.border.border-base-300 > div.rail-scroll.live",
+      "overflowY": "auto",
+      "scrollHeight": 5173,
+      "clientHeight": 683,
+      "scrollbarWidth": 10
+    },
+    {
+      "path": "aside.rail.rounded-xl.border.border-base-300 > div.rail-scroll.live > div.rail-panel.live-panel.reduced > ptah-command-live-panel.flex.h-full.min-h-0.flex-col > div.live-embed.relative.min-h-0.flex-1 > ptah-session-embed.block.h-full.min-h-0 > ptah-chat-view > div.cs-shell.flex.h-full.w-full > div.flex-1.flex.flex-col.min-w-0 > ptah-chat-session-layout.flex.flex-1.flex-col.min-h-0 > div.flex-1.flex.flex-col.min-h-0 > ptah-chat-transcript.ptah-motion-panel.flex-1.flex.flex-col > div.flex-1.chat-scroll-container",
+      "overflowY": "auto",
+      "scrollHeight": 5185,
+      "clientHeight": 651,
+      "scrollbarWidth": 20
+    }
+  ],
+  "escapers": [
+    "span.sr-only pos=absolute offsetParent=ptah-chat-transcript.ptah-motion-panel.flex-1.flex top=5465 h=1 parent=article.cs-turn.block"
+  ],
+  "railChain": [
+    "div.flex-1.chat-scroll-container oy=auto client=651 scroll=5185",
+    "ptah-chat-transcript.ptah-motion-panel.flex-1.flex oy=visible client=651 scroll=5161",
+    "div.flex-1.flex.flex-col oy=visible client=651 scroll=5161",
+    "ptah-chat-session-layout.flex.flex-1.flex-col oy=visible client=659 scroll=5161",
+    "div.flex-1.flex.flex-col oy=visible client=659 scroll=5161",
+    "div.cs-shell.flex.h-full oy=visible client=659 scroll=5161",
+    "ptah-chat-view. oy=visible client=659 scroll=5161",
+    "ptah-session-embed.block.h-full.min-h-0 oy=visible client=659 scroll=5161",
+    "div.live-embed.relative.min-h-0 oy=visible client=659 scroll=5161",
+    "ptah-command-live-panel.flex.h-full.min-h-0 oy=visible client=659 scroll=5161",
+    "div.rail-panel.live-panel.reduced oy=visible client=659 scroll=5161",
+    "div.rail-scroll.live oy=auto client=683 scroll=5173"
+  ],
+  "chatPageScrollers": [
+    {
+      "path": "ptah-chat-view > div.cs-shell.flex.h-full.w-full > div.flex-1.flex.flex-col.min-w-0 > ptah-chat-session-layout.flex.flex-1.flex-col.min-h-0 > div.flex-1.flex.flex-col.min-h-0 > ptah-chat-transcript.ptah-motion-panel.flex-1.flex.flex-col > div.flex-1.chat-scroll-container",
+      "overflowY": "auto",
+      "scrollHeight": 3695,
+      "clientHeight": 699,
+      "scrollbarWidth": 20
+    }
+  ]
+}

@@ -14,8 +14,8 @@
 .rail-tabs { display: flex; flex: none; align-items: center; block-size: 2.5rem; padding-inline: 12px; overflow: hidden; border-bottom: 1px solid oklch(var(--bc) / 0.15); }
 .rail-tabs > ptah-command-rail-tabs { flex: 1 1 auto; min-width: 0; }
 .rail-scroll { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
-/* Live: the bound view's own scroller fills the region. It scrolls only when the 8rem transcript floor and the notices do not both fit (short rail). */
-.rail-scroll.live { overflow-x: hidden; overflow-y: auto; }
+/* Live: the bound view's own scroller fills the region and is its only scroller. The 8rem floor plus the 45% notices fit the smallest rail. */
+.rail-scroll.live { overflow: hidden; }
 .rail-scroll:not(.live) > * { flex-shrink: 0; }
 /* Notices (write failure, pending input): bounded, own scroller, never in the fixed header. */
 .rail-notices { display: flex; flex: 0 0 auto; flex-direction: column; gap: 8px; max-block-size: 45%; overflow-y: auto; overscroll-behavior: contain; }
