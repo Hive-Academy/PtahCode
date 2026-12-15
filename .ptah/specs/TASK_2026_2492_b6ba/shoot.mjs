@@ -47,9 +47,19 @@ try {
       );
       // Let the token cascade settle before the capture.
       await page.waitForTimeout(150);
-      const name = file.replace(/\.html$/, '') + '-' + theme + '.png';
-      await page.screenshot({ path: join(shotDir, name), fullPage: true });
-      console.log('shot ' + name);
+      const stem = file.replace(/\.html$/, '') + '-' + theme;
+      await page.screenshot({ path: join(shotDir, stem + '.png'), fullPage: true });
+      console.log('shot ' + stem + '.png');
+
+      // A concept with disclosures is also captured expanded, because the
+      // collapsed row alone does not show what the detail panel reveals.
+      const disclosures = await page.$$('.disclose');
+      if (disclosures.length) {
+        for (const button of disclosures) await button.click();
+        await page.waitForTimeout(150);
+        await page.screenshot({ path: join(shotDir, stem + '-open.png'), fullPage: true });
+        console.log('shot ' + stem + '-open.png');
+      }
       await page.close();
     }
   }

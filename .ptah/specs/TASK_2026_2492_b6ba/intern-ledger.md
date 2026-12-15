@@ -1009,7 +1009,7 @@ The seven failures that ran and returned an error:
 | --- | --- | --- |
 | `Bash` gate, first call of the run | exit 1, `MODULE_NOT_FOUND` | It ran the gate path relative to a directory that was not the workspace root. The brief gave a relative command. |
 | `ptah_inspect`, 2 ops | both ops failed | It passed `path: "prototypes"` with a `workspaceRoot` that already ended in the task folder. |
-| `Write` x2 | `File has not been read yet. Read it first before writing to it.` | `make-parts.mjs` pre-creates the two lane files as placeholders, and the host refuses an unread overwrite. |
+| `Write` x2 | `File has not been read yet. Read it first before writing to it.` | Both calls rewrite `06-limits.html` during the count fix. Its first `Write` succeeded, but the host still demanded a fresh `Read` before the rewrite. The lane learned this after two refusals and one `Read`. |
 | `ptah_read_symbol` | `path not found: prototypes/parts-v21/06-limits.html` | A relative `file` against the wrong root. |
 | `ptah_read_symbol` | `startLine 328 is past the end of ... (255 lines)` | It guessed the line count of its own output. |
 | `Bash` join | exit 1 | The `cat` join ran from the wrong directory; the next call added `cd` and worked. |
@@ -1146,9 +1146,10 @@ from a recorded failure in this run; the bracket names the attempt.
 34. Give every path and every command in absolute form. Five of the seven
     failed calls in the first delivering round were a path relative to a
     directory the lane had not established. [V2.1]
-35. Tell the lane to read a pre-created part file before it writes it, or do
-    not pre-create the file at all. The host refuses `Write` on a file the
-    lane has not read, and the lane spent two calls learning this. [V2.1]
+35. State the rewrite rule in the brief: to write a file a second time, read
+    it first. The host refused two `Write` calls on a part file the lane had
+    written itself minutes earlier, and three calls were spent learning this.
+    [V2.1]
 36. Name the accessibility contract in the brief, not only the tooltip. The
     intern put the description in `data-tip` and left `aria-label` as a short
     control name, so six cells announced no status value. Write "the

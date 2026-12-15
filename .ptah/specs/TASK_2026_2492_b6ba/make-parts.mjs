@@ -21,9 +21,29 @@ const proto = join(here, 'prototypes');
 
 // A lane may be writing its two parts right now, so the variant is explicit
 // and the generator never touches a part it does not own.
+// `laneOwns` names the parts the generator must NOT create: the lane writes
+// them. A part the lane writes must not exist first, because the host then
+// refuses the lane's Write until it reads the file (attempt 4 lost three
+// calls to this).
 const variants = {
-  v21: { dir: 'parts-v21', title: 'V2.1 — Concept B: Dials, every window' },
-  v3: { dir: 'parts-v3', title: 'V3 — Concept C: Ticker, every window' },
+  v21: {
+    dir: 'parts-v21',
+    title: 'V2.1 — Concept B: Dials, every window',
+    laneOwns: ['03-css-new.html', '06-limits.html'],
+  },
+  v3: {
+    dir: 'parts-v3',
+    title: 'V3 — Concept C: Ticker, every window',
+    laneOwns: ['03-css-new.html', '06-limits.html'],
+  },
+  // V4 redesigns the Tasks section as well, so the lane owns three parts and
+  // the closing tags move from 07-tasks into 09-foot.
+  v4: {
+    dir: 'parts-v4',
+    title: 'V4 — Concept D: Ledger, every window',
+    laneOwns: ['03-css-new.html', '06-limits.html', '07-tasks.html'],
+    footHoldsClose: true,
+  },
 };
 const key = process.argv[2];
 const variant = variants[key];
@@ -78,11 +98,15 @@ const parts = {
   '05-shell.html': slice(320, 328),
   // 06-limits.html — written by the intern
   // the tasks comment, the whole TASKS section, then </aside> and </main>
-  '07-tasks.html': slice(346, 359),
+  '07-tasks.html': variant.footHoldsClose ? slice(346, 357) : slice(346, 359),
   // the tooltip panel, then the harness script with the disclosure handler
   '08-script.html': slice(369, 369) + scriptWithDisclosure,
-  '09-foot.html': '</body>\n</html>\n',
+  '09-foot.html': variant.footHoldsClose
+    ? '  </aside>\n</main>\n</body>\n</html>\n'
+    : '</body>\n</html>\n',
 };
+
+for (const name of variant.laneOwns) delete parts[name];
 
 for (const [name, content] of Object.entries(parts)) {
   await writeFile(join(out, name), content);
