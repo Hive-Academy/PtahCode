@@ -851,56 +851,6 @@ describe('CommandVoiceLoop', () => {
     expect(h.store.voiceActive()).toBe(false);
   });
 
-  it('clears the narration baseline on reset', () => {
-    const h = createHarness();
-    const clear = jest.spyOn(h.loop['narrator'], 'clear');
-    h.loop.resetNarration();
-    expect(clear).toHaveBeenCalledTimes(1);
-  });
-
-  describe('status narration (R-P1-3)', () => {
-    it('drops superseded status speech for the same work item', async () => {
-      const h = createHarness('hands-free');
-      await h.loop.start();
-      const drain = jest.spyOn(h.loop['narrator'], 'drain');
-      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
-      const enqueue = jest.spyOn(h.loop['playback'], 'enqueue');
-      drain.mockReturnValueOnce([
-        { workId: 'cli:lane', state: 'running', text: 'CLI agent started.' },
-      ]);
-      h.loop.onProjection('root');
-      drain.mockReturnValueOnce([
-        {
-          workId: 'cli:lane',
-          state: 'completed',
-          text: 'CLI agent completed.',
-        },
-      ]);
-      h.loop.onProjection('root');
-      expect(invalidate).toHaveBeenCalledWith({
-        key: 'status:cli:lane',
-        epoch: 1,
-      });
-      expect(enqueue.mock.calls.map(([sentence]) => sentence.group)).toEqual([
-        { key: 'status:cli:lane', epoch: 1 },
-        { key: 'status:cli:lane', epoch: 2 },
-      ]);
-    });
-
-    it('does not speak status while the voice session is off', () => {
-      const h = createHarness();
-      const drain = jest
-        .spyOn(h.loop['narrator'], 'drain')
-        .mockReturnValueOnce([
-          { workId: 'cli:lane', state: 'running', text: 'CLI agent started.' },
-        ]);
-      const enqueue = jest.spyOn(h.loop['playback'], 'enqueue');
-      h.loop.onProjection('root');
-      expect(drain).toHaveBeenCalled();
-      expect(enqueue).not.toHaveBeenCalled();
-    });
-  });
-
   describe('CodeRabbit review fixes', () => {
     const waiting = <T>(work: Promise<T>) =>
       Promise.race([

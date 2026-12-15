@@ -221,7 +221,6 @@ export class CommandCenterVoiceService {
       const rootId = projection.nodes[0]?.id;
       if (!rootId) return;
       this.store.setProjection(rootId, projection.nodes, projection.edges);
-      this.voice.onProjection(rootId);
     });
     trackTurnStatus(this.tabs, this.store, this.turnAbortable);
     effect(() => {
@@ -340,10 +339,7 @@ export class CommandCenterVoiceService {
   }
 
   public pageEntered(): void {
-    if (!this.active()) {
-      this.store.setToast(null);
-      this.voice.resetNarration();
-    }
+    if (!this.active()) this.store.setToast(null);
     this.pageOpen.set(true);
   }
 

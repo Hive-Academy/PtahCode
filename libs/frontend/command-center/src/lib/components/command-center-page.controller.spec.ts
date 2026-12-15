@@ -202,8 +202,7 @@ describe('CommandCenterPageController', () => {
     expect(releaseClock).toHaveBeenCalledTimes(1);
   });
 
-  it('releases the clock and resets the baseline on inactive re-entry', () => {
-    const reset = jest.spyOn(service.voice, 'resetNarration');
+  it('releases and reacquires the clock across an inactive page exit and re-entry', () => {
     TestBed.tick();
     service.pageLeft();
     TestBed.tick();
@@ -211,7 +210,6 @@ describe('CommandCenterPageController', () => {
     service.pageEntered();
     TestBed.tick();
     expect(clock.acquire).toHaveBeenCalledTimes(2);
-    expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it('loads local provider models and download status on open', async () => {

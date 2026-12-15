@@ -21,7 +21,6 @@ import {
 } from './pcm-capture';
 import { SentenceChunker } from './sentence-chunker';
 import { toSpokenText } from './spoken-text';
-import { StatusNarrator } from './status-narrator';
 import { SubmitWindow } from './submit-window';
 import {
   filterTranscriptNoise,
@@ -94,7 +93,6 @@ function slotKey(id: ClipSlotId): string {
 /** Voice transport for the marked Command Center session across page visits. */
 export class CommandVoiceLoop {
   private readonly vad = new EnergyVad();
-  private readonly narrator = new StatusNarrator();
   private readonly playback: TtsPlaybackQueue;
   private readonly draft = new NarrationDraft();
   /** Voice session eligibility for output and turns, independent of the mic device. */
@@ -369,21 +367,6 @@ export class CommandVoiceLoop {
     if (!this.lastReply) return;
     this.store.setVoiceError(null);
     this.enqueueSpoken(this.lastReply, this.nextGroup('reply:retry'));
-  }
-
-  public resetNarration(): void {
-    this.narrator.clear();
-  }
-
-  public onProjection(root: string): void {
-    this.narrator.observe(root, this.store.nodes());
-    const updates = this.narrator.drain();
-    if (!this.active) return;
-    for (const update of updates)
-      this.enqueueSpoken(
-        update.text,
-        this.nextGroup(`status:${update.workId}`),
-      );
   }
 
   public onPendingPrompt(summary: string): void {
@@ -1054,7 +1037,6 @@ export class CommandVoiceLoop {
     if (this.store.toast()?.action === 'undo') this.store.setToast(null);
     this.playback.clear();
     if (this.outputMuted) this.toggleOutputMute();
-    this.narrator.clear();
     this.cutCaption();
     const released = this.releaseDevice();
     this.settleMic('idle');
