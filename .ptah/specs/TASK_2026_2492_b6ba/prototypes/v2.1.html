@@ -309,7 +309,7 @@ body.no-tips #tooltip { display: none !important; }
 .cell-main {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--ptah-space-1);
   width: 100%;
   background: none;
@@ -324,7 +324,9 @@ body.no-tips #tooltip { display: none !important; }
 .cell-main:focus-visible { outline: 2px solid var(--base-content); outline-offset: 2px; }
 
 /* Twin gauges: two equal rings side by side, never concentric. */
-.dial-pair { display: flex; gap: 6px; align-items: flex-start; justify-content: center; }
+.dial-pair { display: flex; gap: 6px; align-items: flex-start; justify-content: flex-start; min-height: 43px; }
+/* The no-window cell keeps the row height of a cell that has gauges. */
+.cap-only { display: flex; align-items: center; min-height: 43px; }
 .gauge { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
 .dial { position: relative; width: 30px; height: 30px; display: grid; place-items: center; }
 .ring-gauge { width: 30px; height: 30px; display: block; transform: rotate(-90deg); }
@@ -360,6 +362,7 @@ body.no-tips #tooltip { display: none !important; }
   padding: var(--ptah-space-1) 0;
 }
 .family-row .cell-name { flex: 1 1 0; }
+.family-row .dial-pair { min-height: 0; }
 
 /* Disclosure, one per provider cell. */
 .disclose {
@@ -382,8 +385,17 @@ body.no-tips #tooltip { display: none !important; }
 .chev-ic { width: 14px; height: 14px; transition: transform var(--ptah-duration-fast) var(--ptah-ease-standard); }
 .disclose[aria-expanded="true"] .chev-ic { transform: rotate(180deg); }
 
+/* An open cell takes the whole row. A detail line does not fit in a
+   third of the sidebar: it wrapped over six lines before this rule. */
+.cell:has(.disclose[aria-expanded="true"]) { grid-column: 1 / -1; }
+
 /* Detail panel, one row per window. */
 .detail-panel {
+  /* The cell centres its children, so a short panel shrank and sat in the
+     middle. The panel always takes the full cell width. */
+  align-self: stretch;
+  width: 100%;
+  box-sizing: border-box;
   border-top: 1px solid var(--surface-border);
   padding: var(--ptah-space-2) var(--ptah-space-3);
   background: var(--surface-block-fill);
@@ -669,6 +681,9 @@ body.no-tips #tooltip { display: none !important; }
          unknown. No invented state, no zero. -->
     <div class="cell">
       <button type="button" class="cell-main" data-tip="Zed has no usage source. The CLI returned no reading on account abdo@zed. The count is unknown, not zero." aria-label="Zed plan limits. No usage source. The reading is unknown, not zero.">
+        <span class="dial-pair cap-only">
+          <span class="gauge-cap">No source</span>
+        </span>
         <span class="cell-foot">
           <span class="monogram">Z</span>
           <span class="cell-name">Zed</span>

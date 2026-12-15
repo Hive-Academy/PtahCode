@@ -963,6 +963,23 @@ descriptive text in `data-tip`, and the intern treated `aria-label` as a
 short name for the control. The next brief must state that the accessible
 name carries the status, and that `data-tip` adds detail on top of it.
 
+### Three more defects that only the rendered page showed
+
+The gate reads text. These three were found in the screenshots, and they are
+the reason a visual check is part of the review and not an extra.
+
+| # | Defect | Fix in `v2.1.html` |
+| --- | --- | --- |
+| C4 | The 20 px disclosure sat on top of the right gauge in every two-window cell. A cell is about a third of a 330 px sidebar, and a centred pair of 30 px dials reaches within 7 px of the corner. | The cell content is left-aligned: `.cell-main` uses `align-items: flex-start` and `.dial-pair` uses `justify-content: flex-start`. The dials now line up with the mark and the name under them, which also reads better. |
+| C5 | The Zed cell showed a name and nothing else, so "no reading" looked like a rendering fault. | A muted `No source` caption sits where the gauges would be, in a `.cap-only` box of the same height. |
+| C6 | An open detail panel wrapped over six lines inside a one-third-width cell, and a short panel floated in the middle of its cell. | `.cell:has(.disclose[aria-expanded="true"])` takes `grid-column: 1 / -1`, so an open cell holds the whole row, and `.detail-panel` stretches to the full cell width. |
+
+None of the three is an intern error in the usual sense: the brief
+prescribed a centred dial pair and a corner disclosure, and no one had seen
+the two together at the real width. They are recorded here because the
+measurement that found them, a screenshot in both themes, belongs in the
+workflow.
+
 ### The gate missed all three, so the gate was fixed
 
 `review.mjs` gained two checks, and they were written before the corrections
@@ -1159,6 +1176,10 @@ from a recorded failure in this run; the bracket names the attempt.
     passed because check 3 matched row classes only and check 4 looked for
     focusable children only. Add the check, confirm the intern file now
     fails and the finished files still pass, then correct the file. [V2.1]
+37a. A text gate cannot see a collision. The disclosure sat on the gauge,
+    the no-source cell looked broken and an open panel wrapped over six
+    lines; every one of them passed every check. Capture both themes, and
+    also the expanded state, before you call a prototype final. [V2.1]
 38. The write set is the variable that decides success, not the model. Three
     rounds of "build the page" produced nothing; one round of "write these
     two part files inside a finished page" produced a complete prototype on
