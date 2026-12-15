@@ -1,5 +1,10 @@
 import { DOCUMENT } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, inject } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  inject,
+} from '@angular/core';
 import { SectionHeaderComponent } from '../shared/section-header.component';
 
 export interface FaqItem {
@@ -97,17 +102,18 @@ export class FaqSectionComponent {
 
   public constructor() {
     // Written during prerender so it ships in the static HTML; on hydration the
-    // prerendered script is found by id and kept. Removed when the home page
-    // is left, so other routes do not carry the home page's FAQ.
+    // prerendered script is found by id and reused, with its type and content
+    // set again so it always matches the visible FAQ. Removed when the home
+    // page is left, so other routes do not carry the home page's FAQ.
     const document = inject(DOCUMENT);
     let script = document.getElementById(FAQ_JSONLD_ID);
     if (!script) {
       script = document.createElement('script');
-      script.setAttribute('type', 'application/ld+json');
       script.id = FAQ_JSONLD_ID;
-      script.textContent = JSON.stringify(faqJsonLd(FAQ_ITEMS));
       document.head.appendChild(script);
     }
+    script.setAttribute('type', 'application/ld+json');
+    script.textContent = JSON.stringify(faqJsonLd(FAQ_ITEMS));
     const added = script;
     inject(DestroyRef).onDestroy(() => added.remove());
   }

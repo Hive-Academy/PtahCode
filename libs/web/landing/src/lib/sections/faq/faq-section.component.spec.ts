@@ -12,7 +12,11 @@ function mount() {
   TestBed.configureTestingModule({ imports: [FaqSectionComponent] });
   const fixture = TestBed.createComponent(FaqSectionComponent);
   fixture.detectChanges();
-  return { fixture, root: fixture.nativeElement as HTMLElement, document: TestBed.inject(DOCUMENT) };
+  return {
+    fixture,
+    root: fixture.nativeElement as HTMLElement,
+    document: TestBed.inject(DOCUMENT),
+  };
 }
 
 describe('FaqSectionComponent', () => {
@@ -23,10 +27,18 @@ describe('FaqSectionComponent', () => {
 
   it('renders every question and answer as visible text', () => {
     const { root } = mount();
-    expect(root.querySelector('section#faq')?.getAttribute('aria-labelledby')).toBe('faq-title');
-    expect(root.querySelector('h2#faq-title')?.textContent?.trim()).toBe('Questions about PtahCode');
-    const questions = Array.from(root.querySelectorAll('.faq-question')).map((el) => el.textContent?.trim());
-    const answers = Array.from(root.querySelectorAll('.faq-answer')).map((el) => el.textContent?.trim());
+    expect(
+      root.querySelector('section#faq')?.getAttribute('aria-labelledby'),
+    ).toBe('faq-title');
+    expect(root.querySelector('h2#faq-title')?.textContent?.trim()).toBe(
+      'Questions about PtahCode',
+    );
+    const questions = Array.from(root.querySelectorAll('.faq-question')).map(
+      (el) => el.textContent?.trim(),
+    );
+    const answers = Array.from(root.querySelectorAll('.faq-answer')).map((el) =>
+      el.textContent?.trim(),
+    );
     expect(questions).toEqual(FAQ_ITEMS.map((i) => i.question));
     expect(answers).toEqual(FAQ_ITEMS.map((i) => i.answer));
   });
@@ -36,10 +48,12 @@ describe('FaqSectionComponent', () => {
     const scripts = document.querySelectorAll(`script#${FAQ_JSONLD_ID}`);
     expect(scripts).toHaveLength(1);
     expect(scripts[0].getAttribute('type')).toBe('application/ld+json');
-    expect(JSON.parse(scripts[0].textContent ?? '')).toEqual(faqJsonLd(FAQ_ITEMS));
+    expect(JSON.parse(scripts[0].textContent ?? '')).toEqual(
+      faqJsonLd(FAQ_ITEMS),
+    );
   });
 
-  it('reuses a prerendered script on hydration instead of adding a second', () => {
+  it('reuses a prerendered script on hydration instead of adding a second, and refreshes its content', () => {
     const existing = document.createElement('script');
     existing.id = FAQ_JSONLD_ID;
     existing.type = 'application/ld+json';
@@ -47,7 +61,11 @@ describe('FaqSectionComponent', () => {
     document.head.appendChild(existing);
 
     mount();
-    expect(document.querySelectorAll(`script#${FAQ_JSONLD_ID}`)).toHaveLength(1);
+    const scripts = document.querySelectorAll(`script#${FAQ_JSONLD_ID}`);
+    expect(scripts).toHaveLength(1);
+    expect(JSON.parse(scripts[0].textContent ?? '')).toEqual(
+      faqJsonLd(FAQ_ITEMS),
+    );
   });
 
   it('removes the script when the section is destroyed', () => {
@@ -62,7 +80,13 @@ describe('FaqSectionComponent', () => {
       '@context': 'https://schema.org',
       '@type': 'FAQPage',
       '@id': 'https://ptah.live/#faq',
-      mainEntity: [{ '@type': 'Question', name: 'Q?', acceptedAnswer: { '@type': 'Answer', text: 'A.' } }],
+      mainEntity: [
+        {
+          '@type': 'Question',
+          name: 'Q?',
+          acceptedAnswer: { '@type': 'Answer', text: 'A.' },
+        },
+      ],
     });
   });
 });
