@@ -56,8 +56,9 @@ so the effect of the rules is measurable.
 | V1 | none | 15 | 1 | 1 | 1 | 6 of 6 |
 | V1 fix round | yes | 20 | 0 | 1 | 0 | 0 of 1 |
 | V2 | yes | 36 | 2 | 2 | 0 | 0 of 0 |
-| V3 | yes | — | — | — | — | — |
-| V4 | yes | — | — | — | — | — |
+| V2 fix round | yes + chunking | 50 | 1 | 3 | 0 | 0 of 1 |
+| V3 | yes + chunking | — | — | — | — | — |
+| V4 | yes + chunking | — | — | — | — | — |
 
 The V1 fix round is a controlled comparison: the same model and the same
 file, resumed on the same CLI session, with the tool rules added. The only
@@ -542,6 +543,122 @@ process, not choice.
 
 ---
 
+## Attempt 2b — V2 fix round (chunked-write rules)
+
+| Field | Value |
+| --- | --- |
+| Variant | V2, concept B — correction round |
+| Lane agentId | `7ca42bc9-ab96-4958-9b5d-4db3a7783146` |
+| CLI Session ID (`resume_session_id`) | `f922c9ef-5a6e-4de7-839d-60438298a262` (**new** id, not the resumed `baade808`) |
+| Transcript | `<TRANSCRIPTS>/f922c9ef-5a6e-4de7-839d-60438298a262.jsonl` |
+| Brief file | No file. The feedback was the resume `task`: the two malformed payloads named with byte counts, a 3 KB ceiling, a four-step plan of one small edit per unique placeholder, and the mandatory gate run. |
+| Model | `unsloth/Qwen4-35B-A3B-GGUF` |
+| Output | `prototypes/v2.intern.html`, 33,009 bytes (was 20,706) |
+| Started | 2026-12-15T19:15:32.775Z |
+| Ended | 2026-12-15T19:31:34Z (16 min 1 s, exit code 0) |
+| Tool calls | 50 (confirmed by the lane completion signal) |
+| Snapshot | `prototypes/v2.intern.midfix.html` — a partially repaired state, see the caveat in `training-pairs.jsonl` |
+| Training pairs | `training-pairs.jsonl`, `variant: v2`, `attempt: "2b"` — 3 rows |
+| Verdict | **accepted** — gate passes, content verified by inspection |
+
+### Result
+
+The prototype is complete and correct. Six ring cells in a three-column
+grid, five task rows, every provider and every task state, the sprite copied
+rather than retyped, and the harness script in full. `review.mjs` prints
+`PASS`.
+
+Verified by inspection, not only by the gate: 6 cells, 5 ring arcs (Zed has
+a dashed track and no arc, which is right), `pathLength="100"` on all 6
+rings, arc lengths matching their numbers, the Kimi at-limit corner dot, the
+Zed monogram, and all three `:focus-visible` rules using
+`var(--base-content)`.
+
+Two things it did better than the brief asked:
+
+- It added `<span class="sr-only">Done</span>` style status text to the task
+  rows, so a screen reader hears the state that the glyph conveys visually.
+  Nothing asked for it.
+- Its closing comment honestly flags that the `+N` counts follow the lane
+  brief and differ from the dependency sums in `sample-data.json`.
+
+One factual error remained in its closing comment: it wrote "six task rows"
+where the file has five, and its own rendered header correctly says
+"5 tasks". This is the third time its self-report has disagreed with its
+file.
+
+### Tool use
+
+| Measure | Value |
+| --- | --- |
+| Total tool calls | 50 |
+| Malformed calls | 1 |
+| Failed calls | 3 |
+| Character-corruption incidents | 0 |
+| Required gate runs | **1** (expected at least 1) |
+| Calls where a better tool existed | 0 of 1 `Bash` call |
+| Heredocs or inline scripts | 0 |
+
+Calls by tool name:
+
+| Tool | Calls | Verdict |
+| --- | --- | --- |
+| `Edit` | 24 | Correct. Small chunked edits, as instructed. |
+| `mcp__ptah__ptah_inspect` | 12 | Correct, and not a tool the rules named. Batching read-only inspections was its own good choice. |
+| `mcp__ptah__ptah_grep` | 11 | Correct. |
+| `mcp__ptah__ptah_read_symbol` | 2 | Both calls failed on schema misuse, see below. |
+| `Bash` | 1 | Correct. Exactly the prescribed gate command. |
+
+#### The mandatory-gate rule worked
+
+The lane made exactly one `Bash` call, and it was the gate:
+`node .ptah/specs/TASK_2026_2492_b6ba/review.mjs .../v2.intern.html`.
+Restating the gate as a positive obligation with an expected call count
+fixed the V2 suppression effect in one round.
+
+#### A new failure category: tool-schema misuse
+
+Two `ptah_read_symbol` calls, 0.5 seconds apart, passed only `file`:
+
+```
+{"file":".ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.intern.html"}
+Error: pass "name" (a declaration to read) or "startLine" (a line range).
+```
+
+The call is well formed JSON and the right tool. It simply omitted a
+required argument. This is neither a decoding failure nor a wrong choice,
+so it is a third category to track.
+
+#### The 3 KB theory is wrong, and this is the important finding
+
+One `Edit` was still rejected as malformed at a **556-byte** payload:
+
+```
+InputValidationError: Edit was called with input that could not be parsed as JSON.
+You sent (first 200 of 556 bytes): {"file_path":"/home/abdo/.../v2.intern.html","old_string":"        <!-- CELLS -->", ...
+```
+
+Smallest malformed payloads seen so far: 63 B (V1), 556 B (V2 fix), 1,024 B
+(V2), 17,748 B (V2). Payload size therefore **correlates with** encoding
+failure but does not cause it. Chunking reduces the blast radius of a
+failure — a rejected 556-byte edit costs one retry, a rejected 17,748-byte
+write costs the whole file — but it does not prevent the failure.
+
+That distinction matters for the next step. Constrained decoding, and the
+`nudge_tool_calls` and `auto_heal_tool_calls` settings, target the cause.
+Chunking only limits the damage. Both are worth keeping.
+
+### Scores
+
+| Axis | Score | Reason |
+| --- | --- | --- |
+| Fidelity | 5 | Every cell, row, state and token correct, and the sprite copied rather than retyped. |
+| Code quality | 5 | The gate passes, the markup is clean, and the `sr-only` status text is an unrequested improvement. |
+| Judgment | 4 | Ran the gate, chose `ptah_inspect` on its own, recovered from all four failures, and flagged its own count deviation. Lost a point for the "six task rows" error in its closing comment. |
+| Tool use | 4 | One gate run as required, no heredoc, no corruption, no avoidable `Bash`. One malformed 556-byte edit, two schema-misuse calls and one stale anchor. |
+
+---
+
 # Lessons
 
 One-line rules, ready to drop into an intern tool-use skill. Each one comes
@@ -553,6 +670,9 @@ from a recorded failure in this run; the bracket names the attempt.
    write a shell script to read a file. [V1]
 2. To read part of a file, call `ptah_read_symbol` with `startLine` and
    `endLine`. Never `cat`, `sed` or `head`. [V1]
+2a. `ptah_read_symbol` needs `name` or `startLine` as well as `file`. A
+   tool call with the right tool and a missing required argument still
+   fails. [V2 fix]
 3. Use `Bash` only to run a provided check command. [V1]
 4. Do not write your own verification script when a gate is provided. [V1]
 
@@ -564,7 +684,11 @@ from a recorded failure in this run; the bracket names the attempt.
 
 ## Writing and editing files
 
-8. Write long files in chunks of at most 3 KB, never in one large call. [V2]
+8. Write long files in chunks of at most 3 KB, never in one large call. A
+   rejected small edit costs one retry; a rejected large write costs the
+   whole file. Chunking limits the damage, and payloads as small as 556
+   bytes have still failed to encode, so expect a retry and check the
+   result. [V2, V2 fix]
 9. Build a long file as a small shell of unique placeholders, then fill one
    placeholder per edit. [V2]
 10. Give every placeholder a unique name and use it once. A repeated marker

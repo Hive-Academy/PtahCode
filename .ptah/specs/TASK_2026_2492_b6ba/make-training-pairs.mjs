@@ -216,6 +216,87 @@ const rows = [
       'Anchor an edit on a short unique marker, never on a long string such as SVG path data.',
   },
 
+  // ------------------------------------------------------------ V2 fix
+  {
+    kind: 'tool-call',
+    variant: 'v2',
+    attempt: '2b',
+    timestamp: '2026-12-15T19:15:50.004Z',
+    bad: {
+      tool: 'mcp__ptah__ptah_read_symbol',
+      args_head: '{"file":".ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.intern.html"}',
+      args_bytes: 68,
+      error: 'Error: pass "name" (a declaration to read) or "startLine" (a line range).',
+      note:
+        'Well-formed JSON and the right tool, but a required argument was missing. It made the same mistake twice within half a second. This is schema misuse, a third failure category beside malformed encoding and wrong tool choice.',
+    },
+    good: {
+      tool: 'mcp__ptah__ptah_read_symbol',
+      args: {
+        file: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.intern.html',
+        startLine: 1,
+        endLine: 60,
+      },
+    },
+    lesson:
+      'ptah_read_symbol needs "name" or "startLine" as well as "file". Supply every required argument.',
+  },
+  {
+    kind: 'tool-call',
+    variant: 'v2',
+    attempt: '2b',
+    timestamp: '2026-12-15T19:19:37.784Z',
+    bad: {
+      tool: 'Edit',
+      args_head:
+        '{"__unparsedToolInput":{"raw":"{\\"file_path\\":\\".../prototypes/v2.intern.html\\",\\"old_string\\":\\"        <!-- CELLS -->\\",\\"new_string\\":\\" ',
+      args_bytes: 556,
+      error:
+        'InputValidationError: Edit was called with input that could not be parsed as JSON. You sent (first 200 of 556 bytes): {"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_',
+      note:
+        'KEY DATA POINT. This payload was only 556 bytes and still failed to encode, under a 3 KB chunking rule the lane was following. Smallest malformed payloads so far: 63 B, 556 B, 1024 B, 17748 B. Payload size correlates with the failure but does not cause it. Chunking limits the damage of a failure; it does not prevent it. The cause is a decoding defect, which is what constrained decoding and nudge_tool_calls target.',
+    },
+    good: {
+      tool: 'Edit',
+      args: {
+        file_path: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.intern.html',
+        old_string: '        <!-- CELLS -->',
+        new_string: '        <!--CELL_1--><!--CELL_2-->',
+      },
+      note:
+        'The call shape was already correct. The right response to this error is to retry the same small edit, then verify with ptah_grep that it landed.',
+    },
+    lesson:
+      'If a tool call is rejected as malformed, retry it unchanged, then verify the result with ptah_grep before moving on.',
+  },
+  {
+    kind: 'tool-call',
+    variant: 'v2',
+    attempt: '2b',
+    timestamp: '2026-12-15T19:25:40.481Z',
+    bad: {
+      tool: 'Edit',
+      args_head:
+        '{"replace_all":false,"file_path":".../prototypes/v2.intern.html","old_string":"  function scheduleHide() {\\n    if (overPanel) return;\\n    clearTimer();\\n    timer = setTimeout(function () { hide(); }, LEAVE_GRACE);\\n  }"',
+      args_bytes: 1300,
+      error:
+        'String to replace not found in file. String:   function scheduleHide() {     if (overPanel) return;     clearTimer();     timer = setTimeout(function () { hide(); }, LEAVE_GRACE);   }',
+      note:
+        'It anchored on a function body it had paraphrased rather than on the text actually in the file.',
+    },
+    good: {
+      tool: 'mcp__ptah__ptah_grep',
+      args: {
+        pattern: 'scheduleHide',
+        path: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.intern.html',
+      },
+      then:
+        'Read the matched lines with ptah_read_symbol, then anchor the Edit on the exact text returned.',
+    },
+    lesson:
+      'Anchor an edit on text you have just read from the file, never on text you remember or paraphrase.',
+  },
+
   // ------------------------------------------------------------ artifacts
   {
     kind: 'artifact',
@@ -226,6 +307,16 @@ const rows = [
       'One senior change, and it corrects a senior error rather than an intern error: all three :focus-visible rules changed from outline 2px solid var(--primary) to var(--base-content). Measured against the light surface base-100, anubis-light primary is 1.40:1, below the 3:1 that WCAG 1.4.11 requires for a focus indicator; base-content is 15.91:1. The design brief had specified primary, so the intern followed it correctly. Nothing else differs.',
     caveat:
       'v1.intern.html is the state AFTER the intern applied one round of senior feedback in attempt 1b. The pre-feedback state (39,055 bytes, with six undefined CSS classes, the in_review row rendered as "Run", and a focusable span inside a button) was not snapshotted and is recoverable only by replaying the transcript. From V2 onward a pre-feedback copy is kept.',
+  },
+  {
+    kind: 'artifact',
+    variant: 'v2',
+    intern_file: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.intern.html',
+    final_file: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.html',
+    summary_of_changes:
+      'One senior change: the closing HTML comment said "six task rows" where the file has five, and its own rendered header correctly says "5 tasks". Corrected to "five task rows". Nothing else differs. The intern had already applied the focus-ring token and the chunked-write method, so no other correction was needed.',
+    caveat:
+      'v2.intern.html is the state after one round of senior feedback. An intermediate snapshot taken during that round is kept as v2.intern.midfix.html: it is a PARTIALLY repaired state, not the original empty scaffold. The original 20,706-byte scaffold (inspector frame holding only "<!-- SECTIONS -->" and a script block holding only "/*SCRIPT*/") was not snapshotted before the resume began writing, and is recoverable only by replaying the transcript.',
   },
 ];
 
