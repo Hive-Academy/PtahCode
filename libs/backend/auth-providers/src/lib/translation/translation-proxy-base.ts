@@ -867,8 +867,21 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       // upstream failure, so the shared lifecycle must not destroy `res` first.
       streamingOwnsUpstreamFailure:
         this.config.hardenToolCallStreaming === true,
-      onStreamingSuccess: (proxyRes, clientRes, model, reqId) =>
-        this.handleStreamingResponse(proxyRes, clientRes, model, reqId),
+      onStreamingSuccess: (
+        proxyRes,
+        clientRes,
+        model,
+        reqId,
+        _onUsage,
+        onTranslationError,
+      ) =>
+        this.handleStreamingResponse(
+          proxyRes,
+          clientRes,
+          model,
+          reqId,
+          onTranslationError,
+        ),
       onNonStreamingSuccess: (proxyRes, clientRes, model, reqId) =>
         this.handleNonStreamingResponse(proxyRes, clientRes, model, reqId),
       retryFn: (retry) =>
@@ -1655,6 +1668,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     res: http.ServerResponse,
     model: string,
     requestId: string,
+    onTranslationError?: () => void,
   ): void | Promise<void> {
     const hardened = this.config.hardenToolCallStreaming === true;
     let headersCommitted = false;
@@ -1710,6 +1724,8 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
             `${this.config.name} API connection closed before any response was streamed`,
           );
         }
+        // The client got an error, so the shared timing must not record success.
+        onTranslationError?.();
         settleHardened?.();
         return;
       }

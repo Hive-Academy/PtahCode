@@ -3282,6 +3282,34 @@ describe('TranslationProxyBase — hardened Chat Completions stream over HTTP', 
     });
   });
 
+  it('records invalid-response timing for the pre-output 502', async () => {
+    const upstream = await startUpstream((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.flushHeaders();
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    const records: ProxyPhaseTimingRecord[] = [];
+    const h = await startProxy(
+      { ...DEFAULT_CONFIG, hardenToolCallStreaming: true },
+      { now: Date.now, record: (record) => records.push(record) },
+    );
+    h.proxy.getApiEndpointMock.mockResolvedValue(upstream.origin);
+    try {
+      const result = await request(`${h.url}/v1/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ ...JSON.parse(MESSAGES_BODY), stream: true }),
+      });
+
+      expect(result.status).toBe(502);
+      expect(records.map((record) => record.status)).toEqual([
+        'invalid-response',
+      ]);
+    } finally {
+      await h.stop();
+      await upstream.close();
+    }
+  });
+
   it('still finalizes cleanly when output had started before the interruption', async () => {
     const text = `data: ${JSON.stringify({
       choices: [{ index: 0, delta: { content: 'partial answer' } }],
