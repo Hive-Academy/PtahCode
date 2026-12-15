@@ -105,6 +105,84 @@ the malformed rate matters more than the speed, the next test is a higher
 quant of the same model, for example `UD-Q4_K_XL`. That means downloading a
 model, which this session was told not to do, so it is the user's decision.
 
+## The A/B was attempted and is blocked. The machine is back as it was.
+
+**Result: no B arm exists.** A change to the setting does not reach the
+model from this session, so there is nothing to compare. The original values
+are restored and verified.
+
+What was done, in order:
+
+1. The three baseline runs of the fixed benchmark were measured (arm A
+   below).
+2. `bench/sampling.mjs set 0.3 0` wrote `temperature` 0.3 and
+   `presencePenalty` 0.0 into the `chat_settings.inferenceParams` row, after
+   saving the original to `bench/sampling-original.json`.
+3. A lane was started and the newest `llama-server` log was watched. Two new
+   requests arrived, and both carried **`temp = 1.000` and
+   `presence_penalty = 1.500`**, the old values.
+4. `bench/sampling.mjs restore` put the row back. `show` now returns
+   `{"temperature":1,"presencePenalty":1.5,"maxTokens":78080}`, identical to
+   the recorded original.
+
+Why the change does not arrive, in order of likelihood:
+
+- The Studio backend reads `chat_settings` once and keeps it in memory, so a
+  write to the row is ignored until the application restarts. Restarting the
+  application is outside what this session may do.
+- Or the lane path, the OpenAI-compatible endpoint, never consults
+  `chat_settings`, and the two values come from another default that happens
+  to match.
+
+The supported route, `PUT /api/chat/settings`, exists and would go through
+the running backend, which settles the question. It needs an API key, and
+`auth.db` stores keys only as hashes, so no usable key can be read. Minting
+one from the stored `jwt_secret` would be forging a credential, and this
+session will not do it. The MCP control plane was already enabled before this
+task and was not touched.
+
+**What the user can do, and it takes a minute:** change `temperature` to 0.3
+and `presencePenalty` to 0.0 in the Studio interface, which writes through
+the running backend, then run the benchmark again:
+
+```
+node .ptah/specs/TASK_2026_2492_b6ba/bench/sampling.mjs show
+# spawn the lane with bench/brief.md, run id b1
+node .ptah/specs/TASK_2026_2492_b6ba/bench/check.mjs .ptah/specs/TASK_2026_2492_b6ba/bench/runs/b1.html
+node .ptah/specs/TASK_2026_2492_b6ba/lane-tools.mjs <cliSessionId>
+```
+
+Confirm the change took effect by reading the newest log in
+`~/.unsloth/studio/logs/llama-server/` for `temp =` and `presence_penalty =`
+before trusting the comparison.
+
+## Arm A, the baseline, measured three times
+
+The benchmark is `bench/brief.md`: one fixed dataset of five rows, four part
+files written whole, one join, and the mechanical gate `bench/check.mjs`.
+
+| Run | Calls | Malformed | Real failures | Writes | Gate | Wall time |
+| --- | --- | --- | --- | --- | --- | --- |
+| a1 | 11 | 0 | 1 | 4 | PASS | 3 min 47 s |
+| a2 | 9 | 0 | 0 | 4 | PASS | 41 s |
+| a3 | 9 | 0 | 0 | 4 | PASS | 2 min 11 s |
+
+A pilot run with a simpler brief, one file instead of four, is kept as
+`bench/runs/pilot-v1.html`. It also passed, with 8 calls and no malformed
+call, which is why the benchmark was made write-heavy before the real runs.
+
+Two findings stand without the B arm:
+
+1. **The baseline is clean on a small task.** Twenty-nine calls, twelve of
+   them `Write` with absolute paths, and not one malformed payload. The 4
+   percent malformed rate of the prototype work is a property of long
+   payloads and long sessions, not of every call. A sampler change should be
+   measured on a long task, not this one.
+2. **Wall time is not a usable measure here.** The same task took 41 seconds
+   and 3 minutes 47 seconds under identical settings, a factor of five.
+   Prompt cache state dominates it. Any future comparison must report tokens
+   per second from the completion signal instead.
+
 ## What this changes for the lane work
 
 Neither change is needed for the prototypes. The parts method already brought

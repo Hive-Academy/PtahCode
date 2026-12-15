@@ -36,12 +36,16 @@ It will fail, because the file does not exist. That is expected.
 
 STEP 2 — read the dataset, and nothing else: $T/bench/data.json
 
-STEP 3 — write $T/bench/runs/<RUN>.html with `Write`, in one call. It holds:
+STEP 3 — write FOUR files with `Write`, each one complete, each in one
+call. This mirrors the parts method the real work uses, and it is what makes
+the benchmark stress the long payloads that fail.
 
-- a doctype, a head with one `<style>` block, and a body,
-- the comment `<!-- bench: v1 -->`,
-- one `<section class="panel">` with a heading holding the `sectionLabel`,
-- one `<button type="button" class="row">` per row of `rows`, in file order.
+| File | Content |
+| --- | --- |
+| `$T/bench/runs/<RUN>-p1.html` | the doctype, the head, one `<style>` block with a rule for every class you use, then `</head><body>`, then the comment `<!-- bench: v1 -->` |
+| `$T/bench/runs/<RUN>-p2.html` | `<section class="panel">`, the heading with the `sectionLabel`, then the row buttons for `alpha` and `bravo` |
+| `$T/bench/runs/<RUN>-p3.html` | the row buttons for `charlie` and `delta` |
+| `$T/bench/runs/<RUN>-p4.html` | the row button for `echo`, then `</section></body></html>` |
 
 Every row button carries:
 
@@ -64,6 +68,10 @@ Rules the gate enforces:
   `var(--state-ink-need)`, `var(--state-ink-err)`, `var(--state-ink-idle)`.
   No `#hex`, no `rgb()`, no `hsl()`.
 - Give every class you use a CSS rule.
+
+STEP 3b — join the four parts with one command:
+
+cd $T/bench/runs && cat <RUN>-p1.html <RUN>-p2.html <RUN>-p3.html <RUN>-p4.html > <RUN>.html
 
 STEP 4 — run the Step 1 command again. Fix what it reports, write the whole
 file again, and run it again until it prints `PASS`.
