@@ -52,40 +52,55 @@ export class GitHubReleaseService {
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
 
+  /** Bumped on each fetch, so answers to an older fetch are ignored. */
+  private fetchId = 0;
+  /** Set once a live GitHub list is on screen; the snapshot never replaces it. */
+  private hasLiveList = false;
+
   /**
-   * Shows the build-time snapshot first when there is one, then refreshes
-   * from the GitHub API. If the refresh fails, a snapshot already on screen
-   * stays, with `error` set so the page can say it may be out of date.
+   * Asks for the build-time snapshot and the GitHub API at the same time.
+   * The snapshot fills the page only while no live list has arrived, so a
+   * slow snapshot never holds up the live list and never replaces it. If the
+   * live call fails, what is on screen stays, with `error` set so the page
+   * can say it may be out of date.
    */
   fetchReleases(count = 3): void {
+    const id = ++this.fetchId;
+    let liveArrived = false;
     this.loading.set(this.releases().length === 0);
     this.error.set(null);
 
-    this.http.get<GitHubRelease[]>(RELEASE_SNAPSHOT_URL).subscribe({
-      next: (data) => {
-        if (Array.isArray(data) && data.length > 0) {
-          this.releases.set(data.slice(0, count).map((r) => this.parseRelease(r)));
-          this.loading.set(false);
-        }
-        this.fetchFromGitHub(count);
-      },
-      // No snapshot (local dev, or the build could not reach GitHub).
-      error: () => this.fetchFromGitHub(count),
-    });
-  }
+    if (!this.hasLiveList) {
+      this.http.get<unknown>(RELEASE_SNAPSHOT_URL).subscribe({
+        next: (data) => {
+          if (id !== this.fetchId || liveArrived || this.hasLiveList) return;
+          const snapshot = this.parseSnapshot(data, count);
+          if (snapshot.length > 0) {
+            this.releases.set(snapshot);
+            this.loading.set(false);
+          }
+        },
+        // No snapshot (local dev, or the build could not reach GitHub): the
+        // live call below decides.
+        error: () => undefined,
+      });
+    }
 
-  private fetchFromGitHub(count: number): void {
     this.http
       .get<GitHubRelease[]>(GITHUB_API, {
         params: { per_page: count.toString() },
       })
       .subscribe({
         next: (data) => {
+          if (id !== this.fetchId) return;
+          liveArrived = true;
           this.releases.set(data.map((r) => this.parseRelease(r)));
+          this.hasLiveList = true;
           this.error.set(null);
           this.loading.set(false);
         },
         error: (err) => {
+          if (id !== this.fetchId) return;
           this.error.set(
             err.status === 403
               ? 'GitHub API rate limit reached. Please try again later.'
@@ -94,6 +109,18 @@ export class GitHubReleaseService {
           this.loading.set(false);
         },
       });
+  }
+
+  /** Parses the snapshot, or returns nothing when any entry is not a usable release. */
+  private parseSnapshot(data: unknown, count: number): ParsedRelease[] {
+    if (!Array.isArray(data)) return [];
+    try {
+      return data
+        .slice(0, count)
+        .map((r) => this.parseRelease(r as GitHubRelease));
+    } catch {
+      return [];
+    }
   }
 
   private parseRelease(release: GitHubRelease): ParsedRelease {

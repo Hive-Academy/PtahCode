@@ -32,12 +32,40 @@ export function trimReleases(data) {
     }));
 }
 
-export async function writeSnapshot(outDir, { fetchImpl = fetch, token = process.env.GITHUB_TOKEN } = {}) {
+/** How long the build waits for GitHub's whole answer before it ships without a snapshot. */
+export const SNAPSHOT_TIMEOUT_MS = 15_000;
+
+export async function writeSnapshot(
+  outDir,
+  { fetchImpl = fetch, token = process.env.GITHUB_TOKEN, timeoutMs = SNAPSHOT_TIMEOUT_MS } = {},
+) {
   const headers = { accept: 'application/vnd.github+json', 'user-agent': 'PtahCode-landing-build' };
   if (token) headers.authorization = `Bearer ${token}`;
-  const res = await fetchImpl(RELEASES_API, { headers });
-  if (!res.ok) throw new Error(`GitHub API answered HTTP ${res.status}`);
-  const releases = trimReleases(await res.json());
+
+  // One deadline covers the request and reading the body, so a stalled answer
+  // can never hold up the deploy.
+  const controller = new AbortController();
+  const timedOut = new Promise((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+  });
+  const timer = setTimeout(
+    () => controller.abort(new Error(`GitHub API gave no full answer within ${timeoutMs / 1000} s`)),
+    timeoutMs,
+  );
+  let releases;
+  try {
+    releases = await Promise.race([
+      (async () => {
+        const res = await fetchImpl(RELEASES_API, { headers, signal: controller.signal });
+        if (!res.ok) throw new Error(`GitHub API answered HTTP ${res.status}`);
+        return trimReleases(await res.json());
+      })(),
+      timedOut,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+
   if (releases.length === 0) throw new Error('no published releases');
   const file = path.join(outDir, 'releases.json');
   fs.writeFileSync(file, JSON.stringify(releases));

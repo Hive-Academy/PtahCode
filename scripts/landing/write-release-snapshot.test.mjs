@@ -56,3 +56,14 @@ test('a failed or empty API answer writes nothing', async () => {
   );
   assert.equal(fs.existsSync(path.join(dir, 'releases.json')), false);
 });
+
+test('gives up on a stalled answer instead of holding up the build', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-snapshot-'));
+  // Headers arrive, but the body never finishes.
+  const stalled = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('[')); } });
+  await assert.rejects(
+    writeSnapshot(dir, { fetchImpl: async () => new Response(stalled, { status: 200 }), token: '', timeoutMs: 50 }),
+    /no full answer within/,
+  );
+  assert.equal(fs.existsSync(path.join(dir, 'releases.json')), false);
+});
