@@ -8,7 +8,7 @@ narrates delegations and their results in the user's language. The template line
 and adds robotic noise. Source: `status-narrator.ts:62-72`.
 
 Investigation reference (gap G-2, out of scope items G-1/G-3/G-4/G-5 noted there):
-`/home/abdo/projects/PtahCode/.claude-worktrees/research-cc-voice-release-gap-cc2264ddb079/.ptah/tmp/cc-voice-release-gap-findings.md`
+`/home/<user>/projects/PtahCode/.claude-worktrees/research-cc-voice-release-gap-cc2264ddb079/.ptah/tmp/cc-voice-release-gap-findings.md`
 
 ## Root cause confirmed by reading the code
 - `CommandWorkNode.kind` is only `root | child | agent`; `agent` covers both SDK sub-agents and
