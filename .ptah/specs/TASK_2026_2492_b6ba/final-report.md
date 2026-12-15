@@ -1,5 +1,12 @@
 # Final report — compact chat stats sidebar, four prototypes
 
+> **DECIDED, 2026-12-15, by the user: "C closed + D opened".** The Ticker
+> (V3) is the compact default state of the section. When the section opens,
+> it becomes the Ledger (V4). Concepts A and B are not carried forward. The
+> implementation plan for this choice is in `implementation-plan.md`. The
+> rest of this report is the evidence behind the decision and stays as it
+> was written.
+
 TASK_2026_2492_b6ba. Design phase. No renderer file was changed and no pull
 request was opened. Every path below is relative to
 `.ptah/specs/TASK_2026_2492_b6ba/`.
