@@ -103,6 +103,84 @@ for (const file of targets) {
   }
   if (uses.length === 0) problems.push('no provider mark used from the sprite');
 
+  // 8. Data-model checks. They apply only to a prototype built against
+  //    sample-data.v2.json, which the file declares with this marker.
+  //    See data-model.md for why each one exists.
+  const v2Data = /data-model:\s*v2/.test(html);
+  if (v2Data) {
+    // 8a. Every window of every provider is rendered, not only the weekly one.
+    const windowLabels = [
+      ['Claude 5-hour', /5\s*Hour/i],
+      ['Claude weekly', /Weekly/i],
+      ['Kimi monthly', /Monthly/i],
+    ];
+    for (const [label, re] of windowLabels) {
+      if (!re.test(body)) problems.push(`window kind not rendered: ${label}`);
+    }
+    // A provider with two windows must show two gauges, so count them.
+    const gauges = (body.match(/data-window-key="/g) ?? []).length;
+    if (gauges < 10) {
+      problems.push(
+        `only ${gauges} elements carry data-window-key; sample-data.v2.json has 10 windows across 6 providers (2 + 1 + 1 + 4 + 2 + 0)`,
+      );
+    }
+    // 8b. Family coverage: both Antigravity groups appear, each labelled.
+    for (const family of ['Gemini Models', 'Claude and GPT models']) {
+      if (!body.includes(family)) problems.push(`family not rendered: ${family}`);
+    }
+    const familyGroups = new Set(
+      [...body.matchAll(/data-family="([^"]+)"/g)].map((m) => m[1]),
+    );
+    if (familyGroups.size < 2) {
+      problems.push(
+        `${familyGroups.size} distinct data-family values; Antigravity has 2 model groups`,
+      );
+    }
+    // 8c. The single-window provider must not be padded with a fake gauge.
+    if (!/Claude \(personal\)|Claude personal/.test(body)) {
+      problems.push('single-window provider (Claude personal) not rendered');
+    }
+    // 8d. The no-window provider renders an explicit unknown, never a zero.
+    if (!/No usage source/i.test(body)) {
+      problems.push('no-window provider must state "No usage source"');
+    }
+    // 8e. At-limit must be driven by state, not percent. Kimi's 5-hour window
+    //     reads 0% while its monthly window is limit-reached, so a prototype
+    //     that derives state from the worst percent gets this wrong.
+    if (!/data-state="limit-reached"/.test(body)) {
+      problems.push('no element carries data-state="limit-reached" (Kimi monthly)');
+    }
+    if (!/data-state="not-confirmed"/.test(body)) {
+      problems.push('no element carries data-state="not-confirmed" (Antigravity windows)');
+    }
+    // 8f. Disclosure accessibility.
+    const disclosures = [...body.matchAll(/<button[^>]*aria-expanded="(true|false)"[^>]*>/g)];
+    if (disclosures.length === 0) {
+      problems.push('no disclosure button with aria-expanded');
+    }
+    for (const d of disclosures) {
+      if (!/aria-controls="/.test(d[0])) {
+        problems.push('a disclosure button has no aria-controls');
+        break;
+      }
+    }
+    // Each aria-controls target must exist.
+    for (const m of body.matchAll(/aria-controls="([^"]+)"/g)) {
+      if (!new RegExp(`id="${m[1]}"`).test(body)) {
+        problems.push(`aria-controls points at a missing id: ${m[1]}`);
+      }
+    }
+    // A collapsed panel must be hidden, not merely styled away.
+    const panels = [...body.matchAll(/<[^>]*class="[^"]*\bdetail-panel\b[^"]*"[^>]*>/g)];
+    if (panels.length === 0) {
+      notes.push('no element with class detail-panel; disclosure panels are not marked');
+    } else if (!panels.some((p) => /\bhidden\b/.test(p[0]))) {
+      problems.push('no collapsed detail-panel carries the hidden attribute');
+    }
+  } else {
+    notes.push('no "data-model: v2" marker; data-model checks skipped');
+  }
+
   const status = problems.length ? 'FAIL' : 'PASS';
   if (problems.length) failed++;
   console.log(`\n${status}  ${basename(file)}`);

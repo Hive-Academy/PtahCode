@@ -58,6 +58,10 @@ so the effect of the rules is measurable.
 | V2 | yes | 36 | 2 | 2 | 0 | 0 of 0 |
 | V2 fix round | yes + chunking | 50 | 1 | 3 | 0 | 0 of 1 |
 | V3 | yes + chunking | — | — | — | — | — |
+<!-- V3: lane e74bee9e-5c19-4089-9aef-bf4517eab6dd, CLI session
+     1363af39-c0a7-40ca-ab83-24189078f7f5, started 2026-12-15T19:32:41.383Z,
+     brief intern-briefs/v3.md. -->
+
 | V4 | yes + chunking | — | — | — | — | — |
 
 The V1 fix round is a controlled comparison: the same model and the same
