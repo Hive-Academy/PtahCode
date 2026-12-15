@@ -56,8 +56,18 @@ for (const file of targets) {
   const strayColours = rawColours.filter((v) => !/^#(131317|1a1a20|242430|e8e6e1|1e1e26|d1d5db|2563eb|f8f7f4|3b82f6|f97316|ef4444|16a34a|9ca3af)$/i.test(v));
   if (strayColours.length) problems.push(`raw colour outside tokens: ${[...new Set(strayColours)].join(', ')}`);
 
+  // The prototype declares which dataset it was built against. The v2
+  // dataset has a different provider list, so checks that name providers
+  // must know this before they run. See data-model.md.
+  const v2Data = /data-model:\s*v2/.test(html);
+
   // 3. Every interactive row carries a tooltip and an accessible name.
-  const rowTags = [...body.matchAll(/<(button|div)\b[^>]*class="[^"]*\b(row|cell|chip|trow|task-row)\b[^"]*"[^>]*>/g)];
+  //    Only interactive elements are checked: aria-label on a plain
+  //    container is ignored by accessibility APIs, so a presentational
+  //    wrapper such as .family-row must not be forced to carry one.
+  const rowTags = [
+    ...body.matchAll(/<(button|div)\b[^>]*class="[^"]*\b(row|cell|chip|trow|task-row)\b[^"]*"[^>]*>/g),
+  ].filter((m) => /^<button/.test(m[0]) || /role="button"|tabindex="0"/.test(m[0]));
   const rowsNoTip = rowTags.filter((m) => !/data-tip="/.test(m[0]));
   const rowsNoLabel = rowTags.filter((m) => !/aria-label="/.test(m[0]));
   if (rowTags.length === 0) problems.push('no row elements found');
@@ -72,8 +82,12 @@ for (const file of targets) {
     }
   }
 
-  // 5. The dataset states must all appear.
-  for (const needed of ['Claude', 'Codex', 'Antigravity', 'Kimi', 'Ollama', 'Zed']) {
+  // 5. The dataset states must all appear. The v2 dataset drops Ollama,
+  //    which has no plan window, and adds a second Claude account.
+  const neededProviders = v2Data
+    ? ['Claude', 'Claude (personal)', 'Codex', 'Antigravity', 'Kimi', 'Zed']
+    : ['Claude', 'Codex', 'Antigravity', 'Kimi', 'Ollama', 'Zed'];
+  for (const needed of neededProviders) {
     if (!body.includes(needed)) problems.push(`provider missing: ${needed}`);
   }
   for (const [label, re] of [
@@ -106,7 +120,6 @@ for (const file of targets) {
   // 8. Data-model checks. They apply only to a prototype built against
   //    sample-data.v2.json, which the file declares with this marker.
   //    See data-model.md for why each one exists.
-  const v2Data = /data-model:\s*v2/.test(html);
   if (v2Data) {
     // 8a. Every window of every provider is rendered, not only the weekly one.
     const windowLabels = [
