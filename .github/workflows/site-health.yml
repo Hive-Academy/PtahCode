@@ -1,0 +1,46 @@
+name: Site Health (SEO and AI search)
+
+# Daily check that ptah.live and docs.ptah.live are up and still readable by
+# search engines and AI answer engines: every sitemap page answers 200, has
+# one title, a description, a matching canonical, an <h1>, valid JSON-LD and
+# no noindex, and robots.txt does not block crawlers. Runs with no install:
+# scripts/seo/check-site.mjs has no dependencies.
+#
+# A failed run means the live site has a problem that stops indexing. GitHub
+# emails a failed scheduled run to the person who last changed this file.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-health
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/seo
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Self-test the checker
+        run: node --test scripts/seo/check-site.test.mjs
+
+      - name: Check ptah.live
+        run: node scripts/seo/check-site.mjs --url https://ptah.live
+
+      - name: Check docs.ptah.live
+        if: always()
+        run: node scripts/seo/check-site.mjs --url https://docs.ptah.live

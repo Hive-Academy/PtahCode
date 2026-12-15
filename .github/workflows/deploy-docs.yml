@@ -63,3 +63,9 @@ jobs:
         run: |
           doctl apps update ${{ secrets.DO_DOCS_APP_ID }} --spec .do/docs-app.yaml
           doctl apps create-deployment ${{ secrets.DO_DOCS_APP_ID }} --wait
+
+      # Tell IndexNow engines (Bing, which also feeds ChatGPT search and
+      # Copilot) that the docs changed. Never fails the deploy.
+      - name: Notify search engines (IndexNow)
+        continue-on-error: true
+        run: node scripts/seo/indexnow.mjs --origin https://docs.ptah.live --key-dir apps/ptah-docs/public

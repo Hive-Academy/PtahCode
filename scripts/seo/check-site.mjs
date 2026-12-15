@@ -1,0 +1,587 @@
+// SEO and AI-search (GEO) health check for ptah.live.
+//
+//   node scripts/seo/check-site.mjs --dir dist/ptah-landing-page/browser
+//       Checks a static build: every prerendered page, robots.txt,
+//       sitemap.xml, llms.txt and the IndexNow key file.
+//   node scripts/seo/check-site.mjs --url https://ptah.live [--url https://docs.ptah.live]
+//       Checks the live site: the same page checks for every sitemap URL,
+//       plus HTTP status and X-Robots-Tag headers.
+//
+// Errors are things that stop a page from being indexed or quoted correctly
+// (no title, no canonical, a noindex, broken JSON-LD, a sitemap that points at
+// a page that does not exist, robots.txt that blocks everything). They exit 1.
+// Warnings are quality issues (a long title, a relative og:image, an AI
+// crawler blocked in robots.txt). They are printed, and annotated on the PR
+// in GitHub Actions, but do not fail the run unless --strict is passed.
+//
+// No dependencies: the HTML is our own prerendered output, so a small
+// attribute parser is enough. Exported functions are covered by
+// scripts/seo/check-site.test.mjs.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** The canonical origin of the marketing site. */
+export const SITE_ORIGIN = 'https://ptah.live';
+
+/** Crawlers that feed AI answer engines. Blocking one is a warning, not an error. */
+export const AI_CRAWLERS = [
+  'GPTBot',
+  'OAI-SearchBot',
+  'ChatGPT-User',
+  'ClaudeBot',
+  'Claude-SearchBot',
+  'PerplexityBot',
+  'Google-Extended',
+  'Bingbot',
+  'Applebot-Extended',
+];
+
+const TITLE_MAX = 65;
+const DESCRIPTION_MIN = 50;
+const DESCRIPTION_MAX = 170;
+
+// --------------------------------------------------------------------------
+// HTML helpers
+// --------------------------------------------------------------------------
+
+/** Parse the attributes of one start tag (`<meta a="b" c>`) into a lower-cased map. */
+export function parseAttributes(tag) {
+  const attrs = {};
+  const body = tag.replace(/^<[a-zA-Z0-9-]+/, '').replace(/\/?>$/, '');
+  const re = /([^\s"'=<>`/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = re.exec(body))) {
+    attrs[m[1].toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? m[4] ?? '');
+  }
+  return attrs;
+}
+
+/** Decode the few entities Angular's serializer emits in attributes and text. */
+export function decodeEntities(text) {
+  return text
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+/** Visible-ish text of an HTML fragment: tags, scripts and styles removed, whitespace collapsed. */
+export function textOf(html) {
+  return decodeEntities(
+    html
+      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<[^>]+>/g, ' '),
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Pull the SEO-relevant facts out of one HTML document. */
+export function extractPage(html) {
+  const head = (html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i) ?? [, ''])[1];
+  const body = (html.match(/<body\b[^>]*>([\s\S]*)<\/body>/i) ?? [, html])[1];
+
+  const titles = [...head.matchAll(/<title\b[^>]*>([\s\S]*?)<\/title>/gi)].map((m) =>
+    textOf(m[1]),
+  );
+
+  const meta = {};
+  for (const m of head.matchAll(/<meta\b[^>]*>/gi)) {
+    const a = parseAttributes(m[0]);
+    const key = (a.name ?? a.property ?? '').toLowerCase();
+    if (key && !(key in meta)) meta[key] = a.content ?? '';
+  }
+
+  const canonicals = [...head.matchAll(/<link\b[^>]*>/gi)]
+    .map((m) => parseAttributes(m[0]))
+    .filter((a) => (a.rel ?? '').toLowerCase().split(/\s+/).includes('canonical'))
+    .map((a) => a.href ?? '');
+
+  const htmlLang = parseAttributes((html.match(/<html\b[^>]*>/i) ?? ['<html>'])[0]).lang ?? '';
+
+  const h1s = [...body.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map((m) => textOf(m[1]));
+
+  const jsonLd = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+    .filter((m) => /application\/ld\+json/i.test(parseAttributes(`<script${m[1]}>`).type ?? ''))
+    .map((m) => m[2]);
+
+  return { titles, meta, canonicals, htmlLang, h1s, jsonLd, bodyText: textOf(body) };
+}
+
+/** Every node in a JSON-LD document, flattening `@graph` and arrays. */
+export function jsonLdNodes(doc) {
+  const out = [];
+  const walk = (node) => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!node || typeof node !== 'object') return;
+    out.push(node);
+    if (node['@graph']) walk(node['@graph']);
+  };
+  walk(doc);
+  return out;
+}
+
+const typesOf = (node) => [].concat(node['@type'] ?? []);
+
+// --------------------------------------------------------------------------
+// URL helpers
+// --------------------------------------------------------------------------
+
+/** Compare URLs without caring about a trailing slash on a non-root path. */
+export function normalizeUrl(url) {
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    let p = u.pathname.replace(/\/index\.html$/, '/');
+    if (p.length > 1) p = p.replace(/\/+$/, '');
+    return `${u.origin}${p}${u.search}`;
+  } catch {
+    return url;
+  }
+}
+
+/** The site path a built file is served at: `download/index.html` -> `/download`. */
+export function routeForFile(relPath) {
+  const p = `/${relPath.split(path.sep).join('/')}`.replace(/\/index\.html$/, '/');
+  return p.length > 1 ? p.replace(/\/$/, '') : '/';
+}
+
+// --------------------------------------------------------------------------
+// Checks
+// --------------------------------------------------------------------------
+
+/** A collector for errors and warnings, each tied to a file or URL. */
+export function createReport() {
+  const items = [];
+  return {
+    items,
+    error: (where, message) => items.push({ level: 'error', where, message }),
+    warn: (where, message) => items.push({ level: 'warning', where, message }),
+    get errors() {
+      return items.filter((i) => i.level === 'error');
+    },
+    get warnings() {
+      return items.filter((i) => i.level === 'warning');
+    },
+  };
+}
+
+/**
+ * Check one page. `expectedUrl` is the absolute URL the page is served at; the
+ * canonical must point at it (or the page is excluded from the sitemap).
+ * Returns the facts so site-level checks can reuse them.
+ */
+export function checkPage(html, where, report, { expectedUrl, origin = SITE_ORIGIN } = {}) {
+  const page = extractPage(html);
+  const { titles, meta, canonicals, h1s, jsonLd } = page;
+
+  const robots = (meta['robots'] ?? '').toLowerCase();
+  page.noindex = /\bnoindex\b/.test(robots);
+
+  // Title
+  if (titles.length === 0 || !titles[0]) report.error(where, 'missing <title>');
+  else {
+    if (titles.length > 1) report.error(where, `${titles.length} <title> elements`);
+    if (titles[0].length > TITLE_MAX)
+      report.warn(where, `title is ${titles[0].length} characters; search results cut it after about ${TITLE_MAX - 5}`);
+  }
+
+  // Description
+  const description = meta['description'] ?? '';
+  if (!description) report.error(where, 'missing meta description');
+  else if (description.length < DESCRIPTION_MIN || description.length > DESCRIPTION_MAX)
+    report.warn(where, `meta description is ${description.length} characters (aim for ${DESCRIPTION_MIN}-${DESCRIPTION_MAX - 10})`);
+
+  // Canonical
+  if (canonicals.length === 0) report.error(where, 'missing <link rel="canonical">');
+  else if (canonicals.length > 1) report.error(where, `${canonicals.length} canonical links`);
+  else {
+    const c = canonicals[0];
+    if (!/^https:\/\//.test(c)) report.error(where, `canonical "${c}" is not an absolute https URL`);
+    else if (!c.startsWith(origin)) report.error(where, `canonical "${c}" points off ${origin}`);
+    else if (expectedUrl && !page.noindex && normalizeUrl(c) !== normalizeUrl(expectedUrl))
+      report.error(where, `canonical "${c}" does not match the page's own URL ${expectedUrl}`);
+  }
+  page.canonical = canonicals[0] ?? '';
+
+  // Language
+  if (!page.htmlLang) report.warn(where, '<html> has no lang attribute');
+
+  // Headings
+  if (h1s.length === 0) report.error(where, 'no <h1> (empty prerender?)');
+  else if (h1s.length > 1) report.warn(where, `${h1s.length} <h1> elements; use one per page`);
+  else if (!h1s[0]) report.error(where, '<h1> is empty');
+
+  // Social preview
+  for (const key of ['og:title', 'og:description', 'og:image', 'og:url', 'twitter:card']) {
+    if (!meta[key]) report.warn(where, `missing ${key}`);
+  }
+  for (const key of ['og:image', 'twitter:image']) {
+    const v = meta[key];
+    if (v && !/^https:\/\//.test(v))
+      report.warn(where, `${key} "${v}" is relative; LinkedIn, Slack and others need an absolute https URL`);
+  }
+  if (meta['og:url'] && page.canonical && normalizeUrl(meta['og:url']) !== normalizeUrl(page.canonical))
+    report.warn(where, `og:url "${meta['og:url']}" differs from the canonical "${page.canonical}"`);
+
+  // Structured data
+  page.nodes = [];
+  jsonLd.forEach((raw, i) => {
+    try {
+      page.nodes.push(...jsonLdNodes(JSON.parse(raw)));
+    } catch (e) {
+      report.error(where, `JSON-LD block ${i + 1} is not valid JSON: ${e.message}`);
+    }
+  });
+  for (const node of page.nodes) {
+    if (node['@context'] && !/schema\.org/.test(JSON.stringify(node['@context'])))
+      report.warn(where, `JSON-LD @context is not schema.org`);
+  }
+
+  // FAQPage markup only counts, and is only allowed, when the questions are visible.
+  for (const faq of page.nodes.filter((n) => typesOf(n).includes('FAQPage'))) {
+    const questions = [].concat(faq.mainEntity ?? []);
+    if (questions.length === 0) report.error(where, 'FAQPage has no questions');
+    for (const q of questions) {
+      const name = (q?.name ?? '').trim();
+      const answer = textOf(q?.acceptedAnswer?.text ?? '');
+      if (!name || !answer) report.error(where, 'FAQPage question without a name or an accepted answer');
+      else if (!page.bodyText.includes(name))
+        report.error(where, `FAQPage question "${name}" is not visible on the page`);
+      else if (!page.bodyText.includes(answer))
+        report.error(where, `FAQPage answer to "${name}" does not match the visible text`);
+    }
+  }
+
+  return page;
+}
+
+/** Parse robots.txt into groups of { agents, allow[], disallow[] } plus sitemap lines. */
+export function parseRobots(text) {
+  const groups = [];
+  const sitemaps = [];
+  let current = null;
+  let lastWasAgent = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const idx = line.indexOf(':');
+    if (idx < 0) continue;
+    const key = line.slice(0, idx).trim().toLowerCase();
+    const value = line.slice(idx + 1).trim();
+    if (key === 'user-agent') {
+      if (!lastWasAgent || !current) {
+        current = { agents: [], allow: [], disallow: [] };
+        groups.push(current);
+      }
+      current.agents.push(value.toLowerCase());
+      lastWasAgent = true;
+      continue;
+    }
+    lastWasAgent = false;
+    if (key === 'sitemap') sitemaps.push(value);
+    else if (current && key === 'allow') current.allow.push(value);
+    else if (current && key === 'disallow') current.disallow.push(value);
+  }
+  return { groups, sitemaps };
+}
+
+/** True when the robots rules for `agent` block the site root. */
+export function robotsBlocksRoot(robots, agent) {
+  const name = agent.toLowerCase();
+  const group =
+    robots.groups.find((g) => g.agents.some((a) => a !== '*' && name.startsWith(a))) ??
+    robots.groups.find((g) => g.agents.includes('*'));
+  if (!group) return false;
+  const disallowed = group.disallow.some((d) => d === '/');
+  const allowed = group.allow.some((a) => a === '/' || a === '/*');
+  return disallowed && !allowed;
+}
+
+export function checkRobots(text, where, report, { origin = SITE_ORIGIN } = {}) {
+  const robots = parseRobots(text);
+  if (robotsBlocksRoot(robots, 'Googlebot')) report.error(where, 'robots.txt blocks the whole site for all crawlers');
+  for (const bot of AI_CRAWLERS) {
+    if (robotsBlocksRoot(robots, bot)) report.warn(where, `robots.txt blocks ${bot}, so AI answers cannot cite the site`);
+  }
+  if (robots.sitemaps.length === 0) report.warn(where, 'robots.txt has no Sitemap: line');
+  for (const s of robots.sitemaps) {
+    if (!s.startsWith(`${origin}/`)) report.warn(where, `Sitemap: ${s} is not on ${origin}`);
+  }
+  return robots;
+}
+
+/** Parse the <loc> values out of a sitemap or sitemap index. */
+export function parseSitemap(xml) {
+  const isIndex = /<sitemapindex\b/i.test(xml);
+  const locs = [...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi)].map((m) => decodeEntities(m[1]));
+  return { isIndex, locs };
+}
+
+export function checkSitemap(xml, where, report, { origin = SITE_ORIGIN } = {}) {
+  if (!/<(urlset|sitemapindex)\b/i.test(xml)) {
+    report.error(where, 'sitemap is not a <urlset> or <sitemapindex>');
+    return { isIndex: false, locs: [] };
+  }
+  const sitemap = parseSitemap(xml);
+  if (sitemap.locs.length === 0) report.error(where, 'sitemap lists no URLs');
+  const seen = new Set();
+  for (const loc of sitemap.locs) {
+    if (!loc.startsWith(`${origin}/`) && loc !== origin) report.error(where, `sitemap URL ${loc} is not on ${origin}`);
+    const key = normalizeUrl(loc);
+    if (seen.has(key)) report.warn(where, `sitemap lists ${loc} twice`);
+    seen.add(key);
+  }
+  for (const m of xml.matchAll(/<lastmod>\s*([^<]+?)\s*<\/lastmod>/gi)) {
+    const d = Date.parse(m[1]);
+    if (Number.isNaN(d)) report.error(where, `lastmod "${m[1]}" is not a date`);
+    else if (d > Date.now() + 36 * 3600 * 1000) report.warn(where, `lastmod ${m[1]} is in the future`);
+  }
+  return sitemap;
+}
+
+/** llms.txt: an H1, a one-paragraph summary as a blockquote, and working https links. */
+export function checkLlmsTxt(text, where, report) {
+  const lines = text.split(/\r?\n/);
+  const first = lines.find((l) => l.trim());
+  if (!first || !/^# \S/.test(first)) report.error(where, 'llms.txt must start with a "# Name" heading');
+  if (!lines.some((l) => /^> \S/.test(l))) report.warn(where, 'llms.txt has no "> summary" line');
+  const links = [
+    ...[...text.matchAll(/\]\((\S+?)\)/g)].map((m) => m[1]),
+    ...[...text.matchAll(/(?<![(\w])(https?:\/\/[^\s)>\]]+)/g)].map((m) => m[1].replace(/[.,;:]+$/, '')),
+  ];
+  for (const link of links) {
+    if (/^http:\/\//.test(link)) report.warn(where, `llms.txt link ${link} is not https`);
+  }
+  return [...new Set(links.filter((l) => /^https:\/\//.test(l)))];
+}
+
+// --------------------------------------------------------------------------
+// Static build mode
+// --------------------------------------------------------------------------
+
+function listHtml(dir, base = dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listHtml(full, base));
+    else if (entry.name === 'index.html') out.push(path.relative(base, full));
+  }
+  return out;
+}
+
+/** Check a static build directory. Returns the report. */
+export function checkDist(dir, { origin = SITE_ORIGIN } = {}) {
+  const report = createReport();
+  if (!fs.existsSync(dir)) {
+    report.error(dir, 'build directory does not exist');
+    return report;
+  }
+  const read = (rel) => {
+    const f = path.join(dir, rel);
+    return fs.existsSync(f) && fs.statSync(f).isFile() ? fs.readFileSync(f, 'utf8') : null;
+  };
+
+  const pages = new Map(); // route -> page facts
+  for (const rel of listHtml(dir)) {
+    const route = routeForFile(rel);
+    const html = fs.readFileSync(path.join(dir, rel), 'utf8');
+    if (/<app-root>\s*<\/app-root>/.test(html)) {
+      report.error(rel, 'empty <app-root>: the page was not prerendered');
+      continue;
+    }
+    pages.set(route, checkPage(html, rel, report, { expectedUrl: `${origin}${route === '/' ? '/' : route}`, origin }));
+  }
+  if (!pages.has('/')) report.error(dir, 'no prerendered home page (index.html)');
+
+  const home = pages.get('/');
+  if (home && !home.nodes.some((n) => typesOf(n).includes('SoftwareApplication')))
+    report.error('index.html', 'home page has no SoftwareApplication JSON-LD');
+
+  const robotsTxt = read('robots.txt');
+  if (robotsTxt === null) report.error('robots.txt', 'missing');
+  else checkRobots(robotsTxt, 'robots.txt', report, { origin });
+
+  const sitemapXml = read('sitemap.xml');
+  if (sitemapXml === null) report.error('sitemap.xml', 'missing');
+  else {
+    const { locs } = checkSitemap(sitemapXml, 'sitemap.xml', report, { origin });
+    const inSitemap = new Set(locs.map(normalizeUrl));
+    for (const loc of locs) {
+      const route = new URL(loc).pathname.replace(/\/$/, '') || '/';
+      const page = pages.get(route);
+      if (!page) report.error('sitemap.xml', `${loc} has no prerendered page in the build`);
+      else if (page.noindex) report.error('sitemap.xml', `${loc} is marked noindex but listed in the sitemap`);
+    }
+    for (const [route, page] of pages) {
+      if (page.noindex) continue;
+      const url = normalizeUrl(`${origin}${route}`);
+      if (!inSitemap.has(url))
+        report.error('sitemap.xml', `prerendered page ${route} is missing from the sitemap (add it, or mark the page noindex)`);
+    }
+  }
+
+  const llms = read('llms.txt');
+  if (llms === null) report.warn('llms.txt', 'missing; AI engines read it for a quotable summary');
+  else {
+    for (const link of checkLlmsTxt(llms, 'llms.txt', report)) {
+      if (!link.startsWith(`${origin}/`) && link !== origin) continue;
+      const p = new URL(link).pathname;
+      const route = p.replace(/\/$/, '') || '/';
+      if (!pages.has(route) && read(p.replace(/^\//, '')) === null)
+        report.error('llms.txt', `link ${link} points at a page that is not in the build`);
+    }
+  }
+
+  // IndexNow: the key file must hold exactly its own name, or pings are rejected.
+  for (const f of fs.readdirSync(dir)) {
+    if (!/^[0-9a-f]{32}\.txt$/.test(f)) continue;
+    const content = read(f).trim();
+    if (content !== f.replace(/\.txt$/, '')) report.error(f, 'IndexNow key file must contain only its own key');
+  }
+
+  return report;
+}
+
+// --------------------------------------------------------------------------
+// Live mode
+// --------------------------------------------------------------------------
+
+const UA = 'PtahCode-site-check/1.0 (+https://github.com/Hive-Academy/PtahCode)';
+
+async function get(url) {
+  const res = await fetch(url, { redirect: 'follow', headers: { 'user-agent': UA } });
+  return { status: res.status, finalUrl: res.url, headers: res.headers, text: await res.text() };
+}
+
+/** Check a deployed site through its robots.txt and sitemap. Returns the report. */
+export async function checkLive(origin, { fetchUrl = get } = {}) {
+  const report = createReport();
+  origin = origin.replace(/\/+$/, '');
+
+  const fetchOk = async (url, what) => {
+    try {
+      const r = await fetchUrl(url);
+      if (r.status !== 200) {
+        report.error(url, `${what} returned HTTP ${r.status}`);
+        return null;
+      }
+      return r;
+    } catch (e) {
+      report.error(url, `${what} could not be fetched: ${e.message}`);
+      return null;
+    }
+  };
+
+  // A missing robots.txt means "crawl everything", so it is only a warning.
+  let robots = null;
+  try {
+    robots = await fetchUrl(`${origin}/robots.txt`);
+  } catch {
+    robots = null;
+  }
+  const sitemapUrls = [];
+  if (robots?.status === 200) sitemapUrls.push(...checkRobots(robots.text, `${origin}/robots.txt`, report, { origin }).sitemaps);
+  else report.warn(`${origin}/robots.txt`, `no robots.txt (HTTP ${robots?.status ?? 'error'}); crawlers have to guess where the sitemap is`);
+  if (sitemapUrls.length === 0) {
+    // Astro/Starlight writes sitemap-index.xml; most other sites write sitemap.xml.
+    for (const candidate of [`${origin}/sitemap.xml`, `${origin}/sitemap-index.xml`]) {
+      const r = await fetchUrl(candidate).catch(() => null);
+      if (r?.status === 200) {
+        sitemapUrls.push(candidate);
+        break;
+      }
+    }
+    if (sitemapUrls.length === 0) report.error(origin, 'no sitemap found at /sitemap.xml or /sitemap-index.xml');
+  }
+
+  const pageUrls = [];
+  const queue = [...sitemapUrls];
+  const seenMaps = new Set();
+  while (queue.length && seenMaps.size < 20) {
+    const url = queue.shift();
+    if (seenMaps.has(url)) continue;
+    seenMaps.add(url);
+    const r = await fetchOk(url, 'sitemap');
+    if (!r) continue;
+    const { isIndex, locs } = checkSitemap(r.text, url, report, { origin });
+    if (isIndex) queue.push(...locs);
+    else pageUrls.push(...locs);
+  }
+
+  // Check every page, but cap a very large docs sitemap to keep the run short.
+  const MAX_PAGES = 60;
+  if (pageUrls.length > MAX_PAGES) report.warn(origin, `checked the first ${MAX_PAGES} of ${pageUrls.length} sitemap URLs`);
+  for (const url of pageUrls.slice(0, MAX_PAGES)) {
+    const r = await fetchOk(url, 'page');
+    if (!r) continue;
+    const xRobots = (r.headers.get?.('x-robots-tag') ?? '').toLowerCase();
+    if (/noindex/.test(xRobots)) report.error(url, `X-Robots-Tag: ${xRobots} hides a sitemap page from search`);
+    const page = checkPage(r.text, url, report, { expectedUrl: url, origin });
+    if (page.noindex) report.error(url, 'page in the sitemap is marked noindex');
+  }
+
+  const llms = await fetchUrl(`${origin}/llms.txt`).catch(() => null);
+  if (llms?.status === 200) checkLlmsTxt(llms.text, `${origin}/llms.txt`, report);
+
+  return report;
+}
+
+// --------------------------------------------------------------------------
+// CLI
+// --------------------------------------------------------------------------
+
+export function printReport(report, { label, github = !!process.env.GITHUB_ACTIONS } = {}) {
+  for (const { level, where, message } of report.items) {
+    if (github) {
+      // One annotation per finding; `where` is a build-relative file or a URL.
+      console.log(`::${level} title=SEO check::${where}: ${message}`);
+    } else {
+      console.log(`${level === 'error' ? 'ERROR' : 'warn '}  ${where}: ${message}`);
+    }
+  }
+  console.log(`${label}: ${report.errors.length} error(s), ${report.warnings.length} warning(s)`);
+}
+
+async function main(argv) {
+  const dirs = [];
+  const urls = [];
+  let strict = false;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--dir') dirs.push(argv[++i]);
+    else if (argv[i] === '--url') urls.push(argv[++i]);
+    else if (argv[i] === '--strict') strict = true;
+    else {
+      console.error(`unknown argument ${argv[i]}`);
+      return 2;
+    }
+  }
+  if (!dirs.length && !urls.length) {
+    console.error('usage: check-site.mjs --dir <build dir> | --url <origin> [--strict]');
+    return 2;
+  }
+  let failed = false;
+  for (const dir of dirs) {
+    const report = checkDist(dir);
+    printReport(report, { label: dir });
+    failed ||= report.errors.length > 0 || (strict && report.warnings.length > 0);
+  }
+  for (const url of urls) {
+    const report = await checkLive(url);
+    printReport(report, { label: url, github: false });
+    failed ||= report.errors.length > 0 || (strict && report.warnings.length > 0);
+  }
+  return failed ? 1 : 0;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  main(process.argv.slice(2)).then((code) => process.exit(code));
+}

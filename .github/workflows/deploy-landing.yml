@@ -79,6 +79,10 @@ jobs:
 
           echo "Prerender content assertion passed for 4 routes + catchall shell."
 
+      # Same SEO / GEO gate as PR CI, on the exact build that ships.
+      - name: SEO / GEO check of the build
+        run: node scripts/seo/check-site.mjs --dir dist/ptah-landing-page/browser
+
       - name: Install doctl
         uses: digitalocean/action-doctl@v2
         with:
@@ -88,3 +92,15 @@ jobs:
         run: |
           doctl apps update ${{ secrets.DO_APP_ID }} --spec .do/app.yaml
           doctl apps create-deployment ${{ secrets.DO_APP_ID }} --wait
+
+      # Tell Bing and the other IndexNow engines (Bing also feeds ChatGPT
+      # search and Copilot) that the pages changed. The key file ships from
+      # apps/ptah-landing-page/public, so it is live once the deploy is.
+      # Never fails the deploy.
+      - name: Notify search engines (IndexNow)
+        continue-on-error: true
+        run: node scripts/seo/indexnow.mjs --origin https://ptah.live --key-dir apps/ptah-landing-page/public
+
+      - name: Check the live site
+        continue-on-error: true
+        run: node scripts/seo/check-site.mjs --url https://ptah.live

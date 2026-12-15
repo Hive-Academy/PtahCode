@@ -1,0 +1,278 @@
+// Self-test for check-site.mjs and indexnow.mjs. Run: node --test scripts/seo/check-site.test.mjs
+// CI runs this before the real check so a broken checker cannot silently pass.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import {
+  checkDist,
+  checkLive,
+  checkLlmsTxt,
+  checkPage,
+  checkRobots,
+  createReport,
+  extractPage,
+  normalizeUrl,
+  parseRobots,
+  robotsBlocksRoot,
+  routeForFile,
+} from './check-site.mjs';
+import { findKey, ping, sitemapUrls } from './indexnow.mjs';
+
+const KEY = '0123456789abcdef0123456789abcdef';
+
+function page({
+  url = 'https://ptah.live/',
+  title = 'PtahCode — Free, open-source AI coding agent desktop app',
+  description = 'PtahCode is a free, open-source (MIT) AI coding agent desktop app for Windows, macOS and Linux.',
+  h1 = 'PtahCode',
+  ogImage = 'https://ptah.live/assets/og/ptah-og-2026.png',
+  extraHead = '',
+  body = '',
+  jsonLd = { '@context': 'https://schema.org', '@graph': [{ '@type': 'SoftwareApplication', name: 'PtahCode' }] },
+} = {}) {
+  // Attribute order and spacing as Angular's SSR serializer writes them.
+  return `<!DOCTYPE html><html lang="en" data-theme="operator"><head>
+<meta charset="utf-8"><title>${title}</title><base href="/">
+<meta name="description" content="${description}">
+<link rel="canonical" href="${url}">
+<meta property="og:title" content="${title}"><meta property="og:description" content="${description}">
+<meta property="og:url" content="${url}"><meta property="og:image" content="${ogImage}">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="${ogImage}">
+${jsonLd ? `<script type="application/ld+json">${JSON.stringify(jsonLd)}</script>` : ''}
+${extraHead}
+</head><body class="bg-base-100"><app-root ng-version="21.0.0" ngh="0" ng-server-context="ssg"><main><h1 id="t">${h1}</h1>${body}</main></app-root></body></html>`;
+}
+
+function build(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'seo-check-'));
+  for (const [rel, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content);
+  }
+  return dir;
+}
+
+const ROBOTS = 'User-agent: *\nAllow: /\n\nSitemap: https://ptah.live/sitemap.xml\n';
+const sitemap = (...paths) =>
+  `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths
+    .map((p) => `<url><loc>https://ptah.live${p}</loc><lastmod>2026-12-15</lastmod></url>`)
+    .join('')}</urlset>`;
+const LLMS = '# PtahCode\n\n> A free AI coding agent.\n\n- [Download](https://ptah.live/download)\n';
+
+function goodSite(overrides = {}) {
+  return {
+    'index.html': page(),
+    'download/index.html': page({ url: 'https://ptah.live/download', h1: 'Download PtahCode' }),
+    'index.csr.html': '<html><head></head><body><app-root></app-root></body></html>',
+    'robots.txt': ROBOTS,
+    'sitemap.xml': sitemap('/', '/download'),
+    'llms.txt': LLMS,
+    [`${KEY}.txt`]: KEY,
+    ...overrides,
+  };
+}
+
+const messages = (report, level) => report.items.filter((i) => i.level === level).map((i) => `${i.where}: ${i.message}`);
+
+test('a healthy build passes with no errors or warnings', () => {
+  const report = checkDist(build(goodSite()));
+  assert.deepEqual(messages(report, 'error'), []);
+  assert.deepEqual(messages(report, 'warning'), []);
+});
+
+test('index.csr.html (the client shell) is not treated as a page', () => {
+  assert.equal(routeForFile('index.csr.html'), '/index.csr.html');
+  assert.equal(routeForFile(path.join('download', 'index.html')), '/download');
+  assert.equal(routeForFile('index.html'), '/');
+});
+
+test('an empty prerender is an error', () => {
+  const report = checkDist(build(goodSite({ 'download/index.html': '<html><body><app-root></app-root></body></html>' })));
+  assert.match(messages(report, 'error').join('\n'), /not prerendered/);
+});
+
+test('a new page missing from the sitemap is an error', () => {
+  const report = checkDist(
+    build(goodSite({ 'compare/cursor/index.html': page({ url: 'https://ptah.live/compare/cursor', h1: 'Compare' }) })),
+  );
+  assert.match(messages(report, 'error').join('\n'), /\/compare\/cursor is missing from the sitemap/);
+});
+
+test('a noindex page may stay out of the sitemap', () => {
+  const report = checkDist(
+    build(
+      goodSite({
+        'login/index.html': page({ url: 'https://ptah.live/login', extraHead: '<meta name="robots" content="noindex">' }),
+      }),
+    ),
+  );
+  assert.deepEqual(messages(report, 'error'), []);
+});
+
+test('a sitemap URL with no page is an error', () => {
+  const report = checkDist(build(goodSite({ 'sitemap.xml': sitemap('/', '/download', '/pricing') })));
+  assert.match(messages(report, 'error').join('\n'), /pricing has no prerendered page/);
+});
+
+test('broken JSON-LD and a missing SoftwareApplication are errors', () => {
+  const html = page().replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/, '<script type="application/ld+json">{"@context": }</script>');
+  const report = checkDist(build(goodSite({ 'index.html': html })));
+  const errors = messages(report, 'error').join('\n');
+  assert.match(errors, /not valid JSON/);
+  assert.match(errors, /no SoftwareApplication/);
+});
+
+test('a canonical that points at another page is an error', () => {
+  const report = checkDist(build(goodSite({ 'download/index.html': page({ url: 'https://ptah.live/' }) })));
+  assert.match(messages(report, 'error').join('\n'), /does not match the page's own URL/);
+});
+
+test('trailing slashes do not matter when comparing URLs', () => {
+  assert.equal(normalizeUrl('https://ptah.live/download/'), normalizeUrl('https://ptah.live/download'));
+  assert.equal(normalizeUrl('https://ptah.live'), normalizeUrl('https://ptah.live/'));
+});
+
+test('a relative og:image and a long title are warnings, not errors', () => {
+  const report = checkDist(
+    build(goodSite({ 'index.html': page({ ogImage: '/assets/og/x.png', title: 'x'.repeat(80) }) })),
+  );
+  assert.deepEqual(messages(report, 'error'), []);
+  const warnings = messages(report, 'warning').join('\n');
+  assert.match(warnings, /og:image "\/assets\/og\/x.png" is relative/);
+  assert.match(warnings, /title is 80 characters/);
+});
+
+test('FAQPage questions must be visible on the page', () => {
+  const faq = {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: [
+      { '@type': 'Question', name: 'Is PtahCode free?', acceptedAnswer: { '@type': 'Answer', text: 'Yes. It is MIT licensed.' } },
+    ],
+  };
+  const extraHead = `<script type="application/ld+json">${JSON.stringify(faq)}</script>`;
+
+  const hidden = createReport();
+  checkPage(page({ extraHead }), 'index.html', hidden);
+  assert.match(messages(hidden, 'error').join('\n'), /"Is PtahCode free\?" is not visible/);
+
+  const visible = createReport();
+  checkPage(page({ extraHead, body: '<h3>Is PtahCode free?</h3><p>Yes. It is MIT licensed.</p>' }), 'index.html', visible);
+  assert.deepEqual(messages(visible, 'error'), []);
+});
+
+test('robots.txt that blocks everything is an error; blocking an AI crawler is a warning', () => {
+  const all = createReport();
+  checkRobots('User-agent: *\nDisallow: /\n', 'robots.txt', all);
+  assert.match(messages(all, 'error').join('\n'), /blocks the whole site/);
+
+  const ai = createReport();
+  checkRobots(`${ROBOTS}\nUser-agent: GPTBot\nDisallow: /\n`, 'robots.txt', ai);
+  assert.deepEqual(messages(ai, 'error'), []);
+  assert.match(messages(ai, 'warning').join('\n'), /blocks GPTBot/);
+});
+
+test('robots groups with several user-agent lines share their rules', () => {
+  const robots = parseRobots('User-agent: GPTBot\nUser-agent: ClaudeBot\nDisallow: /\n\nUser-agent: *\nAllow: /\n');
+  assert.equal(robotsBlocksRoot(robots, 'ClaudeBot'), true);
+  assert.equal(robotsBlocksRoot(robots, 'Googlebot'), false);
+});
+
+test('llms.txt needs a heading and its ptah.live links must exist in the build', () => {
+  const report = checkDist(build(goodSite({ 'llms.txt': 'PtahCode\n\nSee https://ptah.live/missing-page.\n' })));
+  const errors = messages(report, 'error').join('\n');
+  assert.match(errors, /must start with a "# Name" heading/);
+  assert.match(errors, /missing-page points at a page that is not in the build/);
+  assert.deepEqual(checkLlmsTxt(LLMS, 'llms.txt', createReport()), ['https://ptah.live/download']);
+});
+
+test('an IndexNow key file with the wrong content is an error', () => {
+  const report = checkDist(build(goodSite({ [`${KEY}.txt`]: 'something-else' })));
+  assert.match(messages(report, 'error').join('\n'), /IndexNow key file/);
+});
+
+test('extractPage reads unquoted and single-quoted attributes', () => {
+  const p = extractPage(`<html lang=en><head><title>T</title><meta name=description content='A &amp; B'></head><body><h1>H</h1></body></html>`);
+  assert.equal(p.meta.description, 'A & B');
+  assert.equal(p.htmlLang, 'en');
+});
+
+test('live mode follows robots.txt to the sitemap and flags X-Robots-Tag noindex', async () => {
+  const site = {
+    'https://ptah.live/robots.txt': { text: ROBOTS },
+    'https://ptah.live/sitemap.xml': { text: sitemap('/', '/download') },
+    'https://ptah.live/': { text: page() },
+    'https://ptah.live/download': { text: page({ url: 'https://ptah.live/download' }), headers: { 'x-robots-tag': 'noindex' } },
+    'https://ptah.live/llms.txt': { text: LLMS },
+  };
+  const fetchUrl = async (url) => {
+    const r = site[url];
+    if (!r) return { status: 404, text: '', headers: new Headers() };
+    return { status: 200, text: r.text, headers: new Headers(r.headers ?? {}) };
+  };
+  const report = await checkLive('https://ptah.live', { fetchUrl });
+  assert.deepEqual(messages(report, 'error'), ['https://ptah.live/download: X-Robots-Tag: noindex hides a sitemap page from search']);
+});
+
+test('IndexNow: finds the key, reads the sitemap and posts the URL list', async () => {
+  const dir = build({ [`${KEY}.txt`]: `${KEY}\n`, 'robots.txt': ROBOTS });
+  assert.equal(findKey(dir), KEY);
+
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    const body = {
+      [`https://ptah.live/${KEY}.txt`]: KEY,
+      'https://ptah.live/sitemap.xml': sitemap('/', '/download'),
+    }[url];
+    if (init?.method === 'POST') return new Response('', { status: 202 });
+    return body === undefined ? new Response('', { status: 404 }) : new Response(body, { status: 200 });
+  };
+  const result = await ping({ origin: 'https://ptah.live', key: KEY, fetchImpl });
+  assert.deepEqual(result, { status: 202, count: 2 });
+  const post = calls.find((c) => c.init?.method === 'POST');
+  assert.deepEqual(JSON.parse(post.init.body), {
+    host: 'ptah.live',
+    key: KEY,
+    keyLocation: `https://ptah.live/${KEY}.txt`,
+    urlList: ['https://ptah.live/', 'https://ptah.live/download'],
+  });
+});
+
+test('IndexNow: refuses to ping before the key file is live', async () => {
+  const fetchImpl = async () => new Response('', { status: 404 });
+  await assert.rejects(ping({ origin: 'https://ptah.live', key: KEY, fetchImpl }), /not live yet/);
+});
+
+test('IndexNow: follows a sitemap index (the docs site)', async () => {
+  const fetchText = async (url) => {
+    if (url === 'https://docs.ptah.live/sitemap-index.xml')
+      return '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>';
+    if (url === 'https://docs.ptah.live/sitemap-0.xml')
+      return '<urlset><url><loc>https://docs.ptah.live/</loc></url><url><loc>https://docs.ptah.live/a/</loc></url></urlset>';
+    throw new Error('404');
+  };
+  assert.deepEqual(await sitemapUrls('https://docs.ptah.live', fetchText), [
+    'https://docs.ptah.live/',
+    'https://docs.ptah.live/a/',
+  ]);
+});
+
+test('live mode: no robots.txt is a warning and sitemap-index.xml is found (the docs site)', async () => {
+  const site = {
+    'https://docs.ptah.live/sitemap-index.xml':
+      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
+    'https://docs.ptah.live/sitemap-0.xml': '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+    'https://docs.ptah.live/': page({ url: 'https://docs.ptah.live/' }),
+  };
+  const fetchUrl = async (url) =>
+    site[url] === undefined
+      ? { status: 404, text: '', headers: new Headers() }
+      : { status: 200, text: site[url], headers: new Headers() };
+  const report = await checkLive('https://docs.ptah.live', { fetchUrl });
+  assert.deepEqual(messages(report, 'error'), []);
+  assert.match(messages(report, 'warning').join('\n'), /no robots.txt/);
+});
