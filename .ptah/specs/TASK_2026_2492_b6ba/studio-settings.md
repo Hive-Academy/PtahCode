@@ -1,0 +1,114 @@
+# Unsloth Studio settings — what was read, and what to change
+
+Phase 2, part 2 of TASK_2026_2492_b6ba. Read on 2026-12-15, about 20:45Z.
+
+**Nothing was changed.** The settings are readable, but the only writable
+store is the live `studio.db` that the running application owns, so a change
+belongs in the Studio interface and is the user's action. This file records
+the original values, the evidence, and the two changes worth making.
+
+## How this was read
+
+| Source | What it gives |
+| --- | --- |
+| `ps` output of `llama-server` | the live server flags, which are the ground truth of the running model |
+| `~/.unsloth/studio/studio.db`, opened read-only (`mode=ro`) | the saved `app_settings` and `chat_settings` |
+| `~/.ptah/settings.json` | how the lane reaches the model |
+
+No write was made to any of the three. No key was created, no model was
+loaded or unloaded, no process was restarted, and `studio_mcp_enabled` was
+left as it was found.
+
+## Original values, recorded
+
+From `chat_settings`:
+
+| Key | Value |
+| --- | --- |
+| `inferenceParams` | `{"temperature": 1.0, "presencePenalty": 1.5, "maxTokens": 78080}` |
+| `codeToolsEnabled` | `false` |
+| `gpuMemoryMode` | `auto` |
+
+From `app_settings`:
+
+| Key | Value |
+| --- | --- |
+| `studio_mcp_enabled` | `true`, already enabled, left untouched |
+| `last_local_model_load` | `unsloth/Qwen4-35B-A3B-GGUF`, variant `UD-IQ1_S` |
+
+From the live `llama-server` command line:
+
+| Flag | Value |
+| --- | --- |
+| model | `Qwen4-35B-A3B-UD-IQ1_S`, split over two files |
+| `-c` | 78080 |
+| `--cache-type-k`, `--cache-type-v` | `q8_0`, both |
+| `--flash-attn` | on |
+| `--reasoning` | on, with `--chat-template-kwargs {"preserve_thinking": true}` |
+| `--spec-type` | `ngram-mod`, match 24, min 48, max 64 |
+| `--parallel` | 1 |
+
+The lane reaches the model through the Ptah provider `unsloth-local` at
+`http://127.0.0.1:8888`, an OpenAI-compatible endpoint. Ptah stores no
+sampling parameter of its own for that provider.
+
+## Two experiments from the handoff are already settled
+
+- **The KV cache is already `q8_0`** for both K and V. There is nothing to
+  test.
+- **Thinking is already on**. The server runs with `--reasoning on` and
+  preserves it in the chat template.
+
+No key named `nudge_tool_calls` or `auto_heal_tool_calls` appears in either
+store. They are not exposed where this session can read them.
+
+## The finding that matters: `presencePenalty` is 1.5
+
+A presence penalty pushes the model away from any token it has already used.
+A tool call is the opposite case: its argument object repeats the same
+absolute path, the same key names and the same JSON punctuation, over and
+over. At 1.5 the penalty is high, and it applies exactly where the model must
+repeat itself.
+
+The evidence is consistent with this, without proving it:
+
+- Eight payloads were rejected across 197 calls, at 19, 63, 556, 598, 1024,
+  1051, 1332 and 17748 bytes. Size does not predict the failure.
+- Every rejection the transcripts show truncates inside or just after a long
+  repeated string: a file path in six of them.
+- Only the three tools that carry long escaped strings ever failed: `Edit`,
+  `Write` and `Bash`. The other 112 calls, which carry short arguments,
+  never failed.
+
+`temperature` at 1.0 adds sampling noise on top of that, in the one place
+where the output must be exact.
+
+**Recommended first change, in the Studio interface:** set `presencePenalty`
+to `0.0` and `temperature` to `0.3`, then run the same small fixed task
+twice. Compare the malformed-call rate against the eight rejections in 197
+calls recorded here. Change one of the two at a time if you want to separate
+their effects.
+
+## The larger lever: the quantization level
+
+The model runs as `UD-IQ1_S`, about 1.6 bits per weight, which is the most
+aggressive dynamic quant published for it. The two failure signatures in this
+run are the ones that level produces:
+
+- a truncated argument object, which is what a decoder does when it loses the
+  structure it is copying, and
+- a character substitution, `<` emitted as `‹` (U+2039), seen twice: once in
+  the V1 heredoc and once in the V4 content.
+
+A sampler setting cannot repair a token the weights no longer separate. If
+the malformed rate matters more than the speed, the next test is a higher
+quant of the same model, for example `UD-Q4_K_XL`. That means downloading a
+model, which this session was told not to do, so it is the user's decision.
+
+## What this changes for the lane work
+
+Neither change is needed for the prototypes. The parts method already brought
+the malformed rate down to one call per round, and the senior gate catches
+what gets through. These settings matter for the next step, which is
+training-data collection: a lower malformed rate means more of each run is
+usable signal rather than retries.
