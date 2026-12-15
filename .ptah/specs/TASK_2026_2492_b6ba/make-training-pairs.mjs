@@ -478,6 +478,61 @@ const rows = [
       'Do not guess a line number. Find the line with ptah_grep, then read the range around the line it reports.',
   },
 
+  // ---------------------------------------------------------------- V4
+  {
+    kind: 'tool-call',
+    variant: 'v4',
+    attempt: 5,
+    timestamp: '2026-12-15T20:28:40Z',
+    bad: {
+      tool: 'Write',
+      args_head:
+        '{"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4/06-limits.html","content":"‹!-- data-model',
+      args_bytes: 749,
+      error:
+        'InputValidationError: Write was called with input that could not be parsed as JSON. You sent (first 200 of 749 bytes) ... Common causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.',
+      note:
+        'The opening "<" of the content arrived as "‹" (U+2039), the same substitution that corrupted the V1 heredoc. The lane re-sent the identical call and it succeeded. Eighth rejected payload of the run, third distinct tool.',
+    },
+    good: {
+      tool: 'Write',
+      args: {
+        file_path:
+          '/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4/06-limits.html',
+        content: '<!-- data-model: v2 -->\n<section class="panel" ...',
+      },
+      note: 'Send the same call again. Do not rewrite the content and do not switch tool.',
+    },
+    lesson:
+      'A rejected payload is a decoding failure. Re-send the identical call; the retry usually succeeds.',
+  },
+  {
+    kind: 'tool-call',
+    variant: 'v4',
+    attempt: 5,
+    timestamp: '2026-12-15T20:26:10Z',
+    bad: {
+      tool: 'mcp__ptah__ptah_inspect',
+      args_head:
+        '{"ops":[{"op":"list","path":".ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4"}]}',
+      args_bytes: 86,
+      error: 'ptah_inspect root=<worktree> ops=1 ok=0 failed=1',
+      note:
+        'The only real failure of the round. The same relative-path fault as attempt 4, and the only one left after the brief demanded absolute paths.',
+    },
+    good: {
+      tool: 'mcp__ptah__ptah_inspect',
+      args: {
+        workspaceRoot:
+          '/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a',
+        ops: [{ op: 'list', path: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4' }],
+      },
+      note: 'Name the root, or give the path in full.',
+    },
+    lesson:
+      'A relative path needs a root you set in the same call. Give the absolute path, or pass workspaceRoot with it.',
+  },
+
   // ------------------------------------------------------- markup pairs
   {
     kind: 'markup',
@@ -550,6 +605,16 @@ const rows = [
       'Three senior changes, all accessibility or markup, none about data. (1) The two family rows inside the Antigravity cell button changed from div to span, because a button takes phrasing content only and a browser moves a div out of the button. (2) The six cell aria-labels now carry their window status, for example "Claude plan limits. 5 Hour ok, 18 percent. Weekly ok, 41 percent.", because an aria-label replaces the inner text and no percentage was announced before. (3) The six icon-only disclosure buttons received aria-label="Show every plan window for <provider>", because their only content is an aria-hidden SVG. The data is untouched: ten windows, two families, six providers and every state and tooltip come from the intern and match sample-data.v2.json exactly. Three further changes came from the screenshots, not from the markup: the cell content is left-aligned so the corner disclosure no longer sits on the right gauge, the Zed cell states "No source" where its gauges would be, and an open cell takes the whole grid row so a detail line does not wrap over six lines in a third of the sidebar.',
     caveat:
       'v2.1.intern.html is the genuine untouched first attempt, copied at lane completion with no fix round. It passed the gate as the gate stood at that moment. review.mjs then gained check 3b (every button has an accessible name) and check 4b (no flow content inside a button), which were written before the corrections were applied: the intern file now fails on exactly those two lines and v2.1.html passes.',
+  },
+  {
+    kind: 'artifact',
+    variant: 'v4',
+    intern_file: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v4.intern.html',
+    final_file: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v4.html',
+    summary_of_changes:
+      'Six senior changes, two of them the intern\'s own faults. Intern faults: the four Antigravity rows carried the generic window keys five_hour and weekly instead of the other:cli-... keys the dataset holds, and the Zed row was labelled "All windows" where the data says there is no window at all. Brief faults, corrected in the final file: the fixed 44 px task-row height and its three-column line broke on the blocked row, which carries a fourth child, so the row drew over its neighbour; ten dashed segment outlines per not-confirmed bar read as noise and became one dashed track around the bar; and the 46 px window column could not hold the "No source" label the same brief prescribed. One more came from neither: a grid item keeps min-width auto, so the two task lines could not shrink and the age clipped at the panel edge. The accessibility of the intern file needed no correction at all: every row states provider, family, window, number and state in words, every icon-only button is named, and no div sits inside a button.',
+    caveat:
+      'v4.intern.html is the genuine untouched first attempt, copied at lane completion with no fix round. It passes the gate, including the two checks added after V2.1, which is why the remaining defects had to be found by eye in the screenshots.',
   },
 ];
 

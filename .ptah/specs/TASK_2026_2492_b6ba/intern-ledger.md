@@ -41,7 +41,7 @@ Three record kinds:
 - `{kind: "artifact", variant, intern_file, final_file,
   summary_of_changes, caveat?}` — one per reviewed prototype.
 
-Current contents: 24 rows, all valid JSON — 17 `tool-call`, 3 `markup` and 4
+Current contents: 27 rows, all valid JSON — 19 `tool-call`, 3 `markup` and 5
 `artifact`.
 
 ## Tool-use tracking
@@ -68,7 +68,16 @@ so the effect of the rules is measurable.
      brief intern-briefs/v3-fix.md. -->
 
 | V2.1 | write-only parts | 26 | 1 | 7 | 0 | 3 of 8 | **3, first call** |
-| V4 | write-only parts | — | — | — | — | — | — |
+| V4 | write-only parts | 23 | 1 | 2 | 0 | 0 of 7 | **4, first call** |
+<!-- V4: lane d1b76dc4-e997-4f6d-80db-dfad267c25ed, CLI session
+     8392ac56-a03c-4ab9-906c-4dbbfca0b78b, started 2026-12-15T20:25:27.147Z,
+     brief intern-briefs/v4.md (rewritten for the parts method). Second
+     delivery in a row, and the largest write set of the run: three parts. -->
+
+One of the two V4 failures is the first gate run, which the brief orders
+before the file exists. The only real failure is one `ptah_inspect` call
+with a relative path. The absolute-path rule removed four of the five path
+faults of the previous round.
 <!-- V2.1: lane eff7e3e1-5b10-4135-8043-c18fb7360f5b, CLI session
      bf73ceed-b854-419b-a8ff-5e708c330e2a, started 2026-12-15T20:06:12.561Z,
      brief intern-briefs/v2.1.md. First attempt that delivered a complete
@@ -1056,6 +1065,108 @@ inside a finished page. Its measured strength, copying facts out of a dataset
 without drift, is exactly what the remaining work needs, and the senior keeps
 the structure and the accessibility contract.
 
+## Attempt 5 — V4, concept D "Ledger" (the second delivery)
+
+| Field | Value |
+| --- | --- |
+| Variant | V4, concept D, a tight table with a segmented bar per row |
+| Lane agentId | `d1b76dc4-e997-4f6d-80db-dfad267c25ed` |
+| CLI Session ID (`resume_session_id`) | `8392ac56-a03c-4ab9-906c-4dbbfca0b78b` |
+| Transcript | `<TRANSCRIPTS>/8392ac56-a03c-4ab9-906c-4dbbfca0b78b.jsonl` |
+| Brief file | `intern-briefs/v4.md`, rewritten for the parts method before this spawn |
+| Lane write set | `parts-v4/03-css-new.html`, `parts-v4/06-limits.html`, `parts-v4/07-tasks.html`, `v4.intern.html` |
+| Output | `prototypes/v4.intern.html`, 53,341 bytes |
+| Started | 2026-12-15T20:25:27.147Z |
+| Ended | 2026-12-15T20:32:41Z (7 min 14 s) |
+| Tool calls | 23, of which 1 malformed and 1 a real failure |
+| First-pass verdict | **corrected** (six senior fixes, no send-back) |
+
+### What it delivered
+
+Three parts, not two, and the largest write set of the run. The PLAN LIMITS
+section is the strongest piece of markup the intern has produced: eleven
+rows in five fixed columns, the bars start and end on the same x in every
+row, and the percent column never moves.
+
+Its accessibility was right without correction, which is the clearest sign
+that the contract in the brief worked. Every row states provider, family,
+window, number and state in words, for example `Antigravity, Gemini Models,
+Weekly, 23 percent used, not confirmed`. Every icon-only button carries a
+name. No `div` sits inside a `button`.
+
+It also redesigned the Tasks section to the same column grid, used
+`role="button"` rows so the recheck button is not nested in a button, and
+kept the five task states.
+
+### What the senior had to correct
+
+| # | Defect | Cause | Fix |
+| --- | --- | --- | --- |
+| C1 | The four Antigravity rows carried `data-window-key="five_hour"` and `"weekly"`, not the `other:cli-...` keys of the dataset. | Intern. The key is the identity of the window and the data holds it. | The four real keys. |
+| C2 | The task rows overlapped each other. `.trow` had a fixed `height: 44px`, and the blocked row has a fourth child in a three-column grid, so its age wrapped onto an implicit row and the content drew over the next task. | The brief. It prescribed both the fixed height and the three-column grid. | `min-height` instead of `height`, and a flex line that accepts any number of children. |
+| C3 | Ten dashed segment outlines per not-confirmed bar read as visual noise, and four such bars sit together. | The brief, which asked for a dashed border on each segment. | One dashed track around the whole bar, with the filled segments drawn normally. |
+| C4 | The Zed row said `All windows`, which states the opposite of the data. | Intern. The brief's snippet said `No source`. | `No source`. |
+| C5 | The task age clipped at the panel edge. | Neither. A grid item keeps `min-width: auto`, so the two task lines could not shrink. | `min-width: 0` on both lines. |
+| C6 | `No source` did not fit the 46 px window column. | The brief, which fixed the column before that label existed. | 56 px. |
+
+Four of the six are the senior's, and three of those four were found only in
+the screenshots. The ratio is the point: once the brief carried the
+accessibility contract, the intern's own errors fell to two small data
+faults.
+
+### Tool use
+
+```
+session 8392ac56-a03c-4ab9-906c-4dbbfca0b78b
+total tool calls (de-duplicated): 23
+malformed (schema or JSON): 1
+failed (ran, returned an error): 2
+
+by tool:
+    7  Bash
+    5  Write
+    4  Read
+    4  mcp__ptah__ptah_grep
+    2  mcp__ptah__ptah_read_symbol
+    1  mcp__ptah__ptah_inspect
+```
+
+The malformed call is a 749-byte `Write` whose payload shows the V1
+corruption again: the opening `<` of `<!-- data-model: v2 -->` arrived as
+`‹` (U+2039). The model re-sent the same call and it succeeded. This is the
+eighth rejected payload of the run and the third distinct tool.
+
+The two failures are the mandatory first gate run, which the brief orders
+before the file exists, and one `ptah_inspect` call with a path relative to
+a root it had not set. The absolute-path rule removed four of the five path
+faults of attempt 4.
+
+The gate ran four times, the first as call one. That is the third round in a
+row in which a mandatory step placed first was obeyed.
+
+One brief rule was bent: the lane inspected `02-css-base.html`, which the
+brief forbids, but it did so with `ptah_grep` for the class names it needed
+and read six lines. The intent of the rule is to protect the context window,
+and a bounded grep does not threaten it. The rule should name the cost, not
+the file alone.
+
+### Scores
+
+| Axis | Score | Reason |
+| --- | --- | --- |
+| Fidelity | 4 | Ten windows, both families, six providers, every state and tooltip correct, and the Tasks redesign followed. Two data faults: the generic window keys for Antigravity and the wrong no-source label. |
+| Code quality | 4 | Clean token-only CSS, no dead class, a valid control tree, and the accessibility contract met without correction. The defects that remained came from the brief. |
+| Judgment | 4 | It re-sent a rejected call instead of changing plan, grepped for the base rules instead of reading a 11 KB file, and checked its own window count before reporting. |
+| Tool use | 5 | One malformed call in 23, one real failure, the gate first and four times, and `Write` only. This is the cleanest round of the run. |
+
+### Two deliveries, measured against three failures
+
+| Round | Write set | Calls | Delivered |
+| --- | --- | --- | --- |
+| V1, V2, V3 | the whole page | 15, 36, 53 | no |
+| V2.1 | two parts of a finished page | 26 | yes |
+| V4 | three parts of a finished page | 23 | yes |
+
 ---
 
 # Lessons
@@ -1184,3 +1295,24 @@ from a recorded failure in this run; the bracket names the attempt.
     rounds of "build the page" produced nothing; one round of "write these
     two part files inside a finished page" produced a complete prototype on
     the first try. [V2.1]
+39. Put the accessibility contract in the brief and the model meets it.
+    V2.1 cost three accessibility corrections; V4 carried the contract and
+    cost none. State the three rules positively: the name states the
+    status, every button has a name, a button holds phrasing content only.
+    [V4]
+40. Absolute paths work. The rule removed four of the five path faults in
+    one round. Write every path of every command and every tool call in
+    full. [V4]
+41. Tell the lane to re-send a rejected call. It did so on the first try and
+    the retry succeeded. A rejection is a decoding failure, not a wrong
+    plan. [V4]
+42. Write a prohibition with its reason, so a cheaper route stays open. The
+    rule "do not open 02-css-base.html" protects the context window; the
+    lane grepped that file for six lines, which serves the intent. Name the
+    cost, not the file alone. [V4]
+43. Fix a column width after you know the labels. A 46 px window column
+    could not hold "No source", which the same brief prescribed. [V4]
+44. A fixed row height plus a fixed column count breaks on the one row that
+    carries an extra element. Use `min-height`, and a line that accepts any
+    number of children. The blocked task row has a warning glyph, and it
+    drew over its neighbour. [V4]
