@@ -24,6 +24,7 @@ const supportedKeys = [
 
 const supported = new Set<string>(supportedKeys);
 const stripped = new Set([
+  'sessionRole',
   'workflowsDisabled',
   'includePartialMessages',
   'thinking',

@@ -3,102 +3,83 @@ import type {
   SceneRenderSnapshot,
   SceneVoiceSnapshot,
 } from './command-scene-renderer';
+import { motionOf, nodePhase, STATE_LOOK } from './node-look';
+
+const snapshotTimes = new WeakMap<SceneRenderSnapshot, number>();
+function elapsedFraction(
+  snapshot: SceneRenderSnapshot,
+  time: number,
+  startedAt: number,
+): number {
+  let now = performance.timeOrigin + time;
+  if (snapshot.reducedMotion) {
+    const sampled = snapshotTimes.get(snapshot);
+    if (sampled === undefined) snapshotTimes.set(snapshot, now);
+    else now = sampled;
+  }
+  return Math.min(1, Math.max(0, (now - startedAt) / 300000));
+}
 
 export function drawStatus(
   context: CanvasRenderingContext2D,
   node: SceneNode,
   time: number,
   snapshot: SceneRenderSnapshot,
+  scale = 1,
 ): void {
-  if (node.kind === 'root') return;
-  const state = node.node.state;
-  context.strokeStyle =
-    state === 'failed'
-      ? snapshot.inks.err
-      : state === 'awaiting input'
-        ? snapshot.inks.need
-        : state === 'completed'
-          ? snapshot.inks.done
-          : state === 'running' || state === 'starting'
-            ? snapshot.inks.run
-            : snapshot.inks.idle;
-  context.lineWidth = 2.5;
-  if (state === 'queued') context.setLineDash([3, 6]);
+  const { x, y, radius, node: work } = node;
+  if (
+    node.kind === 'root' ||
+    (work.state !== 'running' && work.state !== 'starting')
+  )
+    return;
+  const running = work.state === 'running';
+  const top = -Math.PI / 2;
+  const angle = snapshot.reducedMotion
+    ? top
+    : top +
+      time * (running ? RUNNING_RING_RAD_PER_MS : 0.0042) +
+      nodePhase(work.id) * Math.PI * 2;
+  const offset = (radius + 8) * scale * Math.SQRT1_2;
+  const extent = (radius + 40) * scale;
+  context.save();
   context.beginPath();
-  const angle =
-    state === 'running' && !snapshot.reducedMotion
-      ? time * RUNNING_RING_RAD_PER_MS
-      : -Math.PI / 2;
+  context.rect(x - extent, y - extent, extent * 2, extent * 2);
+  context.moveTo(x + offset + 11 * scale, y - offset);
+  context.arc(x + offset, y - offset, 11 * scale, 0, Math.PI * 2);
+  context.clip('evenodd');
+  context.strokeStyle = snapshot.inks.run;
+  context.lineWidth = 2.5;
+  context.lineCap = 'round';
+  context.beginPath();
   context.arc(
-    node.x,
-    node.y,
-    node.radius + 6,
+    x,
+    y,
+    (radius + 6) * scale,
     angle,
-    angle + (state === 'running' ? 2.25 : Math.PI * 2),
+    angle + (running ? 2.25 : 1.05),
   );
   context.stroke();
-  context.setLineDash([]);
-  if (state === 'running' && node.node.startedAt !== undefined) {
-    const elapsed = Math.min(
-      1,
-      Math.max(
-        0,
-        Math.max(0, performance.timeOrigin + time - node.node.startedAt) /
-          300_000,
-      ),
-    );
+  if (running && work.startedAt !== undefined) {
+    const elapsed = elapsedFraction(snapshot, time, work.startedAt);
     if (elapsed > 0) {
-      context.strokeStyle = snapshot.inks.run;
       context.lineWidth = 1.5;
       context.beginPath();
       context.arc(
-        node.x,
-        node.y,
-        node.radius + 10,
-        -Math.PI / 2,
-        -Math.PI / 2 + Math.PI * 2 * elapsed,
+        x,
+        y,
+        (radius + 10) * scale,
+        top,
+        top + Math.PI * 2 * elapsed,
       );
       context.stroke();
     }
   }
-  if (state === 'awaiting input') {
-    context.fillStyle = snapshot.inks.need;
-    context.beginPath();
-    context.moveTo(node.x + node.radius + 12, node.y - 5);
-    context.lineTo(node.x + node.radius + 18, node.y);
-    context.lineTo(node.x + node.radius + 12, node.y + 5);
-    context.lineTo(node.x + node.radius + 6, node.y);
-    context.fill();
-  } else if (
-    state === 'completed' ||
-    state === 'failed' ||
-    state === 'cancelled'
-  ) {
-    const x = node.x + node.radius + 8;
-    const y = node.y;
-    context.beginPath();
-    if (state === 'completed') {
-      context.moveTo(x - 5, y);
-      context.lineTo(x - 1, y + 4);
-      context.lineTo(x + 6, y - 5);
-    } else if (state === 'failed') {
-      context.moveTo(x - 5, y - 5);
-      context.lineTo(x + 5, y + 5);
-      context.moveTo(x + 5, y - 5);
-      context.lineTo(x - 5, y + 5);
-    } else {
-      context.moveTo(x - 5, y + 5);
-      context.lineTo(x + 5, y - 5);
-    }
-    context.stroke();
-  }
+  context.restore();
 }
 
 /** Running ring: 0.15 turn per second. */
 export const RUNNING_RING_RAD_PER_MS = (0.15 * Math.PI * 2) / 1000;
-const BREATH_PERIOD_MS = 2400;
-const BREATH_DEPTH = 0.04;
-const WAITING_PERIOD_MS = 1600;
 /** Up to this many running nodes breathe at full depth. */
 export const BREATHING_NODE_LIMIT = 8;
 /** From the limit to this count the depth ramps down to zero; above it nodes hold still. */
@@ -131,33 +112,13 @@ export function breathScale(
     node.node.state !== 'running'
   )
     return 1;
-  const depth = BREATH_DEPTH * breathingDepthFactor(runningCount);
-  if (depth === 0) return 1;
-  const phase = (time % BREATH_PERIOD_MS) / BREATH_PERIOD_MS;
-  return 1 + (depth * (1 - Math.cos(phase * Math.PI * 2))) / 2;
-}
-
-/** Halo alpha for a node waiting on input: 0.15 to 0.35 over 1.6s, fixed 0.3 when reduced. */
-export function waitingHaloAlpha(time: number, reducedMotion: boolean): number {
-  if (reducedMotion) return 0.3;
-  const phase = (time % WAITING_PERIOD_MS) / WAITING_PERIOD_MS;
-  return 0.15 + (0.2 * (1 - Math.cos(phase * Math.PI * 2))) / 2;
-}
-
-/** Soft amber halo drawn under the sprite of a delegate that waits on input. */
-export function drawWaitingHalo(
-  context: CanvasRenderingContext2D,
-  node: SceneNode,
-  time: number,
-  snapshot: SceneRenderSnapshot,
-): void {
-  if (node.kind === 'root' || node.node.state !== 'awaiting input') return;
-  context.globalAlpha = waitingHaloAlpha(time, snapshot.reducedMotion);
-  context.fillStyle = snapshot.inks.need;
-  context.beginPath();
-  context.arc(node.x, node.y, node.radius + 10, 0, Math.PI * 2);
-  context.fill();
-  context.globalAlpha = 1;
+  return motionOf(
+    STATE_LOOK.running,
+    time,
+    0,
+    false,
+    breathingDepthFactor(runningCount),
+  ).sc;
 }
 
 export function drawVoiceRing(
@@ -181,12 +142,17 @@ export function drawVoiceRing(
               ? snapshot.inks.need
               : snapshot.inks.idle;
   context.lineWidth = 3;
+  context.lineCap = voice === 'stopped' ? 'round' : 'butt';
   context.setLineDash(
-    voice === 'muted'
-      ? [6, 8]
-      : voice === 'speaking' || voice === 'error'
-        ? [17, 7]
-        : [],
+    voice === 'stopped'
+      ? [1, 7]
+      : voice === 'error'
+        ? [17, 3, 3, 3]
+        : voice === 'muted'
+          ? [6, 8]
+          : voice === 'speaking'
+            ? [17, 7]
+            : [],
   );
   const pulse = snapshot.reducedMotion
     ? 0
@@ -209,4 +175,5 @@ export function drawVoiceRing(
   );
   context.stroke();
   context.setLineDash([]);
+  context.lineCap = 'butt';
 }

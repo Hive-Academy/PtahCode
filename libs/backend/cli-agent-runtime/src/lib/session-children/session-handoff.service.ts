@@ -48,6 +48,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   SessionId,
+  type ChatSessionRole,
   type IAgentAdapter,
   type SessionHandoffOpenedPayload,
 } from '@ptah-extension/shared';
@@ -761,9 +762,18 @@ export class SessionHandoffService
       this.endedInFlight.delete(key);
       return this.refuse('live-work', handoffLiveWorkDetail(work));
     }
+    // Read while the predecessor's query token is still the admitted one.
+    const sessionRole = this.admittedRole(record, predecessorQueryToken);
     // Never rejects. Release the reservation only after the settled outcome
     // has been recorded, including when it arrives after the deadline.
-    const attempt = this.start(host, request, record, paths, tabId).catch(
+    const attempt = this.start(
+      host,
+      request,
+      record,
+      paths,
+      tabId,
+      sessionRole,
+    ).catch(
       (error: unknown) => {
         // degradation-audit: reported - logged by kind only (its message may
         // quote the prompt) and returned as the closed `session-start-failed`.
@@ -986,6 +996,33 @@ export class SessionHandoffService
     };
   }
 
+  /**
+   * The session role of the token-validated predecessor query, read at final
+   * admission (TASK_2026_2470).
+   *
+   * The successor continues the predecessor's work and must continue under its
+   * role. The host cannot look the role up for itself: it awaits the renderer
+   * announcement first, and by the time it launches, query teardown can have
+   * removed the launch config and a tab close can have removed the recovery
+   * entry. The registry record is provably the admitted one here, because its
+   * token still matches.
+   */
+  private admittedRole(
+    predecessor: CallerRecord,
+    queryToken: string | undefined,
+  ): ChatSessionRole | undefined {
+    try {
+      const sdkRecord = this.lifecycle.find(predecessor.tabId);
+      return queryToken && sdkRecord?.token === queryToken
+        ? sdkRecord.config.sessionRole
+        : undefined;
+    } catch {
+      // degradation-audit: optional-capability - an unreadable registry yields
+      // no snapshot, and the host falls back to its own role lookup.
+      return undefined;
+    }
+  }
+
   private admissionWork(
     predecessor: CallerRecord,
     runtime: LiveChatSession['runtime'],
@@ -1014,6 +1051,8 @@ export class SessionHandoffService
     record: CallerRecord,
     paths: { readonly root: string; readonly cwd: string },
     tabId: string,
+    /** Snapshot from {@link admittedRole}; absent leaves the host its lookup. */
+    sessionRole?: ChatSessionRole,
   ): Promise<SessionHandoffResult> {
     const label = truncate(
       request.label?.trim() ||
@@ -1045,6 +1084,7 @@ export class SessionHandoffService
         ...(record.currentModel ? { model: record.currentModel } : {}),
         permissionLevel: record.permissionLevel,
         ...(record.runtime ? { expectedRuntime: record.runtime } : {}),
+        ...(sessionRole ? { sessionRole } : {}),
       });
     } catch (error: unknown) {
       // degradation-audit: reported - the port's contract is never-throw; a

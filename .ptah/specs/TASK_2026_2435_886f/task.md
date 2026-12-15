@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2435_886f
-status: in_review
+status: done
 type: FEATURE
 title: Redesign the chat inspector Task section like the Kanban card
 depends_on: []
 created: "2026-12-09T16:41:05.670Z"
-updated: "2026-12-09T16:41:05.670Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Inspector Task section often shows no details; find why and redesign it after the Kanban task card."
 estimate: M
 labels:

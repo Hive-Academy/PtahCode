@@ -39,7 +39,7 @@ function policySourceLabel(source: EffectiveLanePolicy['permissionSource']): str
   switch (source) {
     case 'spawn': return 'Spawn request';
     case 'saved': return 'Saved default';
-    case 'parent-plan': return 'Parent plan cap';
+    case 'parent-plan': return 'Parent session level';
     default: return 'Built-in default';
   }
 }
@@ -60,11 +60,26 @@ function validateResolvedPolicy(
 }
 
 function resolveParentCeiling(
-  input: { cli: CliType; manifest: CliAdapterManifest; parentLevel?: string },
+  input: Pick<LanePolicyInput, 'cli' | 'manifest' | 'parentLevel' | 'logInfo'>,
   policy: EffectiveLanePolicy,
   selectedNetwork: EffectiveLanePolicy['network'],
 ): EffectiveLanePolicy | undefined {
   const { permission, networkSource } = policy;
+  // Fresh and resumed auto-edit lanes inherit full auto only on a compatible network.
+  if (input.parentLevel === 'yolo' && permission === 'auto-edit') {
+    const pair = resolveCliLaneDefaultPair(input.manifest, { permission: 'yolo', network: policy.network });
+    const decision = `${input.cli} requested=${permission} parent=${input.parentLevel}`;
+    if ('unsupported' in pair) {
+      input.logInfo?.(`${decision} skipped raise: yolo unsupported for network=${policy.network ?? 'default'}`);
+    } else {
+      const raised = validateResolvedPolicy(input.cli, input.manifest, {
+        permission: 'yolo', permissionSource: 'parent-plan',
+        network: pair.network, networkSource: networkSource ?? pair.networkSource,
+      });
+      input.logInfo?.(`${decision} resolved=${raised.permission}`);
+      return raised;
+    }
+  }
   if (input.parentLevel !== undefined) {
     const order = CLI_LANE_BUILT_IN_PERMISSION_ORDER;
     const ceiling = order.findIndex((mode) => mode === input.parentLevel);
@@ -122,7 +137,7 @@ function refusePromptingUnderFullAuto(
   });
 }
 
-export function resolveCliLanePolicy(input: {
+interface LanePolicyInput {
   cli: CliType;
   manifest: CliAdapterManifest;
   request: Pick<EffectiveLanePolicy, 'permission' | 'network'>;
@@ -130,7 +145,10 @@ export function resolveCliLanePolicy(input: {
   legacyCodexMode?: string;
   parentLevel?: string;
   resumePolicy?: EffectiveLanePolicy;
-}): EffectiveLanePolicy {
+  logInfo?: (message: string) => void;
+}
+
+export function resolveCliLanePolicy(input: LanePolicyInput): EffectiveLanePolicy {
   const parentFullAuto = input.parentLevel === 'yolo';
 
   if (input.resumePolicy) {
@@ -165,7 +183,7 @@ export function resolveCliLanePolicy(input: {
   // Under a full-auto parent, an unspecified permission takes the parent's own
   // full-auto level as the default instead of a (possibly stricter) saved or
   // built-in one: the user runs unattended and must never be left waiting on
-  // a lane prompt. An explicit spawn request still wins over this.
+  // a lane prompt. Parent policy also handles explicit auto-edit below.
   const selectedPermission = input.request.permission
     ?? (parentFullAuto ? undefined : configured?.permission);
   const selectedNetwork = input.request.network ?? configured?.network;

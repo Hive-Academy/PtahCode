@@ -7,6 +7,31 @@ import {
   TIME,
 } from './provider-account-test.fixtures';
 describe('provider hierarchy', () => {
+  it.each([
+    ['antigravity-cli', 'antigravity', 'gemini-api'],
+    ['openai-codex', 'openai-codex', 'codex-api'],
+  ])('keeps %s and its API sibling separate even with a shared owner key', (chat, profile, api) => {
+    const cli = ownerFixture({
+      owner: { key: 'shared', providerId: profile, identityKind: 'cli-store', label: 'CLI' },
+      windows: [windowFixture()],
+    });
+    const key = ownerFixture({
+      owner: { key: 'shared', providerId: api, identityKind: 'credential', label: 'API' },
+      windows: [],
+    });
+    const stale = { ...key, status: 'stale' as const, staleSince: NOW - 1000 };
+    const fromChat = groupProviderAccounts([cli, stale, cli], chat, NOW, TIME);
+    expect(fromChat.selected.map(row => row.owner)).toEqual([cli]);
+    expect(fromChat.other.map(row => row.owner)).toEqual([stale]);
+    expect(fromChat.other[0]?.view).toMatchObject({
+      statusPill: { text: 'Recorded by Ptah' },
+      action: { label: 'Settings', providerId: api },
+    });
+    const fromApi = groupProviderAccounts([cli, stale, key], api, NOW, TIME);
+    expect(fromApi.selected.map(row => row.owner)).toEqual([key]);
+    expect(fromApi.other.map(row => row.owner)).toEqual([cli]);
+  });
+
   it('keeps a selected unavailable owner featured when it is the only account', () => {
     const a = ownerFixture({
       owner: {
@@ -66,6 +91,13 @@ describe('provider hierarchy', () => {
     expect(groups.selected.map((record) => record.owner.owner.key)).toEqual([owner.owner.key]);
     expect(groups.selected[0]?.groupingReason).toBe('Selected for chat');
   });
+  it.each(['anthropic', 'claude-cli'])(
+    'selects the anthropic quota owner for the %s chat connection',
+    (chatProviderId) => {
+      const groups = groupProviderAccounts([ownerFixture()], chatProviderId, NOW, TIME);
+      expect(groups.selected.map((record) => record.owner.owner.key)).toEqual(['account-one']);
+    },
+  );
   it('does not fabricate an owner for an unmatched selection', () => {
     expect(
       groupProviderAccounts([ownerFixture()], 'missing', NOW, TIME).selected,

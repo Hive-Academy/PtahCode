@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2377_2d42
-status: in_review
+status: done
 type: REFACTORING
 title: Remove ptah_agent_wait and fix stale lane notifications
 depends_on: []
 created: '2026-12-01T15:15:09.107Z'
-updated: '2026-12-01T16:20:46.783Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Delete the ptah_agent_wait tool and stop stale/impossible lanes from polluting
   the notification channel

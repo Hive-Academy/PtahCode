@@ -88,6 +88,17 @@ describe('NativeTabGroupComponent', () => {
     expect(tabs()[0].getAttribute('aria-controls')).toBe(panel.id);
   });
 
+  it('keeps the tabpanel out of the normal Tab sequence (APG tabs pattern)', () => {
+    // tabindex="-1": focusable from script after an arrow-key tab switch, but
+    // not a Tab stop itself, so Tab goes straight to the panel's own
+    // focusable content instead of landing on the panel wrapper first.
+    const panel = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="native-tabpanel"]',
+    ) as HTMLElement;
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+    expect(panel.tabIndex).toBe(-1);
+  });
+
   it('falls back to the first enabled tab when activeId is null', () => {
     expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
     expect(tabs()[1].getAttribute('aria-selected')).toBe('false');
@@ -326,5 +337,122 @@ describe('NativeTabGroupComponent', () => {
     expect(document.activeElement).toBe(
       tabs().find((tab) => tab.dataset['tabId'] === target),
     );
+  });
+});
+
+@Component({
+  standalone: true,
+  imports: [NativeTabGroupComponent],
+  changeDetection: ChangeDetectionStrategy.Eager,
+  template: `
+    <ptah-native-tab-group [tabs]="tabs()" [(activeId)]="activeId">
+      @if (activeId() === 'skill') {
+        <p data-testid="static-content">Static read-only text, nothing to focus.</p>
+      } @else {
+        <button type="button" data-testid="focusable-content">Focusable</button>
+      }
+    </ptah-native-tab-group>
+  `,
+})
+class PanelContentHostComponent {
+  tabs = signal<readonly NativeTab[]>([
+    { id: 'skill', label: 'Skill' },
+    { id: 'agent', label: 'Agent' },
+  ]);
+  activeId = signal<string | null>('skill');
+}
+
+// Defect 5 (review follow-up): the panel's own `tabindex` must stay a Tab stop
+// (`0`) when its projected content has nothing focusable, and drop out of the
+// Tab sequence (`-1`) when it does, re-checked whenever the active tab's
+// content changes.
+describe('NativeTabGroupComponent: panel tabindex tracks focusable content (Defect 5)', () => {
+  let fixture: ComponentFixture<PanelContentHostComponent>;
+
+  async function render(): Promise<HTMLElement> {
+    await TestBed.configureTestingModule({
+      imports: [PanelContentHostComponent],
+    }).compileComponents();
+    fixture = TestBed.createComponent(PanelContentHostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="native-tabpanel"]',
+    ) as HTMLElement;
+  }
+
+  it('is a Tab stop (tabindex 0) when the panel content has no focusable element', async () => {
+    const panel = await render();
+    expect(panel.querySelector('[data-testid="static-content"]')).not.toBeNull();
+    expect(panel.getAttribute('tabindex')).toBe('0');
+    expect(panel.tabIndex).toBe(0);
+  });
+
+  it('drops out of the Tab sequence (tabindex -1) when the panel content has a focusable element', async () => {
+    const panel = await render();
+    fixture.componentInstance.activeId.set('agent');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(panel.querySelector('[data-testid="focusable-content"]')).not.toBeNull();
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+    expect(panel.tabIndex).toBe(-1);
+  });
+
+  it('switches from 0 back to -1 (and the reverse) as the active tab content changes', async () => {
+    const panel = await render();
+    expect(panel.getAttribute('tabindex')).toBe('0');
+
+    fixture.componentInstance.activeId.set('agent');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+
+    fixture.componentInstance.activeId.set('skill');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('0');
+  });
+
+  // review follow-up: a focusable element that is actually hidden (e.g. a sibling
+  // section toggled off within the same tab) must not count as a Tab target.
+  it('stays a Tab stop (tabindex 0) when the only focusable descendant is hidden', async () => {
+    const panel = await render();
+    fixture.componentInstance.activeId.set('agent');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+    const focusable = panel.querySelector(
+      '[data-testid="focusable-content"]',
+    ) as HTMLElement & { checkVisibility?: () => boolean };
+    focusable.checkVisibility = () => false;
+    // Mutate one of the observed attributes to wake the MutationObserver-driven
+    // recompute without a tab switch, which would otherwise tear down and
+    // recreate this element and lose the stub.
+    focusable.classList.add('probed');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('0');
+  });
+
+  // review follow-up: content that appears or changes within the SAME active tab
+  // (no tab switch, e.g. a deferred block resolving) must also be re-checked.
+  it('re-checks when content changes within the same active tab, without a tab switch', async () => {
+    const panel = await render();
+    expect(panel.getAttribute('tabindex')).toBe('0');
+    const button = document.createElement('button');
+    button.textContent = 'Appeared later';
+    panel.appendChild(button);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+    button.remove();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('0');
   });
 });

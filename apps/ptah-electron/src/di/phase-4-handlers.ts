@@ -34,6 +34,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import {
   SessionRpcHandlers,
+  ChildTabCloseCoordinator,
   SessionHandoffCloser,
   ArtifactRpcHandlers,
   DisplayWindowRpcHandlers,
@@ -123,6 +124,10 @@ export function registerPhase4Handlers(
   registerChatServices(container);
   container.registerSingleton(CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST, ParentActivationHostAdapter);
   registerHostRouting(container);
+  container.registerSingleton(ChildTabCloseCoordinator);
+  container.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
+    useToken: ChildTabCloseCoordinator,
+  });
   container.registerSingleton(SessionHandoffCloser);
   container.register(CLI_AGENT_RUNTIME_TOKENS.HANDOFF_PREDECESSOR_CLOSER, {
     useToken: SessionHandoffCloser,

@@ -69,10 +69,11 @@ function fakes(options: { bound?: boolean; stored?: string | null; authMethod?: 
     admitClaudeRoute: jest.fn(),
     releaseReservation: jest.fn(),
   };
+  const authMethod = options.authMethod ?? 'claudeCli';
   const activeProvider = {
     resolveActiveAuthForPath: jest.fn().mockReturnValue({
-      authMethod: options.authMethod ?? 'claudeCli',
-      providerId: 'anthropic',
+      authMethod,
+      providerId: authMethod === 'claudeCli' ? 'claude-cli' : authMethod === 'apiKey' ? 'anthropic' : 'openrouter',
     }),
   };
   const metadata = {
@@ -228,7 +229,7 @@ describe('ChatSlashCommandRouterService account forwarding', () => {
     const { service, sdk } = router(fakes({ bound: true }), guidance);
     await expect(service.routeFollowUpSlashCommand('/review', SESSION, TAB, ROOT, {
       sessionId: SESSION, tabId: TAB, prompt: '/review', mcpToolProfile, surfaceMode,
-    })).resolves.toEqual({ success: true, sessionId: SESSION });
+    })).resolves.toEqual({ success: true, sessionId: SESSION, startedQuery: true });
     expect(sdk.executeSlashCommand.mock.calls[0][2].sessionConfig.preset).toBe(preset);
   });
 
@@ -246,7 +247,7 @@ describe('ChatSlashCommandRouterService account forwarding', () => {
     const { service, sdk } = router(f);
     await expect(service.routeFollowUpSlashCommand('/review', SESSION, TAB, ROOT, {
       sessionId: SESSION, tabId: TAB, prompt: '/review', mcpToolProfile, surfaceMode,
-    })).resolves.toEqual({ success: true, sessionId: SESSION });
+    })).resolves.toEqual({ success: true, sessionId: SESSION, startedQuery: true });
     expect(sdk.executeSlashCommand.mock.calls[0][2].continuationRedelivery).toBe(redelivers);
   });
 
@@ -254,7 +255,7 @@ describe('ChatSlashCommandRouterService account forwarding', () => {
     const { service, sdk, outputStyleActivation } = router(fakes(), 'Project guidance');
     await expect(service.routeFollowUpSlashCommand('/review', SESSION, TAB, ROOT, {
       sessionId: SESSION, tabId: TAB, prompt: '/review',
-    })).resolves.toEqual({ success: true, sessionId: SESSION });
+    })).resolves.toEqual({ success: true, sessionId: SESSION, startedQuery: true });
     expect(outputStyleActivation.resolveSessionFields).toHaveBeenCalledWith({
       workspaceRoot: ROOT,
       selectionWorkspacePath: ROOT,
@@ -271,7 +272,7 @@ describe('ChatSlashCommandRouterService account forwarding', () => {
     const { service, sdk, outputStyleActivation } = router(f, 'Project guidance');
     await expect(service.routeFollowUpSlashCommand('/review', SESSION, TAB, ROOT, {
       sessionId: SESSION, tabId: TAB, prompt: '/review',
-    })).resolves.toEqual({ success: true, sessionId: SESSION });
+    })).resolves.toEqual({ success: true, sessionId: SESSION, startedQuery: true });
     const resume = sdk.executeSlashCommand.mock.calls[0][2];
     expect(resume.knownSessionChild).toBe(true);
     expect(resume.sessionConfig).not.toHaveProperty('preset');
@@ -283,7 +284,7 @@ describe('ChatSlashCommandRouterService account forwarding', () => {
     const { service, sdk } = router(f);
     await expect(
       service.routeFollowUpSlashCommand('/review', SESSION, TAB, ROOT, { sessionId: SESSION, tabId: TAB, prompt: '/review' }),
-    ).resolves.toEqual({ success: true, sessionId: SESSION });
+    ).resolves.toEqual({ success: true, sessionId: SESSION, startedQuery: true });
     expect(sdk.executeSlashCommand).toHaveBeenCalledWith(
       SESSION,
       '/review',

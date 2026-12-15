@@ -5,7 +5,7 @@ import {
 } from '@ptah-extension/settings-core';
 import type { IAuthSecretsService } from '@ptah-extension/vscode-core';
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
+  claudeConnectionProviderId,
   DEFAULT_PROVIDER_ID,
   type LegacyAuthMethod,
 } from '@ptah-extension/shared';
@@ -69,6 +69,7 @@ export class ActiveProviderResolver {
     private readonly scope: WorkspaceScopeResolver,
   ) {}
 
+  /** Direct API and CLI logins have distinct connection ids, even for the same models. */
   resolveActiveAuth(): ActiveAuth {
     return this.toActiveAuth(this.storedAuthMethod(), () =>
       this.resolveThirdPartyProviderId(),
@@ -163,7 +164,7 @@ export class ActiveProviderResolver {
   ): ActiveAuth {
     const authMethod = parseAuthMethod(raw) ?? this.unconfiguredAuthMethod;
     if (authMethod === 'apiKey' || authMethod === 'claudeCli') {
-      return { authMethod, providerId: ANTHROPIC_DIRECT_PROVIDER_ID };
+      return { authMethod, providerId: claudeConnectionProviderId(authMethod) };
     }
     return { authMethod, providerId: thirdPartyProviderId() };
   }

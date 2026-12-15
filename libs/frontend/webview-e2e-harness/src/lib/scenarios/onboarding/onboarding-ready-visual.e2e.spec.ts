@@ -23,6 +23,8 @@
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../../test-fixtures';
+import { openCardDetails } from '../../open-card-details';
+import { card } from '../settings/settings-drawer.reach';
 import { gotoSettingsTab } from '../settings/settings.fixtures';
 import {
   FLAG_DONE,
@@ -190,7 +192,9 @@ async function enterStageTwo(
 
 async function expectSettingsBanner(page: Page, state: string): Promise<void> {
   await expect(page.locator(BANNER)).toHaveAttribute('data-state', state);
-  await expect(page.locator(BANNER_ACTION)).toHaveText('Fix Claude Code');
+  // The connection name comes from CONNECTION_DISPLAY_NAMES['claude-cli'] (D-65); a literal here, since
+  // the harness does not value-import @ptah-extension/shared.
+  await expect(page.locator(BANNER_ACTION)).toHaveText('Fix Claude (subscription)');
 }
 
 /** Waits for the drawer's own entry keyframes, as `settings-visual.e2e.spec.ts` does. */
@@ -257,7 +261,9 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await boot(page, fixtureServer.url, theme, 'ready', { chosen: 'openai-codex', codex: 'signed-out' });
       const panel = page.getByTestId('ready-codex-panel');
       await expect(panel).toHaveAttribute('data-state', 'signed-out');
-      await expect(panel).toContainText('Sign in with Codex');
+      // The ChatGPT sign-in of the Codex (subscription) connection (credentialLabels('openai-codex')).
+      await expect(panel).toContainText('Sign in to Codex');
+      await expect(panel).toContainText('Sign in with ChatGPT');
       await shoot(page, { view: 'stage1-codex-signed-out', theme });
     });
 
@@ -358,7 +364,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await expect(
         page
           .getByRole('dialog', {
-            name: 'Claude (Subscription) connection details',
+            name: 'Claude (subscription) connection details',
           })
           .getByRole('tab', { name: 'Accounts', exact: true }),
       ).toHaveAttribute('aria-selected', 'true');
@@ -476,11 +482,11 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       });
       await expect(page.locator('[data-testid="settings-back"]')).toBeVisible();
       await gotoSettingsTab(page, 'Providers');
-      await page
-        .locator('[data-testid="provider-connection-card"]')
-        .filter({ hasText: 'Claude (Subscription)' })
-        .locator('[data-testid="provider-card-details-trigger"]')
-        .click({ position: { x: 12, y: 12 } });
+  await openCardDetails(
+    card(page, 'Claude (subscription)').locator(
+      '[data-testid="provider-card-details-trigger"]',
+    ),
+  );
       await waitForDrawerOpened(page);
       await page.getByRole('tab', { name: 'Credentials', exact: true }).click();
       const commands = page.locator(

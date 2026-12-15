@@ -359,6 +359,7 @@ function makeHarness(
   const streamingTabIdsSig = signal<Set<string>>(new Set());
   const tabManagerStub = {
     activeTabId: activeTabIdSig.asReadonly(),
+    backgroundTabsRevision: signal(0).asReadonly(),
     activeTab: activeTabMock,
     activeTabSessionId: signal<string | null>(sessionId).asReadonly(),
     activeTabStatus: signal<string | null>(null).asReadonly(),
@@ -544,8 +545,10 @@ function makeHarness(
     .mockResolvedValue(true);
   const requestCanvasTabMock = jest.fn();
   const requestComposerPrefillMock = jest.fn();
+  const setCurrentViewMock = jest.fn();
   const appStateStub = {
     currentView: signal('chat'),
+    setCurrentView: setCurrentViewMock,
     composerPrefillRequest: signal({
       seq: 0,
       text: '',
@@ -605,7 +608,10 @@ function makeHarness(
   } | null>(null);
   const authStateStub = {
     providerSessionRow: (providerId: string | null) =>
-      providerId === 'antigravity-cli' ? providerSessionRowSig() : null,
+      // The real service maps the gemini-api id to the shared Antigravity profile row.
+      providerId === 'antigravity-cli' || providerId === 'gemini-api'
+        ? providerSessionRowSig()
+        : null,
     authRequiredBanner: authRequiredBannerSig.asReadonly(),
     codexAuthenticated: codexAuthenticatedSig.asReadonly(),
     codexTokenStale: codexTokenStaleSig.asReadonly(),
@@ -871,6 +877,7 @@ function makeHarness(
     dismissResumableSubagentsMock,
     requestCanvasTabMock,
     requestComposerPrefillMock,
+    setCurrentViewMock,
   };
 }
 
@@ -882,6 +889,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -899,6 +907,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -930,6 +939,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -944,6 +954,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'anthropic',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -964,6 +975,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'First refusal',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -985,6 +997,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Second refusal',
+      errorCode: 'AUTH_REQUIRED',
       generation: 2,
       origin: null,
     });
@@ -1006,6 +1019,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'First refusal',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -1017,6 +1031,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Later refusal',
+      errorCode: 'AUTH_REQUIRED',
       generation: 2,
       origin: null,
     });
@@ -1047,6 +1062,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -1082,6 +1098,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -1114,6 +1131,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -1140,6 +1158,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -1178,6 +1197,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'openai-codex',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -1192,6 +1212,7 @@ describe('ChatViewComponent — Codex re-auth', () => {
     h.authRequiredBannerSig.set({
       providerId: 'anthropic',
       message: 'Sign in again',
+      errorCode: 'AUTH_REQUIRED',
       generation: 1,
       origin: null,
     });
@@ -1206,7 +1227,8 @@ describe('ChatViewComponent — Codex re-auth', () => {
 describe('ChatViewComponent — provider-session sign-in and resume', () => {
   afterEach(() => TestBed.resetTestingModule());
 
-  const banner = {
+  const banner: AuthRequiredBanner = {
+    errorCode: 'AUTH_REQUIRED',
     providerId: 'antigravity-cli',
     message: 'Sign in to the provider, then try again.',
     generation: 3,
@@ -1214,6 +1236,44 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
   };
   const reauth = (h: ReturnType<typeof makeHarness>) =>
     (h.component as unknown as { onAuthReauth(): Promise<void> }).onAuthReauth();
+
+  it.each(['claude-cli', 'antigravity-cli'])(
+    'opens Settings without checking %s sign-in for a provider mismatch',
+    async (providerId) => {
+      const h = makeHarness({ renderAuthBannerTemplate: true });
+      h.authRequiredBannerSig.set({
+        ...banner,
+        providerId,
+        errorCode: 'PROVIDER_MISMATCH',
+      });
+
+      await reauth(h);
+
+      expect(h.setCurrentViewMock).toHaveBeenCalledWith('settings');
+      expect(h.clearAuthRequiredBannerMock).toHaveBeenCalled();
+      expect(h.refreshAuthStatusMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the provider mismatch message when the CLI has a sign-in hint', () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.providerSessionRowSig.set({
+      installed: true,
+      authenticated: false,
+      signInHint: 'Run `agy` once to sign in.',
+    });
+    const mismatch: AuthRequiredBanner = {
+      ...banner,
+      errorCode: 'PROVIDER_MISMATCH',
+      message: 'This session runs on Antigravity; this workspace now uses Codex (subscription).',
+    };
+    h.authRequiredBannerSig.set(mismatch);
+
+    expect(
+      (h.component as unknown as { authBannerMessage(): string | undefined })
+        .authBannerMessage(),
+    ).toBe(mismatch.message);
+  });
 
   it('shows the row hint and clears the banner once "Check again" finds a sign-in', async () => {
     const h = makeHarness({ renderAuthBannerTemplate: true });
@@ -1242,6 +1302,26 @@ describe('ChatViewComponent — provider-session sign-in and resume', () => {
     expect(h.refreshAuthStatusMock).toHaveBeenCalled();
     expect(h.codexStartMock).not.toHaveBeenCalled();
     expect(h.clearAuthRequiredBannerMock).toHaveBeenCalledWith(3);
+  });
+
+  it('never shows the agy hint or runs the CLI check for a Gemini API key banner (D-12)', async () => {
+    const h = makeHarness({ renderAuthBannerTemplate: true });
+    h.providerSessionRowSig.set({
+      installed: true,
+      authenticated: true,
+      signInHint: 'Run `agy` once to sign in.',
+    });
+    h.authRequiredBannerSig.set({ ...banner, providerId: 'gemini-api', message: 'The saved Gemini API key was rejected.' });
+    expect(
+      (h.component as unknown as { authBannerMessage(): string | undefined })
+        .authBannerMessage(),
+    ).toBe('The saved Gemini API key was rejected.');
+
+    await reauth(h);
+
+    expect(h.refreshAuthStatusMock).not.toHaveBeenCalled();
+    expect(h.codexStartMock).not.toHaveBeenCalled();
+    expect(h.setCurrentViewMock).toHaveBeenCalledWith('settings');
   });
 
   it('keeps the banner with a note while the CLI is still signed out', async () => {
@@ -3949,7 +4029,9 @@ describe('ChatViewComponent — session budget banner wiring', () => {
     await view.onBudgetWrapUp();
 
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
-      content: expect.stringContaining('Ptah budget monitor requested a handoff because this session used 41.2M tokens.'),
+      content: expect.stringContaining(
+        'Ptah budget monitor requested a handoff when this session reached 41.2M tokens (82.4% of its 50.0M-token budget).',
+      ),
       tabId: 'tab-abc', sessionId: SESSION, automatic: false,
     }));
     expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
@@ -3979,6 +4061,7 @@ describe('ChatViewComponent — provider carry-over offer binding', () => {
     return {
       providerId: 'anthropic',
       message: 'This conversation was started with another provider.',
+      errorCode: 'AUTH_REQUIRED',
       generation,
       origin: { sessionId: OLD_SESSION, tabId, workspacePath: '/ws' },
     };

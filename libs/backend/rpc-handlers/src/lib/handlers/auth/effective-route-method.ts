@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { ClaudeAmbientLoginStatusReader } from '@ptah-extension/auth-providers';
 import {
   getProviderSessionProfile,
+  isGeminiConnectionId,
   PROVIDER_SESSION_PROVIDER_IDS,
 } from '@ptah-extension/shared';
 import { RpcUserError } from '@ptah-extension/vscode-core';
@@ -16,12 +17,27 @@ import { resolveAuthProviderKey } from '@ptah-extension/platform-core';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type {
   AuthGetEffectiveRouteResult,
+  ConnectionCheckRecord,
   EffectiveRouteProvider,
+  NativeApiKeyStatus,
 } from '@ptah-extension/shared';
 import type { ConnectionCheckRecorder } from '../../utils/connection-check-recorder';
 import { resolveScopeFromKey } from '../setting-scope';
 import { CODEX_PROVIDER_ID } from './auth-provider-ids';
 import type { AuthStatusCache } from './auth-status-cache';
+
+function geminiStatus(
+  installed: boolean,
+  key: NativeApiKeyStatus,
+  check?: ConnectionCheckRecord,
+): EffectiveRouteProvider['status'] {
+  if (!installed) return 'not-installed';
+  if (key.status === 'missing') return 'needs-key';
+  if (key.status !== 'saved') return 'unauthenticated';
+  if (check?.status === 'verified') return 'connected';
+  if (check && check.reason !== 'authentication-deferred') return 'unauthenticated';
+  return 'authentication-deferred';
+}
 
 export interface EffectiveRouteMethodDeps {
   readonly logger: Logger;
@@ -53,6 +69,17 @@ export class EffectiveRouteMethod {
     const statusSchema = z.object({
       codexAuthenticated: z.boolean().optional(),
       codexTokenStale: z.boolean().optional(),
+      codexHomeMissing: z.boolean().optional(),
+      nativeApiKeyStatus: z.object({
+        'gemini-api': z.union([
+          z.object({
+            status: z.literal('saved'),
+            // degradation-audit: optional-capability - Zod drops an invalid masked hint while preserving the saved key status.
+            keyHint: z.string().regex(/^•••• .{4}$/u).optional().catch(undefined),
+          }),
+          z.object({ status: z.enum(['missing', 'unreadable', 'disabled']) }),
+        ]).optional(),
+      }).optional(),
       providerSessionStatus: z
         .record(
           z.string(),
@@ -145,8 +172,20 @@ export class EffectiveRouteMethod {
                 : claudeLogin?.reason === 'cli-missing'
                   ? 'not-installed'
                   : 'unknown';
-          const providers: EffectiveRouteProvider[] =
-            catalogue.data.providers.map((provider) => {
+          const providers: EffectiveRouteProvider[] = catalogue.data.providers
+            .filter((provider) => !isGeminiConnectionId(provider.name))
+            .map((provider) => {
+              if (provider.name === CODEX_PROVIDER_ID) {
+                return {
+                  id: provider.name,
+                  type: 'oauth',
+                  status: auth.data.codexHomeMissing
+                    ? 'missing'
+                    : auth.data.codexAuthenticated && !auth.data.codexTokenStale
+                      ? 'connected'
+                      : 'unauthenticated',
+                };
+              }
               if (
                 provider.name === 'claude-cli' ||
                 provider.authType === 'cli'
@@ -169,20 +208,10 @@ export class EffectiveRouteMethod {
                 };
               }
               if (provider.authType === 'oauth') {
-                const authenticated =
-                  provider.name === CODEX_PROVIDER_ID
-                      ? auth.data.codexAuthenticated &&
-                        !auth.data.codexTokenStale
-                      : undefined;
                 return {
                   id: provider.name,
                   type: 'oauth',
-                  status:
-                    authenticated === undefined
-                      ? 'unknown'
-                      : authenticated
-                        ? 'connected'
-                        : 'unauthenticated',
+                  status: 'unknown',
                 };
               }
               return {
@@ -198,10 +227,20 @@ export class EffectiveRouteMethod {
                 status: provider.hasApiKey ? 'connected' : 'skipped',
               };
             });
-          // Provider-session entries (Antigravity) are not in the API-key
-          // catalogue; their verdict is the host's auth-status row, and an
-          // entry is listed only when the host admits its profile.
+          // Only installation is shared between the two agy connections.
           for (const id of PROVIDER_SESSION_PROVIDER_IDS) {
+            if (id === 'gemini-api') {
+              const agy = auth.data.providerSessionStatus?.['antigravity'];
+              if (!agy) continue;
+              const key = auth.data.nativeApiKeyStatus?.[id] ?? { status: 'disabled' };
+              providers.push({
+                id,
+                type: 'apiKey',
+                nativeApiKeyStatus: key,
+                status: geminiStatus(agy.installed, key, connectionChecks.get(id)),
+              });
+              continue;
+            }
             const profile = getProviderSessionProfile(id);
             const row = profile
               ? auth.data.providerSessionStatus?.[profile]
@@ -271,7 +310,9 @@ export class EffectiveRouteMethod {
             ...effective,
             resolvedAuthModality:
               effective.route === 'oauth-proxy'
-                ? 'oauth'
+                ? effective.driverProviderId === 'codex-api'
+                  ? 'api-key'
+                  : 'oauth'
                 : effective.route === 'local-native' ||
                     effective.route === 'local-proxy'
                   ? 'local'
@@ -292,10 +333,11 @@ export class EffectiveRouteMethod {
         } catch (error: unknown) {
           if (error instanceof RpcUserError) throw error;
           logger.warn('Unable to read the effective route', {
-            errorType: error instanceof Error ? error.name : 'unknown',
+            errorType: error instanceof Error ? 'Error' : 'unknown',
           });
-          throw new Error('Unable to read the effective route');
         }
+        // Do not attach the status reader's potentially sensitive error as a cause.
+        throw new Error('Unable to read the effective route');
       },
     );
   }

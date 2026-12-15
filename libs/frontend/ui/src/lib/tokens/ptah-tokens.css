@@ -354,6 +354,16 @@
      and 3.59 (base-100) against the surface and sits outside the fill, so fill and track read as before. */
   --ptah-meter-track-edge: color-mix(in oklch, oklch(var(--bc)) 50%, transparent);
 }
+/* anubis (dark): the stock 22% track measures 2.85:1 against the success fill on the card
+   surface (surface-1), below the 3:1 floor of WCAG 2.2 SC 1.4.11 (TASK_2026_2460 F2). The
+   `ok` and `warn` tones are the only ones that can sit at a partial width against the
+   track; `err` always fills the bar to 100%, so it meets the card surface, not the track,
+   and needs no change. A 15% track clears 3:1 for `ok` and `warn` on every surface 0-3
+   (worst case 3.12:1 on surface-3, `ok`). See meter-track.contrast.spec.ts for the
+   measured ratios. */
+:root[data-theme='anubis'] {
+  --ptah-meter-track: color-mix(in oklch, oklch(var(--bc)) 15%, transparent);
+}
 /* ---- end ptah-meter tokens ---- */
 
 /* ---- Chart warn ink (light themes). The stock warn ink, the gold ink and the accent ink are
@@ -447,7 +457,6 @@
   --ptah-card-focus-color: oklch(var(--bc));
   --ptah-card-disabled-opacity: 0.6;
   --ptah-card-spine-width: 0.25rem;
-  --ptah-card-spine-pad: 1.25rem;
   /* Tone: the spine color and the selected ring (the DaisyUI colors that
      ptah-native-card uses today). */
   --ptah-card-tone-neutral: color-mix(in oklch, oklch(var(--bc)) 40%, transparent);

@@ -1,5 +1,5 @@
 /**
- * Native Codex resume decisions for a gateway turn.
+ * Native resume decisions for a gateway turn.
  *
  * `openStream` and `tryFallbackStart` stay on `GatewayChatBridge`. They share
  * the turn watchdog, the outbound buffer, and `pumpStream`. Moving those calls
@@ -24,11 +24,16 @@ export function isGatewayResumeProfileChanged(error: unknown): boolean {
   );
 }
 
-/** A bound session whose persisted runtime is native Codex app-server. */
-export function isNativeCodexBinding(
+/** Both fallback sites must preserve a native binding even when the gateway
+ * cannot run its projected provider. Only Claude may retry as a new session.
+ */
+export function blocksGatewayResumeFallback(
   identity: SessionRuntimeIdentity | undefined,
 ): boolean {
-  return identity?.runtime === 'codex-app-server';
+  return (
+    identity?.runtime === 'codex-app-server' ||
+    identity?.runtime === 'provider-session'
+  );
 }
 
 /**
@@ -40,6 +45,6 @@ export function isNativeResumeProfileRefusal(
   identity: SessionRuntimeIdentity | undefined,
 ): boolean {
   return (
-    isNativeCodexBinding(identity) && isGatewayResumeProfileChanged(error)
+    identity?.runtime === 'codex-app-server' && isGatewayResumeProfileChanged(error)
   );
 }

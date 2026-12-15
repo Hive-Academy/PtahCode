@@ -1249,6 +1249,8 @@ describe('MessageSenderService', () => {
       expect(flagAuthRequired).toHaveBeenCalledWith(
         'openai-codex',
         expect.stringContaining('codex login'),
+        undefined,
+        'AUTH_REQUIRED',
       );
       // The send is treated as a failure so the spinner is released.
       expect(sessionManager.failSession).toHaveBeenCalled();
@@ -1810,6 +1812,26 @@ describe('MessageSenderService', () => {
         },
       };
 
+      it('raises the provider mismatch banner with the refused session origin', async () => {
+        const message = 'This session runs on Claude (API); this workspace now uses Codex (subscription).';
+        jest.spyOn(carryOver, 'offerFor').mockResolvedValue(undefined);
+        routeRpc({
+          'chat:continue': async () => ({
+            success: true,
+            data: { ...REFUSED.data, errorCode: 'PROVIDER_MISMATCH', error: message },
+          }),
+        });
+
+        await service.send('hello', { tabId: 'tab-1' });
+
+        expect(flagAuthRequired).toHaveBeenCalledWith(
+          'anthropic',
+          message,
+          { sessionId: 'sess-X', tabId: 'tab-1', workspacePath: 'D:/repo' },
+          'PROVIDER_MISMATCH',
+        );
+      });
+
       it('binds the banner to the chat and asks for one offer (AC 1.1, 7.1)', async () => {
         const offerFor = jest
           .spyOn(carryOver, 'offerFor')
@@ -1824,6 +1846,7 @@ describe('MessageSenderService', () => {
           'anthropic',
           'Sign in to Claude',
           { sessionId: 'sess-X', tabId: 'tab-1', workspacePath: 'D:/repo' },
+          'AUTH_REQUIRED',
         );
         expect(offerFor).toHaveBeenCalledTimes(1);
         expect(offerFor).toHaveBeenCalledWith(7);
@@ -1852,7 +1875,9 @@ describe('MessageSenderService', () => {
         expect(callsOf('chat:start')).toHaveLength(1);
 
         expect(flagAuthRequired).toHaveBeenCalledTimes(1);
-        expect(flagAuthRequired.mock.calls[0]).toHaveLength(2);
+        expect(flagAuthRequired).toHaveBeenCalledWith(
+          'anthropic', 'Sign in to Claude', undefined, 'AUTH_REQUIRED',
+        );
         expect(offerFor).not.toHaveBeenCalled();
       });
 
@@ -1868,7 +1893,9 @@ describe('MessageSenderService', () => {
 
         expect(callsOf('chat:carry-over-check')).toHaveLength(0);
         expect(callsOf('chat:continue')).toHaveLength(1);
-        expect(flagAuthRequired.mock.calls[0]).toHaveLength(2);
+        expect(flagAuthRequired).toHaveBeenCalledWith(
+          'anthropic', 'Sign in to Claude', undefined, 'AUTH_REQUIRED',
+        );
         expect(offerFor).not.toHaveBeenCalled();
       });
     });
@@ -2073,6 +2100,29 @@ describe('MessageSenderService', () => {
 
         expect(callsOf('chat:continue')).toHaveLength(1);
       });
+
+      it.each(['anthropic', 'claude-cli'])(
+        'a failed check for a tab stamped %s under the other direct Claude connection runs today\'s /compact',
+        async (stored) => {
+          tabsSignal.set([
+            makeTab({
+              id: 'tab-1',
+              claudeSessionId: 'sess-X',
+              name: 'Old chat',
+              providerId: stored,
+            }),
+          ]);
+          activeProvider.set(stored === 'anthropic' ? 'claude-cli' : 'anthropic');
+          routeRpc({
+            'chat:carry-over-check': () =>
+              Promise.resolve(rpcError('Request timed out')),
+          });
+
+          await service.send('/compact', { tabId: 'tab-1' });
+
+          expect(callsOf('chat:continue')).toHaveLength(1);
+        },
+      );
 
       it('a failed check for a background-workspace tab runs today\'s /compact', async () => {
         backgroundTabsSignal.set([

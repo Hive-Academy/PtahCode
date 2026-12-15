@@ -64,6 +64,9 @@ export type SessionPrState = (typeof SESSION_PR_STATES)[number];
 export const SESSION_STARTED_BY = ['user', 'agent'] as const;
 export type SessionStartedBy = (typeof SESSION_STARTED_BY)[number];
 
+export const SESSION_ORIGINS = ['chat', 'command-center'] as const;
+export type SessionOrigin = (typeof SESSION_ORIGINS)[number];
+
 /** `session:list` sort keys. `lastActive` is the default. */
 export const SESSION_LIST_SORTS = [
   'lastActive',
@@ -90,11 +93,13 @@ export const SESSION_ORGANIZATION_DEFAULTS: {
   readonly priority: SessionPriority;
   readonly status: SessionWorkflowStatus;
   readonly pinned: boolean;
+  readonly origin: SessionOrigin;
   readonly startedBy: SessionStartedBy;
 } = {
   priority: 'normal',
   status: 'active',
   pinned: false,
+  origin: 'chat',
   startedBy: 'user',
 };
 
@@ -210,6 +215,7 @@ export interface SessionOrganizationSummary {
   parentSessionId: string | null;
   forkOfSessionId: string | null;
   startedBy: SessionStartedBy;
+  origin: SessionOrigin;
   tasks: SessionTaskLinkSummary[];
   prLinks: SessionPrLinkSummary[];
   /** Number of sessions whose `parentSessionId` is this session. */

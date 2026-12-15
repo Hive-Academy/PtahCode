@@ -14,7 +14,13 @@
  * move to the previous/next enabled tab (wrapping), Home/End jump to the
  * first/last enabled tab. Selection follows focus. Disabled tabs are skipped.
  * Only the active tab is in the tab sequence (roving tabindex), so Tab moves
- * out of the strip into the panel rather than through every tab.
+ * out of the strip into the panel's own content next, per the APG "Tabs"
+ * pattern. The panel's own `tabindex` is computed at runtime: `-1` when its
+ * projected content has at least one focusable element (Tab lands on that
+ * element instead, which is the common case), `0` when it has none, so a
+ * purely static/read-only panel (e.g. a paragraph with no controls) is still
+ * reachable by Tab instead of being skipped entirely. Re-checked whenever the
+ * active tab changes.
  *
  * STATE. `activeId` is a `model()`, so it works both uncontrolled
  * (`<ptah-native-tab-group [tabs]="tabs" />` — first enabled tab wins) and
@@ -39,16 +45,25 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
+  afterRenderEffect,
   booleanAttribute,
   computed,
+  inject,
   input,
   linkedSignal,
   model,
   output,
+  signal,
+  viewChild,
   viewChildren,
 } from '@angular/core';
 import { MotionStageDirective } from '../../motion';
+
+/** Mirrors the APG "focusable" set used elsewhere in this component family. */
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** One entry in a {@link NativeTabGroupComponent} strip. */
 export interface NativeTab {
@@ -117,13 +132,14 @@ let instanceCounter = 0;
     </div>
 
     <div
+      #tabPanel
       ptahMotionStage
       [motionIndex]="activeIndex() < 0 ? null : activeIndex()"
       role="tabpanel"
       class="outline-none"
       [id]="panelDomId()"
       [attr.aria-labelledby]="activeTabDomId()"
-      tabindex="0"
+      [attr.tabindex]="panelTabindex()"
       data-testid="native-tabpanel"
     >
       <ng-content />
@@ -164,6 +180,16 @@ export class NativeTabGroupComponent {
   private readonly tabButtons =
     viewChildren<ElementRef<HTMLButtonElement>>('tabButton');
 
+  private readonly tabPanel = viewChild<ElementRef<HTMLElement>>('tabPanel');
+
+  /** `true` once the active panel's projected content is confirmed to have no focusable element. */
+  private readonly panelHasNoFocusable = signal(false);
+
+  /** `0` only for a static panel with no focusable descendant; `-1` otherwise (the common case). */
+  protected readonly panelTabindex = computed(() =>
+    this.panelHasNoFocusable() ? 0 : -1,
+  );
+
   /**
    * The id that is actually rendered as selected. Falls back to the first
    * enabled tab so the strip is never left with nothing selected.
@@ -193,6 +219,51 @@ export class NativeTabGroupComponent {
   });
 
   readonly activeIndex = computed(() => this.motionPosition().index);
+
+  private panelObserver?: MutationObserver;
+
+  constructor() {
+    const destroyRef = inject(DestroyRef);
+    destroyRef.onDestroy(() => this.panelObserver?.disconnect());
+
+    afterRenderEffect(() => {
+      // Re-run whenever the active tab changes; the consumer's projected
+      // content switches with it (typically via `@switch (activeId())`).
+      this.activeTabId();
+      const panel = this.tabPanel()?.nativeElement;
+      this.recomputePanelFocusable(panel);
+      // The panel element itself is stable for the component's lifetime (a
+      // single always-rendered wrapper), so the observer is created once and
+      // reused across tab switches; it catches same-tab content that appears,
+      // disappears or changes visibility after the initial render (e.g. a
+      // `@defer` block resolving, or a hidden sibling section toggling).
+      if (panel != null && !this.panelObserver) {
+        this.panelObserver = new MutationObserver(() => this.recomputePanelFocusable(panel));
+        this.panelObserver.observe(panel, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['disabled', 'hidden', 'class', 'style', 'tabindex'],
+        });
+      }
+    });
+  }
+
+  /**
+   * A focusable descendant only counts when it is actually visible: `checkVisibility()`
+   * (unavailable under jsdom, where every element reports visible) excludes a hidden sibling
+   * section so Tab is not skipped when the active tab's visible content has no real target.
+   */
+  private recomputePanelFocusable(panel: HTMLElement | null | undefined): void {
+    const isVisible = (el: Element) =>
+      typeof (el as Partial<HTMLElement>).checkVisibility === 'function'
+        ? (el as HTMLElement).checkVisibility()
+        : true;
+    this.panelHasNoFocusable.set(
+      panel != null &&
+        !Array.from(panel.querySelectorAll(FOCUSABLE_SELECTOR)).some(isVisible),
+    );
+  }
 
   protected readonly activeTabDomId = computed(() => {
     const id = this.activeTabId();

@@ -1198,6 +1198,29 @@ describe('inspector provider grouping', () => {
     ] }));
     expect(vm.providerLimits[0]).toMatchObject({ ownerState: 'multiple', windows: [], message: 'Multiple accounts' });
     expect(vm.providerLimits[0].ownerDetails).toContain('Unknown owner · Limits not tracked');
+    // C2: one rail, one card anatomy. A provider with no single owner has no
+    // snapshot and no window, and still renders a card whose notice says so.
+    expect(vm.providerLimits[0].card).toMatchObject({
+      pools: [], usageOnly: null, primary: null, notice: 'Multiple accounts',
+    });
+  });
+
+  it('gives a provider with no owner at all the card and the line the fallback printed', () => {
+    const vm = buildStatsLimitViewModel(input({ laneRuns: [run({ quotaOwner: null })] }));
+    expect(vm.providerLimits[0].ownerState).toBe('untracked');
+    expect(vm.providerLimits[0].message).toBe('Limits not tracked');
+    expect(vm.providerLimits[0].card.notice).toBe('Usage not tracked');
+    expect(vm.providerLimits[0].card.pools).toEqual([]);
+  });
+
+  it('builds the session card even when the account is not resolved, keeping its detail', () => {
+    const vm = buildStatsLimitViewModel(input({ sessionOwnerKey: null, owners: [] }));
+    expect(vm.sessionProviderCard).toBeDefined();
+    expect(vm.sessionProviderCard?.title).toBe('Session');
+    // The retired branch showed the reason and its tooltip detail; both stay.
+    expect(vm.sessionProviderCard?.notice).toContain('Account not resolved');
+    expect(vm.sessionProviderCard?.notice).toContain("This session's account is not resolved yet");
+    expect(vm.sessionProviderCard?.pools).toEqual([]);
   });
 
   it('gives each Ptah CLI agent its own tile under its configured name (TASK_2026_905)', () => {
@@ -1276,7 +1299,8 @@ describe('inspector provider states', () => {
     const lane = run({ quotaOwner: grok, cli: 'grok', cliLabel: 'Grok' });
     const session = buildStatsLimitViewModel(input({ sessionOwnerKey: grok.key, owners: [signedOut], laneRuns: [lane] }));
     expect(session.planTiles[0].value).toBe(reason);
-    expect(session.providerLimits[0]).toMatchObject({ message: reason, windows: [] });
+    expect(session.providerLimits[0].message).toBe(reason);
+    expect(session.providerLimits[0].windows).toEqual([]);
     const other = buildStatsLimitViewModel(input({ owners: [snapshot(CLAUDE_A), signedOut], laneRuns: [lane] }));
     expect(other.inspectorRuns[0].notes).toContain(reason);
   });
@@ -1295,5 +1319,164 @@ describe('inspector provider states', () => {
     expect(vm.planTiles.find(tile => tile.kind === 'window')).toMatchObject({
       tone: 'neutral', window: { state: state === 'stale' ? 'aged' : 'reset-usage-unknown' },
     });
+  });
+});
+
+describe('inspector owner supplement', () => {
+  const cloud = owner('ollama-cloud', 'credential', 'dddddddddddddddd', 'Ollama Cloud');
+  const grok = owner('grok', 'cli-store', 'eeeeeeeeeeeeeeee', 'Grok');
+  const noSource = snapshot(grok, {
+    status: 'no-usage-source', unavailableReason: 'no-open-session', windows: [], windowSetEstablished: false,
+  });
+
+  function model(extra: PlanLimitOwnerSnapshot, laneRuns: StatsLimitLaneRun[] = []) {
+    return buildStatsLimitViewModel(input({ owners: [snapshot(CLAUDE_A), extra], laneRuns }));
+  }
+
+  it('shows Ollama Cloud without a lane', () => {
+    const vm = model(snapshot(cloud));
+    expect(vm.providerLimits).toHaveLength(1);
+    expect(vm.providerLimits[0].card?.providerId).toBe('ollama-cloud');
+    expect(vm.providerLimits[0].windows).toHaveLength(2);
+    expect(vm.lanesCount).toBe(0);
+    expect(vm.subtotal).toBeUndefined();
+  });
+
+  it.each([cloud, grok])('skips a ledger-only $providerId owner without a lane', retired => {
+    expect(model(snapshot(retired, { configured: false })).providerLimits).toEqual([]);
+  });
+
+  it('explains a missing Ollama Cloud API key', () => {
+    const vm = model(snapshot(cloud, {
+      status: 'unsupported-config', unknownReason: 'missing-api-key', windows: [],
+    }));
+    expect(vm.providerLimits[0]?.card?.notice).toMatch(/missing API key/i);
+  });
+
+  it('skips owners represented by runs or the session', () => {
+    const entry = snapshot(cloud);
+    expect(model(entry, [run({ quotaOwner: cloud })]).providerLimits).toHaveLength(1);
+    for (const current of [entry, noSource]) {
+      const vm = buildStatsLimitViewModel(input({ owners: [current], sessionOwnerKey: current.owner.key }));
+      expect(vm.providerLimits).toEqual([]);
+    }
+  });
+
+  it('explains Grok without quota or invented usage', () => {
+    const rows = model(noSource).providerLimits;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].windows).toEqual([]);
+    expect(rows[0].card?.pools).toEqual([]);
+    expect(rows[0].card?.usageOnly?.reason).toContain('does not report plan limits');
+    expect(rows[0].card?.usageOnly?.summary).toBe('Usage only');
+    expect(JSON.stringify(rows)).not.toContain('%');
+  });
+
+  it('hides local totals of an owner no run of this chat binds', () => {
+    // The Grok reader measures one CLI session and the plan-usage cache keys
+    // the reading by owner, so a chat with no Grok run must not present
+    // another chat's tokens and cost as its own.
+    const foreign = snapshot(grok, {
+      status: 'no-usage-source',
+      unavailableReason: 'no-open-session',
+      windows: [],
+      windowSetEstablished: false,
+      localUsage: {
+        kind: 'local-usage', source: 'local-cli', label: 'Local',
+        observedAt: NOW, tokens: 720, estimatedCostUsd: 0.42,
+      },
+    });
+    const rows = model(foreign).providerLimits;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].card?.usageOnly?.summary).toBe('Usage only');
+    expect(JSON.stringify(rows)).not.toContain('720');
+    expect(JSON.stringify(rows)).not.toContain('0.42');
+    // One reading is never presented twice: the inspector row keeps no
+    // local-usage tile beside the card summary.
+    expect(rows[0].windows.filter(tile => tile.kind === 'local-usage')).toEqual([]);
+  });
+
+  it('keeps the account request meter of a configured Ollama Cloud card', () => {
+    // `/api/usage` counts the account on every machine, so a card that no run
+    // of this chat binds can still claim it. Only a `local-cli` reading
+    // belongs to one CLI session, and the test above drops that one.
+    const metered = snapshot(cloud, {
+      status: 'no-usage-source',
+      windows: [],
+      windowSetEstablished: false,
+      localUsage: {
+        kind: 'local-usage', source: 'provider-api', label: 'Requests',
+        observedAt: NOW, tokens: 0, estimatedCostUsd: 0, requests: 128,
+      },
+    });
+    const rows = model(metered).providerLimits;
+    expect(rows).toHaveLength(1);
+    const meter = rows[0].windows.filter(tile => tile.kind === 'local-usage');
+    expect(meter).toHaveLength(1);
+    expect(meter[0].value).toBe('128 requests');
+  });
+
+  it('shows the Grok API-key reason on the card, provider row and session tile', () => {
+    const credential = owner('grok', 'credential', 'aaaaaaaaaaaaaaaa', 'Grok');
+    const entry = snapshot(credential, {
+      status: 'no-usage-source', statusReason: 'api-key-no-subscription-quota',
+      unavailableReason: 'no-open-session', windows: [], windowSetEstablished: false,
+    });
+    const reason = 'No subscription quota for API-key login; local usage only';
+    const row = model(entry).providerLimits[0];
+    expect(row.message).toBe(reason);
+    expect(row.card?.notice).toBe(reason);
+    const session = buildStatsLimitViewModel(input({ sessionOwnerKey: credential.key, owners: [entry] }));
+    expect(session.planTiles[0]).toMatchObject({ value: reason, unavailableReason: reason });
+    expect(session.sessionProviderCard?.notice).toBe(reason);
+  });
+
+  it('explains a Grok CLI store with or without a matching lane and never shows a percentage', () => {
+    const lane = run({ quotaOwner: grok, cli: 'grok', cliLabel: 'Grok' });
+    for (const runs of [[], [lane]]) {
+      const rows = model(noSource, runs).providerLimits;
+      expect(rows).toHaveLength(1);
+      expect(rows[0].message).toContain('Grok does not report plan limits');
+      expect(rows[0].card?.usageOnly?.reason).toBe(rows[0].message);
+      expect(JSON.stringify(rows)).not.toMatch(/No open session|%/i);
+    }
+    const session = buildStatsLimitViewModel(input({ sessionOwnerKey: grok.key, owners: [noSource] }));
+    expect(session.planTiles[0].value).toBe('No usage source');
+    expect(session.planTiles[0].detailLines[0]).toContain('does not report plan usage');
+  });
+
+  it('never shows a Grok owner reading as this chat usage', () => {
+    // The owner key identifies an account or CLI store, while the Grok reader
+    // measures one CLI session. Two chats on one account would otherwise read
+    // each other's tokens and cost, so the card uses only this chat's runs.
+    const entry = snapshot(grok, {
+      ...noSource,
+      localUsage: {
+        kind: 'local-usage', source: 'local-cli', label: 'Local', observedAt: NOW,
+        tokens: 720, estimatedCostUsd: 0.42,
+      },
+    });
+    for (const runs of [[], [run({ quotaOwner: grok, cliLabel: 'Grok' })]]) {
+      const rows = model(entry, runs).providerLimits;
+      expect(rows).toHaveLength(1);
+      expect(JSON.stringify(rows)).not.toContain('720');
+      expect(JSON.stringify(rows)).not.toContain('0.42');
+      // One reading is never presented twice beside the card summary.
+      expect(rows[0].windows.filter(tile => tile.kind === 'local-usage')).toEqual([]);
+    }
+  });
+
+  it('deduplicates repeated keys while keeping distinct Cloud credentials', () => {
+    const second = owner('ollama-cloud', 'credential', '123456789abcdddd', 'Ollama Cloud');
+    const vm = buildStatsLimitViewModel(input({
+      owners: [snapshot(CLAUDE_A), snapshot(cloud), snapshot(cloud), snapshot(second)],
+    }));
+    expect(vm.providerLimits.map(row => row.id)).toEqual([
+      `provider:owner:${cloud.key}`, `provider:owner:${second.key}`,
+    ]);
+  });
+
+  it('excludes unrelated ledger owners', () => {
+    expect(model(snapshot(CODEX)).providerLimits).toEqual([]);
   });
 });

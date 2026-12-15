@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * createAcpSession — one long-lived ACP agent process and its session. This
  * is the only stateful unit of the ACP runtime; everything vendor-specific
@@ -10,8 +11,8 @@
  *   `IProcessSpawner` with the complete environment built from `baseEnv` and
  *   the profile's spawn env.
  * - `start()` runs the handshake: `connectAcp` → `initialize` (protocol
- *   tolerance per D8) → `session/resume|load|new` (with one `authenticate`
- *   retry when the profile names a method) → `session/set_config_option` and
+ *   tolerance per D8) → API-key authentication → `session/resume|load|new`
+ *   (CLI sign-in on challenge) → `session/set_config_option` and
  *   `session/set_mode`. Each handshake phase has its own deadline
  *   ({@link ACP_HANDSHAKE_TIMEOUTS_MS}).
  * - `prompt(input)` is one `session/prompt` (text, or ACP content blocks),
@@ -470,6 +471,24 @@ interface Generation {
 /** Spawn the profile's agent and return its session at once. */
 export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const { profile, options, logger, signal } = config;
+  const apiSession = options.credentialKind === 'api-key';
+  const key = apiSession ? options.apiKeyEnv?.['GEMINI_API_KEY']?.trim() : undefined;
+  const redact = (text: string): string => key ? text.replaceAll(key, '[redacted]') : text;
+  /**
+   * Error data with the key removed. Rate-limit status and reset fields stay
+   * readable; data that cannot round-trip through JSON is dropped.
+   */
+  const redactData = (data: unknown): unknown => {
+    if (data === undefined || !key) return data;
+    try {
+      const json = JSON.stringify(data);
+      return json === undefined ? undefined : JSON.parse(redact(json));
+    } catch {
+      // degradation-audit: reported - The RPC error retains its code and redacted message. Unsafe nested data may contain the key.
+      return undefined;
+    }
+  };
+  let keyRejected = false;
   const name = profile.displayName;
   const logContext = { vendor: profile.vendor };
   const logMcpRequest = (
@@ -923,7 +942,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       logger,
       onStderrLine: (line) => {
         if (owner.generation && owner.generation !== gen) return;
-        const cleaned = line.trim();
+        const cleaned = redact(line.trim());
         if (!cleaned) return;
         emit({ type: 'diagnostic', stream: 'stderr', line: cleaned });
       },
@@ -1001,7 +1020,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       // as "stopped".
       logger?.warn('[AcpSessionHandle] session/cancel could not be sent', {
         ...logContext,
-        error: errorText(error),
+        error: redact(errorText(error)),
       });
     } finally {
       clearTimeout(timer);
@@ -1036,7 +1055,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         '[AcpSessionHandle] waiting for the cancelled turn failed',
         {
           ...logContext,
-          error: errorText(error),
+          error: redact(errorText(error)),
         },
       );
     } finally {
@@ -1061,6 +1080,19 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     );
   };
 
+  // The host binds auth-required to the launch revision. Never respawn with
+  // a rejected credential or relay the agent's rejection text.
+  const rejectKey = (): AcpTurnFailure => {
+    keyRejected = true;
+    setupComplete = false;
+    stopProcess();
+    return new AcpTurnFailure(
+      'Gemini API key rejected. Retry, replace or remove the key.',
+      'auth-required',
+      ACP_AUTH_REQUIRED_CODE,
+    );
+  };
+
   /** Run one request; a JSON-RPC error answer becomes an {@link AcpTurnFailure}. */
   const call = async <T>(
     method: AcpRequestMethod,
@@ -1073,8 +1105,23 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     try {
       return await run();
     } catch (error: unknown) {
-      const rpc = readJsonRpcError(error);
-      if (!rpc) throw error;
+      const raw = readJsonRpcError(error);
+      if (!raw) throw error;
+      const rejected = apiSession && method !== 'initialize' && raw.code === ACP_AUTH_REQUIRED_CODE;
+      if (apiSession && method === 'authenticate' && !rejected) {
+        throw new AcpTurnFailure(
+          `${CONNECTION_DISPLAY_NAMES['gemini-api']} authentication unavailable. Retry.`,
+          'request-failed',
+          raw.code,
+        );
+      }
+      // Nested wire data can echo the child environment: remove the key from
+      // it, but keep it so a rate limit still maps to quota with its reset.
+      const rpc = apiSession ? {
+        code: raw.code,
+        message: rejected ? 'Gemini API key rejected.' : redact(raw.message),
+        data: rejected ? undefined : redactData(raw.data),
+      } : raw;
       logger?.warn('[AcpSessionHandle] ACP request failed', {
         ...logContext,
         method,
@@ -1083,15 +1130,6 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         detail: readAcpErrorDetail(rpc.data),
         ...context,
       });
-      const failure = { method, ...rpc, ...context, options };
-      const described = profile.describeError?.(failure);
-      const turnFailure = new AcpTurnFailure(
-        described || genericFailure(failure),
-        'request-failed',
-        rpc.code,
-        !!described,
-        method === 'session/prompt' ? reportedUsage(rpc.data) : undefined,
-      );
       if (
         method === 'session/prompt' &&
         config.onPromptError &&
@@ -1104,7 +1142,16 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           logger?.warn('[AcpSessionHandle] prompt error observer failed', logContext);
         }
       }
-      throw turnFailure;
+      if (rejected) throw rejectKey();
+      const failure = { method, ...rpc, ...context, options };
+      const described = profile.describeError?.(failure);
+      throw new AcpTurnFailure(
+        described || genericFailure(failure),
+        'request-failed',
+        rpc.code,
+        !!described,
+        method === 'session/prompt' ? reportedUsage(raw.data) : undefined,
+      );
     }
   };
 
@@ -1132,8 +1179,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       typeof profile.authMethod === 'function'
         ? profile.authMethod(options)
         : profile.authMethod;
+    if (apiSession && !key) {
+      throw new AcpTurnFailure('Gemini API key required. Add a key and retry.');
+    }
+    if (apiSession && method !== 'gemini-api-key') return false;
     if (!method || !advertisedAuthMethods(init).includes(method)) return false;
-    logger?.info('[AcpSessionHandle] authenticating after auth-required', {
+    logger?.info('[AcpSessionHandle] authenticating', {
       ...logContext,
       methodId: method,
     });
@@ -1220,6 +1271,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         // original failure, handled below.
         const rpc = readJsonRpcError(error);
         if (
+          apiSession ||
           rpc?.code !== ACP_AUTH_REQUIRED_CODE ||
           !(await authenticateOnce(conn, init))
         ) {
@@ -1237,11 +1289,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     } catch (error: unknown) {
       if (conn.signal.aborted || signal.aborted) throw error;
       const rpc = readJsonRpcError(error);
-      const detail = rpc ? readAcpErrorDetail(rpc.data) : undefined;
+      if (apiSession && rpc?.code === ACP_AUTH_REQUIRED_CODE) throw rejectKey();
+      const rawDetail = rpc ? readAcpErrorDetail(rpc.data) : undefined;
+      const detail = rawDetail ? redact(rawDetail) : undefined;
       const reason =
         rpc?.code === ACP_AUTH_REQUIRED_CODE
           ? `${name} is not signed in: ${profile.signInHint}`
-          : `${errorText(error)}${detail ? ` (${detail})` : ''}`;
+          : `${redact(errorText(error))}${detail ? ` (${detail})` : ''}`;
       logger?.info('[AcpSessionHandle] session re-attach attempt failed', {
         ...logContext,
         attempt: method,
@@ -1408,7 +1462,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
             : entry.configId;
         await writeConfig(conn, id, configId, entry.value, values, writesModel);
       } catch (error: unknown) {
-        if (binding || !(error instanceof AcpTurnFailure)) throw error;
+        if (keyRejected || binding || !(error instanceof AcpTurnFailure)) throw error;
         emitInfo(
           `${error.message}; continuing without the "${entry.configId}" setting`,
         );
@@ -1514,7 +1568,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       emit({ type: 'modeChanged', mode });
       return { ok: true };
     } catch (error: unknown) {
-      if (!(error instanceof AcpTurnFailure)) throw error;
+      if (keyRejected || !(error instanceof AcpTurnFailure)) throw error;
       return { ok: false, unoffered: false, reason: error.message };
     }
   };
@@ -1563,7 +1617,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     try {
       return await create();
     } catch (error: unknown) {
-      if (!authRequired(error)) throw error;
+      if (apiSession || !authRequired(error)) throw error;
       let authenticated: boolean;
       try {
         authenticated = await authenticateOnce(conn, init);
@@ -1633,6 +1687,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     }
 
     enterHandshakePhase?.('session');
+    if (apiSession) {
+      if (!(await authenticateOnce(conn, init))) {
+        throw new AcpTurnFailure(
+          'This agent does not advertise gemini-api-key authentication.',
+          'protocol-unsupported',
+        );
+      }
+      if (signal.aborted || !isLive(target)) throw new AcpTurnFailure('Authentication stopped.');
+    }
     const mcpServers = profile.strictAdvertisedControls
       ? profile.buildMcpServers(options, init.agentCapabilities)
       : profile.buildMcpServers(options);
@@ -1761,7 +1824,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     const target = gen;
     logger?.warn('[AcpSessionHandle] turn failed', {
       ...logContext,
-      error: errorText(error),
+      error: redact(errorText(error)),
       exit: target.exit,
     });
     if (error instanceof AcpTurnFailure) {
@@ -1789,7 +1852,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       );
       return 1;
     }
-    emitError(`${name} ACP request failed: ${errorText(error)}`);
+    emitError(`${name} ACP request failed: ${redact(errorText(error))}`);
     return 1;
   };
 
@@ -1884,7 +1947,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     let notStarted = false;
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
-      if (signal.aborted) {
+      if (signal.aborted || keyRejected) {
         notStarted = true;
         return 1;
       }
@@ -2195,7 +2258,14 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
     const target = gen;
     const conn = target.connection;
     if (!conn || !sessionId || !setupComplete || !isLive(target)) return false;
-    const applied = await applyMode(conn, sessionId, mode);
+    let applied: boolean;
+    try {
+      applied = await applyMode(conn, sessionId, mode);
+    } catch (error: unknown) {
+      if (!keyRejected || !(error instanceof AcpTurnFailure)) throw error;
+      emitError(error.message, error.code);
+      return false;
+    }
     if (applied) acknowledgedMode = mode;
     else if (config.requireConfirmedMode) stopProcess(target);
     return applied;
@@ -2253,7 +2323,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       if (entries.length > 0) emit({ type: 'configChanged' });
       return applied;
     } catch (error: unknown) {
-      if (!profile.strictAdvertisedControls || !(error instanceof AcpTurnFailure)) {
+      if ((!keyRejected && !profile.strictAdvertisedControls) || !(error instanceof AcpTurnFailure)) {
         throw error;
       }
       emitError(error.message, error.code);

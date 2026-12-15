@@ -70,7 +70,7 @@ describe('resolveEffectiveAuthRoute — claude-cli (nativeAuth)', () => {
     }
   });
 
-  it('agrees with the legacy claudeCli auth method, which also drives claude-cli', () => {
+  it('uses the same CLI driver for the auth method and registry selection', () => {
     const viaLegacy = resolveEffectiveAuthRoute(
       config({ authMethod: 'claude-cli' }),
       [{ id: 'claude-cli', type: 'cli', status: 'connected' }],
@@ -85,7 +85,7 @@ describe('resolveEffectiveAuthRoute — claude-cli (nativeAuth)', () => {
   });
 });
 
-describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () => {
+describe('resolveEffectiveAuthRoute — provider strategies', () => {
   const cases: Array<{
     id: string;
     type: EffectiveRouteProvider['type'];
@@ -95,6 +95,7 @@ describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () 
     { id: 'z-ai', type: 'apiKey', expected: 'api-key' },
     { id: 'sakana', type: 'apiKey', expected: 'api-key' },
     { id: 'openai-codex', type: 'oauth', expected: 'oauth-proxy' },
+    { id: 'codex-api', type: 'apiKey', expected: 'oauth-proxy' },
     { id: 'ollama', type: 'local-native', expected: 'local-native' },
     { id: 'ollama-cloud', type: 'local-native', expected: 'local-native' },
     { id: 'lm-studio', type: 'local-proxy', expected: 'local-proxy' },
@@ -119,6 +120,22 @@ describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () 
     expect(result.blockers).toEqual([
       "provider 'openrouter' has no API key configured",
     ]);
+  });
+
+  // review follow-up: `'missing'` is shared by the Claude CLI driver (binary
+  // not found) and the Codex (subscription) driver (home not set up yet,
+  // TASK_2026_2459_fd52's S1). The blocker message must not claim a missing
+  // Claude CLI for the non-CLI driver.
+  it.each([
+    ['claude-cli', 'cli', 'Claude CLI is not installed or not on PATH'],
+    ['openai-codex', 'oauth', "provider 'openai-codex' is not signed in"],
+  ] as const)('reports a driver-appropriate message for a %s (%s) missing status', (id, type, expected) => {
+    const result = resolveEffectiveAuthRoute(
+      config({ anthropicProviderId: id }),
+      [{ id, type, status: 'missing' }],
+    );
+    expect(result.ready).toBe(false);
+    expect(result.blockers).toEqual([expected]);
   });
 
   it("returns 'unresolved' when authMethod is unrecognized", () => {
@@ -147,7 +164,7 @@ describe('resolveEffectiveAuthRoute — driver identity matches ActiveProviderRe
       }),
       connected,
     );
-    // Runtime: active-provider-resolver.ts returns ANTHROPIC_DIRECT_PROVIDER_ID for apiKey.
+    // The API key and CLI login have separate runtime connection ids.
     expect(result.driverProviderId).toBe('anthropic');
     expect(result.route).toBe('api-key');
     expect(result.ready).toBe(true);

@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2422_0dcd
-status: in_review
+status: done
 type: FEATURE
 title: Record all provider usage in the ledger; compact worktree list; coverage hints
 depends_on: []
 created: '2026-12-07T15:33:09.857Z'
-updated: '2026-12-08T01:03:32.287Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Background-import Grok/Kimi/OpenCode/Antigravity usage into
   session_usage_turns, page the repository worktree list, and show

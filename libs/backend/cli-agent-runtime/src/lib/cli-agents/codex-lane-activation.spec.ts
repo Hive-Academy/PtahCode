@@ -185,6 +185,7 @@ async function settled(): Promise<void> {
 }
 
 class NativeContext implements CodexContext {
+  async readBillingMode() { return 'subscription' as const; }
   readonly turnPermissionLevel = 'ask' as const;
   readonly identity: CodexThreadIdentity;
   readonly close = jest.fn(async () => undefined);
@@ -266,7 +267,7 @@ function nativeAdapter(home: string, workDirectory: string) {
       lane: {
         permissionLevel: 'ask' as const,
         identity: {
-          contextId: 'native-context', normalizedHome, providerId: 'codex',
+          contextId: 'native-context', normalizedHome, providerId: 'openai-codex',
           workspaceId: normalizeCodexWorkspaceKey(workDirectory, platform), model: 'gpt-test',
         },
         config: {
@@ -283,6 +284,9 @@ function nativeAdapter(home: string, workDirectory: string) {
     persist: jest.fn(async (identity) => { identities.set(identity.threadId, identity); }),
   };
   const runtime: CodexLaneRuntimeProvider = {
+    probeAccount: async () => ({
+      source: 'provider-cli', checkedAt: 1, status: 'signed-in', account: { type: 'chatgpt' },
+    }),
     open: jest.fn(async (profile, resume) => {
       const context = new NativeContext(profile, resume);
       contexts.push(context);

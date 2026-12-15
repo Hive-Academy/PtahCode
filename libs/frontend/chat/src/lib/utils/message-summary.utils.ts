@@ -1,4 +1,4 @@
-import type { ExecutionNode } from '@ptah-extension/shared';
+import { type ExecutionNode, stripSpokenBlock } from '@ptah-extension/shared';
 
 /**
  * MessageSummary - Extracted metadata from an ExecutionNode tree
@@ -85,7 +85,7 @@ function walkNode(
   state: { rawText: string; files: Set<string>; toolCount: number },
 ): void {
   if (node.type === 'text' && !state.rawText && node.content) {
-    state.rawText = node.content.trim();
+    state.rawText = stripSpokenBlock(node.content).trim();
   }
 
   if (node.type === 'tool') {

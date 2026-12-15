@@ -121,6 +121,9 @@ export class CommandSceneComponent {
   public readonly reservedTop = input<number>(72);
   /** Space kept clear under the spheres, e.g. for the stage caption. */
   public readonly reservedBottom = input<number>(62);
+  public readonly plateHoverId = input<string | null>(null);
+  public readonly focusedId = input<string | null>(null);
+  public readonly pinnedId = input<string | null>(null);
   public readonly voiceState = input<CommandVoiceState>('idle');
   public readonly inputLevel = input(0);
   public readonly outputLevel = input(0);
@@ -158,11 +161,20 @@ export class CommandSceneComponent {
       idle: read('idle', baseContent ? `oklch(${baseContent})` : style.color),
     });
   }
-  private readonly cache = new SpriteCache(
-    () => document.createElement('canvas'),
-    this.vscodeService?.getPtahIconUri(),
-    () => this.logoRevision.update((revision) => revision + 1),
-  );
+  private cache?: { theme: CommandTheme; dpr: number; sprites: SpriteCache };
+
+  private createCache(theme: CommandTheme, dpr: number) {
+    const sprites = new SpriteCache(
+      () => document.createElement('canvas'),
+      this.vscodeService?.getPtahIconUri(),
+      () => {
+        if (!this.destroyRef.destroyed && this.cache?.sprites === sprites)
+          this.logoRevision.update((revision) => revision + 1);
+      },
+      this.cache?.sprites,
+    );
+    return { theme, dpr, sprites };
+  }
   private renderer: CommandSceneRenderer | null = null;
   private observer: ResizeObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
@@ -225,6 +237,7 @@ export class CommandSceneComponent {
             };
       },
       this.selectedId(),
+      this.pinnedId(),
     );
   });
 
@@ -244,36 +257,50 @@ export class CommandSceneComponent {
       const labels = this.overlayLabels();
       const layout = this.measuredLayout();
       this.layout.set(layout);
+      const live = new Set(layout.nodes.map(({ node }) => node.id));
+      if (this.hoveredId !== null && !live.has(this.hoveredId))
+        this.updateHover(null);
       const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+      // Theme and voice halo DPR changes release canvases during lookup.
+      // Stage those changes separately until the renderer owns the new frame.
+      const previous = this.cache;
+      const next =
+        previous?.theme === theme && previous.dpr === dpr
+          ? previous
+          : this.createCache(theme, dpr);
+      const cache = next.sprites;
       const sprites: SceneSprite[] = layout.nodes.map((sceneNode) => {
         const name = paletteName(
           sceneNode.kind,
           sceneNode.node.providerId,
           sceneNode.node.kind,
         );
+        const request = {
+          node: sceneNode.node,
+          theme,
+          paletteName: name,
+          palette: SCENE_PALETTES[theme][name],
+          size: Math.round(sceneNode.radius * 2),
+          dpr,
+          inks,
+        };
         return {
-          id: sceneNode.node.id,
-          rim: SCENE_PALETTES[theme][name].rim,
-          image: this.cache.get({
-            node: sceneNode.node,
-            theme,
-            paletteName: name,
-            palette: SCENE_PALETTES[theme][name],
-            size: Math.ceil(sceneNode.radius * 2),
-            dpr,
-          }),
+          id: request.node.id,
+          rim: request.palette.rim,
+          image: cache.get(request),
+          halo:
+            sceneNode.kind === 'root' ? undefined : cache.getHalo(request),
         };
       });
       const root = layout.nodes.find((node) => node.kind === 'root');
       const voiceHalo = root
-        ? this.cache.getVoiceHalo({
+        ? cache.getVoiceHalo({
             theme,
             paletteName: ROOT_PALETTE,
             palette: SCENE_PALETTES[theme][ROOT_PALETTE],
             dpr,
           })
         : undefined;
-      this.cache.prune(new Set(layout.nodes.map((node) => node.node.id)));
       this.zone.runOutsideAngular(() => {
         this.renderer?.setSnapshot({
           layout,
@@ -288,7 +315,21 @@ export class CommandSceneComponent {
           reducedMotion,
           theme,
         });
+        this.cache = next;
+        if (previous !== next) previous?.sprites.prune(new Set());
+        cache.prune(live);
         this.renderer?.setCardAnchor(this.cardAnchor, this.cardAnchorNodeId);
+      });
+    });
+    effect(() => {
+      if (!this.ready()) return;
+      const nodes = this.measuredLayout().nodes;
+      const visible = (id: string | null) =>
+        nodes.some((node) => node.node.id === id && node.labelRect) ? id : null;
+      this.zone.runOutsideAngular(() => {
+        this.renderer?.setPlateHoverId(visible(this.plateHoverId()));
+        this.renderer?.setFocusedId(visible(this.focusedId()));
+        this.renderer?.setPinnedId(visible(this.pinnedId()));
       });
     });
     effect(() => {
@@ -368,11 +409,17 @@ export class CommandSceneComponent {
         this.observer = new ResizeObserver((entries) => {
           if (entries.some((entry) => entry.target === stage)) this.resize();
           if (entries.some((entry) => entry.target !== stage)) {
-            const labels = this.overlayLabels().map((label) => ({
-              ...label,
-              width: label.element.offsetWidth,
-              height: label.element.offsetHeight,
-            }));
+            const labels = this.overlayLabels().map((label) => {
+              // A compact slot must never become the next full-size candidate.
+              if (label.element.classList.contains('plate-compact'))
+                return label;
+              const { width, height } = label.element.getBoundingClientRect();
+              return {
+                ...label,
+                width: Math.ceil(width),
+                height: Math.ceil(height),
+              };
+            });
             this.zone.run(() => this.setOverlayLabels(labels));
           }
         });
@@ -465,6 +512,7 @@ export class CommandSceneComponent {
   private updateHover(id: string | null): void {
     if (id === this.hoveredId) return;
     this.hoveredId = id;
+    this.canvasRef().nativeElement.style.cursor = id === null ? '' : 'pointer';
     this.renderer?.setHoveredId(id);
     this.zone.run(() => this.hoveredNodeId.emit(id));
   }
@@ -483,8 +531,9 @@ export class CommandSceneComponent {
       canvas.removeEventListener('pointerleave', this.onPointerLeave);
       canvas.removeEventListener('click', this.onCanvasClick);
       this.renderer?.destroy();
-      this.cache.prune(new Set());
+      this.cache?.sprites.prune(new Set());
+      this.cache = undefined;
+      this.hoveredId = null;
     });
-    this.updateHover(null);
   }
 }

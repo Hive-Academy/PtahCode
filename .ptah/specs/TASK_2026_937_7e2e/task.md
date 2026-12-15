@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_937_7e2e
-status: backlog
+status: done
 type: REFACTORING
 title: "Family 1 button: make approved look the default (PR A)"
 depends_on: []
 created: "2026-11-11T03:47:45.207Z"
-updated: "2026-11-11T03:47:45.207Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Promote the next-look button rules to the base look of ptahButton hosts.
 ---
 

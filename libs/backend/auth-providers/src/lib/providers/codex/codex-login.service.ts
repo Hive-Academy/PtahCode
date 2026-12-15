@@ -178,10 +178,19 @@ export class CodexLoginService implements ICodexLoginService {
     home: string,
     apiKey: string,
   ): Promise<{ success: true } | { success: false; error: string }> {
-    if (!this.deps.apiKeyLogin)
+    if (this.disposed || !this.deps.apiKeyLogin)
       return { success: false, error: API_KEY_LOGIN_UNAVAILABLE };
-    const result = await this.deps.apiKeyLogin.loginWithApiKey(home, apiKey);
-    if (!result.ok) return { success: false, error: API_KEY_LOGIN_ERRORS[result.stage] };
+    if (!apiKey?.trim())
+      return { success: false, error: API_KEY_LOGIN_ERRORS.request };
+    try {
+      const result = await this.deps.apiKeyLogin.loginWithApiKey(home, apiKey);
+      if (!result.ok)
+        return { success: false, error: API_KEY_LOGIN_ERRORS[result.stage] };
+    } catch {
+      // degradation-audit: reported - a transport exception can echo the request.
+      return { success: false, error: API_KEY_LOGIN_ERRORS.request };
+    }
+    // The host transition verifies fresh API account evidence before marking ownership.
     this.deps.codexAuth.clearCache();
     this.deps.onSignedIn?.(home);
     return { success: true };
@@ -247,7 +256,13 @@ export class CodexLoginService implements ICodexLoginService {
     for (const [key, value] of Object.entries(
       this.deps.environment ?? process.env,
     )) {
-      if (!key.toUpperCase().startsWith('ANTHROPIC_')) env[key] = value;
+      const name = key.toUpperCase();
+      if (
+        name.startsWith('ANTHROPIC_') ||
+        name === 'OPENAI_API_KEY' ||
+        name === 'CODEX_API_KEY'
+      ) continue;
+      env[key] = value;
     }
     env['NO_COLOR'] = '1';
     const platform = this.deps.platform ?? process.platform;

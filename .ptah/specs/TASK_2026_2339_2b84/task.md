@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2339_2b84
-status: in_review
+status: done
 type: BUGFIX
 title: 'Codex/OpenCode/Pi: remove private endpoints, fix opencode --auto bug'
 depends_on: []
 created: '2026-11-28T13:06:42.496Z'
-updated: '2026-11-29T12:51:17.241Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Remove Codex OAuth refresh + private catalog HTTP calls; add App Server
   quota/readiness probes; replace OpenCode Go usage and Pi auth checks with

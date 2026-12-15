@@ -4,6 +4,7 @@ import { AuthRequiredBannerComponent } from './auth-required-banner.component';
 interface BannerInputs {
   message?: string;
   providerId?: string | null;
+  providerMismatch?: boolean;
   carryOverProvider?: string | null;
   carryOverBusy?: boolean;
 }
@@ -21,6 +22,9 @@ describe('AuthRequiredBannerComponent', () => {
       inputs.message ?? 'Session was created with another provider.',
     );
     fixture.componentRef.setInput('providerId', inputs.providerId ?? null);
+    if (inputs.providerMismatch !== undefined) {
+      fixture.componentRef.setInput('providerMismatch', inputs.providerMismatch);
+    }
     if (inputs.carryOverProvider !== undefined) {
       fixture.componentRef.setInput(
         'carryOverProvider',
@@ -49,6 +53,20 @@ describe('AuthRequiredBannerComponent', () => {
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('labels a provider mismatch and both recovery actions', () => {
+    const host = render({
+      providerId: 'claude-cli',
+      providerMismatch: true,
+      carryOverProvider: 'Codex',
+    });
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert?.getAttribute('aria-label')).toBe('Provider mismatch');
+    expect(alert?.textContent).toContain('Provider mismatch');
+    expect(buttons(host).map((button) => button.textContent?.trim())).toEqual(
+      expect.arrayContaining(["Restore the session's provider", 'Start a new session']),
+    );
+  });
 
   it('renders nothing without a message', () => {
     const host = render({ message: '' });
@@ -254,6 +272,19 @@ describe('AuthRequiredBannerComponent', () => {
     expect(host.textContent).toContain('Run `agy` once to sign in.');
     expect(host.textContent).not.toContain('Re-authenticate in terminal');
     check?.click();
+    expect(reauth).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers "Open Settings", not the CLI check, for the Gemini API key (D-12)', () => {
+    const host = render({ providerId: 'gemini-api', message: 'The saved Gemini API key was rejected.' });
+    expect(host.textContent).toContain('Antigravity (API)');
+    const reauth = jest.fn();
+    fixture.componentInstance.reauth.subscribe(reauth);
+
+    const labels = buttons(host).map((b) => b.textContent?.trim());
+    expect(labels).toContain('Open Settings');
+    expect(labels).not.toContain('Check again');
+    buttons(host).find((b) => b.textContent?.trim() === 'Open Settings')?.click();
     expect(reauth).toHaveBeenCalledTimes(1);
   });
 

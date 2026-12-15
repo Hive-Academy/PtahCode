@@ -30,6 +30,7 @@ describe('CommandDockComponent', () => {
       micMode: 'tap',
       micState: 'idle',
       voiceOutputState: 'silent',
+      voiceActive: false,
       draft: draftWith(''),
       provider: { transcription: true, synthesis: true, stt: null, tts: null },
       sessionStatus: 'idle',
@@ -39,7 +40,8 @@ describe('CommandDockComponent', () => {
     const events: string[] = [];
     const dock = fixture.componentInstance;
     for (const name of ['start', 'finish', 'pauseListening', 'openVoiceSettings', 'goToRequest', 'retrySend',
-      'requestStatus', 'newSession', 'cancelDraft', 'submitDraft', 'stopWork', 'pttStart', 'pttEnd'] as const)
+      'requestStatus', 'closeSession', 'cancelDraft', 'submitDraft', 'stopWork', 'pttStart', 'pttEnd',
+      'endVoice'] as const)
       dock[name].subscribe(() => events.push(name));
     dock.modeChange.subscribe((mode) => events.push(`mode:${mode}`));
     fixture.detectChanges();
@@ -100,14 +102,64 @@ describe('CommandDockComponent', () => {
     expect(events).toEqual(['start']);
   });
 
-  it('corner buttons ask for status and start a new session, with shortcuts in the tooltip', () => {
+  it('the status corner button asks for status, with its shortcut in the tooltip', () => {
     const events = render();
     const status = q<HTMLButtonElement>('[data-testid="dock-status-request"]') as HTMLButtonElement;
     expect(status.getAttribute('aria-keyshortcuts')).toBe(STATUS_SHORTCUT.aria);
     expect(status.getAttribute('aria-label')).toContain(STATUS_SHORTCUT.label);
     status.click();
-    q<HTMLButtonElement>('[data-testid="dock-new-session"]')?.click();
-    expect(events).toEqual(['requestStatus', 'newSession']);
+    expect(events).toEqual(['requestStatus']);
+  });
+
+  it('opens the attach menu from the corner, in place of a new-session button, with a paperclip trigger', () => {
+    render();
+    expect(q('[data-testid="dock-new-session"]')).toBeNull();
+    const attach = q<HTMLButtonElement>('[data-testid="chat-attach-btn"]') as HTMLButtonElement;
+    expect(attach.getAttribute('aria-label')).toBe('Add attachments');
+    expect(attach.getAttribute('title')).toBe('Add attachments');
+    attach.click();
+    fixture.detectChanges();
+    // The popover attaches its panel to the CDK overlay container, outside this fixture.
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
+  it('Close session sits last in the corner toolbar, labelled "Close session"', () => {
+    render();
+    const corner = q('.dock-corner-end') as HTMLElement;
+    const order = [...corner.querySelectorAll('[data-testid="dock-status-request"], [data-testid="chat-attach-btn"], ptah-command-mic-controls, [data-testid="dock-close-session"]')]
+      .map((node) => node.getAttribute('data-testid') ?? node.tagName.toLowerCase());
+    expect(order).toEqual(['dock-status-request', 'chat-attach-btn', 'ptah-command-mic-controls', 'dock-close-session']);
+    const close = q<HTMLButtonElement>('[data-testid="dock-close-session"]') as HTMLButtonElement;
+    expect(close.getAttribute('aria-label')).toBe('Close session');
+    expect(close.getAttribute('title')).toBe('Close session');
+  });
+
+  it('Close session is always available and closes at once while idle', () => {
+    const events = render();
+    q<HTMLButtonElement>('[data-testid="dock-close-session"]')?.click();
+    expect(events).toEqual(['closeSession']);
+  });
+
+  it('hides End voice while no voice session is active', () => {
+    render({ voiceActive: false });
+    expect(q('[data-testid="dock-end-voice"]')).toBeNull();
+  });
+
+  it('shows End voice between the mic controls and Close session while a voice session is active', () => {
+    render({ voiceActive: true });
+    const corner = q('.dock-corner-end') as HTMLElement;
+    const order = [...corner.querySelectorAll('[data-testid="dock-status-request"], [data-testid="chat-attach-btn"], ptah-command-mic-controls, [data-testid="dock-end-voice"], [data-testid="dock-close-session"]')]
+      .map((node) => node.getAttribute('data-testid') ?? node.tagName.toLowerCase());
+    expect(order).toEqual(['dock-status-request', 'chat-attach-btn', 'ptah-command-mic-controls', 'dock-end-voice', 'dock-close-session']);
+    const endVoice = q<HTMLButtonElement>('[data-testid="dock-end-voice"]') as HTMLButtonElement;
+    expect(endVoice.getAttribute('aria-label')).toBe('End voice');
+    expect(endVoice.getAttribute('title')).toBe('End voice');
+  });
+
+  it('emits endVoice exactly once per click, and nothing else', () => {
+    const events = render({ voiceActive: true });
+    q<HTMLButtonElement>('[data-testid="dock-end-voice"]')?.click();
+    expect(events).toEqual(['endVoice']);
   });
 
   it('shows the mic mode as a pressed toggle group and reports a change', () => {

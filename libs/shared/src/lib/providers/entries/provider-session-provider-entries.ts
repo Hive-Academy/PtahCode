@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '../connection-display-names';
 /**
  * Provider-session provider entries
  *
@@ -17,7 +18,7 @@ import type { AnthropicProvider } from '../provider-registry';
  */
 export const ANTIGRAVITY_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   id: 'antigravity-cli',
-  name: 'Antigravity',
+  name: CONNECTION_DISPLAY_NAMES['antigravity-cli'],
   baseUrl: '',
   authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
   authType: 'oauth',
@@ -26,8 +27,25 @@ export const ANTIGRAVITY_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   helpUrl: 'https://antigravity.google',
   description: 'Gemini models via the Antigravity CLI sign-in',
   keyPlaceholder: 'Authenticated via Antigravity CLI',
-  maskedKeyDisplay: 'Antigravity (connected)',
+  maskedKeyDisplay: `${CONNECTION_DISPLAY_NAMES['antigravity-cli']} (connected)`,
   pricingModel: 'subscription',
+  providerSession: 'antigravity',
+};
+
+export const GEMINI_API_PROVIDER_ENTRY: AnthropicProvider = {
+  id: 'gemini-api',
+  name: CONNECTION_DISPLAY_NAMES['gemini-api'],
+  baseUrl: '',
+  // Legacy descriptor metadata only. The native runtime owns key injection.
+  authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+  authType: 'apiKey',
+  requiresProxy: false,
+  keyPrefix: '',
+  helpUrl: 'https://aistudio.google.com/apikey',
+  description: 'Gemini models via Antigravity with a Gemini API key',
+  keyPlaceholder: 'Enter your Gemini API key',
+  maskedKeyDisplay: `${CONNECTION_DISPLAY_NAMES['gemini-api']} key saved`,
+  pricingModel: 'usage',
   providerSession: 'antigravity',
 };
 

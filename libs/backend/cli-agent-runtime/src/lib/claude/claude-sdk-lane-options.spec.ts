@@ -420,6 +420,43 @@ describe('Claude lane permission level binding', () => {
     },
   );
 
+  it('uses the unique policy hint for an invalid session without a monitor warning', () => {
+    const input = laneInput(assemblyFor(verifiedPolicy()));
+    const createCallback = jest.fn(() => async () => ({ behavior: 'allow' as const }));
+    buildClaudeSdkLaneOptions({
+      ...input,
+      permissionHandler: { getPermissionLevel: () => 'auto-edit', createCallback },
+      parentSessionId: 'invalid',
+      resumeSessionId: ' ',
+      registerUnattended: () => ({ routingId: 'claude:unique', denyWindowMs: 60_000 }),
+    });
+    expect(createCallback).toHaveBeenCalledWith(
+      undefined, input.cliAgentResolver, undefined, undefined, 'claude:unique',
+    );
+    expect(input.logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('prompt for up to 60000 ms, then deny without approval (deny earlier if delivery fails)'),
+      expect.objectContaining({ routingHint: 'claude:unique', denyWindowMs: 60_000 }),
+    );
+    expect(input.logger.warn).not.toHaveBeenCalledWith(
+      expect.stringContaining('monitor panel'), expect.anything(),
+    );
+  });
+
+  it('registers the certified SDK cwd even when the requested cwd differs', () => {
+    const launch = certifiedLaunch();
+    const registerUnattended = jest.fn(() => ({ routingId: 'claude:named', denyWindowMs: 60_000 }));
+    const options = buildClaudeSdkLaneOptions({
+      ...laneInput(assemblyFor(verifiedPolicy())),
+      accountRoute: NAMED_ROUTE,
+      launch,
+      cwd: '/requested',
+      lanePermissionLevel: 'auto-edit',
+      registerUnattended,
+    });
+    expect(options.cwd).toBe(launch.cwd);
+    expect(registerUnattended).toHaveBeenCalledWith(options.cwd);
+  });
+
   it('keeps global behavior when no lane policy is supplied', () => {
     const createCallback = jest.fn((..._args: Parameters<SdkPermissionHandler['createCallback']>) =>
       async () => ({ behavior: 'allow' as const }));
@@ -444,19 +481,36 @@ const laneManifest: CliAdapterManifest = {
 };
 
 describe('Claude lane approval routing and policy translation', () => {
+  const owner = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const resume = '11111111-2222-4333-8444-555555555555';
+
   it.each([
-    ['resume-session', 'parent-session', 'resume-session'],
-    [undefined, 'parent-session', 'parent-session'],
-    [undefined, undefined, 'ptah-cli:fixture'],
-  ])('binds callback routing id to resume %s and parent %s', (resumeSessionId, parentSessionId, expected) => {
+    [resume, owner, owner],
+    [resume, undefined, resume],
+    [resume, '  ', resume],
+    [undefined, owner, owner],
+    [undefined, undefined, undefined],
+  ])('routes prompts for resume %s and parent %s to %s', (resumeSessionId, parentSessionId, expected) => {
     const input = laneInput(assemblyFor(verifiedPolicy()));
-    input.resumeSessionId = resumeSessionId;
-    input.parentSessionId = parentSessionId;
-    const options = buildClaudeSdkLaneOptions(input);
+    const options = buildClaudeSdkLaneOptions({ ...input, resumeSessionId, parentSessionId });
     expect(input.permissionHandler.createCallback).toHaveBeenCalledWith(
-      undefined, undefined, undefined, undefined, expected,
+      expected, undefined, undefined, undefined, expected ?? input.routingId,
     );
+    expect(options.resume).toBe(resumeSessionId);
     expect(options.permissionMode).toBe('default');
+  });
+
+  it('skips the callback for a yolo lane with a routable owner', () => {
+    const input = laneInput(assemblyFor(verifiedPolicy()));
+    const options = buildClaudeSdkLaneOptions({
+      ...input,
+      parentSessionId: owner,
+      resumeSessionId: resume,
+      lanePermissionLevel: 'yolo',
+    });
+    expect(options.permissionMode).toBe('bypassPermissions');
+    expect(options.canUseTool).toBeUndefined();
+    expect(input.permissionHandler.createCallback).not.toHaveBeenCalled();
   });
 
   it('applies the parent plan cap through translation to SDK mode and callback level', () => {

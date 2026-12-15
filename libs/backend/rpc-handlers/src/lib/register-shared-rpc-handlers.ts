@@ -31,8 +31,6 @@ import {
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { TOKENS, type IAuthSecretsService, type Logger } from '@ptah-extension/vscode-core';
 import { BackgroundEligibilityFactsBinding } from '@ptah-extension/agent-sdk';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import { CHAT_TOKENS } from './chat/tokens';
 import type { ProviderSessionAuthStatusProbe } from './chat/provider-session-host/provider-session-auth-status';
 import { BackgroundEligibilityFactsAdapter } from './handlers/background-eligibility-facts.adapter';
@@ -137,12 +135,6 @@ export function registerSharedRpcHandlers(
   container.registerSingleton(ConnectionCheckRecorder);
   const adapter = new BackgroundEligibilityFactsAdapter({
     secrets: () => container.resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE),
-    // The ACTIVE provider's published env; none published reads as `{}`,
-    // the empty env the shared carrier held before the first configure.
-    authEnv: () =>
-      container
-        .resolve<ActiveAuthEnvView>(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
-        .active() ?? {},
     checks: container.resolve(ConnectionCheckRecorder),
     readSession: profile => container.isRegistered(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, true)
       ? container.resolve<ProviderSessionAuthStatusProbe | null>(

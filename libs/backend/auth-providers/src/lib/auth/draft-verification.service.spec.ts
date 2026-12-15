@@ -619,6 +619,16 @@ describe('DraftVerificationService.verify — a failed probe writes nothing (pin
     });
   });
 
+  it('rejects a typed API key for the Claude CLI login', async () => {
+    const { service } = createServiceHarness();
+    await expect(service.verify({
+      probeId: 'cli-key',
+      providerId: 'claude-cli',
+      authMode: 'apiKey',
+      credential: { kind: 'apiKey', value: 'test-key' },
+    })).rejects.toThrow('Claude CLI login does not accept an API key');
+  });
+
   it('rejects with explicit validation error when baseUrl is defined but not a string', async () => {
     const harness = createServiceHarness();
     const params = {
@@ -722,6 +732,7 @@ describe('DraftVerificationService.verify — stored credential (B2-1)', () => {
 
   // Review round 2, N1: a stored key only travels to the endpoint it was saved for.
   it.each([
+    ['API key mode on the Claude CLI login', { providerId: 'claude-cli', authMode: 'apiKey' }],
     [
       'a foreign base URL on a registry provider',
       {

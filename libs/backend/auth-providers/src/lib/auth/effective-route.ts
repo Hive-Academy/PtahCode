@@ -19,7 +19,7 @@
  */
 
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
+  claudeConnectionProviderId,
   DEFAULT_PROVIDER_ID,
   getAnthropicProvider,
   resolveStrategy,
@@ -85,20 +85,12 @@ export function resolveEffectiveAuthRoute(
     return t.length > 0 ? t : null;
   };
 
-  // Driver identity follows the runtime contract (`ActiveProviderResolver`):
-  // apiKey always drives the direct Anthropic provider and thirdParty without a
-  // selector falls back to DEFAULT_PROVIDER_ID. `config.defaultProvider`
-  // (`llm.defaultProvider`) is an unrelated LLM-panel setting the runtime never
-  // consults for the main agent, so it must not pick the driver here either.
-  let driverProviderId: string;
-  if (legacy === 'claudeCli') {
-    driverProviderId = 'claude-cli';
-  } else if (legacy === 'thirdParty') {
-    driverProviderId =
-      normalize(config.anthropicProviderId) ?? DEFAULT_PROVIDER_ID;
-  } else {
-    driverProviderId = ANTHROPIC_DIRECT_PROVIDER_ID;
-  }
+  // Match ActiveProviderResolver for both direct connections. Only thirdParty
+  // uses the provider selector. The LLM panel default never picks this driver.
+  const driverProviderId =
+    legacy === 'thirdParty'
+      ? normalize(config.anthropicProviderId) ?? DEFAULT_PROVIDER_ID
+      : claudeConnectionProviderId(legacy);
 
   const driver = providers.find((p) => p.id === driverProviderId);
   // `nativeAuth` is a registry fact, not a probe result — the probe-shaped
@@ -109,6 +101,7 @@ export function resolveEffectiveAuthRoute(
   // module: doctor must report the route a real run would take.
   const registryEntry = getAnthropicProvider(driverProviderId);
   const route = resolveStrategy(legacy, {
+    id: driverProviderId,
     authType:
       driver?.type === 'apiKey' || driver?.type === 'oauth'
         ? driver.type
@@ -131,7 +124,14 @@ export function resolveEffectiveAuthRoute(
     } else if (driver.status === 'not-installed') {
       blockers.push(`provider '${driver.id}' is not installed`);
     } else if (driver.status === 'missing') {
-      blockers.push(`Claude CLI is not installed or not on PATH`);
+      // review follow-up: `'missing'` is shared with the Codex (subscription)
+      // driver's "home not set up yet" state (effective-route-method.ts), so
+      // the message must not claim a missing Claude CLI for a non-CLI driver.
+      blockers.push(
+        driver.type === 'cli'
+          ? `Claude CLI is not installed or not on PATH`
+          : `provider '${driver.id}' is not signed in`,
+      );
     }
   }
 

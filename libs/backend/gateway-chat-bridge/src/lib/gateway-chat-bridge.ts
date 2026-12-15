@@ -78,7 +78,7 @@ import {
 import { ConversationQueue } from './conversation-queue';
 import { GatewayTurnText } from './gateway-turn-text';
 import {
-  isNativeCodexBinding,
+  blocksGatewayResumeFallback,
   isNativeResumeProfileRefusal,
 } from './gateway-native-resume-policy';
 import {
@@ -518,10 +518,17 @@ export class GatewayChatBridge {
       if (error instanceof AuthRequiredError) {
         // An expected, user-fixable state rather than a fault: tell the chat
         // user which provider to check and end the turn without a rethrow.
+        // Every other throw site bakes its recovery instruction into
+        // `message` itself; a provider mismatch keeps `message` factual and
+        // puts the instruction only in `recoveryHint`, so append it here.
+        const reply =
+          error.kind === 'provider-mismatch' && error.recoveryHint
+            ? `${error.message} ${error.recoveryHint}`
+            : error.message;
         await this.failTurnBeforeSession(
           route,
           messageId,
-          error.message,
+          reply,
           'auth-required',
           `auth-required (${error.providerId ?? 'unknown provider'})`,
         );
@@ -825,7 +832,7 @@ export class GatewayChatBridge {
           resumeConfig,
         );
       } catch (error: unknown) {
-        if (isNativeCodexBinding(boundIdentity)) {
+        if (blocksGatewayResumeFallback(boundIdentity)) {
           throw error;
         }
         this.logger.warn(
@@ -975,7 +982,7 @@ export class GatewayChatBridge {
     // touch the next turn's conversation state.
     if (cancellation.cancelled) return { ok: false, sessionId: null };
     if (!conversation.ptahSessionId) return { ok: false, sessionId: null };
-    if (isNativeCodexBinding(boundIdentity)) {
+    if (blocksGatewayResumeFallback(boundIdentity)) {
       return { ok: false, sessionId: null };
     }
     this.logger.warn(

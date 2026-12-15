@@ -213,6 +213,10 @@ export class ChildChatSessionHostAdapter implements IChildChatSessionHost {
         sessionName: input.sessionName,
         ...(input.model ? { model: input.model } : {}),
         ...(permissionLevel ? { permissionLevel } : {}),
+        // TASK_2026_2470 (S-1): the runtime captured the role at final admission,
+        // while the source query was still alive. Forward that snapshot, because
+        // query teardown and tab cleanup can both remove it before this point.
+        ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
       });
       if (result.success) {
         return { started: true, uiAnnounced };

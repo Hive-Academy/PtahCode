@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * The curator's activity record — what ran, what stalled, and why.
  *
@@ -127,7 +128,7 @@ const KEPT = 'Observations are kept for the next pass.';
  */
 const CURATOR_RUN_MESSAGES: Readonly<Record<CuratorRunReason, string>> = {
   'provider-unsupported':
-    'The memory curator cannot run on OpenAI Codex. Choose another provider for Memory curator in Settings > Background model roles.',
+    `The memory curator cannot run on ${CONNECTION_DISPLAY_NAMES['openai-codex']}. Choose another provider for Memory curator in Settings > Background model roles.`,
   'auth-required':
     "The memory curator's provider is not signed in or its sign-in expired. Check it in Settings > Background model roles, then run again.",
   'curator-error': 'The curator run failed. See the logs for details.',

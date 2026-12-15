@@ -77,7 +77,7 @@ function lane(): CodexLaneProfileInput {
     identity: {
       contextId: 'lane-context',
       normalizedHome: '/home',
-      providerId: 'codex',
+      providerId: 'openai-codex',
       workspaceId: 'work',
       model: 'gpt-test',
     },
@@ -96,6 +96,9 @@ class FakeContext implements CodexContext {
   readonly turnPermissionLevel = 'ask' as const;
   readonly identity: CodexThreadIdentity;
   readonly inputs: CodexTurnInput[] = [];
+  readonly readBillingMode = jest.fn(async (): Promise<'api-key' | 'subscription' | 'unknown'> =>
+    this.identity.providerId === 'codex-api' ? 'api-key' : 'subscription',
+  );
   readonly close = jest.fn(async () => undefined);
   readonly resolveSkillCommand = jest
     .fn<Promise<CodexTurnInput['skill']>, [string]>()
@@ -215,6 +218,7 @@ describe('default Codex lane account probe', () => {
           source: 'provider-cli',
           checkedAt: 1,
           status: 'signed-in',
+          account: { type: 'chatgpt' },
         }));
         await expect(h.adapter.ensureTokensFresh()).resolves.toBe(true);
         expect(h.runtime.probeAccount).toHaveBeenCalledWith(
@@ -239,7 +243,7 @@ describe('default Codex lane account probe', () => {
       const metadata = { source: 'provider-cli', checkedAt: 1 } as const;
       return status === 'unavailable'
         ? { ...metadata, status, stage: 'request' }
-        : { ...metadata, status };
+        : { ...metadata, status, account: { type: 'chatgpt' } };
     });
     await expect(h.adapter.ensureTokensFresh()).resolves.toBe(expected);
     expect(h.runtime.probeAccount).toHaveBeenCalledWith(
@@ -279,6 +283,9 @@ function harness(
     }),
   };
   const runtime: CodexLaneRuntimeProvider = {
+    probeAccount: async () => ({
+      source: 'provider-cli', checkedAt: 1, status: 'signed-in', account: { type: 'chatgpt' },
+    }),
     open: jest.fn(async (profile, resume, approvals) => {
       openedProfile = profile;
       resumeArg = resume;
@@ -472,6 +479,23 @@ describe('CodexAppServerLaneAdapter', () => {
     await terminal(h.context);
     await expect(handle.done).resolves.toBe(0);
     handle.abort.abort();
+  });
+
+  it('pins the selected home usage reference to the handle', async () => {
+    const h = harness();
+    h.profiles.usageRefForHome = jest.fn().mockResolvedValue('profile-1');
+    const handle = await h.adapter.runSdk(options());
+    expect(h.profiles.usageRefForHome).toHaveBeenCalledWith(lane().identity.normalizedHome);
+    expect(handle.codexUsageRef).toBe('profile-1');
+    await terminal(h.context);
+    await handle.done;
+    handle.abort.abort();
+  });
+
+  it('fails the launch when the usage reference cannot be resolved', async () => {
+    const h = harness();
+    h.profiles.usageRefForHome = jest.fn().mockRejectedValue(new Error('usage-ref-unavailable'));
+    await expect(h.adapter.runSdk(options())).rejects.toThrow('usage-ref-unavailable');
   });
 
   it('starts a plain first turn without a skill lookup', async () => {
@@ -718,6 +742,7 @@ describe('CodexAppServerLaneAdapter', () => {
       h.runtime.probeAccount = jest.fn(async () =>
         probed({
           status: 'signed-in',
+          account: { type: 'chatgpt' },
           quota: { ordinaryUsageAllowed: false },
         }),
       );
@@ -729,18 +754,58 @@ describe('CodexAppServerLaneAdapter', () => {
     });
 
     it.each([
-      ['with usage left', { quota: { ordinaryUsageAllowed: true } }],
-      ['without OpenAI authentication', {}],
-    ])('opens the lane for a usable provider %s', async (_label, details) => {
+      ['openai-codex', 'chatgpt'],
+      ['codex-api', 'apiKey'],
+    ] as const)('carries the confirmed %s identity into the lane', async (providerId, type) => {
       const h = harness();
-      h.runtime.probeAccount = jest.fn(async () =>
-        probed({ status: 'signed-in', ...details }),
-      );
-
+      const source = lane();
+      jest.mocked(h.profiles.resolve).mockResolvedValue({
+        lane: { ...source, identity: { ...source.identity, providerId } }, paths,
+      });
+      h.runtime.probeAccount = async () =>
+        probed({ status: 'signed-in', account: { type }, quota: { ordinaryUsageAllowed: type === 'chatgpt' } });
       const handle = await h.adapter.runSdk(options());
-      expect(h.runtime.open).toHaveBeenCalledTimes(1);
+      expect(handle.providerId).toBe(providerId);
+      expect(h.context.identity.providerId).toBe(providerId);
       await terminal(h.context);
       await handle.done;
+    });
+
+    it.each([
+      ['openai-codex', 'apiKey'],
+      ['codex-api', 'chatgpt'],
+      ['codex', 'chatgpt'],
+      ['openai-codex', undefined],
+    ] as const)('blocks %s with account type %s', async (providerId, type) => {
+      const h = harness();
+      const source = lane();
+      jest.mocked(h.profiles.resolve).mockResolvedValue({
+        lane: { ...source, identity: { ...source.identity, providerId } }, paths,
+      });
+      h.runtime.probeAccount = async () => probed({ status: 'signed-in', account: { type } });
+      await expect(h.adapter.runSdk(options())).rejects.toThrow('Codex lane account unavailable');
+      expect(h.runtime.open).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unconfirmed live account before persisting the lane', async () => {
+      const h = harness((context) => context.readBillingMode.mockResolvedValue('unknown'));
+      await expect(h.adapter.runSdk(options())).rejects.toThrow('Codex lane account unavailable');
+      expect(h.identities.persist).not.toHaveBeenCalled();
+      expect(h.context.inputs).toHaveLength(0);
+      expect(h.context.close).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes a displaced lane without sending the follow-up or losing its saved identity', async () => {
+      const h = harness();
+      const handle = await h.adapter.runSdk(options());
+      await terminal(h.context);
+      await handle.done;
+      h.context.readBillingMode.mockResolvedValue('api-key');
+      const next = await handle.continue?.('second task');
+      await expect(next?.done).rejects.toThrow('Codex lane account unavailable');
+      expect(h.context.inputs).toHaveLength(1);
+      expect(h.context.close).toHaveBeenCalledTimes(1);
+      expect(h.identities.persist).toHaveBeenCalledTimes(1);
     });
 
     it.each([
@@ -752,21 +817,16 @@ describe('CodexAppServerLaneAdapter', () => {
       [
         'rejected',
         async (): Promise<CodexAccountProbeResult> => {
-          throw new Error('probe broke');
+          throw new Error('sentinel-private-probe');
         },
       ],
-    ])('opens the lane when the probe is %s', async (_label, answer) => {
+    ])('blocks the lane when the probe is %s', async (_label, answer) => {
       const h = harness();
       h.runtime.probeAccount = jest.fn(answer);
-
-      const handle = await h.adapter.runSdk(options());
-      expect(h.runtime.open).toHaveBeenCalledTimes(1);
-      expect(h.logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Codex account check'),
-        expect.anything(),
-      );
-      await terminal(h.context);
-      await handle.done;
+      await expect(h.adapter.runSdk(options())).rejects.toThrow(/^Codex lane account unavailable\.$/);
+      expect(h.runtime.open).not.toHaveBeenCalled();
+      expect(h.logger.warn).not.toHaveBeenCalled();
+      expect(h.logger.error).not.toHaveBeenCalled();
     });
   });
 
@@ -905,7 +965,7 @@ describe('CodexAppServerLaneAdapter', () => {
   });
   const binding: ProviderAccountBinding = {
     version: 1,
-    provider: 'codex',
+    provider: 'openai-codex',
     profileId: 'profile-1',
     routeRevision: 1,
     routeFingerprint: 'fingerprint',
@@ -1129,6 +1189,11 @@ describe('CodexAppServerLaneAdapter', () => {
     await first.done;
     first.abort.abort();
     const saved = h.context.identity;
+    h.stored = { ...saved, providerId: 'codex-api' };
+    await expect(
+      h.adapter.runSdk(options({ resumeSessionId: 'thread-1' })),
+    ).rejects.toBeInstanceOf(CodexLaneResumeIdentityError);
+    expect(h.identities.persist).toHaveBeenCalledTimes(1);
     h.stored = { ...saved, profileFingerprint: 'wrong-fingerprint' };
     await expect(
       h.adapter.runSdk(options({ resumeSessionId: 'thread-1' })),
@@ -1407,7 +1472,7 @@ describe('CodexAppServerLaneAdapter', () => {
           requestId: 'request-1',
           normalizedHome: '/home',
           workspaceId: 'work',
-          providerId: 'codex',
+          providerId: 'openai-codex',
           toolName: 'safe_tool',
           message: 'secret command',
           details: { command: 'secret command', cwd: '/secret/path' },
@@ -1610,7 +1675,7 @@ describe('CodexAppServerLaneAdapter', () => {
       contextId: 'lane-context',
       consumer: 'lane',
       normalizedHome: '/home',
-      providerId: 'codex',
+      providerId: 'openai-codex',
       workspaceId: 'work',
       cwd: '/work',
       model: 'gpt-test',

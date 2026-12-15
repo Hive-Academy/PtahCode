@@ -150,6 +150,14 @@ describe('ExecutionNodeComponent — incremental streaming DOM', () => {
     expect(tail()?.textContent).toBe('open and growing');
   });
 
+  it('hides voice metadata while the open tail is still plain text', () => {
+    streamFrame('<!-- spoken: hidden');
+    expect(root().textContent?.trim()).toBe('');
+
+    streamFrame('<!-- spoken: hidden -->\nVisible');
+    expect(root().textContent?.trim()).toBe('Visible');
+  });
+
   it('renders HTML in the open tail as text, never as elements', () => {
     streamFrame('<img src=x onerror=alert(1)><script>alert(2)</script>');
 

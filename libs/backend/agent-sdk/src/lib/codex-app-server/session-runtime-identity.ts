@@ -1,4 +1,7 @@
 import {
+  CLAUDE_CLI_PROVIDER_ID,
+  isCodexConnectionId,
+  reconcileStoredProviderId,
   sessionRuntimeIdentityMismatch,
   type SessionId,
   type SessionRuntimeIdentity,
@@ -37,7 +40,7 @@ export function legacyClaudeSessionRuntimeIdentity(input: {
     version: 1,
     sessionId: input.sessionId,
     runtime: 'claude-sdk',
-    providerId: input.providerId ?? 'claude-cli',
+    providerId: input.providerId ?? CLAUDE_CLI_PROVIDER_ID,
     workspaceId: input.workspaceId,
   };
 }
@@ -53,6 +56,10 @@ export function resolveSessionRuntimeIdentity(
   if (!identity)
     throw new SessionRuntimeRoutingError('missing-identity', sessionId);
   for (const candidate of [binding.live, binding.persisted]) {
+    // The metadata cache projects Codex with the session's own evidence.
+    // Never resolve a family-only label from the other side of the lookup.
+    if (candidate?.runtime === 'codex-app-server' && !isCodexConnectionId(candidate.providerId))
+      throw new SessionRuntimeRoutingError('identity-mismatch', sessionId, 'providerId');
     if (candidate && candidate.sessionId !== sessionId)
       throw new SessionRuntimeRoutingError(
         'identity-mismatch',
@@ -61,10 +68,12 @@ export function resolveSessionRuntimeIdentity(
       );
   }
   if (binding.live && binding.persisted) {
-    const field = sessionRuntimeIdentityMismatch(
-      binding.live,
-      binding.persisted,
-    );
+    const { live, persisted } = binding;
+    // A previous resume may have failed to restamp the stored Claude connection.
+    const stored = live.runtime === 'claude-sdk' && persisted.runtime === 'claude-sdk'
+      ? { ...persisted, providerId: reconcileStoredProviderId(persisted.providerId, live.providerId) }
+      : persisted;
+    const field = sessionRuntimeIdentityMismatch(live, stored);
     if (field)
       throw new SessionRuntimeRoutingError(
         'identity-mismatch',

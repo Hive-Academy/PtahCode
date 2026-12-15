@@ -15,7 +15,9 @@
  *
  * Flow per theme and width: boot on the pop-out session path, which loads one
  * session through `session:load` + `chat:resume` (two restored lane runs);
- * push three live lane runs over `agent-monitor:*`; capture the inspector's
+ * push three live lane runs over `agent-monitor:*`; capture the restored
+ * cards, which include the configured Ollama Cloud account and the Grok
+ * usage-only card; then capture the inspector's
  * "Near" alert from the `provider:getPlanLimits` answer; push one
  * `planLimits:changed` (the session moves to Opus, whose weekly window is at
  * its limit) and capture the "At limit" alert; open one plan
@@ -50,7 +52,10 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SHOT_DIR =
   process.env['SHOT_DIR'] ??
-  resolve(HERE, '../../../../../../../.ptah/specs/TASK_2026_596_0a19/screenshots');
+  resolve(
+    HERE,
+    '../../../../../../../.ptah/specs/TASK_2026_596_0a19/screenshots',
+  );
 
 const WIDTHS = [280, 360, 440] as const;
 const HEIGHT = 900;
@@ -62,7 +67,12 @@ test.beforeAll(() => {
   mkdirSync(SHOT_DIR, { recursive: true });
 });
 
-function shotPath(surface: string, state: string, theme: string, width: number): string {
+function shotPath(
+  surface: string,
+  state: string,
+  theme: string,
+  width: number,
+): string {
   return join(SHOT_DIR, `${surface}-${state}-${theme}-${width}.png`);
 }
 
@@ -73,10 +83,15 @@ function shotPath(surface: string, state: string, theme: string, width: number):
  * never changes, so the layout under review is the same; only the height
  * grows, never shrinks.
  */
-async function fitViewportHeight(page: Page, target: Locator, width: number): Promise<void> {
+async function fitViewportHeight(
+  page: Page,
+  target: Locator,
+  width: number,
+): Promise<void> {
   const needed = await target.evaluate((el) => {
     let scrolled = 0;
-    for (let p = el.parentElement; p; p = p.parentElement) scrolled += p.scrollTop;
+    for (let p = el.parentElement; p; p = p.parentElement)
+      scrolled += p.scrollTop;
     const rect = el.getBoundingClientRect();
     return Math.ceil(rect.top + scrolled + rect.height + 48);
   });
@@ -101,11 +116,17 @@ async function preparePage(page: Page, theme: string, width: number) {
 test.describe('plan limits > session inspector', () => {
   for (const theme of THEMES) {
     for (const width of WIDTHS) {
-      test(`session inspector ${theme} ${width}`, async ({ page, fixtureServer }) => {
+      test(`session inspector ${theme} ${width}`, async ({
+        page,
+        fixtureServer,
+      }) => {
         const bridge = await preparePage(page, theme, width);
         await installWorkspaceHost(page, 'chat');
         const rpc: PlanLimitsRpcControl = { failPulls: false };
-        await installRpcAutoResponder(page, planLimitsFixtures(RPC_SNAPSHOT, rpc));
+        await installRpcAutoResponder(
+          page,
+          planLimitsFixtures(RPC_SNAPSHOT, rpc),
+        );
         await page.goto(fixtureServer.url);
 
         // The session loads through session:load + chat:resume into the Rail
@@ -113,7 +134,9 @@ test.describe('plan limits > session inspector', () => {
         // visible board); the main panel's own chat view stays mounted but hidden.
         const tile = page.locator('ptah-canvas-focus-area');
         const board = page.locator('ptah-canvas-rail-board:visible').first();
-        const inspectorExpand = board.locator('[data-inspector-rail] [data-inspector-expand]');
+        const inspectorExpand = board.locator(
+          '[data-inspector-rail] [data-inspector-expand]',
+        );
 
         for (const message of LIVE_LANE_MESSAGES) {
           await bridge.inject(message);
@@ -130,8 +153,12 @@ test.describe('plan limits > session inspector', () => {
         if (await inspectorExpand.isVisible()) {
           await inspectorExpand.click();
         }
-        const inspector = board.locator('ptah-session-inspector:visible').first();
-        const stats = inspector.locator('[data-testid="inspector-session-stats"]');
+        const inspector = board
+          .locator('ptah-session-inspector:visible')
+          .first();
+        const stats = inspector.locator(
+          '[data-testid="inspector-session-stats"]',
+        );
         const limits = inspector.locator('ptah-inspector-limits-lanes');
         await expect(stats).toBeVisible({ timeout: 15_000 });
 
@@ -139,56 +166,126 @@ test.describe('plan limits > session inspector', () => {
         // limits section owns the notice; the stats show no plan-limit row.
         // Each provider is one dense plan-limit card; a window is one row,
         // keyed `<modelScope>|<windowKey>` (limitRowId), so match the key.
-        const sessionCard = limits.locator('ptah-plan-limit-card[data-provider-id="session-provider"]');
+        // The worst window's row is also pinned as the collapsed headline
+        // (variation C), which repeats its `data-row-id` inside the "All
+        // windows" list kept in the DOM behind `[hidden]`; this spec never
+        // expands that list, so `:visible` picks only the pinned headline.
+        const sessionCard = limits.locator(
+          'ptah-plan-limit-card[data-provider-id="session-provider"]',
+        );
         const planTile = (windowKey: string) =>
-          sessionCard.locator(`[data-testid="plan-limit-row"][data-row-id$="|${windowKey}"]`);
-        await expect(sessionCard.locator('[data-testid="plan-limit-title"]')).toBeVisible();
+          sessionCard.locator(
+            `[data-testid="plan-limit-row"][data-row-id$="|${windowKey}"]:visible`,
+          );
+        await expect(
+          sessionCard.locator('[data-testid="plan-limit-title"]'),
+        ).toBeVisible();
         await expect(planTile('five_hour')).toContainText('94%');
         await expect(stats).not.toContainText('5-hour');
         const providerRows = limits.locator('ptah-provider-lane-limit-tile');
         const providerRow = (cli: string) =>
           providerRows.locator(`[data-provider-id="provider:${cli}"]`);
-        await expect(providerRows).toHaveCount(5);
+        await expect(providerRows).toHaveCount(7);
         await expect(providerRow('codex')).toContainText('38%');
         // No usage source: a usage-only card, never a plan meter.
         await expect(providerRow('opencode')).toContainText('Usage only');
-        await expect(providerRow('opencode').locator('[data-testid="plan-limit-row"]')).toHaveCount(0);
+        await expect(
+          providerRow('opencode').locator('[data-testid="plan-limit-row"]'),
+        ).toHaveCount(0);
         await expect(providerRow('copilot')).toContainText('Usage not tracked');
-        await expect(providerRow('ptah-cli')).toContainText('Multiple accounts');
-        await capture(stats, shotPath('session-inspector', 'near', theme, width));
+        const cloud = providerRows.locator(
+          '[data-provider-id^="provider:owner:ollama-cloud#"]',
+        );
+        await expect(cloud).toContainText('40%');
+        const grok = providerRows.locator(
+          '[data-provider-id^="provider:owner:grok#"]',
+        );
+        const usage = grok.getByTestId('plan-limit-usage-only');
+        // No run of this chat binds the owner, so its local totals stay hidden:
+        // the reason promises no machine usage and the body carries no figure.
+        // The redesigned body (§1.2) leads with the reason; a leak of the
+        // owner-keyed local reading would add "Showing usage from this
+        // machine." and a usage value row here.
+        await expect(usage.getByTestId('plan-limit-usage-reason')).toHaveText(
+          'Grok does not report plan limits.',
+        );
+        await expect(usage.getByTestId('plan-limit-usage-value')).toHaveCount(
+          0,
+        );
+        await expect(grok.getByTestId('plan-limit-row')).toHaveCount(0);
+        // The restored cards, including the two that this task brings back.
+        await fitViewportHeight(page, limits, width);
+        await capture(
+          limits,
+          shotPath('session-inspector', 'restored', theme, width),
+        );
+        await page.setViewportSize({ width, height: HEIGHT });
+        await expect(providerRow('ptah-cli')).toContainText(
+          'Multiple accounts',
+        );
+        await capture(
+          stats,
+          shotPath('session-inspector', 'near', theme, width),
+        );
 
         // Push path: one planLimits:changed replaces the snapshot.
-        await bridge.inject({ type: 'planLimits:changed', payload: PUSHED_SNAPSHOT });
+        await bridge.inject({
+          type: 'planLimits:changed',
+          payload: PUSHED_SNAPSHOT,
+        });
         await expect(planTile('weekly_model:opus')).toBeVisible();
-        await capture(stats, shotPath('session-inspector', 'at-limit', theme, width));
+        await capture(
+          stats,
+          shotPath('session-inspector', 'at-limit', theme, width),
+        );
         await capture(tile, shotPath('chat-tile', 'at-limit', theme, width));
 
         // (b) Session plan tiles and one limit row per CLI family.
         const planTiles = sessionCard.locator('[data-testid="plan-limit-row"]');
-        await expect(providerRows).toHaveCount(5);
+        await expect(providerRows).toHaveCount(7);
         await expect(planTiles.first()).toBeVisible();
-        await expect(providerRow('ptah-cli')).toContainText('Multiple accounts');
+        await expect(providerRow('ptah-cli')).toContainText(
+          'Multiple accounts',
+        );
         const agents = inspector.locator('ptah-inspector-agents-section');
-        await expect(agents.locator('[data-testid="agents-count"]')).toContainText(/\d+ CLI/);
+        await expect(
+          agents.locator('[data-testid="agents-count"]'),
+        ).toContainText(/\d+ CLI/);
         await fitViewportHeight(page, limits, width);
-        await capture(limits, shotPath('session-limits', 'all-tiles', theme, width));
+        await capture(
+          limits,
+          shotPath('session-limits', 'all-tiles', theme, width),
+        );
 
         // (c) The Opus limit is visible in the compact plan list; inspect the Codex review run in AGENTS.
         const opusTile = planTile('weekly_model:opus');
         await expect(opusTile).toBeVisible();
         await expect(opusTile).toContainText('100%');
 
-        const reviewRow = agents.locator('[data-agent-key]').filter({ hasText: 'Codex' }).filter({ hasText: 'review' });
-        await expect(reviewRow.locator('[data-testid="agent-row-tokens"]')).toContainText('10.1k');
+        const reviewRow = agents
+          .locator('[data-agent-key]')
+          .filter({ hasText: 'Codex' })
+          .filter({ hasText: 'review' });
+        await expect(
+          reviewRow.locator('[data-testid="agent-row-tokens"]'),
+        ).toContainText('10.1k');
 
         await fitViewportHeight(page, limits, width);
-        await capture(limits, shotPath('session-limits', 'compact-at-limit', theme, width));
-        await capture(opusTile, shotPath('plan-tile', 'at-limit', theme, width));
+        await capture(
+          limits,
+          shotPath('session-limits', 'compact-at-limit', theme, width),
+        );
+        await capture(
+          opusTile,
+          shotPath('plan-tile', 'at-limit', theme, width),
+        );
         await capture(agents, shotPath('lane-tile', 'review', theme, width));
 
         // (d) A failed pull while the pushed snapshot is held. A run on a new
         // owner widens this surface's scope, so the store pulls once more.
-        const refreshNotice = limits.locator('[data-testid="limits-refresh-failed"]');
+        const refreshNotice = limits.locator(
+          '[data-testid="limits-refresh-failed"]',
+        );
         await expect(refreshNotice).toHaveCount(0);
         rpc.failPulls = true;
         await bridge.inject(PULL_TRIGGER_MESSAGE);
@@ -198,7 +295,10 @@ test.describe('plan limits > session inspector', () => {
         );
         await expect(planTile('weekly_model:opus')).toBeVisible();
         await expect(refreshNotice).toBeVisible();
-        await capture(limits, shotPath('session-limits', 'refresh-failed', theme, width));
+        await capture(
+          limits,
+          shotPath('session-limits', 'refresh-failed', theme, width),
+        );
       });
     }
   }
@@ -207,11 +307,17 @@ test.describe('plan limits > session inspector', () => {
 test.describe('plan limits > dashboard plan limits panel', () => {
   for (const theme of THEMES) {
     for (const width of WIDTHS) {
-      test(`plan limits panel ${theme} ${width}`, async ({ page, fixtureServer }) => {
+      test(`plan limits panel ${theme} ${width}`, async ({
+        page,
+        fixtureServer,
+      }) => {
         await preparePage(page, theme, width);
         await installWorkspaceHost(page, 'analytics');
         const rpc: PlanLimitsRpcControl = { failPulls: false };
-        await installRpcAutoResponder(page, planLimitsFixtures(DASHBOARD_SNAPSHOT, rpc));
+        await installRpcAutoResponder(
+          page,
+          planLimitsFixtures(DASHBOARD_SNAPSHOT, rpc),
+        );
         await page.goto(fixtureServer.url);
 
         const card = page.locator('ptah-plan-limits-panel');
@@ -241,7 +347,10 @@ test.describe('plan limits > dashboard plan limits panel', () => {
         );
         await expect(tiles).toHaveCount(DASHBOARD_SNAPSHOT.owners.length);
         await fitViewportHeight(page, card, width);
-        await capture(card, shotPath('dashboard-card', 'refresh-failed', theme, width));
+        await capture(
+          card,
+          shotPath('dashboard-card', 'refresh-failed', theme, width),
+        );
       });
     }
   }

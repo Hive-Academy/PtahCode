@@ -512,6 +512,18 @@ describe('persistCliSessionReference — completion time', () => {
     );
   }
 
+  it.each(['gemini-api', undefined] as const)('persists the agy binding %s without credential data', nativeConnectionId => {
+    const addCliSession = jest.fn().mockResolvedValue(undefined);
+    persist(buildInfo({
+      cli: 'antigravity', nativeConnectionId, parentSessionId: PARENT_SESSION,
+      cliSessionId: 'agy-thread', status: 'completed', completedAt,
+    }), addCliSession);
+    const ref = addCliSession.mock.calls[0][1];
+    if (nativeConnectionId) expect(ref.nativeConnectionId).toBe(nativeConnectionId);
+    else expect(ref).not.toHaveProperty('nativeConnectionId');
+    expect(ref).not.toHaveProperty('apiKeyEnv');
+  });
+
   it('persists abandoned CLI IDs with the current thread reference', () => {
     const addCliSession = jest.fn().mockResolvedValue(undefined);
     persist(buildInfo({

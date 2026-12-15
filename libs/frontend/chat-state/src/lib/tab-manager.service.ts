@@ -14,6 +14,7 @@ import {
   StreamingState,
   SendMessageOptions,
   type TitleOrigin,
+  type TabHandoffLink,
   type WorkflowKind,
   isWorkflowKind,
 } from '@ptah-extension/chat-types';
@@ -39,6 +40,7 @@ import {
 import { ConfirmationDialogService } from './confirmation-dialog.service';
 import { isActiveWorkspaceTabSet } from './active-workspace-tab-set';
 import { CommandCenterRecordsService } from './command-center-records';
+import { COMMAND_CENTER_ORIGIN_STAMP } from './command-center-origin-stamp';
 import { CommandCenterSendLockService } from './command-center-send-lock.service';
 import { MODEL_REFRESH_CONTROL } from './model-refresh-control';
 import {
@@ -57,6 +59,7 @@ import { TabSessionBinding } from './tab-session-binding.service';
 import { ConversationRegistry } from './conversation-registry.service';
 import { TabId } from './identity/ids';
 import { withTerminalFailureSeq } from './terminal-failure-seq';
+import { buildHandoffLineage, lineageOnSessionWrite } from './tab-handoff-lineage';
 import { WorkflowSessionIndexService } from './workflow-session-index.service';
 import { SessionTurnActivityStore } from './session-turn-activity.store';
 import {
@@ -153,6 +156,7 @@ export interface TerminalTurnPulse {
   readonly phase: 'idle' | 'failed';
   readonly terminalReason: SdkTerminalReason | null;
   readonly lastAssistantMessage: string | null;
+  readonly finalAssistantMessageId?: string | null;
   readonly classification: TerminalTurnClassification;
   readonly title: string;
   readonly occurredAt: number;
@@ -243,6 +247,9 @@ export class TabManagerService {
 
   private readonly confirmationDialog = inject(ConfirmationDialogService);
   private readonly commandCenterRecords = inject(CommandCenterRecordsService);
+  private readonly commandCenterOriginStamp = inject(
+    COMMAND_CENTER_ORIGIN_STAMP,
+  );
   private readonly commandCenterSendLock = inject(CommandCenterSendLockService);
   private readonly workspacePartition = inject(TabWorkspacePartitionService);
   readonly backgroundTabsRevision = this.workspacePartition.backgroundRevision$;
@@ -1269,7 +1276,18 @@ export class TabManagerService {
     );
     if (!source) return 'source-absent';
 
-    const tab = this.buildHandoffTab(tabId, payload);
+    const sourceTab = this.findTabByIdAcrossWorkspaces(source.tabId)?.tab ?? null;
+    const tab = this.buildHandoffTab(
+      tabId,
+      payload,
+      buildHandoffLineage(
+        source.tabId,
+        sourceTab,
+        payload.fromTabId,
+        payload.fromSessionId,
+      ),
+      sourceTab,
+    );
 
     if (source.workspacePath === null) {
       this._tabs.update((tabs) => insertTabAfter(tabs, tab, source.tabId));
@@ -1313,6 +1331,7 @@ export class TabManagerService {
       return false;
     }
     this.updateTabInternal(tabId, {
+      handoffFrom: undefined,
       status: 'loaded',
       hasLiveSession: false,
       currentMessageId: null,
@@ -1419,11 +1438,30 @@ export class TabManagerService {
   private buildHandoffTab(
     tabId: TabId,
     payload: SessionHandoffOpenedPayload,
+    handoffFrom: readonly TabHandoffLink[],
+    sourceTab: TabState | null,
   ): TabState {
+    // A handoff from a Command Center tab stays a Command Center tab. The
+    // backend carries the session role to the successor, so the header must
+    // show the same Hands-on switch. Without the origin the renderer treats
+    // the tab as an ordinary chat, omits `sessionRole` on the next turn, and
+    // the backend reads that as a switch to Hands-on: the restriction is lifted
+    // with no user action (TASK_2026_2470, review finding on S-1).
+    const origin = sourceTab?.commandCenterOrigin;
+    const commandCenter: Partial<TabState> = validCommandCenterOrigin(origin)
+      ? {
+          commandCenterOrigin: origin,
+          ...(sourceTab?.commandCenterHandsOn
+            ? { commandCenterHandsOn: true }
+            : {}),
+        }
+      : {};
     return {
+      ...commandCenter,
       id: tabId,
       // Bound when the backend resolves the new session's SDK id.
       claudeSessionId: null,
+      handoffFrom,
       name: payload.label,
       title: payload.label,
       // The handing-off session named it; auto-titling must not overwrite it.
@@ -1706,6 +1744,7 @@ export class TabManagerService {
 
     this.updateTabInternal(tabId, {
       claudeSessionId: null,
+      handoffFrom: undefined,
       providerId: undefined,
       name: 'New Chat',
       title: 'New Chat',
@@ -1951,6 +1990,7 @@ export class TabManagerService {
     tabId: string,
     state: SessionTurnState,
     sessionId?: string,
+    options?: { finalAssistantMessageId?: string | null },
   ): void {
     const lookup = this.findTabByIdAcrossWorkspaces(tabId);
     const tab = lookup?.tab;
@@ -2037,6 +2077,7 @@ export class TabManagerService {
         phase: state.phase,
         terminalReason: state.terminalReason ?? null,
         lastAssistantMessage: state.lastAssistantMessage ?? null,
+        finalAssistantMessageId: options?.finalAssistantMessageId ?? null,
         classification,
         title: tab.title,
         occurredAt: Date.now(),
@@ -2045,6 +2086,15 @@ export class TabManagerService {
       this._lastTerminalPulseByTab.update((current) =>
         new Map(current).set(tabId, pulse),
       );
+      if (
+        validCommandCenterOrigin(tab.commandCenterOrigin) &&
+        tab.commandCenterOrigin.workspaceId === lookup.workspacePath
+      ) {
+        this.commandCenterOriginStamp.stamp(
+          lookup.workspacePath,
+          resolvedSessionId,
+        );
+      }
     }
   }
 
@@ -2272,6 +2322,7 @@ export class TabManagerService {
   attachSession(tabId: string, sessionId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: SessionId.from(sessionId),
+      handoffFrom: lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, sessionId),
     });
     const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
     if (tab && validCommandCenterOrigin(tab.commandCenterOrigin)) {
@@ -2286,6 +2337,7 @@ export class TabManagerService {
           updatedAt: Date.now(),
         }),
       );
+      this.commandCenterOriginStamp.stamp(workspacePath, sessionId);
     }
   }
 
@@ -2297,6 +2349,18 @@ export class TabManagerService {
    */
   setFirstMessagePreamble(tabId: string, preamble: string): void {
     this.updateTabInternal(tabId, { firstMessagePreamble: preamble });
+  }
+
+  setCommandCenterHandsOn(tabId: string, enabled: boolean): void {
+    this.updateTabInternal(tabId, { commandCenterHandsOn: enabled, commandCenterRolePending: false });
+  }
+
+  setCommandCenterRolePending(tabId: string, pending: boolean): void {
+    this.updateTabInternal(tabId, { commandCenterRolePending: pending });
+  }
+
+  setCommandCenterRoleUnenforced(tabId: string, unenforced: boolean): void {
+    this.updateTabInternal(tabId, { commandCenterRoleUnenforced: unenforced });
   }
 
   /**
@@ -2641,6 +2705,7 @@ export class TabManagerService {
   detachSessionAndMarkLoaded(tabId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: null,
+      handoffFrom: lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, null),
       olderHistoryCursor: undefined,
       status: 'loaded',
     });

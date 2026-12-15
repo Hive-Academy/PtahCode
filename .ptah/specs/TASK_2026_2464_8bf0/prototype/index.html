@@ -1,0 +1,1517 @@
+<!doctype html>
+<html lang="en" data-theme-mode="dark" data-width="1200" data-state="default" data-taborder="off">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Prototype — Settings › Providers, grouped vendor cards (TASK_2026_2464_8bf0)</title>
+<style>
+/* ===========================================================================
+   STATIC DESIGN PROTOTYPE — NOT PRODUCT CODE.
+   TASK_2026_2464_8bf0 · design-spec.md
+   DaisyUI / Ptah tokens are APPROXIMATED with plain CSS custom properties.
+   The values below are copied from the real `anubis` / `anubis-light` themes in
+   apps/ptah-extension-webview/tailwind.config.js and from
+   libs/frontend/ui/src/lib/tokens/ptah-tokens.css.
+   =========================================================================== */
+
+:root {
+  /* Shape + spacing tokens (ptah-tokens.css) — theme independent */
+  --ptah-space-1: 0.25rem;
+  --ptah-space-2: 0.5rem;
+  --ptah-space-3: 0.75rem;
+  --ptah-gap-inline: var(--ptah-space-2);
+  --ptah-card-radius: 0.75rem;
+  --ptah-card-radius-inset: 0.5rem;
+  --ptah-card-padding-sm: var(--ptah-space-3);
+  --ptah-card-spine-width: 0.25rem;
+  --ptah-card-spine-pad: 1.25rem;
+  --ptah-control-h-xs: 1.5rem;
+
+  --shell-w: 1200px;
+  --card-col: 765px;
+  --sidebar-w: 236px;
+
+  font-size: 16px;
+}
+
+/* --- Theme: anubis (dark) ------------------------------------------------ */
+html[data-theme-mode='dark'] {
+  --b1: #131317;
+  --b2: #1a1a20;
+  --b3: #242430;
+  --bc: #e8e6e1;
+  --bcm: oklch(66.509856% 0.007403 31.090978);
+  --state-ink-run: #3b82f6;
+  --state-ink-need: #f97316;
+  --state-ink-err: #ef4444;
+  --state-ink-done: #16a34a;
+  --state-ink-idle: #9ca3af;
+  --wa: #f97316;
+  --su: #16a34a;
+  --er: #dc2626;
+  --in: #3b82f6;
+  --cta-bg: #f59e0b;
+  --cta-fg: #17130c;
+  color-scheme: dark;
+}
+
+/* --- Theme: anubis-light ------------------------------------------------- */
+html[data-theme-mode='light'] {
+  --b1: oklch(97.788% 0.004 56.375);
+  --b2: oklch(93.982% 0.007 61.449);
+  --b3: oklch(91.586% 0.006 53.44);
+  --bc: oklch(23.574% 0.066 313.189);
+  --bcm: oklch(48.955188% 0.044796 348.478612);
+  --state-ink-run: #2a56c6;
+  --state-ink-need: #8f5200;
+  --state-ink-err: #b4232a;
+  --state-ink-done: #13713a;
+  --state-ink-idle: #6b6570;
+  --wa: oklch(72% 0.18 55);
+  --su: oklch(69% 0.17 162.48);
+  --er: oklch(64% 0.246 16.439);
+  --in: oklch(68% 0.169 237.323);
+  --cta-bg: oklch(52% 0.11 60);
+  --cta-fg: oklch(98% 0.01 60);
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; padding: 0; }
+
+body {
+  background: var(--b1);
+  color: var(--bc);
+  /* System UI font stack only — no external font is loaded. */
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue',
+    Arial, 'Noto Sans', sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ===========================================================================
+   Reviewer toolbar — prototype chrome, NOT part of the design under review.
+   =========================================================================== */
+.toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 500;
+  background: var(--b2);
+  border-bottom: 1px solid var(--b3);
+  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 12px;
+}
+.toolbar .tb-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.toolbar .tb-label {
+  color: var(--bcm);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 10px;
+  font-weight: 700;
+}
+.toolbar button, .toolbar select {
+  font: inherit;
+  font-size: 12px;
+  color: var(--bc);
+  background: var(--b1);
+  border: 1px solid var(--b3);
+  border-radius: 6px;
+  padding: 4px 9px;
+  cursor: pointer;
+  min-height: 26px;
+}
+.toolbar select { max-width: 320px; }
+.toolbar button[aria-pressed='true'] {
+  background: var(--bc);
+  color: var(--b1);
+  border-color: var(--bc);
+}
+.toolbar .tb-note {
+  color: var(--bcm);
+  font-size: 11px;
+  flex: 1 1 100%;
+  min-width: 180px;
+  margin: 0;
+}
+.proto-banner {
+  background: color-mix(in oklch, var(--in) 14%, transparent);
+  border-bottom: 1px solid color-mix(in oklch, var(--in) 40%, transparent);
+  color: var(--bc);
+  font-size: 11px;
+  padding: 5px 12px;
+}
+
+/* ===========================================================================
+   Page shell — emulates the Settings route at the chosen width (spec §6)
+   =========================================================================== */
+#stage { padding: 16px 0 48px; }
+.shell {
+  width: var(--shell-w);
+  max-width: 100%;
+  margin: 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 0;
+  border: 1px dashed color-mix(in oklch, var(--bc) 14%, transparent);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--b1);
+}
+html[data-width='1200'] { --shell-w: 1200px; --card-col: 765px; }
+html[data-width='800']  { --shell-w: 800px;  --card-col: 365px; }
+html[data-width='560']  { --shell-w: 560px;  --card-col: 370px; }
+/* 400 px = the onboarding "ready" step floor (N-06). 400 − 2 px shell border
+   − 28 px .content padding = 370 px of card column, the same column the 560 px
+   case gets; the sidebar is already gone below 560. */
+html[data-width='400']  { --shell-w: 400px;  --card-col: 370px; }
+html[data-width='560'] .sidebar,
+html[data-width='400'] .sidebar { display: none; }
+
+/* Onboarding chrome — only at the 400 px floor, so the narrow case is measured
+   with the step header and footer that actually surround it there. */
+.onboard-chrome, .onboard-foot { display: none; }
+html[data-width='400'] .onboard-chrome,
+html[data-width='400'] .onboard-foot { display: block; }
+.onboard-chrome {
+  width: var(--card-col);
+  max-width: 100%;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--b3);
+}
+.onboard-chrome .ob-step { font-size: 11px; color: var(--bcm); margin: 0 0 2px; }
+.onboard-chrome .ob-title { font-size: 16px; font-weight: 700; color: var(--bc); margin: 0; }
+.onboard-foot {
+  width: var(--card-col);
+  max-width: 100%;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--b3);
+  text-align: right;
+}
+
+.sidebar {
+  width: var(--sidebar-w);
+  flex: 0 0 var(--sidebar-w);
+  align-self: stretch;
+  background: var(--b1);
+  border-right: 1px solid var(--b3);
+  padding: 14px 12px;
+}
+.sidebar .sb-back { color: var(--bcm); font-size: 12px; margin-bottom: 14px; }
+.sidebar h2 { font-size: 16px; font-weight: 700; margin: 0 0 12px; }
+.sidebar .sb-item {
+  font-size: 13px;
+  color: var(--bcm);
+  padding: 7px 10px;
+  border-radius: 999px;
+  margin-bottom: 2px;
+}
+.sidebar .sb-item.is-active {
+  color: var(--bc);
+  background: var(--b2);
+  border: 1px solid color-mix(in oklch, var(--wa) 45%, transparent);
+  font-weight: 600;
+}
+.sidebar .sb-foot { margin-top: 20px; font-size: 11px; color: var(--bcm); }
+
+.content { flex: 1 1 auto; min-width: 0; padding: 14px; }
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  width: var(--card-col);
+  max-width: 100%;
+}
+.page-head h1 { font-size: 18px; font-weight: 700; margin: 0 8px 0 0; }
+.pill {
+  font-size: 11px;
+  color: var(--bc);
+  background: var(--b2);
+  border: 1px solid var(--b3);
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+/* The catalog hint is a BUTTON in the page today and is the first tab stop of
+   the Connections section (F-01). It is rendered as a button here so the
+   tab-order overlay can prove that leading stop. */
+.pill-btn { font: inherit; font-size: 11px; cursor: pointer; }
+.pill-btn:focus-visible { outline: 2px solid var(--bc); outline-offset: 1px; }
+.page-head .spacer { flex: 1 1 10px; }
+#filter-input {
+  font: inherit;
+  font-size: 12px;
+  color: var(--bc);
+  background: var(--b2);
+  border: 1px solid var(--b3);
+  border-radius: 8px;
+  padding: 7px 10px;
+  min-width: 150px;
+  flex: 0 1 200px;
+}
+#filter-input:focus-visible { outline: 2px solid var(--bc); outline-offset: -2px; }
+.btn-cta {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--cta-bg);
+  color: var(--cta-fg);
+  border: 0;
+  border-radius: 999px;
+  padding: 7px 14px;
+  cursor: pointer;
+}
+.btn-cta:focus-visible { outline: 2px solid var(--bc); outline-offset: 2px; }
+
+/* --- card grid (ptahCardGrid variant="wide" — one column at these widths) */
+.card-grid {
+  width: var(--card-col);
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ptah-space-3);
+}
+
+/* ===========================================================================
+   GROUP CARD — .ptah-card, variant=card, bg base-200 (spec §3.1, §3.2)
+   =========================================================================== */
+.group-card {
+  background: var(--b2);
+  border: 1px solid var(--b3);
+  border-radius: var(--ptah-card-radius);
+  padding: var(--ptah-card-padding-sm);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ptah-space-2);          /* L-3: 8 px gap, no divider */
+  min-width: 0;
+}
+.group-header {
+  display: flex;
+  align-items: center;
+  gap: var(--ptah-gap-inline);
+  min-height: 40px;
+  position: relative;
+}
+.group-header p {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.375;
+  color: var(--bc);
+}
+.mark {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  color: var(--bc);           /* currentColor, no tile, no colour fill */
+}
+.mark svg { width: 24px; height: 24px; display: block; }
+.mark.is-sm { width: 24px; height: 24px; flex-basis: 24px; }
+.mark.is-sm svg { width: 20px; height: 20px; }
+
+/* ===========================================================================
+   SUB-CARD — variant=inset, bg base-100, border faint (the "well")
+   The sub-card is its own container: the narrow reflow is a CONTAINER query,
+   exactly as provider-connection-card.component.ts:173-187 does it.
+   =========================================================================== */
+.subcard {
+  display: block;
+  min-width: 0;
+  container-type: inline-size;
+}
+.well {
+  position: relative;
+  overflow: hidden;
+  background: var(--b1);                                           /* inset fill */
+  border: 1px solid color-mix(in oklch, var(--bc) 10%, transparent); /* faint */
+  border-radius: var(--ptah-card-radius-inset);
+  padding: var(--ptah-space-2);
+}
+.well[data-spine] { padding-inline-start: var(--ptah-card-spine-pad); }
+.spine {
+  position: absolute;
+  pointer-events: none;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: var(--ptah-card-spine-width);
+}
+.well[data-spine='warning'] .spine { background: var(--wa); }
+.well[data-spine='error'] .spine { background: var(--er); }
+.well[data-spine='success'] .spine { background: var(--su); }
+
+/* whole-card drawer trigger (A-27), one per sub-card */
+.trigger {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border-radius: inherit;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+.trigger:focus-visible,
+.trigger.force-focus {
+  outline: 2px solid var(--bc);
+  outline-offset: -2px;
+}
+.subcard:hover .well,
+.single-card:hover .well {
+  background: color-mix(in oklch, var(--b2) 70%, var(--b1));
+  border-color: color-mix(in oklch, var(--bc) 20%, transparent);
+}
+
+/* --- the sub-card face (two columns; the avatar column is gone, A-16) ---- */
+.face {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+  display: grid;
+  grid-template-columns: minmax(7rem, 1fr) minmax(0, auto);
+  column-gap: var(--ptah-space-2);
+  row-gap: 2px;
+  align-items: start;
+}
+.face .label {
+  grid-column: 1;
+  grid-row: 1;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.375;
+  color: var(--bc);
+  min-width: 0;
+}
+.face .prov {
+  grid-column: 1;
+  grid-row: 2;
+  font-size: 12px;
+  line-height: 1.375;
+  color: var(--bcm);          /* provenance uses base-content-muted */
+  min-width: 0;
+  /* The two-line clamp the spec §6 claims for long "Used for:" lists. The full
+     string stays in the element's title attribute (A-19, A-28). */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.face .cluster {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: var(--ptah-space-2);
+  min-width: 0;
+}
+.face .extra { grid-column: 1 / -1; min-width: 0; }
+
+@container (max-width: 25.999rem) {
+  .face { grid-template-columns: minmax(0, 1fr); }
+  .face .cluster {
+    grid-column: 1;
+    grid-row: 3;
+    justify-self: start;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    margin-top: 4px;
+  }
+  .face .extra { grid-column: 1; grid-row: auto; }
+}
+
+/* status cluster parts */
+.dot { width: 8px; height: 8px; border-radius: 999px; flex: 0 0 8px; background: var(--state-ink-idle); }
+.dot[data-dot='done'] { background: var(--state-ink-done); }
+.dot[data-dot='idle'] { background: var(--state-ink-idle); }
+.dot[data-dot='need'] { background: var(--state-ink-need); }
+.dot[data-dot='err']  { background: var(--state-ink-err); }
+.dot[data-dot='run']  { background: var(--state-ink-run); animation: ptah-pulse 1.4s ease-in-out infinite; }
+@keyframes ptah-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .dot[data-dot='run'] { animation: none; } }
+
+.warn-icon { width: 14px; height: 14px; flex: 0 0 14px; color: var(--state-ink-need); display: block; }
+.status {
+  font-size: 12px;
+  line-height: 1.375;
+  color: var(--bc);           /* N-08: status text is NEVER coloured */
+  white-space: nowrap;
+}
+.status-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+@container (max-width: 25.999rem) { .status { white-space: normal; } }
+
+.inline-action {
+  position: relative;
+  z-index: 20;
+  pointer-events: auto;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.375;
+  color: var(--bc);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  min-height: var(--ptah-control-h-xs);
+  padding: 0 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.inline-action::after { content: ''; position: absolute; inset: -4px -2px; } /* 32 px target */
+.inline-action:hover { background: color-mix(in oklch, var(--bc) 10%, transparent); }
+.inline-action:focus-visible { outline: 2px solid var(--bc); outline-offset: 1px; }
+
+.badge {
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--bc);
+  border: 1px solid color-mix(in oklch, var(--bc) 25%, transparent);
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
+.blocked-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--bc);
+}
+.hint-line {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--bcm);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.hint-link {
+  position: relative;
+  z-index: 20;
+  pointer-events: auto;
+  font: inherit;
+  font-size: 12px;
+  color: var(--bc);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  min-height: var(--ptah-control-h-xs);
+}
+.hint-link:focus-visible { outline: 2px solid var(--bc); outline-offset: 2px; }
+.info-icon { width: 14px; height: 14px; flex: 0 0 14px; color: var(--in); }
+
+/* ===========================================================================
+   SINGLE-CONNECTION CARD (spec §3.5) — today's flat card, keeps its badge
+   =========================================================================== */
+.single-card { display: block; min-width: 0; container-type: inline-size; }
+.single-card .well {
+  background: var(--b2);
+  border: 1px solid var(--b3);
+  border-radius: var(--ptah-card-radius);
+  padding: var(--ptah-card-padding-sm);
+}
+.single-card .well[data-spine] { padding-inline-start: var(--ptah-card-spine-pad); }
+.single-card .face { grid-template-columns: 32px minmax(7rem, 1fr) minmax(0, auto); }
+.single-card .face .mark-cell { grid-column: 1; grid-row: 1 / span 2; align-self: start; }
+.single-card .face .label { grid-column: 2; }
+.single-card .face .prov { grid-column: 2; }
+.single-card .face .cluster { grid-column: 3; }
+.single-card .face .extra { grid-column: 1 / -1; }
+@container (max-width: 25.999rem) {
+  .single-card .face { grid-template-columns: 32px minmax(0, 1fr); }
+  .single-card .face .cluster { grid-column: 1 / -1; grid-row: 3; }
+}
+
+/* --- loading skeleton (A-35) -------------------------------------------- */
+.skeleton {
+  background: var(--b2);
+  border: 1px solid var(--b3);
+  border-radius: var(--ptah-card-radius);
+  padding: var(--ptah-card-padding-sm);
+}
+.sk-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--bc) 12%, transparent);
+  margin: 6px 0;
+}
+
+/* ===========================================================================
+   Reference specimens — reviewer aids, excluded from the tab-order overlay
+   =========================================================================== */
+.specimens { margin-top: 28px; width: var(--card-col); max-width: 100%; }
+.spec-block {
+  border: 1px dashed color-mix(in oklch, var(--bc) 18%, transparent);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.spec-title { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--bcm); margin: 0 0 8px; }
+.spec-note { font-size: 11px; color: var(--bcm); margin: 8px 0 0; }
+.specimen-delimiter {
+  width: var(--card-col);
+  max-width: 100%;
+  margin: 22px 0 10px;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--bcm);
+  border: 1px dashed color-mix(in oklch, var(--bc) 24%, transparent);
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--bc) 5%, transparent);
+}
+
+.drawer-head {
+  background: var(--b2);
+  border: 1px solid var(--b3);
+  border-radius: var(--ptah-card-radius);
+  padding: 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ptah-gap-inline);
+}
+.drawer-head .dh-title { font-size: 16px; font-weight: 700; margin: 0; color: var(--bc); }
+.drawer-head .dh-sub { font-size: 12px; color: var(--bcm); margin: 2px 0 0; }
+.drawer-head .dh-close {
+  margin-left: auto;
+  font: inherit;
+  font-size: 14px;
+  color: var(--bcm);
+  background: transparent;
+  border: 1px solid var(--b3);
+  border-radius: 6px;
+  width: 26px; height: 26px;
+  cursor: pointer;
+}
+/* The designated body slot. M-03 assigns NO key state to D1 (the header), so
+   "No key saved" cannot live in .dh-sub; D2 (Overview status) and D3 (the
+   Credentials block) own it. */
+.drawer-body {
+  border: 1px solid var(--b3);
+  border-top: 0;
+  border-radius: 0 0 var(--ptah-card-radius) var(--ptah-card-radius);
+  padding: 10px 12px;
+  background: var(--b1);
+}
+.drawer-body .db-slot { font-size: 11px; color: var(--bcm); margin: 0 0 4px; letter-spacing: 0.02em; }
+.drawer-body .db-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ptah-space-2);
+  font-size: 12px;
+  color: var(--bc);
+  margin: 0 0 8px;
+}
+.drawer-body .db-row:last-child { margin-bottom: 0; }
+.drawer-body .db-body { font-size: 12px; color: var(--bc); margin: 0; }
+
+.mark-compare { display: flex; flex-wrap: wrap; gap: 20px; }
+.mark-compare figure { margin: 0; text-align: center; }
+.mark-compare figcaption { font-size: 11px; color: var(--bcm); margin-top: 4px; max-width: 120px; }
+
+table.legend { width: 100%; border-collapse: collapse; font-size: 11px; }
+table.legend th, table.legend td {
+  text-align: left;
+  vertical-align: top;
+  padding: 5px 8px;
+  border-bottom: 1px solid color-mix(in oklch, var(--bc) 10%, transparent);
+}
+table.legend th { color: var(--bcm); font-weight: 700; white-space: nowrap; }
+table.legend td code { font-size: 11px; color: var(--bc); }
+.tag {
+  display: inline-block;
+  font-size: 10px;
+  border-radius: 4px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in oklch, var(--in) 50%, transparent);
+  color: var(--bc);
+  background: color-mix(in oklch, var(--in) 12%, transparent);
+}
+ul.lanes { margin: 0; padding-left: 18px; font-size: 11px; color: var(--bcm); }
+ul.lanes li { margin-bottom: 3px; }
+ul.lanes b { color: var(--bc); font-weight: 600; }
+
+/* ===========================================================================
+   Tab-order overlay
+   =========================================================================== */
+#taborder-layer { position: absolute; top: 0; left: 0; width: 0; height: 0; z-index: 900; pointer-events: none; }
+.tabnum {
+  position: absolute;
+  min-width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--in);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  padding: 0 4px;
+  box-shadow: 0 0 0 2px var(--b1);
+}
+.tabnum.is-none {
+  background: transparent;
+  color: var(--bcm);
+  border: 1px dashed var(--bcm);
+  box-shadow: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+</style>
+</head>
+<body>
+
+<div class="proto-banner">
+  Static design prototype for <b>TASK_2026_2464_8bf0</b> — Settings › Providers, grouped vendor
+  cards. Not product code. All data is invented sample data; no real key, token or credential
+  store is read. Tokens are approximated from the real <code>anubis</code> / <code>anubis-light</code> themes.
+</div>
+
+<header class="toolbar" role="region" aria-label="Prototype review controls">
+  <div class="tb-group">
+    <span class="tb-label">Theme</span>
+    <button type="button" data-theme-btn="dark" aria-pressed="true">dark</button>
+    <button type="button" data-theme-btn="light" aria-pressed="false">light</button>
+  </div>
+  <div class="tb-group">
+    <span class="tb-label">Width</span>
+    <button type="button" data-width-btn="1200" aria-pressed="true">1200</button>
+    <button type="button" data-width-btn="800" aria-pressed="false">800</button>
+    <button type="button" data-width-btn="560" aria-pressed="false">560</button>
+    <button type="button" data-width-btn="400" aria-pressed="false">400</button>
+  </div>
+  <div class="tb-group">
+    <span class="tb-label">State</span>
+    <select id="state-select" aria-label="Sub-card state"></select>
+  </div>
+  <div class="tb-group">
+    <span class="tb-label">Overlay</span>
+    <button type="button" id="taborder-btn" aria-pressed="false">show tab order</button>
+  </div>
+  <p class="tb-note" id="state-note"></p>
+</header>
+
+<main id="stage">
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="sb-back">&#8592; Back to chat</div>
+      <h2>Settings</h2>
+      <div class="sb-item is-active">Providers</div>
+      <div class="sb-item">Context Manage&#8230;</div>
+      <div class="sb-item">Decision matrix</div>
+      <div class="sb-item">Advanced</div>
+      <div class="sb-item">Search &amp; Voice</div>
+      <p class="sb-foot">Simplified Settings sidebar — shown at 1200 and 800, dropped at 560 (spec §6, E-6/E-7).</p>
+    </aside>
+
+    <section class="content">
+      <div class="onboard-chrome">
+        <p class="ob-step">Step 3 of 4</p>
+        <p class="ob-title">Connect a provider</p>
+      </div>
+
+      <div class="page-head">
+        <h1>Connections</h1>
+        <span class="pill" id="pill-configured">4 configured</span>
+        <button type="button" class="pill pill-btn" id="catalog-hint" data-tabstop="y">9 available in catalog</button>
+        <span class="spacer"></span>
+        <input id="filter-input" type="text" placeholder="Filter connections" data-tabstop="y" aria-label="Filter connections" />
+        <button type="button" class="btn-cta" data-tabstop="y">+ Connect provider</button>
+      </div>
+
+      <div class="card-grid" id="grid"></div>
+
+      <div class="onboard-foot">
+        <button type="button" class="btn-cta" data-tabstop="y">Continue</button>
+      </div>
+
+      <p class="specimen-delimiter" id="specimen-start">
+        &#9660; END OF THE SIMULATED PAGE &#9660; &mdash; everything below this line is a
+        prototype specimen, not part of the Connections surface. Specimen controls are excluded
+        from the tab-order overlay (<code>data-tabstop="skip"</code>), but they remain real,
+        focusable buttons in this file; in the product they do not exist at all.
+      </p>
+
+      <div class="specimens">
+        <div class="spec-block">
+          <p class="spec-title">Open drawer header — stand-alone name (spec §5.4, R-05)</p>
+          <div class="drawer-head">
+            <span class="mark" aria-hidden="true" data-mark="anthropic"></span>
+            <div>
+              <p class="dh-title">Claude (API)</p>
+              <p class="dh-sub">Pay-as-you-go</p>
+            </div>
+            <button type="button" class="dh-close" data-tabstop="skip" aria-label="Close connection details">&#215;</button>
+          </div>
+          <div class="drawer-body">
+            <p class="db-slot">D2 &mdash; Overview, status row</p>
+            <p class="db-row">
+              <span class="dot" data-dot="need"></span> Needs key
+              <button type="button" class="inline-action" data-tabstop="skip"
+                aria-label="Add key for Claude (API)">Add key</button>
+            </p>
+            <p class="db-slot">D3 &mdash; Credentials block</p>
+            <p class="db-body">No key saved. Claude (API) needs a key to run.</p>
+          </div>
+          <p class="spec-note">
+            A drawer title is a stand-alone surface, so it keeps the full name
+            <b>&ldquo;Claude (API)&rdquo;</b> with the group mark — the short label
+            &ldquo;API&rdquo; only exists inside a group that already shows the vendor word.
+            The header subtitle carries the <b>payer only</b>. M-03 assigns <b>no key state</b>
+            to D1, so &ldquo;No key saved&rdquo; belongs to the designated body slots
+            (D2 status, D3 Credentials block), never to the header.
+          </p>
+        </div>
+
+        <div class="spec-block">
+          <p class="spec-title">Filter case — group filtered to one sub-card, header kept (D-06, R-06 AC5)</p>
+          <div id="filter-case"></div>
+          <p class="spec-note">
+            The group form and its header survive the filter, so typing never makes the grid jump
+            (spec §5.2). This specimen stays visible in every state; the
+            <b>&ldquo;Filtered to one sub-card&rdquo;</b> entry in the State switch applies the
+            same behaviour to the whole grid.
+          </p>
+        </div>
+
+        <div class="spec-block">
+          <p class="spec-title">Mark treatment — real mark vs. non-brand fallback (spec §4.1)</p>
+          <div class="mark-compare">
+            <figure><span class="mark" data-mark="moonshot"></span><figcaption>Moonshot (real, <i>filled</i>)</figcaption></figure>
+            <figure><span class="mark" data-mark="github-copilot"></span><figcaption>GitHub Copilot (real, <i>filled</i>)</figcaption></figure>
+            <figure><span class="mark" data-mark="openrouter"></span><figcaption>OpenRouter (real, <i>filled</i>)</figcaption></figure>
+            <figure><span class="mark" data-mark="Bot"></span><figcaption>lucide <code>Bot</code> fallback (<i>stroke</i>)</figcaption></figure>
+            <figure><span class="mark" data-mark="Server"></span><figcaption>lucide <code>Server</code> fallback (<i>stroke</i>)</figcaption></figure>
+          </div>
+          <p class="spec-note">
+            L-10: the fallback gets no tile, no dimming and no dashed frame. Outline versus solid
+            at the same 24 px in the same <code>currentColor</code> is the whole signal. All path
+            data is taken from the repository
+            (<code>provider-brand-art.vendored.ts</code>, <code>provider-mark.component.ts</code>);
+            nothing was downloaded.
+          </p>
+        </div>
+
+        <div class="spec-block">
+          <p class="spec-title">Accessible names — visible label vs. accessible name (spec §5.4)</p>
+          <table class="legend" id="legend-table"></table>
+          <p class="spec-note">
+            Every row below is also set as a real <code>aria-label</code> on the element in this
+            page. The visible label is &ldquo;API&rdquo;; the accessible name stays
+            &ldquo;Claude (API)&rdquo;. The group root carries
+            <code>role="group"</code> + <code>aria-labelledby</code> pointing at the header
+            <code>&lt;p id&gt;</code>, so its accessible name is exactly the vendor word (L-8).
+          </p>
+        </div>
+
+        <div class="spec-block">
+          <p class="spec-title">Lane-introduced constraints visible in this prototype</p>
+          <ul class="lanes">
+            <li><span class="tag">lane-proposed</span> <b>L-1</b> sub-cards are a recessed well (<code>inset</code> + faint border), not a second raised card.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-2</b> no indentation for sub-cards.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-3</b> no divider between sub-cards; 8 px gap only.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-4</b> the group header carries no chip, count or summary.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-5</b> fixed API-then-Subscription order inside a group.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-6</b> the sibling key hint keeps full connection names.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-7</b> the group card is non-interactive — no activator button, no tab stop.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-8</b> <code>role="group"</code> + <code>aria-labelledby</code>, not a list role.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-9</b> the header mark resolves from the subscription id (Claude uses <code>anthropic</code>).</li>
+            <li><span class="tag">lane-proposed</span> <b>L-10</b> fallback glyph gets no tile, dimming or dashed frame.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-11</b> the sign-in method leads the provenance line on a paired Subscription sub-card in every state.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-12</b> <code>ptah-provider-mark</code>, never <code>ptah-brand-mark</code>.</li>
+            <li><span class="tag">lane-proposed</span> <b>L-13</b> new <code>data-testid="provider-vendor-group"</code> on the group root; no existing selector moves.</li>
+          </ul>
+          <p class="spec-note">The full table, with strip cost, is in <code>design-spec.md › Lane-introduced constraints</code> and repeated in this folder's <code>README.md</code>.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<div id="taborder-layer" aria-hidden="true"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* =======================================================================
+     Mark artwork. `d` path data is copied verbatim from the repository:
+       libs/frontend/ui/src/lib/native/brand-mark/provider-brand-art.vendored.ts
+       libs/frontend/ui/src/lib/native/provider-mark/provider-mark.component.ts
+     Nothing was downloaded and no new art was authored.
+     ======================================================================= */
+  var FILL_ART = {
+    anthropic: {
+      evenodd: false,
+      d: 'M17.3 3.54h-3.67l6.7 16.92H24Zm-10.6 0L0 20.46h3.74l1.37-3.55h7l1.38 3.55h3.74l-6.7-16.92Zm-.38 10.22 2.3-5.94 2.29 5.94Z'
+    },
+    codex: {
+      evenodd: true,
+      d: 'M8.09.46a6 6 0 0 1 3.04-.42q2 .24 3.57 1.7a.1.1 0 0 0 .1.03 6 6 0 0 1 4.06.37l.07.03.15.07a6.1 6.1 0 0 1 3.34 5.33 6 6 0 0 1-.18 1.63.2.2 0 0 0 .04.15 6 6 0 0 1 1.58 2.9 6 6 0 0 1-1.19 5.13l-.18.22a6 6 0 0 1-2.93 1.85.2.2 0 0 0-.1.1A6.05 6.05 0 0 1 13.52 24a6 6 0 0 1-4.22-1.73.14.14 0 0 0-.14-.03c-.52.17-1.04.2-1.6.19a6 6 0 0 1-2.6-.63 6 6 0 0 1-2.15-1.78q-.31-.39-.55-.82a8 8 0 0 1-.5-1.28 6 6 0 0 1-.01-3.06v-.08l-.03-.06a6 6 0 0 1-1.38-2.2 5 5 0 0 1-.33-1.6A7 7 0 0 1 .2 8.79a6.3 6.3 0 0 1 3.38-3.93q.44-.18.86-.3a.1.1 0 0 0 .1-.09 6 6 0 0 1 1.1-2.15A6 6 0 0 1 8.09.46m-.8 7.85a.85.85 0 0 0-1.48.84l1.7 2.96-1.7 2.85a.85.85 0 0 0 1.47.87l1.94-3.28a.9.9 0 0 0 0-.85zm5.44 6.24a.85.85 0 0 0 0 1.7h4.85a.85.85 0 0 0 0-1.7z'
+    },
+    'antigravity-google': {
+      evenodd: true,
+      d: 'M21.75 22.6c1.34 1.01 3.35.34 1.5-1.5C17.74 15.74 18.9 1 12.05 1S6.34 15.74.82 21.1c-2.01 2 .16 2.51 1.5 1.5 5.2-3.51 4.86-9.7 9.72-9.7 4.85 0 4.52 6.19 9.71 9.7'
+    },
+    'github-copilot': {
+      evenodd: false,
+      d: 'M23.92 17c-.86 1.5-5.86 5.02-11.92 5.02S.94 18.49.08 17L0 16.74v-2.87l.05-.22c.38-.93 1.35-2.29 2.6-2.65.18-.43.42-1.06.65-1.52a10 10 0 0 1-.05-1.09c0-1.33.28-2.5 1.13-3.37q.6-.6 1.48-.95a9.5 9.5 0 0 1 6.12-2.09c2.73 0 4.76.96 6.16 2.1q.88.34 1.48.95c.85.86 1.13 2.03 1.13 3.36q0 .56-.05 1.09c.23.46.48 1.09.64 1.52 1.26.36 2.23 1.72 2.6 2.65l.06.22v2.87zm-11.75-6h-.34a4 4 0 0 1-.36.51c-.77.95-1.91 1.5-3.5 1.5-1.73 0-3-.36-3.79-1.26l-.08-.1-.1.1v6.58c1.44.78 4.51 2.18 8 2.18s6.57-1.4 8-2.18v-6.58l-.1-.1-.08.1c-.8.9-2.06 1.25-3.78 1.25-1.6 0-2.74-.54-3.51-1.49a4 4 0 0 1-.36-.5m2.33 3.25a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1 1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1m-5 0a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1 1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1m3.31-6.18c.14 1.06.4 1.91.88 2.5.44.54 1.14.93 2.35.93 1.57 0 2.29-.33 2.65-.75.39-.43.56-1.15.56-2.36 0-1.14-.24-1.84-.7-2.32-.48-.48-1.32-.86-2.83-1.02-1.49-.16-2.2.14-2.53.53q-.42.43-.44 1.58v.02q0 .4.06.89m-1.62 0q.06-.5.06-.9v-.01c0-.77-.17-1.27-.44-1.58-.34-.4-1.04-.7-2.53-.53-1.5.16-2.35.54-2.82 1.02s-.71 1.18-.71 2.32c0 1.21.18 1.93.56 2.36.36.42 1.08.76 2.66.76 1.2 0 1.9-.4 2.34-.94q.69-.9.88-2.5'
+    },
+    openrouter: {
+      evenodd: false,
+      d: 'M16.78 1.84v1.92l-1.14-.03q-.7 0-1.42.04C12.3 3.89 10.2 4.5 8.08 6 5.16 8.07 5.34 7.96 3.94 8.75c-.4.22-1.35.57-2.19.8-.84.22-1.75.33-1.75.33v4.22s.77.11 1.61.34c.84.22 1.79.57 2.18.8 1.41.8 1.23.68 4.14 2.75a12 12 0 0 0 6.15 2.23q1.31.07 2.56 0v1.93l7.22-4.17-7.22-4.17v2.17q-1.28.08-2.28.02a7 7 0 0 1-3.98-1.46 53 53 0 0 0-3.68-2.5 51 51 0 0 0 3.82-2.6A7 7 0 0 1 14.5 8q1-.06 2.28.02v2.17L24 6.01Z'
+    },
+    moonshot: {
+      evenodd: true,
+      d: 'm1.05 16.92 9.54 2.55a21 21 0 0 0 .06 2.03l5.96 1.6a12 12 0 0 1-5.59.86l-.18-.02h-.04l-.09-.01-.1-.01-.15-.02-.1-.01-.11-.02-.32-.05h-.05l-.07-.02-.1-.02-.08-.02-.1-.02-.07-.01-.1-.02-.09-.02-.1-.03-.06-.01-.09-.03-.09-.02-.1-.02-.08-.03-.1-.03-.07-.02-.08-.02-.1-.03-.1-.03-.06-.02-.08-.03-.09-.03-.06-.02-.05-.02-.06-.02-.1-.04-.06-.02-.08-.03-.09-.04-.09-.03-.08-.04-.1-.04-.05-.02-.07-.03-.04-.02-.06-.03-.1-.05-.06-.02-.1-.05-.06-.03-.08-.04-.09-.04-.1-.05-.04-.02-.1-.06-.06-.03-.06-.03-.05-.03-.1-.05-.05-.03-.05-.03-.07-.04-.09-.05-.09-.06-.05-.03-.08-.06-.07-.03-.07-.05-.07-.05-.06-.04-.05-.03-.05-.03-.04-.03-.04-.03-.06-.04-.07-.05-.07-.05-.08-.06-.05-.04-.08-.06-.07-.06-.09-.06-.04-.04-.07-.05-.07-.06-.1-.07-.04-.04-.04-.04-.05-.04-.04-.04-.06-.05-.07-.06-.07-.06-.06-.06-.07-.06-.05-.05-.1-.09-.09-.1-.03-.02-.04-.04-.07-.07-.05-.06-.05-.05-.17-.18-.08-.09-.06-.07-.07-.08-.04-.04-.05-.07-.06-.06-.05-.06-.03-.03-.04-.06-.07-.08-.04-.05-.05-.07-.02-.02a12 12 0 0 1-1.44-2.4m-1.02-5.8 11.36 3.04a21 21 0 0 0-.47 2.01l10.81 2.9a12 12 0 0 1-1.84 2L.66 15.92l-.02-.04-.03-.1-.05-.16-.01-.02-.2-.74-.04-.13-.02-.08-.02-.1-.02-.08-.01-.09-.02-.08-.02-.1-.07-.42-.02-.12v-.08l-.02-.1-.02-.17v-.04a12 12 0 0 1-.04-2.15m1.6-5.15 11.94 3.2q-.54.9-1 1.87l11.29 3.03q-.22 1.22-.67 2.36l-11.55-3.09L.12 10.26l.02-.1v-.05l.02-.07.01-.08.02-.1.09-.44.03-.13.02-.08.02-.1.07-.27.03-.1.02-.08.03-.1.03-.08.03-.1.02-.08.03-.1a12 12 0 0 1 1.01-2.23zm4.44-4.4L17.35 4.6a21 21 0 0 0-1.69 1.72l7.83 2.1q.4 1.28.51 2.66L2.1 5.2l.05-.06.03-.04.04-.06.04-.06.06-.08.05-.07.07-.09.05-.06.05-.07.06-.07.06-.08.05-.07.07-.07.05-.07.07-.08.05-.06.07-.08.06-.06.06-.07.06-.06.07-.08.06-.06.06-.07.17-.17.1-.1.06-.05.07-.07a12 12 0 0 1 2.28-1.68M12.02 0h.41l.08.01h.16l.09.01h.1l.15.02h.08l.05.01h.08l.08.02h.04l.1.01.06.01.1.01.09.01.04.01.06.01.2.03.08.01.06.02.14.02.1.02.1.02.05.01.08.02h.04l.06.02.04.01.07.02h.05l.07.02.1.03.1.03.12.03.11.03.05.02.07.02.08.02.07.02.05.02.05.01.08.03.1.03.1.04.05.02.06.02.1.03.1.04.12.05.1.04.05.02.06.02.04.02.06.03.04.01.06.03.1.05.1.04.08.04.08.03.06.03.09.05.09.04.1.06.05.02.05.03.05.02.06.04.04.02.05.03.1.05.1.06.08.05.06.03.05.03.1.06.09.06.1.06.03.02.07.05.08.05.04.03.06.04.06.04.03.02.16.11.08.06.07.05.05.05.09.06.08.06.04.03.05.05.09.06.07.07.09.07q1.07.9 1.9 2.03L7.23 1l.06-.02.07-.03.08-.04.09-.03q.15-.07.34-.13l.1-.04.09-.03.08-.03.1-.03.26-.09.1-.02.08-.03.1-.03.08-.02.1-.03.09-.02.09-.02.1-.02.09-.03.09-.02.1-.02.08-.02.1-.02.1-.01.1-.02.08-.02.1-.02h.1l.09-.02.1-.02.1-.01.08-.01.11-.01.09-.01.1-.01.29-.03h.1l.1-.01h.1l.1-.01h.29z'
+    }
+  };
+
+  /* lucide stroke fallbacks — provider-mark.component.ts:28-44 */
+  var STROKE_ART = {
+    Bot: [
+      'M12 8 L12 4 L8 4',
+      'M6 8 L18 8 A2 2 0 0 1 20 10 L20 18 A2 2 0 0 1 18 20 L6 20 A2 2 0 0 1 4 18 L4 10 A2 2 0 0 1 6 8 Z',
+      'M2 14 L4 14',
+      'M20 14 L22 14',
+      'M15 13 L15 15',
+      'M9 13 L9 15'
+    ],
+    Server: [
+      'M4 2 L20 2 A2 2 0 0 1 22 4 L22 8 A2 2 0 0 1 20 10 L4 10 A2 2 0 0 1 2 8 L2 4 A2 2 0 0 1 4 2 Z',
+      'M4 14 L20 14 A2 2 0 0 1 22 16 L22 20 A2 2 0 0 1 20 22 L4 22 A2 2 0 0 1 2 20 L2 16 A2 2 0 0 1 4 14 Z',
+      'M6 6 L6.01 6',
+      'M6 18 L6.01 18'
+    ],
+    Terminal: ['M4 17 L10 11 L4 5', 'M12 19 L20 19']
+  };
+
+  /* lucide AlertTriangle / Info, used for the warning icon and the hint icon */
+  var ALERT_TRIANGLE = [
+    'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z',
+    'M12 9 L12 13',
+    'M12 17 L12.01 17'
+  ];
+  var INFO_ICON = ['M12 22 A10 10 0 1 0 12 2 a10 10 0 0 0 0 20 Z', 'M12 16 L12 12', 'M12 8 L12.01 8'];
+
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function fillSvg(key) {
+    var a = FILL_ART[key];
+    if (!a) return '';
+    return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + a.d + '"' +
+      (a.evenodd ? ' fill-rule="evenodd"' : '') + '/></svg>';
+  }
+  function strokeSvg(paths, cls) {
+    return '<svg class="' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      paths.map(function (d) { return '<path d="' + d + '"/>'; }).join('') + '</svg>';
+  }
+  function markHtml(key) {
+    if (FILL_ART[key]) return fillSvg(key);
+    if (STROKE_ART[key]) return strokeSvg(STROKE_ART[key]);
+    return '';
+  }
+
+  /* =======================================================================
+     Sample data — INVENTED. No real key, token or credential store is read.
+     ======================================================================= */
+  /* `session` models the repair route independently of the label (G-02, D-20):
+     'provider' = a provider-session connection Ptah cannot sign into, so its
+     repair is "Check again"; 'credential' = a sign-in Ptah can start, so its
+     repair is "Sign in". A static prototype cannot establish the runtime
+     gating that picks the branch — it can only show both branches.
+     Group order is the baseline pair order: Claude, Antigravity, Codex
+     (A-05, screens/cards-inventory-before.json). */
+  var GROUPS = [
+    {
+      vendor: 'Claude', id: 'claude', mark: 'anthropic',
+      cards: [
+        {
+          kind: 'api', label: 'API', full: 'Claude (API)', def: 'm03',
+          billing: 'Pay-as-you-go', keyMask: 'Key ••••1234', usedBy: 0
+        },
+        {
+          kind: 'sub', label: 'Subscription', full: 'Claude (subscription)', def: 'm13',
+          session: 'credential', signIn: 'CLI sign-in', plan: 'Claude CLI',
+          lastConnected: 'Last connected 2 days ago',
+          usedBy: 3,
+          usedFor: ['Main agent', 'Memory curator', 'Enhancement'],
+          usedForLong: ['Main agent', 'Memory curator', 'Enhancement',
+            'Title generator', 'Commit message writer', 'Decision matrix evaluator'],
+          connectedBadge: '3 connected',
+          blocked: 'Main agent · Needs attention'
+        }
+      ]
+    },
+    {
+      vendor: 'Antigravity', id: 'antigravity', mark: 'antigravity-google',
+      cards: [
+        {
+          kind: 'api', label: 'API', full: 'Antigravity (API)', def: 'm03',
+          billing: 'Pay-as-you-go', keyMask: 'Key ••••4420', usedBy: 0,
+          keyName: 'Antigravity (API) key'
+        },
+        {
+          kind: 'sub', label: 'Subscription', full: 'Antigravity (subscription)', def: 'm01',
+          session: 'provider',
+          notChecked: true, signIn: 'CLI sign-in', plan: 'Antigravity CLI', usedBy: 0,
+          /* No Codex-home precondition for antigravity-cli (G-19). */
+          hint: { link: 'Open Antigravity (API)', aria: 'Open Antigravity (API) connection' }
+        }
+      ]
+    },
+    {
+      vendor: 'Codex', id: 'codex', mark: 'codex',
+      cards: [
+        {
+          kind: 'api', label: 'API', full: 'Codex (API)', def: 'm03',
+          billing: 'Pay-as-you-go', keyMask: 'Key ••••7788', usedBy: 0,
+          keyName: 'Codex (API) key'
+        },
+        {
+          kind: 'sub', label: 'Subscription', full: 'Codex (subscription)', def: 'm12',
+          session: 'credential', signIn: 'ChatGPT sign-in',
+          lastConnected: 'Last connected 4 hours ago',
+          usedBy: 1, usedFor: ['Main agent'],
+          /* G-19's extra precondition for `openai-codex` only. */
+          codexHome: { account: 'chatgpt', installed: true, busy: false },
+          hint: { link: 'Open Codex (API)', aria: 'Open Codex (API) connection' }
+        }
+      ]
+    }
+  ];
+
+  var SINGLES = [
+    {
+      kind: 'sub', mark: 'github-copilot', full: 'GitHub Copilot', badge: 'CLI',
+      session: 'provider', signIn: 'CLI sign-in',
+      custom: { status: 'Not installed', dot: 'idle', spine: 'none', action: 'Check again', head: [] },
+      usedBy: 0
+    },
+    {
+      kind: 'sub', mark: 'moonshot', full: 'Kimi Code', badge: 'CLI',
+      session: 'provider', signIn: 'CLI sign-in',
+      custom: { status: 'Connected', dot: 'done', spine: 'none', action: null, head: [] },
+      usedBy: 0
+    },
+    {
+      kind: 'sub', mark: 'Bot', fallback: true, full: 'Synthetic Lane', badge: 'CLI',
+      session: 'provider', signIn: 'CLI sign-in',
+      custom: { status: 'Not checked', dot: 'idle', spine: 'none', action: 'Check again', head: [] },
+      usedBy: 0
+    },
+    {
+      kind: 'api', mark: 'openrouter', full: 'OpenRouter', badge: 'API key',
+      billing: 'Pay-as-you-go', keyMask: 'Key ••••9012',
+      custom: { status: 'Needs key', dot: 'need', spine: 'warning', action: 'Add key', head: ['Pay-as-you-go'] },
+      usedBy: 0
+    },
+    {
+      /* M-02 specimen: a local-server single. No vendored art for this id, so a
+         non-brand lucide fallback is used, never a borrowed logo (§8.2). */
+      kind: 'api', mark: 'Server', fallback: true, full: 'Ollama', badge: 'Local',
+      localServer: true, optionalKeySaved: true,
+      custom: { status: 'Connected', dot: 'done', spine: 'none', action: null, head: ['Local server'] },
+      usedBy: 0
+    }
+  ];
+
+  /* =======================================================================
+     State switch — spec §5.1 matrix M-01…M-13, plus loading / filtered /
+     focus-visible.
+     ======================================================================= */
+  var STATES = [
+    { id: 'default', label: 'Default fixture (as today)', note: 'Each sub-card keeps its own state, matching the current default fixture in screens/cards-inventory-before.json.' },
+    { id: 'm01', label: 'M-01 Resolved / connected', applies: 'both', note: 'M-01 applies to every sub-card. Status "Connected" / "Not checked", neutral — no spine, no action.' },
+    { id: 'm02', label: 'M-02 Optional key, local server', applies: 'local', note: 'M-02 applies only to a local-server connection (the "Ollama" single at the end of the grid). The card face shows "Local server" as its provenance and NO optional-key text: D1 — the drawer subtitle "Local server · Optional key saved on this machine" — is the one statement of the saved optional key. Every other card keeps its own state.' },
+    { id: 'm03', label: 'M-03 Needs key', applies: 'api', note: 'M-03 applies to API sub-cards; Subscription sub-cards fall back to M-01. Provenance carries NO key-state text — "No key saved" is not restated (T1/E-5).' },
+    { id: 'm04', label: 'M-04 Key unreadable', applies: 'api', note: 'M-04: warning icon instead of a dot, status "Could not read the saved key.", action is Retry — never "Add key" (matrix rule 6).' },
+    { id: 'm05', label: 'M-05 Key status unavailable', applies: 'api', note: 'M-05: status "Check unavailable", provenance "Key status unavailable", action Retry.' },
+    { id: 'm06', label: 'M-06 Credential rejected (error)', applies: 'api', note: 'M-06 is the error tone: error spine, --state-ink-err dot, action "Replace key". The status text itself stays base-content (N-08).' },
+    { id: 'm07', label: 'M-07 Not available on this host', applies: 'both', note: 'M-07 hides every KEY fact and "Used by", and offers no action — but it is not a method blackout. On a paired "Subscription" sub-card the sign-in method stays alone on the provenance line (R-14 AC6, L-11, A-17): the matrix says "no key-state text", and the method is not a key state. Note that the Claude and Codex fixtures carry a last-connected time; even then the method leads and is never displaced.' },
+    { id: 'm08', label: 'M-08 Checking…', applies: 'both', note: 'M-08: pulsing --state-ink-run dot, provenance stays on the underlying key state, no action.' },
+    { id: 'm09', label: 'M-09 Key not active (Codex)', applies: 'api', note: 'M-09: status "Key not active", provenance is the masked key, action "Activate key".' },
+    { id: 'm10', label: 'M-10 Key active, not saved in Ptah', applies: 'api', note: 'M-10: provenance is the payer only, action "Save key".' },
+    { id: 'm11', label: 'M-11 Using active account', applies: 'api', note: 'M-11: neutral, done dot, no action; provenance is the payer only.' },
+    { id: 'm12', label: 'M-12 Subscription, signed in', applies: 'sub', note: 'M-12 applies to Subscription sub-cards; API sub-cards fall back to M-01. The sign-in method leads the provenance line (L-11).' },
+    { id: 'm12t', label: 'M-12 signed in, with a last-connected time', applies: 'sub', note: 'The R-14 AC6 ordering test: when the provenance also carries a time, the sign-in method still LEADS the line — "ChatGPT sign-in · Last connected 4 hours ago · Used by 1 · Used for: …". A timestamp never displaces the method.' },
+    { id: 'm13', label: 'M-13 Sign-in required / checked on open — both repair branches', applies: 'sub', note: 'M-13 has two branches, chosen by the session type and not by the label (G-02, D-20). A credential sign-in Ptah can start (Claude CLI, Codex) shows "Sign-in required" + "Sign in". A provider session Ptah cannot sign into (Antigravity, GitHub Copilot, Kimi Code) shows "Sign-in checked on open" + "Check again". A static prototype cannot establish the runtime gating that picks the branch; it shows both.' },
+    { id: 'hint', label: 'Sibling key hint — one eligible case (K-31, G-19)', note: 'Both API siblings now hold a saved, readable key. Codex passes every G-19 precondition, so it shows the complete hint — the saved-key sentence, the method and the full target name. Antigravity still fails one precondition (no consumer outside a system CLI lane), so it shows no hint at all. The legend below the grid lists the failing precondition for every hint that is withheld.' },
+    { id: 'hint-home', label: 'Sibling key hint — Codex home busy (G-19)', note: 'Same keys and consumers as the eligible case, but the Codex home is busy, so the hint is withheld on Codex alone. `antigravity-cli` has no home precondition, which is why only one of the two reacts.' },
+    { id: 'active-codex', label: 'Active connection in Codex — group order (A-05)', note: 'The group holding the active connection leads the grid; inside every group the order is still API, then Subscription (Q-06). Q-06 changes the order WITHIN a group only — it never reorders the groups.' },
+    { id: 'narrow400', label: '400 px onboarding floor + long "Used for:" list (N-06)', note: 'Sets the shell to 400 px, draws the onboarding step header and footer, and swaps a six-name "Used for:" list into the Claude Subscription sub-card. The provenance line clamps to two lines; the full string stays in the title attribute. Measure the grid and sub-card widths with the browser, not by eye.' },
+    { id: 'loading', label: 'Page loading (A-35)', note: 'No group chrome is drawn before data: the existing skeleton only.' },
+    { id: 'filtered', label: 'Filtered to one sub-card (D-06)', note: 'Filter "api": every group keeps its header and shows one sub-card. The group form never disappears while the user types.' },
+    { id: 'focus', label: 'focus-visible ring (§5.5)', note: 'A 2 px outline-base-content ring is forced on the Claude (API) sub-card trigger, drawn inside the well with -2 px offset so it never clips against the group border.' }
+  ];
+
+  /* The useful CONSEQUENCE only. The connection name is already the prefix of
+     the accessible name and the status is already its second clause, so neither
+     is repeated here (F-04 pattern:
+     "Claude (API): Needs key. Cannot run without one. Open connection details."). */
+  var STATE_COPY = {
+    m02: 'Runs on a local server, so no key is needed.',
+    m03: 'Cannot run without one.',
+    m04: 'Cannot run until the saved key is read.',
+    m05: 'The saved key could not be checked.',
+    m06: 'The provider refused the saved credential.',
+    m07: 'Not usable from this machine.',
+    m08: 'Checking the saved credential now.',
+    m09: 'The saved key is not active for this account.',
+    m10: 'The key is active in your home directory but is not saved in Ptah.',
+    m11: 'Runs on the API account already active in Codex.',
+    m13: 'Cannot run until you sign in.'
+  };
+  /* The provider-session branch of M-13 has its own consequence (G-02). */
+  var PROVIDER_SESSION_COPY = 'Ptah checks this sign-in when the session opens.';
+
+  var ACTION_ARIA = {
+    'Add key': function (n) { return 'Add key for ' + n; },
+    'Retry': function (n) { return 'Retry reading the saved key for ' + n; },
+    'Replace key': function (n) { return 'Replace key for ' + n; },
+    'Activate key': function (n) { return 'Activate key for ' + n; },
+    'Save key': function (n) { return 'Save key for ' + n; },
+    'Sign in': function (n) { return 'Sign in to ' + n; },
+    'Check again': function (n) { return 'Check again for ' + n; }
+  };
+
+  function stateById(id) {
+    for (var i = 0; i < STATES.length; i++) if (STATES[i].id === id) return STATES[i];
+    return STATES[0];
+  }
+
+  /** Which matrix row actually renders on this card for the chosen switch value. */
+  function resolveMatrix(card, sid) {
+    if (sid === 'hint' || sid === 'hint-home') {
+      /* Give both API siblings a saved, readable key so the G-19 gate can be
+         exercised; the Subscription sub-cards keep their own default state. */
+      if (card.kind === 'api' && !card.custom) return 'm01';
+      return card.custom ? 'custom' : card.def;
+    }
+    var st = stateById(sid);
+    if (!st.applies) return card.custom ? 'custom' : card.def;
+    if (st.applies === 'local') {
+      return card.localServer ? 'm02' : (card.custom ? 'custom' : card.def);
+    }
+    if (st.applies === 'both') return sid;
+    if (st.applies === 'api') return card.kind === 'api' ? sid : 'm01';
+    return card.kind === 'sub' ? sid : 'm01';
+  }
+
+  /** The sign-in method, suppressed when it only repeats the modality badge.
+      "CLI sign-in" beside a "CLI" badge adds nothing (AC5), so a single card
+      that already carries the badge drops the identical fallback; a paired
+      Subscription sub-card has no badge, so the method always shows there. */
+  function methodText(card) {
+    if (!card.signIn) return '';
+    if (card.badge && card.signIn.indexOf(card.badge + ' ') === 0) return '';
+    return card.signIn;
+  }
+
+  /** The blocked main route owns the status label on its own line (S-19). */
+  function isBlocked(card, f) {
+    return !!(card.blocked && f.spine !== 'none');
+  }
+
+  /* A sibling API key counts as "saved and readable" in these rows. M-03 has no
+     key, M-04 cannot read it, M-05 cannot check it, M-07 cannot reach the host,
+     M-10 and M-11 have no key saved in Ptah. */
+  var KEY_SAVED_READABLE = ['m01', 'm06', 'm08', 'm09', 'custom'];
+
+  /** G-19, evaluated. Returns the preconditions that FAIL; empty = show it. */
+  function hintBlockers(card, group, sid) {
+    if (!card.hint) return null;
+    var api = null;
+    (group ? group.cards : []).forEach(function (c) { if (c.kind === 'api') api = c; });
+    if (!api) return ['no sibling API connection exists'];
+    var out = [];
+    var am = resolveMatrix(api, sid);
+    if (KEY_SAVED_READABLE.indexOf(am) < 0) {
+      out.push('the sibling key is not saved and readable (' + api.full + ' is in ' +
+        am.toUpperCase() + ')');
+    }
+    if (!(card.usedBy > 0)) {
+      out.push('no consumer outside a system CLI lane uses ' + card.full +
+        ' (Used by ' + (card.usedBy || 0) + ')');
+    }
+    var home = card.codexHome;
+    if (home) {
+      var busy = home.busy || sid === 'hint-home';
+      if (home.account !== 'chatgpt' || !home.installed || busy) {
+        out.push('the Codex home is not a chatgpt account, installed and idle' +
+          (busy ? ' (busy)' : ''));
+      }
+    }
+    return out;
+  }
+
+  /** K-31's sentence: the saved key, then the method, then the full target. */
+  function hintText(card, group) {
+    var api = null;
+    (group ? group.cards : []).forEach(function (c) { if (c.kind === 'api') api = c; });
+    var keyName = (api && api.keyName) || 'key';
+    return 'A ' + keyName + ' is saved. ' + card.full + ' still uses your ' +
+      (card.signIn || 'sign-in') + '.';
+  }
+
+  /** The §5.1 row, rendered. */
+  function face(card, m) {
+    var meth = methodText(card);
+    if (m === 'custom') {
+      var head = card.custom.head.slice();
+      if (meth) head.unshift(meth);
+      return {
+        status: card.custom.status, dot: card.custom.dot, spine: card.custom.spine,
+        action: card.custom.action, head: head
+      };
+    }
+    var api = card.kind === 'api';
+    switch (m) {
+      case 'm01':
+        return api
+          ? { status: card.notChecked ? 'Not checked' : 'Connected', dot: card.notChecked ? 'idle' : 'done', spine: 'none', action: null, head: [card.keyMask, card.billing] }
+          : { status: card.notChecked ? 'Not checked' : 'Connected', dot: card.notChecked ? 'idle' : 'done', spine: 'none', action: null, head: [meth, card.plan] };
+      case 'm02': return { status: 'Connected', dot: 'done', spine: 'none', action: null, head: ['Local server'] };
+      case 'm03': return { status: 'Needs key', dot: 'need', spine: 'warning', action: 'Add key', head: api ? [card.billing] : [meth] };
+      case 'm04': return { status: 'Could not read the saved key.', dot: 'warnicon', spine: 'warning', action: 'Retry', head: api ? [card.billing] : [meth] };
+      case 'm05': return { status: 'Check unavailable', dot: 'need', spine: 'warning', action: 'Retry', head: api ? ['Key status unavailable'] : [meth, 'Key status unavailable'] };
+      case 'm06': return { status: 'Credential rejected', dot: 'err', spine: 'error', action: 'Replace key', head: api ? [card.keyMask] : [meth] };
+      /* M-07 hides every key fact and "Used by" — it does NOT hide the sign-in
+         method. R-14 AC6 keeps the method identifiable in EVERY state, and the
+         matrix suppresses "key-state text", which a method is not. */
+      case 'm07': return { status: 'Not available on this host', dot: 'idle', spine: 'none', action: null, head: api ? [] : [meth], hideUsage: true };
+      case 'm08': return { status: 'Checking…', dot: 'run', spine: 'none', action: null, head: api ? [card.keyMask, card.billing] : [meth, card.plan] };
+      case 'm09': return { status: 'Key not active', dot: 'need', spine: 'warning', action: 'Activate key', head: api ? [card.keyMask] : [meth] };
+      case 'm10': return { status: 'Key active, not saved in Ptah', dot: 'need', spine: 'warning', action: 'Save key', head: api ? [card.billing] : [meth] };
+      case 'm11': return { status: 'Using active account', dot: 'done', spine: 'none', action: null, head: api ? [card.billing] : [meth] };
+      case 'm12': return { status: card.notChecked ? 'Not checked' : 'Connected', dot: card.notChecked ? 'idle' : 'done', spine: 'none', action: card.notChecked ? 'Check again' : null, head: [meth, card.plan] };
+      /* The M-12 ordering proof: the method still leads a timestamped line. */
+      case 'm12t': return { status: 'Connected', dot: 'done', spine: 'none', action: null, head: [meth, card.lastConnected, card.plan] };
+      /* M-13's two branches, chosen by the SESSION TYPE, not by the label
+         (G-02, D-20). A provider session cannot be signed into from Ptah. */
+      case 'm13':
+        return card.session === 'provider'
+          ? { status: 'Sign-in checked on open', dot: 'need', spine: 'warning', action: 'Check again', head: [meth] }
+          : { status: 'Sign-in required', dot: 'need', spine: 'warning', action: 'Sign in', head: [meth] };
+      default: return { status: 'Not checked', dot: 'idle', spine: 'none', action: null, head: [] };
+    }
+  }
+
+  function provenance(card, f, opts) {
+    var parts = (f.head || []).filter(Boolean);
+    if (!f.hideUsage) {
+      var names = (opts && opts.longUsage && card.usedForLong) ? card.usedForLong : card.usedFor;
+      parts.push('Used by ' + (names ? names.length : (card.usedBy || 0)));
+      if (names && names.length) parts.push('Used for: ' + names.join(', '));
+    }
+    return parts.join(' · ');
+  }
+
+  function triggerAria(card, f, m) {
+    /* M-04's status already ends in a period; strip it so the name never gets
+       "key..". */
+    var status = String(f.status).replace(/[.\s]+$/, '');
+    var copy = STATE_COPY[m] || '';
+    if (m === 'm13' && card.session === 'provider') copy = PROVIDER_SESSION_COPY;
+    var parts = [card.full + ': ' + status + '.'];
+    if (copy) parts.push(copy);
+    /* F-04: the blocked main route is announced ONCE, here, because the visible
+       label belongs to the S-19 line. */
+    if (isBlocked(card, f)) parts.push('Main agent needs attention.');
+    parts.push('Open connection details.');
+    return parts.join(' ');
+  }
+  function actionAria(card, action) {
+    var fn = ACTION_ARIA[action];
+    return fn ? fn(card.full) : action + ' for ' + card.full;
+  }
+
+  function dotHtml(kind) {
+    if (kind === 'warnicon') return strokeSvg(ALERT_TRIANGLE, 'warn-icon');
+    return '<span class="dot" data-dot="' + kind + '"></span>';
+  }
+
+  /* --- renderers --------------------------------------------------------- */
+
+  function subCardHtml(card, sid, opts) {
+    opts = opts || {};
+    var m = resolveMatrix(card, sid);
+    var f = face(card, m);
+    var prov = provenance(card, f, opts);
+    var forceFocus = (sid === 'focus' && card.full === 'Claude (API)');
+    var blocked = isBlocked(card, f);
+
+    /* S-19 owns the status label when a blocked main route is shown, so the
+       cluster does not render it a second time (R-14 AC7). The warning icon
+       moves to that line, exactly as the pre-redesign card does. */
+    var cluster = blocked ? '' :
+      '<span class="status-wrap">' + dotHtml(f.dot) +
+      '<span class="status">' + esc(f.status) + '</span></span>';
+    if (f.action) {
+      cluster += '<button type="button" class="inline-action" data-tabstop="' +
+        (opts.skipTab ? 'skip' : 'y') + '" aria-label="' + esc(actionAria(card, f.action)) + '">' +
+        esc(f.action) + '</button>';
+    }
+    if (card.connectedBadge) cluster += '<span class="badge">' + esc(card.connectedBadge) + '</span>';
+    if (card.badge) cluster += '<span class="badge">' + esc(card.badge) + '</span>';
+
+    var extras = '';
+    if (blocked) {
+      extras += '<div class="extra blocked-line">' + strokeSvg(ALERT_TRIANGLE, 'warn-icon') +
+        '<span>' + esc(card.blocked) + ' · ' + esc(f.status) + '</span></div>';
+    }
+    /* G-19: the hint renders only when every precondition holds. */
+    var blockers = hintBlockers(card, opts.group, sid);
+    if (card.hint && blockers && blockers.length === 0) {
+      extras += '<div class="extra hint-line">' + strokeSvg(INFO_ICON, 'info-icon') +
+        '<span>' + esc(hintText(card, opts.group)) + '</span>' +
+        '<button type="button" class="hint-link" data-tabstop="' + (opts.skipTab ? 'skip' : 'y') +
+        '" aria-label="' + esc(card.hint.aria) + '">' + esc(card.hint.link) + '</button></div>';
+    }
+
+    var markCell = card.mark
+      ? '<span class="mark mark-cell" aria-hidden="true">' + markHtml(card.mark) + '</span>'
+      : '';
+
+    return '' +
+      '<div class="' + (opts.single ? 'single-card' : 'subcard') + '" data-connection-id="' +
+        esc(card.full.toLowerCase().replace(/[^a-z]+/g, '-')) + '">' +
+        '<div class="well" data-testid="provider-connection-card" data-state="' + esc(m) + '"' +
+          (f.spine !== 'none' ? ' data-spine="' + f.spine + '"' : '') + '>' +
+          (f.spine !== 'none' ? '<span class="spine" aria-hidden="true"></span>' : '') +
+          '<button type="button" class="trigger' + (forceFocus ? ' force-focus' : '') +
+            '" data-testid="provider-card-details-trigger" data-tabstop="' +
+            (opts.skipTab ? 'skip' : 'y') + '" aria-label="' + esc(triggerAria(card, f, m)) + '"></button>' +
+          '<div class="face">' +
+            markCell +
+            '<div class="label">' + esc(card.label || card.full) + '</div>' +
+            '<div class="prov" title="' + esc(prov) + '">' + esc(prov) + '</div>' +
+            '<div class="cluster">' + cluster + '</div>' +
+            extras +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function groupHtml(group, sid, opts) {
+    opts = opts || {};
+    /* The sibling gate needs the whole group, filtered or not: a hidden sibling
+       still holds the key that G-19 asks about. */
+    opts = Object.assign({}, opts, { group: group });
+    var cards = group.cards;
+    if (opts.onlyKind) {
+      cards = cards.filter(function (c) { return c.kind === opts.onlyKind; });
+    }
+    var hid = 'provider-group-' + group.id + '-name' + (opts.idSuffix || '');
+    return '' +
+      '<div class="group-card" role="group" aria-labelledby="' + hid +
+        '" data-testid="provider-vendor-group">' +
+        '<div class="group-header" data-notabstop="y">' +
+          '<span class="mark" aria-hidden="true">' + markHtml(group.mark) + '</span>' +
+          '<p id="' + hid + '">' + esc(group.vendor) + '</p>' +
+        '</div>' +
+        cards.map(function (c) { return subCardHtml(c, sid, opts); }).join('') +
+      '</div>';
+  }
+
+  function skeletonHtml() {
+    var one = '<div class="skeleton"><div class="sk-bar" style="width:38%"></div>' +
+      '<div class="sk-bar" style="width:62%"></div></div>';
+    return one + one + one + one;
+  }
+
+  function render() {
+    var sid = document.documentElement.getAttribute('data-state');
+    var st = stateById(sid);
+    document.getElementById('state-note').textContent = st.note || '';
+    document.getElementById('filter-input').value = (sid === 'filtered') ? 'api' : '';
+    document.getElementById('pill-configured').textContent =
+      (sid === 'filtered') ? '4 matching' : '4 configured';
+
+    /* The 400 px case sets its own width so it is reproducible from the switch
+       alone. */
+    if (sid === 'narrow400') { root.setAttribute('data-width', '400'); setPressed('[data-width-btn]', 'data-width-btn', '400'); }
+
+    var grid = document.getElementById('grid');
+    if (sid === 'loading') {
+      grid.innerHTML = skeletonHtml();
+    } else {
+      var opts = (sid === 'filtered') ? { onlyKind: 'api' } : {};
+      if (sid === 'narrow400') opts = { longUsage: true };
+      /* A-05: group order is the baseline pair order, and the group holding the
+         active connection leads. Q-06 reorders only WITHIN a group. */
+      var groups = GROUPS;
+      if (sid === 'active-codex') groups = [GROUPS[2], GROUPS[0], GROUPS[1]];
+      var html = groups.map(function (g) { return groupHtml(g, sid, opts); }).join('');
+      var singles = SINGLES;
+      if (sid === 'filtered') {
+        singles = SINGLES.filter(function (c) { return c.kind === 'api'; });
+      }
+      html += singles.map(function (c) {
+        return subCardHtml(c, sid, Object.assign({ single: true }, opts));
+      }).join('');
+      grid.innerHTML = html;
+    }
+
+    /* The always-on D-06 specimen: Claude, header kept, one sub-card. */
+    document.getElementById('filter-case').innerHTML =
+      groupHtml(GROUPS[0], sid === 'loading' ? 'default' : sid,
+        { onlyKind: 'sub', skipTab: true, idSuffix: '-specimen' });
+
+    renderLegend(sid);
+    if (document.documentElement.getAttribute('data-taborder') === 'on') drawTabOrder();
+  }
+
+  function renderLegend(sid) {
+    var rows = [
+      '<tr><th>Element</th><th>Visible label</th><th>Accessible name (<code>aria-label</code>)</th></tr>'
+    ];
+    GROUPS.forEach(function (g) {
+      rows.push('<tr><td>Group root</td><td>' + esc(g.vendor) +
+        '</td><td><code>role="group"</code> named by the header &rarr; <code>' + esc(g.vendor) + '</code></td></tr>');
+      g.cards.forEach(function (c) {
+        var m = resolveMatrix(c, sid === 'loading' ? 'default' : sid);
+        var f = face(c, m);
+        rows.push('<tr><td>Sub-card trigger</td><td>' + esc(c.label) +
+          '</td><td><code>' + esc(triggerAria(c, f, m)) + '</code></td></tr>');
+        if (f.action) {
+          rows.push('<tr><td>Inline action</td><td>' + esc(f.action) +
+            '</td><td><code>' + esc(actionAria(c, f.action)) + '</code></td></tr>');
+        }
+        if (c.hint) {
+          var bl = hintBlockers(c, g, sid === 'loading' ? 'default' : sid) || [];
+          if (bl.length === 0) {
+            rows.push('<tr><td>Sibling key hint link</td><td>' + esc(c.hint.link) +
+              '</td><td><code>' + esc(c.hint.aria) + '</code></td></tr>');
+          } else {
+            rows.push('<tr><td>Sibling key hint</td><td><i>withheld &mdash; no line, no tab stop</i></td>' +
+              '<td>G-19 fails: ' + esc(bl.join('; ')) + '</td></tr>');
+          }
+        }
+      });
+    });
+    SINGLES.forEach(function (c) {
+      var m = resolveMatrix(c, sid === 'loading' ? 'default' : sid);
+      var f = face(c, m);
+      rows.push('<tr><td>Single card trigger</td><td>' + esc(c.full) +
+        '</td><td><code>' + esc(triggerAria(c, f, m)) + '</code></td></tr>');
+    });
+    document.getElementById('legend-table').innerHTML = rows.join('');
+  }
+
+  /* --- tab-order overlay -------------------------------------------------- */
+  function drawTabOrder() {
+    var layer = document.getElementById('taborder-layer');
+    layer.innerHTML = '';
+    var n = 0;
+    var nodes = document.querySelectorAll('#stage [data-tabstop="y"], #stage [data-notabstop="y"]');
+    Array.prototype.forEach.call(nodes, function (el) {
+      var r = el.getBoundingClientRect();
+      if (!r.width && !r.height) return;
+      var badge = document.createElement('span');
+      if (el.hasAttribute('data-notabstop')) {
+        badge.className = 'tabnum is-none';
+        badge.textContent = 'no tab stop';
+      } else {
+        n += 1;
+        badge.className = 'tabnum';
+        badge.textContent = String(n);
+      }
+      badge.style.left = (r.left + window.scrollX - 6) + 'px';
+      badge.style.top = (r.top + window.scrollY - 8) + 'px';
+      layer.appendChild(badge);
+    });
+  }
+  function clearTabOrder() { document.getElementById('taborder-layer').innerHTML = ''; }
+
+  /* --- controls ----------------------------------------------------------- */
+  var root = document.documentElement;
+
+  function setPressed(sel, attr, value) {
+    Array.prototype.forEach.call(document.querySelectorAll(sel), function (b) {
+      b.setAttribute('aria-pressed', b.getAttribute(attr) === value ? 'true' : 'false');
+    });
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-theme-btn]'), function (b) {
+    b.addEventListener('click', function () {
+      root.setAttribute('data-theme-mode', b.getAttribute('data-theme-btn'));
+      setPressed('[data-theme-btn]', 'data-theme-btn', b.getAttribute('data-theme-btn'));
+      if (root.getAttribute('data-taborder') === 'on') drawTabOrder();
+    });
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll('[data-width-btn]'), function (b) {
+    b.addEventListener('click', function () {
+      root.setAttribute('data-width', b.getAttribute('data-width-btn'));
+      setPressed('[data-width-btn]', 'data-width-btn', b.getAttribute('data-width-btn'));
+      if (root.getAttribute('data-taborder') === 'on') drawTabOrder();
+    });
+  });
+
+  var sel = document.getElementById('state-select');
+  sel.innerHTML = STATES.map(function (s) {
+    return '<option value="' + s.id + '">' + esc(s.label) + '</option>';
+  }).join('');
+  sel.addEventListener('change', function () {
+    root.setAttribute('data-state', sel.value);
+    render();
+  });
+
+  var tb = document.getElementById('taborder-btn');
+  tb.addEventListener('click', function () {
+    var on = root.getAttribute('data-taborder') === 'on';
+    root.setAttribute('data-taborder', on ? 'off' : 'on');
+    tb.setAttribute('aria-pressed', on ? 'false' : 'true');
+    if (on) clearTabOrder(); else drawTabOrder();
+  });
+
+  window.addEventListener('resize', function () {
+    if (root.getAttribute('data-taborder') === 'on') drawTabOrder();
+  });
+
+  /* Expose the controls so a screenshot run can drive them deterministically. */
+  window.__proto = {
+    setTheme: function (t) { root.setAttribute('data-theme-mode', t); setPressed('[data-theme-btn]', 'data-theme-btn', t); },
+    setWidth: function (w) { root.setAttribute('data-width', String(w)); setPressed('[data-width-btn]', 'data-width-btn', String(w)); },
+    setState: function (s) { root.setAttribute('data-state', s); sel.value = s; render(); },
+    setTabOrder: function (on) {
+      root.setAttribute('data-taborder', on ? 'on' : 'off');
+      tb.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (on) drawTabOrder(); else clearTabOrder();
+    }
+  };
+
+  /* Fill the static specimen marks declared with data-mark="…". */
+  Array.prototype.forEach.call(document.querySelectorAll('[data-mark]'), function (el) {
+    el.innerHTML = markHtml(el.getAttribute('data-mark'));
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

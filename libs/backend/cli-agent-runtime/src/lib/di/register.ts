@@ -14,6 +14,7 @@ import {
   type McpServerBackoffService,
   type PluginLoaderService,
   type SessionToolDispositionRegistry,
+  type UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
   PLATFORM_TOKENS,
@@ -42,6 +43,11 @@ import {
 import { LaneInstructionFileStore } from '../cli-agents/lane-instruction-file-store';
 import { AgentSpawnEnvironment } from '../cli-agents/agent-spawn-environment.service';
 import { AgentOutputBuffer } from '../cli-agents/agent-output-buffer.service';
+import {
+  DEFAULT_SESSION_CHILD_BASH_ALLOWLIST,
+  SESSION_CHILD_PERMISSION_DENY_WINDOW_MS,
+  readSessionChildSettings,
+} from '../session-children/session-child-settings';
 import { LaneCompletionNotifier } from '../cli-agents/lane-completion-notifier.service';
 import {
   EXTERNAL_OUTBOX_OPTIONS,
@@ -211,6 +217,21 @@ export function registerCliAgentRuntimeServices(
             CLI_AGENT_RUNTIME_TOKENS.SDK_PTAH_CLI_SPAWN_OPTIONS,
           ),
           runner: c.resolve(ClaudeSdkLaneRunner),
+          unattended: c.isRegistered(SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY, true)
+            ? () => {
+                const settings = c.isRegistered(PLATFORM_TOKENS.WORKSPACE_PROVIDER, true)
+                  ? readSessionChildSettings(c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER))
+                  : undefined;
+                return {
+                  registry: c.resolve<UnattendedSessionPolicyRegistry>(
+                    SDK_TOKENS.SDK_UNATTENDED_SESSION_POLICY_REGISTRY,
+                  ),
+                  bashAllowlist: settings?.bashAllowlist ?? DEFAULT_SESSION_CHILD_BASH_ALLOWLIST,
+                  permissionDenyWindowMs: settings?.permissionDenyWindowMs ??
+                    SESSION_CHILD_PERMISSION_DENY_WINDOW_MS.fallback,
+                };
+              }
+            : undefined,
           permissionHandler: c.resolve<SdkPermissionHandler>(
             SDK_TOKENS.SDK_PERMISSION_HANDLER,
           ),

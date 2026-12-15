@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2250_b224
-status: in_review
+status: done
 type: RESEARCH
 title: Plan a Windows job object for orphan cleanup of lane process trees
 depends_on: []
 created: "2026-11-17T08:14:54.209Z"
-updated: "2026-11-17T08:14:54.209Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: Research and plan a Windows job object as the strong replacement for the best-effort snapshot cleanup of orphan processes.
 estimate: M
 relates_to:

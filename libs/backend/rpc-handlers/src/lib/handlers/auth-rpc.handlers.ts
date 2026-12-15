@@ -22,9 +22,7 @@ import type {
   SentryService,
   WebviewManager,
 } from '@ptah-extension/vscode-core';
-import type {
-  IPlatformCommands,
-} from '@ptah-extension/platform-core';
+import type { IPlatformCommands } from '@ptah-extension/platform-core';
 import {
   SdkAgentAdapter,
   SDK_TOKENS,
@@ -36,10 +34,12 @@ import {
   ProviderModelsService,
   ActiveProviderResolver,
   DraftVerificationService,
+  NativeApiKeyAccess,
   AUTH_PROVIDERS_TOKENS,
 } from '@ptah-extension/auth-providers';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import type {
+  CodexHomeAuthService,
   ICodexAuthService,
   ICodexLoginService,
   ICodexReadinessReader,
@@ -49,6 +49,7 @@ import {
   SETTINGS_TOKENS,
   WorkspaceScopeResolver,
 } from '@ptah-extension/settings-core';
+import { isProviderSessionProviderId } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import { ConnectionChecker } from './connection-check';
@@ -81,6 +82,8 @@ export class AuthRpcHandlers {
     'auth:setDirectAnthropicApiKey',
     'auth:deleteStoredKey',
     'auth:testConnection',
+    'auth:activateSavedCodexKey',
+    'auth:setCodexActiveAccountConsent',
     'auth:codexLogin',
     'auth:codexLoginCancel',
     'auth:getCodexReadiness',
@@ -134,6 +137,8 @@ export class AuthRpcHandlers {
     /** Last explicit check per connection (registered in `registerSharedRpcHandlers`). */
     @inject(ConnectionCheckRecorder)
     private readonly connectionChecks: ConnectionCheckRecorder,
+    @inject(NativeApiKeyAccess)
+    nativeApiKeys: NativeApiKeyAccess,
     /**
      * The ambient-capture invalidation port. Deleting a stored key must also
      * drop the matching shell credential from AuthManager's capture, or the
@@ -172,14 +177,25 @@ export class AuthRpcHandlers {
     private readonly providerSessionAuth?: ProviderSessionAuthStatusProbe | null,
     @inject(ClaudeAmbientLoginStatusReader, { isOptional: true })
     ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, { isOptional: true })
+    codexHomeAuth?: Pick<CodexHomeAuthService, 'snapshot' | 'transition'>,
   ) {
     this.connectionChecker = new ConnectionChecker({
       recorder: connectionChecks,
+      readCodexHome: codexHomeAuth
+        ? () => this.statusCache.readCodexHome()
+        : undefined,
       draftVerification,
       codexAuth,
       ambientLogin,
-      readProviderKey: (id) => authSecretsService.getProviderKey(id),
+      // A provider session owns no generic key slot.
+      readProviderKey: async (id) =>
+        isProviderSessionProviderId(id)
+          ? undefined
+          : authSecretsService.getProviderKey(id),
       ...(providerSessionAuth ? { providerSessionAuth } : {}),
+      // One shared instance: it owns the key revisions.
+      nativeApiKeyAccess: nativeApiKeys,
       logger,
     });
 
@@ -190,6 +206,7 @@ export class AuthRpcHandlers {
 
     this.statusCache = new AuthStatusCache({
       logger,
+      codexHomeAuth,
       scopeResolver,
       activeProviderResolver,
       cliDetector,
@@ -201,6 +218,7 @@ export class AuthRpcHandlers {
         ...(providerSessionAuth
           ? { providerSessions: providerSessionAuth }
           : {}),
+        nativeApiKeys,
       }),
     });
     this.statusMethods = new AuthStatusMethods({
@@ -246,6 +264,9 @@ export class AuthRpcHandlers {
       invalidateAuthStatusCache,
       ambientCredentials,
       codexLogin,
+      codexHomeAuth,
+      statusCache: this.statusCache,
+      nativeApiKeyAccess: nativeApiKeys,
     });
     this.interactiveLoginMethods = new InteractiveLoginMethods({
       logger,
@@ -255,12 +276,17 @@ export class AuthRpcHandlers {
       providerModels,
       codexAuth,
       platformCommands,
-      invalidateAuthStatusCache,
+      codexHomeAuth,
+      statusCache: this.statusCache,
       webviewManager,
       codexLogin,
     });
-    this.codexReadinessMethod = new CodexReadinessMethod(rpcHandler, codexReadiness);
+    this.codexReadinessMethod = new CodexReadinessMethod(
+      rpcHandler,
+      codexReadiness,
+    );
     this.workspaceScopeMethods = new WorkspaceScopeMethods({
+      connectionChecks,
       logger,
       rpcHandler,
       sentryService,
@@ -287,6 +313,7 @@ export class AuthRpcHandlers {
     this.apiKeyMethods.registerGetStatus();
     this.connectionSettingsMethods.registerSaveSettings();
     this.apiKeyMethods.registerSetApiKey();
+    this.apiKeyMethods.registerCodexCommands();
     this.apiKeyMethods.registerSetDirectAnthropicApiKey();
     this.apiKeyMethods.registerDeleteStoredKey();
     this.connectionSettingsMethods.registerTestConnection();
@@ -306,25 +333,7 @@ export class AuthRpcHandlers {
     );
 
     this.logger.debug('Auth RPC handlers registered', {
-      methods: [
-        'auth:getHealth',
-        'auth:getAuthStatus',
-        'auth:checkConnection',
-        'auth:getStatus',
-        'auth:saveSettings',
-        'auth:setApiKey',
-        'auth:setDirectAnthropicApiKey',
-        'auth:deleteStoredKey',
-        'auth:testConnection',
-        'auth:codexLogin',
-        'auth:codexLoginCancel',
-        'auth:getCodexReadiness',
-        'auth:getApiKeyStatus',
-        'auth:getScope',
-        'auth:clearWorkspaceOverride',
-        'auth:verifyDraftConnection',
-        'auth:cancelDraftVerification',
-      ],
+      methods: AuthRpcHandlers.METHODS,
     });
   }
 

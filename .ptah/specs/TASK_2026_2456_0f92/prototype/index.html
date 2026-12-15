@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="anubis">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Command Center atmospheric nodes - prototype (TASK_2026_2456)</title>
+<style>
+  /* Tokens copied from apps/ptah-extension-webview/tailwind.config.js (anubis / anubis-light). */
+  :root[data-theme='anubis'] {
+    --b1:#131317; --b2:#1a1a20; --b3:#242430; --bc:#e8e6e1; --bcm:#989291;
+    --run:#3b82f6; --need:#f97316; --err:#ef4444; --done:#16a34a; --idle:#9ca3af;
+    --silver:#898ba5; --gold:#f5d97d; --accent:#d4af37;
+  }
+  :root[data-theme='anubis-light'] {
+    --b1:#faf7f5; --b2:#efeae6; --b3:#e7e2df; --bc:#291334; --bcm:#745665;
+    --run:#2a56c6; --need:#8f5200; --err:#b4232a; --done:#13713a; --idle:#6b6570;
+    --silver:#777a91; --gold:#8f5b13; --accent:#8f5b13;
+  }
+  * { box-sizing: border-box; }
+  html { scrollbar-gutter:stable; }
+  body { margin:0; background:var(--b1); color:var(--bc); font:13px/1.35 system-ui, sans-serif; }
+  header.bar { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; padding:8px 12px; background:var(--b3); border-bottom:1px solid color-mix(in srgb,var(--bc) 18%,transparent); }
+  header.bar label, header.bar button, header.bar select { font:inherit; color:var(--bc); }
+  header.bar button, header.bar select { background:var(--b1); border:1px solid color-mix(in srgb,var(--bc) 35%,transparent); border-radius:6px; padding:4px 9px; min-height:28px; cursor:pointer; }
+  header.bar button[aria-pressed='true'] { outline:2px solid var(--accent); }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline:2px solid var(--bc); outline-offset:2px; }
+  .readout { font:12px ui-monospace, monospace; color:var(--bcm); }
+  .readout b { color:var(--bc); font-weight:600; }
+  #wrap { display:grid; grid-template-columns: minmax(0,1fr); }
+  #stage { position:relative; height:calc(100vh - 290px); min-height:430px; background:var(--b2); overflow:hidden; }
+  #scene { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:default; }
+  #plates { position:absolute; inset:0; pointer-events:none; }
+  .plate { position:absolute; left:0; top:0; display:none; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+    min-height:44px; min-width:44px; max-width:196px; padding:5px 8px; border-radius:8px; border:1px solid var(--b3); border-left:4px solid var(--idle);
+    background:color-mix(in srgb,var(--b1) 95%,transparent); color:var(--bc); font:600 12px/1.2 system-ui; pointer-events:auto; cursor:pointer; text-align:center;
+    box-shadow:0 8px 24px rgba(0,0,0,.16); }
+  .plate:focus-visible { outline:2px solid var(--bc); outline-offset:2px; }
+  .plate[aria-pressed='true'] { box-shadow:0 0 0 1px var(--gold), 0 8px 24px rgba(0,0,0,.16); border-color:var(--gold); }
+  .plate .t { display:inline-flex; gap:4px; align-items:center; white-space:nowrap; max-width:104px; }   /* 104 = 144 (max-w-36) - 18 icon - 18 provider mark - 4 slack: title text and chip share it */
+  .plate .txt { overflow:hidden; text-overflow:ellipsis; min-width:0; }  /* production `truncate`: the measured fit must make it a no-op */
+  .plate .tag { flex:none; }
+  .plate.root .m { white-space:normal; flex-wrap:wrap; justify-content:center; }   /* voice word wraps instead of widening the root plate beyond 196 */
+  .plate.compact { min-width:44px; max-width:44px; padding:0; }
+  .plate.compact .t, .plate.compact .m .prov, .plate.compact .m .st, .plate.compact .m span[aria-hidden] { display:none; }
+  .plate.compact .m i { font-size:16px; width:auto; }
+  #overflow { pointer-events:none; width:fit-content; margin:6px 0 0 auto; padding:3px 9px; border-radius:999px; background:var(--b1); border:1px solid var(--silver); font:12px system-ui; color:var(--bc); }
+  #diag { overflow-x:auto; padding:8px 12px; background:var(--b1); border-top:1px solid color-mix(in srgb,var(--bc) 18%,transparent); display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; }
+  #selfcheck { margin:0; font:12px/1.5 ui-monospace,monospace; color:var(--bc); }
+  #labelcases { border-collapse:collapse; font:12px system-ui; } #labelcases th,#labelcases td { text-align:left; padding:2px 10px 2px 0; } #labelcases .tag { font:500 10px ui-monospace,monospace; color:var(--bcm); border:1px solid color-mix(in srgb,var(--bcm) 50%,transparent); border-radius:4px; padding:0 3px; }
+  .plate .tag { font:500 10px ui-monospace, monospace; color:var(--bcm); border:1px solid color-mix(in srgb,var(--bcm) 50%,transparent); border-radius:4px; padding:0 3px; }
+  .plate .m { font:400 11px/1.25 system-ui; color:var(--bcm); display:inline-flex; gap:4px; align-items:center; white-space:nowrap; }
+  .plate .m i { font-style:normal; font-weight:700; width:12px; text-align:center; }
+  .plate.root:not(.compact) { border-left-color:var(--accent); min-width:140px; }
+  .plate.child { border-style:dashed; border-left-style:solid; border-color:var(--silver); }
+  .s-run .m i,.s-starting .m i{color:var(--run)} .s-need .m i{color:var(--need)} .s-err .m i{color:var(--err)} .s-done .m i{color:var(--done)} .s-idle .m i{color:var(--idle)}
+  #gallery { display:flex; gap:2px; padding:6px 8px; background:var(--b1); overflow-x:auto; border-top:1px solid color-mix(in srgb,var(--bc) 18%,transparent); }
+  .g { flex:1 0 108px; text-align:center; font-size:11px; color:var(--bcm); }
+  .g canvas { width:108px; height:112px; display:block; margin:0 auto; }
+  .g b { color:var(--bc); display:block; font-size:12px; }
+  .g span { display:block; }
+  @media (prefers-reduced-motion: reduce) { * { scroll-behavior:auto !important; } }
+</style>
+</head>
+<body>
+<header class="bar" role="toolbar" aria-label="Prototype controls">
+  <button id="theme" type="button">Theme: dark</button>
+  <button id="motion" type="button" aria-pressed="false">Reduced motion: off</button>
+  <label>Nodes <input id="count" type="range" min="3" max="40" value="13" /> <b id="countOut">13</b></label>
+  <label>Selected state
+    <select id="stateSel" aria-label="State of the selected node"></select>
+  </label>
+  <button id="cycle" type="button">Cycle states</button>
+  <button id="auto" type="button" aria-pressed="false">Auto cycle: off</button>
+  <button id="stress" type="button">Stress: all running</button>
+  <label>Root voice
+    <select id="voice"><option>idle</option><option>listening</option><option>thinking</option><option>speaking</option><option>muted</option><option>stopped</option><option>error</option></select>
+  </label>
+  <button id="debug" type="button" aria-pressed="false">Footprints: off</button>
+  <label><input id="synth" type="checkbox" /> Synthetic snapshot (bypass 24 cap)</label>
+  <span class="readout" id="meter" aria-live="off"></span>
+</header>
+<div id="wrap">
+  <div id="stage">
+    <canvas id="scene" aria-hidden="true"></canvas>
+    <div id="plates" role="group" aria-label="Node plates"></div>
+  </div>
+  <div id="overflow" role="status" hidden></div>
+  <button id="worklist" hidden>Work list</button>
+  <div id="gallery" aria-label="The nine work states"></div>
+  <div id="diag"><pre id="selfcheck" aria-label="Layout and label self-check"></pre><table id="labelcases" aria-label="Label disambiguation cases"></table></div>
+</div>
+<script>
+'use strict';
+/* ---------------------------------------------------------------- data */
+const STATES = ['idle','unknown','queued','starting','running','awaiting input','completed','failed','cancelled'];
+const TH = {
+  dark:  { name:'anubis',       b1:'#131317', b2:'#1a1a20', bc:'#e8e6e1', bcm:'#989291', ink:{run:'#3b82f6',need:'#f97316',err:'#ef4444',done:'#16a34a',idle:'#9ca3af'}, silver:'#898ba5', gold:'#f5d97d', glyph:'#131317', lensFill:'rgba(10,15,23,0.69)', iconInk:null, shadow:'0,0,0' },
+  light: { name:'anubis-light', b1:'#faf7f5', b2:'#efeae6', bc:'#291334', bcm:'#745665', ink:{run:'#2a56c6',need:'#8f5200',err:'#b4232a',done:'#13713a',idle:'#6b6570'}, silver:'#777a91', gold:'#8f5b13', glyph:'#ffffff', lensFill:'rgba(255,252,245,0.8)', iconInk:'#2f241b', shadow:'41,19,52' }
+};
+const PAL = { // SCENE_PALETTES from command-scene.component.ts
+  dark:{ stone:['#f4f3f0','#c9c7c2','#7d7b77','#f2f1ee'], silver:['#e8e6f0','#898ba5','#41445d','#f1eff8'], blue:['#a8d3f5','#4579ae','#1c3457','#b9ddfa'], teal:['#9ce8df','#387f80','#1d4149','#adf1e9'], plum:['#d9b7e9','#865b9c','#3d2853','#e4c9ef'] },
+  light:{ stone:['#ffffff','#e4e3df','#a5a39e','#8d8b86'], silver:['#fafaff','#c4c5d2','#777a91','#9c9eb2'], blue:['#e5f3ff','#8ab4db','#446c99','#638db7'], teal:['#e0faf5','#85cbc3','#43817e','#589b95'], plum:['#f7eaff','#c6a4d7','#795e91','#9574a7'] }
+};
+/* State language: one row per CommandWorkState (the spec table). glow = dark halo alpha, lift = light shadow alpha. */
+const LOOK = {
+  'idle':           {ink:'idle',glow:.10,lift:.18,motion:'none',   ring:'solid',   badge:null,     dim:1},
+  'unknown':        {ink:'idle',glow:0,  lift:.10,motion:'none',   ring:'dashed',  badge:'unknown',dim:.52},
+  'queued':         {ink:'idle',glow:.08,lift:.14,motion:'none',   ring:'dotted',  badge:'queued', dim:1},
+  'starting':       {ink:'run', glow:.38,lift:.26,motion:'orbit',  ring:'arcS',    badge:'spark',  dim:1},
+  'running':        {ink:'run', glow:.50,lift:.30,motion:'breathe',ring:'arcL',    badge:'play',   dim:1},
+  'awaiting input': {ink:'need',glow:.55,lift:.28,motion:'pulse',  ring:'full',    badge:'ask',    dim:1},
+  'completed':      {ink:'done',glow:.28,lift:.22,motion:'none',   ring:'full',    badge:'check',  dim:1},
+  'failed':         {ink:'err', glow:.45,lift:.26,motion:'flicker',ring:'segment', badge:'x',      dim:1},
+  'cancelled':      {ink:'idle',glow:0,  lift:.12,motion:'none',   ring:'long',    badge:'slash',  dim:.82}
+};
+const GLYPH_CHAR = {unknown:'?',queued:'⋯',spark:'✦',play:'▶',ask:'?',check:'✓',x:'✕',slash:'⊘'};
+const MOTION_TXT = {none:'none',orbit:'orbit (fast arc)',breathe:'breathe + orbit',pulse:'pulse',flicker:'flicker'};
+
+/* ---------------------------------------------------------------- scene model */
+const NAMES = ['cc-orchestrator-only','cc-orchestrator-voice','Codex CLI','Codex CLI','voice-spoken-layer','cc-canvas','Gemini CLI','research-sweep-agent','review-pass-two','build-fixer','Copilot CLI','docs-writer','schema-migrator','lint-sweeper','test-author-alpha','test-author-beta'];
+const PROV = ['anthropic','anthropic','codex','codex','anthropic','anthropic','gemini','codex','claude','codex','copilot','claude','codex','codex','anthropic','anthropic'];
+const ROOT_ID = 'root';
+let nodes = [];
+const view = { w:900, h:560, dpr:1, theme:'dark', reduced:false, selected:null, canvasHover:null, plateHover:null, focused:null, pinnedId:null, synth:false, compact:0, hiddenMust:0, platesShown:0, debug:false, voice:'idle' };
+const hm = new Map(); // hover mix per node id
+
+function hash(s){ let h=2166136261; for (let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,16777619);} return (h>>>0); }
+function idTail(id){ return id.replace(/[^a-z0-9]/gi,'').slice(-4).toLowerCase(); }
+
+function buildNodes(total){
+  const list = [{ id:ROOT_ID, parentId:null, kind:'root', label:'Ptah', providerId:'ptah', state:'running' }];
+  const n = total - 1;
+  const tops = Math.max(1, Math.round(n * 0.6));
+  const owners = Math.min(3, Math.floor(tops / 3));
+  const seed = ['completed','running','awaiting input','failed','running','queued','completed','running','unknown','idle','starting','cancelled'];
+  for (let i=0;i<tops;i++){
+    const isChild = i < owners; // session nodes that own grand-children
+    const nameIx = i % NAMES.length;
+    const nd = { id:'n'+(1000+hash('t'+i)%9000)+'-'+i, parentId:ROOT_ID, kind: isChild?'child':'agent', label: NAMES[nameIx], providerId: PROV[nameIx], state: seed[i % seed.length], startedAt: Date.now()-((i*47)%240)*1000 };
+    if (isChild){ nd.tabId = 'tab'+i; if (i===0){ nd.tabId = undefined; nd.state = 'unknown'; } if (i===1) nd.state = 'unknown'; }   // child 0: persisted (no tab, unknown -> dashed silver ring + CS); child 1: live unknown (CC)
+    list.push(nd);
+  }
+  let o = 0;
+  for (let i=0;i<n-tops;i++){
+    const owner = list[1 + (owners ? (o++ % owners) : 0)];
+    const ix = (tops + i) % NAMES.length;
+    list.push({ id:'n'+(2000+hash('o'+i)%9000)+'-'+(tops+i), parentId:owner.id, kind:'agent', label: NAMES[(ix+4)%NAMES.length], providerId: PROV[(ix+4)%PROV.length], state: seed[(i+3) % seed.length], startedAt: Date.now()-((i*31)%250)*1000 });
+  }
+  return list;
+}
+
+/* ---------------------------------------------------------------- label rule (spec section 7): NFC, measured, grapheme-safe, bounded chip, globally unique */
+const TITLE_MAX_PX = 144, ICON_PX = 18, MARK_PX = 18, SLACK_PX = 4;           // .plate-title max-w-36 minus state icon + provider mark (measured in the real plate)
+const TITLE_BUDGET_PX = TITLE_MAX_PX - ICON_PX - MARK_PX - SLACK_PX;          // 104: title text AND chip share it
+const CHIP_MAX_CH = 10, CHIP_MAX_PX = 72;                                     // caps; real maximum is '#' + 5 id chars + '.99' = 9 chars = 66.2 px; both caps are asserted in the self-check
+const SEG = typeof Intl!=='undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined,{granularity:'grapheme'}) : null;
+const graphemes = s => SEG ? [...SEG.segment(s)].map(x=>x.segment) : [...s];
+const mctx = document.createElement('canvas').getContext('2d');
+const measure = (s, mono) => { mctx.font = mono ? '500 10px ui-monospace, monospace' : '600 12px system-ui, sans-serif'; return mctx.measureText(s).width; };
+const tagWidth = tag => measure(tag,true) + 8 + 4;                             // chip padding + gap
+/** Display text: NFC, controls / zero-width / bidi marks removed, whitespace collapsed, never empty. Compared AND painted in this form (ZWJ/ZWNJ stay in the text, are ignored by the comparison key). */
+const NORM = s => String(s).normalize('NFC').replace(/[\u0000-\u001f\u007f-\u009f​‎‏‪-‮⁠-⁤⁦-⁩﻿]/g,'').replace(/\s+/g,' ').trim() || 'Untitled';
+/** The string a user sees on a plate (title + chip), case-sensitive because the plate shows case. */
+const visKey = (text, tag) => (text + (tag ? ' '+tag : '')).normalize('NFC').replace(/[‌‍]/g,'');
+/** Fit head+tail runs on grapheme boundaries; tail keeps the last delimited segment (6..9 graphemes). Last resort '…'+last grapheme, then '…'. */
+function fitMiddle(label, maxPx){
+  if (measure(label) <= maxPx) return label;
+  const g = graphemes(label), m = label.match(/[-_./][^-_./]*$/), seg = m ? graphemes(m[0]).length : 0;
+  for (let tail = Math.min(9, Math.max(6, seg+1)); tail >= 1; tail--){
+    for (let head = g.length - tail - 1; head >= 1; head--){
+      const t = g.slice(0,head).join('').replace(/[-_./\s]$/,'') + '…' + g.slice(g.length-tail).join('');
+      if (measure(t) <= maxPx) return t;
+    }
+  }
+  const last = '…' + g[g.length-1];
+  return measure(last) <= maxPx ? last : '…';
+}
+/** When a group of labels fits identically, keep the first difference visible: 3 head graphemes, then the run from the first differing grapheme. */
+function diffWindow(label, others, maxPx){
+  const g = graphemes(label); let lcp = 0;
+  for (const o of others){ const og = graphemes(o); let i=0; while (i<g.length && i<og.length && g[i]===og[i]) i++; lcp = Math.max(lcp,i); }
+  const start = Math.max(3, lcp - 1);
+  let t = g.slice(0,3).join('') + '…' + g.slice(start).join('');
+  if (measure(t) <= maxPx) return t;
+  for (let n = g.length - start - 1; n >= 1; n--){ t = g.slice(0,3).join('') + '…' + g.slice(start, start+n).join('') + '…'; if (measure(t) <= maxPx) return t; }
+  return null;
+}
+const alnum = id => id.replace(/[^a-z0-9]/gi,'').toLowerCase();
+const hashChip = id => '#' + (hash(id)>>>0).toString(36).padStart(7,'0').slice(-5);        // FNV-1a of the NFC id, 5 base-36 chars: always <= 6 chars with '#'
+const bumpChip = tag => { const m = /^(.*?)(?:\.(\d+))?$/.exec(tag); const k = (m[2] ? +m[2] : 1) + 1; return k > 99 ? tag : m[1] + '.' + k; };   // ordinal suffix .2 .. .99
+function labelDisplays(list){
+  const out = new Map(), es = list.map(n => { const e = { n, id:String(n.id).normalize('NFC'), label:NORM(n.label), root:n.kind==='root', tag:null, text:'' }; out.set(n.id, e); return e; });
+  const fit = e => { e.text = e.root ? e.label : fitMiddle(e.label, TITLE_BUDGET_PX - (e.tag ? tagWidth(e.tag) : 0)); };
+  es.forEach(fit);
+  const keyOf = e => { const t = e.text.normalize('NFC').replace(/[‌‍]/g,''); return t.includes('…') ? 'T:'+t.split('…')[0] : 'V:'+t; };   // truncated labels collide when their kept head matches, even if the last glyph differs
+  const groupBy = () => { const g = new Map(); for (const e of es){ const k = keyOf(e); (g.get(k)||g.set(k,[]).get(k)).push(e); } return [...g.values()].filter(a=>a.length>1); };
+  for (const grp of groupBy()){                                             // 1) differing-segment window keeps what tells the labels apart (no chip needed)
+    const labels = [...new Set(grp.map(e=>e.label))];
+    if (labels.length === grp.length){ const w = grp.map(e=>e.root?null:diffWindow(e.label, labels.filter(l=>l!==e.label), TITLE_BUDGET_PX)); if (w.every(Boolean) && new Set(w).size === w.length) grp.forEach((e,i)=>{ e.text = w[i]; }); }
+  }
+  const byId = (a,b) => a.id<b.id?-1:a.id>b.id?1:0;
+  for (const grp of groupBy().filter(g => new Set(g.map(e=>e.text)).size < g.length || g.some(e=>!e.text.includes('…'))) ){   // 2) still identical: bounded chip
+    const members = grp.filter(e=>!e.root).sort(byId), ids = members.map(e=>alnum(e.id));
+    members.forEach((e,i)=>{ const mine = ids[i]; let chip = null;
+      for (let k = 4; k <= 5 && !chip; k++){ const t = mine.slice(-k); if (mine.length >= k && ids.every((o,j)=>j===i || o.slice(-k) !== t)) chip = '#'+t; }   // shortest unique id tail (4..5 chars)
+      e.tag = chip || hashChip(e.id); });                                    // long shared tails / identical alnum ids: hash chip
+    const seen = new Map(); members.forEach(e=>{ const c = (seen.get(e.tag)||0) + 1; seen.set(e.tag,c); for (let i=1;i<c;i++) e.tag = bumpChip(e.tag); });   // equal chips: ordinal in sorted-id order
+    members.forEach(fit);
+  }
+  for (let pass = 0; pass < 6; pass++){                                      // 3) final global pass: the visible string (title + chip) is unique across ALL plates
+    const by = new Map(); for (const e of es){ const k = visKey(e.text,e.tag); (by.get(k)||by.set(k,[]).get(k)).push(e); }
+    const dups = [...by.values()].filter(a=>a.length>1); if (!dups.length) break;
+    for (const g of dups){ const taken = new Set(g.filter(e=>e.root).map(e=>visKey(e.text,e.tag)));
+      for (const e of g.filter(x=>!x.root).sort(byId)){
+        if (taken.has(visKey(e.text,e.tag))){ if (!e.tag){ e.tag = hashChip(e.id); fit(e); }
+          for (let i=0; i<99 && taken.has(visKey(e.text,e.tag)); i++){ const b = bumpChip(e.tag); if (b === e.tag) break; e.tag = b; fit(e); } }
+        taken.add(visKey(e.text,e.tag)); } }
+  }
+  return new Map(es.map(e=>[e.n.id, { text:e.text, tag:e.tag, full:e.label }]));
+}
+
+/* ---------------------------------------------------------------- layout rule (spec section 6): admission as scene-layout.ts, then ring solver, then free footprint packer */
+const GAP = 10, PAD = 14, ROOT_PAD = 28, OWNED_R = 24, EXT = 22, ROOT_EXT = 36, RENDER_CAP = 24; // EXT: max interaction ring reach (r+22); invariant EXT <= PAD+GAP
+const foot = p => p.r + (p.root ? ROOT_PAD : PAD);
+const ext = p => p.r + (p.root ? ROOT_EXT : EXT);
+const excl = o => Math.max(foot(o)+4, ext(o)+2);                                // spec 5.2: plates clear the interaction extent of EVERY node, own included
+const haloR = p => p.r * 1.9;
+const minDist = (a,b) => Math.max(foot(a)+foot(b)+GAP, 0.75*(haloR(a)+haloR(b)));
+const clampv = (v,a,b) => Math.max(a, Math.min(b, v));
+const FACTORS = [1,.9,.8,.7,.6,.5];
+const SUPPORTED_W = 640, SUPPORTED_H = 400;                                     // supported scene rect: at or above this, EVERY admitted node is placed
+const supportedRect = (W,H) => W >= SUPPORTED_W && H >= SUPPORTED_H;
+const rectOf = (W,H) => ({ L:8, T:6, R:W-8, B:H-6 });
+const ROOT_PLATE = { w:196, h:64, gap:38 };                                     // root plate slot: max-w 196 (plate CSS), 2 meta lines when the voice word is added; gap = root excl + 2 (placePlates base offset)
+const rootGeom = (W,H) => ({ cx:W/2, cy:H*0.5, rootR:(W<600?80:96)/2 });
+/** Rectangle kept free for the root plate (below the root; above it when the scene is too short). Nodes keep excl(node) from it. */
+function rootReserve(W,H){
+  const { cx,cy,rootR } = rootGeom(W,H), x = cx - ROOT_PLATE.w/2, below = cy + rootR + ROOT_PLATE.gap;
+  if (below + ROOT_PLATE.h <= H - 4) return { x, y:below, w:ROOT_PLATE.w, h:ROOT_PLATE.h };
+  const above = cy - rootR - ROOT_PLATE.gap - ROOT_PLATE.h;
+  return above >= 4 ? { x, y:above, w:ROOT_PLATE.w, h:ROOT_PLATE.h } : null;
+}
+const rectGap2 = (x,y,r) => { const dx=Math.max(r.x-x,0,x-r.x-r.w), dy=Math.max(r.y-y,0,y-r.y-r.h); return dx*dx+dy*dy; };
+
+/** Admission: the rule of scene-layout.ts:117-152, ported 1:1. Rank selected 0, failed/awaiting 1, other 2, completed 3 (stable by index); each node needs its ancestors up to the root;
+ *  orphans and cycles are skipped; at most cap-1 non-root nodes (cap 24 = 23 + root). The ONLY nodes ever excluded are the ones excluded here. */
+function admit(list, selectedId, cap = RENDER_CAP){
+  const root = list.find(n=>n.parentId===null); if (!root) return { admitted:[], excluded:[] };
+  const byId = new Map(list.map(n=>[n.id,n])), rest = list.filter(n=>n.id!==root.id);
+  const rank = n => n.id===selectedId ? 0 : (n.state==='failed'||n.state==='awaiting input') ? 1 : n.state==='completed' ? 3 : 2;
+  const vis = new Set();
+  for (const { node } of rest.map((node,index)=>({node,index})).sort((a,b)=>rank(a.node)-rank(b.node)||a.index-b.index)){
+    const anc = []; let pid = node.parentId, valid = true; const seen = new Set([node.id]);
+    while (pid !== root.id){ if (!pid || seen.has(pid)){ valid=false; break; } seen.add(pid); const p = byId.get(pid); if (!p){ valid=false; break; } anc.push(p.id); pid = p.parentId; }
+    if (!valid) continue;
+    const needed = [node.id, ...anc].filter(id=>!vis.has(id));
+    if (vis.size + needed.length > cap - 1) continue;
+    for (const id of needed) vis.add(id);
+  }
+  return { admitted:[root, ...rest.filter(n=>vis.has(n.id))], excluded:rest.filter(n=>!vis.has(n.id)) };
+}
+
+function ringPlan(ownerR, ownedR, count){
+  const Fo = ownerR+PAD, Fd = ownedR+PAD, radii=[]; let R=Fo+Fd+GAP, left=count;
+  while (left>0 && radii.length<4){ const cap = Math.max(1, Math.floor(Math.PI / Math.asin(Math.min(1,(Fd+GAP/2)/R)))); radii.push(R); left -= cap; R += 2*Fd+GAP; }
+  return { radii, outer: radii[radii.length-1] + Fd };
+}
+/** Every placed node: pair footprints, scene bounds and the root-plate reserve. Runs on the ROUNDED rectangle that is painted. Returns the list of violations. */
+function violations(placed, W, H){
+  const v = [], { L,T,R,B } = rectOf(W,H), rsv = rootReserve(W,H);
+  for (let i=0;i<placed.length;i++){
+    const p = placed[i];
+    if (p.x-foot(p) < L-0.5 || p.x+foot(p) > R+0.5 || p.y-foot(p) < T-0.5 || p.y+foot(p) > B+0.5) v.push('bounds '+p.n.id);
+    if (rsv && !p.root && Math.sqrt(rectGap2(p.x,p.y,rsv)) < excl(p)-0.5) v.push('root-plate '+p.n.id);
+    for (let j=i+1;j<placed.length;j++){ const q=placed[j]; if (Math.hypot(p.x-q.x,p.y-q.y) < foot(p)+foot(q)+GAP-0.5) v.push('pair '+p.n.id+' '+q.n.id); }
+  }
+  return v;
+}
+/** Round once, here: the stored x,y are the validated and painted ones. */
+const roundPlaced = placed => { for (const p of placed){ p.x = Math.round(p.x); p.y = Math.round(p.y); } return placed; };
+
+function layout(list, W, H, factor){
+  const { L,T,R,B } = rectOf(W,H), { cx,cy,rootR } = rootGeom(W,H);
+  const placed=[{ n:list[0], x:cx, y:cy, r:rootR, root:true }];
+  const tops = list.filter(n=>n.parentId===ROOT_ID), many = tops.length>8, topR = 29*factor;
+  const ownedBy = id => list.filter(n=>n.parentId===id);
+  const cluster = t => { const c=ownedBy(t.id).length; return c ? ringPlan(topR, OWNED_R*factor, c).outer : 0; };
+  tops.forEach((n,i)=>{
+    const inner = many && i<8, idx = inner?i:many?i-8:i, cnt = inner?Math.min(8,tops.length):many?tops.length-8:tops.length;
+    const a = -Math.PI/2 + idx*Math.PI*2/Math.max(1,cnt), rx=W*(many?(inner?.235:.425):.405), ry=H*(many?(inner?.225:.385):.365);
+    placed.push({ n, x:cx+Math.min(rx,W/2-60)*Math.cos(a), y:cy+Math.min(ry,H/2-50)*Math.sin(a), r:topR, root:false, ext:cluster(n) });
+  });
+  for (let pass=0; pass<40; pass++){
+    let moved=false;
+    for (let i=1;i<placed.length;i++){ const p=placed[i];
+      for (let j=0;j<placed.length;j++){ if (i===j) continue; const q=placed[j];
+        const need = j===0 ? minDist(p,q)+(p.ext||0)*0.55 : minDist(p,q)+((p.ext||0)+(q.ext||0))*0.5;
+        let dx=p.x-q.x, dy=p.y-q.y; const d=Math.hypot(dx,dy); if (d>=need) continue;
+        if (d===0){ dx=Math.cos(i); dy=Math.sin(i); } else { dx/=d; dy/=d; }
+        const push=(need-d)*(j===0?1:0.5); p.x+=dx*push; p.y+=dy*push; moved=true; }
+      p.x=clampv(p.x,L+foot(p)+(p.ext||0)*0.4,R-foot(p)-(p.ext||0)*0.4); p.y=clampv(p.y,T+foot(p)+(p.ext||0)*0.4,B-foot(p)-(p.ext||0)*0.4); }
+    if (!moved) break;
+  }
+  const tethers=[];
+  for (let qi=1; qi<placed.length; qi++){                                    // recursive queue: every placed node that owns nodes places them (as scene-layout.ts:315-364)
+    const owner=placed[qi], owned=ownedBy(owner.n.id); if (!owned.length) continue;
+    const plan=ringPlan(owner.r, OWNED_R*factor, owned.length), outward=Math.atan2(owner.y-cy, owner.x-cx);
+    owned.forEach(n=>{
+      const q={ n, r:OWNED_R*factor, root:false }; let best=null;
+      for (const R_ of plan.radii){
+        for (let s=0;s<72 && !best;s++){ const a=outward+((s%2?1:-1)*Math.ceil(s/2)*Math.PI*2/72), x=owner.x+R_*Math.cos(a), y=owner.y+R_*Math.sin(a);
+          if (x<L+foot(q)||x>R-foot(q)||y<T+foot(q)||y>B-foot(q)) continue; q.x=x; q.y=y;
+          if (placed.every(o=>Math.hypot(x-o.x,y-o.y) >= foot(q)+foot(o)+GAP)) best={x,y,R:R_}; }
+        if (best) break;
+      }
+      if (!best){ const R_=plan.radii[plan.radii.length-1]; best={x:clampv(owner.x+R_,L,R),y:owner.y,R:R_}; }   // collides: validated and rejected by solve()
+      q.x=best.x; q.y=best.y; placed.push(q); tethers.push({ from:q, to:owner, ring:best.R });
+    });
+  }
+  return { placed:roundPlaced(placed), tethers, factor, method:'rings' };
+}
+
+/** Free footprint packer (replaces the whole-cluster grid). No subtree is enclosed in a disc: every node is placed on its own at the feasible point nearest its anchor.
+ *  Order: top-level subtrees by (size desc, best state rank, id) - by (rank, size, id) when skipping is allowed -, each followed by its descendants breadth first.
+ *  Tops anchor on the ring anchors, descendants on their owner, biased outward. Feasible = inside bounds, minDist from every placed node, excl(node) from the root-plate reserve.
+ *  Returns null when a node has no feasible point (skip=false), otherwise lists the nodes it could not place in `unplaced`. */
+function packLayout(list, W, H, factor, skip){
+  const { L,T,R,B } = rectOf(W,H), { cx,cy,rootR } = rootGeom(W,H), rsv = rootReserve(W,H), STEP = 3;
+  const placed=[{ n:list[0], x:cx, y:cy, r:rootR, root:true }], tethers=[], unplaced=[];
+  const kids = new Map(); for (const n of list.slice(1)) (kids.get(n.parentId)||kids.set(n.parentId,[]).get(n.parentId)).push(n);
+  const size = id => 1 + (kids.get(id)||[]).reduce((s,k)=>s+size(k.id),0);
+  const best = id => Math.min(rankOf(list.find(n=>n.id===id)), ...(kids.get(id)||[]).map(k=>best(k.id)));
+  const rankOf = n => (n.state==='failed'||n.state==='awaiting input') ? 0 : (n.state==='running'||n.state==='starting') ? 1 : n.state==='completed' ? 3 : 2;
+  const tops = kids.get(list[0].id) || [], many = tops.length>8, topR = 29*factor;
+  const anchor = new Map(); tops.forEach((n,i)=>{
+    const inner = many && i<8, idx = inner?i:many?i-8:i, cnt = inner?Math.min(8,tops.length):many?tops.length-8:tops.length;
+    const a = -Math.PI/2 + idx*Math.PI*2/Math.max(1,cnt), rx=W*(many?(inner?.235:.425):.405), ry=H*(many?(inner?.225:.385):.365);
+    anchor.set(n.id, [cx+Math.min(rx,W/2-60)*Math.cos(a), cy+Math.min(ry,H/2-50)*Math.sin(a)]); });
+  const feasible = (q,x,y) => {
+    const f = foot(q); if (x-f<L || x+f>R || y-f<T || y+f>B) return false;
+    if (rsv && rectGap2(x,y,rsv) < excl(q)*excl(q)) return false;
+    for (let i=0;i<placed.length;i++){ const o=placed[i], d=minDist(q,o), dx=x-o.x, dy=y-o.y; if (dx*dx+dy*dy < d*d) return false; }
+    return true; };
+  const near = (q, ax, ay, dir, rho0) => {                                  // nearest feasible point on the lattice: expanding shells, outward direction first
+    const reach = Math.max(Math.hypot(ax-L,ay-T), Math.hypot(R-ax,ay-T), Math.hypot(ax-L,B-ay), Math.hypot(R-ax,B-ay));   // beyond the farthest corner no point is inside the bounds
+    for (let rho=rho0; rho<=reach; rho+=STEP){ const n = Math.max(1, Math.ceil(2*Math.PI*rho/STEP));
+      for (let s=0;s<n;s++){ const a = dir + (s%2?1:-1)*Math.ceil(s/2)*2*Math.PI/n, x=Math.round(ax+rho*Math.cos(a)), y=Math.round(ay+rho*Math.sin(a)); if (feasible(q,x,y)) return [x,y]; } }
+    return null; };
+  const order = tops.slice().sort(skip ? (a,b)=>best(a.id)-best(b.id)||size(b.id)-size(a.id)||(a.id<b.id?-1:1) : (a,b)=>size(b.id)-size(a.id)||best(a.id)-best(b.id)||(a.id<b.id?-1:1));
+  const lose = n => { unplaced.push(n); for (const k of kids.get(n.id)||[]) lose(k); };
+  for (const t of order){
+    const q = { n:t, r:topR, root:false }, [ax,ay] = anchor.get(t.id), hit = near(q, ax, ay, Math.atan2(ay-cy,ax-cx), 0);
+    if (!hit){ if (!skip) return null; lose(t); continue; }
+    q.x=hit[0]; q.y=hit[1]; placed.push(q);
+    const queue=[q];
+    while (queue.length){ const o = queue.shift(), outward = Math.atan2(o.y-(o.owner?o.owner.y:cy), o.x-(o.owner?o.owner.x:cx));
+      for (const c of kids.get(o.n.id)||[]){
+        const k = { n:c, r:OWNED_R*factor, root:false, owner:o }, h = near(k, o.x, o.y, outward, minDist(o,k));
+        if (!h){ if (!skip) return null; lose(c); continue; }
+        k.x=h[0]; k.y=h[1]; placed.push(k); tethers.push({ from:k, to:o, ring:null }); queue.push(k); } }
+  }
+  return { placed, tethers, factor, method:'pack', unplaced };
+}
+/** Supported range: every ADMITTED node is placed (placed ids == admitted ids), validated at every factor: rings first, then the packer. Below the supported rect only,
+ *  unplaceable nodes (and their descendants) are skipped and reported in `unplaced`; they are never silently discarded. A failure in the supported range is reported as violations. */
+function solve(list, W, H){
+  const res = r => { r.unplaced = r.unplaced || []; r.violations = violations(r.placed, W, H); return r; };
+  for (const f of FACTORS){ const r = res(layout(list,W,H,f)); if (!r.violations.length) return r; }
+  for (const f of FACTORS){ const r = packLayout(list,W,H,f,false); if (r){ res(r); if (!r.violations.length) return r; } }
+  const r = res(packLayout(list,W,H,.5,true));                              // last resort: skip + report
+  if (supportedRect(W,H)) for (const n of r.unplaced) r.violations.push('dropped '+n.id);
+  r.method = 'pack-skip'; return r;
+}
+
+/* ---------------------------------------------------------------- sprite cache (keyed state, kind, theme, size, dpr) */
+const cache = { map:new Map(), halos:new Map(), hits:0, misses:0 };
+const rgba = (hex,a) => { const n=parseInt(hex.slice(1),16); return `rgba(${n>>16&255},${n>>8&255},${n&255},${a})`; };
+function canvasOf(px){ const c=document.createElement('canvas'); c.width=c.height=px; return c; }
+
+function glyphPath(g, ctx, cx, cy, u, theme){
+  const T = TH[theme];
+  ctx.strokeStyle = T.glyph; ctx.fillStyle = T.glyph; ctx.lineWidth = 1.7; ctx.lineCap='round'; ctx.lineJoin='round';
+  ctx.beginPath();
+  const P = (x,y)=>[cx+x*u, cy+y*u];
+  const M=(x,y)=>ctx.moveTo(...P(x,y)), Li=(x,y)=>ctx.lineTo(...P(x,y));
+  if (g==='check'){ M(-.55,.02); Li(-.15,.42); Li(.58,-.42); ctx.stroke(); }
+  else if (g==='x'){ M(-.45,-.45); Li(.45,.45); M(.45,-.45); Li(-.45,.45); ctx.stroke(); }
+  else if (g==='slash'){ ctx.arc(cx,cy,.58*u,0,Math.PI*2); M(-.42,.42); Li(.42,-.42); ctx.stroke(); }
+  else if (g==='play'){ M(-.28,-.5); Li(.52,0); Li(-.28,.5); ctx.closePath(); ctx.fill(); }
+  else if (g==='spark'){ M(0,-.7); Li(.2,-.2); Li(.7,0); Li(.2,.2); Li(0,.7); Li(-.2,.2); Li(-.7,0); Li(-.2,-.2); ctx.closePath(); ctx.fill(); }
+  else if (g==='queued'){ for (const dx of [-.5,0,.5]){ ctx.beginPath(); ctx.arc(cx+dx*u,cy,.17*u,0,Math.PI*2); ctx.fill(); } }
+  else { ctx.font=`700 ${Math.round(u*1.5)}px system-ui`; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('?',cx,cy+.5); }
+}
+
+function ringStyle(ctx, kind, inkHex, theme){
+  ctx.setLineDash([]); ctx.lineCap='butt'; ctx.strokeStyle = inkHex; ctx.lineWidth = 2.5;
+  switch(kind){
+    case 'solid':  ctx.lineWidth=1.5; ctx.strokeStyle = theme==='dark'? rgba(inkHex,.8): inkHex; break;
+    case 'dashed': ctx.lineWidth=2; ctx.setLineDash([2,5]); break;
+    case 'dotted': ctx.lineCap='round'; ctx.setLineDash([0.1,6.5]); break;
+    case 'long':   ctx.lineWidth=2; ctx.setLineDash([10,7]); break;
+    case 'segment':ctx.setLineDash([17,5]); break;
+    case 'arcS': case 'arcL': ctx.lineWidth=2.5; ctx.strokeStyle = rgba(inkHex,.28); break; // faint track; arc drawn per frame
+  }
+}
+
+const LS = { halo:.18, mid:.06, contact:.06, wash:.12 };                         // light-theme shadow strengths (tuned with contrastProbe; spec 3, D16)
+
+const logoState = { ready:1 };                                                 // provider logo readiness is part of the key (the prototype uses monograms, so it never changes by itself)
+/** ONE key for the body sprite: used by bodySprite, spriteFor and pruneCache. Everything that changes a pixel is in it (spec 9). */
+function bodyKey(look, nodeKind, theme, r, dpr, paletteName, mono, bare){
+  const T=TH[theme];
+  return ['bs', look.name||'', nodeKind, T.ink[look.ink], T.silver, T.glyph, T.lensFill, T.iconInk||'', T.b1, theme, r, dpr, paletteName, mono, 'logo'+logoState.ready,  bare?'bare':''].join('|');
+}
+function bodySprite(look, nodeKind, theme, r, dpr, paletteName, mono, rootCoin, bare){
+  const key = bodyKey(look, nodeKind, theme, r, dpr, paletteName, mono, bare);
+  const hit = cache.map.get(key); if (hit){ cache.hits++; return hit; }
+  cache.misses++;
+  const T = TH[theme], pal = PAL[theme][paletteName], px = Math.ceil(r*2*2.2*dpr), c = px/(2*dpr), inkHex = T.ink[look.ink];
+  const cv = canvasOf(px), ctx = cv.getContext('2d'); ctx.scale(dpr,dpr);
+  // The disc, its contact shadow and the lens are painted at FULL alpha on an intermediate canvas, then composited ONCE at look.dim.
+  // Rings and badge are painted afterwards at full alpha, so dimming never accumulates layer by layer (review round 2, item 6).
+  const dc = canvasOf(px), d = dc.getContext('2d'); d.scale(dpr,dpr);
+  // 1 contact shadow (baked; dark theme keeps it subtle, light theme carries the depth)
+  { const g = d.createRadialGradient(c+r*.06,c+r*.42,r*.2,c+r*.06,c+r*.42,r*1.25);
+    g.addColorStop(0, `rgba(${T.shadow},${theme==='dark'?.30:LS.contact})`); g.addColorStop(1, `rgba(${T.shadow},0)`);
+    d.fillStyle=g; d.beginPath(); d.ellipse(c+r*.06,c+r*.46,r*1.25,r*1.05,0,0,Math.PI*2); d.fill(); }
+  // 2 body gradient (key light top-left, same as the existing sprite)
+  { const g = d.createRadialGradient(c-r*.34,c-r*.4,r*.03,c+r*.16,c+r*.12,r*1.18);
+    g.addColorStop(0,pal[0]); g.addColorStop(.42,pal[1]); g.addColorStop(1,pal[2]);
+    d.fillStyle=g; d.beginPath(); d.arc(c,c,r,0,Math.PI*2); d.fill(); }
+  d.save(); d.beginPath(); d.arc(c,c,r,0,Math.PI*2); d.clip();
+  // 3 fresnel rim light
+  { const g = d.createRadialGradient(c,c,r*.78,c,c,r); g.addColorStop(0,'rgba(255,255,255,0)'); g.addColorStop(1, theme==='dark'?'rgba(255,255,255,.34)':'rgba(255,255,255,.7)'); d.fillStyle=g; d.fillRect(0,0,px,px); }
+  // 4 bounce light: state ink leaks onto the lower-right terminator (dark: screen, light: faint wash)
+  if (!rootCoin){ const g = d.createRadialGradient(c+r*.5,c+r*.55,0,c+r*.5,c+r*.55,r*.85);
+    g.addColorStop(0, rgba(inkHex, theme==='dark'? .42*Math.min(1,look.glow*2+.2) : .22)); g.addColorStop(1, rgba(inkHex,0));
+    d.globalCompositeOperation = theme==='dark' ? 'screen':'source-over'; d.fillStyle=g; d.fillRect(0,0,px,px); d.globalCompositeOperation='source-over'; }
+  d.restore();
+  d.strokeStyle=pal[3]; d.lineWidth=1.5; d.beginPath(); d.arc(c,c,r,0,Math.PI*2); d.stroke();
+  // 5 specular
+  d.fillStyle = theme==='dark' ? 'rgba(255,255,255,.30)':'rgba(255,255,255,.6)';
+  d.beginPath(); d.ellipse(c-r*.31,c-r*.48,r*.33,r*.14,-.5,0,Math.PI*2); d.fill();
+  if (rootCoin){
+    // metallic coin: groove ring + embossed P (offline stand-in for the engraved logo)
+    d.strokeStyle = theme==='dark'?'rgba(60,45,20,.45)':'rgba(70,50,20,.4)'; d.lineWidth=1.2; d.beginPath(); d.arc(c,c,r*.86,0,Math.PI*2); d.stroke();
+    d.fillStyle = theme==='dark'?'#fff3ce':'#2f241b'; d.font=`600 ${Math.round(r*.93)}px Georgia, serif`; d.textAlign='center'; d.textBaseline='middle'; d.fillText('P',c,c+2);
+  } else {
+    // 6 lens: recessed disc, inner top shadow, inner ink glow, then icon (part of the disc: dimmed together with it)
+    d.fillStyle = T.lensFill; d.beginPath(); d.arc(c,c,r*.59,0,Math.PI*2); d.fill();
+    d.save(); d.beginPath(); d.arc(c,c,r*.59,0,Math.PI*2); d.clip();
+    let g = d.createLinearGradient(0,c-r*.59,0,c+r*.2); g.addColorStop(0,'rgba(0,0,0,.38)'); g.addColorStop(1,'rgba(0,0,0,0)'); d.fillStyle=g; d.fillRect(0,0,px,px);
+    g = d.createRadialGradient(c,c,r*.28,c,c,r*.59); g.addColorStop(0,rgba(inkHex,0)); g.addColorStop(1,rgba(inkHex, theme==='dark'? .34*Math.min(1,look.glow*2+.25) : .14)); d.fillStyle=g; d.fillRect(0,0,px,px);
+    d.restore();
+    d.strokeStyle=pal[3]; d.lineWidth=1; d.beginPath(); d.arc(c,c,r*.59,0,Math.PI*2); d.stroke();
+    d.fillStyle = theme==='dark'?pal[0]:T.iconInk; d.font=`700 ${Math.max(11,Math.round(r*.45))}px ui-monospace, monospace`; d.textAlign='center'; d.textBaseline='middle'; d.fillText(mono,c,c+1);
+  }
+  ctx.globalAlpha = look.dim; ctx.drawImage(dc,0,0,px/dpr,px/dpr); ctx.globalAlpha = 1;       // the single dimming composite
+  if (!rootCoin){
+    if (bare) { cache.map.set(key,cv); return cv; }
+    // 8 status ring (static patterns baked), 9 child ownership ring, 10 badge: full alpha
+    if (look.ring!=='none'){ ringStyle(ctx,look.ring,inkHex,theme); ctx.beginPath(); ctx.arc(c,c,r+6,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); ctx.lineCap='butt'; }
+    if (nodeKind==='child'||nodeKind==='child-persisted'){ ctx.strokeStyle=T.silver; ctx.lineWidth=1; ctx.setLineDash(nodeKind==='child-persisted'?[3,5]:[]); ctx.beginPath(); ctx.arc(c,c,r+13,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); }
+    if (look.badge){
+      const bx=c+(r+8)*Math.SQRT1_2, by=c-(r+8)*Math.SQRT1_2;
+      ctx.fillStyle=inkHex; ctx.strokeStyle=T.b1; ctx.lineWidth=1.8; ctx.beginPath();
+      if (look.badge==='ask'){ const dd=10; ctx.moveTo(bx,by-dd); ctx.lineTo(bx+dd,by); ctx.lineTo(bx,by+dd); ctx.lineTo(bx-dd,by); ctx.closePath(); }
+      else ctx.arc(bx,by,8,0,Math.PI*2);
+      ctx.stroke(); ctx.fill();
+      glyphPath(look.badge,ctx,bx,by,look.badge==='ask'?6:6.2,theme);
+    }
+  }
+  cache.map.set(key,cv); return cv;
+}
+function haloSprite(inkHex, theme, r, dpr){
+  const key = [inkHex,theme,r,dpr].join('|'); const hit = cache.halos.get(key); if (hit){ cache.hits++; return hit; } cache.misses++;
+  const px = Math.ceil(r*2*2.2*dpr), c = px/(2*dpr), cv = canvasOf(px), ctx = cv.getContext('2d'); ctx.scale(dpr,dpr);
+  if (theme==='dark'){ const g=ctx.createRadialGradient(c,c,r*.7,c,c,r*2.1); g.addColorStop(0,rgba(inkHex,1)); g.addColorStop(.35,rgba(inkHex,.42)); g.addColorStop(1,rgba(inkHex,0)); ctx.fillStyle=g; ctx.fillRect(0,0,px,px); }
+  else { // light theme: soft drop shadow under the sphere + faint ink wash instead of a glow
+    let g=ctx.createRadialGradient(c,c+r*.34,r*.5,c,c+r*.34,r*1.7); g.addColorStop(0,`rgba(41,19,52,${LS.halo})`); g.addColorStop(.5,`rgba(41,19,52,${LS.mid})`); g.addColorStop(1,'rgba(41,19,52,0)'); ctx.fillStyle=g; ctx.fillRect(0,0,px,px);
+    g=ctx.createRadialGradient(c,c,r*.7,c,c,r*1.7); g.addColorStop(0,rgba(inkHex,LS.wash)); g.addColorStop(1,rgba(inkHex,0)); ctx.globalAlpha=.55; ctx.fillStyle=g; ctx.fillRect(0,0,px,px); ctx.globalAlpha=1; }
+  cache.halos.set(key,cv); return cv;
+}
+
+function makeBackdrop(){
+  const sig = [view.w,view.h,view.dpr,view.theme].join('|'); if (sig===backdropSig) return; backdropSig=sig;
+  const cv = canvasOf(1); cv.width=Math.round(view.w*view.dpr); cv.height=Math.round(view.h*view.dpr);
+  const c = cv.getContext('2d'); c.setTransform(view.dpr,0,0,view.dpr,0,0); const d=view.theme==='dark';
+  const g=c.createRadialGradient(view.w/2,view.h/2,Math.min(view.w,view.h)*.28,view.w/2,view.h/2,Math.hypot(view.w,view.h)*.58);
+  g.addColorStop(0,'rgba(0,0,0,0)'); g.addColorStop(1,d?'#40384f':'#b6aaa4'); c.globalAlpha=d?.24:.18; c.fillStyle=g; c.fillRect(0,0,view.w,view.h);
+  c.fillStyle=d?'#9d93ae':'#625d73'; c.globalAlpha=.18; for(let i=0;i<48;i++) c.fillRect(((i*73)%97)/97*view.w,((i*41)%89)/89*view.h,i%5===0?1.5:.8,i%5===0?1.5:.8);
+  c.globalAlpha=1; backdrop=cv;
+}
+/* ---------------------------------------------------------------- rendering */
+const scene = document.getElementById('scene'), sctx = scene.getContext('2d');
+let dirty = true, backdrop = null, backdropSig = '', model = null, displays = new Map(), plateEls = new Map(), projected = [], rendered = [], admission = { admitted:[], excluded:[] };
+let frameTimes = [], lastT = 0, needFrame = true, rafId = 0;
+const cnt = { status:0, inter:0, orbit:0, img:0, grad:0, clip:0 };          // per-frame counters (spec 9): status arcs counted apart from interaction rings, orbits, root gradient
+function paletteFor(n){ if (n.kind==='root') return 'stone'; if (n.kind==='child') return 'silver'; return {codex:'blue',gemini:'teal',copilot:'plum'}[n.providerId] || 'blue'; }
+const persistedOf = n => n.kind==='child' && !n.tabId && n.state==='unknown';        // command-scene-renderer.ts:553-562 predicate
+function monoFor(n){ return persistedOf(n) ? 'CS' : n.kind==='child' ? 'CC' : ({anthropic:'A\\',codex:'Cx',gemini:'Gm',copilot:'Cp',claude:'Cl'}[n.providerId] || n.label.slice(0,2).toUpperCase()); }
+
+function spriteFor(n, th, r, look){                                           // the key is built from the inputs by bodyKey() at EVERY lookup: there is no identity shortcut to go stale
+  return bodySprite({...look,name:n.state}, persistedOf(n)?'child-persisted':n.kind, th, r, view.dpr, paletteFor(n), monoFor(n), false);
+}
+function pruneCache(){                                                        // drop sprites of departed nodes/states, and halo keys no node uses at the current sizes
+  const live = new Set(), liveHalo = new Set();
+  for (const p of (model?model.placed:[])){ const r=Math.round(p.r*2)/2;
+    if (p.root){ live.add(bodyKey({name:'root',ink:'idle'},'root',view.theme,p.r,view.dpr,'stone','P')); continue; }
+    const look={...LOOK[p.n.state],name:p.n.state};
+    live.add(bodyKey(look,persistedOf(p.n)?'child-persisted':p.n.kind,view.theme,r,view.dpr,paletteFor(p.n),monoFor(p.n)));      // the SAME key function the lookup uses
+    liveHalo.add([TH[view.theme].ink[look.ink],view.theme,r,view.dpr].join('|')); }
+  for (const k of [...cache.halos.keys()]) if (!liveHalo.has(k)) cache.halos.delete(k);
+  for (const k of [...cache.map.keys()]) if (!live.has(k)) cache.map.delete(k);
+}
+/* interaction contract (spec 5.1): ONE pinnedId. canvas hover stays independent of plate hover; effective hover = canvas ?? plate. */
+const eff = () => view.canvasHover || view.plateHover;
+function snapElapsed(){ for (const n of nodes) n.elapsedSnap = n.startedAt ? Math.min(1, Math.max(0,(Date.now()-n.startedAt)/300000)) : 0; }  // reduced motion: sampled once per snapshot change
+function clearStale(){ const ids=new Set(model.placed.map(p=>p.n.id)); for (const k of ['canvasHover','plateHover','focused','pinnedId','selected']) if (view[k] && !ids.has(view[k])) view[k]=null; }
+function relayout(){
+  const st=document.getElementById('stage'), r=st.getBoundingClientRect();
+  view.w=Math.max(320,Math.round(r.width)); view.h=Math.max(300,Math.round(r.height)); view.dpr=Math.min(2,Math.max(1,window.devicePixelRatio||1));
+  scene.width=Math.round(view.w*view.dpr); scene.height=Math.round(view.h*view.dpr);
+  projected = nodes; admission = admit(nodes, view.selected, view.synth ? Infinity : RENDER_CAP); rendered = admission.admitted;   // overflow = ONLY what admit() leaves out (the 24-rendered cap)
+  model = solve(rendered, view.w, view.h);
+  displays = labelDisplays(model.placed.map(p=>p.n));
+  clearStale(); snapElapsed(); buildPlates(); placePlates(); makeBackdrop(); pruneCache(); updateOverflow(); dirty=true; kick();
+}
+function updateOverflow(){
+  const extra = projected.length - model.placed.length, el = document.getElementById('overflow');
+  el.hidden = !(extra>0); el.textContent = '+'+extra+' not shown (projected '+projected.length+', rendered '+model.placed.length+(model.unplaced.length?', '+model.unplaced.length+' below the supported size':'')+')';
+}
+const platesEl = document.getElementById('plates');
+// Actual focus is independent of :focus-visible and pin state.
+let handoffs=0;
+function handoffIfFocused(button){
+  const focusedPlateId=document.activeElement?.dataset.id, id=button.dataset.id;
+  if (focusedPlateId!==id || document.activeElement!==button) return;
+  const target=document.getElementById('worklist');
+  target.hidden=false; target.dataset.id=id;
+  target.textContent='Work list · '+id;
+  target.focus({preventScroll:true}); handoffs++;
+  target.dispatchEvent(new CustomEvent('focusWorkListRow',{bubbles:true,detail:id}));
+}
+function buildPlates(){
+  const live=new Set(model.placed.map(p=>p.n.id));
+  for (const [id,button] of plateEls) if (!live.has(id)){
+    handoffIfFocused(button);
+    button.remove(); plateEls.delete(id);
+  }
+  for (const p of model.placed){
+    const n=p.n, d=displays.get(n.id);
+    let b=plateEls.get(n.id);
+    if (!b){
+      b=document.createElement('button'); b.type='button'; b.dataset.id=n.id;
+      b.innerHTML = `<span class="t"><span class="txt"></span><span class="tag" hidden></span></span><span class="m"><span class="prov"></span><span aria-hidden="true">·</span><i aria-hidden="true"></i><span class="st"></span></span>`;
+
+      b.addEventListener('click',()=>pin(b.dataset.id));                                                  // same action as the real overlay: click/Enter/Space pins (command-overlay.component.ts: pin(id))
+      b.addEventListener('pointerenter',()=>{ view.plateHover=b.dataset.id; kick(); });                    // -> scene.plateHoverId setter
+      b.addEventListener('pointerleave',()=>{ if(view.plateHover===b.dataset.id) view.plateHover=null; kick(); });
+      b.addEventListener('focus',()=>{ view.focused=b.matches(':focus-visible')?b.dataset.id:null; kick(); });   // focus-visible only
+      b.addEventListener('blur',()=>{ if(view.focused===b.dataset.id) view.focused=null; kick(); });
+      b.addEventListener('keydown',e=>{ if(e.key==='Escape'){ view.pinnedId=null; view.selected=null; refreshPlateText(); kick(); } });
+      platesEl.appendChild(b); plateEls.set(b.dataset.id,b);
+    }
+    b.querySelector('.txt').textContent=d.text;
+    const tag=b.querySelector('.tag'); tag.hidden=!d.tag; tag.textContent=d.tag||'';
+  }
+  refreshPlateText();
+}
+function pin(id){ view.pinnedId = view.pinnedId===id ? null : id; view.selected = view.pinnedId; syncSel(); refreshPlateText(); placePlates(); kick(); }
+const voiceWord = () => view.voice==='idle' ? '' : ' · '+view.voice;                           // adjacent text for ambiguous voice rings (listening vs stopped, speaking vs error)
+function refreshPlateText(){
+  for (const p of model.placed){
+    const n=p.n, b=plateEls.get(n.id), d=displays.get(n.id), look=LOOK[n.state]; if(!b) continue;
+    b.querySelector('.prov').textContent = n.kind==='root' ? 'Head of Engineering' : provLabel(n.providerId);
+    b.querySelector('i').textContent = look.badge ? GLYPH_CHAR[look.badge] : '–';
+    b.querySelector('.st').textContent = n.state + (n.kind==='root'?voiceWord():'');
+    b.className='plate '+(n.kind==='root'?'root ':n.kind==='child'?'child ':'')+'s-'+look.ink+(b.classList.contains('compact')?' compact':'');
+    b.setAttribute('aria-label',`${n.label}${d.tag?' ('+d.tag+')':''}, ${provLabel(n.providerId)}, ${n.state}${p.root?voiceWord():''}`);
+    b.setAttribute('aria-pressed',String(view.pinnedId===n.id||view.selected===n.id)); b.setAttribute('aria-expanded',String(view.pinnedId===n.id));
+    b.style.borderLeftColor=`var(--${look.ink})`;
+  }
+}
+const provLabel = id => ({anthropic:'Anthropic',codex:'Codex CLI',gemini:'Gemini CLI',copilot:'Copilot CLI',claude:'Claude',ptah:'Ptah'}[id]||id);
+/* plates: must-have (root, selected, pinned, awaiting, failed) and pin triggers are EXEMPT from the ordinary cap (12); never forced to overlap:
+   full plate -> compact 44px icon plate -> hidden (node stays reachable from the work list; focus handoff as command-overlay.component.ts:320-335). */
+const must = p => p.root || p.n.id===view.selected || p.n.id===view.pinnedId || p.n.state==='failed' || p.n.state==='awaiting input';
+const prio = p => p.root?0 : p.n.id===view.selected||p.n.id===view.pinnedId?1 : p.n.state==='awaiting input'?2 : p.n.state==='failed'?3 : (p.n.state==='running'||p.n.state==='starting')?4 : p.n.state==='completed'?6 : 5;
+function placePlates(){
+  const W=view.w,H=view.h,used=[],order=model.placed.map((p,i)=>({p,i})).sort((a,b)=>prio(a.p)-prio(b.p)||a.i-b.i); let ord=0; view.hiddenMust=0; view.compact=0;
+  for (const {p} of order){
+    const b=plateEls.get(p.n.id); b.classList.remove('compact'); b.style.display='flex'; b.style.transform='translate3d(0,0,0)';
+    let ok=false; const isMust=must(p);
+    if (isMust || ord<12){
+      for (const mode of (isMust?['full','compact']:['full'])){ if (mode==='compact') b.classList.add('compact'); const bb=b.getBoundingClientRect(), w=Math.ceil(bb.width), h=Math.ceil(bb.height), cands=[],g=excl(p)+2;
+        const base=[[p.x-w/2,p.y+g],[p.x+g,p.y-h/2],[p.x-g-w,p.y-h/2],[p.x-w/2,p.y-g-h]];
+        for (const rr of [0,18,36,54,72,96,120]) for (const [bx,by] of base) for (let s=0;s<(rr?12:1);s++){ const a=s*Math.PI/6; cands.push([bx+Math.cos(a)*rr,by+Math.sin(a)*rr]); }
+        for (const [fx,fy] of cands){ const x=Math.round(fx), y=Math.round(fy);                       // round FIRST: the rectangle tested, stored and painted is this one
+          if (x<4||y<4||x+w>W-4||y+h>H-4) continue;
+          if (used.some(u=>x<u.x+u.w+12&&x+w+12>u.x&&y<u.y+u.h+12&&y+h+12>u.y)) continue;
+          if (model.placed.some(o=>{ const e=excl(o), dx=Math.max(x-o.x,0,o.x-x-w), dy=Math.max(y-o.y,0,o.y-y-h); return dx*dx+dy*dy<e*e; })) continue;
+          used.push({x,y,w,h}); b.style.transform=`translate3d(${x}px,${y}px,0)`; ok=true; break; }
+        if (ok) break; }
+      if (!isMust && ok) ord++;
+    }
+    if (ok){ b.style.visibility='visible'; if (b.classList.contains('compact')) view.compact++; } else { handoffIfFocused(b); b.style.display='none'; b.classList.remove('compact'); if (isMust) view.hiddenMust++; }
+  }
+  view.platesShown = model.placed.filter(p=>plateEls.get(p.n.id).style.display!=='none').length;
+}
+function kick(){ needFrame=true; if(!rafId) rafId=requestAnimationFrame(frame); }
+
+/* ---------------------------------------------------------------- per-frame motion: one shared clock, bounded waveforms (spec 4): no product of sines, max 0.77 Hz */
+const PH = id => (hash(id)%1000)/1000;
+const RED_U = { breathe:.5, pulse:.667, flicker:.62 };
+function motion(look, t, id, reduced, k){          // -> { f: halo factor, sc: body/ring scale }, depth scaled by calm k for ALL animated motions
+  const m=look.motion, ph=PH(id), cyc=(period,off=0)=>.5-.5*Math.cos(2*Math.PI*(t/period+ph+off));
+  if (m==='none'||m==='orbit') return { f:1, sc:1 };
+  const u = reduced ? RED_U[m] : m==='flicker' ? .85*(.5+.5*Math.sin(2*Math.PI*(t/1300+ph)))+.15*(.5+.5*Math.sin(2*Math.PI*(t/4100+ph*.7))) : cyc(m==='breathe'?2400:1600);
+  const depth = m==='breathe'?.4 : m==='pulse'?.45 : .26;
+  return { f: 1-depth*k+depth*k*u, sc: reduced ? 1 : m==='breathe' ? 1+.04*k*u : m==='pulse' ? 1+.06*k*u : 1 };
+}
+const calmOf = () => { const running=model.placed.filter(p=>p.n.state==='running').length; return running<=8?1: running>=16?0:(16-running)/8; };
+
+const BOOST = { hover:.4, selected:.25 }, BOOST_MAX = 1 + BOOST.hover + BOOST.selected;   // the ONE boost total: 1.65 (spec 3)
+const DARK_HALO_CAP = .45;                                                 // D10
+function haloDraw(ctx,x,y,r,look,th,mo,hv,sel){
+  const T=TH[th], ink=T.ink[look.ink], a=(th==='dark'?look.glow:look.lift)*mo.f, boost=1+BOOST.hover*hv+(sel?BOOST.selected:0), cap=th==='dark'?DARK_HALO_CAP:1;
+  if (a<=.004) return;
+  const s=r*2*2.2*mo.sc*(1+.06*hv);
+  ctx.globalCompositeOperation=th==='dark'?'lighter':'source-over'; ctx.globalAlpha=Math.min(cap, a*boost); ctx.drawImage(haloSprite(ink,th,r,view.dpr),x-s/2,y-s/2,s,s); cnt.img++;
+  ctx.globalAlpha=1; ctx.globalCompositeOperation='source-over';
+}
+function haloPass(ctx,p,t,calm,th){
+  const n=p.n, look=LOOK[n.state], r=Math.round(p.r*2)/2, hv=hm.get(n.id)||0, mo=motion(look,t,n.id,view.reduced,calm);
+  haloDraw(ctx,p.x,p.y,r,look,th,mo,hv,view.selected===n.id);
+}
+/* ---- contrast probe (AC-C1): composites the REAL halo + bare body sprite at the worst case and measures WCAG contrast of every ring ink against the pixels beside it */
+const PEAK_SC={none:1,orbit:1,breathe:1.04,pulse:1.06,flicker:1};
+const lin8=c=>{ c/=255; return c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4); }, lum8=a=>.2126*lin8(a[0])+.7152*lin8(a[1])+.0722*lin8(a[2]);
+const wcag=(a,b)=>{ const x=lum8(a), y=lum8(b); return (Math.max(x,y)+.05)/(Math.min(x,y)+.05); };
+const hexRgb=h=>{ const n=parseInt(h.slice(1),16); return [n>>16&255,n>>8&255,n&255]; };
+function contrastProbe(th){
+  const T=TH[th], keepDpr=view.dpr; view.dpr=1; const r=29, S=260, c=S/2, res={ review:{}, ring:{}, elapsed:{}, silver:{} };
+  for (const [inkKey,state] of [['run','running'],['need','awaiting input'],['err','failed'],['done','completed'],['idle','idle'],['run','starting'],['idle','queued'],['idle','unknown'],['idle','cancelled']]){
+    const look={...LOOK[state],name:state}, mo={f:1,sc:PEAK_SC[look.motion]}, sc=mo.sc*1.04, ink=hexRgb(T.ink[inkKey]);
+    const mk=(withBody,kind)=>{ const cv=canvasOf(S), x=cv.getContext('2d'); x.fillStyle=T.b2; x.fillRect(0,0,S,S);
+      haloDraw(x,c,c,r,look,th,mo,1,true); if (withBody){ const bs=r*2*2.2*sc; x.drawImage(bodySprite(look,kind,th,r,1,'blue','Cx',false,true),c-bs/2,c-bs/2,bs,bs); } return x.getImageData(0,0,S,S); };
+    const px=(im,xx,yy)=>{ const i=(yy*S+xx)*4; return [im.data[i],im.data[i+1],im.data[i+2]]; };
+    const h0=mk(false), bg0=px(h0,c,Math.round(c+35*mo.sc*1.04)); res.review[inkKey]??=wcag(ink,bg0);        // the reviewer's method: halo only, lower vertical radius, centre line of the ring
+    const worst=(im,rad,w,alpha,colour)=>{ let m=99; for (let a=0;a<360;a+=3){ const rad_=a*Math.PI/180; if (Math.abs(((a-315+540)%360)-180)<22) continue;   // skip the badge sector (-45 deg)
+        for (const off of [-(w/2+.75),(w/2+.75)]){ const rr=rad*sc+off, bg=px(im,Math.round(c+rr*Math.cos(rad_)),Math.round(c+rr*Math.sin(rad_))), fg=colour.map((v,i)=>v*alpha+bg[i]*(1-alpha)); m=Math.min(m,wcag(fg,bg)); } } return m; };
+    const im=mk(true,'agent'), imC=mk(true,'child');
+    const width=state==='idle'?1.5:['unknown','cancelled'].includes(state)?2:2.5;
+    res.ring[inkKey]=Math.min(res.ring[inkKey]??Infinity,worst(im,r+6,width,state==='idle'&&th==='dark'?.8:1,ink));
+    if (state==='running') res.elapsed[inkKey]=worst(im,r+10,1.5,1,ink);
+    res.silver[inkKey]=Math.min(res.silver[inkKey]??Infinity,worst(imC,r+13,1,1,hexRgb(T.silver)));
+  }
+  view.dpr=keepDpr; return res;
+}
+function clipOutBadge(ctx,p,r,sc){                      // arcs never overwrite the badge glyph: clip the badge disc (radius 11 around (r+8) at -45deg) out of the arc region
+  const bx=p.x+(r+8)*sc*Math.SQRT1_2, by=p.y-(r+8)*sc*Math.SQRT1_2;
+  ctx.save(); ctx.beginPath(); ctx.rect(p.x-r-40,p.y-r-40,2*r+80,2*r+80); ctx.arc(bx,by,11,0,Math.PI*2); ctx.clip('evenodd'); cnt.clip++;
+}
+function bodyPass(ctx,p,t,calm,th){
+  const n=p.n, look=LOOK[n.state], T=TH[th], ink=T.ink[look.ink], r=Math.round(p.r*2)/2, hv=hm.get(n.id)||0, mo=motion(look,t,n.id,view.reduced,calm), sc=mo.sc*(1+.04*hv);
+  const bs=r*2*2.2*sc; ctx.drawImage(spriteFor(n,th,r,look),p.x-bs/2,p.y-bs/2,bs,bs); cnt.img++;
+  if (look.ring==='arcS'||look.ring==='arcL'){                                   // common transform: radii scale with the body, so tracks stay aligned at peak breathing
+    const run=look.ring==='arcL', ph=PH(n.id)*Math.PI*2, ang=view.reduced?-Math.PI/2:t*(run?0.00094:0.0042)+ph-Math.PI/2;
+    clipOutBadge(ctx,p,r,sc); ctx.strokeStyle=ink; ctx.lineWidth=2.5; ctx.lineCap='round';
+    ctx.beginPath(); ctx.arc(p.x,p.y,(r+6)*sc,ang,ang+(run?2.25:1.05)); ctx.stroke(); cnt.status++;
+    if (n.state==='running' && n.startedAt){ const e=view.reduced?n.elapsedSnap:Math.min(1,Math.max(0,(Date.now()-n.startedAt)/300000));     // reduced: sampled once per snapshot, not per frame
+      ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(p.x,p.y,(r+10)*sc,-Math.PI/2,-Math.PI/2+Math.PI*2*e); ctx.stroke(); cnt.status++; }
+    ctx.restore(); ctx.lineCap='butt';
+  }
+}
+// Interaction paint alone yields to a neighbour's scaled artwork (AC-I3).
+function protectNeighbours(ctx,p){
+  const reach=ext(p);
+  function exclude(x,y,r){
+    if ((x-p.x)**2+(y-p.y)**2>(reach+r)**2) return;
+    ctx.beginPath(); ctx.rect(0,0,view.w,view.h);
+    ctx.moveTo(x+r,y); ctx.arc(x,y,r,0,2*Math.PI); ctx.clip('evenodd');
+  }
+  for (const q of model.placed){
+    if (q===p||q.root) continue;
+    const look=LOOK[q.n.state], r=Math.round(q.r*2)/2;
+    const peak=PEAK_SC[look.motion]*(1+.04*(hm.get(q.n.id)||0));
+    exclude(q.x,q.y,(r+(q.n.kind==='child'?13.5:10.75))*peak+2);
+    if (look.badge){
+      const offset=(r+8)*peak*Math.SQRT1_2;
+      exclude(q.x+offset,q.y-offset,11*peak+2);
+    }
+  }
+}
+function interactionPass(ctx,p,t,th){
+  ctx.save(); protectNeighbours(ctx,p);
+  const n=p.n, T=TH[th], r=Math.round(p.r*2)/2, hv=hm.get(n.id)||0, root=!!p.root, o=root?[31,26,34,0]:[16,17,20.5,0], pinned=view.pinnedId===n.id;
+  if (hv>0.02){ ctx.globalAlpha=Math.min(1,hv); ctx.strokeStyle=T.ink.idle; ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(p.x,p.y,p.r+o[0],0,Math.PI*2); ctx.stroke(); ctx.globalAlpha=1; cnt.inter++; }
+  if (view.selected===n.id||pinned){ ctx.strokeStyle=T.gold; ctx.lineWidth=1.6; ctx.setLineDash(pinned?[]:[2,6]); ctx.lineDashOffset=view.reduced?0:-t*0.004;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r+o[1],0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); ctx.lineDashOffset=0; cnt.inter++;
+    if (!root){ ctx.lineWidth=2; ctx.beginPath(); for (let k=0;k<4;k++){ const a=k*Math.PI/2; ctx.moveTo(p.x+Math.cos(a)*(p.r+13),p.y+Math.sin(a)*(p.r+13)); ctx.lineTo(p.x+Math.cos(a)*(p.r+20),p.y+Math.sin(a)*(p.r+20)); } ctx.stroke(); cnt.inter++; } }
+  if (view.focused===n.id){ for (const [w,c] of [[root?4:3,T.b1],[2,T.bc]]){ ctx.lineWidth=w; ctx.strokeStyle=c; ctx.beginPath(); ctx.arc(p.x,p.y,p.r+o[2],0,Math.PI*2); ctx.stroke(); } cnt.inter+=2; }   // focus is topmost: may cover <=5px of a neighbour's tick, never node content
+  ctx.restore();
+  if (view.debug){ ctx.lineWidth=1; ctx.setLineDash([3,3]); ctx.strokeStyle='#e11'; ctx.beginPath(); ctx.arc(p.x,p.y,foot(p),0,Math.PI*2); ctx.stroke(); ctx.strokeStyle='#08a'; ctx.beginPath(); ctx.arc(p.x,p.y,ext(p),0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); }
+}
+function drawNode(ctx,p,t,calm,th){ haloPass(ctx,p,t,calm,th); bodyPass(ctx,p,t,calm,th); }   // gallery: single node
+function drawRootGlow(ctx,p){ const th=view.theme, rgb=th==='dark'?'238,178,77':'211,140,42', g=ctx.createRadialGradient(p.x,p.y,p.r*.55,p.x,p.y,p.r*1.9); cnt.grad++;
+  g.addColorStop(0,`rgba(${rgb},${th==='dark'?.3:.22})`); g.addColorStop(1,`rgba(${rgb},0)`); ctx.fillStyle=g; ctx.beginPath(); ctx.arc(p.x,p.y,p.r*1.9,0,Math.PI*2); ctx.fill(); }
+const VOICE = { // command-scene-status.ts drawVoiceRing; error gets its own dash-dot (was shared with speaking)
+  listening:{ink:'done',dash:[]}, thinking:{ink:'run',dash:[]}, speaking:{ink:'need',dash:[17,7]}, muted:{ink:'idle',dash:[6,8]}, stopped:{ink:'idle',dash:[1,7],cap:'round'}, error:{ink:'err',dash:[17,3,3,3]} };
+function drawRoot(ctx,p,t){
+  const th=view.theme,T=TH[th],r=p.r,hv=hm.get(p.n.id)||0, body=bodySprite({name:'root',ink:'idle',glow:0,ring:'none',badge:null,dim:1},'root',th,r,view.dpr,'stone','P',true);
+  const s=r*2*2.2*(1+.03*hv); ctx.drawImage(body,p.x-s/2,p.y-s/2,s,s); cnt.img++;
+  ctx.strokeStyle=T.gold; ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(p.x,p.y,r+8,0,Math.PI*2); ctx.stroke();
+  const v=VOICE[view.voice];
+  if (v){ ctx.strokeStyle=T.ink[v.ink]; ctx.lineWidth=3; ctx.lineCap=v.cap||'butt'; ctx.setLineDash(v.dash); const lvl=view.reduced?0:(.5+.5*Math.sin(2*Math.PI*t/1400))*4, ang=view.voice==='thinking'&&!view.reduced?t*0.0017:-Math.PI/2;
+    ctx.beginPath(); ctx.arc(p.x,p.y,r+16+((view.voice==='listening'||view.voice==='speaking')?lvl:0),ang,ang+(view.voice==='thinking'?2.25:Math.PI*2)); ctx.stroke();
+    ctx.lineCap='butt'; ctx.setLineDash([1,6]); ctx.lineWidth=1.5; ctx.strokeStyle=T.gold; ctx.beginPath(); ctx.arc(p.x,p.y,r+24,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); }   // existing non-idle r+24 ring
+}
+function drawLinks(ctx,t){
+  const th=view.theme,T=TH[th],root=model.placed[0]; ctx.lineWidth=1; ctx.setLineDash([3,7]); ctx.lineDashOffset=view.reduced?0:-t*0.012;
+  for (const p of model.placed.slice(1)){ if (p.n.parentId!==ROOT_ID) continue; const active=p.n.state==='running'||p.n.state==='starting'; ctx.strokeStyle=th==='dark'?'#6b6388':'#aaa1b1';
+    const my=(root.y+p.y)/2; ctx.beginPath(); ctx.moveTo(root.x,root.y); ctx.bezierCurveTo(root.x,my,p.x,my,p.x,p.y); ctx.stroke(); if (active){ ctx.strokeStyle=T.ink.run; ctx.lineWidth=2; ctx.stroke(); ctx.lineWidth=1; } }
+  ctx.setLineDash([]); ctx.lineDashOffset=0; ctx.strokeStyle=T.silver; ctx.lineWidth=1; const seen=new Set();
+  for (const tt of model.tethers){ ctx.beginPath(); ctx.moveTo(tt.to.x,tt.to.y); ctx.lineTo(tt.from.x,tt.from.y); ctx.stroke();
+    if (tt.ring===null) continue; const k=tt.to.n.id+':'+Math.round(tt.ring); if (!seen.has(k)){ seen.add(k); ctx.globalAlpha=.5; ctx.setLineDash([2,6]); ctx.beginPath(); ctx.arc(tt.to.x,tt.to.y,tt.ring,0,Math.PI*2); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha=1; cnt.orbit++; } }   // one orbit per distinct owner/radius
+}
+function frame(t){
+  rafId=0; if(!model) return;
+  const dt=lastT?Math.min(100,t-lastT):16; lastT=t; let easing=false;
+  for (const p of model.placed){ const target=(eff()===p.n.id)?1:0, cur=hm.get(p.n.id)||0; let nv=view.reduced?target:cur+(target-cur)*(1-Math.exp(-dt/70)); if (Math.abs(target-nv)<0.01) nv=target; if (nv!==cur){ hm.set(p.n.id,nv); easing=true; } }
+  const animating=!view.reduced; needFrame=false; const t0=performance.now();
+  for (const k in cnt) cnt[k]=0;
+  const ctx=sctx; ctx.setTransform(view.dpr,0,0,view.dpr,0,0); ctx.clearRect(0,0,view.w,view.h);
+  if (backdrop){ ctx.drawImage(backdrop,0,0,view.w,view.h); cnt.img++; }
+  drawLinks(ctx,t); drawRootGlow(ctx,model.placed[0]);                                      // root glow after links, before node passes (existing drawRootGlow position; verify in implementation)
+  const calm=calmOf(), others=model.placed.filter(p=>!p.root);
+  for (const p of others) haloPass(ctx,p,t,calm,view.theme);                                // pass 1: all halos
+  for (const p of others) bodyPass(ctx,p,t,calm,view.theme);                                // pass 2: bodies + status arcs
+  drawRoot(ctx,model.placed[0],t);
+  for (const p of model.placed) if (eff()===p.n.id||view.selected===p.n.id||view.pinnedId===p.n.id||view.focused===p.n.id||view.debug) interactionPass(ctx,p,t,view.theme);   // pass 3: <=3-4 nodes
+  const t1=performance.now(); frameTimes.push(t); if (frameTimes.length>40) frameTimes.shift();
+  const fps=frameTimes.length>1?1000*(frameTimes.length-1)/(frameTimes[frameTimes.length-1]-frameTimes[0]):0;
+  const again = animating||easing; meterText(fps,t1-t0,!again,!again); drawGallery(t);
+  if (again) rafId=requestAnimationFrame(frame);
+}
+let lastMeter=0;
+function meterText(fps,ms,stat,force){
+  const now=performance.now(); if (!force && now-lastMeter<250) return; lastMeter=now;
+  document.getElementById('meter').innerHTML=(stat?'<b>static frame</b> (last paint, no rAF scheduled)':`<b>${fps.toFixed(0)} fps</b> draw <b>${ms.toFixed(2)} ms</b>`)
+   +` &middot; projected <b>${projected.length}</b> rendered <b>${model.placed.length}</b> running <b>${model.placed.filter(p=>p.n.state==='running').length}</b> &middot; layout <b>${model.method}</b> scale ${model.factor} violations <b id="ovl">${model.violations.length}</b>`
+   +` &middot; plates <b>${view.platesShown}</b> (compact ${view.compact}, must-have hidden ${view.hiddenMust}) &middot; status arcs <b>${cnt.status}</b> interaction <b>${cnt.inter}</b> orbits <b>${cnt.orbit}</b> root gradient <b>${cnt.grad}</b> badge clips <b>${cnt.clip}</b> &middot; sprites <b>${cache.map.size+cache.halos.size}</b> (hit ${cache.hits}/miss ${cache.misses})`;
+}
+
+/* gallery: the nine states side by side on the shared look functions */
+const gal = document.getElementById('gallery'); const galCtx = [];
+function buildGallery(){
+  gal.textContent='';
+  for (const s of STATES){ const d=document.createElement('div'); d.className='g'; const cv=document.createElement('canvas'); cv.width=216; cv.height=224; d.appendChild(cv);
+    d.insertAdjacentHTML('beforeend',`<b>${s}</b><span>${MOTION_TXT[LOOK[s].motion]}</span>`); gal.appendChild(d); galCtx.push({s,ctx:cv.getContext('2d')}); }
+}
+function drawGallery(t){
+  for (const {s,ctx} of galCtx){
+    ctx.setTransform(2,0,0,2,0,0); ctx.clearRect(0,0,108,112);
+    ctx.fillStyle = TH[view.theme].b2; ctx.fillRect(0,0,108,112);
+    const savedDpr=view.dpr; view.dpr=2;
+    const n={id:'g-'+s,kind:s==='cancelled'||s==='unknown'?'child':'agent',providerId:'codex',label:'Codex',state:s,startedAt:Date.now()-60000};
+    drawNode(ctx,{n,x:54,y:56,r:20,root:false},t,1,view.theme);
+    view.dpr=savedDpr;
+  }
+}
+
+
+/* ---------------------------------------------------------------- input */
+scene.addEventListener('pointermove',e=>{
+  const r=scene.getBoundingClientRect(), x=e.clientX-r.left, y=e.clientY-r.top; let hit=null;
+  for (let i=model.placed.length-1;i>=0;i--){ const p=model.placed[i], rad=Math.max(p.r+8,24); if ((x-p.x)**2+(y-p.y)**2<=rad*rad){ hit=p.n.id; break; } }
+  if (hit!==view.canvasHover){ view.canvasHover=hit; scene.style.cursor=hit?'pointer':'default'; kick(); }
+});
+scene.addEventListener('pointerleave',()=>{ view.canvasHover=null; kick(); });
+scene.addEventListener('click',()=>{ if (view.canvasHover) select(view.canvasHover); });          // canvas click selects (as today); only plates pin
+function select(id){ if(view.pinnedId!==id) view.pinnedId=null; view.selected=id; syncSel(); refreshPlateText(); placePlates(); kick(); }
+function syncSel(){ const n=nodes.find(x=>x.id===view.selected); document.getElementById('stateSel').value=n?n.state:''; }
+const stateSel=document.getElementById('stateSel'); stateSel.innerHTML='<option value="">(select a node)</option>'+STATES.map(s=>`<option>${s}</option>`).join('');
+stateSel.addEventListener('change',()=>{ const n=nodes.find(x=>x.id===view.selected); if(n&&stateSel.value){ n.state=stateSel.value; afterState(); } });
+function afterState(){ snapElapsed(); refreshPlateText(); placePlates(); pruneCache(); kick(); }
+document.getElementById('cycle').addEventListener('click',cycle);
+function cycle(){ nodes.forEach((n,i)=>{ n.state=STATES[(STATES.indexOf(n.state)+1)%STATES.length]; if(n.state==='running') n.startedAt=Date.now()-((i*37)%200)*1000; }); syncSel(); afterState(); }
+let autoId=0; const autoBtn=document.getElementById('auto');
+autoBtn.addEventListener('click',()=>{ if(autoId){ clearInterval(autoId); autoId=0; } else autoId=setInterval(cycle,1800); autoBtn.setAttribute('aria-pressed',String(!!autoId)); autoBtn.textContent='Auto cycle: '+(autoId?'on':'off'); });
+document.getElementById('stress').addEventListener('click',()=>{ nodes.forEach((n,i)=>{ if(n.kind!=='root'){ n.state='running'; n.startedAt=Date.now()-(i*9)*1000; } }); syncSel(); afterState(); });
+const themeBtn=document.getElementById('theme');
+function setTheme(t){ view.theme=t; document.documentElement.dataset.theme=t==='dark'?'anubis':'anubis-light'; themeBtn.textContent='Theme: '+t; cache.map.clear(); cache.halos.clear(); backdropSig=''; if (model){ makeBackdrop(); refreshPlateText(); kick(); } }
+themeBtn.addEventListener('click',()=>setTheme(view.theme==='dark'?'light':'dark'));
+const motionBtn=document.getElementById('motion');
+function setReduced(v){ view.reduced=v; motionBtn.setAttribute('aria-pressed',String(v)); motionBtn.textContent='Reduced motion: '+(v?'on':'off'); frameTimes=[]; if (model){ snapElapsed(); kick(); } }
+motionBtn.addEventListener('click',()=>setReduced(!view.reduced));
+const mq=matchMedia('(prefers-reduced-motion: reduce)'); if (mq.matches) setReduced(true); mq.addEventListener('change',e=>setReduced(e.matches));      // preference changes are followed live
+function setCount(v){ document.getElementById('countOut').textContent=v; nodes=buildNodes(+v); view.selected=view.pinnedId=null; relayout(); }
+document.getElementById('count').addEventListener('input',e=>setCount(e.target.value));
+document.getElementById('synth').addEventListener('change',e=>{ view.synth=e.target.checked; relayout(); });
+document.getElementById('voice').addEventListener('change',e=>{ view.voice=e.target.value; refreshPlateText(); placePlates(); kick(); });
+document.getElementById('debug').addEventListener('click',e=>{ view.debug=!view.debug; e.target.setAttribute('aria-pressed',String(view.debug)); e.target.textContent='Footprints: '+(view.debug?'on':'off'); kick(); });
+addEventListener('resize',()=>{ clearTimeout(relayout.t); relayout.t=setTimeout(relayout,120); });
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&view.pinnedId){ view.pinnedId=null; view.selected=null; refreshPlateText(); kick(); } });
+
+/* ---------------------------------------------------------------- self-checks (spec AC-L1 / AC-T1 / AC-T3 / AC-S2 / AC-M1) */
+const mk=(id,parentId,kind,label,state='running')=>({id,parentId,kind,label,providerId:'codex',state,startedAt:Date.now()-60000,tabId:kind==='child'?'t':undefined});
+const rootNode=()=>mk(ROOT_ID,null,'root','Ptah');
+const tree=(n,parentOf)=>[rootNode(),...Array.from({length:n},(_,i)=>mk('x'+i,i===0?ROOT_ID:'x'+parentOf(i),'agent','x'+i))];   // root + x0..x(n-1); x0 hangs from the root
+function fixtures(){
+  const seven=[rootNode(),mk('own','root','child','owner'),...Array.from({length:7},(_,i)=>mk('o'+i,'own','agent','owned '+i)),...Array.from({length:6},(_,i)=>mk('s'+i,'root','agent','sib '+i))];
+  const nested=[rootNode(),mk('a','root','child','A'),mk('b','a','child','B'),mk('c','b','agent','C'),mk('d','b','agent','D'),mk('e','a','agent','E'),mk('f','root','agent','F')];
+  const out=[]; const add=(name,list)=>{ for (const [W,H] of [[1280,610],[640,400]]) out.push([name+' '+W+'x'+H,list,W,H]); };
+  add('25 projected',buildNodes(25)); add('17 nodes',buildNodes(17)); add('seven siblings + owner',seven); add('nested owner',nested);
+  add('review: 22 children of x0',tree(23,()=>0)); add('review: binary tree',tree(23,i=>Math.floor((i-1)/2))); add('chain',tree(23,i=>i-1));
+  return out;
+}
+function mulberry32(a){ return ()=>{ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+/** Seeded random trees (shape: star, chain, binary, random parent, recent-biased parent), random states. */
+function randomTree(rnd,n,t){
+  const list=[rootNode()]; for (let i=1;i<n;i++){ const sh=t%5; const pi = i===1?0 : sh===0?0 : sh===1?i-1 : sh===2?Math.floor((i-1)/2) : sh===3?Math.floor(rnd()*i) : Math.max(0,i-1-Math.floor(rnd()*3));
+    list.push(mk('r'+t+'-'+i, list[pi].id, 'agent', 'agent '+i, STATES[Math.floor(rnd()*STATES.length)])); }
+  return list;
+}
+const depthOf=(list,id)=>{ let d=0; const by=new Map(list.map(n=>[n.id,n])); for (let n=by.get(id); n&&n.parentId!==null; n=by.get(n.parentId)) d++; return d; };   // non-root nodes needed to admit `id`: itself plus ancestors below the root
+function accounting(list,W,H,selectedId=null){
+  const adm=admit(list,selectedId), r=solve(adm.admitted,W,H), placed=new Set(r.placed.map(p=>p.n.id)), want=adm.admitted.map(n=>n.id);
+  const missing=want.filter(id=>!placed.has(id)), extra=[...placed].filter(id=>!want.includes(id));
+  return { adm, r, dropped:missing.length+extra.length+(placed.size===r.placed.length?0:1), violations:r.violations.length };
+}
+/** Sets the stage to W x H, renders `list`, runs fn, restores. Used for the root-plate and plate-geometry checks. */
+function withScene(list,W,H,voice,fn){
+  const st=document.getElementById('stage'), keep={w:st.style.width,h:st.style.height,mh:st.style.minHeight,nodes,voice:view.voice,sel:view.selected,pin:view.pinnedId};
+  st.style.width=W+'px'; st.style.height=H+'px'; st.style.minHeight='0'; nodes=list; view.voice=voice; view.selected=view.pinnedId=null; relayout();
+  let res; try { res=fn(); } finally { st.style.width=keep.w; st.style.height=keep.h; st.style.minHeight=keep.mh; nodes=keep.nodes; view.voice=keep.voice; view.selected=keep.sel; view.pinnedId=keep.pin; relayout(); }
+  return res;
+}
+/** Re-reads the FINAL transforms from the DOM and re-checks plate-plate (12 px), bounds (4 px) and plate-node clearance independently of placePlates. */
+function verifyPlates(){
+  const rs=[], bad=[]; for (const p of model.placed){ const b=plateEls.get(p.n.id); if (!b||b.style.display==='none') continue;
+    const m=/translate3d\((-?[\d.]+)px,\s*(-?[\d.]+)px/.exec(b.style.transform), bb=b.getBoundingClientRect(); rs.push({ id:p.n.id, x:+m[1], y:+m[2], w:Math.ceil(bb.width), h:Math.ceil(bb.height) }); }
+  rs.forEach((a,i)=>{ if (a.x<4||a.y<4||a.x+a.w>view.w-4||a.y+a.h>view.h-4) bad.push('plate-bounds '+a.id);
+    for (const u of rs.slice(i+1)) if (a.x<u.x+u.w+12&&a.x+a.w+12>u.x&&a.y<u.y+u.h+12&&a.y+a.h+12>u.y) bad.push('plate-plate '+a.id+' '+u.id);
+    for (const o of model.placed){ const dx=Math.max(a.x-o.x,0,o.x-a.x-a.w), dy=Math.max(a.y-o.y,0,o.y-a.y-a.h); if (dx*dx+dy*dy<excl(o)*excl(o)) bad.push('plate-node '+a.id+' '+o.n.id); } });
+  return bad;
+}
+const LABEL_SUITES=[
+  ['original', [['abcdefghij-red-12345','n1-aa'],['abcdefghij-blue-12345','n2-bb'],['Codex CLI','child:one-ab12'],['Codex CLI','child:two-ab12'],['WWWWWWWWW123456A','n3-cc'],['WWWWWWWWW123456B','n4-dd'],['Codex CLI','same-id'],['Codex CLI','same_id']]],
+  ['canonical equivalence', [['Café','a'],['Café','b'],['Cafe','c']]],
+  ['long shared id tail', [['Codex CLI','a'+'x'.repeat(25)],['Codex CLI','b'+'x'.repeat(25)],['Codex CLI','c'+'x'.repeat(25)]]],
+  ['whitespace and zero-width', [['Codex CLI','w1'],['Codex  CLI','w2'],['Codex​ CLI','w3'],['Codex CLI','w4']]],
+  ['literal chip look-alike', [['Codex CLI','lit-1234'],['Codex CLI','lit-5678'],['Codex CLI #1234','other-9']]],
+  ['empty labels', [['','e1'],['   ','e2'],['​','e3']]],
+  ['case only', [['codex cli','c-1'],['Codex CLI','c-2']]],
+  ['root look-alike', [['Ptah','w-1'],['Ptah','w-2']]]
+];
+function selfCheck(){
+  const lines=[]; let total=0, tdrop=0; const t0=performance.now();
+  for (const [name,list,W,H] of fixtures()){ const a=accounting(list,W,H); total+=a.violations; tdrop+=a.dropped; const cap=Math.min(list.length,RENDER_CAP);
+    lines.push(`${name}: projected ${list.length} admitted ${a.adm.admitted.length}${a.adm.admitted.length===cap?'':' (cap '+cap+' !)'} placed ${a.r.placed.length} (${a.r.method} x${a.r.factor}) dropped ${a.dropped} violations ${a.violations}`); }
+  const rnd=mulberry32(20261212); let nrand=0, methods={};
+  for (const [W,H] of [[640,400],[1280,610]]) for (let t=0;t<200;t++){ const list=randomTree(rnd,3+Math.floor(rnd()*22),t), a=accounting(list,W,H); nrand++; total+=a.violations; tdrop+=a.dropped; methods[a.r.method+' x'+a.r.factor]=(methods[a.r.method+' x'+a.r.factor]||0)+1;
+    if (a.adm.admitted.length!==list.length) { total++; lines.push('random tree '+t+' lost admission'); } }
+  lines.push(`random trees (<=24 rendered, 5 shapes, seed 20261212): ${nrand} solves at 640x400 and 1280x610, methods ${JSON.stringify(methods)}`);
+  let nover=0; for (const [W,H] of [[640,400],[1280,610]]) for (let t=0;t<60;t++){ const list=randomTree(rnd,25+Math.floor(rnd()*16),t), sel=list[1+Math.floor(rnd()*(list.length-1))].id, a=accounting(list,W,H,sel); nover++; total+=a.violations; tdrop+=a.dropped;
+    if (a.adm.admitted.length>RENDER_CAP||a.adm.admitted.length+a.adm.excluded.length!==list.length||(depthOf(list,sel)<=RENDER_CAP-1)!==a.adm.admitted.some(n=>n.id===sel)) { total++; lines.push('admission accounting broke on tree '+t); } }
+  lines.push(`projected 25..40 with a selected node: ${nover} solves, overflow = admission only`);
+  { const a=accounting(tree(23,()=>0),480,300), n=a.r.placed.length+a.r.unplaced.length; lines.push(`below supported (480x300, 22 children): placed ${a.r.placed.length} + reported unplaced ${a.r.unplaced.length} = ${n} of admitted ${a.adm.admitted.length} ${n===a.adm.admitted.length?'(accounted)':'(LOST)'}`); if (n!==a.adm.admitted.length) total++; }
+  lines.push(`layout solves: ${nrand+nover+14+1} in ${Math.round(performance.now()-t0)} ms`);
+  lines.push(`dropped: ${tdrop}`); total+=tdrop;
+  // plates: root plate slot, final transforms, chip fit
+  const sc=[['14 nodes, listening',buildNodes(14),640,400,'listening'],['17 nodes',buildNodes(17),640,400,'idle'],['25 projected, listening',buildNodes(25),640,400,'listening'],['review: 22 children, listening',tree(23,()=>0),640,400,'listening'],['25 projected, listening',buildNodes(25),1280,610,'listening']];
+  for (const [name,list,W,H,voice] of sc){ const r=withScene(list,W,H,voice,()=>{ const rp=plateEls.get(ROOT_ID), bb=rp.getBoundingClientRect(), bad=verifyPlates(), rsv=rootReserve(W,H); return { shown:rp.style.display!=='none'&&bb.width>0, w:Math.ceil(bb.width), h:Math.ceil(bb.height), fits:Math.ceil(bb.width)<=ROOT_PLATE.w&&Math.ceil(bb.height)<=ROOT_PLATE.h, rsv:!!rsv, bad:bad.length, hiddenMust:view.hiddenMust }; });
+    total+=(r.shown?0:1)+(r.fits?0:1)+r.bad; lines.push(`plates ${name} ${W}x${H}: root plate ${r.shown?'shown':'HIDDEN'} ${r.w}x${r.h} (slot ${ROOT_PLATE.w}x${ROOT_PLATE.h}${r.fits?'':' EXCEEDED'}), final-transform violations ${r.bad}, hidden priority plates ${r.hiddenMust}`); }
+  // labels
+  const probe=document.createElement('div'); probe.style.cssText='position:absolute;left:-9999px;top:0;visibility:hidden'; document.body.appendChild(probe);
+  let rows='', dup=0, clipped=0, cases=0, maxW=0, maxChip=0, maxCh=0;
+  for (const [suite,cs] of LABEL_SUITES){ const d=labelDisplays(cs.map(([l,id])=>mk(id,'root','agent',l))), seen=new Set(); cases+=cs.length; let sd=0;
+    for (const [l,id] of cs){ const x=d.get(id), vis=visKey(x.text,x.tag); if (seen.has(vis)) { dup++; sd++; } seen.add(vis);
+      const el=document.createElement('div'); el.className='plate'; el.style.display='flex'; el.innerHTML='<span class="t"><span class="txt"></span><span class="tag" hidden></span></span>'; el.querySelector('.txt').textContent=x.text; if (x.tag){ const t=el.querySelector('.tag'); t.hidden=false; t.textContent=x.tag; } probe.appendChild(el);
+      const tt=el.querySelector('.t'), tx=el.querySelector('.txt'), overflow=tx.scrollWidth>tx.clientWidth||tt.scrollWidth>tt.clientWidth; if (overflow) clipped++;
+      const w=Math.round(measure(x.text)+(x.tag?tagWidth(x.tag):0)); maxW=Math.max(maxW,w); if (x.tag){ maxChip=Math.max(maxChip,tagWidth(x.tag)); maxCh=Math.max(maxCh,x.tag.length); }
+      rows+=`<tr><td>${suite}</td><td>${l.replace(/​/g,'[ZWSP]').replace(/ /g,'[NBSP]') || '(empty)'}</td><td><code>${id.length>14?id.slice(0,6)+'…('+id.length+')':id}</code></td><td><b>${x.text}</b>${x.tag?' <span class="tag">'+x.tag+'</span>':''}</td><td>${w} px${overflow?' CLIPPED':''}</td></tr>`; }
+    lines.push(`label suite "${suite}": ${cs.length} cases, identical visible labels ${sd}`); }
+  probe.remove(); total+=dup+clipped+(maxChip>CHIP_MAX_PX+.01?1:0)+(maxCh>CHIP_MAX_CH?1:0)+(maxW>TITLE_BUDGET_PX+.5?1:0);
+  lines.push(`label totals: ${cases} cases, identical visible labels ${dup}, clipped title spans ${clipped}, widest title+chip ${maxW} px (budget ${TITLE_BUDGET_PX}), widest chip ${maxChip.toFixed(1)} px (cap ${CHIP_MAX_PX}), longest chip ${maxCh} chars (cap ${CHIP_MAX_CH})`);
+  // full-set uniqueness on a live 24-node list with look-alike labels
+  { const ls=[rootNode(),...Array.from({length:23},(_,i)=>mk('same-'+i,'root','agent',['Codex CLI','Codex  CLI','Codex CLI #'+(i%2?'0':'1'),'Café','Café'][i%5]))], d=labelDisplays(ls), keys=new Set(ls.map(n=>visKey(d.get(n.id).text,d.get(n.id).tag))); const dd=ls.length-keys.size; total+=dd; lines.push(`24 plates with look-alike labels: identical visible labels ${dd}`); }
+  const n0=mk('x','root','agent','Codex','running'), s1=spriteFor(n0,'dark',29,LOOK.running), old=TH.dark.ink.run; TH.dark.ink.run='#ff00ff'; const s2=spriteFor(n0,'dark',29,LOOK.running); TH.dark.ink.run=old; if (s1===s2){ total++; lines.push('cache: STALE sprite for a same-object ink change'); } else lines.push('cache: same-object ink change returns new art, ok');
+  for (const theme of ['dark','light']){
+    const result=contrastProbe(theme);
+    for (const [part,ratios] of Object.entries(result)){
+      lines.push(theme+' '+part+' @ '+BOOST_MAX+': '+Object.entries(ratios).map(([k,v])=>k+' '+v.toFixed(2)).join(' / '));
+      total+=Object.values(ratios).filter(v=>!(v>=3)).length;
+    }
+  }
+  const child=buildNodes(13)[1], art=()=>spriteFor(child,'dark',29,LOOK[child.state]);
+  const alpha=cv=>cv.getContext('2d').getImageData(Math.floor(cv.width/2),Math.floor(cv.height/2-.45*29*view.dpr),1,1).data[3]/255;
+  const original=art(), unknown=alpha(original);
+  for (const field of ['silver','glyph']){
+    const saved=TH.dark[field]; TH.dark[field]='#ff00ff';
+    const changed=art(); TH.dark[field]=saved;
+    const pixels=changed.getContext('2d').getImageData(0,0,changed.width,changed.height).data;
+    const magenta=pixels.some((v,i)=>i%4===0&&v>230&&pixels[i+1]<30&&pixels[i+2]>230&&pixels[i+3]>30);
+    const ok=changed!==original&&magenta;
+    lines.push('cache: persisted '+field+' new canvas with magenta pixels '+ok);
+    if (!ok) total++;
+  }
+  logoState.ready=0; const changedLogo=art()!==original; logoState.ready=1;
+  child.state='cancelled'; const cancelled=alpha(art());
+  lines.push('cache: logo changed '+changedLogo+', lens alpha unknown '+unknown.toFixed(3)+' cancelled '+cancelled.toFixed(3));
+  if (!changedLogo||Math.abs(unknown-.52)>.02||Math.abs(cancelled-.82)>.02) total++;
+  pruneCache();
+  lines.push(`violations: ${total}`);
+  document.getElementById('selfcheck').textContent=lines.join('\n'); document.getElementById('labelcases').innerHTML='<tr><th>suite</th><th>label</th><th>id</th><th>visible</th><th>width</th></tr>'+rows;
+  return total;
+}
+
+const q=new URLSearchParams(location.search);
+if (q.get('theme')==='light') setTheme('light'); if (q.get('reduced')==='1') setReduced(true);
+if (q.get('count')){ document.getElementById('count').value=q.get('count'); document.getElementById('countOut').textContent=q.get('count'); }
+nodes=buildNodes(+document.getElementById('count').value); buildGallery(); relayout(); selfCheck();
+if (q.get('select')){ const n=nodes[+q.get('select')]; if (n) select(n.id); }
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
 import {
   getProviderSessionProfile,
+  isCodexConnectionId,
   type AgentModelInfo,
   type IAgentAdapter,
   type PermissionLevel,
@@ -374,7 +375,7 @@ export class RoutingAgentAdapter implements IAgentAdapter {
       }
       return 'provider-session';
     }
-    if (provider === 'openai-codex') {
+    if (isCodexConnectionId(provider)) {
       if (!nativeEnabled || !this.native)
         throw new ChatRuntimeAdmissionError(CODEX_UNAVAILABLE_MESSAGE);
       return 'codex-app-server';
@@ -409,7 +410,8 @@ export class RoutingAgentAdapter implements IAgentAdapter {
     const identity = resolveSessionRuntimeIdentity(this.identities, id);
     if (
       startsOrChangesChat &&
-      identity?.providerId === 'openai-codex' &&
+      identity &&
+      isCodexConnectionId(identity.providerId) &&
       identity.runtime !== 'codex-app-server'
     ) {
       throw new ChatRuntimeAdmissionError(CODEX_UNAVAILABLE_MESSAGE);

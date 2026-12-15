@@ -69,7 +69,6 @@ describe('Command Center failure and fallback integration', () => {
       'First command',
       'Second command',
     ]);
-    await page.exit();
     fixture.destroy();
   });
 
@@ -92,7 +91,6 @@ describe('Command Center failure and fallback integration', () => {
     expect(sender.send.mock.calls.map(([content]) => content)).toEqual([
       'Typed instead',
     ]);
-    await page.exit();
     fixture.destroy();
   });
 
@@ -146,7 +144,6 @@ describe('Command Center failure and fallback integration', () => {
 
     expect(await page.sendCommand('Continue in text')).toBe(true);
     expect(sender.send).toHaveBeenCalledTimes(2);
-    await page.exit();
     fixture.destroy();
   });
 
@@ -238,7 +235,6 @@ describe('Command Center failure and fallback integration', () => {
     ).toHaveLength(1);
     expect(page.projection().nodes[0]?.state).not.toBe('failed');
     expect(await page.sendCommand('Retry the lane work')).toBe(true);
-    await page.exit();
     fixture.destroy();
   });
 

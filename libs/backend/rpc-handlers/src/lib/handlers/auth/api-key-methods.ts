@@ -11,13 +11,17 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
+import type { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import type {
+  CodexHomeAuthService,
   ICodexLoginService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import { resolveCodexHome } from '@ptah-extension/codex-runtime';
 import type {
+  CodexHomeSnapshot,
+  CodexCommandResult,
   AuthApiKeyStatusEntry,
   AuthDeleteStoredKeyParams,
   AuthDeleteStoredKeyResult,
@@ -25,6 +29,8 @@ import type {
 } from '@ptah-extension/shared';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  isNativeApiKeySlot,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import { resolveRemovedAmbientVar } from './ambient-credential-removal';
@@ -32,20 +38,33 @@ import { maskKeyHint } from '../../utils/mask-key-hint';
 import type { ConnectionCheckRecorder } from '../../utils/connection-check-recorder';
 import {
   ANTIGRAVITY_API_KEY_PROVIDER_ID,
+  AuthActivateSavedCodexKeySchema,
+  AuthSetCodexActiveAccountConsentSchema,
   AuthDeleteStoredKeySchema,
+  AuthSetApiKeySchema,
   AuthSetDirectAnthropicApiKeySchema,
   CODEX_API_KEY_PROVIDER_ID,
 } from '../auth-rpc.schema';
+import type { AuthStatusCache } from './auth-status-cache';
 import { keyStoreReadFailure } from './key-store-read-failure';
 
 export { CODEX_API_KEY_PROVIDER_ID };
 
+type CodexCommand = { expectedRevision: number } & (
+  | { action: 'confirm' | 'stop' }
+  | { action: 'activate' | 'delete'; confirmation: string }
+  | { action: 'save'; intent: 'store-only' | 'store-and-activate'; confirmation?: string; apiKey: string }
+);
+
 export interface ApiKeyMethodsDeps {
+  readonly codexHomeAuth?: Pick<CodexHomeAuthService, 'snapshot' | 'transition'>;
+  readonly statusCache?: Pick<AuthStatusCache, 'duringCodexTransition'>;
   readonly logger: Logger;
   readonly rpcHandler: RpcHandler;
   readonly sentryService: SentryService;
   readonly configManager: ConfigManager;
   readonly authSecretsService: IAuthSecretsService;
+  readonly nativeApiKeyAccess: NativeApiKeyAccess;
   readonly sdkAdapter: SdkAgentAdapter;
   readonly scopeResolver: WorkspaceScopeResolver;
   readonly providerModels: ProviderModelsService;
@@ -67,7 +86,11 @@ export interface ApiKeyMethodsDeps {
  * and `auth:getApiKeyStatus`.
  */
 export class ApiKeyMethods {
-  constructor(private readonly deps: ApiKeyMethodsDeps) {}
+  private readonly nativeKeys: NativeApiKeyAccess;
+
+  constructor(private readonly deps: ApiKeyMethodsDeps) {
+    this.nativeKeys = deps.nativeApiKeyAccess;
+  }
 
   /** Store or delete the direct Anthropic secret without changing the route. */
   registerSetDirectAnthropicApiKey(): void {
@@ -164,8 +187,7 @@ export class ApiKeyMethods {
    * Lifted from
    * `apps/ptah-electron/src/services/rpc/handlers/config-extended-rpc.handlers.ts`
    * so all three apps (VS Code, Electron, CLI) consume it via
-   * `registerAllRpcHandlers()`. Empty/whitespace `apiKey` deletes the slot
-   * — mirrors how `auth:saveSettings` treats empty strings.
+   * `registerAllRpcHandlers()`. Gemini requires an explicit delete.
    */
   registerSetApiKey(): void {
     const {
@@ -178,14 +200,18 @@ export class ApiKeyMethods {
     this.deps.rpcHandler.registerMethod<
       { provider: string; apiKey: string },
       { success: boolean; error?: string }
-    >('auth:setApiKey', async (params) => {
+    >('auth:setApiKey', async (input) => {
+      const parsed = AuthSetApiKeySchema.safeParse(input);
+      if (!parsed.success) {
+        if (input?.provider === CODEX_API_KEY_PROVIDER_ID) return this.codexCommand();
+        return { success: false, error: 'Invalid API key parameters.' };
+      }
+      const params = parsed.data;
+      if ('expectedRevision' in params) return this.codexCommand({ action: 'save', ...params });
+      if (params.provider === ANTIGRAVITY_API_KEY_PROVIDER_ID) {
+        return this.changeGeminiKey(params.apiKey.trim());
+      }
       try {
-        if (!params?.provider) {
-          return {
-            success: false,
-            error: 'provider is required',
-          };
-        }
         try {
           if (params.apiKey?.trim()) {
             await authSecretsService.setProviderKey(
@@ -202,13 +228,6 @@ export class ApiKeyMethods {
         }
         providerModels.clearCache(params.provider);
         this.deps.invalidateAuthStatusCache();
-        if (params.provider === CODEX_API_KEY_PROVIDER_ID && params.apiKey?.trim()) {
-          // The key is already stored either way; only the push to the Codex
-          // App Server (and so its billing mode) can still fail here.
-          const codexResult = await this.sendCodexApiKey(params.apiKey);
-          if (!codexResult.success)
-            return { success: true, error: codexResult.error };
-        }
         return { success: true };
       } catch (error: unknown) {
         const errorType = error instanceof Error ? error.name : 'unknown';
@@ -228,22 +247,177 @@ export class ApiKeyMethods {
     });
   }
 
-  /**
-   * Pushes a just-stored Codex key to the Codex App Server over JSON-RPC
-   * (`CodexLoginService.loginWithApiKey`), on the resolved default
-   * `CODEX_HOME`. The stored secret is the source of truth either way; this
-   * only makes Codex itself start billing by API key.
-   */
-  private async sendCodexApiKey(
-    apiKey: string,
-  ): Promise<{ success: true } | { success: false; error: string }> {
-    if (!this.deps.codexLogin)
-      return { success: false, error: 'Codex sign-in is unavailable.' };
+  private async changeGeminiKey(
+    apiKey?: string,
+  ): Promise<AuthDeleteStoredKeyResult> {
+    const slot = ANTIGRAVITY_API_KEY_PROVIDER_ID;
+    const deleting = apiKey === undefined;
+    let success = false;
     try {
-      return await this.deps.codexLogin.loginWithApiKey(resolveCodexHome(), apiKey);
+      success = deleting
+        ? await this.nativeKeys.delete(slot)
+        : await this.nativeKeys.save(slot, apiKey);
     } catch {
-      return { success: false, error: 'Could not sign in to Codex with this key.' };
+      // Discard store exceptions entirely, including their names and causes.
+      this.deps.logger.error('RPC: Gemini key change failed');
     }
+    if (deleting && !success) {
+      // A failed delete may have reached the store. Never claim it succeeded.
+      // degradation-audit: reported - The failed Gemini delete remains a failure even if the follow-up status probe fails.
+      await this.nativeKeys.status('gemini-api').catch(() => undefined);
+    }
+    if (success || deleting) {
+      try {
+        this.deps.connectionChecks.clear('gemini-api');
+        this.deps.invalidateAuthStatusCache();
+        this.deps.providerModels.clearCache('gemini-api');
+      } catch {
+        // A cache failure cannot undo the store mutation.
+        this.deps.logger.warn('RPC: Gemini key cache invalidation failed');
+      }
+    }
+    return success
+      ? { success: true }
+      : {
+          success: false,
+          error: deleting
+            ? 'Could not delete the stored key.'
+            : 'Could not save the API key.',
+        };
+  }
+
+  registerCodexCommands(): void {
+    this.deps.rpcHandler.registerMethod<unknown, CodexCommandResult>(
+      'auth:activateSavedCodexKey', async raw => {
+        const parsed = AuthActivateSavedCodexKeySchema.safeParse(raw);
+        return this.codexCommand(parsed.success ? { action: 'activate', ...parsed.data } : undefined);
+      },
+    );
+    this.deps.rpcHandler.registerMethod<unknown, CodexCommandResult>(
+      'auth:setCodexActiveAccountConsent', async raw => {
+        const parsed = AuthSetCodexActiveAccountConsentSchema.safeParse(raw);
+        return this.codexCommand(parsed.success ? {
+          action: parsed.data.use ? 'confirm' : 'stop',
+          expectedRevision: parsed.data.expectedRevision,
+        } : undefined);
+      },
+    );
+  }
+
+  private async codexCommand(command?: CodexCommand): Promise<CodexCommandResult> {
+    const { codexHomeAuth: auth, statusCache, codexLogin } = this.deps;
+    const home = resolveCodexHome();
+    const snapshot = async (): Promise<CodexHomeSnapshot> =>
+      // degradation-audit: reported - A failed home probe yields a stale snapshot with unknown account and no confirmed owner.
+      await auth?.snapshot(home).catch(() => undefined) ?? {
+        homeAccount: 'unknown', installed: false, revision: 0, busy: false,
+        ptahActivated: false, activeAccountConfirmed: false, reason: 'stale',
+      };
+    const before = await snapshot();
+    const result = {
+      success: false, storage: 'unchanged', activation: 'unchanged',
+      logout: 'unchanged', codexHome: before,
+    } as const;
+    const refuse = (reason: CodexCommandResult['reason']): CodexCommandResult =>
+      ({ ...result, reason });
+    if (!command || command.expectedRevision !== before.revision)
+      return refuse('confirmation-required');
+    if (!auth || !statusCache) return refuse('unavailable');
+    if (before.busy) return refuse('busy');
+    if (before.reason === 'stale') return refuse('confirmation-required');
+
+    const { action } = command;
+    const kind = before.homeAccount;
+    const activation = kind === 'chatgpt' ? 'A' : kind === 'apiKey' ? 'F'
+      : kind === 'signedOut' ? 'H' : undefined;
+    const deletion = before.ptahActivated ? 'C'
+      : kind === 'unknown' || kind === 'apiKey' ? 'I' : 'D';
+    // review follow-up: a missing home ('homeMissing', TASK_2026_2459_fd52's S1)
+    // takes the same safe store-only path as an unreadable ('unknown') home —
+    // `activation` stays undefined for it, so store-and-activate is still refused.
+    if (command.action === 'save' && (command.intent === 'store-only'
+      ? kind !== 'unknown' && kind !== 'homeMissing' && kind !== 'chatgpt'
+      : !activation || command.confirmation !== activation))
+      return refuse('confirmation-required');
+    if (command.action === 'delete' && command.confirmation !== deletion)
+      return refuse('confirmation-required');
+    if (command.action === 'activate' && (!activation || command.confirmation !== activation ||
+        before.ptahActivated)) return refuse('confirmation-required');
+    if (action === 'confirm' && (kind !== 'apiKey' || before.activeAccountConfirmed ||
+        before.ptahActivated || (await this.nativeKeys.status('codex-api')).status !== 'missing'))
+      return refuse('confirmation-required');
+    if (action === 'stop' && !before.activeAccountConfirmed) return refuse('confirmation-required');
+
+    const revision = this.nativeKeys.revision('codex-api');
+    if (action === 'activate' || action === 'delete') {
+      const slot = await this.nativeKeys.status('codex-api');
+      if (slot.status === 'missing') return refuse('key-missing');
+      if (slot.status !== 'saved') return refuse('key-unreadable');
+    }
+    if (action === 'activate' && !codexLogin) return refuse('unavailable');
+
+    let attempted = false;
+    let committed = false;
+    let loggedIn = false;
+    let logoutAttempted = false;
+    const activate = async (expected: number) => {
+      if (!codexLogin) return false;
+      const key = await this.nativeKeys.forCodexActivation(expected);
+      if (!key) return false;
+      loggedIn = (await codexLogin.loginWithApiKey(home, key)).success;
+      return loggedIn;
+    };
+    const logout = async () => {
+      if (!codexLogin) return false;
+      logoutAttempted = true;
+      return (await codexLogin.logout(home)).success;
+    };
+    const perform = async () => {
+      attempted = true;
+      if (command.action === 'activate') return revision !== undefined && activate(revision);
+      if (command.action !== 'delete' && command.action !== 'save') return false;
+      committed = command.action === 'save'
+        ? await this.nativeKeys.save('codex', command.apiKey)
+        : await this.nativeKeys.delete('codex');
+      return committed;
+    };
+    const follow = command.action === 'save' && command.intent === 'store-and-activate'
+      ? activate : action === 'delete' && deletion === 'C' ? logout : undefined;
+    const consent = action === 'confirm' || action === 'stop';
+    // degradation-audit: reported - The command reports storage and follow-up outcomes separately without exposing transition errors.
+    const completed = await statusCache.duringCodexTransition(() =>
+      auth.transition(home, before.revision, action, consent ? undefined : perform, follow),
+    ).catch(() => false);
+    const codexHome = await snapshot();
+    try {
+      for (const id of ['openai-codex', 'codex-api']) {
+        this.deps.connectionChecks.clear(id);
+        this.deps.providerModels.clearCache(id);
+      }
+    } catch {
+      this.deps.logger.warn('RPC: Codex cache refresh failed');
+    }
+    const current = { ...result, codexHome };
+    if (!completed && !attempted && codexHome.reason !== 'storage')
+      return { ...current, reason: 'confirmation-required' };
+    if (consent) return completed ? { ...current, success: true }
+      : { ...current, reason: 'consent-failed' };
+    if (action !== 'activate' && !committed)
+      return { ...current, storage: 'failed', reason: 'storage-failed' };
+    if (action === 'delete') {
+      const deleted = { ...current, success: true, storage: 'deleted' } as const;
+      if (deletion === 'D') return deleted;
+      if (!logoutAttempted)
+        return { ...deleted, logout: 'skipped', reason: 'ownership-unconfirmed' };
+      return completed ? { ...deleted, logout: 'signed-out' }
+        : { ...deleted, logout: 'failed', reason: 'logout-failed' };
+    }
+    const saved = { ...current, success: committed, storage: committed ? 'saved' : 'unchanged' } as const;
+    if (action === 'save' && !follow) return saved;
+    if (completed && codexHome.ptahActivated)
+      return { ...saved, success: true, activation: 'activated' };
+    if (loggedIn) return { ...saved, activation: 'unconfirmed', reason: 'ownership-unconfirmed' };
+    return { ...saved, activation: 'failed', reason: codexLogin ? 'activation-failed' : 'unavailable' };
   }
 
   /**
@@ -261,6 +435,11 @@ export class ApiKeyMethods {
       AuthDeleteStoredKeyParams,
       AuthDeleteStoredKeyResult
     >('auth:deleteStoredKey', async (params) => {
+      if (params?.providerId === CODEX_API_KEY_PROVIDER_ID) {
+        const parsed = AuthDeleteStoredKeySchema.safeParse(params);
+        return this.codexCommand(parsed.success && 'expectedRevision' in parsed.data
+          ? { action: 'delete', ...parsed.data } : undefined);
+      }
       try {
         logger.debug('RPC: auth:deleteStoredKey called', {
           providerId: params?.providerId,
@@ -276,8 +455,11 @@ export class ApiKeyMethods {
         }
 
         const { providerId } = parsed.data;
+        if (providerId === ANTIGRAVITY_API_KEY_PROVIDER_ID) {
+          return this.changeGeminiKey();
+        }
         try {
-          if (providerId === 'anthropic') {
+          if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
             await authSecretsService.setCredential('apiKey', '');
           } else {
             await authSecretsService.deleteProviderKey(providerId);
@@ -312,16 +494,6 @@ export class ApiKeyMethods {
           logger.warn('RPC: auth:deleteStoredKey cache invalidation failed');
         }
 
-        if (providerId === CODEX_API_KEY_PROVIDER_ID) {
-          // Best-effort: the stored key is already gone either way.
-          const logoutResult = await this.deps.codexLogin
-            ?.logout(resolveCodexHome())
-            .catch(() => ({ success: false as const, error: 'Codex logout failed.' }));
-          if (logoutResult && !logoutResult.success)
-            logger.warn('RPC: auth:deleteStoredKey Codex logout failed', {
-              error: logoutResult.error,
-            });
-        }
 
         return { success: true };
       } catch (error: unknown) {
@@ -367,7 +539,11 @@ export class ApiKeyMethods {
       // Codex and Antigravity DO have one, under an id outside the
       // `AnthropicProvider` registry (#1582) — added below as extra rows.
       const all = getAllAnthropicProviders().filter(
-        (p) => !isProviderSessionProviderId(p.id),
+        (p) =>
+          !isProviderSessionProviderId(p.id) &&
+          !isNativeApiProviderId(p.id) &&
+          !isNativeApiKeySlot(p.id) &&
+          p.id !== CODEX_API_KEY_PROVIDER_ID,
       );
       const entries: readonly { readonly id: string; readonly name: string }[] =
         [

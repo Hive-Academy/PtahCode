@@ -454,6 +454,19 @@ describe('ChildChatSessionHostAdapter.startHandoffSession (TASK_2026_655)', () =
     expect(chatErrorCalls(h)).toHaveLength(0);
   });
 
+  it('forwards the role the runtime admitted (TASK_2026_2470 S-1)', async () => {
+    const h = makeHarness();
+
+    await h.adapter.startHandoffSession({
+      ...handoffInput,
+      sessionRole: 'command-center',
+    });
+
+    expect(h.startHandoffSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionRole: 'command-center' }),
+    );
+  });
+
   it.each(['yolo', 'plan', 'auto-edit', 'ask'] as const)(
     'keeps the caller level %s for the new session',
     async (level) => {

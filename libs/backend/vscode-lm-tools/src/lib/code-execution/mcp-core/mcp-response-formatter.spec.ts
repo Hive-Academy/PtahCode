@@ -22,8 +22,9 @@ import 'reflect-metadata';
 describe('lane policy reporting', () => {
   const base = { agentId: 'a-1' as import('@ptah-extension/shared').AgentId, cli: 'codex' as const, status: 'running' as const, startedAt: '2026-11-13T00:00:00Z' };
   const cases = [
+    { name: 'auto-edit raised by parent yolo', requestedPolicy: { permission: 'auto-edit' as const }, effectivePolicy: { permission: 'yolo' as const, permissionSource: 'parent-plan' as const }, line: 'requested auto-edit -> effective yolo (source: Parent session level)', notice: false },
     { name: 'explicit auto-edit honored', requestedPolicy: { permission: 'auto-edit' as const }, effectivePolicy: { permission: 'auto-edit' as const, permissionSource: 'spawn' as const }, line: 'requested auto-edit -> effective auto-edit (source: Spawn request)', notice: false },
-    { name: 'explicit auto-edit capped by parent plan', requestedPolicy: { permission: 'auto-edit' as const }, effectivePolicy: { permission: 'plan' as const, permissionSource: 'parent-plan' as const }, line: 'requested auto-edit -> effective plan (source: Parent plan cap)', notice: true },
+    { name: 'explicit auto-edit capped by parent plan', requestedPolicy: { permission: 'auto-edit' as const }, effectivePolicy: { permission: 'plan' as const, permissionSource: 'parent-plan' as const }, line: 'requested auto-edit -> effective plan (source: Parent session level)', notice: true },
     { name: 'saved default plan', requestedPolicy: {}, effectivePolicy: { permission: 'plan' as const, permissionSource: 'saved' as const }, line: 'requested none -> effective plan (source: Saved default)', notice: false },
   ];
   it.each(cases)('$name in spawn and status', ({ requestedPolicy, effectivePolicy, line, notice }) => {
@@ -50,7 +51,7 @@ describe('lane policy reporting', () => {
   });
   it('shows requested and effective network with its source', () => {
     const text = formatAgentSpawn({ ...base, requestedPolicy: { permission: 'auto-edit', network: 'allow' }, effectivePolicy: { permission: 'plan', network: 'deny', permissionSource: 'parent-plan', networkSource: 'parent-plan' } });
-    expect(text).toContain('**Network:** requested allow -> effective deny (source: Parent plan cap)');
+    expect(text).toContain('**Network:** requested allow -> effective deny (source: Parent session level)');
   });
 });
 

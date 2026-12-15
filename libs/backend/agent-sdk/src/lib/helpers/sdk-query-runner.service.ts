@@ -49,7 +49,6 @@ import {
   type ICapabilityResolver,
   type ModelPair,
   type ResolvedProviderEnv,
-  ANTHROPIC_DIRECT_PROVIDER_ID,
   createResolvedProviderEnv,
   emptyResolvedProviderEnv,
 } from '@ptah-extension/shared';
@@ -68,11 +67,11 @@ import {
   AUTH_PROVIDERS_TOKENS,
   type ProviderAccountAdmissionPort,
 } from '@ptah-extension/auth-providers-tokens';
+import { CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, SdkError } from '../errors';
 import {
-  AuthRequiredError,
-  CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-  SdkError,
-} from '../errors';
+  assertNotProviderSession,
+  assertSdkAuthProvider,
+} from '../errors/auth-required.error';
 import { SdkModuleLoader } from './sdk-module-loader';
 import { SdkModelService } from './sdk-model-service';
 import { SdkRuntimeStateService } from './sdk-runtime-state.service';
@@ -82,8 +81,6 @@ import { OffThreadProcessSpawner } from './off-thread-process-spawner';
 import { secureMcpServersDelivery } from './mcp-servers-delivery';
 import {
   authEnvProviderId,
-  authScopeProviderId,
-  hasApiCredential,
   buildFlagSettings,
   buildModelIdentityPrompt,
   capabilityFlagsFor,
@@ -158,26 +155,6 @@ export interface OneShotAuthOverride {
 }
 
 /**
- * The provider id a one-shot's own explicit override is resolved for.
- *
- * A workspace snapshot names a Claude CLI login as the direct Anthropic
- * provider (`anthropic`) with its credential slots blanked, the same as the
- * active-auth reader does (see `authScopeProviderId`). The per-scope env
- * resolver reads `anthropic` as "inject the stored API key", so that
- * override must reach it as `claudeCli`: an `anthropic` override that
- * carries no API credential is a CLI login, never a direct key.
- */
-export function explicitOneShotProviderId(
-  auth: OneShotAuthOverride | undefined,
-): string | undefined {
-  if (!auth?.providerId) return undefined;
-  return auth.providerId === ANTHROPIC_DIRECT_PROVIDER_ID &&
-    !hasApiCredential(auth.env)
-    ? 'claudeCli'
-    : auth.providerId;
-}
-
-/**
  * The provider env of an override that names no provider.
  *
  * Such an override is self-contained: a draft connection the setup wizard is
@@ -201,6 +178,8 @@ export function selfContainedOverrideEnv(
   auth: OneShotAuthOverride,
   platform: NodeJS.Platform = process.platform,
 ): ResolvedProviderEnv {
+  const providerId = authEnvProviderId(auth.env);
+  assertSdkAuthProvider(providerId);
   const providerNames = providerEnvStripSet(platform);
   const vars: Record<string, string> = {};
   for (const [name, value] of Object.entries(auth.env)) {
@@ -210,7 +189,6 @@ export function selfContainedOverrideEnv(
       vars[name] = value;
     }
   }
-  const providerId = authEnvProviderId(auth.env);
   return Object.keys(vars).length > 0
     ? createResolvedProviderEnv({ providerId, scopeKind: 'one-shot', vars })
     : emptyResolvedProviderEnv(
@@ -473,9 +451,7 @@ export class SdkQueryRunner {
       (options.env ?? process.env)['ANTHROPIC_AUTH_TOKEN'] ===
       CODEX_PROXY_TOKEN_PLACEHOLDER
     ) {
-      throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
-        providerId: 'openai-codex',
-      });
+      assertSdkAuthProvider('openai-codex');
     }
     const startedAt = Date.now();
     const result = invoke();
@@ -516,6 +492,12 @@ export class SdkQueryRunner {
       cwd: this.resolveSafeCwd(rawInput.cwd),
     };
 
+    if (
+      input.dispatch?.providerSource === 'override' &&
+      input.dispatch.overrideProviderId
+    ) {
+      assertNotProviderSession(input.dispatch.overrideProviderId.trim());
+    }
     this.verifyHealth(input.auth);
 
     const cliJsPath =
@@ -543,6 +525,7 @@ export class SdkQueryRunner {
     try {
       input.assertAmbientProviderCurrent?.();
       const resolvedProviderEnv = await this.resolveOneShotProviderEnv(input);
+      assertSdkAuthProvider(resolvedProviderEnv.providerId);
       const options = this.buildOneShotOptions(
         input,
         abortController,
@@ -792,10 +775,10 @@ export class SdkQueryRunner {
       return selfContainedOverrideEnv(input.auth);
     }
     const providerId =
-      explicitOneShotProviderId(input.auth) ??
-      (this.authEnvProvider
-        ? authScopeProviderId(this.authEnvProvider.resolveActiveAuth())
-        : authEnvProviderId({}));
+      input.auth?.providerId ??
+      this.authEnvProvider?.resolveActiveAuth().providerId ??
+      authEnvProviderId({});
+    assertSdkAuthProvider(providerId);
     const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
     return this.providerEnvResolver.resolve(oneShotScope);
   }

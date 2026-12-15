@@ -1,13 +1,23 @@
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { CodexSignInService } from '@ptah-extension/core';
-import type { CodexLoginState } from '@ptah-extension/shared';
+import { CodexSignInService, ProvidersSettingsStateService } from '@ptah-extension/core';
+import { CONNECTION_DISPLAY_NAMES, type CodexLoginState } from '@ptah-extension/shared';
 import { CodexSignInBlockComponent } from './codex-sign-in-block.component';
 
 const base: CodexLoginState = { attemptId: 'one', mode: 'browser', status: 'running' };
 
 describe('CodexSignInBlockComponent', () => {
   const state = signal<CodexLoginState | null>(null);
+  const pendingSwitch = signal<ReturnType<CodexSignInService['pendingSwitch']>>(null);
+  const signInIssue = signal<ReturnType<CodexSignInService['signInIssue']>>(null);
+  const confirmSwitch = jest.fn();
+  const dismissSwitch = jest.fn(() => pendingSwitch.set(null));
+  const recheckHome = jest.fn();
+  const request = {
+    mode: 'browser', restart: false,
+    home: { homeAccount: 'apiKey', revision: 45, installed: true, busy: false, ptahActivated: true, activeAccountConfirmed: false },
+    key: { status: 'saved', keyHint: '•••• 0000' },
+  } as const;
   const nothingSeen = signal(false);
   const refreshFailed = signal(false);
   const checkAuthStatus = jest.fn(async () => undefined);
@@ -25,28 +35,86 @@ describe('CodexSignInBlockComponent', () => {
 
   beforeEach(() => {
     state.set(null);
+    pendingSwitch.set(null);
+    signInIssue.set(null);
     nothingSeen.set(false);
     refreshFailed.set(false);
     jest.clearAllMocks();
     TestBed.configureTestingModule({
       imports: [CodexSignInBlockComponent],
-      providers: [{ provide: CodexSignInService, useValue: { state, nothingSeen, refreshFailed, checkAuthStatus, start, restart, cancel } }],
+      providers: [
+        { provide: ProvidersSettingsStateService, useValue: {
+          route: () => ({ status: 'ready', data: { driverProviderId: 'codex-api' } }),
+          memory: () => ({}), enhancement: () => ({}), cliAgents: () => ({}), orchestration: () => ({
+            status: 'ready', data: { detectedClis: [{ cli: 'codex', installed: true }], disabledClis: [] },
+          }),
+        } },
+        { provide: CodexSignInService, useValue: {
+          home: () => pendingSwitch()?.home, key: () => pendingSwitch()?.key,
+          pendingSwitch, signInIssue, confirmSwitch, dismissSwitch, recheckHome, state, nothingSeen, refreshFailed, checkAuthStatus, start, restart, cancel } }],
     });
     fixture = TestBed.createComponent(CodexSignInBlockComponent);
     element = fixture.nativeElement as HTMLElement;
   });
   afterEach(() => TestBed.resetTestingModule());
 
+  it.each(['panel', 'compact'])('requires explicit consent in %s', layout => {
+    fixture.componentRef.setInput('layout', layout);
+    pendingSwitch.set(request);
+    render(null);
+    expect(element.querySelector('[role="group"]')?.textContent).toContain('ChatGPT plan pays');
+    expect(element.textContent).toContain(CONNECTION_DISPLAY_NAMES['codex-api']);
+    expect(element.textContent).toContain('•••• 0000');
+    expect(element.textContent).toContain('Affected now: Main agent');
+    expect(element.textContent).toContain('Codex CLI');
+    button('Cancel')?.click();
+    fixture.detectChanges();
+    expect(confirmSwitch).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(element.querySelector('[role="group"]')).toBeNull();
+    if (layout === 'panel') expect(document.activeElement).toBe(button('Sign in with ChatGPT'));
+    pendingSwitch.set({ ...request, home: { ...request.home, homeAccount: 'unknown', ptahActivated: false } });
+    fixture.detectChanges();
+    expect(element.textContent).toContain('replaces whatever account');
+    expect(element.textContent).not.toContain('Codex CLI');
+    expect(element.textContent).not.toContain('saved key');
+    button('Continue to ChatGPT sign-in')?.click();
+    expect(confirmSwitch).toHaveBeenCalledWith(pendingSwitch(), { expectedRevision: 45, confirmation: 'B' });
+  });
+
+  it('distinguishes unsaved and inactive accounts without exposing unmasked hints', () => {
+    pendingSwitch.set({ ...request, key: { status: 'saved', keyHint: 'SENTINEL' } });
+    render(null);
+    expect(element.textContent).not.toContain('SENTINEL');
+    const home = { ...request.home, ptahActivated: false };
+    pendingSwitch.set({ ...request, home });
+    fixture.detectChanges();
+    expect(element.textContent).toContain('did not activate');
+    pendingSwitch.set({ ...request, home, key: { status: 'missing' } });
+    fixture.detectChanges();
+    expect(element.textContent).toContain('did not save');
+    expect(element.textContent).toContain('no saved key');
+  });
+
+  it.each(['busy', 'confirmation-required', 'unavailable'] as const)('offers a read-only retry for %s', reason => {
+    signInIssue.set(reason);
+    render(null);
+    expect(element.querySelector('[role="alert"]')).toBeTruthy();
+    button('Check again')?.click();
+    expect(recheckHome).toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('renders the installed and bundled ready states', () => {
     fixture.componentRef.setInput('terminalCommand', 'codex login');
     render(null);
-    expect(button('Sign in with Codex')).toBeTruthy();
+    expect(button('Sign in with ChatGPT')).toBeTruthy();
     expect(element.textContent).toContain('codex login');
     fixture.componentRef.setInput('terminalCommand', '"/opt/codex" login');
     fixture.componentRef.setInput('bundledNote', true);
     fixture.detectChanges();
     expect(element.textContent).toContain('bundled copy');
-    button('Sign in with Codex')?.click();
+    button('Sign in with ChatGPT')?.click();
     expect(start).toHaveBeenCalled();
   });
 

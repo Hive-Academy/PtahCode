@@ -8,6 +8,7 @@
  */
 
 import { TestBed } from '@angular/core/testing';
+import { Injector } from '@angular/core';
 import { MESSAGE_TYPES, SessionId } from '@ptah-extension/shared';
 import {
   StreamingSurfaceRegistry,
@@ -28,6 +29,7 @@ import { ChatMessageHandler } from './chat-message-handler.service';
 import { StreamFlushScheduler } from './stream-flush-scheduler.service';
 import { StreamViewportController } from './stream-viewport-controller.service';
 import { AgentSessionAdoptionService } from './agent-session-adoption.service';
+import { ChildTabsCloseRequestService } from './child-tabs-close-request.service';
 import { ChatStore } from './chat.store';
 import { SessionOrganizerService } from './session-list/session-organizer.service';
 import { SessionOrganizationCache } from './session-organization/session-organization-cache.store';
@@ -569,6 +571,25 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
       );
     },
   );
+
+  it('agentSession:closeTabs is a handled type and reaches the closer', () => {
+    const closeTabs = jest.fn().mockResolvedValue(undefined);
+    const injector = TestBed.inject(Injector);
+    const get = jest.spyOn(injector, 'get').mockReturnValue({ closeTabs });
+    Object.defineProperty(handler, 'injector', { value: injector });
+    const payload = { requestId: 'r1', tabs: [] };
+
+    expect(handler.handledMessageTypes).toContain(
+      MESSAGE_TYPES.AGENT_SESSION_CLOSE_TABS,
+    );
+    handler.handleMessage({
+      type: MESSAGE_TYPES.AGENT_SESSION_CLOSE_TABS,
+      payload,
+    });
+
+    expect(get).toHaveBeenCalledWith(ChildTabsCloseRequestService);
+    expect(closeTabs).toHaveBeenCalledWith(payload);
+  });
 
   // ----- SESSION_HANDOFF_OPENED (TASK_2026_655) ------------------------------
 

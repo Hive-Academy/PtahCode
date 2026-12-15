@@ -150,7 +150,7 @@ describe('manual /compact router admission', () => {
       return Promise.resolve(emptyStream());
     });
 
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId });
+    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
     expect(coordinator.claimIdle(sessionId, 'idle-2')).toBe('claimed');
   });
@@ -201,7 +201,7 @@ describe('manual /compact router admission', () => {
 
   it('sends without an optional coordinator', async () => {
     const h = makeHarness();
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId });
+    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
   });
 
@@ -217,7 +217,7 @@ describe('manual /compact router admission', () => {
     };
     const h = makeHarness(admission);
 
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId });
+    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
   });
 
@@ -274,7 +274,7 @@ describe('manual /compact router admission', () => {
     expect(coordinator.onStatusCompacting(sessionId)).toBe(true);
     const h = makeHarness(coordinator);
 
-    await expect(h.route()).resolves.toEqual({ success: true, sessionId });
+    await expect(h.route()).resolves.toEqual({ success: true, sessionId, startedQuery: true });
     expect(h.executeSlashCommand).toHaveBeenCalledTimes(1);
   });
 });

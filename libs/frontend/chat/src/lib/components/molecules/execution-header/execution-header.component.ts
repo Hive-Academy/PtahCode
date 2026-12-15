@@ -1,4 +1,6 @@
 import { PtahBadgeDirective } from '@ptah-extension/ui';
+import { credentialLabels } from '@ptah-extension/core';
+import { isGeminiConnectionId, type CliType, type GeminiConnectionId } from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -9,6 +11,17 @@ import { LANE_COLUMN_CLASS } from './lane-column';
 
 /** Separator between meta parts, as in the turn disclosure row. */
 const META_SEPARATOR = ' · ';
+
+/** The executable identifies the family only. A run must supply its own binding. */
+export function lanePayerText(run: {
+  readonly cli: CliType;
+  readonly nativeConnectionId?: unknown;
+}): string | null {
+  if (run.cli !== 'antigravity') return null;
+  const id = run.nativeConnectionId;
+  const label = isGeminiConnectionId(id) && credentialLabels(id)?.pickerOption;
+  return label || 'Payer unavailable · No verified connection';
+}
 
 /**
  * Compact control row of a sub-agent or CLI lane, in the main chat's column.
@@ -52,7 +65,9 @@ const META_SEPARATOR = ' · ';
             >{{ metaParts().join(separator) }}</span
           >
         }
-        @if (account(); as accountText) {
+        @if (payer(); as label) {
+          <span data-testid="lane-payer">{{ label }}</span>
+        } @else if (account(); as accountText) {
           <span
             class="text-[9px] text-base-content-muted max-w-[10rem] min-w-0 flex-shrink-0" ptahBadge
             data-testid="lane-account"
@@ -81,6 +96,11 @@ export class ExecutionHeaderComponent {
   readonly metaTone = input<'muted' | 'warning'>('muted');
   /** Resolved lane account text (a label, never an ID); null shows nothing. */
   readonly account = input<string | null>(null);
+  readonly run = input<{ cli: CliType; nativeConnectionId?: GeminiConnectionId }>();
+  protected readonly payer = computed(() => {
+    const run = this.run();
+    return this.kind() === 'cli' && run ? lanePayerText(run) : null;
+  });
 
   protected readonly metaParts = computed(() => {
     const tools = this.toolCount();

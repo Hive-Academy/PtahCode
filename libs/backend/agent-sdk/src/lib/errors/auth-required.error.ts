@@ -11,6 +11,8 @@
  * an actionable banner instead of a cryptic message.
  */
 import {
+  type CodexConnectionId,
+  isCodexConnectionId,
   isProviderSessionProviderId,
   providerSessionNativeRuntimeRequiredMessage,
   type ProviderSessionProviderId,
@@ -18,6 +20,7 @@ import {
 import { SdkError } from './sdk.error';
 
 export class AuthRequiredError extends SdkError {
+  readonly kind: 'credential' | 'provider-mismatch';
   /** Provider whose authentication is required, when known (e.g. 'openai-codex'). */
   readonly providerId: string | null;
   /** Human-readable guidance on how to recover (re-authenticate). */
@@ -26,6 +29,7 @@ export class AuthRequiredError extends SdkError {
   constructor(
     message: string,
     details?: {
+      kind?: 'credential' | 'provider-mismatch';
       providerId?: string | null;
       recoveryHint?: string | null;
       cause?: unknown;
@@ -33,6 +37,7 @@ export class AuthRequiredError extends SdkError {
   ) {
     super(message, details?.cause ? { cause: details.cause } : undefined);
     this.name = 'AuthRequiredError';
+    this.kind = details?.kind ?? 'credential';
     this.providerId = details?.providerId ?? null;
     this.recoveryHint = details?.recoveryHint ?? null;
   }
@@ -41,6 +46,26 @@ export class AuthRequiredError extends SdkError {
 /** Exact text of the deliberate native-Codex refusal. Not a general auth failure. */
 export const CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE =
   'Codex chat requires a host with the native Codex runtime.';
+
+/** Provider-session profiles and dispatch overrides have no Claude SDK path. */
+export function assertNotProviderSession(providerId: string): void {
+  if (isProviderSessionProviderId(providerId)) {
+    throw new AuthRequiredError(
+      providerSessionNativeRuntimeRequiredMessage(providerId),
+      { providerId },
+    );
+  }
+}
+
+/** Reject native auth scopes before resolving credentials or composing a child env. */
+export function assertSdkAuthProvider(providerId: string): void {
+  if (isCodexConnectionId(providerId)) {
+    throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
+      providerId,
+    });
+  }
+  assertNotProviderSession(providerId);
+}
 
 /**
  * True only for the deliberate Codex native-runtime refusal.
@@ -52,7 +77,7 @@ export function isCodexNativeRuntimeRefusal(
 ): error is AuthRequiredError {
   return (
     error instanceof AuthRequiredError &&
-    error.providerId === 'openai-codex' &&
+    isCodexConnectionId(error.providerId) &&
     error.message === CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE
   );
 }
@@ -77,7 +102,7 @@ export function isProviderSessionNativeRuntimeRefusal(
 export function isNativeRuntimeRefusal(
   error: unknown,
 ): error is AuthRequiredError & {
-  readonly providerId: 'openai-codex' | ProviderSessionProviderId;
+  readonly providerId: CodexConnectionId | ProviderSessionProviderId;
 } {
   return (
     isCodexNativeRuntimeRefusal(error) ||

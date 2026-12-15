@@ -32,7 +32,7 @@ describe('CodexAuthService', () => {
                 source: 'provider-cli',
                 checkedAt: 1,
                 status: 'signed-in',
-                account: { type: 'apiKey' },
+                account: { type: 'chatgpt' },
               }
             : { source: 'provider-cli', checkedAt: 1, status: 'signed-out' },
       );
@@ -40,7 +40,7 @@ describe('CodexAuthService', () => {
       const owner = new CodexHomeAuthService(() => ({
         probe,
         clearCache,
-        watch: jest.fn(),
+        watch: jest.fn(() => ({ dispose: jest.fn() })),
       }));
       const service = new CodexAuthService(owner, new CodexHomeResolver(alias));
       await expect(service.isAuthenticated()).resolves.toBe(false);
@@ -53,7 +53,7 @@ describe('CodexAuthService', () => {
         authenticated: true,
       });
       await expect(service.getSignInOutcome()).resolves.toBe('signed-in');
-      await expect(service.getBillingMode()).resolves.toBe('api-key');
+      await expect(service.getBillingMode()).resolves.toBe('subscription');
       service.clearCache();
       expect(clearCache).toHaveBeenCalledWith(secondHome);
     } finally {
@@ -61,7 +61,7 @@ describe('CodexAuthService', () => {
     }
   });
 
-  it('reads the account for the configured home', async () => {
+  it('reports API billing without authenticating the ChatGPT route', async () => {
     const home = resolve('custom-codex-home');
     const probe = jest.fn(async (): Promise<CodexAccountProbeResult> => ({
       source: 'provider-cli',
@@ -72,9 +72,11 @@ describe('CodexAuthService', () => {
     const owner = new CodexHomeAuthService(() => ({
       probe,
       clearCache: jest.fn(),
-      watch: jest.fn(),
+      watch: jest.fn(() => ({ dispose: jest.fn() })),
     }));
     const service = new CodexAuthService(owner, new CodexHomeResolver(home));
+    await expect(service.isAuthenticated()).resolves.toBe(false);
+    await expect(service.getTokenStatus()).resolves.toMatchObject({ authenticated: false });
     await expect(service.getBillingMode()).resolves.toBe('api-key');
     expect(probe).toHaveBeenCalledWith(home, { refresh: false });
   });

@@ -205,6 +205,15 @@
           }
         </div>
       }
+      @if (accountNote()) {
+        <p
+          role="note"
+          class="text-base-content-muted"
+          data-testid="main-agent-account-note"
+        >
+          {{ copy.apiKeyRouteNote }}
+        </p>
+      }
       <div class="grid gap-1" data-focus="main-model" tabindex="-1">
         <label for="main-agent-model" [class]="label">Model selection</label>
         @if (manual()) {

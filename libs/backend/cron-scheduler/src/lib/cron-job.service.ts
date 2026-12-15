@@ -287,9 +287,8 @@ function assertMaxTurns(value: unknown): number | null | undefined {
 /**
  * Validate a caller-supplied `providerId` (#1531 Phase A). Rejects:
  *  - an unknown provider id (not in the provider registry);
- *  - direct Anthropic (`ANTHROPIC_DIRECT_PROVIDER_ID`): its auth method
- *    (Claude CLI vs API key) is a workspace-wide choice, not a per-provider
- *    credential, so a job that wants it leaves `providerId` unset instead;
+ *  - the direct Anthropic API key: jobs use it through the workspace
+ *    default. The separate Claude CLI login can be pinned as `claude-cli`;
  *  - a provider with no background route (Codex, a provider-session id):
  *    only an interactive session reaches their native runtime (#1530), and a
  *    scheduled job never has one, on any host.

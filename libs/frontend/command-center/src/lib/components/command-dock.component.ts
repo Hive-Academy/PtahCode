@@ -12,7 +12,12 @@ import {
   viewChild,
   ViewEncapsulation,
 } from '@angular/core';
-import { Activity, Keyboard, LucideAngularModule, Plus } from 'lucide-angular';
+import { Activity, Keyboard, LucideAngularModule, MicOff, Paperclip } from 'lucide-angular';
+import {
+  AttachmentTrayComponent,
+  ComposerAttachMenuComponent,
+  ComposerAttachmentsService,
+} from '@ptah-extension/chat';
 import { VSCodeService } from '@ptah-extension/core';
 import { PtahAlertComponent, PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
 import type {
@@ -25,6 +30,8 @@ import type {
   DraftSendError,
 } from '../model/command-center.store';
 import type { ClipSlotId, NarrationDraftSnapshot } from '../model/narration-draft';
+import type { CommandCenterAttachmentsSnapshot } from '../model/session-coordinator';
+import { CommandCloseSessionControlComponent } from './command-close-session-control.component';
 import { CommandDraftComposerComponent } from './command-draft-composer.component';
 import { CommandMicControlsComponent } from './command-mic-controls.component';
 import { MOD_KEY, orbStateOf, type OrbAction, type OrbView } from './command-orb-state';
@@ -106,6 +113,9 @@ export const commandDockStyles = `
   standalone: true,
   imports: [
     LucideAngularModule,
+    AttachmentTrayComponent,
+    ComposerAttachMenuComponent,
+    CommandCloseSessionControlComponent,
     CommandDraftComposerComponent,
     CommandMicControlsComponent,
     CommandVoiceOrbComponent,
@@ -115,6 +125,7 @@ export const commandDockStyles = `
     PtahButtonDirective,
     PtahIconButtonDirective,
   ],
+  providers: [ComposerAttachmentsService],
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None,
   template: `
@@ -135,13 +146,20 @@ export const commandDockStyles = `
           (click)="requestStatus.emit()">
           <lucide-angular [img]="Activity" class="h-4 w-4" aria-hidden="true" />
         </button>
-        <button type="button" ptahIconButton variant="ghost" size="sm" label="New session" data-testid="dock-new-session"
-          (click)="newSession.emit()">
-          <lucide-angular [img]="Plus" class="h-4 w-4" aria-hidden="true" />
-        </button>
+        <ptah-composer-attach-menu [triggerIcon]="Paperclip" triggerLabel="Add attachments" triggerTitle="Add attachments"
+          (pickFiles)="attachments.pickFiles()" (pickImages)="attachments.pickImages()" />
         <span class="dock-divider" aria-hidden="true"></span>
         <ptah-command-mic-controls [mode]="micMode()" [state]="micState()" [hasDraft]="hasDraft()"
           (modeChange)="modeChange.emit($event)" />
+        <span class="dock-divider" aria-hidden="true"></span>
+        @if (voiceActive()) {
+          <button type="button" ptahIconButton variant="ghost" size="sm" data-testid="dock-end-voice"
+            label="End voice" title="End voice" (click)="endVoice.emit(); focusOrb()">
+            <lucide-angular [img]="MicOff" class="h-4 w-4" aria-hidden="true" />
+          </button>
+          <span class="dock-divider" aria-hidden="true"></span>
+        }
+        <ptah-command-close-session-control [turnAbortable]="turnAbortable()" (closeSession)="closeSession.emit()" />
       </div>
       <div class="dock-main">
         <div class="dock-caption"><ng-content select="[dockCaption]" /></div>
@@ -161,6 +179,7 @@ export const commandDockStyles = `
             [sessionKey]="sessionKey()" (stopWork)="stopWork.emit()" (stopped)="focusOrb()" />
         </div>
       </div>
+      <ptah-attachment-tray [showPickButtons]="false" />
       <ptah-command-draft-composer
         [draft]="draft()" [micState]="micState()" [open]="typing()" [followUp]="turnAbortable()"
         [answersQuestion]="answersQuestion()" [describedBy]="statusId"
@@ -183,13 +202,17 @@ export class CommandDockComponent {
   protected readonly statusId = `command-dock-status-${++nextDockId}`;
   protected readonly Keyboard = Keyboard;
   protected readonly Activity = Activity;
-  protected readonly Plus = Plus;
+  protected readonly Paperclip = Paperclip;
+  protected readonly MicOff = MicOff;
+  protected readonly attachments = inject(ComposerAttachmentsService);
   protected readonly typeShortcut = TYPE_SHORTCUT;
   protected readonly statusShortcut = STATUS_SHORTCUT;
 
   public readonly micMode = input.required<CommandMicMode>();
   public readonly micState = input.required<CommandMicState>();
   public readonly voiceOutputState = input.required<CommandVoiceOutputState>();
+  /** True while a voice session is active; shows End voice in the corner toolbar. */
+  public readonly voiceActive = input.required<boolean>();
   public readonly draft = input.required<NarrationDraftSnapshot>();
   public readonly sendError = input<DraftSendError>(null);
   public readonly answersQuestion = input(false);
@@ -221,10 +244,13 @@ export class CommandDockComponent {
   public readonly togglePause = output<void>();
   public readonly skip = output<void>();
   public readonly toggleMute = output<void>();
+  /** Emitted once per End-voice click; stops the voice session but keeps chat and agents running. */
+  public readonly endVoice = output<void>();
   public readonly requestStatus = output<void>();
-  public readonly newSession = output<void>();
   /** Emitted once per confirmed Stop work; the only work-stopping output. */
   public readonly stopWork = output<void>();
+  /** Emitted once per confirmed (or, while idle, immediate) Close session. */
+  public readonly closeSession = output<void>();
   public readonly retrySend = output<void>();
   public readonly goToRequest = output<void>();
 
@@ -256,6 +282,11 @@ export class CommandDockComponent {
   }));
   protected readonly statusInk = computed(() => orbInkVar(this.orb().ink));
   public readonly alert = computed(() => dockAlertOf(this.voiceError(), this.provider(), this.sendError()));
+
+  /** The page reads this once per send and hands it to the coordinator. */
+  public attachmentsSnapshot(): CommandCenterAttachmentsSnapshot {
+    return this.attachments.snapshotForSend();
+  }
 
   /** Opens the typing field and focuses it (Ctrl+Shift+T, the keyboard button, Edit). */
   public openTyping(): void {

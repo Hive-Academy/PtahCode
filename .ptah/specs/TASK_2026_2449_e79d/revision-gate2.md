@@ -1,0 +1,100 @@
+# Gate 2 revision — TASK_2026_2449_e79d
+
+Author: software-architect (claude lane), one revision round of `implementation-plan.md` (edited
+in place). Source review: `review-gate2-architecture.md` (REVISE, 0 Blocking, 10 Serious,
+4 Moderate, 1 Minor). Result: 15 of 15 findings fixed. 0 disputed. One residual of finding 3 is
+caused by the later parent routing D28 and is stated as an accepted residual gap (see below).
+
+The plan also absorbs two decisions that arrived during this round: the user scope addition
+FA-13 "Clear finished" (decisions.md D25, D26, D29) and the B1 method limit D28.
+
+| # | Severity | What changed (plan section) | Status |
+|---|---|---|---|
+| 1 | Serious | `RailTree` now holds structure and tile references only (no `counts`, no `resolution`); `sameRailTree` compares `shapeKey` + tile refs only (§2.3). Chip counts come from a separate `railStateCounts` computed; row resolution and the orphan label come from `parents()` in the `relations` computed (§3). B6 spec on the actual Rail computed: identity kept on needs → error, fresh chips, changed orphan text and accessible name, no FLIP restart, then a regroup changes identity (§7 "Identity"). | fixed |
+| 2 | Serious | New `CanvasRailFactsSource.boardIndex(workspacePath)`: one indexing pass over `getWorkspaceTabs(path)` with `backgroundTabsRevision`, map lookups per tile, organization rows indexed once; cross-partition reads only in `parentLabel` for AC-5.2 (§2.4). CompactSession bypasses the legacy `relation()` in tree mode (§2.5). The 50-tile measurement moved to the production path in B6 (`canvas-rail.tree.spec.ts`: one indexing pass, ≤ 50 `factsFor` reads, zero `findTabByIdAcrossWorkspaces` during facts/parents/tree/aggregation, ≤ 1 label read per orphan); B3 keeps pure map-based cases; B5 tests the index (§7 NFR-3). | fixed |
+| 3 | Serious | Lineage end condition table (§2.1): kept through pending adoption, first bind and restore; cleared on a definitive failed launch (`markSessionStartFailed`, true path) and on `resetTabToFresh`. Successor index keeps the best TWO distinct candidates per id; equal hops tie on stored order (§2.2 steps 2-3). Tests: failed B, bound retry B′, unrelated reuse of B, restart (B′ wins), second distinct candidate, equal-hop tie (§7 FA-2, B1 acceptance). | fixed within D28; one accepted residual gap (below) |
+| 4 | Serious | B7a close contract: capture order, selection, split, survivor and focus owner before the await; request id + workspace guard; cancel by store membership; finalize in `afterRenderEffect` once `consumedTileIds` (new on the view token, §2.11) excludes the removed id; `repairHold` input pauses Rail passive repair and the Board's first-tile fallback during the transition; next/previous/first new visible via `railNeighbourAfterRemoval` (§2.3, §6 B7a). New real-rail P/B/C spec (close P → B, reload → B, remove B → C) plus the folded-only, delayed regroup, cancellation, workspace switch, composer, inactive pane, split and empty cases (§7 FA-9). | fixed |
+| 5 | Serious | `CanvasStore.revealRequest {workspacePath, tabId, revision}`; `focusTile(id, { reveal?: boolean })` with explicit default and `{ reveal: false }` for Board passive repairs (§2.10, AD6). Rail consumes each request once, tracks only the request, reads tree/folds untracked; eager `expandGroup(railGroupFor(state))` removed; 56 px keeps only the last request for widening; reveal plan by actual `groupOf` / `rootOf` (§2.7.3). One Rail output `announced` bound to `Board.announce` carries reveal and keyboard expand/collapse texts (§2.7.4). Tests: same id, child in another status group, inactive workspace, passive regroup, resize with and without a request, exact count and text (§7 "Reveal"). | fixed |
+| 6 | Serious | Ownership rule for both handlers (§2.7.1): exclusions first; exact move chord on the originating row before the modifier guard; closest-row resolution; outer handler returns for every target inside `[data-rail-row-id]`, no-ops included; outside Escape through the board-scoped `focusEscapeTarget` (visible selection → roving row → folded header, §2.7.5); overlay and scroll guards kept. Orchestra bubbling tests for no-ops, inner controls, valid/silent moves and the three Escape destinations (B7a, §7 FA-8). | fixed |
+| 7 | Serious | New `canvas-rail-focus-owner.ts` (B4): continuous owner tracking via focusin/focusout and a pure restore matrix (visible row, parent fold → root, group fold → toggle by actual `groupOf`, removed → neighbour, header/outside untouched, action → its row) (§2.7.2). Rename draft, composition and pending submit live in `CanvasRailRenameSessions` by tab id with token-based stale-completion isolation; a composition holds the tree shape until `compositionend` (§2.6, AD14). New `canvas-rail.focus.spec.ts` in B6 with real Rail + Card: focus, draft and single submission across a reparent and a regroup (§7 FA-9). | fixed |
+| 8 | Serious | `CompactRailRelation` is now one record with independent `board` summary and `missingParentLabel` (§2.5); a root that is orphan AND parent keeps glyph, board summary and full accessible name without new height (AD13). `railRelationshipTotal` takes per-child `RailBoardChild {tabId, sessionId, running}`; N and K by unique identity, b by tile, k by set difference; total kept with zero board children (§2.3). Tests: orphan X with children in both densities, duplicate SDK children, off-board-only total, stale predecessor (§7 FA-4). | fixed |
+| 9 | Serious | Rail tracks `focusedRowId` by closest-row focus events → Card `rowFocused` → CompactSession `railRowFocused` → effect sets/clears keyboard relation focus with the resolved tint parent; cleared on blur, remount and destroy; descendant listener ignored in tree mode; pointer and organization fallback kept (§2.5, §3, §4.1). Tests in B2 and B6: row and action focus both directions, child under a successor, predecessor untinted, blur, reparent (§7 FA-9). | fixed |
+| 10 | Serious | `tabbable` binds every interactive control of `AttentionPermissionActionsComponent`: visible actions, More, overflow actions, denial reason input, Send denial, Cancel; default true; pointer use enabled (§2.5, AD9). B2 opens the editor with `tabbable=false`; B6 Tab/Shift+Tab walk across an open editor, another group and the footer, originating row only, incl. a nested child, moving the stop away and back (§7 FA-8). | fixed |
+| 11 | Moderate | `px-2` only when expanded; both levels have an immediate `.rail-row` wrapper; rings scoped with child combinators to the focused item's own wrapper in both widths; name id and relation forwarded through the collapsed producer (Card `:158-168`) (§2.6, §4.1). Tests: one ring, one resolved name, no clipped action, complete order in both widths (§7 "56 px"). | fixed |
+| 12 | Moderate | `railGeometryOrderMatches` compares sampled vs expected ids element by element; only complete frames seed a baseline (also the first after a reset); same-length mismatches counted in `railOrderMismatches` (§2.9). FLIP insertion by previous tile id (promotion = move), nested animation suppression under a moving block, carried styles cover blocks (§2.8). Tests: permutation, wrong height, zero-shift controls, promotion, simultaneous group/rank change, interruption, reduced motion (§7 FA-10). Electron run with 20 tiles, 9 running, scroll and state updates added (§6 "After the batches"). | fixed |
+| 13 | Moderate | View token `CANVAS_RAIL_VIEW` (§2.11, B4) for Board queries and doubles. B7a write set: replace the `groupRailTiles` import, `RailStub` and the prototype fixture provide the token with current inputs, visible ids, layout key, consumed ids and move API; tree-dependent cases migrate to the real Rail; store fake, focus targets and geometry rect fixtures updated; Orchestra spec edit mandatory with compatible service doubles. B6 updates the Rail `CardStub`. B5 replaces the card spec helper import and rewrites the shortcut cases. Text-selection and press regressions kept. Each file is in exactly one batch write set (§6). | fixed |
+| 14 | Moderate | §6 Order rewritten to D24: P1 = B1 ∥ B2 ∥ B3, then B4, B5 (after all of B1-B4), B6, B7a, B7b, then integrated checks; no two lanes per Nx project; heavy checks one at a time under the lock; "filter tsc to own files" removed from every batch; each batch keeps its projects compiling (attribute selector, interim alias, optional parameters, AD17); per-batch "Deferred" suites rerun in the integrated step; template check after B5, B6, B7a and on the integrated state; explicit rule: no push until B7b and the integrated checks pass. Risks A2, A3 updated. B7 split into B7a/B7b to keep lanes small. | fixed |
+| 15 | Minor | B1 lists 4 source files (`chat-types.ts`, `tab-handoff-lineage.ts`, `tab-manager.service.ts`, `tab-persistence.ts`). `RAIL_GROUPS` is defined in B3's `canvas-rail-tree.ts`; the old private `GROUPS` is deleted with the grouping code in B7b; no instruction has a later batch write the tree file; no new barrel (§2.3, §6 B3, B7b). | fixed |
+
+## Residual gap of finding 3 (accepted under D28)
+
+D28 (parent routing, recorded after the Gate 2 review) limits B1 in `chat-state` to
+`adoptHandoffTab`, `buildHandoffTab`, `markSessionStartFailed` (lineage clear only),
+`resetTabToFresh` (lineage clear only) and `sanitizeRestoredTab`. Every test the reviewer named
+passes inside this scope. `applyNewConversationDraft` and `applyResumingSession` have no
+production caller (`ptah_grep` over `libs/frontend`), so they open no reuse path. One rare path
+remains: a confirmed successor whose session file is gone (`detachSessionAndMarkLoaded`, caller
+`libs/frontend/chat/src/lib/services/message-sender.service.ts:1095`) and then binds a new
+conversation through `attachSession`. The fix is one "lineage clear only" line in each of those
+two methods through the new `lineageOnSessionWrite` helper. Per the parent's binding D28 update
+(message 4c2000ec) no other method is added: the plan states this as an accepted residual gap
+(§2.1 table, risk A15) and the orchestrator files a follow-up issue.
+
+## Scope additions absorbed in this round
+
+- FA-13 Clear finished (D25, D26, D29): contract §2.12 (predicate, set, single close seam,
+  message, confirm options); Card item in B5, Rail counts in B6, Board action in B7a; tests in
+  §7 "FA-13 clear finished"; risks A16; decisions AD18, AD19; Electron visual review item.
+- D28: B1 write set and acceptance limited to the allowed methods; §1.2 row updated.
+
+## Parent update c88e3316 (same round)
+
+| Item | What changed (plan section) | Status |
+|---|---|---|
+| FA-13 Clear finished | §2.12: predicate with code evidence (rail state `done` from `compact-session-card.component.ts:692-708`, no needs-you, status not streaming/resuming/switching, no queued input, no background work; never needs/error/running/background/idle); confirm through the existing `ConfirmationDialogService.confirm` (`chat-state/src/lib/confirmation-dialog.service.ts:26-35`, exported by `chat/src/lib/services/index.ts:36`) with the `closeTab` labels (`tab-manager.service.ts:1515-1523`); close through the existing `CanvasStore.removeTile` → `closeTab` path behind one seam (D29), one tab at a time, set recomputed at confirm; messages per design §11; focus back to the parent row. Owners: B5 (Card menu item + pure file), B6 (Rail counts), B7a (Board action) — canvas only, D24 order kept. Specs per AC-13.7 in §7; risk A16; AD18, AD19. No `chat-state`, RPC or backend edit. | done |
+| B1 coordination (D27) | §6 "B1 independence": exact B1 hunks listed (methods and files); no other batch edits `chat-state`; B5 reads lineage through a runtime guard (§2.4), so B2-B7b compile and pass without B1; B5 depends on B2-B4 only. Behaviour missing without B1: handed-off parents fall back to orphan with the AC-5.2 hint (no successor nesting), plus the successor label fallback and the restored A → B → C render case. D28 (later) routes B1 back into P1. | done |
+
+## Parent update 4c2000ec (D28, same round)
+
+| Item | What changed (plan section) | Status |
+|---|---|---|
+| B1 write set | §6 B1 lists exactly `adoptHandoffTab`, `buildHandoffTab`, `markSessionStartFailed` (lineage clear only), `resetTabToFresh` (lineage clear only), `sanitizeRestoredTab`, new `tab-handoff-lineage.ts` (+ spec), the three named specs and `chat-types.ts`; "nothing else in chat-state". B1 is in P1 (B1 ∥ B2 ∥ B3). | done |
+| Finding 3 residual | Not covered by another method; stated as an accepted residual gap in §2.1, risk A15 and Open questions (now "None"). | done |
+
+## Parent update 91e29abe (D29, same round)
+
+| Item | What changed (plan section) | Status |
+|---|---|---|
+| FA-13 close seam | §2.12: one seam `closeFinishedChild(store, tabs, tabId, expectedSessionId): Promise<FinishedCloseResult>` with the result shape closed / not-open / skipped + reason; today's body uses `CanvasStore.removeTile` (tab still open → skipped, reason `'refused'`); the later switch to the sibling service is one line inside the seam; the sibling service is not imported or named in code. `railClearFinishedMessage` lists skipped tabs with their reasons ("Closed 3 of 5 finished sessions; 2 skipped: draft, live turn"). B5 / B7a specs and §7 FA-13 row updated. | done |
+
+## Fix round 2
+
+Source: `review-gate2-rereview.md` (codex 9be3af00, REVISE). Last round under the review cap.
+Bound by decisions.md D32 (lineage hunks, option A) and D33 (orphan-parent ruling). Only
+`implementation-plan.md` and this file changed. Code citations were checked with
+`ptah_read_symbol` / `ptah_grep` / `ptah_inspect` in this worktree.
+
+| Issue # | What changed (plan section) | Status |
+|---|---|---|
+| 1 (Serious) FA-13 predicate | §2.12 `isRailFinishedChild`: facts present AND rail state `done` AND `facts.status === 'loaded'` AND no needs-you, queue or background work. `sleeping` and `awaiting-background` are excluded also with messages and empty tasks (`chat-types.ts:498-517`, `tab-manager.service.ts:1991-2003`, `closeTab` `:1505-1512`; `railStateValue` `compact-session-card.component.ts:692-708` gives `done` to any tab with messages). New `RailClearCandidate`, `RailClearCheck`, `railClearCheck`. Board flow: freeze candidate identities and the denominator at open, recheck workspace, parent membership (`tree.rootOf`), session id and eligibility before each dispatch, skip with a reason (`moved`, `session changed`, `no longer finished`, `workspace changed`; `gone` → not-open). Per-tab `closeTab` confirmations kept (no `skipConfirmation`). Tests in B5 acceptance, B7a acceptance and §7 FA-13 row, incl. a second child going live or rebinding while the first per-tab dialog is open. AD18 rewritten, AD21 added, A16 updated. | fixed |
+| 2 (Serious) Rail view contract | §2.11 adds `clearFinishedView(parentId)` (current parent title + ordered eligible `{tabId, sessionId}`), `clearFinishedCheck`, `focusClearFinishedTrigger` (Card `.rail-actions-trigger`, `canvas-rail-card.component.ts:283`). §2.12: the Rail answers them and the menu count from one `finishedOf` function. Board reads the view on open, at confirm and per dispatch; Cancel / Escape → originating kebab (D30). B4 token declares the types; B6 Rail + `CardStub` (`clearFinishedCount`, `clearFinishedRequested`, trigger button); B7a `RailStub` doubles + real-rail specs assert `document.activeElement` is exactly the kebab, no close and no `announce`. | fixed |
+| 3 (Serious) Needs lookup budget | §2.4 new pure `buildRailNeedsIndex` (`RAIL/canvas-rail-needs-index.ts`, B6): workspace filter, exact tiled tab id first, then first ordered tile per SDK id via the board index facts, today's reversed request order, `tileOfKey`. Replaces `matches` (`canvas-rail.component.ts:433-439`) in `localNeedsYou` `:375`, `needsFor` `:431` and `activate` `:453`. Summaries, attention counts and FA-13 counts read it. §3 budget updated; 50-tile production test adds a session-only notification, duplicate SDK tiles and an untiled `tabId`, with zero `findTabByIdAcrossWorkspaces` calls through summaries and clear-finished counts. AD20 added. | fixed |
+| 4 (Serious) D32 disposition | §1.2, §2.1 table, scope rule and helper: B1 adds one `lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, …)` line in `attachSession` (`tab-manager.service.ts:2272-2275`) and in `detachSessionAndMarkLoaded` (`:2641-2646`); helper takes `tab \| undefined` and never adds lineage. First bind and same-id writes keep it. `message-sender.service.ts` not edited. B1 write/read set, verify (adds the run-only `tab-manager.intent-mutators.spec.ts`, which calls both methods at `:852-853`) and acceptance include the lost file → unrelated bind → old children no longer adopted regression. AD15 no longer says `applyResumingSession` clears lineage. "Residual gap" / "follow-up" text removed from §2.1, §6, A15 and Open questions. | fixed |
+| 5 (Serious) Close repair | §6 B7a Close rewritten: arm `pendingClose` BEFORE `removeTile`; suppress the Board first-tile fallback (`focusedId` `:403-409`) and passive writes (`:546-592`) for that removal; release on cancel, rejection (`try/finally`) or invalidation; finalize only when `consumedTileIds` (rendered tree, AD14-held tree included, §2.11 doc) and `visibleIds` exclude the id; null neighbour guarded; lost rail focus → neighbour → folded group toggle → empty-board New session (AC-9.5). Tests: intervening render, held projection, folded-only survivors, release paths. A11 updated. | fixed |
+| 6 (Moderate) D24 barrier | §6 order: B4 starts only after all P1 acceptances, B5 after B1-B4; explicit barrier bullet; D27 bypass ("B1 independence", "if B1 is deferred") removed from §6 and B5; §2.4 guard text no longer claims B1 independence. §2.7.1: `focusRow?` / `focusEscapeTarget?` optional with a guarded fallback to `focusSelectButton` through B7a (existing callers Rail `:679`, Orchestra `:203-218` still compile); B6 / B7a migrate the callers; B7b makes them required. Full `tsc` output kept. AD17 updated; B4 / B7b acceptance updated. | fixed |
+| 7a (Moderate) Orphan parent | Kept the D33 rule (an orphan root with its own child tiles is a parent row and shows "Clear finished" when N ≥ 1; design-spec §5 already says "an orphan without child tiles"). §2.12 states it with `isParentRow`; tests for orphan X with finished child Y in B5, B6, B7a and §7. The reviewer's opposite request is disputed by D33 (user scope words in D25). | fixed (per D33; reviewer request disputed by D33) |
+| 7b (Moderate) Partial text | `railClearFinishedMessage(results, denominator)` uses the frozen confirm-time N; with only closed and not-open results it returns the bare "Closed {k} of {N} finished sessions", never "0 skipped". Asserted in B5 and §7. | fixed |
+
+Note on design precedence: design-spec §5 says "recompute the set at confirm time". The plan
+now freezes the confirm-time set and rechecks each candidate before dispatch. This still meets
+AC-13.4 (a child that became live is skipped) and adds the rebind and sleeping cases.
+
+## Orchestrator final fixes (after review-gate2-rereview2.md, cap reached; D34)
+
+| Issue | Severity | Fix | Where |
+| --- | --- | --- | --- |
+| 1 Freeze at dialog open | Serious | Read `clearFinishedView` again at confirm and freeze that set and N; opening count is dialog copy only; empty at confirm → "No finished sessions to close", no dispatch; nothing added after confirm; per-dispatch `clearFinishedCheck` kept | §2.12 Board steps 2-4, B7a Clear finished bullet and acceptance, FA-13 test row, AD21 |
+| 3 Lookup budget spent twice | Moderate | One `factsOf = (id) => facts().get(id)` reader feeds `buildRailNeedsIndex`, `railFinishedChildren` and `railClearCheck`; no aggregation calls `index.factsFor` | §3 data flow, §2.12 args, NFR-3 production row |
+| Minor test assertions | Minor | Assert `clearFinishedView` on open and at confirm, and `clearFinishedCheck` once per dispatch | B7a acceptance, FA-13 test row |
+
+Gate 2 goes to the parent for approval under the cap (orchestration skill: still REVISE after the cap → escalate).

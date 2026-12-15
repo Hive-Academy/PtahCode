@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+import { EventEmitter } from 'node:events';
+import { realpathSync } from 'node:fs';
+import { PassThrough, Writable } from 'node:stream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +20,7 @@ import {
 import type { ResolvedExecutionProfile } from '@ptah-extension/auth-providers';
 import {
   buildCodexMcpConfigOverrides,
+  CodexRuntime,
   type CodexApprovalRequest,
   type CodexThreadIdentity,
 } from '@ptah-extension/codex-runtime';
@@ -83,11 +87,11 @@ describe('Codex chat host ports', () => {
   const id = SessionId.from('22222222-2222-4222-8222-222222222222');
   const chatTab = '33333333-3333-4333-8333-333333333333';
   const mcpToken = 't'.repeat(43);
-  function harness() {
+  function harness(providerId: 'openai-codex' | 'codex-api' = 'openai-codex') {
     const execution: ResolvedExecutionProfile = {
       runtime: 'codex-app-server',
       seed: {
-        providerId: 'openai-codex',
+        providerId,
         consumer: 'chat',
         workspacePath: workspace,
         home: workspace,
@@ -141,7 +145,10 @@ describe('Codex chat host ports', () => {
         for await (const event of stream) drained.push(event);
       },
     );
+    const admit = jest.fn<Promise<boolean>, [string, string]>().mockResolvedValue(true);
+    const forHome = jest.fn();
     const deps: CodexChatHostPortsDeps = {
+      billingAuth: { admit, forHome },
       resolver: { resolveExecutionProfile },
       workspaceProvider: createMockWorkspaceProvider({ folders: [workspace] }),
       platformInfo: {
@@ -189,6 +196,8 @@ describe('Codex chat host ports', () => {
       promptLifecycle: { publish },
     };
     return {
+      admit,
+      forHome,
       deps,
       ports: createCodexChatHostPorts(deps),
       logger,
@@ -210,10 +219,205 @@ describe('Codex chat host ports', () => {
     workspaceId: workspace,
     model: 'sonnet',
   });
+  it('returns the usage reference for the normalized home', async () => {
+    const h = harness();
+    const usageRefForHome = jest.fn().mockResolvedValue('ambient:test');
+    h.deps.usageRefForHome = usageRefForHome;
+    expect(await h.ports.profile(config())).toMatchObject({ usageRef: 'ambient:test' });
+    expect(usageRefForHome).toHaveBeenCalledWith(workspace);
+    h.deps.usageRefFor = () => 'admitted';
+    expect(await h.ports.profile(config())).toMatchObject({ usageRef: 'admitted' });
+    expect(usageRefForHome).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails the open when the home usage reference cannot be resolved', async () => {
+    const h = harness();
+    h.deps.usageRefForHome = async () => { throw new Error('usage-ref-unavailable'); };
+    await expect(h.ports.profile(config())).rejects.toThrow('usage-ref-unavailable');
+  });
+
   const noTab = () => ({
     projectPath: workspace,
     workspaceId: workspace,
     model: 'sonnet',
+  });
+
+  // Exercise the actual serialized runtime and inspect outgoing JSON-RPC frames.
+  function chatRuntime(h: ReturnType<typeof harness>) {
+    const frames: { method: string; id?: number }[] = [];
+    const server = { account: 'chatgpt' as string | null, turnStatus: 'completed' };
+    const stdout = new PassThrough();
+    const events = new EventEmitter();
+    const stdin = new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        const frame = JSON.parse(chunk.toString());
+        frames.push(frame);
+        done();
+        if (frame.id === undefined) return;
+        const results: Record<string, unknown> = {
+          initialize: {
+            codexHome: realpathSync(workspace), platformFamily: 'unix',
+            platformOs: 'linux', userAgent: 'test',
+          },
+          'account/read': { account: server.account && { type: server.account } },
+          'model/list': { data: [] },
+          'turn/start': { turn: { id: 'first', status: server.turnStatus, items: [] } },
+        };
+        const result = results[frame.method] ?? {
+          thread: {
+            id, cliVersion: '0.165.0', createdAt: 1, updatedAt: 1, cwd: workspace,
+            ephemeral: false, modelProvider: 'openai', preview: '', projectId: null,
+            sessionId: id, source: 'appServer', status: { type: 'idle' }, turns: [],
+          },
+          approvalPolicy: 'on-request', approvalsReviewer: 'user', cwd: workspace,
+          model: 'gpt-5', modelProvider: 'openai', sandbox: { type: 'readOnly' },
+        };
+        queueMicrotask(() => stdout.write(JSON.stringify({ id: frame.id, result }) + '\n'));
+      },
+      final(done) {
+        done();
+        queueMicrotask(() => events.emit('close', 0, null));
+      },
+    });
+    const child = Object.assign(events, {
+      stdin, stdout, stderr: new PassThrough(), pid: 42, whenSpawned: Promise.resolve(42),
+      exitCode: null, signalCode: null, killed: false, kill: () => events.emit('close', 1, null),
+    });
+    const spawnProcess = jest.fn(() => child);
+    const store = { persist: jest.fn().mockResolvedValue(undefined), markInactive: jest.fn(), read: jest.fn() };
+    const runtime = new CodexRuntime({
+      spawner: { spawnProcess }, store, logger: h.logger,
+      selectionSnapshot: {
+        selectForOpen: async () => ({
+          selected: { path: realpathSync(process.execPath), version: '0.165.0',
+            source: 'installed', reason: 'Using installed Codex 0.165.0.' },
+        }),
+        current: jest.fn(), markUnsupported: jest.fn(), activateFallback: jest.fn(),
+      },
+      sink: { request: async () => 'decline' },
+      clock: {
+        now: Date.now,
+        setTimeout(callback, delay) {
+          const timer = setTimeout(callback, delay);
+          return { dispose: () => clearTimeout(timer) };
+        },
+      },
+    });
+    const methods = () => frames.map(frame => frame.method);
+    return { runtime, server, methods, frames, spawnProcess, store };
+  }
+
+  it.each([
+    ['openai-codex', 'chatgpt', 'apiKey'],
+    ['codex-api', 'apiKey', 'chatgpt'],
+  ] as const)('rechecks %s before each turn and closes on displacement', async (provider, account, other) => {
+    const h = harness(provider);
+    const { profile } = await h.ports.profile(config());
+    const { runtime, server, methods, store } = chatRuntime(h);
+    server.account = account;
+    try {
+      const context = await runtime.open(profile);
+      await context.startTurn({ text: 'allowed' });
+      server.account = other;
+      await expect(context.startTurn({ text: 'blocked' })).rejects.toThrow('Codex account unavailable');
+      server.account = account;
+      await expect(context.startTurn({ text: 'stale' })).rejects.toThrow();
+      expect(methods().filter(method => method === 'turn/start')).toHaveLength(1);
+      expect(methods().filter(method => method === 'account/read')).toHaveLength(3);
+      expect(h.admit.mock.calls).toEqual(Array(2).fill([profile.normalizedHome, provider]));
+      expect(h.forHome).not.toHaveBeenCalled();
+      expect(store.persist).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it.each(['turn/start', 'turn/steer', 'thread/compact/start'])(
+    'blocks %s if the host withdraws API admission while the child still reports API billing',
+    async method => {
+      const h = harness('codex-api');
+      const { profile } = await h.ports.profile(config());
+      const { runtime, server, methods } = chatRuntime(h);
+      server.account = 'apiKey';
+      try {
+        const context = await runtime.open(profile);
+        if (method === 'turn/steer') {
+          server.turnStatus = 'inProgress';
+          await context.startTurn({ text: 'allowed' });
+        }
+        h.admit.mockResolvedValue(false);
+        const submit = () => {
+          if (method === 'thread/compact/start') return context.compact();
+          if (method === 'turn/steer') return context.steer({ text: 'blocked' });
+          return context.startTurn({ text: 'blocked' });
+        };
+        await expect(submit()).rejects.toThrow('Codex account unavailable');
+        expect(methods()).not.toContain(method);
+        expect(h.admit).toHaveBeenLastCalledWith(profile.normalizedHome, 'codex-api');
+        expect(h.forHome).not.toHaveBeenCalled();
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it('denies an unknown child account without consulting another credential', async () => {
+    const h = harness();
+    const { profile } = await h.ports.profile(config());
+    const { runtime, server, methods } = chatRuntime(h);
+    server.account = null;
+    try {
+      await expect(runtime.open(profile)).rejects.toThrow('Codex context could not be opened');
+      expect(methods()).not.toContain('thread/start');
+      expect(h.admit).not.toHaveBeenCalled();
+      expect(h.forHome).not.toHaveBeenCalled();
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it.each([false, true])('blocks refused thread dispatch (resume %s)', async resume => {
+    const h = harness();
+    if (resume) await resumable(h);
+    const prepared = await h.ports.profile(config(), resume ? id : undefined);
+    const { runtime, methods } = chatRuntime(h);
+    h.admit.mockResolvedValue(false);
+    try {
+      await expect(runtime.open(prepared.profile, prepared.resume)).rejects.toMatchObject({
+        message: 'Codex context could not be opened',
+        cause: { message: 'Codex account unavailable for the selected connection.' },
+      });
+      expect(h.admit.mock.calls).toEqual([[prepared.profile.normalizedHome, 'openai-codex']]);
+      expect(methods()).not.toContain('thread/start');
+      expect(methods()).not.toContain('thread/resume');
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('refuses a resumed turn after a host switch and keeps admission errors private', async () => {
+    const h = harness();
+    await resumable(h);
+    const prepared = await h.ports.profile(config(), id);
+    const { runtime, methods, frames, spawnProcess, store } = chatRuntime(h);
+    const sentinel = 'SENTINEL_PRIVATE_ADMISSION';
+    try {
+      const context = await runtime.open(prepared.profile, prepared.resume);
+      expect(methods()).toContain('thread/resume');
+      h.admit.mockRejectedValueOnce(new Error(sentinel));
+      await expect(context.startTurn({ text: 'blocked' })).rejects.toThrow(
+        /^Codex account unavailable for the selected connection\.$/,
+      );
+      expect(h.admit.mock.calls).toEqual(Array(2).fill([prepared.profile.normalizedHome, 'openai-codex']));
+      expect(methods()).not.toContain('turn/start');
+      expect(JSON.stringify([
+        frames, spawnProcess.mock.calls, store.persist.mock.calls, prepared,
+        ...[h.logger.debug, h.logger.info, h.logger.warn, h.logger.error]
+          .map(log => jest.mocked(log).mock.calls),
+      ])).not.toContain(sentinel);
+    } finally {
+      await runtime.close();
+    }
   });
 
   it('checks live resume options without logging values or repeating notices', () => {

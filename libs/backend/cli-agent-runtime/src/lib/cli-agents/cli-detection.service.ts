@@ -12,6 +12,7 @@ import type {
   IAuthSecretsService,
   SentryService,
 } from '@ptah-extension/vscode-core';
+import { AUTH_PROVIDERS_TOKENS, NativeApiKeyAccess, type ProviderOwnerResolver } from '@ptah-extension/auth-providers';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import { PLATFORM_TOKENS, ProcessTerminationError, WINDOWS_JOB_SETTING_KEY } from '@ptah-extension/platform-core';
 import type { IProcessSpawner, IWindowsJobAssigner, IWorkspaceProvider } from '@ptah-extension/platform-core';
@@ -157,6 +158,10 @@ export class CliDetectionService {
     windowsJobAssigner?: IWindowsJobAssigner,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
     workspace?: IWorkspaceProvider,
+    @inject(NativeApiKeyAccess, { isOptional: true })
+    nativeKeys?: NativeApiKeyAccess,
+    @inject(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, { isOptional: true })
+    owners?: Pick<ProviderOwnerResolver, 'ownerForCredential'>,
   ) {
     const windowsJob: CliWindowsJobDependencies = {
       assigner: windowsJobAssigner,
@@ -197,8 +202,8 @@ export class CliDetectionService {
     );
     this.adapters.set(
       'antigravity',
-      // The stored Gemini key is read per lane, like Cursor's.
-      new AntigravityCliAdapter(this.spawner, this.logger, {}, this.authSecrets),
+      // One agy installation serves both native connections.
+      new AntigravityCliAdapter(this.spawner, this.logger, {}, nativeKeys, owners),
     );
     // Both receive the stored OpenRouter key in their own spawn env, read per
     // lane. Until GitHub issue #1715 it reached them because `llm:setApiKey`

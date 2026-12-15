@@ -339,7 +339,7 @@ describe('AuthManager', () => {
       expect(strategies.localProxy.configure).not.toHaveBeenCalled();
     });
 
-    it("routes 'claudeCli' to the cli strategy with anthropic provider id", async () => {
+    it("routes 'claudeCli' to the cli strategy with claude-cli provider id", async () => {
       const { manager, strategies } = makeManager();
       strategies.cli.configure.mockResolvedValueOnce({
         configured: true,
@@ -350,7 +350,7 @@ describe('AuthManager', () => {
 
       expect(strategies.cli.configure).toHaveBeenCalledTimes(1);
       expect(strategies.cli.configure.mock.calls[0][0].providerId).toBe(
-        'anthropic',
+        'claude-cli',
       );
       expect(strategies.apiKey.configure).not.toHaveBeenCalled();
     });
@@ -657,7 +657,7 @@ describe('AuthManager', () => {
         // The synchronous readers (adapter, model service) agree.
         expect(manager.resolveActiveAuth()).toEqual({
           authMethod: 'claudeCli',
-          providerId: 'anthropic',
+          providerId: 'claude-cli',
         });
       });
 
@@ -668,7 +668,7 @@ describe('AuthManager', () => {
 
         await expect(manager.resolveActiveAuthWithDefault()).resolves.toEqual({
           authMethod: 'claudeCli',
-          providerId: 'anthropic',
+          providerId: 'claude-cli',
         });
         expect(ambientRead).not.toHaveBeenCalled();
         expect(strategies.cli.configure).not.toHaveBeenCalled();
@@ -1236,6 +1236,29 @@ describe('AuthManager', () => {
       expect(activeView.get('anthropic')).toEqual({
         ANTHROPIC_API_KEY: 'sk-ant-stored',
         ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-edited',
+      });
+    });
+
+    it('republishes tiers under the CLI login after switching from an API key', async () => {
+      const { manager, strategies, activeView, providerModels } = makeManager();
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+        providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-stored' },
+      });
+      strategies.cli.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+        providerEnv: {},
+      });
+      await manager.configureAuthentication('apiKey');
+      await manager.configureAuthentication('claudeCli');
+      providerModels.tierEnv.ANTHROPIC_DEFAULT_OPUS_MODEL = 'claude-opus-new';
+      providerModels.applyTiers();
+
+      expect(activeView.get('anthropic')).toBeNull();
+      expect(activeView.get('claude-cli')).toEqual({
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-new',
       });
     });
 

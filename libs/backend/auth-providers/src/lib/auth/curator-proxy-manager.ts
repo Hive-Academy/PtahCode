@@ -6,7 +6,7 @@ import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ITranslationProxy } from '../translation';
 import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from '../providers/openrouter';
 import { LOCAL_PROXY_TOKEN_PLACEHOLDER } from '../providers/local';
-import { isProviderSessionProviderId } from '@ptah-extension/shared';
+import { isCodexConnectionId, isProviderSessionProviderId } from '@ptah-extension/shared';
 
 export interface CuratorProxyHandle {
   readonly url: string;
@@ -73,8 +73,8 @@ export class CuratorProxyManager {
   }
 
   async ensureProxy(providerId: string): Promise<CuratorProxyHandle> {
-    if (providerId === 'openai-codex') {
-      throw codexNativeRuntimeRequired();
+    if (isCodexConnectionId(providerId)) {
+      throw codexNativeRuntimeRequired(undefined, providerId);
     }
     if (isProviderSessionProviderId(providerId)) {
       throw providerSessionNativeRuntimeRequired(providerId);

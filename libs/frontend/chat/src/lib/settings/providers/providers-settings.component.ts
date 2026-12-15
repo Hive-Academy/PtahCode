@@ -1,8 +1,10 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
   Injector,
+  LOCALE_ID,
   OnDestroy,
   OnInit,
   afterNextRender,
@@ -16,9 +18,15 @@ import {
   untracked,
 } from '@angular/core';
 import {
+  API_SPEND_UNAVAILABLE,
+  AuthStateService,
+  ClaudeRpcService,
   ClaudeAmbientStatusService,
+  credentialLabels,
+  injectWallClock,
   ProviderAccountsStateService,
   ProvidersSettingsStateService,
+  readApiSpend,
   VSCodeService,
   type ProvidersConnection,
   type ProvidersConnectionDraft,
@@ -31,17 +39,29 @@ import type {
   AuthVerifyDraftConnectionParams,
   AuthCancelDraftVerificationParams,
   ConnectionCheckRecord,
+  LocalTimeOptions,
 } from '@ptah-extension/shared';
 import {
   MainAgentScopeBadgesComponent,
   type MainAgentScopeField,
 } from './main-agent-scope-badges.component';
 import { settingsProviderConnections } from './provider-connection-options';
+import {
+  groupConnectionsByPair,
+  orderConnectionsByPair,
+} from './connection-pairs';
 import { ProviderConnectionCardComponent } from './provider-connection-card.component';
+import { ProviderVendorGroupComponent } from './provider-vendor-group.component';
 import {
   applyRecordedCheck,
   resolveConnectionState,
+  resolveCodexApiCardState,
+  resolveGeminiApiCardState,
+  type CodexApiCardInput,
+  siblingKeyHint,
+  type NativeCardState,
   type ProviderConnectionCardStatus,
+  type SiblingKeyHint,
 } from './provider-connection-card.state';
 import {
   ProviderSetupWizardComponent,
@@ -57,6 +77,7 @@ import {
 import { connectedAccountCount } from './accounts/account-presentation';
 import {
   connectionKind,
+  geminiApiCardInput,
   type ConnectionDrawerTabId,
 } from './connection-drawer/connection-kind';
 import type { OverviewConnectionStatus } from './connection-drawer/overview-tab.component';
@@ -66,7 +87,7 @@ import type {
   CredentialsExternalAuth,
 } from './connection-drawer/credentials-tab.component';
 import { runDrawerWrite } from './connection-drawer/drawer-write';
-import { connectionUsage } from './connection-usage';
+import { connectionUsage, siblingHintConsumers } from './connection-usage';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { commitToast } from '../feedback/settings-commit-toast';
@@ -99,8 +120,75 @@ export type ProvidersSettingsDrawerRequest =
   | { readonly connection: 'claude-cli'; readonly tab: 'accounts' }
   | { readonly providerId: 'openai-codex'; readonly tab: 'credentials' };
 
+interface CardSlot {
+  readonly connection: ProvidersConnection;
+  readonly subCardLabel: string | null;
+}
+
 const CONTROL =
   'btn btn-outline btn-sm border-base-content-muted bg-base-100 text-base-content hover:bg-base-100 hover:text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
+
+type PlanAccountRow = ReturnType<
+  ProvidersSettingsStateService['planAccounts']
+>[number];
+
+/** One usage row per API-key owner. The owner key and account fields are never shown. */
+function apiUsageRows(
+  accounts: readonly PlanAccountRow[],
+  now: number,
+  time: LocalTimeOptions,
+) {
+  const api = accounts.flatMap(({ providerId, owner, selected }) =>
+    providerId === 'gemini-api' || providerId === 'codex-api'
+      ? [{ providerId, owner, selected }]
+      : [],
+  );
+  return api.map(({ providerId, owner, selected }) => {
+    const name = credentialLabels(providerId)?.name ?? providerId;
+    const siblings = api.filter((row) => row.providerId === providerId);
+    const position = siblings.findIndex((row) => row.owner === owner) + 1;
+    const usage = readApiSpend(owner.apiKeyUsage, now, time, true);
+    return {
+      id: `${providerId}:${owner.owner.key}`,
+      providerId,
+      name,
+      title:
+        siblings.length > 1
+          ? `${name} · ${position} of ${siblings.length}`
+          : name,
+      status: selected
+        ? 'In use'
+        : owner.status === 'stale' || owner.staleSince !== undefined
+          ? 'Not active'
+          : null,
+      scopeNote:
+        providerId === 'codex-api'
+          ? 'Codex home total, all keys. Not split by key.'
+          : null,
+      unavailable: usage.state === 'unavailable',
+      message:
+        usage.state === 'unavailable'
+          ? API_SPEND_UNAVAILABLE
+          : usage.state === 'no-spend'
+            ? `No spend recorded${usage.since}.`
+            : null,
+      periods:
+        usage.state === 'spend'
+          ? usage.rows.map(({ label, requests, cost, lowerBound, period }) => ({
+              label,
+              requests,
+              tokens: `${(
+                period.inputTokens +
+                period.outputTokens +
+                period.cacheReadTokens +
+                period.cacheCreationTokens
+              ).toLocaleString('en-US')} tokens`,
+              cost: `${lowerBound ? '≥ ' : ''}${cost}`,
+            }))
+          : [],
+    };
+  });
+}
 
 /**
  * Providers tab composition. All host access and persistence belong to the injected state owner;
@@ -111,10 +199,12 @@ const CONTROL =
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    NgTemplateOutlet,
     PtahBadgeDirective,
     SettingsBusyDisabledDirective,
     MainAgentScopeBadgesComponent,
     ProviderConnectionCardComponent,
+    ProviderVendorGroupComponent,
     ProviderSetupWizardComponent,
     ConnectionDetailDrawerComponent,
     MainAgentSectionComponent,
@@ -275,7 +365,7 @@ const CONTROL =
                 </h2>
                 @if (state.connections().status === 'ready') {
                   <span ptahBadge data-testid="connections-count"
-                    >{{ connections().length }} configured</span
+                    >{{ configuredCount() }} configured</span
                   >
                   <ptah-native-popover
                     [isOpen]="catalogHintOpen()"
@@ -449,51 +539,204 @@ const CONTROL =
                 </button>
               </p>
             }
-            <!-- Compact cards (≤ 80 px): the whole card opens the drawer, which holds every per-state action but one.
-                 Columns come from the CONTAINER width (ptahCardGrid, auto-fill). The wide variant (27 rem tracks) keeps the
-                 name, status and badges of a card on one line; below 27 rem the one column shrinks to the container (onboarding's 400 px). -->
             <div ptahCardGrid variant="wide" data-testid="connections-grid">
-              @for (connection of shownConnections(); track connection.id) {
-                <ptah-provider-connection-card
-                  [attr.data-connection-id]="connection.id"
-                  [providerId]="connection.id"
-                  [providerName]="connection.name"
-                  [authModality]="connection.authMode"
-                  [sourceLabel]="
-                    connection.hasKey ? 'Key stored locally' : null
-                  "
-                  [authModalityText]="connection.custom ? 'Custom' : null"
-                  [status]="connectionStatus(connection)"
-                  [isActive]="activeId() === connection.id"
-                  [positiveProbeEvidence]="hasProbeEvidence(connection.id)"
-                  [isBlocked]="isBlocked(connection.id)"
-                  [lastCheck]="lastCheckOf(connection.id)"
-                  [routeProbedAt]="state.route().data?.probedAt ?? null"
-                  [usedByCount]="
-                    usage().complete
-                      ? (usage().byProvider[connection.id]?.length ?? 0)
-                      : null
-                  "
-                  [usedByLabels]="usedByLabels()[connection.id] ?? noLabels"
-                  [keyUnreadable]="connection.keyUnreadable === true"
-                  [connectedAccounts]="
-                    isClaudeCli(connection) ? connectedAccounts() : null
-                  "
-                  (keyRetryRequested)="state.refreshConnections()"
-                  (detailsRequested)="openDrawer(connection.id)"
-                  (setupRequested)="openWizard(connection.id)"
-                  (addKeyRequested)="openWizard(connection.id)"
-                  (replaceKeyRequested)="openWizard(connection.id)"
-                  (signInRequested)="externalAction(connection.id, 'sign-in')"
-                  (retryRequested)="checkFromCard(connection.id)"
-                  (checkAgainRequested)="
-                    externalAction(connection.id, 'cli-check')
-                  "
-                  (checkConnectionRequested)="checkFromCard(connection.id)"
-                />
+              @for (item of connectionGridItems(); track item.key) {
+                @if (item.kind === 'group') {
+                  <ptah-provider-vendor-group
+                    [vendorLabel]="item.vendorLabel"
+                    [markProviderId]="item.markProviderId"
+                  >
+                    @for (member of item.members; track member.connection.id) {
+                      <ng-container
+                        *ngTemplateOutlet="
+                          connectionCard;
+                          context: member.context
+                        "
+                      />
+                    }
+                  </ptah-provider-vendor-group>
+                } @else {
+                  <ng-container
+                    *ngTemplateOutlet="connectionCard; context: item.context"
+                  />
+                }
               }
             </div>
+            <ng-template #connectionCard let-slot>
+              @let entry = cardSlot(slot);
+              @let labels = credentialLabels(entry.connection.id);
+              <ptah-provider-connection-card
+                [attr.data-connection-id]="entry.connection.id"
+                [providerId]="entry.connection.id"
+                [subCardLabel]="entry.subCardLabel"
+                [isCustom]="entry.connection.custom === true"
+                [providerName]="labels?.name ?? entry.connection.name"
+                [authModality]="entry.connection.authMode"
+                [sourceLabel]="labels?.cardSubtitle ?? null"
+                [authModalityText]="
+                  labels?.badge ?? (entry.connection.custom ? 'Custom' : null)
+                "
+                [nativeState]="
+                  entry.connection.id === 'gemini-api'
+                    ? geminiApiState()
+                    : entry.connection.id === 'codex-api'
+                      ? codexApiState()
+                      : null
+                "
+                [siblingKeyHint]="keyHintFor(entry.connection.id)"
+                (siblingHintRequested)="openDrawer($event, 'credentials')"
+                [status]="connectionStatus(entry.connection)"
+                [isActive]="activeId() === entry.connection.id"
+                [positiveProbeEvidence]="hasProbeEvidence(entry.connection.id)"
+                [isBlocked]="isBlocked(entry.connection.id)"
+                [lastCheck]="lastCheckOf(entry.connection.id)"
+                [routeProbedAt]="state.route().data?.probedAt ?? null"
+                [usedByCount]="
+                  usage().complete
+                    ? (usage().byProvider[entry.connection.id]?.length ?? 0)
+                    : null
+                "
+                [usedByLabels]="usedByLabels()[entry.connection.id] ?? noLabels"
+                [keyUnreadable]="entry.connection.keyUnreadable === true"
+                [connectedAccounts]="
+                  isClaudeCli(entry.connection) ? connectedAccounts() : null
+                "
+                (keyRetryRequested)="state.refreshConnections()"
+                (detailsRequested)="openDrawer(entry.connection.id)"
+                (setupRequested)="openWizard(entry.connection.id)"
+                (addKeyRequested)="editKey(entry.connection.id)"
+                (replaceKeyRequested)="editKey(entry.connection.id)"
+                (activateKeyRequested)="openCodexKey()"
+                (saveKeyRequested)="
+                  openDrawer(entry.connection.id, 'credentials')
+                "
+                (signInRequested)="
+                  externalAction(entry.connection.id, 'sign-in')
+                "
+                (retryRequested)="checkFromCard(entry.connection.id)"
+                (checkAgainRequested)="checkAgain(entry.connection.id)"
+                (checkConnectionRequested)="checkFromCard(entry.connection.id)"
+              />
+            </ng-template>
           </section>
+
+          <!-- Usage of the API-key connections (plan :166): Ptah's own record, one row per account. -->
+          @if (showApiUsage()) {
+            <section
+              aria-labelledby="providers-api-usage-heading"
+              class="space-y-[var(--ptah-gap-heading)] border-t border-base-content/10 pt-[var(--ptah-gap-group)]"
+              data-testid="providers-api-usage"
+            >
+              <h2
+                id="providers-api-usage-heading"
+                class="text-base font-semibold"
+              >
+                API key usage
+              </h2>
+              <p class="text-xs text-base-content-muted">
+                No plan limits for API keys. Showing usage only. Recorded by
+                Ptah. USD, from model rates per million tokens when each turn
+                completed.
+              </p>
+              @if (state.planAccountsStatus() === 'error') {
+                <div class="space-y-[var(--ptah-gap-label)]" data-testid="api-usage-read-error">
+                  <p class="text-xs text-base-content-muted" role="alert">
+                    {{ usageUnavailable }}
+                    @if (apiUsage().length) {
+                      Showing the last reading.
+                    }
+                  </p>
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    data-testid="api-usage-retry"
+                    (click)="state.refresh()"
+                  >
+                    Retry usage
+                  </button>
+                </div>
+              } @else if (state.planAccountsStatus() === 'loading') {
+                <p
+                  class="text-xs text-base-content-muted"
+                  role="status"
+                  data-testid="api-usage-loading"
+                >
+                  Loading usage…
+                </p>
+              }
+              <ul class="space-y-[var(--ptah-gap-controls)]">
+                @for (row of apiUsage(); track row.id) {
+                  <li
+                    class="space-y-[var(--ptah-gap-label)] rounded-md border border-base-content/10 px-[var(--ptah-gap-heading)] py-[var(--ptah-gap-controls)]"
+                    data-testid="api-usage-row"
+                    [attr.data-provider-id]="row.providerId"
+                  >
+                    <div
+                      class="flex flex-wrap items-center justify-between gap-[var(--ptah-gap-controls)]"
+                    >
+                      <div class="flex min-w-0 items-center gap-[var(--ptah-gap-controls)]">
+                        <h3 class="text-sm font-semibold">{{ row.title }}</h3>
+                        @if (row.status; as status) {
+                          <span ptahBadge data-testid="api-usage-status">{{
+                            status
+                          }}</span>
+                        }
+                      </div>
+                      @if (hasConnection(row.providerId)) {
+                        <button
+                          type="button"
+                          ptahButton
+                          variant="ghost"
+                          data-testid="api-usage-open"
+                          [attr.aria-label]="'Open ' + row.title + ' connection'"
+                          (click)="openDrawer(row.providerId)"
+                        >
+                          Open {{ row.name }}
+                        </button>
+                      }
+                    </div>
+                    @if (row.message; as message) {
+                      <p class="text-xs text-base-content-muted">
+                        {{ message }}
+                      </p>
+                    }
+                    @if (
+                      row.unavailable && state.planAccountsStatus() !== 'error'
+                    ) {
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        data-testid="api-usage-retry"
+                        (click)="state.refresh()"
+                      >
+                        Retry usage
+                      </button>
+                    }
+                    @if (row.periods.length) {
+                      <dl class="space-y-[calc(var(--ptah-gap-label)/2)] text-xs">
+                        @for (period of row.periods; track period.label) {
+                          <div class="flex flex-wrap justify-between gap-x-[var(--ptah-gap-heading)]">
+                            <dt class="text-base-content-muted">
+                              {{ period.label }}
+                            </dt>
+                            <dd class="text-right">
+                              {{ period.requests }} · {{ period.tokens }} ·
+                              {{ period.cost }}
+                            </dd>
+                          </div>
+                        }
+                      </dl>
+                    }
+                    @if (row.scopeNote; as note) {
+                      <p class="text-xs text-base-content-muted">{{ note }}</p>
+                    }
+                  </li>
+                }
+              </ul>
+            </section>
+          }
         </div>
         @if (state.externalAuth().data?.message; as message) {
           <p role="status" class="break-words text-sm">{{ message }}</p>
@@ -520,6 +763,9 @@ const CONTROL =
             [connection]="connection"
             [status]="drawerStatus(connection)"
             [lastCheck]="lastCheckOf(connection.id)"
+            [codexCheck]="
+              connection.id === 'codex-api' ? codexCheck() : undefined
+            "
             [positiveProbeEvidence]="hasProbeEvidence(connection.id)"
             [isActive]="activeId() === connection.id"
             [isDriver]="knownDriverId() === connection.id"
@@ -545,9 +791,7 @@ const CONTROL =
             [accountsAvailable]="accountsAvailable"
             [initialTab]="drawerTab()"
             (closed)="closeDrawer()"
-            (checkConnectionRequested)="
-              state.checkProviderConnection(connection.id)
-            "
+            (checkConnectionRequested)="checkProvider(connection.id)"
             (retryUsageRequested)="state.refresh()"
             (setupRequested)="setupFromDrawer($event)"
             (replaceKeyRequested)="replaceKey($event)"
@@ -556,6 +800,8 @@ const CONTROL =
               drawerExternalAction(connection.id, $event)
             "
             (keyRetryRequested)="state.refreshConnections()"
+            [siblingKeyHint]="keyHintFor(connection.id)"
+            (openSiblingRequested)="openSibling($event)"
           />
         </div>
       }
@@ -648,6 +894,9 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
         .data?.some((connection) => connection.id === 'openai-codex') ?? false,
   );
   protected readonly state = inject(ProvidersSettingsStateService);
+  private readonly authState = inject(AuthStateService);
+  private readonly rpc = inject(ClaudeRpcService);
+  protected readonly codexCheck = signal<CodexApiCardInput['check']>(undefined);
   /** Accounts is Electron only (D34): elsewhere the drawer tab is absent and the account reads never run. */
   protected readonly accountsAvailable = inject(VSCodeService).isElectron;
   private readonly accounts = this.accountsAvailable
@@ -766,6 +1015,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   /** The page toast: this page's own outcomes (setup, clear override) go there, never inline. */
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private focusedTarget: ProvidersSettingsFocusTarget | null = null;
+  protected readonly credentialLabels = credentialLabels;
   private lastInputFocus: ProvidersSettingsFocusTarget | null = null;
   private clearContext: ProvidersEditContext | null = null;
   private readonly wizardContext = signal<ProvidersEditContext | null>(null);
@@ -869,24 +1119,31 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   });
   protected readonly connections = computed(() => {
     const selected = this.state.route().data?.driverProviderId;
-    return settingsProviderConnections(
-      this.state.connections().data ?? [],
-      (entry) =>
-        entry.id === selected ||
-        entry.id === 'copilot-cli' ||
-        (this.accountsAvailable && this.isClaudeCli(entry)),
-    )
-      .sort(
-        (left, right) =>
-          Number(right.id === this.activeId()) -
-          Number(left.id === this.activeId()),
-      );
+    return orderConnectionsByPair(
+      settingsProviderConnections(
+        this.state.connections().data ?? [],
+        (entry) =>
+          entry.id === selected ||
+          entry.id === 'copilot-cli' ||
+          (this.accountsAvailable && this.isClaudeCli(entry)),
+        { includePairs: true },
+      ),
+      this.activeId(),
+    );
   });
+  /** A card that only offers setup is shown, but it is not a configured connection (design §4.1). */
+  protected readonly configuredCount = computed(
+    () =>
+      this.connections().filter(
+        (entry) => entry.configured || entry.keyUnreadable,
+      ).length,
+  );
   protected readonly connectedProviderIds = computed(() => {
     if (this.state.connections().status !== 'ready') return new Set<string>();
     return new Set(
       this.connections()
         .filter((entry) => {
+          if (entry.id === 'codex-api') return this.codexApiState()?.picker.available === true;
           const status = applyRecordedCheck(
             resolveConnectionState(
               this.connectionStatus(entry),
@@ -1005,7 +1262,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
           ? (enhancement.data?.provider ?? '')
           : null,
       cliAgents: agents.status === 'ready' ? agents.data : null,
-      // The Codex CLI's detection and on/off state (`agent:getConfig`); "Codex CLI" counts under OpenAI Codex.
+      codexHome: this.codexHome(),
       systemClis: clis.status === 'ready' ? clis.data : null,
     });
   });
@@ -1023,15 +1280,110 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     );
   });
   protected readonly noLabels: readonly string[] = [];
-  protected readonly usageError = computed(() =>
-    [
+  private readonly timeOptions: LocalTimeOptions = {
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    zoneNameLocale: inject(LOCALE_ID),
+  };
+  protected readonly usageUnavailable = API_SPEND_UNAVAILABLE;
+  protected readonly apiUsage = computed(() =>
+    apiUsageRows(this.state.planAccounts(), this.now(), this.timeOptions),
+  );
+  /**
+   * A failed or pending first read has no rows, so a configured API connection keeps the
+   * section. A setup-only entry (no key saved) shows nothing until it records usage.
+   */
+  protected readonly showApiUsage = computed(
+    () =>
+      this.apiUsage().length > 0 ||
+      (this.state.planAccountsStatus() !== 'ready' &&
+        (this.hasConfiguredConnection('gemini-api') || this.hasConfiguredConnection('codex-api'))),
+  );
+  private hasConfiguredConnection(id: string): boolean {
+    return !!this.state.connections().data?.some(
+      (entry) => entry.id === id && (entry.configured || entry.keyUnreadable === true),
+    );
+  }
+  /** A usage row links to its connection only when the page can open it. */
+  protected hasConnection(id: string): boolean {
+    return !!this.state.connections().data?.some((entry) => entry.id === id);
+  }
+  /** Ages each native API card's last-check text and dates the usage rows. */
+  private readonly now = injectWallClock('coarse', () =>
+    this.connections().some(
+      (entry) => entry.id === 'gemini-api' || entry.id === 'codex-api',
+    ),
+  );
+  /**
+   * `undefined` while connections are still loading; `null` once loaded, when no connection carries a
+   * Codex home (nobody has ever linked one) — a confirmed, final answer that must not block
+   * `connectionUsage()`'s completeness forever (see `connection-usage.ts`, S2).
+   */
+  private readonly codexHome = computed(() => {
+    const connections = this.state.connections();
+    if (connections.status !== 'ready') return undefined;
+    return connections.data?.find(entry => entry.codexHome)?.codexHome ?? null;
+  });
+  protected readonly geminiApiState = computed(() => this.apiState('gemini-api'));
+  protected readonly codexApiState = computed(() => this.apiState('codex-api'));
+
+  private apiState(id: 'gemini-api' | 'codex-api'): NativeCardState | null {
+    const current = this.connections().find(entry => entry.id === id);
+    if (!current) return null;
+    const usage = this.usage();
+    const input = geminiApiCardInput(current, {
+      statusReadFailed: this.state.connections().status === 'error',
+      lastCheck: this.lastCheckOf(current.id),
+      checking:
+        this.state.route().status === 'loading' ||
+        this.drawerCheckRunning(current.id),
+      isDriver: this.knownDriverId() === current.id,
+      usedByCount:
+        usage.complete && !this.usageError()
+          ? (usage.byProvider[current.id]?.length ?? 0)
+          : null,
+      now: this.now(),
+    });
+    if (id === 'gemini-api') return resolveGeminiApiCardState(input);
+    return resolveCodexApiCardState({
+      ...input,
+      codexHome: current.codexHome,
+      check: this.codexCheck(),
+      command: this.authState.codexCommandOutcome()?.result,
+    });
+  }
+
+  /** D-14: the card and drawer share the same selection and sibling evidence. */
+  protected keyHintFor(id: string): SiblingKeyHint | null {
+    if (id !== 'antigravity-cli' && id !== 'openai-codex') return null;
+    const siblingId = id === 'openai-codex' ? 'codex-api' : 'gemini-api';
+    const connections = this.state.connections();
+    const setup = this.state.setupModel();
+    if (connections.status !== 'ready' || this.usageError()) return null;
+    return siblingKeyHint({
+      connectionId: id,
+      sibling: connections.data?.find(entry => entry.id === siblingId) ?? null,
+      usedBy: siblingHintConsumers(
+        this.usage(),
+        id,
+        setup.status === 'ready'
+          ? (setup.data?.committed?.provider ?? '')
+          : null,
+      ),
+    });
+  }
+  protected readonly usageError = computed(() => {
+    const sources = [
       this.state.route(),
       this.state.memory(),
       this.state.enhancement(),
       this.state.cliAgents(),
       this.state.orchestration(),
-    ].some((section) => section.status === 'error'),
-  );
+    ];
+    // Once reads settle, unresolved system ownership needs Retry instead of a perpetual spinner.
+    return sources.some(section => section.status === 'error') ||
+      (!this.usage().complete && sources.every(section => section.status === 'ready') &&
+        this.state.connections().status !== 'loading');
+  });
   /** The Main Agent region's reads other than the route (whose error and Retry live in the Main Agent node). */
   private readonly mainReads = computed(() => [
     {
@@ -1087,11 +1439,46 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
         )
       : this.connections();
   });
+  protected readonly connectionGridItems = computed(() =>
+    groupConnectionsByPair(this.shownConnections()).map((item) =>
+      item.kind === 'group'
+        ? {
+            ...item,
+            members: item.members.map((member) => ({
+              ...member,
+              context: this.cardSlotContext(member.connection, member.label),
+            })),
+          }
+        : { ...item, context: this.cardSlotContext(item.connection, null) },
+    ),
+  );
+
+  protected cardSlotContext(
+    connection: ProvidersConnection,
+    subCardLabel: string | null,
+  ): { $implicit: CardSlot } {
+    return { $implicit: { connection, subCardLabel } };
+  }
+
+  protected cardSlot(value: CardSlot): CardSlot {
+    return value;
+  }
+
   protected inputValue(event: Event): string {
     return (event.target as HTMLInputElement).value;
   }
 
   constructor() {
+    // The drawer and ChatGPT sign-in reconcile through the shared auth reader.
+    let previous = this.authState.codexHome();
+    effect(() => {
+      const home = this.authState.codexHome();
+      if (home?.revision === previous?.revision && home?.busy === previous?.busy &&
+          home?.homeAccount === previous?.homeAccount && home?.reason === previous?.reason &&
+          home?.installed === previous?.installed) return;
+      previous = home;
+      untracked(() => void this.state.refresh());
+    });
     effect(() => {
       const route = this.state.route();
       if (route.status === 'ready')
@@ -1227,7 +1614,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     return value === 'apiKey'
       ? 'API key'
       : value === 'claudeCli'
-        ? 'CLI subscription'
+        ? 'CLI sign-in'
         : value === 'thirdParty'
           ? 'Provider connection'
           : 'Host-resolved authentication';
@@ -1286,9 +1673,9 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       void this.state.checkConnection();
       return;
     }
-    if (this.saving() || this.state.connectionCheck()?.status === 'checking')
+    if (this.saving() || this.codexCheck()?.checking || this.state.connectionCheck()?.status === 'checking')
       return;
-    void this.state.checkProviderConnection(id);
+    void this.checkProvider(id);
     afterNextRender(
       () =>
         this.element.nativeElement
@@ -1299,12 +1686,42 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       { injector: this.injector },
     );
   }
+  protected async checkProvider(id: string): Promise<void> {
+    if (id !== 'codex-api') return this.state.checkProviderConnection(id);
+    const home = this.codexHome();
+    if (this.codexCheck()?.checking || home?.busy) return;
+    const state = this.codexApiState()?.state;
+    if (state === 'activation-failed') return this.openCodexKey();
+    if (state === 'key-unreadable' || home?.homeAccount !== 'apiKey' || home.reason ||
+        !(home.ptahActivated || home.activeAccountConfirmed)) return this.state.refresh();
+
+    // The recorded route check omits the revision. Only the RPC reply proves what was checked.
+    const scope = this.state.reviewContext()?.scopeKey;
+    this.codexCheck.set({ revision: home.revision, checking: true, lastCheck: null });
+    let record: ConnectionCheckRecord | undefined;
+    try {
+      const reply = await this.rpc.call('auth:checkConnection', { providerId: id }, { timeout: 35000 });
+      if (reply.isSuccess()) record = reply.data;
+    } catch {
+      // Never surface host error text.
+    }
+    this.codexCheck.set(record?.codexHome && this.state.reviewContext()?.scopeKey === scope
+      ? { revision: record.codexHome.revision, checking: false, lastCheck: record }
+      : undefined);
+    await this.state.refresh();
+  }
+
   protected drawerCheckRunning(id: string): boolean {
+    if (id === 'codex-api') return !!this.codexCheck()?.checking;
     const check = this.state.connectionCheck();
     return check?.providerId === id && check.status === 'checking';
   }
   /** The connection's last recorded check, from the route read (`auth:getEffectiveRoute` `providers[].lastCheck`). */
   protected lastCheckOf(id: string): ConnectionCheckRecord | null {
+    if (id === 'codex-api') {
+      const check = this.codexCheck();
+      return check && check.revision === this.codexHome()?.revision ? check.lastCheck : null;
+    }
     return (
       this.state.route().data?.providers.find((provider) => provider.id === id)
         ?.lastCheck ?? null
@@ -1345,6 +1762,32 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     this.resetDrawerSession();
     void this.state.refreshConnectionSetup(providerId);
   }
+  /** A sibling link inside the drawer switches connection; focus still returns to the original opener. */
+  protected openSibling(providerId: string): void {
+    const opener = this.drawerOpener;
+    this.openDrawer(providerId, 'credentials');
+    this.drawerOpener = opener;
+  }
+  protected editKey(id: string): void {
+    if (id === 'codex-api') this.openDrawer(id, 'credentials');
+    else this.openWizard(id);
+  }
+
+  protected async openCodexKey(): Promise<void> {
+    const session = this.drawerSession;
+    await this.state.refreshConnections();
+    const home = this.codexHome();
+    if (session === this.drawerSession && home?.installed && !home.busy &&
+        home.homeAccount !== 'unknown' && !home.reason)
+      this.openDrawer('codex-api', 'credentials');
+  }
+
+  /** The native API connection has no external sign-in check: re-read it (runtime and key status). */
+  protected checkAgain(providerId: string): void {
+    if (providerId === 'codex-api') void this.state.refresh();
+    else if (providerId === 'gemini-api') void this.state.refreshConnections();
+    else this.externalAction(providerId, 'cli-check');
+  }
   /**
    * P6-A10 Sign-in route: the main popover's "Sign in" (signed-out stored account) closes the popover and opens the
    * Claude (Subscription) drawer on Accounts. The popover's button leaves the DOM, so the drawer returns focus to the
@@ -1363,9 +1806,12 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     if (node) this.drawerOpener = node;
   }
   protected closeDrawer(): void {
+    const opener = this.drawerOpener;
+    this.drawerOpener = null;
     this.drawerId.set(null);
     if (this.requestedDrawer()) this.requestedDrawerConsumed.emit();
     this.resetDrawerSession();
+    if (opener?.isConnected) opener.focus();
     // D41: the badge re-reads after the drawer (where accounts change) closes; pushes cover the rest.
     void this.accounts?.refresh('claude');
     void this.ambient?.read(false);
@@ -1412,7 +1858,6 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
    */
   protected setupFromDrawer(providerId: string): void {
     this.closeDrawer();
-    if (this.drawerOpener?.isConnected) this.drawerOpener.focus();
     this.openWizard(providerId);
   }
   protected openWizard(providerId: string): boolean {

@@ -30,7 +30,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   calculateExactMessageCost,
-  subscriptionUsagePrice,
+  providerSessionUsagePrice,
   subscriptionUsageProvider,
   type ContextCapacity,
   type ExactCostResult,
@@ -65,7 +65,11 @@ const BILLING_BY_PROFILE: Readonly<Record<string, ProviderSessionBillingMode>> =
 export function providerSessionBillingMode(
   profile: string,
   billingBasis?: 'api-key',
+  providerId?: string,
 ): ProviderSessionBillingMode {
+  // The shared ACP profile alone cannot distinguish the two connections.
+  if (providerId === 'antigravity-cli' || providerId === 'openai-codex') return 'subscription';
+  if (providerId === 'gemini-api' || providerId === 'codex-api') return billingBasis ?? 'unknown';
   if (billingBasis === 'api-key') return 'api-key';
   return Object.hasOwn(BILLING_BY_PROFILE, profile)
     ? BILLING_BY_PROFILE[profile]
@@ -98,6 +102,7 @@ interface ModelTotals {
 
 /** One recorded turn: its own price and the lifetime snapshot after it. */
 export interface ProviderSessionTurnUsage {
+  readonly billingMode: ProviderSessionBillingMode;
   readonly turnPrice: ExactCostResult;
   readonly snapshot: SessionStatsEntry;
   /** Persistence identity: this ledger's run and the turn's place in it. */
@@ -204,6 +209,7 @@ export class ProviderSessionUsageLedger {
     }
     return {
       turnPrice,
+      billingMode: this.billingMode,
       snapshot: this.snapshot(),
       runId: this.runId,
       runTurn: this.runTurns,
@@ -392,16 +398,16 @@ export function priceTurn(
     cacheHit: usage.cacheReadTokens ?? 0,
     cacheCreation: usage.cacheWriteTokens ?? 0,
   };
-  if (usage.costUsd !== undefined && Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
-    return calculateExactMessageCost(model ?? '', tokens, {
-      billingMode: 'api-key', providerReportedCost: usage.costUsd, usageObserved: true,
-    });
+  // A reported amount is still covered value on a sign-in connection.
+  if (billingMode === 'subscription' && usage.costUsd !== undefined &&
+      Number.isFinite(usage.costUsd) && usage.costUsd >= 0) {
+    return { totalCost: usage.costUsd, costBasis: 'covered-by-subscription', pricingCoverage: 'full' };
   }
-  if (profile && billingMode === 'subscription' && subscriptionUsageProvider(profile)) {
-    return subscriptionUsagePrice(profile, model ?? '', tokens, usage.contextTokens);
+  if (profile && (subscriptionUsageProvider(profile) || profile === 'gemini-api')) {
+    return providerSessionUsagePrice(profile, model ?? '', tokens, billingMode, usage.contextTokens, usage.costUsd);
   }
   return calculateExactMessageCost(model ?? '', tokens, {
-    billingMode, cacheSemantics: 'disjoint', usageObserved: true, contextTokens: usage.contextTokens,
+    billingMode, providerReportedCost: usage.costUsd, cacheSemantics: 'disjoint', usageObserved: true, contextTokens: usage.contextTokens,
   });
 }
 

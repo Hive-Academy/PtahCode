@@ -264,7 +264,6 @@ function createMockContainer(): MockContainer {
 import {
   BACKGROUND_ROLE_MATRIX,
   TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
-  toBackgroundMatrixProviderId,
   type BackgroundRoleMatrix,
 } from '@ptah-extension/shared';
 
@@ -1435,7 +1434,6 @@ describe('SetupRpcHandlers', () => {
     ] as const)('agrees with both Setup cells when saving %s', async (provider, allowed) => {
       const h = makeHarness();
       const { eligibility, readProviderFacts } = setupEligibility();
-      const providerId = toBackgroundMatrixProviderId(provider);
       const pair = { provider, model: 'setup-model' };
       const commitSetupPair = jest.fn().mockResolvedValue(pair);
       h.container.__register(BackgroundEligibilityService, eligibility);
@@ -1443,7 +1441,7 @@ describe('SetupRpcHandlers', () => {
       h.resolveSetup.mockResolvedValue(setupResolution(pair));
       h.handlers.register();
 
-      expect(await eligibility.decideRole('setup', providerId)).toMatchObject({
+      expect(await eligibility.decideRole('setup', provider)).toMatchObject({
         selectable: allowed,
         saveable: allowed,
         dispatchable: allowed,
@@ -1451,7 +1449,7 @@ describe('SetupRpcHandlers', () => {
       readProviderFacts.mockClear();
       const response = await callRaw(h, 'wizard:set-setup-model', pair);
       expect(response.success).toBe(allowed);
-      expect(readProviderFacts).toHaveBeenCalledWith([providerId], WORKSPACE, undefined);
+      expect(readProviderFacts).toHaveBeenCalledWith([provider], WORKSPACE, undefined);
       if (allowed) {
         expect(commitSetupPair).toHaveBeenCalledWith(pair);
         expect(response.data).toMatchObject({

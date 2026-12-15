@@ -623,6 +623,96 @@ describe('MainAgentReassignPopoverComponent', () => {
   });
 
   describe('provider (D6: confirm, "ends running chat sessions", no Undo)', () => {
+    function geminiRoute(status: 'authentication-deferred' | 'unauthenticated') {
+      state.connections.set(ready([
+        connection('antigravity-cli', 'Shared', 'cli'),
+        connection('gemini-api', 'Shared'),
+      ]));
+      state.route.set(ready({
+        ...ROUTE,
+        driverProviderId: 'antigravity-cli',
+        providers: [
+          { id: 'antigravity-cli', type: 'cli', status: 'connected' },
+          { id: 'gemini-api', type: 'apiKey', status },
+        ],
+      }));
+      fixture.detectChanges();
+    }
+
+    it.each(['global', 'app', 'workspace'] as const)('saves the exact Antigravity (API) id, model and effort to %s', async (applyTo) => {
+      state.writeScopes.mockReturnValue(['global', 'app', 'workspace']);
+      state.mainSources.update((sources) => ({ ...sources }));
+      geminiRoute('authentication-deferred');
+      choose('main-agent-save-to', applyTo);
+      choose('main-agent-provider', 'gemini-api');
+      await flush();
+      expect(loader.listModels).toHaveBeenLastCalledWith('gemini-api');
+      expect(modelField().defaultLabel()).toBe('Default (chosen by Antigravity (API))');
+      expect(query('main-agent-provider-copy')?.textContent).toContain('Gemini checks the key when a session opens.');
+      choose('main-agent-model', 'model-b');
+      effortButton('high')?.click();
+      buttonNamed('Use for main agent')?.click();
+      await flush();
+      await save();
+      expect(state.activateConnection).toHaveBeenCalledWith('gemini-api', applyTo, CONTEXT);
+      expect(state.saveSettings).toHaveBeenCalledWith({
+        model: { model: 'model-b', applyTo },
+        effort: { effort: 'high', applyTo },
+      }, CONTEXT);
+    });
+
+    it('follows a reloaded workspace override and the inherited driver after clearing it', async () => {
+      geminiRoute('authentication-deferred');
+      state.route.set(ready({
+        ...ROUTE, driverProviderId: 'gemini-api', storedAuthMethodScope: 'workspace',
+        providers: [{ id: 'gemini-api', type: 'apiKey', status: 'connected' }],
+      }));
+      state.model.set(ready({ model: 'model-b' }));
+      state.effort.set(ready({ effort: 'high' }));
+      await flush();
+      expect(selectControl('main-agent-provider').value()).toBe('gemini-api');
+      expect(modelField().selectedId()).toBe('model-b');
+      expect(effortButton('high')?.getAttribute('aria-pressed')).toBe('true');
+
+      geminiRoute('authentication-deferred');
+      state.model.set(ready({ model: 'model-a' }));
+      state.effort.set(ready({ effort: 'medium' }));
+      await flush();
+      expect(selectControl('main-agent-provider').value()).toBe('antigravity-cli');
+      expect(loader.listModels).toHaveBeenLastCalledWith('antigravity-cli');
+      expect(modelField().selectedId()).toBe('model-a');
+      expect(effortButton('medium')?.getAttribute('aria-pressed')).toBe('true');
+      nothingWritten();
+    });
+
+    it('refuses a confirmed choice that became ineligible before Save', async () => {
+      geminiRoute('authentication-deferred');
+      choose('main-agent-provider', 'gemini-api');
+      buttonNamed('Use for main agent')?.click();
+      await flush();
+      geminiRoute('unauthenticated');
+      expect(isDisabledControl(saveButton())).toBe(true);
+      await save();
+      nothingWritten();
+    });
+
+    it('keeps the CLI assignment and skips follow-up writes when API activation fails', async () => {
+      geminiRoute('authentication-deferred');
+      state.activateConnection.mockImplementationOnce(async () => {
+        state.commit.set({ ...idle, status: 'failed', message: 'Could not save.' });
+        return { started: true, selectionReread: 'not-run' };
+      });
+      choose('main-agent-provider', 'gemini-api');
+      buttonNamed('Use for main agent')?.click();
+      await flush();
+      await save();
+      expect(state.activateConnection).toHaveBeenCalledTimes(1);
+      expect(state.saveSettings).not.toHaveBeenCalled();
+      expect(state.route().data?.driverProviderId).toBe('antigravity-cli');
+      expect(feedback.toast()?.tone).toBe('alert');
+      expect(fixture.componentInstance.closed).toBe(0);
+    });
+
     it('lists activatable connections plus the driver; a failing connection is not offered', () => {
       expect(
         options('main-agent-provider').map((option) => option.value),
@@ -1649,7 +1739,7 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
     state.connections.set(
       ready([
         connection('first', 'First'),
-        connection('claude', 'Claude (Subscription)', 'cli'),
+        connection('claude', 'Claude (subscription)', 'cli'),
         connection('second', 'Second'),
       ]),
     );
@@ -1724,6 +1814,43 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
       );
       fixture.detectChanges();
       expect(field()).toBeNull();
+    });
+
+    const note = () => query('main-agent-account-note');
+
+    it('says an API-key provider cannot use a named account', async () => {
+      await setup({ driver: 'first' });
+      expect(field()).toBeNull();
+      expect(note()?.textContent?.trim()).toBe(ACCOUNT_COPY.apiKeyRouteNote);
+      expect(note()?.getAttribute('role')).toBe('note');
+    });
+
+    it('has no account note on the Claude CLI route, where the field shows', async () => {
+      await setup();
+      expect(field()).not.toBeNull();
+      expect(note()).toBeNull();
+    });
+
+    it('says it for an API-key provider when the only account is not signed in', async () => {
+      await setup({
+        driver: 'first',
+        view: readyView(
+          snapshot({ kind: 'ambient' }, 1, [
+            account('p-new', 'New', 'not-signed-in'),
+          ]),
+        ),
+      });
+      expect(field()).toBeNull();
+      expect(note()).not.toBeNull();
+    });
+
+    it('has no account note when no account exists', async () => {
+      await setup({
+        driver: 'first',
+        view: readyView(snapshot({ kind: 'ambient' }, 1, [])),
+      });
+      expect(field()).toBeNull();
+      expect(note()).toBeNull();
     });
 
     it('reads the list once and the cached ambient status on open; options, order and label follow the presentation rules', async () => {

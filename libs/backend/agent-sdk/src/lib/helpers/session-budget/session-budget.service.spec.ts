@@ -226,8 +226,8 @@ describe('SessionBudgetService.observe', () => {
 });
 
 describe('SessionBudgetService — tighten', () => {
-  it('advisory only by default: window reason disabled, nothing sent', async () => {
-    const h = harness();
+  it('uses advisory-only tightening when the window is explicitly null', async () => {
+    const h = harness({ tightenWindowTokens: null });
     h.service.observe(at(50, 1));
     await flush();
     const state = h.service.observe(at(51, 2));
@@ -239,9 +239,9 @@ describe('SessionBudgetService — tighten', () => {
     expect(h.applyWindow).not.toHaveBeenCalled();
   });
 
-  it('applies the configured window once per stage entry', async () => {
-    const h = harness({ tightenWindowTokens: 200_000 });
-    h.service.observe(at(55, 1));
+  it('applies the default window once on entering tighten', async () => {
+    const h = harness();
+    expect(h.service.observe(at(50, 1))?.stage).toBe('tighten');
     h.service.observe(at(60, 2));
     await flush();
     expect(h.applyWindow).toHaveBeenCalledTimes(1);
@@ -393,6 +393,277 @@ describe('SessionBudgetService.observeLoaded', () => {
     h.service.observe(at(106, 5));
     await flush();
     expect(h.applyWindow).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SessionBudgetService automatic handoff route', () => {
+  it('keeps a queued Phase A advisory eligible during a live reload', () => {
+    const h = harness();
+    expect(h.service.observe(at(82, 5))?.autoHandoff).toBe(true);
+    h.service.observeInTurn(live(90, 8));
+    expect(h.service.observeLoaded(at(82, 8))).toMatchObject({
+      stage: 'handoff',
+      revision: 5,
+      autoHandoff: true,
+    });
+    expect(h.service.current(SID)?.revision).toBe(8);
+    h.setConfig({ autoHandoffAtLimit: false });
+    expect(h.service.observeLoaded(at(82, 8))?.autoHandoff).toBe(false);
+  });
+
+  it('restores a withdrawn route once on resultless turn termination', () => {
+    const h = harness();
+    const publish = jest.fn();
+    h.service.setBoundaryPublisher(publish);
+    const confirmed = at(40, 5);
+    h.service.observe(confirmed);
+    h.service.observeInTurn(live(90, 8));
+    expect(h.service.observeLoaded(at(40, 8))?.autoHandoff).toBe(false);
+    h.service.onTurnTerminal(SID);
+    h.service.onBudgetStreamEnd(SID);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledWith(
+      confirmed,
+      expect.objectContaining({
+        stage: 'handoff',
+        percent: 40,
+        autoHandoff: true,
+      }),
+    );
+    expect(h.notices.take(SID)).toBeUndefined();
+  });
+
+  it('contains a failed boundary broadcast without blocking notice cleanup', async () => {
+    const h = harness();
+    h.service.setBoundaryPublisher(
+      jest.fn().mockRejectedValue(new Error('offline')),
+    );
+    h.service.observe(at(40, 5));
+    h.service.observeInTurn(live(90, 8));
+    h.service.onTurnTerminal(SID);
+    await flush();
+    expect(h.notices.take(SID)).toBeUndefined();
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('boundary publication failed'),
+      { error: 'offline' },
+    );
+  });
+
+  it.each(['result', 'delivered', 'disabled'])(
+    'skips terminal publication after %s',
+    (end) => {
+      const h = harness();
+      const publish = jest.fn();
+      h.service.setBoundaryPublisher(publish);
+      h.service.observe(at(40, 5));
+      h.service.observeInTurn(live(90, 8));
+      if (end === 'result') h.service.observe(at(85, 9));
+      if (end === 'delivered') h.notices.take(SID);
+      if (end === 'disabled') h.setConfig({ autoHandoffAtLimit: false });
+      h.service.onBudgetStreamEnd(SID);
+      expect(publish).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([5, 12])(
+    'preserves the running handoff on reload at revision %i',
+    (revision) => {
+      const h = harness();
+      h.service.observe(at(40, 5));
+      h.service.observeInTurn(live(85, 12));
+      expect(h.service.observeLoaded(at(40, revision))).toMatchObject({
+        stage: 'normal',
+        revision: 5,
+        autoHandoff: false,
+      });
+      expect(h.service.current(SID)).toMatchObject({
+        revision: 12,
+        percent: 85,
+      });
+      expect(h.notices.take(SID)).toContain('/session-handoff');
+      expect(h.service.observe(at(86, 13))?.autoHandoff).toBe(false);
+    },
+  );
+
+  it('keeps the first-turn attempt when reload has no confirmed budget', () => {
+    const h = harness();
+    h.service.observeInTurn(live(85, 12));
+    expect(h.service.observeLoaded(at(0, 12))).toBeUndefined();
+    expect(h.notices.take(SID)).toContain('/session-handoff');
+  });
+
+  it.each([80, 110])('posts once at %i and suppresses Phase A after take across resume', (percent) => {
+    const h = harness();
+    const post = jest.spyOn(h.notices, 'post');
+    h.service.observeInTurn(live(percent, 1));
+    expect(h.notices.take(SID)).toContain('/session-handoff');
+    h.service.observeInTurn(live(115, 2));
+    expect(h.service.observe(at(75, 3))?.autoHandoff).toBe(false);
+    h.service.onTurnTerminal(SID);
+    h.service.release(SID);
+    expect(h.service.observeLoaded(at(60, 4))?.autoHandoff).toBe(false);
+    h.service.observeInTurn(live(120, 5));
+    expect(h.service.observe(at(120, 6))?.autoHandoff).toBe(false);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      expect.stringContaining('handoff route'), { sessionId: SID, route: 'delivered' },
+    );
+  });
+
+  it('withdraws before returning the result without taking another producer’s notice', () => {
+    const h = harness();
+    h.notices.post(SID, 'other');
+    h.service.observeInTurn(live(85, 1));
+    expect(h.service.observe(at(85, 2))?.autoHandoff).toBe(true);
+    expect(h.notices.take(SID)).toBe('other');
+    h.service.onTurnTerminal(SID);
+    h.service.observeInTurn(live(110, 3));
+    expect(h.notices.take(SID)).toBeUndefined();
+  });
+
+  it.each(['observeLoaded', 'observe'] as const)('leaves a high %s with Phase A', (method) => {
+    const h = harness();
+    expect(h.service[method](at(80, 1))?.autoHandoff).toBe(true);
+    h.setConfig({ tokens: LIMIT * 2 });
+    h.service.observeInTurn(live(200, 2));
+    expect(h.notices.take(SID)).toBeUndefined();
+  });
+
+  it('settles without a result and remembers the route over a settings reset', () => {
+    const h = harness();
+    h.service.observeInTurn(live(85, 1));
+    h.service.onTurnTerminal(SID);
+    h.setConfig({ tokens: LIMIT * 2 });
+    h.service.observeInTurn(live(170, 2));
+    expect(h.notices.take(SID)).toBeUndefined();
+    expect(h.service.observe(at(170, 3))?.autoHandoff).toBe(true);
+  });
+
+  it('withdraws on disable and never rearms a spent attempt', () => {
+    const h = harness();
+    h.service.observeInTurn(live(85, 1));
+    h.setConfig({ autoHandoffAtLimit: false });
+    h.service.observeInTurn(live(95, 2));
+    expect(h.notices.take(SID)).toBeUndefined();
+    expect(h.service.observe(at(95, 3))?.autoHandoff).toBe(false);
+    h.setConfig({ autoHandoffAtLimit: true });
+    h.service.observeInTurn(live(110, 4));
+    expect(h.notices.take(SID)).toBeUndefined();
+  });
+
+  it('posts on a qualifying compact boundary and keeps manual-only sessions silent', () => {
+    for (const enabled of [true, false]) {
+      const h = harness({ handoffAfterCompactions: 1, autoHandoffAtLimit: enabled });
+      h.service.observeLoaded(at(20, 1));
+      h.service.recordCompaction(SID, {
+        postCompactionContextTokens: 120_000, effectiveAutoCompactWindowTokens: 200_000,
+      });
+      const text = h.notices.take(SID);
+      if (enabled) expect(text).toContain('after 1 compaction');
+      else expect(text).toBeUndefined();
+      expect(h.service.observe(at(22, 2))?.autoHandoff).toBe(false);
+    }
+  });
+});
+
+describe('SessionBudgetService.observeInTurn', () => {
+  it('keeps the stage across settlement but replaces the amount and runs actions only once', async () => {
+    const h = harness();
+    h.service.observeLoaded(at(49, 1));
+    expect(h.service.observeInTurn(live(50, 2))?.stage).toBe('tighten');
+    expect(h.service.observeInTurn(live(80, 3))?.stage).toBe('handoff');
+    expect(h.service.observeInTurn(live(100, 4))?.stage).toBe('limit');
+    expect(h.service.observeInTurn(live(101, 4))).toBeUndefined();
+    expect(h.service.observeInTurn(live(110, 2))).toBeUndefined();
+    expect(h.service.observeLive(live(100, 4))).toBe('limit');
+    expect(h.service.current(SID)).toMatchObject({ stage: 'limit', used: LIMIT });
+    await flush();
+    expect(h.applyWindow).not.toHaveBeenCalled();
+    const result = h.service.observe(at(79, 5));
+    expect(result).toMatchObject({ stage: 'limit', percent: 79, used: LIMIT * 0.79 });
+    h.service.onTurnTerminal(SID);
+    expect(h.service.current(SID)?.revision).toBe(5);
+    expect(h.service.observeInTurn(live(81, 6))?.percent).toBe(81);
+    h.service.observe(at(82, 7));
+    await flush();
+    expect(h.applyWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a first-turn estimate without losing its floor or promoting spend', () => {
+    const h = harness();
+    expect(h.service.observeInTurn(live(104, 1))?.stage).toBe('limit');
+    h.service.onTurnTerminal(SID);
+    expect(h.service.current(SID)).toBeUndefined();
+    expect(h.service.observe(snapshot(undefined, 2))).toMatchObject({ stage: 'limit', used: null });
+    h.setConfig({ tokens: LIMIT * 2 });
+    expect(h.service.observeInTurn(live(80, 3))?.stage).toBe('normal');
+    expect(h.service.observe(at(80, 4))?.stage).toBe('normal');
+    h.setConfig({ enabled: false });
+    expect(h.service.observeInTurn(live(220, 5))).toBeUndefined();
+    expect(h.service.current(SID)).toBeUndefined();
+  });
+
+  it.each([true, false])('applies a compact sample before the first result (before usage %s)', (before) => {
+    const h = harness({ handoffAfterCompactions: 1 });
+    if (!before) h.service.observeInTurn(live(10, 1));
+    h.service.recordCompaction(SID);
+    expect(h.service.current(SID)?.stage).not.toBe('handoff');
+    h.service.recordCompaction(SID, {
+      postCompactionContextTokens: 100_000,
+      effectiveAutoCompactWindowTokens: 200_000,
+    });
+    if (before) h.service.observeInTurn(live(10, 1));
+    expect(h.service.current(SID)).toMatchObject({ stage: 'handoff', percent: 10, compactions: 2 });
+    expect(h.service.observe(at(11, 2))?.stage).toBe('handoff');
+  });
+
+  it.each([false, true])(
+    'drops a provisional weighted limit on confirmed USD spend (compaction %s)',
+    (compact) => {
+      const h = harness({
+        unit: 'cost',
+        usd: 30,
+        fallbackWeightedTokens: 9_000_000,
+        handoffAfterCompactions: 1,
+      });
+      const estimate = live(1, 1);
+      expect(
+        h.service.observeInTurn({
+          ...estimate,
+          pricingCoverage: 'none',
+          tokens: { ...estimate.tokens, input: 9_000_000 },
+        }),
+      ).toMatchObject({ measure: 'weighted-fallback', stage: 'limit' });
+      if (compact) {
+        h.service.recordCompaction(SID, {
+          postCompactionContextTokens: 100_000,
+          effectiveAutoCompactWindowTokens: 200_000,
+        });
+      }
+      expect(
+        h.service.observe(snapshot(1, 2, { totalCost: 1.5 })),
+      ).toMatchObject({
+        measure: 'cost',
+        percent: 5,
+        stage: compact ? 'handoff' : 'normal',
+      });
+      expect(h.notices.take(SID)).toBeUndefined();
+    },
+  );
+
+  it('does not latch a provisional fallback as the confirmed cost measure', () => {
+    const h = harness({ unit: 'cost', usd: 10 });
+    expect(h.service.observeInTurn(live(10, 1))?.measure).toBe('weighted-fallback');
+    expect(h.service.observe(snapshot(1, 2, { totalCost: 2 }))?.measure).toBe('cost');
+    expect(h.service.observeInTurn(live(30, 3))).toBeUndefined();
+    expect(h.service.current(SID)?.used).toBe(2);
+  });
+
+  it('retains lower-bound pricing for partial coverage', () => {
+    const h = harness({ unit: 'cost', usd: 10 });
+    expect(h.service.observeInTurn({
+      ...live(1, 1), pricingCoverage: 'partial', knownCost: 9,
+    })).toMatchObject({ stage: 'handoff', lowerBound: true, percent: 90 });
   });
 });
 

@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, contentChild, inject, output } from '@angular/core';
 import { Check, ChevronDown, LucideAngularModule, TriangleAlert } from 'lucide-angular';
 import {
-  ProvidersSettingsStateService, type ProvidersEffectiveRoute, type ProvidersSettingsSection,
+  credentialLabels, ProvidersSettingsStateService, type ProvidersEffectiveRoute, type ProvidersSettingsSection,
 } from '@ptah-extension/core';
 import {
   PtahAlertComponent, PtahBadgeDirective, PtahButtonDirective, ProviderMarkComponent,
@@ -9,6 +9,7 @@ import {
 } from '@ptah-extension/ui';
 import { MainAgentReassignPopoverComponent } from './main-agent-reassign-popover.component';
 import { mainAgentDefaultModelLabel } from './main-agent-default-model-label';
+import { mainAgentDriverId } from './main-agent-options';
 
 type MainAgentTone = 'success' | 'warning' | 'neutral';
 
@@ -151,15 +152,17 @@ export class MainAgentSectionComponent {
     const route = this.state.route(), effort = this.state.effort();
     const state = route.status === 'error' ? 'error' : route.status === 'ready' && route.data ? 'ready' : 'loading';
     const data = route.data;
-    const driver = data && data.driverProviderId && data.route !== 'unresolved' ? data.driverProviderId : null;
+    const driver = mainAgentDriverId(data) || null;
+    const labels = driver ? credentialLabels(driver) : null;
     const status = routeStatus(route);
     const empty = state === 'ready' && !driver;
     const assignment = state !== 'ready' ? null : empty ? 'not-set' : data?.ready ? 'active' : 'attention';
     const provider = driver
-      ? (this.state.connections().data?.find((entry) => entry.id === driver)?.name ?? driver)
+      ? (labels?.route ?? this.state.connections().data?.find((entry) => entry.id === driver)?.name ?? driver)
       : null;
     const model = !data ? '' : data.resolvedModel.kind === 'model' ? data.resolvedModel.id
-      : data.resolvedModel.kind === 'tier' ? `${data.resolvedModel.tier} tier` : mainAgentDefaultModelLabel(driver, provider);
+      : data.resolvedModel.kind === 'tier' ? `${data.resolvedModel.tier} tier`
+      : labels ? `Default (chosen by ${labels.name})` : mainAgentDefaultModelLabel(driver, provider);
     const effortText = effort.status === 'ready' ? effort.data?.effort ?? 'Provider default' : '…';
     return {
       state, empty, assignment, driver, model, provider, modelIsId: data?.resolvedModel.kind === 'model',

@@ -442,7 +442,7 @@ describe('ProvidersConnectionSetupService', () => {
       if (route.data) route = { ...route, data: { ...route.data, driverProviderId: 'anthropic' } };
       await service.deleteStoredKey('anthropic', context, hooks);
       expect(methods()).toEqual([]);
-      expect(commits.commit()).toMatchObject({ status: 'blocked', message: 'Claude API is the main-agent route. Select another main-agent route before you delete this key.' });
+      expect(commits.commit()).toMatchObject({ status: 'blocked', message: 'Claude (API) is the main-agent route. Select another main-agent route before you delete this key.' });
     });
 
     it('blocks deletion when the effective route is unavailable', async () => {
@@ -1187,7 +1187,7 @@ describe('ProvidersConnectionSetupService', () => {
       ['the Claude API key', 'anthropic'],
       ['the Claude CLI', 'claude-cli'],
       ['GitHub Copilot', 'copilot-cli'],
-      ['OpenAI Codex', 'openai-codex'],
+      ['Codex (subscription)', 'openai-codex'],
     ])(
       'checks %s on the host, then re-reads the route that carries the record',
       async (_name, providerId) => {

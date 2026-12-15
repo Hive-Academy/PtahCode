@@ -550,6 +550,56 @@ describe('PostToolUseHookHandler', () => {
         { signal: new AbortController().signal },
       ) as Promise<unknown>;
 
+    it('leaves the handoff available for withdrawal when aborted during capping', async () => {
+      const logger = makeLogger();
+      const queue = new MainThreadNoticeQueue(logger);
+      const controller = new AbortController();
+      const cap = jest.fn(async () => {
+        controller.abort();
+        return baseInput.tool_response;
+      });
+      const handler = new PostToolUseHookHandler(
+        logger,
+        new PostToolUseCallbackRegistry(logger),
+        { cap } as never,
+        queue,
+      );
+      queue.post('sess-1', '/session-handoff');
+      const result = await getHookCallback(handler, 'closure-sess', '/ws')(
+        baseInput as unknown as HookInput,
+        undefined,
+        { signal: controller.signal },
+      );
+      expect(controller.signal.aborted).toBe(true);
+      expect(queue.withdraw('sess-1', '/session-handoff')).toBe(true);
+      expect(result).toEqual({ continue: true });
+    });
+
+    it('delivers one handoff across parallel tools while preserving rewrites and run tags', async () => {
+      const logger = makeLogger();
+      const queue = new MainThreadNoticeQueue(logger);
+      const cap = jest.fn().mockResolvedValue({ stdout: 'capped' });
+      const handler = new PostToolUseHookHandler(
+        logger,
+        new PostToolUseCallbackRegistry(logger),
+        { cap } as never,
+        queue,
+      );
+      queue.post('sess-1', 'Finish your current step and run /session-handoff.');
+      const agent = { ...baseInput, tool_name: 'Agent', tool_response: { agentId: 'child' } };
+      const [child, first, second] = await Promise.all([
+        call(handler, { ...baseInput, agent_id: 'child' }),
+        call(handler, baseInput),
+        call(handler, { ...agent, tool_use_id: 'tu-2' }),
+      ]);
+      expect(JSON.stringify(child)).not.toContain('/session-handoff');
+      expect(JSON.stringify([first, second]).match(/\/session-handoff/g)).toHaveLength(1);
+      expect(first).toMatchObject({ hookSpecificOutput: { updatedToolOutput: { stdout: 'capped' } } });
+      expect(second).toMatchObject({
+        hookSpecificOutput: { additionalContext: expect.stringContaining('ptah-run: runId=subagent:child') },
+      });
+    });
+
     it('a main-thread tool result returns the pending notice once, then not again', async () => {
       const logger = makeLogger();
       const queue = new MainThreadNoticeQueue(logger);

@@ -13,10 +13,14 @@ import { ClaudeRpcService } from './claude-rpc.service';
 import { ModelStateService } from './model-state.service';
 import { EffortStateService } from './effort-state.service';
 import { PlanLimitsStore } from './plan-limits.store';
-import { getProviderSessionProfile } from '@ptah-extension/shared';
+import {
+  claudeConnectionProviderId,
+  getProviderSessionProfile,
+} from '@ptah-extension/shared';
 import type {
   SettingScope,
   AuthGetAuthStatusResponse,
+  CodexCommandResult,
   AuthSaveSettingsParams,
   AuthMethod,
   AnthropicProviderInfo,
@@ -117,6 +121,7 @@ export interface AuthRequiredBannerOrigin {
 
 /** The auth-required banner shown on the chat surface. */
 export interface AuthRequiredBanner {
+  errorCode: 'AUTH_REQUIRED' | 'PROVIDER_MISMATCH';
   providerId: string | null;
   message: string;
   /** Increments on every `flagAuthRequired`; identifies this refusal. */
@@ -176,6 +181,29 @@ export class AuthStateService {
 
   /** Success message from last operation */
   private readonly _successMessage = signal('');
+
+  private readonly _codexHome = signal<AuthGetAuthStatusResponse['codexHome']>(undefined);
+  readonly codexHome = this._codexHome.asReadonly();
+  private readonly _codexKey = signal<NonNullable<AuthGetAuthStatusResponse['nativeApiKeyStatus']>['codex-api']>(undefined);
+  readonly codexKey = this._codexKey.asReadonly();
+  private readonly _codexCommandOutcome = signal<{ readonly result: CodexCommandResult; readonly at: string } | null>(null);
+  readonly codexCommandOutcome = this._codexCommandOutcome.asReadonly();
+
+  /** Key RPC replies can include extra fields. Only retain the display-safe command facts. */
+  recordCodexCommandOutcome(result: CodexCommandResult): void {
+    const { success, storage, activation, logout, reason } = result;
+    const { homeAccount, installed, ptahActivated, activeAccountConfirmed, revision, busy } = result.codexHome;
+    this._codexCommandOutcome.set({
+      at: new Date().toISOString(),
+      result: {
+        success, storage, activation, logout, ...(reason && { reason }),
+        codexHome: {
+          homeAccount, installed, ptahActivated, activeAccountConfirmed, revision, busy,
+          ...(result.codexHome.reason && { reason: result.codexHome.reason }),
+        },
+      },
+    });
+  }
 
   /** Whether Codex CLI auth is authenticated */
   private readonly _codexAuthenticated = signal(false);
@@ -382,14 +410,16 @@ export class AuthStateService {
 
   /**
    * Provider that actually serves the main agent: `anthropic` for the
-   * Claude-native methods (whose stored `anthropicProviderId` is inactive and
-   * may still name a third-party provider), else the persisted provider.
-   * Matches `QuotaOwnerRef.providerId` for plan-limit owners.
+   * direct Anthropic API (stored API key) and `claude-cli` for the Claude CLI
+   * login (their stored `anthropicProviderId` is inactive and may still name a
+   * third-party provider), else the persisted provider. Plan-limit views fold
+   * it to the quota owner with `planOwnerProviderId` (`claude-cli` ->
+   * `anthropic`).
    */
   readonly activeProviderId = computed(() => {
     const method = this._persistedAuthMethod();
     return method === 'apiKey' || method === 'claudeCli'
-      ? 'anthropic'
+      ? claudeConnectionProviderId(method)
       : this._persistedProviderId();
   });
 
@@ -510,12 +540,15 @@ export class AuthStateService {
 
   /**
    * Effective provider ID for model mapping.
-   * For direct auth (apiKey), the provider is always 'anthropic'.
-   * For openrouter/auto, delegates to the user-selected provider.
+   * `anthropic` for the direct Anthropic API (apiKey), `claude-cli` for the
+   * Claude CLI login (claudeCli). For thirdParty, delegates to the
+   * user-selected provider.
    */
   readonly effectiveProviderId = computed(() => {
     const method = this._authMethod();
-    if (method === 'apiKey' || method === 'claudeCli') return 'anthropic';
+    if (method === 'apiKey' || method === 'claudeCli') {
+      return claudeConnectionProviderId(method);
+    }
     return this._selectedProviderId();
   });
 
@@ -707,7 +740,7 @@ export class AuthStateService {
   setAuthMethod(method: AuthMethod): void {
     this._authMethod.set(method);
     if (method === 'apiKey' || method === 'claudeCli') {
-      this._selectedProviderId.set('anthropic');
+      this._selectedProviderId.set(claudeConnectionProviderId(method));
     }
     this._connectionStatus.set('idle');
     this._errorMessage.set('');
@@ -1118,20 +1151,20 @@ export class AuthStateService {
   }
 
   /**
-   * Flag that a chat operation failed because the provider requires
-   * (re-)authentication. Surfaces an inline banner on the chat surface. Called
-   * from the chat orchestrator when an RPC returns errorCode 'AUTH_REQUIRED'.
+   * Show the chat banner for a credential failure or a provider mismatch.
    */
   flagAuthRequired(
     providerId: string | null,
     message: string,
     origin?: AuthRequiredBannerOrigin,
+    errorCode: AuthRequiredBanner['errorCode'] = 'AUTH_REQUIRED',
   ): number {
-    if (providerId === 'openai-codex') {
+    if (providerId === 'openai-codex' && errorCode !== 'PROVIDER_MISMATCH') {
       this._codexTokenStale.set(true);
     }
     const generation = ++this.authRequiredGeneration;
     this._authRequiredBanner.set({
+      errorCode,
       providerId,
       message,
       generation,
@@ -1286,8 +1319,18 @@ export class AuthStateService {
     this._providerKeyMap.set(
       new Map([[response.anthropicProviderId, response.hasOpenRouterKey]]),
     );
-    this._codexAuthenticated.set(response.codexAuthenticated ?? false);
-    this._codexTokenStale.set(response.codexTokenStale ?? false);
+    this._codexHome.set(response.codexHome);
+    const outcome = this._codexCommandOutcome()?.result;
+    if (outcome?.success && response.codexHome && response.codexHome.revision > outcome.codexHome.revision) {
+      this._codexCommandOutcome.set(null);
+    }
+    // The host withholds evidence during transitions. Keep the previous display
+    // values while publishing the blocking home snapshot above.
+    if (!response.codexHome?.busy && response.codexHome?.reason !== 'stale') {
+      this._codexKey.set(response.nativeApiKeyStatus?.['codex-api']);
+      this._codexAuthenticated.set(response.codexAuthenticated ?? false);
+      this._codexTokenStale.set(response.codexTokenStale ?? false);
+    }
     this._claudeCliInstalled.set(response.claudeCliInstalled ?? false);
     this._hasAnyProviderKey.set(response.hasAnyProviderKey ?? false);
     this._providerSessionStatus.set(response.providerSessionStatus ?? {});

@@ -1,0 +1,118 @@
+/**
+ * LOCAL visual check of the Command Center voice indicator (TASK_2026_2455_7c1d).
+ * Needs a DEVELOPMENT renderer build (`window.ng` debug API). Skips on a production build.
+ * Presence is injected through the indicator's own injected port (not real voice).
+ */
+import { mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Page } from '@playwright/test';
+import { test, expect } from '../../test-fixtures';
+import { installPostMessageBridge } from '../../postmessage-bridge';
+import { installCspStub } from '../../csp-stub';
+import {
+  baseMarketplaceFixtures,
+  installHost,
+  installRpcAutoResponder,
+} from '../marketplace/marketplace.fixtures';
+
+test.use({ useAppBuild: true });
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const OUT_DIR = resolve(
+  HERE,
+  '../../../../../../../.ptah/specs/TASK_2026_2455_7c1d/screenshots',
+);
+test.beforeAll(() => mkdirSync(OUT_DIR, { recursive: true }));
+
+type Presence = {
+  state: 'listening' | 'speaking' | 'thinking' | 'idle';
+  micOpen: boolean;
+  muted: boolean;
+} | null;
+
+async function setPresence(page: Page, presence: Presence): Promise<void> {
+  const ok = await page.evaluate((p) => {
+    const w = window as unknown as {
+      ng?: { getComponent(el: Element): unknown };
+    };
+    const host = document.querySelector('ptah-command-center-voice-indicator');
+    if (!w.ng || !host) return false;
+    const cmp = w.ng.getComponent(host) as {
+      voiceSessions: { publishPresence(v: unknown): void };
+    } | null;
+    if (!cmp) return false;
+    cmp.voiceSessions.publishPresence(p);
+    return true;
+  }, presence);
+  expect(ok, 'dev build with window.ng and the indicator host').toBe(true);
+}
+
+for (const theme of ['anubis', 'anubis-light'] as const) {
+  test(`voice indicator in ${theme}`, async ({ page, fixtureServer }) => {
+    await installCspStub(page);
+    const bridge = await installPostMessageBridge(page);
+    await installHost(page, 'electron', 'chat');
+    await installRpcAutoResponder(page, baseMarketplaceFixtures());
+    await page.addInitScript((t) => {
+      localStorage.setItem('ptah-theme-v2', t);
+    }, theme);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(fixtureServer.url);
+    await expect(page.locator('ptah-electron-shell').first()).toBeVisible();
+    await page.waitForTimeout(1500);
+    const navbar = page.locator('[data-glass-surface="bar"]').first();
+    for (const width of [1100, 1024]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForTimeout(400);
+      await navbar.screenshot({ path: `${OUT_DIR}/${theme}-no-voice-baseline-${width}.png` });
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(400);
+
+    await setPresence(page, { state: 'listening', micOpen: true, muted: false });
+    await expect(page.getByRole('button', { name: /Stop voice/ })).toBeVisible();
+    await navbar.screenshot({ path: `${OUT_DIR}/${theme}-listening-navbar.png` });
+    await page.screenshot({ path: `${OUT_DIR}/${theme}-listening-full.png` });
+
+    await setPresence(page, { state: 'speaking', micOpen: true, muted: false });
+    await expect(page.locator('ptah-command-center-voice-indicator [role=status]')).toContainText('Speaking');
+    await navbar.screenshot({ path: `${OUT_DIR}/${theme}-speaking-navbar.png` });
+
+    await setPresence(page, { state: 'speaking', micOpen: true, muted: true });
+    await expect(page.getByRole('button', { name: /Mute/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await navbar.screenshot({ path: `${OUT_DIR}/${theme}-muted-navbar.png` });
+
+    for (const width of [1100, 1024]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.waitForTimeout(400);
+      await navbar.screenshot({ path: `${OUT_DIR}/${theme}-muted-navbar-${width}.png` });
+    }
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await page.waitForTimeout(400);
+    await navbar.screenshot({ path: `${OUT_DIR}/${theme}-muted-navbar-1440.png` });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForTimeout(400);
+    const sizes = await page.evaluate(() =>
+      [...document.querySelectorAll('ptah-command-center-voice-indicator button')].map(
+        (b) => {
+          const r = b.getBoundingClientRect();
+          return { label: b.getAttribute('aria-label'), w: Math.round(r.width), h: Math.round(r.height) };
+        },
+      ),
+    );
+    console.log(`SIZES ${theme} ${JSON.stringify(sizes)}`);
+
+    await bridge.inject({ type: 'switchView', payload: { view: 'command-center' } });
+    await page.waitForTimeout(2500);
+    await page.screenshot({ path: `${OUT_DIR}/${theme}-command-center-page-indicator-hidden.png` });
+    const visible = await page
+      .locator('ptah-command-center-voice-indicator button')
+      .count();
+    console.log(`HIDDEN-ON-PAGE ${theme} buttons=${visible}`);
+    expect(visible).toBe(0);
+  });
+}

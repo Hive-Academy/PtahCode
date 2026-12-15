@@ -1,9 +1,15 @@
 import {
   connectionUsage,
+  siblingHintConsumers,
   type ConnectionUsageSources,
 } from './connection-usage';
 
+const home = {
+  homeAccount: 'chatgpt', installed: true, busy: false, revision: 1,
+  ptahActivated: false, activeAccountConfirmed: false,
+} as const;
 const loaded: ConnectionUsageSources = {
+  codexHome: home,
   mainProviderId: 'anthropic',
   curatorProvider: '',
   enhancementProvider: 'z-ai',
@@ -26,6 +32,46 @@ describe('connection usage', () => {
       'Enhancement', 'One (Ptah CLI agent)',
     ]);
     expect(result.byProvider['openai-codex'].map((entry) => entry.label)).toEqual(['Codex CLI']);
+  });
+
+  it('moves only the system lane, including an API home needing repair', () => {
+    const result = connectionUsage({
+      ...loaded, mainProviderId: 'openai-codex', enhancementProvider: 'codex-api',
+      codexHome: { ...home, homeAccount: 'apiKey' },
+    });
+    expect(result.complete).toBe(true);
+    expect(result.byProvider['openai-codex'].map(user => user.id)).toEqual(['main-agent', 'memory-curator']);
+    expect(result.byProvider['codex-api'].map(user => user.id)).toEqual(['enhancement', 'codex-cli']);
+  });
+
+  it.each([undefined, { homeAccount: 'unknown' }, { reason: 'unknown' },
+    { busy: true }, { reason: 'stale' }, { installed: false },
+    { homeAccount: 'homeMissing', reason: 'home-missing', busy: true }] as const)(
+    'keeps attribution incomplete without a settled read (%j)', patch => {
+      const result = connectionUsage({ ...loaded, codexHome: patch && { ...home, ...patch } });
+      expect(result.complete).toBe(false);
+      expect(result.byProvider['openai-codex']).toBeUndefined();
+      expect(result.byProvider['codex-api']).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['homeMissing (S1: the Codex home directory does not exist)', { homeAccount: 'homeMissing', reason: 'home-missing' }],
+    ['signedOut (an existing home with nobody authenticated, S2)', { homeAccount: 'signedOut' }],
+  ] as const)(
+    'is complete when the Codex home settled on no owner: %s', (_label, patch) => {
+      const result = connectionUsage({ ...loaded, codexHome: { ...home, ...patch } });
+      expect(result.complete).toBe(true);
+      expect(result.byProvider['openai-codex']).toBeUndefined();
+      expect(result.byProvider['codex-api']).toBeUndefined();
+    },
+  );
+
+  it('is complete when no connection has ever carried a Codex home (S2: a confirmed, not a pending, answer)', () => {
+    const result = connectionUsage({ ...loaded, codexHome: null });
+    expect(result.complete).toBe(true);
+    expect(result.byProvider['openai-codex']).toBeUndefined();
+    expect(result.byProvider['codex-api']).toBeUndefined();
   });
 
   it('attributes an inherited enhancement assignment to the main provider', () => {
@@ -60,6 +106,7 @@ describe('connection usage', () => {
   it('does not count a disabled Codex CLI or unassigned Ptah CLI agent', () => {
     const result = connectionUsage({
       ...loaded,
+      codexHome: undefined,
       cliAgents: [{ id: 'one', name: 'One', providerId: ' ' }],
       systemClis: {
         detectedClis: [{ cli: 'codex', installed: true }],
@@ -67,6 +114,7 @@ describe('connection usage', () => {
       },
     });
     expect(result.byProvider['openai-codex']).toBeUndefined();
+    expect(result.complete).toBe(true);
     expect(result.byProvider['z-ai'].map((entry) => entry.id)).toEqual(['enhancement']);
   });
   it('keeps readable connection usage when CLI summaries are not an array', () => {
@@ -75,5 +123,28 @@ describe('connection usage', () => {
     const result = connectionUsage(malformed);
     expect(result.complete).toBe(false);
     expect(result.byProvider['openai-codex'].map(entry => entry.id)).toEqual(['codex-cli']);
+  });
+});
+
+describe('sibling hint consumers', () => {
+  const usage = connectionUsage(loaded);
+
+  it('adds the Setup pin for its own connection only, without changing Used By', () => {
+    expect(
+      siblingHintConsumers(usage, 'antigravity-cli', ' antigravity-cli '),
+    ).toEqual([{ kind: 'background-role' }]);
+    expect(siblingHintConsumers(usage, 'antigravity-cli', 'z-ai')).toEqual([]);
+    expect(usage.byProvider['antigravity-cli']).toBeUndefined();
+  });
+
+  it('is unknown while Used By or the Setup pin is not loaded', () => {
+    expect(siblingHintConsumers(usage, 'antigravity-cli', null)).toBeNull();
+    expect(
+      siblingHintConsumers(
+        connectionUsage({ ...loaded, cliAgents: null }),
+        'antigravity-cli',
+        'antigravity-cli',
+      ),
+    ).toBeNull();
   });
 });

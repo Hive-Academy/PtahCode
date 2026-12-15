@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
 /**
  * Workspace Provider Profile Resolver
  *
@@ -45,8 +46,9 @@ import {
   type RuntimeHostCapabilities,
   type RuntimeConsumer,
   type CodexProfileSeed,
+  type CodexConnectionId,
+  isCodexConnectionId,
   type ProviderSessionSeed,
-  type ProviderSessionProfileId,
   sessionRuntimeIdentityMismatch,
   type AnthropicProvider,
   createEmptyAuthEnv,
@@ -55,6 +57,8 @@ import {
   getProviderAuthEnvVar,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  sameStoredProvider,
 } from '@ptah-extension/shared';
 import {
   ALL_TIER_ENV_KEYS,
@@ -76,6 +80,7 @@ import {
 } from './active-provider-resolver';
 import type { AuthManager } from './auth-manager';
 import type { ModelResolver } from './model-resolver';
+import { NativeApiKeyAccess } from './native-api-key-access';
 import type { ProviderProxyPool } from './provider-proxy-pool';
 import { isStoredModelOffered } from './stored-model-offer';
 import {
@@ -255,6 +260,9 @@ export class WorkspaceProviderProfileResolver {
     ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH, { isOptional: true })
     private readonly openRouterAuth?: IOpenRouterAuthService,
+    @inject(NativeApiKeyAccess)
+    private readonly nativeKeys: Pick<NativeApiKeyAccess, 'status'> =
+      new NativeApiKeyAccess(authSecrets),
   ) {
     this.credentialProbe = {
       hasAnthropicApiKey: async () =>
@@ -270,20 +278,6 @@ export class WorkspaceProviderProfileResolver {
    */
   getSetupCredentialProbe(): AuthCredentialProbe {
     return this.credentialProbe;
-  }
-
-  /**
-   * `api-key` when the provider session signs in with a key the user stored
-   * in Ptah: Antigravity with a Gemini key in its `getProviderKey` slot (the
-   * same slot the chat host puts in agy's `GEMINI_API_KEY`). Otherwise the
-   * profile's own billing applies.
-   */
-  private async providerSessionBillingBasis(
-    profile: ProviderSessionProfileId,
-  ): Promise<'api-key' | undefined> {
-    if (profile !== 'antigravity') return undefined;
-    const key = (await this.authSecrets.getProviderKey('antigravity'))?.trim();
-    return key ? 'api-key' : undefined;
   }
 
   /**
@@ -317,8 +311,20 @@ export class WorkspaceProviderProfileResolver {
         'This session requires a host with native Codex support.',
       );
     }
-    const startNative = !existingIdentity && this.shouldStartNativeCodex(input);
-    if (resumeNative || startNative) {
+    // Resume uses the persisted connection even if the workspace has changed.
+    const servingProviderId = existingIdentity
+      ? existingIdentity.providerId
+      : this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
+          .providerId;
+    if (resumeNative && !isCodexConnectionId(servingProviderId)) {
+      throw new AuthRequiredError(
+        'Cannot resume native Codex session: providerId changed.',
+      );
+    }
+    if (isCodexConnectionId(servingProviderId)) {
+      if (!resumeNative && (existingIdentity || !this.hasNativeCodexCapability(input))) {
+        this.rejectLegacyCodexProfile(servingProviderId);
+      }
       const home = this.codexHome.path;
       let normalizedHome: string;
       let storedHome: string | undefined;
@@ -362,7 +368,7 @@ export class WorkspaceProviderProfileResolver {
           },
           {
             ...existingIdentity,
-            providerId: 'openai-codex',
+            providerId: servingProviderId,
             workspaceId,
             codex: { normalizedHome },
           },
@@ -379,7 +385,7 @@ export class WorkspaceProviderProfileResolver {
         runtime: 'codex-app-server',
         ...(modelSubstitution ? { modelSubstitution } : {}),
         seed: {
-          providerId: 'openai-codex',
+          providerId: servingProviderId,
           consumer: input.consumer,
           workspacePath,
           home,
@@ -389,38 +395,37 @@ export class WorkspaceProviderProfileResolver {
         },
       };
     }
-    const providerSession = providerSessionTargetOf(
-      input,
-      () =>
-        this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
-          .providerId,
-    );
+    const providerSession = providerSessionTargetOf(input, () => servingProviderId);
     if (providerSession) {
-      return resolveProviderSessionExecution(
+      const execution = resolveProviderSessionExecution(
         input,
         providerSession,
         (id) => this.providerModels.getCachedModelIds(id),
         () =>
           this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
             .providerId,
-        await this.providerSessionBillingBasis(providerSession.profile),
       );
+      const { providerId } = execution.seed;
+      if (
+        providerId === 'gemini-api' &&
+        (await this.nativeKeys.status(providerId)).status !== 'saved'
+      ) {
+        throw new AuthRequiredError(`${CONNECTION_DISPLAY_NAMES['gemini-api']} requires a saved API key.`, {
+          providerId,
+          recoveryHint: 'Save a Gemini API key in Settings and retry.',
+        });
+      }
+      return execution;
     }
-    // A stored session keeps its own provider; only a new session follows the
-    // workspace's active provider.
-    const servingProviderId = existingIdentity
-      ? existingIdentity.providerId
-      : this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
-          .providerId;
-    if (servingProviderId === 'openai-codex') {
-      this.rejectLegacyCodexProfile();
-    }
+    // A stored Claude SDK session can resume with either direct Claude
+    // connection. Other stored providers must still match exactly.
     if (existingIdentity) {
       const active = await this.resolveAuthForPath(workspacePath);
-      if (active.providerId !== existingIdentity.providerId) {
+      if (!sameStoredProvider(existingIdentity.providerId, active.providerId)) {
         this.rejectStoredProviderMismatch(
           existingIdentity.providerId,
           active.providerId,
+          input,
         );
       }
     }
@@ -439,14 +444,6 @@ export class WorkspaceProviderProfileResolver {
       model,
       providerProfile,
     };
-  }
-
-  private shouldStartNativeCodex(input: ExecutionProfileRequest): boolean {
-    return (
-      this.hasNativeCodexCapability(input) &&
-      this.activeProviderResolver.resolveActiveAuthForPath(input.workspacePath)
-        .providerId === 'openai-codex'
-    );
   }
 
   private hasNativeCodexCapability(input: ExecutionProfileRequest): boolean {
@@ -511,7 +508,10 @@ export class WorkspaceProviderProfileResolver {
     expectedProviderId?: string,
   ): Promise<ProviderProfile | undefined> {
     const active = await this.resolveAuthForPath(workspacePath);
-    if (expectedProviderId && active.providerId !== expectedProviderId) {
+    if (
+      expectedProviderId &&
+      !sameStoredProvider(expectedProviderId, active.providerId)
+    ) {
       this.rejectStoredProviderMismatch(expectedProviderId, active.providerId);
     }
     const profile = await this.buildProfile(
@@ -527,7 +527,7 @@ export class WorkspaceProviderProfileResolver {
     if (
       shared &&
       shared.authMethod === active.authMethod &&
-      shared.providerId === active.providerId
+      sameStoredProvider(shared.providerId, active.providerId)
     ) {
       this.logger.info(
         '[WorkspaceProviderProfileResolver] No isolated snapshot — the shared auth env serves the same provider, using it',
@@ -591,12 +591,9 @@ export class WorkspaceProviderProfileResolver {
    * caller that pins its own provider rather than following the workspace's
    * active one (#1531 Phase A: a scheduled job's `providerId`).
    *
-   * `authMethod: 'thirdParty'` is always correct here: `buildProfile` only
-   * reads `authMethod` to pick the direct-Anthropic branches (`claudeCli` /
-   * `apiKey`), and an explicit provider id is never direct Anthropic — the
-   * caller validates that before this is reached (`#1531`'s
-   * `assertProviderId`). Codex and provider-session ids still reject inside
-   * `buildProfile`, same as `buildProfileForPath`.
+   * Scheduled jobs pin registry ids, including the native Claude CLI login.
+   * The direct API key is excluded by assertProviderId. Codex and provider
+   * sessions still reject inside buildProfile.
    */
   async buildProfileForProvider(
     providerId: string,
@@ -637,7 +634,7 @@ export class WorkspaceProviderProfileResolver {
     concreteModel: string,
   ): Promise<SetupProfileBuildResult> {
     if (
-      providerId === 'openai-codex' ||
+      isCodexConnectionId(providerId) ||
       isProviderSessionProviderId(providerId)
     ) {
       return { ok: false, kind: 'invalid', cause: 'provider-unsupported' };
@@ -666,7 +663,7 @@ export class WorkspaceProviderProfileResolver {
       snapshot.ANTHROPIC_AUTH_TOKEN = '';
       snapshot.ANTHROPIC_BASE_URL = '';
       profile = {
-        providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+        providerId: CLAUDE_CLI_PROVIDER_ID,
         authEnv: snapshot,
         model,
       };
@@ -700,7 +697,7 @@ export class WorkspaceProviderProfileResolver {
         snapshot.ANTHROPIC_AUTH_TOKEN = '';
         snapshot.ANTHROPIC_BASE_URL = '';
         profile = {
-          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+          providerId: CLAUDE_CLI_PROVIDER_ID,
           authEnv: snapshot,
           model,
         };
@@ -904,7 +901,7 @@ export class WorkspaceProviderProfileResolver {
   ): Promise<ProviderProfile | undefined> {
     // This also protects callers that bypass resolveExecutionProfile, including
     // hosts whose AGENT_ADAPTER alias points directly at SdkAgentAdapter.
-    if (providerId === 'openai-codex') this.rejectLegacyCodexProfile();
+    if (isCodexConnectionId(providerId)) this.rejectLegacyCodexProfile(providerId);
     if (isProviderSessionProviderId(providerId)) {
       throw providerSessionNativeRuntimeRequired(providerId);
     }
@@ -923,6 +920,10 @@ export class WorkspaceProviderProfileResolver {
           { providerId, workspacePath },
         );
         return undefined;
+      }
+
+      if (provider.nativeAuth === true) {
+        return this.buildNativeAnthropicProfile(requestedModel);
       }
 
       if (provider.requiresProxy === true) {
@@ -954,21 +955,42 @@ export class WorkspaceProviderProfileResolver {
     }
   }
 
-  private rejectLegacyCodexProfile(): never {
+  private rejectLegacyCodexProfile(providerId: CodexConnectionId): never {
     throw codexNativeRuntimeRequired(
       'Use the Ptah desktop app (Electron) with native Codex enabled.',
+      providerId,
     );
   }
 
   private rejectStoredProviderMismatch(
     storedProviderId: string,
     activeProviderId: string,
+    request?: ExecutionProfileRequest,
   ): never {
+    const storedName = connectionDisplayName(storedProviderId) ?? storedProviderId;
+    const activeName = connectionDisplayName(activeProviderId) ?? activeProviderId;
+    // A fresh session on activeProviderId goes through the same checks a
+    // resumed one does: a provider-session id (e.g. antigravity-cli,
+    // gemini-api) only runs in Ptah's main chat, and a Codex connection id
+    // needs this request's native Codex capability. Offering "start a new
+    // session on X" when either would refuse it points the user at an
+    // action that cannot succeed. Without a request to check against (the
+    // other call site has none), default to offering it, as before.
+    const freshSessionBlocked =
+      !!request &&
+      ((request.consumer !== 'chat' &&
+        isProviderSessionProviderId(activeProviderId)) ||
+        (isCodexConnectionId(activeProviderId) &&
+          !this.hasNativeCodexCapability(request)));
+    const freshSessionOffer = freshSessionBlocked
+      ? ''
+      : `, or start a new session on ${activeName}`;
     throw new AuthRequiredError(
-      `Cannot resume this session: its provider (${storedProviderId}) differs from the workspace's active provider (${activeProviderId}). Restore the session's provider in Settings and retry.`,
+      `This session runs on ${storedName}; this workspace now uses ${activeName}.`,
       {
+        kind: 'provider-mismatch',
         providerId: storedProviderId,
-        recoveryHint: `Select ${storedProviderId} for this workspace in Settings and retry.`,
+        recoveryHint: `Restore ${storedName} for this workspace in Settings${freshSessionOffer}.`,
       },
     );
   }
@@ -985,7 +1007,7 @@ export class WorkspaceProviderProfileResolver {
     snapshot.ANTHROPIC_BASE_URL = '';
     const model = this.resolveModel(requestedModel, snapshot);
     return {
-      providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+      providerId: CLAUDE_CLI_PROVIDER_ID,
       authEnv: snapshot,
       model,
     };

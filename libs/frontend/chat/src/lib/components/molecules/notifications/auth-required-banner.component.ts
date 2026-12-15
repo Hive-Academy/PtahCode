@@ -7,7 +7,11 @@ import {
 } from '@angular/core';
 import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
 
-import { isProviderSessionProviderId } from '@ptah-extension/shared';
+import {
+  connectionDisplayName,
+  isNativeApiProviderId,
+  isProviderSessionProviderId,
+} from '@ptah-extension/shared';
 import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
 let nextId = 0;
 
@@ -37,7 +41,7 @@ let nextId = 0;
       <div
         class="relative bg-base-300/30 rounded border border-warning/40"
         role="alert"
-        aria-label="Authentication required"
+        [attr.aria-label]="providerMismatch() ? 'Provider mismatch' : 'Authentication required'"
       >
         <div class="py-1.5 px-2 flex items-center gap-1.5 text-[11px]">
           <lucide-angular
@@ -46,7 +50,11 @@ let nextId = 0;
             aria-hidden="true"
           />
           <span class="font-semibold text-base-content-muted">
-            Authentication required
+            @if (providerMismatch()) {
+              Provider mismatch
+            } @else {
+              Authentication required @if (connectionName(); as name) { for {{ name }} }
+            }
           </span>
           <span class="flex-1"></span>
           @if (carryOverProvider(); as provider) {
@@ -64,7 +72,11 @@ let nextId = 0;
                   aria-hidden="true"
                 ></span>
               }
-              Continue with {{ provider }}
+              @if (providerMismatch()) {
+                Start a new session
+              } @else {
+                Continue with {{ provider }}
+              }
             </button>
             <span class="sr-only" [id]="disclosureId">
               Sends this conversation's text to {{ provider }} to start a new
@@ -97,10 +109,13 @@ let nextId = 0;
   `,
 })
 export class AuthRequiredBannerComponent {
+  protected readonly connectionName = computed(() => connectionDisplayName(this.providerId() ?? ''));
+
   /** Recovery message to display (empty/undefined hides the banner). */
   readonly message = input<string | undefined>(undefined);
   /** Provider id, used to tailor the action label. */
   readonly providerId = input<string | null>(null);
+  readonly providerMismatch = input<boolean>(false);
 
   /**
    * Display name of the active provider a carry-over can continue with, or
@@ -125,9 +140,13 @@ export class AuthRequiredBannerComponent {
 
   /** Provider sessions sign in through their own CLI, so their action re-reads the status. */
   protected readonly reauthLabel = computed(() => {
+    if (this.providerMismatch()) return "Restore the session's provider";
     const providerId = this.providerId();
     if (providerId === 'openai-codex') return 'Re-authenticate in terminal';
-    return providerId && isProviderSessionProviderId(providerId)
+    // A native API-key id opens Settings for its key; it never re-reads the CLI sign-in (D-12).
+    return providerId &&
+      isProviderSessionProviderId(providerId) &&
+      !isNativeApiProviderId(providerId)
       ? 'Check again'
       : 'Open Settings';
   });

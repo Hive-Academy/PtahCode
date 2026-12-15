@@ -18,19 +18,21 @@ let permissionActionsInstance = 0;
       @for (action of visibleActions(); track action.id) {
         <button #visibleButton type="button" class="btn btn-sm px-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" [class.min-h-9]="!compact()" [class.min-h-7]="compact()" [class.h-7]="compact()"
           [class.btn-primary]="action.id === primaryAction()?.id" [class.btn-ghost]="action.id !== primaryAction()?.id"
+          [attr.tabindex]="tabbable() ? null : -1"
           [disabled]="busy() || !!reasonFor(action.id)" [attr.title]="reasonFor(action.id) ?? null"
           [attr.aria-describedby]="reasonFor(action.id) ? 'permission-action-reason-' + instanceId + '-' + item().key + '-' + action.id : null"
           (click)="choose(action.id)">{{ action.label }}</button>
       }
       @if (overflowActions().length) {
         <button #moreButton type="button" class="btn btn-ghost btn-sm px-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" [class.min-h-9]="!compact()" [class.min-h-7]="compact()" [class.h-7]="compact()"
-          aria-label="More permission actions" [attr.aria-expanded]="menuOpen()" [attr.aria-controls]="'permission-more-' + instanceId" [disabled]="busy()" (click)="toggleMenu()">More</button>
+          aria-label="More permission actions" [attr.tabindex]="tabbable() ? null : -1" [attr.aria-expanded]="menuOpen()" [attr.aria-controls]="'permission-more-' + instanceId" [disabled]="busy()" (click)="toggleMenu()">More</button>
       }
     </div>
     <div role="group" aria-label="Additional permission actions" [id]="'permission-more-' + instanceId" [hidden]="!menuOpen()" class="mt-1 flex-wrap gap-1" [class.flex]="menuOpen()" (keydown.escape)="closeMenu($event)">
       @if (menuOpen()) {
         @for (action of overflowActions(); track action.id) {
           <button #extraAction type="button" class="btn btn-ghost btn-sm min-h-7 px-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            [attr.tabindex]="tabbable() ? null : -1"
             [disabled]="busy() || !!reasonFor(action.id)" [attr.title]="reasonFor(action.id) ?? null"
             [attr.aria-describedby]="reasonFor(action.id) ? 'permission-action-reason-' + instanceId + '-' + item().key + '-' + action.id : null"
             (click)="choose(action.id)">{{ action.label }}</button>
@@ -47,6 +49,7 @@ let permissionActionsInstance = 0;
         <label class="block text-xs font-medium" [for]="'permission-reason-' + instanceId">Reason for denial</label>
         <input #reasonField [id]="'permission-reason-' + instanceId" type="text" maxlength="1000"
           class="input input-bordered input-sm w-full" autocomplete="off" [disabled]="busy()"
+          [attr.tabindex]="tabbable() ? null : -1"
           [attr.aria-invalid]="reasonError() ? 'true' : null"
           [attr.aria-describedby]="reasonError() ? 'permission-reason-error-' + instanceId : null"
           (input)="reasonError.set(false)" />
@@ -54,8 +57,8 @@ let permissionActionsInstance = 0;
           <p [id]="'permission-reason-error-' + instanceId" class="text-xs text-error" role="alert">Enter a reason for denial.</p>
         }
         <div class="flex gap-1">
-          <button ptahButton variant="danger" type="submit" [disabled]="busy() || !!reasonFor('deny_with_message')">Send denial</button>
-          <button ptahButton variant="ghost" type="button" (click)="toggleMessage()">Cancel</button>
+          <button ptahButton variant="danger" type="submit" [attr.tabindex]="tabbable() ? null : -1" [disabled]="busy() || !!reasonFor('deny_with_message')">Send denial</button>
+          <button ptahButton variant="ghost" type="button" [attr.tabindex]="tabbable() ? null : -1" (click)="toggleMessage()">Cancel</button>
         </div>
       </form>
     }
@@ -66,6 +69,8 @@ export class AttentionPermissionActionsComponent {
   readonly item = input.required<AttentionItem>();
   readonly busy = input(false);
   readonly compact = input(false);
+  /** Keeps every control out of the tab order while preserving pointer use. */
+  readonly tabbable = input(true);
   readonly unavailable = input<ReadonlyMap<string, string>>(new Map());
   readonly selected = output<{ actionId: string; reason?: string }>();
   readonly expanded = signal(false);

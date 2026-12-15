@@ -1,0 +1,97 @@
+{
+  "version": 4,
+  "runId": "01M9GK15RDAMR78JVBB1NTBXRW",
+  "slug": "ptahcode",
+  "analyzedAt": "2026-12-10T18:21:44.077Z",
+  "updatedAt": "2026-12-10T18:26:22.909Z",
+  "lifecycle": "completed",
+  "model": "sonnet",
+  "analysisPair": {
+    "provider": "anthropic",
+    "model": "sonnet"
+  },
+  "totalDurationMs": 278832,
+  "workspaceFingerprint": {
+    "algorithm": "sha256-v2",
+    "digest": "3540c0104d46bb96e9ccf84ebbeaad681312dea71e94a09ee819b4e23fbbfee8",
+    "capturedAt": "2026-12-10T18:21:44.076Z"
+  },
+  "phases": {
+    "project-profile": {
+      "status": "completed",
+      "file": "01-project-profile.md",
+      "durationMs": 52652,
+      "attempt": 1,
+      "sessionId": "ba7ff2da-404d-4eb4-9728-a04ae78e79ba",
+      "input": {
+        "workspaceSha256": "3540c0104d46bb96e9ccf84ebbeaad681312dea71e94a09ee819b4e23fbbfee8",
+        "promptSha256": "35cefea4d8bf289c5ef0b70291ad667ad5a01defa0ed8cb53efd2434c7b031e2",
+        "priorPhaseSha256": null,
+        "model": "sonnet",
+        "provider": "anthropic"
+      },
+      "verification": {
+        "status": "verified",
+        "outputSha256": "943fdf81d47d07a4b8f9aa0ad8dcc68780782b726dadd3875eee037a7c970153",
+        "checkedAt": "2026-12-10T18:22:36.732Z"
+      }
+    },
+    "architecture-assessment": {
+      "status": "completed",
+      "file": "02-architecture-assessment.md",
+      "durationMs": 74840,
+      "attempt": 1,
+      "sessionId": "5eebad24-d649-4ba3-8bb8-1edaf2f5737c",
+      "input": {
+        "workspaceSha256": "3540c0104d46bb96e9ccf84ebbeaad681312dea71e94a09ee819b4e23fbbfee8",
+        "promptSha256": "800930e4531752ad27de65caaf17ed3987f3e05d350bcadb180b5543ba3fd32e",
+        "priorPhaseSha256": "943fdf81d47d07a4b8f9aa0ad8dcc68780782b726dadd3875eee037a7c970153",
+        "model": "sonnet",
+        "provider": "anthropic"
+      },
+      "verification": {
+        "status": "verified",
+        "outputSha256": "06fb79dd00c4b451eab033161b991b16cca4b7d43475155aaf5c618d5760cdf3",
+        "checkedAt": "2026-12-10T18:23:51.578Z"
+      }
+    },
+    "quality-audit": {
+      "status": "completed",
+      "file": "03-quality-audit.md",
+      "durationMs": 73510,
+      "attempt": 1,
+      "sessionId": "25e8414e-6ec1-44ed-8476-27d95535e815",
+      "input": {
+        "workspaceSha256": "3540c0104d46bb96e9ccf84ebbeaad681312dea71e94a09ee819b4e23fbbfee8",
+        "promptSha256": "50de0d3e554b78a221f1ab9f1b915c36fb30c64825592838fbb753718d71ca97",
+        "priorPhaseSha256": "06fb79dd00c4b451eab033161b991b16cca4b7d43475155aaf5c618d5760cdf3",
+        "model": "sonnet",
+        "provider": "anthropic"
+      },
+      "verification": {
+        "status": "verified",
+        "outputSha256": "56f88bb67e8b700567bbf139a6c0a5a927aaa5956495ce570b09577d121bce14",
+        "checkedAt": "2026-12-10T18:25:05.092Z"
+      }
+    },
+    "elevation-plan": {
+      "status": "completed",
+      "file": "04-elevation-plan.md",
+      "durationMs": 77812,
+      "attempt": 1,
+      "sessionId": "f253b6ee-9b8f-457b-8398-797fec41851f",
+      "input": {
+        "workspaceSha256": "3540c0104d46bb96e9ccf84ebbeaad681312dea71e94a09ee819b4e23fbbfee8",
+        "promptSha256": "bba1066029d8739a8a5fa213dbc26d9fb5111b9d80aa6fcc7973e5e658537db0",
+        "priorPhaseSha256": "56f88bb67e8b700567bbf139a6c0a5a927aaa5956495ce570b09577d121bce14",
+        "model": "sonnet",
+        "provider": "anthropic"
+      },
+      "verification": {
+        "status": "verified",
+        "outputSha256": "86a712f22399f9f215f3221815adcce1f590b2380f304c9444da7cffe29f1489",
+        "checkedAt": "2026-12-10T18:26:22.908Z"
+      }
+    }
+  }
+}

@@ -35,6 +35,7 @@ import { ModelStateService } from './model-state.service';
 import { EffortStateService } from './effort-state.service';
 import { AuthStateService } from './auth-state.service';
 import { PlanLimitsStore } from './plan-limits.store';
+import { planOwnerProviderId } from '@ptah-extension/shared';
 import {
   createMockRpcService,
   rpcError,
@@ -125,6 +126,55 @@ describe('AuthStateService', () => {
   });
 
   describe('loadAuthStatus()', () => {
+    it.each(['busy', 'stale'] as const)('keeps display evidence for a %s home until the next status', async reason => {
+      const service = createService();
+      const home = { homeAccount: 'chatgpt', installed: true, revision: 3, busy: false,
+        ptahActivated: false, activeAccountConfirmed: false } as const;
+      const saved = { status: 'saved' } as const;
+      const refresh = async (status: Partial<AuthGetAuthStatusResponse>) => {
+        rpc.call.mockResolvedValueOnce(rpcSuccess(makeAuthStatusResponse(status)));
+        await service.refreshAuthStatus();
+      };
+      const signedIn = { codexHome: home, codexAuthenticated: true, codexTokenStale: true,
+        nativeApiKeyStatus: { 'codex-api': saved } };
+      await refresh(signedIn);
+      const blocked = reason === 'busy' ? { ...home, busy: true } : { ...home, reason };
+      await refresh({ codexHome: blocked, codexAuthenticated: false, codexTokenStale: false });
+      expect(service.codexHome()).toEqual(blocked);
+      expect(service.codexAuthenticated()).toBe(true);
+      expect(service.codexTokenStale()).toBe(true);
+      expect(service.codexKey()).toEqual(saved);
+
+      await refresh({ codexHome: { ...home, homeAccount: 'signedOut', revision: 4 }, codexAuthenticated: false });
+      expect(service.codexAuthenticated()).toBe(false);
+      expect(service.codexTokenStale()).toBe(false);
+      expect(service.codexKey()).toBeUndefined();
+
+      await refresh(signedIn);
+      await refresh({});
+      expect(service.codexHome()).toBeUndefined();
+      expect(service.codexAuthenticated()).toBe(false);
+      expect(service.codexTokenStale()).toBe(false);
+      expect(service.codexKey()).toBeUndefined();
+    });
+
+    it.each([true, false])('retains only safe command fields and expires newer-revision successes (success=%s)', async success => {
+      const service = createService();
+      const home = { homeAccount: 'chatgpt', installed: true, revision: 3, busy: false,
+        ptahActivated: false, activeAccountConfirmed: false } as const;
+      const reply = { success, codexHome: { ...home, extra: 'SENTINEL' }, error: 'SENTINEL',
+        storage: 'unchanged', activation: 'unchanged', logout: 'unchanged' } as const;
+      service.recordCodexCommandOutcome(reply);
+      const outcome = service.codexCommandOutcome();
+      expect(JSON.stringify(outcome)).not.toContain('SENTINEL');
+      expect(outcome?.at).toEqual(new Date(outcome?.at ?? '').toISOString());
+      for (const revision of [3, 4]) {
+        rpc.call.mockResolvedValueOnce(rpcSuccess(makeAuthStatusResponse({ codexHome: { ...home, revision } })));
+        await service.refreshAuthStatus();
+        expect(service.codexCommandOutcome()).toEqual(success && revision > 3 ? null : outcome);
+      }
+    });
+
     it('populates all signals from the backend response', async () => {
       rpc.call.mockResolvedValueOnce(
         rpcSuccess(
@@ -285,12 +335,25 @@ describe('AuthStateService', () => {
       const service = createService();
       service.flagAuthRequired('openai-codex', 'token expired');
       expect(service.authRequiredBanner()).toEqual({
+        errorCode: 'AUTH_REQUIRED',
         providerId: 'openai-codex',
         message: 'token expired',
         generation: 1,
         origin: null,
       });
       expect(service.codexTokenStale()).toBe(true);
+    });
+
+    it('stores a Codex provider mismatch without marking the token stale', () => {
+      const service = createService();
+      service.flagAuthRequired(
+        'openai-codex',
+        'Provider changed',
+        undefined,
+        'PROVIDER_MISMATCH',
+      );
+      expect(service.authRequiredBanner()?.errorCode).toBe('PROVIDER_MISMATCH');
+      expect(service.codexTokenStale()).toBe(false);
     });
 
     it('flagAuthRequired returns an incrementing generation', () => {
@@ -1057,14 +1120,14 @@ describe('AuthStateService', () => {
       await service.loadAuthStatus();
 
       // Routing reassign: Codex -> Claude CLI; the stale anthropicProviderId
-      // still names Codex, but the active provider is Anthropic.
+      // still names Codex, but the active provider is the Claude CLI login.
       statusOnce('claudeCli', 'openai-codex');
       await service.refreshAuthStatus();
 
       expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
       expect(effortState.refreshEffort).toHaveBeenCalledTimes(1);
-      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'anthropic' });
-      expect(service.activeProviderId()).toBe('anthropic');
+      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'claude-cli' });
+      expect(service.activeProviderId()).toBe('claude-cli');
 
       // And back to Codex.
       statusOnce('thirdParty', 'openai-codex');
@@ -1490,11 +1553,42 @@ describe('AuthStateService', () => {
       expect(service.showProviderModels()).toBe(true);
     });
 
-    it('effectiveProviderId returns "anthropic" for direct auth', async () => {
+    it('effectiveProviderId returns "anthropic" for the direct API key', async () => {
       const service = await loadedWith(
         makeAuthStatusResponse({ authMethod: 'apiKey' }),
       );
       expect(service.effectiveProviderId()).toBe('anthropic');
+    });
+
+    it('effectiveProviderId returns "claude-cli" for the Claude CLI login', async () => {
+      const service = await loadedWith(
+        makeAuthStatusResponse({ authMethod: 'claudeCli' }),
+      );
+      expect(service.effectiveProviderId()).toBe('claude-cli');
+    });
+
+    it('activeProviderId returns "anthropic" for the direct API key', async () => {
+      const api = await loadedWith(
+        makeAuthStatusResponse({ authMethod: 'apiKey', anthropicProviderId: 'z-ai' }),
+      );
+      expect(api.activeProviderId()).toBe('anthropic');
+    });
+
+    it('activeProviderId returns "claude-cli" for the Claude CLI login', async () => {
+      const cli = await loadedWith(
+        makeAuthStatusResponse({ authMethod: 'claudeCli', anthropicProviderId: 'z-ai' }),
+      );
+      expect(cli.activeProviderId()).toBe('claude-cli');
+      // Plan-limit views still find the `anthropic` quota owner for a CLI login.
+      expect(planOwnerProviderId(cli.activeProviderId())).toBe('anthropic');
+    });
+
+    it('setAuthMethod selects the connection id of the direct method', () => {
+      const service = createService();
+      service.setAuthMethod('claudeCli');
+      expect(service.selectedProviderId()).toBe('claude-cli');
+      service.setAuthMethod('apiKey');
+      expect(service.selectedProviderId()).toBe('anthropic');
     });
 
     it('effectiveProviderId returns the selected provider for thirdParty', async () => {

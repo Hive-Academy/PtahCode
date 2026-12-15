@@ -253,6 +253,90 @@ describe('PlanUsageService', () => {
     }));
     expect(storedSnapshot.windows[0]?.used).toEqual({ kind: 'percent', percent: 17 });
   });
+  const storedB: PlanOwnerTarget = {
+    providerId: 'anthropic',
+    ownerRef: quotaOwnerRefFromKey(accountOwnerKey('anthropic', 'b@x\0')),
+    claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
+  };
+
+  it('keeps no-open-session and exposes a retryable idle probe cooldown', async () => {
+    const h = harness();
+    h.readPlanUsage.mockResolvedValue(null);
+    h.cliReader.mockRejectedValueOnce(new Error('offline'));
+    for (const refresh of [false, true]) {
+      await expect(h.service.getOwnerSnapshot(claudeTarget(), { refresh })).resolves.toMatchObject({
+        unavailableReason: 'no-open-session', statusReason: 'cli-unavailable', retryAfter: T0 + 30_000,
+      });
+    }
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps stored Claude parse failures on a local cooldown without advertising a retry', async () => {
+    const h = harness();
+    h.cliReader.mockResolvedValue({
+      status: 'service-unavailable', statusReason: 'cli-parse-failed',
+      windowSetEstablished: false, windows: [], retryAfter: T0 + 30_000,
+    });
+    for (const refresh of [false, true]) {
+      const result = await h.service.getOwnerSnapshot(storedB, { refresh });
+      expect(result.statusReason).toBe('cli-parse-failed');
+      expect(result.retryAfter).toBeUndefined();
+    }
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports each stored probe retry instant and honors it even on refresh', async () => {
+    const h = harness();
+    h.cliReader.mockResolvedValue({
+      status: 'service-unavailable', statusReason: 'cli-timeout', windowSetEstablished: false, windows: [],
+    });
+    let until = T0;
+    let attempts = 0;
+    for (const delay of [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]) {
+      until += delay;
+      const failed = await h.service.getOwnerSnapshot(storedB);
+      expect(failed).toMatchObject({ statusReason: 'cli-timeout', retryAfter: until });
+      h.advance(delay - 1);
+      const memo = await h.service.getOwnerSnapshot(storedB, { refresh: true });
+      expect(memo).toMatchObject({ statusReason: 'cli-timeout', retryAfter: until });
+      expect(h.cliReader).toHaveBeenCalledTimes(++attempts);
+      h.advance(1);
+    }
+  });
+
+  it('never schedules an unverified stored account or substitutes session A', async () => {
+    const h = harness();
+    await h.service.getOwnerSnapshot(claudeTarget());
+    h.cliReader.mockResolvedValue({
+      status: 'service-unavailable', statusReason: 'account-unverified',
+      sourceInvalid: true, windowSetEstablished: false, windows: [],
+    });
+    for (const refresh of [false, true]) {
+      const result = await h.service.getOwnerSnapshot(storedB, { refresh });
+      expect(result).toMatchObject({ owner: storedB.ownerRef, statusReason: 'account-unverified', windows: [] });
+      expect(result.retryAfter).toBeUndefined();
+    }
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers stored B independently of session A after a thrown probe failure', async () => {
+    const h = harness();
+    const a = await h.service.getOwnerSnapshot(claudeTarget());
+    h.cliReader.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({
+      ...mapClaudePlanUsage(claudeUsage(17), T0 + 30_000, h.logger as unknown as Logger),
+      source: 'provider-cli',
+    });
+    await expect(h.service.getOwnerSnapshot(storedB)).resolves.toMatchObject({
+      owner: storedB.ownerRef, windows: [], retryAfter: T0 + 30_000,
+    });
+    h.advance(30_000);
+    const recovered = await h.service.getOwnerSnapshot(storedB);
+    expect(recovered.owner).toEqual(storedB.ownerRef);
+    expect(recovered.windows[0]?.used).toEqual({ kind: 'percent', percent: 17 });
+    expect(recovered.retryAfter).toBeUndefined();
+    expect((await h.service.getOwnerSnapshot(claudeTarget())).windows[0]?.used).toEqual(a.windows[0]?.used);
+  });
+
   it('keeps the CLI probe failure of a stored-directory target, also during the cooldown', async () => {
     const h = harness();
     const target: PlanOwnerTarget = {
@@ -390,22 +474,23 @@ describe('PlanUsageService', () => {
     expect(h.cliReader).toHaveBeenCalledTimes(2);
   });
 
-  it('expires the CLI cache and prefers a live reading whenever a session opens', async () => {
+  it.each(['anthropic', 'claude-cli'])('prefers a live session over cached CLI usage for %s', async (providerId) => {
     const h = harness();
+    const target = { ...claudeTarget(), providerId };
     h.readPlanUsage.mockResolvedValue(null);
     h.cliReader.mockResolvedValue({
       ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as unknown as Logger),
       source: 'provider-cli',
     });
-    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'provider-cli' });
+    expect(await h.service.getOwnerSnapshot(target)).toMatchObject({ source: 'provider-cli' });
     h.advance(29_999);
-    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'provider-cli' });
+    expect(await h.service.getOwnerSnapshot(target)).toMatchObject({ source: 'provider-cli' });
     expect(h.cliReader).toHaveBeenCalledTimes(1);
     h.advance(1);
-    await h.service.getOwnerSnapshot(claudeTarget());
+    await h.service.getOwnerSnapshot(target);
     expect(h.cliReader).toHaveBeenCalledTimes(2);
     h.readPlanUsage.mockResolvedValue(claudeUsage());
-    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'session-sdk' });
+    expect(await h.service.getOwnerSnapshot(target)).toMatchObject({ source: 'session-sdk' });
     expect(h.cliReader).toHaveBeenCalledTimes(2);
   });
   it.each(['result', 'throw'])('does not cool down a CLI probe read cancelled before its %s', async outcome => {
@@ -906,6 +991,146 @@ describe('PlanUsageService', () => {
       });
     });
 
+    it('keeps two Grok lanes of one store on their own session totals', async () => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef };
+      const readers = h.service as unknown as {
+        readers: Record<string, jest.Mock>;
+        localReaders: Record<string, jest.Mock>;
+      };
+      readers.readers.grok = jest.fn(async () => ({
+        status: 'no-usage-source', windowSetEstablished: false, windows: [],
+      }));
+      readers.localReaders.grok = jest.fn(
+        async (request: { target: PlanOwnerTarget }) => ({
+          status: 'available', windowSetEstablished: false, windows: [],
+          localUsage: {
+            kind: 'local-usage', label: 'Session usage', observedAt: T0,
+            source: 'local-cli',
+            tokens: request.target.cliSessionId === 'session1' ? 100 : 200,
+            estimatedCostUsd: request.target.cliSessionId === 'session1' ? 1 : 2,
+          },
+        }),
+      );
+      // Both reads fall inside the cache lifetime: the second must still read
+      // its own session instead of answering from the first session's entry.
+      const first = await h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' });
+      const second = await h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session2' });
+      expect(first.localUsage).toMatchObject({ tokens: 100, estimatedCostUsd: 1 });
+      expect(second.localUsage).toMatchObject({ tokens: 200, estimatedCostUsd: 2 });
+      expect(readers.localReaders.grok).toHaveBeenCalledTimes(2);
+    });
+
+    it('answers a repeated Grok session read from that session cache entry', async () => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef, cliSessionId: 'session1' };
+      const readers = h.service as unknown as {
+        readers: Record<string, jest.Mock>;
+        localReaders: Record<string, jest.Mock>;
+      };
+      readers.readers.grok = jest.fn(async () => ({
+        status: 'no-usage-source', windowSetEstablished: false, windows: [],
+      }));
+      readers.localReaders.grok = jest.fn(async () => ({
+        status: 'available', windowSetEstablished: false, windows: [],
+        localUsage: {
+          kind: 'local-usage', label: 'Session usage', observedAt: T0,
+          source: 'local-cli', tokens: 7, estimatedCostUsd: 0.07,
+        },
+      }));
+      await h.service.getOwnerSnapshot(target);
+      const repeat = await h.service.getOwnerSnapshot(target);
+      expect(repeat.localUsage).toMatchObject({ tokens: 7 });
+      expect(readers.localReaders.grok).toHaveBeenCalledTimes(1);
+      // The same owner without a session owns a separate entry, so the cached
+      // session reading never answers it: the account read runs its own.
+      const account = await h.service.getOwnerSnapshot({ providerId: 'grok', ownerRef });
+      expect(account.localUsage).toBeUndefined();
+      expect(readers.readers.grok).toHaveBeenCalledTimes(2);
+      expect(readers.localReaders.grok).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['lane first', true],
+      ['account first', false],
+    ])('keeps a Grok session named "account" apart from an account read (%s)', async (
+      _order,
+      laneFirst,
+    ) => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef };
+      const readers = h.service as unknown as {
+        readers: Record<string, jest.Mock>;
+        localReaders: Record<string, jest.Mock>;
+      };
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      readers.readers.grok = jest.fn(async () => {
+        await gate;
+        return { status: 'no-usage-source', windowSetEstablished: false, windows: [] };
+      });
+      readers.localReaders.grok = jest.fn(async () => {
+        await gate;
+        return {
+          status: 'available', windowSetEstablished: false, windows: [],
+          localUsage: {
+            kind: 'local-usage', label: 'Session usage', observedAt: T0,
+            source: 'local-cli', tokens: 42, estimatedCostUsd: 0.5,
+          },
+        };
+      });
+      // A CLI session may carry any id, including the word the account scope
+      // would use. Neither order may let the two share a flight.
+      const start = () => ({
+        lane: h.service.getOwnerSnapshot({ ...target, cliSessionId: 'account' }),
+        account: h.service.getOwnerSnapshot(target),
+      });
+      const startReversed = () => {
+        const account = h.service.getOwnerSnapshot(target);
+        return { account, lane: h.service.getOwnerSnapshot({ ...target, cliSessionId: 'account' }) };
+      };
+      const { lane, account } = laneFirst ? start() : startReversed();
+      release();
+      expect((await lane).localUsage).toMatchObject({ tokens: 42 });
+      expect((await account).localUsage).toBeUndefined();
+    });
+
+    it('keeps an account-only Grok read out of a lane flight', async () => {
+      const h = harness();
+      const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('grok', '/cli'));
+      const target = { providerId: 'grok', ownerRef };
+      const readers = h.service as unknown as {
+        readers: Record<string, jest.Mock>;
+        localReaders: Record<string, jest.Mock>;
+      };
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      readers.readers.grok = jest.fn(async () => {
+        await gate;
+        return { status: 'no-usage-source', windowSetEstablished: false, windows: [] };
+      });
+      readers.localReaders.grok = jest.fn(async () => {
+        await gate;
+        return {
+          status: 'available', windowSetEstablished: false, windows: [],
+          localUsage: {
+            kind: 'local-usage', label: 'Session usage', observedAt: T0,
+            source: 'local-cli', tokens: 42, estimatedCostUsd: 0.5,
+          },
+        };
+      });
+      // The account read starts while the lane read is still pending.
+      const lane = h.service.getOwnerSnapshot({ ...target, cliSessionId: 'session1' });
+      const account = h.service.getOwnerSnapshot(target);
+      release();
+      expect((await lane).localUsage).toMatchObject({ tokens: 42 });
+      expect((await account).localUsage).toBeUndefined();
+      expect(readers.localReaders.grok).toHaveBeenCalledTimes(1);
+    });
+
     it('API-key Grok without a session still names the reason', async () => {
       const h = harness();
       const snapshot = await h.service.getOwnerSnapshot({
@@ -1242,6 +1467,34 @@ describe('PlanUsageService', () => {
         });
 
         expect(snapshot.status).toBe('service-unavailable');
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('does not read or cache Ollama Cloud for a keyless owner whose slot gained a key', async () => {
+      const h = harness();
+      // Discovery named the stable missing-key owner while the slot was
+      // empty. The slot has a key by the time this read runs, so the reading
+      // would describe an account this owner does not name.
+      const target = {
+        providerId: 'ollama-cloud',
+        ownerRef: quotaOwnerRefFromKey(
+          unknownOwnerKey('ollama-cloud', 'provider-key:ollama-cloud'),
+        ),
+        credentialRef: { kind: 'provider-key', providerId: 'ollama-cloud' },
+      } as const;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch');
+      try {
+        const snapshot = await h.service.getOwnerSnapshot(target);
+        expect(snapshot.status).toBe('service-unavailable');
+        expect(fetchSpy).not.toHaveBeenCalled();
+        // Nothing of that account settles under the keyless owner, so a later
+        // read of it cannot answer from a cached account reading.
+        const again = await h.service.getOwnerSnapshot(target);
+        expect(again.windows).toEqual([]);
+        expect(again.localUsage).toBeUndefined();
         expect(fetchSpy).not.toHaveBeenCalled();
       } finally {
         fetchSpy.mockRestore();

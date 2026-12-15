@@ -21,10 +21,12 @@ import {
   CompactSessionCardComponent,
   SendToMessagingComponent,
   SESSION_CARD_ACTIONS,
+  SessionOrganizationCache,
   SessionOrganizerService,
   SessionRowActionsService,
   TabManagerService,
 } from '@ptah-extension/chat';
+import type { TabState } from '@ptah-extension/chat-types';
 import {
   COMPACT_RAIL_CARD_HEIGHT,
   CompactRailCardComponent,
@@ -34,7 +36,11 @@ import {
   type CompactSessionSummary,
 } from '@ptah-extension/chat-ui';
 import { NativePopoverComponent } from '@ptah-extension/ui';
-import { SessionId } from '@ptah-extension/shared';
+import {
+  SESSION_ORGANIZATION_DEFAULTS,
+  SessionId,
+  type SessionOrganizationSummary,
+} from '@ptah-extension/shared';
 import { CanvasStore } from '../canvas.store';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import {
@@ -42,7 +48,9 @@ import {
   SPLIT_ALREADY_FOCUSED_REASON,
   SPLIT_NEEDS_TWO_SESSIONS_REASON,
 } from './canvas-rail-card.component';
-import { focusRailSelectButton } from './canvas-rail-keyboard';
+import type { CompactRailRelation } from '@ptah-extension/chat-ui';
+import { focusRailRow } from './canvas-rail-keyboard';
+import { CanvasRailRenameSessions } from './canvas-rail-rename-sessions';
 
 // jsdom has no layout or ResizeObserver: position the menu at the origin.
 jest.mock('@floating-ui/dom', () => ({
@@ -101,6 +109,10 @@ class CardStub {
   readonly focused = input(false);
   readonly tabStop = input(false);
   readonly reserveActionCorner = input(false);
+  readonly railRelation = input<unknown>(null);
+  readonly railNameId = input<string | null>(null);
+  readonly railTintParentId = input<string | null | undefined>(undefined);
+  readonly railRowFocused = input<boolean | undefined>(undefined);
   readonly expandToFull = output<void>();
   readonly railState = output<CompactRailState>();
   readonly staleAction = output<void>();
@@ -170,6 +182,8 @@ const RAIL_SUMMARY: CompactSessionSummary = {
     [focused]="focused()"
     [tabStop]="tabStop()"
     [innerTabbable]="tabStop()"
+    [relation]="railRelation()"
+    [nameId]="railNameId()"
     [reserveActionCorner]="reserveActionCorner()"
     (selectRequested)="expandToFull.emit()"
     (moreLanes)="lanesRequested.emit()"
@@ -184,6 +198,10 @@ class RealRailCardHost {
   readonly focused = input(false);
   readonly tabStop = input(false);
   readonly reserveActionCorner = input(false);
+  readonly railRelation = input<CompactRailRelation | null>(null);
+  readonly railNameId = input<string | null>(null);
+  readonly railTintParentId = input<string | null | undefined>(undefined);
+  readonly railRowFocused = input<boolean | undefined>(undefined);
   readonly expandToFull = output<void>();
   readonly railState = output<CompactRailState>();
   readonly staleAction = output<void>();
@@ -213,6 +231,10 @@ describe('CanvasRailCardComponent', () => {
   const open = jest.fn();
   const sessionId = SessionId.create();
   const available = signal(false);
+  const organization = signal<SessionOrganizationSummary | null>(null);
+  const organizationFor = jest.fn(() => organization);
+  const marker = { workspaceId: '/local', createdAt: 1, version: 1 } as const;
+  let tabOrigins: Pick<TabState, 'agentOrigin' | 'commandCenterOrigin'>;
   let loaded = false;
   const rowFor = jest.fn(() => (loaded ? { id: sessionId } : null));
   const organizeOpen = jest.fn(
@@ -235,6 +257,8 @@ describe('CanvasRailCardComponent', () => {
     persisted = true;
     loaded = false;
     available.set(false);
+    organization.set(null);
+    tabOrigins = {};
     tabState.set('idle');
     running.set(false);
     viewMode.set('full');
@@ -253,6 +277,7 @@ describe('CanvasRailCardComponent', () => {
                 claudeSessionId: persisted ? sessionId : null,
                 workflow,
                 viewMode: viewMode(),
+                ...tabOrigins,
               },
             }),
             activeTabId,
@@ -266,7 +291,11 @@ describe('CanvasRailCardComponent', () => {
             isSessionRunning: (id: string) => id === 'a' && running(),
           },
         },
-        { provide: ChatStore, useValue: { abortWithConfirmation } },
+        {
+          provide: ChatStore,
+          useValue: { abortWithConfirmation, organizationAvailable: () => true },
+        },
+        { provide: SessionOrganizationCache, useValue: { organizationFor } },
         { provide: LoggingService, useValue: { error: logError } },
         { provide: CanvasDetailService, useValue: { open } },
         {
@@ -295,6 +324,135 @@ describe('CanvasRailCardComponent', () => {
     fixture.componentRef.setInput('tabId', 'a');
     fixture.detectChanges();
     return fixture;
+  }
+  function setOrganization(overrides: Partial<SessionOrganizationSummary>) {
+    organization.set({
+      ...SESSION_ORGANIZATION_DEFAULTS,
+      worktreePath: null,
+      branch: null,
+      parentSessionId: null,
+      forkOfSessionId: null,
+      tasks: [],
+      prLinks: [],
+      childCount: 0,
+      updatedAt: null,
+      todos: null,
+      ...overrides,
+    });
+  }
+
+  function originBadge(host: HTMLElement) {
+    return host.querySelector('[data-ptah-badge][data-testid="rail-command-center-badge"]');
+  }
+
+  it.each([false, true])(
+    'shows the cached origin without changing geometry (workflow present: %s)',
+    (withWorkflow) => {
+      if (withWorkflow) workflow = 'harness-configure';
+      const fixture = mount();
+      const host = fixture.nativeElement as HTMLElement;
+      for (const collapsed of [false, true]) {
+        fixture.componentRef.setInput('collapsed', collapsed);
+        organization.set(null);
+        fixture.detectChanges();
+        const height = host.style.height;
+        const heightAttributes = host.getAttributeNames().filter((name) => name.startsWith('data-'));
+        expect(originBadge(host)).toBeNull();
+
+        setOrganization({ origin: 'command-center' });
+        fixture.detectChanges();
+        const badge = originBadge(host);
+        expect(badge?.textContent?.trim()).toBe('CC');
+        expect(badge?.getAttribute('aria-hidden')).toBe('true');
+        expect(badge?.getAttribute('data-size')).toBe('xs');
+        if (collapsed) {
+          const button = host.querySelector('.rail-collapsed');
+          expect(button?.getAttribute('aria-label')).toContain('Command Center');
+          expect(button?.getAttribute('title')).toContain('Command Center');
+        } else {
+          expect(badge?.getAttribute('title')).toBe('Command Center');
+          const select = host.querySelector('button.rc-select');
+          const suffix = host.querySelector('[hidden][id$="-origin"]');
+          if (!select || !suffix) throw new Error('Missing select button or origin label');
+          expect(select.getAttribute('aria-labelledby')).toBe(select.id + ' ' + suffix.id);
+          expect(suffix.textContent).toBe(', Command Center');
+          if (withWorkflow) {
+            expect(badge?.previousElementSibling?.tagName).toBe('PTAH-WORKFLOW-BADGE');
+          } else {
+            expect(badge?.classList.contains('w-[24px]')).toBe(true);
+            expect(badge?.classList.contains('absolute')).toBe(true);
+          }
+        }
+        expect(host.style.height).toBe(height);
+        expect(host.getAttributeNames().filter((name) => name.startsWith('data-'))).toEqual(heightAttributes);
+      }
+      expect(organizationFor).toHaveBeenCalledWith(sessionId);
+    },
+  );
+
+  it('keeps a valid root marker while the cache still reports the default chat origin', () => {
+    tabOrigins = { commandCenterOrigin: marker };
+    const fixture = mount();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(originBadge(host)?.textContent?.trim()).toBe('CC');
+
+    setOrganization({ origin: 'chat' });
+    fixture.detectChanges();
+    expect(originBadge(host)?.textContent?.trim()).toBe('CC');
+
+    setOrganization({ origin: 'chat', startedBy: 'agent' });
+    fixture.detectChanges();
+    expect(originBadge(host)).toBeNull();
+    expect(host.querySelector('.rc-select')?.hasAttribute('aria-labelledby')).toBe(false);
+  });
+
+  it('shows a marked draft without an organization lookup', () => {
+    persisted = false;
+    tabOrigins = { commandCenterOrigin: marker };
+    const host = mount().nativeElement as HTMLElement;
+    expect(originBadge(host)).not.toBeNull();
+    expect(organizationFor).not.toHaveBeenCalled();
+  });
+
+  it('hides the badge for an invalid local marker', () => {
+    tabOrigins = { commandCenterOrigin: { ...marker, workspaceId: '' } };
+    expect(originBadge(mount().nativeElement as HTMLElement)).toBeNull();
+  });
+
+  it.each<Partial<SessionOrganizationSummary>>([
+    { parentSessionId: SessionId.create() },
+    { startedBy: 'agent' },
+  ])('hides the badge for a cached child even with stale origin markers (%o)', (child) => {
+    tabOrigins = { commandCenterOrigin: marker };
+    setOrganization({ origin: 'command-center', ...child });
+    expect(originBadge(mount().nativeElement as HTMLElement)).toBeNull();
+  });
+
+  it('hides a local marker on an agent tab while cached origin is unknown', () => {
+    tabOrigins = {
+      commandCenterOrigin: marker,
+      agentOrigin: {
+        parentTabId: 'root',
+        parentSessionId: null,
+        label: 'Child',
+        branch: 'child',
+        worktreePath: '/local/child',
+        startedAt: 1,
+      },
+    };
+    expect(originBadge(mount().nativeElement as HTMLElement)).toBeNull();
+  });
+
+  function wrapInTreeitem(fixture: ReturnType<typeof mount>) {
+    const host = fixture.nativeElement as HTMLElement;
+    const row = document.createElement('div');
+    row.setAttribute('role', 'treeitem');
+    row.setAttribute('data-rail-row-id', 'a');
+    row.tabIndex = 0;
+    host.before(row);
+    row.append(host);
+    fixture.componentRef.onDestroy(() => row.remove());
+    return row;
   }
   it('shows the pending chip and emits the inline action without selecting the session', () => {
     const fixture = mount();
@@ -414,7 +572,29 @@ describe('CanvasRailCardComponent', () => {
       reason: 'Use the staging database',
     });
   });
-  it('gives the next request fresh controls instead of the previous open form and reason', () => {
+  it.each(['permission', 'question'] as const)('follows the roving row for %s actions and +N more', kind => {
+    const fixture = mount();
+    const request = {
+      key: 'one', generation: 1, kind, title: 'Request', workspaceName: 'Board',
+      actions: [{ id: 'allow', label: 'Allow' }, { id: 'open', label: 'Open' }],
+    };
+    fixture.componentRef.setInput('attentionItems', [request, { ...request, key: 'two' }]);
+    for (const tabStop of [false, true]) {
+      fixture.componentRef.setInput('tabStop', tabStop);
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      const buttons = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="rail-card-needs-you"] button')];
+      expect(buttons.some(button => button.textContent?.includes('+1 more'))).toBe(true);
+      expect(buttons.some(button => button.textContent?.includes('Allow'))).toBe(true);
+      expect(buttons.every(button => button.tabIndex === (tabStop ? 0 : -1))).toBe(true);
+      expect(trigger(host).tabIndex).toBe(tabStop ? 0 : -1);
+    }
+  });
+
+  it.each([
+    ['permission:second', 1],
+    ['permission:first', 2],
+  ])('gives request %s generation %d fresh controls and no old denial reason', (key, generation) => {
     const fixture = mount();
     const first: AttentionItem = {
       key: 'permission:first',
@@ -452,13 +632,18 @@ describe('CanvasRailCardComponent', () => {
     )!.value = 'not this repo';
     expect(host.dataset['attentionExtra']).toBe('248');
     fixture.componentRef.setInput('attentionItems', [
-      { ...first, key: 'permission:second' },
+      { ...first, key, generation },
     ]);
     fixture.detectChanges();
     expect(
       host.querySelector('[data-testid="rail-card-needs-you"] input'),
     ).toBeNull();
     expect(host.dataset['attentionExtra']).toBe('136');
+    button('More')?.click();
+    fixture.detectChanges();
+    button('Deny with message')?.click();
+    fixture.detectChanges();
+    expect(host.querySelector<HTMLInputElement>('[data-testid="rail-card-needs-you"] input')?.value).toBe('');
   });
   it('reports the larger attention height once and clears it when collapsed', () => {
     const fixture = mount();
@@ -564,6 +749,7 @@ describe('CanvasRailCardComponent', () => {
       'ptah-compact-session-card',
     );
 
+    expect((fixture.nativeElement as HTMLElement).dataset['workflowExtra']).toBe('20');
     fixture.componentRef.setInput('collapsed', true);
     fixture.detectChanges();
     expect(host.querySelector('ptah-workflow-badge')).toBeNull();
@@ -572,6 +758,7 @@ describe('CanvasRailCardComponent', () => {
       'h-14',
     );
     expect(host.style.height).toBe('56px');
+    expect((fixture.nativeElement as HTMLElement).dataset['workflowExtra']).toBe('0');
   });
 
   it('keeps an untagged expanded card badge free', () => {
@@ -621,7 +808,7 @@ describe('CanvasRailCardComponent', () => {
     expect(open).toHaveBeenCalledWith('a', 'cli:agent-1');
   });
 
-  it('forwards repeated stale actions and rerenders the live notice; Enter focuses the session', async () => {
+  it('forwards repeated stale actions and rerenders the live notice', async () => {
     const fixture = mount();
     const live = (
       fixture.nativeElement as HTMLElement
@@ -649,14 +836,6 @@ describe('CanvasRailCardComponent', () => {
     expect(live.textContent).toBe(
       'This request has changed. Open the current request.',
     );
-    const event = new KeyboardEvent('keydown', {
-      key: 'Enter',
-      bubbles: true,
-      cancelable: true,
-    });
-    (fixture.nativeElement as HTMLElement).dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
-    expect(focusTile).toHaveBeenCalledWith('a');
   });
 
   it('forwards +N to lanes while leaving lane choice alone and sizes by density', () => {
@@ -678,10 +857,11 @@ describe('CanvasRailCardComponent', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it('makes the host a pointer listitem whose keyboard equivalent is a button', () => {
+  it('marks the host as a rail row wrapper and leaves its role to the treeitem', () => {
     const fixture = mount();
     const host = fixture.nativeElement as HTMLElement;
-    expect(host.getAttribute('role')).toBe('listitem');
+    expect(host.hasAttribute('role')).toBe(false);
+    expect(host.hasAttribute('data-rail-row')).toBe(true);
     expect(host.classList.contains('cursor-pointer')).toBe(true);
     expect(host.querySelector('button.rc-select')).not.toBeNull();
   });
@@ -722,18 +902,35 @@ describe('CanvasRailCardComponent', () => {
     expect(button.getAttribute('aria-label')).toContain('in focus');
   });
 
-  it('keeps focusRailSelectButton reaching the select and collapsed buttons', () => {
+  it('focuses the enclosing treeitem in both rail widths', () => {
     const fixture = mount();
     const host = fixture.nativeElement as HTMLElement;
-    focusRailSelectButton(host);
-    expect(document.activeElement?.classList.contains('rc-select')).toBe(true);
+    const row = wrapInTreeitem(fixture);
+    focusRailRow(host);
+    expect(document.activeElement).toBe(row);
     fixture.componentRef.setInput('collapsed', true);
-    fixture.componentRef.setInput('focused', true);
     fixture.detectChanges();
-    focusRailSelectButton(host);
-    expect(document.activeElement?.classList.contains('rail-collapsed')).toBe(
-      true,
-    );
+    trigger(host).focus();
+    focusRailRow(host);
+    expect(document.activeElement).toBe(row);
+  });
+
+  it('forwards tree relation, name and tint to both compact session producers', () => {
+    const fixture = mount();
+    const relation = { level: 2, total: 0, totalRunning: 0, board: null, missingParentLabel: null, parentTitle: 'Parent' };
+    fixture.componentRef.setInput('relation', relation);
+    fixture.componentRef.setInput('nameId', 'row-name');
+    fixture.componentRef.setInput('tintParentId', 'parent');
+    fixture.componentRef.setInput('rowFocused', true);
+    for (const collapsed of [false, true]) {
+      fixture.componentRef.setInput('collapsed', collapsed);
+      fixture.detectChanges();
+      const producer = fixture.debugElement.children[0].componentInstance as CardStub;
+      expect(producer.railRelation()).toBe(relation);
+      expect(producer.railNameId()).toBe('row-name');
+      expect(producer.railTintParentId()).toBe('parent');
+      expect(producer.railRowFocused()).toBe(true);
+    }
   });
 
   it('keeps the state producer mounted while collapsed and updates the dot', () => {
@@ -822,13 +1019,8 @@ describe('CanvasRailCardComponent', () => {
     fixture.detectChanges();
     const up = jest.fn();
     fixture.componentInstance.moveUpRequested.subscribe(up);
-    const select = (fixture.nativeElement as HTMLElement).querySelector(
-      '.rc-select',
-    ) as HTMLElement;
-    expect(
-      keydown(select, 'ArrowUp', { altKey: true, shiftKey: true })
-        .defaultPrevented,
-    ).toBe(false);
+    const row = wrapInTreeitem(fixture);
+    expect(keydown(row, 'ArrowUp', { altKey: true, shiftKey: true }).defaultPrevented).toBe(false);
     fixture.componentInstance.moveUp();
     expect(up).not.toHaveBeenCalled();
     const host = await openMenu(fixture);
@@ -937,7 +1129,13 @@ describe('CanvasRailCardComponent', () => {
     ).toBe(true);
     expect(document.activeElement).toBe(buttons[1]);
     keydown(input, 'Enter', { isComposing: true });
+    const sessions = TestBed.inject(CanvasRailRenameSessions);
+    input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+    expect(sessions.composing()).toEqual(new Set(['a']));
+    keydown(input, 'Enter');
     expect(rename).not.toHaveBeenCalled();
+    input.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    expect(sessions.composing().size).toBe(0);
   });
 
   it('uses the specified Rename geometry and a single input focus treatment', async () => {
@@ -1209,6 +1407,39 @@ describe('CanvasRailCardComponent', () => {
     });
   });
 
+  it('reopens a remounted Rename with the stored draft and caret at the end', async () => {
+    rename.mockImplementationOnce(() => new Promise<'renamed'>(() => undefined));
+    const first = mount();
+    const host = await openMenu(first);
+    item(host, 'rename').click();
+    first.detectChanges();
+    await settle();
+    first.detectChanges();
+
+    const originalInput = query<HTMLInputElement>(host, '[role="dialog"] input');
+    if (!originalInput) throw new Error('Rename should open before remounting the card');
+    expect(originalInput.selectionStart).toBe(0);
+    expect(originalInput.selectionEnd).toBe(originalInput.value.length);
+    originalInput.value = 'Saved draft';
+    originalInput.dispatchEvent(new Event('input', { bubbles: true }));
+    keydown(originalInput, 'Enter');
+    expect(rename).toHaveBeenCalledWith(sessionId, 'Alpha', 'Saved draft');
+    first.destroy();
+
+    const fixture = mount();
+    await settle();
+    fixture.detectChanges();
+    const input = query<HTMLInputElement>(fixture.nativeElement, '[role="dialog"] input');
+    if (!input) throw new Error('Rename should reopen after remounting the card');
+    expect(input.value).toBe('Saved draft');
+    expect(input.readOnly).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(input.selectionEnd).toBe(input.value.length);
+    keydown(input, 'Enter');
+    expect(rename).toHaveBeenCalledTimes(1);
+  });
+
   it('opens Organize for a loaded row and restores the menu trigger after editor close render (D30)', async () => {
     available.set(true);
     loaded = true;
@@ -1230,10 +1461,11 @@ describe('CanvasRailCardComponent', () => {
     editorClose.remove();
   });
 
-  it('falls back to the select button when Organize closes after its trigger disconnects', async () => {
+  it('falls back to the treeitem when Organize closes after its trigger disconnects', async () => {
     available.set(true);
     loaded = true;
     const fixture = mount();
+    const row = wrapInTreeitem(fixture);
     const host = await openMenu(fixture);
     item(host, 'organize').click();
     fixture.detectChanges();
@@ -1241,7 +1473,7 @@ describe('CanvasRailCardComponent', () => {
     TestBed.inject(SessionOrganizerService).close();
     fixture.detectChanges();
     await settle();
-    expect(document.activeElement).toBe(host.querySelector('.rc-select'));
+    expect(document.activeElement).toBe(row);
   });
 
   it('loads an excluded persisted card and announces only a failed read', async () => {
@@ -1372,6 +1604,60 @@ describe('CanvasRailCardComponent', () => {
       expect(query(host, '[role="menu"]')).not.toBeNull();
     },
   );
+
+  it.each([
+    ['group', 'first in group', 'last in group'],
+    ['parent', 'first under parent', 'last under parent'],
+  ])('names the disabled move boundaries in %s scope', async (scope, first, last) => {
+    const fixture = mount();
+    fixture.componentRef.setInput('moveScope', scope);
+    const host = await openMenu(fixture);
+    for (const [action, label] of [['move-up', `Move up — ${first}`], ['move-down', `Move down — ${last}`]]) {
+      const button = item(host, action);
+      expect(button.getAttribute('aria-label')).toBe(label);
+      expect(button.title).toBe(label);
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      expect(button.tabIndex).toBe(0);
+    }
+  });
+
+  it.each([
+    ['comfortable', false, 1, 'session'],
+    ['dense', false, 2, 'sessions'],
+    ['comfortable', true, 2, 'sessions'],
+  ])('shows Clear finished in the %s menu (collapsed %s) and emits the tab id', async (density, collapsed, count, noun) => {
+    const fixture = mount();
+    const row = wrapInTreeitem(fixture);
+    fixture.componentRef.setInput('density', density);
+    fixture.componentRef.setInput('collapsed', collapsed);
+    fixture.componentRef.setInput('tabStop', true);
+    fixture.componentRef.setInput('clearFinishedCount', count);
+    fixture.detectChanges();
+    const clear = jest.fn();
+    fixture.componentInstance.clearFinishedRequested.subscribe(clear);
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    const host = fixture.nativeElement as HTMLElement;
+    expect(trigger(host).tabIndex).toBe(0);
+    trigger(host).focus();
+    await openMenu(fixture);
+    const button = item(host, 'clear-finished');
+    expect(button.textContent?.trim()).toBe(`Clear finished (${count})`);
+    expect(button.title).toBe(`Close the ${count} finished child ${noun} of this session`);
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(button.nextElementSibling).toBe(item(host, 'close-session'));
+    keydown(document.activeElement as HTMLElement, 'End');
+    expect(document.activeElement).toBe(item(host, 'close-session'));
+    keydown(document.activeElement as HTMLElement, 'ArrowUp');
+    expect(document.activeElement).toBe(button);
+    button.click();
+    expect(clear).toHaveBeenCalledWith('a');
+  });
+
+  it('omits Clear finished with zero candidates', async () => {
+    const host = await openMenu(mount());
+    expect(query(host, '[data-action="clear-finished"]')).toBeNull();
+  });
 
   const menuLabels = (host: HTMLElement) =>
     Array.from(
@@ -1599,23 +1885,24 @@ describe('CanvasRailCardComponent', () => {
     expect(document.activeElement).toBe(trigger(host));
   });
 
-  it('puts the collapsed select first and the trigger second in Tab order, only on the roving card', () => {
+  it('puts the collapsed treeitem first and the kebab second in Tab order only on the roving row', () => {
     const fixture = mount();
+    const row = wrapInTreeitem(fixture);
     fixture.componentRef.setInput('collapsed', true);
     fixture.componentRef.setInput('focused', true);
     fixture.componentRef.setInput('tabStop', true);
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
-    const select = host.querySelector<HTMLButtonElement>(
-      'button.rail-collapsed',
-    ) as HTMLButtonElement;
+    const select = host.querySelector<HTMLButtonElement>('button.rail-collapsed');
+    if (!select) throw new Error('The collapsed select button should be present');
     const tabbable = () =>
-      [...host.querySelectorAll<HTMLButtonElement>('button')].filter(
-        (button) =>
-          !button.closest('[aria-hidden="true"]') && button.tabIndex === 0,
+      [row, ...row.querySelectorAll<HTMLElement>('button')].filter(
+        element => !element.closest('[aria-hidden="true"]') && element.tabIndex === 0,
       );
-    expect(tabbable()).toEqual([select, trigger(host)]);
-    fixture.componentRef.setInput('focused', false);
+    expect(tabbable()).toEqual([row, trigger(host)]);
+    expect(select.classList.contains('rail-current')).toBe(true);
+    expect(select.hasAttribute('aria-current')).toBe(false);
+    row.tabIndex = -1;
     fixture.componentRef.setInput('tabStop', false);
     fixture.detectChanges();
     expect(tabbable()).toEqual([]);
@@ -1623,42 +1910,25 @@ describe('CanvasRailCardComponent', () => {
     expect(trigger(host).tabIndex).toBe(-1);
   });
 
-  it('forwards Alt+Shift+ArrowUp/Down from the select button and stops at the first and last card', () => {
+  it('leaves move shortcuts and Enter to the treeitem controller', () => {
     const fixture = mount();
+    const row = wrapInTreeitem(fixture);
     const host = fixture.nativeElement as HTMLElement;
-    const card = fixture.componentInstance;
-    const up = jest.fn();
-    const down = jest.fn();
-    card.moveUpRequested.subscribe(up);
-    card.moveDownRequested.subscribe(down);
-    const alt = { altKey: true, shiftKey: true };
-    // The visible select button: the expanded .rc-select or the collapsed one.
-    const select = () =>
-      [
-        ...host.querySelectorAll<HTMLElement>('.rc-select, .rail-collapsed'),
-      ].find(
-        (button) => !button.closest('[aria-hidden="true"]'),
-      ) as HTMLElement;
-    // A single card is both first and last: no move either way.
-    expect(keydown(select(), 'ArrowUp', alt).defaultPrevented).toBe(false);
-    expect(keydown(select(), 'ArrowDown', alt).defaultPrevented).toBe(false);
-    expect(up).not.toHaveBeenCalled();
-    expect(down).not.toHaveBeenCalled();
     fixture.componentRef.setInput('canMoveUp', true);
     fixture.componentRef.setInput('canMoveDown', true);
     fixture.detectChanges();
-    expect(keydown(select(), 'ArrowUp', alt).defaultPrevented).toBe(true);
-    expect(up).toHaveBeenCalledWith('a');
-    fixture.componentRef.setInput('collapsed', true);
-    fixture.componentRef.setInput('focused', true);
-    fixture.detectChanges();
-    expect(select().classList).toContain('rail-collapsed');
-    expect(keydown(select(), 'ArrowDown', alt).defaultPrevented).toBe(true);
-    expect(down).toHaveBeenCalledWith('a');
-    // The trigger is not the select button; it never reorders.
-    keydown(trigger(host), 'ArrowDown', alt);
-    expect(down).toHaveBeenCalledTimes(1);
-    expect(up).toHaveBeenCalledTimes(1);
+    const move = jest.fn();
+    fixture.componentInstance.moveUpRequested.subscribe(move);
+    fixture.componentInstance.moveDownRequested.subscribe(move);
+    const select = host.querySelector<HTMLElement>('.rc-select');
+    if (!select) throw new Error('The rail select button should be present');
+    for (const target of [row, host, select, trigger(host)]) {
+      expect(keydown(target, 'ArrowUp', { altKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+      expect(keydown(target, 'ArrowDown', { altKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+      expect(keydown(target, 'Enter').defaultPrevented).toBe(false);
+    }
+    expect(move).not.toHaveBeenCalled();
+    expect(focusTile).not.toHaveBeenCalled();
   });
 
   it('leaves plain arrows alone (no move, not prevented)', () => {
@@ -1682,6 +1952,25 @@ describe('CanvasRailCardComponent', () => {
     ).toBe(false);
     expect(up).not.toHaveBeenCalled();
     expect(down).not.toHaveBeenCalled();
+  });
+
+  it('resolves the treeitem name to the collapsed compact rail producer', () => {
+    TestBed.overrideComponent(CanvasRailCardComponent, {
+      remove: { imports: [CardStub] },
+      add: { imports: [RealRailCardHost] },
+    });
+    const fixture = mount();
+    const row = wrapInTreeitem(fixture);
+    row.setAttribute('aria-labelledby', 'alpha-row-name');
+    fixture.componentRef.setInput('nameId', 'alpha-row-name');
+    fixture.componentRef.setInput('relation', {
+      level: 2, total: 0, totalRunning: 0, board: null, missingParentLabel: null, parentTitle: 'Parent',
+    });
+    fixture.componentRef.setInput('collapsed', true);
+    fixture.detectChanges();
+    const name = document.getElementById('alpha-row-name');
+    expect(name?.closest('ptah-compact-session-card')?.getAttribute('aria-hidden')).toBe('true');
+    expect(name?.textContent).toContain('Alpha');
   });
 
   it('keeps 128/56/56 px heights with a full-width card, the trigger in its corner and +N more still fitting (N6b)', () => {

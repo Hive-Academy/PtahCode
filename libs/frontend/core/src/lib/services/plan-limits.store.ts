@@ -39,6 +39,7 @@ import {
 } from '@angular/core';
 import {
   MESSAGE_TYPES,
+  planOwnerProviderId,
   type PlanLimitOwnerSnapshot,
   type PlanLimitSessionOwner,
   type PlanLimitsSnapshot,
@@ -75,6 +76,69 @@ function inBackoff(owner: PlanLimitOwnerSnapshot): boolean {
   if (reason === undefined) return false;
   return BACKOFF_REASONS.has(reason) ||
     (TIMED_RETRY_REASONS.has(reason) && isFiniteNumber(owner.retryAfter));
+}
+
+// Match dashboard account grouping. A Codex home can report both ChatGPT
+// windows and API spend under the same opaque key and openai-codex ref.
+function connectionId(row: PlanLimitOwnerSnapshot): string {
+  const id = row.owner.providerId;
+  if (id === 'openai-codex' && row.apiKeyUsage) return 'codex-api';
+  return id === 'antigravity' ? 'antigravity-cli' : id;
+}
+
+function accountId(row: PlanLimitOwnerSnapshot): string {
+  return `${connectionId(row)}:${row.owner.key}`;
+}
+
+function current(row: PlanLimitOwnerSnapshot): boolean {
+  return row.status === 'available' && row.staleSince === undefined &&
+    row.unavailableReason === undefined;
+}
+
+function readingTime(row: PlanLimitOwnerSnapshot): number {
+  const time = row.apiKeyUsage?.asOf ?? row.readAt ?? row.fetchedAt;
+  return isFiniteNumber(time) ? time : -Infinity;
+}
+
+function preferred(row: PlanLimitOwnerSnapshot, previous: PlanLimitOwnerSnapshot): boolean {
+  if (current(row) !== current(previous)) return current(row);
+  return readingTime(row) > readingTime(previous);
+}
+
+function uniqueAccounts(snapshot: PlanLimitsSnapshot): PlanLimitsSnapshot {
+  const accounts = new Map<string, PlanLimitOwnerSnapshot>();
+  for (const row of snapshot.owners) {
+    const id = accountId(row);
+    const previous = accounts.get(id);
+    if (!previous || preferred(row, previous)) accounts.set(id, row);
+  }
+  return accounts.size === snapshot.owners.length
+    ? snapshot
+    : { ...snapshot, owners: [...accounts.values()] };
+}
+
+// The carry helper indexes by bare key. Resolve sessions once, then give
+// each plan only its own previous reading, even when two homes share a key.
+function carryAccounts(previous: PlanLimitsSnapshot, next: PlanLimitsSnapshot): PlanLimitsSnapshot {
+  const { sessionOwners } = carryPlanLimitsSnapshot(
+    { ...previous, owners: [] },
+    { ...next, owners: [] },
+  );
+  const byAccount = new Map(previous.owners.map((row) => [accountId(row), row]));
+  const owners = next.owners.map((row) => {
+    const id = connectionId(row);
+    if (id === 'gemini-api' || id === 'codex-api') return row;
+    const prior = byAccount.get(accountId(row));
+    if (!prior?.windows.length) return row;
+    return carryPlanLimitsSnapshot(
+      { ...previous, owners: [prior], sessionOwners: {} },
+      { ...next, owners: [row], sessionOwners: {} },
+    ).owners[0];
+  });
+  if (sessionOwners === next.sessionOwners && owners.every((row, i) => row === next.owners[i])) {
+    return next;
+  }
+  return { ...next, owners, sessionOwners };
 }
 
 /** The sessions and run owners one surface shows. */
@@ -126,9 +190,11 @@ export class PlanLimitsStore implements MessageHandler {
   readonly now = this.clock.now;
 
   private readonly ownersByKey = computed(() => {
-    const map = new Map<string, PlanLimitOwnerSnapshot>();
+    const map = new Map<string, PlanLimitOwnerSnapshot[]>();
     for (const owner of this._snapshot()?.owners ?? []) {
-      map.set(owner.owner.key, owner);
+      const rows = map.get(owner.owner.key);
+      if (rows) rows.push(owner);
+      else map.set(owner.owner.key, [owner]);
     }
     return map;
   });
@@ -141,7 +207,7 @@ export class PlanLimitsStore implements MessageHandler {
   private incompleteRetryTimer: ReturnType<typeof setTimeout> | null = null;
   /** The one pending reload for owners whose source read is backed off. */
   private backoffReloadTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Backoff reloads in a row, by owner key. */
+  /** Backoff reloads in a row, by connection and owner. */
   private readonly backoffReloads = new Map<string, number>();
   private clockRelease: (() => void) | null = null;
   /**
@@ -163,9 +229,34 @@ export class PlanLimitsStore implements MessageHandler {
     });
   }
 
-  /** Owner snapshot by opaque owner key; `null` when the host listed none. */
-  ownerByKey(key: string): PlanLimitOwnerSnapshot | null {
-    return this.ownersByKey().get(key) ?? null;
+  /** A shared home requires an explicit connection to disambiguate it. */
+  ownerByKey(key: string, providerId?: string): PlanLimitOwnerSnapshot | null {
+    const rows = this.ownersByKey().get(key);
+    if (!rows) return null;
+    if (!providerId) return rows.length === 1 ? rows[0] : null;
+    return rows.find((row) => connectionId(row) === providerId) ?? null;
+  }
+
+  /** One selected reading, with every other account still addressable by id. */
+  accountsFor(providerId: string | null) {
+    const rows = this.snapshot()?.owners ?? [];
+    const profile = providerId && planOwnerProviderId(providerId);
+    const active = profile === 'antigravity' ? 'antigravity-cli' : profile;
+    let selected: PlanLimitOwnerSnapshot | undefined;
+    for (const row of rows) {
+      const id = connectionId(row);
+      if (id !== active) continue;
+      // An unresolved Claude placeholder is never the selected account.
+      if (id === 'anthropic' && row.owner.identityKind === 'unknown' &&
+          row.account === undefined && row.source === undefined && row.readAt === undefined &&
+          !row.windowSetEstablished && !row.windows.length) continue;
+      if (!selected || preferred(row, selected)) selected = row;
+    }
+    return rows.map((owner) => ({
+      providerId: connectionId(owner),
+      owner,
+      selected: owner === selected,
+    }));
   }
 
   /** Owner and model scope of one chat session; `null` when not reported. */
@@ -268,7 +359,7 @@ export class PlanLimitsStore implements MessageHandler {
       if (generation !== this.loadGeneration) return;
       console.warn(
         '[PlanLimitsStore] provider:getPlanLimits failed; keeping the last snapshot',
-        error instanceof Error ? error.name : typeof error,
+        error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : typeof error,
       );
       this.applyLoadFailure();
     } finally {
@@ -315,10 +406,12 @@ export class PlanLimitsStore implements MessageHandler {
    * accept that brief classification lag until its next tick.
    */
   private apply(next: PlanLimitsSnapshot): void {
-    this._loadError.set(false);
     const current = this._snapshot();
+    // An ignored older snapshot must not hide a failed refresh.
     if (current && next.generatedAt < current.generatedAt) return;
-    const applied = current ? carryPlanLimitsSnapshot(current, next) : next;
+    this._loadError.set(false);
+    const unique = uniqueAccounts(next);
+    const applied = current ? carryAccounts(current, unique) : unique;
     this._snapshot.set(applied);
     this.scheduleBackoffReload(applied);
   }
@@ -334,12 +427,12 @@ export class PlanLimitsStore implements MessageHandler {
   private scheduleBackoffReload(applied: PlanLimitsSnapshot): void {
     this.clearBackoffReload();
     const waiting = applied.owners.filter(inBackoff);
-    const waitingKeys = new Set(waiting.map((owner) => owner.owner.key));
+    const waitingKeys = new Set(waiting.map(accountId));
     for (const key of [...this.backoffReloads.keys()]) {
       if (!waitingKeys.has(key)) this.backoffReloads.delete(key);
     }
     const due = waiting.filter(
-      (owner) => (this.backoffReloads.get(owner.owner.key) ?? 0) < PLAN_LIMITS_MAX_BACKOFF_RELOADS,
+      (owner) => (this.backoffReloads.get(accountId(owner)) ?? 0) < PLAN_LIMITS_MAX_BACKOFF_RELOADS,
     );
     if (due.length === 0) return;
     const now = Date.now();
@@ -348,7 +441,7 @@ export class PlanLimitsStore implements MessageHandler {
     const delay = Math.min(PLAN_LIMITS_BACKOFF_RELOAD_MAX_MS,
       Math.max(PLAN_LIMITS_BACKOFF_RELOAD_MIN_MS, waitMs)) +
       Math.floor(Math.random() * PLAN_LIMITS_BACKOFF_RELOAD_JITTER_MS);
-    const targets = due.map((owner) => ({ key: owner.owner.key, retryAfter: owner.retryAfter }));
+    const targets = due.map((owner) => ({ key: accountId(owner), retryAfter: owner.retryAfter }));
     this.backoffReloadTimer = setTimeout(() => {
       this.backoffReloadTimer = null;
       // Only a reload at or after the owner's retry instant spends an attempt;

@@ -14,9 +14,15 @@ import {
   untracked,
 } from '@angular/core';
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
   SCOPED_SETTING_KEYS,
+  claudeConnectionProviderId,
+  CONNECTION_DISPLAY_NAMES,
   getAllAnthropicProviders,
+  connectionDisplayName,
+  isCodexConnectionId,
+  isGeminiConnectionId,
+  isNativeApiProviderId,
+  nativeApiKeySlotFor,
   setCustomProviderEntries,
   type AuthCancelDraftVerificationParams,
   type AuthCancelDraftVerificationResult,
@@ -35,6 +41,7 @@ import {
   type SystemCliType,
   type WizardSetSetupModelResult,
 } from '@ptah-extension/shared';
+import { PlanLimitsStore } from './plan-limits.store';
 import { ProviderAccountsStateService } from './provider-accounts-state.service';
 import { VSCodeService } from './vscode.service';
 import { ClaudeRpcService } from './claude-rpc.service';
@@ -125,8 +132,10 @@ interface SetupModelData extends ProvidersSetupRowState {
   readonly undoBaseline: ModelPair | null;
 }
 
-export interface ProvidersBackgroundEligibilitySection
-  extends Omit<ProvidersSettingsSection<BackgroundEligibilityResult>, 'error'> {
+export interface ProvidersBackgroundEligibilitySection extends Omit<
+  ProvidersSettingsSection<BackgroundEligibilityResult>,
+  'error'
+> {
   readonly error: 'Could not check availability.' | null;
 }
 
@@ -157,10 +166,14 @@ function setupModelData(
     const provider = state.provider ?? '';
     const model = state.model ?? '';
     fallbackBaseline = { provider, model };
+    // Legacy auth-method spellings of a stored pin map to their connection
+    // ids: `apiKey` -> `anthropic` (direct API), `claudeCli` -> `claude-cli`
+    // (Claude CLI login). A bare `anthropic` pin stays as stored.
     committed = {
-      provider: provider === 'apiKey' || provider === 'claudeCli'
-        ? ANTHROPIC_DIRECT_PROVIDER_ID
-        : provider,
+      provider:
+        provider === 'apiKey' || provider === 'claudeCli'
+          ? claudeConnectionProviderId(provider)
+          : provider,
       model,
     };
   }
@@ -187,16 +200,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isBackgroundEligibilityResult(value: unknown): value is BackgroundEligibilityResult {
+function isBackgroundEligibilityResult(
+  value: unknown,
+): value is BackgroundEligibilityResult {
   if (!isRecord(value)) return false;
   const { cells, facts, roleCells, inherited } = value;
-  if (!isRecord(cells) || !isRecord(facts) || !isRecord(roleCells) || !isRecord(inherited)) return false;
+  if (
+    !isRecord(cells) ||
+    !isRecord(facts) ||
+    !isRecord(roleCells) ||
+    !isRecord(inherited)
+  )
+    return false;
   return ELIGIBILITY_ROLES.every((role) => {
     const roleCellIds = roleCells[role];
     return (
       role in inherited &&
       Array.isArray(roleCellIds) &&
-      roleCellIds.every((cell) => typeof cell === 'string' && isRecord(cells[cell]))
+      roleCellIds.every(
+        (cell) => typeof cell === 'string' && isRecord(cells[cell]),
+      )
     );
   });
 }
@@ -207,6 +230,7 @@ export class ProvidersSettingsStateService {
   private readonly accounts = inject(VSCodeService).isElectron
     ? inject(ProviderAccountsStateService)
     : null;
+  private readonly planLimits = inject(PlanLimitsStore);
   private readonly authState = inject(AuthStateService);
   private readonly commits = inject(ProvidersCommitService);
   private readonly setup = inject(ProvidersConnectionSetupService);
@@ -258,16 +282,15 @@ export class ProvidersSettingsStateService {
   private readonly backgroundEligibilitySection = this.view(
     this.backgroundEligibilityStore,
   );
-  readonly backgroundEligibility = computed<ProvidersBackgroundEligibilitySection>(
-    () => {
+  readonly backgroundEligibility =
+    computed<ProvidersBackgroundEligibilitySection>(() => {
       const { status, data } = this.backgroundEligibilitySection();
       return {
         status,
         data,
         error: status === 'error' ? 'Could not check availability.' : null,
       };
-    },
-  );
+    });
   readonly setupCommit = this.commits.setupCommit;
   readonly setupUndoEntry = this.commits.setupUndoEntry;
   readonly cliAgents = this.view(this.cliStore);
@@ -316,6 +339,18 @@ export class ProvidersSettingsStateService {
     return driver && ACTIVATABLE_STATUSES.has(driver.status) ? driver.id : null;
   });
 
+  readonly planAccounts = computed(() =>
+    this.planLimits.accountsFor(this.activeProviderId()),
+  );
+  /**
+   * State of the newest `planAccounts` read. `error` keeps the rows of the last
+   * valid snapshot, if one was held.
+   */
+  readonly planAccountsStatus = computed<'loading' | 'error' | 'ready'>(() => {
+    if (this.planLimits.loadError()) return 'error';
+    return this.planLimits.snapshot() ? 'ready' : 'loading';
+  });
+
   constructor() {
     effect(() => {
       const revision = this.effortChanges.revision();
@@ -336,9 +371,15 @@ export class ProvidersSettingsStateService {
   }
 
   async refresh(): Promise<void> {
+    // Keep the chat connection remembered by the shared store. The usage read is not
+    // awaited: it can wait on CLI probes (or a host that never answers it), and a
+    // settings save confirms on the reads below only. Its own status drives the
+    // usage section, and `load()` records its failure instead of rejecting.
+    void this.planLimits.load();
     await Promise.all([
-      Promise.all([this.readRoute(true), this.readConnectionSections()])
-        .then(() => this.startBackgroundEligibilityRefresh()),
+      Promise.all([this.readRoute(true), this.readConnectionSections()]).then(
+        () => this.startBackgroundEligibilityRefresh(),
+      ),
       this.refreshScopes(),
       this.refreshMainSources(),
       this.refreshModel(),
@@ -365,10 +406,16 @@ export class ProvidersSettingsStateService {
 
       return setupModelData(state, this.commits.setupCommitSeq, storedPair);
     });
-    if (store.generation === generation && this.workspace.scopeKey() === scopeKey) {
+    if (
+      store.generation === generation &&
+      this.workspace.scopeKey() === scopeKey
+    ) {
       const loaded = store.value();
       if (loaded.status === 'ready' && loaded.data) {
-        this.commits.syncSetupBaseline(loaded.data.state, loaded.data.undoBaseline);
+        this.commits.syncSetupBaseline(
+          loaded.data.state,
+          loaded.data.undoBaseline,
+        );
       }
     }
   }
@@ -405,7 +452,8 @@ export class ProvidersSettingsStateService {
             );
             // The rows index this answer by role. A host that answers with another shape must
             // put the section in its error state, not break the page while it renders.
-            if (!isBackgroundEligibilityResult(result)) throw new Error('invalid eligibility');
+            if (!isBackgroundEligibilityResult(result))
+              throw new Error('invalid eligibility');
             return result;
           },
           false,
@@ -670,6 +718,8 @@ export class ProvidersSettingsStateService {
           this.require('auth:getAuthStatus', {}),
         ]);
         const customIds = new Set(accepted.map((entry) => entry.id));
+        const home = auth.codexHome;
+        const stableHome = home?.installed && !home.busy && home.reason !== 'stale' ? home : undefined;
         const entries = getAllAnthropicProviders();
         const savedSetupIds = new Set(
           await Promise.all(
@@ -684,9 +734,11 @@ export class ProvidersSettingsStateService {
           ),
         );
         // A provider-session entry is offered only when this host reports its profile's status row.
+        // The Gemini pair is always offered, so both cards render on every host.
         const offered = entries.filter(
           (entry) =>
             !entry.providerSession ||
+            isGeminiConnectionId(entry.id) ||
             auth.providerSessionStatus?.[entry.providerSession] !== undefined,
         );
         const connections: ProvidersConnection[] = offered.map(
@@ -694,35 +746,71 @@ export class ProvidersSettingsStateService {
             const sessionRow = entry.providerSession
               ? auth.providerSessionStatus?.[entry.providerSession]
               : undefined;
-            const host = status.providers.find(
-              (provider) => provider.provider === entry.id,
-            );
+            // An API connection's key lives under its mapped slot; every other id is its own slot.
+            const slot = nativeApiKeySlotFor(entry.id) ?? entry.id;
+            const host =
+              entry.id === 'openai-codex' || entry.id === 'antigravity-cli'
+                ? undefined
+                : status.providers.find((provider) => provider.provider === slot);
+            const nativeKey = isNativeApiProviderId(entry.id)
+              ? auth.nativeApiKeyStatus?.[entry.id]
+              : undefined;
+            const keyUnreadable =
+              (entry.id === 'codex-api' && home?.reason === 'slot') ||
+              host?.keyUnreadable === true ||
+              nativeKey?.status === 'unreadable';
+            // During a transition the host withholds the API status row. This is
+            // temporary missing evidence, not a capability change.
+            const withheld =
+              entry.id === 'codex-api' && (home?.busy || home?.reason === 'stale');
+            const nativeUnavailable = nativeKey ? nativeKey.status === 'disabled' : !withheld;
             // Native CLI auth has no stored setup of its own; an installed CLI is the connection.
-            const authenticated = sessionRow
-              ? sessionRow.installed && sessionRow.authenticated
-              : entry.id === 'openai-codex'
-                ? auth.codexAuthenticated === true && !auth.codexTokenStale
+            // An API connection never counts the CLI's sign-in as its own (no fallback).
+            const authenticated = isNativeApiProviderId(entry.id)
+              ? entry.id === 'codex-api' &&
+                stableHome?.homeAccount === 'apiKey' &&
+                stableHome.activeAccountConfirmed &&
+                nativeKey?.status === 'missing' &&
+                !stableHome.reason
+              : sessionRow
+                ? sessionRow.installed && sessionRow.authenticated
+                : entry.id === 'openai-codex'
+                  ? stableHome?.homeAccount === 'chatgpt' && !auth.codexTokenStale
                   : entry.nativeAuth
                     ? auth.claudeCliInstalled === true
                     : false;
+
             return {
               id: entry.id,
-              name: entry.name,
-              hasKey: host?.hasApiKey === true,
-              ...hostKeyHint(host?.hasApiKey ? host.keyHint : undefined),
+              name: connectionDisplayName(entry.id) ?? entry.name,
+              hasKey: !keyUnreadable && host?.hasApiKey === true,
+              ...(isCodexConnectionId(entry.id) && home ? { codexHome: home } : {}),
+              ...hostKeyHint(!keyUnreadable && host?.hasApiKey ? host.keyHint : undefined),
               // An unreadable key (M-6) is unknown, not absent: configured, with no hint and `hasKey` false.
-              ...(host?.keyUnreadable === true ? { keyUnreadable: true } : {}),
+              ...(keyUnreadable ? { keyUnreadable: true } : {}),
+              ...(isNativeApiProviderId(entry.id)
+                ? {
+                    runtimeInstalled: entry.id === 'codex-api'
+                      ? home?.installed === true
+                      : sessionRow?.installed === true,
+                    ...(nativeUnavailable
+                      ? { nativeUnavailable: true as const }
+                      : {}),
+                  }
+                : {}),
               configured:
                 host?.hasApiKey === true ||
-                host?.keyUnreadable === true ||
+                keyUnreadable ||
                 customIds.has(entry.id) ||
                 savedSetupIds.has(entry.id) ||
-                sessionRow?.authenticationCheckedOnOpen === true ||
+                (!isNativeApiProviderId(entry.id) &&
+                  sessionRow?.authenticationCheckedOnOpen === true) ||
                 authenticated,
               custom: customIds.has(entry.id),
               defaultsResolvable: !!entry.defaultTiers,
-              authMode:
-                entry.nativeAuth || entry.providerSession
+              authMode: isNativeApiProviderId(entry.id)
+                ? 'apiKey'
+                : entry.nativeAuth || entry.providerSession
                   ? 'cli'
                   : entry.authType === 'oauth'
                     ? 'oauth'
@@ -739,7 +827,7 @@ export class ProvidersSettingsStateService {
         );
         connections.unshift({
           id: 'anthropic',
-          name: 'Claude API',
+          name: CONNECTION_DISPLAY_NAMES.anthropic,
           authMode: 'apiKey',
           hasKey: auth.hasApiKey,
           configured: auth.hasApiKey,
@@ -765,7 +853,12 @@ export class ProvidersSettingsStateService {
     action: ProvidersExternalAuthAction,
     options?: { readonly silent?: boolean },
   ): Promise<void> {
-    return this.setup.performExternalAuth(providerId, action, this.setupHooks, options);
+    return this.setup.performExternalAuth(
+      providerId,
+      action,
+      this.setupHooks,
+      options,
+    );
   }
   /**
    * Store setup without selecting it, then optionally activate only after all earlier writes succeed.

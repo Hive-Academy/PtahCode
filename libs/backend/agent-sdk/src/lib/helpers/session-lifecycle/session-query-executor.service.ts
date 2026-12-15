@@ -66,6 +66,8 @@ import type {
   ICapabilityResolver,
 } from '@ptah-extension/shared';
 import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   isDirectAnthropic,
   getAllAnthropicProviders,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
@@ -93,6 +95,7 @@ import type { IdleCompactionSignals } from '../compaction/idle/idle-compaction.t
 import type { AgentNoticeCallbackRegistry } from '../agent-notice-callback-registry';
 import type { SdkModuleLoader } from '../sdk-module-loader';
 import {
+  hasApiCredential,
   resolveSessionCapabilityPolicy,
   type SdkQueryOptionsBuilder,
 } from '../sdk-query-options-builder';
@@ -193,7 +196,10 @@ export function classifyUsageCostSource(authEnv: AuthEnv): UsageCostSource {
 /** Capacity identity only: never infer authority from a hostname substring. */
 export function resolveCapacityRoute(authEnv: AuthEnv): ContextCapacityRoute {
   if (isDirectAnthropic(authEnv)) {
-    return Object.freeze({ kind: 'native', providerId: 'anthropic' });
+    return Object.freeze({
+      kind: 'native',
+      providerId: hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : CLAUDE_CLI_PROVIDER_ID,
+    });
   }
   let providerId: string | null = null;
   try {

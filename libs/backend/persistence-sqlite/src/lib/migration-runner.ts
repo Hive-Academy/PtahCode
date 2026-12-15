@@ -131,7 +131,7 @@ export class SqliteMigrationRunner {
         skippedNow.push(migration.version);
         continue;
       }
-      if (migration.version >= FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION) {
+      if (migration.version === FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION) {
         ensureArchiveOnce();
       }
       const isPureVec =
@@ -163,7 +163,7 @@ export class SqliteMigrationRunner {
     if (vecLoaded) {
       if (
         this.readPendingVecVersions().some(
-          (version) => version >= FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION,
+          (version) => version === FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION,
         )
       ) {
         ensureArchiveOnce();

@@ -1,7 +1,7 @@
 import { injectable, inject } from 'tsyringe';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
-import { TURN_RECAP_MAX_CHARS } from '@ptah-extension/shared';
+import { stripSpokenBlock, TURN_RECAP_MAX_CHARS } from '@ptah-extension/shared';
 import type {
   HookCallbackMatcher,
   HookEvent,
@@ -95,10 +95,12 @@ export class StopHookHandler {
                   terminalReason,
                   // Bound the snapshot before it can enter the chunk stream.
                   lastAssistantMessage:
-                    input.last_assistant_message?.slice(
-                      0,
-                      TURN_RECAP_MAX_CHARS,
-                    ) ?? null,
+                    input.last_assistant_message == null
+                      ? null
+                      : stripSpokenBlock(input.last_assistant_message).slice(
+                          0,
+                          TURN_RECAP_MAX_CHARS,
+                        ),
                 });
 
                 if (!sdkAdapterEvents) {

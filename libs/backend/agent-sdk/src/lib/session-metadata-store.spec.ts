@@ -29,6 +29,8 @@ import {
   AgentOutputCursorStaleError,
   CodexSessionMetadataError,
   SessionMetadataStore,
+  toSessionRecordInput,
+  type SessionMetadata,
   SESSION_METADATA_MIGRATION,
   flushSessionMetadataStores,
   type PersistedAgentOutput,
@@ -70,6 +72,7 @@ import {
   hostRunLeaseKey,
 } from './host-run-lease';
 import { currentHostRunId } from './host-run-id';
+import { resolveSessionRuntimeIdentity } from './codex-app-server/session-runtime-identity';
 import { initializeSessionRuntimeIdentityLookup } from './wiring/session-runtime-identity-cache';
 import type {
   AgentId,
@@ -296,6 +299,133 @@ describe('SessionMetadataStore', () => {
   // -------------------------------------------------------------------------
   // create / createChild — idempotence + child flag
   // -------------------------------------------------------------------------
+
+  describe('Gemini restore', () => {
+    const sessionId = SessionId.from('22222222-3333-4444-8555-666666666666');
+    const workspaceId = resolve(WORKSPACE);
+    const binding = Object.freeze({
+      sessionId,
+      version: 1,
+      providerId: 'antigravity-cli',
+      runtime: 'provider-session',
+      workspaceId,
+      providerSession: Object.freeze({ profile: 'antigravity' }),
+    } as const);
+    const seed = Object.freeze({
+      providerId: binding.providerId,
+      profile: 'antigravity',
+      billingBasis: 'api-key',
+    } as const);
+    const original: SessionMetadata = Object.freeze({
+      sessionId, workspaceId, name: 'saved', createdAt: 1, lastActiveAt: 1,
+      totalCost: 1, totalTokens: { input: 2, output: 3 },
+      providerId: binding.providerId,
+      providerSessionExecution: binding,
+      providerSessionSeed: seed,
+      providerSessionThread: { nativeSessionId: 'native', processGeneration: 1 },
+    });
+
+    it.each([
+      ['antigravity-cli', 'cli-sign-in'],
+      ['gemini-api', 'api-key'],
+    ])('persists only the kind beside a new %s binding', async (providerId, credentialKind) => {
+      await store.updateProviderSessionExecution(sessionId, () => ({ ...binding, providerId }));
+      const reopened = new SessionMetadataStore(storage, asLogger(logger));
+      const saved = await reopened.get(sessionId);
+      expect(saved).toMatchObject({ providerId, credentialKind });
+      expect(saved?.providerSessionExecution).not.toHaveProperty('credentialKind');
+      expect(saved).not.toHaveProperty('providerSessionSeed');
+      await expect(reopened.updateProviderSessionExecution(sessionId, () => ({
+        ...binding, providerId: providerId === 'gemini-api' ? 'antigravity-cli' : 'gemini-api',
+      }))).rejects.toMatchObject({ code: 'binding-change' });
+    });
+
+    it('projects original API evidence for host and gateway while writes retain the original row', async () => {
+      const records = createMockSessionRecordRepository();
+      await records.upsert(toSessionRecordInput(original));
+      const writes = jest.spyOn(records, 'upsert').mockClear();
+      const unit = new SessionMetadataStore(storage, asLogger(logger), records);
+      const projected = { ...binding, providerId: 'gemini-api' };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect((await unit.get(sessionId))?.providerSessionExecution).toEqual(projected);
+        expect((await unit.getForWorkspace(workspaceId))[0].providerId).toBe('gemini-api');
+        const cache = await initializeSessionRuntimeIdentityLookup(unit, asLogger(logger));
+        expect(cache.lookup(sessionId)?.persisted).toEqual(projected);
+        cache.dispose();
+      }
+      expect(writes).not.toHaveBeenCalled();
+      expect(storage.update).not.toHaveBeenCalled();
+      await unit.updateProviderSessionExecution(sessionId, () => projected, () => ({
+        nativeSessionId: 'native', processGeneration: 2,
+      }));
+      await unit.rename(sessionId, 'renamed');
+      const raw = (await records.get(sessionId))?.detail;
+      expect(raw).toMatchObject({
+        providerId: binding.providerId, providerSessionExecution: binding,
+        providerSessionSeed: seed, providerSessionThread: { processGeneration: 2 },
+      });
+      expect(raw).not.toHaveProperty('credentialKind');
+      expect((await unit.get(sessionId))?.providerId).toBe('gemini-api');
+      for (const change of [
+        { providerId: binding.providerId },
+        { workspaceId: resolve('/other') },
+        { providerSession: { profile: 'antigravity' as const, normalizedHome: '/other' } },
+      ]) {
+        await expect(unit.updateProviderSessionExecution(sessionId, () => ({
+          ...projected, ...change,
+        }))).rejects.toThrow();
+      }
+    });
+
+    it('keeps totals-only sessions on sign-in without backfill', async () => {
+      await storage.update(METADATA_KEY, [{ ...original, providerSessionSeed: undefined }]);
+      storage.update.mockClear();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect((await store.get(sessionId))?.providerSessionExecution).toEqual(binding);
+      }
+      expect(storage.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps malformed evidence out of errors and logs and permits explicit deletion', async () => {
+      const sentinel = 'SENTINEL_ONLY';
+      await storage.update(METADATA_KEY, [{ ...original, credentialKind: sentinel }]);
+      const cache = await initializeSessionRuntimeIdentityLookup(store, asLogger(logger));
+      expect(() => cache.lookup(sessionId)).toThrow('Invalid session credential evidence');
+      await expect(store.get(sessionId)).rejects.not.toThrow(sentinel);
+      await store.delete(sessionId);
+      expect(cache.lookup(sessionId)).toBeUndefined();
+      expect(JSON.stringify([
+        logger.debug.mock.calls, logger.info.mock.calls,
+        logger.warn.mock.calls, logger.error.mock.calls,
+      ])).not.toContain(sentinel);
+      cache.dispose();
+    });
+
+    it('uses recorded billing without a creation seed and rejects evidence edits', async () => {
+      await storage.update(METADATA_KEY, [{
+        ...original, providerSessionSeed: undefined, recordedBillingModes: ['api-key'],
+      }]);
+      const row = await store.get(sessionId);
+      expect(row?.providerId).toBe('gemini-api');
+      if (!row) throw new Error('missing row');
+      await expect(store.save({ ...row, credentialKind: 'cli-sign-in' }))
+        .rejects.toMatchObject({ code: 'direct-runtime-write' });
+      await expect(store.save({ ...row, recordedBillingModes: ['subscription'] }))
+        .rejects.toMatchObject({ code: 'direct-runtime-write' });
+    });
+
+    it('blocks conflicting evidence and never stages another row’s projection', async () => {
+      await storage.update(METADATA_KEY, [original]);
+      await store.create('other', workspaceId, 'other');
+      expect(storage.get<SessionMetadata[]>(METADATA_KEY)).toContainEqual(original);
+      await storage.update(METADATA_KEY, [{ ...original, recordedBillingModes: ['subscription'] }]);
+      storage.update.mockClear();
+      await expect(store.get(sessionId)).rejects.toMatchObject({ code: 'invalid-identity' });
+      await expect(store.updateProviderSessionExecution(sessionId, () => binding))
+        .rejects.toMatchObject({ code: 'invalid-identity' });
+      expect(storage.update).not.toHaveBeenCalled();
+    });
+  });
 
   describe('create / createChild', () => {
     it('persists the latest known provider without losing it on unrelated writes', async () => {
@@ -529,7 +659,7 @@ describe('SessionMetadataStore', () => {
         processGeneration: 1,
         normalizedHome: '/codex-home',
         workspaceId: LANE_WORKSPACE,
-        providerId: 'codex',
+        providerId: 'openai-codex',
         profileFingerprint: 'lane-fingerprint',
       };
       const laneStore = createCodexThreadIdentityStore(store, store, 'lane');
@@ -559,7 +689,7 @@ describe('SessionMetadataStore', () => {
         processGeneration: 1,
         normalizedHome: '/codex-home',
         workspaceId: LANE_WORKSPACE,
-        providerId: 'codex',
+        providerId: 'codex-api',
         profileFingerprint: 'records-lane-fingerprint',
       };
       const laneStore = createCodexThreadIdentityStore(recordsStore, recordsStore, 'lane');
@@ -3371,8 +3501,134 @@ describe('Codex metadata identity', () => {
     };
   }
 
+  it.each([
+    ['openai-codex', 'cli-sign-in'],
+    ['codex-api', 'api-key'],
+  ])('restores %s before the first turn', async (providerId, credentialKind) => {
+    const { store, storage } = fixture(true);
+    await store.updateCodexExecution(threadId, () => ({ ...execution, providerId }));
+    await store.rename(threadId, 'before first turn');
+    for (let restart = 0; restart < 2; restart++) {
+      const reopened = new SessionMetadataStore(storage, asLogger(createMockLogger()));
+      const row = await reopened.get(threadId);
+      expect(row).toMatchObject({ providerId, credentialKind, codexExecution: { providerId } });
+      expect(row?.codexUsageCheckpoint).toBeUndefined();
+    }
+  });
+
+  const legacy = {
+    sessionId: threadId, workspaceId, name: 'legacy', createdAt: 1, lastActiveAt: 2,
+    totalCost: null, totalTokens: { input: 0, output: 0 },
+    providerId: execution.providerId, codexExecution: { ...execution, workspaceId: canonicalWorkspace },
+  };
+  const checkpoint = new CodexSessionUsageOwner(threadId, 'native-root').serialize();
+
+  it.each(['subscription', 'api-key'])('keeps original %s seed evidence through the cache', async billingMode => {
+    const { storage, store } = fixture();
+    const providerSessionSeed = { providerId: 'openai-codex', billingMode, key: 'SENTINEL_ONLY' };
+    await storage.update(METADATA_KEY, [{ ...legacy, providerSessionSeed }]);
+    const cache = await initializeSessionRuntimeIdentityLookup(store, asLogger(createMockLogger()));
+    expect(cache.lookup(threadId)?.persisted?.providerId)
+      .toBe(billingMode === 'api-key' ? 'codex-api' : 'openai-codex');
+    cache.dispose();
+    await store.rename(threadId, 'renamed');
+    expect(JSON.stringify(await store.get(threadId))).not.toContain('SENTINEL_ONLY');
+  });
+
+  it('requires independent evidence for a legacy system thread and a connection for new threads', async () => {
+    const { storage, store } = fixture();
+    const codexExecution = { ...legacy.codexExecution, providerId: 'codex' };
+    await expect(store.updateCodexExecution(threadId, () => codexExecution))
+      .rejects.toMatchObject({ code: 'invalid-identity' });
+    const row = { ...legacy, providerId: 'codex', codexExecution };
+    await storage.update(METADATA_KEY, [row]);
+    await expect(store.get(threadId)).rejects.toMatchObject({ code: 'invalid-identity' });
+    await storage.update(METADATA_KEY, [{
+      ...row, codexUsageCheckpoint: { ...checkpoint, billingMode: 'subscription' },
+    }]);
+    expect((await store.get(threadId))?.providerId).toBe('openai-codex');
+  });
+
+  it('projects a compatible checkpoint before live comparison and preserves the stored binding', async () => {
+    const records = createMockSessionRecordRepository();
+    await records.upsert(toSessionRecordInput({
+      ...legacy, codexUsageCheckpoint: { ...checkpoint, billingMode: 'api-key' },
+    }));
+    const store = new SessionMetadataStore(createMockStateStorage(), asLogger(createMockLogger()), records);
+    const live = { ...legacy.codexExecution, providerId: 'codex-api' };
+    const cache = await initializeSessionRuntimeIdentityLookup(store, asLogger(createMockLogger()));
+    const persisted = cache.lookup(threadId)?.persisted;
+    cache.dispose();
+    expect(persisted).toEqual(live);
+    expect(resolveSessionRuntimeIdentity({ lookup: () => ({ live, persisted }) }, threadId)).toEqual(live);
+    expect(() => resolveSessionRuntimeIdentity({
+      lookup: () => ({ live: legacy.codexExecution, persisted }),
+    }, threadId)).toThrow('identity-mismatch');
+    await store.updateCodexExecution(threadId, current => {
+      expect(current).toEqual(live);
+      return live;
+    });
+    await store.rename(threadId, 'resumed');
+    await store.incrementCodexMessageCount(threadId);
+    await store.updateCodexTurnDuration(threadId, { completedMs: 1, turnMs: 0 });
+    await expect(store.updateCodexUsageCheckpoint(threadId, { ...checkpoint, billingMode: 'subscription' }))
+      .rejects.toMatchObject({ code: 'invalid-identity' });
+    await store.updateCodexUsageCheckpoint(threadId, checkpoint);
+    const raw = (await records.get(threadId))?.detail;
+    expect(raw).toMatchObject({
+      providerId: 'openai-codex', codexExecution: legacy.codexExecution,
+      codexUsageCheckpoint: { billingMode: 'api-key' },
+    });
+    expect(raw).not.toHaveProperty('credentialKind');
+    expect((await store.get(threadId))?.codexExecution).toEqual(live);
+    await expect(store.updateCodexExecution(threadId, () => execution))
+      .rejects.toMatchObject({ code: 'binding-change' });
+  });
+
+  it.each([
+    {},
+    { codexUsageCheckpoint: checkpoint },
+    { codexUsageCheckpoint: { ...checkpoint, billingMode: 'unknown' } },
+  ])('keeps legacy sign-in available beside a refused session (case %#)', async evidence => {
+    const { storage, store } = fixture();
+    const refused = SessionId.create();
+    await storage.update(METADATA_KEY, [{
+      ...legacy, sessionId: refused, providerId: 'codex-api', credentialKind: 'cli-sign-in',
+      codexExecution: { ...legacy.codexExecution, sessionId: refused, providerId: 'codex-api' },
+    }, { ...legacy, ...evidence }]);
+    expect((await store.getForWorkspace(workspaceId)).map(row => row.sessionId)).toContain(threadId);
+    await expect(store.get(refused)).rejects.toMatchObject({ code: 'invalid-identity' });
+    expect((await store.get(threadId))?.codexExecution).toEqual(legacy.codexExecution);
+    const cache = await initializeSessionRuntimeIdentityLookup(store, asLogger(createMockLogger()));
+    try {
+      expect(() => cache.lookup(refused)).toThrow('Cannot resume this session');
+      expect(cache.lookup(threadId)?.persisted).toEqual(legacy.codexExecution);
+    } finally {
+      cache.dispose();
+    }
+  });
+
+  it.each([
+    { codexUsageCheckpoint: { ...checkpoint, billingMode: 'api-key', sessionId: 'other' } },
+    { codexUsageCheckpoint: { ...checkpoint, billingMode: 'api-key', sessionId: 'other' },
+      codexExecution: { ...legacy.codexExecution, sessionId: 'other' } },
+    { codexUsageCheckpoint: { ...checkpoint, billingMode: 'api-key' }, credentialKind: 'cli-sign-in' },
+    { codexUsageCheckpoint: { ...checkpoint, billingMode: 'SENTINEL_ONLY' } },
+  ])('refuses invalid or conflicting legacy billing (case %#) without leaking evidence', async evidence => {
+    const storage = createMockStateStorage();
+    const logger = createMockLogger();
+    await storage.update(METADATA_KEY, [{ ...legacy, ...evidence }]);
+    const store = new SessionMetadataStore(storage, asLogger(logger));
+    await expect(store.get(threadId)).rejects.toMatchObject({ code: 'invalid-identity' });
+    const cache = await initializeSessionRuntimeIdentityLookup(store, asLogger(logger));
+    expect(() => cache.lookup(threadId)).toThrow(/^(Invalid session credential evidence|Cannot resume this session)\./);
+    cache.dispose();
+    expect(JSON.stringify([logger.debug.mock.calls, logger.info.mock.calls,
+      logger.warn.mock.calls, logger.error.mock.calls])).not.toContain('SENTINEL_ONLY');
+  });
+
   describe('API-key spend attribution (issue #1583)', () => {
-    const OWNER = 'openai-codex#unknown:0123456789abcdef';
+    const OWNER = 'codex-api#unknown:0123456789abcdef';
     const turn = (owner: CodexSessionUsageOwner) =>
       owner.accept({
         threadId: 'native-root', turnId: 'turn-1', timestamp: 1, terminalState: 'failed',
@@ -3395,7 +3651,10 @@ describe('Codex metadata identity', () => {
           return ledger.recordUsage(value);
         } },
       );
-      await store.updateCodexExecution(threadId, () => execution);
+      await store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        providerId: attribution?.billingMode === 'api-key' ? 'codex-api' : 'openai-codex',
+      }));
       const owner = new CodexSessionUsageOwner(threadId, 'native-root');
       turn(owner);
       await store.updateCodexUsageCheckpoint(threadId, owner.serialize(), undefined, attribution);
@@ -3404,11 +3663,16 @@ describe('Codex metadata identity', () => {
     }
 
     it('an API-key home writes an owner-attributed ledger row', async () => {
-      const { contributions, spend } = await capture({ billingMode: 'api-key', ownerKey: OWNER });
+      const { contributions, spend } = await capture({
+        billingMode: 'api-key',
+        ownerKey: OWNER,
+        accountRef: 'profile-api',
+      });
 
       expect(contributions).toHaveLength(1);
       expect(contributions[0]).toMatchObject({
-        producer: 'codex-checkpoint', billingMode: 'api-key', ownerKey: OWNER,
+        producer: 'codex-checkpoint', providerId: 'codex-api', billingMode: 'api-key', ownerKey: OWNER,
+        accountRef: 'profile-api',
       });
       expect(spend.cumulative).toMatchObject({ inputTokens: 5, outputTokens: 2, cacheReadTokens: 3 });
     });
@@ -3425,10 +3689,23 @@ describe('Codex metadata identity', () => {
       expect(spend.coverage).toBe('none');
     });
 
+    it.each([
+      ['subscription', 'profile-a'],
+      ['subscription', 'ambient:0123456789abcdef'],
+      ['subscription', 'ambient'],
+      ['unknown', 'profile-b'],
+    ] as const)('keeps the %s account %s without a spend owner', async (billingMode, accountRef) => {
+      const { contributions } = await capture({ billingMode, accountRef });
+      expect(contributions).toHaveLength(1);
+      expect(contributions[0]).toMatchObject({ producer: 'codex-checkpoint', accountRef });
+      expect(contributions[0]).not.toHaveProperty('ownerKey');
+    });
+
     it('a ChatGPT-subscription home writes no ledger row and no owner', async () => {
       const { contributions, spend } = await capture({ billingMode: 'subscription', ownerKey: OWNER });
 
       expect(contributions[0]).toMatchObject({ billingMode: 'subscription' });
+      expect(contributions[0]).not.toHaveProperty('accountRef');
       expect(contributions[0]).not.toHaveProperty('ownerKey');
       expect(spend.cumulative).toMatchObject({ pricedEvents: 0, unpricedEvents: 0, inputTokens: 0 });
     });
@@ -3524,7 +3801,8 @@ describe('Codex metadata identity', () => {
 
   it('persists a native usage checkpoint and restores sidebar totals after reload', async () => {
     const { storage, store } = fixture();
-    await store.updateCodexExecution(threadId, () => execution);
+    const apiExecution = { ...execution, providerId: 'codex-api' };
+    await store.updateCodexExecution(threadId, () => apiExecution);
     expect((await store.get(threadId))?.totalCost).toBeNull();
     const owner = new CodexSessionUsageOwner(threadId, 'native-root');
     await store.updateCodexUsageCheckpoint(threadId, owner.serialize());
@@ -3548,7 +3826,7 @@ describe('Codex metadata identity', () => {
     expect(row?.totalTokens).toEqual({ input: 9, output: 2 });
     expect(row?.totalCost).toBeNull();
     expect(row?.codexUsageCheckpoint).toEqual(owner.serialize());
-    await reloaded.updateCodexExecution(threadId, () => execution);
+    await reloaded.updateCodexExecution(threadId, () => apiExecution);
     expect((await reloaded.get(threadId))?.totalTokens).toEqual({ input: 9, output: 2 });
     expect((await reloaded.get(threadId))?.totalCost).toBeNull();
     owner.recordTurnPrice({ totalCost: 0.0001, costBasis: 'estimated' });
@@ -3583,8 +3861,9 @@ describe('Codex metadata identity', () => {
     });
     owner.recordTurnPrice({ totalCost: 0.0002,
       costBasis: 'covered-by-subscription' });
-    await reloaded.updateCodexUsageCheckpoint(threadId, owner.serialize());
-    expect((await reloaded.get(threadId))?.totalCost).toBeNull();
+    await expect(reloaded.updateCodexUsageCheckpoint(threadId, owner.serialize()))
+      .rejects.toMatchObject({ code: 'invalid-identity' });
+    expect((await reloaded.get(threadId))?.totalCost).toBe(0.0002);
   });
 
   it('stores a recoverable partial orphan checkpoint without a false regression', async () => {

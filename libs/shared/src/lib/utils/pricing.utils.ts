@@ -428,16 +428,24 @@ export function findExactModelPricing(
 }
 
 export function providerSessionPricingFallback(profile: string | undefined, model: string | undefined): string | undefined {
-  return (profile === 'antigravity' || profile === 'antigravity-cli') && model ? stripPricingEffortSuffix(model) : undefined;
+  return (profile === 'antigravity' || profile === 'antigravity-cli' || profile === 'gemini-api') && model ? stripPricingEffortSuffix(model) : undefined;
 }
 
 /** The registered catalog and bundled rates shared by provider chat and Analytics. */
 export function subscriptionUsagePrice(
   provider: string, modelId: string, tokens: TokenBreakdown, contextTokens?: number,
 ): ExactCostResult {
+  return providerSessionUsagePrice(provider, modelId, tokens, 'subscription', contextTokens);
+}
+
+/** Share model aliases and rates without inferring billing from the catalog. */
+export function providerSessionUsagePrice(
+  provider: string, modelId: string, tokens: TokenBreakdown,
+  billingMode: ExactCostOptions['billingMode'], contextTokens?: number, providerReportedCost?: number,
+): ExactCostResult {
   const model = canonicalUsageModelId(provider, modelId);
   const options: ExactCostOptions = {
-    billingMode: 'subscription', cacheSemantics: 'disjoint', usageObserved: true,
+    billingMode, providerReportedCost, cacheSemantics: 'disjoint', usageObserved: true,
     contextTokens: contextTokens ?? (tokens.input + (tokens.cacheHit ?? 0) + (tokens.cacheCreation ?? 0)),
   };
   const exact = calculateExactMessageCost(model, tokens, options);

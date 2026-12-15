@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * MCP Tool Description Builder
  *
@@ -833,6 +834,11 @@ export function buildAgentSpawnTool({
           type: 'string',
           description: 'Listed Ptah CLI agent ID; takes precedence over cli.',
         },
+        // No enum: it would push the Antigravity declaration over its byte budget; the host schema validates.
+        nativeConnectionId: {
+          type: 'string',
+          description: `cli antigravity only: antigravity-cli (default, ${CONNECTION_DISPLAY_NAMES['antigravity-cli']}) or gemini-api (${CONNECTION_DISPLAY_NAMES['gemini-api']} key).`,
+        },
         workingDirectory: {
           type: 'string',
           description: 'Workspace directory for the lane; defaults to workspace root.',
@@ -882,9 +888,10 @@ export function buildAgentSpawnTool({
           type: 'string',
           enum: ['plan', 'ask', 'auto-edit', 'yolo'],
           description:
-            'Requested permission mode; unsupported modes are refused. Omit it to inherit the ' +
-            'calling session\'s own level, including full auto. While that session runs full auto ' +
-            '(yolo), "ask" is refused: nobody is watching for the lane prompt it would raise.',
+            'Omit "permission" for write lanes to inherit the session\'s level. ' +
+            'Full-auto sessions raise "auto-edit" to full auto and refuse "ask". ' +
+            'Otherwise, "auto-edit" can prompt per tool call and stall an unattended lane. ' +
+            '"plan" is read-only and cannot have deliverables. Unsupported modes are refused.',
         },
         network: {
           type: 'string',

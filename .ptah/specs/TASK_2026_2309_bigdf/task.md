@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2309_bigdf
-status: in_review
+status: done
 type: BUGFIX
 title: Fall back to per-file patches when a PR diff exceeds 20k lines (closes #1457)
 depends_on: []
 created: "2026-11-23T10:07:31.000Z"
-updated: "2026-11-23T10:07:31.000Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "GitHub answers 406 too_large above 20k diff lines; build the diff from /pulls/{n}/files and classify the failure as non-retryable"
 estimate: S
 labels:

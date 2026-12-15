@@ -383,7 +383,7 @@ describe('ProviderModelsService model-list chain', () => {
     });
   });
 
-  it('fetcher throws an unclassified error: unexpected, raw text only at debug', async () => {
+  it('fetcher throws an unclassified error: unexpected, raw text never logged', async () => {
     const { service, logger } = makeService();
     service.registerDynamicFetcher(FETCHER, async () => {
       throw new Error('secret-ish vendor text');
@@ -400,9 +400,9 @@ describe('ProviderModelsService model-list chain', () => {
       {
         providerId: FETCHER,
         failureReason: 'unexpected',
-        error: 'secret-ish vendor text',
       },
     );
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain('secret-ish');
   });
 
   it('a provider with no live route: no-live-source', async () => {

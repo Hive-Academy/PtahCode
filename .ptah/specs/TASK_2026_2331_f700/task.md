@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2331_f700
-status: in_review
+status: done
 type: BUGFIX
 title: Resolve live chat callers for Codex and ACP tools
 depends_on: []
 created: "2026-11-26T19:51:08.037Z"
-updated: "2026-11-26T19:51:08.037Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Session-bound Ptah MCP tools refuse Codex and agy/ACP main-chat callers (issue #1518); add one shared live chat session resolver."
 executor: codex
 estimate: M

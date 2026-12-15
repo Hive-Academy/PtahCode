@@ -8,9 +8,10 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import { ChildTabCloseCoordinator, MAX_CHILD_TAB_RESULTS } from './child-tab-close-coordinator';
 import { SessionHandoffCloser } from './session-handoff-closer';
-import { claudeProjectDir, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
-import { SYSTEM_PROMPT_MAX_LENGTH } from './chat-rpc.schema';
+import { claudeProjectDir, CHILD_TAB_CLOSE_SKIP_REASONS, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
+import { ChatResumeParamsSchema } from './chat-rpc.schema';
 import {
   Logger,
   RpcHandler,
@@ -229,6 +230,11 @@ export const SessionStatusParamsSchema = z.object({
   sessionId: z.string().min(1),
 });
 
+const RewindActivationSchema = ChatResumeParamsSchema.pick({
+  sessionRole: true,
+  systemPrompt: true,
+});
+
 /** A native Codex row's stored count; a missing or invalid value lists as 0. */
 function storedCodexMessageCount(value: number | undefined): number {
   return value !== undefined && Number.isSafeInteger(value) && value >= 0
@@ -290,6 +296,7 @@ export class SessionRpcHandlers {
     'session:rewindFiles',
     'session:status',
     'session:handoffCloseResult',
+    'session:childTabsCloseResult',
   ] as const satisfies readonly RpcMethodName[];
 
   private readonly reportedCorruptSessionIds = new Set<string>();
@@ -388,6 +395,8 @@ export class SessionRpcHandlers {
      */
     @inject(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER, { isOptional: true })
     private readonly taskLinkResolver: TaskLinkResolver | null = null,
+    @inject(ChildTabCloseCoordinator, { isOptional: true })
+    private readonly childTabCloser: ChildTabCloseCoordinator | null = null,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -545,6 +554,27 @@ export class SessionRpcHandlers {
       },
     );
 
+    const tabId = z.string().min(1);
+    const closeResult = z.object({
+      requestId: z.string().uuid(),
+      results: z.array(z.union([
+        z.object({ tabId, outcome: z.enum(['closed', 'not-open']) }).strict(),
+        z.object({
+          tabId,
+          outcome: z.literal('skipped'),
+          reason: z.enum(CHILD_TAB_CLOSE_SKIP_REASONS),
+        }).strict(),
+      ])).max(MAX_CHILD_TAB_RESULTS),
+    }).strict();
+    this.rpcHandler.registerMethod<z.infer<typeof closeResult>, { accepted: boolean }>(
+      'session:childTabsCloseResult', async (params) => {
+        const parsed = closeResult.safeParse(params);
+        if (!parsed.success) throw new RpcUserError('Invalid session:childTabsCloseResult params', 'INVALID_PARAMS');
+        const { requestId, results } = parsed.data;
+        return { accepted: this.childTabCloser?.complete(requestId, results) ?? false };
+      },
+    );
+
     this.logger.debug('Session RPC handlers registered', {
       methods: [
         'session:list',
@@ -559,6 +589,7 @@ export class SessionRpcHandlers {
         'session:rewindFiles',
         'session:status',
         'session:handoffCloseResult',
+        'session:childTabsCloseResult',
       ],
     });
   }
@@ -1950,13 +1981,14 @@ export class SessionRpcHandlers {
       'session:rewindFiles',
       async (params: SessionRewindParams) => {
         try {
-          if (
-            params.systemPrompt !== undefined &&
-            (typeof params.systemPrompt !== 'string' ||
-              params.systemPrompt.length > SYSTEM_PROMPT_MAX_LENGTH)
-          ) {
-            throw new RpcUserError('Invalid systemPrompt', 'INVALID_PARAMS');
+          const activation = RewindActivationSchema.safeParse(params);
+          if (!activation.success) {
+            const field = activation.error.issues[0]?.path[0] === 'sessionRole'
+              ? 'sessionRole'
+              : 'systemPrompt';
+            throw new RpcUserError(`Invalid ${field}`, 'INVALID_PARAMS');
           }
+          const { sessionRole, systemPrompt } = activation.data;
           const sessionId = this.validateSessionId(params.sessionId);
           const userMessageId = this.validateUserMessageId(
             params.userMessageId,
@@ -1989,7 +2021,8 @@ export class SessionRpcHandlers {
               sessionId as SessionId,
               sessionId,
               workspacePath,
-              params.systemPrompt,
+              systemPrompt,
+              ...(sessionRole ? [sessionRole] : []),
             );
             if ('resumed' in outcome && outcome.resumed === false) {
               if (outcome.accountRefusal) throw outcome.accountRefusal;

@@ -60,6 +60,7 @@ import {
   AuthStateService,
   ClaudeRpcService,
   VSCodeService,
+  type AuthRequiredBanner,
   type AuthRequiredBannerOrigin,
 } from '@ptah-extension/core';
 import {
@@ -158,6 +159,8 @@ export interface PendingCarryOver {
   readonly generation: number | null;
   readonly origin: AuthRequiredBannerOrigin;
   readonly bannerProviderId: string | null;
+  /** The owning banner's error code, or null when no banner owns this launch. */
+  readonly bannerErrorCode: AuthRequiredBanner['errorCode'] | null;
   readonly providerName: string;
   readonly trigger: 'button' | 'compact';
   /**

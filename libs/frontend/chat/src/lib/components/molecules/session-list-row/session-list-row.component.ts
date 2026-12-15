@@ -35,7 +35,10 @@ import { NgClass } from '@angular/common';
 import { PtahInputDirective } from '@ptah-extension/ui';
 import { LucideAngularModule, Pencil, Tag, Trash2 } from 'lucide-angular';
 import type { WorkflowKind } from '@ptah-extension/chat-types';
-import type { ChatSessionSummary } from '@ptah-extension/shared';
+import {
+  isClaudeConnectionProviderId,
+  type ChatSessionSummary,
+} from '@ptah-extension/shared';
 import { SessionDisplayUtils } from '../../../services/session-display-utils.service';
 import { SESSION_NAME_MAX_LENGTH } from '../../../services/session-list/session-row-actions.service';
 import { WorkflowBadgeComponent } from '../../atoms/workflow-badge.component';
@@ -47,9 +50,6 @@ export type SessionRenameCommitTrigger = 'enter' | 'blur';
 
 const ACTION_BUTTON =
   'btn btn-ghost btn-xs btn-square h-6 min-h-6 w-6 rounded text-base-content-muted';
-
-/** Canonical provider id of a session on the Claude (Anthropic) route. */
-const CLAUDE_PROVIDER_ID = 'anthropic';
 
 let nextId = 0;
 
@@ -397,7 +397,9 @@ export class SessionListRowComponent {
   protected readonly accountText = computed<string | null>(() => {
     const { accountProfileId: profileId, providerId } = this.session();
     if (!profileId) {
-      return providerId === undefined || providerId === CLAUDE_PROVIDER_ID
+      // Both direct Claude connections (`anthropic` API key, `claude-cli`
+      // login) run on the ambient Claude account.
+      return providerId === undefined || isClaudeConnectionProviderId(providerId)
         ? 'Default'
         : null;
     }

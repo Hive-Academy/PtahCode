@@ -42,7 +42,10 @@ import type {
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
-import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import {
+  ActiveProviderResolver,
+  NativeApiKeyAccess,
+} from '@ptah-extension/auth-providers';
 import {
   createMockLogger,
   type MockLogger,
@@ -190,6 +193,7 @@ function makeHarness(
     providerKeysSeed?: Record<string, string>;
     /** Leave the optional invalidator port unbound, as a host may (#1715). */
     withoutAmbientCredentials?: boolean;
+    nativeApiKeys?: NativeApiKeyAccess;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -229,7 +233,23 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
+    opts.nativeApiKeys ?? new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService),
     opts.withoutAmbientCredentials ? undefined : ambientCredentials,
+    undefined, // webviewManager
+    undefined, // adapterEvents
+    undefined, // modelResolver
+    undefined, // codexLogin
+    undefined, // codexReadiness
+    undefined, // providerSessionAuth
+    undefined, // ambientLogin
+    {
+      snapshot: async () => ({
+        homeAccount: 'signedOut', installed: true, ptahActivated: false,
+        activeAccountConfirmed: false, revision: 1, busy: false,
+      }),
+      transition: async (_home, revision, _action, perform) =>
+        revision === 1 && !!perform && perform(),
+    },
   );
 
   return {
@@ -252,6 +272,25 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
     expect(h.rpcHandler.getRegisteredMethods()).toContain(
       'auth:deleteStoredKey',
     );
+  });
+
+  it('shares one native key access, so every reader sees one revision', () => {
+    const nativeApiKeys = new NativeApiKeyAccess(
+      createMockAuthSecretsService() as unknown as IAuthSecretsService,
+    );
+    const { handlers } = makeHarness({ nativeApiKeys });
+
+    // The collaborators are private: the wiring has no observable RPC seam.
+    const wired = handlers as unknown as {
+      apiKeyMethods: { nativeKeys: NativeApiKeyAccess };
+      connectionChecker: { deps: { nativeApiKeyAccess: NativeApiKeyAccess } };
+      statusCache: {
+        deps: { probes: { deps: { nativeApiKeys: NativeApiKeyAccess } } };
+      };
+    };
+    expect(wired.apiKeyMethods.nativeKeys).toBe(nativeApiKeys);
+    expect(wired.connectionChecker.deps.nativeApiKeyAccess).toBe(nativeApiKeys);
+    expect(wired.statusCache.deps.probes.deps.nativeApiKeys).toBe(nativeApiKeys);
   });
 
   it('deletes the Anthropic slot via setCredential("apiKey", "")', async () => {
@@ -386,12 +425,12 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
       // `getProviderAuthEnvVar` would default them onto ANTHROPIC_AUTH_TOKEN
       // and strip an unrelated provider's shell bearer token for the life of
       // the process (CodeRabbit review on #1719).
-      const h = makeHarness();
+      const h = makeHarness({ providerKeysSeed: { codex: 'sentinel-stored' } });
       h.handlers.register();
 
       const response = await h.rpcHandler.handleMessage({
         method: 'auth:deleteStoredKey',
-        params: { providerId } as AuthDeleteStoredKeyParams,
+        params: providerId === 'codex' ? { providerId, expectedRevision: 1, confirmation: 'D' } : { providerId },
         correlationId,
       });
 

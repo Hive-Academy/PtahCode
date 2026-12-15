@@ -337,7 +337,12 @@ describe('ProviderAuthResolver.resolve', () => {
     expect(ensureProxy).not.toHaveBeenCalled();
   });
 
-  it('CLI provider yields an empty auth env (no base url / token)', async () => {
+  it('inherits the active CLI login for an explicit CLI connection', async () => {
+    const { resolver } = createHarness({ activeProviderId: 'claude-cli' });
+    await expect(resolver.resolve('claude-cli')).resolves.toBeNull();
+  });
+
+  it('legacy CLI pin yields an empty auth env (no base url / token)', async () => {
     const { resolver } = createHarness({ activeProviderId: 'anthropic' });
     const result = await resolver.resolve('claudeCli');
     expect(result).not.toBeNull();
@@ -1135,27 +1140,29 @@ describe('ProviderAuthResolver.resolve — the quota gate', () => {
   });
 });
 
-describe('ProviderAuthResolver Codex refusal', () => {
+describe.each(['openai-codex', 'codex-api'])('ProviderAuthResolver %s refusal', (providerId) => {
   it('surfaces an existing Codex quota cooldown before native-runtime refusal', async () => {
     const { resolver } = createHarness({
-      activeProviderId: 'openai-codex',
-      rateLimited: { 'openai-codex': '90' },
+      activeProviderId: providerId,
+      rateLimited: { [providerId]: '90' },
     });
     await expect(resolver.resolve('')).rejects.toMatchObject({
       name: 'ProviderQuotaError',
-      providerId: 'openai-codex',
+      providerId,
     });
   });
 
-  it.each(['', 'openai-codex'])(
+  it.each(['', providerId])(
     'rejects active Codex for request %j with a coded error',
     async (requested) => {
-      const { resolver } = createHarness({ activeProviderId: 'openai-codex' });
+      const { resolver, authSecrets, ensureProxy } = createHarness({ activeProviderId: providerId });
       await expect(resolver.resolve(requested)).rejects.toMatchObject({
         name: 'AuthRequiredError',
-        providerId: 'openai-codex',
+        providerId,
         message: 'Codex chat requires a host with the native Codex runtime.',
       });
+      expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+      expect(ensureProxy).not.toHaveBeenCalled();
     },
   );
 
@@ -1165,12 +1172,12 @@ describe('ProviderAuthResolver Codex refusal', () => {
     });
     await expect(
       resolver.buildDraftOverride({
-        providerId: 'openai-codex',
-        authMode: 'oauth',
+        providerId,
+        authMode: providerId === 'codex-api' ? 'apiKey' : 'oauth',
       }),
     ).rejects.toMatchObject({
       name: 'AuthRequiredError',
-      providerId: 'openai-codex',
+      providerId,
     });
     expect(ensureProxy).not.toHaveBeenCalled();
   });

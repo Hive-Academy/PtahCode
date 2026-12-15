@@ -8,10 +8,9 @@
  * the user a button that sends an ordinary chat message asking the agent to
  * write its own handoff.
  *
- * The one stage action: at `tighten` the session's auto-compact window is
- * lowered through session control, ONLY when the user set
- * `tightenWindowTokens`; otherwise the stage is advisory and the window
- * reports `reason: 'disabled'`.
+ * At `tighten`, session control receives an auto-compact window request
+ * using `tightenWindowTokens`, which defaults to 200,000 tokens. An explicit
+ * `null` keeps the stage advisory and records `reason: 'disabled'`.
  *
  * State is keyed by `snapshot.sessionId` (the real SDK id, F1), held in memory
  * (one entry per live session, released on session end) and never persisted:
@@ -44,9 +43,12 @@ import type { SessionStatsOwnerService } from '../../session-stats/session-stats
 import { SessionBudgetConfigProvider } from './session-budget-config.provider';
 import { SessionRotationAdvisor } from '../compaction/session-rotation-advisor';
 import { MainThreadNoticeQueue } from '../main-thread-notice-queue';
+import { SessionBudgetHandoff, type HandoffRoute } from './session-budget-handoff';
 import {
   acceptsSessionBudgetSnapshot,
   evaluateSessionBudget,
+  higherSessionBudgetStage,
+  nextSessionBudgetStage,
   sessionBudgetStageRank,
   type SessionBudgetFigure,
 } from './session-budget-stage';
@@ -57,8 +59,13 @@ export type SessionBudgetSessionControl = Pick<
   'applySessionAutoCompactWindow'
 >;
 
-/** Stats surface the budget reads to tell a late figure from a new run. */
-export type SessionBudgetStatsSource = Pick<SessionStatsOwnerService, 'leaseOf'>;
+export type SessionBudgetStatsSource = Pick<SessionStatsOwnerService, 'leaseOf'> &
+  Partial<Pick<SessionStatsOwnerService, 'snapshot'>>;
+
+type BoundaryPublisher = (
+  snapshot: SessionStatsEntry,
+  budget: SessionBudgetState,
+) => Promise<void>;
 
 export type SessionBudgetConfigSource = Pick<
   SessionBudgetConfigProvider,
@@ -70,8 +77,7 @@ export type SessionBudgetRotationAdvisor = Pick<
   'evaluate' | 'current' | 'release'
 >;
 
-/** Notice-queue surface the budget needs: drop a session's pending notices. */
-export type SessionBudgetNoticeQueue = Pick<MainThreadNoticeQueue, 'clear'>;
+export type SessionBudgetNoticeQueue = Pick<MainThreadNoticeQueue, 'clear' | 'post' | 'withdraw'>;
 
 /**
  * The display-only live stage `observeLive` reports (D25): `undefined` keeps
@@ -81,7 +87,7 @@ export type SessionBudgetLiveStage = 'handoff' | 'limit' | null | undefined;
 
 /**
  * `window.target` when the tighten stage is advisory only
- * (`tightenWindowTokens` unset): no window was requested.
+ * (`tightenWindowTokens` is explicitly `null`).
  */
 export const SESSION_BUDGET_NO_WINDOW_TARGET = 0;
 
@@ -98,15 +104,19 @@ const LIMIT_RANK = sessionBudgetStageRank('limit');
 
 interface BudgetEntry {
   readonly sessionId: string;
+  readonly handoff: SessionBudgetHandoff;
   /** Last accepted snapshot; re-evaluated on compaction. */
   snapshot: SessionStatsEntry | null;
   /** Figure and stage; `null` before the first figure or while disabled. */
   figure: SessionBudgetFigure | null;
-  /**
-   * The in-turn estimate's figure (`observeLive`): display only. Cleared at
-   * turn end and by a newer authoritative snapshot.
-   */
+  /** Only an active stream may raise the floor from provisional usage. */
+  liveSnapshot: SessionStatsEntry | null;
   liveFigure: SessionBudgetFigure | null;
+  floor: SessionBudgetStage;
+  /** Before confirmation only a compaction trigger survives a change of measure. */
+  provisionalMeasure?: SessionBudgetFigure['measure'];
+  compactionFloor?: SessionBudgetStage;
+  floorKey: string | null;
   /** Highest live stage rank already logged in this turn. */
   liveLoggedRank: number;
   /** Settings the figure was computed with (a change resets the stage). */
@@ -128,7 +138,7 @@ interface BudgetEntry {
 type ObserveSource = 'live' | 'loaded';
 
 function configKeyOf(config: SessionBudgetConfig): string {
-  // Auto hand-off only changes the webview's action, not the measured stage.
+  // Auto handoff controls routing, not the measured stage.
   const { autoHandoffAtLimit: _autoHandoff, ...measured } = config;
   return JSON.stringify(measured);
 }
@@ -148,12 +158,13 @@ function displayRankOf(stage: SessionBudgetStage | undefined): number {
 @injectable()
 export class SessionBudgetService {
   private readonly entries = new Map<string, BudgetEntry>();
+  private boundaryPublisher?: BoundaryPublisher;
   /**
    * Ids released in this process (insertion order, capped). A figure or
    * compaction for one of them is dropped until a new run owns the session
    * again (its stats owner exists) or the user loads it.
    */
-  private readonly released = new Set<string>();
+  private readonly released = new Map<string, HandoffRoute>();
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
@@ -193,84 +204,182 @@ export class SessionBudgetService {
     return this.accept(snapshot, 'loaded');
   }
 
-  /**
-   * In-turn estimate (`provisional: true`, TASK_2026_626). Kept apart from
-   * the authoritative figure and display only: it never runs a stage action.
-   * Never throws.
-   *
-   * Returns the display stage (D25): `undefined` when the estimate is ignored
-   * (not provisional, untracked or released, older than the authoritative
-   * figure, another measure, or a failure; the retained estimate is
-   * untouched); `null` when the budget is disabled or the accepted estimate
-   * is below `handoff`; otherwise `handoff` or `limit`.
-   */
+  setBoundaryPublisher(publisher: BoundaryPublisher | undefined): void {
+    this.boundaryPublisher = publisher;
+  }
+
+  /** Read the freshest budget without publishing it as a turn result. */
+  current(sessionId: string): SessionBudgetFigure | undefined {
+    const entry = this.entries.get(sessionId);
+    return entry?.liveFigure ?? entry?.figure ?? undefined;
+  }
+
+  /** Synchronous per-message path. Never advances rotation or the window. */
+  observeInTurn(snapshot: SessionStatsEntry): SessionBudgetFigure | undefined {
+    return this.estimate(snapshot, true) ?? undefined;
+  }
+
+  /** The throttled display callback must never initiate a stage action. */
   observeLive(snapshot: SessionStatsEntry): SessionBudgetLiveStage {
+    const figure = this.estimate(snapshot, false);
+    if (!figure) return figure;
+    const rank = displayRankOf(figure.stage);
+    if (rank === LIMIT_RANK) return 'limit';
+    return rank === HANDOFF_RANK ? 'handoff' : null;
+  }
+
+  private estimate(
+    snapshot: SessionStatsEntry,
+    active: boolean,
+  ): SessionBudgetFigure | null | undefined {
     if (snapshot.provisional !== true) return undefined;
     const sessionId = snapshot.sessionId;
     try {
       const config = this.configSource.getConfig();
       if (!config.enabled) {
         const stale = this.entries.get(sessionId);
-        if (stale) stale.liveFigure = null;
+        if (stale) this.resetBudget(stale);
         return null;
       }
       const entry = this.trackedEntry(sessionId, 'live');
       if (!entry) return undefined;
-      const authoritative = entry.figure?.revision ?? null;
-      if (authoritative !== null && (snapshot.revision ?? -1) < authoritative) {
-        return undefined;
+      const revision = snapshot.revision ?? -1;
+      if (revision < (entry.figure?.revision ?? -1) ||
+          revision < (entry.liveFigure?.revision ?? -1)) return undefined;
+      this.prepareFloor(entry, config);
+      if (entry.liveFigure && entry.liveFigure.revision === snapshot.revision) {
+        return active ? undefined : entry.liveFigure;
       }
-      const key = configKeyOf(config);
-      const configChanged = entry.configKey !== null && entry.configKey !== key;
-      const previous = entry.figure
-        ? this.composeState(entry, entry.figure, config)
-        : null;
-      const figure = evaluateSessionBudget({
-        snapshot,
-        config,
-        previous,
-        compactions: entry.compactions,
-        resetStage: configChanged,
-        resetMeasure: configChanged,
-      });
-      if (previous && figure.measure !== previous.measure) {
-        // Risk A3: an unpriced estimate can move a cost budget to another
-        // measure; comparing it with the authoritative figure would mislead.
-        this.logger.debug(
-          `[SessionBudget] Ignored a live estimate measured as ${figure.measure} (authoritative ${previous.measure}) for ${sessionId}`,
-        );
-        return undefined;
-      }
-      const from =
-        entry.liveFigure?.stage ?? previous?.stage ?? ('unknown' as const);
-      entry.liveFigure = figure;
-      this.logLiveStage(entry, from, figure);
-      const rank = displayRankOf(figure.stage);
-      if (rank === LIMIT_RANK) return 'limit';
-      return rank === HANDOFF_RANK ? 'handoff' : null;
+      return this.evaluateEstimate(entry, snapshot, config, active);
     } catch (error: unknown) {
-      // degradation-audit: reported - an estimate failure leaves the
-      // authoritative path untouched (fail-open) and the display unchanged.
-      this.warnOnce(
-        this.entries.get(sessionId),
-        sessionId,
-        'observe-live',
-        error,
-      );
+      // degradation-audit: reported - leave the result and display paths intact.
+      this.warnOnce(this.entries.get(sessionId), sessionId, 'observe-live', error);
       return undefined;
     }
   }
 
-  /**
-   * Turn end: drop the in-turn estimate, its log rank and the session's
-   * pending main-thread notices (they would land in the next turn).
-   */
-  onTurnTerminal(sessionId: string): void {
-    const entry = this.entries.get(sessionId);
-    if (entry) {
-      entry.liveFigure = null;
-      entry.liveLoggedRank = UNKNOWN_RANK;
+  private evaluateEstimate(
+    entry: BudgetEntry,
+    snapshot: SessionStatsEntry,
+    config: SessionBudgetConfig,
+    active: boolean,
+  ): SessionBudgetFigure | undefined {
+    const previous = entry.figure && entry.configKey === entry.floorKey
+      ? this.composeState(entry, entry.figure, config)
+      : null;
+    const measured = evaluateSessionBudget({
+      snapshot,
+      config,
+      previous,
+      compactions: entry.compactions,
+      resetStage: true,
+      resetMeasure: false,
+      ...(active && entry.pendingCompletion),
+    });
+    if (previous && measured.measure !== previous.measure) {
+      this.logger.debug(
+        `[SessionBudget] Ignored a live estimate measured as ${measured.measure} (authoritative ${previous.measure}) for ${entry.sessionId}`,
+      );
+      return undefined;
     }
+    const from = this.compatibleFloor(entry, measured);
+    const figure = { ...measured, stage: higherSessionBudgetStage(from, measured.stage) };
+    if (active) {
+      if (!previous) entry.provisionalMeasure = measured.measure;
+      entry.liveSnapshot = snapshot;
+      entry.liveFigure = figure;
+      entry.floor = figure.stage;
+      entry.handoff.consider(from, figure, config);
+      entry.pendingCompletion = undefined;
+    }
+    this.logLiveStage(entry, from, figure);
+    return figure;
+  }
+
+  private compatibleFloor(
+    entry: BudgetEntry,
+    measured: SessionBudgetFigure,
+  ): SessionBudgetStage {
+    return entry.provisionalMeasure && entry.provisionalMeasure !== measured.measure
+      ? entry.compactionFloor ?? 'unknown'
+      : entry.floor;
+  }
+
+  private clearEstimate(entry: BudgetEntry): void {
+    entry.liveSnapshot = null;
+    entry.liveFigure = null;
+    entry.liveLoggedRank = UNKNOWN_RANK;
+  }
+
+  private resetBudget(entry: BudgetEntry): void {
+    entry.handoff.settle();
+    this.clearEstimate(entry);
+    entry.figure = null;
+    entry.configKey = null;
+    entry.floorKey = null;
+    entry.floor = 'unknown';
+    entry.provisionalMeasure = undefined;
+    entry.compactionFloor = undefined;
+    entry.pendingCompletion = undefined;
+    entry.actedRank = UNKNOWN_RANK;
+  }
+
+  private prepareFloor(entry: BudgetEntry, config: SessionBudgetConfig): void {
+    const key = configKeyOf(config);
+    if (!config.autoHandoffAtLimit) entry.handoff.settle();
+    if (entry.floorKey !== null && entry.floorKey !== key) {
+      entry.handoff.settle();
+      this.clearEstimate(entry);
+      entry.floor = 'unknown';
+      entry.provisionalMeasure = undefined;
+      entry.compactionFloor = undefined;
+      entry.pendingCompletion = undefined;
+    }
+    entry.floorKey = key;
+  }
+
+  /** Stream teardown targets only budget work, preserving other producers. */
+  onBudgetStreamEnd(sessionId: string): void {
+    const entry = this.entries.get(sessionId);
+    if (!entry) return;
+    // A result already cleared its estimate and settled its notice. Consume
+    // this signal before publishing so overlapping teardown paths send once.
+    const unsettled =
+      entry.liveFigure !== null || entry.handoff.hasPendingNotice;
+    const route = entry.handoff.settle();
+    this.clearEstimate(entry);
+    if (unsettled && route === 'boundary') void this.publishBoundary(entry);
+  }
+
+  /** Repaint eligibility using confirmed totals at the owner's current revision. */
+  private async publishBoundary(entry: BudgetEntry): Promise<void> {
+    if (!this.boundaryPublisher) return;
+    try {
+      const config = this.configSource.getConfig();
+      if (
+        !config.enabled ||
+        !entry.handoff.allowsBoundary(config.autoHandoffAtLimit) ||
+        entry.floorKey !== configKeyOf(config)
+      ) {
+        return;
+      }
+      const snapshot =
+        this.statsOwner.snapshot?.(entry.sessionId) ?? entry.snapshot;
+      if (!snapshot || snapshot.provisional) return;
+      const figure = this.confirmedFigure(entry, snapshot, config);
+      if (sessionBudgetStageRank(figure.stage) < HANDOFF_RANK) return;
+      await this.boundaryPublisher(
+        snapshot,
+        this.composeState(entry, figure, config),
+      );
+    } catch (error: unknown) {
+      this.warnOnce(entry, entry.sessionId, 'boundary publication', error);
+    }
+  }
+
+  /** Also clear notices from other producers before releasing the pump. */
+  onTurnTerminal(sessionId: string): void {
+    this.onBudgetStreamEnd(sessionId);
     this.noticeQueue?.clear(sessionId);
   }
 
@@ -288,13 +397,31 @@ export class SessionBudgetService {
     const entry = this.trackedEntry(sessionId, 'live');
     if (!entry) return;
     entry.compactions += 1;
-    if (!entry.snapshot || !entry.figure) {
-      entry.pendingCompletion = completion;
+    const config = this.configSource.getConfig();
+    if (!config.enabled) {
+      this.resetBudget(entry);
       return;
     }
-    const config = this.configSource.getConfig();
-    if (!config.enabled) return;
-    this.applyEvaluation(entry, config, true, completion);
+    this.prepareFloor(entry, config);
+    entry.pendingCompletion = completion;
+    if (completion && entry.configKey !== entry.floorKey) {
+      // A simultaneous spend limit can hide a qualifying compaction.
+      entry.compactionFloor = nextSessionBudgetStage({
+        ...completion,
+        compactions: entry.compactions,
+        handoffAfterCompactions: config.handoffAfterCompactions,
+        band: 'unknown',
+        previous: entry.compactionFloor ?? null,
+        resetStage: false,
+      });
+    }
+    if (entry.liveSnapshot) {
+      this.evaluateEstimate(entry, entry.liveSnapshot, config, true);
+    } else if (entry.snapshot && entry.figure) {
+      const from = entry.floor;
+      const figure = this.applyEvaluation(entry, config, true, completion);
+      if (figure) entry.handoff.consider(from, figure, config);
+    }
   }
 
   /**
@@ -303,13 +430,15 @@ export class SessionBudgetService {
    * not bring the entry back.
    */
   release(sessionId: string): void {
+    const route = this.entries.get(sessionId)?.handoff.settle() ??
+      this.released.get(sessionId) ?? 'available';
     this.entries.delete(sessionId);
     this.rotationAdvisor.release(sessionId);
     this.noticeQueue?.clear(sessionId);
     this.released.delete(sessionId);
-    this.released.add(sessionId);
+    this.released.set(sessionId, route);
     if (this.released.size > RELEASED_IDS_CAP) {
-      const oldest = this.released.values().next();
+      const oldest = this.released.keys().next();
       if (!oldest.done) this.released.delete(oldest.value);
     }
   }
@@ -333,7 +462,30 @@ export class SessionBudgetService {
     source: ObserveSource,
   ): SessionBudgetState | null | undefined {
     try {
-      return this.acceptOrThrow(snapshot, source);
+      // Track first so a failed config read can be warned once per session.
+      const entry = this.trackedEntry(snapshot.sessionId, source);
+      if (!entry) return null;
+      const config = this.configSource.getConfig();
+      if (!config.autoHandoffAtLimit) entry.handoff.settle();
+      // A reconnect can stamp old confirmed totals with the live revision.
+      // It must neither replace the estimate nor claim the boundary route.
+      if (
+        source === 'loaded' &&
+        config.enabled &&
+        (entry.liveFigure || entry.handoff.hasPendingNotice) &&
+        entry.floorKey === configKeyOf(config)
+      ) {
+        return entry.figure
+          ? {
+              ...this.composeState(entry, entry.figure, config),
+              autoHandoff: entry.handoff.allowsBoundary(config.autoHandoffAtLimit),
+            }
+          : undefined;
+      }
+      const state = this.acceptOrThrow(entry, snapshot, source, config);
+      if (!state) return state;
+      const autoHandoff = entry.handoff.canQueue(state.stage, state.autoHandoff);
+      return autoHandoff === state.autoHandoff ? state : { ...state, autoHandoff };
     } catch (error: unknown) {
       // degradation-audit: reported - an observe failure must never break the
       // result-stats broadcast; the consumer keeps its last state (F5).
@@ -348,26 +500,18 @@ export class SessionBudgetService {
   }
 
   private acceptOrThrow(
+    entry: BudgetEntry,
     snapshot: SessionStatsEntry,
     source: ObserveSource,
+    config: SessionBudgetConfig,
   ): SessionBudgetState | null | undefined {
-    // The entry first: a throwing config read below is then WARNed once per
-    // session (the catch in `accept` finds the entry).
-    const entry = this.trackedEntry(snapshot.sessionId, source);
-    // A released session without a new owner is a known absence, unlike an
-    // observation fault (which `accept` reports as `undefined`).
-    if (!entry) return null;
-    const config = this.configSource.getConfig();
-
     if (!config.enabled) {
       // Disabled: no stage, no budget banner on this figure (the rotation
       // advisory still rides it). The next enabled figure starts the stage
       // over (the settings changed).
       this.evaluateRotation(snapshot);
       entry.snapshot = snapshot;
-      entry.figure = null;
-      entry.liveFigure = null;
-      entry.configKey = null;
+      this.resetBudget(entry);
       return this.disabledState(snapshot, config, entry);
     }
 
@@ -381,11 +525,44 @@ export class SessionBudgetService {
 
     this.evaluateRotation(snapshot);
     entry.snapshot = snapshot;
-    // A newer authoritative snapshot replaces the in-turn estimate (626).
-    if ((snapshot.revision ?? -1) > (entry.liveFigure?.revision ?? -1)) {
-      entry.liveFigure = null;
+    // Only amounts are replaced. The highest observed stage survives settlement.
+    if ((snapshot.revision ?? -1) >= (entry.liveFigure?.revision ?? -1)) {
+      this.clearEstimate(entry);
     }
     return this.applyEvaluation(entry, config, source === 'live', entry.pendingCompletion);
+  }
+
+  /** Compute without committing spend or triggering stage actions. */
+  private confirmedFigure(
+    entry: BudgetEntry,
+    snapshot: SessionStatsEntry,
+    config: SessionBudgetConfig,
+    completion?: BudgetEntry['pendingCompletion'],
+  ): SessionBudgetFigure {
+    const configChanged =
+      entry.configKey !== null && entry.configKey !== entry.floorKey;
+    const previous = entry.figure
+      ? this.composeState(entry, entry.figure, config)
+      : null;
+
+    const measured = evaluateSessionBudget({
+      snapshot,
+      config,
+      previous,
+      compactions: entry.compactions,
+      resetStage: true,
+      resetMeasure: configChanged,
+      postCompactionContextTokens: completion?.postCompactionContextTokens ?? null,
+      effectiveAutoCompactWindowTokens:
+        completion?.effectiveAutoCompactWindowTokens ?? null,
+    });
+    return {
+      ...measured,
+      stage: higherSessionBudgetStage(
+        this.compatibleFloor(entry, measured),
+        measured.stage,
+      ),
+    };
   }
 
   /** Evaluate the entry's snapshot, store the figure, schedule actions. */
@@ -393,39 +570,19 @@ export class SessionBudgetService {
     entry: BudgetEntry,
     config: SessionBudgetConfig,
     runActions: boolean,
-    completion?: {
-      readonly postCompactionContextTokens: number | null;
-      readonly effectiveAutoCompactWindowTokens: number | null;
-    },
+    completion?: BudgetEntry['pendingCompletion'],
   ): SessionBudgetState | undefined {
     const snapshot = entry.snapshot;
     if (!snapshot) return undefined;
-    const key = configKeyOf(config);
-    const configChanged = entry.configKey !== null && entry.configKey !== key;
-    const previous = entry.figure
-      ? this.composeState(entry, entry.figure, config)
-      : null;
-
-    const figure = evaluateSessionBudget({
-      snapshot,
-      config,
-      previous,
-      compactions: entry.compactions,
-      resetStage: configChanged,
-      resetMeasure: configChanged,
-      postCompactionContextTokens: completion?.postCompactionContextTokens ?? null,
-      effectiveAutoCompactWindowTokens:
-        completion?.effectiveAutoCompactWindowTokens ?? null,
-    });
+    this.prepareFloor(entry, config);
+    const previous = entry.figure;
+    const figure = this.confirmedFigure(entry, snapshot, config, completion);
+    entry.provisionalMeasure = undefined;
+    entry.compactionFloor = undefined;
+    entry.floor = figure.stage;
     entry.figure = figure;
     entry.pendingCompletion = undefined;
-    entry.configKey = key;
-    if (configChanged) {
-      // The estimate was measured against the old settings; the next one
-      // re-evaluates.
-      entry.liveFigure = null;
-      entry.liveLoggedRank = UNKNOWN_RANK;
-    }
+    entry.configKey = entry.floorKey;
 
     const rank = sessionBudgetStageRank(figure.stage);
     if (rank < entry.actedRank) {
@@ -457,7 +614,7 @@ export class SessionBudgetService {
   ): Promise<void> {
     const target = config.tightenWindowTokens;
     if (target === null) {
-      // Advisory only (A1 defaults stay null): nothing is sent.
+      // An explicit null opts out of the window request at tighten.
       entry.window = {
         target: SESSION_BUDGET_NO_WINDOW_TARGET,
         applied: false,
@@ -516,7 +673,8 @@ export class SessionBudgetService {
   ): BudgetEntry | undefined {
     const existing = this.entries.get(sessionId);
     if (existing) return existing;
-    if (this.released.has(sessionId)) {
+    const route = this.released.get(sessionId);
+    if (route) {
       if (source === 'live' && this.statsOwner.leaseOf(sessionId) === null) {
         this.logger.debug(
           `[SessionBudget] Ignored a late figure for released session ${sessionId}`,
@@ -527,9 +685,13 @@ export class SessionBudgetService {
     }
     const entry: BudgetEntry = {
       sessionId,
+      handoff: new SessionBudgetHandoff(sessionId, this.noticeQueue, this.logger, route),
       snapshot: null,
       figure: null,
       liveFigure: null,
+      liveSnapshot: null,
+      floor: 'unknown',
+      floorKey: null,
       liveLoggedRank: UNKNOWN_RANK,
       configKey: null,
       compactions: 0,

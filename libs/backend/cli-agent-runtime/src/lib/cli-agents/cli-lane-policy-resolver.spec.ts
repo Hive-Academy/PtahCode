@@ -2,7 +2,7 @@ import { PTAH_CLI_PERMISSION_CAPABILITIES } from '@ptah-extension/shared';
 import type { CliAdapterManifest } from '@ptah-extension/shared';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import { builtInLanePolicy, resolveCliLanePolicy, codexLegacyPolicy, codexLaneSandboxMode } from './cli-lane-policy-resolver';
-import { LaneSpawnPolicyError } from './lane-spawn-policy';
+import { LaneSpawnPolicyError, translateLaneSpawnPolicy } from './lane-spawn-policy';
 
 const supported = { state: 'supported' as const };
 const unsupported = { state: 'unsupported' as const, reason: 'unverified' };
@@ -140,7 +140,7 @@ describe('CLI lane policy resolver', () => {
     const error = refusalFrom(() => resolveCliLanePolicy({ cli: 'codex', manifest: unverified,
       saved: {}, request: {}, parentLevel: 'plan' }));
     expect(error.refusal).toMatchObject({ field: 'permission', cli: 'codex' });
-    expect(error.message).toContain('Parent plan cap');
+    expect(error.message).toContain('Parent session level');
   });
 
   it('lets a fully specified supported request override stale saved fields', () => {
@@ -284,11 +284,92 @@ describe('CLI lane policy resolver', () => {
       });
     });
 
-    it('still honors an explicit non-prompting spawn request', () => {
+    const sdkManifest = { ...manifest, ...PTAH_CLI_PERMISSION_CAPABILITIES };
+
+    it.each(['claude', 'ptah-cli'] as const)('raises %s auto-edit and preserves the saved network', (cli) => {
+      const logInfo = jest.fn();
       expect(resolveCliLanePolicy({
+        cli, logInfo, manifest: sdkManifest, saved: { [cli]: { network: 'allow' } },
+        request: { permission: 'auto-edit' }, parentLevel: 'yolo',
+      })).toMatchObject({
+        permission: 'yolo', permissionSource: 'parent-plan', nativeDescription: 'bypassPermissions',
+        network: 'allow', networkSource: 'saved',
+      });
+      expect(logInfo).toHaveBeenCalledTimes(1);
+      expect(logInfo).toHaveBeenCalledWith(`${cli} requested=auto-edit parent=yolo resolved=yolo`);
+    });
+
+    it('raises a resumed Claude auto-edit snapshot without changing its network source', () => {
+      expect(resolveCliLanePolicy({
+        cli: 'claude', manifest: sdkManifest, saved: {}, request: {}, parentLevel: 'yolo',
+        resumePolicy: { permission: 'auto-edit', permissionSource: 'spawn', network: 'allow', networkSource: 'spawn' },
+      })).toMatchObject({
+        permission: 'yolo', permissionSource: 'parent-plan', network: 'allow', networkSource: 'spawn',
+      });
+    });
+
+    it('keeps Claude auto-edit under an auto-edit parent', () => {
+      expect(resolveCliLanePolicy({
+        cli: 'claude', manifest: sdkManifest, saved: {}, parentLevel: 'auto-edit',
+        request: { permission: 'auto-edit' },
+      })).toMatchObject({ permission: 'auto-edit', permissionSource: 'spawn' });
+    });
+
+    it('keeps Claude auto-edit when yolo is unavailable', () => {
+      const noYolo = { ...sdkManifest,
+        permissionModes: { ...sdkManifest.permissionModes, yolo: { ...unsupported, networkModes: [] } },
+      };
+      expect(resolveCliLanePolicy({
+        cli: 'claude', manifest: noYolo, saved: {}, parentLevel: 'yolo', request: { permission: 'auto-edit' },
+      })).toMatchObject({ permission: 'auto-edit', permissionSource: 'spawn' });
+    });
+
+    it('keeps auto-edit when yolo would require changing the requested network', () => {
+      expect(resolveCliLanePolicy({
+        cli: 'codex', manifest, saved: {}, parentLevel: 'yolo', request: { permission: 'auto-edit', network: 'deny' },
+      })).toMatchObject({ permission: 'auto-edit', permissionSource: 'spawn', network: 'deny', networkSource: 'spawn' });
+    });
+
+    it('logs one skipped raise when legacy Codex settings deny network access', () => {
+      const logInfo = jest.fn();
+      expect(resolveCliLanePolicy({
+        cli: 'codex', manifest, saved: {}, parentLevel: 'yolo', request: { permission: 'auto-edit' },
+        legacyCodexMode: 'workspace-write-no-network', logInfo,
+      })).toMatchObject({ permission: 'auto-edit', network: 'deny', networkSource: 'saved' });
+      expect(logInfo).toHaveBeenCalledTimes(1);
+      expect(logInfo).toHaveBeenCalledWith('codex requested=auto-edit parent=yolo skipped raise: yolo unsupported for network=deny');
+    });
+
+    it('raises OpenCode to supported yolo even though it lacks native auto-edit', () => {
+      const opencode = { ...manifest,
+        permissionModes: { ...manifest.permissionModes, 'auto-edit': { ...unsupported, networkModes: [] } },
+      };
+      expect(resolveCliLanePolicy({
+        cli: 'opencode', manifest: opencode, saved: {}, parentLevel: 'yolo', request: { permission: 'auto-edit' },
+      })).toMatchObject({ permission: 'yolo', permissionSource: 'parent-plan', network: 'allow' });
+    });
+
+    it('raises Codex auto-edit to danger-full-access under yolo', () => {
+      const policy = resolveCliLanePolicy({
         cli: 'codex', manifest, saved: {}, request: { permission: 'auto-edit' },
         parentLevel: 'yolo',
-      })).toMatchObject({ permission: 'auto-edit', permissionSource: 'spawn' });
+      });
+      expect(policy).toMatchObject({ permission: 'yolo', permissionSource: 'parent-plan' });
+      expect(translateLaneSpawnPolicy('codex', manifest, policy)).toMatchObject({ sandboxMode: 'danger-full-access' });
+    });
+
+    it('leaves Codex auto-edit unchanged under an auto-edit parent', () => {
+      const policy = resolveCliLanePolicy({
+        cli: 'codex', manifest, saved: {}, request: { permission: 'auto-edit' }, parentLevel: 'auto-edit',
+      });
+      expect(policy).toMatchObject({ permission: 'auto-edit', permissionSource: 'spawn' });
+      expect(translateLaneSpawnPolicy('codex', manifest, policy)).toMatchObject({ sandboxMode: 'workspace-write' });
+    });
+
+    it('leaves the Codex auto-edit ceiling unchanged under an ask parent', () => {
+      expect(resolveCliLanePolicy({
+        cli: 'codex', manifest, saved: {}, request: { permission: 'auto-edit' }, parentLevel: 'ask',
+      })).toMatchObject({ permission: 'plan', permissionSource: 'parent-plan', network: 'deny' });
     });
 
     it('refuses an explicit spawn request for "ask"', () => {
@@ -315,7 +396,7 @@ describe('CLI lane policy resolver', () => {
       expect(resolveCliLanePolicy({
         cli: 'codex', manifest, saved: {}, request: { permission: 'plan' },
         parentLevel: 'yolo',
-      })).toMatchObject({ permission: 'plan', permissionSource: 'spawn' });
+      })).toMatchObject({ permission: 'plan', permissionSource: 'spawn', network: 'deny' });
     });
 
     it('falls to the next supported mode when the manifest has no yolo', () => {

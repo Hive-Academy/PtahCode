@@ -46,6 +46,7 @@ import type {
 } from '@ptah-extension/agent-sdk';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  isClaudeConnectionProviderId,
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
   authScopeCacheKey,
@@ -53,6 +54,8 @@ import {
   emptyResolvedProviderEnv,
   getAnthropicProvider,
   getProviderAuthEnvVar,
+  isCodexConnectionId,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
   resolveStrategy,
   type AuthEnv,
@@ -65,6 +68,7 @@ import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import type { ApiKeyProxyBinding } from './auth-strategy.types';
 import { CuratorProxyManager } from './curator-proxy-manager';
+import { assertGenericAuthProvider } from './provider-auth-resolver';
 import { ProviderAuthError } from './provider-auth.error';
 import { ProviderQuotaError } from './provider-quota.error';
 import type { ProviderQuotaStore } from './provider-quota.store';
@@ -114,6 +118,23 @@ export class ProviderEnvResolver
     // store read.
     const providerId = await this.providerIdOf(scope);
     this.assertNotCoolingDown(providerId);
+
+    // The legacy dispatch alias has no credential authority.
+    if (isCodexConnectionId(providerId) || providerId === 'codex') {
+      return emptyResolvedProviderEnv(
+        providerId,
+        scope.kind,
+        'Codex authenticates through its own app-server session, not through environment variables.',
+      );
+    }
+    // Only the native child receives its key. Skip even proxy binding lookup.
+    if (isNativeApiProviderId(providerId)) {
+      return emptyResolvedProviderEnv(
+        providerId,
+        scope.kind,
+        `${providerId} authenticates in its native runtime only.`,
+      );
+    }
 
     // A proxy-backed resolution is NEVER cached. Its base URL and token
     // belong to a live loopback socket that `CuratorProxyManager` can dispose
@@ -190,12 +211,16 @@ export class ProviderEnvResolver
    */
   private isProxyBacked(providerId: string): boolean {
     if (providerId === 'openrouter') return true;
-    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) return false;
+    if (isClaudeConnectionProviderId(providerId) || providerId === 'apiKey') {
+      return false;
+    }
     if (this.apiKeyProxyBindingFor(providerId)) return true;
     const provider = getAnthropicProvider(providerId);
     if (!provider) return false;
     const strategy = resolveStrategy('thirdParty', provider);
-    return strategy === 'oauth-proxy' || strategy === 'local-proxy';
+    // Codex shares the OAuth refusal strategy without a translation proxy.
+    return strategy === 'local-proxy' ||
+      (strategy === 'oauth-proxy' && provider.requiresProxy === true);
   }
 
   /**
@@ -217,6 +242,7 @@ export class ProviderEnvResolver
    * Idempotent, because `CuratorProxyManager.ensureProxy` already is.
    */
   async ensureProxy(providerId: string): Promise<ProxyBinding> {
+    assertGenericAuthProvider(providerId);
     await this.assertProxyAuthenticated(providerId);
     try {
       const handle = await this.proxies.ensureProxy(providerId);
@@ -235,13 +261,6 @@ export class ProviderEnvResolver
     scope: AuthScope,
     providerId: string,
   ): Promise<ResolvedProviderEnv> {
-    if (providerId === 'openai-codex' || providerId === 'codex') {
-      return emptyResolvedProviderEnv(
-        providerId,
-        scope.kind,
-        'Codex authenticates through its own app-server session, not through environment variables.',
-      );
-    }
     if (isProviderSessionProviderId(providerId)) {
       return emptyResolvedProviderEnv(
         providerId,
@@ -255,14 +274,6 @@ export class ProviderEnvResolver
     ) {
       return this.resolveDirectAnthropic(scope);
     }
-    if (providerId === 'claudeCli') {
-      return emptyResolvedProviderEnv(
-        providerId,
-        scope.kind,
-        'The Claude CLI authenticates from its own OAuth credential store.',
-      );
-    }
-
     const provider = getAnthropicProvider(providerId);
     if (!provider) {
       throw new ProviderAuthError(

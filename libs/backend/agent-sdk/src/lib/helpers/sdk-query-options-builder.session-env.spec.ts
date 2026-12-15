@@ -3,19 +3,17 @@ import { container } from 'tsyringe';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
-import type {
-  AISessionConfig,
-  AuthScope,
-  ResolvedProviderEnv,
+import {
+  claudeConnectionProviderId,
+  type AISessionConfig,
+  type AuthScope,
+  type ResolvedProviderEnv,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
-import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
+import { fakeClaudeProviderEnvResolver, fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
 import type { IAuthEnvProvider } from '../auth-env.port';
-import {
-  SdkQueryOptionsBuilder,
-  authScopeProviderId,
-} from './sdk-query-options-builder';
+import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
 import { SdkQueryRunner } from './sdk-query-runner.service';
 
 /**
@@ -223,46 +221,30 @@ describe('required provider env resolver (B14b, Moderate #2)', () => {
 });
 
 describe('SdkQueryOptionsBuilder — chat scope provider id', () => {
-  const EMPTY_ENV = (scope: AuthScope): ResolvedProviderEnv => ({
-    providerId: scope.providerId,
-    scopeKind: scope.kind,
-    vars: {},
-  });
+  it.each([
+    ['claudeCli', 'claude-cli'],
+    ['apiKey', 'anthropic'],
+    ['thirdParty', 'sakana'],
+  ])('resolves %s for the session workspace as %s', async (method, expected) => {
+    // agent-sdk must not import auth-providers (module boundary), so this reader
+    // mirrors `ActiveProviderResolver.toActiveAuth` with the shared connection-id helper.
+    const resolveActiveAuthForPath = jest.fn((_path: string) => ({
+      authMethod: method,
+      providerId:
+        method === 'apiKey' || method === 'claudeCli'
+          ? claudeConnectionProviderId(method)
+          : 'sakana',
+    }));
+    const active = { resolveActiveAuthForPath };
+    const readKey = jest.fn(() => 'stored-key');
+    const resolver = fakeClaudeProviderEnvResolver(readKey);
 
-  // The active-auth reader names both `apiKey` and `claudeCli` as
-  // `anthropic`. Passing that id through made a Claude CLI login resolve as
-  // direct Anthropic: "Anthropic API key is not configured" (v2.1.1).
-  it('resolves a Claude CLI login as claudeCli, not as direct Anthropic', async () => {
-    const resolver = fakeProviderEnvResolver(EMPTY_ENV);
-    const builder = makeBuilder(resolver, {
-      resolveActiveAuthForPath: () => ({
-        authMethod: 'claudeCli',
-        providerId: 'anthropic',
-      }),
-    });
+    const { options } = await buildFor(makeBuilder(resolver, active), 'session-auth');
 
-    await buildFor(builder, 'session-cli');
-
-    expect(resolver.scopes.map((s) => s.providerId)).toEqual(['claudeCli']);
-  });
-
-  it('keeps an API-key login on the direct Anthropic provider', async () => {
-    const resolver = fakeProviderEnvResolver(EMPTY_ENV);
-    const builder = makeBuilder(resolver, {
-      resolveActiveAuthForPath: () => ({
-        authMethod: 'apiKey',
-        providerId: 'anthropic',
-      }),
-    });
-
-    await buildFor(builder, 'session-key');
-
-    expect(resolver.scopes.map((s) => s.providerId)).toEqual(['anthropic']);
-  });
-
-  it('keeps a third-party login on its own provider', () => {
-    expect(
-      authScopeProviderId({ authMethod: 'thirdParty', providerId: 'sakana' }),
-    ).toBe('sakana');
+    expect(resolveActiveAuthForPath).toHaveBeenCalledWith('D:/repo');
+    expect(resolver.scopes.map(scope => scope.providerId)).toEqual([expected]);
+    expect(readKey).toHaveBeenCalledTimes(method === 'apiKey' ? 1 : 0);
+    expect(options.env?.['ANTHROPIC_API_KEY']).toBe(method === 'apiKey' ? 'stored-key' : undefined);
+    expect(options.env?.['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
   });
 });

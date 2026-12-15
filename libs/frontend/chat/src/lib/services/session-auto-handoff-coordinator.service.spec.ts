@@ -4,7 +4,11 @@ import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
 import { QueuedFollowUpStore, TabManagerService, TabWorkspacePartitionService, SessionTurnActivityStore } from '@ptah-extension/chat-state';
 import type { TabState } from '@ptah-extension/chat-types';
 import { SessionId, type SessionBudgetState, type SessionTurnState } from '@ptah-extension/shared';
-import { FollowUpQueueService } from './chat-store/follow-up-queue.service';
+import {
+  type AdvisoryRestorer,
+  BudgetAdvisoryRestorerSlot,
+  FollowUpQueueService,
+} from './chat-store/follow-up-queue.service';
 import { MessageDispatchService } from './chat-store/message-dispatch.service';
 import { ChatStore } from './chat.store';
 import { SessionAutoHandoffService } from './session-auto-handoff.service';
@@ -14,7 +18,8 @@ import { SessionHandoffSkillService, type HandoffSkillProbe } from './session-ha
 const TAB = 'tab-1';
 const SESSION = '11111111-1111-4111-8111-111111111111';
 const OTHER_SESSION = SessionId.from('22222222-2222-4222-8222-222222222222');
-const ADVISORY = 'Ptah budget monitor requested a handoff because this session used 50.0M tokens.';
+const ADVISORY =
+  'Ptah budget monitor requested a handoff when this session reached 50.0M tokens (100% of its 50.0M-token budget).';
 const BUDGET: SessionBudgetState = {
   sessionId: SESSION, stage: 'limit', unit: 'tokens', measure: 'tokens',
   used: 50_000_000, limit: 50_000_000, percent: 100, lowerBound: false,
@@ -70,6 +75,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     }
     start(tabs, parked);
   };
+  let restore: AdvisoryRestorer;
   const queued = () => store.forTab(TAB)[0];
   const holdProbe = () => {
     let release!: () => void;
@@ -125,7 +131,9 @@ describe('SessionAutoHandoffCoordinatorService', () => {
         hasPendingPermissionForTab: () => permission(),
       } },
       { provide: SessionHandoffSkillService, useValue: { probe: () => probe() } },
-      { provide: FollowUpQueueService, useValue: { enqueueBudgetAdvisory: send, withdrawBudgetAdvisory: withdraw } },
+      { provide: FollowUpQueueService, useValue: {
+        enqueueBudgetAdvisory: send, withdrawBudgetAdvisory: withdraw,
+      } },
       { provide: LoggingService, useValue: { info, warn: jest.fn() } },
       { provide: ClaudeRpcService, useValue: { call: statusCall } },
       { provide: ChatStore, useValue: { isCompactingForTab: () => compacting() } },
@@ -134,8 +142,22 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     store = TestBed.inject(QueuedFollowUpStore);
     handoff = TestBed.inject(SessionAutoHandoffService);
     TestBed.inject(SessionAutoHandoffCoordinatorService);
+    const slot = TestBed.inject(BudgetAdvisoryRestorerSlot).restore;
+    if (!slot) throw new Error('coordinator did not register its restorer');
+    restore = slot;
   });
   afterEach(() => { TestBed.resetTestingModule(); jest.restoreAllMocks(); });
+
+  it('reclaims a backend advisory on reload and suppresses another send', async () => {
+    const ref = { sessionId: SESSION, tabId: TAB, clientMessageId: 'restored' };
+    const callbacks = restore(ref);
+    startAfterTurn([makeTab(TAB)]);
+    await run();
+    expect(handoff.entry(SESSION)).toMatchObject({ state: 'pending', queued: ref });
+    expect(send).not.toHaveBeenCalled();
+    callbacks?.onSettled('stopped');
+    expect(handoff.entry(SESSION)?.state).toBe('cancelled');
+  });
 
   it('does not probe, claim or send for an idle reopened session at its limit', async () => {
     const claim = jest.spyOn(handoff, 'claim');
@@ -192,13 +214,13 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(queued()?.content).toMatch(/^Ptah budget monitor requested a handoff/);
   });
 
-  it('remembers streaming when the limit budget arrives after the turn ends', async () => {
-    start([makeTab(TAB, { status: 'streaming', sessionBudget: { ...BUDGET, stage: 'handoff' } })]);
+  it.each(['handoff', 'limit'] as const)('fires when the %s stage arrives after the turn ends', async (stage) => {
+    start([makeTab(TAB, { status: 'streaming', sessionBudget: { ...BUDGET, stage: 'tighten' } })]);
     await run();
     patch(TAB, { status: 'loaded' });
     await run();
     expect(probe).not.toHaveBeenCalled();
-    patch(TAB, { sessionBudget: { ...BUDGET, revision: 13 } });
+    patch(TAB, { sessionBudget: { ...BUDGET, stage, revision: 13 } });
     await run();
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: expect.stringContaining(ADVISORY), automatic: true }));
@@ -360,11 +382,11 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  it('cleans an unsent pending claim when the confirmed stage falls below limit', async () => {
+  it('cleans an unsent pending claim when the confirmed stage falls below handoff', async () => {
     statusCall.mockResolvedValue({ success: true, data: { state: 'unavailable' } });
     startAfterTurn([makeTab(TAB)]);
     await run();
-    patch(TAB, { sessionBudget: { ...BUDGET, stage: 'handoff' } });
+    patch(TAB, { sessionBudget: { ...BUDGET, stage: 'tighten' } });
     await run();
     expect(handoff.entry(SESSION)).toBeNull();
   });
@@ -530,7 +552,7 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: expect.stringContaining(ADVISORY), automatic: true }));
   });
 
-  it('holds the advisory behind a running turn until delivery', async () => {
+  it('transitions an automatic hand-off to delivered when the advisory settles', async () => {
     startAfterTurn([makeTab(TAB, {
       status: 'streaming',
       sessionBudget: { ...BUDGET },
@@ -542,28 +564,77 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(queued()?.content).toContain('Finish your current task or milestone');
     expect(queued()?.content).toContain('Leave this session open');
     expect(handoff.entry(SESSION)?.queued?.clientMessageId).toBe(queued()?.clientMessageId);
+    expect(handoff.entry(SESSION)?.state).toBe('pending');
     store.settle(queued().clientMessageId, 'delivered');
     await run();
     expect(handoff.entry(SESSION)?.state).toBe('delivered');
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('checks blockers and tracks delivery on the adopted tab', async () => {
+    startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
+    await run();
+    const request = send.mock.calls[0][0];
+    request.onAdopted('reopened');
+    expect(handoff.entry(SESSION)?.queued?.tabId).toBe('reopened');
+    expect(handoff.entry(SESSION)?.attempts).toBe(1);
+    const check = jest.spyOn(TestBed.inject(ChatStore), 'isCompactingForTab');
+    expect(request.isBlocked()).toBe(false);
+    expect(check).toHaveBeenCalledWith('reopened');
+    request.onSettled('delivered');
+    expect(info).toHaveBeenCalledWith(expect.anything(), 'budget hand-off advisory delivered', {
+      sessionId: SESSION, tabId: 'reopened',
+    });
+  });
+
+  it('keeps the session cancelled after Stop withdraws its advisory', async () => {
+    startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
+    await run();
+    expect(handoff.entry(SESSION)?.state).toBe('pending');
+
+    send.mock.calls[0][0].onSettled('stopped');
+    expect(handoff.entry(SESSION)?.state).toBe('cancelled');
+    patch(TAB, { status: 'loaded', sessionBudget: { ...BUDGET, revision: 13 } });
+    await run();
+
+    expect(handoff.entry(SESSION)?.state).toBe('cancelled');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('does not queue a hand-off based only on a live estimate', async () => {
     startAfterTurn([makeTab(TAB, {
       status: 'streaming',
-      sessionBudget: { ...BUDGET, stage: 'handoff', percent: 82 },
+      sessionBudget: { ...BUDGET, stage: 'tighten', percent: 72 },
       liveBudgetStage: 'limit',
     })]);
     await run();
     expect(queued()).toBeUndefined();
-    patch(TAB, { liveBudgetStage: null, sessionBudget: { ...BUDGET, stage: 'handoff', percent: 91, revision: 13 } });
+    patch(TAB, { liveBudgetStage: null, sessionBudget: { ...BUDGET, stage: 'tighten', percent: 74, revision: 13 } });
     await run();
     expect(withdraw).not.toHaveBeenCalled();
     expect(queued()).toBeUndefined();
     expect(handoff.entry(SESSION)).toBeNull();
-    patch(TAB, { status: 'loaded', sessionBudget: { ...BUDGET, revision: 14 } });
+    patch(TAB, { status: 'loaded', sessionBudget: { ...BUDGET, stage: 'handoff', revision: 14 } });
     await run();
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the queued advisory at handoff and withdraws it below handoff', async () => {
+    startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
+    await run();
+    const ref = { tabId: TAB, sessionId: SESSION, clientMessageId: queued().clientMessageId };
+
+    patch(TAB, { sessionBudget: { ...BUDGET, stage: 'handoff', revision: 13 } });
+    await run();
+    expect(withdraw).not.toHaveBeenCalled();
+    expect(queued()?.clientMessageId).toBe(ref.clientMessageId);
+
+    patch(TAB, { sessionBudget: { ...BUDGET, stage: 'tighten', revision: 14 } });
+    await run();
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    expect(withdraw).toHaveBeenCalledWith(ref);
+    expect(queued()).toBeUndefined();
+    expect(handoff.entry(SESSION)).toBeNull();
   });
 
   it('releases a withdrawn claim so a qualifying session can queue again', async () => {
@@ -603,7 +674,8 @@ describe('SessionAutoHandoffCoordinatorService', () => {
 
   it.each([
     ['setting off', { ...BUDGET, autoHandoff: false }],
-    ['below limit', { ...BUDGET, stage: 'handoff' as const, percent: 82 }],
+    ['tighten', { ...BUDGET, stage: 'tighten' as const, percent: 72 }],
+    ['normal', { ...BUDGET, stage: 'normal' as const, percent: 50 }],
   ])('does not fire with %s', async (_label, budget) => {
     startAfterTurn([makeTab(TAB, { sessionBudget: budget })]);
     await run();

@@ -49,7 +49,7 @@ const GATEWAY = {
   createdAt: '2026-08-12T00:00:00.000Z',
 };
 
-const KEY = 'Mk7Nb3Vc9Xz1Lq5Wp8Er2Ty6'; // never expected anywhere in output
+const KEY = 'SENTINEL_TEST_CREDENTIAL_ONLY';
 
 function draftResult(
   fields: Partial<AuthVerifyDraftConnectionResult>,
@@ -72,6 +72,7 @@ function makeChecker(
     codex?: { authenticated: boolean; stale: boolean; unavailable?: true };
     claudeStatus?: ProviderAmbientClaudeStatus;
     providerSessionAuth?: { probe: jest.Mock };
+    nativeApiKeyAccess?: { status: jest.Mock; revision: jest.Mock };
   } = {},
 ) {
   const recorder = new ConnectionCheckRecorder();
@@ -90,6 +91,7 @@ function makeChecker(
   const readProviderKey = jest.fn(async () => KEY);
   const checker = new ConnectionChecker({
     recorder,
+    nativeApiKeyAccess: overrides.nativeApiKeyAccess,
     draftVerification: { verify } as never,
     codexAuth: codexAuth as never,
     ambientLogin,
@@ -120,6 +122,7 @@ describe('connectionCheckKind', () => {
     ['openai-codex', 'codex'],
     ['claude-cli', 'claude-cli'],
     ['antigravity-cli', 'provider-session'],
+    ['gemini-api', 'provider-session'],
     ['ollama', null],
     ['lm-studio', null],
     ['ollama-cloud', null],
@@ -552,6 +555,96 @@ describe('ConnectionChecker — provider-session connections', () => {
     probe: jest.fn(async () => ({
       antigravity: { installed, authenticated, signInHint: 'run `agy`' },
     })),
+  });
+
+  it.each([
+    ['missing', 'no-stored-credential'],
+    ['saved', 'authentication-deferred'],
+    ['disabled', 'unclassified'],
+    ['unreadable', 'unclassified'],
+  ])('keeps CLI sign-in independent of a %s Gemini key', async (status, reason) => {
+    const access = { status: jest.fn().mockResolvedValue({ status }), revision: jest.fn(() => 1) };
+    const { checker, recorder, verify, readProviderKey } = makeChecker({
+      providerSessionAuth: row(true, true),
+      nativeApiKeyAccess: access,
+    });
+    await checker.check('antigravity-cli', 'provider-session');
+    await checker.check('openai-codex', 'codex');
+    expect(access.status).not.toHaveBeenCalled();
+    expect(access.revision).not.toHaveBeenCalled();
+    const result = await checker.check('gemini-api', 'provider-session');
+    expect(result).toMatchObject({ status: 'failed', reason, latencyMs: null });
+    expect(access.status).toHaveBeenCalledWith('gemini-api');
+    expect(recorder.get('antigravity-cli')?.status).toBe('verified');
+    expect(recorder.get('gemini-api')).toBe(result);
+    expect(verify).not.toHaveBeenCalled();
+    expect(readProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('requires agy installation even with a saved Gemini key', async () => {
+    const { checker } = makeChecker({
+      providerSessionAuth: row(false, false),
+      nativeApiKeyAccess: { status: jest.fn().mockResolvedValue({ status: 'saved' }), revision: jest.fn(() => 1) },
+    });
+    await expect(checker.check('gemini-api', 'provider-session'))
+      .resolves.toMatchObject({ reason: 'not-installed' });
+  });
+
+  it('discards a late check after replacement and preserves native rejection on retry', async () => {
+    let revision = 1;
+    let release!: () => void;
+    const first = new Promise<void>((resolve) => { release = resolve; });
+    const auth = row(true, false);
+    auth.probe.mockImplementationOnce(async () => {
+      await first;
+      return { antigravity: { installed: true, authenticated: true, signInHint: '' } };
+    });
+    const { checker, recorder } = makeChecker({
+      providerSessionAuth: auth,
+      nativeApiKeyAccess: { status: jest.fn().mockResolvedValue({ status: 'saved' }), revision: jest.fn(() => revision) },
+    });
+    const check = () => checker.check('gemini-api', 'provider-session');
+    const stale = check();
+    expect(check()).toBe(stale);
+    revision++;
+    const fresh = check();
+    expect(fresh).not.toBe(stale);
+    const rejected = { ...(await fresh), reason: 'credential-rejected' as const };
+    recorder.complete(recorder.begin('gemini-api'), rejected);
+    release();
+    expect(await stale).toBe(rejected);
+    expect(await check()).toBe(rejected);
+    expect(recorder.get('gemini-api')).toBe(rejected);
+    recorder.clear('gemini-api');
+    expect((await check()).reason).toBe('authentication-deferred');
+  });
+
+  it('does not publish a result when the key changes during the status read', async () => {
+    let revision = 0;
+    const { checker, recorder } = makeChecker({
+      providerSessionAuth: row(true, false),
+      nativeApiKeyAccess: {
+        revision: jest.fn(() => revision),
+        status: jest.fn(async () => {
+          revision++;
+          return { status: 'saved' };
+        }),
+      },
+    });
+    await expect(checker.check('gemini-api', 'provider-session'))
+      .resolves.toMatchObject({ reason: 'cancelled' });
+    expect(recorder.get('gemini-api')).toBeUndefined();
+  });
+
+  it('keeps native status failures out of logs and results', async () => {
+    const failure = Object.assign(new Error(KEY), { name: KEY });
+    const { checker, logger } = makeChecker({
+      providerSessionAuth: row(true, true),
+      nativeApiKeyAccess: { status: jest.fn().mockRejectedValue(failure), revision: jest.fn(() => 1) },
+    });
+    const result = await checker.check('gemini-api', 'provider-session');
+    expect(result.reason).toBe('unclassified');
+    expect(JSON.stringify([result, logger.warn.mock.calls, logger.info.mock.calls])).not.toContain(KEY);
   });
 
   it('verifies a signed-in Antigravity from the auth row, with no request', async () => {

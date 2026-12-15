@@ -3,8 +3,17 @@
  * Supports Claude CLI and VS Code LM API with consistent interfaces
  */
 
+import { CLAUDE_CLI_PROVIDER_ID } from '../providers/claude-connection-ids';
 import { SessionId, CorrelationId } from './branded.types';
 import type { FlatStreamEventUnion } from './execution';
+
+/**
+ * Role of a chat session. `command-center` marks the orchestrator-only main
+ * agent of the Command Center: the backend denies engineering tools for it.
+ * Absent means an ordinary chat session (and a Command Center tab in
+ * "Hands-on" mode).
+ */
+export type ChatSessionRole = 'command-center';
 
 /** Causes passed through host-neutral adapter methods. */
 export type SessionEndCause =
@@ -37,10 +46,10 @@ export type SessionEndCause =
  * matches the `runtime` value of a native Codex execution profile.
  * `provider-session` labels the provider-session chat adapter (ACP agents such
  * as Antigravity) the same way; the session's own provider (for example
- * `antigravity-cli`) stays on its runtime identity and metadata.
+ * `antigravity-cli` or `gemini-api`) stays on its runtime identity and metadata.
  */
 export type ProviderId =
-  | 'claude-cli'
+  | typeof CLAUDE_CLI_PROVIDER_ID
   | 'vscode-lm'
   | 'ptah-cli'
   | 'codex-app-server'
@@ -217,6 +226,11 @@ export interface AISessionConfig {
    * `apps`. Read by `SdkQueryOptionsBuilder.buildMcpServers`.
    */
   readonly mcpToolProfile?: McpToolProfile;
+  /**
+   * Session role. `command-center` makes `SdkQueryOptionsBuilder` deny the
+   * engineering tools; absent means an ordinary session.
+   */
+  readonly sessionRole?: ChatSessionRole;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   readonly ptahUiFence?: boolean;
   readonly projectPath?: string;
@@ -524,7 +538,7 @@ export function isProviderError(error: unknown): error is ProviderError {
 
 export function isValidProviderId(id: string): id is ProviderId {
   return (
-    id === 'claude-cli' ||
+    id === CLAUDE_CLI_PROVIDER_ID ||
     id === 'vscode-lm' ||
     id === 'ptah-cli' ||
     id === 'codex-app-server' ||
@@ -536,7 +550,7 @@ export function isValidProviderId(id: string): id is ProviderId {
  * Provider Constants
  */
 export const PROVIDER_IDS: readonly ProviderId[] = [
-  'claude-cli',
+  CLAUDE_CLI_PROVIDER_ID,
   'vscode-lm',
   'ptah-cli',
   'codex-app-server',

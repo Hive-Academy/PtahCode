@@ -14,7 +14,7 @@ describe('direct Claude API CLI lane', () => {
     const lane = ANTHROPIC_API_LANE_ENTRY;
     expect(lane).toMatchObject({
       id: 'anthropic-api',
-      name: 'Claude API',
+      name: 'Claude (API)',
       baseUrl: 'https://api.anthropic.com',
       authType: 'apiKey',
       authEnvVar: 'ANTHROPIC_API_KEY',

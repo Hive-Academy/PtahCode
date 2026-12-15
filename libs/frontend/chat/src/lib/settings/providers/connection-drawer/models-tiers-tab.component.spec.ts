@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES, modelListErrorText } from '@ptah-extension/shared';
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -111,8 +112,56 @@ describe('ModelsTiersTabComponent', () => {
     expect(picker('sonnet').model()).toBe('k3');
   });
 
+  it.each(['gemini-api', 'codex-api'] as const)('directs %s model errors to Credentials in every tier', async id => {
+    const loader = TestBed.inject(PROVIDER_MODELS_LOADER);
+    jest.mocked(loader.listModels).mockResolvedValue({
+      models: [], totalCount: 0, failureReason: 'no-key', error: modelListErrorText('no-key', id),
+    });
+    const name = CONNECTION_DISPLAY_NAMES[id];
+    render(connection({ id, name, hasKey: false }));
+    state.tiers.set(ready({ sonnet: null, opus: null, haiku: null }));
+    fixture.detectChanges();
+    await flush();
+    const errors = element.querySelectorAll('[data-testid="provider-model-picker-error"]');
+    expect(errors).toHaveLength(3);
+    errors.forEach(error => {
+      expect(error.textContent).toContain('add an API key for ' + name + ' on the Credentials tab');
+      expect(error.textContent).not.toContain(id);
+      expect(error.textContent).not.toContain('in Settings');
+    });
+    expect(jest.mocked(loader.listModels).mock.calls).toEqual([[id], [id], [id]]);
+  });
+
+  it('reads, saves and undoes Gemini API tiers in the Antigravity catalogue while keeping API labels', async () => {
+    render(connection({ id: 'gemini-api', name: 'Antigravity (API)' }));
+    expect(state.refreshTiers.mock.calls).toEqual([[{ providerId: 'antigravity-cli', scope: 'mainAgent' }]]);
+    state.tiers.set(ready({ sonnet: null, opus: 'previous', haiku: null }));
+    fixture.detectChanges();
+    expect(query('models-shared-note')?.textContent?.trim()).toBe(
+      'Same models as Antigravity (subscription). Usage and limits are tracked separately.',
+    );
+    expect(picker('opus').fixedProvider()).toBe('gemini-api');
+    expect(picker('opus').model()).toBe('previous');
+    picker('opus').selectionChange.emit({ provider: 'gemini-api', model: 'replacement' });
+    await flush();
+    expect(await announced('status')).toBe('Saved Antigravity (API) opus tier model to All Ptah apps.');
+    query('settings-toast-inline-undo')?.click();
+    await flush();
+    expect(state.setMainAgentTier.mock.calls).toEqual([
+      ['antigravity-cli', 'opus', 'replacement', CONTEXT],
+      ['antigravity-cli', 'opus', 'previous', CONTEXT],
+    ]);
+  });
+
+  it.each([connection(), connection({ id: 'antigravity-cli', authMode: 'cli', name: 'Antigravity (subscription)', hasKey: false })])(
+    'omits the shared-models note for $id', (value) => {
+      render(value);
+      expect(query('models-shared-note')).toBeNull();
+    },
+  );
+
   it('native Claude auth shows a note and reads no tiers', () => {
-    render(connection({ id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false }));
+    render(connection({ id: 'claude-cli', name: 'Claude (subscription)', authMode: 'cli', hasKey: false }));
     expect(query('models-native-note')?.textContent).toContain("uses Claude's own model defaults");
     expect(element.querySelector('ptah-provider-model-picker')).toBeNull();
     expect(state.refreshTiers).not.toHaveBeenCalled();

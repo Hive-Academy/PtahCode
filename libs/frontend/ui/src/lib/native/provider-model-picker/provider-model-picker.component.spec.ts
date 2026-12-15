@@ -94,7 +94,7 @@ describe('ProviderModelPickerComponent', () => {
     const fixture = await create({ inheritedProvider: null, richSelect: true });
     expect(listModels).not.toHaveBeenCalled();
 
-    fixture.componentRef.setInput('inheritedProvider', { id: 'claude-cli', name: 'Claude (Subscription)' });
+    fixture.componentRef.setInput('inheritedProvider', { id: 'claude-cli', name: 'Claude (subscription)' });
     fixture.detectChanges();
     expect(listModels.mock.calls).toEqual([['claude-cli']]);
     fixture.componentRef.setInput('provider', 'openrouter');

@@ -1,13 +1,13 @@
 ---
 id: TASK_2026_2329_7f4a
-status: in_review
+status: done
 type: BUGFIX
 title: Fix Full Auto (YOLO) permission enforcement for Antigravity and Codex main chat
 description: >-
   Ensure Full Auto (YOLO) auto-approves tool and MCP permission requests in Antigravity (ACP) and Codex main chat sessions, and wires per-session permission level propagation and readback.
 depends_on: []
 created: 2026-11-26T19:23:00.000Z
-updated: 2026-11-26T19:23:00.000Z
+updated: '2026-12-14T00:00:00.000Z'
 ---
 
 ## Description

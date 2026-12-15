@@ -216,6 +216,36 @@ describe('agent spawn surface parity', () => {
     },
   );
 
+  // #1732 G5c: a gemini-api lane must not run silently on the agy sign-in.
+  it.each(['antigravity-cli', 'gemini-api'])(
+    'forwards nativeConnectionId %s for an antigravity lane from HTTP and stdio',
+    async (nativeConnectionId) => {
+      const args = { task: 't', cli: 'antigravity', nativeConnectionId };
+
+      const http = await spawnOverHttp(args);
+      const stdio = await spawnOverStdio(args);
+
+      expect(isError(http.response)).toBe(false);
+      expect(isError(stdio.response)).toBe(false);
+      const fromHttp = http.spawn.mock.calls[0][0];
+      const fromStdio = stdio.spawn.mock.calls[0][0];
+      expect(fromHttp.nativeConnectionId).toBe(nativeConnectionId);
+      expect(fromStdio).toEqual(fromHttp);
+    },
+  );
+
+  it('refuses gemini-api on a non-antigravity lane on both surfaces without spawning', async () => {
+    const args = { task: 't', cli: 'codex', nativeConnectionId: 'gemini-api' };
+
+    const http = await spawnOverHttp(args);
+    const stdio = await spawnOverStdio(args);
+
+    expect(isError(http.response)).toBe(true);
+    expect(isError(stdio.response)).toBe(true);
+    expect(http.spawn).not.toHaveBeenCalled();
+    expect(stdio.spawn).not.toHaveBeenCalled();
+  });
+
   it('leaves accountSelection undefined on both surfaces when it is absent', async () => {
     const http = await spawnOverHttp({ task: 't', cli: 'claude' });
     const stdio = await spawnOverStdio({ task: 't', cli: 'claude' });

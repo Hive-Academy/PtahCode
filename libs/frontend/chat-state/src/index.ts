@@ -26,6 +26,7 @@ export {
   consumeLegacySetupTabs,
   type LegacySetupTab,
   type LegacySetupWorkflow,
+  validCommandCenterOrigin,
 } from './lib/tab-persistence';
 export {
   TabWorkspacePartitionService,
@@ -43,6 +44,10 @@ export {
   MODEL_REFRESH_CONTROL,
   type ModelRefreshControl,
 } from './lib/model-refresh-control';
+export {
+  COMMAND_CENTER_ORIGIN_STAMP,
+  type CommandCenterOriginStamp,
+} from './lib/command-center-origin-stamp';
 export type { LiveModelStatsPayload } from './lib/tab-state.types';
 export { isValidSessionStatsSnapshot } from './lib/session-stats-snapshot';
 export { contextFillStats } from './lib/live-context-stats';
@@ -88,6 +93,7 @@ export {
   type QueuedFollowUpPhase,
   type QueuedFollowUpRef,
 } from './lib/queued-follow-up.store';
+export { ChildTabCloseService } from './lib/child-tab-close.service';
 export {
   AUTO_SESSION_TITLE_MAX_LENGTH,
   DEFAULT_SESSION_NAME_PATTERN,
@@ -96,6 +102,8 @@ export {
 } from './lib/session-identity';
 export {
   COMMAND_CENTER_PERSONA,
+  COMMAND_CENTER_ORCHESTRATOR_RULES,
+  commandCenterSessionRoleFor,
   commandCenterPersonaFor,
 } from './lib/command-center-persona';
 export {
@@ -107,4 +115,4 @@ export {
   CommandCenterSendLockService,
   type CommandCenterSendLockState,
 } from './lib/command-center-send-lock.service';
-export { CommandCenterVoiceSessionService } from './lib/command-center-voice-session.service';
+export { CommandCenterVoiceSessionService, type CommandCenterVoicePresence } from './lib/command-center-voice-session.service';

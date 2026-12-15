@@ -8,6 +8,7 @@ import {
   MAX_ROUTE_PHASE_ID_LENGTH,
   MAX_TASK_LENGTH,
   agentSpawnAccountRefusal,
+  agentSpawnConnectionRefusal,
 } from './agent-spawn-args.schema';
 import { buildAgentSpawnTool } from './tool-description.builder';
 import { buildRouteDecideTool } from './route-tools';
@@ -607,5 +608,56 @@ describe('pinReason', () => {
 
   it.each(['routeFacts', 'pinOverride'])('rejects the host-only %s field', (key) => {
     expect(AgentSpawnArgsSchema.safeParse({ task: 'work', [key]: true }).success).toBe(false);
+  });
+});
+
+/** Native Gemini connection on spawn (#1732 G5c, D-12: one credential per id, no fallback). */
+describe('AgentSpawnArgsSchema — nativeConnectionId', () => {
+  const SENTINEL = 'sentinel-not-a-key-0000';
+
+  function issueMessages(args: Record<string, unknown>): string[] {
+    const parsed = AgentSpawnArgsSchema.safeParse({ task: 't', ...args });
+    return parsed.success ? [] : parsed.error.issues.map((i) => i.message);
+  }
+
+  it('is optional, so existing callers are unchanged', () => {
+    expect(issueMessages({ cli: 'antigravity' })).toEqual([]);
+    expect(issueMessages({ cli: 'codex' })).toEqual([]);
+  });
+
+  it.each(['antigravity-cli', 'gemini-api'])('accepts %s on an explicit antigravity lane', (id) => {
+    expect(issueMessages({ cli: 'antigravity', nativeConnectionId: id })).toEqual([]);
+  });
+
+  it.each([
+    ['a codex lane', { cli: 'codex' }],
+    ['an auto-detected lane', {}],
+    ['a Ptah CLI lane', { cli: 'antigravity', ptahCliId: 'agent-1' }],
+  ])('refuses gemini-api on %s', (_label, args) => {
+    expect(issueMessages({ ...args, nativeConnectionId: 'gemini-api' }).length).toBeGreaterThan(0);
+  });
+
+  it.each(['codex-api', 'openai-codex', 'anthropic', SENTINEL])('refuses the id %s and never echoes it', (id) => {
+    const messages = issueMessages({ cli: 'antigravity', nativeConnectionId: id });
+    expect(messages.length).toBeGreaterThan(0);
+    expect(agentSpawnConnectionRefusal({ cli: 'antigravity', nativeConnectionId: SENTINEL })).not.toContain(SENTINEL);
+    for (const message of messages) expect(message).not.toContain(SENTINEL);
+  });
+
+  it.each(['env', 'apiKey', 'GEMINI_API_KEY'])('rejects the credential override %s', (key) => {
+    const value = key === 'env' ? { GEMINI_API_KEY: SENTINEL } : SENTINEL;
+    expect(
+      AgentSpawnArgsSchema.safeParse({ task: 't', cli: 'antigravity', nativeConnectionId: 'gemini-api', [key]: value }).success,
+    ).toBe(false);
+  });
+
+  it('advertises the field in the spawn tool with the same ids', () => {
+    const properties = buildAgentSpawnTool().inputSchema.properties as Record<string, { type?: string; description?: string }>;
+    const property = properties['nativeConnectionId'];
+    expect(property?.type).toBe('string');
+    expect(property?.description).toContain('antigravity-cli');
+    expect(property?.description).toContain('gemini-api');
+    expect(property?.description).toContain('Antigravity (subscription)');
+    expect(property?.description).toContain('Antigravity (API)');
   });
 });

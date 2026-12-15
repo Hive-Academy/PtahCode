@@ -3,7 +3,9 @@ import {
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
 } from '@ptah-extension/agent-sdk';
 import {
+  type CodexConnectionId,
   getAnthropicProvider,
+  isCodexConnectionId,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import type { AuthOperationContext } from './auth-strategy.types';
@@ -15,7 +17,8 @@ export function isNativeCodexAuthIntent(
   context?: AuthOperationContext,
 ): boolean {
   return (
-    context?.providerId === 'openai-codex' &&
+    context !== undefined &&
+    isCodexConnectionId(context.providerId) &&
     context.hostNativeCodex &&
     context.reason !== 'legacy-session-start'
   );
@@ -31,7 +34,8 @@ export function isNativeRuntimeAuthIntent(
   context?: AuthOperationContext,
 ): boolean {
   return (
-    isProviderSessionProviderId(providerId) || isNativeCodexAuthIntent(context)
+    isProviderSessionProviderId(providerId) ||
+    (context?.providerId === providerId && isNativeCodexAuthIntent(context))
   );
 }
 
@@ -44,9 +48,10 @@ export function nativeRuntimeOwnedDetail(providerId: string): string {
 
 export function codexNativeRuntimeRequired(
   recoveryHint?: string,
+  providerId: CodexConnectionId = 'openai-codex',
 ): AuthRequiredError {
   return new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
-    providerId: 'openai-codex',
+    providerId,
     ...(recoveryHint !== undefined ? { recoveryHint } : {}),
   });
 }

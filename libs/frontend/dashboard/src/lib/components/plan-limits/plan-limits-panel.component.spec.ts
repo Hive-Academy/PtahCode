@@ -138,7 +138,7 @@ describe('PlanLimitsPanelComponent', () => {
       const selected = el.querySelector('[data-badge="selected"]');
       if (otherProvider === 'anthropic') {
         expect(textOf(selected?.closest('[data-testid="provider-limit-card"]'))).toContain(
-          'Account with usage',
+          'Claude (subscription)',
         );
       } else {
         expect(selected).toBeNull();
@@ -191,7 +191,7 @@ describe('PlanLimitsPanelComponent', () => {
     expect(cards(el).at(-1)).toBe(usageOnly);
   });
 
-  it('shows both Antigravity pools with four meters on one wide card', () => {
+  it('shows both Antigravity pools with four meters, stacked at one card width', () => {
     const agy = (group: string, key: 'five_hour' | 'weekly', percent: number) =>
       windowFixture({
         key,
@@ -214,7 +214,9 @@ describe('PlanLimitsPanelComponent', () => {
       ],
     })));
     const [card] = cards(el);
-    expect(card.classList).toContain('plan-limit-card--wide');
+    // D7: a two-pool card is one grid column like every sibling; the pools
+    // stack so their bars stay on one scan column.
+    expect(card.classList).not.toContain('plan-limit-card--wide');
     expect(Array.from(card.querySelectorAll('[data-testid="plan-limit-pool-heading"]')).map(textOf)).toEqual([
       'Gemini Models',
       'Claude and GPT models',
@@ -341,7 +343,14 @@ describe('PlanLimitsPanelComponent', () => {
     store.loading.set(true);
     fixture.detectChanges();
     expect(el.querySelector('[aria-busy="true"]')).not.toBeNull();
-    expect(el.querySelector('[data-testid="plan-limits-loading"]')).not.toBeNull();
+    const loading = el.querySelector('[data-testid="plan-limits-loading"]');
+    expect(loading).not.toBeNull();
+    // §1: the skeleton promises the zones the real card has — header lines,
+    // the metric, body rows — and nothing it no longer has. Every block is a
+    // ptah-skeleton; the ui-class-audit blocks a raw DaisyUI class here.
+    const slot = loading?.firstElementChild;
+    expect(slot?.querySelectorAll('ptah-skeleton')).toHaveLength(3);
+    expect(slot?.querySelector('.w-24 .skeleton.h-4')).not.toBeNull();
     store.loading.set(false);
     store.loadError.set(true);
     fixture.detectChanges();
@@ -417,9 +426,12 @@ describe('PlanLimitsPanelComponent', () => {
       const card = () => cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
       const inUsePool = () =>
         textOf(card()?.querySelector('[data-badge="in-use"]')?.closest('ptah-plan-limit-pool'));
-      // The headline follows the in-use pool: Gemini is fine, Claude/GPT is at limit.
+      // The headline follows the in-use pool: Gemini is fine, Claude/GPT is at
+      // limit. D5: the status badge sits beside the primary metric, not in the
+      // header, so the header must never carry it again.
       const headline = () =>
-        card()?.querySelector('[data-testid="plan-limit-header-badges"] [data-badge="at-limit"]');
+        card()?.querySelector('[data-testid="plan-limit-primary"] [data-badge="at-limit"]');
+      expect(card()?.querySelector('[data-testid="plan-limit-header-badges"] [data-badge="at-limit"]')).toBeNull();
       expect(card()?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
       expect(inUsePool()).toContain('Gemini Models');
       expect(headline()).toBeNull();

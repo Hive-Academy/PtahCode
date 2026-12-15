@@ -20,6 +20,10 @@ export interface InheritedBackgroundTarget {
   readonly modelSource: 'pin' | 'tier' | 'workspace' | 'runtime-default';
 }
 
+/**
+ * Facts and each role's cells are keyed by connection id. The anthropic and
+ * claude-cli entries share a matrix definition but have independent evidence.
+ */
 export interface BackgroundEligibilityResult {
   readonly cells: Readonly<
     Record<BackgroundRoleCell, Readonly<Partial<Record<string, BackgroundEligibilityCell>>>>

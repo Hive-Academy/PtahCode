@@ -47,6 +47,7 @@ export function createProviderSessionHistoryPort(
         throw new ProviderSessionHistoryError('history-unavailable');
       const request = deps.openRequests.request({
         sessionId: id,
+        providerId: execution.providerId,
         profile: execution.providerSession.profile,
         workspacePath,
         nativeSessionId,

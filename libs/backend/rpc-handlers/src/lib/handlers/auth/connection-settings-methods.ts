@@ -9,7 +9,12 @@ import { DEFAULT_PROVIDER_ID } from '@ptah-extension/agent-sdk';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { ProviderModelsService } from '@ptah-extension/auth-providers';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
-import { ANTHROPIC_DIRECT_PROVIDER_ID } from '@ptah-extension/shared';
+import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  isNativeApiKeySlot,
+  isNativeApiProviderId,
+  normalizeAuthMethod,
+} from '@ptah-extension/shared';
 import type {
   AuthCheckConnectionResult,
   AuthTestConnectionResponse,
@@ -89,27 +94,7 @@ export class ConnectionSettingsMethods {
       { success: boolean; error?: string }
     >('auth:saveSettings', async (params: unknown) => {
       try {
-        const sanitizedParams =
-          typeof params === 'object' && params !== null
-            ? {
-                ...params,
-                anthropicApiKey:
-                  'anthropicApiKey' in params &&
-                  typeof params.anthropicApiKey === 'string' &&
-                  params.anthropicApiKey
-                    ? `***${params.anthropicApiKey.slice(-4)}`
-                    : undefined,
-                providerApiKey:
-                  'providerApiKey' in params &&
-                  typeof params.providerApiKey === 'string' &&
-                  params.providerApiKey
-                    ? `***${params.providerApiKey.slice(-4)}`
-                    : undefined,
-              }
-            : params;
-        logger.debug('RPC: auth:saveSettings called', {
-          params: sanitizedParams,
-        });
+        logger.debug('RPC: auth:saveSettings called');
         const validated = AuthSettingsSchema.parse(params);
         const applyTo: 'global' | 'app' | 'workspace' =
           validated.applyTo ?? 'global';
@@ -166,6 +151,16 @@ export class ConnectionSettingsMethods {
       providerModels,
       connectionChecks,
     } = this.deps;
+    // Resolve once before changing any settings, including for blank-as-delete.
+    const targetProviderId = validated.providerApiKey === undefined
+      ? undefined
+      : validated.anthropicProviderId ??
+        scopeResolver.read<string>('anthropicProviderId', true) ??
+        DEFAULT_PROVIDER_ID;
+    if (isNativeApiProviderId(targetProviderId) || isNativeApiKeySlot(targetProviderId)) {
+      throw new RpcUserError('This connection does not take a key here', 'INVALID_PARAMS');
+    }
+    const previousMethod = normalizeAuthMethod(scopeResolver.read<string>('authMethod', true));
     await scopeResolver.write(
       'authMethod',
       validated.authMethod,
@@ -173,6 +168,9 @@ export class ConnectionSettingsMethods {
       true,
     );
     await scopeResolver.clearMoreSpecific('authMethod', applyTo, true);
+    if (previousMethod !== validated.authMethod) {
+      connectionChecks.clearClaudeConnections();
+    }
     if (validated.anthropicApiKey !== undefined) {
       if (validated.anthropicApiKey.trim()) {
         await authSecretsService.setCredential(
@@ -184,12 +182,7 @@ export class ConnectionSettingsMethods {
       }
       connectionChecks.clear(ANTHROPIC_DIRECT_PROVIDER_ID);
     }
-    if (validated.providerApiKey !== undefined) {
-      const targetProviderId =
-        validated.anthropicProviderId ??
-        scopeResolver.read<string>('anthropicProviderId', true) ??
-        DEFAULT_PROVIDER_ID;
-
+    if (validated.providerApiKey !== undefined && targetProviderId !== undefined) {
       if (validated.providerApiKey.trim()) {
         await authSecretsService.setProviderKey(
           targetProviderId,

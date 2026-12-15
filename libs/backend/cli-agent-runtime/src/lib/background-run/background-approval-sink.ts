@@ -4,8 +4,9 @@ import type {
   ProviderApprovalRequest,
   ProviderApprovalSink,
 } from '@ptah-extension/provider-session-contracts';
+import type { GeminiConnectionId } from '@ptah-extension/shared';
 
-export type BackgroundAcpProviderId = 'antigravity-cli' | 'kimi-cli' | 'copilot-cli';
+export type BackgroundAcpProviderId = GeminiConnectionId | 'kimi-cli' | 'copilot-cli';
 
 export function backgroundPtahToolName(
   providerId: BackgroundAcpProviderId,
@@ -13,6 +14,7 @@ export function backgroundPtahToolName(
 ): string | undefined {
   const prefixes = {
     'antigravity-cli': [`mcp_${ANTIGRAVITY_ACP_PTAH_MCP_NAME}_`],
+    'gemini-api': [`mcp_${ANTIGRAVITY_ACP_PTAH_MCP_NAME}_`],
     'kimi-cli': ['mcp__ptah__'],
     'copilot-cli': ['mcp__ptah__', 'mcp_ptah_'],
   }[providerId];

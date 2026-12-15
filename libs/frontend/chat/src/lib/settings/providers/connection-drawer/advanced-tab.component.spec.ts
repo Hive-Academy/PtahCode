@@ -236,6 +236,9 @@ describe('AdvancedTabComponent', () => {
 
     it('asks inline, then removes the entry through removeCustomEntry', async () => {
       query('advanced-delete')?.click(); fixture.detectChanges();
+      expect(query('advanced-delete-confirm')?.textContent?.replace(/\s+/g, ' ')).toContain(
+        'Its endpoint, settings and saved key are removed.',
+      );
       expect(state.removeCustomEntry).not.toHaveBeenCalled();
       query('advanced-delete-confirm-button')?.click(); await flush();
       expect(state.removeCustomEntry).toHaveBeenCalledWith('sovereigneg', CONTEXT);

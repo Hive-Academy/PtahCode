@@ -14,7 +14,11 @@
  */
 
 import { injectable } from 'tsyringe';
-import type { ConnectionCheckRecord } from '@ptah-extension/shared';
+import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  type ConnectionCheckRecord,
+} from '@ptah-extension/shared';
 
 /** Proof of when a check started; hand it back to {@link ConnectionCheckRecorder.complete}. */
 export interface ConnectionCheckTicket {
@@ -74,6 +78,12 @@ export class ConnectionCheckRecorder {
       sequence: this.sequence,
       record: undefined,
     });
+  }
+
+  /** A method switch invalidates both sides, including any pending checks. */
+  clearClaudeConnections(): void {
+    this.clear(ANTHROPIC_DIRECT_PROVIDER_ID);
+    this.clear(CLAUDE_CLI_PROVIDER_ID);
   }
 
   /** The last recorded check of one connection, if any. */

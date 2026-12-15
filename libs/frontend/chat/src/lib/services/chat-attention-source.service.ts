@@ -3,7 +3,7 @@ import { DestroyRef, Injectable, effect, inject, untracked } from '@angular/core
 import { CommandCenterVoiceSessionService, TabManagerService, workspaceLabelFromPath } from '@ptah-extension/chat-state';
 import { AgentMonitorStore, PermissionHandlerService } from '@ptah-extension/chat-streaming';
 import { AttentionItem, NotificationService, SURFACE_FOCUS_ROUTER, VSCodeService } from '@ptah-extension/core';
-import { attentionRequestKey } from '@ptah-extension/shared';
+import { attentionRequestKey, connectionDisplayName } from '@ptah-extension/shared';
 import type { AgentPermissionRequest, AskUserQuestionRequest, PermissionRequest } from '@ptah-extension/shared';
 import { attentionContext, isUnsafeAttentionContext } from './attention-context.util';
 
@@ -177,9 +177,9 @@ export class ChatAttentionSourceService {
       !/^(new chat|new session|untitled|permission required|question needs an answer|lane permission required)$/i.test(tab.title.trim()) ? tab.title.trim() : '';
     const safeTitle = sessionTitle && !isUnsafeAttentionContext(sessionTitle)
       ? sessionTitle.slice(0, 80) : '';
-    const provider = tab?.providerId === 'claude-cli' ? 'Claude'
-      : tab?.providerId === 'ptah-cli' ? 'Ptah CLI'
-      : tab?.providerId === 'vscode-lm' ? 'VS Code' : '';
+    const provider = connectionDisplayName(tab?.providerId ?? '') ??
+      (tab?.providerId === 'ptah-cli' ? 'Ptah CLI'
+        : tab?.providerId === 'vscode-lm' ? 'VS Code' : '');
     const toolName = typeof target.request.toolName === 'string' ? target.request.toolName.trim() : '';
     const safeTool = /^[\w .:-]{1,50}$/.test(toolName) ? toolName : '';
     const question = target.kind === 'question'

@@ -481,6 +481,13 @@ describe('HELP_DOCS — system CLI list drift (Batch 34)', () => {
     expect(doc).not.toContain(`${cliUnion}|'ptah-cli'`);
   });
 
+  it('documents the two explicit Antigravity payers', () => {
+    expect(HELP_DOCS['agent']).toContain('nativeConnectionId?: string');
+    expect(HELP_DOCS['agent']).toContain(
+      "nativeConnectionId: cli antigravity only: 'antigravity-cli' (default, Antigravity (subscription), agy CLI sign-in) or 'gemini-api' (Antigravity (API), saved Gemini API key).",
+    );
+  });
+
   it('documents the optional account selection and the unchanged modelTier', () => {
     const doc = HELP_DOCS['agent'];
     expect(doc).toContain("modelTier?: 'opus'|'sonnet'|'haiku'");

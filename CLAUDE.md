@@ -37,6 +37,8 @@ agent, every subagent and every CLI lane. Repeat them in any task prompt you han
   Do not set `cacheDirectory` or `NX_CACHE_DIRECTORY`: that turns the sharing off.
 - Never run workspace-wide checks, and never `nx run-many` across projects you did not change.
 - Never run `build`, `serve`, `dev`, `e2e` or `package` targets unless the user asks for it.
+  Exception: agents must run mandatory visual checks for UI changes (see "Product focus: Electron
+  first").
 - Prefer one foreground run with a long timeout. Write its output to `.ptah/tmp/<name>.log` and
   filter the file (`tail`, `grep`). A filter on the live stream can hide a failure. Do not run
   the command again only to read its output.
@@ -54,7 +56,7 @@ runs every suite, so do not run the full test target after each edit.
   for `lint`, `test`, `typecheck`, `build` and `validate-deps`. The renderer `build` compiles
   the Angular templates. Do not run a local full gate (`npm run verify -- -p A,B` or
   wider) before a push. Push, then read the PR checks with `gh pr checks <n>` and `gh run view
-  --log-failed`, and fix the failures that CI reports. Run a local full gate only when the
+--log-failed`, and fix the failures that CI reports. Run a local full gate only when the
   user asks for it or when CI cannot run.
 - Before a push, run only the inner loop above, or the focused checks below, for the files that
   changed.
@@ -75,6 +77,14 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 - Plan, build and verify features for Electron first.
 - Keep the Electron renderer in `apps/ptah-extension-webview`; its name does not make it a VS Code host.
 - Run visual reviews and screenshots in Electron only.
+- Mandatory visual checks for UI changes: for every task that changes renderer templates, styles,
+  or components that render, run a visual check before you report the PR as ready. Do it without
+  asking the user. The coordinator or a visual-review subagent runs the check; CLI lanes do not
+  build. Build and run only the scenarios for the changed surface under the verify lock:
+  `node scripts/verify.mjs --exec --task <name> -- <command>`. Never run the full e2e suite.
+  Capture both themes. Put curated before-and-after images in a PR comment. PNGs under
+  `.ptah/specs/**` stay git-ignored; do not force-add them. `serve`, `dev`, `package` and the
+  full e2e suite still need the user's request.
 - When a change touches a shared lib, run scoped checks for the affected Electron and renderer projects.
 - Keep provider CLI lanes and the benchmark's `platform-cli` and `cli-engine` libraries working.
 
@@ -91,6 +101,7 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
      `.claude-worktrees/` is git-ignored. Keep `<type>` to the commit type (`fix`, `feat`, ...).
 
      After creating a worktree, link its `node_modules` directory to the primary checkout's `node_modules`. Use a directory junction on Windows and a directory symlink on other platforms. Verify the target before using the worktree.
+
   3. Create the task folder inside that worktree: `ptah_task_create { worktreePath }`, or
      `.ptah/specs/<TASK_ID>/` under the worktree by hand.
 - Never create task files (`.ptah/specs/**`) or task changes in the main checkout.
@@ -147,7 +158,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   the task as `done` from the close-out store without rewriting the carrier, and starts close-out in the background: task memory curation, learning,
   and cleanup evaluation. Skill-trajectory harvest no longer runs on Stop. It runs as the
   close-out learning step, or explicitly through `skillSynthesis:harvestSpecs`.
-  To start or retry close-out by hand for a done task with a merged PR, call
+  To start or retry close-out by hand for a task with a merged PR
+  (status in_progress, in_review or done; without a session link, in_review or done), call
   `ptah_task_close_out { taskId, workspaceRoot }` and read it with
   `ptah_task_close_out_status { runId }`. The manual cleanup hook
   `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }` retries the cleanup steps; it
@@ -172,6 +184,20 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   request, state. The session that changes the state of a phase updates the row in the same
   pull request. A side task records the program in `relatesTo`.
 
+## CLI lanes: always spawn them in yolo
+
+- Every `ptah_agent_spawn` call passes `permission: 'yolo'`. A lane runs unattended, so any
+  other mode stops it at a permission prompt that nobody answers, and the lane burns its
+  budget waiting or times out. This holds for every CLI, every role and every task kind,
+  including a read-only review lane: a reviewer still runs focused checks.
+- `ask` is refused outright while the calling session runs full auto, so a lane spawned
+  without an explicit mode can fail to start at all. Always state the mode.
+- The lane brief carries the guard rails instead of the permission prompt: name the write
+  set, forbid `git commit`, `git push` and pull-request commands for worker lanes, and keep
+  the focused-check rules of "STRICT: Verification commands" in the brief.
+- A child session (`ptah_session_start`) is not a lane. It keeps the permission mode of its
+  own tab.
+
 ## Git: commit in the foreground, push in the background
 
 - Run `git commit` in the foreground. Never run it in the background: lint-staged hides
@@ -195,9 +221,12 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   requested. Never use positional `nx test A B` because those names become Jest path filters.
 
 <!-- ptah:analysis:begin -->
+
 Workspace analysis (read a file only when the task needs it):
-- `.ptah/analysis/ptah-extension/01-project-profile.md`
-- `.ptah/analysis/ptah-extension/02-architecture-assessment.md`
-- `.ptah/analysis/ptah-extension/03-quality-audit.md`
-- `.ptah/analysis/ptah-extension/04-elevation-plan.md`
+
+- `.ptah/analysis/ptahcode/01-project-profile.md`
+- `.ptah/analysis/ptahcode/02-architecture-assessment.md`
+- `.ptah/analysis/ptahcode/03-quality-audit.md`
+- `.ptah/analysis/ptahcode/04-elevation-plan.md`
+
 <!-- ptah:analysis:end -->

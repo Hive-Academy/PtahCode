@@ -135,7 +135,9 @@ describe('inactive SDK persona resume', () => {
       tabId,
       workspacePath,
       'Persona text',
+      'command-center',
     );
+    expect(resumeSession.mock.calls[0][1].sessionRole).toBe('command-center');
     expect(resumeSession.mock.calls[0][1].systemPrompt).toBe('Persona text');
     resumeSession.mockClear();
     isSessionActive.mockReturnValue(true);

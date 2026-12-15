@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2423_5bba
-status: in_review
+status: done
 type: REFACTORING
 title: Remove the CLI lane repeat-call guard
 depends_on: []
 created: "2026-12-07T15:38:56.296Z"
-updated: "2026-12-07T15:38:56.296Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Drop the repeat-call ask/pause and its setting; keep only the tool-call count telemetry. Budgets stay token/duration-based and advisory."
 estimate: M
 ---

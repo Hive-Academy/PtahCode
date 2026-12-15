@@ -629,7 +629,7 @@ describe('UsageDashboardComponent', () => {
     expect(el().querySelector('[data-testid="usage-coverage-start"]')).toBeNull();
     const notes = Array.from(el().querySelectorAll('[data-testid="usage-source-note"]'))
       .map((li) => li.textContent?.replace(/\s+/g, ' ').trim());
-    expect(notes).toEqual(['Codex: unavailable']);
+    expect(notes).toEqual(['Codex (subscription): unavailable']);
     // The backfill caveat and the ledger's late start are informational, folded into the Notes disclosure.
     expect(text('usage-source-info-note').replace(/\s+/g, ' '))
       .toBe('Claude: Historical sessions were not backfilled; recorded since Oct 19');

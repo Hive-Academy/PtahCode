@@ -124,6 +124,7 @@ export class TurnStateApplier {
       return accepted;
     });
 
+    const finalIds = new Map<string, string | null>();
     if (isTerminalTurnPhase(event.phase)) {
       // Consumption is a backend fact even when a tab rejects this revision.
       // Never clear other prompts still waiting behind this turn.
@@ -145,11 +146,15 @@ export class TurnStateApplier {
       // event even when the session fans out to several tabs.
       const consumed = new Map<string, ReadonlySet<string>>();
       for (const { tab } of targets) {
-        if (isInterrupted) {
-          this.finalization.finalizeCurrentMessage(tab.id, true, true, event.stopCause);
-        } else {
-          this.finalization.finalizeCurrentMessage(tab.id, isAborted);
-        }
+        const id = isInterrupted
+          ? this.finalization.finalizeCurrentMessage(
+              tab.id,
+              true,
+              true,
+              event.stopCause,
+            )
+          : this.finalization.finalizeCurrentMessage(tab.id, isAborted);
+        finalIds.set(tab.id, isAborted ? null : (id ?? null));
         const bucket = event.sessionId ?? tab.claudeSessionId ?? tab.id;
         let ids = consumed.get(bucket);
         if (!ids) {
@@ -161,7 +166,14 @@ export class TurnStateApplier {
     }
 
     for (const { tab } of targets) {
-      this.tabManager.applyTurnState(tab.id, event, event.sessionId);
+      const finalAssistantMessageId = finalIds.get(tab.id);
+      if (finalAssistantMessageId === undefined) {
+        this.tabManager.applyTurnState(tab.id, event, event.sessionId);
+      } else {
+        this.tabManager.applyTurnState(tab.id, event, event.sessionId, {
+          finalAssistantMessageId,
+        });
+      }
     }
 
     if (!event.sessionId) return;

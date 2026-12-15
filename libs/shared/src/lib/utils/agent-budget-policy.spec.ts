@@ -1,3 +1,4 @@
+import { findAdvancedSetting } from '../types/advanced-settings.types';
 import { AgentTurnUsage } from '../types/agent-turn-usage.types';
 import { AGENT_BUDGET_PAUSE_MULTIPLIER, AgentBudgetPolicy, DEFAULT_AGENT_BUDGET_SETTINGS, MAX_CONSECUTIVE_UNAVAILABLE_TURNS, agentBudgetAdmissionLimits, initialAgentBudgetSnapshot, parseAgentBudgetSetting, resolveAgentTurnCost } from './agent-budget-policy';
 import { registerProviderPricing, resetPricingMapForTesting } from './pricing.utils';
@@ -317,6 +318,12 @@ describe('AgentBudgetPolicy.assessAdmission', () => {
   it('ignores the legacy stopped bit, which the caller latches', () => {
     expect(admission.assessAdmission(snap({ stopped: true }), 0)).toEqual({ phase: 'running' });
     expect(admission.assessAdmission(snap({ stopped: true, weightedTokens: 80 }), 0).phase).toBe('asked-handoff');
+  });
+
+  it('pins the handoff default to the shared descriptor', () => {
+    const descriptor = findAdvancedSetting('agentBudget.handoffContextTokens');
+    expect(descriptor?.default).toBe(600_000);
+    expect(DEFAULT_AGENT_BUDGET_SETTINGS.handoffContextTokens).toBe(600_000);
   });
 
   it('applies the shipped defaults', () => {

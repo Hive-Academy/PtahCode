@@ -297,7 +297,7 @@ describe('AgentMessageDispatcher', () => {
     it('fails a policy refusal with its reason, logs it redacted, and does not retry', async () => {
       const s = setup({ advertised: [], live: false });
       s.h.resume.resume.mockRejectedValueOnce(new LaneResumeError('policy-refused',
-        'Parent plan cap permission: Grok exposes no native read-only plan flag. token=abc123'));
+        'Parent session level permission: Grok exposes no native read-only plan flag. token=abc123'));
       const { attempt, id } = await s.attempt('continue');
       const outcome = await s.dispatcher.attempt(attempt);
       expect(outcome).toMatchObject({ mode: 'unsupported', reasonCode: 'resume-failed' });

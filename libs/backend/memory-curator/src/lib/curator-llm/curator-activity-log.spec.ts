@@ -71,7 +71,7 @@ describe('curatorRunMessage', () => {
 
   it('names the setting to change for an unsupported provider', () => {
     expect(curatorRunMessage('provider-unsupported')).toBe(
-      'The memory curator cannot run on OpenAI Codex. Choose another provider for Memory curator in Settings > Background model roles.',
+      'The memory curator cannot run on Codex (subscription). Choose another provider for Memory curator in Settings > Background model roles.',
     );
   });
 

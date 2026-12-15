@@ -42,9 +42,9 @@ const KINDS: readonly {
   readonly card: string;
   readonly tabs: readonly string[];
 }[] = [
-  { kind: 'claude-cli', card: 'Claude (Subscription)', tabs: BASE_TABS },
+  { kind: 'claude-cli', card: 'Claude (subscription)', tabs: BASE_TABS },
   { kind: 'api-key', card: 'Z.AI (GLM)', tabs: BASE_TABS },
-  { kind: 'oauth', card: 'OpenAI Codex', tabs: BASE_TABS },
+  { kind: 'oauth', card: 'Codex (subscription)', tabs: BASE_TABS },
   { kind: 'provider-session', card: 'GitHub Copilot', tabs: BASE_TABS },
   { kind: 'custom', card: 'sovereigneg', tabs: [...BASE_TABS, 'Advanced'] },
 ];
@@ -65,7 +65,7 @@ for (const host of HOSTS) {
         await page.getByRole('button', { name: 'Codex settings' }).click();
         await expect(
           page.locator('[data-testid="connection-drawer-title"]'),
-        ).toContainText('OpenAI Codex');
+        ).toContainText('Codex (subscription)');
         await expect(
           page.getByRole('tab', { name: 'Credentials' }),
         ).toHaveAttribute('aria-selected', 'true');
@@ -103,7 +103,7 @@ for (const host of HOSTS) {
         'credentials-delete-confirm-button',
         'auth:deleteStoredKey',
         { providerId: 'z-ai' },
-        'Stored key deleted.',
+        'Key removed.',
       );
       await closeConnectionDrawer(page);
     });

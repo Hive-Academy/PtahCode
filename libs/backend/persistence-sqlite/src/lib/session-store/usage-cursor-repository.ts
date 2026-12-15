@@ -49,8 +49,8 @@ function capError(message: string): string {
 // keeps the stored value while an explicit null clears it.
 const SAVE_IMPORT_STATUS_SQL = `INSERT INTO usage_import_status
   (source_id, state, window_start_ms, first_pass_started_at_ms, caught_up_at_ms,
-   last_pass_at_ms, last_error, malformed_records, skipped_records, updated_at_ms)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   last_pass_at_ms, last_error, malformed_records, skipped_records, updated_at_ms, cycle_incomplete)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(source_id) DO UPDATE SET
     state = excluded.state,
     window_start_ms = COALESCE(usage_import_status.window_start_ms, excluded.window_start_ms),
@@ -65,6 +65,7 @@ const SAVE_IMPORT_STATUS_SQL = `INSERT INTO usage_import_status
       ELSE usage_import_status.malformed_records END,
     skipped_records = CASE WHEN ? THEN excluded.skipped_records
       ELSE usage_import_status.skipped_records END,
+    cycle_incomplete = CASE WHEN ? THEN excluded.cycle_incomplete ELSE usage_import_status.cycle_incomplete END,
     updated_at_ms = excluded.updated_at_ms`;
 const cursorSchema = z.object({
   sourceId: nonempty, sourcePath: nonempty, fingerprint: nonempty,
@@ -82,6 +83,7 @@ const replaySchema = z.object({
   executorType: usageExecutorTypeSchema.nullable().optional(),
   sessionId: nonempty, producer: z.literal('transcript-replay'), runId: nonempty,
   nativeThreadId: nonempty.nullable().optional(), turnId: nonempty.nullable(),
+  accountRef: z.string().min(1).max(128).optional(),
   eventKey: nonempty, providerId: nonempty.nullable(), occurredAtMs: safeInteger,
   revision: safeInteger, models: z.array(modelSchema).max(256),
   totalCostMicroUsd: safeInteger.nullable(),
@@ -105,6 +107,7 @@ function toRows(event: CollectedUsage): UsageRow[] {
   const rows: UsageRow[] = models.map((model) => ({
     sessionId: parsed.sessionId, producer: parsed.producer, runId: parsed.runId,
     nativeThreadId: parsed.nativeThreadId ?? null, turnId: parsed.turnId ?? '',
+    accountRef: parsed.accountRef,
     eventKey: parsed.eventKey, modelId: model.modelId ?? UNATTRIBUTED_MODEL_ID,
     providerId: canonicalUsageProviderId(parsed.providerId, model.modelId), occurredAtMs: parsed.occurredAtMs,
     revision: parsed.revision, inputTokens: model.inputTokens,
@@ -175,7 +178,7 @@ export class SqliteUsageCursorRepository implements UsageCursorRepository {
       first_pass_started_at_ms AS firstPassStartedAtMs, caught_up_at_ms AS caughtUpAtMs,
       last_pass_at_ms AS lastPassAtMs, last_error AS lastError,
       malformed_records AS malformedRecords, skipped_records AS skippedRecords,
-      updated_at_ms AS updatedAtMs FROM usage_import_status WHERE source_id = ?`).get(id);
+      updated_at_ms AS updatedAtMs, cycle_incomplete AS cycleIncomplete FROM usage_import_status WHERE source_id = ?`).get(id);
     return row === undefined ? null : importStatusRowSchema.parse(row);
   }
 
@@ -188,10 +191,10 @@ export class SqliteUsageCursorRepository implements UsageCursorRepository {
     db.prepare(SAVE_IMPORT_STATUS_SQL).run(
       id, next.state, next.windowStartMs ?? null, next.firstPassStartedAtMs ?? null,
       next.caughtUpAtMs ?? null, next.lastPassAtMs ?? null, lastError,
-      next.malformedRecords ?? 0, next.skippedRecords ?? 0, Date.now(),
+      next.malformedRecords ?? 0, next.skippedRecords ?? 0, Date.now(), next.cycleIncomplete ? 1 : 0,
       provided(next.firstPassStartedAtMs), provided(next.caughtUpAtMs),
       provided(next.lastPassAtMs), provided(next.lastError),
-      provided(next.malformedRecords), provided(next.skippedRecords),
+      provided(next.malformedRecords), provided(next.skippedRecords), provided(next.cycleIncomplete),
     );
   }
 

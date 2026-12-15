@@ -93,6 +93,7 @@ function build(
   endHookReader?: TaskEndRunReaderLike,
   onStatusTransition = jest.fn(),
   onTaskCreated = jest.fn(),
+  debug = jest.fn(),
 ): Harness {
   const writer = {
     create: jest.fn().mockResolvedValue({
@@ -123,6 +124,7 @@ function build(
       getWorkspaceRoot: () => ROOT,
       onStatusTransition,
       onTaskCreated,
+      logger: { error: jest.fn(), debug },
       ...(endHookReader ? { getEndHookReader: () => endHookReader } : {}),
     }),
   };
@@ -363,6 +365,23 @@ describe('ptah_task_create — caller session linking', () => {
     await tasks.create({ title: 'Will fail', type: 'FEATURE' }, 'session-abc');
 
     expect(onTaskCreated).not.toHaveBeenCalled();
+  });
+
+  it('handles a rejected onTaskCreated promise after a committed create', async () => {
+    const error = new Error('session-organization store unavailable');
+    const onTaskCreated = jest.fn().mockRejectedValue(error);
+    const debug = jest.fn();
+    const { tasks } = build([], undefined, jest.fn(), onTaskCreated, debug);
+
+    const result = await tasks.create(
+      { title: 'Created by an agent', type: 'FEATURE' },
+      'session-abc',
+    );
+    await new Promise(setImmediate);
+
+    expect(result.ok).toBe(true);
+    expect(onTaskCreated).toHaveBeenCalledTimes(1);
+    expect(debug).toHaveBeenCalledWith(expect.any(String), error);
   });
 
   it('still reports a committed create as ok when onTaskCreated throws (B3)', async () => {

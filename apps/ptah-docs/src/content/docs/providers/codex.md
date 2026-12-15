@@ -36,7 +36,7 @@ To open it:
 
 **Codex web search** (`agentOrchestration.codexWebSearch`, default on) lets Codex agents search the web. A change applies when the next Codex lane starts.
 
-Codex CLI lanes use the global **Tool output size** for each tool result and compact at floor(**Budget warning ratio** × **Agent handoff context**). See [Context budgets](/settings/context-management/#context-budgets).
+Codex CLI lanes use the global **Tool output size** for each tool result and compact at floor(**Budget warning ratio** × **Agent handoff context**), capped at 127,500 tokens. A larger **Agent handoff context** does not raise this cap: Codex has no per-model context-window table in Ptah today, so its own compaction stays at the size that was always safe. When **Agent handoff context** is unset, the ratio instead scales from Codex's own 150,000-token baseline. See [Context budgets](/settings/context-management/#context-budgets).
 
 ### Codex sandbox
 

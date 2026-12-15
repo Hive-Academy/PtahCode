@@ -21,11 +21,8 @@ import {
   SessionStatsSummaryComponent,
 } from '@ptah-extension/chat-ui';
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
-import {
-  CommandCenterStore,
-  type CommandMicMode,
-} from '../model/command-center.store';
-import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import type { CommandMicMode } from '../model/command-center.store';
+import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import { CommandSceneComponent } from '../scene/command-scene.component';
 import { CommandOverlayComponent } from './command-overlay.component';
 import { CommandPendingInputComponent } from './command-pending-input.component';
@@ -39,7 +36,6 @@ import {
 import { CommandCenterHeaderComponent } from './command-center-header.component';
 import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageController } from './command-center-page.controller';
-import { CommandCenterProjectionSource } from './command-center-projection.source';
 import { CommandCenterStartComponent } from './command-center-start.component';
 import type { CommandChildStats } from './command-node-detail.component';
 import { CommandRailHeaderComponent } from './command-rail-header.component';
@@ -126,9 +122,6 @@ import {
     PtahStatePanelComponent,
   ],
   providers: [
-    CommandCenterStore,
-    CommandCenterSessionCoordinator,
-    CommandCenterProjectionSource,
     CommandCenterPageController,
     PanelResizeService,
   ],
@@ -148,11 +141,29 @@ export class CommandCenterPageComponent {
     this.page.tabs.backgroundTabsRevision();
     return id ? this.page.tabs.findTabByIdAcrossWorkspaces(id)?.tab ?? null : null;
   }
+  protected readonly commandTab = computed(() =>
+    this.tabById(this.page.store.markedTabId()),
+  );
+  protected readonly handsOnDisabled = computed(() => {
+    const tab = this.commandTab();
+    return !tab || this.page.shownSessionStatus() === 'starting' ||
+      this.page.shownSessionStatus() === 'running' ||
+      tab.status === 'resuming' || tab.status === 'switching' ||
+      this.page.tabs.isTabStreaming(tab.id);
+  });
+
+  protected setHandsOn(enabled: boolean): void {
+    const tab = this.commandTab();
+    if (tab && !this.handsOnDisabled()) {
+      this.page.tabs.setCommandCenterHandsOn(tab.id, enabled);
+    }
+  }
+
   public readonly currentStats = computed(
     () => this.tabById(this.page.coordinator.currentTabId())?.sessionStats ?? null,
   );
   public readonly rootStats = computed(
-    () => this.tabById(this.page.store.markedTabId())?.sessionStats ?? null,
+    () => this.commandTab()?.sessionStats ?? null,
   );
   public readonly childStats = computed<Record<string, CommandChildStats>>(
     () => {
@@ -454,6 +465,13 @@ export class CommandCenterPageComponent {
   public readonly answersQuestion = computed(
     () => this.page.shownInput()?.kind === 'question' && !!this.page.ordinaryQuestion(),
   );
+  public readonly plateHoverId = signal<string | null>(null);
+  public readonly plateFocusId = signal<string | null>(null);
+  public readonly compactLabelIds = computed(
+    () => this.scene()?.layout().nodes
+      .filter((node) => node.compact && node.labelRect !== null)
+      .map((node) => node.node.id) ?? [],
+  );
   public readonly visibleLabelIds = computed(
     () =>
       this.scene()
@@ -522,6 +540,15 @@ export class CommandCenterPageComponent {
     // A failed or retargeted abort keeps the coordinator's error toast.
     if (await this.page.stopWork())
       this.page.store.setToast({ message: 'Work stopped.', tone: 'info' });
+  }
+
+  /**
+   * Confirmed Close session: stops the voice loop, detaches this session and
+   * returns to the start page. `openStart` already does exactly that; it
+   * deletes nothing and never touches a running child session.
+   */
+  public closeSession(): void {
+    void this.page.coordinator.openStart();
   }
 
   /** "Go to the request": scroll to the pending card and focus its first control. */
@@ -623,8 +650,19 @@ export class CommandCenterPageComponent {
   }
 
   public constructor() {
+    const releaseAttachmentsProvider = this.page.coordinator.setAttachmentsProvider(
+      () =>
+        this.dock()?.attachmentsSnapshot() ?? {
+          options: {},
+          removeSent: () => undefined,
+        },
+    );
     const savedMode = this.appState?.commandCenterMicMode();
-    if (savedMode && savedMode !== this.page.store.micMode())
+    if (
+      !inject(CommandCenterVoiceService).active() &&
+      savedMode &&
+      savedMode !== this.page.store.micMode()
+    )
       void this.page.voice.setMicMode(savedMode);
     effect((onCleanup) => {
       const toast = this.page.store.toast();
@@ -642,9 +680,12 @@ export class CommandCenterPageComponent {
       });
     });
     this.destroyRef.onDestroy(() => {
+      releaseAttachmentsProvider?.();
       this.bandObserver?.disconnect();
       this.overlay()?.closeCard();
-      void this.page.exit();
+      this.abandonKeyHold();
+      if (this.page.store.micState() === 'ptt-held') this.page.voice.cancelDraft();
+      else void this.page.voice.releasePtt();
     });
     afterEveryRender(() => {
       this.observeStatsBand();

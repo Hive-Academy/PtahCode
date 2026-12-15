@@ -7,6 +7,7 @@ import type { ContextCapacity } from '../../utils/pricing.utils';
  */
 
 import type { SessionId } from '../branded.types';
+import type { ChatSessionRole } from '../ai-provider.types';
 import type {
   ChatSessionSummary,
   FlatStreamEventUnion,
@@ -17,6 +18,7 @@ import type {
   SessionListGroup,
   SessionListSort,
   SessionOrganizationSummary,
+  SessionOrigin,
   SessionPrLinkSummary,
   SessionTodoProgress,
   SessionPrState,
@@ -102,6 +104,8 @@ export interface SessionListParams {
   status?: SessionWorkflowStatus[];
   /** Keep rows whose priority is one of these (no stored row = `normal`). */
   priority?: SessionPriority[];
+  /** Keep rows of these origins. Hosts without the organization store ignore this filter. */
+  origin?: SessionOrigin[];
   /** Keep rows linked to this task id (any role). */
   taskId?: string;
   /** Keep only pinned (`true`) or only unpinned (`false`) rows. */
@@ -149,6 +153,8 @@ export interface SessionSetOrganizationParams {
   priority?: SessionPriority;
   status?: SessionWorkflowStatus;
   pinned?: boolean;
+  /** Send origin alone. A refused Command Center stamp on a child rejects the entire patch. */
+  origin?: SessionOrigin;
 }
 
 /** Response from session:setOrganization */
@@ -657,6 +663,8 @@ export interface SessionForkResult {
 export interface SessionRewindParams {
   /** Per-tab persona for an inactive SDK resume; ignored by an active turn. */
   systemPrompt?: string;
+  /** Session role for an inactive SDK resume; same contract as `ChatContinueParams.sessionRole`. */
+  sessionRole?: ChatSessionRole;
   /** Active session whose tracked files should be rewound */
   sessionId: SessionId;
   /** UUID of the user message to rewind file state to */

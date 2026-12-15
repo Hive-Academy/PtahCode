@@ -38,6 +38,7 @@ import {
 } from '@ptah-extension/ui';
 import {
   AppStateManager,
+  credentialLabels,
   ProvidersSettingsStateService,
   WorkspaceScopeService,
   type ProvidersEditContext,
@@ -822,7 +823,7 @@ export class ProviderConsumerAssignmentsComponent {
   >(() =>
     settingsProviderConnections(this.state.connections().data ?? []).map((connection) => ({
       id: connection.id,
-      name: connection.name,
+      name: formatProviderDisplayName(connection.id, connection.name),
     })),
   );
   protected readonly timeoutMeta = computed(
@@ -865,7 +866,7 @@ export class ProviderConsumerAssignmentsComponent {
   private readonly backgroundProviders = computed(() => {
     const connections = this.state.connections().data ?? [];
     const options = new Map(connections.filter(({ configured }) => configured)
-      .map(({ id, name }) => [id, { id, name }]));
+      .map(({ id, name }) => [id, { id, name: formatProviderDisplayName(id, name) }]));
     const facts = this.eligibility()?.facts ?? {};
     for (const [id, fact] of Object.entries(facts)) {
       if (fact?.connection === 'connected' && !options.has(id)) {
@@ -886,6 +887,7 @@ export class ProviderConsumerAssignmentsComponent {
       (key) => this.state.scopeEntry(key),
       this.state.backgroundEligibility(),
       this.backgroundProviders().map(({ id }) => id),
+      this.state.connections().data ?? [],
     ),
   );
   protected readonly rowOptions = computed(() => new Map(this.rows().map((row) => {
@@ -897,9 +899,10 @@ export class ProviderConsumerAssignmentsComponent {
   })));
   private readonly effectiveRoute = computed(() => {
     const { status, data } = this.state.route();
-    return status === 'ready' && data?.ready && data.route !== 'unresolved'
-      ? data
-      : null;
+    if (status !== 'ready' || !data) return null;
+    if (data.ready && data.route !== 'unresolved') return data;
+    // Keep the blocked driver's identity for followers and their recovery links.
+    return credentialLabels(data.driverProviderId ?? '') ? data : null;
   });
   protected readonly draftProviderReadiness = computed(() => {
     const row = this.rows().find((r) => r.id === this.activeEditId());
@@ -911,7 +914,7 @@ export class ProviderConsumerAssignmentsComponent {
     () => this.state.setupModel().data?.state,
   );
   protected readonly setupIssue = computed(() =>
-    setupModelIssue(this.setupState(), this.eligibility()),
+    setupModelIssue(this.setupState(), this.eligibility(), this.rows().find(row => row.id === 'setup')?.inheritedId),
   );
   protected readonly setupCommitMessage = computed(() => {
     const commit = this.state.setupCommit();

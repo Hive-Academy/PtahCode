@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
-  COMMAND_CENTER_PERSONA,
+  commandCenterPersonaFor,
   TabManagerService,
 } from '@ptah-extension/chat-state';
 import {
@@ -23,20 +23,24 @@ describe('Command Center resume persona', () => {
     claudeSessionId: '00000000-0000-4000-8000-000000000001',
     status: 'loaded',
     name: 'Root',
-    commandCenterOrigin: { workspaceId: '/repo', createdAt: 1, version: 1 },
+    commandCenterOrigin: { workspaceId: '/repo', createdAt: 1, version: 1 as const },
   };
   const plain = { ...marked, id: 'plain', commandCenterOrigin: undefined };
+  const handsOn = { ...marked, commandCenterHandsOn: true };
+  const setHint = jest.fn();
   let selected: typeof marked | typeof plain = marked;
-  const call = jest.fn((method: string, _params: object) =>
-    method === 'chat:resume'
-      ? new Promise(() => undefined)
-      : Promise.resolve({ success: true, data: {} }),
-  );
+  let sessionRoleEnforced: boolean | undefined;
+  const call = jest.fn(async (_method: string, _params: object) => ({
+    success: true,
+    data: sessionRoleEnforced === undefined ? {} : { sessionRoleEnforced },
+  }));
   let loader: SessionLoaderService;
 
   beforeEach(() => {
     selected = marked;
     call.mockClear();
+    sessionRoleEnforced = undefined;
+    setHint.mockClear();
     TestBed.configureTestingModule({
       providers: [
         SessionLoaderService,
@@ -51,6 +55,7 @@ describe('Command Center resume persona', () => {
         {
           provide: TabManagerService,
           useValue: {
+            setCommandCenterRoleUnenforced: setHint,
             pendingSessionLoad: signal(null),
             clearPendingSessionLoad: jest.fn(),
             activeTabSessionId: signal(null),
@@ -86,6 +91,7 @@ describe('Command Center resume persona', () => {
           useValue: {
             liveArrivalMark: () => 0,
             claim: () => null,
+            isCurrent: () => false,
             release: jest.fn(),
           },
         },
@@ -102,26 +108,41 @@ describe('Command Center resume persona', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
+  it.each([false, true, undefined])('handles resume enforcement %p', async (enforced) => {
+    sessionRoleEnforced = enforced;
+    await loader.switchSession(SessionId.from(marked.claudeSessionId), { activate: true });
+    if (enforced === undefined) expect(setHint).not.toHaveBeenCalled();
+    else expect(setHint).toHaveBeenCalledWith(marked.id, !enforced);
+  });
+
+  it.each([true, false])('omits the role for Hands-on or passive resume (activate %p)', async (activate) => {
+    selected = activate ? handsOn : marked;
+    await loader.switchSession(SessionId.from(marked.claudeSessionId), { activate });
+    const params = call.mock.calls.find(([method]) => method === 'chat:resume')?.[1];
+    expect(params).not.toHaveProperty('sessionRole');
+    if (activate) expect(params).toHaveProperty('systemPrompt', commandCenterPersonaFor(handsOn));
+    else expect(params).not.toHaveProperty('systemPrompt');
+  });
+
   it('sends persona for activated marked resume and omits it for unmarked resume', async () => {
-    void loader.switchSession(
+    await loader.switchSession(
       SessionId.from('00000000-0000-4000-8000-000000000001'),
       { activate: true },
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(call).toHaveBeenCalledWith(
       'chat:resume',
-      expect.objectContaining({ systemPrompt: COMMAND_CENTER_PERSONA }),
+      expect.objectContaining({ systemPrompt: commandCenterPersonaFor(marked), sessionRole: 'command-center' }),
       expect.anything(),
     );
     selected = plain;
-    void loader.switchSession(
+    await loader.switchSession(
       SessionId.from('00000000-0000-4000-8000-000000000002'),
       { activate: true },
     );
-    await new Promise((resolve) => setTimeout(resolve, 0));
     const resumes = call.mock.calls.filter(
       ([method]) => method === 'chat:resume',
     );
     expect(resumes[1]?.[1]).not.toHaveProperty('systemPrompt');
+    expect(resumes[1]?.[1]).not.toHaveProperty('sessionRole');
   });
 });

@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2395_652c
-status: in_review
+status: done
 type: BUGFIX
 title: Make MCP gateway tool naming injective
 depends_on: []
 created: "2026-12-03T17:39:25.412Z"
-updated: "2026-12-03T17:39:25.412Z"
+updated: '2026-12-14T00:00:00.000Z'
 description: "Follow-up #5 of lane MCP parity: no gateway tool may be dropped by a name collision."
 estimate: S
 relates_to:

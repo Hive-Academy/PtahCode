@@ -2,12 +2,13 @@ import type {
   BackgroundEligibilityFactsPort,
   BackgroundProviderFactsInput,
 } from '@ptah-extension/agent-sdk';
+import { resolveDirectApiKey } from '@ptah-extension/auth-providers';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   getAnthropicProvider,
   getProviderSessionProfile,
-  isDirectAnthropic,
-  type AuthEnv,
+  nativeApiKeySlotFor,
   type ProviderSessionProfileId,
 } from '@ptah-extension/shared';
 import type { IAuthSecretsService } from '@ptah-extension/vscode-core';
@@ -17,7 +18,6 @@ import { CODEX_PROVIDER_ID } from './auth/auth-provider-ids';
 
 interface BackgroundEligibilityFactsSources {
   readonly secrets: () => Pick<IAuthSecretsService, 'getCredential' | 'hasProviderKey'>;
-  readonly authEnv: () => AuthEnv;
   readonly checks: Pick<ConnectionCheckRecorder, 'get'>;
   readonly readSession: (profile: ProviderSessionProfileId) => ProviderSessionEligibilityStatus | undefined;
 }
@@ -56,15 +56,12 @@ export class BackgroundEligibilityFactsAdapter implements BackgroundEligibilityF
   }
 
   private async readProvider(providerId: string): Promise<BackgroundProviderFactsInput> {
-    const isClaude = providerId === 'claude-cli' || providerId === ANTHROPIC_DIRECT_PROVIDER_ID;
-    const check = this.sources.checks.get(isClaude ? 'claude-cli' : providerId);
-    if (isClaude) {
+    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
+      return (await resolveDirectApiKey(this.sources.secrets())) ? AUTHENTICATED : DISCONNECTED;
+    }
+    const check = this.sources.checks.get(providerId);
+    if (providerId === CLAUDE_CLI_PROVIDER_ID) {
       if (check?.status === 'verified') return AUTHENTICATED;
-      const env = this.sources.authEnv();
-      if (isDirectAnthropic(env) && (env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN)) {
-        return AUTHENTICATED;
-      }
-      if (await this.sources.secrets().getCredential('apiKey')) return AUTHENTICATED;
       // The user can sign into Claude outside Ptah. An earlier failed check
       // cannot stand in for the SDK's ambient login on the next launch.
       return CHECKED_ON_OPEN;
@@ -72,6 +69,18 @@ export class BackgroundEligibilityFactsAdapter implements BackgroundEligibilityF
 
     const profile = getProviderSessionProfile(providerId);
     const session = profile && this.sources.readSession(profile);
+    // A native API connection shares a runtime profile with a CLI sign-in.
+    // Only the install state of that profile applies to it, and its own slot
+    // is the only key it reads.
+    const nativeSlot = nativeApiKeySlotFor(providerId);
+    if (nativeSlot) {
+      if (session && !session.installed) return DISCONNECTED;
+      if (!(await this.sources.secrets().hasProviderKey(nativeSlot))) return DISCONNECTED;
+      if (check?.reason === 'signed-out') return SIGNED_OUT;
+      if (check?.reason === 'not-installed') return DISCONNECTED;
+      // A saved key is storage evidence only.
+      return check?.status === 'verified' ? AUTHENTICATED : CHECKED_ON_OPEN;
+    }
     if (session) {
       if (!session.installed) return DISCONNECTED;
       return {

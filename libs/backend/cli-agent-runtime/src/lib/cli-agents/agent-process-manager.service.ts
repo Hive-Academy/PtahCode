@@ -45,6 +45,7 @@ import {
   formatBudgetPauseNotice,
   formatAgentActionNotice,
   formatLaneToolGateUnavailable,
+  isGeminiConnectionId,
   isLiveAgentStatus,
   laneDeliverablesPlanRefusal,
   modelPoolKeyForModel,
@@ -143,6 +144,7 @@ import { recordLaneUsageOutcome } from './lane-completion-outcome';
 import { LaneUsageNormalizer } from './lane-usage-normalizer';
 import { AgentOutputBuffer } from './agent-output-buffer.service';
 import { cloneToolCallSummary } from './tool-call-summary';
+import { laneNativeConnection } from './messaging/agent-lane-resume.service';
 import {
   buildLaneHandoffTask,
   collectHandoffCarryOver,
@@ -782,6 +784,7 @@ export class AgentProcessManager {
   }
 
   beginSpawn(request: SpawnAgentRequest): SpawnAdmission {
+    laneNativeConnection(request);
     const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
     if (this.getRunningCount() + this.spawning >= maxConcurrent) {
       throw new Error(
@@ -914,6 +917,8 @@ export class AgentProcessManager {
       );
     }
 
+    laneNativeConnection(request);
+    const nativeConnectionId = this.resolveLaneConnection({ ...request, cli });
     this.logger.info('[AgentProcessManager] CLI resolved', {
       resolvedCli: cli,
       source: request.cli ? 'user-specified' : 'auto-detected',
@@ -1020,6 +1025,7 @@ export class AgentProcessManager {
       runSdk: adapter.runSdk.bind(adapter),
       request: {
         ...request,
+        ...(nativeConnectionId && { nativeConnectionId }),
         ...(gated ? { resumeSessionId: gated.resumeSessionId } : {}),
         permission: effectivePolicy.requested?.permission,
         network: effectivePolicy.requested?.network,
@@ -1174,11 +1180,30 @@ export class AgentProcessManager {
     }
   }
 
+  /** Check the session even when a caller supplies a separate source agent or a model. */
+  private resolveLaneConnection(input: Pick<SpawnAgentRequest,
+    'nativeConnectionId' | 'resumeSessionId' | 'resumedFromAgentId' | 'ptahCliId'
+  > & { cli: CliType }): AgentProcessInfo['nativeConnectionId'] {
+    const { cli, resumeSessionId, resumedFromAgentId } = input;
+    const previous = previousResumeRecord(this.agents.values(), cli, resumeSessionId);
+    const source = resumedFromAgentId ? this.findAgentInfo(resumedFromAgentId) : undefined;
+    const id = laneNativeConnection(input, previous ?? source);
+    if (previous && source) laneNativeConnection({ cli, nativeConnectionId: id }, source);
+    if (resumeSessionId && !previous) {
+      const other = laneRecordsForSession(this.agents.values(), resumeSessionId).at(-1)?.info;
+      if (id === 'gemini-api' || other?.cli === 'antigravity' || (other && cli === 'antigravity')) {
+        throw new Error('Cannot verify the native connection for this session.');
+      }
+    }
+    return id;
+  }
+
   resumeRecord(resumeSessionId: string, cli?: CliType) {
     const records = laneRecordsForSession(this.agents.values(), resumeSessionId);
     const latest = (cli ? records.filter(record => record.info.cli === cli) : records).at(-1)?.info;
     return latest ? {
       cli: latest.cli,
+      ...(latest.nativeConnectionId && { nativeConnectionId: latest.nativeConnectionId }),
       ...(latest.ptahCliId && { ptahCliId: latest.ptahCliId }),
       routeFacts: latest.routeFacts ?? null,
     } : null;
@@ -1313,6 +1338,7 @@ export class AgentProcessManager {
     readonly resumeSessionId?: string;
     readonly routeFacts?: TrustedSpawnRouteFacts;
   }): Promise<PreparedSdkHandleSpawn> {
+    laneNativeConnection(input);
     const laneModel = this.spawnEnvironment.resolveModel(
       input.cli,
       input.model,
@@ -1433,6 +1459,7 @@ export class AgentProcessManager {
       nativeEfforts: this.cliDetection.nativeEfforts(cli, resolvedModel),
     });
     const spawnSettings = {
+      ...(request.nativeConnectionId === 'gemini-api' && { nativeConnectionId: request.nativeConnectionId }),
       model: resolvedModel,
       modelSource: laneModel.source,
       spawnEffort: {
@@ -1570,8 +1597,12 @@ export class AgentProcessManager {
       issuedMcpToken = mcpToken || undefined;
       options.checkResumeOwner?.();
       sdkHandle = await runSdk({
+        ...(request.nativeConnectionId && { nativeConnectionId: request.nativeConnectionId }),
         laneToolGate: this.laneToolGateFor(agentId),
         ...options.accountReference,
+        ...(info.parentSessionId
+          ? { parentSessionId: info.parentSessionId }
+          : {}),
         // Claude adapter field (`ClaudeCliCommandOptions`); set for Claude only.
         ...(options.accountAdmission
           ? { accountAdmission: options.accountAdmission }
@@ -1635,6 +1666,11 @@ export class AgentProcessManager {
         instructionFileStore: this.instructionFiles,
         ...(request.phase ? { phase: request.phase } : {}),
       });
+      if ((sdkHandle.nativeConnectionId ?? (cli === 'antigravity' ? 'antigravity-cli' : undefined))
+          !== request.nativeConnectionId) {
+        sdkHandle.abort.abort();
+        throw new Error('Adapter did not confirm the native connection.');
+      }
       if (ticket && this.agents.get(agentId)?.info.status !== 'starting') {
         const cancelled = this.agents.get(agentId);
         if (cancelled) {
@@ -1810,6 +1846,23 @@ export class AgentProcessManager {
         meta.cli,
         meta.resumeSessionId,
       );
+      let nativeConnectionId: AgentProcessInfo['nativeConnectionId'];
+      try {
+        laneNativeConnection(meta);
+        const provider = sdkHandle.providerId;
+        if (meta.cli === 'ptah-cli' && (isGeminiConnectionId(provider) ||
+            provider === 'openai-codex' || provider === 'codex-api')) {
+          throw new Error('Native providers cannot run as Ptah CLI agents.');
+        }
+        nativeConnectionId = this.resolveLaneConnection({ ...meta, nativeConnectionId: sdkHandle.nativeConnectionId });
+        if (nativeConnectionId === 'gemini-api' && (!Object.hasOwn(sdkHandle, 'nativeConnectionId') ||
+            sdkHandle.nativeConnectionId !== nativeConnectionId)) {
+          throw new Error('Adapter did not confirm the native connection.');
+        }
+      } catch (error) {
+        sdkHandle.abort.abort();
+        throw error;
+      }
       const toolProfileAdapter = laneToolProfileAdapterResult(
         meta.cli,
         meta.phase,
@@ -1843,6 +1896,7 @@ export class AgentProcessManager {
         ...(meta.spawnEffort ? { spawnEffort: meta.spawnEffort } : {}),
         ...(meta.routeFacts && { routeFacts: meta.routeFacts }),
         providerId: sdkHandle.providerId,
+        ...(nativeConnectionId === 'gemini-api' && { nativeConnectionId }),
         potentialCapabilities: meta.potentialCapabilities,
         effectivePolicy: meta.effectivePolicy,
         requestedPolicy: meta.requestedPolicy,
@@ -1981,14 +2035,20 @@ export class AgentProcessManager {
       AgentProcessManager.resolveInactivityTimeout(requestedTimeout);
     const supportsContinuation = sdkHandle.supportsContinuation?.() === true;
     // Recorded at spawn so the `agent:spawned` reference already carries it.
-    const quotaOwner =
-      upgradeQuotaOwner(
+    // The host confirms Codex on the handle. Spawn input only selects Gemini.
+    const codexApi = info.cli === 'codex' && sdkHandle.providerId === 'codex-api';
+    const quotaOwner = codexApi
+      ? this.laneOwners.ownerForLane('codex', info.model, 'codex-api')
+      : upgradeQuotaOwner(
         info.quotaOwner,
-        this.laneOwners.ownerForLane(info.cli, info.model),
+        info.nativeConnectionId
+          ? this.laneOwners.ownerForLane(info.cli, info.model, info.nativeConnectionId, sdkHandle.launchOwner)
+          : this.laneOwners.ownerForLane(info.cli, info.model),
       ) ?? info.quotaOwner;
     const modelScope = resolveModelScope(info.cli, info.model);
     const trackedInfo: AgentProcessInfo = {
       ...info,
+      ...(codexApi && { providerId: 'codex-api', quotaOwner }),
       ...(supportsContinuation ? { supportsContinuation: true } : {}),
       ...(quotaOwner ? { quotaOwner } : {}),
       modelScope,
@@ -2321,7 +2381,7 @@ export class AgentProcessManager {
    */
   recordQuotaOwner(agentId: string, owner: QuotaOwnerRef): boolean {
     const tracked = this.agents.get(agentId);
-    if (!tracked || tracked.restored) return false;
+    if (!tracked || tracked.restored || tracked.info.nativeConnectionId === 'gemini-api' || tracked.info.providerId === 'codex-api') return false;
     const upgraded = upgradeQuotaOwner(tracked.info.quotaOwner, owner);
     if (!upgraded) return false;
     tracked.info = { ...tracked.info, quotaOwner: upgraded };
@@ -2490,6 +2550,7 @@ export class AgentProcessManager {
         ...restoreLaneIdentity(ref, parentSessionId),
         agentId: ref.agentId,
         cli: ref.cli,
+        ...(ref.nativeConnectionId !== undefined && { nativeConnectionId: ref.nativeConnectionId }),
         task: ref.task,
         workingDirectory,
         startedAt: ref.startedAt,
@@ -4618,6 +4679,8 @@ export class AgentProcessManager {
     observedAt: number,
     copilotLimit?: CopilotPromptLimit,
   ): void {
+    // API home spend never becomes ChatGPT plan evidence on exit.
+    if (tracked.info.providerId === 'codex-api') return;
     const current = tracked.info.quotaOwner;
     // A cli-store owner is re-resolved too: the account it serves may have
     // been read while the lane ran, and `upgradeQuotaOwner` moves the run to
@@ -4629,7 +4692,11 @@ export class AgentProcessManager {
     ) {
       const upgraded = upgradeQuotaOwner(
         current,
-        this.laneOwners.ownerForLane(tracked.info.cli, tracked.info.model),
+        tracked.info.nativeConnectionId
+          ? this.laneOwners.ownerForLane(
+              tracked.info.cli, tracked.info.model, tracked.info.nativeConnectionId, tracked.sdkHandle?.launchOwner,
+            )
+          : this.laneOwners.ownerForLane(tracked.info.cli, tracked.info.model),
       );
       if (upgraded) {
         tracked.info = { ...tracked.info, quotaOwner: upgraded };
@@ -4644,7 +4711,8 @@ export class AgentProcessManager {
       model,
       modelScope,
     } = tracked.info;
-    if (!runOwner) return;
+    // Gemini API is spend-only. CLI quota evidence belongs to the sign-in route.
+    if (!runOwner || tracked.info.nativeConnectionId === 'gemini-api') return;
     try {
       if (copilotLimit) {
         const owner = runOwner.identityKind === 'unknown'
@@ -4738,7 +4806,7 @@ export class AgentProcessManager {
    * whose binding is unreadable is not remembered at all (fail closed).
    */
   private rememberLaneOwner(info: AgentProcessInfo): void {
-    if (!info.quotaOwner) return;
+    if (!info.quotaOwner || info.nativeConnectionId === 'gemini-api' || info.providerId === 'codex-api') return;
     const fingerprint = laneRouteFingerprint(info);
     if (fingerprint === null) return;
     this.laneOwners.rememberLaneOwner(
@@ -4808,10 +4876,11 @@ export class AgentProcessManager {
       // whose chat parent is gone still lands its usage. Keyed by the same
       // agent id and completion stamp the notifier's duplicate guard uses,
       // so a repeated terminal call converges to the same rows.
+      const usageRef = tracked.sdkHandle?.codexUsageRef;
       if (!tracked.provisionalCli) recordLaneUsageOutcome(
         this.usageSink,
         this.logger,
-        info,
+        usageRef === undefined ? info : { ...info, codexAccount: { route: { usageRef } } },
         info.completedAt ?? new Date().toISOString(),
         tracked.outcomeUsage,
         tracked.sdkHandle?.getObservedNativeThreadId?.() ?? null,

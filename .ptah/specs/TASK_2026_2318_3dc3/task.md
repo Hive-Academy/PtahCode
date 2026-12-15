@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2318_3dc3
-status: in_review
+status: done
 type: BUGFIX
 title: Emit full outer-class chain for nested class members in ptah_ast_analyze
 depends_on: []
 created: '2026-11-23T14:33:36.295Z'
-updated: '2026-11-23T16:27:56.325Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   Truncated ast_analyze output names nested-class members as Inner.run;
   ptah_read_symbol needs Outer.Inner.run or plain run.

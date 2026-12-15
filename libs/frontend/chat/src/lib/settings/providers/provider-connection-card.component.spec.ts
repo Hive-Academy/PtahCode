@@ -20,8 +20,18 @@ import { OverlayContainer } from '@angular/cdk/overlay';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+import { ProviderMarkComponent } from '@ptah-extension/ui';
 import { ProviderConnectionCardComponent } from './provider-connection-card.component';
 import type { SettingScopeDisplay } from './setting-scope-row.component';
+import {
+  resolveCodexApiCardState,
+  resolveGeminiApiCardState,
+  type CodexApiCardInput,
+  siblingKeyHint,
+  type GeminiApiCardInput,
+} from './provider-connection-card.state';
 
 function overlay(): HTMLElement {
   return TestBed.inject(OverlayContainer).getContainerElement();
@@ -46,7 +56,11 @@ function query(
   fixture: ComponentFixture<ProviderConnectionCardComponent>,
   testId: string,
 ): HTMLElement | null {
-  return (fixture.nativeElement as HTMLElement).querySelector(`[data-testid="${testId}"]`) ?? overlay().querySelector(`[data-testid="${testId}"]`);
+  return (
+    (fixture.nativeElement as HTMLElement).querySelector(
+      `[data-testid="${testId}"]`,
+    ) ?? overlay().querySelector(`[data-testid="${testId}"]`)
+  );
 }
 
 /** The card's full-surface native details trigger. */
@@ -193,21 +207,31 @@ describe('ProviderConnectionCardComponent', () => {
     ).toBe('CLI subscription \u00b7 Used by 0');
   });
 
+  it('omits key-place provenance for a generic API card with a key and no check time', () => {
+    const fixture = createComponent({
+      ...Z_AI,
+      status: 'connected',
+      positiveProbeEvidence: true,
+      sourceLabel: null,
+    });
+    expect(query(fixture, 'auth-modality')?.textContent?.trim()).toBe('API key');
+    expect(query(fixture, 'card-subtitle')).toBeNull();
+  });
+
   describe('compact layout (≤ 80 px, prototype .conn-card)', () => {
-    it('renders the avatar, name, provenance and auth-modality badge on row 1', () => {
+    it('renders the mark, name, provenance and auth-modality badge on a single card', () => {
       const fixture = createComponent({
         ...Z_AI,
         status: 'connected',
         positiveProbeEvidence: true,
         sourceLabel: 'Key stored on this machine',
       });
-      expect(query(fixture, 'card-avatar')?.textContent?.trim()).toBe('ZA');
-      expect(query(fixture, 'card-avatar')?.className).toContain(
-        'text-base-content',
-      );
-      expect(query(fixture, 'provider-name')?.textContent?.trim()).toBe(
-        'Z.AI',
-      );
+      expect(query(fixture, 'card-mark')).not.toBeNull();
+      const mark: ProviderMarkComponent = fixture.debugElement.query(
+        By.directive(ProviderMarkComponent),
+      ).componentInstance;
+      expect(mark.providerId()).toBe('z-ai');
+      expect(query(fixture, 'provider-name')?.textContent?.trim()).toBe('Z.AI');
       expect(query(fixture, 'card-subtitle')?.textContent?.trim()).toBe(
         'Key stored on this machine',
       );
@@ -231,11 +255,11 @@ describe('ProviderConnectionCardComponent', () => {
       ).toBe('Last check failed 5 minutes ago');
       const cli = createComponent({
         providerId: 'claude-cli',
-        providerName: 'Claude (Subscription)',
+        providerName: CONNECTION_DISPLAY_NAMES['claude-cli'],
         authModality: 'cli',
       });
       expect(query(cli, 'card-subtitle')?.textContent?.trim()).toBe(
-        'CLI subscription',
+        'CLI sign-in',
       );
       expect(query(cli, 'auth-modality')?.textContent?.trim()).toBe('CLI');
       expect(
@@ -245,6 +269,65 @@ describe('ProviderConnectionCardComponent', () => {
         ),
       ).toBeNull();
     });
+
+    it.each([
+      ['sakana', 'Sakana AI', false, 'SA'],
+      ['requesty', 'Requesty', false, 'RE'],
+      ['custom-gateway', 'Custom Gateway', true, 'CG'],
+      ['openai', 'Custom OpenAI', true, 'CO'],
+    ])(
+      'shows initials when %s has no applicable mark',
+      (providerId, providerName, isCustom, initials) => {
+        const fixture = createComponent({ providerId, providerName, isCustom });
+        expect(query(fixture, 'card-mark')).toBeNull();
+        expect(query(fixture, 'card-avatar')?.textContent?.trim()).toBe(
+          initials,
+        );
+        expect(query(fixture, 'card-avatar')?.className).toContain(
+          'text-base-content',
+        );
+      },
+    );
+
+    it('uses the Kimi CLI mark on a single card', () => {
+      const fixture = createComponent({
+        providerId: 'kimi-cli',
+        authModality: 'cli',
+      });
+      const mark: ProviderMarkComponent = fixture.debugElement.query(
+        By.directive(ProviderMarkComponent),
+      ).componentInstance;
+      expect(mark.providerId()).toBe('kimi-cli');
+      expect(query(fixture, 'auth-modality')?.textContent?.trim()).toBe('CLI');
+    });
+
+    it.each(['copilot-cli', 'openrouter', 'z-ai', 'ollama', 'lm-studio'])(
+      'renders the registry mark for the eligible single connection %s',
+      providerId => {
+        const fixture = createComponent({ providerId });
+        const mark = fixture.debugElement.query(By.directive(ProviderMarkComponent)).injector.get(ProviderMarkComponent);
+        expect(mark.providerId()).toBe(providerId);
+        expect(query(fixture, 'card-avatar')).toBeNull();
+      },
+    );
+
+    it.each([
+      ['api-key', null, null],
+      ['custom', 'Custom', 'custom'],
+      ['api-key', ' API key ', 'API key'],
+    ])(
+      'suppresses only a modality fallback identical to the badge (%s, %s)',
+      (authModality, authModalityText, fallback) => {
+        const fixture = createComponent({
+          ...Z_AI,
+          authModality,
+          authModalityText,
+        });
+        expect(
+          query(fixture, 'card-subtitle')?.textContent?.trim() ?? null,
+        ).toBe(fallback);
+      },
+    );
 
     it('a preformatted modality (the page passes "Custom" for a custom gateway) replaces the badge text', () => {
       expect(
@@ -292,6 +375,7 @@ describe('ProviderConnectionCardComponent', () => {
     it('keeps many consumers in a two-line clamp without style overrides', () => {
       const fixture = createComponent({
         ...Z_AI,
+        sourceLabel: 'Key saved',
         usedByCount: 40,
         usedByLabels: Array.from({ length: 40 }, (_, i) => `Consumer ${i}`),
       });
@@ -324,10 +408,10 @@ describe('ProviderConnectionCardComponent', () => {
       });
       const usedFor = query(fixture, 'used-for');
       expect(usedFor?.textContent?.trim()).toBe(
-        'Used for: Main agent, Memory curator',
+        ': Main agent, Memory curator',
       );
       expect(usedFor?.getAttribute('title')).toBeNull();
-      // "Used by N · Used for: …" is one truncating segment, so the sub-line wraps to at most two lines (80 px card gate).
+      // The usage count and names share the two-line clamp.
       expect(query(fixture, 'used-by-segment')?.className).toContain(
         'line-clamp-2',
       );
@@ -379,14 +463,14 @@ describe('ProviderConnectionCardComponent', () => {
         'Main agent, Memory curator, Enhancement',
       );
       expect(surface(fixture).getAttribute('title')).toContain(
-        'Used for: Main agent, Memory curator, Enhancement',
+        'Used by 2: Main agent, Memory curator, Enhancement',
       );
       height = 32;
       fixture.componentRef.setInput('usedByLabels', ['Main agent']);
       fixture.detectChanges();
       fixture.detectChanges();
       expect(query(fixture, 'used-for')?.getAttribute('title')).toBeNull();
-      expect(surface(fixture).getAttribute('title')).not.toContain('Used for:');
+      expect(surface(fixture).getAttribute('title')).not.toContain('Used by');
     });
 
     it('exposes full usage when the shared provenance clamp overflows', () => {
@@ -431,11 +515,13 @@ describe('ProviderConnectionCardComponent', () => {
     it('gives a long provider name room without wrapping the status controls', () => {
       const fixture = createComponent({
         ...Z_AI,
-        providerName: 'Claude (Subscription)',
+        providerName: CONNECTION_DISPLAY_NAMES['claude-cli'],
       });
       const name = query(fixture, 'provider-name');
       const status = query(fixture, 'status-badge');
-      expect(name?.textContent?.trim()).toBe('Claude (Subscription)');
+      expect(name?.textContent?.trim()).toBe(
+        CONNECTION_DISPLAY_NAMES['claude-cli'],
+      );
       expect(name?.parentElement?.className).toContain('min-w-[7rem]');
       expect(name?.parentElement?.className).toContain('flex-1');
       expect(name?.parentElement?.className).toContain('basis-0');
@@ -460,17 +546,18 @@ describe('ProviderConnectionCardComponent', () => {
       expect(status?.parentElement?.className).toContain('flex-nowrap');
       expect(status?.className).toContain('min-w-0');
       expect(query(fixture, 'status-copy')?.className).toContain('truncate');
-      expect(query(fixture, 'btn-check-connection')?.className).toContain('shrink-0');
-      expect(query(fixture, 'auth-modality')?.textContent?.trim()).toBe('Local');
+      expect(query(fixture, 'btn-check-connection')?.className).toContain(
+        'shrink-0',
+      );
+      expect(query(fixture, 'auth-modality')?.textContent?.trim()).toBe(
+        'Local',
+      );
       expect(fixture.nativeElement.className).toContain('self-start');
     });
 
     it('"Used by" is hidden while the count is unknown, and shows 0 when known and unused', () => {
       expect(
-        query(
-          createComponent({ ...Z_AI, usedByCount: null }),
-          'used-by-count',
-        ),
+        query(createComponent({ ...Z_AI, usedByCount: null }), 'used-by-count'),
       ).toBeNull();
       expect(
         query(
@@ -488,7 +575,7 @@ describe('ProviderConnectionCardComponent', () => {
         {},
         'btn-add-key',
         'addKeyRequested',
-        'Add API key for Z.AI',
+        'Add key for Z.AI',
       ],
       [
         'unauthenticated',
@@ -506,7 +593,11 @@ describe('ProviderConnectionCardComponent', () => {
       ],
       [
         'unauthenticated',
-        { providerId: 'copilot-cli', providerName: 'GitHub Copilot', authModality: 'cli' },
+        {
+          providerId: 'copilot-cli',
+          providerName: 'GitHub Copilot',
+          authModality: 'cli',
+        },
         'btn-check-again',
         'checkAgainRequested',
         'Check again for GitHub Copilot CLI',
@@ -565,9 +656,7 @@ describe('ProviderConnectionCardComponent', () => {
     it.each(['active', 'checking'] as const)(
       '%s carries no inline action',
       (status) => {
-        expect(buttons(createComponent({ ...Z_AI, status }))).toHaveLength(
-          1,
-        );
+        expect(buttons(createComponent({ ...Z_AI, status }))).toHaveLength(1);
       },
     );
 
@@ -658,7 +747,7 @@ describe('ProviderConnectionCardComponent', () => {
         status: 'unreachable',
         isActive: true,
       });
-      expect(query(fixture, 'blocked-main-badge')?.textContent).toContain(
+      expect(query(fixture, 'blocked-main-badge')?.textContent?.trim()).toBe(
         'Main agent · Needs attention',
       );
       expect(query(fixture, 'status-copy')?.textContent?.trim()).toBe(
@@ -682,6 +771,57 @@ describe('ProviderConnectionCardComponent', () => {
         isBlocked: true,
       });
       expect(query(fixture, 'blocked-main-badge')).not.toBeNull();
+    });
+  });
+
+  describe('narrow and blocked layout (plan :147, design §4.2)', () => {
+    it('gives a blocked partner the full-width line in place of the inline status', () => {
+      const fixture = createComponent({
+        ...Z_AI,
+        status: 'unreachable',
+        isActive: true,
+      });
+      const status = query(fixture, 'status-copy') as HTMLElement;
+      const line = status.closest('.connection-blocked') as HTMLElement;
+      const separator = status.previousElementSibling;
+      expect(separator?.textContent).toBe('·');
+      expect(separator?.getAttribute('aria-hidden')).toBe('true');
+      expect(status.parentElement?.parentElement).toBe(line);
+      expect(status.textContent?.trim()).toBe('Unreachable');
+      expect(status.parentElement?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'Main agent · Needs attention · Unreachable',
+      );
+      expect(status.closest('.connection-cluster')).toBeNull();
+      expect(
+        fixture.nativeElement.querySelectorAll('[data-testid="status-badge"]'),
+      ).toHaveLength(1);
+    });
+
+    it('keeps the unreadable-key text and Retry on a blocked partner', () => {
+      const fixture = createComponent({
+        ...Z_AI,
+        isActive: true,
+        keyUnreadable: true,
+      });
+      const status = query(fixture, 'card-key-unreadable');
+      expect(status?.closest('.connection-blocked')).not.toBeNull();
+      expect(status?.textContent?.trim()).toBe('Could not read the saved key.');
+      expect(status?.previousElementSibling?.textContent).toBe('·');
+      expect(status?.previousElementSibling?.getAttribute('aria-hidden')).toBe('true');
+      expect(query(fixture, 'card-key-unreadable-retry')).not.toBeNull();
+    });
+
+    it('moves the action cluster below the provenance line under 26rem (container query)', () => {
+      const source = readFileSync(
+        join(__dirname, 'provider-connection-card.component.ts'),
+        'utf8',
+      );
+      const styles = source.split('styles: `')[1].split('`,')[0];
+      expect(styles).toContain('container-type: inline-size');
+      const narrow = styles.split('@container (max-width: 25.999rem)')[1];
+      expect(narrow).toMatch(
+        /\.connection-face > \.connection-cluster \{[^}]*grid-row: 3;/,
+      );
     });
   });
 
@@ -719,14 +859,14 @@ describe('ProviderConnectionCardComponent', () => {
   });
 
   describe('unreadable stored key (final review M-6)', () => {
-    it('shows "Could not read the stored key." with Retry, never "Not set" or "Add API key", even when the route says needs-key', () => {
+    it('shows "Could not read the saved key." with Retry, even when the route says needs-key', () => {
       const fixture = createComponent({
         ...Z_AI,
         status: 'needs-key',
         keyUnreadable: true,
       });
       const text = query(fixture, 'card-key-unreadable');
-      expect(text?.textContent?.trim()).toBe('Could not read the stored key.');
+      expect(text?.textContent?.trim()).toBe('Could not read the saved key.');
       expect(text?.className ?? '').not.toMatch(
         /text-(warning|error|success|info)/,
       );
@@ -738,19 +878,19 @@ describe('ProviderConnectionCardComponent', () => {
       expect(retry.className).toContain('btn-ghost');
       expect(retry.hasAttribute('data-ptah-button')).toBe(true);
       expect(retry.getAttribute('aria-label')).toBe(
-        'Retry reading the stored key for Z.AI',
+        'Retry reading the saved key for Z.AI',
       );
       expect(query(fixture, 'btn-add-key')).toBeNull();
       expect(query(fixture, 'status-copy')).toBeNull();
       const all = (fixture.nativeElement as HTMLElement).textContent ?? '';
       expect(all).not.toContain('Not set');
-      expect(all).not.toContain('Add API key');
-      expect(all).not.toContain('Needs API key');
+      expect(all).not.toMatch(/Add (?:API )?key/);
+      expect(all).not.toContain('Needs key');
       expect(surface(fixture).getAttribute('aria-label')).toContain(
-        'Could not read the stored key.',
+        'Could not read the saved key.',
       );
-      expect(surface(fixture).getAttribute('aria-label')).not.toContain(
-        'Add an API key',
+      expect(surface(fixture).getAttribute('aria-label')).not.toMatch(
+        /Add (?:an API |a )?key/,
       );
       // Colour sits on the icon only.
       expect(
@@ -782,13 +922,14 @@ describe('ProviderConnectionCardComponent', () => {
       const fixture = createComponent({ ...Z_AI, status: 'needs-key' });
       expect(query(fixture, 'card-key-unreadable')).toBeNull();
       expect(query(fixture, 'btn-add-key')).not.toBeNull();
+      expect(surface(fixture).title).toBe('Add a key to connect Z.AI.');
     });
   });
 
   describe('connected-accounts badge (D41)', () => {
     const CLAUDE = {
       providerId: 'claude-cli',
-      providerName: 'Claude (Subscription)',
+      providerName: CONNECTION_DISPLAY_NAMES['claude-cli'],
       authModality: 'cli',
     };
 
@@ -834,5 +975,478 @@ describe('ProviderConnectionCardComponent', () => {
       surface(fixture).click();
       expect(details).toHaveBeenCalledTimes(1);
     });
+  });
+
+  describe('Codex API card', () => {
+    const name = CONNECTION_DISPLAY_NAMES['codex-api'];
+    const home = {
+      homeAccount: 'chatgpt',
+      installed: true,
+      revision: 3,
+      busy: false,
+      ptahActivated: false,
+      activeAccountConfirmed: false,
+    } as const;
+    const api = { ...home, homeAccount: 'apiKey' } as const;
+    function render(over: Partial<CodexApiCardInput>) {
+      const nativeState = resolveCodexApiCardState({
+        hostSupported: true,
+        keyStatus: 'saved',
+        keyHint: null,
+        codexHome: home,
+        isDriver: false,
+        usedByCount: 1,
+        now: 0,
+        ...over,
+      });
+      return createComponent({
+        providerId: 'codex-api',
+        providerName: name,
+        nativeState,
+      });
+    }
+
+    it.each<[string, Partial<CodexApiCardInput>, string]>([
+      ['Key not active', {}, 'Home signed in with ChatGPT'],
+      ['Key not active', { codexHome: api }, 'Home uses another API account'],
+      ['Switching home…', { codexHome: { ...home, busy: true } }, ''],
+      [
+        'Activation failed',
+        { command: { activation: 'failed', codexHome: home } },
+        'Failed: Codex could not switch to this key',
+      ],
+      [
+        'Needs key',
+        {
+          keyStatus: 'missing',
+          codexHome: { ...home, homeAccount: 'signedOut' },
+        },
+        'Codex home is signed out',
+      ],
+      [
+        'Check failed',
+        { codexHome: undefined },
+        'Could not read the Codex home',
+      ],
+      [
+        'Key active, not saved in Ptah',
+        { keyStatus: 'missing', codexHome: api },
+        '',
+      ],
+      [
+        'Using active account',
+        {
+          keyStatus: 'missing',
+          codexHome: { ...api, activeAccountConfirmed: true },
+        },
+        '',
+      ],
+      ['Not available on this host', { hostSupported: false }, ''],
+    ])('renders %s with accessible home copy "%s"', (status, over, copy) => {
+      const fixture = render(over);
+      expect(query(fixture, 'status-copy')?.textContent?.trim()).toBe(status);
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        `${name}: ${status}. ${copy ? copy + '. ' : ''}Open connection details.`,
+      );
+    });
+
+    it.each([
+      [
+        'activate-key',
+        'Activate key',
+        'activateKeyRequested',
+        'saveKeyRequested',
+      ],
+      ['save-key', 'Save key', 'saveKeyRequested', 'activateKeyRequested'],
+    ] as const)('emits only the %s intent', (id, label, output, other) => {
+      const fixture = render(
+        id === 'activate-key' ? {} : { keyStatus: 'missing', codexHome: api },
+      );
+      const requested = jest.fn();
+      const unrelated = jest.fn();
+      fixture.componentInstance[output].subscribe(requested);
+      fixture.componentInstance[other].subscribe(unrelated);
+      fixture.componentInstance.detailsRequested.subscribe(unrelated);
+      const button = query(fixture, `btn-${id}`) as HTMLButtonElement;
+      expect(button.textContent?.trim()).toBe(label);
+      expect(button.getAttribute('aria-label')).toBe(`${label} for ${name}`);
+      button.click();
+      expect(requested).toHaveBeenCalledTimes(1);
+      expect(unrelated).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('native connection state (design §6.1)', () => {
+    const SENTINEL = 'sentinel-gemini-key-do-not-render';
+    const GEMINI = {
+      providerId: 'gemini-api',
+      providerName: CONNECTION_DISPLAY_NAMES['gemini-api'],
+      authModality: 'apiKey',
+    };
+
+    function native(input: Partial<GeminiApiCardInput> = {}) {
+      return resolveGeminiApiCardState({
+        hostSupported: true,
+        keyStatus: 'saved',
+        keyHint: '···· 8f21',
+        runtimeInstalled: true,
+        lastCheck: null,
+        checking: false,
+        isDriver: false,
+        usedByCount: 2,
+        now: Date.now(),
+        ...input,
+      });
+    }
+
+    it('binds status, credential, Used by and the one action from the resolved state', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        status: 'connected',
+        positiveProbeEvidence: true,
+        sourceLabel: 'Key stored on this machine',
+        nativeState: native(),
+      });
+      expect(query(fixture, 'status-copy')?.textContent?.trim()).toBe(
+        'Not checked',
+      );
+      expect(query(fixture, 'card-subtitle')?.textContent?.trim()).toBe(
+        'Key ···· 8f21 · pay-as-you-go',
+      );
+      expect(query(fixture, 'used-by-count')?.textContent?.trim()).toBe(
+        'Used by 2',
+      );
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        `${CONNECTION_DISPLAY_NAMES['gemini-api']}: Not checked. Connection has not been verified. Open connection details.`,
+      );
+      const check = jest.fn();
+      fixture.componentInstance.checkConnectionRequested.subscribe(check);
+      (query(fixture, 'btn-check-connection') as HTMLButtonElement).click();
+      expect(check).toHaveBeenCalledTimes(1);
+    });
+
+    it('hides "Used by" while the count loads', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        usedByCount: 4,
+        nativeState: native({ usedByCount: null }),
+      });
+      expect(query(fixture, 'used-by-segment')).toBeNull();
+    });
+
+    it('honors the missing-key omission even when generic provenance is available', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        nativeState: native({ keyStatus: 'missing' }),
+        sourceLabel: 'Pay-as-you-go',
+        lastConnectedText: '2 hours ago',
+        lastFailedText: '5 minutes ago',
+      });
+
+      expect(query(fixture, 'card-subtitle')).toBeNull();
+      expect((fixture.nativeElement as HTMLElement).textContent).not.toMatch(
+        /pay-as-you-go/i,
+      );
+      expect(surface(fixture).title).not.toMatch(/pay-as-you-go/i);
+      const title = `Add a key to connect ${GEMINI.providerName}.`;
+      expect(surface(fixture).title).toBe(title);
+      expect(query(fixture, 'provider-connection-card')?.title).toBe(title);
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        `${GEMINI.providerName}: Needs key. Open connection details.`,
+      );
+      const addKey = query(fixture, 'btn-add-key');
+      expect(addKey?.textContent?.trim()).toBe('Add key');
+      expect(addKey?.getAttribute('aria-label')).toBe(
+        `Add key for ${GEMINI.providerName}`,
+      );
+    });
+
+    it('puts a blocked main route on its own line, outside the action cluster', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        nativeState: native({ keyStatus: 'missing', isDriver: true }),
+      });
+      const status = query(fixture, 'status-copy') as HTMLElement;
+      expect(status.textContent?.trim()).toBe(
+        'Main agent · Needs attention · Needs key',
+      );
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        `${GEMINI.providerName}: Main agent · Needs attention · Needs key. Open connection details.`,
+      );
+      expect(status.closest('.connection-blocked')).not.toBeNull();
+      expect(status.closest('.connection-cluster')).toBeNull();
+      expect(query(fixture, 'btn-add-key')).not.toBeNull();
+      expect(
+        fixture.nativeElement
+          .querySelector('[data-tone]')
+          ?.getAttribute('data-tone'),
+      ).toBe('warning');
+    });
+
+    it('an unreadable key keeps Retry as a key re-read', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        nativeState: native({ keyStatus: 'unreadable' }),
+      });
+      const retry = jest.fn();
+      fixture.componentInstance.keyRetryRequested.subscribe(retry);
+      expect(query(fixture, 'btn-add-key')).toBeNull();
+      (
+        query(fixture, 'card-key-unreadable-retry') as HTMLButtonElement
+      ).click();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        `${CONNECTION_DISPLAY_NAMES['gemini-api']}: Could not read the saved key. Open connection details.`,
+      );
+    });
+
+    it('never renders a raw key', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        nativeState: native({
+          lastCheck: {
+            status: 'failed',
+            checkedAt: new Date().toISOString(),
+            reason: SENTINEL,
+          } as unknown as GeminiApiCardInput['lastCheck'],
+        }),
+      });
+      expect((fixture.nativeElement as HTMLElement).outerHTML).not.toContain(
+        SENTINEL,
+      );
+    });
+  });
+
+  describe('vendor sub-cards', () => {
+    it.each([
+      ['anthropic', 'API', 'api-key'],
+      ['gemini-api', 'API', 'api-key'],
+      ['codex-api', 'API', 'api-key'],
+      ['claude-cli', 'Subscription', 'cli'],
+      ['antigravity-cli', 'Subscription', 'cli'],
+      ['openai-codex', 'Subscription', 'oauth'],
+    ] as const)(
+      'shows the short label and inset surface for %s',
+      (providerId, subCardLabel, authModality) => {
+        const providerName = CONNECTION_DISPLAY_NAMES[providerId];
+        const fixture = createComponent({
+          providerId,
+          providerName,
+          subCardLabel,
+          authModality,
+        });
+        expect(query(fixture, 'provider-name')?.textContent?.trim()).toBe(
+          subCardLabel,
+        );
+        expect(surface(fixture).getAttribute('aria-label')?.split(':')[0]).toBe(
+          providerName,
+        );
+        expect(
+          query(fixture, 'provider-connection-card')?.querySelector(
+            '[data-variant="inset"][data-border="faint"]',
+          ),
+        ).not.toBeNull();
+        for (const id of [
+          'auth-modality',
+          'card-mark',
+          'card-avatar',
+          'card-subtitle',
+        ]) {
+          expect(query(fixture, id)).toBeNull();
+        }
+        const countedText = [
+          'provider-name', 'status-copy', 'card-subtitle', 'card-sign-in-method',
+          'auth-modality', 'connected-accounts-badge',
+        ].map(id => query(fixture, id)?.textContent?.trim());
+        const actions = Array.from(surface(fixture).querySelectorAll<HTMLButtonElement>(
+          'button[data-testid^="btn-"], button[data-testid="card-key-unreadable-retry"]',
+        ));
+        countedText.push(...actions.map(action => action.textContent?.trim()));
+        const face = countedText.filter(Boolean).join(' ');
+        expect(face.match(/\bAPI key\b/gi)?.length ?? 0).toBeLessThanOrEqual(1);
+        expect(face.match(new RegExp(`\\b${subCardLabel}\\b`, 'gi'))).toHaveLength(1);
+        if (subCardLabel === 'API') {
+          expect(query(fixture, 'card-sign-in-method')).toBeNull();
+        }
+      },
+    );
+
+    it.each([
+      ['claude-cli', 'CLI sign-in'],
+      ['antigravity-cli', 'CLI sign-in'],
+      ['openai-codex', 'ChatGPT sign-in'],
+    ])(
+      'keeps the %s sign-in method separate across provenance states',
+      (providerId, method) => {
+        const fixture = createComponent({
+          providerId,
+          subCardLabel: 'Subscription',
+          authModality: 'cli',
+          sourceLabel: method,
+          status: 'unknown',
+        });
+        const expectProvenance = (expected: string, counted = false) => {
+          const methodElement = query(fixture, 'card-sign-in-method');
+          const line = methodElement?.parentElement;
+          expect(methodElement?.textContent?.trim()).toBe(method);
+          expect(line?.firstElementChild).toBe(methodElement);
+          expect(line?.textContent?.replace(/\s+/g, ' ').trim()).toBe(expected);
+          if (counted) expect(line).toBe(query(fixture, 'used-by-segment'));
+          else expect(query(fixture, 'used-by-count')).toBeNull();
+        };
+        const cardTitle = query(
+          fixture,
+          'provider-connection-card',
+        )?.getAttribute('title');
+        expectProvenance(method);
+        expect(surface(fixture).title.split('\n')).toEqual([cardTitle, method]);
+        fixture.componentRef.setInput('lastConnectedText', '2 hours ago');
+        fixture.detectChanges();
+        expectProvenance(`${method} · Last connected 2 hours ago`);
+        expect(surface(fixture).title.split('\n')).toEqual([
+          cardTitle,
+          `${method} · Last connected 2 hours ago`,
+        ]);
+        fixture.componentRef.setInput('lastConnectedText', null);
+        fixture.componentRef.setInput('lastFailedText', '5 minutes ago');
+        fixture.detectChanges();
+        expectProvenance(`${method} · Last check failed 5 minutes ago`);
+        fixture.componentRef.setInput('lastFailedText', null);
+        fixture.componentRef.setInput('usedByCount', 1);
+        fixture.componentRef.setInput('usedByLabels', ['Main agent']);
+        fixture.detectChanges();
+        expectProvenance(`${method} · Used by 1: Main agent`, true);
+        expect(surface(fixture).title.split('\n')).toEqual([cardTitle, method]);
+        Object.defineProperty(
+          query(fixture, 'used-by-segment'),
+          'scrollHeight',
+          { value: 60 },
+        );
+        fixture.componentRef.setInput('usedByLabels', ['Memory curator']);
+        fixture.detectChanges();
+        fixture.detectChanges();
+        expect(surface(fixture).title.split('\n')).toEqual([
+          cardTitle,
+          method,
+          'Used by 1: Memory curator',
+        ]);
+        fixture.componentRef.setInput('isActive', true);
+        fixture.componentRef.setInput('isBlocked', true);
+        fixture.componentRef.setInput('status', 'unauthenticated');
+        fixture.detectChanges();
+        expectProvenance(`${method} · Used by 1: Memory curator`, true);
+        expect(
+          query(fixture, 'status-copy')?.closest('.connection-blocked'),
+        ).not.toBeNull();
+        fixture.componentRef.setInput('keyUnreadable', true);
+        fixture.detectChanges();
+        expectProvenance(`${method} · Used by 1: Memory curator`, true);
+        expect(query(fixture, 'card-key-unreadable-retry')).not.toBeNull();
+      },
+    );
+
+    it.each([
+      [
+        'antigravity-cli',
+        'unauthenticated',
+        'Sign-in required',
+        'btn-check-again',
+        'Check again',
+      ],
+      [
+        'claude-cli',
+        'unauthenticated',
+        'Sign-in required',
+        'btn-sign-in',
+        'Sign in',
+      ],
+      [
+        'claude-cli',
+        'authentication-deferred',
+        'Sign-in checked on open',
+        'btn-sign-in',
+        'Sign in',
+      ],
+    ] as const)(
+      'preserves %s repair routing when %s',
+      (providerId, status, label, actionId, action) => {
+        const providerName = CONNECTION_DISPLAY_NAMES[providerId];
+        const fixture = createComponent({
+          providerId,
+          providerName,
+          status,
+          subCardLabel: 'Subscription',
+          authModality: 'cli',
+        });
+        expect(query(fixture, 'status-copy')?.textContent?.trim()).toBe(label);
+        expect(query(fixture, actionId)?.textContent?.trim()).toBe(action);
+        expect(query(fixture, actionId)?.getAttribute('aria-label')).toContain(
+          providerName,
+        );
+      },
+    );
+  });
+
+  describe('sibling key hint (D-14)', () => {
+    const AGY = {
+      providerId: 'antigravity-cli',
+      providerName: CONNECTION_DISPLAY_NAMES['antigravity-cli'],
+      authModality: 'cli',
+      status: 'connected',
+      positiveProbeEvidence: true,
+    };
+    const HINT = siblingKeyHint({
+      connectionId: 'antigravity-cli',
+      sibling: { hasKey: true },
+      usedBy: [{ kind: 'main-agent' }],
+    });
+
+    it('shows no third line without a hint', () => {
+      const fixture = createComponent(AGY);
+      expect(query(fixture, 'sibling-hint-card')).toBeNull();
+    });
+
+    it('shows the hint and emits only the hint intent from its link', () => {
+      const fixture = createComponent({ ...AGY, siblingKeyHint: HINT });
+      const opened = jest.fn();
+      const details = jest.fn();
+      fixture.componentInstance.siblingHintRequested.subscribe(opened);
+      fixture.componentInstance.detailsRequested.subscribe(details);
+      expect(query(fixture, 'sibling-hint-card')?.textContent).toContain(
+        `A Gemini API key is saved. ${CONNECTION_DISPLAY_NAMES['antigravity-cli']} still uses your CLI sign-in.`,
+      );
+      const link = query(fixture, 'sibling-hint-open') as HTMLButtonElement;
+      expect(link.getAttribute('aria-label')).toBe(
+        `Open ${CONNECTION_DISPLAY_NAMES['gemini-api']} connection`,
+      );
+      expect(link.className).toContain('pointer-events-auto');
+      expect(surface(fixture).contains(link)).toBe(false);
+      link.click();
+      expect(opened).toHaveBeenCalledWith('gemini-api');
+      expect(details).not.toHaveBeenCalled();
+    });
+
+    it.each([null, 'Subscription'])(
+      'keeps the keyboard order with sub-card label %s',
+      (subCardLabel) => {
+        const fixture = createComponent({
+          ...AGY,
+          subCardLabel,
+          status: 'unreachable',
+          siblingKeyHint: HINT,
+          scope: 'workspace' as SettingScopeDisplay,
+          hasOverride: true,
+          supportedTargets: ['global', 'workspace'],
+        });
+        expect(
+          buttons(fixture).map((button) => button.getAttribute('data-testid')),
+        ).toEqual([
+          'provider-card-details-trigger',
+          'btn-retry',
+          'sibling-hint-open',
+          'scope-badge',
+        ]);
+      },
+    );
   });
 });

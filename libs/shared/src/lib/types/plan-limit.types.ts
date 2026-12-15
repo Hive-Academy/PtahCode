@@ -246,6 +246,8 @@ export type UsageSourceLabel =
 /** Everything known about one owner's limits. */
 export interface PlanLimitOwnerSnapshot {
   readonly owner: QuotaOwnerRef;
+  /** Absent or true means a live source named this owner. False means ledger evidence alone (a retired account). */
+  readonly configured?: boolean;
   /** Neutral explanation for an unresolved owner, without account material. */
   readonly unknownReason?:
     | 'missing-account-email'

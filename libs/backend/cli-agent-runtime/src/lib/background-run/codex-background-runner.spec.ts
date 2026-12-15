@@ -90,7 +90,7 @@ describe('CodexBackgroundRunner', () => {
       ...overrides,
     } as BackgroundRunRequest;
     const owner = new BackgroundRunOwner(request, shutdown.signal);
-    owner.setTarget(TARGET);
+    owner.setTarget({ ...TARGET, providerId: request.providerId });
     const processExit = deferred();
     const scopeExit = deferred();
     const release = jest.fn().mockResolvedValue(undefined);
@@ -105,7 +105,7 @@ describe('CodexBackgroundRunner', () => {
     const context = {
       identity: {
         ...identity, normalizedHome: home, workspaceId: cwd,
-        providerId: TARGET.providerId, profileFingerprint: 'test',
+        providerId: request.providerId, profileFingerprint: 'test',
       },
       exited: processExit.promise,
       close,
@@ -169,6 +169,43 @@ describe('CodexBackgroundRunner', () => {
       context, configs, release, sink: () => sink,
     };
   }
+
+  it('uses the selected API connection for admission, profile, submission and result', async () => {
+    const providerId = 'codex-api';
+    const onProviderSubmit = jest.fn();
+    const f = rig({ providerId, onProviderSubmit });
+    expect(f.runner.availability(providerId)).toBe('available');
+    expect(f.runner.availability('codex')).toBe('not-admitted');
+    const result = await f.run({ ...TARGET, providerId });
+    expect(f.readAccount).toHaveBeenCalledWith({
+      providerId, codexHome: home, selection: SELECTION, signal: f.owner.signal,
+    });
+    expect(f.open.mock.calls[0][0].providerId).toBe(providerId);
+    expect(onProviderSubmit).toHaveBeenCalledWith({ provider: providerId, model: TARGET.model });
+    expect(result).toMatchObject({ providerId, target: { providerId } });
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+  });
+
+  it('refuses to replace a pinned background connection', async () => {
+    const f = rig();
+    await expect(f.run({ ...TARGET, providerId: 'codex-api' })).rejects.toMatchObject({
+      cause: 'unsupported-on-host',
+    });
+    expect(f.readAccount).not.toHaveBeenCalled();
+  });
+
+  it.each([{ providerId: 'codex-api' }, { normalizedHome: '/other' }, { processGeneration: 2 }])(
+    'refuses a displaced context before submission %p', async (change) => {
+      const f = rig();
+      f.context.listModels.mockImplementationOnce(async () => {
+        Object.assign(f.context.identity, change);
+        return [{ model: TARGET.model }];
+      });
+      await expect(f.run()).rejects.toMatchObject({ cause: 'auth' });
+      expect(f.startTurn).not.toHaveBeenCalled();
+      expect(f.close).toHaveBeenCalled();
+    },
+  );
 
   it('opens the ephemeral workspace-write thread with scoped MCP and approves a scripted request once', async () => {
     const onProviderSubmit = jest.fn();

@@ -81,6 +81,8 @@ describe('CodexLoginService', () => {
       },
       environment: {
         ANTHROPIC_API_KEY: 'secret',
+        OPENAI_API_KEY: 'ambient-sentinel',
+        codex_api_key: 'ambient-sentinel',
         BROWSER: 'host-browser',
         CODEX_HOME: '/test/home',
       },
@@ -106,6 +108,7 @@ describe('CodexLoginService', () => {
     'opens a synthetic sign-in URL once in %s mode',
     async (mode) => {
       await login.start({ mode }, (state) => states.push(state));
+      expect(JSON.stringify(requests)).not.toContain('ambient-sentinel');
       expect(requests[0].args).toEqual(
         mode === 'device' ? ['login', '--device-auth'] : ['login'],
       );
@@ -346,6 +349,8 @@ describe('CodexLoginService API-key sign-in', () => {
     | { readonly ok: false; readonly stage: 'start' | 'home' | 'request' };
 
   function makeService(withClient = true) {
+    const logger = { info: jest.fn(), warn: jest.fn() };
+    const spawnProcess = jest.fn();
     const clearCache = jest.fn();
     const onSignedIn = jest.fn();
     const apiKeyLogin = {
@@ -363,14 +368,39 @@ describe('CodexLoginService API-key sign-in', () => {
         clearCache,
         getSignInOutcome: jest.fn(async () => 'signed-in' as const),
       },
-      spawner: { spawnProcess: jest.fn() },
+      spawner: { spawnProcess },
       userInteraction: { openExternal: jest.fn(async () => true) },
-      logger: { info: jest.fn(), warn: jest.fn() },
+      logger,
       platform: 'linux',
       ...(withClient && { apiKeyLogin }),
     });
-    return { service, clearCache, onSignedIn, apiKeyLogin };
+    return { service, clearCache, onSignedIn, apiKeyLogin, logger, spawnProcess };
   }
+
+  it('refuses blank credentials and activation after disposal before dispatch', async () => {
+    const h = makeService();
+    expect((await h.service.loginWithApiKey(home, '  ')).success).toBe(false);
+    await h.service.dispose();
+    expect((await h.service.loginWithApiKey(home, apiKey)).success).toBe(false);
+    expect(h.apiKeyLogin.loginWithApiKey).not.toHaveBeenCalled();
+    expect(h.onSignedIn).not.toHaveBeenCalled();
+  });
+
+  it('contains a rejected native request without logging or falling back', async () => {
+    const h = makeService();
+    h.apiKeyLogin.loginWithApiKey.mockRejectedValueOnce(new Error(apiKey));
+
+    const result = await h.service.loginWithApiKey(home, apiKey);
+
+    expect(result).toEqual({ success: false, error: 'Codex rejected the request.' });
+    expect(JSON.stringify(result)).not.toContain(apiKey);
+    expect(h.logger.info).not.toHaveBeenCalled();
+    expect(h.logger.warn).not.toHaveBeenCalled();
+    expect(h.spawnProcess).not.toHaveBeenCalled();
+    expect(h.apiKeyLogin.logout).not.toHaveBeenCalled();
+    expect(h.clearCache).not.toHaveBeenCalled();
+    expect(h.onSignedIn).not.toHaveBeenCalled();
+  });
 
   it.each(['loginWithApiKey', 'logout'] as const)(
     '%s reports unavailable without an API-key login client',

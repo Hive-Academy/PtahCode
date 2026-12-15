@@ -183,11 +183,12 @@ export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
     taskId: string;
     /** The caller's explicit `worktreePath` arg, when given (TASK_2026_2415). */
     worktreePath?: string;
-  }) => void;
+  }) => void | Promise<void>;
   getWriter: () => TaskSpecWriterLike | undefined;
   getIndex: () => TaskSpecIndexLike | undefined;
   getWorkspaceRoot: () => string;
   logger?: TaskCloseOutDeps['logger'] & {
+    debug?(message: string, error: unknown): void;
     info?(message: string, metadata?: Record<string, unknown>): void;
   };
   /**
@@ -1271,11 +1272,16 @@ export function buildTasksNamespace(
         }
         if (callerSessionId) {
           try {
-            deps.onTaskCreated?.({
-              sessionId: callerSessionId,
-              workspaceRoot: context.root,
-              taskId: result.task.id,
-              worktreePath: parsed.data.worktreePath,
+            void Promise.resolve(
+              deps.onTaskCreated?.({
+                sessionId: callerSessionId,
+                workspaceRoot: context.root,
+                taskId: result.task.id,
+                worktreePath: parsed.data.worktreePath,
+              }),
+            ).catch((error: unknown) => {
+              // degradation-audit: reported - linking can fail after task creation commits.
+              deps.logger?.debug?.('[tasks] Task creation hook rejected', error);
             });
           } catch {
             // degradation-audit: optional-capability - session linking is an

@@ -30,6 +30,9 @@ import type { SessionMcpStatusCallbackRegistry } from './session-mcp-status-call
 import type { SessionPlanLimitCallbackRegistry } from './plan-limits/session-plan-limit-callback-registry';
 import type { SDKMessage } from '../types/sdk-types/claude-sdk.types';
 import { LIVE_STATS_INTERVAL_MS } from './live-session-stats-publisher';
+import { MainThreadNoticeQueue } from './main-thread-notice-queue';
+import { SessionBudgetService } from './session-budget/session-budget.service';
+import { SESSION_BUDGET_DEFAULT_CONFIG } from './session-budget/session-budget-config.provider';
 import {
   StreamTransformer,
   type StreamTransformConfig,
@@ -122,16 +125,26 @@ interface Harness {
 
 function start({
   live = true,
+  owner = new SessionStatsOwnerService(),
   afterResultStats,
+  onResult,
   beforeLiveStatsDispose,
   onTurnEnd,
   capacityRoute,
+  onBudgetUsage,
+  onCompactBoundary,
+  onBudgetStreamEnd,
 }: {
   live?: boolean;
+  owner?: SessionStatsOwnerService;
   afterResultStats?: (owner: SessionStatsOwnerService) => void;
+  onResult?: (stats: TransformerResultStats) => void;
   beforeLiveStatsDispose?: (owner: SessionStatsOwnerService) => void;
   onTurnEnd?: (owner: SessionStatsOwnerService) => void;
   capacityRoute?: StreamTransformConfig['capacityRoute'];
+  onBudgetUsage?: StreamTransformConfig['onBudgetUsage'];
+  onCompactBoundary?: StreamTransformConfig['onCompactBoundary'];
+  onBudgetStreamEnd?: StreamTransformConfig['onBudgetStreamEnd'];
 } = {}): Harness {
   const logger = makeLogger();
   const messageTransformer = {
@@ -153,7 +166,6 @@ function start({
     getPricing: jest.fn().mockResolvedValue(null),
     ensureHydrated: jest.fn().mockResolvedValue(true),
   };
-  const owner = new SessionStatsOwnerService();
   // As the adapter does for a new session: an owner under the tab key,
   // rebound to the SDK id from `onSessionIdResolved`.
   const { generation } = owner.startNew(TAB);
@@ -177,6 +189,9 @@ function start({
     initialModel: SONNET,
     capacityRoute,
     runToken: RUN,
+    onBudgetUsage,
+    onCompactBoundary,
+    onBudgetStreamEnd,
     usageCostSource: 'reported',
     accountingAuthEnv: {} as AuthEnv,
     statsGeneration: generation,
@@ -184,6 +199,7 @@ function start({
       owner.rebind(TAB, realSessionId, generation),
     onResultStats: (stats) => {
       results.push(stats);
+      onResult?.(stats);
       afterResultStats?.(owner);
     },
     ...(live && {
@@ -428,6 +444,86 @@ describe('StreamTransformer — live session stats', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it.each([true, false])('settles 223 calls across compaction once before terminal (drained %s)', async (drained) => {
+    const logger = makeLogger();
+    const notices = new MainThreadNoticeQueue(logger);
+    const post = jest.spyOn(notices, 'post');
+    const recordUsage = jest.fn();
+    const owner = new SessionStatsOwnerService({ recordUsage });
+    const budget = new SessionBudgetService(
+      logger,
+      { getConfig: () => ({ ...SESSION_BUDGET_DEFAULT_CONFIG, tokens: 2500 }) },
+      owner,
+      { applySessionAutoCompactWindow: jest.fn() },
+      { evaluate: jest.fn(), current: jest.fn(), release: jest.fn() },
+      notices,
+    );
+    const order: string[] = [];
+    const states: ReturnType<SessionBudgetService['observe']>[] = [];
+    const h = start({
+      owner,
+      onBudgetUsage: (snapshot) => budget.observeInTurn(snapshot),
+      onCompactBoundary: (id) => budget.recordCompaction(id),
+      onResult: (stats) => {
+        states.push(budget.observe(stats.sessionStats));
+        order.push('result');
+        expect(notices.take(SESSION)).toBeUndefined();
+      },
+      onTurnEnd: () => {
+        order.push('terminal');
+        budget.onTurnTerminal(SESSION);
+      },
+      onBudgetStreamEnd: () => budget.onBudgetStreamEnd(SESSION),
+    });
+    const frames = Array.from({ length: 223 }, (_, i) =>
+      assistant('id-' + i, { input: 10 }, i % 10 === 0 ? 'agent' : null),
+    );
+    await h.feed(init(), ...frames.slice(0, 80), compactBoundary(), ...frames.slice(80, 199));
+    expect(budget.current(SESSION)).toMatchObject({ stage: 'tighten', used: 1990 });
+    expect(post).not.toHaveBeenCalled();
+    await h.feed(...frames.slice(199));
+    expect(h.live).toHaveLength(1);
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'estimated', billable: false,
+    }));
+    expect(budget.current(SESSION)).toMatchObject({
+      stage: 'handoff', used: 2230, compactions: 1,
+    });
+    if (drained) expect(notices.take(SESSION)).toContain('(80%)');
+    await h.feed(result({ modelUsage: { [SONNET]: { input: 1900, output: 0 } } }));
+    expect(order).toEqual(['result', 'terminal']);
+    expect(states[0]).toMatchObject({
+      stage: 'handoff', used: 1900, percent: 76, autoHandoff: !drained,
+    });
+    await h.feed(assistant('next', { input: 700 }));
+    expect(budget.current(SESSION)).toMatchObject({ stage: 'limit', used: 2600 });
+    await h.feed(result({ modelUsage: { [SONNET]: { input: 2600, output: 0 } } }));
+    expect(states[1]).toMatchObject({ stage: 'limit', used: 2600, autoHandoff: !drained });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(await h.end()).toBeNull();
+  });
+
+  it('observes usage before the throttle, counts only root compactions and cleans up on error', async () => {
+    const onBudgetUsage = jest.fn();
+    const onCompactBoundary = jest.fn();
+    const onBudgetStreamEnd = jest.fn();
+    const h = start({ onBudgetUsage, onCompactBoundary, onBudgetStreamEnd });
+    await h.feed(
+      init(),
+      assistant('m', { input: 10 }),
+      msg({ ...compactBoundary(), parent_tool_use_id: 'agent' }),
+      compactBoundary(),
+      assistant('a', { output: 5 }, 'agent'),
+    );
+    expect(h.live).toHaveLength(1);
+    expect(onBudgetUsage).toHaveBeenCalledTimes(2);
+    expect(onBudgetUsage).toHaveBeenLastCalledWith(expect.objectContaining({ tokenCount: 15 }));
+    expect(onCompactBoundary).toHaveBeenCalledTimes(1);
+    await h.fail(new Error('stream failed'));
+    expect(onBudgetStreamEnd).toHaveBeenCalledTimes(1);
   });
 
   it('publishes a cache revision raised inside the result callback after that result', async () => {

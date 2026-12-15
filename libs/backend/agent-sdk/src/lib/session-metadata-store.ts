@@ -35,8 +35,20 @@ import { injectable, inject } from 'tsyringe';
 import EventEmitter from 'eventemitter3';
 import { z } from 'zod';
 import { normalizeCodexWorkspaceKey } from '@ptah-extension/codex-runtime';
-import { SessionRuntimeIdentitySchema } from '@ptah-extension/shared/schemas';
-import type { PhaseDispatchV1, SessionId, SessionRuntimeIdentity } from '@ptah-extension/shared';
+import {
+  SessionCredentialKindSchema,
+  SessionRuntimeIdentitySchema,
+} from '@ptah-extension/shared/schemas';
+import {
+  isCodexConnectionId,
+  nativeSessionCredentialKind,
+  resolveNativeSessionProvider,
+  type NativeSessionRestoreInput,
+  type PhaseDispatchV1,
+  type SessionCredentialKind,
+  type SessionId,
+  type SessionRuntimeIdentity,
+} from '@ptah-extension/shared';
 
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
@@ -244,15 +256,104 @@ function providerSessionCallerPath(
  * `undefined` for a Claude SDK or legacy session.
  */
 export function nativeExecutionOf(
-  metadata:
-    | {
-        readonly codexExecution?: CodexExecution;
-        readonly providerSessionExecution?: ProviderSessionExecution;
-      }
-    | null
-    | undefined,
+  metadata: (SessionEvidence & {
+    readonly codexExecution?: CodexExecution;
+    readonly providerSessionExecution?: ProviderSessionExecution;
+  }) | null | undefined,
 ): CodexExecution | ProviderSessionExecution | undefined {
-  return metadata?.codexExecution ?? metadata?.providerSessionExecution;
+  if (!metadata) return undefined;
+  const stored = metadata.codexExecution ?? metadata.providerSessionExecution;
+  if (!stored) return undefined;
+  const { identity } = restoreBinding(stored, metadata);
+  return identity.runtime === 'claude-sdk' ? undefined : identity;
+}
+
+interface SessionEvidence {
+  readonly sessionId?: string;
+  readonly codexUsageCheckpoint?: CodexUsageCheckpoint;
+  readonly credentialKind?: SessionCredentialKind;
+  /** Only the original creation seed, when present in a saved row. */
+  readonly providerSessionSeed?: NativeSessionRestoreInput['originalSeed'];
+  readonly recordedBillingModes?: NativeSessionRestoreInput['recordedBillingModes'];
+}
+
+// A malformed persisted value is neither absence nor proof of sign-in.
+const evidenceSchema = z.object({
+  credentialKind: SessionCredentialKindSchema.optional(),
+  providerSessionSeed: z.object({
+    providerId: z.string(),
+    profile: z.string().optional(),
+    billingMode: z.enum(['api-key', 'subscription', 'unknown']).optional(),
+    billingBasis: z.literal('api-key').optional(),
+    credentialKind: SessionCredentialKindSchema.optional(),
+  }).optional(),
+  recordedBillingModes: z.array(z.enum(['api-key', 'subscription', 'unknown'])).optional(),
+});
+
+function restoreBinding(identity: SessionRuntimeIdentity, row?: SessionEvidence) {
+  const codex = identity.runtime === 'codex-app-server';
+  const checkpoint = codex && row?.codexUsageCheckpoint !== undefined
+    ? validCheckpoint(identity.sessionId, row.codexUsageCheckpoint) : undefined;
+  if (
+    (row && (codex || nativeSessionCredentialKind(identity.providerId)) &&
+      !evidenceSchema.safeParse(row).success) ||
+    (codex && row?.sessionId !== undefined && row.sessionId !== identity.sessionId) ||
+    (codex && row?.codexUsageCheckpoint !== undefined && !checkpoint)
+  ) {
+    throw new ProviderSessionMetadataError(
+      'invalid-identity',
+      'Invalid session credential evidence. Repair the binding or start a new session.',
+    );
+  }
+  const result = resolveNativeSessionProvider({
+    identity,
+    credentialKind: row?.credentialKind,
+    originalSeed: row?.providerSessionSeed,
+    recordedBillingModes: checkpoint?.billingMode
+      ? [...(row?.recordedBillingModes ?? []), checkpoint.billingMode]
+      : row?.recordedBillingModes,
+  });
+  // Price data cannot establish the payer, but mixed coverage contradicts
+  // a single-payer restore even when the last billing mode was known.
+  const bases = checkpoint?.pricing?.segments?.map(segment => segment.basis) ?? [];
+  if (checkpoint?.pricing?.basis) bases.push(checkpoint.pricing.basis);
+  if (!result.ok || (codex && (
+    !isCodexConnectionId(result.identity.providerId) ||
+    bases.includes(result.credentialKind === 'api-key' ? 'covered-by-subscription' : 'estimated')
+  ))) {
+    throw new ProviderSessionMetadataError(
+      'invalid-identity',
+      'Cannot resume this session. Repair its provider binding or start a new session.',
+    );
+  }
+  return { ...result, checkpoint };
+}
+
+function sessionView(row: SessionMetadata): SessionMetadata {
+  const execution = nativeExecutionOf(row);
+  if (!execution || !nativeSessionCredentialKind(execution.providerId))
+    return row;
+  // A CLI seed belongs to the original binding. Replaying it against an
+  // already projected API identity would falsely contradict that identity.
+  const { providerSessionSeed: _seed, ...view } = row;
+  return execution.runtime === 'codex-app-server'
+    ? {
+        ...view, providerId: execution.providerId, codexExecution: execution,
+        // The cache projects the view again. Retain only the seed's resolved label.
+        ...(_seed ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
+      }
+    : { ...view, providerId: execution.providerId, providerSessionExecution: execution };
+}
+
+function summaryView(row: SessionMetadata): SessionMetadata {
+  try {
+    return sessionView(row);
+  } catch (error) {
+    // Keep the row for per-id refusal in the runtime cache. Omitting it
+    // would authorize the legacy Claude path for a known native session.
+    if (!(error instanceof ProviderSessionMetadataError)) throw error;
+    return row;
+  }
 }
 
 const codexMessageCountSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
@@ -414,6 +515,9 @@ function checkpointTurnContribution(
       ? attribution.billingMode
       : undefined;
   return {
+    ...(attribution?.accountRef === undefined
+      ? {}
+      : { accountRef: attribution.accountRef }),
     ...(billingMode === undefined ? {} : { billingMode }),
     ...(billingMode === 'api-key' && attribution?.ownerKey
       ? { ownerKey: attribution.ownerKey }
@@ -558,13 +662,11 @@ function sameAccountBinding(
 /**
  * Session metadata - UI state only, NOT message storage
  */
-export interface SessionMetadata {
+export interface SessionMetadata extends SessionEvidence {
   /** Governing phase restored for every resumed SDK run. */
   readonly phase?: PhaseDispatchV1;
   /** Distinguishes an intentional phase-free child from legacy metadata. */
   readonly phaseState?: 'none' | 'present';
-  /** Versioned native usage checkpoint; absent on legacy and Claude sessions. */
-  readonly codexUsageCheckpoint?: CodexUsageCheckpoint;
   /** Native thread binding; rollout history remains owned by Codex. */
   readonly codexExecution?: CodexExecution;
 
@@ -1642,14 +1744,15 @@ export class SessionMetadataStore {
     let skipped = false;
     await this.enqueueWrite(async () => {
       const existing = await this.readRuntimeWriteDetail(sessionId);
+      const stored = existing?.codexExecution;
+      const restored = stored && restoreBinding(stored, existing);
+      const current = restored?.identity.runtime === 'codex-app-server' ? restored.identity : undefined;
       // The thread updater runs inside the queued write, so its compare and
       // the write are atomic; returning the current record skips the write.
       const currentThread = parseCodexThreadRecord(existing?.codexThread);
       const nextThread = thread?.(
         currentThread,
-        existing?.codexExecution
-          ? structuredClone(existing.codexExecution)
-          : undefined,
+        current ? structuredClone(current) : undefined,
       );
       if (thread && nextThread === currentThread) {
         skipped = true;
@@ -1669,9 +1772,7 @@ export class SessionMetadataStore {
       }
       kind = existing ? 'updated' : 'created';
       const proposed = updater(
-        existing?.codexExecution
-          ? structuredClone(existing.codexExecution)
-          : undefined,
+        current ? structuredClone(current) : undefined,
       );
       const parsed = SessionRuntimeIdentitySchema.safeParse({
         ...proposed,
@@ -1683,6 +1784,7 @@ export class SessionMetadataStore {
       if (
         !parsed.success ||
         parsed.data.runtime !== 'codex-app-server' ||
+        (!stored && !isCodexConnectionId(parsed.data.providerId)) ||
         parsed.data.sessionId !== sessionId
       ) {
         throw new CodexSessionMetadataError(
@@ -1693,7 +1795,7 @@ export class SessionMetadataStore {
       const execution = parsed.data;
       if (
         existing?.codexExecution &&
-        (existing.codexExecution.providerId !== execution.providerId ||
+        (current?.providerId !== execution.providerId ||
           existing.codexExecution.workspaceId !== execution.workspaceId ||
           existing.codexExecution.codex.normalizedHome !==
             execution.codex.normalizedHome)
@@ -1746,11 +1848,7 @@ export class SessionMetadataStore {
       }
       workspaceId = storedCallerPath ?? proposed.workspaceId;
       const now = Date.now();
-      const checkpoint = validCheckpoint(sessionId, existing?.codexUsageCheckpoint);
-      if (existing?.codexUsageCheckpoint !== undefined && !checkpoint) {
-        // Preserve legacy totals and report corrupt usage data.
-        this.logger.warn('[SessionMetadataStore] Invalid native usage checkpoint', { sessionId });
-      }
+      const checkpoint = restored?.checkpoint;
       const detail: SessionMetadata = {
         ...existing,
         ...(existing?.pluginConfigAncestorRoots === undefined && startLineage !== undefined
@@ -1759,8 +1857,9 @@ export class SessionMetadataStore {
         sessionId,
         name: codexSessionName(existing?.name, sessionId, title),
         workspaceId,
-        providerId: execution.providerId,
-        codexExecution: execution,
+        providerId: existing?.providerId ?? stored?.providerId ?? execution.providerId,
+        codexExecution: stored ?? execution,
+        ...(!stored ? { credentialKind: nativeSessionCredentialKind(execution.providerId) } : {}),
         ...(existing?.codexUsageCheckpoint
           ? { codexUsageCheckpoint: existing.codexUsageCheckpoint }
           : {}),
@@ -1808,7 +1907,7 @@ export class SessionMetadataStore {
       );
     }
     if (!existing && !this.records) {
-      existing = (await this.getAll()).find(
+      existing = (await this.storedRows()).find(
         (row) => row.sessionId === sessionId,
       );
     }
@@ -1837,14 +1936,17 @@ export class SessionMetadataStore {
     let skipped = false;
     await this.enqueueWrite(async () => {
       const existing = await this.readRuntimeWriteDetail(sessionId);
+      const stored = existing?.providerSessionExecution;
+      const restored = stored && restoreBinding(stored, existing);
+      const current = restored?.identity.runtime === 'provider-session'
+        ? restored.identity
+        : undefined;
       const currentThread = parseProviderSessionThreadRecord(
         existing?.providerSessionThread,
       );
       const nextThread = thread?.(
         currentThread,
-        existing?.providerSessionExecution
-          ? structuredClone(existing.providerSessionExecution)
-          : undefined,
+        current && structuredClone(current),
       );
       if (thread && nextThread === currentThread) {
         skipped = true;
@@ -1864,9 +1966,7 @@ export class SessionMetadataStore {
       }
       kind = existing ? 'updated' : 'created';
       const proposed = updater(
-        existing?.providerSessionExecution
-          ? structuredClone(existing.providerSessionExecution)
-          : undefined,
+        current && structuredClone(current),
       );
       let workspaceKey: string;
       try {
@@ -1895,10 +1995,11 @@ export class SessionMetadataStore {
         );
       }
       const execution = parsed.data;
-      const stored = existing?.providerSessionExecution;
+      const credentialKind = !stored && nativeSessionCredentialKind(execution.providerId);
+      if (!stored) restoreBinding(execution);
       if (
         stored &&
-        (stored.providerId !== execution.providerId ||
+        (current?.providerId !== execution.providerId ||
           stored.workspaceId !== execution.workspaceId ||
           stored.providerSession.profile !==
             execution.providerSession.profile ||
@@ -1936,8 +2037,9 @@ export class SessionMetadataStore {
         sessionId,
         name: codexSessionName(existing?.name, sessionId, title),
         workspaceId,
-        providerId: execution.providerId,
-        providerSessionExecution: execution,
+        providerId: restored?.writeBinding.providerId ?? execution.providerId,
+        providerSessionExecution: stored ?? execution,
+        ...(credentialKind ? { credentialKind } : {}),
         ...(threadRecord?.success
           ? { providerSessionThread: threadRecord.data }
           : {}),
@@ -1971,11 +2073,15 @@ export class SessionMetadataStore {
     }
     let workspaceId: string | undefined;
     await this.enqueueWrite(async () => {
-      const current = await this.get(sessionId);
+      const current = await this.storedDetail(sessionId);
       if (current?.codexExecution?.runtime !== 'codex-app-server') {
         throw new CodexSessionMetadataError('invalid-identity', 'Cannot store native usage for a non-native session');
       }
       const stored = validCheckpoint(sessionId, current.codexUsageCheckpoint);
+      // A damaged checkpoint can only be replaced with independent payer proof.
+      const restored = restoreBinding(current.codexExecution, {
+        ...current, codexUsageCheckpoint: stored,
+      });
       if (current.codexUsageCheckpoint !== undefined && !stored) {
         // A valid replacement can repair corrupt stored usage.
         this.logger.warn('[SessionMetadataStore] Replacing invalid native usage checkpoint', { sessionId });
@@ -1987,12 +2093,30 @@ export class SessionMetadataStore {
         );
       }
       workspaceId = current.workspaceId;
+      // Older callers may supply the admitted mode only on the write. Never
+      // use retained restore evidence to attribute an unknown dispatch.
+      const mode = attribution?.billingMode;
+      if (mode && mode !== 'unknown' && validated.billingMode &&
+          validated.billingMode !== 'unknown' && validated.billingMode !== mode) {
+        throw new CodexSessionMetadataError('invalid-identity', 'Conflicting usage billing modes');
+      }
+      const nextCheckpoint = validated;
+      if (mode && mode !== 'unknown') {
+        nextCheckpoint.billingMode = mode;
+      } else if (stored?.billingMode && (!validated.billingMode || validated.billingMode === 'unknown')) {
+        nextCheckpoint.billingMode = stored.billingMode;
+      }
+      const accepted = restoreBinding(current.codexExecution, {
+        ...current,
+        credentialKind: restored.credentialKind,
+        codexUsageCheckpoint: nextCheckpoint,
+      });
       const turnDuration = nextTurnDuration(duration, current.codexTurnDuration);
       await this.persistMetadata({
         ...current,
-        codexUsageCheckpoint: validated,
+        codexUsageCheckpoint: nextCheckpoint,
         ...(turnDuration ? { codexTurnDuration: turnDuration } : {}),
-        totalCost: nativeCheckpointCost(validated),
+        totalCost: nativeCheckpointCost(nextCheckpoint),
         totalTokens: {
           input: validated.total.uncachedInputTokens + validated.total.cacheReadTokens + validated.total.cacheCreationTokens,
           output: validated.total.outputTokens,
@@ -2003,7 +2127,7 @@ export class SessionMetadataStore {
       // checkpoint is in scope: a failed write captures nothing, and the
       // next delivery of the same checkpoint recomputes the same deltas
       // against the old base. Capture never undoes the write above.
-      this.captureCheckpointUsage(sessionId, current, validated, stored, attribution);
+      this.captureCheckpointUsage(sessionId, accepted.identity.providerId, nextCheckpoint, stored, attribution);
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
   }
@@ -2019,7 +2143,7 @@ export class SessionMetadataStore {
   ): Promise<void> {
     const offered = codexTurnDurationSchema.parse(duration);
     await this.enqueueWrite(async () => {
-      const current = await this.get(sessionId);
+      const current = await this.storedDetail(sessionId);
       if (current?.codexExecution?.runtime !== 'codex-app-server') {
         throw new CodexSessionMetadataError(
           'invalid-identity',
@@ -2044,7 +2168,7 @@ export class SessionMetadataStore {
    */
   private captureCheckpointUsage(
     sessionId: SessionId,
-    current: SessionMetadata,
+    providerId: string,
     accepted: CodexUsageCheckpoint,
     stored: CodexUsageCheckpoint | undefined,
     attribution: CodexUsageAttribution | undefined,
@@ -2055,7 +2179,7 @@ export class SessionMetadataStore {
         sessionId,
         stored,
         accepted,
-        current.codexExecution?.providerId ?? null,
+        providerId,
         attribution,
       );
       if (built === null) return;
@@ -2082,7 +2206,7 @@ export class SessionMetadataStore {
   async incrementCodexMessageCount(sessionId: SessionId): Promise<void> {
     let workspaceId: string | undefined;
     await this.enqueueWrite(async () => {
-      const current = await this.get(sessionId);
+      const current = await this.storedDetail(sessionId);
       if (current?.codexExecution?.runtime !== 'codex-app-server') {
         throw new CodexSessionMetadataError(
           'invalid-identity',
@@ -2116,11 +2240,13 @@ export class SessionMetadataStore {
     allowLineageUpgrade = false,
   ): Promise<void> {
     metadata = validateAccountLinkage(metadata);
-    const existing = await this.get(metadata.sessionId);
+    const existing = await this.storedDetail(metadata.sessionId);
+    const view = existing && sessionView(existing);
     if (
+      (metadata.codexUsageCheckpoint !== undefined && !existing?.codexUsageCheckpoint) ||
       (metadata.codexExecution !== undefined &&
         JSON.stringify(metadata.codexExecution) !==
-          JSON.stringify(existing?.codexExecution)) ||
+          JSON.stringify(view?.codexExecution)) ||
       (metadata.codexThread !== undefined &&
         JSON.stringify(metadata.codexThread) !==
           JSON.stringify(existing?.codexThread)) ||
@@ -2135,7 +2261,7 @@ export class SessionMetadataStore {
     if (
       existing?.codexExecution &&
       providerOverride &&
-      providerOverride !== existing.providerId
+      providerOverride !== view?.providerId
     ) {
       throw new CodexSessionMetadataError(
         'binding-change',
@@ -2149,9 +2275,14 @@ export class SessionMetadataStore {
       );
     }
     if (
+      (metadata.credentialKind !== undefined && metadata.credentialKind !== view?.credentialKind) ||
+      (metadata.providerSessionSeed !== undefined &&
+        JSON.stringify(metadata.providerSessionSeed) !== JSON.stringify(existing?.providerSessionSeed)) ||
+      (metadata.recordedBillingModes !== undefined &&
+        JSON.stringify(metadata.recordedBillingModes) !== JSON.stringify(existing?.recordedBillingModes)) ||
       (metadata.providerSessionExecution !== undefined &&
         JSON.stringify(metadata.providerSessionExecution) !==
-          JSON.stringify(existing?.providerSessionExecution)) ||
+          JSON.stringify(view?.providerSessionExecution)) ||
       (metadata.providerSessionThread !== undefined &&
         JSON.stringify(metadata.providerSessionThread) !==
           JSON.stringify(existing?.providerSessionThread))
@@ -2164,7 +2295,7 @@ export class SessionMetadataStore {
     if (
       existing?.providerSessionExecution &&
       providerOverride &&
-      providerOverride !== existing.providerId
+      providerOverride !== view?.providerId
     ) {
       throw new ProviderSessionMetadataError(
         'binding-change',
@@ -2195,6 +2326,10 @@ export class SessionMetadataStore {
       ...(existing?.codexExecution
         ? {
             codexExecution: existing.codexExecution,
+            providerId: existing.providerId ?? existing.codexExecution.providerId,
+            credentialKind: existing.credentialKind,
+            ...(existing.providerSessionSeed ? { providerSessionSeed: existing.providerSessionSeed } : {}),
+            ...(existing.recordedBillingModes ? { recordedBillingModes: existing.recordedBillingModes } : {}),
             workspaceId: existing.workspaceId,
           }
         : {}),
@@ -2202,6 +2337,9 @@ export class SessionMetadataStore {
       ...(existing?.providerSessionExecution
         ? {
             providerSessionExecution: existing.providerSessionExecution,
+            ...(existing.credentialKind ? { credentialKind: existing.credentialKind } : {}),
+            ...(existing.providerSessionSeed ? { providerSessionSeed: existing.providerSessionSeed } : {}),
+            ...(existing.recordedBillingModes ? { recordedBillingModes: existing.recordedBillingModes } : {}),
             workspaceId: existing.workspaceId,
           }
         : {}),
@@ -2246,7 +2384,7 @@ export class SessionMetadataStore {
       ...(existing && !allowLineageUpgrade
         ? { pluginConfigAncestorRoots: existing.pluginConfigAncestorRoots }
         : {}),
-      ...(providerOverride ? { providerId: providerOverride } : {}),
+      ...(providerOverride && !existing?.providerSessionExecution && !existing?.codexExecution ? { providerId: providerOverride } : {}),
       ...(existing?.resumableSdkSubagents &&
       metadata.resumableSdkSubagents === undefined
         ? { resumableSdkSubagents: existing.resumableSdkSubagents }
@@ -2292,14 +2430,14 @@ export class SessionMetadataStore {
       // Detail first, lean index second. Readers never observe an index entry
       // whose authoritative detail has not reached durable storage.
       await this.storage.update(sessionDetailKey(metadata.sessionId), detail);
-      const all = await this.getAll();
+      const all = await this.storedRows();
       const index = all.findIndex((m) => m.sessionId === metadata.sessionId);
       const summary = this.indexEntry(detail);
       if (index >= 0) all[index] = summary;
       else all.push(summary);
       this.stage(all);
     } else {
-      const all = await this.getAll();
+      const all = await this.storedRows();
       const index = all.findIndex((m) => m.sessionId === metadata.sessionId);
       if (index >= 0) all[index] = detail;
       else all.push(detail);
@@ -2385,6 +2523,11 @@ export class SessionMetadataStore {
    * Get metadata by session ID
    */
   async get(sessionId: string): Promise<SessionMetadata | null> {
+    const row = await this.storedDetail(sessionId);
+    return row && sessionView(row);
+  }
+
+  private async storedDetail(sessionId: string): Promise<SessionMetadata | null> {
     const stray = this.strays.get(sessionId);
     if (stray) return validateAccountLinkage({ ...stray });
     if (this.records) {
@@ -2407,7 +2550,7 @@ export class SessionMetadataStore {
       );
       if (detail) return validateAccountLinkage(detail);
     }
-    const all = await this.getAll();
+    const all = await this.storedRows();
     const summary = all.find((m) => m.sessionId === sessionId);
     return summary
       ? validateAccountLinkage(omitJsonPaths(summary, DETAIL_PROJECTION.omit))
@@ -2539,7 +2682,7 @@ export class SessionMetadataStore {
       const rows = await this.records.listForWorkspace(workspaceId, {
         includeChildren,
       });
-      return rows.map((r) => listAccountLinkage(r.summary))
+      return rows.map((r) => summaryView(listAccountLinkage(r.summary)))
         .filter((row) => row.codexThread?.consumer !== 'lane');
     }
     const all = await this.getAll();
@@ -2562,6 +2705,11 @@ export class SessionMetadataStore {
    * flushed. Always a fresh array — `_saveInternal` mutates what it gets back.
    */
   async getAll(): Promise<SessionMetadata[]> {
+    return (await this.storedRows()).map(summaryView);
+  }
+
+  /** Never stage projected summaries when writing another session. */
+  private async storedRows(): Promise<SessionMetadata[]> {
     if (this.records) {
       await this.gate?.whenReady();
       // Every project of this host, not only the active one.
@@ -3121,7 +3269,7 @@ export class SessionMetadataStore {
    * Serialized through writeQueue to prevent concurrent read-modify-write races.
    */
   async delete(sessionId: string): Promise<void> {
-    const existing = await this.get(sessionId);
+    const existing = await this.storedDetail(sessionId);
     await this.enqueueWrite(() => this._deleteInternal(sessionId));
     if (existing) {
       this.emitChange('deleted', sessionId, existing.workspaceId);
@@ -3135,7 +3283,7 @@ export class SessionMetadataStore {
   private async _deleteInternal(sessionId: string): Promise<void> {
     this.strays.delete(sessionId);
     if (this.records) {
-      const removed = await this.get(sessionId);
+      const removed = await this.storedDetail(sessionId);
       if (!removed) return;
       // Row first, output second: a failure can leak output, never leave a
       // live reference to output that is gone.
@@ -3147,10 +3295,10 @@ export class SessionMetadataStore {
       );
       return;
     }
-    const all = await this.getAll();
+    const all = await this.storedRows();
     const removedSummary = all.find((m) => m.sessionId === sessionId);
     const removedDetail = isAsyncStateStorage(this.storage)
-      ? await this.get(sessionId)
+      ? await this.storedDetail(sessionId)
       : removedSummary;
     const removed = removedDetail ? [removedDetail] : [];
     const filtered = all.filter((m) => m.sessionId !== sessionId);

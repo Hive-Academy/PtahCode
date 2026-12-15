@@ -1538,6 +1538,40 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       });
     });
 
+    it.each(['claude', 'codex'] as const)('passes the owner to %s runSdk', async cli => {
+      const parentSessionId = 'e16d62aa-7a74-442d-baf3-69582906b13c';
+      await manager.spawn({
+        task: 'A', cli, workingDirectory: '/workspace/root', parentSessionId,
+      });
+      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
+        expect.objectContaining({ parentSessionId }),
+      );
+    });
+
+    it('omits parentSessionId for an ownerless Claude lane', async () => {
+      await manager.spawn({
+        task: 'A', cli: 'claude', workingDirectory: '/workspace/root',
+      });
+      expect((sdkAdapter.runSdk as jest.Mock).mock.calls[0][0]).not.toHaveProperty(
+        'parentSessionId',
+      );
+    });
+
+    it('passes the current caller’s resolved owner to Claude on resume', async () => {
+      const request = {
+        cli: 'claude', workingDirectory: '/workspace/root', resumeSessionId: 'thread',
+      } as const;
+      const first = await manager.spawn({ ...request, task: 'A', parentSessionId: 'previous' });
+      manager.resolveParentSessionId('current-tab', 'current-session');
+      const resumed = await manager.spawn({ ...request, task: 'B', parentSessionId: 'current-tab' });
+      expect(manager.getStatus(resumed.agentId)).toMatchObject({
+        resumedFromAgentId: first.agentId, parentSessionId: 'current-session',
+      });
+      expect(sdkAdapter.runSdk).toHaveBeenLastCalledWith(
+        expect.objectContaining({ parentSessionId: 'current-session' }),
+      );
+    });
+
     it('keeps predecessor but uses only the current caller as resume owner', async () => {
       const first = await manager.spawn({
         task: 'A',
@@ -3534,6 +3568,17 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(manager.findAgentUsage(agentId)).toBeUndefined();
       });
 
+      it.each(['ambient:ab', 'profile-1', undefined])('records the launched Codex usage scope %s', async (codexUsageRef) => {
+        Object.assign(sdkControls.handle, { codexUsageRef });
+        await manager.spawn({ task: 'Review', cli: 'codex', workingDirectory: '/workspace/root' });
+        emit(usageSegment);
+        sdkControls.resolve(0);
+        await Promise.resolve();
+
+        expect(recordUsage).toHaveBeenCalledTimes(1);
+        expect(recordUsage.mock.calls[0][0].accountRef).toBe(codexUsageRef);
+      });
+
       it('keys ledger rows by the spawn request usageWorkspaceRoot', async () => {
         const { agentId } = await manager.spawn({
           task: 'Review',
@@ -3728,6 +3773,110 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(laneCompletion.signal.mock.calls[0]?.[1]).not.toHaveProperty(
         'usage',
       );
+    });
+  });
+
+  describe('standalone agy connection', () => {
+    const base = { cli: 'antigravity', task: 'continue', workingDirectory: '/workspace/root' } as const;
+    const sentinel = 'override-sentinel';
+
+    it.each([true, false])('uses only the handle owner for Gemini API (bound: %s)', async bound => {
+      const launchOwner: QuotaOwnerRef | undefined = bound ? {
+        key: 'gemini-api#credential:0123456789abcdef', providerId: 'gemini-api',
+        identityKind: 'credential', label: 'Gemini API',
+      } : undefined;
+      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId: 'gemini-api', launchOwner });
+      laneOwners.ownerForLane.mockReturnValue(launchOwner);
+      const result = await manager.spawn({ ...base, nativeConnectionId: 'gemini-api' });
+      expect(manager.findAgentInfo(result.agentId)?.quotaOwner).toEqual(launchOwner);
+      expect(manager.recordQuotaOwner(result.agentId, {
+        key: 'antigravity#cli-store:0123456789abcdef', providerId: 'antigravity',
+        identityKind: 'cli-store', label: 'CLI',
+      })).toBe(false);
+      sdkControls.resolve(0);
+      await Promise.resolve();
+      expect(laneOwners.ownerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', launchOwner);
+      expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(bound ? 1 : 2);
+      expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, 'antigravity-cli', 'gemini-api'] as const)('binds %s before runSdk', async nativeConnectionId => {
+      const resolved = nativeConnectionId ?? 'antigravity-cli';
+      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId: resolved });
+      const result = await manager.spawn({ ...base, nativeConnectionId });
+      const options = sdkAdapter.runSdk.mock.calls[0][0];
+      expect(options.nativeConnectionId).toBe(resolved);
+      expect(options).not.toHaveProperty('apiKeyEnv');
+      expect(options).not.toHaveProperty('env');
+      expect(manager.findAgentInfo(result.agentId)?.nativeConnectionId)
+        .toBe(resolved === 'gemini-api' ? resolved : undefined);
+    });
+
+    it.each([
+      { cli: 'codex', nativeConnectionId: 'gemini-api' },
+      { nativeConnectionId: 'codex-api' },
+      { nativeConnectionId: null },
+      { apiKey: sentinel },
+      { env: { GEMINI_API_KEY: sentinel } },
+      { apiKeyEnv: { GEMINI_API_KEY: sentinel } },
+      { credentialKind: 'api-key' },
+      { GEMINI_API_KEY: sentinel },
+    ])('rejects unsupported or injected input %# without echoing it', async fields => {
+      await expect(manager.spawn({ ...base, ...fields } as never)).rejects.toThrow(
+        /^Unsupported native connection or credential override\.$/,
+      );
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+      expect(JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls, logger.error.mock.calls]))
+        .not.toContain(sentinel);
+    });
+
+    it('rejects an inherited API selection and aborts a handle that ignores an explicit one', async () => {
+      const inherited = Object.assign(Object.create({ nativeConnectionId: 'gemini-api' }), base);
+      await expect(manager.spawn(inherited)).rejects.toThrow('Unsupported native connection');
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+      await expect(manager.spawn({ ...base, nativeConnectionId: 'gemini-api' }))
+        .rejects.toThrow('did not confirm');
+      expect(sdkControls.handle.abort.signal.aborted).toBe(true);
+    });
+
+    it.each(['antigravity-cli', 'gemini-api', 'openai-codex', 'codex-api'])(
+      'aborts an injected %s Ptah CLI handle', async providerId => {
+        await expect(manager.spawnFromSdkHandle({ ...sdkControls.handle, providerId }, {
+          ...base, cli: 'ptah-cli', expectsMcp: false,
+        })).rejects.toThrow('Native providers');
+        expect(sdkControls.handle.abort.signal.aborted).toBe(true);
+      },
+    );
+
+    it.each(['gemini-api', undefined] as const)('restores %s and refuses a changed connection', async nativeConnectionId => {
+      const resumeSessionId = 'agy-session';
+      const storage = createMockStateStorage();
+      const store = new SessionMetadataStore(storage, logger);
+      const parentSessionId = 'agy-parent';
+      await store.create(parentSessionId, base.workingDirectory, 'Parent');
+      const child = Object.assign(Object.create(null) as DependencyContainer, {
+        isRegistered: (token: symbol) => token === SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+        resolve: () => store,
+      });
+      await persistCliSessionReference(child, logger, '[test]', {
+        ...base, nativeConnectionId, cliSessionId: resumeSessionId, status: 'completed',
+        agentId: AgentId.create(), parentSessionId, startedAt: new Date().toISOString(),
+      }, undefined);
+      await flushSessionMetadataStores();
+      const restarted = new SessionMetadataStore(storage, logger);
+      const refs = await restarted.getCliSessionsForRestore(parentSessionId);
+      expect(refs).toHaveLength(1);
+      expect(refs[0].nativeConnectionId).toBe(nativeConnectionId);
+      manager.restoreAgents(refs, base.workingDirectory, parentSessionId);
+      await expect(manager.spawn({ ...base, cli: 'codex', resumeSessionId })).rejects.toThrow('Cannot verify');
+      await expect(manager.spawn({ ...base, resumeSessionId,
+        nativeConnectionId: nativeConnectionId ? 'antigravity-cli' : 'gemini-api',
+      })).rejects.toThrow('Cannot change');
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId });
+      const result = await manager.spawn({ ...base, resumeSessionId });
+      expect(sdkAdapter.runSdk.mock.calls[0][0].nativeConnectionId).toBe(nativeConnectionId ?? 'antigravity-cli');
+      expect(manager.findAgentInfo(result.agentId)?.nativeConnectionId).toBe(nativeConnectionId);
     });
   });
 
@@ -4976,6 +5125,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('files Copilot quota against the run when the production owner is unknown', async () => {
       const ownerSource: LaneOwnerSource = {
+        ownerForCodexApiHome: jest.fn(),
+        codexApiSpendOwnerKey: jest.fn(),
         ownerForCodexHome: jest.fn(),
         resolveCodexHomeOwner: jest.fn(),
         ownerForCliStore: jest.fn(),
@@ -5039,6 +5190,24 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', stopReason: undefined });
       expect(planLimits.recordCooldown).not.toHaveBeenCalled();
       expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+    });
+
+    it.each(['codex-api', 'openai-codex'])('projects confirmed %s to the lane owner', async (providerId) => {
+      Object.assign(sdkControls.handle, { providerId });
+      const expected = providerId === 'codex-api' ? owner('codex-api', 'unknown') : codexAccount;
+      laneOwners.ownerForLane.mockReturnValue(expected);
+      const agentId = await spawnLane('codex', 'gpt-test');
+      expect(manager.getStatus(agentId)).toMatchObject({ quotaOwner: expected });
+      if (providerId === 'codex-api') {
+        expect(laneOwners.ownerForLane).toHaveBeenCalledWith('codex', 'gpt-test', 'codex-api');
+        expect(manager.getStatus(agentId)).toMatchObject({ providerId });
+        sdkControls.resolve(0);
+        await settle();
+        expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(1);
+        expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
+      } else {
+        expect(laneOwners.ownerForLane).toHaveBeenCalledWith('codex', 'gpt-test');
+      }
     });
 
     it('records the lane owner at spawn and announces it on agent:spawned', async () => {

@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_969_3aab
-status: in_review
+status: done
 type: BUGFIX
 title: Correct the look defects of the form controls
 depends_on: []
 created: '2026-11-12T00:40:15.758Z'
-updated: '2026-11-12T01:02:54.808Z'
+updated: '2026-12-14T00:00:00.000Z'
 description: >-
   One focus ring, one border, one clear button, right-edge chevron, no label
   overlap in ptah form controls

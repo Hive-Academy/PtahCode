@@ -12,12 +12,12 @@ import type {
 } from '../auth-strategy.types';
 import {
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-  isNativeCodexAuthIntent,
+  isNativeRuntimeAuthIntent,
   nativeRuntimeOwnedDetail,
 } from '../codex-native-runtime-refusal';
 import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
 import type { ICodexAuthService } from '../../providers/codex/codex-provider.types';
-import { isProviderSessionProviderId } from '@ptah-extension/shared';
+import { isCodexConnectionId, isProviderSessionProviderId } from '@ptah-extension/shared';
 import { unavailableProviderMessage } from '../provider-auth.error';
 
 @injectable()
@@ -38,8 +38,8 @@ export class OAuthProxyStrategy implements IAuthStrategy {
         details: [nativeRuntimeOwnedDetail(providerId)],
       };
     }
-    if (providerId === 'openai-codex') {
-      return this.configureCodexOAuth(context);
+    if (isCodexConnectionId(providerId)) {
+      return this.configureCodex(context);
     }
     return {
       configured: false,
@@ -53,14 +53,14 @@ export class OAuthProxyStrategy implements IAuthStrategy {
   }
 
   /**
-   * Configure OpenAI Codex OAuth authentication.
+   * Both Codex connections share this refusal route.
    * Native authentication is owned by the runtime. Legacy requests fail explicitly.
    */
-  private async configureCodexOAuth(
+  private async configureCodex(
     context: AuthConfigureContext,
   ): Promise<AuthConfigureResult> {
     const { operationContext } = context;
-    if (isNativeCodexAuthIntent(operationContext)) {
+    if (isNativeRuntimeAuthIntent(context.providerId, operationContext)) {
       return {
         configured: false,
         details: ['Codex authentication is owned by the native runtime.'],

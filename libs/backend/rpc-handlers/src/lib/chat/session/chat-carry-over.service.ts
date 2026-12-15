@@ -28,7 +28,9 @@ import {
   CARRY_OVER_RESOLUTION_DEADLINE_MS,
   CHAT_ADMISSION_RPC_TIMEOUT_MS,
   getAnthropicProvider,
+  isClaudeConnectionProviderId,
   loggableErrorName,
+  sameStoredProvider,
   type CarryOverResolutionTags,
   type ChatCarryOverCheckParams,
   type ChatCarryOverCheckResult,
@@ -139,7 +141,7 @@ function failure(
 
 function providerDisplayName(providerId: string): string {
   if (providerId === 'openai-codex') return 'Codex';
-  if (providerId === 'anthropic') return 'Claude';
+  if (isClaudeConnectionProviderId(providerId)) return 'Claude';
   return getAnthropicProvider(providerId)?.name ?? providerId;
 }
 
@@ -378,11 +380,12 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
         // A proxy-era Codex Claude session keeps its own refusal (E2).
         if (identity.providerId === 'openai-codex') return null;
         source = 'claude-jsonl';
-      } else {
-        // A native session is read through the bounded Codex tail, which
-        // only an `openai-codex` identity has (T2).
-        if (identity.providerId !== 'openai-codex') return null;
+      } else if (identity.runtime === 'codex-app-server' && identity.providerId === 'openai-codex') {
         source = 'codex-native';
+      } else {
+        // A projected provider session has no bounded Codex transcript.
+        // Refuse before probing another connection or starting a new chat.
+        return null;
       }
       storedProviderId = identity.providerId;
     } catch (error: unknown) {
@@ -400,7 +403,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       this.warnStep('active provider', sessionId, error);
       return null;
     }
-    if (activeId === storedProviderId) return null;
+    if (sameStoredProvider(storedProviderId, activeId)) return null;
 
     try {
       if (!(await this.newSessionReady(folder, probeTabId, activeId, purpose))) return null;

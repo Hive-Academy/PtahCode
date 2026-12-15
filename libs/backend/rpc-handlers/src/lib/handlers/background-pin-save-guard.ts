@@ -7,7 +7,7 @@ import {
   type BackgroundPinSaveRefusal,
   mapBackgroundAdmissionCause,
   providerRuntimeFor,
-  toBackgroundMatrixProviderId,
+  claudeConnectionProviderId,
   type BackgroundAdmissionCause,
   type BackgroundRole,
   type BackgroundRoleCell,
@@ -49,8 +49,11 @@ export async function assertBackgroundPinSaveable(
   const pin = value.trim();
   if (!pin) return;
 
-  // Only the eligibility lookup uses the matrix ID. The caller saves the original pin.
-  const providerId = toBackgroundMatrixProviderId(pin);
+  // Translate legacy method names only for the facts lookup. The original pin
+  // stays intact for workspace resolution, including ambiguous Anthropic pins.
+  const providerId = pin === 'apiKey' || pin === 'claudeCli'
+    ? claudeConnectionProviderId(pin)
+    : pin;
   let decision;
   try {
     decision = await eligibility.decideRole(role, providerId, options);

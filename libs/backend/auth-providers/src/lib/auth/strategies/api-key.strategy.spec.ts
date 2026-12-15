@@ -457,6 +457,13 @@ describe('ApiKeyStrategy', () => {
   // Direct Anthropic flow
   // -------------------------------------------------------------------------
 
+  it('rejects Claude CLI login before reading any API key', async () => {
+    const { strategy, authSecrets } = makeStrategy();
+    expect(await strategy.configure(makeContext('claude-cli'))).toMatchObject({ configured: false });
+    expect(authSecrets.getCredential).not.toHaveBeenCalled();
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+  });
+
   describe('direct Anthropic flow (providerId = "anthropic")', () => {
     it('happy path: reads API key from SecretStorage, sets env, clears tier vars', async () => {
       const harness = makeStrategy({

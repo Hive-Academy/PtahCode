@@ -1,3 +1,8 @@
+import {
+  createExecutionChatMessage,
+  createExecutionNode,
+  type ExecutionChatMessage,
+} from '@ptah-extension/shared';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
@@ -5,16 +10,24 @@ import {
   TabManagerService,
   type TerminalTurnPulse,
 } from '@ptah-extension/chat-state';
-import { ClaudeRpcService, ThemeService, WallClockService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  ThemeService,
+  WallClockService,
+} from '@ptah-extension/core';
 import { ChatStore } from '@ptah-extension/chat';
 import { CommandCenterStore } from '../model/command-center.store';
+import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import { replyExcerpt } from '../voice/spoken-text';
 import {
   CommandCenterPageController,
   liveDurationAnchor,
 } from './command-center-page.controller';
 import { CommandCenterProjectionSource } from './command-center-projection.source';
 import { CommandOverlayComponent } from './command-overlay.component';
+
+const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe('CommandCenterPageController', () => {
   const clockNow = signal(1_000);
@@ -32,6 +45,7 @@ describe('CommandCenterPageController', () => {
       id: string;
       status: string;
       claudeSessionId?: string;
+      messages?: Pick<ExecutionChatMessage, 'timestamp'>[];
       hasLiveSession?: boolean;
       lastTerminalReason?: 'completed' | 'api_error' | 'aborted_streaming';
     }[]
@@ -70,7 +84,7 @@ describe('CommandCenterPageController', () => {
     }[]
   >([]);
   const handlePermissionResponse = jest.fn();
-  const voiceSessions = { activate: jest.fn(), deactivate: jest.fn() };
+  const voiceSessions = { registerControls: () => () => undefined, publishPresence: jest.fn(), activate: jest.fn(), deactivate: jest.fn() };
   const rpc = { call: jest.fn() };
   const theme = { isDarkMode: signal(true), toggleTheme: jest.fn() };
   const questionRequests = signal<
@@ -101,6 +115,7 @@ describe('CommandCenterPageController', () => {
     mute: jest.fn(),
     stop: jest.fn(async () => undefined),
   };
+  let service: CommandCenterVoiceService;
   let page: CommandCenterPageController;
   beforeEach(() => {
     jest.clearAllMocks();
@@ -136,6 +151,7 @@ describe('CommandCenterPageController', () => {
               return tab ? { tab, workspacePath: activeWorkspacePath() } : null;
             },
             visibleTabIds,
+            onTabClosed: () => () => undefined,
             registerVisibleTab,
             unregisterVisibleTab,
             commandCenterRecordWriteFailure: recordWriteFailure,
@@ -166,6 +182,7 @@ describe('CommandCenterPageController', () => {
         },
       ],
     });
+    service = TestBed.inject(CommandCenterVoiceService);
     page = TestBed.inject(CommandCenterPageController);
   });
 
@@ -175,6 +192,7 @@ describe('CommandCenterPageController', () => {
   });
 
   it('uses and releases the core coarse wall clock', () => {
+    TestBed.tick();
     expect(clock.acquire).toHaveBeenCalledWith('coarse');
     expect(clock.now).toHaveBeenCalledWith('coarse');
     expect(page.now()).toBe(1_000);
@@ -182,6 +200,18 @@ describe('CommandCenterPageController', () => {
     expect(page.now()).toBe(31_000);
     TestBed.resetTestingModule();
     expect(releaseClock).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the clock and resets the baseline on inactive re-entry', () => {
+    const reset = jest.spyOn(service.voice, 'resetNarration');
+    TestBed.tick();
+    service.pageLeft();
+    TestBed.tick();
+    expect(releaseClock).toHaveBeenCalledTimes(1);
+    service.pageEntered();
+    TestBed.tick();
+    expect(clock.acquire).toHaveBeenCalledTimes(2);
+    expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it('loads local provider models and download status on open', async () => {
@@ -733,21 +763,99 @@ describe('CommandCenterPageController', () => {
     expect(visibleTabIds().has('owned-tab')).toBe(false);
   });
 
-  it('exits voice transport on page teardown', async () => {
+  it('exits voice transport on explicit stop', async () => {
     const exit = jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
-    await page.exit();
+    await service.endVoice();
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['stopWork', 'exit'] as const)(
+  it('restores an unsent typed draft after ending voice (PtahCode review: End voice erases the unsent typed draft)', async () => {
+    page.voice.editDraft('unsent draft');
+    expect(page.store.draft().text).toBe('unsent draft');
+    await page.endVoice();
+    expect(page.store.draft().text).toBe('unsent draft');
+  });
+
+  it('does not touch the draft when ending voice with nothing typed', async () => {
+    const editDraft = jest.spyOn(page.voice, 'editDraft');
+    await page.endVoice();
+    expect(editDraft).not.toHaveBeenCalled();
+  });
+
+  it('restores a typed draft even when the mic already shows "sending" (PtahCode review: End voice discards unsent text while finish waits for transcription)', async () => {
+    page.voice.editDraft('typed while mic settles');
+    page.store.setMicState('sending');
+    jest.spyOn(service, 'endVoice').mockImplementation(async () => {
+      page.store.setMicState('idle');
+      page.voice.editDraft('');
+    });
+    await page.endVoice();
+    expect(page.store.draft().text).toBe('typed while mic settles');
+  });
+
+  it('never restores a draft whose send is already in flight and later succeeds, even though the mic state alone cannot tell (PtahCode review: End voice restores a draft whose send is accepted)', async () => {
+    page.voice.editDraft('being sent');
+    let resolveSubmit!: (result: 'sent') => void;
+    jest
+      .spyOn(service, 'submitDraft')
+      .mockReturnValue(
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        }),
+      );
+    const finishing = page.voice.finishDraft();
+    await flushMicrotasks();
+    expect(page.store.micState()).toBe('sending');
+    const ending = page.endVoice();
+    resolveSubmit('sent');
+    expect(await finishing).toBe('sent');
+    await ending;
+    expect(page.store.draft().text).toBe('');
+  });
+
+  it('restores a typed draft after ending voice when the pending send ends up failing (PtahCode review: ending voice drops the draft if the pending send fails)', async () => {
+    page.voice.editDraft('typed while send is in flight');
+    let resolveSubmit!: (result: 'failed') => void;
+    jest
+      .spyOn(service, 'submitDraft')
+      .mockReturnValue(
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        }),
+      );
+    const finishing = page.voice.finishDraft();
+    await flushMicrotasks();
+    expect(page.store.micState()).toBe('sending');
+    const ending = page.endVoice();
+    resolveSubmit('failed');
+    expect(await finishing).toBe('failed');
+    await ending;
+    expect(page.store.draft().text).toBe('typed while send is in flight');
+  });
+
+  it('never overwrites text typed while voice is tearing down (PtahCode review: End voice overwrites edits made during microphone shutdown)', async () => {
+    page.voice.editDraft('stale draft');
+    let resolveEndVoice!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resolveEndVoice = resolve;
+    });
+    jest.spyOn(service, 'endVoice').mockReturnValue(pending);
+    const ending = page.endVoice();
+    page.voice.editDraft('fresh typed text');
+    resolveEndVoice();
+    await ending;
+    expect(page.store.draft().text).toBe('fresh typed text');
+  });
+
+  it.each(['stopWork', 'endVoice'] as const)(
     'clears armed turns on %s',
     async (action) => {
       page.voice['options'].onVoiceSend?.(1);
-      expect(page['armedTurns']).toHaveLength(1);
+      expect(service['armedTurns']).toHaveLength(1);
       jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
-      await page[action]();
-      expect(page['armedTurns']).toHaveLength(0);
-      expect(page['voiceTurnToken']()).toBeNull();
+      await service[action]();
+      expect(service['armedTurns']).toHaveLength(0);
+      expect(service['voiceTurnToken']()).toBeNull();
     },
   );
 
@@ -755,25 +863,26 @@ describe('CommandCenterPageController', () => {
     page.voice['active'] = true;
     page.voice.armTypedTurn(1);
     page.voice.armTypedTurn(2);
-    expect(page['armedTurns']).toHaveLength(1);
+    expect(service['armedTurns']).toHaveLength(1);
     await page.stopWork();
-    expect(page['armedTurns']).toHaveLength(0);
+    expect(service['armedTurns']).toHaveLength(0);
     expect(page.voice['awaitingTurnToken']).toBeNull();
     expect(page.voice['queuedTurns']).toHaveLength(0);
   });
 
-  it('provides timestamp ages in explicit status context', () => {
-    page.store.setSession('tab', 'session', '/workspace');
+  it('builds status context from the current projection, not the stale store', () => {
+    tabs.set([{ id: 'root-tab', status: 'streaming' }]);
+    page.store.setSession('root-tab', null, '/workspace');
     page.store.setProjection(
-      'root:session',
+      'root:old-tab',
       [
         {
-          id: 'root:session',
+          id: 'root:old-tab',
           kind: 'root',
           parentId: null,
           label: 'Ptah',
           providerId: null,
-          state: 'running',
+          state: 'idle',
           updatedAt: Date.now() - 5_000,
         },
       ],
@@ -781,7 +890,9 @@ describe('CommandCenterPageController', () => {
     );
     const provider =
       coordinator.setStatusContextProvider.mock.calls.at(-1)?.[0];
-    expect(provider?.()).toContain('root:session | running | 5s');
+    const context = provider?.() ?? '';
+    expect(context).toContain('root:root-tab | running');
+    expect(context).not.toContain('root:old-tab');
   });
 
   it('delivers a settled boundary from the snapshot after another reader consumes the queue', () => {
@@ -815,10 +926,83 @@ describe('CommandCenterPageController', () => {
     expect(page.store.caption()?.text).toBe('New reply');
   });
 
+  it.each([
+    ['reply', 'session', true],
+    [undefined, 'session', false],
+    ['unknown', 'session', false],
+    ['other-reply', 'session', false],
+    ['reply', 'rebound', false],
+  ] as const)(
+    'delivers one boundary and caption for id %s and tab session %s',
+    (finalAssistantMessageId, claudeSessionId, full) => {
+      const spoken = 'اكتمل التحديث.';
+      const written = 'English and Arabic '.repeat(18) + 'ومفيش حاجة منعتني';
+      const text = `<!-- spoken: ${spoken} -->\n\n${written}`;
+      const recap = written.slice(0, 280);
+      const caption = jest.spyOn(page.voice, 'showReplyCaption');
+      const message = (id: string, content: string) =>
+        createExecutionChatMessage({
+          id,
+          role: 'assistant',
+          streamingState: createExecutionNode({
+            id,
+            type: 'message',
+            children: [
+              createExecutionNode({ id: id + '-text', type: 'text', content }),
+            ],
+          }),
+        });
+      tabs.set([
+        {
+          id: 'root-tab',
+          status: 'loaded',
+          claudeSessionId,
+          messages: [message('reply', text), message('newer', 'Later turn')],
+        },
+        {
+          id: 'other',
+          status: 'loaded',
+          claudeSessionId: 'session',
+          messages: [message('other-reply', 'Other tab')],
+        },
+      ]);
+      const boundary = jest
+        .spyOn(page.voice, 'onTurnBoundary')
+        .mockImplementation();
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.voice['options'].onVoiceSend?.(1);
+      TestBed.tick();
+      const pulse: TerminalTurnPulse = {
+        seq: 1,
+        tabId: 'root-tab',
+        sessionId: 'session',
+        workspacePath: '/workspace',
+        revision: 1,
+        phase: 'idle',
+        terminalReason: 'completed',
+        lastAssistantMessage: recap,
+        finalAssistantMessageId,
+        classification: 'success',
+        title: 'Command Center',
+        occurredAt: Date.now(),
+      };
+      lastTerminalPulseByTab.set(new Map([['root-tab', pulse]]));
+      TestBed.tick();
+      lastTerminalPulseByTab.set(new Map([['root-tab', { ...pulse }]]));
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(full ? text : recap, 1);
+      expect(caption).toHaveBeenCalledTimes(1);
+      expect(page.store.caption()?.text).toBe(
+        full ? spoken : replyExcerpt(recap),
+      );
+    },
+  );
+
   it('arms a typed send during voice and delivers its pulse boundary once', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
-    page.voice['speak'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn();
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     expect(await page.sendCommand('Summarize')).toBe(true);
     const pulse: TerminalTurnPulse = {
@@ -844,8 +1028,10 @@ describe('CommandCenterPageController', () => {
 
   it('abandons a failed pulse so the next typed reply uses its own token', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
+    const abandon = jest.spyOn(page.voice, 'abandonTurn');
+    const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     page.voice['active'] = true;
-    page.voice['speak'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn();
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
     page.voice['nextTurnToken'] = 1;
@@ -871,7 +1057,9 @@ describe('CommandCenterPageController', () => {
       new Map([['root-tab', pulse(1, 'error', null)]]),
     );
     TestBed.tick();
-    expect(page['armedTurns']).toHaveLength(0);
+    expect(abandon).toHaveBeenCalledTimes(1);
+    expect(boundary).not.toHaveBeenCalled();
+    expect(service['armedTurns']).toHaveLength(0);
     expect(await page.sendCommand('Next turn')).toBe(true);
     lastTerminalPulseByTab.set(
       new Map([['root-tab', pulse(2, 'success', 'Next reply')]]),
@@ -911,7 +1099,7 @@ describe('CommandCenterPageController', () => {
   it('settles voice pulse 5 before typed pulse 6 with separate turn tokens', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
-    page.voice['speak'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn();
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const pulse = (seq: number, text: string): TerminalTurnPulse => ({
       seq,
@@ -1053,8 +1241,6 @@ describe('CommandCenterPageController', () => {
     });
   });
 
-
-
   it('keeps the pre-send sequence when a pulse arrives before send resolves', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
@@ -1090,7 +1276,7 @@ describe('CommandCenterPageController', () => {
     expect(await pending).toBe(true);
     expect(
       page.voice['queuedTurns'][0]?.minPulseSeq ??
-        page['armedTurns'][0]?.minPulseSeq,
+        service['armedTurns'][0]?.minPulseSeq,
     ).toBe(0);
   });
 
@@ -1118,7 +1304,7 @@ describe('CommandCenterPageController', () => {
       TestBed.tick();
       jest.advanceTimersByTime(12_000);
       expect(abandon).toHaveBeenCalledWith(1, 'timed-out');
-      expect(page['armedTurns']).toHaveLength(0);
+      expect(service['armedTurns']).toHaveLength(0);
       lastTerminalPulseByTab.set(
         new Map([
           [
@@ -1153,6 +1339,7 @@ describe('CommandCenterPageController', () => {
   ] as const)(
     'classifies %s pulse as %s for voice',
     (terminalReason, outcome) => {
+      const caption = jest.spyOn(page.voice, 'showReplyCaption');
       page.store.setSession('root-tab', 'session', '/workspace');
       const abandon = jest
         .spyOn(page.voice, 'abandonTurn')
@@ -1172,7 +1359,7 @@ describe('CommandCenterPageController', () => {
               phase: 'idle',
               terminalReason,
               classification: 'error',
-              lastAssistantMessage: null,
+              lastAssistantMessage: 'Partial reply.',
               title: 'Command Center',
               occurredAt: Date.now(),
             },
@@ -1181,18 +1368,22 @@ describe('CommandCenterPageController', () => {
       );
       TestBed.tick();
       expect(abandon).toHaveBeenCalledWith(1, outcome);
+      expect(caption).not.toHaveBeenCalled();
     },
   );
 
   it('marks the root voice session only after capture starts and clears it on exit', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
-    jest.spyOn(page.voice, 'start').mockResolvedValue(true);
+    jest.spyOn(page.voice, 'start').mockImplementation(async () => {
+      page.voice['options'].onCaptureOpened?.();
+      return true;
+    });
     jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
     expect(await page.startVoice()).toBe(true);
     expect(voiceSessions.activate).toHaveBeenCalledWith('root-tab');
     page.voice.toggleOutputMute();
     expect(voiceSessions.deactivate).not.toHaveBeenCalled();
-    await page.exit();
+    await service.endVoice();
     expect(voiceSessions.deactivate).toHaveBeenCalledWith('root-tab');
   });
 
@@ -1218,7 +1409,10 @@ describe('CommandCenterPageController', () => {
     });
     afterEach(() => {
       expect(coordinator.stop).not.toHaveBeenCalled();
-      expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
+      expect(rpc.call).not.toHaveBeenCalledWith(
+        'chat:abort',
+        expect.anything(),
+      );
     });
 
     it('returns empty for a blank draft and sends nothing', async () => {
@@ -1259,17 +1453,15 @@ describe('CommandCenterPageController', () => {
     it('refuses an unsupported question (no first question) with a page toast', async () => {
       questionRequests.set([{ ...question(), questions: [] }]);
       const answer = jest
-        .spyOn(page, 'answerOrdinaryQuestion')
+        .spyOn(service, 'answerOrdinaryQuestion')
         .mockReturnValue(false);
-      jest
-        .spyOn(page, 'shownInput')
-        .mockReturnValue({
-          id: 'question-1',
-          kind: 'question',
-          title: 'Branch',
-          description: 'Which branch?',
-          prompt: 'Which branch?',
-        } as ReturnType<typeof page.shownInput>);
+      jest.spyOn(service, 'shownInput').mockReturnValue({
+        id: 'question-1',
+        kind: 'question',
+        title: 'Branch',
+        description: 'Which branch?',
+        prompt: 'Which branch?',
+      } as ReturnType<typeof page.shownInput>);
       expect(await page.submitDraft('main', 'text')).toBe('refused');
       expect(answer).toHaveBeenCalledTimes(1);
       expect(page.store.sendError()).toBe('question');
@@ -1372,11 +1564,19 @@ describe('CommandCenterPageController', () => {
         { kind: 'root' as const, state: 'running' as const },
         { kind: 'agent' as const, state: 'running' as const, startedAt: 7_000 },
         { kind: 'agent' as const, state: 'running' as const, startedAt: 5_000 },
-        { kind: 'agent' as const, state: 'completed' as const, startedAt: 1_000 },
+        {
+          kind: 'agent' as const,
+          state: 'completed' as const,
+          startedAt: 1_000,
+        },
       ];
       expect(liveDurationAnchor({}, nodes, 10_000)).toBe(5_000);
       expect(
-        liveDurationAnchor({ messages: [{ timestamp: 99_000 }] }, nodes, 10_000),
+        liveDurationAnchor(
+          { messages: [{ timestamp: 99_000 }] },
+          nodes,
+          10_000,
+        ),
       ).toBe(5_000);
     });
 
@@ -1404,7 +1604,9 @@ describe('CommandCenterPageController', () => {
       setTabs([{ ...tab, status: 'streaming' }]);
       page.store.setSession('root-tab', 'a', '/workspace');
       TestBed.tick();
-      setTabs([{ ...tab, status: 'loaded', sessionStats: { durationMs: 5_500 } }]);
+      setTabs([
+        { ...tab, status: 'loaded', sessionStats: { durationMs: 5_500 } },
+      ]);
       TestBed.tick();
       clockNow.set(60_000);
       expect(page.liveDurationMs()).toBe(5_500);
@@ -1431,13 +1633,27 @@ describe('CommandCenterPageController', () => {
 
     it('shows each selected session its own value across a switch and back', () => {
       clockNow.set(10_000);
-      const a = { id: 'tab-a', claudeSessionId: 'a', messages: [{ timestamp: 4_000 }] };
-      const b = { id: 'tab-b', claudeSessionId: 'b', messages: [{ timestamp: 9_000 }] };
-      setTabs([{ ...a, status: 'streaming' }, { ...b, status: 'streaming' }]);
+      const a = {
+        id: 'tab-a',
+        claudeSessionId: 'a',
+        messages: [{ timestamp: 4_000 }],
+      };
+      const b = {
+        id: 'tab-b',
+        claudeSessionId: 'b',
+        messages: [{ timestamp: 9_000 }],
+      };
+      setTabs([
+        { ...a, status: 'streaming' },
+        { ...b, status: 'streaming' },
+      ]);
       page.store.setSession('tab-a', 'a', '/workspace');
       TestBed.tick();
       clockNow.set(11_000);
-      setTabs([{ ...a, status: 'loaded' }, { ...b, status: 'streaming' }]);
+      setTabs([
+        { ...a, status: 'loaded' },
+        { ...b, status: 'streaming' },
+      ]);
       TestBed.tick();
       expect(page.liveDurationMs()).toBe(7_000);
       page.store.setSession('tab-b', 'b', '/workspace');

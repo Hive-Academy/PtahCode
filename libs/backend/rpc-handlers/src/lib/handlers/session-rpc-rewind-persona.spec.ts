@@ -65,6 +65,17 @@ describe('session:rewindFiles persona boundary', () => {
     },
   );
 
+  it('validates and forwards the session role on activation', async () => {
+    const { callback, ensureSessionActiveForRewind } = handler();
+    const base = { sessionId, userMessageId: 'message' };
+    await expect(callback({ ...base, sessionRole: 'other' })).rejects.toThrow('Invalid sessionRole');
+    expect(ensureSessionActiveForRewind).not.toHaveBeenCalled();
+    await callback({ ...base, sessionRole: 'command-center' });
+    expect(ensureSessionActiveForRewind).toHaveBeenCalledWith(
+      sessionId, sessionId, '/workspace', undefined, 'command-center',
+    );
+  });
+
   it.each([42, 'x'.repeat(SYSTEM_PROMPT_MAX_LENGTH + 1)])(
     'rejects invalid persona before activation',
     async (systemPrompt) => {

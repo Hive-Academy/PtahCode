@@ -7,6 +7,7 @@
  */
 import type {
   AgentActionNotice,
+  QuotaOwnerRef,
   AgentMessagingCapability,
   AgentRoleChannel,
   AgentRoleDefinition,
@@ -17,6 +18,7 @@ import type {
   EffortDisposition,
   EffortSupport,
   FlatStreamEventUnion,
+  GeminiConnectionId,
   LaneComposerCommandOption,
   LaneNetworkMode,
   LaneReportedSession,
@@ -178,6 +180,7 @@ export type LanePolicyDelivery =
 export type LaneToolGate = () => AgentActionNotice | undefined;
 
 export interface CliCommandOptions extends LaneAccountBindingFields {
+  readonly nativeConnectionId?: GeminiConnectionId;
   /**
    * Pause probe from the manager. Adapters that honor it MUST report
    * `honorsLaneToolGate: true` on their {@link SdkHandle} and deny new tool calls on every
@@ -267,6 +270,11 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
  * AgentProcessManager uses this instead of ChildProcess when present.
  */
 export interface SdkHandle extends LaneAccountBindingFields {
+  /** Ledger scope of the Codex home selected for this launch. */
+  readonly codexUsageRef?: string;
+  /** Opaque credential identity captured from this launch only. */
+  readonly launchOwner?: QuotaOwnerRef;
+  readonly nativeConnectionId?: GeminiConnectionId;
   /** Includes native turns that can run after the host's last submitted turn. */
   isRootBusy?(): boolean;
   /** Native session values, when the adapter has a native source. */

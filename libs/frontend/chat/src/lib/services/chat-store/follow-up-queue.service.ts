@@ -34,6 +34,11 @@ import { ActionBannerService } from '../action-banner.service';
 import { ComposerRestoreService } from '../composer-restore.service';
 import { MessageSenderService } from '../message-sender.service';
 import { MessageValidationService } from '../message-validation.service';
+import {
+  isAutomaticAdvisorySnapshot,
+  mintAutomaticAdvisoryId,
+  reachesAutoHandoffStage,
+} from '../session-handoff-prompts';
 import { StreamViewportController } from '../stream-viewport-controller.service';
 import {
   parseQueuedMessageStateEvent,
@@ -54,7 +59,10 @@ function manualWrapUpKey(sessionId: string): string {
   return `ptah.pendingManualWrapUp.${sessionId}`;
 }
 
-export function rememberPendingManualWrapUp(sessionId: string, pending: boolean): void {
+export function rememberPendingManualWrapUp(
+  sessionId: string,
+  pending: boolean,
+): void {
   try {
     if (pending) sessionStorage.setItem(manualWrapUpKey(sessionId), '1');
     else sessionStorage.removeItem(manualWrapUpKey(sessionId));
@@ -75,20 +83,47 @@ export function takePendingManualWrapUpNotice(sessionId: string): boolean {
   }
 }
 
-type AdvisoryOutcome = 'delivered' | 'withdrawn' | 'failed';
+export type AdvisoryOutcome = 'delivered' | 'withdrawn' | 'failed' | 'stopped';
 
 interface BudgetAdvisory {
   readonly sessionId: string;
   readonly tabId: string;
+  readonly onAdopted?: (tabId: string) => void;
   readonly content: string;
   readonly automatic: boolean;
   readonly isBlocked: () => boolean;
   readonly onSettled: (outcome: AdvisoryOutcome) => void;
 }
 
+export type AdvisoryRestorer = (
+  ref: QueuedFollowUpRef & { sessionId: string },
+) => Pick<BudgetAdvisory, 'onSettled' | 'onAdopted'> | null;
+
+/**
+ * Holds the coordinator's restorer for automatic advisories found after a
+ * reload. A dependency-free slot, so the coordinator need not construct the
+ * queue service eagerly.
+ */
+@Injectable({ providedIn: 'root' })
+export class BudgetAdvisoryRestorerSlot {
+  restore: AdvisoryRestorer | null = null;
+}
+
 interface PendingBudgetAdvisory extends BudgetAdvisory {
+  tabId: string;
   readonly clientMessageId: string;
-  phase: 'held' | 'checking' | 'sending';
+  phase: 'held' | 'checking' | 'sending' | 'confirming' | 'queued';
+  receiptCheckInFlight?: boolean;
+  receiptMisses?: number;
+  receiptChecks?: number;
+  withdrawal?: Promise<boolean>;
+  pendingWithdrawal?: {
+    promise: Promise<boolean>;
+    resolve: (withdrawn: boolean) => void;
+  };
+  onWithdrawn?: () => void;
+  withdrawnDuringRequest?: boolean;
+  outcome?: AdvisoryOutcome;
 }
 const RECEIPT_RECHECK_DELAYS_MS = [2000, 4000, 8000, 16000, 30000] as const;
 const COMMITTED_RECEIPT_DEADLINE_MS = 10 * 60 * 1000;
@@ -114,13 +149,18 @@ const FAILURE_REASON = {
   SESSION_NOT_FOUND: 'the session changed',
   SESSION_ENDED: 'the session ended',
   AUTH_REQUIRED: 'sign-in is needed',
+  PROVIDER_MISMATCH: "the session's provider changed",
   SEND_TIMEOUT: 'the request timed out',
   CODEX_UNAVAILABLE: 'the provider is not connected',
   SESSION_DRIVEN_ELSEWHERE: 'the session is connected elsewhere',
 } as const;
 const UNKNOWN_FAILURE = 'the request could not be completed';
 
-function safeFailureReason(code: unknown, cancelled: boolean, timedOut: boolean): string {
+function safeFailureReason(
+  code: unknown,
+  cancelled: boolean,
+  timedOut: boolean,
+): string {
   if (cancelled) return 'the request was stopped';
   if (timedOut) return 'the request timed out';
   const parsed = parseRpcUserErrorCode(code);
@@ -160,8 +200,14 @@ const NOTE = {
  */
 @Injectable({ providedIn: 'root' })
 export class FollowUpQueueService {
-  private readonly stopWithdrawals = new Map<string, (QueuedFollowUpSnapshot & { tabId: string })[]>();
-  private readonly uncertainRetries = new Map<string, { sessionId: SessionId; content: string; clientMessageId: string }>();
+  private readonly stopWithdrawals = new Map<
+    string,
+    (QueuedFollowUpSnapshot & { tabId: string })[]
+  >();
+  private readonly uncertainRetries = new Map<
+    string,
+    { sessionId: SessionId; content: string; clientMessageId: string }
+  >();
   private readonly receiptChecks = new Map<string, ReceiptCheck>();
   private readonly store = inject(QueuedFollowUpStore);
   private readonly tabManager = inject(TabManagerService);
@@ -176,7 +222,10 @@ export class FollowUpQueueService {
   private readonly validator = inject(MessageValidationService);
   private readonly logger = inject(LoggingService);
   private readonly budgetAdvisories = new Map<string, PendingBudgetAdvisory>();
-  private readonly advisoryWait = signal<ReadonlyMap<string, string>>(new Map());
+  private readonly stoppingBudgetAdvisories = new Set<PendingBudgetAdvisory>();
+  private readonly advisoryWait = signal<ReadonlyMap<string, string>>(
+    new Map(),
+  );
   private readonly observedHandoffs = new Set<string>();
   private readonly heldHandoffTabs = new Set<string>();
   private advisoryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -201,7 +250,10 @@ export class FollowUpQueueService {
       this.destroyed = true;
       for (const id of this.receiptChecks.keys()) this.cancelReceiptCheck(id);
       this.uncertainRetries.clear();
+      for (const entry of this.budgetAdvisories.values())
+        entry.pendingWithdrawal?.resolve(false);
       this.budgetAdvisories.clear();
+      this.stoppingBudgetAdvisories.clear();
       this.heldHandoffTabs.clear();
       this.observedHandoffs.clear();
       this.workSince.clear();
@@ -222,27 +274,147 @@ export class FollowUpQueueService {
     });
     // A removed workspace takes its tabs with no close event.
     effect(() => {
+      this.tabManager.tabs();
+      this.tabManager.backgroundTabsRevision();
+      untracked(() => {
+        for (const entry of this.budgetAdvisories.values()) {
+          if (
+            entry.automatic &&
+            this.findTab(entry.tabId)?.claudeSessionId !== entry.sessionId
+          ) {
+            this.stopUnboundAdvisory(entry);
+          }
+        }
+      });
+    });
+
+    effect(() => {
       if (!this.tabManager.removedWorkspace$()) return;
       untracked(() => this.forgetRemovedTabs());
     });
   }
 
+  private readonly restorerSlot = inject(BudgetAdvisoryRestorerSlot);
+
+  registerAdvisoryRestorer(restore: AdvisoryRestorer): void {
+    this.restorerSlot.restore = restore;
+  }
+
   /** Budget advice waits independently of composer traffic and its send-now actions. */
   enqueueBudgetAdvisory(request: BudgetAdvisory): QueuedFollowUpRef | null {
     if (this.budgetAdvisories.has(request.sessionId)) return null;
-    const entry: PendingBudgetAdvisory = { ...request, clientMessageId: uuidv4(), phase: 'held' };
+    const entry: PendingBudgetAdvisory = {
+      ...request,
+      clientMessageId: request.automatic ? mintAutomaticAdvisoryId() : uuidv4(),
+      phase: 'held',
+    };
     this.budgetAdvisories.set(entry.sessionId, entry);
-    this.setAdvisoryWait(entry.sessionId, WAITING_FOR_QUIET);
-    if (!entry.automatic) rememberPendingManualWrapUp(entry.sessionId, true);
+    if (!entry.automatic) {
+      this.setAdvisoryWait(entry.sessionId, WAITING_FOR_QUIET);
+      rememberPendingManualWrapUp(entry.sessionId, true);
+    }
     this.scheduleAdvisoryCheck(0, true);
-    return entry;
+    const { sessionId, tabId, clientMessageId } = entry;
+    return { sessionId, tabId, clientMessageId };
   }
 
-  withdrawBudgetAdvisory(ref: QueuedFollowUpRef): boolean {
+  /** Run onWithdrawn before settlement lets the coordinator release its claim. */
+  withdrawBudgetAdvisory(
+    ref: QueuedFollowUpRef,
+    onWithdrawn?: () => void,
+  ): boolean | Promise<boolean> {
     const entry = ref.sessionId && this.budgetAdvisories.get(ref.sessionId);
-    if (!entry || entry.clientMessageId !== ref.clientMessageId || entry.phase === 'sending') return false;
+    if (!entry || entry.clientMessageId !== ref.clientMessageId) return false;
+    if (entry.phase === 'sending' && !entry.automatic) return false;
+    entry.onWithdrawn ??= onWithdrawn;
+    if (entry.pendingWithdrawal) return entry.pendingWithdrawal.promise;
+    if (entry.phase === 'sending' || entry.phase === 'confirming') {
+      let resolve!: (withdrawn: boolean) => void;
+      const promise = new Promise<boolean>((finish) => {
+        resolve = finish;
+      });
+      entry.pendingWithdrawal = { promise, resolve };
+      return promise;
+    }
+    if (entry.phase === 'queued') {
+      return this.withdrawQueuedBudgetAdvisory(entry);
+    }
     this.settleBudgetAdvisory(entry, 'withdrawn');
     return true;
+  }
+
+  /** Retry sends a manual wrap-up, so first retire any earlier automatic submission. */
+  async prepareBudgetAdvisoryRetry(
+    sessionId: string,
+    tabId: string,
+    clientMessageId: string,
+  ): Promise<boolean> {
+    if (this.budgetAdvisories.has(sessionId)) return false;
+    const session = SessionId.from(sessionId);
+    const receipt = await this.lookupReceipt(session, tabId, clientMessageId);
+    if (!receipt || receipt.committed || this.budgetAdvisories.has(sessionId))
+      return false;
+    if (receipt.state !== 'queued')
+      return receipt.state === undefined || receipt.state === 'rejected';
+    return this.requestAdvisoryWithdrawal({
+      sessionId,
+      tabId,
+      clientMessageId,
+    });
+  }
+
+  private async requestAdvisoryWithdrawal({
+    sessionId,
+    tabId,
+    clientMessageId,
+  }: Pick<
+    PendingBudgetAdvisory,
+    'sessionId' | 'tabId' | 'clientMessageId'
+  >): Promise<boolean> {
+    try {
+      const result = await this.rpc.call('chat:queued-withdraw', {
+        sessionId: SessionId.from(sessionId),
+        tabId,
+        clientMessageId,
+      });
+      return result.success && result.data?.withdrawn === true;
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged as a warning; false keeps the claim for a later retry.
+      this.logger.warn(LOG, 'Budget advisory could not be withdrawn', {
+        tabId,
+        sessionId,
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      return false;
+    }
+  }
+
+  private withdrawQueuedBudgetAdvisory(
+    entry: PendingBudgetAdvisory,
+  ): Promise<boolean> {
+    if (entry.withdrawal) return entry.withdrawal;
+    const owner = entry.tabId;
+    entry.withdrawal = this.requestAdvisoryWithdrawal(entry)
+      .then((withdrawn) => {
+        if (
+          !withdrawn &&
+          !entry.outcome &&
+          !entry.withdrawnDuringRequest &&
+          owner !== entry.tabId
+        ) {
+          return this.requestAdvisoryWithdrawal(entry);
+        }
+        return withdrawn;
+      })
+      .then((withdrawn) => {
+        if (withdrawn || entry.withdrawnDuringRequest)
+          this.settleBudgetAdvisory(entry, 'withdrawn');
+        return entry.outcome === 'withdrawn' || entry.outcome === 'stopped';
+      })
+      .finally(() => {
+        entry.withdrawal = undefined;
+      });
+    return entry.withdrawal;
   }
 
   budgetAdvisoryWait(sessionId: string): string | null {
@@ -251,38 +423,69 @@ export class FollowUpQueueService {
 
   withdrawManualBudgetAdvisory(sessionId: string): boolean {
     const entry = this.budgetAdvisories.get(sessionId);
-    return !!entry && !entry.automatic && this.withdrawBudgetAdvisory(entry);
+    return (
+      !!entry && !entry.automatic && this.withdrawBudgetAdvisory(entry) === true
+    );
   }
 
-  private readonly workSince = new Map<string, { signature: string; since: number }>();
+  private readonly workSince = new Map<
+    string,
+    { signature: string; since: number }
+  >();
 
-  private advisoryWaitText(key: string, status: WorkStatus, action: 'Withdraw the command' | 'Cancel the handoff'): string {
-    const groups = status.work?.filter(group => group.kind !== 'wakeup') ?? [];
-    if (status.state !== 'unknown' && (status.state !== 'busy' || !groups.length)) {
+  private advisoryWaitText(
+    key: string,
+    status: WorkStatus,
+    action: 'Withdraw the command' | 'Cancel the handoff',
+  ): string {
+    const groups =
+      status.work?.filter((group) => group.kind !== 'wakeup') ?? [];
+    if (
+      status.state !== 'unknown' &&
+      (status.state !== 'busy' || !groups.length)
+    ) {
       this.workSince.delete(key);
       return WAITING_FOR_QUIET;
     }
-    const signature = status.state === 'unknown' ? 'unknown' : JSON.stringify(groups.map(({ kind, ids }) =>
-      JSON.stringify([kind, [...ids].sort()])).sort());
+    const signature =
+      status.state === 'unknown'
+        ? 'unknown'
+        : JSON.stringify(
+            groups
+              .map(({ kind, ids }) => JSON.stringify([kind, [...ids].sort()]))
+              .sort(),
+          );
     const previous = this.workSince.get(key);
-    if (previous?.signature !== signature) this.workSince.set(key, { signature, since: Date.now() });
-    const escalated = previous?.signature === signature && Date.now() - previous.since >= 600_000;
+    if (previous?.signature !== signature)
+      this.workSince.set(key, { signature, since: Date.now() });
+    const escalated =
+      previous?.signature === signature &&
+      Date.now() - previous.since >= 600_000;
     if (status.state === 'unknown') {
       return escalated
         ? 'The session work status could not be read for 10 min. If nothing is running, press Stop.'
         : 'Waiting for the session work status';
     }
-    const description = groups.map(({ kind, ids, items }) => {
-      if (kind === 'turn') return 'the current turn';
-      const noun = kind === 'sdk-work' ? 'SDK work item' : kind === 'child' ? 'child session' : kind.replaceAll('-', ' ');
-      const names = new Map(items?.map(item => [item.id, item.label.trim()]));
-      const labels = ids.flatMap(id => {
-        const label = names.get(id);
-        if (label === id || label?.startsWith('background tool ')) return [];
-        return [label || id];
-      });
-      return `${ids.length} ${noun}${ids.length === 1 ? '' : 's'}${labels.length ? ` (${labels.join(', ')})` : ''}`;
-    }).join(' · ');
+    const description = groups
+      .map(({ kind, ids, items }) => {
+        if (kind === 'turn') return 'the current turn';
+        const noun =
+          kind === 'sdk-work'
+            ? 'SDK work item'
+            : kind === 'child'
+              ? 'child session'
+              : kind.replaceAll('-', ' ');
+        const names = new Map(
+          items?.map((item) => [item.id, item.label.trim()]),
+        );
+        const labels = ids.flatMap((id) => {
+          const label = names.get(id);
+          if (label === id || label?.startsWith('background tool ')) return [];
+          return [label || id];
+        });
+        return `${ids.length} ${noun}${ids.length === 1 ? '' : 's'}${labels.length ? ` (${labels.join(', ')})` : ''}`;
+      })
+      .join(' · ');
     return escalated
       ? `No change for 10 min — still waiting for ${description}. Stop that work, or ${action}.`
       : `Waiting for ${description}`;
@@ -317,7 +520,11 @@ export class FollowUpQueueService {
         this.pump(tabId);
       }
       for (const entry of this.budgetAdvisories.values()) {
-        if (entry.phase === 'held') void this.flushBudgetAdvisory(entry);
+        if (entry.phase === 'held') {
+          void this.flushBudgetAdvisory(entry);
+        } else if (entry.phase === 'confirming' || entry.phase === 'queued') {
+          void this.checkBudgetAdvisoryReceipt(entry);
+        }
       }
       const nextDelay = this.advisoryDelay;
       this.advisoryDelay = Math.min(nextDelay * 2, MAX_ADVISORY_RECHECK_MS);
@@ -325,14 +532,23 @@ export class FollowUpQueueService {
     }, delay);
   }
 
-  private async flushBudgetAdvisory(entry: PendingBudgetAdvisory): Promise<void> {
+  private async flushBudgetAdvisory(
+    entry: PendingBudgetAdvisory,
+  ): Promise<void> {
     if (!this.canFlushBudgetAdvisory(entry)) return;
+    if (entry.automatic) {
+      await this.submitAutomaticBudgetAdvisory(entry);
+      return;
+    }
     const { tabId, sessionId } = entry;
     entry.phase = 'checking';
     try {
       if (!(await this.hasQuietBudgetWork(entry))) return;
       const outcome = await this.sender.sendBudgetAdvisory(
-        entry.content, tabId, SessionId.from(sessionId), async () => {
+        entry.content,
+        tabId,
+        SessionId.from(sessionId),
+        async () => {
           if (!(await this.hasQuietBudgetWork(entry))) return false;
           entry.phase = 'sending';
           this.setAdvisoryWait(sessionId, null);
@@ -342,16 +558,24 @@ export class FollowUpQueueService {
       );
       // A turn won admission in the meantime. The advisory was never sent.
       if (outcome.turnInFlight || outcome.advisoryDeferred) {
-        if (this.budgetAdvisories.get(sessionId) === entry && !this.budgetAdvisoryWait(sessionId)) {
+        if (
+          this.budgetAdvisories.get(sessionId) === entry &&
+          !this.budgetAdvisoryWait(sessionId)
+        ) {
           this.setAdvisoryWait(sessionId, WAITING_FOR_QUIET);
           if (!entry.automatic) rememberPendingManualWrapUp(sessionId, true);
         }
         return;
       }
-      this.settleBudgetAdvisory(entry, outcome?.success === true ? 'delivered' : 'failed');
+      this.settleBudgetAdvisory(
+        entry,
+        outcome?.success === true ? 'delivered' : 'failed',
+      );
     } catch (error: unknown) {
       this.logger.warn(LOG, 'Budget advisory could not be sent', {
-        tabId, sessionId, errorName: error instanceof Error ? error.name : typeof error,
+        tabId,
+        sessionId,
+        errorName: error instanceof Error ? error.name : typeof error,
       });
       this.settleBudgetAdvisory(entry, 'failed');
     } finally {
@@ -359,7 +583,169 @@ export class FollowUpQueueService {
     }
   }
 
-  private async hasQuietBudgetWork(entry: PendingBudgetAdvisory): Promise<boolean> {
+  private async submitAutomaticBudgetAdvisory(
+    entry: PendingBudgetAdvisory,
+  ): Promise<void> {
+    const { tabId, sessionId, clientMessageId, content } = entry;
+    entry.phase = 'sending';
+    this.sending.add(tabId);
+    try {
+      const result = await this.sender.submitQueuedFollowUp({
+        tabId,
+        sessionId: SessionId.from(sessionId),
+        clientMessageId,
+        content,
+      });
+      const current = this.budgetAdvisories.get(sessionId);
+      if (current !== entry) return;
+      const data = result.data;
+      if (
+        result.success &&
+        data?.success !== false &&
+        data?.cancelled !== true
+      ) {
+        if (data?.queueState === 'queued') {
+          entry.phase = 'queued';
+        } else {
+          if (
+            data?.enqueued === true &&
+            data.settled !== true &&
+            this.findTab(entry.tabId)?.claudeSessionId === sessionId
+          ) {
+            this.tabManager.markStreaming(entry.tabId);
+          }
+          this.settleBudgetAdvisory(entry, 'delivered');
+        }
+      } else if (data?.cancelled === true) {
+        this.settleBudgetAdvisory(entry, 'stopped');
+      } else if (current.phase !== 'queued') {
+        const error = data?.error ?? result.error;
+        if (
+          (data?.errorCode ?? result.errorCode) === 'SEND_TIMEOUT' ||
+          (typeof error === 'string' && error.startsWith('RPC timeout:'))
+        ) {
+          entry.phase = 'confirming';
+        } else {
+          this.settleBudgetAdvisory(entry, 'failed');
+        }
+      }
+    } catch (error: unknown) {
+      this.logger.warn(LOG, 'Budget advisory could not be confirmed', {
+        tabId,
+        sessionId,
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      const current = this.budgetAdvisories.get(sessionId);
+      if (current === entry && current.phase === 'sending')
+        current.phase = 'confirming';
+    } finally {
+      this.sending.delete(tabId);
+      this.withdrawAfterSubmission(entry);
+      if (!this.destroyed) this.pump(tabId);
+    }
+  }
+
+  private withdrawAfterSubmission(entry: PendingBudgetAdvisory): void {
+    const pending = entry.pendingWithdrawal;
+    if (
+      !pending ||
+      entry.outcome ||
+      entry.phase !== 'queued' ||
+      this.sending.has(entry.tabId) ||
+      this.budgetAdvisories.get(entry.sessionId) !== entry ||
+      this.stopWithdrawals.has(entry.sessionId)
+    )
+      return;
+    void this.withdrawQueuedBudgetAdvisory(entry).then((withdrawn) => {
+      entry.pendingWithdrawal = undefined;
+      pending.resolve(withdrawn);
+    });
+  }
+
+  private async checkBudgetAdvisoryReceipt(
+    entry: PendingBudgetAdvisory,
+  ): Promise<void> {
+    if (
+      entry.receiptCheckInFlight ||
+      entry.withdrawal ||
+      this.stopWithdrawals.has(entry.sessionId)
+    )
+      return;
+    const { sessionId, tabId, clientMessageId } = entry;
+    entry.receiptCheckInFlight = true;
+    try {
+      const tab = this.findTab(tabId);
+      if (tab?.claudeSessionId !== sessionId) {
+        this.stopUnboundAdvisory(entry);
+        return;
+      }
+      if (
+        entry.phase === 'queued' &&
+        !this.budgetAdvisoryStillApplies(entry, tab) &&
+        (await this.withdrawQueuedBudgetAdvisory(entry))
+      )
+        return;
+      if (
+        this.budgetAdvisories.get(sessionId) !== entry ||
+        entry.tabId !== tabId
+      )
+        return;
+      const missLimit =
+        entry.phase === 'confirming'
+          ? RECEIPT_RECHECK_DELAYS_MS.length
+          : COMMITTED_MISS_LIMIT;
+      const abandonPending =
+        entry.phase === 'confirming' &&
+        (entry.receiptChecks ?? 0) >= missLimit - 1;
+      const receipt = await this.lookupReceipt(
+        SessionId.from(sessionId),
+        tabId,
+        clientMessageId,
+        abandonPending,
+      );
+      if (this.budgetAdvisories.get(sessionId) !== entry) return;
+      if (
+        !receipt ||
+        entry.tabId !== tabId ||
+        entry.withdrawal ||
+        this.stopWithdrawals.has(sessionId)
+      )
+        return;
+      // An owner mismatch also returns an undefined receipt. Once queued,
+      // only positive evidence can overturn the backend's acknowledgement.
+      if (entry.phase === 'queued' && receipt.state === undefined) return;
+      entry.receiptChecks = (entry.receiptChecks ?? 0) + 1;
+      switch (receipt.state) {
+        case 'queued':
+          entry.phase = 'queued';
+          entry.receiptMisses = 0;
+          this.withdrawAfterSubmission(entry);
+          break;
+        case 'delivered':
+        case 'steered':
+          this.settleBudgetAdvisory(entry, 'delivered');
+          break;
+        case 'rejected':
+          this.settleBudgetAdvisory(entry, 'failed');
+          break;
+        case 'pending':
+          entry.receiptMisses = 0;
+          break;
+        case undefined:
+          if (!receipt.committed) {
+            entry.receiptMisses = (entry.receiptMisses ?? 0) + 1;
+            if (entry.receiptMisses >= missLimit)
+              this.settleBudgetAdvisory(entry, 'failed');
+          }
+      }
+    } finally {
+      entry.receiptCheckInFlight = false;
+    }
+  }
+
+  private async hasQuietBudgetWork(
+    entry: PendingBudgetAdvisory,
+  ): Promise<boolean> {
     if (!this.canFlushBudgetAdvisory(entry)) return false;
     const { tabId, sessionId } = entry;
     const status = await this.readHandoffWork(tabId, sessionId);
@@ -368,17 +754,33 @@ export class FollowUpQueueService {
       this.workSince.delete(`advisory:${sessionId}`);
       return true;
     }
-    this.setAdvisoryWait(sessionId, this.advisoryWaitText(`advisory:${sessionId}`, status, 'Cancel the handoff'));
+    this.setAdvisoryWait(
+      sessionId,
+      this.advisoryWaitText(
+        `advisory:${sessionId}`,
+        status,
+        'Cancel the handoff',
+      ),
+    );
     return false;
   }
 
-  private async readHandoffWork(tabId: string, sessionId: string): Promise<WorkStatus> {
+  private async readHandoffWork(
+    tabId: string,
+    sessionId: string,
+  ): Promise<WorkStatus> {
     try {
-      const result = await this.rpc.call('session:handoffWorkStatus', { tabId, sessionId }, { timeout: 5_000 });
+      const result = await this.rpc.call(
+        'session:handoffWorkStatus',
+        { tabId, sessionId },
+        { timeout: 5_000 },
+      );
       if (result.success && result.data) return result.data;
     } catch (error: unknown) {
       this.logger.warn(LOG, 'Budget advisory work state unavailable', {
-        tabId, sessionId, errorName: error instanceof Error ? error.name : typeof error,
+        tabId,
+        sessionId,
+        errorName: error instanceof Error ? error.name : typeof error,
       });
     }
     return { state: 'unknown' };
@@ -387,28 +789,59 @@ export class FollowUpQueueService {
   private canFlushBudgetAdvisory(entry: PendingBudgetAdvisory): boolean {
     if (this.budgetAdvisories.get(entry.sessionId) !== entry) return false;
     const tab = this.findTab(entry.tabId);
-    if (tab?.claudeSessionId !== entry.sessionId ||
-        (entry.automatic && (tab.sessionBudget?.sessionId !== entry.sessionId ||
-          tab.sessionBudget.stage !== 'limit' || tab.sessionBudget.autoHandoff !== true))) {
+    if (!tab || !this.budgetAdvisoryStillApplies(entry, tab)) {
       this.settleBudgetAdvisory(entry, 'withdrawn');
       return false;
     }
-    return this.isIdle(tab) && !entry.isBlocked() &&
-      !this.sending.has(tab.id) && !this.sendLock.isHeld(tab.id) &&
-      !this.sender.isStartPending?.(tab.id) && !this.hasPending(tab.id);
+    return (
+      (entry.automatic
+        ? !this.stopWithdrawals.has(entry.sessionId)
+        : this.isIdle(tab)) &&
+      !entry.isBlocked() &&
+      !this.sending.has(tab.id) &&
+      !this.sendLock.isHeld(tab.id) &&
+      !this.sender.isStartPending?.(tab.id) &&
+      !this.hasPending(tab.id)
+    );
   }
 
-  private settleBudgetAdvisory(entry: PendingBudgetAdvisory, outcome: AdvisoryOutcome): void {
+  private budgetAdvisoryStillApplies(
+    entry: PendingBudgetAdvisory,
+    tab = this.findTab(entry.tabId),
+  ): boolean {
+    return (
+      tab?.claudeSessionId === entry.sessionId &&
+      (!entry.automatic ||
+        (tab.sessionBudget?.sessionId === entry.sessionId &&
+          reachesAutoHandoffStage(tab.sessionBudget.stage) &&
+          tab.sessionBudget.autoHandoff === true))
+    );
+  }
+
+  private settleBudgetAdvisory(
+    entry: PendingBudgetAdvisory,
+    outcome: AdvisoryOutcome,
+    consumedAt?: number,
+  ): void {
     if (this.budgetAdvisories.get(entry.sessionId) !== entry) return;
+    entry.outcome = outcome;
     this.budgetAdvisories.delete(entry.sessionId);
     this.setAdvisoryWait(entry.sessionId, null);
     if (!entry.automatic) rememberPendingManualWrapUp(entry.sessionId, false);
-    if (this.budgetAdvisories.size === 0 && this.heldHandoffTabs.size === 0 && this.advisoryTimer !== null) {
+    if (
+      this.budgetAdvisories.size === 0 &&
+      this.heldHandoffTabs.size === 0 &&
+      this.advisoryTimer !== null
+    ) {
       clearTimeout(this.advisoryTimer);
       this.advisoryTimer = null;
       this.advisoryDelay = ADVISORY_RECHECK_MS;
     }
+    if (entry.automatic && outcome === 'delivered')
+      this.appendDeliveredBubble(entry, consumedAt);
+    if (outcome !== 'delivered') entry.onWithdrawn?.();
     entry.onSettled(outcome);
+    entry.pendingWithdrawal?.resolve(outcome !== 'delivered');
   }
 
   /** Whether the tab's current view has a follow-up waiting. Reactive. */
@@ -443,8 +876,12 @@ export class FollowUpQueueService {
     const retry = this.uncertainRetries.get(tabId);
     this.uncertainRetries.delete(tabId);
     const entry: QueuedFollowUpEntry = {
-      clientMessageId: retry && retry.sessionId === tab?.claudeSessionId && retry.content === sanitized
-        ? retry.clientMessageId : uuidv4(),
+      clientMessageId:
+        retry &&
+        retry.sessionId === tab?.claudeSessionId &&
+        retry.content === sanitized
+          ? retry.clientMessageId
+          : uuidv4(),
       tabId,
       sessionId: tab?.claudeSessionId ?? null,
       content: sanitized,
@@ -466,6 +903,38 @@ export class FollowUpQueueService {
   handleStateEvent(payload: unknown): void {
     const event = parseQueuedMessageStateEvent(payload);
     if (!event) return;
+    const advisory = this.budgetAdvisories.get(event.sessionId);
+    if (
+      advisory?.automatic &&
+      advisory.clientMessageId === event.clientMessageId
+    ) {
+      this.adoptBudgetAdvisory(advisory, event.tabId);
+      switch (event.state) {
+        case 'queued':
+          advisory.phase = 'queued';
+          advisory.receiptMisses = 0;
+          this.withdrawAfterSubmission(advisory);
+          return;
+        case 'delivered':
+        case 'steered':
+          this.settleBudgetAdvisory(advisory, 'delivered');
+          return;
+        case 'withdrawn':
+          if (this.stoppingBudgetAdvisories.has(advisory)) {
+            this.settleBudgetAdvisory(advisory, 'stopped');
+            return;
+          }
+          if (advisory.withdrawal) {
+            advisory.withdrawnDuringRequest = true;
+            return;
+          }
+          this.settleBudgetAdvisory(advisory, 'withdrawn');
+          return;
+        case 'failed':
+          this.settleBudgetAdvisory(advisory, 'failed');
+          return;
+      }
+    }
     const entry = this.store.get(event.clientMessageId);
     if (!entry || entry.tabId !== event.tabId) return;
     if (entry.sessionId !== null && entry.sessionId !== event.sessionId) return;
@@ -494,8 +963,16 @@ export class FollowUpQueueService {
         this.store.settle(entry.clientMessageId, 'withdrawn');
         return;
       case 'failed':
-        this.logger.warn(LOG, 'queued follow-up failed push', { errorCode: parseRpcUserErrorCode(event.errorCode), tabId: event.tabId, sessionId: event.sessionId, clientMessageId: event.clientMessageId });
-        this.fail(entry.clientMessageId, safeFailureReason(event.errorCode, false, false));
+        this.logger.warn(LOG, 'queued follow-up failed push', {
+          errorCode: parseRpcUserErrorCode(event.errorCode),
+          tabId: event.tabId,
+          sessionId: event.sessionId,
+          clientMessageId: event.clientMessageId,
+        });
+        this.fail(
+          entry.clientMessageId,
+          safeFailureReason(event.errorCode, false, false),
+        );
         return;
     }
   }
@@ -507,14 +984,62 @@ export class FollowUpQueueService {
     outcome: 'delivered' | 'steered',
     timestamp: number,
   ): void {
+    const advisory = this.budgetAdvisories.get(sessionId);
+    if (advisory?.automatic && advisory.clientMessageId === clientMessageId) {
+      this.settleBudgetAdvisory(advisory, 'delivered', timestamp);
+      return;
+    }
     const entry = this.store.get(clientMessageId);
-    if (entry?.sessionId === sessionId) this.deliver(clientMessageId, outcome, timestamp);
+    if (entry?.sessionId === sessionId)
+      this.deliver(clientMessageId, outcome, timestamp);
+  }
+
+  private reconcileAdvisory(
+    sessionId: string,
+    tabId: string,
+    item: QueuedFollowUpSnapshot,
+  ): void {
+    // The backend filters list results by owning tab. Some snapshots also name it explicitly.
+    const owner =
+      'tabId' in item && typeof item.tabId === 'string'
+        ? item.tabId
+        : undefined;
+    const current = this.budgetAdvisories.get(sessionId);
+    if (current) {
+      if (
+        !current.automatic ||
+        current.clientMessageId !== item.clientMessageId
+      )
+        return;
+      if (owner) this.adoptBudgetAdvisory(current, owner);
+      current.phase = 'queued';
+      current.receiptMisses = 0;
+      this.withdrawAfterSubmission(current);
+      return;
+    }
+    const ref = {
+      sessionId,
+      tabId: owner ?? tabId,
+      clientMessageId: item.clientMessageId,
+    };
+    const callbacks = this.restorerSlot.restore?.(ref) ?? null;
+    if (!callbacks) return;
+    this.budgetAdvisories.set(sessionId, {
+      ...ref,
+      ...callbacks,
+      content: item.content,
+      phase: 'queued',
+      automatic: true,
+      isBlocked: () => false,
+    });
+    this.scheduleAdvisoryCheck(ADVISORY_RECHECK_MS);
   }
 
   /** Add the backend's held items of a session view this renderer missed. */
   async reconcile(tabId: string, sessionId: string): Promise<void> {
     const session = SessionId.safeParse(sessionId);
     if (!session) return;
+    const advisory = this.budgetAdvisories.get(sessionId);
     try {
       const result = await this.rpc.call('chat:queued-list', {
         sessionId: session,
@@ -523,10 +1048,25 @@ export class FollowUpQueueService {
       if (!result.success || !result.data) return;
       // The view may have moved on during the await; the items stay keyed to
       // the captured tab and session either way.
-      if (!this.findTab(tabId)) return;
-      this.store.reconcile(tabId, sessionId, validSnapshots(result.data.items));
+      if (this.findTab(tabId)?.claudeSessionId !== sessionId) return;
+      const snapshots = validSnapshots(result.data.items);
+      const current = this.budgetAdvisories.get(sessionId);
+      const snapshot = snapshots.find(isAutomaticAdvisorySnapshot);
+      if (snapshot && (!advisory || current === advisory))
+        this.reconcileAdvisory(sessionId, tabId, snapshot);
+      const items = snapshots.filter(
+        (item) =>
+          !isAutomaticAdvisorySnapshot(item) &&
+          item.clientMessageId !== advisory?.clientMessageId &&
+          item.clientMessageId !== current?.clientMessageId,
+      );
+      this.store.reconcile(tabId, sessionId, items);
     } catch (error: unknown) {
-      this.logger.warn(LOG, 'chat:queued-list failed', { errorName: error instanceof Error ? error.name : typeof error, tabId, sessionId });
+      this.logger.warn(LOG, 'chat:queued-list failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+        tabId,
+        sessionId,
+      });
     }
   }
 
@@ -563,7 +1103,9 @@ export class FollowUpQueueService {
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn here; false keeps the
       // entry in the queue.
-      this.logger.warn(LOG, 'chat:queued-withdraw failed', { errorName: error instanceof Error ? error.name : typeof error });
+      this.logger.warn(LOG, 'chat:queued-withdraw failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
       return false;
     }
   }
@@ -576,14 +1118,19 @@ export class FollowUpQueueService {
   /**
    * A session on the Claude Agent SDK, whose "Send now" is interrupt-and-send.
    * Native runtimes (Codex, provider sessions) steer instead. The active
-   * provider id for Claude is `anthropic` (AuthStateService.activeProviderId),
-   * which resolves to the Claude SDK like every other non-native id; the
-   * backend refuses an unsupported session.
+   * provider id for Claude is `anthropic` (API key) or `claude-cli` (CLI
+   * login) (AuthStateService.activeProviderId); both resolve to the Claude SDK
+   * like every other non-native id; the backend refuses an unsupported
+   * session.
    */
   isClaudeSession(tabId: string): boolean {
     const tab = this.findTab(tabId);
-    return !!tab?.claudeSessionId &&
-      providerRuntimeFor(tab.providerId ?? this.authState.activeProviderId()) === 'claude-sdk';
+    return (
+      !!tab?.claudeSessionId &&
+      providerRuntimeFor(
+        tab.providerId ?? this.authState.activeProviderId(),
+      ) === 'claude-sdk'
+    );
   }
 
   /**
@@ -620,7 +1167,9 @@ export class FollowUpQueueService {
           return; // already claimed or withdrawn; its push settles it
       }
     } catch (error: unknown) {
-      this.logger.warn(LOG, 'chat:queued-steer failed', { errorName: error instanceof Error ? error.name : typeof error });
+      this.logger.warn(LOG, 'chat:queued-steer failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
       this.noteFor(entry, NOTE.steerFailed);
     }
   }
@@ -633,17 +1182,33 @@ export class FollowUpQueueService {
     const held = this.store
       .forView(tabId, sessionId)
       .filter((entry) => entry.phase === 'held');
-    for (const entry of held) this.store.settle(entry.clientMessageId, 'withdrawn');
+    for (const entry of held)
+      this.store.settle(entry.clientMessageId, 'withdrawn');
     return held.map((entry) => entry.content);
   }
 
   beginStop(sessionId: string): void {
     this.stopWithdrawals.set(sessionId, []);
+    const advisory = this.budgetAdvisories.get(sessionId);
+    if (!advisory?.automatic) return;
+    if (advisory.phase === 'held') {
+      this.settleBudgetAdvisory(advisory, 'stopped');
+    } else {
+      this.stoppingBudgetAdvisories.add(advisory);
+    }
   }
 
-  endStop(sessionId: string): readonly (QueuedFollowUpSnapshot & { tabId: string })[] {
+  endStop(
+    sessionId: string,
+  ): readonly (QueuedFollowUpSnapshot & { tabId: string })[] {
     const withdrawn = this.stopWithdrawals.get(sessionId) ?? [];
     this.stopWithdrawals.delete(sessionId);
+    const advisory = [...this.stoppingBudgetAdvisories].find(
+      (entry) => entry.sessionId === sessionId,
+    );
+    // The caller restores the abort reply immediately after collecting pushes.
+    if (advisory)
+      queueMicrotask(() => this.stoppingBudgetAdvisories.delete(advisory));
     return withdrawn;
   }
 
@@ -656,15 +1221,34 @@ export class FollowUpQueueService {
     withdrawn: unknown,
     heldTexts: readonly string[],
   ): void {
-    const snapshots = validSnapshots(withdrawn).filter(
-      (snapshot): snapshot is QueuedFollowUpSnapshot & { tabId: string } =>
-        typeof (snapshot as { tabId?: unknown }).tabId === 'string',
-    );
+    const snapshots = validSnapshots(withdrawn)
+      .filter(
+        (snapshot): snapshot is QueuedFollowUpSnapshot & { tabId: string } =>
+          typeof (snapshot as { tabId?: unknown }).tabId === 'string',
+      )
+      .filter((snapshot) => {
+        const advisory = [
+          ...this.stoppingBudgetAdvisories,
+          ...this.budgetAdvisories.values(),
+        ].find(
+          (entry) =>
+            entry.automatic &&
+            entry.clientMessageId === snapshot.clientMessageId,
+        );
+        if (!advisory) return !isAutomaticAdvisorySnapshot(snapshot);
+        this.settleBudgetAdvisory(advisory, 'stopped');
+        return false;
+      });
     for (const snapshot of snapshots) {
       this.store.settle(snapshot.clientMessageId, 'withdrawn');
     }
     for (const owner of new Set(snapshots.map((snapshot) => snapshot.tabId))) {
-      this.toComposer(owner, snapshots.filter((snapshot) => snapshot.tabId === owner).map((snapshot) => snapshot.content));
+      this.toComposer(
+        owner,
+        snapshots
+          .filter((snapshot) => snapshot.tabId === owner)
+          .map((snapshot) => snapshot.content),
+      );
     }
     this.toComposer(tabId, heldTexts);
   }
@@ -675,8 +1259,12 @@ export class FollowUpQueueService {
    */
   draftHeld(tabId: string): void {
     const held = this.store.forTab(tabId).filter((e) => e.phase === 'held');
-    for (const entry of held) this.store.settle(entry.clientMessageId, 'failed');
-    this.toComposer(tabId, held.map((entry) => entry.content));
+    for (const entry of held)
+      this.store.settle(entry.clientMessageId, 'failed');
+    this.toComposer(
+      tabId,
+      held.map((entry) => entry.content),
+    );
   }
 
   /** Send the oldest held item of the tab when nothing blocks it. */
@@ -697,7 +1285,8 @@ export class FollowUpQueueService {
       // runs a slash command only as a normal turn.
       if (index > 0 || !this.isIdle(tab)) return;
       if (HANDOFF_SLASH.test(entry.content.trim())) {
-        if (!this.heldHandoffTabs.has(tabId)) void this.checkHeldHandoff(entry, bound);
+        if (!this.heldHandoffTabs.has(tabId))
+          void this.checkHeldHandoff(entry, bound);
       } else {
         void this.sendCommand(entry, bound);
       }
@@ -707,7 +1296,10 @@ export class FollowUpQueueService {
     void this.submit(entry, bound);
   }
 
-  private async checkHeldHandoff(entry: QueuedFollowUpEntry, sessionId: SessionId): Promise<void> {
+  private async checkHeldHandoff(
+    entry: QueuedFollowUpEntry,
+    sessionId: SessionId,
+  ): Promise<void> {
     const { tabId, clientMessageId } = entry;
     if (!this.observedHandoffs.has(clientMessageId)) {
       this.observedHandoffs.add(clientMessageId);
@@ -723,19 +1315,34 @@ export class FollowUpQueueService {
     this.sending.delete(tabId);
     const tab = this.findTab(tabId);
     const head = this.store.forTab(tabId)[0];
-    if (this.destroyed || tab?.claudeSessionId !== sessionId ||
-        head?.clientMessageId !== clientMessageId || head.phase !== 'held') {
+    if (
+      this.destroyed ||
+      tab?.claudeSessionId !== sessionId ||
+      head?.clientMessageId !== clientMessageId ||
+      head.phase !== 'held'
+    ) {
       this.heldHandoffTabs.delete(tabId);
       if (!this.destroyed) this.pump(tabId);
       return;
     }
-    if (status.state === 'quiet' && this.isIdle(tab) && !this.sendLock.isHeld(tabId, entry.ownerToken)) {
+    if (
+      status.state === 'quiet' &&
+      this.isIdle(tab) &&
+      !this.sendLock.isHeld(tabId, entry.ownerToken)
+    ) {
       this.heldHandoffTabs.delete(tabId);
       this.workSince.delete(`handoff:${clientMessageId}`);
       void this.sendCommand(entry, sessionId);
       return;
     }
-    this.noteFor(entry, this.advisoryWaitText(`handoff:${clientMessageId}`, status, 'Withdraw the command'));
+    this.noteFor(
+      entry,
+      this.advisoryWaitText(
+        `handoff:${clientMessageId}`,
+        status,
+        'Withdraw the command',
+      ),
+    );
     this.heldHandoffTabs.add(tabId);
     this.scheduleAdvisoryCheck(this.advisoryDelay);
   }
@@ -745,13 +1352,21 @@ export class FollowUpQueueService {
     const stale = this.store
       .forTab(tab.id)
       .filter(
-        (e) => e.phase === 'held' && e.sessionId !== null && e.sessionId !== bound,
+        (e) =>
+          e.phase === 'held' && e.sessionId !== null && e.sessionId !== bound,
       );
-    for (const entry of stale) this.store.settle(entry.clientMessageId, 'failed');
-    this.toComposer(tab.id, stale.map((entry) => entry.content));
+    for (const entry of stale)
+      this.store.settle(entry.clientMessageId, 'failed');
+    this.toComposer(
+      tab.id,
+      stale.map((entry) => entry.content),
+    );
   }
 
-  private async submit(entry: QueuedFollowUpEntry, sessionId: SessionId): Promise<void> {
+  private async submit(
+    entry: QueuedFollowUpEntry,
+    sessionId: SessionId,
+  ): Promise<void> {
     const { tabId, clientMessageId } = entry;
     this.sending.add(tabId);
     this.store.update(clientMessageId, { phase: 'submitting', sessionId });
@@ -768,16 +1383,25 @@ export class FollowUpQueueService {
         options: entry.options,
       });
       const data = result.data;
-      if (result.success && data?.success !== false && data?.cancelled !== true) {
+      if (
+        result.success &&
+        data?.success !== false &&
+        data?.cancelled !== true
+      ) {
         outcome = data?.queueState === 'queued' ? 'queued' : 'admitted';
         startedTurn = data?.enqueued === true && data.settled !== true;
       } else {
         const rawError = data?.error ?? result.error;
         const errorCode = data?.errorCode ?? result.errorCode;
-        const timedOut = errorCode === 'SEND_TIMEOUT' ||
+        const timedOut =
+          errorCode === 'SEND_TIMEOUT' ||
           (typeof rawError === 'string' && rawError.startsWith('RPC timeout:'));
         uncertain = timedOut;
-        reason = safeFailureReason(errorCode, data?.cancelled === true, timedOut);
+        reason = safeFailureReason(
+          errorCode,
+          data?.cancelled === true,
+          timedOut,
+        );
         const refusedCode = parseRpcUserErrorCode(errorCode);
         // The host log keeps only the console text, so the fields go in it too.
         this.logger.warn(
@@ -788,15 +1412,27 @@ export class FollowUpQueueService {
       }
     } catch (error: unknown) {
       uncertain = true;
-      reason = safeFailureReason(undefined, false, error instanceof Error && /timeout/i.test(error.message));
+      reason = safeFailureReason(
+        undefined,
+        false,
+        error instanceof Error && /timeout/i.test(error.message),
+      );
       this.logger.warn(LOG, 'queued chat:continue failed', {
-        errorName: error instanceof Error ? error.name : typeof error, tabId, sessionId, clientMessageId,
+        errorName: error instanceof Error ? error.name : typeof error,
+        tabId,
+        sessionId,
+        clientMessageId,
       });
     }
     if (outcome === 'failed' && uncertain && this.store.get(clientMessageId)) {
-      const receipt = await this.lookupReceipt(sessionId, tabId, clientMessageId);
+      const receipt = await this.lookupReceipt(
+        sessionId,
+        tabId,
+        clientMessageId,
+      );
       if (receipt?.state === 'queued') outcome = 'queued';
-      if (receipt?.state === 'delivered' || receipt?.state === 'steered') outcome = 'admitted';
+      if (receipt?.state === 'delivered' || receipt?.state === 'steered')
+        outcome = 'admitted';
       if (receipt?.state === 'rejected') {
         uncertain = false;
         reason = safeFailureReason(receipt.errorCode, false, false);
@@ -828,9 +1464,15 @@ export class FollowUpQueueService {
     this.pump(tabId);
   }
 
-  private scheduleReceiptRecheck(entry: QueuedFollowUpEntry, sessionId: SessionId): void {
+  private scheduleReceiptRecheck(
+    entry: QueuedFollowUpEntry,
+    sessionId: SessionId,
+  ): void {
     const id = entry.clientMessageId;
-    const check = this.receiptChecks.get(id) ?? { cancelled: false, attempt: 0 };
+    const check = this.receiptChecks.get(id) ?? {
+      cancelled: false,
+      attempt: 0,
+    };
     if (check.cancelled || check.timer) return;
     const delay = RECEIPT_RECHECK_DELAYS_MS[check.attempt];
     if (delay === undefined) {
@@ -845,10 +1487,23 @@ export class FollowUpQueueService {
     }, delay);
   }
 
-  private async abandonUncertain(entry: QueuedFollowUpEntry, sessionId: SessionId, check: ReceiptCheck): Promise<void> {
+  private async abandonUncertain(
+    entry: QueuedFollowUpEntry,
+    sessionId: SessionId,
+    check: ReceiptCheck,
+  ): Promise<void> {
     const { clientMessageId, tabId } = entry;
-    const receipt = await this.lookupReceipt(sessionId, tabId, clientMessageId, true);
-    if (check.cancelled || this.store.get(clientMessageId)?.phase !== 'submitting') return;
+    const receipt = await this.lookupReceipt(
+      sessionId,
+      tabId,
+      clientMessageId,
+      true,
+    );
+    if (
+      check.cancelled ||
+      this.store.get(clientMessageId)?.phase !== 'submitting'
+    )
+      return;
     if (receipt?.state === 'queued') {
       this.cancelReceiptCheck(clientMessageId);
       this.store.update(clientMessageId, { phase: 'queued' });
@@ -862,8 +1517,14 @@ export class FollowUpQueueService {
         check.committed = true;
         check.deadlineTimer = setTimeout(() => {
           check.deadlineTimer = undefined;
-          if (!check.cancelled && this.store.get(clientMessageId)?.phase === 'submitting') {
-            this.actionBanner.showInfo('Still confirming whether the queued message was sent.', tabId);
+          if (
+            !check.cancelled &&
+            this.store.get(clientMessageId)?.phase === 'submitting'
+          ) {
+            this.actionBanner.showInfo(
+              'Still confirming whether the queued message was sent.',
+              tabId,
+            );
           }
         }, COMMITTED_RECEIPT_DEADLINE_MS);
       }
@@ -871,10 +1532,18 @@ export class FollowUpQueueService {
         check.timer = undefined;
         void this.abandonUncertain(entry, sessionId, check);
       }, 30000);
-    } else if (check.committed && receipt !== null && receipt.state === undefined && this.countCommittedMiss(check)) {
+    } else if (
+      check.committed &&
+      receipt !== null &&
+      receipt.state === undefined &&
+      this.countCommittedMiss(check)
+    ) {
       // The backend no longer holds the committed receipt (expired or restarted), so stop polling.
       this.settleUnconfirmed(entry, sessionId);
-    } else if (check.committed || check.attempt <= RECEIPT_RECHECK_DELAYS_MS.length) {
+    } else if (
+      check.committed ||
+      check.attempt <= RECEIPT_RECHECK_DELAYS_MS.length
+    ) {
       check.attempt++;
       check.timer = setTimeout(() => {
         check.timer = undefined;
@@ -891,36 +1560,91 @@ export class FollowUpQueueService {
     return check.committedMisses >= COMMITTED_MISS_LIMIT;
   }
 
-  private settleUnconfirmed(entry: QueuedFollowUpEntry, sessionId: SessionId): void {
+  private settleUnconfirmed(
+    entry: QueuedFollowUpEntry,
+    sessionId: SessionId,
+  ): void {
     const { tabId, clientMessageId } = entry;
-    this.logger.warn(LOG, 'queued receipt could not be confirmed', { tabId, clientMessageId });
-    this.uncertainRetries.set(tabId, { sessionId, content: entry.content, clientMessageId });
+    this.logger.warn(LOG, 'queued receipt could not be confirmed', {
+      tabId,
+      clientMessageId,
+    });
+    this.uncertainRetries.set(tabId, {
+      sessionId,
+      content: entry.content,
+      clientMessageId,
+    });
     this.fail(clientMessageId, undefined, UNCONFIRMED_SEND_MESSAGE);
   }
 
-  private async recheckUncertain(entry: QueuedFollowUpEntry, sessionId: SessionId, check: { cancelled: boolean; attempt: number }): Promise<void> {
+  private async recheckUncertain(
+    entry: QueuedFollowUpEntry,
+    sessionId: SessionId,
+    check: { cancelled: boolean; attempt: number },
+  ): Promise<void> {
     const { clientMessageId, tabId } = entry;
-    if (check.cancelled || this.store.get(clientMessageId)?.phase !== 'submitting') return;
+    if (
+      check.cancelled ||
+      this.store.get(clientMessageId)?.phase !== 'submitting'
+    )
+      return;
     const receipt = await this.lookupReceipt(sessionId, tabId, clientMessageId);
-    if (check.cancelled || this.store.get(clientMessageId)?.phase !== 'submitting') return;
+    if (
+      check.cancelled ||
+      this.store.get(clientMessageId)?.phase !== 'submitting'
+    )
+      return;
     if (receipt?.state === 'queued') {
       this.cancelReceiptCheck(clientMessageId);
       this.store.update(clientMessageId, { phase: 'queued' });
-    } else if (receipt?.state === 'delivered' || receipt?.state === 'steered') this.deliver(clientMessageId, receipt.state);
+    } else if (receipt?.state === 'delivered' || receipt?.state === 'steered')
+      this.deliver(clientMessageId, receipt.state);
     else if (receipt?.state === 'rejected') {
-      this.fail(clientMessageId, safeFailureReason(receipt.errorCode, false, false));
+      this.fail(
+        clientMessageId,
+        safeFailureReason(receipt.errorCode, false, false),
+      );
     } else this.scheduleReceiptRecheck(entry, sessionId);
   }
 
-  private async lookupReceipt(sessionId: SessionId, tabId: string, clientMessageId: string, abandonPending = false): Promise<{ state: 'queued' | 'delivered' | 'steered' | 'pending' | 'rejected' | undefined; errorCode?: unknown; committed?: boolean } | null> {
+  private async lookupReceipt(
+    sessionId: SessionId,
+    tabId: string,
+    clientMessageId: string,
+    abandonPending = false,
+  ): Promise<{
+    state:
+      'queued' | 'delivered' | 'steered' | 'pending' | 'rejected' | undefined;
+    errorCode?: unknown;
+    committed?: boolean;
+  } | null> {
     try {
-      const result = await this.rpc.call('chat:queued-list', { sessionId, tabId, clientMessageId, ...(abandonPending ? { abandonPending: true } : {}) });
+      const result = await this.rpc.call('chat:queued-list', {
+        sessionId,
+        tabId,
+        clientMessageId,
+        ...(abandonPending ? { abandonPending: true } : {}),
+      });
       if (!result.success || !result.data) return null;
-      if (result.data.items.some((item) => item.clientMessageId === clientMessageId)) return { state: 'queued' };
-      return { state: result.data.receipt, errorCode: result.data.receiptErrorCode, committed: result.data.receiptCommitted };
+      if (
+        result.data.items.some(
+          (item) => item.clientMessageId === clientMessageId,
+        )
+      )
+        return { state: 'queued' };
+      return {
+        state: result.data.receipt,
+        errorCode: result.data.receiptErrorCode,
+        committed: result.data.receiptCommitted,
+      };
     } catch (error: unknown) {
       // degradation-audit: reported — the lookup failure is logged and the caller treats null as an unknown receipt.
-      this.logger.warn(LOG, 'queued receipt lookup failed', { errorName: error instanceof Error ? error.name : typeof error, tabId, sessionId, clientMessageId });
+      this.logger.warn(LOG, 'queued receipt lookup failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+        tabId,
+        sessionId,
+        clientMessageId,
+      });
       return null;
     }
   }
@@ -935,11 +1659,15 @@ export class FollowUpQueueService {
   }
 
   private cancelTabReceiptChecks(tabId: string): void {
-    for (const entry of this.store.forTab(tabId)) this.cancelReceiptCheck(entry.clientMessageId);
+    for (const entry of this.store.forTab(tabId))
+      this.cancelReceiptCheck(entry.clientMessageId);
     this.uncertainRetries.delete(tabId);
   }
 
-  private async sendCommand(entry: QueuedFollowUpEntry, sessionId: SessionId): Promise<void> {
+  private async sendCommand(
+    entry: QueuedFollowUpEntry,
+    sessionId: SessionId,
+  ): Promise<void> {
     const { tabId, clientMessageId } = entry;
     this.sending.add(tabId);
     this.store.update(clientMessageId, { phase: 'submitting', sessionId });
@@ -950,7 +1678,10 @@ export class FollowUpQueueService {
         tabId,
         ...(entry.ownerToken ? { ownerToken: entry.ownerToken } : {}),
       });
-      if (isHandoffWorkBlocker(entry.content, outcome) && this.store.get(clientMessageId)) {
+      if (
+        isHandoffWorkBlocker(entry.content, outcome) &&
+        this.store.get(clientMessageId)
+      ) {
         this.heldHandoffTabs.add(tabId);
         this.store.update(clientMessageId, { phase: 'held' });
         this.advisoryDelay = ADVISORY_RECHECK_MS;
@@ -959,7 +1690,9 @@ export class FollowUpQueueService {
       }
       delivered = outcome?.success === true;
     } catch (error: unknown) {
-      this.logger.warn(LOG, 'held slash command send failed', { errorName: error instanceof Error ? error.name : typeof error });
+      this.logger.warn(LOG, 'held slash command send failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
     } finally {
       this.sending.delete(tabId);
     }
@@ -968,10 +1701,7 @@ export class FollowUpQueueService {
       this.store.settle(clientMessageId, 'delivered');
     } else if (this.store.settle(clientMessageId, 'failed')) {
       // The sender kept the prompt as the failed bubble; do not duplicate it.
-      this.actionBanner.showError(
-        'A queued command was not sent.',
-        tabId,
-      );
+      this.actionBanner.showError('A queued command was not sent.', tabId);
     }
     this.pump(tabId);
   }
@@ -986,7 +1716,11 @@ export class FollowUpQueueService {
     if (entry) this.appendDeliveredBubble(entry, consumedAt);
   }
 
-  private fail(clientMessageId: string, reason?: string, message?: string): void {
+  private fail(
+    clientMessageId: string,
+    reason?: string,
+    message?: string,
+  ): void {
     this.cancelReceiptCheck(clientMessageId);
     const entry = this.store.settle(clientMessageId, 'failed');
     if (!entry) return;
@@ -1001,10 +1735,18 @@ export class FollowUpQueueService {
   }
 
   /** The user bubble, once a turn took the item, on the tab still showing its session. */
-  private appendDeliveredBubble(entry: QueuedFollowUpEntry, consumedAt?: number): void {
+  private appendDeliveredBubble(
+    entry: Pick<
+      QueuedFollowUpEntry,
+      'tabId' | 'sessionId' | 'clientMessageId' | 'content' | 'options'
+    >,
+    consumedAt?: number,
+  ): void {
     const tab = this.findTab(entry.tabId);
-    if (!tab?.claudeSessionId || tab.claudeSessionId !== entry.sessionId) return;
-    if (tab.messages.some((message) => message.id === entry.clientMessageId)) return;
+    if (!tab?.claudeSessionId || tab.claudeSessionId !== entry.sessionId)
+      return;
+    if (tab.messages.some((message) => message.id === entry.clientMessageId))
+      return;
     const images = entry.options?.images;
     const message = createExecutionChatMessage({
       id: entry.clientMessageId,
@@ -1016,10 +1758,36 @@ export class FollowUpQueueService {
       sessionId: tab.claudeSessionId,
     });
     this.tabManager.setMessages(tab.id, [...tab.messages, message]);
-    if (consumedAt === undefined) this.streamingHandler.recordUserPromptBoundary(tab.id, message);
+    if (consumedAt === undefined)
+      this.streamingHandler.recordUserPromptBoundary(tab.id, message);
+  }
+
+  private adoptBudgetAdvisory(
+    entry: PendingBudgetAdvisory,
+    tabId: string,
+  ): void {
+    if (
+      entry.tabId === tabId ||
+      this.findTab(tabId)?.claudeSessionId !== entry.sessionId
+    )
+      return;
+    entry.tabId = tabId;
+    entry.onAdopted?.(tabId);
+  }
+
+  private stopUnboundAdvisory(entry: PendingBudgetAdvisory): void {
+    // A revoked binding cannot be polled. Stop the claim even if the last
+    // best-effort withdrawal fails, so reopening cannot trigger a second send.
+    if (entry.phase !== 'held' && !entry.withdrawal)
+      void this.requestAdvisoryWithdrawal(entry);
+    this.settleBudgetAdvisory(entry, 'stopped');
   }
 
   private onTabClosed(event: ClosedTabEvent): void {
+    for (const entry of this.budgetAdvisories.values()) {
+      if (entry.automatic && entry.tabId === event.tabId)
+        this.stopUnboundAdvisory(entry);
+    }
     this.heldHandoffTabs.delete(event.tabId);
     this.cancelTabReceiptChecks(event.tabId);
     if (event.kind === 'reset') {

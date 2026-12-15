@@ -2,7 +2,7 @@
  * Explicit check of one SAVED connection, behind `auth:checkConnection`
  * (TASK_2026_555 Batch 28c, Task 28c.2).
  *
- * - Built-in API-key connections and direct Anthropic run the stored-key probe
+ * - Built-in API-key connections and the direct Anthropic API run the stored-key probe
  *   of `auth:verifyDraftConnection` (`DraftVerificationService.verify` with
  *   `credential: { kind: 'stored' }` and no base URL, so it is bound to the
  *   saved endpoint). That is one minimal inference request; with no stored key
@@ -34,15 +34,19 @@ import type {
   ClaudeAmbientLoginStatusReader,
   DraftVerificationService,
   ICodexAuthService,
+  NativeApiKeyAccess,
 } from '@ptah-extension/auth-providers';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   getAnthropicProvider,
   getCustomProviderEntry,
   getProviderSessionProfile,
+  isCodexConnectionId,
+  isGeminiConnectionId,
 } from '@ptah-extension/shared';
 import type {
   AuthVerifyDraftConnectionResult,
+  CodexHomeSnapshot,
   ConnectionCheckFailureReason,
   ConnectionCheckRecord,
   CustomProviderEntry,
@@ -60,24 +64,19 @@ import {
 
 /** How a saved connection is checked. */
 export type ConnectionCheckKind =
-  | 'apiKey'
-  | 'custom'
-  | 'codex'
-  | 'claude-cli'
-  | 'provider-session';
-
-const CODEX_PROVIDER_ID = 'openai-codex';
+  'apiKey' | 'custom' | 'codex' | 'claude-cli' | 'provider-session';
 
 /** Classify a saved connection. `undefined` = unknown id; `null` = no check (local servers). */
 export function connectionCheckKind(
   providerId: string,
 ): ConnectionCheckKind | null | undefined {
   if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) return 'apiKey';
+  if (isGeminiConnectionId(providerId)) return 'provider-session';
+  if (isCodexConnectionId(providerId)) return 'codex';
   const provider = getAnthropicProvider(providerId);
   if (!provider) return undefined;
   if (provider.nativeAuth) return 'claude-cli';
   if (getProviderSessionProfile(provider.id)) return 'provider-session';
-  if (provider.id === CODEX_PROVIDER_ID) return 'codex';
   if (provider.isCustom) return 'custom';
   // Local servers and key-optional routes (e.g. Ollama Cloud) have no stored-key check.
   return (provider.authType ?? 'apiKey') === 'apiKey' && !provider.isLocal
@@ -87,6 +86,8 @@ export function connectionCheckKind(
 
 export interface ConnectionCheckerDeps {
   readonly recorder: ConnectionCheckRecorder;
+  readonly readCodexHome?: () => Promise<CodexHomeSnapshot | undefined>;
+  readonly nativeApiKeyAccess?: Pick<NativeApiKeyAccess, 'status' | 'revision'>;
   readonly draftVerification: Pick<DraftVerificationService, 'verify'>;
   readonly codexAuth: Pick<ICodexAuthService, 'getTokenStatus' | 'clearCache'>;
   readonly ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>;
@@ -103,6 +104,7 @@ export class ConnectionChecker {
     string,
     {
       readonly ticket: ConnectionCheckTicket;
+      readonly revision: number | undefined;
       readonly result: Promise<ConnectionCheckRecord>;
     }
   >();
@@ -121,34 +123,64 @@ export class ConnectionChecker {
     providerId: string,
     kind: ConnectionCheckKind,
   ): Promise<ConnectionCheckRecord> {
+    // A switch prompt needs a fresh revision even when another check is running.
+    if (
+      kind === 'codex' &&
+      (this.deps.readCodexHome || providerId === 'codex-api')
+    ) {
+      return this.checkCodexHome(providerId);
+    }
+    const revision =
+      providerId === 'gemini-api'
+        ? this.deps.nativeApiKeyAccess?.revision(providerId)
+        : undefined;
     const running = this.inFlight.get(providerId);
-    if (running && this.deps.recorder.isCurrent(running.ticket)) {
+    if (
+      running &&
+      running.revision === revision &&
+      this.deps.recorder.isCurrent(running.ticket)
+    ) {
       return running.result;
     }
     const ticket = this.deps.recorder.begin(providerId);
-    const result = this.run(ticket, kind).finally(() => {
+    const result = this.run(ticket, kind, revision).finally(() => {
       if (this.inFlight.get(providerId)?.result === result)
         this.inFlight.delete(providerId);
     });
-    this.inFlight.set(providerId, { ticket, result });
+    this.inFlight.set(providerId, { ticket, revision, result });
     return result;
   }
 
   private async run(
     ticket: ConnectionCheckTicket,
     kind: ConnectionCheckKind,
+    revision: number | undefined,
   ): Promise<ConnectionCheckRecord> {
     const { providerId } = ticket;
     let record: ConnectionCheckRecord;
     try {
-      record = await this.probe(providerId, kind, ticket.sequence);
+      record =
+        providerId === 'gemini-api'
+          ? await this.checkGeminiKey()
+          : await this.probe(providerId, kind, ticket.sequence);
     } catch (error: unknown) {
       // Never the message: a provider or SDK error can echo request details.
       this.deps.logger.warn('Connection check failed unexpectedly', {
         providerId,
-        errorType: error instanceof Error ? error.name : 'unknown',
+        errorType: error instanceof Error ? 'Error' : 'unknown',
       });
       record = failedCheck('unclassified');
+    }
+    if (providerId === 'gemini-api') {
+      const current = this.deps.recorder.get(providerId);
+      if (!this.deps.recorder.isCurrent(ticket)) {
+        return current ?? failedCheck('cancelled');
+      }
+      if (revision !== this.deps.nativeApiKeyAccess?.revision(providerId)) {
+        return failedCheck('cancelled');
+      }
+      // Local installation and storage evidence cannot reverse a native rejection.
+      if (current?.reason === 'credential-rejected') return current;
     }
     this.deps.recorder.complete(ticket, record);
     this.deps.logger.info('Connection check recorded', {
@@ -158,6 +190,59 @@ export class ConnectionChecker {
       latencyMs: record.latencyMs,
     });
     return record;
+  }
+
+  private async checkCodexHome(
+    providerId: string,
+  ): Promise<ConnectionCheckRecord> {
+    const ticket = this.deps.recorder.begin(providerId);
+    const codexHome = await this.deps.readCodexHome?.();
+    if (!this.deps.recorder.isCurrent(ticket)) return failedCheck('cancelled');
+    const prior = this.deps.recorder.get(providerId);
+    // Local account evidence cannot reverse a rejection from the provider.
+    if (providerId === 'codex-api' && prior?.reason === 'credential-rejected') {
+      return codexHome ? { ...prior, codexHome } : prior;
+    }
+    let record: ConnectionCheckRecord;
+    if (!codexHome || codexHome.busy || codexHome.reason === 'stale') {
+      record = failedCheck('unclassified');
+    } else if (!codexHome.installed) {
+      record = failedCheck('not-installed');
+    } else if (codexHome.homeAccount === 'unknown') {
+      record = failedCheck('unclassified');
+    } else if (providerId === 'codex-api') {
+      record =
+        codexHome.homeAccount === 'apiKey' &&
+        (codexHome.ptahActivated || codexHome.activeAccountConfirmed)
+          ? verified(null)
+          : failedCheck('authentication-deferred');
+    } else if (codexHome.homeAccount !== 'chatgpt') {
+      record = failedCheck('signed-out');
+    } else {
+      // A ChatGPT home is not enough: the sign-in token must also be fresh.
+      this.deps.codexAuth.clearCache();
+      const token = await this.deps.codexAuth.getTokenStatus();
+      if (!this.deps.recorder.isCurrent(ticket))
+        return failedCheck('cancelled');
+      record = token.unavailable
+        ? failedCheck('unclassified')
+        : token.authenticated && !token.stale
+          ? verified(null)
+          : failedCheck('signed-out');
+    }
+    this.deps.recorder.complete(ticket, record);
+    return codexHome ? { ...record, codexHome } : record;
+  }
+
+  private async checkGeminiKey(): Promise<ConnectionCheckRecord> {
+    const row = await this.deps.providerSessionAuth?.probe({
+      refreshProfile: 'antigravity',
+    });
+    if (!row?.antigravity?.installed) return failedCheck('not-installed');
+    const key = await this.deps.nativeApiKeyAccess?.status('gemini-api');
+    if (key?.status === 'missing') return failedCheck('no-stored-credential');
+    if (key?.status !== 'saved') return failedCheck('unclassified');
+    return failedCheck('authentication-deferred');
   }
 
   private async probe(
@@ -200,7 +285,8 @@ export class ConnectionChecker {
         const status = await this.deps.ambientLogin?.read({ refresh: true });
         if (status?.state === 'connected') return verified(null);
         if (status?.state === 'signed-out') return failedCheck('signed-out');
-        if (status?.reason === 'cli-missing') return failedCheck('not-installed');
+        if (status?.reason === 'cli-missing')
+          return failedCheck('not-installed');
         if (status?.reason === 'timeout') return failedCheck('timeout');
         return failedCheck('unclassified');
       }
@@ -219,9 +305,14 @@ export class ConnectionChecker {
     const profile = getProviderSessionProfile(providerId);
     const row =
       profile && this.deps.providerSessionAuth
-        ? (await this.deps.providerSessionAuth.probe({ refreshProfile: profile }))[profile]
+        ? (
+            await this.deps.providerSessionAuth.probe({
+              refreshProfile: profile,
+            })
+          )[profile]
         : undefined;
-    if (row?.authenticationCheckedOnOpen) return failedCheck('authentication-deferred');
+    if (row?.authenticationCheckedOnOpen)
+      return failedCheck('authentication-deferred');
     if (!row?.installed) return failedCheck('not-installed');
     return row.authenticated ? verified(null) : failedCheck('signed-out');
   }
