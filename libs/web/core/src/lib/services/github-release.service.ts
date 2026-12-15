@@ -114,13 +114,25 @@ export class GitHubReleaseService {
   /** Parses the snapshot, or returns nothing when any entry is not a usable release. */
   private parseSnapshot(data: unknown, count: number): ParsedRelease[] {
     if (!Array.isArray(data)) return [];
-    try {
-      return data
-        .slice(0, count)
-        .map((r) => this.parseRelease(r as GitHubRelease));
-    } catch {
-      return [];
-    }
+    const entries = data.slice(0, count);
+    return entries.every((r) => this.isRelease(r))
+      ? entries.map((r: GitHubRelease) => this.parseRelease(r))
+      : [];
+  }
+
+  private isRelease(value: unknown): value is GitHubRelease {
+    if (typeof value !== 'object' || value === null) return false;
+    const r = value as Partial<GitHubRelease>;
+    return (
+      typeof r.tag_name === 'string' &&
+      Array.isArray(r.assets) &&
+      r.assets.every(
+        (a) =>
+          typeof a?.name === 'string' &&
+          typeof a.size === 'number' &&
+          typeof a.browser_download_url === 'string',
+      )
+    );
   }
 
   private parseRelease(release: GitHubRelease): ParsedRelease {
