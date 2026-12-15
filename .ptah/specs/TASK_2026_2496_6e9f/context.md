@@ -230,6 +230,24 @@ These answers are binding for both documents.
    (`workspace-llm-resolver.ts:300-308`). A new role must never fall through to the memory
    curator's keys silently.
 
+## User decisions for Doc 2 (answered 15 December 2026)
+
+Decisions 1 to 4 are the user's answers to the open questions of the intern learning loop design.
+Decisions 5 to 8 are defaults the user asked the design to choose, with the instruction to take the
+most conservative or the smallest-scope option where the design is unsure. The same table, with its
+section references, is the "Decisions of record" section of `intern-learning-loop-design.md`.
+
+| # | Decision | Source and reason |
+| --- | --- | --- |
+| 1 | **Studio key: option A.** A system keyring is required. The broker starts only when `getStorageBackend()` returns `protected`. Training stays disabled until then, with a user-facing setup step and a refusal message that names the fix. | user |
+| 2 | **Scoring: sample the senior scores.** Counted metrics on every replay episode. The four axes on a random subset of about 25 percent per arm, drawn with a fixed seed per evaluation. Promotion uses the counted metrics plus the sampled axes. | user |
+| 3 | **Sequence length: start at 1,024.** 2,048 and then 4,096 only after a stable measured run at the previous length, measured by memory, swap and step time. | user |
+| 4 | **GPU priority: no preemption.** The voice refiner stays on the CPU, and no intern cancel path is needed. | user |
+| 5 | **Retention: 30 days for episode and payload files, a 90 day ceiling for a pinned file, 180 days for a pair row, no limit for an episode row, and a dataset that follows its adapter.** | design default. The files hold real arguments and real results, the rows do not, so the short limit falls on the sensitive class only and the metric history survives. |
+| 6 | **Healing override: assume none exists.** Keep the manual server setting and the recorded flag. The broker uses a per-request field only when a Studio release reports one. | design default. The answer is outside this repository, so the conservative default is the behavior that already works. |
+| 7 | **Renderer scope: minimal per phase.** Each phase ships only the surface its own step needs. The complete ledger view becomes an optional later phase. | design default. Smallest scope. The loop runs without a ledger view, and a view built before the data settles would be rebuilt. |
+| 8 | **Benchmark and headless capture: stays off.** The recorder is bound in the Electron composition root only, for the life of the design. | design default. Binding it in the benchmark container would make the benchmark write to the shared database, which changes its isolation for no measurement gain. |
+
 ## Rules both documents must hold
 
 - Electron first (`apps/ptah-electron`), renderer stays `apps/ptah-extension-webview`.

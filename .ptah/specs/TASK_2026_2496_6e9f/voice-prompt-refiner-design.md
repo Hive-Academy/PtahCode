@@ -32,6 +32,7 @@ numbers are stable from revision 1.
 | Hold policy | Every mode holds in the 0.50 to 0.80 band. A held draft never auto-sends |
 | Language hint | Auto detect by default. The setting stays so the user can pin a dialect later |
 | Failure policy | Submit the raw transcript and record a degradation note |
+| GPU priority against the intern | No preemption. The refiner stays on the CPU, so it never takes the device from an intern lane and this design needs no intern cancel path. A GPU-backed entry the user selects waits, is refused with `device-busy`, and falls back to the raw transcript (Doc 2 decision 4, section 9.6 rule 9) |
 
 ---
 

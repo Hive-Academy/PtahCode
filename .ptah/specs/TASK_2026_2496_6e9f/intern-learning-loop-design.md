@@ -12,6 +12,28 @@ The host is the Electron desktop application `apps/ptah-electron`. The renderer 
 `apps/ptah-extension-webview`. Every claim about current behavior carries a `file:line`
 reference. Every reference was opened during this design pass.
 
+Revision 2, 15 December 2026. It carries the answers to every open question of revision 1. Section
+numbers are stable from revision 1. Section 13 no longer asks questions. It records the answers.
+
+---
+
+## Decisions of record
+
+Decisions 1 to 4 are the user's answers. Decisions 5 to 8 are design defaults that the user asked
+the design to choose, with the instruction to take the most conservative or the smallest-scope
+option where the design is unsure. Every decision below is binding for this document.
+
+| # | Decision | Source | Sections changed |
+| --- | --- | --- | --- |
+| 1 | **Studio key: option A.** A system keyring is required. The broker starts only when `getStorageBackend()` returns `protected`, which on Linux means an installed and unlocked `gnome-keyring` or KWallet. Training stays disabled until then, with a setup step and a refusal message that names the fix. | user | 7.4, 7.9, 11 (PR 6), 12 (risk 12) |
+| 2 | **Scoring: sample the senior scores.** The counted metrics run on every replay episode. The senior scores the four axes on a random subset of about 25 percent per arm, selected with a fixed seed per evaluation, so the selection is reproducible. Promotion uses the counted metrics plus the sampled axes. | user | 8.1, 8.3, 8.4, 11 (PR 7), 12 (risk 5) |
+| 3 | **Sequence length: start at 1,024.** A step up to 2,048 and then to 4,096 is allowed only after a stable measured run at the previous length, with memory, swap and step time recorded. | user | 6.4, 7.5, 7.6, 12 (risk 8) |
+| 4 | **GPU priority: no preemption.** The voice refiner stays on the CPU. It never takes the device from the intern, and this design needs no intern cancel path. | user | 9.6, 12 (risk 11), Doc 1 section 1 |
+| 5 | **Retention: short for bodies, long for counters.** Episode body files and call payload files live 30 days, with a 90 day ceiling for a file that an unexported pair still needs. Pair rows live 180 days after their last dataset use. Episode rows live without a limit, because they hold counters and scores and no raw argument. Dataset files follow the adapter that used them. | design default. Reason: the files hold real arguments and real results, the rows do not, so the short limit falls on the sensitive class only, and the metric history survives. | 2.6 (new), 3.9, 4.4, 6.8, 12 (risk 10) |
+| 6 | **Healing override: assume none exists.** The design keeps the manual server setting and the recorded flag. The broker probes once for a per-request field and uses it only when the server reports one. No promotion reads an assumed value. | design default. Reason: the answer is outside this repository, so the conservative default is the behavior that already works. | 8.2 |
+| 7 | **Renderer scope: minimal in the first release.** Each phase ships only the surface its own step needs to be operable. The complete ledger view is deferred to an optional later phase. | design default. Reason: smallest scope. The loop runs without a ledger view, and a view built before the data settles would be rebuilt. | 9.7, 11 (PR 3, PR 5, PR 7), 11 (PR 8) |
+| 8 | **Benchmark and headless capture: stays off.** The recorder is bound in the Electron composition root only, for the life of this design. | design default. Reason: binding it in the benchmark container would make the benchmark write to the shared database, which changes its isolation for no measurement gain. | 1.1, 10.3, 11 (PR 2) |
+
 ---
 
 ## 0. Corrections to the inputs
@@ -79,9 +101,10 @@ avoid depending on `vscode-core`
 
 Capture is bound in the Electron composition root only. The benchmark container
 (`libs/backend/cli-engine/src/lib/container.ts`) and the headless hosts bind no recorder, so a
-benchmark lane and a CLI lane produce no episode. This is deliberate for the first phases, and it
-is stated here because the repository requires the benchmark libraries to keep working. The no-op
-behavior of an unbound port is what keeps them working.
+benchmark lane and a CLI lane produce no episode. This is deliberate for the life of this design
+(decision 8, with the reason in section 10.3), and it is stated here because the repository
+requires the benchmark libraries to keep working. The no-op behavior of an unbound port is what
+keeps them working.
 
 ### 1.2 Data flow
 
@@ -286,6 +309,10 @@ CREATE TABLE IF NOT EXISTS intern_episodes (
   expected_gate_runs INTEGER,
   segments_truncated INTEGER NOT NULL DEFAULT 0,
   capture_integrity TEXT NOT NULL DEFAULT 'unknown',
+  -- 'present' or 'expired'. The retention sweeper of section 2.6 sets 'expired'
+  -- after it deletes the body file and the call payload file, so an export
+  -- refuses the episode instead of reading a missing file.
+  payload_state TEXT NOT NULL DEFAULT 'present',
   score_fidelity INTEGER,
   score_code_quality INTEGER,
   score_judgment INTEGER,
@@ -499,6 +526,8 @@ export interface InternEpisodeRecord {
   readonly counters: EpisodeCounters;
   readonly segmentsTruncated: boolean;
   readonly captureIntegrity: CaptureIntegrity;
+  /** 'expired' once the retention sweeper of section 2.6 removed the files. */
+  readonly payloadState: 'present' | 'expired';
   readonly scores: EpisodeScores;
   readonly closedAt: number | null;
   readonly closeReason: EpisodeCloseReason | null;
@@ -552,6 +581,39 @@ export interface EpisodeCallPayload {
   readonly redactionVersion: number;
 }
 ```
+
+### 2.6 Retention and deletion
+
+Decision 5 of the decisions of record. Four classes of data have four different lifetimes, because
+they carry different content. The sensitive class is the one that holds real arguments and real
+results, and it gets the short limit. The counter class holds no argument, so deleting it would
+destroy the metric history for no privacy gain.
+
+| Class | Where | Default lifetime | Why |
+| --- | --- | --- | --- |
+| Episode row | `intern_episodes`, `intern_episode_tool_calls` | No limit | Counters, validity labels, scores and identifiers only. The evaluation history of section 8 reads them, and a deleted row makes an old comparison unreproducible. |
+| Episode body file and call payload file | `~/.ptah/episodes/<episode_id>.jsonl` and the body blob | 30 days after the episode closes | They hold redacted but real arguments and truncated results (section 3.9). Thirty days covers the review window of a task and the export that follows it. |
+| Pinned payload file | the same files | 90 days, a hard ceiling | A file that an approved but unexported pair still needs is kept past 30 days. The ceiling stops an unexported pair from pinning a file forever. |
+| Pair row | `intern_training_pairs` | 180 days after the last dataset that used it | A pair is the training value of the loop. It holds the corrected arguments in full (section 4.4), so it is not kept without a limit. |
+| Dataset files | `~/.ptah/datasets/<role_id>/<dataset_id>/` | Until the adapter that used them leaves `'candidate'` and `'promoted'`, then 90 days | A promoted adapter must stay reproducible. A rejected or rolled-back one does not. |
+
+Five rules govern the sweeper.
+
+1. **One sweeper, at host boot and once a day.** It runs beside the boot sweep of section 3.1 and
+   the orphan-blob sweep of section 2.3, in the same component and on the same schedule, rather
+   than as a second scheduler. The two sweeps answer different questions: one closes an open
+   episode, the other deletes an expired file.
+2. **A file is deleted before its row.** A row whose file is gone records
+   `payload_state = 'expired'`, so a later export refuses the episode instead of reading a missing
+   file. A missing file is never treated as an empty file.
+3. **A deletion is counted, never silent.** The sweeper records how many files and rows it removed
+   per class. A capture gap and a retention deletion must not look alike in the metrics.
+4. **Every lifetime is a setting.** The defaults above are the shipped values. The keys live beside
+   the other role settings, and a value of `0` means "no limit" for the row classes only. A body
+   file and a payload file cannot be set to "no limit", because the document states that they are
+   the sensitive class.
+5. **A pinned holdout episode is never deleted by the sweeper.** Its files are retained while its
+   `holdout_tasks` row exists, because section 8.5 replays it against a pinned commit.
 
 ---
 
@@ -878,7 +940,9 @@ source the export of section 6 could not be built at all.
    reach the disk in full. The write cap is generous (32,000 characters) so that one capture can
    serve several export budgets, and the export cap of section 6.4 narrows it further.
 3. **Mode `0600`, directory `0700`.** The file holds redacted but real arguments.
-4. **Deleted with its row.** The same rule as the body blob.
+4. **Deleted with its row, and deleted on expiry.** The same rule as the body blob. The file also
+   expires 30 days after the episode closes, or 90 days when an unexported pair still needs it, and
+   the row then carries `payload_state = 'expired'` (section 2.6).
 
 The file is also the baseline that two other features need. The artifact diff of section 4.3 reads
 the `Write` and `Edit` payloads of the episode to reconstruct what the intern produced, and the
@@ -1055,6 +1119,10 @@ Not stored, deliberately:
 
 Every stored text field passes the redaction chain of section 6.3 before the write, and
 `redaction_version` records which chain ran. An unapproved pair never reaches a dataset.
+
+A pair row is not kept without a limit. It lives 180 days after the last dataset that used it, and
+an unused pair lives 180 days after its creation (section 2.6). The row holds the corrected
+arguments in full, which is the reason for the limit.
 
 ---
 
@@ -1313,8 +1381,16 @@ and a 4,096-token run is a poor bet while Ptah stays busy (`context.md:53-55`).
 
 | Sequence budget | `max_result_chars` | Effect |
 | --- | --- | --- |
-| 1,024 tokens (the pilot) | 2,000 | Keeps p50 whole and truncates above roughly p70. |
-| 4,096 tokens | 8,000 | Keeps p90 whole. |
+| 1,024 tokens (the first run) | 2,000 | Keeps p50 whole and truncates above roughly p70. |
+| 2,048 tokens (second rung) | 4,000 | Keeps roughly p85 whole. |
+| 4,096 tokens (third rung) | 8,000 | Keeps p90 whole. |
+
+**The ladder, decision 3 of the decisions of record.** Every first real run uses 1,024 tokens. A
+step to 2,048 and then to 4,096 is allowed only after a stable measured run at the previous rung.
+"Stable" is three recorded facts on that run, not an impression: peak host memory, peak swap use
+and the mean optimizer step time, each written into `local_training_runs.params` beside the
+sequence length. A run that swapped, that was stopped by the wall-clock ceiling, or that failed
+does not unlock the next rung. A skipped rung is refused, so a 1,024 run never unlocks 4,096.
 
 A truncated result keeps a head and a tail with an explicit marker between them, because the tail
 of a command result often holds the exit status that the grounded answer must cite. A conversation
@@ -1513,19 +1589,42 @@ when Linux offers only the basic text backend, which is not encryption at all.
 `getValueProtection(key)` reports the same thing per value (`:72-81`).
 
 This machine is Linux (`context.md:18`), so `basic_text` is a real possibility and the design must
-not assume otherwise. The broker therefore has a start gate:
+not assume otherwise. **The user chose option A of section 7.9: a system keyring is required.** The
+broker therefore has a start gate with one passing state:
 
-- At startup the broker calls `getStorageBackend()`. When the answer is `basic_text` or
-  `unavailable`, the broker refuses to start, refuses to store a key, and reports
+- At startup the broker calls `getStorageBackend()`. It starts only when the answer is `protected`.
+  Every other answer refuses the start, refuses to store a key, and reports
   `secret-storage-unprotected` to the renderer with the backend name.
-- When the answer is `unknown`, the broker starts in read-only mode: the four read tools work and
-  every approval-gated tool is refused. `unknown` is what the implementation returns when the probe
-  throws (`:66-69`), so it is a degraded state and not a safe one.
+- `basic_text` and `unavailable` are refused because the value would be stored in clear text behind
+  the `plain:` marker.
+- **`unknown` is refused as well.** An earlier draft started read-only on `unknown`. Decision 1
+  removes that allowance, because `unknown` is what the implementation returns when the probe
+  throws (`:66-69`), which is a state the host cannot distinguish from an unprotected one. A state
+  that cannot be distinguished from an unsafe state is treated as unsafe.
 - A stored key whose `getValueProtection` is `plaintext` is treated as compromised. The broker
   refuses it and asks for a new one.
+- Training stays disabled while the gate refuses. The renderer shows the Studio controls in a
+  disabled state with the refusal message, rather than hiding them, so the user can see that a
+  feature exists and what unlocks it.
 
-Section 7.9 states the residual risk that remains even with a keyring, and gives the recommendation
-the user must choose between.
+**The setup step, in the user's words.** The renderer shows this text, and the same text is the
+refusal message of every gated action:
+
+> Local training is off. Ptah will not store the Unsloth Studio management key on this machine,
+> because secret storage reports the backend `basic_text`, which is not encryption.
+>
+> To turn it on:
+>
+> 1. Install a system keyring. On this machine that is `gnome-keyring` or KWallet.
+> 2. Unlock it in your desktop session. A locked keyring reads as unprotected.
+> 3. Restart Ptah, then open Settings, Background models, Intern, Studio access.
+> 4. Enter the management key. Episode capture, export and the intern itself keep working the
+>    whole time. Only training, model loading and model export wait for this step.
+
+The message names the observed backend, the fix and the scope of what is blocked. It never prints
+the key, a path inside the user-data directory, or upstream text.
+
+Section 7.9 states the residual risk that remains even with a keyring.
 
 ### 7.5 The Studio tool allowlist
 
@@ -1563,7 +1662,7 @@ raw object. Each schema is a closed set:
 | --- | --- | --- |
 | `studio_status`, `list_models`, `list_training_runs` | none | — |
 | `datasets` | `action: 'list'` only | every write action is refused before any call |
-| `start_training` | `dataset_id`, `sequence_length` in `{1024, 4096}`, `epochs` at most 3, `approval_id` | base model from the role descriptor, output directory inside the broker-owned adapter root, `push_to_hub: false`, `trust_remote_code: false`, `report_to: 'none'` |
+| `start_training` | `dataset_id`, `sequence_length` in `{1024, 2048, 4096}` and only the rung the ladder of section 6.4 has unlocked, `epochs` at most 3, `approval_id` | base model from the role descriptor, output directory inside the broker-owned adapter root, `push_to_hub: false`, `trust_remote_code: false`, `report_to: 'none'` |
 | `cancel` | `studio_job_id` that exists in `local_training_runs` | — |
 | `export_model` | `training_run_id` that exists, `approval_id` | the output path, which is always the broker-owned adapter root, and a refusal for any path argument the caller supplies |
 | `load_model`, `unload_model` | `adapter_id` or none, `approval_id` | the model reference from the role descriptor |
@@ -1603,6 +1702,9 @@ approval and execution, and an approval for one dataset cannot authorize another
   run is 375 optimizer steps per epoch at 40 to 160 seconds per update, which is roughly 4 to 17
   hours (`context.md:53-55`), so a ceiling below the upper estimate is a deliberate stop and the
   refusal text says so.
+- A sequence length the ladder has unlocked. The broker refuses a rung whose previous rung has no
+  stable recorded run, with `sequence-rung-locked`, and the refusal names the rung that must run
+  first (decision 3 and section 6.4).
 - A dataset allowlist with a staged copy. `start_training` accepts a `dataset_id` that exists in
   `training_datasets`. It never accepts a free-form path. Checking the digest and then handing
   Studio the original path is a time-of-check to time-of-use gap: Studio reads the file minutes or
@@ -1695,20 +1797,23 @@ Two conditions decide whether that second line is real.
 2. **Can the lane read the path.** Today nothing stops it. A lane's working directory is its
    worktree, but its shell is not confined to it.
 
-**Recommendation, and the choice the user owns.** The recommendation is option A, because it is the
-only one that removes the exposure rather than reducing it, and because the cost is a one-time
-setup step on a machine that already runs a desktop session.
+**The decision: option A.** The user chose option A on 15 December 2026. It is the only option that
+removes the exposure rather than reducing it, and the cost is a one-time setup step on a machine
+that already runs a desktop session. Section 7.4 holds the start gate and the setup text. Options B
+and C stay in the table below as the record of the choice, and neither is designed further.
 
 | Option | What it means | Cost | Residual risk |
 | --- | --- | --- | --- |
-| **A. Require a keyring (recommended)** | The broker starts only when `getStorageBackend()` returns `protected`. On this Linux machine that means installing and unlocking `gnome-keyring` or KWallet. | One setup step. No training at all until it is done. | The key is readable only while the host process holds it in memory. A lane cannot read a `safeStorage` ciphertext. |
+| **A. Require a keyring (CHOSEN)** | The broker starts only when `getStorageBackend()` returns `protected`. On this Linux machine that means installing and unlocking `gnome-keyring` or KWallet. | One setup step. No training at all until it is done. | The key is readable only while the host process holds it in memory. A lane cannot read a `safeStorage` ciphertext. |
 | **B. Per-session key entry** | The key is never stored. The senior pastes it when a training action is approved, and the host holds it in memory for that action only. | The senior pastes a key for every training start and every model load. | The key is in host memory for the length of one action. A lane cannot read another process's memory without a debugger. |
 | **C. Store it anyway and confine the lane** | Keep the current storage and add a filesystem restriction to the intern lane, so the secret path is unreadable to it. | A new confinement mechanism that does not exist in this repository today. | High. A confinement built for this purpose is new security-relevant code, and any gap re-opens the exposure. |
 
-Option C is not recommended and is not designed here. It is listed so the choice is complete.
+Option C was not recommended and is not designed here. It is listed so the record of the choice is
+complete.
 
-Whichever option the user picks, one rule holds: the document must not claim that the intern cannot
-reach the key. It claims only that Ptah does not hand it over.
+One rule holds under option A as well: the document must not claim that the intern cannot reach the
+key. It claims only that Ptah does not hand it over, and that a `safeStorage` ciphertext in the
+secret file is of no use to a reader of that file.
 
 ---
 
@@ -1780,6 +1885,13 @@ CREATE TABLE IF NOT EXISTS adapter_evaluations (
   metrics TEXT NOT NULL,
   auto_heal_tool_calls INTEGER NOT NULL,
   auto_heal_source TEXT NOT NULL,
+  -- Score sampling, decision 2. The seed is per evaluation and is written
+  -- before the senior scores anything, so the selected set cannot be chosen
+  -- after the counted metrics are known.
+  score_sample_seed TEXT NOT NULL,
+  score_sample_rate REAL NOT NULL DEFAULT 0.25,
+  score_sample_size INTEGER NOT NULL,
+  scored_episode_count INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_adapter_eval_adapter
@@ -1790,6 +1902,9 @@ CREATE INDEX IF NOT EXISTS idx_adapter_eval_adapter
 CREATE TABLE IF NOT EXISTS adapter_evaluation_episodes (
   evaluation_id TEXT NOT NULL,
   episode_id TEXT NOT NULL,
+  -- 1 when the seeded draw of section 8.3 selected this episode for the four
+  -- senior axes. The row is written at draw time, before any score exists.
+  in_score_sample INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (evaluation_id, episode_id)
 );
 CREATE INDEX IF NOT EXISTS idx_adapter_eval_episodes_episode
@@ -1849,8 +1964,18 @@ to turn healing off per run. It does three honest things instead:
    afterwards, and it records the observed value on both arms so a mismatch between the arms
    invalidates the comparison.
 
-Open question 6 asks whether the server exposes a per-session override, because that would replace
-step 3 with a mechanism.
+**Decision 6 of the decisions of record: assume no per-session override exists.** The answer lies
+with the Studio server and not in this repository, so the design takes the behavior that already
+works. Two rules follow.
+
+1. The broker reads the capability once, at the same startup call that reads `studio_status`, and
+   caches it with the server version. When a Studio release reports a per-request or per-session
+   healing field, the broker sets it for an evaluation arm and step 3 above becomes automatic. The
+   check is a read of a reported capability, never a guess from a version number.
+2. Until then the manual step stays, and the recorded flag is the control. A promotion still
+   refuses any arm whose flag is on, whose source is `'assumed'`, or whose two arms disagree. No
+   promotion ever reads an assumed value, so a missing override delays the loop and never corrupts
+   a measurement.
 
 ### 8.3 Metrics
 
@@ -1865,7 +1990,7 @@ needs a new source.
 | Tool-schema misuse rate | `schema_misuse_calls` divided by `deduplicated_tool_calls` | `intern_episodes` |
 | Gate-run compliance | `required_gate_runs` at least `expected_gate_runs` | `intern_episodes` |
 | Completion rate | Episodes whose joined `lane_outcome_records.verdict` is a completion and whose `budget_stopped` is 0 | the LEFT JOIN of section 2.1 |
-| The four ledger axes | Mean of `score_fidelity`, `score_code_quality`, `score_judgment` and `score_tool_use` | `intern_episodes` |
+| The four ledger axes | Mean of `score_fidelity`, `score_code_quality`, `score_judgment` and `score_tool_use`, over the sampled episodes of the arm only | `intern_episodes` joined to `adapter_evaluation_episodes` where `in_score_sample = 1` |
 
 Each arm selects its episodes through `adapter_evaluation_episodes`, so every number has a traceable
 set of episodes behind it. An episode whose `run_id` is still unresolved contributes to the first
@@ -1875,6 +2000,33 @@ denominator alongside its value.
 Gate-run compliance is listed as a metric because the ledger measured it: one required gate run was
 expected and one was observed after the rule was restated as a positive obligation
 (`episode-data-notes.md:47`, `:117-119`).
+
+#### Score sampling, decision 2 of the decisions of record
+
+The first six metrics are counted from the captured rows, so they cost the senior nothing and they
+run on **every** replay episode. The seventh costs human judgment, and exhaustive scoring of a
+suite was the condition most likely to stop the loop. The senior therefore scores a drawn subset.
+
+| Rule | Value | Why |
+| --- | --- | --- |
+| Sample rate | 0.25 of the episodes of each arm | The user's answer. It cuts the judgment count by about three quarters. |
+| Minimum sample size | `max(6, ceil(0.25 x episodes_in_arm))` per arm, and never more than the arm holds | A 25 percent draw of a 20-episode arm is 5 episodes, which is too few to carry a floor condition. Six is the smallest draw that can cover the 5 distinct task ids of condition 1 and still hold a spare. |
+| Stratification | Each distinct task id of the suite contributes at least one drawn episode before any task id contributes a second | An unstratified draw can land entirely on one task and measure that task instead of the adapter. |
+| Pairing | The same task ids are drawn in both arms | A difference between arms must come from the adapter, not from a different set of tasks. |
+| Seed | One `score_sample_seed` per evaluation, written with the row before any score exists | A seed chosen after the counted metrics are known would let a sample be re-drawn until it agrees. |
+| Draw function | Order the arm by `sha256(score_sample_seed + ':' + episode_id)` and take the first `score_sample_size` within each stratum | Deterministic, re-computable from stored values, and it needs no random-number state. |
+
+The cost falls from 160 judgments to 48 for the standard suite: 6 episodes per arm, two arms, four
+axes. A suite larger than 24 episodes per arm scales at the rate instead of the minimum.
+
+Two honesty rules come with the sampling.
+
+1. **The axis result records its own denominator.** The evaluation row reports the axis mean, the
+   `score_sample_size` and the `scored_episode_count`. An axis mean over fewer than the drawn
+   episodes is incomplete, not a result.
+2. **An incomplete sample blocks promotion.** When `scored_episode_count` is below
+   `score_sample_size` in either arm, condition 6 of section 8.4 cannot be evaluated, and the gate
+   refuses rather than reading the scores that happen to exist.
 
 ### 8.4 The promotion rule
 
@@ -1893,11 +2045,19 @@ off, compared against the `adapter-off` arm of the same suite.
    the whole gate.
 4. Avoidable `Bash` rate falls.
 5. Completion rate does not fall by more than the noise band.
-6. No ledger axis falls on average. Scores for a replay episode come from the senior scoring surface
-   like any other episode. The cost is real: 20 episodes per arm over two arms is 40 episodes, and
-   at four axes that is 160 judgments per suite run. Open question 1 asks whether the four axes may
-   be sampled rather than scored exhaustively for a replay, because this is the condition most
-   likely to stop the loop from running at all.
+6. **No ledger axis falls by more than 0.5 points on the sampled subset.** Scores come from the
+   senior scoring surface, on the drawn episodes of section 8.3 and not on every episode. The
+   tolerance exists because a 6-episode sample of an integer scale from 1 to 5
+   (`episode-data-notes.md:30-34`) carries real sampling noise, and a strict "no fall at all" test
+   on such a sample would refuse a good adapter for one judgment. Three sub-rules keep the
+   tolerance honest.
+   1. A fall larger than 0.5 on any axis does not refuse the adapter outright. It **escalates**:
+      the gate asks for the remaining episodes of that arm to be scored, and the condition is then
+      evaluated on the full arm with no tolerance. A borderline result is resolved by more
+      evidence, not by a coin toss.
+   2. The gate refuses when either arm has an incomplete sample (section 8.3, honesty rule 2).
+   3. The axes stay a floor and never a target. The counted metrics carry the promotion, exactly as
+      risk 5 states.
 7. A senior records an explicit approval, with the evaluation id.
 8. **The movement is larger than noise.** Each rate metric is a proportion over a counted
    denominator, so the gate computes a two-proportion comparison with a 95 percent confidence
@@ -2234,6 +2394,19 @@ Arbitration rules:
    ran on a remote model would corrupt the measurement. The `voice-refiner` role sets
    `'yield'`, because it is on a latency-sensitive hot path and a refused rewrite must fall back to
    the raw transcript rather than block a send.
+9. **No role preempts another. Decision 4 of the decisions of record.** The voice refiner runs on a
+   CPU-pinned model (Doc 1 section 7.2), so it does not ask for the device at all and the question
+   of taking it from the intern does not arise in normal operation. Three consequences are stated
+   so a later phase does not reopen them.
+   - `ILocalGpuLease` has no `preempt` method and no priority field. A lease is released by its
+     owner, by its TTL or by the host, and by nothing else.
+   - This design adds **no cancel path for an intern lane**. A preemption would need one, because
+     taking the device from a running lane without cancelling it would leave the lane to fail on
+     its next token rather than stop cleanly.
+   - A GPU-backed refiner model remains selectable by the user as an OpenAI-lane custom entry (Doc
+     1 section 7.1). In that configuration the refiner holds a `shared-inference` lease like any
+     other GPU role: it waits, it is refused with `'device-busy'`, and it yields to the raw
+     transcript. It never preempts. The settings surface already warns about that configuration.
 
 The shared SDK concurrency gate stays as it is. It bounds how many one-shot queries run
 (`internal-query.service.ts:101-115`), and the curator's 120 second timeout and 6 turn ceiling
@@ -2251,6 +2424,24 @@ training-interlock choice. A matrix cell is added per new role cell in
 `BACKGROUND_ROLE_CELLS` (`background-role-matrix.ts:19-23`) with its status and evidence, so
 `decideRoleAdmission` (`background-admission.ts:120-155`) keeps working without a change to its
 logic.
+
+**Renderer scope in the first release, decision 7 of the decisions of record.** Each phase ships
+the smallest surface that makes its own step operable, and nothing more.
+
+| Phase | Ships | Deferred |
+| --- | --- | --- |
+| PR 1 | The two role rows and the three new controls in the existing Background models surface | — |
+| PR 3 | One list of the recent episodes of the `intern` role, and one scoring panel with the four axes, the reason fields and the correction form | A filter, a search, a chart, an episode detail view |
+| PR 5 | One export button with its dataset parameters, and the manifest summary of the last export | A dataset browser and a per-episode membership view |
+| PR 6 | The Studio state, the lease holder, the key entry and the approval dialogs | A training progress view beyond state and eval loss |
+| PR 7 | One read-only comparison table of the two arms with the metrics and the detectable effect, plus the promote and rollback actions | A trend view across adapters |
+| PR 8, optional | The complete ledger view | — |
+
+The reason is scope, not taste. The loop runs end to end without a ledger view, and a view built
+before the tables carry real episodes would be rebuilt against the real shapes. PR 8 exists so the
+deferral is a recorded plan rather than an omission. The lease holder in PR 6 is not optional: risk
+11 states that a user who loses the refinement during training has no warning unless the renderer
+shows the holder.
 
 ---
 
@@ -2321,7 +2512,15 @@ logic.
   (section 1.1).
 - The benchmark and headless hosts bind no recorder and no broker. They keep working because an
   unbound capture port is a no-op and because each new RPC family has its own capability that is
-  `false` on those profiles (`capabilities.ts:10-12`).
+  `false` on those profiles (`capabilities.ts:10-12`). **Decision 8 of the decisions of record makes
+  this permanent for the life of this design.** A benchmark lane and a CLI lane produce no episode,
+  on purpose. Binding the recorder in `libs/backend/cli-engine/src/lib/container.ts` would make the
+  benchmark write to the shared `~/.ptah/state/ptah.sqlite`, which changes the isolation the
+  benchmark depends on, and it would mix synthetic benchmark runs into a dataset that is meant to
+  carry real work. A future task that needs benchmark capture adds its own store, never the shared
+  one, and it states why the measurement needs it.
+- No lane gains a cancel path. Decision 4 removes the only reason this design had to ask for one
+  (section 9.6, rule 9).
 
 ---
 
@@ -2374,7 +2573,9 @@ integer between two of them.
   `IEpisodeCapture` port and token. `EpisodeRecorder`, `EpisodeStore` and `EpisodePayloadWriter`.
   Every hook of section 3, including `failSpawn`, the turn boundary, the proxy argument hook and
   the boot sweeper. The de-duplication primary key, the synthetic key fallback, the
-  `recordToolSegment` normalization and the integrity check. The `run_id` resolution at close.
+  `recordToolSegment` normalization and the integrity check. The `run_id` resolution at close. The
+  retention sweeper of section 2.6 for the episode body file and the call payload file, with its
+  settings keys, its counted deletions and the `payload_state` column.
 - **Files.** Create `migrations/0098_intern_episodes.ts` and its `.spec.ts`, modify
   `migrations/index.ts`. Create
   `libs/backend/platform-core/src/interfaces/episode-capture.interface.ts` and modify
@@ -2396,13 +2597,18 @@ integer between two of them.
   after the sweeper runs. `run_id` resolves to the `subagent:<agentId>` row for a non-routed lane.
   A payload line contains no absolute path and no planted secret. A lane with no bound recorder
   behaves exactly as today, and the benchmark container boots with no episode registrations.
-  `container.smoke.spec.ts` passes.
+  `container.smoke.spec.ts` passes. The sweeper deletes an episode file past its lifetime, keeps a
+  file pinned by an unexported pair until the 90 day ceiling, never touches a pinned holdout
+  episode, sets `payload_state = 'expired'` on the row, and reports a count per class. A lifetime
+  of `0` is accepted for a row class and refused for a file class.
 
 ### PR 3 — Scoring and correction pairs
 
 - **Scope.** Migration for `intern_training_pairs`. `CorrectionPairService`. The
-  `ptah_episode_correction` MCP tool and its policy entry. The renderer scoring surface that
-  writes the four axis scores and a correction.
+  `ptah_episode_correction` MCP tool and its policy entry. The pair-row lifetime of section 2.6 in
+  the sweeper. The minimal renderer scoring surface of section 9.7: one episode list and one
+  scoring panel that writes the four axis scores and a correction. No filter, no search and no
+  detail view.
 - **Files.** Create the migration and its `.spec.ts`, modify `migrations/index.ts`. Add to
   `libs/backend/intern-episodes`. Create
   `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/tools/episode-correction.tool.ts`,
@@ -2442,8 +2648,9 @@ integer between two of them.
 - **Scope.** Migrations for `training_datasets`, `dataset_episodes` and `holdout_tasks`.
   `libs/backend/training-export` with the JSONL writer, the identity scrubber, the shape-based
   secret matcher, the ordered redaction chain, truncation, de-duplication, `Bash` down-sampling and
-  the pinned split. An RPC family to pin a holdout task and to run an export, and a renderer control
-  for both.
+  the pinned split. The dataset lifetime of section 2.6. An RPC family to pin a holdout task and to
+  run an export, with the minimal renderer control of section 9.7: one export button with its
+  parameters and the manifest summary of the last export. No dataset browser.
 - **Files.** Create the migrations and their `.spec.ts` files, modify `migrations/index.ts`. Create
   `libs/backend/training-export`. Add the RPC family through the six steps of section 7.3, with the
   capability `internEpisodes` reused. Modify the Electron composition root and
@@ -2455,13 +2662,18 @@ integer between two of them.
   all. **The independent scanner test plants one value of each secret shape, one absolute path, one
   home directory and one user name into a captured episode and fails the build if any of them
   appears in the output.** A second export of the same episodes writes a second
-  `dataset_episodes` row set without losing the first.
+  `dataset_episodes` row set without losing the first. An episode whose `payload_state` is
+  `'expired'` is refused with a stated reason and never exported from a missing file.
 
 ### PR 6 — GPU lease and the Studio broker
 
 - **Entry conditions, both outside this phase's own scope.** `MCP_LEGACY_UNTOKENED_READ_ONLY` is
-  `false` at `mcp-caller-policy.ts:23`, and the user has chosen option A or option B of section 7.9.
-  This phase does not land while either one is open.
+  `false` at `mcp-caller-policy.ts:23`, and a system keyring is installed and unlocked on the
+  machine, so `getStorageBackend()` returns `protected` (decision 1, section 7.4). The key decision
+  itself is answered, so the second condition is now an operational step and not an open question.
+  This phase does not land while either condition is unmet. The phase may be **built** before the
+  keyring exists, because the start gate is part of its own scope and its refusal path is
+  testable with a stubbed backend. It may not be **enabled** on a machine without one.
 - **Scope.** Migrations for `local_training_runs` and `local_adapters`. The `ILocalGpuLease` port
   with intent, TTL, heartbeat and reconcile, and its implementation. `libs/backend/studio-broker`
   with the upstream client, the per-tool `.strict()` schemas, the approval ticket, the budgets, the
@@ -2478,8 +2690,12 @@ integer between two of them.
   `libs/shared/src/lib/types/rpc.types.ts`, `ALLOWED_METHOD_PREFIXES` in `vscode-core`,
   `libs/backend/cli-engine/src/lib/rpc/expected-absent.ts`, and the Electron composition root with
   `expected-resolvable.ts`.
-- **Acceptance.** The broker refuses to start when `getStorageBackend()` returns `basic_text` or
-  `unavailable`, and starts read-only on `unknown`. `start_training` is refused without a valid
+- **Acceptance.** The broker starts only when `getStorageBackend()` returns `protected`, and
+  refuses to start on `basic_text`, `unavailable` and `unknown`, each with the backend name in the
+  report. The refusal text names the keyring setup step, and it contains no key, no user-data path
+  and no upstream text. The Studio controls render disabled with that text rather than hidden.
+  A `sequence_length` whose previous rung has no stable run is refused with
+  `sequence-rung-locked`. `start_training` is refused without a valid
   approval ticket, with a replayed ticket, with an expired ticket, with a ticket whose parameter
   hash does not match, with a dataset id that is not in `training_datasets`, with a mismatched
   digest, and while another job runs. An unknown parameter key is refused before any upstream call.
@@ -2498,7 +2714,9 @@ integer between two of them.
 - **Scope.** Migrations for `eval_suites`, `adapter_evaluations` and
   `adapter_evaluation_episodes`. `AdapterEvaluator`, the A/B harness that replays a pinned suite as
   real lanes in a throwaway worktree at `base_commit`, the seven metrics, the noise band, and
-  `PromotionGate`. The renderer view of a comparison and the promotion action.
+  `PromotionGate`. The seeded, stratified and paired score draw of section 8.3, with
+  `in_score_sample`, the sample columns and the escalation path of condition 6. The minimal
+  renderer view of section 9.7: a read-only comparison table with the promote and rollback actions.
 - **Files.** Create the migrations and their `.spec.ts` files, modify `migrations/index.ts`. Add to
   `libs/backend/intern-episodes`. Modify `libs/backend/local-model-roles` so a promoted adapter
   updates the role descriptor. Add the RPC methods to the existing `internEpisodes` capability and
@@ -2513,6 +2731,21 @@ integer between two of them.
   condition 3 without a divide-by-zero. A one-episode drift does not pass conditions 2 and 5.
   Rollback selects the base model without `--lora` in one action and performs no merge. Visual
   check in both themes.
+  The score draw is reproducible: two runs of the draw with the same `score_sample_seed` select the
+  same episodes, the draw covers every suite task id before any task id repeats, both arms draw the
+  same task ids, and the drawn count is `max(6, ceil(0.25 x episodes_in_arm))` and never more than
+  the arm holds. A promotion is refused when `scored_episode_count` is below `score_sample_size` in
+  either arm. An axis fall above 0.5 points escalates to full scoring of that arm rather than
+  refusing at once, and the escalated evaluation applies no tolerance.
+
+### PR 8 — The complete ledger view (optional, deferred)
+
+- **Scope.** The full episode ledger: filters, search, an episode detail view with its tool calls,
+  the pair list and a trend view across adapters. Nothing in the backend changes.
+- **Entry condition.** PR 3 to PR 7 are merged and the tables carry real episodes from real work.
+- **Why it is last.** Decision 7. The loop runs without it, and a view built against empty tables
+  would be rebuilt. Any view that prints a pair or a payload renders it through the redaction chain
+  of section 6.3, as risk 4 requires.
 
 ---
 
@@ -2538,9 +2771,15 @@ integer between two of them.
    `scrubber_version`, no telemetry read path, and no repository write. Residual risk: a future
    renderer view that prints a pair verbatim would put arguments on screen. The design requires any
    such view to render through the same chain.
-5. **Single-rater scores.** Every score comes from one senior. The four axes will drift over
-   months, and a drift looks like a model improvement. Mitigation: the promotion rule leans on the
-   counted metrics and treats the four axes as a floor rather than as a target.
+5. **Single-rater and now sampled scores.** Every score comes from one senior. The four axes will
+   drift over months, and a drift looks like a model improvement. Decision 2 adds a second source
+   of error: a 6-episode sample of an integer scale from 1 to 5 is noisy, so a small real fall and a
+   sampling artifact look alike. Mitigation: the promotion rule leans on the counted metrics,
+   treats the four axes as a floor rather than as a target, pairs the drawn task ids across the
+   arms so the noise is shared, and escalates a fall above 0.5 points to full scoring of that arm
+   instead of deciding on the sample. Residual risk: a fall smaller than 0.5 points passes
+   unexamined. That is the accepted cost of the decision, and it is bounded because the counted
+   metrics still carry conditions 2 to 5.
 6. **Dataset leakage through resumed sessions.** A resumed session can span several episodes of one
    task. Mitigation: the split holds out whole tasks and whole sessions and records the list. A
    row-level split is explicitly refused.
@@ -2549,22 +2788,32 @@ integer between two of them.
    the broker phase does not land until the flag is false.
 8. **Training cost and the second Python environment.** Studio installs a separate Transformers
    5.18.0 environment on the first GGUF training run (`context.md:58`), and a 4,096-token run is
-   estimated at 4 to 17 hours (`context.md:53-55`). Mitigation: the pilot is 1,024 tokens, the job
-   budget has a wall-clock ceiling, and the ceiling refusal states the estimate.
+   estimated at 4 to 17 hours (`context.md:53-55`). Mitigation: decision 3 fixes the first run at
+   1,024 tokens and makes 2,048 and then 4,096 reachable only through the ladder of section 6.4,
+   each rung gated on a stable measured run of the rung below. The job budget keeps its wall-clock
+   ceiling, and the ceiling refusal states the estimate. Residual risk: the loop may never reach
+   4,096 on this machine. That is the intended outcome if the measurements say so.
 9. **Migration version collisions.** Six phases each need the next free integer, and other tasks
    take integers in parallel. Mitigation: no phase reserves a number. Each reads the tail of
    `migrations/index.ts` when it lands.
 10. **Export file growth.** The transcript corpus alone is 108.39 MB (`context.md:68-69`), and a
-    dataset grows with every episode. Mitigation: the export root is user state with a retention
-    policy, and the manifest records row counts so an old dataset can be deleted by id.
+    dataset grows with every episode. Mitigation: decision 5 sets the retention policy of section
+    2.6. The export root is user state, a dataset follows the adapter that used it, episode files
+    expire after 30 days, and the manifest records row counts so an old dataset can be deleted by
+    id. The sweeper counts every deletion, so growth and deletion are both visible.
 11. **A training job that takes the device from the voice refiner.** The refiner is on a
-    latency-sensitive path. Mitigation: `trainingInterlock: 'yield'` and a fallback to the raw
-    transcript. Residual risk: the user loses the refinement while training runs, with no warning
-    unless the renderer shows the lease holder.
+    latency-sensitive path. Mitigation: decision 4 keeps the refiner on a CPU-pinned model, so the
+    default configuration never competes for the device at all. For the GPU-backed configuration
+    the user may select, `trainingInterlock: 'yield'` and a fallback to the raw transcript apply.
+    Residual risk: in that configuration the user loses the refinement while training runs, with no
+    warning unless the renderer shows the lease holder, which is why PR 6 ships the holder display.
 12. **The intern can read the secret file as the same operating-system user.** This is the
     highest-severity residual risk in the document, and no protocol control addresses it.
-    Mitigation and the choice the user owns are in section 7.9. The broker refuses to run when the
-    value would be stored in clear text, which removes the exposure by removing the feature.
+    Mitigation: decision 1. A keyring is required, the broker starts only on a `protected` backend,
+    and every other backend state including `unknown` refuses the start (section 7.4). A
+    `safeStorage` ciphertext in the secret file is of no use to a reader of that file. Residual
+    risk: the key is in host process memory while an approved action runs, and a locked keyring
+    makes the feature unavailable rather than unsafe. Both are the intended trade.
 13. **A capture gap is invisible to the integrity check.** Both counts come from the same segment
     stream (section 3.6). Mitigation: reuse the existing normalization rather than a second
     implementation, and treat every unexplained state as `'unknown'` rather than as `'ok'`.
@@ -2579,44 +2828,34 @@ integer between two of them.
 
 ---
 
-## 13. Open questions for the user
+## 13. Answers of record
 
-1. **How the Studio full-access key is protected, which is the one decision this design cannot
-   make.** Section 7.9 sets out the trade-off. Option A requires a keyring backend and refuses to
-   run without one, which costs a one-time setup step on this Linux machine and removes the
-   exposure. Option B never stores the key and asks the senior to paste it for each approved
-   action, which costs a paste per action and keeps the key out of any file. Option C keeps the
-   current storage and would need a new lane confinement mechanism, and it is not recommended.
-   **Recommendation: option A.** It is the only option that removes the exposure rather than
-   reducing it. Without an answer, phase 6 does not start.
-2. **Scoring authority and scoring cost.** Must every episode carry four senior scores before it may
-   enter a dataset, or may an unscored episode contribute its tool calls while only a scored episode
-   contributes its artifact pair? The design currently requires `capture_integrity = 'ok'` and
-   senior approval per pair, and it does not require scores for a production episode. The related
-   and sharper question is the evaluation suite: condition 6 of section 8.4 needs the four axes on
-   every replay episode, which is 160 judgments for a 20-episode suite over two arms. May the axes
-   be sampled for a replay, or scored on a subset, or dropped from the promotion rule in favor of
-   the six counted metrics? This is the condition most likely to stop the loop from running.
-3. **Retention.** How long do episode body files, payload files, pair rows and dataset files live?
-   They hold redacted task text, real tool arguments and truncated results, and they grow without
-   bound. A default of 90 days for the two files and indefinite for the rows is the design's
-   assumption until the user decides.
-4. **Sequence length for the first real run.** The pilot is 1,024 tokens and sets
-   `max_result_chars` to 2,000, which truncates above roughly p70 of tool results. Is a 4,096-token
-   run worth 4 to 17 hours of exclusive GPU time on this machine, or does the loop stay at 1,024
-   until the metrics move?
-5. **GPU default between the two local roles.** When the intern holds the device and the voice
-   refiner needs it, the design refuses the refiner and falls back. Is that the right default, or
-   should the refiner, being user-facing and short, be allowed to preempt a long intern lane? A
-   preemption would need a cancel path for the intern lane, which this design does not include.
-6. **A per-session healing override.** Section 8.2 can only read the server-wide
-   `auto_heal_tool_calls` setting and ask the senior to turn it off for a suite. Does the Studio
-   server accept a per-session or per-request override? If it does, the broker can set it and the
-   manual step disappears. This is the only open question whose answer lies outside this repository.
-7. **Renderer scope in the first release.** PR 3, PR 5 and PR 7 each add a renderer surface. Is a
-   minimal surface acceptable for the first release, with the full ledger view deferred, or must
-   the senior have the complete ledger before the loop is useful?
-8. **Benchmark and headless capture.** Capture is bound in the Electron host only, so a benchmark
-   lane and a CLI lane produce no episode. Is that acceptable for the life of this design, or should
-   a later phase bind the recorder in the benchmark container as well? Binding it there would make
-   the benchmark write to the shared database, which is a change in its isolation.
+Revision 1 asked eight questions. All eight are answered. **No question of this document waits on
+the user.** The table keeps the original order, so a reader of revision 1 can follow each question
+to its answer.
+
+| Revision 1 question | Answer | Where it lives now |
+| --- | --- | --- |
+| 1. How the Studio full-access key is protected | **Option A. A system keyring is required.** The broker starts only on a `protected` backend, and training stays off until then. | 7.4 (gate, setup text, refusal message), 7.9 (the record of the choice), 11 PR 6, 12 risk 12 |
+| 2. Scoring authority and scoring cost | **Sample the senior scores.** Counted metrics on every replay episode. The four axes on a seeded, stratified and paired draw of about 25 percent per arm, at least 6 episodes per arm. 48 judgments replace 160. Promotion reads the counted metrics plus the sampled axes, with a 0.5 point tolerance and an escalation to full scoring. The first half of the question keeps the answer the design already gave: a production episode needs no score to contribute its tool calls, and a pair needs senior approval and `capture_integrity = 'ok'`. | 8.1 (columns), 8.3 (the draw), 8.4 condition 6, 11 PR 7, 12 risk 5 |
+| 3. Retention | **Short for bodies, long for counters.** 30 days for episode and payload files, a 90 day ceiling for a pinned file, 180 days for a pair row, no limit for an episode row, and a dataset that follows its adapter. | 2.6, 3.9, 4.4, 6.8, 11 PR 2, PR 3, PR 5, 12 risk 10 |
+| 4. Sequence length for the first real run | **Start at 1,024 and climb a ladder.** 2,048 and then 4,096 unlock only after a stable measured run at the rung below, with memory, swap and step time recorded. | 6.4 (the ladder), 7.5, 7.6, 11 PR 6, 12 risk 8 |
+| 5. GPU default between the two local roles | **No preemption.** The refiner stays on the CPU. No `preempt` method, no priority field, and no intern cancel path. | 9.6 rule 9, 10.3, 12 risk 11, Doc 1 section 1 |
+| 6. A per-session healing override | **Assume none exists.** Keep the manual server setting and the recorded flag. The broker probes once and uses a reported capability only. No promotion reads an assumed value. | 8.2 |
+| 7. Renderer scope in the first release | **Minimal per phase.** Each phase ships only the surface its own step needs. The complete ledger view becomes the optional PR 8. | 9.7 (the table), 11 PR 3, PR 5, PR 6, PR 7, PR 8 |
+| 8. Benchmark and headless capture | **Stays off for the life of this design.** The recorder is bound in the Electron composition root only. | 1.1, 10.3, 11 PR 2 |
+
+### What still waits, and on whom
+
+None of the three items below is a question for the user. Each is an action or an external fact,
+and each is named here so it is not mistaken for an open decision.
+
+1. **A one-time machine setup, before PR 6 is enabled.** Install and unlock `gnome-keyring` or
+   KWallet, so `getStorageBackend()` returns `protected`. Section 7.4 carries the user-facing text.
+   The phase can be built and tested before this is done.
+2. **A repository precondition, before PR 6 lands.** `MCP_LEGACY_UNTOKENED_READ_ONLY` must be
+   `false` at `mcp-caller-policy.ts:23`. It belongs to another task, and PR 6 declares it as an
+   entry condition.
+3. **One external fact to re-read, not to decide.** Whether a Studio release reports a per-request
+   healing field (section 8.2). The broker reads the capability at startup and adapts. Until a
+   release reports one, the manual step stays and nothing is blocked.
