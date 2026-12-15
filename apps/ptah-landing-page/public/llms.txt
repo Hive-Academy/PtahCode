@@ -1,34 +1,51 @@
 # PtahCode
 
-> PtahCode is a persistent, multi-agent AI coding agent desktop app for Windows, macOS, and Linux. It remembers your codebase across sessions, works in parallel across up to nine agents, runs on a schedule, and is reachable from Telegram, Discord, and Slack. It is provider-agnostic: Claude, GitHub Copilot, OpenAI Codex, OpenRouter (200+ models), local Ollama, Kimi K2, and GLM all run through the same app.
+> PtahCode is a free, open-source (MIT) AI coding agent desktop app for Windows, macOS, and Linux. It runs a team of AI agents on your own machine: up to twenty sessions per workspace with nine running at once, local project memory, multi-vendor review, and background work on the coding CLIs you already have installed. Bring Claude, Codex, GitHub Copilot, OpenRouter, or local Ollama models. There is no account, no license key, and no credit card.
 
-## What PtahCode is
+PtahCode is also known as Ptah. It is an Electron desktop app with an Angular interface, built in the open at https://github.com/Hive-Academy/PtahCode.
 
-PtahCode's desktop app is the product. Unlike autocomplete-class tools (Cursor, GitHub Copilot inline completion), PtahCode is designed around four properties: persistence (it remembers), multi-agent execution (it parallelizes), schedulability (it runs unattended), and reachability (it answers outside the editor).
+## Who it is for
 
-## The seven differentiators
+Developers who want several AI coding agents working on one codebase at once, on their own machine, with the model vendors they already use, and with their API keys kept locally.
 
-1. **Persistent memory** — hybrid BM25 + vector search, fused with Reciprocal Rank Fusion, auto-curated across sessions.
-2. **Auto-learning skills curator** — extracts, judges, and promotes repeated session trajectories into reusable `SKILL.md` files.
-3. **Codebase indexing** — tree-sitter AST parsing and hybrid symbol search across JavaScript, TypeScript, Python, and Go.
-4. **Cron scheduler** — SQLite-backed, slot-claimed scheduled agent runs on any cron expression.
-5. **Messaging gateways** — trigger and approve agent work from Telegram, Discord, or Slack, including voice input and Discord per-thread sessions.
-6. **Sub-agent orchestration** — a main agent fans work out to parallel sub-agents across a three-tier hierarchy, each with its own provider and context.
-7. **Workflows and built-in skills library** — pre-built skills for common stacks, extendable via a skills registry.
+## What PtahCode does
 
-Bonus: **Orchestra Canvas** — up to 9 concurrent agent sessions in one drag-and-resize grid, each tile independently provider- and model-configured.
+- **Session rail:** one board per workspace with up to 20 session tiles; nine may run at the same time. An attention bell collects questions, permission requests, and failures across sessions.
+- **Multi-vendor orchestration:** the main chat runs on Claude's agent runtime or on Codex. Background work runs on installed coding CLIs such as Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Antigravity, Grok, and pi.
+- **Who runs the work:** a fast model classifies each job, and 90 days of local results plus hard rules decide which agent runs it. A review step never goes to a model from the same family as the one that wrote the change.
+- **Several vendors debate one call:** models from different vendors can review or debate one decision inside the chat you already have.
+- **Local memory and skills:** project memory stays on the machine, with keyword (BM25) and vector search. A skill file changes only when you apply the diff.
+- **Codebase indexing:** tree-sitter indexing for TypeScript, JavaScript, Python, Go, C#, Java, Kotlin, Rust, PHP, Ruby, and C++, with cited symbol search.
+- **From your phone:** pair Telegram, Discord, or Slack and hand the live chat to your phone. The desktop composer locks until you take it back.
+- **On a schedule:** local scheduled agent runs that can catch up after sleep.
+- **Voice and Apps:** speak to the work with local Whisper and Kokoro engines (ElevenLabs optional); agents can show a form, chart, or table in the chat.
 
 ## Supported model providers
 
-Claude, GitHub Copilot, OpenAI Codex, OpenRouter (200+ models), Ollama (local models), Kimi K2, GLM.
+Claude, OpenAI Codex, GitHub Copilot, OpenRouter, and local models through Ollama, plus API providers such as Kimi, GLM, MiniMax, Qwen, and DeepSeek. Keys stay on your machine in the operating system's secure store.
 
-## Cost
+## Install
 
-PtahCode is free and open source under the MIT license.
+1. Download the installer for your platform from https://ptah.live/download (Windows through the Microsoft Store; macOS and Linux installers from GitHub releases).
+2. Install and open the app.
+3. Open a workspace folder.
+4. Run workspace analysis from **Setup** in the title bar.
+5. Start a session on the session rail.
 
-## Canonical links
+## FAQ
 
-- Homepage: https://ptah.live
-- Download: https://ptah.live/download
-- Documentation: https://docs.ptah.live
-- GitHub: https://github.com/Hive-Academy/PtahCode
+- **Is PtahCode free?** Yes. PtahCode is free and open source under the MIT license. There is no trial, no account, and no credit card.
+- **Where do my keys and memory live?** On your machine. Keys are kept in the operating system's secure store, and project memory stays local. Code is sent only to the model providers you connect.
+- **Which models can I use?** Claude, Codex, GitHub Copilot, OpenRouter, local Ollama models, and other API providers such as Kimi and GLM.
+- **How is it different from an autocomplete tool?** PtahCode runs several agents in parallel, remembers your project between sessions, routes work across vendors, and can keep working while you are away from the desk.
+- **Which operating systems are supported?** Windows, macOS, and Linux.
+
+## Links
+
+- [Homepage](https://ptah.live/): what PtahCode is
+- [Download](https://ptah.live/download): installers for Windows, macOS, and Linux
+- [Documentation](https://docs.ptah.live/): user guide
+- [Getting started](https://docs.ptah.live/getting-started/): first-run steps
+- [Providers](https://docs.ptah.live/providers/): connecting model vendors
+- [GitHub](https://github.com/Hive-Academy/PtahCode): source code, releases, and issues
+- [Discord](https://discord.gg/pZcbrqNRzq): community
