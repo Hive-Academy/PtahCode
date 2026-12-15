@@ -109,4 +109,22 @@ describe('PlanLimitRingRowComponent', () => {
       expect(el.textContent?.match(/Estimated usage/g)).toHaveLength(1);
     }
   });
+
+  // PtahCode review: a confirmed exhaustion with no usage value can still
+  // carry a stale `usedSource: 'estimated'` on the window (`row.stripes`
+  // true), but there is nothing to call an estimate of — the ring must not
+  // show "Estimated usage" next to "No reading".
+  it('never calls a confirmed "No reading" exhaustion an estimate', () => {
+    const row = reading({
+      used: undefined,
+      usedSource: 'estimated',
+      exhaustion: { source: 'stream-event', observedAt: now, resetsAt: now + hour },
+    });
+    expect(row.stripes).toBe(true);
+    expect(row.measuredPercent).toBeNull();
+    const { el, meter } = render(row);
+    expect(meter?.textContent?.trim()).toBe('No reading');
+    expect(el.textContent).not.toContain('Estimated usage');
+    expect(meter?.getAttribute('aria-label')).not.toContain('Estimated reading.');
+  });
 });
