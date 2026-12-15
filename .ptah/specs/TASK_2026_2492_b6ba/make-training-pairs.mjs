@@ -297,6 +297,79 @@ const rows = [
       'Anchor an edit on text you have just read from the file, never on text you remember or paraphrase.',
   },
 
+  // ---------------------------------------------------------------- V3
+  {
+    kind: 'tool-call',
+    variant: 'v3',
+    attempt: 3,
+    timestamp: '2026-12-15T19:45:00Z',
+    bad: {
+      tool: 'Edit',
+      args_head: '{"file_path":"/home',
+      args_bytes: 19,
+      error:
+        'InputValidationError: Edit was called with input that could not be parsed as JSON.\nYou sent (first 19 of 19 bytes): {"file_path":"/home',
+    },
+    good: {
+      tool: 'Write',
+      args: {
+        file_path:
+          '.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v3/07-limits.html',
+        content: '<section class="chips" aria-label="Plan limits">…</section>\n',
+      },
+    },
+    lesson:
+      'When an Edit call is rejected as malformed, write the content to a small separate file with Write instead; Write carries two fields where Edit carries three, and this model truncates the larger object.',
+  },
+  {
+    kind: 'tool-call',
+    variant: 'v3',
+    attempt: 3,
+    timestamp: '2026-12-15T19:47:00Z',
+    bad: {
+      tool: 'Edit',
+      args_head:
+        '{"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/v3.intern.html","old_string":"<!--SEC_LIMITS-->","new_string":"<section class=',
+      args_bytes: 598,
+      error:
+        'InputValidationError: Edit was called with input that could not be parsed as JSON.\nYou sent (first 200 of 598 bytes)',
+    },
+    good: {
+      tool: 'Write',
+      args: {
+        file_path:
+          '.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v3/07-limits.html',
+        content: '<section class="chips" aria-label="Plan limits">…</section>\n',
+      },
+    },
+    lesson:
+      'Build a long file as several small complete files written with Write, then join them with one cat command. Do not fill placeholders in place.',
+  },
+  {
+    kind: 'tool-call',
+    variant: 'v3',
+    attempt: 3,
+    timestamp: '2026-12-15T19:56:00Z',
+    bad: {
+      tool: 'Bash',
+      args_head:
+        '{"command":"ls .ptah/specs/TASK_2026_2492_b6ba .ptah/specs/TASK_2026_2492_b6ba/prototypes","description":"List task spec and prototype files"}',
+      args_bytes: 142,
+      error:
+        'No error. This was the only Bash call of a 53-call run, so the mandatory gate never ran and an empty scaffold was reported as finished.',
+    },
+    good: {
+      tool: 'Bash',
+      args: {
+        command:
+          'node .ptah/specs/TASK_2026_2492_b6ba/review.mjs .ptah/specs/TASK_2026_2492_b6ba/prototypes/v3.intern.html',
+        description: 'Run the senior gate on the prototype',
+      },
+    },
+    lesson:
+      'Spend your Bash calls on the gate, not on listing files. Run the gate before you plan and after every step, and finish only when it prints PASS.',
+  },
+
   // ------------------------------------------------------------ artifacts
   {
     kind: 'artifact',
@@ -317,6 +390,16 @@ const rows = [
       'One senior change: the closing HTML comment said "six task rows" where the file has five, and its own rendered header correctly says "5 tasks". Corrected to "five task rows". Nothing else differs. The intern had already applied the focus-ring token and the chunked-write method, so no other correction was needed.',
     caveat:
       'v2.intern.html is the state after one round of senior feedback. An intermediate snapshot taken during that round is kept as v2.intern.midfix.html: it is a PARTIALLY repaired state, not the original empty scaffold. The original 20,706-byte scaffold (inspector frame holding only "<!-- SECTIONS -->" and a script block holding only "/*SCRIPT*/") was not snapshotted before the resume began writing, and is recoverable only by replaying the transcript.',
+  },
+  {
+    kind: 'artifact',
+    variant: 'v3',
+    intern_file: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v3.intern.html',
+    final_file: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/v3.html',
+    summary_of_changes:
+      'The intern delivered a 9,082-byte shell with three unfilled placeholders and an empty script block, and its fix round wrote nothing before it exhausted its context window. The senior wrote the final prototype from the same parts method the fix brief had prescribed: two new parts (parts-v3/03-css-new.html and parts-v3/06-limits.html) joined with eight parts cut from the finished V2, so the token block, the marks, the harness, the tooltip script and the whole Tasks section are byte-identical to V2. The final file also moves the concept onto the v2 data model: eleven chips for ten windows plus one no-window provider, family lines driven by the window group field, and a section disclosure listing every window with its reset and source. It passes the gate including the data-model checks.',
+    caveat:
+      'v3.intern.html is the genuine untouched first attempt: it was copied at completion and the fix round never wrote to it. Unlike V1 and V2, no senior edit was ever applied to the intern file.',
   },
 ];
 

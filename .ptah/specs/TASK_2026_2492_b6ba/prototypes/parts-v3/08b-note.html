@@ -1,0 +1,22 @@
+<!-- V3, concept C: Ticker. One strip of chips, one chip per limit WINDOW:
+     ten windows across six providers, plus one "n/a" chip for the provider
+     that has no window at all. Clusters group the windows of one provider
+     behind a single mark and name. Antigravity spans the strip because its
+     limits are split by model family: one line per group, taken from the
+     window `group` field, not from the provider id. States rendered: ok
+     (18, 41, 63 and 0 percent), near-limit (78, with a triangle glyph),
+     limit-reached (Kimi monthly, with a square glyph and a red border),
+     not-confirmed (all four Antigravity windows, dashed border) and
+     no-window (Zed, dashed border and the monogram). Kimi is the state
+     trap: its 5-hour window reads 0 percent and is healthy while its
+     monthly window is at the limit, so every chip takes its state from its
+     own `state` field. The section disclosure lists all eleven entries with
+     percent, state, reset and usedSource; the two windows without a
+     `resetsAt` read "reset unknown", never zero. Tasks: five one-line rows
+     showing in progress, review, blocked with a reason glyph, done, and
+     missing. Built from `prototypes/parts-v3/`; the token block, the marks,
+     the harness, the tooltip script and the whole Tasks section are joined
+     in from the finished V2, so they are byte-identical to it. Written by
+     the senior after two intern rounds failed; see intern-ledger.md,
+     attempts 3 and 3b. No build step and no network: open this file
+     directly in a browser. -->

@@ -51,18 +51,41 @@ V1 ran with no tool rules. V2, V3 and V4 carry a "Tool rules" section in
 their brief (`intern-briefs/vN.md`). The table below compares the attempts,
 so the effect of the rules is measurable.
 
-| Attempt | Rules | Total calls | Malformed | Failed | Corruption | Avoidable Bash |
-| --- | --- | --- | --- | --- | --- | --- |
-| V1 | none | 15 | 1 | 1 | 1 | 6 of 6 |
-| V1 fix round | yes | 20 | 0 | 1 | 0 | 0 of 1 |
-| V2 | yes | 36 | 2 | 2 | 0 | 0 of 0 |
-| V2 fix round | yes + chunking | 50 | 1 | 3 | 0 | 0 of 1 |
-| V3 | yes + chunking | — | — | — | — | — |
-<!-- V3: lane e74bee9e-5c19-4089-9aef-bf4517eab6dd, CLI session
-     1363af39-c0a7-40ca-ab83-24189078f7f5, started 2026-12-15T19:32:41.383Z,
-     brief intern-briefs/v3.md. -->
+| Attempt | Rules | Total calls | Malformed | Failed | Corruption | Avoidable Bash | Gate runs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| V1 | none | 15 | 1 | 1 | 1 | 6 of 6 | 0 |
+| V1 fix round | yes | 20 | 0 | 1 | 0 | 0 of 1 | 1 |
+| V2 | yes | 36 | 2 | 2 | 0 | 0 of 0 | 0 |
+| V2 fix round | yes + chunking | 50 | 1 | 3 | 0 | 0 of 1 | 1 |
+| V3 | yes + chunking | 53 | 3 | 0 | 0 | 1 of 1 | 0 |
+| V3 fix round | write-only parts | 9 | 0 | 1 | 0 | 0 of 1 | **1, first call** |
+<!-- V3 fix: lane 1c4ad081-65df-4443-af50-40897ca020d5, CLI session
+     b7b8d302-01c3-4a1b-9465-538aa22c396d, started 2026-12-15T19:59:14.665Z,
+     brief intern-briefs/v3-fix.md. -->
 
-| V4 | yes + chunking | — | — | — | — | — |
+| V2.1 | write-only parts | — | — | — | — | — | — |
+| V4 | write-only parts | — | — | — | — | — | — |
+
+Malformed calls by tool, counted across all 174 de-duplicated calls of the
+four lane sessions:
+
+| Tool | Calls | Malformed | Rate |
+| --- | --- | --- | --- |
+| `Edit` | 60 | 5 | 8% |
+| `Write` | 4 | 1 | 25%, on a single 17,748-byte payload |
+| `Bash` | 10 | 1 | 10%, the corrupted heredoc of V1 |
+| every other tool | 100 | 0 | 0% |
+
+Only the three tools that carry long escaped strings ever fail. The seven
+rejected payloads measure 19, 63, 556, 598, 1,024, 1,332 and 17,748 bytes,
+taken from the rejection messages themselves. A 19-byte rejection settles
+the question: the model truncates the argument object, and payload size only
+changes how much work one rejection destroys.
+
+`Edit` fails five times out of seven. It carries three string fields where
+`Write` carries two, and 60 of the 64 write-shaped calls in this run chose
+it. The V3 fix round tests the consequence: build with `Write` only, in
+parts, and join the parts with one shell command.
 
 The V1 fix round is a controlled comparison: the same model and the same
 file, resumed on the same CLI session, with the tool rules added. The only
@@ -509,17 +532,19 @@ count, not only as the sole permitted use of `Bash`.
 | Required gate runs | 0 (expected at least 1) |
 | Context compactions | 1 |
 
-Calls by tool name, from the transcript after compaction (23 markers; the
-completion signal counts 36 across the whole run, and the signal is
-authoritative):
+Calls by tool name. An earlier version of this table counted only the
+markers left after the context compaction and was short. These are the
+de-duplicated counts from the whole transcript, and they sum to the 36 of
+the completion signal:
 
 | Tool | Calls | Verdict |
 | --- | --- | --- |
-| `Edit` | 9 | Correct choice. Two rejected for payload size, one for an ambiguous anchor. |
+| `Edit` | 14 | Correct choice. One rejected as malformed at 1,024 bytes, one for an ambiguous anchor, one for an anchor of retyped SVG path data. |
+| `mcp__ptah__ptah_grep` | 7 | Correct. |
 | `Read` | 6 | Correct. The brief and the four kit files. |
-| `mcp__ptah__ptah_read_symbol` | 3 | Correct. Line ranges of the kit and its own file. |
-| `mcp__ptah__ptah_grep` | 3 | Correct. |
-| `Write` | 2 | Correct choice. One rejected at 17,748 bytes. |
+| `mcp__ptah__ptah_read_symbol` | 6 | Correct. Line ranges of the kit and its own file. |
+| `Write` | 2 | Correct choice. One rejected as malformed at 17,748 bytes. |
+| `mcp__ptah__ptah_inspect` | 1 | Correct. |
 | `Bash` | 0 | **Wrong.** The gate run was mandatory and never happened. |
 
 Tool *selection* was correct throughout. Every failure was encoding or
@@ -663,6 +688,209 @@ Chunking only limits the damage. Both are worth keeping.
 
 ---
 
+## Attempt 3 — V3, concept C "Ticker" (the clearest result of the run)
+
+| Field | Value |
+| --- | --- |
+| Variant | V3, concept C, chip strip |
+| Lane agentId | `e74bee9e-5c19-4089-9aef-bf4517eab6dd` |
+| CLI Session ID (`resume_session_id`) | `1363af39-c0a7-40ca-ab83-24189078f7f5` |
+| Transcript | `<TRANSCRIPTS>/1363af39-c0a7-40ca-ab83-24189078f7f5.jsonl` (4.4 MB) |
+| Brief file | `intern-briefs/v3.md`, with the tool rules, the payload rule and the positive gate obligation |
+| Model | `unsloth/Qwen4-35B-A3B-GGUF` |
+| Output | `prototypes/v3.intern.html`, 240 lines, 9,082 bytes |
+| Frozen original | `prototypes/v3.intern.html` itself. It was copied the moment the lane completed, and the fix round then wrote nothing, so the file is the untouched first attempt. This is the first attempt of the run with a clean original. |
+| Started | 2026-12-15T19:32:41.383Z |
+| Ended | 2026-12-15T19:56:30Z (23 min 49 s, exit code 0) |
+| Tool calls | 53 |
+| Fix round | lane `1c4ad081-65df-4443-af50-40897ca020d5`, started 2026-12-15T19:59:14.665Z, **new** CLI session `b7b8d302-01c3-4a1b-9465-538aa22c396d` |
+| First-pass verdict | **rejected** (sent back once) |
+
+### What it delivered
+
+An empty scaffold, the same failure as V2, after 24 minutes and 53 tool
+calls. The file holds a correct `<head>`, a complete CSS block, the harness
+bar with both controls, and the inspector frame. Inside the frame are three
+unfilled placeholders:
+
+```
+218: <!--SPRITE-->
+230: <!--SEC_LIMITS-->
+231: <!--SEC_TASKS-->
+237: <script>
+239: </script>
+```
+
+The whole body carries 7 `class="` attributes; the finished V2 carries over
+200. The gate fails it on 15 checks: no rows, no provider, no task state, no
+sprite use, and a tooltip script that neither opens on focus nor closes on
+Escape.
+
+### Root cause: the tool, not the payload
+
+This attempt isolates the variable the earlier rounds could not.
+
+| Tool | Calls | Malformed |
+| --- | --- | --- |
+| `Write` | 1 | 0 |
+| `Edit` | 9 | **3** |
+
+All three rejections are the same error, on payloads of 19 bytes, 598 bytes
+and 1,332 bytes, as the rejection messages state:
+
+```
+InputValidationError: Edit was called with input that could not be parsed as JSON.
+You sent (first 19 of 19 bytes): {"file_path":"/home
+```
+
+A 19-byte truncation is decisive. The payload rule cannot help here, and the
+earlier size theory is now firmly dead: the model truncates the `Edit`
+argument object itself. `Edit` takes three string fields, two of them long
+and both needing escaped content; `Write` takes two. Across the whole run
+`Edit` is the tool that fails, and `Write` has failed once in four calls.
+
+### The gate obligation failed on a fresh build
+
+Of 53 calls exactly one was `Bash`, and it was
+`ls .ptah/specs/TASK_2026_2492_b6ba .ptah/specs/TASK_2026_2492_b6ba/prototypes`.
+The gate never ran, although the brief stated it as a positive obligation
+with an expected call count — the wording that fixed the V2 fix round.
+
+So the positive obligation holds when the lane is told to repair a named
+defect, and fails when the lane is building from nothing. The instruction
+sits at the start of a 24-minute run and never resurfaces. For the skill,
+the gate has to be the FIRST action, not the last.
+
+### Where the time went
+
+| Purpose | Calls |
+| --- | --- |
+| Reading (`Read` 18, `ptah_inspect` 8, `ptah_grep` 7, `ptah_read_symbol` 7, `ptah_search_files` 2) | 42 |
+| Writing (`Write` 1, `Edit` 9) | 10 |
+| Verifying (`Bash`) | 1 |
+
+Four of every five calls were reading. Tool *choice* was again sound: the
+reads were targeted, there was no heredoc, no inline script and no character
+corruption. The lane studied the brief thoroughly and then failed to build.
+
+### Tool use
+
+| Measure | Value |
+| --- | --- |
+| Total tool calls | 53 |
+| Malformed calls | 3 (all `Edit`) |
+| Failed calls | 0 |
+| Character-corruption incidents | 0 |
+| Required gate runs | **0** (expected at least 1) |
+| Calls where a better tool existed | 1 of 1 `Bash` call (`ls`, where `ptah_search_files` was already in use) |
+| Heredocs or inline scripts | 0 |
+| Context compactions | 1 |
+
+### Feedback sent (one round, `intern-briefs/v3-fix.md`)
+
+The fix brief changes the method rather than tightening the rules:
+
+- Run the gate FIRST, before planning, and read its failure list.
+- Do not use `Edit` at all this round. Use `Write` only.
+- Write the page as seven small part files, then join them with one `cat`
+  command. `Write` creates whole files, so parts replace in-place editing.
+- Three assets are joined in, never retyped: `prototypes/tokens.css`,
+  `prototypes/provider-marks.svg.html` and the new
+  `prototypes/harness-script.html`, which the senior extracted verbatim from
+  the finished V2 so no lane has to retype the tooltip harness again.
+- A size floor as a self-check: the finished file must exceed 25 KB, because
+  the empty shell alone was 9 KB.
+
+### Scores
+
+| Axis | Score | Reason |
+| --- | --- | --- |
+| Fidelity | 1 | Nothing of the concept was built. The shell is correct and the CSS is complete, which is why this is not a zero. |
+| Code quality | 2 | What exists is clean, token-correct and well structured. It is 4 percent of the deliverable. |
+| Judgment | 1 | Reported success on a file whose three placeholders it had written itself and never filled, and skipped the one check that would have caught it. |
+| Tool use | 2 | No corruption, no heredoc, targeted reads. Three malformed `Edit` calls and no gate run. |
+
+### A process note for the senior, not the intern
+
+`resume_session_id` did not restore the session: the fix lane came up with a
+new CLI session id, as the V2 fix round did. A fix round therefore starts
+with no memory of the first attempt, and every fix brief must stand alone.
+The V1 fix round is the only one that kept its session id.
+
+## Attempt 3b — V3 fix round (write-only parts): died of context exhaustion
+
+| Field | Value |
+| --- | --- |
+| Lane agentId | `1c4ad081-65df-4443-af50-40897ca020d5` |
+| CLI Session ID | `b7b8d302-01c3-4a1b-9465-538aa22c396d` (a NEW session; the resume did not restore `1363af39`) |
+| Brief file | `intern-briefs/v3-fix.md` |
+| Started | 2026-12-15T19:59:14.665Z |
+| Ended | 2026-12-15T20:01:43Z (2 min 29 s, 10 turns, exit code 0) |
+| Tool calls | 9 |
+| Output | none. `v3.intern.html` unchanged at 9,082 bytes; `prototypes/parts-v3/` was never created |
+| Verdict | **not delivered** |
+
+### How it ended
+
+```
+Prompt is too long · automatic compaction failed: summarization produced empty response
+[Completed: 131905 input, 7982 output, $0.9273, 148.9s, 10 turns]
+```
+
+The lane filled its context window in eight `Read` calls and could not
+recover, because automatic compaction then returned an empty summary. The
+CLI reported exit code 0, so the completion signal says `delivered` while
+nothing was written. A lane verdict is not evidence.
+
+### What it got right, and this part matters
+
+Its first and only `Bash` call was the gate:
+
+```
+node .ptah/specs/TASK_2026_2492_b6ba/review.mjs .../v3.intern.html   (exit 1)
+```
+
+"Run the gate FIRST, before you plan" worked on the first try, where "run
+the gate before you report done" had failed twice. The position of the
+instruction, not its wording, decides whether it is obeyed.
+
+### Root cause, and it is the senior's
+
+| Tool | Calls |
+| --- | --- |
+| `Read` | 8 |
+| `Bash` | 1 (the gate) |
+
+The fix brief named `prototypes/provider-marks.svg.html` and
+`prototypes/tokens.css` as files the join command would pull in, and the
+lane read them anyway: 12 KB of SVG path data and the full token block. It
+then read `design-brief.md`, about 420 lines. Those three reads spent the
+window.
+
+Telling a model that a file will be handled for it is not the same as
+telling it not to open the file. The V2.1 brief now forbids reading the
+three joined assets outright, and gives the content inline instead of
+pointing at the design brief.
+
+### Scores
+
+| Axis | Score | Reason |
+| --- | --- | --- |
+| Fidelity | 0 | Nothing was written. |
+| Code quality | — | No output to judge. |
+| Judgment | 3 | Ran the gate first, as instructed, and read the right files in the wrong order. It had no way to know their size. |
+| Tool use | 3 | No malformed call, no heredoc, correct gate command. It simply ran out of window. |
+
+### Senior decision after this round
+
+V3 has now cost two lane rounds, 26 minutes and about 1.9 US dollars, and
+the concept itself is one of four. The senior finishes `v3.html` by hand
+with the parts-and-join method, and the intern moves to V2.1, which the user
+asked for next. The workflow allows the senior either to correct the work or
+to send it back once; the send-back has been used.
+
+---
+
 # Lessons
 
 One-line rules, ready to drop into an intern tool-use skill. Each one comes
@@ -728,3 +956,40 @@ from a recorded failure in this run; the bracket names the attempt.
 21. Check the brief against the code before blaming the intern. The
     `var(--primary)` focus ring failed contrast at 1.40:1 because the brief
     said so, not because the intern erred. [V1 fix]
+22. Check the brief against the gate as well. The V2.1 and V4 briefs asked
+    for a disclosure button inside a cell that was itself a button, which
+    the gate rejects, so no correct answer existed. [V2.1 preparation]
+23. Keep the gate honest about its own dataset. Check 5 demanded the string
+    `Ollama`, which `sample-data.v2.json` drops, so every V2.1 prototype
+    would have failed whatever the intern built. [V2.1 preparation]
+24. Name the real field. The briefs said `source` where the data carries
+    `usedSource` and `resetSource`; a model cannot read a field that does
+    not exist, so it invents one. [V2.1 preparation]
+25. A concrete table beats an abstract rule. The V4 brief carried both the
+    new ten-window model and its old six-row table, and the table would have
+    won. Replace the example, do not append a correction. [V4 preparation]
+26. Prefer `Write` to `Edit` for this model. Five of the seven malformed
+    payloads in the run were `Edit` calls, one of them 19 bytes long. Build
+    a long file as several small complete files and join them with one
+    command. [V3]
+27. Hand the lane a file to copy, not an instruction to retype. Extracting
+    the tooltip harness once into `prototypes/harness-script.html` removes
+    the single largest source of retyped content. [V3]
+28. Put the mandatory check FIRST. "Run the gate before you report done"
+    was ignored twice; "run the gate FIRST, before you plan" was obeyed on
+    the first try. Position decides obedience, not wording. [V3, V3 fix]
+29. Give the intern a numeric self-check it can apply without judgment, such
+    as a minimum file size. It reported success on a 9 KB file whose
+    finished siblings are 33 KB and 40 KB. [V3]
+30. `resume_session_id` often does not restore the session on this CLI: two
+    of the three fix rounds started a new session id. Write every fix brief
+    so it stands alone. [V2 fix, V3 fix]
+31. Forbid the big files by name. Saying "the join command pulls these in"
+    did not stop the lane from reading 12 KB of SVG path data and a 420-line
+    brief, which exhausted its window in eight calls. Write "do not open
+    these files". [V3 fix]
+32. Give the content inline, not a pointer to a long document. A lane that
+    must read the design brief to learn its row data spends its window
+    before it writes anything. [V3 fix]
+33. A lane that exits 0 can still have written nothing. Check the deliverable
+    size and the gate, never the verdict. [V3 fix]
