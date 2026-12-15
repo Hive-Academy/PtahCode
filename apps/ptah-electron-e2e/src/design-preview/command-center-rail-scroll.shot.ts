@@ -19,6 +19,11 @@ import { expect, test } from '../support/fixtures';
 import type { UiDriver } from '../support/ui-driver';
 
 const phase = process.env['CC_SHOT_PHASE'] ?? 'after';
+if (phase !== 'before' && phase !== 'after') {
+  throw new Error(
+    `CC_SHOT_PHASE must be "before" or "after", got ${JSON.stringify(phase)}`,
+  );
+}
 const output =
   process.env['CC_SHOT_OUT'] ??
   resolve(__dirname, '../../../../.ptah/specs/TASK_2026_2493_a8a0/screenshots');
@@ -198,6 +203,13 @@ test('Command Center rail Live pane, one transcript scroller', async ({
         return `${child.tagName.toLowerCase()}.${[...child.classList].join('.')} pos=${getComputedStyle(child).position} offsetParent=${(child as HTMLElement).offsetParent?.tagName.toLowerCase()}.${[...((child as HTMLElement).offsetParent?.classList ?? [])].slice(0, 3).join('.')} top=${Math.round(box.top)} h=${Math.round(box.height)} parent=${child.parentElement?.tagName.toLowerCase()}.${[...(child.parentElement?.classList ?? [])].join('.')}`;
       }),
   );
+  // `.rail-scroll.live` is `overflow: hidden`, so `activeScrollers` never sees
+  // it: hidden overflow draws no scrollbar, but it can still CLIP real
+  // content. Measure it directly so a regression that makes it too short
+  // fails loudly instead of passing as "one scroller, zero escapers".
+  report['railLiveClip'] = await rail.locator('.rail-scroll.live').evaluate(
+    (el) => ({ clientHeight: el.clientHeight, scrollHeight: el.scrollHeight }),
+  );
   report['railChain'] = await scroller.evaluate((el) => {
     const chain: string[] = [];
     let node: Element | null = el;
@@ -251,5 +263,18 @@ test('Command Center rail Live pane, one transcript scroller', async ({
     expect(owners).toHaveLength(1);
     expect(owners[0]).toMatch(/chat-scroll-container$/);
     expect(report['escapers']).toEqual([]);
+    // `overflow: hidden` draws no scrollbar, so an `activeScrollers` pass
+    // alone would not catch the rail silently clipping the transcript.
+    const railClip = report['railLiveClip'] as {
+      clientHeight: number;
+      scrollHeight: number;
+    };
+    expect(railClip.scrollHeight).toBeLessThanOrEqual(railClip.clientHeight);
+
+    const chatOwners = (report['chatPageScrollers'] as ScrollerReport[]).map(
+      (entry) => entry.path,
+    );
+    expect(chatOwners).toHaveLength(1);
+    expect(chatOwners[0]).toMatch(/chat-scroll-container$/);
   }
 });

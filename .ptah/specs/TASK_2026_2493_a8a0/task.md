@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2493_a8a0
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Fix Command Center orchestrator pane double scrollbar
 depends_on: []
 created: '2026-12-15T18:34:41.077Z'
-updated: '2026-12-15T18:40:26.194Z'
+updated: '2026-12-15T19:01:12.586Z'
 description: >-
   Right orchestrator pane in Command Center shows two scrollbars; only the
   message list must scroll.
