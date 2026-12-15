@@ -557,7 +557,31 @@ choice.
 Keep the theme toggle and keep the "tooltips off" checkbox: both are
 review gates.
 
-### 11.6 What stays as the designer decided
+### 11.6 The focus ring uses `base-content`, not `primary`
+
+Section 4.1 and section 8 specify a 2 px `primary` focus outline. That fails
+contrast in the light theme and is corrected here.
+
+Measured against the light surface `base-100`
+(`oklch(97.788% 0.004 56.375)`):
+
+| Pair | Ratio | Requirement |
+| --- | --- | --- |
+| `primary` `oklch(85% 0.138 181.071)` | **1.40:1** | 3:1 (WCAG 1.4.11) — fails |
+| `base-content` `oklch(23.574% 0.066 313.189)` | 15.91:1 | passes |
+| `base-content-muted` `oklch(48.955188% 0.044796 348.478612)` | 6.03:1 | 4.5:1 — passes |
+
+`anubis-light` takes its primary from the Cupcake palette, a pale teal. It
+is a fill colour meant to carry dark text, not a line colour on a cream
+surface. Every focus ring therefore uses
+`outline: 2px solid var(--base-content)`, which is what the kit's own
+harness button already does.
+
+The muted ratio above is a cross-check of the token copy: 6.03:1 matches the
+value recorded in `tailwind.config.js` for `--bcm` on `base-100`, so
+`tokens.css` is faithful.
+
+### 11.7 What stays as the designer decided
 
 - Drop the bordered tile and the offset shadow inside the two sections. Rows
   sit on the section surface with hairline dividers.
