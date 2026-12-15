@@ -1318,6 +1318,74 @@ describe('CommandCenterPageController', () => {
         expect.any(Number),
       );
     });
+
+    it('re-evaluates a deferred pulse after a send fails', async () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      let finishSend: ((value: boolean) => void) | undefined;
+      coordinator.send.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishSend = resolve;
+          }),
+      );
+      const pending = page.sendCommand('Start the task');
+      // A reply arrives for the tab while the send is still pending.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Unrelated reply.')]]),
+      );
+      TestBed.tick();
+      expect(boundary).not.toHaveBeenCalled();
+      // The send fails, so it never arms a turn for this pulse.
+      finishSend?.(false);
+      expect(await pending).toBe(false);
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(
+        'Unrelated reply.',
+        expect.any(Number),
+      );
+    });
+
+    it('speaks a reply that finishes between activation and the first effect tick', () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.voice['enqueueSpoken'] = jest.fn();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      // Activation baselines synchronously, in the same call stack as
+      // setVoiceActive, before a zoneless host's deferred effect tick runs.
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['options'].onCaptureOpened?.();
+      // The reply finishes in the gap before that first tick.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Finished during the gap.')]]),
+      );
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(
+        'Finished during the gap.',
+        expect.any(Number),
+      );
+    });
+
+    it('does not retroactively speak a reply that finished before voice activated', () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.voice['enqueueSpoken'] = jest.fn();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      // The reply already finished before voice turned on.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Already finished.')]]),
+      );
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['options'].onCaptureOpened?.();
+      TestBed.tick();
+      expect(boundary).not.toHaveBeenCalled();
+    });
   });
 
   it('shows only the marked tab permission and handles Approve and Deny once by request id', () => {
