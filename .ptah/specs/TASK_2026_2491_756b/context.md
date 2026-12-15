@@ -47,6 +47,57 @@ Remove the English-template narration path entirely instead of localizing it:
 - No dead settings were found (grepped for narration-related toggles; none exist beyond the
   removed code itself).
 
+## Scope update from the parent session (after PR #1838 opened)
+
+Investigation section 3b of the same findings file found that removing the template narration
+alone would leave the user with **no speech at all** after the first reply, because only a
+turn the Command Center page itself sends is ever armed and spoken:
+
+- **R-1:** `onTurnBoundary` only fires when `voiceTurnToken()` holds a token, and the only
+  producer of a token is `armTypedTurn`, called only from `sendCommand`. A turn the backend
+  starts (a subagent task notification, an agent report, a child-session completion) produces a
+  terminal pulse but is never armed, so it is never spoken — only captioned.
+- **R-2:** `answerOrdinaryQuestion` and `answerPermission` route the answer but never arm a
+  turn either, so the reply that follows an answered question or a permission approval is
+  silent for the same reason.
+- **R-3 (out of scope):** a child session's own work-tree outcome can never reach `'completed'`.
+  Left alone: with R-1 fixed, the orchestrator's own completion turn on the marked tab speaks
+  instead, so the child node's own state does not need to narrate.
+- **R-4 and R-5:** both were specific to `StatusNarrator`/`onProjection` (drain-before-active-
+  check, and epoch-cancel on a `status:<workId>` key). Removed already by the first part of this
+  fix, since that whole path no longer exists.
+
+### Fix added to this same PR
+
+- `CommandCenterVoiceService` constructor: new effect baselines `deliveredPulseSeq` to the
+  marked tab's current latest pulse the moment voice activation transitions false→true, so
+  starting voice never retroactively speaks a reply that already finished before the session
+  began listening.
+- The turn-boundary effect no longer requires a pre-existing armed entry. When the latest
+  terminal pulse for the marked tab is newer than `deliveredPulseSeq` and no armed entry governs
+  it, and voice is active, it calls `armTypedTurn` retroactively (fencing on `deliveredPulseSeq`)
+  so the loop's own token/`awaitingTurnToken` bookkeeping, then speaks it exactly once through the
+  same `onTurnBoundary`/`abandonTurn` path as an explicit send. While voice is off, the pulse is
+  marked seen (`deliveredPulseSeq` advances) without arming or speaking, so nothing speaks while
+  off and nothing is spoken retroactively just because voice later turns on.
+- `answerOrdinaryQuestion` and `answerPermission` deliberately do **not** call `armTypedTurn`
+  themselves (an independent code-logic review caught a real bug in an earlier draft that did):
+  when a question or permission interrupts a turn already `awaitingBoundary` (the normal case,
+  since a question/permission arises mid-turn), `CommandVoiceLoop.armTypedTurn` silently queues
+  a second arm instead of creating one. `finishTurn()` later dequeues it with a stale
+  `minPulseSeq`, creating a phantom armed entry that permanently blocks the generic backend-turn
+  fallback for that tab. Leaving the explicit call out is correct and sufficient: when no turn is
+  in flight, the generic fallback (item above) arms and speaks the post-answer reply once its
+  pulse arrives; when a turn is already in flight, that turn's own existing arm already covers
+  the reply.
+- Added `currentPulseSeq()`, used by `sendCommand`, to compute the `minPulseSeq` fence.
+- New tests in `command-center-page.controller.spec.ts` (describe `'narrating a turn the page
+  never sent (R-1, R-2)'`): a backend-started turn is spoken; a page-sent turn is spoken exactly
+  once (no duplicate auto-arm); a turn after an answered question is spoken; a turn after an
+  approved permission is spoken; answering a question mid-turn does not block a later
+  backend-started turn (regression test for the phantom-arm bug above); nothing is spoken for a
+  backend-started turn while voice is off.
+
 ## Verification plan
 - `npm run verify -- --related -p command-center` after edits, then
   `npm run verify -- -t lint,typecheck -p command-center`.

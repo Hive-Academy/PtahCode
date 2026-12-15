@@ -186,6 +186,7 @@ export class CommandCenterVoiceService {
 
     let previousWorkspace = this.tabs.activeWorkspacePath;
     let previousSessionId: string | null = null;
+    let wasVoiceActive = false;
     effect(() => {
       const tabId = this.store.markedTabId();
       const sessionId = this.store.sessionId();
@@ -232,30 +233,50 @@ export class CommandCenterVoiceService {
     });
     effect(() => {
       const tabId = this.store.markedTabId();
-      const token = this.voiceTurnToken();
-      if (!tabId || token === null) return;
-      const armed = this.armedTurns[0];
-      if (!armed || armed.tabId !== tabId) return;
+      if (!tabId) return;
+      const activeNow = this.active();
+      // Starting voice must not retroactively speak a reply that already
+      // finished before this session began listening. Baselined inside this
+      // same effect run, before the candidate pulse below is read, so the
+      // two can never be observed out of order.
+      if (activeNow && !wasVoiceActive) {
+        const currentSeq =
+          this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0;
+        if (currentSeq > this.deliveredPulseSeq)
+          this.deliveredPulseSeq = currentSeq;
+      }
+      wasVoiceActive = activeNow;
+      // Tracked only to re-run once a queued arm finally receives its token.
+      this.voiceTurnToken();
       const candidate = this.tabs.lastTerminalPulseByTab().get(tabId);
-      const pulse =
-        candidate &&
-        candidate.seq > armed.minPulseSeq &&
-        candidate.seq > this.deliveredPulseSeq
-          ? candidate
-          : null;
-      if (!pulse) return;
+      if (!candidate || candidate.seq <= this.deliveredPulseSeq) return;
+      let armed = this.armedTurns[0];
+      if (!armed || armed.tabId !== tabId) {
+        // A backend-started turn (task notification, agent report, child
+        // completion) reaches here with no prior armTypedTurn call. Arm it
+        // retroactively so its reply still speaks exactly once.
+        if (!activeNow) {
+          this.deliveredPulseSeq = candidate.seq;
+          return;
+        }
+        this.voice.armTypedTurn(this.deliveredPulseSeq);
+        armed = this.armedTurns[0];
+        if (!armed || armed.tabId !== tabId) return;
+      }
+      if (!(candidate.seq > armed.minPulseSeq)) return;
+      const turnToken = armed.token;
       this.clearGraceTimer();
-      this.deliveredPulseSeq = pulse.seq;
+      this.deliveredPulseSeq = candidate.seq;
       this.armedTurns.shift();
       this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
-      if (pulse.classification === 'success') {
-        this.voice.onTurnBoundary(this.replySource(pulse), token);
+      if (candidate.classification === 'success') {
+        this.voice.onTurnBoundary(this.replySource(candidate), turnToken);
       } else
         this.voice.abandonTurn(
-          token,
+          turnToken,
           this.stoppedTabId === tabId ||
-            pulse.terminalReason === 'aborted_streaming' ||
-            pulse.terminalReason === 'aborted_tools'
+            candidate.terminalReason === 'aborted_streaming' ||
+            candidate.terminalReason === 'aborted_tools'
             ? 'aborted'
             : 'failed',
         );
@@ -480,9 +501,7 @@ export class CommandCenterVoiceService {
     const generation = this.voiceGeneration;
     const workspace = this.tabs.activeWorkspacePath;
     const sessionId = this.store.sessionId();
-    const minPulseSeq = tabId
-      ? (this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0)
-      : 0;
+    const minPulseSeq = this.currentPulseSeq();
     const sent = await this.coordinator.send(content);
     if (
       sent &&
@@ -523,6 +542,14 @@ export class CommandCenterVoiceService {
     this.clearGraceTimer();
     this.armedTurns.length = 0;
     this.voiceTurnToken.set(null);
+  }
+
+  /** The marked tab's latest terminal pulse sequence, the fence for a newly armed turn. */
+  private currentPulseSeq(): number {
+    const tabId = this.store.markedTabId();
+    return tabId
+      ? (this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0)
+      : 0;
   }
 
   private replySource(pulse: TerminalTurnPulse): string {
