@@ -299,24 +299,10 @@ interface MessageUsageCounters {
   readonly cacheWriteTokens: number;
 }
 
-/** Marker for a stall-guard timeout winning the race. */
-const STALLED = Symbol('stalled');
-
-/** Race one SDK wait against a timer; the timer is always cleared. */
-async function raceStall<T>(
-  next: Promise<T>,
-  timeoutMs: number,
-): Promise<T | typeof STALLED> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<typeof STALLED>((resolve) => {
-    timer = setTimeout(() => resolve(STALLED), timeoutMs);
-  });
-  try {
-    return await Promise.race([next, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
+/** How one SDK wait settled, recorded by its single subscription. */
+type SettledRead =
+  | { readonly ok: true; readonly result: IteratorResult<SDKMessage> }
+  | { readonly ok: false; readonly error: unknown };
 
 /** Aggregate display ID; pricing uses the billed models in `usage.models`. */
 const MULTI_MODEL_ID = 'mixed-model';
@@ -889,18 +875,35 @@ export class PtahCliStreamLoop {
     try {
       while (true) {
         const next = iterator.next();
-        let result: IteratorResult<SDKMessage> | undefined;
+        // Subscribe to this read exactly once; the poll ticks below only
+        // wait on a timer, so a long idle wait adds no reactions to `next`.
+        let settled: SettledRead | undefined;
+        let wake: (() => void) | undefined;
+        next.then(
+          (result) => {
+            settled = { ok: true, result };
+            wake?.();
+          },
+          (error: unknown) => {
+            settled = { ok: false, error };
+            wake?.();
+          },
+        );
         // Poll in short ticks and count only the time the guard is active: a
         // tick that finds it inactive (no turn in flight, or an approval
         // pending) resets the count, so the clock pauses rather than a stale
         // one-shot timer running through a human decision.
         let activeElapsedMs = 0;
-        while (result === undefined) {
-          const raced = await raceStall(next, pollMs);
-          if (raced !== STALLED) {
-            result = raced;
-            break;
-          }
+        while (settled === undefined) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, pollMs);
+            wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+          wake = undefined;
+          if (settled !== undefined) break;
           if (this.config.isStallGuardActive?.() !== true) {
             activeElapsedMs = 0;
             continue;
@@ -909,17 +912,20 @@ export class PtahCliStreamLoop {
           if (activeElapsedMs >= timeoutMs) {
             stall.stalled = true;
             finished = true;
-            // degradation-audit: optional-capability - the abandoned wait may
-            // reject later; the stall is already reported by run().
-            next.catch(() => undefined);
-            // Not awaited: an async generator queues return() behind the
-            // pending next(), so awaiting it would hang the same way.
+            // The abandoned read's rejection is already handled by its single
+            // subscription above. Not awaited: an async generator queues
+            // return() behind the pending next(), so awaiting it would hang.
             // degradation-audit: optional-capability - closing a stalled
             // stream is best effort; run() reports the stall either way.
             iterator.return?.()?.catch(() => undefined);
             return;
           }
         }
+        const read: SettledRead = settled;
+        if (!read.ok) {
+          throw read.error;
+        }
+        const result = read.result;
         if (result.done) {
           finished = true;
           return;

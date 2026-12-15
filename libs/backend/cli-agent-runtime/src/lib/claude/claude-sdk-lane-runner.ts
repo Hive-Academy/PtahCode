@@ -90,6 +90,8 @@ export const CLAUDE_STEER_MISSED_TEXT = 'A message may start the next turn.';
 const CLAUDE_STEER_REFUSED_TEXT =
   'Claude takes a message mid-turn only while one of its tools runs.';
 const CLAUDE_TURN_OPTIONS_ERROR = 'Lane options could not be read.';
+/** Refusal for a follow-up sent to a stall-guarded lane that already ended. */
+const CLAUDE_LANE_ENDED_TEXT = 'The Claude lane has ended.';
 /**
  * Claude commands hidden from lanes (D18). Empty until a permission-policy
  * command is proven to exist for Claude lanes.
@@ -760,11 +762,18 @@ export class ClaudeSdkLaneRunner {
           callback(resolvedSessionId);
         }
       },
-      supportsContinuation: () => true,
+      // A stall-guarded lane can end on its own (the guard exits the stream),
+      // so it stops offering continuation once finished; other lanes keep
+      // their existing behavior.
+      supportsContinuation: () => !(stallGuard && finished),
       // Called by the manager as soon as it tracks the run, which is when
       // the lane's owner can be recorded on it.
       setAgentId: attachAgentId,
       continue: async (message: string, content?: LaneTurnContent) => {
+        // A finished stall-guarded lane has a closed mailbox: a queued turn
+        // would be dropped and its `done` would never settle.
+        if (stallGuard && (finished || closed))
+          throw new Error(CLAUDE_LANE_ENDED_TEXT);
         if (context.named && (closed || abortController.signal.aborted))
           throw claudeLaneRefusal();
         // Built before the turn is queued: an unresolvable or refused image

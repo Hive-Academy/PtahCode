@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2494_c03c
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Harden OpenAI proxy tool-call streaming and Ptah CLI lane liveness
 depends_on: []
 created: '2026-12-15T19:17:59.997Z'
-updated: '2026-12-15T19:18:05.657Z'
+updated: '2026-12-15T20:02:00.244Z'
 description: >-
   Buffer and validate tool-call JSON in the OpenAI translation proxy before it
   reaches the SDK, and add a stall guard in the Ptah CLI stream loop, to stop a

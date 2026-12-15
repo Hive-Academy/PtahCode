@@ -209,10 +209,13 @@ export class OpenAIResponseTranslator {
   /** Whether any tool calls were seen in this response (for correct stop_reason inference) */
   private hasToolCalls = false;
 
-  /** Hardened path only: the tool call currently being buffered */
-  private hardenedActiveToolCall: HardenedToolCallBuffer | null = null;
+  /** Hardened path only: tool calls still being buffered, by OpenAI index */
+  private readonly hardenedOpenToolCalls = new Map<
+    number,
+    HardenedToolCallBuffer
+  >();
 
-  /** Hardened path only: OpenAI tool indexes whose call already ended */
+  /** Hardened path only: OpenAI tool indexes whose call was already emitted */
   private readonly hardenedCompletedToolIndexes = new Set<number>();
 
   /** Hardened path only: whether a real, valid tool_use block was emitted */
@@ -563,8 +566,10 @@ export class OpenAIResponseTranslator {
   }
 
   /**
-   * Hardened path: buffer a tool-call delta without emitting anything. A
-   * delta for a different OpenAI index ends the active call first.
+   * Hardened path: buffer a tool-call delta without emitting anything. Each
+   * OpenAI index keeps its own open buffer, so deltas that interleave across
+   * indexes still reassemble; calls end only at finish_reason, a text delta,
+   * or the end of the stream.
    */
   private hardenedHandleToolCallDelta(toolDelta: OpenAIToolCallDelta): string[] {
     const events: string[] = [];
@@ -584,14 +589,7 @@ export class OpenAIResponseTranslator {
       this.blockIndex++;
       this.inTextBlock = false;
     }
-    if (
-      this.hardenedActiveToolCall &&
-      this.hardenedActiveToolCall.openaiIndex !== idx
-    ) {
-      events.push(...this.hardenedFlushToolCallBuffers(false));
-    }
-
-    let buffer = this.hardenedActiveToolCall;
+    let buffer = this.hardenedOpenToolCalls.get(idx);
     if (!buffer) {
       buffer = {
         openaiIndex: idx,
@@ -601,7 +599,7 @@ export class OpenAIResponseTranslator {
         assignedBlockIndex: this.blockIndex,
       };
       this.blockIndex++;
-      this.hardenedActiveToolCall = buffer;
+      this.hardenedOpenToolCalls.set(idx, buffer);
     }
     if (toolDelta.function?.name) {
       buffer.name = toolDelta.function.name;
@@ -613,21 +611,33 @@ export class OpenAIResponseTranslator {
   }
 
   /**
-   * Hardened path: end the active tool call, validate its arguments, and emit
-   * either one complete `tool_use` block or one text block explaining why the
-   * call was not made.
+   * Hardened path: end every open tool call, in the order their blocks were
+   * reserved, and emit each one's outcome.
    *
-   * @param truncated - The upstream stopped at its length limit; the call
-   *   cannot be trusted even when its text happens to parse.
+   * @param truncated - The upstream stopped at its length limit; the calls
+   *   cannot be trusted even when their text happens to parse.
    */
   private hardenedFlushToolCallBuffers(truncated: boolean): string[] {
-    const buffer = this.hardenedActiveToolCall;
-    if (!buffer) {
-      return [];
+    const buffers = [...this.hardenedOpenToolCalls.values()].sort(
+      (a, b) => a.assignedBlockIndex - b.assignedBlockIndex,
+    );
+    this.hardenedOpenToolCalls.clear();
+    const events: string[] = [];
+    for (const buffer of buffers) {
+      this.hardenedCompletedToolIndexes.add(buffer.openaiIndex);
+      events.push(...this.hardenedEmitToolCall(buffer, truncated));
     }
-    this.hardenedActiveToolCall = null;
-    this.hardenedCompletedToolIndexes.add(buffer.openaiIndex);
+    return events;
+  }
 
+  /**
+   * Hardened path: validate one ended tool call and emit either one complete
+   * `tool_use` block or one text block explaining why the call was not made.
+   */
+  private hardenedEmitToolCall(
+    buffer: HardenedToolCallBuffer,
+    truncated: boolean,
+  ): string[] {
     const input =
       truncated || !buffer.name
         ? undefined

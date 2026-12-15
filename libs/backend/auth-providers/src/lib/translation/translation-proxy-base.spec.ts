@@ -3181,3 +3181,70 @@ describe('TranslationProxyBase — Chat Completions stream termination', () => {
     expect(client.end).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('TranslationProxyBase — hardened Chat Completions stream over HTTP', () => {
+  const toolSse = (args: string) =>
+    `data: ${JSON.stringify({
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: [
+              { index: 0, id: 'call_1', function: { name: 'read', arguments: args } },
+            ],
+          },
+        },
+      ],
+    })}\n\n`;
+
+  async function runAgainst(
+    hardenToolCallStreaming: boolean,
+    breakUpstream: (res: http.ServerResponse) => void,
+  ) {
+    const upstream = await startUpstream((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(toolSse('{"path":'));
+      setTimeout(() => breakUpstream(res), 20);
+    });
+    const h = await startProxy({ ...DEFAULT_CONFIG, hardenToolCallStreaming });
+    h.proxy.getApiEndpointMock.mockResolvedValue(upstream.origin);
+    try {
+      return await request(`${h.url}/v1/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ ...JSON.parse(MESSAGES_BODY), stream: true }),
+      }).then(
+        (result) => ({ ok: true as const, body: result.body }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+    } finally {
+      await h.stop();
+      await upstream.close();
+    }
+  }
+
+  const terminalEvents = (body: string) =>
+    [...body.matchAll(/^event: (\S+)/gm)].map((m) => m[1]).slice(-2);
+
+  it('finishes cleanly when the upstream socket errors mid-stream', async () => {
+    const result = await runAgainst(true, (res) => res.socket?.destroy());
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(terminalEvents(result.body)).toEqual(['message_delta', 'message_stop']);
+    expect(result.body).not.toContain('"tool_use"');
+  });
+
+  it('finishes cleanly when the upstream closes before completing', async () => {
+    const result = await runAgainst(true, (res) => res.socket?.end());
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(terminalEvents(result.body)).toEqual(['message_delta', 'message_stop']);
+  });
+
+  it('legacy (flag unset): an upstream socket error still resets the client', async () => {
+    const result = await runAgainst(false, (res) => res.socket?.destroy());
+
+    expect(result.ok).toBe(false);
+  });
+});

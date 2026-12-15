@@ -516,6 +516,42 @@ describe('OpenAIResponseTranslator — hardened tool calls', () => {
     expect(stopReason(parsed)).toBe('tool_use');
   });
 
+  it('reassembles a call whose deltas interleave with another index (0, 1, 0)', () => {
+    const parsed = run(hardened(), [
+      toolCallChunk(0, { id: 'call_0', name: 'write', args: '{"text":"hel' }),
+      toolCallChunk(1, { id: 'call_1', name: 'read', args: '{"path":"a"}' }),
+      toolCallChunk(0, { args: 'lo world","n":1}' }),
+      finishChunk('tool_calls'),
+    ]);
+
+    expect(toolUseInputs(parsed)).toEqual([
+      { index: 0, name: 'write', input: { text: 'hello world', n: 1 } },
+      { index: 1, name: 'read', input: { path: 'a' } },
+    ]);
+    expect(textBlocks(parsed)).toEqual([]);
+    expect(stopReason(parsed)).toBe('tool_use');
+  });
+
+  it("treats interleaved calls (0, 1, 0) ending in finish_reason='length' as truncated", () => {
+    const parsed = run(hardened(), [
+      toolCallChunk(0, { id: 'call_0', name: 'write', args: '{"text":"hel' }),
+      toolCallChunk(1, { id: 'call_1', name: 'read', args: '{"path":"a"}' }),
+      toolCallChunk(0, { args: 'lo world","n":1}' }),
+      finishChunk('length'),
+    ]);
+
+    expect(toolUseInputs(parsed)).toEqual([]);
+    expect(textBlocks(parsed)).toEqual([
+      expect.stringContaining('"write"'),
+      expect.stringContaining('"read"'),
+    ]);
+    const starts = parsed
+      .filter((p) => p.event === 'content_block_start')
+      .map((p) => p.data['index']);
+    expect(starts).toEqual([0, 1]);
+    expect(stopReason(parsed)).toBe('max_tokens');
+  });
+
   it('keeps block indexes increasing across text, tool and text', () => {
     const parsed = run(hardened(), [
       textChunk('before '),

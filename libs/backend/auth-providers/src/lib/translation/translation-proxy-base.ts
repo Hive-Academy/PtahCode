@@ -863,6 +863,10 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       isRetry,
       timing,
       apiLabel: 'API',
+      // The hardened handler writes its own message_delta/message_stop on an
+      // upstream failure, so the shared lifecycle must not destroy `res` first.
+      streamingOwnsUpstreamFailure:
+        this.config.hardenToolCallStreaming === true,
       onStreamingSuccess: (proxyRes, clientRes, model, reqId) =>
         this.handleStreamingResponse(proxyRes, clientRes, model, reqId),
       onNonStreamingSuccess: (proxyRes, clientRes, model, reqId) =>
@@ -1651,7 +1655,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
     res: http.ServerResponse,
     model: string,
     requestId: string,
-  ): void {
+  ): void | Promise<void> {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -1664,12 +1668,30 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
       hardenToolCalls: hardened,
     });
     let buffer = '';
+    const canWrite = (): boolean => !res.destroyed && !res.writableEnded;
     const writeFinalEvents = (): void => {
       for (const event of translator.finalize()) {
-        if (!res.writableEnded) {
+        if (canWrite()) {
           res.write(event);
         }
       }
+    };
+    // Hardened only: the caller (`forwardToApi`, with
+    // `streamingOwnsUpstreamFailure`) waits on this promise, so every way the
+    // upstream can stop (end, error, premature close) must settle it after
+    // the terminal events are written.
+    let settleHardened: (() => void) | undefined;
+    const hardenedDone = hardened
+      ? new Promise<void>((resolve) => {
+          settleHardened = resolve;
+        })
+      : undefined;
+    const closeHardened = (): void => {
+      writeFinalEvents();
+      if (canWrite()) {
+        res.end();
+      }
+      settleHardened?.();
     };
 
     proxyRes.setEncoding('utf8');
@@ -1719,7 +1741,9 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
           try {
             const openaiChunk = JSON.parse(trimmed.slice(6));
             for (const event of translator.translateChunk(openaiChunk)) {
-              res.write(event);
+              if (canWrite()) {
+                res.write(event);
+              }
             }
           } catch {
             // degradation-audit: optional-capability - a garbled trailing
@@ -1732,8 +1756,7 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
             );
           }
         }
-        writeFinalEvents();
-        res.end();
+        closeHardened();
         this.logger.debug(
           `${this.logPrefix} [${requestId}] Streaming response complete`,
         );
@@ -1761,10 +1784,22 @@ export abstract class TranslationProxyBase implements ITranslationProxy {
         `${this.logPrefix} [${requestId}] Stream error: ${err.message}`,
       );
       if (hardened) {
-        writeFinalEvents();
+        closeHardened();
+        return;
       }
       res.end();
     });
+
+    if (hardened) {
+      proxyRes.on('close', () => {
+        if (proxyRes.complete) return;
+        this.logger.warn(
+          `${this.logPrefix} [${requestId}] Upstream stream closed before completion`,
+        );
+        closeHardened();
+      });
+    }
+    return hardenedDone;
   }
 
   /**
