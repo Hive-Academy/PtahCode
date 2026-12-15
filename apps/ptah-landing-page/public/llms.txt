@@ -12,7 +12,7 @@ Developers who want several AI coding agents working on one codebase at once, on
 
 - **Session rail:** one board per workspace with up to 20 session tiles; nine may run at the same time. An attention bell collects questions, permission requests, and failures across sessions.
 - **Multi-vendor orchestration:** the main chat runs on Claude's agent runtime or on Codex. Background work runs on installed coding CLIs such as Claude Code, Codex, GitHub Copilot, Cursor, OpenCode, Antigravity, Grok, and pi.
-- **Who runs the work:** a fast model classifies each job, and 90 days of local results plus hard rules decide which agent runs it. When the router knows which model wrote the change, a review step does not go to a model from the same family.
+- **Who runs the work:** a fast model classifies each job, and 90 days of local results plus hard rules decide which agent runs it. Review steps go to a model from a different family than the one that wrote the change. If only a same-family reviewer can run, the review records the reason and is labelled as weaker evidence.
 - **Several vendors debate one call:** models from different vendors can review or debate one decision inside the chat you already have.
 - **Local memory and skills:** project memory stays on the machine, with keyword (BM25) and vector search. A skill file changes only when you apply the diff.
 - **Codebase indexing:** tree-sitter indexing for TypeScript, JavaScript, Python, Go, C#, Java, Kotlin, Rust, PHP, Ruby, and C++, with cited symbol search.
@@ -27,10 +27,11 @@ Claude, OpenAI Codex, GitHub Copilot, OpenRouter, and local models through Ollam
 ## Install
 
 1. Download the installer for your platform from https://ptah.live/download (Windows through the Microsoft Store; macOS and Linux installers from GitHub releases).
-2. Install and open the app.
-3. Open a workspace folder.
-4. Run workspace analysis from **Setup** in the title bar.
-5. Start a session on the session rail.
+2. Install and open the app. No PtahCode account is needed.
+3. In **Get ready**, pick Claude Code or Codex as the main connection and make sure it is installed and signed in. Other providers: https://docs.ptah.live/getting-started/signing-in/
+4. Open a workspace folder.
+5. Run workspace analysis from **Setup** in the title bar.
+6. Start a session on the session rail.
 
 ## FAQ
 
