@@ -18,7 +18,9 @@ const protoDir = join(here, 'prototypes');
 const shotDir = join(here, 'shots');
 
 const files = (await readdir(protoDir))
-  .filter((name) => /^v\d+\.html$/.test(name))
+  // v1.html, v2.html, v2.1.html — the reviewed prototypes, not the
+  // `.intern.html` originals kept beside them for the training record.
+  .filter((name) => /^v\d+(\.\d+)?\.html$/.test(name))
   .sort();
 
 if (files.length === 0) {

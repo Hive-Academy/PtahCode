@@ -16,7 +16,7 @@ const protoDir = join(here, 'prototypes');
 const targets = process.argv.slice(2).length
   ? process.argv.slice(2)
   : (await readdir(protoDir))
-      .filter((n) => /^v\d+(\.intern)?\.html$/.test(n))
+      .filter((n) => /^v\d+(\.\d+)?(\.intern)?\.html$/.test(n))
       .sort()
       .map((n) => join(protoDir, n));
 
