@@ -21,7 +21,6 @@ import {
 } from './pcm-capture';
 import { SentenceChunker } from './sentence-chunker';
 import { toSpokenText } from './spoken-text';
-import { StatusNarrator } from './status-narrator';
 import { SubmitWindow } from './submit-window';
 import {
   filterTranscriptNoise,
@@ -49,8 +48,13 @@ export interface VoiceLoopOptions {
   readonly audioFactory?: AudioElementFactory;
   /** Identifies an armed turn so the service can correlate its terminal event. */
   readonly onVoiceSend?: (turnToken: number, minPulseSeq?: number) => void;
-  /** Publish the first presence synchronously, including push-to-talk starts. */
-  readonly onCaptureOpened?: () => void;
+  /**
+   * Publish the first presence synchronously, including push-to-talk starts.
+   * `justActivated` is true only on the inactive-to-active transition, so a
+   * later reopen in the same voice session (e.g. the next tap/ptt utterance)
+   * does not re-baseline over a pulse an already-armed turn is waiting for.
+   */
+  readonly onCaptureOpened?: (justActivated: boolean) => void;
   readonly onTurnsAbandoned?: () => void;
   /** Optional echo rejection override; browser AEC plus playback-mode VAD handles the default. */
   readonly isIndependentSpeech?: (samples: Float32Array) => boolean;
@@ -94,7 +98,6 @@ function slotKey(id: ClipSlotId): string {
 /** Voice transport for the marked Command Center session across page visits. */
 export class CommandVoiceLoop {
   private readonly vad = new EnergyVad();
-  private readonly narrator = new StatusNarrator();
   private readonly playback: TtsPlaybackQueue;
   private readonly draft = new NarrationDraft();
   /** Voice session eligibility for output and turns, independent of the mic device. */
@@ -371,21 +374,6 @@ export class CommandVoiceLoop {
     this.enqueueSpoken(this.lastReply, this.nextGroup('reply:retry'));
   }
 
-  public resetNarration(): void {
-    this.narrator.clear();
-  }
-
-  public onProjection(root: string): void {
-    this.narrator.observe(root, this.store.nodes());
-    const updates = this.narrator.drain();
-    if (!this.active) return;
-    for (const update of updates)
-      this.enqueueSpoken(
-        update.text,
-        this.nextGroup(`status:${update.workId}`),
-      );
-  }
-
   public onPendingPrompt(summary: string): void {
     this.speakStatus(summary, 'prompt');
   }
@@ -421,6 +409,7 @@ export class CommandVoiceLoop {
       return;
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
+    if (this.store.voiceError()?.kind === 'chat') this.store.setVoiceError(null);
     this.lastReply = toSpokenText(assistantText, 'reply');
     this.enqueueSpoken(
       this.lastReply || 'The turn finished without a spoken reply.',
@@ -545,7 +534,8 @@ export class CommandVoiceLoop {
     this.store.setCaptureOpen(true);
     this.store.setVoiceError(null);
     this.store.setSendError(null);
-    if (!this.active) {
+    const justActivated = !this.active;
+    if (justActivated) {
       this.active = true;
       this.store.setVoiceActive(true);
       this.firstReplyAfterStart = true;
@@ -563,7 +553,7 @@ export class CommandVoiceLoop {
           : 'hands-free-listening',
     );
     this.updateCaptureHold();
-    this.options.onCaptureOpened?.();
+    this.options.onCaptureOpened?.(justActivated);
     return true;
   }
 
@@ -1054,7 +1044,6 @@ export class CommandVoiceLoop {
     if (this.store.toast()?.action === 'undo') this.store.setToast(null);
     this.playback.clear();
     if (this.outputMuted) this.toggleOutputMute();
-    this.narrator.clear();
     this.cutCaption();
     const released = this.releaseDevice();
     this.settleMic('idle');
