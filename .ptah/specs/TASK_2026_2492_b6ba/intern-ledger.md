@@ -30,15 +30,19 @@ Four axes per attempt:
 `make-training-pairs.mjs`. Edit the script, not the `.jsonl`, and re-run it
 after each attempt.
 
-Two record kinds:
+Three record kinds:
 
 - `{kind: "tool-call", variant, attempt, timestamp, bad: {tool, args_head,
   args_bytes, error, note?}, good: {tool, args, then?, note?}, lesson}` —
   one per malformed or failed call, with the correct call beside it.
+- `{kind: "markup", variant, attempt, rule, bad, good, lesson}` — one per
+  markup or accessibility defect the senior corrected, with the smallest
+  snippet that shows the difference. Added for V2.1.
 - `{kind: "artifact", variant, intern_file, final_file,
   summary_of_changes, caveat?}` — one per reviewed prototype.
 
-Current contents: 7 `tool-call` rows and 1 `artifact` row, all valid JSON.
+Current contents: 24 rows, all valid JSON — 17 `tool-call`, 3 `markup` and 4
+`artifact`.
 
 ## Tool-use tracking
 
@@ -63,24 +67,32 @@ so the effect of the rules is measurable.
      b7b8d302-01c3-4a1b-9465-538aa22c396d, started 2026-12-15T19:59:14.665Z,
      brief intern-briefs/v3-fix.md. -->
 
-| V2.1 | write-only parts | — | — | — | — | — | — |
+| V2.1 | write-only parts | 26 | 1 | 7 | 0 | 3 of 8 | **3, first call** |
 | V4 | write-only parts | — | — | — | — | — | — |
+<!-- V2.1: lane eff7e3e1-5b10-4135-8043-c18fb7360f5b, CLI session
+     bf73ceed-b854-419b-a8ff-5e708c330e2a, started 2026-12-15T20:06:12.561Z,
+     brief intern-briefs/v2.1.md. First attempt that delivered a complete
+     prototype without a fix round. -->
 
-Malformed calls by tool, counted across all 174 de-duplicated calls of the
-four lane sessions:
+The V2.1 row is the first delivery. Read it against the V2 row, which used the
+same model on the same concept: 26 calls instead of 36 plus 50, one malformed
+call instead of three, and a deliverable on the first round.
+
+Malformed calls by tool, counted across all 200 de-duplicated calls of the
+five lane sessions:
 
 | Tool | Calls | Malformed | Rate |
 | --- | --- | --- | --- |
 | `Edit` | 60 | 5 | 8% |
-| `Write` | 4 | 1 | 25%, on a single 17,748-byte payload |
-| `Bash` | 10 | 1 | 10%, the corrupted heredoc of V1 |
-| every other tool | 100 | 0 | 0% |
+| `Write` | 10 | 2 | 20%, on a 17,748-byte and a 1,051-byte payload |
+| `Bash` | 18 | 1 | 6%, the corrupted heredoc of V1 |
+| every other tool | 112 | 0 | 0% |
 
-Only the three tools that carry long escaped strings ever fail. The seven
-rejected payloads measure 19, 63, 556, 598, 1,024, 1,332 and 17,748 bytes,
-taken from the rejection messages themselves. A 19-byte rejection settles
-the question: the model truncates the argument object, and payload size only
-changes how much work one rejection destroys.
+Only the three tools that carry long escaped strings ever fail. The eight
+rejected payloads measure 19, 63, 556, 598, 1,024, 1,051, 1,332 and 17,748
+bytes, taken from the rejection messages themselves. A 19-byte rejection
+settles the question: the model truncates the argument object, and payload
+size only changes how much work one rejection destroys.
 
 `Edit` fails five times out of seven. It carries three string fields where
 `Write` carries two, and 60 of the 64 write-shaped calls in this run chose
@@ -889,6 +901,144 @@ with the parts-and-join method, and the intern moves to V2.1, which the user
 asked for next. The workflow allows the senior either to correct the work or
 to send it back once; the send-back has been used.
 
+## Attempt 4 — V2.1, concept B revised (the first delivery)
+
+| Field | Value |
+| --- | --- |
+| Variant | V2.1, concept B "Dials", revised after the user review of V2 |
+| Lane agentId | `eff7e3e1-5b10-4135-8043-c18fb7360f5b` |
+| CLI Session ID (`resume_session_id`) | `bf73ceed-b854-419b-a8ff-5e708c330e2a` |
+| Transcript | `<TRANSCRIPTS>/bf73ceed-b854-419b-a8ff-5e708c330e2a.jsonl` |
+| Brief file | `intern-briefs/v2.1.md`, passed verbatim as the spawn `task` |
+| Lane write set | `prototypes/parts-v21/03-css-new.html`, `prototypes/parts-v21/06-limits.html`, `prototypes/v2.1.intern.html` |
+| Output | `prototypes/v2.1.intern.html`, 52,583 bytes |
+| Started | 2026-12-15T20:06:12.561Z |
+| Ended | 2026-12-15T20:13:44Z (451.7 s, 28 turns) |
+| Cost | 141,041 input tokens, 50,041 output tokens, 2.5402 US dollars |
+| Model | `unsloth/Qwen4-35B-A3B-GGUF` |
+| Tool calls | 26 (see "Tool use" below) |
+| Gate at delivery | PASS on the gate of that moment |
+| First-pass verdict | **corrected** (three senior fixes, no send-back) |
+
+### What it delivered
+
+The complete PLAN LIMITS section for the ten-window data model, and the CSS
+for it. Every fact matches `sample-data.v2.json`:
+
+| Check | Required | Delivered |
+| --- | --- | --- |
+| `data-window-key` occurrences | 10 | 10, and every key string matches the dataset |
+| Families from `window.group` | 2 | `Gemini Models`, `Claude and GPT models` |
+| Window states | ok 4, near-limit 1, limit-reached 1, not-confirmed 5 | identical |
+| Providers | 6 | 6, with Zed as a monogram and an explicit "No usage source" |
+| Tooltip text | copied from the dataset | copied verbatim, not paraphrased |
+| Nested `<button>` | none | none |
+
+Three judgment calls were its own and all three were right:
+
+- Kimi reads `limit-reached` from the window `state` field while its 5-hour
+  window reads 0 percent. It did not derive the state from the worst percent,
+  which is the trap the dataset was built to set.
+- Claude (personal) shows one gauge, not a second empty one.
+- Antigravity became one full-width cell with one row per family, so the two
+  model groups stay separate without a second grid.
+
+It also caught its own error. Its first closing comment claimed `ok x5` and
+`not-confirmed x4`, the file showed the opposite, and it rewrote the whole
+part file rather than patch it, then rejoined and re-ran the gate.
+
+### What the senior had to correct
+
+All three defects are accessibility or markup, not data. The gate of that
+moment passed the file, so the gate was wrong as well as the intern.
+
+| # | Defect | Fix in `v2.1.html` |
+| --- | --- | --- |
+| C1 | Two `<div class="family-row">` sit inside `<button class="cell-main">`. A button takes phrasing content only, so a browser moves the `div` out of the button and breaks the cell. | The family row is now a `<span>`. The CSS already set `display: flex`, so nothing else changed. |
+| C2 | `aria-label="Claude plan limits"` replaces the inner text for an accessibility API, so no percentage was announced. Six cells, six silent readings. | Each label now carries its windows, for example "Claude plan limits. 5 Hour ok, 18 percent. Weekly ok, 41 percent." |
+| C3 | The six disclosure buttons hold one `aria-hidden` SVG and no text, so each is announced as "button" alone. | Each one gets `aria-label="Show every plan window for <provider>"`. |
+
+C2 and C3 come from the same root cause: the brief told the intern to put the
+descriptive text in `data-tip`, and the intern treated `aria-label` as a
+short name for the control. The next brief must state that the accessible
+name carries the status, and that `data-tip` adds detail on top of it.
+
+### The gate missed all three, so the gate was fixed
+
+`review.mjs` gained two checks, and they were written before the corrections
+were applied, to prove the defects were real:
+
+- **3b**: every `<button>` has an accessible name, counting an `aria-hidden`
+  SVG as no name. Check 3 looked only at buttons whose class contains `row`,
+  `cell`, `chip`, `trow` or `task-row`, so `.disclose` fell outside it.
+- **4b**: no flow content (`div`, `p`, `section`, `ul`, `ol`, `li`, `h1`-`h6`,
+  `table`) inside a `<button>`. Check 4 looked only for focusable children.
+
+Result after the change: `v2.1.intern.html` FAILS on exactly those two lines,
+`v2.1.html` PASSES, and `v1.html`, `v1.intern.html`, `v2.html`,
+`v2.intern.html` and `v3.html` still pass unchanged.
+
+### Tool use
+
+```
+session bf73ceed-b854-419b-a8ff-5e708c330e2a
+total tool calls (de-duplicated): 26
+malformed (schema or JSON): 1
+failed (ran, returned an error): 7
+
+by tool:
+    8  Bash
+    6  Write
+    5  Read
+    4  mcp__ptah__ptah_read_symbol
+    2  mcp__ptah__ptah_grep
+    1  mcp__ptah__ptah_inspect
+```
+
+The one malformed call:
+
+```
+Write [1051 B payload] InputValidationError: Write was called with input
+that could not be parsed as JSON.
+  args: {"__unparsedToolInput":{"raw":"{\"file_path\":\"/home/abdo/...
+```
+
+The seven failures that ran and returned an error:
+
+| Call | Error | Cause |
+| --- | --- | --- |
+| `Bash` gate, first call of the run | exit 1, `MODULE_NOT_FOUND` | It ran the gate path relative to a directory that was not the workspace root. The brief gave a relative command. |
+| `ptah_inspect`, 2 ops | both ops failed | It passed `path: "prototypes"` with a `workspaceRoot` that already ended in the task folder. |
+| `Write` x2 | `File has not been read yet. Read it first before writing to it.` | `make-parts.mjs` pre-creates the two lane files as placeholders, and the host refuses an unread overwrite. |
+| `ptah_read_symbol` | `path not found: prototypes/parts-v21/06-limits.html` | A relative `file` against the wrong root. |
+| `ptah_read_symbol` | `startLine 328 is past the end of ... (255 lines)` | It guessed the line count of its own output. |
+| `Bash` join | exit 1 | The `cat` join ran from the wrong directory; the next call added `cd` and worked. |
+
+Five of the seven are the same fault: a path relative to a directory the lane
+had not established. This is cheap to remove, and the next brief gives every
+command and every file path in absolute form.
+
+Three of the eight `Bash` calls had a better tool: two directory listings and
+one `grep -o` count. The gate ran three times, the first as call one, which
+repeats the V3 fix-round result: a mandatory step placed first is obeyed.
+
+### Scores
+
+| Axis | Score | Reason |
+| --- | --- | --- |
+| Fidelity | 5 | Ten windows, two families, six providers, every state and every tooltip exactly as the dataset holds them. No invented value. |
+| Code quality | 3 | Clean token-only CSS and no dead class, but a `div` inside a `button` and six buttons with no accessible name. |
+| Judgment | 4 | The Kimi state, the single gauge and the full-width family cell were all its own calls and all correct. It also found and repaired its own wrong counts. It treated `aria-label` as a short name, which is the one judgment error. |
+| Tool use | 4 | One malformed call in 26, the gate run first, and a whole-file rewrite instead of an `Edit` when it had to fix its own file. Five avoidable path errors hold it below 5. |
+
+### What this attempt proves
+
+The parts method works. The intern failed three times to build a page from
+nothing and succeeded on the first round when its write set was two files
+inside a finished page. Its measured strength, copying facts out of a dataset
+without drift, is exactly what the remaining work needs, and the senior keeps
+the structure and the accessibility contract.
+
 ---
 
 # Lessons
@@ -993,3 +1143,22 @@ from a recorded failure in this run; the bracket names the attempt.
     before it writes anything. [V3 fix]
 33. A lane that exits 0 can still have written nothing. Check the deliverable
     size and the gate, never the verdict. [V3 fix]
+34. Give every path and every command in absolute form. Five of the seven
+    failed calls in the first delivering round were a path relative to a
+    directory the lane had not established. [V2.1]
+35. Tell the lane to read a pre-created part file before it writes it, or do
+    not pre-create the file at all. The host refuses `Write` on a file the
+    lane has not read, and the lane spent two calls learning this. [V2.1]
+36. Name the accessibility contract in the brief, not only the tooltip. The
+    intern put the description in `data-tip` and left `aria-label` as a short
+    control name, so six cells announced no status value. Write "the
+    accessible name states the status; the tooltip adds detail on top".
+    [V2.1]
+37. A passing gate is evidence about the gate. Three accessibility defects
+    passed because check 3 matched row classes only and check 4 looked for
+    focusable children only. Add the check, confirm the intern file now
+    fails and the finished files still pass, then correct the file. [V2.1]
+38. The write set is the variable that decides success, not the model. Three
+    rounds of "build the page" produced nothing; one round of "write these
+    two part files inside a finished page" produced a complete prototype on
+    the first try. [V2.1]

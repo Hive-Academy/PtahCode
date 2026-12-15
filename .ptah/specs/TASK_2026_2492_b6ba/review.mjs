@@ -74,10 +74,38 @@ for (const file of targets) {
   if (rowsNoTip.length) problems.push(`${rowsNoTip.length} row(s) without data-tip`);
   if (rowsNoLabel.length) problems.push(`${rowsNoLabel.length} row(s) without aria-label`);
 
+  // 3b. Every button has an accessible name. An icon-only button whose only
+  //     content is an aria-hidden SVG is announced as "button" alone, so it
+  //     needs aria-label. V2.1 shipped six such disclosures and section 3
+  //     missed them, because it matches row classes only.
+  const namelessButtons = [];
+  for (const m of body.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
+    if (/aria-label="\s*[^"\s]/.test(m[1])) continue;
+    const spoken = m[2]
+      .replace(/<svg\b[\s\S]*?<\/svg>/g, ' ')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!spoken) namelessButtons.push((m[1].match(/class="([^"]*)"/) ?? [, '?'])[1]);
+  }
+  if (namelessButtons.length) {
+    problems.push(`button with no accessible name: ${[...new Set(namelessButtons)].join(', ')}`);
+  }
+
   // 4. No focusable element nested inside a button (invalid HTML).
   for (const m of body.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)) {
     if (/tabindex="0"|<button|<a\s|<input|<select|<textarea/.test(m[1])) {
       problems.push('focusable element nested inside a <button>');
+      break;
+    }
+  }
+
+  // 4b. A button takes phrasing content only. V2.1 put two <div> family rows
+  //     inside a button, which browsers parse into broken markup.
+  for (const m of body.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)) {
+    const flow = m[1].match(/<(div|p|section|ul|ol|li|h[1-6]|table)\b/);
+    if (flow) {
+      problems.push(`flow content <${flow[1]}> inside a <button>`);
       break;
     }
   }
