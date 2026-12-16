@@ -222,7 +222,7 @@ export class WhisperPipeline {
       stride_length_s: 5,
     };
     const promptIds = await this.biasPromptIds(asr);
-    if (promptIds !== undefined) options.prompt_ids = promptIds;
+    if (promptIds !== undefined) options['prompt_ids'] = promptIds;
     const result = await asr(audio, options);
     const text = typeof result === 'string' ? result : (result?.text ?? '');
     return text.replace(/\[[^\]]+\]/g, '').trim();
@@ -242,6 +242,9 @@ export class WhisperPipeline {
       );
       return Array.isArray(promptIds) && promptIds.length > 0 ? promptIds : undefined;
     } catch {
+      // degradation-audit: optional-capability - the vocabulary bias is best-effort;
+      // an older library build or a tokenizer failure falls back to an unbiased
+      // transcript, never breaks transcription.
       return undefined;
     }
   }
