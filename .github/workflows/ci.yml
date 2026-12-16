@@ -120,10 +120,21 @@ jobs:
         run: |
           npm run test:scripts
           node --test scripts/perf/clean-stale-nx.test.mjs
+          node --test scripts/seo/check-site.test.mjs
 
       # ptah-docs builds in the `docs-build` job: inside this multi-task run
       # it took 14-21 min, against 13 s on its own.
       - run: node_modules/.bin/nx affected -t build --exclude=ptah-docs --parallel=3
+
+      # SEO and AI-search gate for the marketing site. Runs only when the
+      # landing page was built above (it is affected, or restored from cache).
+      # Fails on what stops indexing: a page with no title, canonical or <h1>,
+      # a noindex, broken JSON-LD, a FAQ answer that is not visible, or a
+      # prerendered page missing from sitemap.xml. Quality issues are
+      # warnings, shown as annotations on the PR.
+      - name: SEO / GEO check of the landing build
+        if: hashFiles('dist/ptah-landing-page/browser/index.html') != ''
+        run: node scripts/seo/check-site.mjs --dir dist/ptah-landing-page/browser
 
       # Lint affected projects to catch boundary violations and style issues.
       - name: Lint affected projects
