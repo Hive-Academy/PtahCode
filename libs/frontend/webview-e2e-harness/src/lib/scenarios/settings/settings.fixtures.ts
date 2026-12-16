@@ -289,6 +289,16 @@ function settingsGetResolver(params: unknown): {
   if (key === 'agentOrchestration.performanceRouting') {
     return { success: true, value: true };
   }
+  // Intern and Voice refiner pair keys (local model role registry): unset,
+  // like the Setup pair above, so both rows follow the main agent.
+  if (
+    key === 'training.intern.provider' ||
+    key === 'training.intern.model' ||
+    key === 'voice.refiner.provider' ||
+    key === 'voice.refiner.model'
+  ) {
+    return { success: true, value: '' };
+  }
   if (
     typeof key === 'string' &&
     Object.hasOwn(SESSION_BUDGET_SETTINGS_FIXTURE, key)
