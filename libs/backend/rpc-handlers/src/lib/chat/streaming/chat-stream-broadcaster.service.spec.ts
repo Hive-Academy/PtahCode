@@ -64,6 +64,7 @@ import type { ChatSdkContextService } from '../session/chat-sdk-context.service'
 
 const SESSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' as SessionId;
 const TAB_ID = 'tab-1';
+const OTHER_TAB = 'tab-2';
 /** The folder chat:start ran the Ptah CLI session in. */
 const START_FOLDER = '/projects/b';
 
@@ -1593,6 +1594,61 @@ describe('ChatStreamBroadcaster.noteTabClosed (#1577)', () => {
     await running;
 
     expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(true);
+  });
+
+  it('marks the matching end record stopped directly, with no active run left', async () => {
+    const h = makeHarness();
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+    // The loop has exited, so only the end record remains: `stopped` can come
+    // from the end mutation alone, not from the active-run path.
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)).toMatchObject({
+      tabId: TAB_ID,
+      stopped: false,
+    });
+
+    h.broadcaster.noteTabClosed(TAB_ID, SESSION_ID);
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(true);
+  });
+
+  it('leaves the end record alone when the same session is reported closed on another tab', async () => {
+    const h = makeHarness();
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+    }
+    await h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+
+    // The end record is keyed by session; a close naming a different tab for
+    // that session must not stop it.
+    h.broadcaster.noteTabClosed(OTHER_TAB, SESSION_ID);
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(false);
+  });
+
+  it('leaves a live run alone when the same session streams on a different tab', async () => {
+    const h = makeHarness();
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    async function* stream(): AsyncGenerator<FlatStreamEventUnion> {
+      yield makeEvent('message_start');
+      await gate;
+    }
+
+    const running = h.broadcaster.streamEventsToWebview(SESSION_ID, stream(), TAB_ID);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // The session is live on TAB_ID; the close names OTHER_TAB.
+    h.broadcaster.noteTabClosed(OTHER_TAB, SESSION_ID);
+
+    release?.();
+    await running;
+
+    expect(h.broadcaster.getStreamEnd(SESSION_ID)?.stopped).toBe(false);
   });
 
   it('does not touch a different session\'s stream-end record once the tab has been reused', async () => {
