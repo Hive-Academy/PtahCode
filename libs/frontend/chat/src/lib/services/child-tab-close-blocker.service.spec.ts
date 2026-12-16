@@ -7,14 +7,14 @@ import { ComposerDraftStore } from './composer-draft.store';
 describe('ChildTabCloseBlocker', () => {
   let blocker: ChildTabCloseBlocker;
   const hasPendingPermissionForTab = jest.fn();
-  const get = jest.fn();
-  const findTabByIdAcrossWorkspaces = jest.fn();
+  const draftForClose = jest.fn();
+    const findTabByIdAcrossWorkspaces = jest.fn();
   const isTabStreaming = jest.fn();
 
   beforeEach(() => {
     hasPendingPermissionForTab.mockReset().mockReturnValue(false);
-    get.mockReset();
-    findTabByIdAcrossWorkspaces.mockReset().mockReturnValue(null);
+    draftForClose.mockReset();
+        findTabByIdAcrossWorkspaces.mockReset().mockReturnValue(null);
     isTabStreaming.mockReset().mockReturnValue(false);
     TestBed.configureTestingModule({
       providers: [
@@ -22,7 +22,7 @@ describe('ChildTabCloseBlocker', () => {
           provide: MessageDispatchService,
           useValue: { hasPendingPermissionForTab },
         },
-        { provide: ComposerDraftStore, useValue: { get } },
+        { provide: ComposerDraftStore, useValue: { draftForClose } },
         {
           provide: TabManagerService,
           useValue: { findTabByIdAcrossWorkspaces, isTabStreaming },
@@ -35,11 +35,11 @@ describe('ChildTabCloseBlocker', () => {
 
   it('prioritizes a pending permission prompt over a draft', () => {
     hasPendingPermissionForTab.mockReturnValue(true);
-    get.mockReturnValue({ text: 'hello', files: [], images: [] });
+    draftForClose.mockReturnValue({ text: 'hello', files: [], images: [] });
 
     expect(blocker.blockerOf('a')).toBe('permission-prompt');
     expect(hasPendingPermissionForTab).toHaveBeenCalledWith('a');
-    expect(get).not.toHaveBeenCalled();
+    expect(draftForClose).not.toHaveBeenCalled();
   });
 
   const openTab = (status: string, currentMessageId: string | null = null) =>
@@ -54,11 +54,11 @@ describe('ChildTabCloseBlocker', () => {
   ] as const)('reports live-turn for %s', (_name, status, id, spinner) => {
     openTab(status, id);
     isTabStreaming.mockReturnValue(spinner);
-    get.mockReturnValue({ text: 'hello', files: [], images: [] });
+    draftForClose.mockReturnValue({ text: 'hello', files: [], images: [] });
 
     expect(blocker.blockerOf('a')).toBe('live-turn');
     expect(findTabByIdAcrossWorkspaces).toHaveBeenCalledWith('a');
-    expect(get).not.toHaveBeenCalled();
+    expect(draftForClose).not.toHaveBeenCalled();
   });
 
   it('prioritizes a pending permission prompt over a live turn', () => {
@@ -70,7 +70,7 @@ describe('ChildTabCloseBlocker', () => {
 
   it('checks the draft for an unknown tab id', () => {
     isTabStreaming.mockReturnValue(true);
-    get.mockReturnValue({ text: 'hello', files: [], images: [] });
+    draftForClose.mockReturnValue({ text: 'hello', files: [], images: [] });
 
     expect(blocker.blockerOf('a')).toBe('unsent-input');
   });
@@ -81,18 +81,32 @@ describe('ChildTabCloseBlocker', () => {
     ['files only', { files: [{}] }],
     ['images only', { images: [{}] }],
   ] as const)('blocks a draft with %s', (_name, changes) => {
-    get.mockReturnValue({ text: '', files: [], images: [], ...changes });
+    draftForClose.mockReturnValue({ text: '', files: [], images: [], ...changes });
 
     expect(blocker.blockerOf('a')).toBe('unsent-input');
-    expect(get).toHaveBeenCalledWith('a');
+    expect(draftForClose).toHaveBeenCalledWith('a');
   });
 
   it('allows an empty draft', () => {
-    get.mockReturnValue({ text: '', files: [], images: [] });
+    draftForClose.mockReturnValue({ text: '', files: [], images: [] });
     expect(blocker.blockerOf('a')).toBeNull();
   });
 
   it('allows a tab without a draft entry', () => {
     expect(blocker.blockerOf('a')).toBeNull();
   });
+
+  it('reads the live-aware draft source for a close', () => {
+    blocker.blockerOf('a');
+
+    expect(draftForClose).toHaveBeenCalledWith('a');
+  });
+
+  it('does not read the draft when a permission prompt already blocks', () => {
+    hasPendingPermissionForTab.mockReturnValue(true);
+
+    expect(blocker.blockerOf('a')).toBe('permission-prompt');
+    expect(draftForClose).not.toHaveBeenCalled();
+  });
 });
+

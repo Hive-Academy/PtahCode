@@ -57,6 +57,7 @@ import { TestBed } from '@angular/core/testing';
 import {
   ChangeDetectorRef,
   EnvironmentInjector,
+  computed,
   createEnvironmentInjector,
   runInInjectionContext,
   signal,
@@ -91,6 +92,8 @@ import {
 } from '../../../tokens/session-context.token';
 import { CompactionLifecycleService } from '../../../services/chat-store/compaction-lifecycle.service';
 import { SessionLoaderService } from '../../../services/chat-store/session-loader.service';
+import { MessageDispatchService } from '../../../services/chat-store/message-dispatch.service';
+import { ChildTabCloseBlocker } from '../../../services/child-tab-close-blocker.service';
 import {
   ConversationRegistry,
   TabSessionBinding,
@@ -234,6 +237,10 @@ describe('ChatInputComponent', () => {
         ComposerInputController,
         { provide: ChangeDetectorRef, useValue: mockChangeDetector },
         { provide: ChatStore, useValue: mockChatStore },
+        {
+          provide: MessageDispatchService,
+          useValue: { hasPendingPermissionForTab: () => false },
+        },
         { provide: TabManagerService, useValue: mockTabManager },
         { provide: AutopilotStateService, useValue: mockAutopilotState },
         { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
@@ -372,6 +379,50 @@ describe('ChatInputComponent', () => {
     await component.handleSend();
     expect(component.currentMessage()).toBe('');
     expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
+  });
+
+  it('flushes typed text before a same-frame child-tab close check', () => {
+    createComponent({ sessionContextTabId: 'tile-A' });
+    tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+    component.handleInput({
+      target: { value: 'Unsent note' },
+    } as unknown as Event);
+    // No TestBed.tick(): the draft effect has not run in this frame, so the
+    // store is empty and only the synchronous flush can show the text.
+    expect(TestBed.inject(ComposerDraftStore).get('tile-A')).toBeUndefined();
+
+    expect(TestBed.inject(ChildTabCloseBlocker).blockerOf('tile-A')).toBe(
+      'unsent-input',
+    );
+  });
+
+  it('reads the close check inside a computed without writing signals', () => {
+    createComponent({ sessionContextTabId: 'tile-A' });
+    tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
+    component.handleInput({
+      target: { value: 'Unsent note' },
+    } as unknown as Event);
+    const blocker = TestBed.inject(ChildTabCloseBlocker);
+    // The canvas rail evaluates the blocker inside a computed
+    // (`clearFinishedCounts`); a store write there throws NG0600.
+    const check = computed(() => blocker.blockerOf('tile-A'));
+
+    expect(check()).toBe('unsent-input');
+  });
+
+  it('sees nothing for a tab this composer does not show', () => {
+    createComponent({ sessionContextTabId: 'tile-A' });
+    tabsSignal.set([
+      { id: 'tile-A', status: 'loaded' },
+      { id: 'tile-B', status: 'loaded' },
+    ]);
+    component.handleInput({
+      target: { value: 'Unsent note' },
+    } as unknown as Event);
+
+    expect(
+      TestBed.inject(ComposerDraftStore).draftForClose('tile-B'),
+    ).toBeUndefined();
   });
 
   it('clears only the sending tab draft when the user switches tabs during the send', async () => {
