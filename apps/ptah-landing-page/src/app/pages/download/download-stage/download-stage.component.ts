@@ -46,7 +46,7 @@ const LIGHT: Partial<LightfallOptions> = {
       <div class="dl-stack">
         <div class="dl-copy">
           <p class="dl-eyebrow">
-            <img class="dl-mark" src="/assets/icons/ptah-icon.webp" alt="" width="28" height="28" />
+            <img class="dl-mark" src="/assets/icons/ptah-icon-96.webp" alt="" width="28" height="28" />
             <span>PtahCode Desktop</span>
           </p>
           <h1 id="download-title">Download PtahCode</h1>

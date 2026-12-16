@@ -56,6 +56,56 @@ describe('WhisperPipeline', () => {
       expect(text).toBe('hello world');
     });
 
+    it('passes no prompt_ids when the pipeline has no processor (older library build)', async () => {
+      const { pipeline, asr } = buildPipeline();
+      await pipeline.transcribe(new Float32Array([0, 0.1]), {
+        kind: 'curated',
+        name: 'base.en',
+      });
+      const options = asr.mock.calls[0][1] as Record<string, unknown>;
+      expect(options.prompt_ids).toBeUndefined();
+    });
+
+    it('biases with prompt_ids from the processor, no forced language', async () => {
+      const asr = Object.assign(
+        jest.fn().mockResolvedValue({ text: 'hello world' }),
+        { processor: { get_prompt_ids: jest.fn().mockResolvedValue([1, 2, 3]) } },
+      );
+      const factory: AsrPipelineFactory = jest.fn().mockResolvedValue(asr);
+      const { pipeline } = buildPipeline(factory);
+
+      await pipeline.transcribe(new Float32Array([0]), {
+        kind: 'curated',
+        name: 'base',
+      });
+
+      expect(asr.processor.get_prompt_ids).toHaveBeenCalledWith(
+        expect.stringContaining('Unsloth'),
+      );
+      const options = asr.mock.calls[0][1] as Record<string, unknown>;
+      expect(options.prompt_ids).toEqual([1, 2, 3]);
+      expect(options.language).toBeUndefined();
+    });
+
+    it('falls back to no bias when the processor throws', async () => {
+      const asr = Object.assign(jest.fn().mockResolvedValue({ text: 'ok' }), {
+        processor: {
+          get_prompt_ids: jest.fn().mockRejectedValue(new Error('boom')),
+        },
+      });
+      const factory: AsrPipelineFactory = jest.fn().mockResolvedValue(asr);
+      const { pipeline } = buildPipeline(factory);
+
+      const text = await pipeline.transcribe(new Float32Array([0]), {
+        kind: 'curated',
+        name: 'base',
+      });
+
+      expect(text).toBe('ok');
+      const options = asr.mock.calls[0][1] as Record<string, unknown>;
+      expect(options.prompt_ids).toBeUndefined();
+    });
+
     it('handles a raw string pipeline result (no .text wrapper)', async () => {
       const asr = jest
         .fn()

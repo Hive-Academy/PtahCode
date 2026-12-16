@@ -4,7 +4,25 @@ import {
   applyRoutingRule,
   EFFORT_FLOOR_PHASE_KINDS,
   policyForPhase,
+  policyEffortForModel,
 } from './tier-effort-policy';
+
+describe('policyEffortForModel', () => {
+  it.each(['gpt-6.3-astra', 'claude-opus-5-5', 'opus', 'vendor/Fable_2', 'claude-opus5', 'gpt-astra2', '3fable2'])(
+    'reduces only high and xhigh for %s', (model) => {
+      const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+      expect(efforts.map((effort) => policyEffortForModel(model, effort)))
+        .toEqual(['low', 'medium', 'medium', 'high', 'max']);
+    },
+  );
+
+  it.each(['lane-default', 'gpt-6-sol', 'astral', 'octopus', 'fables', 'unknown'])(
+    'leaves %s unchanged', (model) => {
+      expect(policyEffortForModel(model, 'high')).toBe('high');
+      expect(policyEffortForModel(model, 'xhigh')).toBe('xhigh');
+    },
+  );
+});
 
 describe('policyForPhase', () => {
   it.each(['plan', 'architecture', 'batch'] as const)(

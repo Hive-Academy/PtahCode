@@ -172,7 +172,7 @@ describe('gatherRouteCall', () => {
     const lanes = diagnoseCatalog.mock.calls[0][0];
     expect(lanes[0].effortsByModel).toEqual(new Map([['known', ['high']]]));
     const seed = parseSeedDocument(CAPABILITY_SEED_ASSET, 'packaged', nowMs).matrix;
-    const profiles = seed.profiles.filter(p => p.model === 'gpt-6.2-astra' && p.effort === 'max');
+    const profiles = seed.profiles.filter(p => p.model === 'gpt-6.2-astra');
     expect(matchSeedToCatalog({ ...seed, profiles }, lanes, nowMs).matched).toContainEqual(
       expect.objectContaining({ model: 'gpt-6.2-astra', taskKind: 'implement' }),
     );

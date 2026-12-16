@@ -158,6 +158,23 @@ function chosenEntry(result: GateResult) {
 }
 
 describe('route choice', () => {
+  it.each([false, true])('keeps top-tier pins and rule efforts with choice %s', async (choice) => {
+    const args: GateArgs = { ...ARGS, phases: [{ ...ARGS.phases[0], shape: 'logic' }] };
+    const entries = [{ ...BASELINE, id: 'opus' }];
+    const ranked = await runRoute({ args, choice, entries });
+    expect(chosenEntry(ranked.result)).toMatchObject({ model: 'opus', effort: 'medium' });
+    const pinned = await runRoute({
+      args: { ...args, pins: [{ phaseId: 'implement', executor: 'codex', model: 'opus' }] },
+      choice, entries,
+    });
+    expect(chosenEntry(pinned.result)).toMatchObject({ model: 'opus', effort: 'high' });
+    const ruled = await runRoute({
+      args, choice, entries,
+      routingRules: { rules: [{ id: 'fixed', match: { kind: 'implement' }, set: { effort: 'xhigh' } }] },
+    });
+    expect(chosenEntry(ruled.result)).toMatchObject({ model: 'opus', effort: 'xhigh' });
+  });
+
   it('adds only the effort check and its reason clause to the off-mode route', async () => {
     const legacy = await runRoute({ entries: [{ id: BASELINE.id, provenance: 'configured' }] });
     const { result, list, load } = await runRoute({
