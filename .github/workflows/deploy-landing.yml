@@ -99,8 +99,10 @@ jobs:
       # Never fails the deploy.
       - name: Notify search engines (IndexNow)
         continue-on-error: true
+        timeout-minutes: 3
         run: node scripts/seo/indexnow.mjs --origin https://ptah.live --key-dir apps/ptah-landing-page/public
 
       - name: Check the live site
         continue-on-error: true
+        timeout-minutes: 5
         run: node scripts/seo/check-site.mjs --url https://ptah.live

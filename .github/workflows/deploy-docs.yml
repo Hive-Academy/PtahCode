@@ -68,4 +68,5 @@ jobs:
       # Copilot) that the docs changed. Never fails the deploy.
       - name: Notify search engines (IndexNow)
         continue-on-error: true
+        timeout-minutes: 3
         run: node scripts/seo/indexnow.mjs --origin https://docs.ptah.live --key-dir apps/ptah-docs/public

@@ -24,7 +24,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,8 +39,10 @@ jobs:
         run: node --test scripts/seo/check-site.test.mjs
 
       - name: Check ptah.live
+        timeout-minutes: 8
         run: node scripts/seo/check-site.mjs --url https://ptah.live
 
       - name: Check docs.ptah.live
         if: always()
+        timeout-minutes: 8
         run: node scripts/seo/check-site.mjs --url https://docs.ptah.live
