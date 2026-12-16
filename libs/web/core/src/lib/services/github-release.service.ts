@@ -1,5 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { inject, Injectable, signal } from '@angular/core';
+import type { Subscription } from 'rxjs';
 
 export interface ReleaseAsset {
   name: string;
@@ -54,50 +55,63 @@ export class GitHubReleaseService {
 
   /** Bumped on each fetch, so answers to an older fetch are ignored. */
   private fetchId = 0;
-  /** Set once a live GitHub list is on screen; the snapshot never replaces it. */
+  /** Set once a usable live GitHub list is on screen; the snapshot never replaces it. */
   private hasLiveList = false;
+  /** The requests of the current fetch, cancelled when a newer fetch starts. */
+  private snapshotRequest: Subscription | null = null;
+  private liveRequest: Subscription | null = null;
 
   /**
    * Asks for the build-time snapshot and the GitHub API at the same time.
    * The snapshot fills the page only while no live list has arrived, so a
    * slow snapshot never holds up the live list and never replaces it. If the
    * live call fails, what is on screen stays, with `error` set so the page
-   * can say it may be out of date.
+   * can say it may be out of date. An empty live list counts as no answer,
+   * so it never clears what is on screen.
    */
   fetchReleases(count = 3): void {
     const id = ++this.fetchId;
-    let liveArrived = false;
+    // A newer fetch replaces the older one's requests, so they stop using
+    // the visitor's GitHub API allowance.
+    this.snapshotRequest?.unsubscribe();
+    this.liveRequest?.unsubscribe();
+    this.snapshotRequest = null;
     this.loading.set(this.releases().length === 0);
     this.error.set(null);
 
     if (!this.hasLiveList) {
-      this.http.get<unknown>(RELEASE_SNAPSHOT_URL).subscribe({
-        next: (data) => {
-          if (id !== this.fetchId || liveArrived || this.hasLiveList) return;
-          const snapshot = this.parseSnapshot(data, count);
-          if (snapshot.length > 0) {
-            this.releases.set(snapshot);
-            this.loading.set(false);
-          }
-        },
-        // No snapshot (local dev, or the build could not reach GitHub): the
-        // live call below decides.
-        error: () => undefined,
-      });
+      this.snapshotRequest = this.http
+        .get<unknown>(RELEASE_SNAPSHOT_URL)
+        .subscribe({
+          next: (data) => {
+            if (id !== this.fetchId || this.hasLiveList) return;
+            const snapshot = this.parseSnapshot(data, count);
+            if (snapshot.length > 0) {
+              this.releases.set(snapshot);
+              this.loading.set(false);
+            }
+          },
+          // No snapshot (local dev, or the build could not reach GitHub): the
+          // live call below decides.
+          error: () => undefined,
+        });
     }
 
-    this.http
+    this.liveRequest = this.http
       .get<GitHubRelease[]>(GITHUB_API, {
         params: { per_page: count.toString() },
       })
       .subscribe({
         next: (data) => {
           if (id !== this.fetchId) return;
-          liveArrived = true;
+          this.loading.set(false);
+          // No releases: keep what is on screen and let a pending snapshot fill it.
+          if (!Array.isArray(data) || data.length === 0) return;
           this.releases.set(data.map((r) => this.parseRelease(r)));
           this.hasLiveList = true;
           this.error.set(null);
-          this.loading.set(false);
+          this.snapshotRequest?.unsubscribe();
+          this.snapshotRequest = null;
         },
         error: (err) => {
           if (id !== this.fetchId) return;
@@ -125,6 +139,8 @@ export class GitHubReleaseService {
     const r = value as Partial<GitHubRelease>;
     return (
       typeof r.tag_name === 'string' &&
+      typeof r.published_at === 'string' &&
+      typeof r.html_url === 'string' &&
       Array.isArray(r.assets) &&
       r.assets.every(
         (a) =>

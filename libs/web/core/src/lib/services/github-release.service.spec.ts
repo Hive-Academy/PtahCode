@@ -130,15 +130,28 @@ describe('GitHubReleaseService', () => {
     httpMock.expectOne(isApi).flush([v('2.1.3')]);
     expect(service.releases().map((r) => r.version)).toEqual(['2.1.3']);
   });
-  it('shows the live list even while the snapshot is still loading, and ignores the late snapshot', () => {
+  it('shows the live list even while the snapshot is still loading, and cancels the snapshot', () => {
     service.fetchReleases(3);
     const snapshot = httpMock.expectOne(RELEASE_SNAPSHOT_URL);
     httpMock.expectOne(isApi).flush([v('2.1.3')]);
     expect(service.releases().map((r) => r.version)).toEqual(['2.1.3']);
     expect(service.loading()).toBe(false);
+    expect(snapshot.cancelled).toBe(true);
+  });
 
+  it('treats an empty live list as no answer, so the snapshot still shows and stays in use', () => {
+    service.fetchReleases(3);
+    const snapshot = httpMock.expectOne(RELEASE_SNAPSHOT_URL);
+    httpMock.expectOne(isApi).flush([]);
+    expect(snapshot.cancelled).toBe(false);
     snapshot.flush([v('2.1.2')]);
-    expect(service.releases().map((r) => r.version)).toEqual(['2.1.3']);
+    expect(service.releases().map((r) => r.version)).toEqual(['2.1.2']);
+
+    // The next fetch still asks for the snapshot, since no live list arrived.
+    service.fetchReleases(3);
+    httpMock.expectOne(RELEASE_SNAPSHOT_URL).flush([v('2.1.2')]);
+    httpMock.expectOne(isApi).flush([]);
+    expect(service.releases().map((r) => r.version)).toEqual(['2.1.2']);
   });
 
   it('keeps the live list when the page is opened again and the refresh fails', () => {
@@ -162,11 +175,21 @@ describe('GitHubReleaseService', () => {
     const firstApi = httpMock.expectOne(isApi);
 
     service.fetchReleases(3);
+    expect(firstApi.cancelled).toBe(true);
     noSnapshot();
     httpMock.expectOne(isApi).flush([v('2.1.4')]);
-    firstApi.flush([v('2.1.3')]);
 
     expect(service.releases().map((r) => r.version)).toEqual(['2.1.4']);
+  });
+
+  it('skips a snapshot entry without a date or release page', () => {
+    service.fetchReleases(3);
+    const noDate: Partial<GitHubRelease> = { ...v('2.1.2') };
+    delete noDate.published_at;
+    httpMock.expectOne(RELEASE_SNAPSHOT_URL).flush([noDate]);
+    expect(service.releases()).toEqual([]);
+    httpMock.expectOne(isApi).flush([v('2.1.3')]);
+    expect(service.releases().map((r) => r.version)).toEqual(['2.1.3']);
   });
 
   it('skips a snapshot with a broken entry and still loads the live list', () => {
