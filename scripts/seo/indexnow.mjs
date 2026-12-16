@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   indexNowKeys,
   isSitemapXml,
+  onOrigin,
   parseSitemap,
   REQUEST_TIMEOUT_MS,
   requestSignal,
@@ -77,7 +78,7 @@ export async function sitemapUrls(
   // A body that is not a sitemap (an HTML page served with 200) counts as
   // unread, and so does a sitemap on another site, which is never fetched.
   const read = async (url) => {
-    if (URL.parse(url)?.origin !== siteOrigin) return null;
+    if (!onOrigin(url, siteOrigin)) return null;
     const text = await fetchText(url, { signal: stop.signal }).catch(
       () => null,
     );
@@ -88,8 +89,7 @@ export async function sitemapUrls(
     const found = new Set();
     let incomplete = false;
     const seen = new Set();
-    const eligible = () =>
-      [...found].filter((u) => u.startsWith(`${origin}/`) || u === origin);
+    const eligible = () => [...found].filter((u) => onOrigin(u, siteOrigin));
 
     // Walk one sitemap tree, one level at a time so the URL order stays stable.
     const walk = async (rootUrl, rootText) => {
@@ -158,7 +158,7 @@ export async function ping({
     const requestStop = requestSignal(signal);
     let current = url;
     for (let hop = 0; ; hop++) {
-      if (new URL(current).origin !== siteOrigin)
+      if (!onOrigin(current, siteOrigin))
         throw new Error(`${current} is not on ${siteOrigin}`);
       const r = await fetchImpl(current, {
         redirect: 'manual',

@@ -18,9 +18,11 @@ import {
   createReport,
   extractPage,
   hasNoindex,
+  headerMayNoindex,
   headerNoindex,
   isSitemapXml,
   normalizeUrl,
+  onOrigin,
   parseRobots,
   parseSitemap,
   decodeEntities,
@@ -29,6 +31,7 @@ import {
   routeForFile,
   routeForUrl,
   stripInert,
+  textOf,
 } from './check-site.mjs';
 import { findKey, INDEXNOW_ENDPOINT, ping, sitemapUrls } from './indexnow.mjs';
 
@@ -1264,10 +1267,74 @@ test('X-Robots-Tag: a crawler name scopes only its own header line', () => {
   assert.equal(headerNoindex(['bingbot: noindex', 'noindex']), true);
   assert.equal(headerNoindex(['bingbot: noindex, nofollow']), false);
   assert.equal(headerNoindex(['bingbot: noindex', 'nofollow']), false);
-  // fetch() joins repeated lines with ", ", so a bare noindex there may have
-  // been a line of its own.
-  assert.equal(headerNoindex('bingbot: noindex, noindex'), true);
-  assert.equal(headerNoindex('bingbot: noindex, nofollow'), false);
+  // fetch() joins repeated lines with ", ", so a bare noindex after another
+  // crawler's name may have been a line of its own: a warning, not an error.
+  assert.equal(headerNoindex('bingbot: noindex, noindex'), false);
+  assert.equal(headerMayNoindex('bingbot: noindex, noindex'), true);
+  assert.equal(headerMayNoindex('bingbot: nofollow, none'), true);
+  assert.equal(headerMayNoindex('bingbot: noindex, nofollow'), false);
+  assert.equal(headerMayNoindex('noindex'), false);
+});
+
+test('live mode: an X-Robots-Tag that may be scoped to another crawler is a warning', async () => {
+  const { fetchUrl } = liveFetch({
+    'https://ptah.live/robots.txt': ROBOTS,
+    'https://ptah.live/sitemap.xml': sitemap('/'),
+    'https://ptah.live/': {
+      text: page(),
+      headers: { 'x-robots-tag': 'bingbot: nofollow, noindex' },
+    },
+    'https://ptah.live/llms.txt': LLMS,
+  });
+  const report = await checkLive('https://ptah.live', { fetchUrl });
+  assert.deepEqual(report.errors, []);
+  assert.match(
+    report.warnings.map((w) => w.message).join('\n'),
+    /may hide a sitemap page from Google/,
+  );
+});
+
+test('only http and https URLs count as on the site', () => {
+  assert.equal(onOrigin('https://ptah.live:443/x', 'https://ptah.live'), true);
+  assert.equal(
+    onOrigin('blob:https://ptah.live/x', 'https://ptah.live'),
+    false,
+  );
+  assert.equal(onOrigin('/x', 'https://ptah.live'), false);
+  const report = createReport();
+  checkSitemap(
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>blob:https://ptah.live/x</loc></url></urlset>`,
+    'sitemap.xml',
+    report,
+  );
+  assert.match(
+    report.errors.map((e) => e.message).join('\n'),
+    /blob:https:\/\/ptah\.live\/x is not on/,
+  );
+});
+
+test('every lastmod of an entry is checked, not only the first', () => {
+  const report = createReport();
+  const sitemap = checkSitemap(
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/</loc>` +
+      `<lastmod>2026-12-01</lastmod><lastmod>soon</lastmod></url></urlset>`,
+    'sitemap.xml',
+    report,
+  );
+  assert.deepEqual(sitemap.lastmods, ['2026-12-01', 'soon']);
+  assert.match(
+    report.errors.map((e) => e.message).join('\n'),
+    /lastmod "soon"/,
+  );
+});
+
+test('a tag with no closing ">" fails fast instead of backtracking', () => {
+  const attrs = Array.from({ length: 40 }, (_, i) => ` a${i}="v${i}"`).join('');
+  const html = `<html><head><title>T</title><meta${attrs}`;
+  const started = performance.now();
+  extractPage(html);
+  textOf(`<p${attrs}`);
+  assert.ok(performance.now() - started < 1000);
 });
 
 test('the CLI needs a value after --dir, --url and --deadline, not another option', () => {

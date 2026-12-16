@@ -87,8 +87,10 @@ export function decodeEntities(text) {
 
 // The rest of a tag after its name: attributes up to the ">" that ends it. A
 // ">" inside a quoted attribute value (content="A > B") does not end the tag;
-// a quote only opens a value right after "=", as in the HTML tokenizer.
-const TAG_ATTRS = `(?:=\\s*"[^"]*"|=\\s*'[^']*'|[^>])*`;
+// a quote only opens a value right after "=", as in the HTML tokenizer. The
+// three alternatives never match the same text, so a tag with no closing ">"
+// fails in one pass instead of backtracking through every split.
+const TAG_ATTRS = `(?:=\\s*"[^"]*"|=\\s*'[^']*'|=(?!\\s*["'])|[^>=])*`;
 const TAG_REST = `${TAG_ATTRS}>`;
 // What stripInert leaves in place of a text-only element's content when it is
 // given a `raw` table: the index of that content in the table.
@@ -177,29 +179,40 @@ const VALUED_DIRECTIVES = new Set([
  * True when an X-Robots-Tag header hides the page from `agent`: a noindex or
  * none that is unscoped or scoped to that crawler ("googlebot: noindex").
  * Pass an array to give each header line on its own: a crawler name scopes
- * only the rest of its own line. A string is the value fetch() returns, where
- * repeated header lines are joined with ", " and the line breaks are lost; there,
- * a bare noindex after another crawler's name may have been a line of its own,
- * so it counts too.
+ * only the rest of its own line. A string is read as one line.
  */
 export function headerNoindex(header, agent = 'googlebot') {
-  const lines = Array.isArray(header) ? header : [header];
-  const joined = !Array.isArray(header);
-  for (const line of lines) {
+  return xRobotsDirectives(header, agent).some((d) => d.applies);
+}
+
+/**
+ * True when a joined X-Robots-Tag value (fetch() joins repeated header lines
+ * with ", " and loses the line breaks) holds a bare noindex or none after
+ * another crawler's name. Read as one line it binds only that crawler; sent as
+ * a line of its own it binds `agent` too. The value alone cannot tell which.
+ */
+export function headerMayNoindex(header, agent = 'googlebot') {
+  return xRobotsDirectives(header, agent).some((d) => !d.applies && !d.named);
+}
+
+/** The noindex and none directives of each X-Robots-Tag line, with their scope. */
+function xRobotsDirectives(header, agent) {
+  const out = [];
+  for (const line of Array.isArray(header) ? header : [header]) {
     let scope = null; // null: applies to every crawler
     for (const raw of String(line).toLowerCase().split(',')) {
       let d = raw.trim();
       const m = d.match(/^([a-z0-9_.-]+)\s*:\s*(.*)$/);
-      const scoped = Boolean(m && !VALUED_DIRECTIVES.has(m[1]));
-      if (scoped) {
+      const named = Boolean(m && !VALUED_DIRECTIVES.has(m[1]));
+      if (named) {
         scope = m[1];
         d = m[2].trim();
       }
-      if (!['noindex', 'none'].includes(d)) continue;
-      if (scope === null || scope === agent || (joined && !scoped)) return true;
+      if (['noindex', 'none'].includes(d))
+        out.push({ applies: scope === null || scope === agent, named });
     }
   }
-  return false;
+  return out;
 }
 
 /** Visible-ish text of an HTML fragment: tags and inert content removed, whitespace collapsed. */
@@ -620,10 +633,18 @@ export function robotsBlocksRoot(robots, agent) {
   return !robotsAllows(robots, agent, '/');
 }
 
-/** True when `url` is an absolute URL on the same origin as `origin` (":443" and case included). */
-function onOrigin(url, origin) {
+/**
+ * True when `url` is an absolute http(s) URL on the same origin as `origin`
+ * (":443" and case included). A blob: URL reports its inner origin, so the
+ * scheme is checked too.
+ */
+export function onOrigin(url, origin) {
   const u = URL.parse(url);
-  return u !== null && u.origin === URL.parse(origin)?.origin;
+  return (
+    u !== null &&
+    (u.protocol === 'https:' || u.protocol === 'http:') &&
+    u.origin === URL.parse(origin)?.origin
+  );
 }
 
 export function checkRobots(
@@ -695,7 +716,7 @@ const XML_TOKEN = new RegExp(
  * root in the root's namespace, and its loc is a direct child of the entry
  * in that same namespace, so an extension's own <loc> (image, video, or one
  * that sets its own default namespace) is never read as a page. Each
- * entry's <lastmod> is read the same way, into `lastmods`. A document that is
+ * <lastmod> directly inside an entry is read the same way, into `lastmods`. A document that is
  * not a sitemap has no locs.
  */
 export function parseSitemap(xml) {
@@ -724,11 +745,13 @@ export function parseSitemap(xml) {
         const depth = stack.length;
         stack.pop();
         if (depth === 3 && field) {
-          if (!entry[field.name]) entry[field.name] = field.text.trim();
+          // An entry's first loc counts; every lastmod is checked.
+          if (field.name === 'lastmod') entry.lastmods.push(field.text.trim());
+          else if (!entry.loc) entry.loc = field.text.trim();
           field = null;
         } else if (depth === 2 && entry) {
           if (entry.loc) locs.push(entry.loc);
-          if (entry.lastmod) lastmods.push(entry.lastmod);
+          lastmods.push(...entry.lastmods);
           entry = null;
         }
       }
@@ -759,14 +782,13 @@ export function parseSitemap(xml) {
       uri === root.uri &&
       local === (root.local === 'sitemapindex' ? 'sitemap' : 'url')
     )
-      entry = { loc: '', lastmod: '' };
+      entry = { loc: '', lastmods: [] };
     else if (
       depth === 3 &&
       entry &&
       !field &&
       uri === root.uri &&
-      (local === 'loc' || local === 'lastmod') &&
-      !entry[local]
+      ((local === 'loc' && !entry.loc) || local === 'lastmod')
     )
       field = { name: local, text: '' };
     if (empty) {
@@ -1026,7 +1048,7 @@ async function get(url, { signal, origin } = {}) {
     const location = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && location) {
       const next = new URL(location, current).href;
-      const leaves = origin && new URL(next).origin !== new URL(origin).origin;
+      const leaves = origin && !onOrigin(next, origin);
       if (!leaves && hop < MAX_REDIRECTS) {
         await res.body?.cancel();
         current = next;
@@ -1073,7 +1095,7 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
   // Only URLs on the site being checked are fetched; a sitemap that points
   // elsewhere is reported, not followed.
   const fetchAny = async (url) => {
-    if (new URL(url).origin !== siteOrigin)
+    if (!onOrigin(url, siteOrigin))
       throw new Error(`not fetched because it is not on ${siteOrigin}`);
     return fetchUrl(url, { signal: stopSignal, origin: siteOrigin });
   };
@@ -1163,7 +1185,7 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
     if (!r) continue;
     const { isIndex, locs } = checkSitemap(r.text, url, report, { origin });
     // checkSitemap already reports a URL on another site; it is not fetched.
-    const own = locs.filter((loc) => URL.parse(loc)?.origin === siteOrigin);
+    const own = locs.filter((loc) => onOrigin(loc, siteOrigin));
     if (isIndex) queue.push(...own);
     else for (const loc of own) pageUrls.add(loc);
   }
@@ -1205,6 +1227,11 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
       report.error(
         url,
         `X-Robots-Tag: ${xRobots} hides a sitemap page from search`,
+      );
+    else if (headerMayNoindex(xRobots))
+      report.warn(
+        url,
+        `X-Robots-Tag: ${xRobots} may hide a sitemap page from Google; if the noindex came on a header line of its own, it applies to every crawler`,
       );
     const page = checkPage(r.text, url, report, { expectedUrl: url, origin });
     if (page.noindex)
