@@ -84,11 +84,11 @@ Sources: `~/.config/Ptah/logs/Ptah Electron-2026-12-14.log` (64 MB, 439k lines),
 | Phase | Task ID | PR | State |
 |---|---|---|---|
 | 1 | TASK_2026_2487_01f9 | #1887 | in_review |
-| 2 | TASK_2026_2487_01f9 | | in_progress |
+| 2 | TASK_2026_2487_01f9 | #1888 | in_review |
 | 3 | TASK_2026_2487_01f9 | #1883 | in_review |
 | 4 | TASK_2026_2487_01f9 | | awaiting approval |
 | 5 | TASK_2026_2487_01f9 | | awaiting approval |
-| 6 | TASK_2026_2487_01f9 | | in_progress |
+| 6 | TASK_2026_2487_01f9 | #1891 | in_review |
 
 ## Lane limits recorded
 - 2026-12-16 12:10 UTC: grok (family grok) — weekly usage limit reached, resets in ~2 days (~2026-12-18). Phase 3 moved to `llama code` (ollama-cloud). Skip grok for this run.
