@@ -879,6 +879,20 @@ describe('FollowUpQueueService', () => {
       expect(restore.pendingFor('tab-1')).toBe('next');
     });
 
+    it('names the unavailable session folder when returning a queued message', async () => {
+      submit.mockResolvedValueOnce({
+        success: false,
+        errorCode: 'SESSION_FOLDER_UNAVAILABLE',
+      });
+      service.enqueue('tab-1', 'next');
+      await flush();
+      expect(restore.pendingFor('tab-1')).toBe('next');
+      expect(showError).toHaveBeenCalledWith(
+        "A queued message was not sent (the session's folder is not available). It is back in the composer.",
+        'tab-1',
+      );
+    });
+
     it('uses a generic reason for an unknown code without displaying raw text', async () => {
       submit.mockResolvedValueOnce({ success: false, errorCode: 'ALIEN_CODE', error: 'secret detail' });
       service.enqueue('tab-1', 'next');
@@ -1306,6 +1320,23 @@ describe('FollowUpQueueService', () => {
   });
 
   describe('held slash commands', () => {
+    it('restores a held command when the session folder becomes unavailable', async () => {
+      send.mockResolvedValueOnce({
+        success: false,
+        errorCode: 'SESSION_FOLDER_UNAVAILABLE',
+        errorAlreadyShown: true,
+      });
+      const ref = service.enqueue('tab-1', '/compact keep tests');
+      if (!ref) throw new Error('Expected a held command');
+      await flush();
+      expect(send).not.toHaveBeenCalled();
+      patchTab('tab-1', { status: 'loaded' });
+      await flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(store.get(ref.clientMessageId)).toBeNull();
+      expect(restore.pendingFor('tab-1')).toBe('/compact keep tests');
+    });
+
     it('waits for the text ahead and the turn, then sends the command, then what followed it', async () => {
       const a = service.enqueue('tab-1', 'text first')!;
       await flush();

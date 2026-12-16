@@ -32,7 +32,11 @@ import { StreamingHandlerService } from '@ptah-extension/chat-streaming';
 import type { SendMessageOptions, TabState } from '@ptah-extension/chat-types';
 import { ActionBannerService } from '../action-banner.service';
 import { ComposerRestoreService } from '../composer-restore.service';
-import { MessageSenderService } from '../message-sender.service';
+import {
+  MessageSenderService,
+  SESSION_FOLDER_UNAVAILABLE_CODE,
+  type SendOutcome,
+} from '../message-sender.service';
 import { MessageValidationService } from '../message-validation.service';
 import {
   isAutomaticAdvisorySnapshot,
@@ -148,6 +152,7 @@ const FAILURE_REASON = {
   SESSION_CHANGED: 'the session changed',
   SESSION_NOT_FOUND: 'the session changed',
   SESSION_ENDED: 'the session ended',
+  [SESSION_FOLDER_UNAVAILABLE_CODE]: "the session's folder is not available",
   AUTH_REQUIRED: 'sign-in is needed',
   PROVIDER_MISMATCH: "the session's provider changed",
   SEND_TIMEOUT: 'the request timed out',
@@ -1671,9 +1676,9 @@ export class FollowUpQueueService {
     const { tabId, clientMessageId } = entry;
     this.sending.add(tabId);
     this.store.update(clientMessageId, { phase: 'submitting', sessionId });
-    let delivered = false;
+    let outcome: SendOutcome | undefined;
     try {
-      const outcome = await this.sender.send(entry.content, {
+      outcome = await this.sender.send(entry.content, {
         ...entry.options,
         tabId,
         ...(entry.ownerToken ? { ownerToken: entry.ownerToken } : {}),
@@ -1688,7 +1693,6 @@ export class FollowUpQueueService {
         this.scheduleAdvisoryCheck(this.advisoryDelay, true);
         return;
       }
-      delivered = outcome?.success === true;
     } catch (error: unknown) {
       this.logger.warn(LOG, 'held slash command send failed', {
         errorName: error instanceof Error ? error.name : typeof error,
@@ -1696,9 +1700,12 @@ export class FollowUpQueueService {
     } finally {
       this.sending.delete(tabId);
     }
-    if (delivered) {
+    if (outcome?.success) {
       // The normal send path wrote its own bubble.
       this.store.settle(clientMessageId, 'delivered');
+    } else if (outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
+      // The sender withdraws the prompt when the folder is unavailable.
+      this.fail(clientMessageId, FAILURE_REASON[SESSION_FOLDER_UNAVAILABLE_CODE]);
     } else if (this.store.settle(clientMessageId, 'failed')) {
       // The sender kept the prompt as the failed bubble; do not duplicate it.
       this.actionBanner.showError('A queued command was not sent.', tabId);
