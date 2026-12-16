@@ -14,6 +14,7 @@
  * - The accessible name carries the status in words, because `aria-label`
  *   replaces the inner text and would otherwise hide every number.
  */
+import type { PlanLimitUsageOnlyVm } from '@ptah-extension/ui';
 import type { PlanWindowKey, PlanWindowState } from '@ptah-extension/shared';
 import type {
   PlanLimitTileModel,
@@ -86,6 +87,14 @@ export interface InspectorLimitProvider {
   readonly cells: readonly InspectorLimitCell[];
   /** Credits, individual allowance and local usage: not windows. */
   readonly extraTiles: readonly PlanLimitTileModel[];
+  /**
+   * The reading of a provider that reports no plan window at all: recorded
+   * spend and tokens. The strip shows its one-line digest and the ledger
+   * shows every cell, because this IS the provider's only reading. Dropping
+   * it would leave "OpenCode does not report plan limits" with nothing after
+   * it. `null` when the provider reports windows.
+   */
+  readonly usage: PlanLimitUsageOnlyVm | null;
   /** Owner lines ("2 accounts · Limits not tracked"); `[]` when there are none. */
   readonly ownerDetails: readonly string[];
 }
@@ -267,6 +276,33 @@ function reasonOf(provider: ProviderLaneLimitModel): string | null {
 }
 
 /**
+ * True when the usage block holds rows the open state can list. The chat
+ * builder leaves `cells` empty and puts everything in `summary`, so the open
+ * state falls back to that digest instead of printing an empty list.
+ */
+export function usageHasRows(usage: PlanLimitUsageOnlyVm): boolean {
+  return usage.cells.length > 0 || (usage.spendRows?.length ?? 0) > 0;
+}
+
+/**
+ * Recorded usage is a reading only when it carries a value. A provider that
+ * is signed out also gets a usage block, with the bare label "Usage only"
+ * and nothing after it. That block states no reading at all, so the provider
+ * is sourceless and the section must keep saying so.
+ */
+function usageReading(
+  usage: PlanLimitUsageOnlyVm | null,
+): PlanLimitUsageOnlyVm | null {
+  if (usage === null) return null;
+  const values = usage.summary
+    .split('·')
+    .slice(1)
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+  return usageHasRows(usage) || values.length > 0 ? usage : null;
+}
+
+/**
  * The cell of a provider that reports no window at all. The count is unknown,
  * not zero, and the accessible name says exactly that.
  */
@@ -350,15 +386,16 @@ export function inspectorLimitProvider(
       !tile.unavailableReason &&
       (tile.kind === 'local-usage' || tile.id.startsWith('plan-allowance:')),
   );
-  // A provider with a request meter but no plan window is not sourceless: the
-  // meter IS its reading. Claiming "no source" there contradicts the value the
-  // open state shows right below it.
+  // A provider that reports usage instead of windows is not sourceless: that
+  // usage IS its reading. Claiming "no source" there contradicts the value
+  // shown right below it. Recorded usage counts the same as a request meter.
+  const usage = usageReading(provider.card.usageOnly ?? null);
   const cells =
     windows.length > 0
       ? windows.map(({ tile, detail }) =>
           cellOfWindow(provider.label, account, tile, detail),
         )
-      : extraTiles.length > 0
+      : extraTiles.length > 0 || usage !== null
         ? []
         : [cellWithoutWindow(provider, reason)];
   const families = familiesOf(provider, windows, cells);
@@ -372,6 +409,7 @@ export function inspectorLimitProvider(
     families,
     cells,
     extraTiles,
+    usage,
     ownerDetails: provider.ownerDetails,
   };
 }

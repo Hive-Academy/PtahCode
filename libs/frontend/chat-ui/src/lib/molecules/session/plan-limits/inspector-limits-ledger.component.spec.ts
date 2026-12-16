@@ -96,6 +96,65 @@ const render = (models: readonly ProviderLaneLimitModel[]) => {
 describe('InspectorLimitsLedgerComponent', () => {
   afterEach(() => TestBed.resetTestingModule());
 
+  it('shows every usage cell of a provider that reports no window', () => {
+    const reason =
+      'OpenCode does not report plan limits. Showing usage from this machine.';
+    const root = render([
+      {
+        id: 'provider:opencode',
+        label: 'OpenCode',
+        ownerState: 'single',
+        message: '',
+        ownerDetails: [],
+        card: {
+          ...card('opencode'),
+          usageOnly: {
+            reason,
+            summary: 'Usage only · $0.0123 · 14.2k tok',
+            cells: [
+              { key: 'cost', label: 'Cost', value: '$0.0123', caption: null, muted: false },
+              { key: 'tok', label: 'Tokens', value: '14.2k tok', caption: null, muted: false },
+            ],
+          },
+        },
+        windows: [],
+      },
+    ]);
+    expect(root.querySelector('[data-testid="limit-usage-rows"]')).not.toBeNull();
+    expect(root.textContent).toContain('$0.0123');
+    expect(root.textContent).toContain('14.2k tok');
+    expect(root.querySelector('[data-testid="limit-row"]')).toBeNull();
+    // The shared rows print the reason, so the ledger must not repeat it.
+    expect(root.querySelectorAll('[data-testid="limits-ledger-reason"]')).toHaveLength(0);
+    expect(root.textContent?.match(/does not report plan limits/g)).toHaveLength(1);
+  });
+
+  it('falls back to the usage digest when the block carries no cell', () => {
+    const reason = 'OpenCode does not report plan limits.';
+    const root = render([
+      {
+        id: 'provider:opencode',
+        label: 'OpenCode',
+        ownerState: 'single',
+        message: '',
+        ownerDetails: [],
+        card: {
+          ...card('opencode'),
+          // What the chat builder produces: every value in the digest.
+          usageOnly: { reason, summary: 'Usage only · $0.0123 · 14.2k tok', cells: [] },
+        },
+        windows: [],
+      },
+    ]);
+    expect(
+      root.querySelector('[data-testid="limit-usage-summary"]')?.textContent?.trim(),
+    ).toBe('Usage only · $0.0123 · 14.2k tok');
+    // The digest carries no reason of its own, so the notice stays.
+    expect(
+      root.querySelector('[data-testid="limits-ledger-reason"]')?.textContent?.trim(),
+    ).toBe(reason);
+  });
+
   it('renders one row per window with the full window name and percent', () => {
     const root = render([claude]);
     const rows = [...root.querySelectorAll('.row')];

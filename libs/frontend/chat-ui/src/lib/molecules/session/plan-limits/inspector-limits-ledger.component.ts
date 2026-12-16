@@ -1,10 +1,12 @@
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
 import {
   PtahTooltipDirective,
+  PlanLimitUsageRowsComponent,
   ProviderMarkComponent,
 } from '@ptah-extension/ui';
 import {
   rowClassOf,
+  usageHasRows,
   LEDGER_SEGMENTS,
   type InspectorLimitProvider,
 } from './inspector-limit-presentation';
@@ -22,7 +24,11 @@ import {
 @Component({
   selector: 'ptah-inspector-limits-ledger',
   standalone: true,
-  imports: [PtahTooltipDirective, ProviderMarkComponent],
+  imports: [
+    PtahTooltipDirective,
+    PlanLimitUsageRowsComponent,
+    ProviderMarkComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div data-testid="limits-ledger">
@@ -75,9 +81,31 @@ import {
               </button>
             }
           }
-          @if (provider.reason) {
+          <!-- A provider that reports no window reports recorded usage
+               instead. The shared rows render every cell and the spend by
+               period, so the open state holds the whole reading. -->
+          @if (provider.usage; as usage) {
+            @if (usageHasRows(usage)) {
+              <ptah-plan-limit-usage-rows
+                data-testid="limit-usage-rows"
+                [usage]="usage"
+                [cardTitle]="provider.label"
+                density="dense"
+                [reasonClamped]="false"
+              />
+            } @else {
+              <!-- The chat builder puts the whole reading in the digest, so
+                   the open state shows that rather than an empty list. -->
+              <p class="prov-note" data-testid="limit-usage-summary">
+                {{ usage.summary }}
+              </p>
+            }
+          }
+          <!-- The usage rows carry their own reason line, so repeating it
+               here would print the same sentence twice. -->
+          @if (reasonLine(provider); as reason) {
             <p class="prov-note" data-testid="limits-ledger-reason">
-              {{ provider.reason }}
+              {{ reason }}
             </p>
           }
           @for (line of provider.ownerDetails; track $index) {
@@ -268,6 +296,21 @@ import {
 export class InspectorLimitsLedgerComponent {
   readonly providers = input.required<readonly InspectorLimitProvider[]>();
   protected readonly rowClassOf = rowClassOf;
+  protected readonly usageHasRows = usageHasRows;
+
+  /**
+   * The provider notice, or `null` when the usage rows already print that
+   * same sentence. Only those rows carry a reason of their own; the digest
+   * line does not, so the notice stays beside it.
+   */
+  protected reasonLine(provider: InspectorLimitProvider): string | null {
+    const usage = provider.usage;
+    const printedByRows =
+      usage !== null &&
+      usageHasRows(usage) &&
+      provider.reason === usage.reason;
+    return printedByRows ? null : provider.reason;
+  }
   /** 1…`LEDGER_SEGMENTS`, so an index compares with `filledSegments`. */
   protected readonly segments = Array.from(
     { length: LEDGER_SEGMENTS },

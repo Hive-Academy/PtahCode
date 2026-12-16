@@ -247,6 +247,50 @@ describe('inspectorLimitProvider', () => {
     );
   });
 
+  it('calls a provider with recorded usage a reading, not no source', () => {
+    const usage = {
+      reason: 'OpenCode does not report plan limits.',
+      summary: 'Usage only · $0.0123 · 14.2k tok',
+      cells: [
+        { key: 'cost', label: 'Cost', value: '$0.0123', caption: null, muted: false },
+      ],
+    };
+    const model = inspectorLimitProvider(
+      provider({
+        id: 'provider:opencode',
+        label: 'OpenCode',
+        card: { ...card('opencode'), usageOnly: usage },
+        windows: [],
+      }),
+    );
+    // No synthesized cell: the usage below it already carries the value.
+    expect(model.cells).toHaveLength(0);
+    expect(model.usage).toBe(usage);
+  });
+
+  it('does not take a bare "Usage only" label for a reading', () => {
+    // A signed-out provider gets a usage block with no value in it. Treating
+    // that as a reading would hide the "No source" cell and say nothing.
+    const model = inspectorLimitProvider(
+      provider({
+        id: 'provider:grok',
+        label: 'Grok',
+        card: {
+          ...card('grok'),
+          usageOnly: {
+            reason: 'Sign in to the Grok CLI (run grok login)',
+            summary: 'Usage only',
+            cells: [],
+          },
+        },
+        windows: [],
+      }),
+    );
+    expect(model.usage).toBeNull();
+    expect(model.cells).toHaveLength(1);
+    expect(model.cells[0]?.label).toBe('No source');
+  });
+
   it('reports no source as unknown, not as zero', () => {
     const model = inspectorLimitProvider(
       provider({

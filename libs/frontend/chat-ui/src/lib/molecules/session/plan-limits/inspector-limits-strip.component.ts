@@ -80,6 +80,14 @@ import {
               <span class="chip-num">{{ tile.value }}</span>
             </button>
           }
+          <!-- Recorded spend and tokens are the whole reading of a provider
+               that reports no window. The one-line digest keeps the value on
+               the provider's row; the ledger shows every cell. -->
+          @if (provider.usage; as usage) {
+            <span class="usage" data-testid="limit-usage">{{
+              usage.summary
+            }}</span>
+          }
         </span>
       }
     </div>
@@ -268,6 +276,18 @@ import {
       font-size: 11px;
       line-height: 1.4;
       color: var(--base-content-muted);
+    }
+
+    /* The usage digest is a reading, not a control: no chip border, and it
+       truncates rather than wrap the provider's row onto a second line. */
+    .usage {
+      overflow: hidden;
+      flex: 0 1 auto;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--base-content-muted);
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
   `,
 })

@@ -101,8 +101,42 @@ const render = (models: readonly ProviderLaneLimitModel[] = providers) => {
   return fixture.nativeElement as HTMLElement;
 };
 
+/** A provider that reports recorded usage instead of any plan window. */
+const usageOnlyProvider = (): ProviderLaneLimitModel => ({
+  id: 'provider:opencode',
+  label: 'OpenCode',
+  ownerState: 'single',
+  message: '',
+  ownerDetails: [],
+  card: {
+    ...card('opencode'),
+    usageOnly: {
+      reason:
+        'OpenCode does not report plan limits. Showing usage from this machine.',
+      summary: 'Usage only · $0.0123 · 14.2k tok',
+      cells: [
+        { key: 'cost', label: 'Cost', value: '$0.0123', caption: null, muted: false },
+        { key: 'tokens', label: 'Tokens', value: '14.2k tok', caption: null, muted: false },
+      ],
+    },
+  },
+  windows: [],
+});
+
 describe('InspectorLimitsStripComponent', () => {
   afterEach(() => TestBed.resetTestingModule());
+
+  it('keeps the recorded usage of a provider that reports no window', () => {
+    const root = render([usageOnlyProvider()]);
+    // The usage IS the reading, so "No source" would contradict it.
+    expect(root.querySelector('[data-testid="limit-chip"]')).toBeNull();
+    expect(root.textContent).not.toContain('No source');
+    expect(
+      root.querySelector('[data-testid="limit-usage"]')?.textContent?.trim(),
+    ).toBe('Usage only · $0.0123 · 14.2k tok');
+    // The reason that explains the usage stays visible beside it.
+    expect(root.textContent).toContain('does not report plan limits');
+  });
 
   it('renders one chip per window and one mark per provider', () => {
     const root = render();
