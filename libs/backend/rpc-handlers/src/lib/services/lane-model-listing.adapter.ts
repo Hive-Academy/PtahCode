@@ -8,7 +8,10 @@
 
 import { createHash } from 'node:crypto';
 import { inject, injectable } from 'tsyringe';
-import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import {
   AgentSpawnEnvironment,
   CLI_AGENT_RUNTIME_TOKENS,
@@ -118,7 +121,11 @@ export class LaneModelListingAdapter implements LaneModelListing {
     try {
       return AgentSpawnEnvironment.configuredModel(this.workspace, cli);
     } catch (error: unknown) {
-      this.logger.debug('[lane-routing] model setting unavailable', { cli, reason: failureReason(error) });
+      // degradation-audit: reported - logged here; ranking then uses the adapter default.
+      this.logger.debug('[lane-routing] model setting unavailable', {
+        cli,
+        reason: failureReason(error),
+      });
       return undefined;
     }
   }
