@@ -195,6 +195,27 @@ describe('ElevenLabsClient — transcribe (Scribe multipart)', () => {
     expect(file).toBeInstanceOf(Blob);
     expect((file as Blob).type).toBe('audio/webm');
   });
+
+  it('biases the recognizer with the project term list, no language_code', async () => {
+    fetchMock.mockResolvedValue(fakeResponse({ json: { text: 'ok' } }));
+    const client = makeClient();
+
+    await client.transcribe({
+      audio: new Uint8Array([1]),
+      mimeType: 'audio/webm',
+      fileName: 'note.webm',
+      modelId: 'scribe_v2',
+    });
+
+    const [, init] = fetchMock.mock.calls[0];
+    const form = init.body as FormData;
+    const keyterms = form.getAll('keyterms');
+    expect(keyterms).toEqual(
+      expect.arrayContaining(['Ptah', 'Unsloth', 'MCP', 'Codex', 'CLI lane']),
+    );
+    expect(keyterms.length).toBeGreaterThanOrEqual(5);
+    expect(form.get('language_code')).toBeNull();
+  });
 });
 
 describe('ElevenLabsClient — testConnection', () => {

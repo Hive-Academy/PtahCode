@@ -13,6 +13,7 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { VoiceProviderError } from '@ptah-extension/voice-contracts';
 import { VOICE_TOKENS } from '../di/tokens';
 import { VoiceSecretStore } from '../voice-secret-store';
+import { RECOGNIZER_BIAS_TERMS } from '../recognizer-bias-terms';
 import {
   ErrorBodySchema,
   SttResponseSchema,
@@ -190,6 +191,11 @@ export class ElevenLabsClient {
     const key = this.requireKey();
     const form = new FormData();
     form.append('model_id', params.modelId);
+    // PR J: bias Scribe toward project vocabulary. No language_code is sent,
+    // so language auto-detection (Arabic included) is unaffected.
+    for (const term of RECOGNIZER_BIAS_TERMS) {
+      form.append('keyterms', term);
+    }
     form.append(
       'file',
       new Blob([params.audio as BlobPart], { type: params.mimeType }),
