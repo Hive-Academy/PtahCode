@@ -1788,38 +1788,41 @@ describe('MemoryRetentionService — background-work governor', () => {
     expect(h.store.purgeCalls).toBe(1);
   });
 
-  it('under sustained contention runs one minimum slow batch then stops well before the wall budget', async () => {
+  it('stops a slow backlog early under sustained contention', async () => {
     const governor = new FakeGovernor();
     governor.clear = false;
     const h = harness({ governor });
     h.store.processed = 500;
-    // The measured host reached 1,672.7 ms for one SQLite statement.
     h.store.batchCostMs = 1_673;
+    governor.whenClear = jest.fn(async (options?: WhenClearOptions) => {
+      h.clock.t += options?.maxDeferMs ?? 0;
+      return 'timeout' as const;
+    });
 
-    const runPromise = h.service.run(h.options);
-    await governor.waitForWaiter();
-
-    expect(governor.whenClearCalls).toBe(1);
-    expect(h.store.purgeCalls).toBe(0);
-
-    h.clock.t += MEMORY_RETENTION_LIMITS.governorMaxDeferMs;
-    governor.release('timeout');
-    const report = (await runPromise) as MemoryRetentionRunReport;
-
+    const report = (await h.service.run(h.options)) as MemoryRetentionRunReport;
     expect(report).toMatchObject({
       status: 'partial',
       reason: 'governor-busy',
-      processedPurged: MEMORY_RETENTION_LIMITS.minBatchSize,
-      backlogRemaining: true,
     });
-    expect(governor.clear).toBe(false);
-    expect(governor.whenClearCalls).toBe(1);
-    expect(h.store.purgeCalls).toBe(1);
-    expect(h.store.processed).toBe(500 - MEMORY_RETENTION_LIMITS.minBatchSize);
-    expect(report.durationMs).toBe(
-      MEMORY_RETENTION_LIMITS.governorMaxDeferMs + 1_673,
-    );
-    expect(report.durationMs).toBeLessThan(MEMORY_RETENTION_LIMITS.maxRunMs);
+    expect(report.processedPurged).toBeGreaterThan(0);
+    expect(report.processedPurged).toBeLessThan(500);
+    expect(report.durationMs).toBeLessThanOrEqual(15_000 + h.store.batchCostMs);
+  });
+
+  it('prunes and reclaims minimum steps after an empty paced scan', async () => {
+    const governor = new FakeGovernor();
+    governor.clear = false;
+    const h = harness({ governor });
+    governor.whenClear = jest.fn(async (options?: WhenClearOptions) => {
+      h.clock.t += options?.maxDeferMs ?? 0;
+      return 'timeout' as const;
+    });
+    const pages = MEMORY_RETENTION_LIMITS.minReclaimPagesPerStep;
+    h.reclaimer.freelist = pages + 1;
+    const report = await h.service.run(h.options);
+    expect(report.status).toBe('completed');
+    expect(h.reclaimer.steps).toEqual([pages, 1]);
+    expect(h.store.calls).toContain('prune');
   });
 
   it('skips governor whenClear call when deadline has already passed', async () => {

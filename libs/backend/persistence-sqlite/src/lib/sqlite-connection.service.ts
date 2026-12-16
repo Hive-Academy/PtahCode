@@ -104,6 +104,7 @@ export type SqliteVecPathResolver = () => string;
  */
 const PRAGMAS_ON_OPEN = [
   'journal_mode = WAL',
+  'journal_size_limit = 67108864', // 64 MiB after WAL reset
   'foreign_keys = ON',
   'synchronous = NORMAL',
   'temp_store = MEMORY',

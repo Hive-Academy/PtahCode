@@ -23,9 +23,12 @@ import { walCheckpointRequestSchema } from './wal-checkpoint-worker-protocol';
 import { WalCheckpointState } from './wal-checkpoint-state';
 
 /** Lets every queued microtask (and the async WAL stat) settle. */
-const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+const flush = (): Promise<void> =>
+  new Promise((resolve) => setImmediate(resolve));
 
-type Responder = (request: WalCheckpointRequest) => WalCheckpointWorkerOutbound | null;
+type Responder = (
+  request: WalCheckpointRequest,
+) => WalCheckpointWorkerOutbound | null;
 
 class FakeWorker implements IWalCheckpointWorkerProcess {
   readonly requests: WalCheckpointRequest[] = [];
@@ -48,7 +51,8 @@ class FakeWorker implements IWalCheckpointWorkerProcess {
     event: 'message' | 'exit',
     cb: ((msg: unknown) => void) | ((code: number | null) => void),
   ): void {
-    if (event === 'message') this.messageListener = cb as (msg: unknown) => void;
+    if (event === 'message')
+      this.messageListener = cb as (msg: unknown) => void;
     else this.exitListener = cb as (code: number | null) => void;
   }
 
@@ -146,7 +150,14 @@ const autoCheckpointPragmas = (fake: FakeSqliteDatabase): string[] =>
   fake.pragmas.filter((p) => p.startsWith('wal_autocheckpoint ='));
 
 const warnings = (logger: MockLogger, fragment: string) =>
-  logger.entries.filter((e) => e.level === 'warn' && e.message.includes(fragment));
+  logger.entries.filter(
+    (e) => e.level === 'warn' && e.message.includes(fragment),
+  );
+
+const failures = (logger: MockLogger) =>
+  logger.entries.filter((e) =>
+    e.message.includes('off-main WAL checkpoint failed'),
+  );
 
 describe('WalCheckpointScheduler', () => {
   let harness: Harness;
@@ -158,7 +169,11 @@ describe('WalCheckpointScheduler', () => {
   it('does nothing on a host without a worker factory', async () => {
     harness = await makeHarness();
     const logger = createMockLogger();
-    const scheduler = new WalCheckpointScheduler(logger, harness.connection, null);
+    const scheduler = new WalCheckpointScheduler(
+      logger,
+      harness.connection,
+      null,
+    );
 
     expect(scheduler.start(harness.options)).toBe(false);
     await scheduler.tick();
@@ -166,7 +181,11 @@ describe('WalCheckpointScheduler', () => {
     expect(scheduler.running).toBe(false);
     expect(autoCheckpointPragmas(harness.fake)).toEqual([]);
     expect(harness.connection.walCheckpointsOffMainThread).toBe(false);
-    expect(logger.entries.some((e) => e.message.includes('no WAL checkpoint worker'))).toBe(true);
+    expect(
+      logger.entries.some((e) =>
+        e.message.includes('no WAL checkpoint worker'),
+      ),
+    ).toBe(true);
   });
 
   it('checkpoints in the worker, then turns main-thread auto-checkpoint off', async () => {
@@ -180,7 +199,9 @@ describe('WalCheckpointScheduler', () => {
     expect(harness.factory.requests).toEqual([
       { type: 'checkpoint', requestId: 1, dbPath: ':memory:' },
     ]);
-    expect(autoCheckpointPragmas(harness.fake)).toEqual(['wal_autocheckpoint = 0']);
+    expect(autoCheckpointPragmas(harness.fake)).toEqual([
+      'wal_autocheckpoint = 0',
+    ]);
     expect(harness.connection.walCheckpointsOffMainThread).toBe(true);
   });
 
@@ -253,14 +274,71 @@ describe('WalCheckpointScheduler', () => {
     await first;
   });
 
+  it('reports slow checkpoints with consistent frame counts at info', async () => {
+    harness = await makeHarness((request) => ({
+      ...caughtUp(request),
+      durationMs: 500,
+      truncate: { busy: false, log: 0, checkpointed: 0, durationMs: 500 },
+    }));
+    harness.scheduler.start(harness.options);
+    await harness.scheduler.tick();
+    for (const mode of ['PASSIVE', 'TRUNCATE']) {
+      expect(harness.logger.entries).toContainEqual(
+        expect.objectContaining({
+          level: 'info',
+          context: expect.objectContaining({
+            mode,
+            durationMs: 500,
+            walFrames: expect.any(Number),
+            checkpointedFrames: expect.any(Number),
+          }),
+        }),
+      );
+    }
+  });
+
+  it('logs busy truncation at debug and warns only after repeated attempts', async () => {
+    const truncate = {
+      busy: true,
+      log: 100,
+      checkpointed: 100,
+      durationMs: 250,
+    };
+    harness = await makeHarness((request) => ({
+      ...caughtUp(request),
+      truncate,
+    }));
+    harness.scheduler.start(harness.options);
+    for (let i = 0; i < 3; i++) {
+      harness.clock.now += 300_000;
+      await harness.scheduler.tick();
+      expect(warnings(harness.logger, 'truncation')).toHaveLength(
+        i === 2 ? 1 : 0,
+      );
+    }
+    expect(harness.logger.entries).toContainEqual(
+      expect.objectContaining({
+        level: 'debug',
+        context: {
+          mode: 'TRUNCATE',
+          busy: true,
+          durationMs: 250,
+          walFrames: 100,
+          checkpointedFrames: 100,
+        },
+      }),
+    );
+  });
+
   it('logs a failed checkpoint and resolves instead of throwing', async () => {
     harness = await makeHarness(failed);
     harness.scheduler.start(harness.options);
 
     await expect(harness.scheduler.tick()).resolves.toBeUndefined();
 
-    expect(warnings(harness.logger, 'off-main WAL checkpoint failed')).toEqual([
+    expect(failures(harness.logger)).toEqual([
       expect.objectContaining({
+        level: 'warn',
         context: { error: 'SQLITE_IOERR', consecutiveFailures: 1 },
       }),
     ]);
@@ -298,8 +376,10 @@ describe('WalCheckpointScheduler', () => {
     await harness.scheduler.tick();
 
     expect(harness.factory.workers[0].kills).toBe(1);
-    expect(warnings(harness.logger, 'off-main WAL checkpoint failed')[0]?.context).toEqual(
-      expect.objectContaining({ error: 'WAL checkpoint timed out after 10 ms' }),
+    expect(failures(harness.logger)[0]?.context).toEqual(
+      expect.objectContaining({
+        error: 'WAL checkpoint timed out after 10 ms',
+      }),
     );
   });
 
@@ -311,8 +391,10 @@ describe('WalCheckpointScheduler', () => {
     expect(harness.factory.requests).toHaveLength(1);
     harness.factory.workers[0].exit(1);
     await pending;
-    expect(warnings(harness.logger, 'off-main WAL checkpoint failed')[0]?.context).toEqual(
-      expect.objectContaining({ error: 'WAL checkpoint worker exited (code 1)' }),
+    expect(failures(harness.logger)[0]?.context).toEqual(
+      expect.objectContaining({
+        error: 'WAL checkpoint worker exited (code 1)',
+      }),
     );
 
     harness.factory.respond = caughtUp;
@@ -340,7 +422,9 @@ describe('WalCheckpointScheduler', () => {
     harness.factory.respond = caughtUp;
     harness.clock.now += 30_000;
     await harness.scheduler.tick();
-    expect(harness.logger.entries.some((e) => e.message.includes('caught up'))).toBe(true);
+    expect(
+      harness.logger.entries.some((e) => e.message.includes('caught up')),
+    ).toBe(true);
 
     harness.factory.respond = behind;
     for (let i = 0; i < 3; i++) {
@@ -351,7 +435,9 @@ describe('WalCheckpointScheduler', () => {
   });
 
   it('dispose stops the timer, kills the worker and restores auto-checkpoint', async () => {
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
     try {
       harness = await makeHarness();
       harness.scheduler.start({ ...harness.options, pollMs: 1_000 });
@@ -388,7 +474,9 @@ describe('WalCheckpointScheduler', () => {
   });
 
   it('polls on its interval once started', async () => {
-    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    jest.useFakeTimers({
+      doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+    });
     try {
       harness = await makeHarness();
       harness.scheduler.start({ ...harness.options, pollMs: 1_000 });
@@ -484,7 +572,8 @@ describe('WalCheckpointScheduler — verified auto-checkpoint (review-11 finding
     expect(harness.connection.walCheckpointsOffMainThread).toBe(false);
     expect(harness.fake.getWalAutoCheckpointPages()).toBe(1000);
     expect(
-      warnings(harness.logger, 'could not turn SQLite auto-checkpoint off')[0]?.context,
+      warnings(harness.logger, 'could not turn SQLite auto-checkpoint off')[0]
+        ?.context,
     ).toEqual({ error: expect.any(Error) });
 
     harness.fake.setWalAutoCheckpointFailure(null);
@@ -509,7 +598,8 @@ describe('WalCheckpointScheduler — verified auto-checkpoint (review-11 finding
     expect(harness.fake.getWalAutoCheckpointPages()).toBe(0);
     expect(harness.scheduler.running).toBe(true);
     expect(
-      warnings(harness.logger, 'restoring SQLite auto-checkpoint failed')[0]?.context,
+      warnings(harness.logger, 'restoring SQLite auto-checkpoint failed')[0]
+        ?.context,
     ).toEqual({ error: expect.any(Error) });
 
     // The next poll retries the restore first.
@@ -545,7 +635,11 @@ describe('WalCheckpointScheduler — exclusive access (review-11 finding 1)', ()
 
   it('resolves at once on a host whose scheduler never started', async () => {
     harness = await makeHarness();
-    const scheduler = new WalCheckpointScheduler(createMockLogger(), harness.connection, null);
+    const scheduler = new WalCheckpointScheduler(
+      createMockLogger(),
+      harness.connection,
+      null,
+    );
     scheduler.start();
     const lease = await scheduler.pauseForExclusiveAccess();
     expect(() => {
@@ -605,7 +699,7 @@ describe('WalCheckpointScheduler — exclusive access (review-11 finding 1)', ()
 
     expect(harness.factory.workers[0].kills).toBe(1);
     expect(warnings(harness.logger, 'killing the worker')).toHaveLength(1);
-    expect(warnings(harness.logger, 'off-main WAL checkpoint failed')).toHaveLength(0);
+    expect(failures(harness.logger)).toHaveLength(0);
     lease.release();
 
     // The next checkpoint after release runs in a fresh worker.
@@ -616,7 +710,9 @@ describe('WalCheckpointScheduler — exclusive access (review-11 finding 1)', ()
   });
 
   it('starts no checkpoint for a poll that was at its WAL stat when the pause began', async () => {
-    const stat: { resolve: ((value: { bytes: number; mtimeMs: number }) => void) | null } = {
+    const stat: {
+      resolve: ((value: { bytes: number; mtimeMs: number }) => void) | null;
+    } = {
       resolve: null,
     };
     harness = await makeHarness();

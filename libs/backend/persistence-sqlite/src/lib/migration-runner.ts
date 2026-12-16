@@ -103,9 +103,10 @@ export class SqliteMigrationRunner {
       durationMs: roundMs(this.now() - bookkeepingStart),
       pendingVersions: pending.map((m) => m.version),
     });
-    if (pending.length > 0 && this.backupService) {
-      await this.backupBeforeMigration(this.backupService, pending.length);
-    }
+    const canRotate =
+      pending.length === 0 ||
+      (this.backupService &&
+        (await this.backupBeforeMigration(this.backupService, pending.length)));
 
     const appliedNow: number[] = [];
     const skippedNow: number[] = [];
@@ -180,6 +181,19 @@ export class SqliteMigrationRunner {
       0,
     );
     this._lastAppliedVersion = finalVersion;
+    // Also clean up on current-schema boots. Preserve every recovery point
+    // if the backup failed or the migration threw.
+    if (canRotate && this.backupService) {
+      this.logger.info('[persistence-sqlite] pre-migration rotation started');
+      const rotateStart = this.now();
+      await this.backupService.rotate(
+        'pre-migration',
+        KEEP_BY_KIND['pre-migration'],
+      );
+      this.logger.info('[persistence-sqlite] pre-migration rotation finished', {
+        durationMs: roundMs(this.now() - rotateStart),
+      });
+    }
     if (appliedNow.length > 0) {
       this.logger.info('[persistence-sqlite] migrations applied', {
         appliedVersions: appliedNow,
@@ -200,14 +214,14 @@ export class SqliteMigrationRunner {
   }
 
   /**
-   * Take the pre-migration backup, then rotate. Logs start/settle lines so a
+   * Take the pre-migration backup. Logs start/settle lines so a
    * blocked main loop is visible: `mainWaitExcessMs` is the wall time main
    * waited beyond the worker-reported duration.
    */
   private async backupBeforeMigration(
     backupService: IBackupService,
     pendingCount: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.logger.info('[persistence-sqlite] pre-migration backup requested', {
       pendingCount,
     });
@@ -233,13 +247,7 @@ export class SqliteMigrationRunner {
           ? null
           : roundMs(mainWaitMs - workerDurationMs),
     });
-    if (backupDest === null) return;
-    const rotateStart = this.now();
-    this.logger.info('[persistence-sqlite] pre-migration rotation started');
-    await backupService.rotate('pre-migration', KEEP_BY_KIND['pre-migration']);
-    this.logger.info('[persistence-sqlite] pre-migration rotation finished', {
-      durationMs: roundMs(this.now() - rotateStart),
-    });
+    return backupDest !== null;
   }
 
   /** Returns the set of versions already recorded in `schema_migrations`. */
