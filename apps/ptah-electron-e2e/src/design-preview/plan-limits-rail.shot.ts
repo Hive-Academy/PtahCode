@@ -1,9 +1,12 @@
 /**
  * TASK_2026_2482_d8c6 visual review: the Orchestra Canvas rail's docked
- * session-details inspector (`ptah-inspector-limits-lanes`,
- * `ptah-provider-lane-limit-tile` with `layout="bars"` `density="dense"`) at
- * the 360px dock width, dark and light, across the same five owner states as
+ * session-details inspector (`ptah-inspector-limits-lanes`) at the 360px dock
+ * width, dark and light, across the same five owner states as
  * `plan-limits-cards.shot.ts`.
+ *
+ * TASK_2026_2492 replaced the per-provider dense card with concept
+ * "C closed + D opened": `ptah-inspector-limits-strip` when the section is
+ * closed and `ptah-inspector-limits-ledger` when it is open.
  *
  * The inspector's docked width comes from `InspectorDockWidthStore`
  * (`inspector-dock-width.store.ts`), a root-provided service that reads

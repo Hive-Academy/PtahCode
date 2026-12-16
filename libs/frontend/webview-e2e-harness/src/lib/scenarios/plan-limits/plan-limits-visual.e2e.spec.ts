@@ -164,55 +164,49 @@ test.describe('plan limits > session inspector', () => {
 
         // (a) RPC snapshot: Sonnet session, 5-hour window at 94%. The Plan
         // limits section owns the notice; the stats show no plan-limit row.
-        // Each provider is one dense plan-limit card; a window is one row,
-        // keyed `<modelScope>|<windowKey>` (limitRowId), so match the key.
-        // The worst window's row is also pinned as the collapsed headline
-        // (variation C), which repeats its `data-row-id` inside the "All
-        // windows" list kept in the DOM behind `[hidden]`; this spec never
-        // expands that list, so `:visible` picks only the pinned headline.
-        const sessionCard = limits.locator(
-          'ptah-plan-limit-card[data-provider-id="session-provider"]',
+        //
+        // TASK_2026_2492: the section is concept "C closed + D opened". Closed
+        // it is one chip per limit window inside one cluster per provider;
+        // open it is one row per window. The chip carries the bare number, so
+        // the percent is read from the accessible name, which states it in
+        // words.
+        const cluster = (id: string) =>
+          limits.locator(`[data-testid="limit-cluster"][data-provider-id="${id}"]`);
+        const sessionCluster = cluster('session-provider');
+        const chip = (windowKey: string) =>
+          limits.locator(`[data-testid="limit-chip"][data-window-key="${windowKey}"]`);
+        const planTile = (windowKey: string) => chip(windowKey).first();
+        await expect(sessionCluster.locator('.cluster-name')).toBeVisible();
+        await expect(planTile('five_hour')).toHaveAttribute(
+          'aria-label',
+          /94 percent used/,
         );
-        const planTile = (windowKey: string) =>
-          sessionCard.locator(
-            `[data-testid="plan-limit-row"][data-row-id$="|${windowKey}"]:visible`,
-          );
-        await expect(
-          sessionCard.locator('[data-testid="plan-limit-title"]'),
-        ).toBeVisible();
-        await expect(planTile('five_hour')).toContainText('94%');
+        await expect(planTile('five_hour')).toContainText('94');
         await expect(stats).not.toContainText('5-hour');
-        const providerRows = limits.locator('ptah-provider-lane-limit-tile');
-        const providerRow = (cli: string) =>
-          providerRows.locator(`[data-provider-id="provider:${cli}"]`);
+        const providerRows = limits.locator('[data-testid="limit-cluster"]');
+        const providerRow = (cli: string) => cluster(`provider:${cli}`);
         await expect(providerRows).toHaveCount(7);
-        await expect(providerRow('codex')).toContainText('38%');
-        // No usage source: a usage-only card, never a plan meter.
-        await expect(providerRow('opencode')).toContainText('Usage only');
+        await expect(providerRow('codex')).toContainText('38');
+        // No usage source: the reason is a visible line, never a plan meter.
+        await expect(limits).toContainText('Usage only');
         await expect(
-          providerRow('opencode').locator('[data-testid="plan-limit-row"]'),
+          providerRow('opencode').locator('[data-testid="limit-chip"][data-window-key]'),
         ).toHaveCount(0);
-        await expect(providerRow('copilot')).toContainText('Usage not tracked');
-        const cloud = providerRows.locator(
-          '[data-provider-id^="provider:owner:ollama-cloud#"]',
+        await expect(limits).toContainText('Usage not tracked');
+        const cloud = limits.locator(
+          '[data-testid="limit-cluster"][data-provider-id^="provider:owner:ollama-cloud#"]',
         );
-        await expect(cloud).toContainText('40%');
-        const grok = providerRows.locator(
-          '[data-provider-id^="provider:owner:grok#"]',
+        await expect(cloud).toContainText('40');
+        // No run of this chat binds the Grok owner, so its local totals stay
+        // hidden: the reason promises no machine usage and no figure follows.
+        await expect(limits).toContainText('Grok does not report plan limits.');
+        const grok = limits.locator(
+          '[data-testid="limit-cluster"][data-provider-id^="provider:owner:grok#"]',
         );
-        const usage = grok.getByTestId('plan-limit-usage-only');
-        // No run of this chat binds the owner, so its local totals stay hidden:
-        // the reason promises no machine usage and the body carries no figure.
-        // The redesigned body (§1.2) leads with the reason; a leak of the
-        // owner-keyed local reading would add "Showing usage from this
-        // machine." and a usage value row here.
-        await expect(usage.getByTestId('plan-limit-usage-reason')).toHaveText(
-          'Grok does not report plan limits.',
-        );
-        await expect(usage.getByTestId('plan-limit-usage-value')).toHaveCount(
-          0,
-        );
-        await expect(grok.getByTestId('plan-limit-row')).toHaveCount(0);
+        await expect(
+          grok.locator('[data-testid="limit-chip"][data-window-key]'),
+        ).toHaveCount(0);
+        await expect(grok.locator('.chip-na')).toContainText('n/a');
         // The restored cards, including the two that this task brings back.
         await fitViewportHeight(page, limits, width);
         await capture(
@@ -220,9 +214,23 @@ test.describe('plan limits > session inspector', () => {
           shotPath('session-inspector', 'restored', theme, width),
         );
         await page.setViewportSize({ width, height: HEIGHT });
-        await expect(providerRow('ptah-cli')).toContainText(
-          'Multiple accounts',
+        // The owner lines belong to the open state: the closed strip is one
+        // chip per window and says nothing about how many accounts a provider
+        // has. Open the section, read them, then close it again.
+        const disclose = limits.locator('[data-testid="limits-disclose"]');
+        await disclose.click();
+        await expect(limits.locator('[data-testid="limits-ledger"]')).toBeVisible();
+        await expect(
+          limits.locator('[data-testid="limit-provider"][data-provider-id="provider:ptah-cli"]'),
+        ).toContainText('Multiple accounts');
+        await fitViewportHeight(page, limits, width);
+        await capture(
+          limits,
+          shotPath('session-limits', 'ledger-open', theme, width),
         );
+        await page.setViewportSize({ width, height: HEIGHT });
+        await disclose.click();
+        await expect(limits.locator('[data-testid="limits-strip"]')).toBeVisible();
         await capture(
           stats,
           shotPath('session-inspector', 'near', theme, width),
@@ -240,13 +248,11 @@ test.describe('plan limits > session inspector', () => {
         );
         await capture(tile, shotPath('chat-tile', 'at-limit', theme, width));
 
-        // (b) Session plan tiles and one limit row per CLI family.
-        const planTiles = sessionCard.locator('[data-testid="plan-limit-row"]');
+        // (b) Session plan chips and one cluster per CLI family.
+        const planTiles = sessionCluster.locator('[data-testid="limit-chip"]');
         await expect(providerRows).toHaveCount(7);
         await expect(planTiles.first()).toBeVisible();
-        await expect(providerRow('ptah-cli')).toContainText(
-          'Multiple accounts',
-        );
+        await expect(providerRow('ptah-cli')).toBeVisible();
         const agents = inspector.locator('ptah-inspector-agents-section');
         await expect(
           agents.locator('[data-testid="agents-count"]'),
@@ -260,7 +266,9 @@ test.describe('plan limits > session inspector', () => {
         // (c) The Opus limit is visible in the compact plan list; inspect the Codex review run in AGENTS.
         const opusTile = planTile('weekly_model:opus');
         await expect(opusTile).toBeVisible();
-        await expect(opusTile).toContainText('100%');
+        // The chip shows the bare number; the accessible name says the state.
+        await expect(opusTile).toContainText('100');
+        await expect(opusTile).toHaveAttribute('aria-label', /limit reached/);
 
         const reviewRow = agents
           .locator('[data-agent-key]')

@@ -29,6 +29,7 @@ import {
         <span
           class="cluster"
           [class.cluster-wide]="provider.hasFamilies"
+          data-testid="limit-cluster"
           [attr.data-provider-id]="provider.id"
         >
           <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
@@ -76,6 +77,7 @@ import {
       <button
         type="button"
         [class]="chipClassOf(cell.state)"
+        data-testid="limit-chip"
         [attr.data-window-key]="cell.windowKey"
         [attr.data-state]="cell.state"
         [ptahTooltip]="cell.tooltip"

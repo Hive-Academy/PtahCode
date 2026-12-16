@@ -24,7 +24,7 @@ import {
   template: `
     <div data-testid="limits-ledger">
       @for (provider of providers(); track provider.id) {
-        <div class="limit-row" [attr.data-provider-id]="provider.id">
+        <div class="limit-row" data-testid="limit-provider" [attr.data-provider-id]="provider.id">
           <div class="prov-head">
             <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
             <span class="prov-name">{{ provider.label }}</span>
@@ -37,6 +37,7 @@ import {
               <button
                 type="button"
                 [class]="rowClassOf(cell.state)"
+                data-testid="limit-row"
                 [attr.data-window-key]="cell.windowKey"
                 [attr.data-state]="cell.state"
                 [ptahTooltip]="cell.tooltip"
