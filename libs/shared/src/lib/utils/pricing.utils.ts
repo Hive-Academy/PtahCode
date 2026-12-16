@@ -1,4 +1,6 @@
 /** Model Pricing Utilities */
+import { z } from 'zod';
+import type { AppliedModelRate } from '../types/rpc-lane-spend.types';
 import type {
   PriceProvenance,
   SessionCostBasis,
@@ -213,6 +215,106 @@ export function findModelPricing(
     );
   }
   return null;
+}
+
+const MICRO_USD_PER_USD = 1_000_000;
+const TOKENS_PER_MILLION = 1_000_000;
+const rateMicroUsd = z
+  .number()
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER)
+  .nullable();
+
+/**
+ * The applied-rate snapshot stored with a usage row (issue #1782). Shared by
+ * the usage-sink contract, the SQLite ledger boundary and the spend ledger, so
+ * every producer persists the same shape.
+ */
+export const appliedModelRateSchema = z
+  .object({
+    inputMicroUsdPerMtok: rateMicroUsd,
+    outputMicroUsdPerMtok: rateMicroUsd,
+    cacheReadMicroUsdPerMtok: rateMicroUsd,
+    cacheCreationMicroUsdPerMtok: rateMicroUsd,
+    source: z.enum(['openrouter', 'bundled', 'unavailable']),
+    version: z.string().min(1).nullable(),
+  })
+  .strict() satisfies z.ZodType<AppliedModelRate>;
+
+/** A USD-per-token rate as integer micro-USD per million tokens, or null. */
+function ratePerMillionTokens(rate: number | undefined): number | null {
+  if (rate === undefined || !Number.isFinite(rate) || rate < 0) return null;
+  const micro = Math.round(rate * MICRO_USD_PER_USD * TOKENS_PER_MILLION);
+  return Number.isSafeInteger(micro) ? micro : null;
+}
+
+/**
+ * The rate snapshot of a priced row: the published per-token rates as integer
+ * micro-USD per million tokens, plus where they came from. `null` when the row
+ * was not priced by a rate.
+ */
+export function appliedModelRate(
+  pricing: ModelPricing | null | undefined,
+  source: AppliedModelRate['source'],
+): AppliedModelRate | null {
+  if (!pricing) return null;
+  return {
+    inputMicroUsdPerMtok: ratePerMillionTokens(pricing.inputCostPerToken),
+    outputMicroUsdPerMtok: ratePerMillionTokens(pricing.outputCostPerToken),
+    cacheReadMicroUsdPerMtok: ratePerMillionTokens(pricing.cacheReadCostPerToken),
+    cacheCreationMicroUsdPerMtok: ratePerMillionTokens(pricing.cacheCreationCostPerToken),
+    source,
+    version: pricing.catalogVersion ?? null,
+  };
+}
+
+/**
+ * The rate snapshot behind a price provenance: the catalog entry the cost was
+ * computed from, re-read by its exact model id. `null` when the provenance
+ * names no published rate.
+ */
+export function rateFromProvenance(
+  provenance: PriceProvenance | undefined,
+  contextTokens?: number,
+): AppliedModelRate | null {
+  if (!provenance) return null;
+  const pricing = findModelPricing(provenance.modelIdUsed, contextTokens);
+  if (!pricing) return null;
+  return appliedModelRate(
+    pricing,
+    isRuntimeModelPrice(provenance.modelIdUsed) ? 'openrouter' : 'bundled',
+  );
+}
+
+/**
+ * Cost in micro-USD from a stored rate, or null unless every token bucket the
+ * row used has a rate. The one-hour cache-write subset has no stored rate, so
+ * a row that used it stays unknown rather than being valued at the 5-minute
+ * rate.
+ */
+export function costMicroUsdFromRate(
+  rate: AppliedModelRate,
+  tokens: TokenBreakdown,
+): number | null {
+  if ((tokens.cacheCreation1h ?? 0) > 0) return null;
+  let micro = 0;
+  const add = (count: number | undefined, perMillion: number | null): boolean => {
+    if (!count) return true;
+    if (perMillion === null) return false;
+    micro += (count * perMillion) / TOKENS_PER_MILLION;
+    return true;
+  };
+  if (
+    !add(tokens.input, rate.inputMicroUsdPerMtok) ||
+    !add(tokens.output, rate.outputMicroUsdPerMtok) ||
+    !add(tokens.cacheHit, rate.cacheReadMicroUsdPerMtok) ||
+    !add(tokens.cacheCreation, rate.cacheCreationMicroUsdPerMtok)
+  ) {
+    return null;
+  }
+  const rounded = Math.round(micro);
+  return Number.isSafeInteger(rounded) && rounded >= 0 ? rounded : null;
 }
 
 /** Pattern for date snapshot suffixes: */

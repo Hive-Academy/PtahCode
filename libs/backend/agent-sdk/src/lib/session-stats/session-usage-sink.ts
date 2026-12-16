@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PHASE_KINDS, SessionCostBasisSchema } from '@ptah-extension/shared';
+import { appliedModelRateSchema, PHASE_KINDS, SessionCostBasisSchema } from '@ptah-extension/shared';
 import { PLATFORM_TOKENS, type SessionUsageContribution, type UsageExecutorType } from '@ptah-extension/platform-core';
 export type { SessionUsageSink, SessionUsageContribution, SessionUsageModelDelta, SessionUsageTotals } from '@ptah-extension/platform-core';
 
@@ -113,6 +113,8 @@ const sessionUsageModelDeltaSchema = z
     knownCostMicroUsd: MicroUsd.nullable(),
     costAuthority: CostAuthority,
     costBasis: SessionCostBasisSchema.optional(),
+    /** The rate that priced this row, when the producer knew it (issue #1782). */
+    rate: appliedModelRateSchema.nullable().optional(),
   })
   .strict();
 

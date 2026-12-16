@@ -566,8 +566,41 @@ describe('provider-limit-card.view-model', () => {
       expect(noSpend.primary?.value).not.toContain('0');
     });
 
-    it('renders an API-key owner as a usage-only card, never a compact line', () => {
-      const o = apiKey(spend());
+    it('shows the applied rate per model in the Pricing details', () => {
+      const rate = {
+        inputMicroUsdPerMtok: 3_000_000, outputMicroUsdPerMtok: 15_000_000,
+        cacheReadMicroUsdPerMtok: 300_000, cacheCreationMicroUsdPerMtok: 3_750_000,
+        source: 'openrouter' as const, version: 'or-1',
+      };
+      const gemini = (apiKeyUsage: ApiLaneSpend) => card(owner([], {
+        owner: { ...apiOwner, providerId: 'gemini-api' }, apiKeyUsage,
+      })).vm;
+      const vm = gemini(spend({
+        modelRates: [
+          { modelId: 'claude-sonnet-5-5', rate, observedAtMs: NOW },
+          { modelId: 'gpt-6-sol', rate: { ...rate, inputMicroUsdPerMtok: null, source: 'unavailable', version: null }, observedAtMs: NOW },
+        ],
+      }));
+      expect(vm.details.find((item) => item.key === 'rates:claude-sonnet-5-5')).toEqual({
+        key: 'rates:claude-sonnet-5-5',
+        term: 'Pricing · claude-sonnet-5-5',
+        value: 'In $3/M · Out $15/M · Cache read $0.3/M · Cache write $3.75/M · openrouter or-1',
+      });
+      // Unknown buckets are left out, never shown as $0.
+      expect(vm.details.find((item) => item.key === 'rates:gpt-6-sol')?.value)
+        .toBe('Out $15/M · Cache read $0.3/M · Cache write $3.75/M');
+      expect(vm.details.some((item) => item.key === 'rates')).toBe(false);
+    });
+
+    it('keeps the generic Pricing line when the ledger has no rate', () => {
+      const vm = card(owner([], {
+        owner: { ...apiOwner, providerId: 'gemini-api' }, apiKeyUsage: spend(),
+      })).vm;
+      expect(vm.details.find((item) => item.key === 'rates')?.value)
+        .toBe('USD, from model rates per million tokens when each turn completed.');
+    });
+
+    it('renders an API-key owner as a usage-only card, never a compact line', () => {      const o = apiKey(spend());
       expect(hasLimitReading(o)).toBe(false);
       expect(isUsageOnlyOwner(o)).toBe(true);
       const { vm, rank } = card(o);

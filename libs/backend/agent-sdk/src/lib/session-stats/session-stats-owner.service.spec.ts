@@ -281,6 +281,36 @@ describe('SessionStatsOwnerService', () => {
         models: [{ inputTokens: 10, knownCostMicroUsd: 1_000_000 }] },
     ]);
   });
+  it('keeps the applied rate on each accepted model row (issue #1782)', () => {
+    const contributions: unknown[] = [];
+    const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });
+    const { generation } = owner.startNew(SESSION);
+    owner.beginRun(SESSION, generation, 'run-rate', null);
+    const rate: ModelPricing = {
+      inputCostPerToken: 3e-6,
+      outputCostPerToken: 15e-6,
+      cacheReadCostPerToken: 3e-7,
+      cacheCreationCostPerToken: 3.75e-6,
+      catalogVersion: 'v1',
+    };
+    owner.replaceRun(SESSION, generation, 'run-rate',
+      run(2, [{ model: 'zz-rated', input: 10, costUSD: 2, pricing: rate }], { unreported: true }));
+    expect(contributions).toMatchObject([{
+      pricingVersion: 'v1',
+      models: [{
+        modelId: 'zz-rated',
+        rate: {
+          inputMicroUsdPerMtok: 3_000_000,
+          outputMicroUsdPerMtok: 15_000_000,
+          cacheReadMicroUsdPerMtok: 300_000,
+          cacheCreationMicroUsdPerMtok: 3_750_000,
+          source: 'bundled',
+          version: 'v1',
+        },
+      }],
+    }]);
+  });
+
   it('attributes accepted usage to the effective provider', () => {
     const contributions: unknown[] = [];
     const owner = new SessionStatsOwnerService({ recordUsage: (value) => { contributions.push(value); } });

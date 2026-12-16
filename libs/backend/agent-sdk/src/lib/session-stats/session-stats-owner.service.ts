@@ -51,7 +51,9 @@ import { PLATFORM_TOKENS, type UsageReconciliationTrigger } from '@ptah-extensio
 import type { PhaseKind } from '@ptah-extension/shared';
 import type { UsageExecutorType } from '@ptah-extension/platform-core';
 import {
+  appliedModelRate,
   calculateMessageCost,
+  isRuntimeModelPrice,
   type ModelPricing,
   type SessionStatsEntry,
 } from '@ptah-extension/shared';
@@ -1390,6 +1392,11 @@ function ownerTurnContribution(
           : reported
             ? 'provider-reported'
             : 'model-priced',
+      // The applied rate travels with the row so a later price change cannot
+      // rewrite what this turn was priced at (issue #1782).
+      ...(row.pricing
+        ? { rate: appliedModelRate(row.pricing, isRuntimeModelPrice(row.model) ? 'openrouter' : 'bundled') }
+        : {}),
     });
   }
   const totalCostMicroUsd = runCostSnapshot

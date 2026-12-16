@@ -1,4 +1,5 @@
 import { createMockLogger } from '@ptah-extension/shared/testing';
+import { registerProviderPricing, resetPricingMapForTesting } from '@ptah-extension/shared';
 import { ProviderSessionUsageLedger } from './provider-session-usage-ledger';
 import type { SessionUsageSink, SessionUsageTotals } from '../session-stats/session-usage-sink';
 import {
@@ -31,6 +32,47 @@ it('persists the basis of a subscription valuation alongside its authority', () 
     totalCostMicroUsd: 300, totalCostAuthority: 'model-priced', totalCostBasis: 'covered-by-subscription',
     models: [{ knownCostMicroUsd: 300, costAuthority: 'model-priced', costBasis: 'covered-by-subscription' }],
   });
+});
+
+it('keeps the rate that priced the turn on its row (issue #1782)', () => {
+  registerProviderPricing({
+    'zz-capture-rate': {
+      inputCostPerToken: 2e-6,
+      outputCostPerToken: 8e-6,
+      cacheReadCostPerToken: 2e-7,
+      cacheCreationCostPerToken: 2.5e-6,
+      catalogVersion: 'v9',
+    },
+  });
+  try {
+    const event = providerSessionUsageContribution({
+      sessionId: 'session', providerId: 'antigravity', model: 'zz-capture-rate',
+      usage: { inputTokens: 100, outputTokens: 10 },
+      recorded: {
+        runId: 'run', runTurn: 1, revision: 1, billingMode: 'subscription',
+        turnPrice: {
+          totalCost: 0.0003, costBasis: 'covered-by-subscription', pricingCoverage: 'full',
+          priceProvenance: { modelIdUsed: 'zz-capture-rate', catalogVersion: 'v9' },
+        },
+      },
+      startedAtMs: 10, endedAtMs: 20,
+    });
+    expect(event).toMatchObject({
+      pricingVersion: 'v9',
+      models: [{
+        rate: {
+          inputMicroUsdPerMtok: 2_000_000,
+          outputMicroUsdPerMtok: 8_000_000,
+          cacheReadMicroUsdPerMtok: 200_000,
+          cacheCreationMicroUsdPerMtok: 2_500_000,
+          source: 'openrouter',
+          version: 'v9',
+        },
+      }],
+    });
+  } finally {
+    resetPricingMapForTesting();
+  }
 });
 
 it('persists explicit Gemini basis, launch owner and replay identity through the sink boundary', () => {

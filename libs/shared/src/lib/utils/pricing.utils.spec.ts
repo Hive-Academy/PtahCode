@@ -7,6 +7,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import {
+  appliedModelRate,
+  appliedModelRateSchema,
+  costMicroUsdFromRate,
+  rateFromProvenance,
   subscriptionUsagePrice,
   registerModelContextWindows,
   getDiscoveredContextWindow,
@@ -1735,5 +1739,73 @@ describe('Codex API-key pricing (issue #1583)', () => {
     const result = calculateExactMessageCost('gpt-6-sol', tokens, apiKey);
     expect(result.costBasis).toBe('estimated');
     expect(result.totalCost).toBeGreaterThan(0);
+  });
+});
+
+describe('applied model rates (issue #1782)', () => {
+  beforeEach(() => resetPricingMapForTesting());
+  afterEach(() => resetPricingMapForTesting());
+
+  const rate = {
+    inputCostPerToken: 3e-6,
+    outputCostPerToken: 15e-6,
+    cacheReadCostPerToken: 0.3e-6,
+    cacheCreationCostPerToken: 3.75e-6,
+    catalogVersion: 'v1',
+  };
+
+  it('stores per-token rates as integer micro-USD per million tokens', () => {
+    expect(appliedModelRate(rate, 'bundled')).toEqual({
+      inputMicroUsdPerMtok: 3_000_000,
+      outputMicroUsdPerMtok: 15_000_000,
+      cacheReadMicroUsdPerMtok: 300_000,
+      cacheCreationMicroUsdPerMtok: 3_750_000,
+      source: 'bundled',
+      version: 'v1',
+    });
+    // Absent rates stay null (unknown), never zero.
+    expect(appliedModelRate({ inputCostPerToken: 3e-6, outputCostPerToken: 15e-6 }, 'bundled'))
+      .toMatchObject({ cacheReadMicroUsdPerMtok: null, cacheCreationMicroUsdPerMtok: null, version: null });
+    expect(appliedModelRate(null, 'bundled')).toBeNull();
+  });
+
+  it('resolves a price provenance to the catalog entry it names', () => {
+    registerProviderPricing({ 'claude-test-rate': rate });
+    expect(rateFromProvenance({ modelIdUsed: 'claude-test-rate', catalogVersion: 'v1' }))
+      .toMatchObject({ inputMicroUsdPerMtok: 3_000_000, source: 'openrouter', version: 'v1' });
+    expect(rateFromProvenance(undefined)).toBeNull();
+  });
+
+  it('recomputes cost from the stored rate', () => {
+    const stored = appliedModelRate(rate, 'bundled');
+    if (stored === null) throw new Error('expected a stored rate');
+    // 1000 input at $3/M + 100 output at $15/M + 500 cache reads at $0.30/M.
+    expect(costMicroUsdFromRate(stored, { input: 1000, output: 100, cacheHit: 500 })).toBe(4_650);
+  });
+
+  it('returns null unless every used bucket has a rate', () => {
+    const stored = appliedModelRate({ inputCostPerToken: 1e-6, outputCostPerToken: 2e-6 }, 'bundled');
+    if (stored === null) throw new Error('expected a stored rate');
+    expect(costMicroUsdFromRate(stored, { input: 10, output: 10 })).toBe(30);
+    // A cache read with no stored read rate is unknown, not free.
+    expect(costMicroUsdFromRate(stored, { input: 10, output: 10, cacheHit: 5 })).toBeNull();
+    // The one-hour cache-write subset has no stored rate at all.
+    expect(costMicroUsdFromRate(stored, { input: 10, output: 10, cacheCreation: 5, cacheCreation1h: 5 })).toBeNull();
+  });
+
+  it('validates the stored shape at the boundary', () => {
+    const valid = {
+      inputMicroUsdPerMtok: 1,
+      outputMicroUsdPerMtok: null,
+      cacheReadMicroUsdPerMtok: null,
+      cacheCreationMicroUsdPerMtok: null,
+      source: 'openrouter',
+      version: null,
+    };
+    expect(appliedModelRateSchema.safeParse(valid).success).toBe(true);
+    expect(appliedModelRateSchema.safeParse({ ...valid, inputMicroUsdPerMtok: 1.5 }).success).toBe(false);
+    expect(appliedModelRateSchema.safeParse({ ...valid, inputMicroUsdPerMtok: -1 }).success).toBe(false);
+    expect(appliedModelRateSchema.safeParse({ ...valid, source: 'provider' }).success).toBe(false);
+    expect(appliedModelRateSchema.safeParse({ ...valid, extra: 1 }).success).toBe(false);
   });
 });

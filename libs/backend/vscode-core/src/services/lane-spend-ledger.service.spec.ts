@@ -327,4 +327,26 @@ describe('explicit storage repair and async validation', () => {
     await ledger.recordUsage(usage);
     expect(SpendLedgerSchema.parse(storage.get(LANE_SPEND_STORAGE_KEY)).events[0].models[0].cacheCreation1hTokens).toBe(2);
   });
+  it('keeps the latest applied rate per model for the Pricing row', async () => {
+    const { ledger } = setup();
+    const rate = {
+      inputMicroUsdPerMtok: 3_000_000, outputMicroUsdPerMtok: 15_000_000,
+      cacheReadMicroUsdPerMtok: 300_000, cacheCreationMicroUsdPerMtok: 3_750_000,
+      source: 'bundled' as const, version: 'v1',
+    };
+    const model = event().models[0];
+    await ledger.recordUsage(event({ occurredAtMs: NOW - 10, models: [{ ...model, rate }] }));
+    // A later row of the same model wins, even at the same instant (revision order).
+    await ledger.recordUsage(event({ eventKey: 'newer', models: [{ ...model, rate: { ...rate, inputMicroUsdPerMtok: 4_000_000, version: 'v2' } }] }));
+    await ledger.recordUsage(event({ eventKey: 'other-model', models: [{ ...model, modelId: 'model-b', rate }] }));
+    expect((await ledger.readSpend('owner', NOW)).modelRates).toEqual([
+      { modelId: 'claude-sonnet-5-5', rate: { ...rate, inputMicroUsdPerMtok: 4_000_000, version: 'v2' }, observedAtMs: NOW },
+      { modelId: 'model-b', rate, observedAtMs: NOW },
+    ]);
+  });
+  it('omits model rates for a ledger written before rates were stored', async () => {
+    const { ledger } = setup();
+    await ledger.recordUsage(event());
+    expect(await ledger.readSpend('owner', NOW)).not.toHaveProperty('modelRates');
+  });
 });

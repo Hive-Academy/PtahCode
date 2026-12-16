@@ -6,7 +6,7 @@
  * Plan exhaustion continues to belong to auth-providers' plan-limit ledger.
  */
 import type { IStateStorage, LaneSpendReader, SessionUsageContribution, SessionUsageSink } from '@ptah-extension/platform-core';
-import type { ApiLaneSpend, LaneSpendPeriod } from '@ptah-extension/shared';
+import type { ApiLaneSpend, LaneModelRate, LaneSpendPeriod } from '@ptah-extension/shared';
 import type { Logger } from '../logging/logger';
 import { SpendEventSchema, SpendLedgerSchema, type SpendLedger } from './lane-spend-ledger.schema';
 
@@ -15,6 +15,24 @@ export const LANE_SPEND_CORRUPT_BACKUP_KEY = 'ptah.laneSpend.corruptBackup.v1';
 const DAY = 86_400_000;
 function rowCost(row: SpendLedger['events'][number]): number | null {
   return !row.runCostSnapshot && row.totalCostAuthority !== 'unpriced' ? row.totalCostMicroUsd : null;
+}
+/**
+ * The latest applied rate per model in the current owner window: the rate that
+ * priced the newest row carrying one. Rows written before rates were stored
+ * contribute nothing, so an old ledger reports no model rates.
+ */
+function latestModelRates(events: readonly SpendLedger['events'][number][]): LaneModelRate[] {
+  const latest = new Map<string, LaneModelRate>();
+  for (const event of events) {
+    for (const model of event.models) {
+      if (!model.modelId || !model.rate) continue;
+      const prior = latest.get(model.modelId);
+      if (!prior || event.occurredAtMs >= prior.observedAtMs) {
+        latest.set(model.modelId, { modelId: model.modelId, rate: model.rate, observedAtMs: event.occurredAtMs });
+      }
+    }
+  }
+  return [...latest.values()].sort((a, b) => a.modelId.localeCompare(b.modelId, 'en'));
 }
 export class LaneSpendLedgerService implements LaneSpendReader, SessionUsageSink {
   private state: SpendLedger = { version: 1, events: [], owners: [], credits: [] };
@@ -172,8 +190,10 @@ export class LaneSpendLedgerService implements LaneSpendReader, SessionUsageSink
     };
     const { spend: cumulative, coveredRows } = period(reset);
     const today = Math.floor(nowMs / DAY) * DAY;
+    const modelRates = latestModelRates(events);
     return { ...base, availability: 'available', cumulative,
       periods: { today: period(Math.max(reset, today)).spend, '7d': period(Math.max(reset, nowMs - 7 * DAY)).spend, '30d': period(Math.max(reset, nowMs - 30 * DAY)).spend },
+      ...(modelRates.length ? { modelRates } : {}),
       coverage: cumulative.unpricedEvents || events.some((row) => !coveredRows.has(row) && row.totalCostAuthority === 'model-priced' && row.models.some((model) => (model.cacheCreationTokens ?? 0) > 0 && model.cacheCreation1hTokens == null)) ? (cumulative.pricedEvents ? 'partial' : 'none') : (cumulative.pricedEvents ? 'complete' : 'none'),
       creditEvidence: this.state.credits.filter((entry) => entry.ownerKey === ownerKey && entry.occurredAtMs >= reset && entry.occurredAtMs <= nowMs).map(({ occurredAtMs, kind }) => ({ occurredAtMs, kind })),
     };
