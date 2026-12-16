@@ -108,6 +108,7 @@ function harness(options: { storage?: MemoryStorage; at?: number } = {}) {
       close: jest.fn(async () => undefined),
     },
     new CodexHomeResolver(resolve('synthetic-codex-home')),
+    { accountIdentity: async () => null } as never,
   );
   const ledger = new PlanLimitLedgerService(
     logger as unknown as Logger,

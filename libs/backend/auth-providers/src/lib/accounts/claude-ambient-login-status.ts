@@ -57,7 +57,8 @@ const UNKNOWN_TIMEOUT: ProviderAmbientClaudeStatus = Object.freeze({
 });
 
 type AmbientOutcome =
-  | { readonly state: 'connected' | 'signed-out' }
+  | { readonly state: 'connected'; readonly identityReference: string | null }
+  | { readonly state: 'signed-out' }
   | { readonly state: 'unknown'; readonly reason: 'cli-missing' | 'timeout' | 'unreadable' };
 
 /** One pending `read()` caller: answered exactly once, by its attempt or by its deadline. */
@@ -96,7 +97,18 @@ interface Attempt {
 
 interface CompletedAttempt {
   readonly status: ProviderAmbientClaudeStatus;
+  /**
+   * Opaque identity reference the login reported, kept backend-only. Null
+   * when signed out or unreadable. It is never part of a status or an RPC.
+   */
+  readonly identityReference: string | null;
   readonly completedAt: number;
+}
+
+/** What one probe attempt proved: the public status and the private identity. */
+interface ProbeResult {
+  readonly status: ProviderAmbientClaudeStatus;
+  readonly identityReference: string | null;
 }
 
 function certifyFailure(code: Extract<ClaudeExecutableProbeResult, { ok: false }>['code']): AmbientOutcome {
@@ -141,11 +153,24 @@ export class ClaudeAmbientLoginStatusReader {
       const caller = new Caller(resolve, () => {
         this.logger.warn('[auth-providers] Ambient Claude status read reached its deadline.');
         if (options.refresh && last?.status.state === 'connected' && this.lastAttempt.get(key) === last) {
-          this.lastAttempt.set(key, { ...last, status: UNKNOWN_TIMEOUT });
+          // An unverified read keeps no positive identity.
+          this.lastAttempt.set(key, { ...last, status: UNKNOWN_TIMEOUT, identityReference: null });
         }
       });
       this.enqueue(key, options.refresh === true, caller);
     });
+  }
+
+  /**
+   * The opaque identity reference of the ambient login, from the same bounded,
+   * cached read as {@link read}. Null when signed out, unreadable, or when the
+   * CLI reported no email. Backend-only: it never appears on a status or an
+   * RPC, and callers hash it through their owner resolver.
+   */
+  async accountIdentity(): Promise<string | null> {
+    await this.read();
+    const key = this.keyOf(ambientProbeEnv(this.host.env()));
+    return this.lastAttempt.get(key)?.identityReference ?? null;
   }
 
   /** Aborts the active attempt, answers queued callers and disposes every retained receipt. */
@@ -196,7 +221,7 @@ export class ClaudeAmbientLoginStatusReader {
         state: 'unknown', reason: 'timeout', checkedAt: last?.status.checkedAt ?? null,
       });
       if (last?.status.state === 'connected') {
-        this.lastAttempt.set(key, { ...last, status: blocked });
+        this.lastAttempt.set(key, { ...last, status: blocked, identityReference: null });
       }
       callers.forEach(caller => caller.answer(blocked));
       return;
@@ -205,10 +230,10 @@ export class ClaudeAmbientLoginStatusReader {
       key, env, generation: ++this.generation, controller: new AbortController(), callers, obsolete: false,
     };
     this.active = attempt;
-    void this.probe(attempt).then(status => this.finish(attempt, status));
+    void this.probe(attempt).then(result => this.finish(attempt, result));
   }
 
-  private async probe(attempt: Attempt): Promise<ProviderAmbientClaudeStatus> {
+  private async probe(attempt: Attempt): Promise<ProbeResult> {
     const { signal } = attempt.controller;
     const budget = setTimeout(() => attempt.controller.abort(), AMBIENT_STATUS_BUDGET_MS);
     let outcome: AmbientOutcome;
@@ -230,9 +255,14 @@ export class ClaudeAmbientLoginStatusReader {
     }
     // The attempt completed (success or failure): only now is a timestamp taken.
     const checkedAt = new Date(this.host.now()).toISOString();
-    return Object.freeze(outcome.state === 'unknown'
+    const status = Object.freeze(outcome.state === 'unknown'
       ? { state: outcome.state, reason: outcome.reason, checkedAt }
       : { state: outcome.state, checkedAt });
+    return {
+      status,
+      identityReference:
+        outcome.state === 'connected' ? outcome.identityReference : null,
+    };
   }
 
   private async attempt(env: Readonly<Record<string, string>>, signal: AbortSignal): Promise<AmbientOutcome> {
@@ -246,10 +276,12 @@ export class ClaudeAmbientLoginStatusReader {
     this.retain(probe.closeReceipt);
     if (probe.timedOut || signal.aborted) return { state: 'unknown', reason: 'timeout' };
     if (probe.status === null) return { state: 'unknown', reason: 'unreadable' };
-    return { state: probe.status.loggedIn ? 'connected' : 'signed-out' };
+    return probe.status.loggedIn
+      ? { state: 'connected', identityReference: probe.status.identityReference }
+      : { state: 'signed-out' };
   }
 
-  private finish(attempt: Attempt, status: ProviderAmbientClaudeStatus): void {
+  private finish(attempt: Attempt, result: ProbeResult): void {
     if (this.active === attempt) this.active = null;
     const queued = this.followUp;
     this.followUp = null;
@@ -257,8 +289,11 @@ export class ClaudeAmbientLoginStatusReader {
       && attempt.generation === this.generation;
     if (current) {
       this.lastAttempt.clear();
-      this.lastAttempt.set(attempt.key, { status, completedAt: this.host.now() });
-      attempt.callers.forEach(caller => caller.answer(status));
+      this.lastAttempt.set(attempt.key, {
+        ...result,
+        completedAt: this.host.now(),
+      });
+      attempt.callers.forEach(caller => caller.answer(result.status));
       if (queued) this.start(queued);
       return;
     }

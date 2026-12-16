@@ -169,6 +169,8 @@ interface World {
   store: SessionMetadataStore;
   storage: ReturnType<typeof createMockStateStorage>;
   accountInfo: jest.Mock<Promise<ClaudeAccountInfo>, []>;
+  /** The ledger's clock; mutable so a test can pass a reset instant. */
+  clock: { now: number };
 }
 
 async function createWorld(): Promise<World> {
@@ -185,13 +187,16 @@ async function createWorld(): Promise<World> {
     probe,
     { currentOwnerKey: () => null } as never,
     { path: ROOT } as never,
+    { accountIdentity: async () => null } as never,
   );
+  const clock = { now: Date.now() };
   const ledger = new PlanLimitLedgerService(
     logger,
     createMockStateStorage(),
     registry,
     resolver,
     { onRateLimit: () => () => undefined, onSuccess: () => () => undefined },
+    () => clock.now,
   );
   const laneOwners = new LaneOwnerResolver(logger, resolver);
   const manager = createManager(logger, laneOwners, ledger);
@@ -224,6 +229,7 @@ async function createWorld(): Promise<World> {
     store,
     storage,
     accountInfo,
+    clock,
   };
 }
 
@@ -301,6 +307,62 @@ async function persistedRefs(
   store: SessionMetadataStore,
 ): Promise<CliSessionReference[]> {
   return store.getCliSessionsForRestore(SESSION_ID);
+}
+
+/**
+ * One `claude` system CLI lane through the same owner path the Claude adapter
+ * wires: `PtahCliLanePlanLimits` reads the lane's own `accountInfo()` and
+ * records it, then a provider error segment ends the run with exit code 1.
+ */
+async function runClaudeLane(
+  world: World,
+  account: ClaudeAccountInfo,
+  errorText: string,
+): Promise<{ agentId: string; owner: QuotaOwnerRef }> {
+  let finish!: (code: number) => void;
+  const done = new Promise<number>((resolve) => {
+    finish = resolve;
+  });
+  let segment: ((data: CliOutputSegment) => void) | undefined;
+  const handle: SdkHandle = {
+    abort: new AbortController(),
+    done,
+    onOutput: () => undefined,
+    onSegment: (callback) => {
+      segment = callback;
+    },
+    getSessionId: () => 'claude-limit-run',
+  };
+  const lane = new PtahCliLanePlanLimits({
+    logger: world.logger,
+    ledger: world.ledger,
+    owners: world.laneOwners,
+    recordOwner: (agentId, owner) =>
+      world.manager.recordQuotaOwner(agentId, owner),
+    ptahCliId: 'claude',
+    providerId: 'claude-cli',
+  });
+  lane.onSystemInit({ accountInfo: async () => account });
+  const { agentId } = await world.manager.spawnFromSdkHandle(handle, {
+    task: 'claude limit regression',
+    cli: 'claude',
+    workingDirectory: ROOT,
+    parentSessionId: SESSION_ID,
+    expectsMcp: false,
+  });
+  lane.attach(agentId);
+  await lane.settled;
+  await settle();
+  const owner = world.manager.findAgentInfo(agentId)?.quotaOwner;
+  if (!owner) throw new Error('expected the Claude lane owner to be recorded');
+  segment?.({ type: 'error', content: errorText });
+  const exited = new Promise<void>((resolve) => {
+    world.manager.events.once('agent:exited', () => resolve());
+  });
+  finish(1);
+  await exited;
+  await settle();
+  return { agentId, owner };
 }
 
 describe('Owner lifecycle (F55 backend legs, G2 per-turn account, G3 restart)', () => {
@@ -532,6 +594,32 @@ describe('Owner lifecycle (F55 backend legs, G2 per-turn account, G3 restart)', 
       } finally {
         await restartedManager.disposeAll();
       }
+    },
+    EXIT_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'persists a Claude CLI usage-limit stop and forgets it at the reset',
+    async () => {
+      const { agentId, owner } = await runClaudeLane(
+        world,
+        ACCOUNT_A,
+        '5-hour limit reached ∙ resets 2am',
+      );
+
+      expect(world.manager.findAgentInfo(agentId)).toMatchObject({
+        stopReason: 'usage-limit',
+        failureKind: 'quota',
+      });
+      const snapshot = world.ledger.snapshotFor(owner.key);
+      const reset = snapshot?.windows.find(
+        (window) => window.key === 'five_hour',
+      )?.resetsAt;
+      expect(reset).toBeGreaterThan(world.clock.now);
+
+      // Past the reset the ledger holds nothing for that owner.
+      world.clock.now = (reset ?? world.clock.now) + 1;
+      expect(world.ledger.snapshotFor(owner.key)).toBeUndefined();
     },
     EXIT_TEST_TIMEOUT_MS,
   );

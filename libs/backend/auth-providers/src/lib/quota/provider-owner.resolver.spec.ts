@@ -17,6 +17,7 @@ import {
   type SessionQuotaRoute,
 } from '@ptah-extension/agent-sdk';
 import type { QuotaOwnerRef } from '@ptah-extension/shared';
+import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
 import { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import { CODEX_PROXY_TOKEN_PLACEHOLDER } from '../providers/codex/codex-provider.types';
@@ -105,6 +106,7 @@ function harness(
     probe,
     codexAccountUsage,
     codexHome,
+    { accountIdentity: async () => null } as never,
   );
   return {
     resolver,
@@ -696,6 +698,9 @@ describe('ProviderOwnerResolver', () => {
         AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER,
         new CodexHomeResolver(resolve('synthetic-codex-home')),
       );
+      child.registerInstance(ClaudeAmbientLoginStatusReader, {
+        accountIdentity: async () => null,
+      } as unknown as ClaudeAmbientLoginStatusReader);
 
       expect(child.resolve(ProviderOwnerResolver)).toBeInstanceOf(
         ProviderOwnerResolver,

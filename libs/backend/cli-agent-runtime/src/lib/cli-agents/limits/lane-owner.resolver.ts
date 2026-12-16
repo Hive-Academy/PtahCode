@@ -11,6 +11,9 @@
  * - opencode — the OpenCode Go subscription when the store holds a Go key and
  *   the model is not another provider's; otherwise the CLI's credential store.
  * - antigravity, grok — the CLI's own credential store.
+ * - claude (lookup only) — the account of the CLI's own login, read on demand.
+ *   A spawn keeps no rule: the lane's own `accountInfo()` names the account,
+ *   and a named lane must never be attributed to the ambient login.
  * - copilot — unknown until the CLI supplies a verified owner scope.
  * - ptah-cli on Claude — the account the lane's own `accountInfo()` returned.
  * - ptah-cli on Ollama Cloud — the fingerprint of the lane's stored key,
@@ -60,6 +63,7 @@ export type LaneOwnerSource = Pick<
   | 'ownerForOpenCode'
   | 'ownerForAntigravity'
   | 'ownerForClaudeAccount'
+  | 'resolveClaudeCliOwner'
   | 'ownerForPtahCli'
 >;
 
@@ -173,8 +177,8 @@ export class LaneOwnerResolver {
 
   /**
    * {@link ownerForLane} for a limit lookup, which may wait: Codex reads its
-   * account first, so the lookup names the owner its reader reports on.
-   * Never rejects.
+   * account first, and the Claude CLI reads its own login identity, so the
+   * lookup names the owner its reader reports on. Never rejects.
    */
   async resolveOwnerForLane(
     cli: CliType,
@@ -182,6 +186,16 @@ export class LaneOwnerResolver {
     nativeConnectionId?: GeminiConnectionId | CodexConnectionId,
     launchOwner?: QuotaOwnerRef,
   ): Promise<QuotaOwnerRef | undefined> {
+    if (cli === 'claude') {
+      try {
+        return await this.owners.resolveClaudeCliOwner();
+      } catch (error: unknown) {
+        // degradation-audit: reported - logged at warn; the lookup reports the
+        // lane with no owner.
+        this.warnLookupFailed(cli, error);
+        return undefined;
+      }
+    }
     if (cli !== 'codex' || nativeConnectionId === 'codex-api') {
       return this.ownerForLane(cli, model, nativeConnectionId, launchOwner);
     }

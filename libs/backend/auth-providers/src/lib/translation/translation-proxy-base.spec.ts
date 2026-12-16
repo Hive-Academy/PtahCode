@@ -1159,6 +1159,7 @@ describe('TranslationProxyBase — quota owner key at the response boundary (TAS
           close: jest.fn(async () => undefined),
         },
         { path: '/codex-home' } as never,
+        { accountIdentity: async () => null } as never,
       );
       const expected = await resolver.ownerForProviderKey('fake-provider');
 

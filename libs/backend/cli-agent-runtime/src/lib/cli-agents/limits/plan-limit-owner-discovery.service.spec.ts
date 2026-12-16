@@ -898,7 +898,9 @@ describe('PlanLimitOwnerDiscoveryService', () => {
 
   it('resolves Gemini lanes from the launch credential alone', async () => {
     const h = createHarness(THIRD_PARTY('gemini-api'));
-    const lanes = new LaneOwnerResolver(h.logger as unknown as Logger, h.owners);
+    const lanes = new LaneOwnerResolver(h.logger as unknown as Logger, {
+      ...h.owners, resolveClaudeCliOwner: jest.fn(),
+    });
     const launch = ref('gemini-api', 'credential', 'aa');
     expect(lanes.ownerForLane('antigravity', undefined, 'gemini-api', launch)).toEqual(launch);
     expect(lanes.ownerForLane('antigravity', undefined, 'gemini-api', ANTIGRAVITY)).toBeUndefined();
@@ -910,7 +912,9 @@ describe('PlanLimitOwnerDiscoveryService', () => {
 
   it('uses the same unknown owner for Copilot discovery and lanes without a credential lookup', async () => {
     const h = createHarness(THIRD_PARTY('copilot-cli'));
-    const laneOwners = new LaneOwnerResolver(h.logger as unknown as Logger, h.owners);
+    const laneOwners = new LaneOwnerResolver(h.logger as unknown as Logger, {
+      ...h.owners, resolveClaudeCliOwner: jest.fn(),
+    });
     const laneOwner = laneOwners.ownerForLane('copilot');
     const [first] = await h.service.discoverTargets({});
     expect(first).toMatchObject({
@@ -1597,7 +1601,9 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
 
   it('resolves the API lane by home and the ChatGPT lane by account', async () => {
     const h = createHarness(CLAUDE_CLI);
-    const lanes = new LaneOwnerResolver(h.logger as unknown as Logger, h.owners);
+    const lanes = new LaneOwnerResolver(h.logger as unknown as Logger, {
+      ...h.owners, resolveClaudeCliOwner: jest.fn(),
+    });
     expect(lanes.ownerForLane('codex', undefined, 'codex-api')).toEqual(CODEX_API);
     expect(await lanes.resolveOwnerForLane('codex', undefined, 'codex-api')).toEqual(CODEX_API);
     expect(h.owners.resolveCodexHomeOwner).not.toHaveBeenCalled();

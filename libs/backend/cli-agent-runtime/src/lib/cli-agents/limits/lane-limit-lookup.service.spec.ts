@@ -79,7 +79,9 @@ function createHarness(
           ? OPENCODE
           : cli === 'antigravity'
             ? ANTIGRAVITY
-            : undefined,
+            : cli === 'claude'
+              ? CLAUDE_RUN
+              : undefined,
     ),
     ownerForPtahCliKey: jest.fn(async () => OLLAMA),
     lastLaneOwner: jest.fn(() => undefined),
@@ -100,6 +102,32 @@ function createHarness(
 }
 
 describe('list-only CLI fallback and no-source CLIs', () => {
+  it('marks a Claude CLI lane at limit from the ledger, without a live session read', async () => {
+    const h = createHarness(async () => {
+      throw new Error('a Claude lane without a session must not be read');
+    });
+    const reset = Date.now() + 60_000;
+    h.ledger.snapshotFor.mockImplementation((key: string) =>
+      key === CLAUDE_RUN.key
+        ? {
+            owner: CLAUDE_RUN,
+            windows: [],
+            ownerEvidence: [
+              { observedAt: Date.now(), source: 'error-derived', resetsAt: reset },
+            ],
+          }
+        : undefined,
+    );
+
+    const [limit] = await h.service.lookup([{ cli: 'claude' }]);
+
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('claude', undefined);
+    expect(limit.lookup).toBe('ok');
+    expect(limit.owner).toEqual(CLAUDE_RUN);
+    expect(limit.state.state).toBe('at-limit');
+    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
   it('keeps a recorded API home isolated when the connection is absent or conflicts', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     const api = owner('codex-api', 'unknown', 'abcd');
