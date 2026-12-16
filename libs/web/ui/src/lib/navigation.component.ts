@@ -52,7 +52,7 @@ import {
         (click)="closeMobileMenu()"
       >
         <img
-          ngSrc="/assets/icons/ptah-icon.webp"
+          ngSrc="/assets/icons/ptah-icon-96.webp"
           alt="PtahCode logo"
           width="96"
           height="96"
