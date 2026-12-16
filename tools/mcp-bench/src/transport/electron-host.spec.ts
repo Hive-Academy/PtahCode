@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   ATTACH_MODE_NA_REASON,
   attachElectronHost,
+  BENCH_TEMP_HOME_PREFIX,
   ELECTRON_TOKEN_ENV,
   ELECTRON_URL_ENV,
   launchElectronHost,
@@ -415,6 +416,16 @@ describe('parseBenchCredentials', () => {
     ['broken JSON', line('{"/a":')],
   ])('treats %s as absent', (_name, text) => {
     expect(parseBenchCredentials(text)).toBeNull();
+  });
+});
+
+describe('BENCH_TEMP_HOME_PREFIX', () => {
+  it('matches the literal the app guards on', () => {
+    // `isBenchTempHome` in
+    // apps/ptah-electron/src/activation/bench-mcp-credentials.ts refuses to
+    // mint unless the home carries this prefix. A library boundary stops the
+    // app from importing this constant, so its spec pins the same literal.
+    expect(BENCH_TEMP_HOME_PREFIX).toBe('ptah-mcp-bench-electron-');
   });
 });
 

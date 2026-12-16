@@ -1,3 +1,6 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import type { DependencyContainer } from 'tsyringe';
 
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -9,11 +12,14 @@ import {
   BENCH_ISOLATED_HOME_ENV,
   BENCH_MCP_ROOTS_ENV,
   BENCH_MCP_TTL_MS,
+  BENCH_TEMP_HOME_PREFIX,
+  isBenchTempHome,
   issueBenchMcpCredentials,
   readBenchMcpRoots,
 } from './bench-mcp-credentials';
 
-const HOME = '/tmp/bench-home-1';
+// A home the bench launcher could have made: `mkdtemp` under the OS temp dir.
+const HOME = join(tmpdir(), `${BENCH_TEMP_HOME_PREFIX}ab12cd`);
 
 /** An environment a launched bench app has: isolated home, roots requested. */
 const benchEnv = (roots: unknown, home: string = HOME): NodeJS.ProcessEnv => ({
@@ -64,6 +70,49 @@ const containerSpy = (registered = true): ContainerSpy => {
     } as unknown as DependencyContainer,
   };
 };
+
+describe('isBenchTempHome', () => {
+  it('pins the launcher mkdtemp prefix, which a library boundary cannot share', () => {
+    // tools/mcp-bench/src/transport/electron-host.ts exports the same literal,
+    // and its own spec pins it too. Change both together or neither.
+    expect(BENCH_TEMP_HOME_PREFIX).toBe('ptah-mcp-bench-electron-');
+  });
+
+  it('accepts a directory the launcher made', () => {
+    expect(
+      isBenchTempHome('/tmp/ptah-mcp-bench-electron-x1y2z3', '/tmp', 'linux'),
+    ).toBe(true);
+  });
+
+  it.each([
+    ['a real POSIX home', '/home/user', '/tmp', 'linux'],
+    ['a real win32 home', 'C:\\Users\\abdo', 'C:\\Temp', 'win32'],
+    [
+      'a temp directory of another tool',
+      '/tmp/some-other-tool-1',
+      '/tmp',
+      'linux',
+    ],
+    [
+      'the prefix outside the temp directory',
+      '/home/user/ptah-mcp-bench-electron-1',
+      '/tmp',
+      'linux',
+    ],
+    ['the temp directory itself', '/tmp', '/tmp', 'linux'],
+  ])('refuses %s', (_case, home, temp, platform) => {
+    expect(isBenchTempHome(home, temp, platform as NodeJS.Platform)).toBe(
+      false,
+    );
+  });
+
+  it('compares case-insensitively on win32 only', () => {
+    const home = 'C:\\Temp\\ptah-mcp-bench-electron-1';
+
+    expect(isBenchTempHome(home, 'c:\\temp', 'win32')).toBe(true);
+    expect(isBenchTempHome(home, 'c:\\temp', 'linux')).toBe(false);
+  });
+});
 
 describe('readBenchMcpRoots', () => {
   it('returns the absolute roots of a launched bench app, without duplicates', () => {
@@ -116,11 +165,18 @@ describe('readBenchMcpRoots', () => {
 
     // Exactly a user's desktop app that inherited both variables somehow.
     expect(
-      readBenchMcpRoots(
-        benchEnv(['/a'], '/tmp/bench-home-1'),
-        logger,
-        '/home/user',
-      ),
+      readBenchMcpRoots(benchEnv(['/a'], HOME), logger, '/home/user'),
+    ).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('mints nothing when both variables name the real home', () => {
+    const { logger, warn } = loggerSpy();
+
+    // The matching pair proves nothing on its own: a user can export both.
+    // Layer 3 refuses because a real home is not a launcher temp directory.
+    expect(
+      readBenchMcpRoots(benchEnv(['/a'], '/home/user'), logger, '/home/user'),
     ).toBeNull();
     expect(warn).not.toHaveBeenCalled();
   });

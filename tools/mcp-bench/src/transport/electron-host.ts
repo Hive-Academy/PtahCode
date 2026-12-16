@@ -78,6 +78,19 @@ import {
 export const ELECTRON_URL_ENV = 'PTAH_BENCH_ELECTRON_URL';
 
 /**
+ * The `mkdtemp` prefix of the throwaway home a launch makes.
+ *
+ * The app refuses to mint a bench credential unless its home carries this
+ * prefix and sits under the OS temp directory, which is what proves the
+ * process is a launched bench app rather than someone's desktop Ptah
+ * (`isBenchTempHome` in
+ * `apps/ptah-electron/src/activation/bench-mcp-credentials.ts`). A library
+ * boundary stops that app from importing this constant, so a test on each side
+ * pins the same literal. Rename it here only together with that module.
+ */
+export const BENCH_TEMP_HOME_PREFIX = 'ptah-mcp-bench-electron-';
+
+/**
  * Attach mode only: the caller credential of the app already running. The
  * benchmark cannot mint one for an app it did not launch, and since
  * TASK_2026_2498 an untokened request is refused with HTTP 401. A desktop app
@@ -459,7 +472,7 @@ export async function launchElectronHost(
     ...options.guard,
     realHome: options.realHome,
   });
-  const tempHome = await mkdtemp(join(tmpdir(), 'ptah-mcp-bench-electron-'));
+  const tempHome = await mkdtemp(join(tmpdir(), BENCH_TEMP_HOME_PREFIX));
   const userDataDir = join(tempHome, 'electron-user-data');
   await mkdir(join(tempHome, '.ptah', 'state'), { recursive: true });
   await mkdir(userDataDir, { recursive: true });

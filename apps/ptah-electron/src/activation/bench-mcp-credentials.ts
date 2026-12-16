@@ -21,22 +21,26 @@
  * 2. {@link BENCH_ISOLATED_HOME_ENV} must be set, and `os.homedir()` must
  *    resolve to it. The bench launcher redirects `HOME`, `USERPROFILE` and the
  *    XDG paths into one throwaway temp home (`isolatedEnv` in
- *    `host-launcher.ts`), so this holds only inside a launched bench app. In a
- *    user's app the home is the real home and the guard refuses, even if both
- *    variables were set by mistake. The app derives its log directory from the
- *    same home, so the token can only land in the throwaway home that the
- *    benchmark deletes when it stops the host.
- * 3. Every root must be an absolute path. A relative or malformed entry makes
+ *    `host-launcher.ts`), so a mismatch means this is not a launched bench app.
+ * 3. That home must be a directory the bench launcher itself made: its last
+ *    segment carries {@link BENCH_TEMP_HOME_PREFIX} and it sits under
+ *    `os.tmpdir()`. Layer 2 alone proves nothing, because a user could export
+ *    both variables with the real home; this layer does not depend on the two
+ *    matching. The app derives its log directory from the same home, so a token
+ *    can only land in the throwaway directory the benchmark deletes when it
+ *    stops the host. A real home passes neither half of this check.
+ * 4. Every root must be an absolute path. A relative or malformed entry makes
  *    the whole request fail, so the app never mints a credential for a root the
  *    benchmark did not spell out in full.
- * 4. The token is minted in memory and dies with the process.
+ * 5. The token is minted in memory and dies with the process.
  *
  * `electron-host.ts` in `tools/mcp-bench` parses the line, and redacts it from
  * every diagnostic it prints. Keep {@link BENCH_CREDENTIALS_LINE_PREFIX} and
  * that parser in step.
  */
 
-import { homedir } from 'node:os';
+import { posix, win32 } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 
 import type { DependencyContainer } from 'tsyringe';
 
@@ -68,6 +72,40 @@ export const BENCH_CREDENTIALS_FAILED_PREFIX =
 export const BENCH_MCP_TTL_MS = 12 * 60 * 60 * 1000;
 
 /**
+ * The `mkdtemp` prefix of the throwaway home the bench launcher makes
+ * (`launchElectronHost` in `tools/mcp-bench/src/transport/electron-host.ts`).
+ * A library boundary stops this app from importing that constant, so a test on
+ * each side pins the same literal. A launcher that renames its prefix without
+ * this one makes the Electron bench host fail loudly on its missing tokens.
+ */
+export const BENCH_TEMP_HOME_PREFIX = 'ptah-mcp-bench-electron-';
+
+/**
+ * Whether `home` is a directory the bench launcher made for one run.
+ *
+ * Two independent facts, and both must hold: the last segment carries the
+ * launcher's `mkdtemp` prefix, and the path sits under the OS temp directory.
+ * Neither depends on an environment variable the caller chose, so exporting
+ * {@link BENCH_ISOLATED_HOME_ENV} with a real home does not satisfy this.
+ */
+export function isBenchTempHome(
+  home: string,
+  temp: string = tmpdir(),
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  // The platform of the path, not of the host that runs this check, so a spec
+  // can state a win32 case on any machine.
+  const onWin32 = platform === 'win32';
+  const paths = onWin32 ? win32 : posix;
+  if (!paths.basename(home).startsWith(BENCH_TEMP_HOME_PREFIX)) return false;
+  // Paths are case-insensitive on win32.
+  const fold = (value: string): string =>
+    onWin32 ? value.toLowerCase() : value;
+  const root = fold(temp.endsWith(paths.sep) ? temp : temp + paths.sep);
+  return fold(home).startsWith(root);
+}
+
+/**
  * The roots to mint for, or `null` when this process must mint nothing. Any
  * malformed request yields `null` and a warning: a benchmark that asked for
  * tokens and got none fails loudly on its first call, which is a better
@@ -81,13 +119,14 @@ export function readBenchMcpRoots(
   const raw = env[BENCH_MCP_ROOTS_ENV];
   if (raw === undefined || raw === '') return null;
 
-  // Layer 2. Silent on purpose when the home does not match: a desktop app that
-  // inherited the variable must not write a diagnostic about bench tokens.
+  // Layers 2 and 3. Silent on purpose: a desktop app that inherited the
+  // variables must not write a diagnostic about bench tokens either.
   const isolatedHome = env[BENCH_ISOLATED_HOME_ENV];
   if (
     isolatedHome === undefined ||
     isolatedHome === '' ||
-    isolatedHome !== home
+    isolatedHome !== home ||
+    !isBenchTempHome(home)
   ) {
     return null;
   }
