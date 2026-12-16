@@ -25,7 +25,7 @@ this worktree. See "Gate probe" below.
 | Claude CLI lane | SDK assembly, bearer header | pass, 19 matches | pass, lines 194-213 | pass, 1 trailing comma fixed, file overwritten | accepted | US$0.0114 |
 | Codex lane | `codex-lane-profile.ts`, auth reference | pass, 19 matches | pass, body returned | pass, file overwritten | accepted | subscription |
 | Antigravity lane (ACP) | `session/new` credential | pass, 19 matches | pass, lines 194-213 | pass, 1 trailing comma fixed | accepted | subscription |
-| Ptah CLI lane, Ollama Cloud (`llama code`) | SDK assembly, bearer header | see note 1 | see note 1 | see note 1 | see note 1 | provider free tier |
+| Ptah CLI lane, Ollama Cloud (`llama code`) | SDK assembly, bearer header | not run, see note 1 | not run | not run | not run | US$0 |
 | Command Center child session (this session) | `sdk-query-options-builder.ts` bearer, re-issued each turn | pass | pass | pass | n/a, it is the parent | session |
 
 Each probe file in `.ptah/tmp/probe-<caller>.json` carried a trailing comma. The
@@ -37,8 +37,18 @@ in this task went over the session credential, and `ptah_agent_spawn`, which is
 `agent-control` and privileged only, was accepted. That proves the session token
 is live and privileged.
 
-Note 1: the Ollama Cloud lane was still running when this file was written. See
-the pull request for its result.
+Note 1: the Ollama Cloud lane started and then failed to reach its model
+provider: `API Error: Connection refused ... (ECONNREFUSED)`, 0 input and 0
+output tokens, US$0.00. The refused connection is the model API of the provider,
+not the Ptah MCP port, so the lane never made a tool call. The only other Ptah
+CLI on this machine is the Unsloth intern lane, which this task must not use, so
+**the Ptah CLI token path was not proved live.**
+
+Two facts limit what that leaves open. `lane-mcp-token-rule.ts` gives both
+`claude` and `ptah-cli` the value `sdk-assembly`, so they share the token rule,
+and the Claude CLI lane passed. The assembler differs, though:
+`ptah-cli-spawn-options.service.ts` writes the Ptah CLI server block, gated on
+`mcpServerRunning && mcpToken`. That gate is read, not run, evidence.
 
 ## Callers not run, and why
 
