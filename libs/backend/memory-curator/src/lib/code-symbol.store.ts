@@ -1,3 +1,5 @@
+import { selectedRoute } from './providers/workspace-embedding-settings';
+import { queueWorkspaceVectors } from './providers/workspace-vector-targets';
 import { createHash } from 'node:crypto';
 import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -431,6 +433,11 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     missingOnly = false,
   ): void {
     if (!rows.length || this.readOnlySearch) return;
+    queueWorkspaceVectors(
+      this.connection.db,
+      'code',
+      rows.map((r) => r.text_hash),
+    );
     const db = this.connection.db;
     const reader = new VectorIndexReader(db);
     const route = reader.lookup(localSpace(this.embedder), 'code');
@@ -913,13 +920,25 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     deadlineMs?: number,
   ): Promise<CodeSymbolHitPage> {
     if (this.searchWorker)
-      return this.searchWorker.searchSymbols(query, topK, workspaceRoot);
+      return this.searchWorker.searchSymbols(
+        query,
+        topK,
+        workspaceRoot,
+        deadlineMs ?? performance.now() + 5000,
+      );
     const changes = this.connection.db
       .prepare('SELECT total_changes() AS n')
       .get() as { n: number };
-    const key = JSON.stringify([query.trim(), topK, workspaceRoot, changes.n]);
+    const key = JSON.stringify([
+      query.trim(),
+      topK,
+      workspaceRoot,
+      changes.n,
+      selectedRoute(this.connection.db, workspaceRoot, 'code'),
+    ]);
+    const deadline = deadlineMs ?? performance.now() + 5000;
     const search = () =>
-      this.searchSymbolsInner(query, topK, workspaceRoot, deadlineMs);
+      this.searchSymbolsInner(query, topK, workspaceRoot, deadline);
     if (deadlineMs === undefined) return this.searchFlight.run(key, search);
     // Deadline-bound (the search worker): see MemorySearchService.searchRich.
     return this.searchFlight.run(
@@ -1257,6 +1276,19 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     const startedAt = performance.now();
     const hits = reader.withResolved(route, (handle) => {
       if (handle.kind !== 'code') return null;
+      if (handle.space.providerId !== 'local') {
+        const current = selectedRoute(
+          this.connection.db,
+          workspaceRoot,
+          'code',
+        );
+        if (
+          current?.namespaceId !== route.namespaceId ||
+          current.selectionRevision !== route.selectionRevision ||
+          current.generation !== route.generation
+        )
+          return null;
+      }
       const distRows = codeVectorCandidates(
         this.connection,
         handle,

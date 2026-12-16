@@ -819,22 +819,25 @@ describe('SearchWorkerClient', () => {
     void client.dispose();
   });
 
-  it('caps a running memory request and its worker deadline to the caller', async () => {
-    jest.useFakeTimers();
-    const children: FakeProcess[] = [];
-    const client = new SearchWorkerClient(
-      makeFactory(children),
-      makeEmbedder(),
-      makeLogger(),
-    );
-    const deadlineMs = performance.now() + 100;
-    const response = client.searchMemory('needle', 5, '/work', deadlineMs);
-    const sent = children[0].queries[0] as { budgetMs: number };
-    expect(sent.budgetMs).toBeLessThanOrEqual(100);
-    jest.advanceTimersByTime(100);
-    expect(await response).toEqual({ hits: [], bm25Only: true });
-    void client.dispose();
-  });
+  it.each(['searchMemory', 'searchSymbols'] as const)(
+    'caps %s and its worker deadline to the caller',
+    async (method) => {
+      jest.useFakeTimers();
+      const children: FakeProcess[] = [];
+      const client = new SearchWorkerClient(
+        makeFactory(children),
+        makeEmbedder(),
+        makeLogger(),
+      );
+      const deadlineMs = performance.now() + 100;
+      const response = client[method]('needle', 5, '/work', deadlineMs);
+      const sent = children[0].queries[0] as { budgetMs: number };
+      expect(sent.budgetMs).toBeLessThanOrEqual(100);
+      jest.advanceTimersByTime(100);
+      expect(await response).toEqual({ hits: [], bm25Only: true });
+      void client.dispose();
+    },
+  );
 
   it('lets a request wait 15 s host-side for a slow boot before it degrades', async () => {
     jest.useFakeTimers();

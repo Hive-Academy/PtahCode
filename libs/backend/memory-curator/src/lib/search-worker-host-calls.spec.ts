@@ -135,11 +135,7 @@ describe('SearchWorkerHostCalls', () => {
     expect(embed).toHaveBeenCalledTimes(2);
     await service.answer(scoped(a), a);
     expect(embed).toHaveBeenCalledTimes(2);
-    for (const change of [
-      { namespaceId: 2 },
-      { generation: 2 },
-      { selectionRevision: 2 },
-    ]) {
+    for (const change of [{ namespaceId: 2 }, { generation: 2 }]) {
       const call = scoped(a);
       call.binding.route = { ...route, ...change };
       expect(await service.answer(call, a)).toMatchObject({
@@ -147,7 +143,10 @@ describe('SearchWorkerHostCalls', () => {
         binding: call.binding,
       });
     }
-    expect(embed).toHaveBeenCalledTimes(5);
+    const forged = scoped(a);
+    forged.binding.route = { ...route, selectionRevision: 2 };
+    expect((await service.answer(forged, a)).kind).toBe('host-call-failed');
+    expect(embed).toHaveBeenCalledTimes(4);
   });
 
   it('rejects forged request ids, scope, text, dimensions, input type and expired parents', async () => {

@@ -4,6 +4,7 @@ import { ClaudeRpcService } from '@ptah-extension/core';
 import { createMockRpcService, rpcSuccess } from '@ptah-extension/core/testing';
 import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
 import type { EmbedderStatusWire } from '@ptah-extension/shared';
+import { EmbeddingSettingsService } from './embedding-settings.service';
 import { MemoryIndexStatusService } from './memory-index-status.service';
 
 function snapshot(sequence: number, generation = 1): EmbedderStatusWire {
@@ -21,7 +22,10 @@ function snapshot(sequence: number, generation = 1): EmbedderStatusWire {
   };
 }
 
-function setup(initial: EmbedderStatusWire | null = null) {
+function setup(
+  initial: EmbedderStatusWire | null = null,
+  scoped = signal<EmbedderStatusWire['reembed']>(undefined),
+) {
   const pushed = signal(initial);
   const rpc = createMockRpcService();
   let resolve!: (value: EmbedderStatusWire) => void;
@@ -32,6 +36,16 @@ function setup(initial: EmbedderStatusWire | null = null) {
   TestBed.configureTestingModule({
     providers: [
       MemoryIndexStatusService,
+      {
+        provide: EmbeddingSettingsService,
+        useValue: {
+          settings: () => ({
+            config: { providerId: 'voyage' },
+            reembed: scoped(),
+          }),
+          refresh: jest.fn(),
+        },
+      },
       { provide: ClaudeRpcService, useValue: rpc },
       {
         provide: VecEmbedderRecoveryService,
@@ -51,6 +65,17 @@ function setup(initial: EmbedderStatusWire | null = null) {
 }
 
 describe('MemoryIndexStatusService', () => {
+  it('keeps scoped progress separate from local generations and restores local progress on revoke', () => {
+    const scoped = signal(snapshot(1).reembed);
+    const { state, pushed } = setup(snapshot(4, 10), scoped);
+    pushed.set({ ...snapshot(5, 10), downloading: true });
+    TestBed.tick();
+    expect(state.status()?.downloading).toBe(true);
+    expect(state.status()?.reembed).toEqual(snapshot(1).reembed);
+    scoped.set(undefined);
+    expect(state.status()?.reembed).toEqual(snapshot(5, 10).reembed);
+  });
+
   it('uses pre-mount pushes and ignores a stale hydration and an older generation', async () => {
     const { state, pushed, rpc, hydrate } = setup(snapshot(4));
     expect(state.status()).toEqual(snapshot(4));

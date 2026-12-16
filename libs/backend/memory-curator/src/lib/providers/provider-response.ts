@@ -47,12 +47,12 @@ export function decodeEmbeddings(
 ): Float32Array[] {
   const result = record(body);
   if (format === 'cohere')
-    return rows(record(result.embeddings).float, count).map((v) =>
+    return rows(record(result['embeddings'])['float'], count).map((v) =>
       normalized(v, dim),
     );
   const seen = new Set<number>();
   const vectors: Float32Array[] = [];
-  for (const row of rows(result.data, count)) {
+  for (const row of rows(result['data'], count)) {
     const { index, embedding } = record(row);
     vectors[position(index, count, seen)] = normalized(embedding, dim);
   }

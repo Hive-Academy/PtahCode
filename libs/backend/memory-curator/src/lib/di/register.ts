@@ -15,8 +15,12 @@
  * SQLite + sqlite-vec are owned by `persistence-sqlite`; this module assumes
  * `registerPersistenceSqliteServices()` has already been called.
  */
-import { Lifecycle, type DependencyContainer } from 'tsyringe';
-import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  instanceCachingFactory,
+  Lifecycle,
+  type DependencyContainer,
+} from 'tsyringe';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
@@ -27,11 +31,9 @@ import {
 } from '../embedder/embedder-worker-client';
 import { EmbedderStatusService } from '../embedder/embedder-status.service';
 import { ReembedCoordinator } from '../reembed-coordinator';
+import { EmbeddingProviderRouter } from '../providers/embedding-provider-router';
 import { MemoryStore } from '../memory.store';
-import {
-  LocalQueryResolver,
-  MemorySearchService,
-} from '../memory-search.service';
+import { MemorySearchService } from '../memory-search.service';
 import { MemoryCuratorService } from '../memory-curator.service';
 import { MemoryWriterAdapter } from '../memory-writer.adapter';
 import { MemoryStoreSymbolSink } from '../symbol-sink.adapter';
@@ -90,15 +92,24 @@ export function registerMemoryCuratorServices(
   container.register('memory.reembedCoordinator', {
     useToken: MEMORY_TOKENS.REEMBED_COORDINATOR,
   });
+  container.register(MEMORY_TOKENS.EMBEDDING_ROUTER, {
+    useFactory: instanceCachingFactory(
+      (c) =>
+        new EmbeddingProviderRouter(
+          c.resolve(PERSISTENCE_TOKENS.SQLITE_CONNECTION),
+          c.resolve(PERSISTENCE_TOKENS.EMBEDDER),
+          c.isRegistered(MEMORY_TOKENS.EMBEDDER_WORKER_PROCESS_FACTORY, true) &&
+            c.isRegistered(TOKENS.AUTH_SECRETS_SERVICE, true)
+            ? c.resolve(TOKENS.AUTH_SECRETS_SERVICE)
+            : undefined,
+        ),
+    ),
+  });
   container.register('memory.codeQueryResolver', {
-    useToken: MEMORY_TOKENS.REEMBED_COORDINATOR,
+    useToken: MEMORY_TOKENS.EMBEDDING_ROUTER,
   });
   container.register('memory.queryResolver', {
-    useFactory: (c) =>
-      new LocalQueryResolver(
-        c.resolve(PERSISTENCE_TOKENS.SQLITE_CONNECTION),
-        c.resolve(PERSISTENCE_TOKENS.EMBEDDER),
-      ),
+    useToken: MEMORY_TOKENS.EMBEDDING_ROUTER,
   });
 
   container.register(

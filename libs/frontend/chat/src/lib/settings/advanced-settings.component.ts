@@ -22,7 +22,7 @@ import {
   type AdvancedSettingGroupId,
 } from '@ptah-extension/shared';
 import { AdvancedSettingsGroupComponent } from './advanced/advanced-settings-group.component';
-import { MemoryIndexProgressComponent } from './memory-index-progress.component';
+import { EmbeddingProviderComponent } from './embedding-provider.component';
 import { AdvancedOverviewStore } from './advanced/advanced-overview.store';
 import { VscodeLmConfigComponent } from './pro-features/vscode-lm-config.component';
 import { McpPortConfigComponent } from './pro-features/mcp-port-config.component';
@@ -91,7 +91,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
     ClaudeBuiltinsConfigComponent,
     VscodeLmConfigComponent,
     AdvancedSettingsGroupComponent,
-    MemoryIndexProgressComponent,
+    EmbeddingProviderComponent,
     PtahButtonDirective,
     PtahInlineConfirmComponent,
     PtahDisclosureComponent,
@@ -223,7 +223,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                 <div class="pt-[var(--ptah-gap-controls)]">
                   @defer (on viewport) {
                     @if (group.id === 'memory-upkeep' && isElectron) {
-                      <ptah-memory-index-progress />
+                      <ptah-embedding-provider />
                     }
                     <ptah-advanced-settings-group
                       [groupId]="group.id"

@@ -1,3 +1,4 @@
+import { queueWorkspaceVectors } from './providers/workspace-vector-targets';
 import { localSpace } from './scoped-vector-search';
 import type {
   MemoryGraphParams,
@@ -745,8 +746,10 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     const fetchRowidStmt = db.prepare(
       `SELECT rowid AS rowid FROM memory_chunks WHERE id = ?`,
     );
+    const inserted: string[] = [];
     for (const c of chunks) {
       const cid = chunkId(ulid());
+      inserted.push(cid);
       insertChunkStmt.run({
         id: cid,
         memory_id: memory,
@@ -781,6 +784,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
           sourceRevision: ulid(),
         });
     }
+    queueWorkspaceVectors(db, 'memory', inserted, memory);
   }
 
   private async embedderEmbed(

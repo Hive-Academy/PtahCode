@@ -265,3 +265,10 @@ export type {
   ResolvedMemoryGraphParams,
   BuildMemoryGraphOptions,
 } from './lib/memory-graph';
+export { EmbeddingProviderRouter } from './lib/providers/embedding-provider-router';
+export {
+  configure as configureEmbeddingWorkspace,
+  readSelection as readEmbeddingSelection,
+  keySlot as embeddingKeySlot,
+} from './lib/providers/workspace-embedding-settings';
+export { workspaceProgress } from './lib/providers/workspace-vector-targets';

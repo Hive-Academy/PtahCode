@@ -205,7 +205,23 @@ describe('EmbedderRpcHandlers', () => {
     });
   });
 
-  it('METHODS contains both method names', () => {
+  it('registers all settings and status methods', () => {
+    new EmbedderRpcHandlers(
+      logger as never,
+      rpcHandler as never,
+      embedderStatus as never,
+    ).register();
+    for (const method of [
+      'embedder:settings',
+      'embedder:configure',
+      'embedder:key',
+    ]) {
+      expect(EmbedderRpcHandlers.METHODS).toContain(method);
+      expect(rpcHandler.registerMethod).toHaveBeenCalledWith(
+        method,
+        expect.any(Function),
+      );
+    }
     expect(EmbedderRpcHandlers.METHODS).toContain('embedder:status');
     expect(EmbedderRpcHandlers.METHODS).toContain('embedder:retry');
   });

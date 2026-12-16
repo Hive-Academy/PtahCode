@@ -1,4 +1,5 @@
 import {
+  computed,
   DestroyRef,
   Injectable,
   effect,
@@ -13,6 +14,8 @@ import {
   type EmbedderStatusWire,
 } from '@ptah-extension/shared';
 
+import { EmbeddingSettingsService } from './embedding-settings.service';
+
 @Injectable()
 export class MemoryIndexStatusService {
   private readonly rpc = inject(ClaudeRpcService);
@@ -20,7 +23,23 @@ export class MemoryIndexStatusService {
   // The eager message handler receives pushes even while Fine-tuning is closed.
   private readonly pushed = inject(VecEmbedderRecoveryService).embedderStatus;
   private readonly current = signal<EmbedderStatusWire | null>(null);
-  readonly status = this.current.asReadonly();
+  private readonly scoped = inject(EmbeddingSettingsService, {
+    optional: true,
+  });
+  readonly status = computed(() => {
+    const local = this.current();
+    const settings = this.scoped?.settings();
+    if (
+      !settings ||
+      settings.config.providerId === 'local' ||
+      !settings.reembed
+    )
+      return local;
+    return {
+      ...(local ?? { ready: false, downloading: false }),
+      reembed: settings.reembed,
+    };
+  });
   readonly retrying = signal(false);
   readonly retryFailed = signal(false);
 
@@ -112,6 +131,7 @@ export class MemoryIndexStatusService {
       if (result.isSuccess() && result.data?.status)
         this.reconcile(before, result.data.status);
       this.retryFailed.set(!result.isSuccess() || !result.data?.ok);
+      void this.scoped?.refresh();
     } catch {
       // degradation-audit: reported - the panel shows a fixed retry error.
       if (!this.destroyRef.destroyed) this.retryFailed.set(true);

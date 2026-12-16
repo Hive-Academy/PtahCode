@@ -29,6 +29,8 @@ export interface ProviderOptions {
   readonly endpoint?: string;
   readonly apiKey?: Key | (() => Key | Promise<Key>);
   readonly transport?: EmbeddingTransport;
+  /** Check persistent consent again after asynchronous DNS resolution. */
+  readonly beforeDispatch?: () => void;
 }
 export interface NativeOptions extends ProviderOptions {
   readonly rerankModel?: string;
@@ -74,12 +76,19 @@ async function readResponse(response: IncomingMessage): Promise<unknown> {
 
 // A one-shot socket to the validated literal prevents agent reuse or a second DNS lookup.
 // Preserve the authorized host for HTTP routing and TLS certificate verification.
-const postJson: EmbeddingTransport = async (endpoint, body, key, signal) => {
+const postJson = async (
+  endpoint: string,
+  body: Readonly<Record<string, unknown>>,
+  key: Key,
+  signal: AbortSignal,
+  beforeDispatch?: () => void,
+) => {
   const url = new URL(endpoint);
   const data = Buffer.from(JSON.stringify(body));
   if (data.length > MAX_REQUEST) throw new Error('Oversized embedding request');
   const hostname = await pinEmbeddingEndpoint(endpoint);
   signal.throwIfAborted();
+  beforeDispatch?.();
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
   return new Promise<unknown>((resolve, reject) => {
     const req = request(
@@ -195,7 +204,7 @@ async function withDeadline<T>(
 }
 
 function createClient(options: ProviderOptions, protocol: Protocol) {
-  const { apiKey, transport = postJson } = options;
+  const { apiKey, transport, beforeDispatch } = options;
   const endpoint = normalizeEmbeddingEndpoint(
     protocol.provider,
     options.endpoint,
@@ -223,7 +232,17 @@ function createClient(options: ProviderOptions, protocol: Protocol) {
           if ((!key && !local) || (key && !/^[!-~]+$/.test(key)))
             throw new Error('Invalid embedding credential');
           check();
-          return await transport(endpoint + path, body, key, signal);
+          if (transport) {
+            beforeDispatch?.();
+            return await transport(endpoint + path, body, key, signal);
+          }
+          return await postJson(
+            endpoint + path,
+            body,
+            key,
+            signal,
+            beforeDispatch,
+          );
         } catch (error) {
           // degradation-audit: reported - never propagate secrets, HTTP parser errors or provider bodies.
           if (error instanceof EmbeddingHttpError) throw error;

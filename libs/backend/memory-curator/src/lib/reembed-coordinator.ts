@@ -1,3 +1,6 @@
+import { MEMORY_TOKENS } from './di/tokens';
+import type { EmbeddingProviderRouter } from './providers/embedding-provider-router';
+import { pendingWorkspacePage } from './providers/workspace-vector-targets';
 import { scanCoverage } from './vector-coverage';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
@@ -120,7 +123,13 @@ export class ReembedCoordinator
       IWorkspaceProvider,
       'getConfiguration'
     > | null = null,
+    @inject(MEMORY_TOKENS.EMBEDDING_ROUTER, { isOptional: true })
+    private readonly router?: EmbeddingProviderRouter,
   ) {}
+  refreshWorkspace(root: string) {
+    this.router?.invalidate(root);
+    if (this.started) this.schedule(0);
+  }
 
   snapshot() {
     return this.current;
@@ -135,10 +144,10 @@ export class ReembedCoordinator
     };
   }
 
-  private emit(stage: Stage, reasonCode?: Reason) {
+  private emit(stage: Stage, reasonCode?: Reason, invalidate = false) {
     if (this.controller.signal.aborted) return;
     const previous = this.current;
-    if (previous?.stage === 'ready' && stage === 'ready') return;
+    if (!invalidate && previous?.stage === 'ready' && stage === 'ready') return;
     const fresh = !previous || previous.stage === 'ready';
     const snapshot: ReembedProgressWire = Object.freeze({
       jobId: fresh ? randomUUID() : previous.jobId,
@@ -237,6 +246,7 @@ export class ReembedCoordinator
   dispose() {
     if (this.controller.signal.aborted) return;
     this.controller.abort();
+    this.router?.invalidate();
     clearTimeout(this.timer);
     this.subscription?.dispose();
     this.started = false;
@@ -369,11 +379,16 @@ export class ReembedCoordinator
       this.fail('unavailable');
       return;
     }
+    const workspacePage =
+      this.started && this.router && !this.active && !this.manual
+        ? pendingWorkspacePage(db, this.router, this.owner)
+        : undefined;
     // Idle polling must not classify an already complete index as low-disk
     // or contend for the background lane.
     if (
       !this.active &&
       !this.manual &&
+      !workspacePage &&
       !schema.hasRetiredTables() &&
       (['memory', 'code'] as const).every((kind) => {
         const route = schema.lookup(space, kind);
@@ -436,6 +451,18 @@ export class ReembedCoordinator
       if (!this.active) {
         if (schema.hasRetiredTables() && schema.retireBatch()) return 0;
         this.emit('ready');
+        if (workspacePage) {
+          try {
+            await workspacePage();
+          } catch {
+            // degradation-audit: optional-capability - leave the scoped job pending, independent of local readiness.
+            this.logger.warn('[reembed] Workspace indexing deferred');
+            this.emit('ready', undefined, true);
+            return IDLE_MS;
+          }
+          this.emit('ready', undefined, true);
+          return 50;
+        }
         return this.started ? IDLE_MS : undefined;
       }
     }

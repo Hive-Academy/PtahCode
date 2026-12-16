@@ -1,3 +1,5 @@
+import { hostRouter } from './providers/embedding-provider-router';
+import type { MemoryPartition } from '@ptah-extension/memory-contracts';
 /**
  * Host side of the search worker's embed and rerank calls.
  *
@@ -119,7 +121,8 @@ export class SearchWorkerHostCalls {
         (message.kind === 'embed'
           ? message.texts.length === 1 &&
             message.texts[0] === parent.query.trim() &&
-            binding.route?.dim === this.embedder.dim
+            (binding.route?.dim === this.embedder.dim ||
+              !!binding.route?.selectionRevision)
           : parent.kind === 'memory' &&
             message.query === parent.query.trim() &&
             message.topK <= message.candidates.length &&
@@ -181,6 +184,86 @@ export class SearchWorkerHostCalls {
       };
     }
     try {
+      const router = hostRouter(this.embedder);
+      if (binding?.route?.selectionRevision) {
+        if (
+          !router ||
+          !parent ||
+          (parent.kind !== 'memory' && parent.kind !== 'symbols')
+        )
+          throw new Error('No provider host');
+        const kind = parent.kind === 'memory' ? 'memory' : 'code';
+        const partition: MemoryPartition | undefined =
+          parent.kind === 'memory'
+            ? parent.partition?.kind === 'owned' ||
+              parent.partition?.kind === 'workspace'
+              ? parent.partition
+              : {
+                  kind: 'unowned',
+                  root: parent.partition
+                    ? parent.partition.root
+                    : parent.workspaceRoot,
+                }
+            : undefined;
+        if (
+          partition &&
+          parent.workspaceRoot !== undefined &&
+          parent.workspaceRoot !== partition.root
+        )
+          throw new Error('Ambiguous root');
+        const target =
+          partition ??
+          (parent.kind === 'symbols' ? parent.workspaceRoot : undefined);
+        const verify = () => {
+          const route = router.route(target, kind);
+          if (
+            !route ||
+            route.namespaceId !== binding.route?.namespaceId ||
+            route.generation !== binding.route.generation ||
+            route.dim !== binding.route.dim ||
+            route.selectionRevision !== binding.route.selectionRevision
+          )
+            throw new Error('Stale provider route');
+        };
+        const deadline = performance.now() + remainingBudgetMs;
+        verify();
+        if (message.kind === 'embed') {
+          const result = await this.runEmbed(
+            'scoped-' + message.id,
+            deadline,
+            () => {
+              verify();
+              return router.query(target, kind, message.texts[0], deadline);
+            },
+          );
+          return {
+            kind: 'embed-result',
+            id: message.id,
+            binding,
+            vectors: [Array.from(result.vector)],
+            ...(result.degraded ? { fallbackRoute: result.route } : {}),
+          };
+        }
+        if (!partition || this.rerankRunning) throw new HostRerankBusyError();
+        const ranker = router.reranker(partition);
+        if (!ranker) throw new Error('No reranker');
+        const ranked = await this.runExclusive(() => {
+          verify();
+          return ranker.rerank(
+            message.query,
+            message.candidates,
+            message.topK,
+            deadline,
+          );
+        }, 'rerank');
+        return {
+          kind: 'rerank-result',
+          id: message.id,
+          binding,
+          ranked: [...ranked],
+          degraded: 'degraded' in ranker && ranker.degraded === true,
+        };
+      }
       if (message.kind === 'embed') {
         const vectors = await this.embed(
           message.texts,
@@ -245,7 +328,12 @@ export class SearchWorkerHostCalls {
     let work = this.embeds.get(key);
     if (work) this.queuedEmbeds.get(key)?.extend(deadlineMs);
     if (!work) {
-      const started = this.runEmbed(key, texts, deadlineMs).then((vectors) => {
+      const started = this.runEmbed(key, deadlineMs, (deadline) =>
+        this.embedder.embed(texts, {
+          inputType: 'query',
+          deadlineMs: deadline,
+        }),
+      ).then((vectors) => {
         if (
           vectors.length !== texts.length ||
           vectors.some(
@@ -347,12 +435,12 @@ export class SearchWorkerHostCalls {
     return this.runExclusive(embedder.warmup.bind(embedder), 'warmup');
   }
 
-  private runEmbed(
+  private runEmbed<T>(
     key: string,
-    texts: readonly string[],
-    deadlineMs?: number,
-  ): Promise<Float32Array[]> {
-    return new Promise<Float32Array[]>((resolve, reject) => {
+    deadlineMs: number | undefined,
+    work: (deadline?: number) => Promise<T>,
+  ): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
       let queueDeadlineMs = deadlineMs ?? Infinity;
       const queueLimitMs = performance.now() + QUEUE_WAIT_MS;
       let waitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -366,12 +454,9 @@ export class SearchWorkerHostCalls {
         this.runningEmbeds++;
         void this.track(
           Promise.resolve().then(() =>
-            this.embedder.embed(texts, {
-              inputType: 'query',
-              deadlineMs: Number.isFinite(queueDeadlineMs)
-                ? queueDeadlineMs
-                : undefined,
-            }),
+            work(
+              Number.isFinite(queueDeadlineMs) ? queueDeadlineMs : undefined,
+            ),
           ),
           'embed',
         )
