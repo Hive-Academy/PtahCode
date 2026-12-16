@@ -1531,6 +1531,14 @@ test('the canonical origin is compared after parsing the URL', () => {
   assert.match(errorsFor('https:\\\\ptah.live/'), /not an absolute https URL/);
   assert.match(errorsFor('https:///ptah.live/'), /not an absolute https URL/);
   assert.match(errorsFor('https://\\ptah.live/'), /not an absolute https URL/);
+  assert.match(
+    errorsFor('https://&#9;/ptah.live/'),
+    /not an absolute https URL/,
+  );
+  assert.match(
+    errorsFor('https://ptah.live/&#10;'),
+    /not an absolute https URL/,
+  );
 });
 
 test('fetched text never starts a new workflow log line', () => {

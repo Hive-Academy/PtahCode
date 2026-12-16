@@ -455,9 +455,12 @@ export function checkPage(
     const c = canonicals[0];
     // The scheme, "//" and a host must be written out: the URL parser
     // repairs "https:ptah.live", "https:\\ptah.live" or "https:///ptah.live"
-    // into https://ptah.live/, which a crawler need not do.
+    // into https://ptah.live/, which a crawler need not do. It also drops
+    // tabs and line breaks anywhere, so "https://&#9;/ptah.live/" would pass.
     const url =
-      /^https:\/\/[^/\\?#]/i.test(c) && URL.canParse(c) ? new URL(c) : null;
+      /^https:\/\/[^/\\?#]/i.test(c) && !/[\t\n\r]/.test(c) && URL.canParse(c)
+        ? new URL(c)
+        : null;
     if (url?.protocol !== 'https:')
       report.error(where, `canonical "${c}" is not an absolute https URL`);
     // Compare parsed origins: https://PTAH.LIVE/ is the site, and
