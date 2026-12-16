@@ -22,7 +22,9 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The build and deploy keep their 15 minutes; the IndexNow step after
+    # them gets its own 3, so it never cuts into that time.
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
 

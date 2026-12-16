@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   indexNowKeys,
   isSitemapXml,
+  logLine,
   onOrigin,
   parseSitemap,
   REQUEST_TIMEOUT_MS,
@@ -237,7 +238,9 @@ async function main(argv) {
     }
     return 0;
   } catch (e) {
-    console.log(`::warning title=IndexNow::${origin}: ${e.message}`);
+    console.log(
+      `::warning title=IndexNow::${logLine(`${origin}: ${e.message}`, { annotation: true })}`,
+    );
     return 1;
   }
 }

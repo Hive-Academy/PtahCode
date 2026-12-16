@@ -21,10 +21,12 @@ import {
   headerMayNoindex,
   headerNoindex,
   isSitemapXml,
+  logLine,
   normalizeUrl,
   onOrigin,
   parseRobots,
   parseSitemap,
+  parseW3cDate,
   decodeEntities,
   robotsAllows,
   robotsBlocksRoot,
@@ -397,14 +399,15 @@ test('live mode: a redirecting sitemap page, an empty sitemap and a sitemap loop
 
   const empty = await run({
     'https://ptah.live/robots.txt': ROBOTS,
-    'https://ptah.live/sitemap.xml': '<urlset></urlset>',
+    'https://ptah.live/sitemap.xml':
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>',
   });
   assert.match(empty, /the sitemap lists no pages/);
 
   const loop = await run({
     'https://ptah.live/robots.txt': ROBOTS,
     'https://ptah.live/sitemap.xml':
-      '<sitemapindex><sitemap><loc>https://ptah.live/sitemap.xml</loc></sitemap></sitemapindex>',
+      '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://ptah.live/sitemap.xml</loc></sitemap></sitemapindex>',
   });
   assert.match(loop, /the sitemap lists no pages/);
 });
@@ -481,9 +484,9 @@ test('IndexNow: refuses to ping before the key file is live', async () => {
 test('IndexNow: follows a sitemap index (the docs site)', async () => {
   const fetchText = async (url) => {
     if (url === 'https://docs.ptah.live/sitemap-index.xml')
-      return '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>';
+      return '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>';
     if (url === 'https://docs.ptah.live/sitemap-0.xml')
-      return '<urlset><url><loc>https://docs.ptah.live/</loc></url><url><loc>https://docs.ptah.live/a/</loc></url></urlset>';
+      return '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url><url><loc>https://docs.ptah.live/a/</loc></url></urlset>';
     throw new Error('404');
   };
   assert.deepEqual(await sitemapUrls('https://docs.ptah.live', fetchText), {
@@ -494,15 +497,15 @@ test('IndexNow: follows a sitemap index (the docs site)', async () => {
 
 test('IndexNow: reads every sitemap in an index and says when one is missing', async () => {
   const index =
-    '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
+    '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
     '<sitemap><loc>https://docs.ptah.live/sitemap-1.xml</loc></sitemap>' +
     '<sitemap><loc>https://docs.ptah.live/sitemap-2.xml</loc></sitemap></sitemapindex>';
   const files = {
     'https://docs.ptah.live/sitemap-index.xml': index,
     'https://docs.ptah.live/sitemap-0.xml':
-      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>',
     'https://docs.ptah.live/sitemap-1.xml':
-      '<urlset><url><loc>https://docs.ptah.live/b/</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/b/</loc></url></urlset>',
   };
   const fetchText = async (url) => {
     if (files[url] === undefined) throw new Error('404');
@@ -526,9 +529,9 @@ test('IndexNow: findKey needs exactly one valid key file', () => {
 test('live mode: no robots.txt is a warning and sitemap-index.xml is found (the docs site)', async () => {
   const site = {
     'https://docs.ptah.live/sitemap-index.xml':
-      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
+      '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
     'https://docs.ptah.live/sitemap-0.xml':
-      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>',
     'https://docs.ptah.live/': page({ url: 'https://docs.ptah.live/' }),
   };
   const fetchUrl = async (url) =>
@@ -576,7 +579,7 @@ test('live mode stops at its time limit and reports how far it got', async () =>
     'https://ptah.live/robots.txt':
       'User-agent: *\nAllow: /\nSitemap: https://ptah.live/sitemap.xml\n',
     'https://ptah.live/sitemap.xml':
-      '<urlset><url><loc>https://ptah.live/</loc></url><url><loc>https://ptah.live/slow</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/</loc></url><url><loc>https://ptah.live/slow</loc></url></urlset>',
     'https://ptah.live/': page(),
   };
   const fetchUrl = (url, { signal } = {}) =>
@@ -602,9 +605,9 @@ test('live mode: a soft 404 at /sitemap.xml does not hide sitemap-index.xml', as
   const site = {
     'https://docs.ptah.live/sitemap.xml': '<html><body>Not found</body></html>',
     'https://docs.ptah.live/sitemap-index.xml':
-      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
+      '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
     'https://docs.ptah.live/sitemap-0.xml':
-      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>',
     'https://docs.ptah.live/': page({ url: 'https://docs.ptah.live/' }),
   };
   const fetchUrl = async (url) =>
@@ -619,10 +622,10 @@ test('IndexNow: a page that is not a sitemap is skipped and marks the list incom
   const files = {
     'https://docs.ptah.live/sitemap.xml': '<html><body>Not found</body></html>',
     'https://docs.ptah.live/sitemap-index.xml':
-      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
+      '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
       '<sitemap><loc>https://docs.ptah.live/sitemap-1.xml</loc></sitemap></sitemapindex>',
     'https://docs.ptah.live/sitemap-0.xml':
-      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>',
     'https://docs.ptah.live/sitemap-1.xml': '<html>oops</html>',
   };
   const fetchText = async (url) => {
@@ -638,10 +641,10 @@ test('IndexNow: a page that is not a sitemap is skipped and marks the list incom
 test('IndexNow: when sitemap reading runs out of time, the URLs found so far are still sent', async () => {
   const files = {
     'https://docs.ptah.live/sitemap-index.xml':
-      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
+      '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
       '<sitemap><loc>https://docs.ptah.live/slow.xml</loc></sitemap></sitemapindex>',
     'https://docs.ptah.live/sitemap-0.xml':
-      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>',
     [`https://docs.ptah.live/${KEY}.txt`]: KEY,
   };
   const posted = [];
@@ -692,10 +695,17 @@ test('robots.txt: only the most specific matching user-agent group counts', () =
 
 test('a sitemap is recognised by its root element only', () => {
   assert.equal(
-    isSitemapXml('<?xml version="1.0"?>\n<!-- made by x --><urlset></urlset>'),
+    isSitemapXml(
+      '<?xml version="1.0"?>\n<!-- made by x --><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>',
+    ),
     true,
   );
-  assert.equal(isSitemapXml('\uFEFF<sitemapindex></sitemapindex>'), true);
+  assert.equal(
+    isSitemapXml(
+      '\uFEFF<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></sitemapindex>',
+    ),
+    true,
+  );
   assert.equal(
     isSitemapXml('<!doctype html><html><!-- <urlset> --></html>'),
     false,
@@ -707,7 +717,7 @@ test('live mode: a sitemap URL that redirects only to add a slash is an error', 
     'https://ptah.live/robots.txt':
       'User-agent: *\nAllow: /\nSitemap: https://ptah.live/sitemap.xml\n',
     'https://ptah.live/sitemap.xml':
-      '<urlset><url><loc>https://ptah.live/download</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/download</loc></url></urlset>',
     'https://ptah.live/download': page({ url: 'https://ptah.live/download' }),
   };
   const fetchUrl = async (url) =>
@@ -745,7 +755,7 @@ test('live mode: a time limit reached while reading llms.txt is reported', async
     'https://ptah.live/robots.txt':
       'User-agent: *\nAllow: /\nSitemap: https://ptah.live/sitemap.xml\n',
     'https://ptah.live/sitemap.xml':
-      '<urlset><url><loc>https://ptah.live/</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/</loc></url></urlset>',
     'https://ptah.live/': page(),
   };
   const fetchUrl = (url, { signal } = {}) =>
@@ -770,11 +780,12 @@ test('live mode: a time limit reached while reading llms.txt is reported', async
 
 test('IndexNow: when sitemap.xml lists no pages, sitemap-index.xml is tried', async () => {
   const files = {
-    'https://docs.ptah.live/sitemap.xml': '<urlset></urlset>',
+    'https://docs.ptah.live/sitemap.xml':
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>',
     'https://docs.ptah.live/sitemap-index.xml':
-      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
+      '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
     'https://docs.ptah.live/sitemap-0.xml':
-      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>',
   };
   const fetchText = async (url) => {
     if (files[url] === undefined) throw new Error('404');
@@ -930,7 +941,7 @@ test('live mode: robots.txt failures, blocked pages and other sites', async () =
   const elsewhere = await run({
     'https://ptah.live/robots.txt': ROBOTS,
     'https://ptah.live/sitemap.xml':
-      '<sitemapindex><sitemap><loc>https://evil.example/s.xml</loc></sitemap><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>',
+      '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://evil.example/s.xml</loc></sitemap><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>',
     'https://ptah.live/pages.xml': sitemap('/'),
   });
   assert.ok(
@@ -950,7 +961,7 @@ test('IndexNow: never fetches a sitemap or a redirect on another site', async ()
     const body = {
       [`https://ptah.live/${KEY}.txt`]: KEY,
       'https://ptah.live/sitemap.xml':
-        '<sitemapindex><sitemap><loc>https://evil.example/s.xml</loc></sitemap><sitemap><loc>https://ptah.live/moved.xml</loc></sitemap><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>',
+        '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://evil.example/s.xml</loc></sitemap><sitemap><loc>https://ptah.live/moved.xml</loc></sitemap><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>',
       'https://ptah.live/pages.xml': sitemap('/'),
     }[url];
     if (url === 'https://ptah.live/moved.xml')
@@ -1041,7 +1052,7 @@ test('image locs inside a sitemap entry are not pages, and CDATA is read literal
   ]);
   assert.deepEqual(
     parseSitemap(
-      '<urlset><url><loc>https://ptah.live/s?a=1&amp;b=2</loc></url></urlset>',
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/s?a=1&amp;b=2</loc></url></urlset>',
     ).locs,
     ['https://ptah.live/s?a=1&b=2'],
   );
@@ -1060,7 +1071,7 @@ test('a robots meta tag shown as text in a textarea or title does not count', ()
 test('IndexNow: a relative child sitemap does not stop the valid ones from being sent', async () => {
   const fetchText = async (url) => {
     if (url === 'https://ptah.live/sitemap.xml')
-      return '<sitemapindex><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap><sitemap><loc>/broken.xml</loc></sitemap></sitemapindex>';
+      return '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap><sitemap><loc>/broken.xml</loc></sitemap></sitemapindex>';
     if (url === 'https://ptah.live/pages.xml') return sitemap('/');
     throw new Error('404');
   };
@@ -1120,7 +1131,7 @@ test('a custom element named like a text-only tag does not hide the page', () =>
 });
 
 test('a processing instruction holding ">" and tag-like text does not hide the sitemap', () => {
-  const xml = `<?xml version="1.0"?><?note a > b <urlset> ?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>`;
+  const xml = `<?xml version="1.0"?><?note a > b <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"> ?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>`;
   assert.deepEqual(parseSitemap(xml), {
     isIndex: true,
     locs: ['https://ptah.live/pages.xml'],
@@ -1250,9 +1261,13 @@ test('lastmod is read from live entries only', () => {
 });
 
 test('any 2xx robots.txt answer is read as the robots file', async () => {
-  const { fetchUrl } = liveFetch({
-    'https://ptah.live/robots.txt': { status: 203, text: ROBOTS },
-    'https://ptah.live/sitemap.xml': sitemap('/'),
+  // The sitemap is only where the 203 body says, so skipping the body fails.
+  const { fetchUrl, fetched } = liveFetch({
+    'https://ptah.live/robots.txt': {
+      status: 203,
+      text: 'User-agent: *\nAllow: /\n\nSitemap: https://ptah.live/pages.xml\n',
+    },
+    'https://ptah.live/pages.xml': sitemap('/'),
     'https://ptah.live/': page(),
     'https://ptah.live/llms.txt': LLMS,
   });
@@ -1261,6 +1276,8 @@ test('any 2xx robots.txt answer is read as the robots file', async () => {
     .map((e) => e.message)
     .join('\n');
   assert.doesNotMatch(all, /robots\.txt/);
+  assert.ok(fetched.includes('https://ptah.live/pages.xml'));
+  assert.deepEqual(report.errors, []);
 });
 
 test('X-Robots-Tag: a crawler name scopes only its own header line', () => {
@@ -1390,4 +1407,112 @@ test('private-use characters in the page are read as they are', () => {
   );
   assert.deepEqual(page.titles, ['A \uE000 B']);
   assert.deepEqual(page.canonicals, ['https://ptah.live/\uE0001\uE001']);
+});
+
+test('tag-like text inside a quoted attribute is never an element', () => {
+  const p = extractPage(
+    '<html><head><meta name="description" content="How to write a <title>">' +
+      '<title>Real title</title>' +
+      `<meta name="x" content='<link rel="canonical" href="https://evil.example/">'>` +
+      '<link rel="canonical" href="https://ptah.live/"></head>' +
+      '<body><div data-x=\'<meta name="robots" content="noindex">\'>' +
+      '<h1 title="</h1>">Hello</h1></div></body></html>',
+  );
+  assert.deepEqual(p.titles, ['Real title']);
+  assert.equal(p.meta.description, 'How to write a <title>');
+  assert.deepEqual(p.canonicals, ['https://ptah.live/']);
+  assert.deepEqual(p.robotsMeta, []);
+  assert.deepEqual(p.h1s, ['Hello']);
+});
+
+test('a head without </head> ends where <body> starts', () => {
+  const p = extractPage(
+    '<html><head><title>T</title><link rel="canonical" href="https://ptah.live/">' +
+      '<body><h1>Hi</h1><link rel="canonical" href="https://ptah.live/b"></body></html>',
+  );
+  assert.deepEqual(p.titles, ['T']);
+  assert.deepEqual(p.canonicals, ['https://ptah.live/']);
+});
+
+test('JSON-LD counts only the exact application/ld+json type', () => {
+  const p = extractPage(
+    '<html><head><script type="application/ld+json-example">{"a":1}</script>' +
+      '<script type="Application/LD+JSON; charset=utf-8">{"b":2}</script>' +
+      '</head><body></body></html>',
+  );
+  assert.deepEqual(p.jsonLd, ['{"b":2}']);
+});
+
+test('lastmod must be a W3C date that exists', () => {
+  for (const ok of [
+    '2026',
+    '2026-05',
+    '2026-02-28',
+    '2028-02-29',
+    '2026-05-01T10:00+02:00',
+    '2026-12-15T10:00:00.000Z',
+  ])
+    assert.ok(!Number.isNaN(parseW3cDate(ok)), ok);
+  for (const bad of [
+    '2026-02-30',
+    '2026-13-01',
+    '2026-02-29',
+    '2026-05-01T25:00Z',
+    '2026-05-01T10:00',
+    'May 1 2026',
+    '2026-5-1',
+  ])
+    assert.ok(Number.isNaN(parseW3cDate(bad)), bad);
+  const report = createReport();
+  checkSitemap(
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/</loc><lastmod>2026-02-30</lastmod></url></urlset>`,
+    'sitemap.xml',
+    report,
+  );
+  assert.match(report.errors[0].message, /lastmod "2026-02-30" is not a date/);
+});
+
+test('a sitemap root must be in the Sitemap namespace', () => {
+  const ns = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+  assert.equal(isSitemapXml('<urlset></urlset>'), false);
+  assert.equal(isSitemapXml('<urlset xmlns="urn:other"></urlset>'), false);
+  assert.equal(isSitemapXml(`<urlset data-xmlns="${ns}"></urlset>`), false);
+  assert.equal(isSitemapXml(`<s:urlset xmlns="${ns}"></s:urlset>`), false);
+  assert.equal(isSitemapXml(`<s:urlset xmlns:s="${ns}"></s:urlset>`), true);
+  assert.equal(isSitemapXml(`<sitemapindex xmlns='${ns}'/>`), true);
+  const report = createReport();
+  checkSitemap(
+    '<urlset><url><loc>https://ptah.live/</loc></url></urlset>',
+    'sitemap.xml',
+    report,
+  );
+  assert.match(report.errors[0].message, /Sitemap namespace/);
+});
+
+test('the canonical origin is compared after parsing the URL', () => {
+  const errorsFor = (href) => {
+    const report = createReport();
+    checkPage(
+      page().replace(
+        '<link rel="canonical" href="https://ptah.live/">',
+        `<link rel="canonical" href="${href}">`,
+      ),
+      'index.html',
+      report,
+      { expectedUrl: 'https://ptah.live/' },
+    );
+    return report.errors.map((e) => e.message).join('\n');
+  };
+  assert.doesNotMatch(errorsFor('https://PTAH.LIVE/'), /canonical/);
+  assert.match(errorsFor('https://ptah.live.example/'), /points off/);
+  assert.match(errorsFor('http://ptah.live/'), /not an absolute https URL/);
+  assert.match(errorsFor('https://'), /not an absolute https URL/);
+});
+
+test('fetched text never starts a new workflow log line', () => {
+  assert.equal(
+    logLine('bad\n::error::x 100%', { annotation: true }),
+    'bad%0A::error::x 100%25',
+  );
+  assert.equal(logLine('bad\r\n::error::x'), 'bad ::error::x');
 });

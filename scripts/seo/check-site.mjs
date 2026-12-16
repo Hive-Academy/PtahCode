@@ -98,6 +98,15 @@ const TAG_REST = `${TAG_ATTRS}>`;
 // the table. The key is new for each document, so text in the source can never
 // pass for a slot, and the source itself is left as it is.
 const rawSlot = (key, index) => `\uE000${key}:${index}\uE001`;
+// A tag as stripInert copies it: a "<" or ">" inside a quoted attribute value
+// becomes a reference, so no later scan can take tag-like text in a value
+// (content="How to write a <title>") for an element. parseAttributes decodes
+// the references, so every value reads as it did.
+const inertTag = (tag) =>
+  tag.replace(
+    /(=\s*)("[^"]*"|'[^']*')/g,
+    (_, eq, value) => eq + value.replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+  );
 
 /**
  * Drop everything that is not live markup: comments, the text of elements
@@ -114,7 +123,9 @@ const rawSlot = (key, index) => `\uE000${key}:${index}\uE001`;
  */
 export function stripInert(html, { raw = null, key = '' } = {}) {
   const token = new RegExp(
-    `<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes)(?=[\\s/>])${TAG_REST}|<(\\/?)template(?=[\\s/>])${TAG_REST}`,
+    // Every other complete tag is a token too, so a scan resumes after the
+    // tag's last ">" and never inside one of its quoted values.
+    `<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes)(?=[\\s/>])${TAG_REST}|<(\\/?)(template)(?=[\\s/>])${TAG_REST}|<\\/?[a-zA-Z][^\\s/>]*${TAG_REST}`,
     'gi',
   );
   let out = '';
@@ -141,13 +152,18 @@ export function stripInert(html, { raw = null, key = '' } = {}) {
         });
         out +=
           before +
-          html.slice(m.index, token.lastIndex) +
+          inertTag(html.slice(m.index, token.lastIndex)) +
           rawSlot(key, raw.length - 1) +
           html.slice(closeAt, resume);
         from = resume;
         token.lastIndex = resume;
         continue;
       }
+    } else if (!m[3]) {
+      // Any other tag: copied as it stands, outside a template.
+      if (depth === 0) out += before + inertTag(m[0]);
+      from = token.lastIndex;
+      continue;
     } else if (!m[2]) {
       if (depth === 0) out += before + ' ';
       depth++;
@@ -252,7 +268,11 @@ export function extractPage(source) {
     new RegExp(`<${name}(?=[\\s/>])${TAG_REST}`, flags);
   const head =
     html.match(
-      new RegExp(`<head(?=[\\s/>])${TAG_REST}([\\s\\S]*?)<\\/head\\s*>`, 'i'),
+      // "</head>" may be left out: then the <body> start tag ends the head.
+      new RegExp(
+        `<head(?=[\\s/>])${TAG_REST}([\\s\\S]*?)(?:<\\/head\\s*>|(?=<body(?=[\\s/>])))`,
+        'i',
+      ),
     )?.[1] ?? '';
   const body =
     html.match(
@@ -298,8 +318,12 @@ export function extractPage(source) {
   // A JSON-LD block is a live <script> (one inside a <textarea> is text) of
   // type application/ld+json; its text comes back from `raw`.
   const jsonLd = rawIn(html, 'script')
-    .filter((r) =>
-      /application\/ld\+json/i.test(parseAttributes(r.tag).type ?? ''),
+    .filter(
+      (r) =>
+        (parseAttributes(r.tag).type ?? '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase() === 'application/ld+json',
     )
     .map((r) => r.text);
 
@@ -429,9 +453,12 @@ export function checkPage(
     report.error(where, `${canonicals.length} canonical links`);
   else {
     const c = canonicals[0];
-    if (!/^https:\/\//.test(c))
+    const url = URL.canParse(c) ? new URL(c) : null;
+    if (url?.protocol !== 'https:')
       report.error(where, `canonical "${c}" is not an absolute https URL`);
-    else if (!c.startsWith(origin))
+    // Compare parsed origins: https://PTAH.LIVE/ is the site, and
+    // https://ptah.live.example/ is not, though it starts the same way.
+    else if (url.origin !== new URL(origin).origin)
       report.error(where, `canonical "${c}" points off ${origin}`);
     else if (
       expectedUrl &&
@@ -684,16 +711,38 @@ export function checkRobots(
 // less the colon, which splits a prefix from the local name.
 const XML_NAME = '[\\p{L}\\p{M}\\p{N}_.\\-\\u00B7\\u203F\\u2040]+';
 
-/** True when a response body is a sitemap, not an HTML error page served with 200. */
+/** The namespace the Sitemap protocol puts <urlset> and <sitemapindex> in. */
+export const SITEMAP_NS = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+
+/**
+ * The sitemap root of a response body, or null when the body is not a
+ * sitemap (an HTML error page served with 200, or a root outside the Sitemap
+ * namespace, which search engines reject).
+ */
 function sitemapRoot(text) {
   // The document's first element, after the XML prolog, comments and doctype.
   const rest = (text ?? '')
     .replace(/^\uFEFF/, '')
     .replace(/^(?:\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i, '');
   const m = rest.match(
-    new RegExp(`^<(${XML_NAME}:)?(urlset|sitemapindex)(?=[\\s/>])`, 'iu'),
+    new RegExp(
+      `^<(?:(${XML_NAME}):)?(urlset|sitemapindex)((?:\\s+[^\\s=/>]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+))?)*)\\s*\\/?>`,
+      'iu',
+    ),
   );
-  return m ? { prefix: m[1] ?? '', name: m[2].toLowerCase() } : null;
+  if (!m) return null;
+  // The root's own declaration for its prefix (xmlns:p) or, with none, the
+  // default one (xmlns) must name the Sitemap namespace.
+  const prefix = m[1] ?? '';
+  const declares = prefix ? `xmlns:${prefix}` : 'xmlns';
+  for (const a of m[3].matchAll(
+    /\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gy,
+  )) {
+    if (a[1] !== declares) continue;
+    if (decodeEntities(a[2] ?? a[3] ?? a[4] ?? '') !== SITEMAP_NS) return null;
+    return { prefix, name: m[2].toLowerCase() };
+  }
+  return null;
 }
 
 export function isSitemapXml(text) {
@@ -814,6 +863,27 @@ export function parseSitemap(xml) {
   return { isIndex: root?.local === 'sitemapindex', locs, lastmods };
 }
 
+// The W3C Datetime forms the Sitemap protocol allows for <lastmod>: a year,
+// a month, a day, or a day with a time and a time zone.
+const W3C_DATE =
+  /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-](\d{2}):(\d{2})))?)?)?$/;
+
+/**
+ * The time a <lastmod> value stands for, or NaN when it is not a W3C Datetime
+ * or names a day or time that does not exist (2026-02-30, 25:00). Date.parse
+ * alone accepts both, and other forms such as "May 1 2026".
+ */
+export function parseW3cDate(value) {
+  const m = W3C_DATE.exec(value);
+  if (!m) return NaN;
+  const [, y, mo = '01', d = '01', h = '00', mi = '00', s = '00', , oh, om] = m;
+  const daysInMonth = new Date(Date.UTC(+y, +mo, 0)).getUTCDate();
+  if (+mo < 1 || +mo > 12 || +d < 1 || +d > daysInMonth) return NaN;
+  if (+h > 23 || +mi > 59 || +s > 59) return NaN;
+  if (oh !== undefined && (+oh > 23 || +om > 59)) return NaN;
+  return Date.parse(value);
+}
+
 export function checkSitemap(
   xml,
   where,
@@ -821,7 +891,10 @@ export function checkSitemap(
   { origin = SITE_ORIGIN } = {},
 ) {
   if (!isSitemapXml(xml)) {
-    report.error(where, 'sitemap is not a <urlset> or <sitemapindex>');
+    report.error(
+      where,
+      `sitemap is not a <urlset> or <sitemapindex> in the Sitemap namespace ${SITEMAP_NS}`,
+    );
     return { isIndex: false, locs: [], lastmods: [] };
   }
   const sitemap = parseSitemap(xml);
@@ -835,7 +908,7 @@ export function checkSitemap(
     seen.add(key);
   }
   for (const lastmod of sitemap.lastmods) {
-    const d = Date.parse(lastmod);
+    const d = parseW3cDate(lastmod);
     if (Number.isNaN(d))
       report.error(where, `lastmod "${lastmod}" is not a date`);
     else if (d > Date.now() + 36 * 3600 * 1000)
@@ -1284,6 +1357,19 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
 // CLI
 // --------------------------------------------------------------------------
 
+/**
+ * Text from a response made safe for one workflow log line: GitHub Actions
+ * reads a line that starts with "::" as a command, so a line break in a
+ * fetched value must never start a new line. In an annotation the breaks are
+ * escaped as GitHub documents; elsewhere they become spaces.
+ */
+export function logLine(text, { annotation = false } = {}) {
+  const s = String(text);
+  return annotation
+    ? s.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+    : s.replace(/\p{Cc}+/gu, ' ');
+}
+
 export function printReport(
   report,
   { label, github = !!process.env.GITHUB_ACTIONS } = {},
@@ -1291,10 +1377,12 @@ export function printReport(
   for (const { level, where, message } of report.items) {
     if (github) {
       // One annotation per finding; `where` is a build-relative file or a URL.
-      console.log(`::${level} title=SEO check::${where}: ${message}`);
+      console.log(
+        `::${level} title=SEO check::${logLine(`${where}: ${message}`, { annotation: true })}`,
+      );
     } else {
       console.log(
-        `${level === 'error' ? 'ERROR' : 'warn '}  ${where}: ${message}`,
+        `${level === 'error' ? 'ERROR' : 'warn '}  ${logLine(`${where}: ${message}`)}`,
       );
     }
   }
