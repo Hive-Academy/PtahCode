@@ -41,3 +41,5 @@ stays `na` with `matcher-unvalidated` until it is met) and `skill.trigger-eval`.
 ```bash
 npm run verify -- -t test -p mcp-bench
 ```
+
+<!-- Throwaway marker for the PR #1873 smoke baseline run. No code change. -->
