@@ -174,10 +174,16 @@ export class StackSkillStore {
       : new Map();
   });
 
-  public readonly selectionKeyByCandidateId = computed<
+  /**
+   * The current review pool: every candidate the review can show, keyed by
+   * canonical candidate id. Deliberately excludes `customSelectionKeys`, the
+   * retained keys restored from a saved selection that the pool may no longer
+   * contain.
+   */
+  private readonly poolKeyByCandidateId = computed<
     ReadonlyMap<string, string>
   >(() => {
-    const map = new Map<string, string>(this.customSelectionKeysState());
+    const map = new Map<string, string>();
     for (const rec of this.recommendations()) {
       map.set(canonicalCandidateId(rec.skill), skillSelectionKey(rec.skill));
     }
@@ -199,6 +205,30 @@ export class StackSkillStore {
       map.set(canonicalCandidateId(c.candidateId), c.selectionKey);
     }
     return map;
+  });
+
+  public readonly selectionKeyByCandidateId = computed<
+    ReadonlyMap<string, string>
+  >(() => {
+    const map = new Map(this.customSelectionKeysState());
+    for (const [cid, key] of this.poolKeyByCandidateId()) map.set(cid, key);
+    return map;
+  });
+
+  /**
+   * Selected keys that still exist in the current pool. Stale retained keys
+   * (restored from a saved selection but absent from the pool) are excluded,
+   * so preview and persistence never act on skills the review hides.
+   */
+  public readonly pooledSelectionKeys = computed<readonly string[]>(() => {
+    const pool = this.poolKeyByCandidateId();
+    return [
+      ...new Set(
+        [...this.selectedCandidateIds()]
+          .filter((cid) => pool.has(cid))
+          .map((cid) => pool.get(cid) as string),
+      ),
+    ];
   });
 
   /** Consent-boundary selection keys (`source/skillId`), preserving team-builder compatibility. */

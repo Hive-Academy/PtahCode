@@ -138,6 +138,33 @@ describe('SkillSelectionRailComponent', () => {
     expect(document.activeElement).toBe(primary);
   });
 
+  it('falls back to the first usable selected-list toggle when an earlier one is unusable', () => {
+    const { fixture, root } = setup(1);
+    fixture.componentRef.setInput('layout', 'bar');
+    fixture.componentInstance.removed.subscribe(() => {
+      fixture.componentRef.setInput('selected', []);
+    });
+    fixture.detectChanges();
+    const section = root.querySelector('section');
+    if (!section) throw new Error('Missing rail section');
+    const unusable = document.createElement('button');
+    unusable.type = 'button';
+    unusable.setAttribute('data-selected-toggle', '');
+    unusable.disabled = true;
+    const usable = document.createElement('button');
+    usable.type = 'button';
+    usable.setAttribute('data-selected-toggle', '');
+    section.prepend(unusable, usable);
+    mockRendered(usable);
+
+    const remove = root.querySelector<HTMLButtonElement>('[data-selected-key]');
+    remove?.focus();
+    remove?.click();
+    fixture.detectChanges();
+
+    expect(document.activeElement).toBe(usable);
+  });
+
   it('shows each script helper state and resets via the preview input', () => {
     const { fixture, root } = setup(2);
     expect(root.textContent).toContain(
