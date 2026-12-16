@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CronToolTraceEntry } from '@ptah-extension/shared';
 import { CronJobValidationError } from './errors';
 
 export const requiredOutputsSchema = z
@@ -64,6 +65,21 @@ export function parseRequiredOutputs(value: unknown) {
 }
 
 export const missingOutputsSchema = z.array(z.string());
+
+/**
+ * `job_runs.tool_trace` (issue #1687): the bounded tool-call record the
+ * runner writes, as JSON. A row written by an older build has no column
+ * value; a malformed one is reported on read and treated as absent.
+ */
+export const toolTraceSchema: z.ZodType<CronToolTraceEntry[]> = z.array(
+  z.object({
+    tool: z.string(),
+    toolUseId: z.string().optional(),
+    input: z.string().optional(),
+    result: z.string().optional(),
+    isError: z.boolean().optional(),
+  }),
+);
 
 export function readOutputJson<T>(
   raw: string | null,

@@ -19,7 +19,11 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { RunId, type JobId } from '@ptah-extension/shared';
-import { readOutputJson, missingOutputsSchema } from './output-schema';
+import {
+  readOutputJson,
+  missingOutputsSchema,
+  toolTraceSchema,
+} from './output-schema';
 import type { JobRun, JobRunStatus } from './types';
 
 interface JobRunRow {
@@ -30,6 +34,7 @@ interface JobRunRow {
   stop_reason: string | null;
   cancel_source: JobRun['cancelSource'];
   missing_outputs: string | null;
+  tool_trace: string | null;
   scheduled_for: number;
   started_at: number | null;
   ended_at: number | null;
@@ -81,6 +86,11 @@ export interface IRunStore {
     numTurns: number | null,
     stopReason: string | null,
   ): void;
+  /**
+   * Stores the bounded tool trace of the run (JSON, see `ToolTrace`). Written
+   * once when the run's stream ends, including when it ends early.
+   */
+  setToolTrace(id: RunId, trace: string | null): void;
   list(jobId: JobId, opts?: { limit?: number; offset?: number }): JobRun[];
   get(id: RunId): JobRun | null;
   /** Returns the most-recent run for a job (any status) or null. */
@@ -126,6 +136,7 @@ export class RunStore implements IRunStore {
       stopReason: null,
       cancelSource: null,
       missingOutputs: null,
+      toolTrace: null,
       sessionId: null,
     };
   }
@@ -212,6 +223,12 @@ export class RunStore implements IRunStore {
       .run(sessionId, id);
   }
 
+  setToolTrace(id: RunId, trace: string | null): void {
+    this.sqlite.db
+      .prepare('UPDATE job_runs SET tool_trace = ? WHERE id = ?')
+      .run(trace, id);
+  }
+
   list(jobId: JobId, opts?: { limit?: number; offset?: number }): JobRun[] {
     const limit = opts?.limit ?? 50;
     const offset = opts?.offset ?? 0;
@@ -271,6 +288,11 @@ function mapRunRow(row: JobRunRow, logger: Logger): JobRun {
         logger.warn('[cron-scheduler] invalid stored output JSON', {
           column: 'missing_outputs',
         }),
+    ),
+    toolTrace: readOutputJson(row.tool_trace, toolTraceSchema, () =>
+      logger.warn('[cron-scheduler] invalid stored output JSON', {
+        column: 'tool_trace',
+      }),
     ),
     sessionId: row.session_id ?? null,
   };

@@ -1408,7 +1408,8 @@ export interface RpcMethodRegistry
         | 'closeCompleted'
         | 'unavailable';
       successorSessionId: string | null;
-      retirementDeferred?: 'live-work' | 'work-state-unknown' | 'turn-in-flight';
+      retirementDeferred?:
+        'live-work' | 'work-state-unknown' | 'turn-in-flight';
       retirementWorkCount?: number;
     };
   };
@@ -1417,7 +1418,14 @@ export interface RpcMethodRegistry
     result: {
       state: 'quiet' | 'busy' | 'unknown';
       work?: ReadonlyArray<{
-        kind: 'turn' | 'subagent' | 'background-task' | 'wakeup' | 'lane' | 'child' | 'sdk-work';
+        kind:
+          | 'turn'
+          | 'subagent'
+          | 'background-task'
+          | 'wakeup'
+          | 'lane'
+          | 'child'
+          | 'sdk-work';
         ids: readonly string[];
         items?: ReadonlyArray<{ id: string; label: string }>;
       }>;
@@ -3625,8 +3633,7 @@ export type VoiceTestConnectionResult =
 
 /** A verdict marker must equal a whole trimmed line of the terminal result. */
 export type RequiredOutput =
-  | { kind: 'file'; path: string }
-  | { kind: 'verdict'; marker: string };
+  { kind: 'file'; path: string } | { kind: 'verdict'; marker: string };
 
 export interface ScheduledJobDto {
   requiredOutputs?: RequiredOutput[] | null;
@@ -3661,6 +3668,25 @@ export type CronJobCreatorDto =
 export type JobRunStatusDto =
   'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
 
+/**
+ * One tool call of a scheduled run, kept in `job_runs.tool_trace` (issue
+ * #1687). The run keeps only the last N calls, with their input and result
+ * redacted and length-capped, so a run that stopped early can still be
+ * investigated from `ptah_cron_runs` after its SDK session is gone.
+ */
+export interface CronToolTraceEntry {
+  /** Tool name, e.g. `Bash` or `mcp__ptah__ptah_cron_runs`. */
+  tool: string;
+  /** SDK id linking the call to its result and to any refusal. */
+  toolUseId?: string;
+  /** Redacted JSON of the call input, capped. */
+  input?: string;
+  /** Redacted text of the tool result, capped. */
+  result?: string;
+  /** The tool result was an error (a refused call lands here). */
+  isError?: boolean;
+}
+
 export interface JobRunDto {
   terminalSubtype?: string | null;
   numTurns?: number | null;
@@ -3677,6 +3703,11 @@ export interface JobRunDto {
   errorMessage: string | null;
   /** SDK session id of the headless run, or null (handler jobs, old rows). */
   sessionId: string | null;
+  /**
+   * Last tool calls of the run, newest last (bounded). Null when the run made
+   * none or the row predates the column.
+   */
+  toolTrace?: CronToolTraceEntry[] | null;
 }
 
 export interface CronListParams {

@@ -28,6 +28,13 @@
  * terminal answers for a handler that was actually entered: `succeeded` (work
  * happened), `skipped` (a gate closed, nothing to retry) and `failed` (it
  * threw).
+ *
+ * A prompt run that the SDK reports as a success is not automatically a
+ * success of the RUN: when a tool call was refused (issue #1687), the model
+ * receives the rejection, may give up, and the SDK still reports `success`.
+ * Such a run is recorded `failed` with the refusals in `error_message`, the
+ * model's full summary in `result_summary`, and the terminal facts (turns,
+ * stop reason) already written by `setTerminalFacts`.
  */
 import { realpath, stat } from 'node:fs/promises';
 import * as path from 'node:path';
@@ -39,6 +46,7 @@ import { CRON_JOB_MAX_TURNS_CEILING } from './cron-job.service';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
 import { SlotAlreadyClaimedError } from './run.store';
+import { ToolTrace } from './tool-trace';
 import type {
   RunId,
   ScheduledModelCapPort,
@@ -76,6 +84,8 @@ interface IInternalQueryService {
 
 const HANDLER_PREFIX = 'handler:';
 const SUMMARY_CAP = 500;
+/** One refusal reason inside the stopped-early error message. */
+const REFUSAL_REASON_CAP = 300;
 const MCP_WARNING_CAP = 300;
 const MODEL_CAP_NOTE_CAP = 200;
 
@@ -273,6 +283,170 @@ function extractHandlerName(prompt: string): string | undefined {
   if (!prompt.startsWith(HANDLER_PREFIX)) return undefined;
   const rest = prompt.slice(HANDLER_PREFIX.length).trim();
   return rest.length > 0 ? rest : undefined;
+}
+
+/**
+ * One refused tool call of a run (issue #1687).
+ *
+ * The rejection reaches the model as an error tool result and the run can end
+ * "successfully" afterwards, so it is collected from every source the SDK
+ * gives: the `system`/`permission_denied` message (which carries the rejection
+ * text), the authoritative `permission_denials` list on the terminal result,
+ * and the error tool result itself (through the tool trace).
+ */
+interface ToolRefusal {
+  readonly toolName: string;
+  readonly toolUseId?: string;
+  /** Rejection text returned to the model. */
+  readonly message?: string;
+  /** Human-readable reason from the deciding component, when given. */
+  readonly decisionReason?: string;
+  /** Discriminator of the deciding component (`rule`, `mode`, ...). */
+  readonly decisionReasonType?: string;
+  /** Redacted, capped JSON of the refused call's input. */
+  readonly input?: string;
+}
+
+function refusalReasonText(text: string): string {
+  return redactRunOutput(text).slice(0, SUMMARY_CAP);
+}
+
+/** `system`/`permission_denied`: the CLI's own record of a refused call. */
+function readPermissionDenied(msg: unknown): ToolRefusal | undefined {
+  if (!msg || typeof msg !== 'object') return undefined;
+  const m = msg as {
+    type?: unknown;
+    subtype?: unknown;
+    tool_name?: unknown;
+    tool_use_id?: unknown;
+    message?: unknown;
+    decision_reason?: unknown;
+    decision_reason_type?: unknown;
+  };
+  if (m.type !== 'system' || m.subtype !== 'permission_denied')
+    return undefined;
+  if (typeof m.tool_name !== 'string' || m.tool_name.length === 0) {
+    return undefined;
+  }
+  return {
+    toolName: m.tool_name,
+    ...(typeof m.tool_use_id === 'string' ? { toolUseId: m.tool_use_id } : {}),
+    ...(typeof m.message === 'string' ? { message: m.message } : {}),
+    ...(typeof m.decision_reason === 'string'
+      ? { decisionReason: m.decision_reason }
+      : {}),
+    ...(typeof m.decision_reason_type === 'string'
+      ? { decisionReasonType: m.decision_reason_type }
+      : {}),
+  };
+}
+
+/**
+ * The terminal result's `permission_denials` list. The CLI documents it as the
+ * authoritative record: an advisory event can be lost, this list cannot.
+ */
+function readResultDenials(result: {
+  permission_denials?: unknown;
+}): ToolRefusal[] {
+  if (!Array.isArray(result.permission_denials)) return [];
+  const out: ToolRefusal[] = [];
+  for (const entry of result.permission_denials) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as {
+      tool_name?: unknown;
+      tool_use_id?: unknown;
+      tool_input?: unknown;
+    };
+    if (typeof e.tool_name !== 'string' || e.tool_name.length === 0) continue;
+    let input: string | undefined;
+    if (e.tool_input !== undefined) {
+      try {
+        input = refusalReasonText(JSON.stringify(e.tool_input));
+      } catch {
+        // degradation-audit: reported - a non-serializable input drops only
+        // the input text; the refusal itself is still recorded and logged.
+        input = undefined;
+      }
+    }
+    out.push({
+      toolName: e.tool_name,
+      ...(typeof e.tool_use_id === 'string'
+        ? { toolUseId: e.tool_use_id }
+        : {}),
+      ...(input !== undefined ? { input } : {}),
+    });
+  }
+  return out;
+}
+
+function refusalKey(refusal: ToolRefusal, fallbackIndex: number): string {
+  return refusal.toolUseId ?? `${refusal.toolName}#${fallbackIndex}`;
+}
+
+/**
+ * Merges `next` into the refusal it belongs to (by tool-use id) and returns
+ * the merged record plus whether it was new. The permission message arrives
+ * with the rejection text, the result list with the tool input; the run wants
+ * both on one line.
+ */
+function mergeRefusal(
+  refusals: Map<string, ToolRefusal>,
+  next: ToolRefusal,
+): { key: string; refusal: ToolRefusal; isNew: boolean } {
+  const key = refusalKey(next, refusals.size);
+  const known = refusals.get(key);
+  if (!known) {
+    refusals.set(key, next);
+    return { key, refusal: next, isNew: true };
+  }
+  const merged: ToolRefusal = {
+    toolName: known.toolName,
+    ...((known.toolUseId ?? next.toolUseId)
+      ? { toolUseId: known.toolUseId ?? next.toolUseId }
+      : {}),
+    ...((known.message ?? next.message)
+      ? { message: known.message ?? next.message }
+      : {}),
+    ...((known.decisionReason ?? next.decisionReason)
+      ? { decisionReason: known.decisionReason ?? next.decisionReason }
+      : {}),
+    ...((known.decisionReasonType ?? next.decisionReasonType)
+      ? {
+          decisionReasonType:
+            known.decisionReasonType ?? next.decisionReasonType,
+        }
+      : {}),
+    ...((known.input ?? next.input)
+      ? { input: known.input ?? next.input }
+      : {}),
+  };
+  refusals.set(key, merged);
+  return { key, refusal: merged, isNew: false };
+}
+
+/**
+ * Thrown when the SDK ended the run successfully but tool calls were refused.
+ * It carries the model's full final summary so `markFailed` can store it.
+ */
+class RunStoppedEarlyError extends Error {
+  constructor(
+    readonly refusals: readonly ToolRefusal[],
+    readonly summary: string | undefined,
+  ) {
+    super(
+      'run stopped early after ' +
+        `${refusals.length} refused tool call(s): ` +
+        refusals
+          .map((refusal) => {
+            const reason = refusal.message ?? refusal.decisionReason;
+            return reason
+              ? `${refusal.toolName} (${refusalReasonText(reason).slice(0, REFUSAL_REASON_CAP)})`
+              : refusal.toolName;
+          })
+          .join('; '),
+    );
+    this.name = 'RunStoppedEarlyError';
+  }
 }
 
 export interface JobRunnerRunOptions {
@@ -474,6 +648,16 @@ export class JobRunner {
             undefined,
             error.outputs,
             error.tail,
+          );
+        } else if (error instanceof RunStoppedEarlyError) {
+          // The SDK called the run a success, but a refused tool call stopped
+          // it. Keep the model's own summary on the row beside the refusals.
+          this.runs.markFailed(
+            runId,
+            error.message,
+            undefined,
+            undefined,
+            error.summary,
           );
         } else {
           this.runs.markFailed(runId, error.message);
@@ -684,11 +868,33 @@ export class JobRunner {
 
     let sawResult = false;
     let summary: string | undefined;
+    let stoppedEarly: RunStoppedEarlyError | undefined;
     let sessionRecorded = false;
     const unavailable: UnavailableMcpServer[] = [];
+    // What the run actually did, kept bounded and persisted even when it ends
+    // early: the SDK transcript of a one-shot is not stored anywhere.
+    const trace = new ToolTrace(redactRunOutput);
+    const refusals = new Map<string, ToolRefusal>();
+    const reportedRefusals = new Set<string>();
+    const reportRefusal = (key: string, refusal: ToolRefusal): void => {
+      if (reportedRefusals.has(key)) return;
+      reportedRefusals.add(key);
+      this.logToolRefusal(job, runId, refusal);
+    };
+    const recordRefusal = (next: ToolRefusal): void => {
+      const { key, refusal, isNew } = mergeRefusal(refusals, next);
+      if (isNew) reportRefusal(key, refusal);
+      const reason = refusal.message ?? refusal.decisionReason;
+      if (reason !== undefined) {
+        trace.recordRefusal(refusal.toolUseId, refusal.toolName, reason);
+      }
+    };
     try {
       for await (const msg of handle.stream) {
         if (ctl.signal.aborted) break;
+        trace.record(msg);
+        const denied = readPermissionDenied(msg);
+        if (denied) recordRefusal(denied);
         if (!sessionRecorded) {
           const sessionId = readSessionId(msg);
           if (sessionId) {
@@ -710,7 +916,12 @@ export class JobRunner {
             is_error?: unknown;
             num_turns?: unknown;
             stop_reason?: unknown;
+            permission_denials?: unknown;
           };
+          // The result list is authoritative, even when the advisory message
+          // was lost. It arrives with the tool input, the message with the
+          // rejection text; both land on one refusal record.
+          for (const denial of readResultDenials(r)) recordRefusal(denial);
           const subtype = terminalText(r.subtype);
           const turns =
             typeof r.num_turns === 'number' &&
@@ -755,6 +966,12 @@ export class JobRunner {
             );
           }
           if (typeof r.result === 'string') summary = r.result;
+          if (refusals.size > 0) {
+            stoppedEarly = new RunStoppedEarlyError(
+              [...refusals.values()],
+              summary,
+            );
+          }
         }
       }
     } catch (err) {
@@ -762,6 +979,7 @@ export class JobRunner {
       // fails with the same error, now naming the MCP servers it could not use.
       throw this.withFailureMcpWarning(err, job, runId, cwd, unavailable);
     } finally {
+      this.persistToolTrace(job, runId, trace);
       handle.close();
     }
     this.addGatewayUnavailable(job, runId, cwd, unavailable);
@@ -772,8 +990,13 @@ export class JobRunner {
       );
     if (job.requiredOutputs?.length)
       await verifyOutputs(job, summary ?? '', runStartedAt);
+    if (stoppedEarly) throw stoppedEarly;
     return {
-      summary: withMcpWarning(summary ?? 'ok', unavailable) + modelCapNote,
+      // The full summary, not a 500-character slice (issue #1687): the run
+      // history is where a stopped run is investigated, and a summary cut
+      // mid-sentence is what made it unreadable. The MCP warning and the model
+      // cap note keep their own caps.
+      summary: (summary ?? 'ok') + mcpWarningLine(unavailable) + modelCapNote,
     };
   }
 
@@ -883,6 +1106,62 @@ export class JobRunner {
       this.logger.logWithContext(
         'warn',
         '[cron-scheduler] could not record the run session id',
+        { error, metadata: { jobId: job.id, runId } },
+      );
+    }
+  }
+
+  /**
+   * One refused tool call, with the tool use and the rejection text (issue
+   * #1687). A scheduled run is unattended and runs under `bypassPermissions`:
+   * a refusal there is never a user's live decision, so it is always worth a
+   * warning line. Input and text are redacted and capped like every other run
+   * output.
+   */
+  private logToolRefusal(
+    job: ScheduledJob,
+    runId: RunId,
+    refusal: ToolRefusal,
+  ): void {
+    this.logger.warn(
+      '[cron-scheduler] tool call refused under bypassPermissions',
+      {
+        jobId: job.id,
+        runId,
+        tool: refusal.toolName,
+        ...(refusal.toolUseId ? { toolUseId: refusal.toolUseId } : {}),
+        ...(refusal.decisionReasonType
+          ? { decisionReasonType: refusal.decisionReasonType }
+          : {}),
+        ...(refusal.decisionReason
+          ? { decisionReason: refusalReasonText(refusal.decisionReason) }
+          : {}),
+        ...(refusal.message
+          ? { message: refusalReasonText(refusal.message) }
+          : {}),
+        ...(refusal.input ? { input: refusal.input } : {}),
+      },
+    );
+  }
+
+  /**
+   * Writes the run's bounded tool trace. Like the session id it is run-history
+   * metadata: a failed write is logged and never changes the run's verdict.
+   */
+  private persistToolTrace(
+    job: ScheduledJob,
+    runId: RunId,
+    trace: ToolTrace,
+  ): void {
+    const serialized = trace.serialize();
+    if (!serialized) return;
+    try {
+      this.runs.setToolTrace(runId, serialized);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      this.logger.logWithContext(
+        'warn',
+        '[cron-scheduler] could not record the run tool trace',
         { error, metadata: { jobId: job.id, runId } },
       );
     }

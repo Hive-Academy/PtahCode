@@ -19,7 +19,11 @@ import {
   type CronJobCreator,
   type CronJobService,
 } from '@ptah-extension/cron-scheduler';
-import type { JobRunDto, RequiredOutput, ScheduledJobDto } from '@ptah-extension/shared';
+import type {
+  JobRunDto,
+  RequiredOutput,
+  ScheduledJobDto,
+} from '@ptah-extension/shared';
 
 /** Prompt preview length in a list row. `get` returns the full prompt. */
 const LIST_PROMPT_PREVIEW_MAX = 200;
@@ -67,6 +71,18 @@ export interface CronRunView {
   errorMessage: string | null;
   /** The SDK session that ran the prompt, once the run has started one. */
   sessionId: string | null;
+  /** SDK terminal subtype, e.g. `success` or `error_max_turns`. */
+  terminalSubtype: string | null;
+  /** Model turns the run used. */
+  numTurns: number | null;
+  /** Why the provider ended the run, when it said so. */
+  stopReason: string | null;
+  /**
+   * Last tool calls of the run, oldest first (bounded). A run that stopped
+   * early keeps the calls that led to it, with the refusal text on the
+   * refused call.
+   */
+  toolTrace: JobRunDto['toolTrace'];
 }
 
 export interface CronCreateArgs {
@@ -208,6 +224,10 @@ function toRunView(run: JobRunDto): CronRunView {
     resultSummary: run.resultSummary,
     errorMessage: run.errorMessage,
     sessionId: run.sessionId,
+    terminalSubtype: run.terminalSubtype ?? null,
+    numTurns: run.numTurns ?? null,
+    stopReason: run.stopReason ?? null,
+    toolTrace: run.toolTrace ?? null,
   };
 }
 

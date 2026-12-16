@@ -124,6 +124,7 @@ import { run as run0094TaskEndRetiredReason } from './0094_task_end_retired_reas
 import { sql as sql0095SessionOrganizationOrigin } from './0095_session_organization_origin';
 import { sql as sql0096CommandCenterOriginRepair } from './0096_command_center_origin_repair';
 import { sql as sql0097ProviderAccountCodex } from './0097_provider_account_codex';
+import { sql as sql0098CronRunToolTrace } from './0098_cron_run_tool_trace';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -563,7 +564,11 @@ export const MIGRATIONS: readonly Migration[] = [
     name: '0082_cron_job_budget',
     sql: sql0082CronJobBudget,
   },
-  { version: 83, name: '0083_review_queue_resteer', sql: sql0083ReviewQueueResteer },
+  {
+    version: 83,
+    name: '0083_review_queue_resteer',
+    sql: sql0083ReviewQueueResteer,
+  },
   { version: 84, name: '0084_bots', sql: sql0084Bots },
   {
     version: 85,
@@ -624,5 +629,10 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 97,
     name: '0097_provider_account_codex',
     sql: sql0097ProviderAccountCodex,
+  },
+  {
+    version: 98,
+    name: '0098_cron_run_tool_trace',
+    sql: sql0098CronRunToolTrace,
   },
 ];
