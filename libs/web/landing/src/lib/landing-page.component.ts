@@ -4,6 +4,7 @@ import { FooterComponent, NavigationComponent } from '@ptah-web/ui';
 import { AlwaysOnSectionComponent } from './sections/always-on/always-on-section.component';
 import { CommandCenterSectionComponent } from './sections/command-center/command-center-section.component';
 import { DecisionLoopSectionComponent } from './sections/decision-loop/decision-loop-section.component';
+import { FaqSectionComponent } from './sections/faq/faq-section.component';
 import { FinalCtaSectionComponent } from './sections/final-cta/final-cta-section.component';
 import { HeroComponent } from './sections/hero/hero.component';
 import { MemorySkillsSectionComponent } from './sections/memory-skills/memory-skills-section.component';
@@ -26,6 +27,7 @@ import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-an
     MemorySkillsSectionComponent,
     AlwaysOnSectionComponent,
     ProvidersSectionComponent,
+    FaqSectionComponent,
     FinalCtaSectionComponent,
     FooterComponent,
   ],
@@ -48,6 +50,7 @@ import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-an
         <ptah-memory-skills-section />
         <ptah-always-on-section />
         <ptah-providers-section />
+        <ptah-faq-section />
         <ptah-final-cta-section />
       </main>
 
