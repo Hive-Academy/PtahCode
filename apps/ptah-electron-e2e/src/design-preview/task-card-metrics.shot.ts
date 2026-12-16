@@ -3,13 +3,15 @@
  * card's four-cell digest metrics grid when the "Pending you" label wraps.
  *
  * The card lives in the session-inspector dock. The dock width is driven
- * through `InspectorDockController` (`canvas-inspector-dock.component.ts`
- * provides it, `dock.preview(px)` is the live drag frame), so the task
+ * through `InspectorDockWidthStore.commit` (the same call a drag release
+ * makes, reached from `CanvasInspectorDockComponent.dock`), so the task
  * section's own container width - the `@container (max-width: 380px)`
  * container, `:host { container-type: inline-size }` - can be measured and
- * driven to exactly the two widths the issue names: 449 px (4-across) and
- * 290 px (2x2). Nothing is faked at the DOM level: the real dock renders at
- * the real width.
+ * driven to the two widths the issue names: 449 px (4-across) and 290 px
+ * (2x2; the dock's 300 px minimum leaves a 289 px container). Nothing is
+ * faked at the DOM level: the real dock renders at the real width. The
+ * themes are Anubis, Anubis Light and both glass themes, picked through the
+ * real theme picker.
  *
  * Data comes from mocked RPCs, not a real task folder: the session is a real
  * canvas tab with a fake Claude-SDK session id attached through
@@ -51,7 +53,7 @@ interface RailBoardHost {
 }
 
 interface DockHost {
-  dock: { preview(width: number): void };
+  dock: { readonly widthStore: { commit(width: number): void } };
 }
 
 /** One digest matching the card's ready state; mirrors the component spec fixture. */
@@ -132,25 +134,56 @@ async function settled(page: Page): Promise<void> {
   });
 }
 
-async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
-  if ((await page.locator('html').getAttribute('data-theme-mode')) !== theme) {
-    await page.getByRole('button', { name: 'Change theme' }).click();
-    await page
-      .getByRole('tab', { name: theme === 'dark' ? 'Dark' : 'Light', exact: true })
-      .click();
-    if ((await page.locator('html').getAttribute('data-theme-mode')) !== theme) {
-      await page
-        .getByRole('tabpanel', { name: theme === 'dark' ? 'Dark' : 'Light', exact: true })
-        .getByRole('button')
-        .first()
-        .click();
-    }
-    await page.keyboard.press('Escape');
-  }
-  await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
+interface CaptureTheme {
+  /** File name fragment and log label. */
+  readonly slug: string;
+  /** Theme category tab in the picker. */
+  readonly category: 'Dark' | 'Light' | 'Glass';
+  /** Theme name expected on `html[data-theme]`. */
+  readonly theme: string;
+  /** Tile aria-label; omitted picks the category's first tile. */
+  readonly tile?: string;
 }
 
-/** Drive the real dock width through the controller's live preview. */
+/** The two themes the issue names plus both glass themes. */
+const THEMES: readonly CaptureTheme[] = [
+  { slug: 'anubis', category: 'Dark', theme: 'anubis' },
+  { slug: 'anubis-light', category: 'Light', theme: 'anubis-light' },
+  { slug: 'glass', category: 'Glass', theme: 'ptah-glass', tile: 'Ptah Glass' },
+  {
+    slug: 'glass-light',
+    category: 'Glass',
+    theme: 'ptah-glass-light',
+    tile: 'Ptah Glass Light',
+  },
+];
+
+/**
+ * Pick one theme through the real theme picker. The glass themes are separate
+ * tiles under the Glass category; dark and light take the category's first
+ * tile (Anubis / Anubis Light).
+ */
+async function setTheme(page: Page, target: CaptureTheme): Promise<void> {
+  // A hover tooltip left over from the previous capture can cover the trigger.
+  await page.mouse.move(0, 0);
+  await page.getByRole('button', { name: 'Change theme' }).click();
+  await page
+    .getByRole('tab', { name: target.category, exact: true })
+    .click();
+  const tile = target.tile
+    ? page.locator(`button.theme-tile[aria-label="${target.tile}"]:visible`)
+    : page.locator('button.theme-tile:visible').first();
+  await tile.click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', target.theme);
+}
+
+/**
+ * Drive the real dock width through `InspectorDockWidthStore.commit`, the
+ * same call a drag release or key step makes. The controller's drag draft is
+ * a `linkedSignal` that resets when the dock slot re-renders (a glass theme
+ * switch does), so a committed width is what survives to the capture.
+ */
 async function setDockWidth(page: Page, width: number): Promise<void> {
   await page
     .locator('ptah-canvas-inspector-dock')
@@ -166,7 +199,7 @@ async function setDockWidth(page: Page, width: number): Promise<void> {
           'Angular debug API (ng.getComponent) is missing; run copy-renderer-dev',
         );
       }
-      ng.getComponent(host).dock.preview(px);
+      ng.getComponent(host).dock.widthStore.commit(px);
     }, width);
   await page.evaluate(
     () =>
@@ -176,12 +209,18 @@ async function setDockWidth(page: Page, width: number): Promise<void> {
   );
 }
 
-test('captures the TASK card metrics grid at 449px and 290px, both themes', async ({
+test('captures the TASK card metrics grid at 449px and 290px in four themes', async ({
   ui,
   mainWindow: page,
+  electronApp,
 }) => {
   test.setTimeout(300_000);
   mkdirSync(OUT, { recursive: true });
+  // The dock is capped by the window width minus the tile area's 360 px
+  // floor; a 1200 px window clamps the 449 px target in the Anubis themes.
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.setSize(1600, 1000);
+  });
   await ui.mockRpc({
     'session:list': {
       sessions: [],
@@ -227,8 +266,10 @@ test('captures the TASK card metrics grid at 449px and 290px, both themes', asyn
     { tabId, sessionId: FAKE_SESSION_ID },
   );
 
-  const sidebarRail = railBoard.locator('[data-inspector-rail]');
-  await sidebarRail.locator('[data-inspector-expand]').click();
+  // At a wide window the inspector may already be docked; the compact rail's
+  // expand button only exists while it is not.
+  const expand = railBoard.locator('[data-inspector-rail] [data-inspector-expand]');
+  if (await expand.count()) await expand.click();
   const dock = railBoard.locator('[data-inspector-dock]');
   await expect(dock).toBeVisible();
   const section = dock.locator('ptah-inspector-task-section');
@@ -249,29 +290,34 @@ test('captures the TASK card metrics grid at 449px and 290px, both themes', asyn
       dockWidth += target - measured;
     }
     const containerWidth = await section.evaluate((el) => el.clientWidth);
-    const layout = await section
-      .locator('.task-stats')
-      .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+    console.log(`task-card width settled: target=${target} container=${containerWidth}`);
 
-    for (const theme of ['dark', 'light'] as const) {
+    for (const theme of THEMES) {
       await setTheme(page, theme);
       await settled(page);
-      const values = await section
-        .locator('.task-stat .tabular-nums')
+      const measured = await section.evaluate((el) => el.clientWidth);
+      const columns = await section
+        .locator('.task-stats')
+        .evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length);
+      const cells = await section
+        .locator('.task-stat')
         .evaluateAll((els) =>
           els.map((el) => {
             const r = el.getBoundingClientRect();
+            const label = el.querySelector<HTMLElement>('span:nth-child(2)');
+            const value = el.querySelector<HTMLElement>('.tabular-nums');
             return {
-              text: el.textContent?.trim() ?? '',
-              top: Math.round(r.top),
-              bottom: Math.round(r.bottom),
+              x: Math.round(r.left),
+              width: Math.round(r.width),
+              labelHeight: label ? Math.round(label.getBoundingClientRect().height) : null,
+              valueTop: value ? Math.round(value.getBoundingClientRect().top) : null,
             };
           }),
         );
       console.log(
-        `task-card container=${containerWidth}px (target ${target}) columns=${layout} theme=${theme} values=${JSON.stringify(values)}`,
+        `task-card target=${target} container=${measured} columns=${columns} theme=${theme.slug} cells=${JSON.stringify(cells)}`,
       );
-      const suffix = `${target}-${theme}`;
+      const suffix = `${target}-${theme.slug}`;
       await statsWell.screenshot({
         path: join(OUT, `${PREFIX}-task-stats-${suffix}.png`),
         animations: 'disabled',

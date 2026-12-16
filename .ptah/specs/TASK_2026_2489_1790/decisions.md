@@ -55,22 +55,22 @@ style assertions (container query, odd-cell reset) stay untouched and pass.
 The mandatory visual check ran in Electron through a task-only design-preview
 scenario (`apps/ptah-electron-e2e/src/design-preview/task-card-metrics.shot.ts`)
 against a mocked TASK card (digest decisions 12 / pending 2 / questions 3 /
-entries 17), driving the real dock width so the task section container is
-exactly 449 px (4-across) and 289 px (2x2; the dock's 300 px minimum width
-leaves 289 px of container, 1 px under the issue's 290).
+entries 17), driving the real dock width through `InspectorDockWidthStore.commit`
+so the task section container is 449 px (4-across) and 290 px (2x2). A 1600 px
+window is used because the dock width is capped by the window width.
 
-Measured value-row tops in CSS px (`getBoundingClientRect().top`):
+Value-row tops in CSS px per cell (Decisions, Pending you, Questions, Entries):
 
-- Before (main's CSS): 449 px, dark `[749, 765, 749, 749]`; 289 px, dark
-  `[603, 619, 664, 664]` - "Pending you" sits 16 px lower than its row.
-- After (this fix): 449 px, dark `[765, 765, 765, 765]`; 289 px, dark
-  `[619, 619, 664, 664]` - every row shares one baseline.
+- 449 px, Anubis - before `[733, 749, 733, 733]`; after `[749, 749, 749, 749]`.
+- 290 px, Anubis - before `[767, 783, 828, 828]`; after `[783, 783, 828, 828]`.
+  Row 1 is Decisions + Pending you; the 16 px offset is the wrapped label.
+- The 16 px offset before / 0 px after repeats in Anubis Light, Ptah Glass and
+  Ptah Glass Light.
 
-Both themes gave the same result (light: before 449 `[569, 585, 569, 569]`,
-after 449 `[585, 585, 585, 585]`). Captures are in `./screenshots/`
-(`before-*` / `after-*` for the stats well and the whole card, both widths,
-both themes). PNGs under `.ptah/specs/**` are git-ignored, so they are not
-committed. The container keeps `grid-template-columns` at 4 columns at 449 px
-and 2 at 289 px in every capture, and the cell widths are unchanged
-(`.task-stats` is 404 CSS px at 449 and 244 CSS px at 289 before and after).
+The pending label is 32 px tall (two lines) in every capture while the other
+three are 16 px, so the wrap is real. Cell widths are unchanged between the
+before and after runs (96 px at 449, 113 px at 290), and the grid stays at 4
+columns at 449 px and 2 columns at 290 px. Captures are in `./screenshots/`
+(`before-*` / `after-*`, stats well and full card, both widths, four themes).
+PNGs under `.ptah/specs/**` are git-ignored, so they are not committed.
 
