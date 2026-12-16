@@ -2346,7 +2346,7 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
       'SELECT rowid FROM memory_chunks WHERE id = ?',
     );
     const insertVec = t.raw.prepare(
-      'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)',
+      'INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (?, ?)',
     );
     t.raw.exec('BEGIN');
     try {

@@ -128,36 +128,48 @@ describe('VectorIndexSchemaService', () => {
     ).toBeUndefined();
   });
 
-  it('fences stale background DDL, rolls back failed installs and retires an old owner', async () => {
+  it('rolls back an installation that outlives its lease and accepts a new claim', () => {
+    const registry = new VectorIndexRegistry(db);
+    const route = schema.register(space, 'memory');
+    const lease = required(registry.claim(route, 'sleep', 60000));
+    const now = Date.now();
+    const clock = jest
+      .spyOn(Date, 'now')
+      .mockReturnValueOnce(now)
+      .mockReturnValue(now + 120000);
+    try {
+      expect(schema.ensure(space, 'memory', lease)).toBeNull();
+      expect(schema.resolve(route)).toBeNull();
+      const fresh = required(registry.claim(route, 'awake', 60000));
+      expect(schema.ensure(space, 'memory', fresh)).toMatchObject(route);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('fences stale background DDL, rolls back failed installs and retires an old owner', () => {
     const registry = new VectorIndexRegistry(db);
     const route = schema.register(space, 'code');
-    const target = { dbPath: file, extension: vec.getLoadablePath() };
     const stale = required(registry.claim(route, 'one', 60000));
     registry.release(stale);
     const lease = required(registry.claim(route, 'two', 60000));
-    expect(await schema.installLocal(target, space, 'code', stale)).toBeNull();
+    expect(schema.ensure(space, 'code', stale)).toBeNull();
     db.exec(
       "CREATE TRIGGER abort_install BEFORE UPDATE ON embedding_index_meta BEGIN SELECT RAISE(ABORT,'reject'); END",
     );
-    await expect(
-      schema.installLocal(target, space, 'code', lease),
-    ).rejects.toThrow('reject');
+    expect(() => schema.ensure(space, 'code', lease)).toThrow('reject');
     expect(
       db
         .prepare("SELECT sql FROM sqlite_schema WHERE name='code_symbols_vec'")
         .get(),
     ).toMatchObject({ sql: expect.stringContaining('384') });
     db.exec('DROP TRIGGER abort_install');
-    expect(
-      await schema.installLocal(target, space, 'code', lease),
-    ).toMatchObject(route);
+    expect(schema.ensure(space, 'code', lease)).toMatchObject(route);
     registry.release(lease);
     const next = { ...space, modelId: 'next' };
     const other = schema.register(next, 'code');
     const replacement = required(registry.claim(other, 'other', 60000));
-    expect(
-      await schema.installLocal(target, next, 'code', replacement),
-    ).toMatchObject(other);
+    expect(schema.ensure(next, 'code', replacement)).toMatchObject(other);
     expect(schema.resolve(route)).toBeNull();
   });
 
@@ -165,12 +177,13 @@ describe('VectorIndexSchemaService', () => {
     const route = schema.register(space, 'memory');
     expect(schema.resolve(route)).toBeNull();
     for (const kind of ['memory', 'code'] as const) {
-      const table =
+      const legacy =
         kind === 'memory' ? 'memory_chunks_vec' : 'code_symbols_vec';
-      db.prepare(`INSERT INTO ${table}(rowid,embedding) VALUES (1,?)`).run(
+      db.prepare(`INSERT INTO ${legacy}(rowid,embedding) VALUES (1,?)`).run(
         Buffer.alloc(384 * 4),
       );
-      expect(schema.ensure(space, kind)?.table).toBe(table);
+      const { table, namespaceId } = required(schema.ensure(space, kind));
+      expect(table).toBe(`${legacy}_${namespaceId}`);
       expect(db.prepare(`SELECT rowid FROM ${table}`).get()).toBeUndefined();
       db.prepare(`INSERT INTO ${table}(rowid,embedding) VALUES (1,?)`).run(
         Buffer.alloc(768 * 4),
@@ -204,10 +217,18 @@ describe('VectorIndexSchemaService', () => {
     }
     db.exec('DELETE FROM memory_chunks');
     expect(
-      db.prepare('SELECT rowid FROM memory_chunks_vec').get(),
+      db
+        .prepare(
+          `SELECT rowid FROM ${required(restarted.resolve(route)).table}`,
+        )
+        .get(),
     ).toBeUndefined();
     expect(
-      db.prepare('SELECT rowid FROM code_symbols_vec').get(),
+      db
+        .prepare(
+          `SELECT rowid FROM ${required(restarted.ensure(space, 'code')).table}`,
+        )
+        .get(),
     ).toBeDefined();
   });
 
@@ -231,9 +252,10 @@ describe('VectorIndexSchemaService', () => {
 
   it.each([32, 4096])('accepts a supported boundary dimension of %i', (dim) => {
     const handle = required(schema.ensure({ ...space, dim }, 'code'));
-    db.prepare(
-      'INSERT INTO code_symbols_vec(rowid,embedding) VALUES (?,?)',
-    ).run(BigInt(1), Buffer.alloc(dim * 4));
+    db.prepare(`INSERT INTO ${handle.table}(rowid,embedding) VALUES (?,?)`).run(
+      BigInt(1),
+      Buffer.alloc(dim * 4),
+    );
     expect(schema.resolve(handle)).toEqual(handle);
     expectSources();
   });
@@ -250,12 +272,17 @@ describe('VectorIndexSchemaService', () => {
     expect(current.generation).toBeGreaterThan(old.generation);
     expect(schema.resolve(old)).toBeNull();
     db.exec(
-      'DROP TABLE code_symbols_vec; CREATE VIRTUAL TABLE code_symbols_vec USING vec0(embedding FLOAT[384])',
+      `DROP TABLE ${current.table}; CREATE VIRTUAL TABLE ${current.table} USING vec0(embedding FLOAT[384])`,
     );
     expect(schema.resolve(current)).toBeNull();
     expect(schema.ensure(space, 'code')?.generation).toBeGreaterThan(
       current.generation,
     );
+    const repaired = required(schema.ensure(space, 'code'));
+    for (let i = 0; i < 32 && schema.hasRetiredTables(); i++)
+      schema.retireBatch();
+    expect(schema.hasRetiredTables()).toBe(false);
+    expect(schema.resolve(repaired)).toEqual(repaired);
     expectSources();
   });
 
@@ -303,4 +330,117 @@ describe('VectorIndexSchemaService', () => {
       db.prepare(`SELECT rowid FROM ${remote.table}`).get(),
     ).toBeUndefined();
   });
+
+  it('releases allocated chunks after virtual row deletion on the bundled vec0', () => {
+    const insert = db.prepare(
+      'INSERT INTO memory_chunks_vec(rowid,embedding) VALUES(?,?)',
+    );
+    const vector = Buffer.alloc(384 * 4);
+    db.transaction(() => {
+      for (let i = 1; i <= 2048; i++) insert.run(BigInt(i), vector);
+    })();
+    const chunks = db.prepare(
+      'SELECT count(*) n FROM memory_chunks_vec_vector_chunks00',
+    );
+    expect(chunks.get()).toEqual({ n: 2 });
+    const remove = db.prepare('DELETE FROM memory_chunks_vec WHERE rowid=?');
+    db.transaction(() => {
+      for (let i = 1; i <= 1024; i++) remove.run(BigInt(i));
+    })();
+    expect(chunks.get()).toEqual({ n: 1 });
+    db.transaction(() => {
+      for (let i = 1025; i <= 2048; i++) remove.run(BigInt(i));
+    })();
+    expect(
+      db.prepare('SELECT rowid FROM memory_chunks_vec').get(),
+    ).toBeUndefined();
+    expect(chunks.get()).toEqual({ n: 0 });
+  });
+
+  it('retires 384-d tables in resumable batches with peer writes between commits', () => {
+    db.pragma('journal_mode=WAL');
+    db.exec('CREATE TABLE peer_writes(id INTEGER PRIMARY KEY)');
+    const vector = Buffer.alloc(384 * 4);
+    for (const table of ['memory_chunks_vec', 'code_symbols_vec']) {
+      const insert = db.prepare(
+        `INSERT INTO ${table}(rowid,embedding) VALUES (?,?)`,
+      );
+      db.transaction(() => {
+        for (let i = 1; i <= 8192; i++) insert.run(BigInt(i), vector);
+      })();
+    }
+    const active = required(schema.ensure(space, 'memory'));
+    required(schema.ensure(space, 'code'));
+    db.prepare(`INSERT INTO ${active.table}(rowid,embedding) VALUES(1,?)`).run(
+      Buffer.alloc(768 * 4),
+    );
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    const measure = () => ({
+      bytes: fs.statSync(file).size,
+      free: Number(db.pragma('freelist_count', { simple: true })),
+    });
+    const before = measure();
+    const times: number[] = [];
+    // Fail after the first virtual deletion but before commit. The same
+    // batch must be available on the next attempt.
+    const exec = db.exec.bind(db);
+    const fault = jest.spyOn(db, 'exec').mockImplementation((sql) => {
+      if (sql === 'COMMIT') throw new Error('interrupted');
+      return exec(sql);
+    });
+    try {
+      expect(() => schema.retireBatch()).toThrow('interrupted');
+    } finally {
+      fault.mockRestore();
+    }
+    expect(
+      db.prepare('SELECT count(*) n FROM memory_chunks_vec_rowids').get(),
+    ).toEqual({ n: 8192 });
+    const peer = new Database(file);
+    peer.pragma('busy_timeout=0');
+    try {
+      for (;;) {
+        const start = performance.now();
+        if (!schema.retireBatch()) break;
+        times.push(performance.now() - start);
+        peer.exec('INSERT INTO peer_writes DEFAULT VALUES');
+        expect(times.length).toBeLessThan(1000);
+        if (times.length === 3 || times.length === 41 || times.length === 93) {
+          db.close();
+          db = new Database(file);
+          db.loadExtension?.(vec.getLoadablePath());
+          schema = new VectorIndexSchemaService(db);
+        }
+        expect(schema.resolve(active)).toEqual(active);
+      }
+      expect(times.length).toBeGreaterThan(128);
+      expect(
+        db
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE name IN ('memory_chunks_vec','code_symbols_vec')",
+          )
+          .all(),
+      ).toEqual([]);
+      db.pragma('wal_checkpoint(TRUNCATE)');
+      const after = measure();
+      if (process.env['PTAH_MEASURE_VEC'])
+        console.info({
+          before,
+          after,
+          batches: times.length,
+          meanMs: times.reduce((sum, value) => sum + value, 0) / times.length,
+          maxMs: Math.max(...times),
+        });
+      expect(after.free - before.free).toBeGreaterThan(5000);
+      expect(db.prepare(`SELECT rowid FROM ${active.table}`).get()).toEqual({
+        rowid: 1,
+      });
+      db.exec('DELETE FROM memory_chunks');
+      expect(
+        db.prepare(`SELECT rowid FROM ${active.table}`).get(),
+      ).toBeUndefined();
+    } finally {
+      peer.close();
+    }
+  }, 30000);
 });

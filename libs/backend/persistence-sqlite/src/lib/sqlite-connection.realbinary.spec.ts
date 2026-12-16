@@ -12,7 +12,7 @@ function makeTempDbPath(): string {
 }
 
 describe('SqliteConnectionService — real-binary vec load (skipped without native)', () => {
-  let nativeAvailable = false;
+  let nativeAvailable: boolean;
   let nativeProbeError: string | null = null;
   try {
     require.resolve('better-sqlite3');
@@ -69,7 +69,15 @@ describe('SqliteConnectionService — real-binary vec load (skipped without nati
           service.db.prepare('SELECT * FROM code_symbols_vec').all(),
         ).toEqual([]);
         service.db.exec('INSERT INTO schema_migrations_vec_pending VALUES(13)');
-        expect(service.reloadVecExtension().ok).toBe(false);
+        expect(service.reloadVecExtension()).toMatchObject({
+          ok: false,
+          attemptedPath: getLoadablePath(),
+          fsExists: true,
+          error: {
+            code: 'SQLITE_ERROR',
+            message: expect.stringContaining('migration failed'),
+          },
+        });
         expect(service.vecExtensionLoaded).toBe(false);
       } finally {
         service.close();

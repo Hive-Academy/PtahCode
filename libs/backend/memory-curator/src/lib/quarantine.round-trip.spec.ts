@@ -145,7 +145,7 @@ function seedRow(raw: RawDb, options: SeedRowOptions): void {
     .prepare('SELECT rowid FROM memory_chunks WHERE id = ?')
     .get(chunkId) as { rowid: number };
   raw
-    .prepare('INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)')
+    .prepare('INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (?, ?)')
     .run(BigInt(row.rowid), Buffer.from(new Float32Array(EMBED_DIM).buffer));
 }
 

@@ -60,7 +60,7 @@ it('rolls back stale pages after text, owner, root and reused rowid changes, the
     ).run(last.rowid, last.memory_id, last.text, last.owned);
     expect(publishMemoryPage(db, lease, progress, page, vectors)).toBeNull();
     expect(
-      db.prepare('SELECT COUNT(*) n FROM memory_chunks_vec').get(),
+      db.prepare(`SELECT COUNT(*) n FROM ${route.table}`).get(),
     ).toEqual({ n: 0 });
     const fresh = readMemoryPage(db, lease, null);
     if (!fresh) throw new Error('Missing fresh');
@@ -68,7 +68,7 @@ it('rolls back stale pages after text, owner, root and reused rowid changes, the
       publishMemoryPage(db, lease, progress, fresh, vectors),
     ).not.toBeNull();
     expect(
-      db.prepare('SELECT COUNT(*) n FROM memory_chunks_vec').get(),
+      db.prepare(`SELECT COUNT(*) n FROM ${route.table}`).get(),
     ).toEqual({ n: progress.total });
   } finally {
     fixture.close();

@@ -381,3 +381,145 @@ Note why all 307 focused tests passed despite the 3 blocking and 6 serious defec
   2. Fix B2: narrow `code_symbols_au` to `AFTER UPDATE OF text ON code_symbols`, skip already-normalized hashes in `normalizeCodeHashes`, and drop the redundant `idx_code_symbols_text_hash`.
   3. Fix B3: run pending vec migration catch-up on `reloadVecExtension()` and separate precondition unavailability from lease contention in `ensure()`.
   4. Fix S1–S6: defer coordinator boot scan + avoid redundant index/scan work at startup; stop marking already-embedded memory chunks dirty and stop `isFileUnchanged()` from flooding dirty keys while `!handle`; check `resolve(route)` before `embed()` in query resolvers; prevent unhandled rejections in `embedder-worker.ts`, clear `downloading` on failure/reranker error, emit `'offline'` for network errors, and renew or defer lease across cold downloads; make singleton `ReembedCoordinator` restartable across workspace close/reopen; and clean up orphaned `memory_chunks_vec` rows during memory reconciliation.
+
+
+---
+
+## Re-review
+
+### Summary
+
+| Metric | Value |
+| --- | --- |
+| Scope | `git diff HEAD~1..HEAD -- libs` (commit `cbe8c9670f`, plus fix reports `phase4-fix-a-report.md` and `phase4-fix-b-report.md`) |
+| Verdict | **REVISE** (`NEEDS_REVISION`) |
+| Previous findings fixed | 12 of 14 cleanly fixed (B1, B2, B3*, S2, S3, S4/FM9 & FM12, S5, S6, M1, M2, M3, m1, m2) |
+| Disputed claim (S4 / FM8) | **Upheld in favor of Fix B** (`Promise.race` does not cause an unhandled rejection) |
+| New / remaining defects | **2 Blocking**, **1 Serious**, **2 Moderate** |
+
+Commit `cbe8c9670f` cleanly resolves almost every defect from the initial review—B1, B2, B3, S2–S6, M1–M3, and m1–m2 are verified in the code—and Fix B is right on the disputed `Promise.race` mechanism. **However**, the new `libs/backend/persistence-sqlite/src/lib/vector-maintenance.ts` worker introduced for S1 creates two blocking defects and one serious lifecycle defect on packaged Electron and large production databases: it breaks unconditionally inside packaged Electron's `app.asar`, its second-connection `BEGIN IMMEDIATE` + `DROP TABLE code_symbols_vec` still synchronously blocks main-thread writes for up to 5 s (and causes user `SQLITE_BUSY` failures), and it spawns unowned, ref'd `Worker` threads with no abort/termination path at shutdown.
+
+---
+
+### Verification of previous findings
+
+| Finding | Status | Verified evidence |
+| --- | --- | --- |
+| **B1 / FM1** (`checkpoint-pressure` livelock) | **Fixed** | `reembed-coordinator.ts:314-318,404-420,722-726`: `preflight()` now runs before `register()`/`claim()`, updates `checkedAt` and `walBytes` on deferral, uses a 32 MiB growth delta above 512 MiB, and `defer('checkpoint-pressure')` skips `this.release()` so zero WAL frames are written while pressure persists. |
+| **B2 / FM2** (`code_symbols_au` FTS5 storm) | **Fixed** | `0098_embedding_index_meta.ts:53-57` narrows `code_symbols_au` to `AFTER UPDATE OF text ON code_symbols WHEN old.text IS NOT new.text`. `code-vector-backfill.ts:25,44-45` selects `text_hash`, skips already-matching rows, and tolerates concurrent deletes/replacements without aborting the batch. |
+| **B3 / FM3** (`db:reloadVec` stuck on pending migrations) | **Fixed** *(see R5)* | `sqlite-connection.service.ts:465-481` calls `migrationRunner.catchUpAfterReload(MIGRATIONS)`; `migration-runner.ts:451-530` handles archive preflight for version 57 and rechecks `schema_migrations_vec_pending` inside `BEGIN IMMEDIATE` so a peer catch-up cannot trigger a destructive replay of `0007`. `reembed-coordinator.ts:374-377,518-521` fails fast with `'unavailable'` when `!schema.available()`. (See R5 for diagnostic loss on failure.) |
+| **S1 / FM4** (startup stall & two-host `SQLITE_BUSY`) | **Regressed** *(see R1–R3)* | Boot-path fixes are solid: `0098_embedding_index_meta.ts:52` removes both 469k-row composite indexes (existing `idx_code_symbols_text_hash` from `0077` covers backfill/gap/cleanup queries), `boot-thoth-runtime.ts:278` and `cli-engine/src/lib/bootstrap/thoth-runtime.ts:159` defer startup with `coordinator.start(5000)`, and `reembed-coordinator.ts:729-738` replaces `COUNT(DISTINCT)` with O(1) `max(rowid)` in `preflight()`. However, offloading `installLocal`/`countSources`/`localGaps` to `vector-maintenance.ts` introduces R1, R2, and R3. |
+| **S2 / FM6–7** (3x memory embed, dirty rerank, `isFileUnchanged` flood) | **Fixed** | `memory.store.ts:644-656,748-785` skips `markDirty` on valid inline vector writes and trigger-covered deletions; `memory-search.service.ts:545,693-701,902` allows reranking when `stage === 'dirty'` while keeping both LRUs uncached; `reembed-coordinator.ts:601-624` short-circuits empty dirty drains and skips already-covered rows during normal `embedding`; `code-symbol.store.ts:441-450,472-490` skips `missingOnly` writes when `!handle`, acknowledges dirty keys under the publication fence, and returns `stage` to `'ready'` when the dirty queue is covered (`vector-index-registry.ts:196-220,303-315`). |
+| **S3 / FM5** (4.8 s search stall while `pending`) | **Fixed** | `memory-search.service.ts:266-270`, `search-worker-runtime.ts:206-216`, `code-symbol.store.ts:1242-1243`, and `reembed-coordinator.ts:227-228` all verify `reader.resolve(route)?.kind === kind` before dispatching query inference. |
+| **S4 / FM8** (`Promise.race` unhandled rejection — **disputed**) | **Dispute upheld (no bug)** | See dedicated adjudication below. Fix B is right on JS semantics, and the refactored loader/disposal in `embedder-worker.ts:193-239` is clean. |
+| **S4 / FM9 & FM12** (stuck `downloading: true`, `'offline'`, warmup lease) | **Fixed** | `embedder-worker-protocol.ts:100-106`, `embedder-worker.ts:203,282-300`, `embedder-status.service.ts:197-208`, and `reembed-coordinator.ts:296-301,491-508` emit terminal `'failed'` progress (clearing `downloading` while keeping embedder ready on reranker failure), preserve allowlisted network error codes across the wire to classify `'offline'`, and renew the lease every 40 s during warmup with abort/`finally` cleanup. |
+| **S5 / FM10** (singleton dead after `dispose()`) | **Fixed** | `reembed-coordinator.ts:77,183,229-231,243-261,286,294,304` recreates `AbortController` on `start()`, resets scheduling flags while preserving singleton listeners, captures per-run `signal` in `run()`, and decouples `query()` from the background controller. |
+| **S6 / FM11** (`memory:rebuildIndex` leaves orphans) | **Fixed** | `vector-index-schema.service.ts:261-268` and `reembed-coordinator.ts:464-470,681-704` reconcile both missing chunks and up to 32 orphan `memory_chunks_vec_rowids` per pass under the lease with a live `memory_chunks` rowid recheck. |
+| **M1** (CLI-only runtime never starts coordinator) | **Fixed** | `libs/backend/cli-engine/src/lib/bootstrap/thoth-runtime.ts:151-163,198-200` starts `coordinator.start(5000)` on the `runtime` tier (skipping `oneshot`) and disposes it in `disposeThoth()`. |
+| **M2** (`preflight()` backup double-count & orphan dirty rows) | **Fixed** | `reembed-coordinator.ts:729-741` removes the duplicate `backup` and existing `wal` reserves, capping destination headroom at 65,536 rows; `vector-index-schema.service.ts:114-117` deletes `embedding_index_dirty` rows in `retirement()`. |
+| **M3** (mismatched `text_hash` infinite ONNX loop) | **Fixed** | `reembed-coordinator.ts:631-657` normalizes mismatched `code_symbols.text_hash` rows under the lease before inference and marks the corrected hash dirty so the run converges. |
+| **m1** (missing job row misclassified in diagnostics) | **Fixed** | `diagnostics.service.ts:113` checks `if (!handle || stage !== 'ready')`. |
+| **m2** (extended SQLite busy/locked codes) | **Fixed** | `reembed-coordinator.ts:56-68` checks both `error.code` and `error.message` against `/SQLITE_(BUSY|LOCKED)\|database (?:table )?is locked/i`. |
+
+---
+
+### Adjudication of the disputed `Promise.race` claim (S4 / FM8)
+
+**Verdict: Fix B is correct; the original review's unhandled-rejection claim was inaccurate.**
+
+Under ECMA-262 `PerformPromiseRace`, `Promise.race([initialize(), timeout])` synchronously invokes `.then(resolveCapability, rejectCapability)` on **every** input promise before awaiting settlement. Once `timeout` rejects first and settles the outer race promise, `initialize()` already has an attached rejection handler (the settled `rejectCapability`, which is a no-op when invoked later). A subsequent rejection from `mod.pipeline(...)` or `if (!active) throw new Error('Model load expired')` therefore does **not** emit Node's `unhandledRejection` event (re-verified empirically under Node).
+
+Fix B's defensive rewrite in `libs/backend/memory-curator/src/lib/embedder/embedder-worker.ts:193-239`—mapping `initialize()` to a settled `{ pipeline } | { error }` outcome before racing, emitting `{ status: 'failed' }` on catch, and awaiting `pending.catch(...)` in `dispose()` before disposing a resolved pipeline—is clean, keeps late disposal failures contained, and fixes the genuine stuck-progress and disposal-ordering defects.
+
+---
+
+### New / remaining defects (all verified in code)
+
+#### Blocking
+
+##### R1. `vector-maintenance.ts` fails unconditionally in packaged Electron (`app.asar`), permanently bricking local index installation
+- **Severity:** Blocking
+- **Locations:**
+  - `libs/backend/persistence-sqlite/src/lib/vector-maintenance.ts:26,56-62`
+  - `libs/backend/memory-curator/src/lib/reembed-coordinator.ts:174-180,295-301,514-516`
+  - `apps/ptah-electron/electron-builder.yml:14,65`
+  - `apps/ptah-electron/esbuild.config.cjs:66`
+- **Failure scenario:**
+  1. Packaged Electron ships with `asar: true` and `asarUnpack: ['node_modules/better-sqlite3/**']` (`electron-builder.yml:14,65`), with `main.mjs` inside `resources/app.asar/main.mjs` and an ESM banner `const require = __ptah_createRequire(import.meta.url)` (`esbuild.config.cjs:66`).
+  2. For every file-backed database where `sqlite-vec` loaded, `ReembedCoordinator.file` (`reembed-coordinator.ts:174-180`) is defined, so `processIndex()` calls `schema.installLocal(this.file, ...)` -> `runMaintenance(...)`.
+  3. `vector-maintenance.ts:61` sets `driver: require.resolve('better-sqlite3')` (compiled by `esbuild --format=esm` to `__require.resolve("better-sqlite3")`) **without** rewriting `app.asar` to `app.asar.unpacked` via `toUnpackedAsarPath(...)` (`vec-load-diagnostic.ts:74-86`).
+  4. In packaged Electron, `createRequire(import.meta.url).resolve('better-sqlite3')` resolves through Electron's main-process ASAR `fs` patch to `.../resources/app.asar/node_modules/better-sqlite3/lib/index.js`.
+  5. Inside `new Worker(source, { eval: true })`, Node's `worker_threads` thread does **not** receive Electron's ASAR `fs` patch (which is why every other SQLite worker in `apps/ptah-electron`—`integrity-worker.mjs`, `wal-checkpoint-worker.mjs`, `search-worker.mjs`, `usage-import-worker.mjs`—runs as a bundled `utilityProcess`, not an inline `worker_threads` eval script). Calling `require(data.driver)` at `vector-maintenance.ts:26` hits the OS filesystem where `app.asar` is a regular file and fails with `MODULE_NOT_FOUND` / `ENOTDIR` (and `node_modules/better-sqlite3/lib/binding.js:44` resolves `../prebuilds/<target>.node` relative to `__dirname`, which also requires the unpacked tree).
+  6. `ReembedCoordinator.run()` (`reembed-coordinator.ts:295-301`) classifies the resulting error as neither `busy` nor `offline` and calls `this.fail('failed', error)`. Every packaged Electron user fails permanently on the first `installLocal()` call and never gets 768-d local vector indexes.
+  7. **Secondary ESM bundle fragility:** Verified directly via `esbuild --format=esm --platform=node --bundle --external:better-sqlite3`: `require.resolve('better-sqlite3')` compiles to `__require.resolve("better-sqlite3")`. That only works in bundles whose esbuild banner injects a real `const require = createRequire(import.meta.url)`; any ESM bundle without that banner gets esbuild's fallback proxy where `__require.resolve` is `undefined` (`TypeError: __require.resolve is not a function`).
+- **Required fix:** Stop spawning an ad-hoc `new Worker(eval)` with raw `require.resolve('better-sqlite3')`. Either route maintenance through the existing Electron `utilityProcess` / CLI `worker_threads` bundled worker architecture (matching `integrity-worker` / `wal-checkpoint-worker`), or—if `worker_threads` is retained only for non-ASAR hosts—rewrite `driver` with `toUnpackedAsarPath` and verify under Electron's packaged ASAR runtime.
+
+##### R2. Second-connection DDL (`DROP TABLE code_symbols_vec` under `BEGIN IMMEDIATE`) still freezes the main thread up to 5 s, causes user `SQLITE_BUSY` failures, and starves on its 100 ms timeout
+- **Severity:** Blocking
+- **Locations:**
+  - `libs/backend/persistence-sqlite/src/lib/vector-maintenance.ts:27,31-41`
+  - `libs/backend/persistence-sqlite/src/lib/vector-index-schema.service.ts:130-136,361-367`
+  - `libs/backend/persistence-sqlite/src/lib/sqlite-connection.service.ts:112`
+  - `libs/backend/memory-curator/src/lib/reembed-coordinator.ts:258,395-403`
+- **Failure scenario:**
+  1. SQLite WAL mode allows **at most one writer** across all connections to `ptah.sqlite`. Moving `installLocal()` to a second connection in a worker thread does not avoid writer-lock contention with the main thread.
+  2. Inside `install.immediate()` (`BEGIN IMMEDIATE`), the worker executes `DROP TABLE IF EXISTS code_symbols_vec; CREATE VIRTUAL TABLE code_symbols_vec USING vec0(embedding FLOAT[768])`. On the target 1.78 GB database (~1.25 GB `code_symbols_vec`, 469k rows, ~320k pages across `*_vector_chunks00` shadow tables), freeing those pages onto the freelist and writing freelist/schema pages to the WAL holds the single database-wide write lock for seconds.
+  3. **Main-thread freeze & user `SQLITE_BUSY`:** `BackgroundWorkAdmission` (`reembed-coordinator.ts:395-403`) only checks admission before `step()` starts; it does not block subsequent user or background writes on the main thread. The main connection uses `PRAGMA busy_timeout = 5000` (`sqlite-connection.service.ts:112`) and executes synchronous `better-sqlite3` writes on the Electron main loop (chat/session writes, memory writes, `code_symbols` updates, `markDirty`, cron, gateway). Any main-thread write arriving while the worker holds `BEGIN IMMEDIATE` **blocks the Electron main thread synchronously inside C++ `sqlite3_busy_timeout` for up to 5,000 ms**—defeating the off-main goal—and fails with `SQLITE_BUSY` if the `DROP TABLE` exceeds 5 s (cold disk, large WAL, Windows AV).
+  4. **Shutdown freeze:** If `ReembedCoordinator.dispose()` runs while the worker holds `BEGIN IMMEDIATE`, `dispose()` synchronously calls `this.release()` on the main thread (`reembed-coordinator.ts:258`), blocking shutdown up to 5,000 ms on the worker's lock.
+  5. **Worker starvation:** Conversely, the worker opens with `timeout: 100` (`vector-maintenance.ts:27`), so any >100 ms main-thread write or off-main WAL checkpoint aborts `install.immediate()` with `SQLITE_BUSY`, forcing `defer('busy')` + lease release/re-claim backoff up to 10 s.
+- **Required fix:** Never hold a multi-second `BEGIN IMMEDIATE` write lock across gigabytes of vec0 shadow pages on a live DB. Drain legacy `vec0` rows in small bounded transactions (e.g., deleting chunks of rowids from the old 384-d table in a leased `dropping`/`retiring` stage while yielding between slices so each write lock lasts milliseconds, before the final near-instant `DROP TABLE` + `CREATE VIRTUAL TABLE`), or coordinate the brief table swap through an explicit exclusive-write gate (`ISqliteExclusiveAccess`). Keep off-main workers strictly read-only (`countSources`, `localGaps`) unless coordinated with main-thread writes.
+
+#### Serious
+
+##### R3. Unowned, ref'd `Worker` lifetime at shutdown, workspace dispose, and `db:reset`
+- **Severity:** Serious
+- **Locations:**
+  - `libs/backend/persistence-sqlite/src/lib/vector-maintenance.ts:48-74`
+  - `libs/backend/memory-curator/src/lib/reembed-coordinator.ts:243-261,465,515,527,681,705`
+  - `libs/backend/cli-engine/src/lib/bootstrap/thoth-runtime.ts:198-232`
+- **Failure scenario:**
+  1. `runMaintenance()` accepts no `AbortSignal`, never calls `worker.unref()`, and never calls `worker.terminate()`. All five call sites in `ReembedCoordinator` only call `signal.throwIfAborted()` *after* `runMaintenance()` settles.
+  2. When `ReembedCoordinator.dispose()` runs (CLI exit via `disposeThoth()`, Electron `will-quit`, workspace close/reopen, or `db:reset`), `dispose()` aborts `this.controller` and returns synchronously while any in-flight `countSources` (469k-row scan), `localGaps`, or `installLocal` worker remains running.
+  3. Because Node `Worker` threads are ref'd by default, the orphaned worker keeps the CLI/Node process alive until the full scan or DDL completes. Meanwhile `disposeThoth()` / Electron shutdown calls `sqliteConnection.close()` while the worker still holds an open `better-sqlite3` handle to `ptah.sqlite` (blocking file rename/unlink on Windows during `db:reset`).
+  4. If an `installLocal` worker had already passed `guard` before `dispose()` ran `this.release()`, it commits `DROP TABLE` + `CREATE VIRTUAL TABLE` + `schema_state='ready'` *after* `dispose()` returned—and can overlap with a newly started `coordinator.start()` cycle after a workspace switch.
+- **Required fix:** Pass `AbortSignal` into `runMaintenance()`, track active workers, `unref()` when appropriate, and terminate (and await termination with a bounded shutdown budget, matching `TsDiagnosticsWorker` and `shutdown.ts`) on abort / `dispose()` before `SqliteConnectionService.close()`.
+
+#### Moderate
+
+##### R4. End-of-transaction lease expiry in `installLocal` permanently fails indexing instead of deferring
+- **Severity:** Moderate
+- **Locations:**
+  - `libs/backend/persistence-sqlite/src/lib/vector-maintenance.ts:36,44,64-65`
+  - `libs/backend/memory-curator/src/lib/reembed-coordinator.ts:292-302`
+- **Failure scenario:** If `now >= data.expires` triggers after `DROP TABLE` completes (e.g., slow disk or OS sleep/resume mid-DDL), `vector-maintenance.ts:36` throws `Error('Vector lease expired')` (rolling back the transaction cleanly, so no partial DDL is committed). However, `installLocal()` rejects with that error rather than returning `null`, and `ReembedCoordinator.run()` only retries `busy(error)` (`SQLITE_BUSY|LOCKED`), so it enters `this.fail('failed', error)` and permanently stops background indexing until manual Retry—contradicting start-of-transaction expiry in `guard`, which returns `false` -> `null` -> `defer('busy')`.
+- **Required fix:** Return `false` (or catch a dedicated expired sentinel in `installLocal()` and return `null`) after rollback so `ReembedCoordinator` defers and re-claims a fresh lease automatically.
+
+##### R5. Failed `catchUpAfterReload` wipes `vecDiagnostic.attemptedPath` and hides failure cause
+- **Severity:** Moderate
+- **Locations:**
+  - `libs/backend/persistence-sqlite/src/lib/sqlite-connection.service.ts:465-481`
+  - `libs/backend/rpc-handlers/src/lib/handlers/persistence-rpc.handlers.ts:240-250`
+- **Failure scenario:** During `db:reloadVec`, `this.loadVecExtension(db)` succeeds and populates `this.vecDiagnostic.attemptedPath` and `fsExists`. If `this.migrationRunner.catchUpAfterReload(MIGRATIONS)` then throws (e.g., transient `SQLITE_BUSY` from a peer host, archive I/O error, or conflicting DDL), lines 473–478 replace `this.vecDiagnostic` with `buildBaseDiagnostic({ ok: false, reason: 'load-failed', error: { message: 'Deferred vector migration failed' } })`, wiping `attemptedPath` (breaking `db:openBindingFolder`) and masking the underlying cause (`SQLITE_BUSY` vs DDL conflict). Note also that partial per-migration commits leave `vec0` loaded in SQLite while `this.vecLoaded = false` (safe because `schema_migrations_vec_pending` remains non-empty so `VectorIndexReader.available()` stays `false`, and a subsequent `db:reloadVec` retry succeeds).
+- **Required fix:** Preserve `attemptedPath`, `fsExists`, and `packageName` from the successful load diagnostic when building the catch-up failure diagnostic, and include a sanitized cause classification (e.g. `SQLITE_BUSY` retry hint vs migration conflict).
+
+---
+
+### Re-review verification evidence
+
+Run serially with disposable `HOME` (zero source edits, zero git writes, zero writes to `~/.ptah`):
+- `ptah_get_diagnostics` on `vector-maintenance.ts`, `vector-index-schema.service.ts`, `sqlite-connection.service.ts`, `migration-runner.ts`, `reembed-coordinator.ts`, `embedder-worker.ts`: **0 errors, 0 warnings**.
+- `npx jest --config libs/backend/persistence-sqlite/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/persistence-sqlite/src/lib/vector-index-schema.service.spec.ts libs/backend/persistence-sqlite/src/lib/sqlite-connection.realbinary.spec.ts`: **2 suites, 14 tests passed**.
+- `npx jest --config libs/backend/memory-curator/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/memory-curator/src/lib/reembed-coordinator.spec.ts libs/backend/memory-curator/src/lib/embedder/embedder-worker.spec.ts libs/backend/memory-curator/src/lib/embedder/embedder-status.service.spec.ts libs/backend/memory-curator/src/lib/code-symbol.store.spec.ts libs/backend/memory-curator/src/lib/code-vector-backfill.spec.ts libs/backend/memory-curator/src/lib/diagnostics.service.spec.ts`: **6 suites, 128 tests passed**.
+- In-memory `esbuild.buildSync({ entryPoints: ['libs/backend/persistence-sqlite/src/lib/vector-maintenance.ts'], bundle: true, platform: 'node', format: 'esm', external: ['better-sqlite3'], write: false })`: confirmed `require.resolve('better-sqlite3')` emits `__require.resolve("better-sqlite3")` and does not apply `toUnpackedAsarPath`.
+- Empirical Node probe for `Promise.race([lateRejectingInit, fasterTimeout])`: confirmed zero `unhandledRejection` events.
+
+---
+
+### Re-review Verdict
+
+- **Verdict:** **REVISE** (`NEEDS_REVISION`)
+- **Required before approval:**
+  1. **Fix R1 (Blocking):** Eliminate the packaged Electron `app.asar` breakage in `vector-maintenance.ts` (and remove implicit ESM banner coupling for `require.resolve('better-sqlite3')`).
+  2. **Fix R2 (Blocking):** Remove multi-second `BEGIN IMMEDIATE` DDL (`DROP TABLE code_symbols_vec`) from a contending second connection—either drain legacy `vec0` rows in small bounded transactions before the table swap or gate the swap through exclusive SQLite access so main-thread writes cannot freeze for up to 5 s or fail with `SQLITE_BUSY`.
+  3. **Fix R3 (Serious):** Give maintenance workers an `AbortSignal` / `terminate()` / shutdown drain lifecycle so no ref'd worker outlives `ReembedCoordinator.dispose()` or `SqliteConnectionService.close()`.
+  4. **Fix R4 & R5 (Moderate):** Treat post-DDL lease expiry in `installLocal` as retryable (`null` -> `defer('busy')`) instead of terminal `'failed'`, and preserve `attemptedPath` / failure classification in `reloadVecExtension()` when `catchUpAfterReload` throws.

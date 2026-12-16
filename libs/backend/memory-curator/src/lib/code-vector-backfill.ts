@@ -1,3 +1,4 @@
+import { nextHashes } from './vector-coverage';
 import {
   VectorIndexReader,
   VectorIndexRegistry,
@@ -75,13 +76,7 @@ export function readCodePage(
     const keys = dirty.slice(0, 32);
     const hashes = keys.length
       ? keys.map((k) => k.sourceKey)
-      : (
-          db
-            .prepare(
-              'SELECT DISTINCT text_hash FROM code_symbols WHERE text_hash>? ORDER BY text_hash LIMIT 32',
-            )
-            .all(cursor ?? '') as { text_hash: string }[]
-        ).map((row) => row.text_hash);
+      : nextHashes(db, cursor ?? '', 32);
     return { hashes, sources: resolveMisses(db, handle, hashes), dirty: keys };
   });
 }

@@ -1,6 +1,8 @@
 import 'reflect-metadata';
+import { DatabaseSync } from 'node:sqlite';
 import type { StatsFs } from 'node:fs';
 import { truncateSync, statSync } from 'node:fs';
+import { scanCoverage } from './vector-coverage';
 import { MemoryStore } from './memory.store';
 import { VecStatusService } from '@ptah-extension/persistence-sqlite';
 import type {
@@ -218,7 +220,7 @@ it('defers once on governor timeout and cancels the in-flight page on shutdown',
       .get(),
   ).toMatchObject({ stage: 'embedding', lease_owner: null });
   expect(
-    fixture.db.prepare('SELECT count(*) n FROM memory_chunks_vec').get(),
+    fixture.db.prepare('SELECT count(*) n FROM memory_chunks_vec_1').get(),
   ).toEqual({ n: 0 });
 });
 
@@ -292,13 +294,13 @@ it('repairs a missing physical row behind the committed cursor before ready', as
       texts.map(() => new Float32Array(32)),
     )
     .mockImplementationOnce(async (texts) => {
-      fixture.db.exec('DELETE FROM memory_chunks_vec WHERE rowid=1');
+      fixture.db.exec('DELETE FROM memory_chunks_vec_1 WHERE rowid=1');
       return texts.map(() => new Float32Array(32));
     });
   await coordinator.ensure('memory', 'manual');
   expect(embed.mock.calls.map(([texts]) => texts.length)).toEqual([32, 1, 1]);
   expect(
-    fixture.db.prepare('SELECT count(*) AS n FROM memory_chunks_vec').get(),
+    fixture.db.prepare('SELECT count(*) AS n FROM memory_chunks_vec_1').get(),
   ).toEqual({ n: 33 });
 });
 
@@ -338,7 +340,9 @@ it('reserves offline namespaces, resumes on vec recovery and releases its subscr
 });
 
 it('backs off without writes under a growing large WAL with a pinned reader and resumes at a stable size', async () => {
-  const reader = fixture.secondConnection();
+  // Pin only a relational snapshot. Loading vec0 into a second SQLite
+  // implementation in this process replaces its native API dispatch table.
+  const reader = new DatabaseSync(fixture.dbPath);
   const path = fixture.dbPath + '-wal';
   reader.exec('BEGIN; SELECT * FROM embedding_index_meta');
   const changes = () => fixture.db.prepare('SELECT total_changes() n').get();
@@ -363,6 +367,7 @@ it('backs off without writes under a growing large WAL with a pinned reader and 
     await ready;
   } finally {
     reader.exec('ROLLBACK');
+    reader.close();
     clock.mockRestore();
   }
 });
@@ -459,13 +464,13 @@ it('restarts after workspace close and removes orphan vectors before manual succ
   coordinator.dispose();
   coordinator.start();
   const add = fixture.db.prepare(
-    'INSERT INTO memory_chunks_vec(rowid,embedding) VALUES(?,?)',
+    'INSERT INTO memory_chunks_vec_1(rowid,embedding) VALUES(?,?)',
   );
   for (let i = 2; i < 36; i++)
     add.run(BigInt(i), Buffer.alloc(provider.dim * 4));
   await coordinator.ensure('memory', 'manual');
   expect(
-    fixture.db.prepare('SELECT count(*) n FROM memory_chunks_vec').get(),
+    fixture.db.prepare('SELECT count(*) n FROM memory_chunks_vec_1').get(),
   ).toEqual({ n: 1 });
   await coordinator.query(undefined, 'code', 'after');
   expect(embed.mock.calls.at(-1)?.[1]).not.toHaveProperty('signal');
@@ -527,4 +532,76 @@ it('repairs a legacy hash introduced after installation before inference', async
   expect(
     fixture.db.prepare('SELECT length(text_hash) n FROM code_symbols').get(),
   ).toEqual({ n: 64 });
+});
+
+it('pages counts and gaps across repeated hashes, covered pages and late orphans', () => {
+  const { db } = fixture;
+  const schema = new VectorIndexSchemaService(db);
+  const memory = schema.ensure(localSpace(provider), 'memory');
+  const code = schema.ensure(localSpace(provider), 'code');
+  if (!memory || !code) throw new Error('Missing namespace');
+  db.transaction(() => {
+    seed(513);
+    const insert = db.prepare(
+      `INSERT INTO ${memory.table}(rowid,embedding) VALUES (?,?)`,
+    );
+    for (let i = 1; i <= 514; i++) {
+      if (i !== 512) insert.run(BigInt(i), Buffer.alloc(128));
+    }
+    db.exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1026)
+      INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at)
+      SELECT 'id'||n,'root','x','function','f','subject'||n,'same',printf('%04d', n%513),1,1,1 FROM seq`);
+    db.prepare(
+      "INSERT INTO code_vector_keys(namespace_id,text_hash) VALUES (?,'unused')",
+    ).run(code.namespaceId);
+  })();
+  for (const kind of ['memory', 'code'] as const) {
+    const count = scanCoverage(db, kind);
+    expect(count.next()).toEqual({ done: false, value: [] });
+    expect(db.inTransaction).toBe(false);
+    expect(count.next()).toEqual({ done: false, value: [] });
+    expect(count.next()).toEqual({ done: true, value: 513 });
+  }
+  const coverage = scanCoverage(db, 'memory', memory);
+  expect(coverage.next()).toEqual({ done: false, value: [] });
+  expect([...coverage].flat()).toEqual(['chunk511', 514]);
+  const gaps = [...scanCoverage(db, 'code', code)];
+  expect(gaps.every((page) => page.length <= 32)).toBe(true);
+  expect(gaps.flat()).toHaveLength(514);
+  expect(gaps.flat().at(-1)).toBe('unused');
+});
+
+it('returns to the governor between retirement batches and defers after a lost lease', async () => {
+  const { db } = fixture;
+  const schema = new VectorIndexSchemaService(db);
+  const space = localSpace(provider);
+  const handle = schema.ensure(space, 'memory');
+  if (!handle) throw new Error('Missing namespace');
+  const insert = db.prepare(
+    'INSERT INTO code_symbols_vec(rowid,embedding) VALUES (?,?)',
+  );
+  db.transaction(() => {
+    for (let i = 1; i <= 2048; i++)
+      insert.run(BigInt(i), Buffer.alloc(384 * 4));
+  })();
+  db.exec('DROP TABLE memory_chunks_vec');
+  const isClear = jest.fn(() => true);
+  coordinator = create({ isClear, whenClear: async () => 'timeout' });
+  await coordinator['step']();
+  await coordinator['step']();
+  const remaining = () =>
+    db.prepare('SELECT count(*) n FROM code_symbols_vec_rowids').get();
+  const afterFirst = remaining() as { n: number };
+  expect(afterFirst.n).toBeGreaterThanOrEqual(1920);
+  expect(afterFirst.n).toBeLessThan(2048);
+  db.exec('UPDATE embedding_index_jobs SET lease_expiry=0');
+  await coordinator['step']();
+  expect(coordinator.snapshot()).toMatchObject({
+    stage: 'waiting',
+    reasonCode: 'busy',
+  });
+  expect(remaining()).toEqual(afterFirst);
+  await coordinator['step']();
+  expect((remaining() as { n: number }).n).toBeLessThan(afterFirst.n);
+  expect(isClear).toHaveBeenCalledTimes(4);
 });

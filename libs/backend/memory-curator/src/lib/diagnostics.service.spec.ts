@@ -488,7 +488,7 @@ describe('MemoryDiagnosticsService with bot-owned memory (0088)', () => {
       "INSERT INTO code_vector_keys(vector_id,namespace_id,text_hash) VALUES (1,?,'hash')",
     ).run(handle.namespaceId);
     const insert = db.prepare(
-      'INSERT INTO code_symbols_vec(rowid,embedding) VALUES (?,?)',
+      `INSERT INTO ${handle.table}(rowid,embedding) VALUES (?,?)`,
     );
     insert.run(BigInt(1), Buffer.alloc(handle.dim * 4));
     const healthy = (await service.getSnapshot()).dbHealth;
@@ -499,7 +499,7 @@ describe('MemoryDiagnosticsService with bot-owned memory (0088)', () => {
       codeDistinctHashes: 1,
       codeCoveredHashes: 1,
     });
-    db.exec('DELETE FROM code_symbols_vec WHERE rowid=1');
+    db.exec(`DELETE FROM ${handle.table} WHERE rowid=1`);
     expect((await service.getSnapshot()).dbHealth.coherent).toBe(false);
     insert.run(BigInt(2), Buffer.alloc(handle.dim * 4));
     expect((await service.getSnapshot()).dbHealth.mismatches).toContain(

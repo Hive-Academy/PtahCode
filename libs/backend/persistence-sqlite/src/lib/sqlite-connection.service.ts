@@ -471,11 +471,22 @@ export class SqliteConnectionService {
           error,
         });
         this.vecLoaded = false;
-        this.vecDiagnostic = buildBaseDiagnostic({
+        const cause =
+          error instanceof Error && error.cause ? error.cause : error;
+        const code =
+          cause && typeof cause === 'object' && 'code' in cause
+            ? String(cause.code)
+            : undefined;
+        this.vecDiagnostic = {
+          ...this.vecDiagnostic,
           ok: false,
           reason: 'load-failed',
-          error: { message: 'Deferred vector migration failed' },
-        });
+          error: {
+            code: code ?? 'MIGRATION_FAILED',
+            message:
+              'Deferred vector migration failed: ' + stringifyError(error),
+          },
+        };
       }
     }
     return this.vecDiagnostic;

@@ -806,7 +806,7 @@ describe('SearchWorkerRuntime bot partition isolation (real database)', () => {
       ).not.toBeNull();
       fixture.seedBot(FIXTURE_BOT_A);
       const insertVector = fixture.db.prepare(
-        'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)',
+        'INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)',
       );
       const rowidOf = fixture.db.prepare(
         'SELECT rowid FROM memory_chunks WHERE id = ?',

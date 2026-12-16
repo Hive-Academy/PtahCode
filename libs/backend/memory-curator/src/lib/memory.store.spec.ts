@@ -771,7 +771,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
         ).n;
         const vecCount = (
           service.db
-            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec')
+            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec_1')
             .get() as { n: number }
         ).n;
         expect(memoryCount).toBe(1);
@@ -780,7 +780,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
 
         const rowids = service.db
           .prepare(
-            'SELECT c.rowid AS crowid, v.rowid AS vrowid FROM memory_chunks c LEFT JOIN memory_chunks_vec v ON v.rowid = c.rowid ORDER BY c.rowid',
+            'SELECT c.rowid AS crowid, v.rowid AS vrowid FROM memory_chunks c LEFT JOIN memory_chunks_vec_1 v ON v.rowid = c.rowid ORDER BY c.rowid',
           )
           .all() as Array<{ crowid: number; vrowid: number | null }>;
         expect(rowids).toHaveLength(2);
@@ -831,7 +831,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
         ).n;
         const vecCount = (
           service.db
-            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec')
+            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec_1')
             .get() as { n: number }
         ).n;
         expect(memoryCount).toBe(2);
@@ -875,7 +875,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
         ).n;
         const vecCount = (
           service.db
-            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec')
+            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec_1')
             .get() as { n: number }
         ).n;
         expect(chunkCount).toBe(3);
@@ -883,7 +883,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
 
         const rowids = service.db
           .prepare(
-            'SELECT c.rowid AS crowid, v.rowid AS vrowid FROM memory_chunks c LEFT JOIN memory_chunks_vec v ON v.rowid = c.rowid ORDER BY c.rowid',
+            'SELECT c.rowid AS crowid, v.rowid AS vrowid FROM memory_chunks c LEFT JOIN memory_chunks_vec_1 v ON v.rowid = c.rowid ORDER BY c.rowid',
           )
           .all() as Array<{ crowid: number; vrowid: number | null }>;
         expect(rowids).toHaveLength(3);

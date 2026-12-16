@@ -31,10 +31,8 @@ const UNOWNED_CHUNKS_SQL =
   'SELECT COUNT(*) AS n FROM memory_chunks mc JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL';
 const OWNED_CHUNKS_SQL =
   'SELECT COUNT(*) AS n FROM memory_chunks mc JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NOT NULL';
-const UNOWNED_VEC_SQL =
-  'SELECT COUNT(*) AS n FROM memory_chunks_vec v JOIN memory_chunks mc ON mc.rowid = v.rowid JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL';
-const UNOWNED_VEC_ROWIDS_SQL =
-  'SELECT COUNT(*) AS n FROM memory_chunks_vec_rowids v JOIN memory_chunks mc ON mc.rowid = v.rowid JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL';
+const unownedVectors = (table: string) =>
+  `SELECT COUNT(*) AS n FROM ${table} v JOIN memory_chunks mc ON mc.rowid = v.rowid JOIN memories m ON m.id = mc.memory_id WHERE m.owner_bot_id IS NULL`;
 
 @injectable()
 export class MemoryDiagnosticsService {
@@ -119,7 +117,10 @@ export class MemoryDiagnosticsService {
       ? this.safeCount(
           db,
           'memory_chunks_vec',
-          [UNOWNED_VEC_SQL, UNOWNED_VEC_ROWIDS_SQL],
+          [
+            unownedVectors(memory.table),
+            unownedVectors(`${memory.table}_rowids`),
+          ],
           countErrors,
         )
       : 0;
@@ -128,8 +129,8 @@ export class MemoryDiagnosticsService {
           db,
           'memory_chunks_vec',
           [
-            'SELECT COUNT(*) AS n FROM memory_chunks_vec',
-            'SELECT COUNT(*) AS n FROM memory_chunks_vec_rowids',
+            `SELECT COUNT(*) AS n FROM ${memory.table}`,
+            `SELECT COUNT(*) AS n FROM ${memory.table}_rowids`,
           ],
           countErrors,
         )
@@ -139,8 +140,8 @@ export class MemoryDiagnosticsService {
           db,
           'code_symbols_vec',
           [
-            'SELECT COUNT(*) AS n FROM code_symbols_vec',
-            'SELECT COUNT(*) AS n FROM code_symbols_vec_rowids',
+            `SELECT COUNT(*) AS n FROM ${code.table}`,
+            `SELECT COUNT(*) AS n FROM ${code.table}_rowids`,
           ],
           countErrors,
         )
@@ -155,7 +156,7 @@ export class MemoryDiagnosticsService {
           db,
           'codeCoveredHashes',
           [
-            `SELECT count(*) n FROM code_vector_keys k JOIN code_symbols_vec_rowids v ON v.rowid=k.vector_id
+            `SELECT count(*) n FROM code_vector_keys k JOIN ${code.table}_rowids v ON v.rowid=k.vector_id
        WHERE k.namespace_id=? AND EXISTS(SELECT 1 FROM code_symbols s WHERE s.text_hash=k.text_hash)`,
           ],
           countErrors,
@@ -174,7 +175,7 @@ export class MemoryDiagnosticsService {
     const coveredMemory = memory
       ? count(
           'coveredMemory',
-          'SELECT count(*) n FROM memory_chunks_vec_rowids v JOIN memory_chunks c ON c.rowid=v.rowid',
+          `SELECT count(*) n FROM ${memory.table}_rowids v JOIN memory_chunks c ON c.rowid=v.rowid`,
         )
       : 0;
     const failedTables = new Set(countErrors.map((e) => e.split(':')[0]));

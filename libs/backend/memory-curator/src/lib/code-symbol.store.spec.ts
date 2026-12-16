@@ -644,7 +644,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         ).n;
         const vecCount = (
           service.db
-            .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec')
+            .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec_1')
             .get() as { n: number }
         ).n;
         expect(symbolCount).toBe(2);
@@ -652,7 +652,7 @@ describe('CodeSymbolStore (native-gated)', () => {
 
         const rowids = service.db
           .prepare(
-            'SELECT k.vector_id AS srowid, v.rowid AS vrowid FROM code_symbols s JOIN code_vector_keys k USING(text_hash) LEFT JOIN code_symbols_vec v ON v.rowid = k.vector_id ORDER BY s.rowid',
+            'SELECT k.vector_id AS srowid, v.rowid AS vrowid FROM code_symbols s JOIN code_vector_keys k USING(text_hash) LEFT JOIN code_symbols_vec_1 v ON v.rowid = k.vector_id ORDER BY s.rowid',
           )
           .all() as Array<{ srowid: number; vrowid: number | null }>;
         expect(rowids).toHaveLength(2);
@@ -700,7 +700,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         ).n;
         const vecCount = (
           service.db
-            .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec')
+            .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec_1')
             .get() as { n: number }
         ).n;
         expect(symbolCount).toBe(1);
@@ -725,7 +725,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         expect(updatedSymbolRowid).toBe(firstSymbolRowid);
 
         const vecRowid = (
-          service.db.prepare('SELECT rowid FROM code_symbols_vec').get() as {
+          service.db.prepare('SELECT rowid FROM code_symbols_vec_1').get() as {
             rowid: number;
           }
         ).rowid;
@@ -811,12 +811,12 @@ describe('CodeSymbolStore (native-gated)', () => {
           .spyOn(dbRef, 'prepare')
           .mockImplementation((sql: string) => {
             const stmt = originalPrepare(sql);
-            if (/INTO code_symbols_vec/i.test(sql)) {
+            if (/INTO code_symbols_vec_1/i.test(sql)) {
               return {
                 ...stmt,
                 run: () => {
                   throw new Error(
-                    'Only integers are allows for primary key values on code_symbols_vec',
+                    'Only integers are allows for primary key values on code_symbols_vec_1',
                   );
                 },
               } as unknown as ReturnType<typeof originalPrepare>;
@@ -1856,7 +1856,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         expect(
           (
             service.db
-              .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec')
+              .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec_1')
               .get() as { n: number }
           ).n,
         ).toBe(1);
@@ -1904,7 +1904,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         expect(
           (
             service.db
-              .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec')
+              .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec_1')
               .get() as { n: number }
           ).n,
         ).toBe(1);
@@ -1974,7 +1974,7 @@ describe('CodeSymbolStore (native-gated)', () => {
             }
           ).n;
         expect(countOf('code_symbols_fts')).toBe(count);
-        expect(countOf('code_symbols_vec')).toBe(count);
+        expect(countOf('code_symbols_vec_1')).toBe(count);
       } finally {
         service.close();
       }
@@ -2029,7 +2029,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         expect(
           (
             service.db
-              .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec')
+              .prepare('SELECT COUNT(*) AS n FROM code_symbols_vec_1')
               .get() as { n: number }
           ).n,
         ).toBe(2);
@@ -2091,7 +2091,7 @@ describe('CodeSymbolStore (native-gated)', () => {
   ): Buffer | undefined {
     const row = service.db
       .prepare(
-        'SELECT embedding AS embedding FROM code_symbols_vec WHERE rowid = ?',
+        'SELECT embedding AS embedding FROM code_symbols_vec_1 WHERE rowid = ?',
       )
       .get(rowid) as { embedding: Buffer } | undefined;
     return row?.embedding;
@@ -2151,7 +2151,7 @@ describe('CodeSymbolStore (native-gated)', () => {
           ),
         );
         expect(embedder.embed).toHaveBeenCalledTimes(1);
-        expect(countTable(service, 'code_symbols_vec')).toBe(1);
+        expect(countTable(service, 'code_symbols_vec_1')).toBe(1);
         const all = await store.searchSymbols('nonsense', 20);
         expect(new Set(all.hits.map((r) => r.id)).size).toBe(10);
         for (const root of roots) {
@@ -2160,7 +2160,7 @@ describe('CodeSymbolStore (native-gated)', () => {
           expect(scoped.hits).toHaveLength(1);
           expect(all.hits.map((r) => r.id)).toContain(scoped.hits[0].id);
           store.purgeWorkspace(root);
-          expect(countTable(service, 'code_symbols_vec')).toBe(
+          expect(countTable(service, 'code_symbols_vec_1')).toBe(
             root === roots[9] ? 0 : 1,
           );
         }
@@ -2183,14 +2183,14 @@ describe('CodeSymbolStore (native-gated)', () => {
           [entry],
           'fp',
         );
-        expect(countTable(service, 'code_symbols_vec')).toBe(0);
+        expect(countTable(service, 'code_symbols_vec_1')).toBe(0);
         setVecAvailable(service, true);
         expect(
           store.isFileUnchanged(entry.workspaceRoot, entry.filePath, 'fp'),
         ).toBe(true);
         expect(countTable(service, 'embedding_index_dirty')).toBe(1);
         await store.insertBatch([entry]);
-        expect(countTable(service, 'code_symbols_vec')).toBe(1);
+        expect(countTable(service, 'code_symbols_vec_1')).toBe(1);
       } finally {
         service.close();
       }
@@ -2354,7 +2354,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         expect(store.purgeJunk('/ws/a')).toBe(1);
 
         expect(countTable(service, 'code_symbols')).toBe(2);
-        expect(countTable(service, 'code_symbols_vec')).toBe(2);
+        expect(countTable(service, 'code_symbols_vec_1')).toBe(2);
         expect(vecEmbedding(service, junkRowid)).toBeUndefined();
         const keepLeft = vecEmbedding(service, keepRowid);
         const otherLeft = vecEmbedding(service, otherRowid);
@@ -2412,7 +2412,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         expect(store.purgeWorkspace('/ws/a')).toBe(2);
 
         expect(countTable(service, 'code_symbols')).toBe(1);
-        expect(countTable(service, 'code_symbols_vec')).toBe(1);
+        expect(countTable(service, 'code_symbols_vec_1')).toBe(1);
         expect(vecEmbedding(service, firstRowid)).toBeUndefined();
         expect(vecEmbedding(service, secondRowid)).toBeUndefined();
         const otherLeft = vecEmbedding(service, otherRowid);
@@ -2459,7 +2459,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         const deleted = store.purgeMissing('/test/ws', [keep.filePath]);
         expect(deleted).toBe(201);
         expect(countTable(service, 'code_symbols')).toBe(2);
-        expect(countTable(service, 'code_symbols_vec')).toBe(2);
+        expect(countTable(service, 'code_symbols_vec_1')).toBe(2);
         expect(countTable(service, 'code_symbols_fts')).toBe(2);
         const remaining = service.db
           .prepare(
@@ -2527,7 +2527,7 @@ describe('CodeSymbolStore (native-gated)', () => {
         // Batch 1 (200 files) committed. Batch 2 (1 file) rolled back, so
         // that symbol and its vec/FTS row are still there with `keep`.
         expect(countTable(service, 'code_symbols')).toBe(2);
-        expect(countTable(service, 'code_symbols_vec')).toBe(2);
+        expect(countTable(service, 'code_symbols_vec_1')).toBe(2);
         expect(countTable(service, 'code_symbols_fts')).toBe(2);
         const keepRow = service.db
           .prepare('SELECT COUNT(*) AS n FROM code_symbols WHERE file_path = ?')
@@ -2614,7 +2614,7 @@ describe('CodeSymbolStore (native-gated)', () => {
           [entry],
           'old',
         );
-        expect(countTable(service, 'code_symbols_vec')).toBe(0);
+        expect(countTable(service, 'code_symbols_vec_1')).toBe(0);
         expect(
           store.isFileUnchanged(entry.workspaceRoot, entry.filePath, 'new'),
         ).toBe(true);

@@ -455,7 +455,7 @@ describe('memory graph partitions on the ownership fixture', () => {
         .get(chunkId) as { rowid: number | bigint };
       fixture.db
         .prepare(
-          'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)',
+          'INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)',
         )
         .run(BigInt(row.rowid), vector);
     }

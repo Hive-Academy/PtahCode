@@ -124,7 +124,7 @@ describe('VectorIndexRegistry', () => {
         )
         .run(namespaceId, 'a').lastInsertRowid;
       db.prepare(
-        'INSERT INTO code_symbols_vec(rowid,embedding) VALUES (?,?)',
+        'INSERT INTO code_symbols_vec_1(rowid,embedding) VALUES (?,?)',
       ).run(BigInt(id), Buffer.alloc(768 * 4));
       return true;
     };
@@ -137,7 +137,7 @@ describe('VectorIndexRegistry', () => {
       }),
     ).toBeNull();
     expect(
-      db.prepare('SELECT rowid FROM code_symbols_vec').get(),
+      db.prepare('SELECT rowid FROM code_symbols_vec_1').get(),
     ).toBeUndefined();
     expect(db.prepare('SELECT * FROM code_vector_keys').get()).toBeUndefined();
     expect(registry.job(namespaceId)).toMatchObject({
@@ -150,7 +150,7 @@ describe('VectorIndexRegistry', () => {
     expect(registry.job(namespaceId)).toMatchObject(ready);
     expect(registry.dirty(namespaceId)).toEqual([]);
     expect(
-      db.prepare('SELECT rowid FROM code_symbols_vec').get(),
+      db.prepare('SELECT rowid FROM code_symbols_vec_1').get(),
     ).toBeDefined();
     expect(registry.release(next)).toBe(true);
     registry.markDirty(namespaceId, key);

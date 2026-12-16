@@ -1,3 +1,4 @@
+import { scanCoverage } from './vector-coverage';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
@@ -47,6 +48,8 @@ interface ActiveIndex {
   kind: IndexKind;
   registry: VectorIndexRegistry;
   lease: IndexLease;
+  count?: ReturnType<typeof scanCoverage>;
+  coverage?: ReturnType<typeof scanCoverage>;
 }
 
 function initial(stage: string, total = 0): IndexProgress {
@@ -104,8 +107,7 @@ export class ReembedCoordinator
     private readonly connection: Pick<
       SqliteConnectionService,
       'db' | 'dbPath' | 'isOpen'
-    > &
-      Partial<Pick<SqliteConnectionService, 'vecLoadDiagnostic'>>,
+    >,
     @inject(PERSISTENCE_TOKENS.EMBEDDER)
     private readonly embedder: IEmbedder & { readonly available?: boolean },
     @inject(PERSISTENCE_TOKENS.VEC_STATUS)
@@ -169,14 +171,6 @@ export class ReembedCoordinator
       !('readonly' in db && db.readonly) &&
       !db.pragma('query_only', { simple: true })
     );
-  }
-
-  private get file() {
-    const { dbPath, vecLoadDiagnostic } = this.connection;
-    const extension = vecLoadDiagnostic?.attemptedPath;
-    return dbPath && dbPath !== ':memory:' && extension
-      ? { dbPath, extension }
-      : undefined;
   }
 
   start(delayMs = 0): void {
@@ -380,6 +374,7 @@ export class ReembedCoordinator
     if (
       !this.active &&
       !this.manual &&
+      !schema.hasRetiredTables() &&
       (['memory', 'code'] as const).every((kind) => {
         const route = schema.lookup(space, kind);
         const job = route && registry.job(route.namespaceId);
@@ -439,6 +434,7 @@ export class ReembedCoordinator
         break;
       }
       if (!this.active) {
+        if (schema.hasRetiredTables() && schema.retireBatch()) return 0;
         this.emit('ready');
         return this.started ? IDLE_MS : undefined;
       }
@@ -459,17 +455,6 @@ export class ReembedCoordinator
     if (!registry.renew(lease, LEASE_MS)) return this.defer('busy');
     const job = registry.job(lease.namespaceId);
     if (!job) return this.defer('busy');
-    if (kind === 'memory' && this.manual?.reset) {
-      this.manual.reset = false;
-      if (job.stage === 'ready' || job.stage === 'dirty') {
-        const total = await schema.countSources(kind, this.file);
-        signal.throwIfAborted();
-        return this.advance(
-          index,
-          registry.checkpoint(lease, initial('rebuilding', total), () => true),
-        );
-      }
-    }
     if (
       kind === 'code' &&
       (job.stage === 'pending' || job.stage === 'hashing')
@@ -511,9 +496,7 @@ export class ReembedCoordinator
       return 0;
     }
     if (!installed) {
-      const handle = this.file
-        ? await schema.installLocal(this.file, space, kind, lease)
-        : schema.ensure(space, kind, lease);
+      const handle = schema.ensure(space, kind, lease);
       signal.throwIfAborted();
       if (!handle && !schema.available()) {
         this.fail('unavailable');
@@ -523,14 +506,24 @@ export class ReembedCoordinator
       if (handle.generation !== lease.generation) this.release();
       return 0;
     }
-    if (job.stage === 'pending' || job.stage === 'installing') {
-      const total = await schema.countSources(kind, this.file);
-      signal.throwIfAborted();
-      return this.advance(
-        index,
-        registry.checkpoint(lease, initial('embedding', total), () => true),
+    if (schema.hasRetiredTables() && schema.retireBatch()) return 0;
+    const manual = kind === 'memory' && this.manual?.reset;
+    const rebuild = manual && (job.stage === 'ready' || job.stage === 'dirty');
+    if (rebuild || job.stage === 'pending' || job.stage === 'installing') {
+      const scan = (index.count ??= scanCoverage(db, kind));
+      const count = db.transaction(() => scan.next())();
+      if (!count.done) return 0;
+      const progress = initial(
+        rebuild ? 'rebuilding' : 'embedding',
+        count.value,
       );
+      const next = registry.checkpoint(lease, progress, () => true);
+      if (next && this.manual) this.manual.reset = false;
+      index.count = undefined;
+      index.coverage = undefined;
+      return this.advance(index, next);
     }
+    if (manual && this.manual) this.manual.reset = false;
     this.emit('embedding');
     signal.throwIfAborted();
     const next = await this.page(db, index, job);
@@ -607,8 +600,10 @@ export class ReembedCoordinator
         // Inline inserts and dirty repairs may already have covered part
         // of this page. A manual rebuild still overwrites every vector.
         const missing = !dirty.length && job.stage === 'embedding';
+        const handle = new VectorIndexSchemaService(db).resolve(lease);
+        if (!handle) return null;
         const existing = missing
-          ? db.prepare('SELECT 1 FROM memory_chunks_vec_rowids WHERE rowid=?')
+          ? db.prepare(`SELECT 1 FROM ${handle.table}_rowids WHERE rowid=?`)
           : null;
         const rows = existing
           ? page.rows.filter((row) => !existing.get(row.rowid))
@@ -670,40 +665,38 @@ export class ReembedCoordinator
     return this.reconcile(db, index, job);
   }
 
-  private async reconcile(
+  private reconcile(
     db: SqliteDatabase,
     index: ActiveIndex,
     job: IndexProgress,
   ) {
-    const { signal } = this.controller;
     const { lease, registry, kind } = index;
-    const schema = new VectorIndexSchemaService(db);
-    const gaps = await schema.localGaps(lease, this.file);
-    signal.throwIfAborted();
-    if (!gaps) return null;
-    if (gaps.length)
-      return registry.publish(lease, job, () => {
-        for (const gap of gaps) {
-          if (gap.orphan !== null) {
+    const handle = new VectorIndexSchemaService(db).resolve(lease);
+    if (!handle) return null;
+    const scan = (index.coverage ??= scanCoverage(db, kind, handle));
+    const page = db.transaction(() => scan.next())();
+    if (!page.done) {
+      if (!page.value.length) return lease;
+      return registry.publish(lease, job, (current) => {
+        for (const gap of page.value) {
+          if (typeof gap === 'number') {
             // Recheck rowid reuse after the maintenance snapshot.
             if (
-              !db
-                .prepare('SELECT 1 FROM memory_chunks WHERE rowid=?')
-                .get(gap.orphan)
+              !db.prepare('SELECT 1 FROM memory_chunks WHERE rowid=?').get(gap)
             )
-              db.prepare('DELETE FROM memory_chunks_vec WHERE rowid=?').run(
-                BigInt(gap.orphan),
+              db.prepare(`DELETE FROM ${current.table} WHERE rowid=?`).run(
+                BigInt(gap),
               );
           } else
             registry.markDirty(lease.namespaceId, {
-              sourceKey: gap.sourceKey,
+              sourceKey: gap,
               sourceRevision: randomUUID(),
             });
         }
         return true;
       });
-    const total = await schema.countSources(kind, this.file);
-    signal.throwIfAborted();
+    }
+    const total = page.value;
     return registry.publish(
       lease,
       { stage: 'ready', cursor: job.cursor, completed: total, total },

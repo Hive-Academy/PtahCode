@@ -1,8 +1,3 @@
-import {
-  runMaintenance,
-  type MaintenanceFile,
-  type MaintenanceStatement,
-} from './vector-maintenance';
 import type { Space } from './embedder/embedder.interface';
 import type {
   IndexKind,
@@ -75,7 +70,7 @@ function handleFor(
     throw new RangeError('Invalid vector namespace');
   }
   const base = kind === 'memory' ? 'memory_chunks_vec' : 'code_symbols_vec';
-  const table = providerId === 'local' ? base : `${base}_${namespaceId}`;
+  const table = `${base}_${namespaceId}${generation === 1 ? '' : '_g' + generation}`;
   const space = Object.freeze({
     dim,
     providerId,
@@ -97,44 +92,7 @@ function triggerSql({ table }: VectorIndexHandle): string {
   END`;
 }
 
-function retirement(owner: Namespace, now: number): MaintenanceStatement[] {
-  const id = owner.namespaceId;
-  const steps: MaintenanceStatement[] = [
-    {
-      sql: `UPDATE embedding_index_meta SET schema_state='pending',
-      generation=generation+1, updated_at=? WHERE namespace_id=?`,
-      params: [now, id],
-    },
-    {
-      sql: `UPDATE embedding_index_jobs SET generation=?, stage='pending',
-      cursor=NULL, completed=0, total=0, lease_owner=NULL, lease_expiry=NULL,
-      sequence=sequence+1, error_code=NULL, updated_at=? WHERE namespace_id=?`,
-      params: [owner.generation + 1, now, id],
-    },
-    {
-      sql: 'DELETE FROM embedding_index_dirty WHERE namespace_id=?',
-      params: [id],
-    },
-  ];
-  if (owner.kind === 'code')
-    steps.push({
-      sql: 'DELETE FROM code_vector_keys WHERE namespace_id=?',
-      params: [id],
-    });
-  return steps;
-}
-
-function replacementSql(handle: VectorIndexHandle): string {
-  const { table, kind } = handle;
-  return [
-    kind === 'memory' ? `DROP TRIGGER IF EXISTS ${table}_ad` : '',
-    `DROP TABLE IF EXISTS ${table}`,
-    tableSql(handle),
-    kind === 'memory' ? triggerSql(handle) : '',
-  ]
-    .filter(Boolean)
-    .join(';');
-}
+class ExpiredLease extends Error {}
 
 /** No DDL or lease acquisition. Use withResolved to pin a read across statements. */
 export class VectorIndexReader {
@@ -257,116 +215,124 @@ export class VectorIndexSchemaService extends VectorIndexReader {
     return route;
   }
 
-  async countSources(kind: IndexKind, file?: MaintenanceFile): Promise<number> {
-    const read =
-      kind === 'memory'
-        ? 'SELECT count(*) n FROM memory_chunks c JOIN memories m ON m.id=c.memory_id WHERE c.owned=(m.owner_bot_id IS NOT NULL)'
-        : 'SELECT count(DISTINCT text_hash) n FROM code_symbols';
-    const rows = file
-      ? await runMaintenance<{ n: number }[]>(file, { read, params: [] })
-      : (this.db.prepare(read).all() as { n: number }[]);
-    return rows[0].n;
-  }
-
-  /** The coverage scan may visit every occurrence. Only return a repair page. */
-  async localGaps(lease: IndexLease, file?: MaintenanceFile) {
-    const handle = this.resolve(lease);
-    if (!handle || handle.space.providerId !== 'local') return null;
-    const memory = handle.kind === 'memory';
-    const read = memory
-      ? `SELECT c.id AS sourceKey,NULL AS orphan FROM memory_chunks c
-      JOIN memories m ON m.id=c.memory_id
-      LEFT JOIN memory_chunks_vec_rowids v ON v.rowid=c.rowid
-      WHERE v.rowid IS NULL AND c.owned=(m.owner_bot_id IS NOT NULL)
-      UNION ALL SELECT NULL, v.rowid FROM memory_chunks_vec_rowids v
-      WHERE NOT EXISTS(SELECT 1 FROM memory_chunks c WHERE c.rowid=v.rowid) LIMIT 32`
-      : `SELECT s.text_hash AS sourceKey,NULL AS orphan
-        FROM (SELECT DISTINCT text_hash FROM code_symbols) s
-        LEFT JOIN code_vector_keys k ON k.namespace_id=? AND k.text_hash=s.text_hash
-        LEFT JOIN code_symbols_vec_rowids v ON v.rowid=k.vector_id
-        WHERE v.rowid IS NULL AND s.text_hash IS NOT NULL
-        UNION ALL SELECT text_hash,NULL FROM code_vector_keys k WHERE namespace_id=?
-        AND NOT EXISTS(SELECT 1 FROM code_symbols s WHERE s.text_hash=k.text_hash)
-        LIMIT 32`;
-    const params = memory ? [] : [lease.namespaceId, lease.namespaceId];
-    type Gap =
-      { sourceKey: string; orphan: null } | { sourceKey: null; orphan: number };
-    return file
-      ? runMaintenance<Gap[]>(file, { read, params })
-      : (this.db.prepare(read).all(...params) as Gap[]);
-  }
-
-  /** Legacy vec0 shadows can span gigabytes. Retire them off the host thread. */
-  async installLocal(
-    file: MaintenanceFile,
-    space: Space,
-    kind: IndexKind,
-    lease: IndexLease,
-  ) {
-    const route = this.lookup(space, kind, lease.selectionRevision);
-    if (
-      !route ||
-      route.namespaceId !== lease.namespaceId ||
-      route.generation !== lease.generation ||
-      space.providerId !== 'local' ||
-      !this.available()
-    )
-      return null;
-    const current = this.resolve(route);
-    if (current) return current;
-    const owner = this.db
-      .prepare(
-        `${SELECT_NAMESPACE} WHERE provider_id='local' AND kind=? AND schema_state='ready'`,
-      )
-      .get(kind) as Namespace | undefined;
-    const job = this.db
-      .prepare(
-        'SELECT lease_expiry AS expires FROM embedding_index_jobs WHERE namespace_id=? AND scope=?',
-      )
-      .get(route.namespaceId, lease.scope) as { expires: number } | undefined;
-    if (!job?.expires) return null;
-    const handle = handleFor(
-      { ...space, ...route, kind, schemaState: 'pending' },
-      route.selectionRevision,
+  hasRetiredTables(): boolean {
+    return (
+      this.exists('memory_chunks_vec') ||
+      this.exists('code_symbols_vec') ||
+      (this.exists('embedding_retired_tables') &&
+        !!this.db
+          .prepare('SELECT 1 FROM embedding_retired_tables LIMIT 1')
+          .get())
     );
-    // Recheck both the observed owner and lease inside the worker's IMMEDIATE
-    // transaction. A competing install or lease takeover invalidates this plan.
-    const guard = {
-      sql: `SELECT 1 FROM embedding_index_jobs j JOIN embedding_index_meta m USING(namespace_id)
-      WHERE j.namespace_id=@id AND j.scope=@scope AND j.generation=@generation AND j.selection_revision=@revision
-        AND j.sequence=@sequence AND j.lease_owner=@writer AND j.lease_expiry>@now AND m.generation=j.generation
-        AND m.kind=@kind AND m.provider_id='local' AND m.dim=@dim AND m.model_id=@model AND m.format_revision=@format
-        AND (SELECT namespace_id FROM embedding_index_meta WHERE kind=@kind AND provider_id='local' AND schema_state='ready') IS @previous
-        AND NOT EXISTS(SELECT 1 FROM embedding_index_meta WHERE namespace_id=@previous AND generation<>@previousGeneration)
-        AND NOT EXISTS(SELECT 1 FROM embedding_index_jobs WHERE namespace_id IN (@id,@previous)
-          AND lease_expiry>@now AND lease_owner IS NOT NULL AND NOT(namespace_id=@id AND scope=@scope AND lease_owner=@writer))
-        AND NOT EXISTS (SELECT 1 FROM schema_migrations_vec_pending)
-        AND vec_length(zeroblob(@dim*4))=@dim AND m.endpoint_id=@endpoint`,
-      params: {
-        id: lease.namespaceId,
-        scope: lease.scope,
-        generation: lease.generation,
-        revision: lease.selectionRevision,
-        sequence: lease.sequence,
-        writer: lease.owner,
-        kind,
-        dim: route.dim,
-        model: space.modelId,
-        format: space.formatRevision,
-        previous: owner?.namespaceId ?? null,
-        previousGeneration: owner?.generation ?? null,
-        endpoint: space.endpointId,
-      },
-    };
-    const installed = await runMaintenance<boolean>(file, {
-      guard,
-      namespaceId: route.namespaceId,
-      expires: job.expires,
-      retire: owner ? retirement(owner, Date.now()) : [],
-      ddl: replacementSql(handle),
+  }
+
+  /** The shadows themselves record retirement progress across restarts. */
+  retireBatch(): boolean {
+    if (!this.available()) return false;
+    return this.maintenance(() => {
+      for (const table of ['memory_chunks_vec', 'code_symbols_vec']) {
+        if (this.drain(table)) return true;
+      }
+      if (!this.exists('embedding_retired_tables')) return false;
+      const retired = this.db
+        .prepare(
+          'SELECT namespace_id, generation FROM embedding_retired_tables LIMIT 1',
+        )
+        .get() as { namespace_id: number; generation: number } | undefined;
+      if (!retired) return false;
+      const row = this.db
+        .prepare(`${SELECT_NAMESPACE} WHERE namespace_id=? AND generation>?`)
+        .get(retired.namespace_id, retired.generation) as Namespace | undefined;
+      if (!row) throw new Error('Invalid retired vector generation');
+      const old = handleFor({ ...row, generation: retired.generation }, 0);
+      if (this.drain(old.table)) return true;
+      // A reactivated namespace owns its keys again. Its fresh table
+      // reuses the stable vector ids during the backfill.
+      if (row.schemaState === 'pending' && this.discardKeys(row)) return true;
+      this.db
+        .prepare(
+          'DELETE FROM embedding_retired_tables WHERE namespace_id=? AND generation=?',
+        )
+        .run(old.namespaceId, old.generation);
+      return true;
     });
-    const next = installed && this.lookup(space, kind, route.selectionRevision);
-    return next ? this.resolve(next) : null;
+  }
+
+  private exists(table: string) {
+    return !!this.db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?")
+      .get(table);
+  }
+
+  private drain(table: string) {
+    if (!this.exists(table)) return false;
+    // Read only a bounded key page. vec0 releases the underlying chunk
+    // when its last row is deleted. Point deletes avoid a virtual table scan.
+    this.db.exec(`DROP TRIGGER IF EXISTS ${table}_ad`);
+    const keys = this.db
+      .prepare(
+        `SELECT CAST(rowid AS TEXT) AS id FROM ${table}_rowids ORDER BY rowid LIMIT 128`,
+      )
+      .all() as { id: string }[];
+    if (keys.length) {
+      const remove = this.db.prepare(`DELETE FROM ${table} WHERE rowid=?`);
+      const start = performance.now();
+      for (const key of keys) {
+        remove.run(BigInt(key.id));
+        if (performance.now() - start >= 10) break;
+      }
+      return true;
+    }
+    this.db.exec(`DROP TABLE ${table}`);
+    return true;
+  }
+
+  private discardKeys(owner: Namespace): boolean {
+    const id = owner.namespaceId;
+    const dirty = this.db
+      .prepare(
+        `DELETE FROM embedding_index_dirty
+      WHERE (namespace_id,scope,source_key) IN
+      (SELECT namespace_id,scope,source_key FROM embedding_index_dirty WHERE namespace_id=? LIMIT 256)`,
+      )
+      .run(id);
+    if (dirty.changes) return true;
+    return (
+      owner.kind === 'code' &&
+      this.db
+        .prepare(
+          `DELETE FROM code_vector_keys WHERE vector_id IN
+      (SELECT vector_id FROM code_vector_keys WHERE namespace_id=? LIMIT 256)`,
+        )
+        .run(id).changes > 0
+    );
+  }
+
+  private retireOwner(owner: Namespace, now: number) {
+    const id = owner.namespaceId;
+    const handle = handleFor(owner, 0);
+    if (owner.kind === 'memory')
+      this.db.exec(`DROP TRIGGER IF EXISTS ${handle.table}_ad`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS embedding_retired_tables (
+      namespace_id INTEGER NOT NULL, generation INTEGER NOT NULL,
+      PRIMARY KEY(namespace_id, generation)) WITHOUT ROWID`);
+    this.db
+      .prepare('INSERT INTO embedding_retired_tables VALUES (?,?)')
+      .run(id, owner.generation);
+    this.db
+      .prepare(
+        `UPDATE embedding_index_meta SET schema_state='pending',
+      generation=generation+1, updated_at=? WHERE namespace_id=?`,
+      )
+      .run(now, id);
+    this.db
+      .prepare(
+        `UPDATE embedding_index_jobs SET generation=?, stage='pending',
+      cursor=NULL, completed=0, total=0, lease_owner=NULL, lease_expiry=NULL,
+      sequence=sequence+1, error_code=NULL, updated_at=? WHERE namespace_id=?`,
+      )
+      .run(owner.generation + 1, now, id);
+    this.discardKeys(owner);
   }
 
   ensure(
@@ -376,16 +342,26 @@ export class VectorIndexSchemaService extends VectorIndexReader {
   ): VectorIndexHandle | null {
     if (!validSpace(space, kind))
       throw new RangeError('Invalid embedding space');
+    if (!this.available()) return null;
+    try {
+      return this.maintenance(() => this.install(space, kind, lease));
+    } catch (error) {
+      // degradation-audit: reported - caller defers and reclaims the lease.
+      if (error instanceof ExpiredLease) return null;
+      throw error;
+    }
+  }
+
+  private maintenance<T>(work: () => T): T {
     if (this.db.inTransaction)
       throw new Error('Vector maintenance requires its own transaction');
     const timeout = Number(this.db.pragma('busy_timeout', { simple: true }));
     if (!Number.isSafeInteger(timeout) || timeout < 0)
       throw new Error('Invalid busy timeout');
-    this.db.pragma('busy_timeout = 100');
+    this.db.pragma('busy_timeout = 20');
     try {
-      if (!this.available()) return null;
       this.db.exec('BEGIN IMMEDIATE');
-      const result = this.install(space, kind, lease);
+      const result = work();
       this.db.exec('COMMIT');
       return result;
     } catch (error) {
@@ -403,25 +379,28 @@ export class VectorIndexSchemaService extends VectorIndexReader {
   ): VectorIndexHandle | null {
     const route = this.register(space, kind, lease?.selectionRevision);
     const now = Date.now();
+    const fence =
+      lease &&
+      (this.db
+        .prepare(
+          `SELECT lease_expiry AS expires FROM embedding_index_jobs WHERE namespace_id=? AND scope=?
+        AND generation=? AND selection_revision=? AND sequence=? AND lease_owner=? AND lease_expiry>?`,
+        )
+        .get(
+          route.namespaceId,
+          lease.scope,
+          route.generation,
+          route.selectionRevision,
+          lease.sequence,
+          lease.owner,
+          now,
+        ) as { expires: number } | undefined);
     if (
       lease &&
       (lease.namespaceId !== route.namespaceId ||
         lease.dim !== route.dim ||
         lease.generation !== route.generation ||
-        !this.db
-          .prepare(
-            `SELECT 1 FROM embedding_index_jobs WHERE namespace_id=? AND scope=?
-        AND generation=? AND selection_revision=? AND sequence=? AND lease_owner=? AND lease_expiry>?`,
-          )
-          .get(
-            route.namespaceId,
-            lease.scope,
-            route.generation,
-            route.selectionRevision,
-            lease.sequence,
-            lease.owner,
-            now,
-          ))
+        !fence)
     )
       return null;
     const current = this.resolve(route);
@@ -456,15 +435,18 @@ export class VectorIndexSchemaService extends VectorIndexReader {
       .prepare('SELECT 1 WHERE vec_length(zeroblob(?))=?')
       .get(route.dim * Float32Array.BYTES_PER_ELEMENT, route.dim);
     if (!supported) throw new RangeError('Unsupported vector dimension');
-    if (owner)
-      for (const step of retirement(owner, now))
-        this.db.prepare(step.sql).run(...step.params);
+    if (owner) this.retireOwner(owner, now);
     const next = this.register(space, kind, route.selectionRevision);
     const handle = handleFor(
       { ...space, ...next, kind, schemaState: 'pending' },
       next.selectionRevision,
     );
-    this.db.exec(replacementSql(handle));
+    this.db.exec(tableSql(handle));
+    if (kind === 'memory') {
+      if (space.providerId === 'local')
+        this.db.exec('DROP TRIGGER IF EXISTS memory_chunks_vec_ad');
+      this.db.exec(triggerSql(handle));
+    }
     this.db
       .prepare(
         `UPDATE embedding_index_meta SET schema_state='ready', updated_at=?
@@ -473,6 +455,9 @@ export class VectorIndexSchemaService extends VectorIndexReader {
       .run(now, next.namespaceId);
     const installed = this.resolve(next);
     if (!installed) throw new Error('Vector schema verification failed');
+    // A same-namespace repair resets the job, so retain the original
+    // deadline while BEGIN IMMEDIATE excludes competing claims.
+    if (fence && Date.now() >= fence.expires) throw new ExpiredLease();
     return installed;
   }
 }

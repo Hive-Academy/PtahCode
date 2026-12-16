@@ -525,7 +525,7 @@ describe('MemoryBotRetentionParticipant (unit, real SQLite 0088)', () => {
     const vecRowids = (): number[] =>
       (
         t.raw
-          .prepare('SELECT rowid FROM memory_chunks_vec_rowids ORDER BY rowid')
+          .prepare('SELECT rowid FROM memory_chunks_vec_1_rowids ORDER BY rowid')
           .all() as Array<{ rowid: number | bigint }>
       ).map((row) => Number(row.rowid));
 
@@ -559,7 +559,7 @@ describe('MemoryBotRetentionParticipant (unit, real SQLite 0088)', () => {
       await rebuild.done;
       // The stale page rolls back. The new occupant gets a fresh embedding.
       const row = t.raw
-        .prepare('SELECT embedding FROM memory_chunks_vec WHERE rowid=?')
+        .prepare('SELECT embedding FROM memory_chunks_vec_1 WHERE rowid=?')
         .get(BigInt(privateRowid)) as { embedding: Uint8Array };
       expect(Buffer.from(row.embedding).readFloatLE()).toBe(1);
     });
