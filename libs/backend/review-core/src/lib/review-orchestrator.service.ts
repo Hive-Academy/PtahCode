@@ -24,6 +24,7 @@ import { ReviewStatusCoordinatorService } from './status/review-status-coordinat
 import type { ReviewSeverity, ReviewStatusCoverage } from './status/review-status-conclusion';
 
 const ContextSchema = z.object({ attemptRoot: z.string().min(1), baseSha: z.string().regex(/^[a-f0-9]{40}$/).optional(),
+  skipped: z.literal('docs-only').optional(),
   incrementalScope: z.object({ headSha: z.string(), previousReviewedHeadSha: z.string().nullable(), changedPaths: z.array(z.string()),
     dependentPaths: z.array(z.string()), recheckFailureIds: z.array(z.string()), reviewPaths: z.array(z.string()),
     publishNewVerifiedRootsOnly: z.boolean() }).optional(), coverage: z.array(z.string()), promptInput: z.object({
@@ -300,6 +301,8 @@ export class ReviewOrchestratorService {
     let failure: ReviewFailure | undefined;
     let acceptedSeverities: ReviewSeverity[] = [];
     let publicationBlocked = false;
+    /** A skipped attempt publishes its own status instead of a completed-review status. */
+    let skipReason: 'docs-only' | undefined;
     // What a partial status can claim: zero until the lens stage reports.
     let coverage: ReviewStatusCoverage = { completedLenses: 0, totalLenses: 0, published: false };
     let failureStage: ReviewFailureStage = 'discovery';
@@ -346,6 +349,7 @@ export class ReviewOrchestratorService {
       failureStage = 'context';
       const context = await this.stage(claim, 'context', 0, ContextSchema, () => retry((stageSignal, deadline) => this.context.run(claim, deadline, stageSignal)), signal);
       if (!context) { status = 'partial'; return; }
+      if (context.skipped === 'docs-only') { skipReason = 'docs-only'; return; }
       if (signal?.aborted) { status = 'partial'; return; }
       if (!await guard()) { status = signal?.aborted ? 'partial' : 'superseded'; return; }
       failureStage = 'lanes';
@@ -414,7 +418,8 @@ export class ReviewOrchestratorService {
           : await this.queue.release(attemptId, owner, status, { generation, ...(failure && { terminalFailure: true, failure }) });
         if (ended) {
           try {
-            await this.statuses?.finished(claim, status === 'failed' ? 'failed' : status === 'partial' ? 'partial' :
+            if (skipReason) await this.statuses?.skipped(claim, skipReason);
+            else await this.statuses?.finished(claim, status === 'failed' ? 'failed' : status === 'partial' ? 'partial' :
               status === 'superseded' ? 'cancelled' : publicationBlocked ? 'publication-blocked' : 'complete', acceptedSeverities,
               coverage);
           } finally { await this.releaseAttemptSource(claim); }

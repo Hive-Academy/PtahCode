@@ -5,6 +5,7 @@ import { ReviewGitBaselineMissingError, ReviewWorktreeService } from '../context
 import { ReviewContextService } from '../context/review-context.service';
 import { IncrementalScopeService } from '../context/incremental-scope.service';
 import type { IncrementalScope } from '../context/incremental-scope.service';
+import { filterDiffByExcludedPaths, createPathGlobMatcher, partitionWorkflowArtifactPaths } from '../context/workflow-artifact-filter';
 import type { IReviewRepository } from '../persistence/review-repository.interface';
 import { ReviewDependenciesService } from '../context/review-dependencies.service';
 import { ReviewChecksService } from '../context/review-checks.service';
@@ -43,7 +44,9 @@ export async function resolveReviewRoots(environment: ReviewStageEnvironment, re
   return ReviewRootsSchema.parse(roots);
 }
 export interface ContextStageResult { attemptRoot: string; baseSha?: string; promptInput: ReviewPromptInput; coverage: string[];
-  incrementalScope?: IncrementalScope }
+  incrementalScope?: IncrementalScope;
+  /** Set when every changed path is an excluded workflow artifact; no lens runs. */
+  skipped?: 'docs-only' }
 
 function changedExports(patch: string): string[] {
   const names = new Set<string>();
@@ -113,9 +116,32 @@ export class ContextStageRunner {
       }) : null;
     check();
     const fullPatch = diff?.patch ?? '';
-    const reviewPatch = incrementalDiff?.patch ?? fullPatch;
-    const changedPaths = incrementalDiff?.changedPaths ?? [...fullPatch.matchAll(/^diff --git a\/.+? b\/(.+)$/gm)].map((match) => match[1]);
-    const context = await this.context.build(claim.repo, paths.src, changedPaths, changedExports(reviewPatch), workSignal);
+    const rawPatch = incrementalDiff?.patch ?? fullPatch;
+    const rawChangedPaths = [...new Set(incrementalDiff?.changedPaths ?? [...fullPatch.matchAll(/^diff --git a\/.+? b\/(.+)$/gm)].map((match) => match[1]))];
+    const { keptPaths: changedPaths, excludedPaths } = partitionWorkflowArtifactPaths(rawChangedPaths, config.workflowArtifactExcludes);
+    const reviewPatch = filterDiffByExcludedPaths(rawPatch, new Set(excludedPaths));
+    // A truncated GitHub diff lists only some paths, so an all-excluded visible list does not prove docs-only.
+    const truncated = !incrementalDiff && diff?.truncated === true;
+    const docsOnly = rawChangedPaths.length > 0 && changedPaths.length === 0 && !truncated;
+    const coverage = [
+      !incrementalDiff && diff?.truncated ? 'diff-truncated' : 'diff-complete',
+      ...(diff ? [] : ['diff-full-unavailable']),
+      ...(excludedPaths.length ? [`excluded:workflow-artifacts (${excludedPaths.length} file${excludedPaths.length === 1 ? '' : 's'})`] : []),
+      ...(docsOnly ? ['skipped:docs-only'] : []),
+    ];
+    if (docsOnly) {
+      check();
+      return { attemptRoot: paths.root, baseSha, skipped: 'docs-only', coverage,
+        promptInput: { headSha: claim.headSha, title: '', body: '', diff: '', comments: '', fileContent: '[]',
+          deterministicEvidence: JSON.stringify({ excludedPaths, docsOnly: true }), repositoryRules: '{}' } };
+    }
+    check();
+    const builtContext = await this.context.build(claim.repo, paths.src, changedPaths, changedExports(reviewPatch), workSignal);
+    // A workflow artifact may reference a changed symbol; it is still not review input.
+    const isExcludedPath = createPathGlobMatcher(config.workflowArtifactExcludes);
+    const callers = builtContext.callers.filter((caller) => !isExcludedPath(caller.path));
+    const context = callers.length === builtContext.callers.length ? builtContext : { ...builtContext, callers,
+      dependentPaths: [...new Set(callers.filter((caller) => caller.outsideDiff).map((caller) => caller.path))] };
     check();
     const scope = this.incremental.plan({ headSha: claim.headSha, previousReviewedHeadSha: previousHead,
       newCommitPaths: [...context.changedPaths], touchedCallers: context.callers.map(({ path, outsideDiff }) => ({ path, outsideDiff })),
@@ -128,8 +154,7 @@ export class ContextStageRunner {
     const text = await this.environment.pullText?.(claim.prNumber);
     check();
     return { attemptRoot: paths.root, baseSha, incrementalScope: scope,
-      coverage: [!incrementalDiff && diff?.truncated ? 'diff-truncated' : 'diff-complete', ...(diff ? [] : ['diff-full-unavailable']),
-      `dependencies:${dependency.status}`, ...checks.map((check) => `${check.name}:${check.status}`)],
+      coverage: [...coverage, `dependencies:${dependency.status}`, ...checks.map((check) => `${check.name}:${check.status}`)],
       promptInput: { headSha: claim.headSha, title: text?.title ?? '', body: text?.body ?? '', diff: reviewPatch, comments: '', fileContent: JSON.stringify(context.callers),
         deterministicEvidence: JSON.stringify({ context, checks, incrementalScope: scope, sourceChecksum: source.checksum }),
         repositoryRules: JSON.stringify({ include: config.include, exclude: config.exclude, pathInstructions: config.pathInstructions }) } };

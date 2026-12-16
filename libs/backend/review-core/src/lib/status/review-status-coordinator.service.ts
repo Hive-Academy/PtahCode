@@ -61,6 +61,12 @@ export class ReviewStatusCoordinatorService {
     await this.update(attempt, conclusion.state, conclusion.description);
   }
 
+  /** A run that stopped before the lens stages because it had nothing reviewable. */
+  async skipped(attempt: ReviewQueueAttempt, reason: string): Promise<void> {
+    if (attempt.dryRun) return;
+    await this.update(attempt, 'success', `Review skipped: ${sanitizeReviewFailureMessage(reason)}`);
+  }
+
   async retryDue(): Promise<void> {
     for (const due of await this.repository.getPendingStatusSync(new Date().toISOString())) {
       if (due.machineId !== this.machineId) continue;

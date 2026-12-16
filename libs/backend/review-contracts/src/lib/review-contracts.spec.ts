@@ -54,6 +54,10 @@ describe('review contracts', () => {
     const parsed = RepoReviewConfigV1Schema.parse({ version: 1 });
     expect(parsed.minimumSeverity).toBe('Minor');
     expect(parsed.checks).toEqual({ eslint: true, degradationAudit: true });
+    expect(parsed.workflowArtifactExcludes).toEqual(['.ptah/specs/**', '.ptah/analysis/**']);
+    expect(RepoReviewConfigV1Schema.parse({ version: 1, workflowArtifactExcludes: [] }).workflowArtifactExcludes).toEqual([]);
+    expect(RepoReviewConfigV1Schema.parse({ version: 1, workflowArtifactExcludes: ['docs/**'] }).workflowArtifactExcludes)
+      .toEqual(['docs/**']);
     expect(
       RepoReviewConfigV1Schema.parse({
         version: 1,

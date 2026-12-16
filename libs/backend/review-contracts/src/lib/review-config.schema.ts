@@ -30,11 +30,19 @@ const glob = z
     'Unsafe glob',
   );
 
+/** Workflow documents that ship with a PR but are not review input; see `workflowArtifactExcludes`. */
+export const DEFAULT_WORKFLOW_ARTIFACT_EXCLUDES = ['.ptah/specs/**', '.ptah/analysis/**'];
+
 export const RepoReviewConfigV1Schema = z
   .object({
     version: z.literal(1),
     include: z.array(glob).max(100).default(['**/*']),
     exclude: z.array(glob).max(100).default([]),
+    /**
+     * Repository-relative globs kept out of the diff, the changed-path list and the lens prompt.
+     * Defaults on; an empty list reviews workflow artifacts like any other file.
+     */
+    workflowArtifactExcludes: z.array(glob).max(100).default(() => [...DEFAULT_WORKFLOW_ARTIFACT_EXCLUDES]),
     pathInstructions: z
       .array(
         z
