@@ -62,6 +62,11 @@ import {
   TriangleAlert,
   type LucideIconData,
 } from 'lucide-angular';
+import { StatsTileExpansionState } from '@ptah-extension/chat-ui';
+import {
+  taskCompactSummary,
+  taskDiscloseLabel,
+} from './inspector-task-compact';
 import {
   classifyTaskAbsence,
   SessionTaskReader,
@@ -72,6 +77,9 @@ import {
 } from './session-task-reader';
 
 /** Shape cue per status, so status is never carried by colour alone (17.2). */
+/** Expansion id of the whole TASK section; one flag, not one per document. */
+const TASK_SECTION_TILE_ID = 'inspector-task-section';
+
 const STATUS_ICON: Readonly<Record<TaskStatus, LucideIconData>> = {
   backlog: Circle,
   in_progress: CircleDot,
@@ -321,7 +329,10 @@ export function taskAbsence(
   // Rule 2: listing failure -> specific §4.4h failure copy, never missing/incomplete.
   if (kind === 'listing-error') {
     const detailByOutcome: Record<
-      'listing-unreadable' | 'listing-rejected' | 'listing-too-many' | 'listing-failed',
+      | 'listing-unreadable'
+      | 'listing-rejected'
+      | 'listing-too-many'
+      | 'listing-failed',
       string
     > = {
       'listing-unreadable':
@@ -358,7 +369,9 @@ export function taskAbsence(
   if (kind === 'confirmed-missing') {
     if (lead.searchedWorktrees !== undefined && lead.searchedWorktrees > 0) {
       const noun =
-        lead.searchedWorktrees === 1 ? 'eligible worktree' : 'eligible worktrees';
+        lead.searchedWorktrees === 1
+          ? 'eligible worktree'
+          : 'eligible worktrees';
       return {
         kind,
         pill: 'Missing',
@@ -408,7 +421,8 @@ export function taskAbsence(
   }
 
   if (kind === 'search-incomplete') {
-    const detail = 'The search did not complete, so the folder may still exist.';
+    const detail =
+      'The search did not complete, so the folder may still exist.';
     return {
       kind,
       pill: 'Unlocated',
@@ -440,7 +454,12 @@ export function taskAbsence(
 }
 
 function basenameOf(path: string): string {
-  return path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
+  return (
+    path
+      .replace(/[\\/]+$/, '')
+      .split(/[\\/]/)
+      .pop() || path
+  );
 }
 
 let nextTaskSectionId = 0;
@@ -497,1114 +516,1345 @@ let nextTaskSectionId = 0;
           >
             Task
           </h3>
-          <button
-            type="button"
-            ptahButton
-            variant="ghost"
-            size="xs"
-            aria-label="Open board — Tasks view"
-            data-testid="task-open-board"
-            (click)="openBoard()"
-          >
-            <lucide-angular
-              [img]="boardIcon"
-              class="size-3 shrink-0"
-              aria-hidden="true"
-            />
-            Open board
-          </button>
+          <div class="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              ptahButton
+              variant="ghost"
+              size="xs"
+              aria-label="Open board — Tasks view"
+              data-testid="task-open-board"
+              (click)="openBoard()"
+            >
+              <lucide-angular
+                [img]="boardIcon"
+                class="size-3 shrink-0"
+                aria-hidden="true"
+              />
+              Open board
+            </button>
+            @if (compact()) {
+              <button
+                type="button"
+                class="task-disclose"
+                data-testid="task-disclose"
+                [attr.aria-expanded]="open()"
+                [attr.aria-controls]="bodyId"
+                [attr.aria-label]="discloseLabel()"
+                (click)="toggleSection()"
+              >
+                <svg
+                  class="task-chev"
+                  aria-hidden="true"
+                  focusable="false"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    d="M6 9l6 6 6-6"
+                  />
+                </svg>
+              </button>
+            }
+          </div>
         </div>
 
-        @if (state.status === 'unknown' && absence(); as gap) {
-          <article
-            class="task-block-card flex min-w-0 flex-col gap-2 rounded-box p-2.5 text-base-content"
-            [attr.data-testid]="
-              gap.kind === 'carrier-missing'
-                ? 'task-carrier-missing'
-                : 'task-absent'
-            "
+        <!-- Closed: one short row. Open: the full card below, unchanged. -->
+        @if (!open() && compact(); as line) {
+          <button
+            type="button"
+            [class]="'task-row task-tone-' + line.tone"
+            data-testid="task-compact-row"
+            [attr.data-kind]="line.kind"
+            [attr.aria-label]="line.ariaLabel"
+            (click)="toggleSection()"
           >
-            <div
-              class="flex flex-nowrap items-center justify-between gap-1.5"
-            >
-              <span
-                class="inline-flex h-5 min-w-0 shrink-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none text-state-need [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
-                data-testid="task-absence-pill"
+            @if (line.status) {
+              <lucide-angular
+                [img]="statusIcon(line.status)"
+                class="task-row-glyph"
+                aria-hidden="true"
+              />
+            } @else {
+              <lucide-angular
+                [img]="line.kind === 'loading' ? pendingIcon : alertIcon"
+                class="task-row-glyph"
+                aria-hidden="true"
+              />
+            }
+            <span class="task-row-title">{{ line.text }}</span>
+            @if (line.statusText) {
+              <span class="task-row-status" aria-hidden="true">{{
+                line.statusText
+              }}</span>
+            }
+            @if (line.lastModified; as changed) {
+              <ptah-relative-time
+                class="task-row-age"
+                aria-hidden="true"
+                [value]="changed"
+              />
+            }
+          </button>
+        }
+
+        <div [id]="bodyId">
+          @if (open()) {
+            @if (state.status === 'unknown' && absence(); as gap) {
+              <article
+                class="task-block-card flex min-w-0 flex-col gap-2 rounded-box p-2.5 text-base-content"
+                [attr.data-testid]="
+                  gap.kind === 'carrier-missing'
+                    ? 'task-carrier-missing'
+                    : 'task-absent'
+                "
               >
-                <lucide-angular
-                  [img]="alertIcon"
-                  class="size-3 shrink-0"
-                  aria-hidden="true"
-                />
-                <span class="truncate">{{ gap.pill }}</span>
-              </span>
-              @if (data?.lead?.taskId; as id) {
-                <span
-                  ptahBadge
-                  appearance="outline"
-                  size="xs"
-                  data-testid="task-id"
-                  class="min-w-0 font-mono"
-                  [title]="id"
+                <div
+                  class="flex flex-nowrap items-center justify-between gap-1.5"
                 >
-                  <span class="ptah-badge-text">{{ id }}</span>
-                </span>
-              }
-            </div>
-
-            <div class="flex min-w-0 flex-col gap-0.5">
-              <p class="text-[12.5px] font-semibold leading-[1.35] text-base-content">
-                {{ gap.headline }}
-              </p>
-              <p class="text-[11px] leading-[1.45] text-base-content-muted">
-                {{ gap.detail }}
-              </p>
-            </div>
-
-            @if (gap.kind === 'carrier-missing' && (sourceLine() || otherWorktreesInfo())) {
-              <ng-container [ngTemplateOutlet]="worktreeStripTpl" />
-            }
-
-            @if (gap.contextTitle) {
-              <div
-                class="flex flex-col gap-1 rounded-lg border border-surface-border px-2.5 py-2 text-[11px] text-base-content-muted"
-                data-testid="task-absence-context"
-              >
-                <span
-                  class="text-[10.5px] font-semibold uppercase tracking-wide text-base-content"
-                >
-                  {{ gap.contextTitle }}
-                </span>
-                @if (gap.contextBullets.length > 0) {
-                  <ul class="m-0 flex list-disc flex-col gap-0.5 pl-3.5 tabular-nums">
-                    @for (bullet of gap.contextBullets; track bullet) {
-                      <li>{{ bullet }}</li>
-                    }
-                  </ul>
-                }
-                @if (gap.contextNote) {
-                  <p class="m-0 leading-[1.4]">{{ gap.contextNote }}</p>
-                }
-                @if (gap.contextMono) {
-                  <p
-                    class="m-0 break-all font-mono text-[11px] leading-[1.35] text-base-content-muted"
-                  >
-                    {{ gap.contextMono }}
-                  </p>
-                }
-              </div>
-            }
-
-            <div class="flex flex-wrap items-center gap-2 pt-0.5">
-              <button
-                #recheckButton
-                type="button"
-                ptahButton
-                variant="secondary"
-                size="xs"
-                aria-label="Re-check task folder"
-                data-testid="task-recheck"
-                [attr.aria-disabled]="reader.rechecking() ? 'true' : null"
-                (click)="onRecheck()"
-              >
-                <lucide-angular
-                  [img]="refreshIcon"
-                  class="size-3 shrink-0"
-                  aria-hidden="true"
-                />
-                {{ reader.rechecking() ? 'Re-checking…' : 'Re-check' }}
-              </button>
-              @if (reader.recheckError(); as recheckErr) {
-                <p class="m-0 text-[11px] text-state-err" data-testid="task-recheck-error">
-                  {{ recheckErr }}
-                </p>
-              }
-            </div>
-
-            @if (gap.showDocuments) {
-              <div class="task-disclosures">
-                <ng-container [ngTemplateOutlet]="documentsDisclosureTpl" />
-              </div>
-            }
-          </article>
-        } @else {
-          <article
-            class="task-block-card flex min-w-0 flex-col gap-2 rounded-box p-2.5 text-base-content"
-            data-testid="task-card"
-          >
-            <!-- Slot 1: Card Header Row (Untinted outline status pill + age / partial / validation) -->
-            <div
-              class="flex flex-nowrap items-center justify-between gap-1.5"
-            >
-              <div class="flex min-w-0 items-center gap-1.5">
-                @if (data?.task; as task) {
                   <span
-                    data-testid="task-status"
-                    class="inline-flex h-5 min-w-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
-                    [class.text-state-run]="task.status === 'in_progress'"
-                    [class.text-state-need]="task.status === 'in_review'"
-                    [class.text-state-err]="task.status === 'blocked'"
-                    [class.text-state-done]="task.status === 'done'"
-                    [class.text-base-content-muted]="
-                      task.status !== 'in_progress' &&
-                      task.status !== 'in_review' &&
-                      task.status !== 'blocked' &&
-                      task.status !== 'done'
-                    "
+                    class="inline-flex h-5 min-w-0 shrink-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none text-state-need [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
+                    data-testid="task-absence-pill"
                   >
                     <lucide-angular
-                      [img]="statusIcon(task.status)"
+                      [img]="alertIcon"
                       class="size-3 shrink-0"
                       aria-hidden="true"
                     />
-                    <span class="truncate">{{ statusLabels[task.status] }}</span>
+                    <span class="truncate">{{ gap.pill }}</span>
                   </span>
-                } @else if (loading) {
-                  <ptah-skeleton
-                    [lines]="1"
-                    size="sm"
-                    class="block h-5 w-20 rounded-full"
-                  />
-                } @else if (data?.lead?.taskId; as id) {
-                  <span
-                    ptahBadge
-                    appearance="outline"
-                    size="xs"
-                    data-testid="task-id"
-                    class="min-w-0 font-mono"
-                    [title]="id"
-                  >
-                    <span class="ptah-badge-text">{{ id }}</span>
-                  </span>
-                }
-              </div>
-
-              <div class="flex shrink-0 items-center gap-1.5">
-                @if (loading && !data?.task && data?.lead?.taskId; as id) {
-                  <span
-                    ptahBadge
-                    appearance="outline"
-                    size="xs"
-                    data-testid="task-id"
-                    class="min-w-0 font-mono"
-                    [title]="id"
-                  >
-                    <span class="ptah-badge-text">{{ id }}</span>
-                  </span>
-                } @else if (loading) {
-                  <ptah-skeleton
-                    [lines]="1"
-                    size="sm"
-                    class="block h-4 w-14"
-                  />
-                } @else {
-                  <span class="text-[11px] tabular-nums text-base-content-muted">
-                    @if (lastModified !== null && lastModified !== undefined) {
-                      <ptah-relative-time
-                        class="tabular-nums text-base-content-muted"
-                        [value]="lastModified"
-                      />
-                    } @else {
-                      <span aria-hidden="true">—</span
-                      ><span class="sr-only">not available</span>
-                    }
-                    @if (digest?.truncated) {
-                      <span
-                        [title]="
-                          'Task digest limits reached: ' +
-                          digest.truncatedReasons.join(', ')
-                        "
-                      >
-                        · partial</span
-                      >
-                    }
-                  </span>
-                  @if (data?.task; as task) {
-                    @if (!task.frontmatterValid) {
-                      <lucide-angular
-                        [img]="alertIcon"
-                        class="size-3 shrink-0 text-state-need"
-                        [title]="
-                          task.validationIssues.join('; ') ||
-                          'Frontmatter validation warning'
-                        "
-                        [attr.aria-label]="
-                          task.validationIssues.length + ' validation warning(s)'
-                        "
-                      />
-                    }
-                  }
-                }
-              </div>
-            </div>
-
-            <!-- Slot 2: Identity Block (Parent crumb, 2-line title, monospace folder ID) -->
-            @if (data?.task; as task) {
-              <div class="flex min-w-0 flex-col gap-0.5">
-                @if (task.parent; as parent) {
-                  <div
-                    class="flex min-w-0 items-center gap-1 font-mono text-[11px] text-base-content-muted"
-                    [title]="'Parent task: ' + parent"
-                    data-testid="task-parent"
-                  >
-                    <lucide-angular
-                      [img]="parentIcon"
-                      class="size-2.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span class="truncate">{{ parent }}</span>
-                  </div>
-                }
-                <p
-                  class="line-clamp-2 text-[13px] font-semibold leading-[1.35] tracking-[-0.005em] text-base-content"
-                  [title]="task.title"
-                >
-                  {{ task.title }}
-                </p>
-                @if (data?.lead?.taskId; as id) {
-                  <span
-                    data-testid="task-id"
-                    class="truncate font-mono text-[11px] text-base-content-muted"
-                    [title]="id"
-                    >{{ id }}/</span
-                  >
-                }
-              </div>
-
-              <!-- Slot 3: Meta Badges Row (reused TaskCardBadgesComponent) -->
-              <ptah-task-card-badges
-                [type]="task.type"
-                [estimate]="task.estimate"
-                [executor]="task.executor"
-                [duplicates]="task.duplicates"
-                [mergedEvidence]="task.mergedEvidence"
-              />
-
-              <!-- Slot 4: Labels Strip -->
-              @if (visibleLabels().length > 0) {
-                <div
-                  class="flex min-w-0 flex-wrap items-center gap-1"
-                  data-testid="task-labels"
-                >
-                  @for (label of visibleLabels(); track label) {
-                    @let chip = labelChip(label);
-                    <!-- Literal keys, so the ui-class audit can prove them; the
-                         spec pins this map to LABEL_CHIP_CLASSES. -->
-                    <span
-                      class="inline-flex h-[18px] max-w-[8.5rem] items-center rounded-badge border px-1.5 text-[11px] font-medium leading-none"
-                      [ngClass]="{
-                        'bg-zinc-100 text-zinc-800 border-zinc-700':
-                          chip === 'bg-zinc-100 text-zinc-800 border-zinc-700',
-                        'bg-red-100 text-red-800 border-red-700':
-                          chip === 'bg-red-100 text-red-800 border-red-700',
-                        'bg-orange-100 text-orange-800 border-orange-700':
-                          chip === 'bg-orange-100 text-orange-800 border-orange-700',
-                        'bg-green-100 text-green-800 border-green-700':
-                          chip === 'bg-green-100 text-green-800 border-green-700',
-                        'bg-cyan-100 text-cyan-800 border-cyan-700':
-                          chip === 'bg-cyan-100 text-cyan-800 border-cyan-700',
-                        'bg-sky-100 text-sky-800 border-sky-700':
-                          chip === 'bg-sky-100 text-sky-800 border-sky-700',
-                        'bg-indigo-100 text-indigo-800 border-indigo-700':
-                          chip === 'bg-indigo-100 text-indigo-800 border-indigo-700',
-                        'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-700':
-                          chip === 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-700'
-                      }"
-                      data-testid="task-label-chip"
-                      [title]="label"
-                    >
-                      <span class="ptah-badge-text">{{ label }}</span>
-                    </span>
-                  }
-                  @if (hiddenLabels().length > 0) {
+                  @if (data?.lead?.taskId; as id) {
                     <span
                       ptahBadge
-                      size="xs"
                       appearance="outline"
-                      tone="neutral"
-                      class="tabular-nums"
-                      [title]="hiddenLabels().join(', ')"
-                      >+{{ hiddenLabels().length }}</span
+                      size="xs"
+                      data-testid="task-id"
+                      class="min-w-0 font-mono"
+                      [title]="id"
+                    >
+                      <span class="ptah-badge-text">{{ id }}</span>
+                    </span>
+                  }
+                </div>
+
+                <div class="flex min-w-0 flex-col gap-0.5">
+                  <p
+                    class="text-[12.5px] font-semibold leading-[1.35] text-base-content"
+                  >
+                    {{ gap.headline }}
+                  </p>
+                  <p class="text-[11px] leading-[1.45] text-base-content-muted">
+                    {{ gap.detail }}
+                  </p>
+                </div>
+
+                @if (
+                  gap.kind === 'carrier-missing' &&
+                  (sourceLine() || otherWorktreesInfo())
+                ) {
+                  <ng-container [ngTemplateOutlet]="worktreeStripTpl" />
+                }
+
+                @if (gap.contextTitle) {
+                  <div
+                    class="flex flex-col gap-1 rounded-lg border border-surface-border px-2.5 py-2 text-[11px] text-base-content-muted"
+                    data-testid="task-absence-context"
+                  >
+                    <span
+                      class="text-[10.5px] font-semibold uppercase tracking-wide text-base-content"
+                    >
+                      {{ gap.contextTitle }}
+                    </span>
+                    @if (gap.contextBullets.length > 0) {
+                      <ul
+                        class="m-0 flex list-disc flex-col gap-0.5 pl-3.5 tabular-nums"
+                      >
+                        @for (bullet of gap.contextBullets; track bullet) {
+                          <li>{{ bullet }}</li>
+                        }
+                      </ul>
+                    }
+                    @if (gap.contextNote) {
+                      <p class="m-0 leading-[1.4]">{{ gap.contextNote }}</p>
+                    }
+                    @if (gap.contextMono) {
+                      <p
+                        class="m-0 break-all font-mono text-[11px] leading-[1.35] text-base-content-muted"
+                      >
+                        {{ gap.contextMono }}
+                      </p>
+                    }
+                  </div>
+                }
+
+                <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    #recheckButton
+                    type="button"
+                    ptahButton
+                    variant="secondary"
+                    size="xs"
+                    aria-label="Re-check task folder"
+                    data-testid="task-recheck"
+                    [attr.aria-disabled]="reader.rechecking() ? 'true' : null"
+                    (click)="onRecheck()"
+                  >
+                    <lucide-angular
+                      [img]="refreshIcon"
+                      class="size-3 shrink-0"
+                      aria-hidden="true"
+                    />
+                    {{ reader.rechecking() ? 'Re-checking…' : 'Re-check' }}
+                  </button>
+                  @if (reader.recheckError(); as recheckErr) {
+                    <p
+                      class="m-0 text-[11px] text-state-err"
+                      data-testid="task-recheck-error"
+                    >
+                      {{ recheckErr }}
+                    </p>
+                  }
+                </div>
+
+                @if (gap.showDocuments) {
+                  <div class="task-disclosures">
+                    <ng-container [ngTemplateOutlet]="documentsDisclosureTpl" />
+                  </div>
+                }
+              </article>
+            } @else {
+              <article
+                class="task-block-card flex min-w-0 flex-col gap-2 rounded-box p-2.5 text-base-content"
+                data-testid="task-card"
+              >
+                <!-- Slot 1: Card Header Row (Untinted outline status pill + age / partial / validation) -->
+                <div
+                  class="flex flex-nowrap items-center justify-between gap-1.5"
+                >
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    @if (data?.task; as task) {
+                      <span
+                        data-testid="task-status"
+                        class="inline-flex h-5 min-w-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
+                        [class.text-state-run]="task.status === 'in_progress'"
+                        [class.text-state-need]="task.status === 'in_review'"
+                        [class.text-state-err]="task.status === 'blocked'"
+                        [class.text-state-done]="task.status === 'done'"
+                        [class.text-base-content-muted]="
+                          task.status !== 'in_progress' &&
+                          task.status !== 'in_review' &&
+                          task.status !== 'blocked' &&
+                          task.status !== 'done'
+                        "
+                      >
+                        <lucide-angular
+                          [img]="statusIcon(task.status)"
+                          class="size-3 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span class="truncate">{{
+                          statusLabels[task.status]
+                        }}</span>
+                      </span>
+                    } @else if (loading) {
+                      <ptah-skeleton
+                        [lines]="1"
+                        size="sm"
+                        class="block h-5 w-20 rounded-full"
+                      />
+                    } @else if (data?.lead?.taskId; as id) {
+                      <span
+                        ptahBadge
+                        appearance="outline"
+                        size="xs"
+                        data-testid="task-id"
+                        class="min-w-0 font-mono"
+                        [title]="id"
+                      >
+                        <span class="ptah-badge-text">{{ id }}</span>
+                      </span>
+                    }
+                  </div>
+
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    @if (loading && !data?.task && data?.lead?.taskId; as id) {
+                      <span
+                        ptahBadge
+                        appearance="outline"
+                        size="xs"
+                        data-testid="task-id"
+                        class="min-w-0 font-mono"
+                        [title]="id"
+                      >
+                        <span class="ptah-badge-text">{{ id }}</span>
+                      </span>
+                    } @else if (loading) {
+                      <ptah-skeleton
+                        [lines]="1"
+                        size="sm"
+                        class="block h-4 w-14"
+                      />
+                    } @else {
+                      <span
+                        class="text-[11px] tabular-nums text-base-content-muted"
+                      >
+                        @if (
+                          lastModified !== null && lastModified !== undefined
+                        ) {
+                          <ptah-relative-time
+                            class="tabular-nums text-base-content-muted"
+                            [value]="lastModified"
+                          />
+                        } @else {
+                          <span aria-hidden="true">—</span
+                          ><span class="sr-only">not available</span>
+                        }
+                        @if (digest?.truncated) {
+                          <span
+                            [title]="
+                              'Task digest limits reached: ' +
+                              digest.truncatedReasons.join(', ')
+                            "
+                          >
+                            · partial</span
+                          >
+                        }
+                      </span>
+                      @if (data?.task; as task) {
+                        @if (!task.frontmatterValid) {
+                          <lucide-angular
+                            [img]="alertIcon"
+                            class="size-3 shrink-0 text-state-need"
+                            [title]="
+                              task.validationIssues.join('; ') ||
+                              'Frontmatter validation warning'
+                            "
+                            [attr.aria-label]="
+                              task.validationIssues.length +
+                              ' validation warning(s)'
+                            "
+                          />
+                        }
+                      }
+                    }
+                  </div>
+                </div>
+
+                <!-- Slot 2: Identity Block (Parent crumb, 2-line title, monospace folder ID) -->
+                @if (data?.task; as task) {
+                  <div class="flex min-w-0 flex-col gap-0.5">
+                    @if (task.parent; as parent) {
+                      <div
+                        class="flex min-w-0 items-center gap-1 font-mono text-[11px] text-base-content-muted"
+                        [title]="'Parent task: ' + parent"
+                        data-testid="task-parent"
+                      >
+                        <lucide-angular
+                          [img]="parentIcon"
+                          class="size-2.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span class="truncate">{{ parent }}</span>
+                      </div>
+                    }
+                    <p
+                      class="line-clamp-2 text-[13px] font-semibold leading-[1.35] tracking-[-0.005em] text-base-content"
+                      [title]="task.title"
+                    >
+                      {{ task.title }}
+                    </p>
+                    @if (data?.lead?.taskId; as id) {
+                      <span
+                        data-testid="task-id"
+                        class="truncate font-mono text-[11px] text-base-content-muted"
+                        [title]="id"
+                        >{{ id }}/</span
+                      >
+                    }
+                  </div>
+
+                  <!-- Slot 3: Meta Badges Row (reused TaskCardBadgesComponent) -->
+                  <ptah-task-card-badges
+                    [type]="task.type"
+                    [estimate]="task.estimate"
+                    [executor]="task.executor"
+                    [duplicates]="task.duplicates"
+                    [mergedEvidence]="task.mergedEvidence"
+                  />
+
+                  <!-- Slot 4: Labels Strip -->
+                  @if (visibleLabels().length > 0) {
+                    <div
+                      class="flex min-w-0 flex-wrap items-center gap-1"
+                      data-testid="task-labels"
+                    >
+                      @for (label of visibleLabels(); track label) {
+                        @let chip = labelChip(label);
+                        <!-- Literal keys, so the ui-class audit can prove them; the
+                         spec pins this map to LABEL_CHIP_CLASSES. -->
+                        <span
+                          class="inline-flex h-[18px] max-w-[8.5rem] items-center rounded-badge border px-1.5 text-[11px] font-medium leading-none"
+                          [ngClass]="{
+                            'bg-zinc-100 text-zinc-800 border-zinc-700':
+                              chip ===
+                              'bg-zinc-100 text-zinc-800 border-zinc-700',
+                            'bg-red-100 text-red-800 border-red-700':
+                              chip === 'bg-red-100 text-red-800 border-red-700',
+                            'bg-orange-100 text-orange-800 border-orange-700':
+                              chip ===
+                              'bg-orange-100 text-orange-800 border-orange-700',
+                            'bg-green-100 text-green-800 border-green-700':
+                              chip ===
+                              'bg-green-100 text-green-800 border-green-700',
+                            'bg-cyan-100 text-cyan-800 border-cyan-700':
+                              chip ===
+                              'bg-cyan-100 text-cyan-800 border-cyan-700',
+                            'bg-sky-100 text-sky-800 border-sky-700':
+                              chip === 'bg-sky-100 text-sky-800 border-sky-700',
+                            'bg-indigo-100 text-indigo-800 border-indigo-700':
+                              chip ===
+                              'bg-indigo-100 text-indigo-800 border-indigo-700',
+                            'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-700':
+                              chip ===
+                              'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-700',
+                          }"
+                          data-testid="task-label-chip"
+                          [title]="label"
+                        >
+                          <span class="ptah-badge-text">{{ label }}</span>
+                        </span>
+                      }
+                      @if (hiddenLabels().length > 0) {
+                        <span
+                          ptahBadge
+                          size="xs"
+                          appearance="outline"
+                          tone="neutral"
+                          class="tabular-nums"
+                          [title]="hiddenLabels().join(', ')"
+                          >+{{ hiddenLabels().length }}</span
+                        >
+                      }
+                    </div>
+                  }
+                } @else if (loading) {
+                  <div class="flex flex-col gap-1.5" aria-hidden="true">
+                    <ptah-skeleton [lines]="2" size="sm" class="block w-full" />
+                    <div class="flex items-center gap-1.5">
+                      <ptah-skeleton
+                        [lines]="1"
+                        size="sm"
+                        class="block h-4 w-16"
+                      />
+                      <ptah-skeleton
+                        [lines]="1"
+                        size="sm"
+                        class="block h-4 w-10"
+                      />
+                      <ptah-skeleton
+                        [lines]="1"
+                        size="sm"
+                        class="block h-4 w-20"
+                      />
+                    </div>
+                  </div>
+                }
+
+                <!-- Slot 5: Worktree Source Strip -->
+                @if (sourceLine() || otherWorktreesInfo()) {
+                  <ng-container [ngTemplateOutlet]="worktreeStripTpl" />
+                }
+
+                <!-- Slot 6: Relations Strip (+ present-but-hidden related list) -->
+                @if (
+                  (data?.task?.dependsOn?.length ?? 0) > 0 ||
+                  (data?.task?.relatesTo?.length ?? 0) > 0 ||
+                  relatedCount() > 0
+                ) {
+                  <div class="flex min-w-0 flex-col gap-1">
+                    <div
+                      class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-base-content-muted"
+                      data-testid="task-relations"
+                    >
+                      @if (data?.task; as task) {
+                        @if (task.dependsOn.length > 0) {
+                          <span
+                            class="inline-flex items-center gap-1 whitespace-nowrap"
+                            [title]="'Depends on: ' + task.dependsOn.join(', ')"
+                          >
+                            <lucide-angular
+                              [img]="branchIcon"
+                              class="size-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <b class="tabular-nums text-base-content">{{
+                              task.dependsOn.length
+                            }}</b>
+                            {{ task.dependsOn.length === 1 ? 'dep' : 'deps' }}
+                          </span>
+                        }
+                        @if (task.relatesTo.length > 0) {
+                          <span
+                            class="inline-flex items-center gap-1 whitespace-nowrap"
+                            [title]="'Related: ' + task.relatesTo.join(', ')"
+                          >
+                            <lucide-angular
+                              [img]="linkIcon"
+                              class="size-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <b class="tabular-nums text-base-content">{{
+                              task.relatesTo.length
+                            }}</b>
+                            related
+                          </span>
+                        }
+                      }
+                      @if (relatedCount() > 0) {
+                        <button
+                          type="button"
+                          class="task-chip min-h-6 min-w-6 items-center"
+                          [attr.aria-expanded]="relatedOpen()"
+                          [attr.aria-controls]="relatedId"
+                          [attr.aria-label]="relatedLabel()"
+                          (click)="relatedOpen.set(!relatedOpen())"
+                        >
+                          <span
+                            ptahBadge
+                            size="xs"
+                            appearance="outline"
+                            tone="neutral"
+                            class="tabular-nums"
+                            >+{{ relatedCount() }} related</span
+                          >
+                        </button>
+                      }
+                    </div>
+
+                    @if (data && relatedCount() > 0) {
+                      <ul
+                        [id]="relatedId"
+                        [hidden]="!relatedOpen()"
+                        [class.flex]="relatedOpen()"
+                        [class.hidden]="!relatedOpen()"
+                        aria-label="Other linked tasks"
+                        class="mt-1 flex-col gap-0.5 border-t border-surface-border pt-1.5"
+                      >
+                        @for (related of data.related; track related.taskId) {
+                          <li
+                            class="truncate font-mono text-[11px] text-base-content-muted"
+                            [title]="related.title ?? related.taskId"
+                          >
+                            {{ related.taskId }}
+                            @if (related.title) {
+                              · {{ related.title }}
+                            }
+                          </li>
+                        }
+                      </ul>
+                    }
+                  </div>
+                }
+
+                <!-- Slot 7: Batch Progress Meter Row (deprecated stage removed per U2) -->
+                <div
+                  class="flex items-center gap-2 text-[11px] text-base-content-muted"
+                >
+                  @if (digest?.progress; as progress) {
+                    @if (progressCapped()) {
+                      <ptah-meter
+                        class="min-w-0 flex-1"
+                        role="img"
+                        [attr.aria-label]="
+                          'Task progress incomplete: at least ' +
+                          progress.done +
+                          ' of at least ' +
+                          progress.total +
+                          ' tasks complete, ' +
+                          progress.source +
+                          ' was read in part'
+                        "
+                        label=""
+                        [value]="0"
+                        [max]="0"
+                        size="xs"
+                        [hideLabel]="true"
+                        [showValue]="false"
+                        [animate]="false"
+                      />
+                      <span
+                        class="shrink-0"
+                        aria-hidden="true"
+                        [title]="progress.source + ' was read in part'"
+                      >
+                        <b class="tabular-nums text-base-content"
+                          >≥{{ progress.done }}/≥{{ progress.total }}</b
+                        >
+                        tasks
+                      </span>
+                    } @else {
+                      <ptah-meter
+                        class="min-w-0 flex-1"
+                        [value]="progress.done"
+                        [max]="progress.total"
+                        [label]="
+                          progress.done +
+                          ' of ' +
+                          progress.total +
+                          ' tasks complete, from ' +
+                          progress.source
+                        "
+                        size="xs"
+                        tone="neutral"
+                        [hideLabel]="true"
+                        [showValue]="false"
+                        [animate]="false"
+                        barRole="progressbar"
+                      />
+                      <span
+                        class="shrink-0"
+                        aria-hidden="true"
+                        [title]="'Task progress from ' + progress.source"
+                      >
+                        <b class="tabular-nums text-base-content"
+                          >{{ progress.done }}/{{ progress.total }}</b
+                        >
+                        tasks
+                      </span>
+                    }
+                  } @else {
+                    <ptah-meter
+                      class="min-w-0 flex-1"
+                      role="img"
+                      aria-label="Task progress not available"
+                      label=""
+                      [value]="0"
+                      [max]="0"
+                      size="xs"
+                      [hideLabel]="true"
+                      [showValue]="false"
+                      [animate]="false"
+                    />
+                    <span class="shrink-0"
+                      ><span aria-hidden="true">—</span
+                      ><span class="sr-only">Not available</span> tasks</span
                     >
                   }
                 </div>
-              }
-            } @else if (loading) {
-              <div class="flex flex-col gap-1.5" aria-hidden="true">
-                <ptah-skeleton [lines]="2" size="sm" class="block w-full" />
-                <div class="flex items-center gap-1.5">
-                  <ptah-skeleton [lines]="1" size="sm" class="block h-4 w-16" />
-                  <ptah-skeleton [lines]="1" size="sm" class="block h-4 w-10" />
-                  <ptah-skeleton [lines]="1" size="sm" class="block h-4 w-20" />
-                </div>
-              </div>
-            }
 
-            <!-- Slot 5: Worktree Source Strip -->
-            @if (sourceLine() || otherWorktreesInfo()) {
-              <ng-container [ngTemplateOutlet]="worktreeStripTpl" />
-            }
-
-            <!-- Slot 6: Relations Strip (+ present-but-hidden related list) -->
-            @if (
-              (data?.task?.dependsOn?.length ?? 0) > 0 ||
-              (data?.task?.relatesTo?.length ?? 0) > 0 ||
-              relatedCount() > 0
-            ) {
-              <div class="flex min-w-0 flex-col gap-1">
+                <!-- Slot 8: Digest Metrics Well -->
                 <div
-                  class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-base-content-muted"
-                  data-testid="task-relations"
+                  class="rounded-lg border border-surface-border px-2 py-1.5"
                 >
-                  @if (data?.task; as task) {
-                    @if (task.dependsOn.length > 0) {
+                  <div
+                    class="task-stats"
+                    role="group"
+                    aria-label="Task statistics"
+                  >
+                    @for (stat of stats(); track stat.id) {
+                      <div
+                        class="task-stat"
+                        role="group"
+                        [attr.aria-label]="
+                          stat.name +
+                          ': ' +
+                          (loading
+                            ? 'loading'
+                            : (stat.value ?? 'not available'))
+                        "
+                      >
+                        <ptah-stat
+                          aria-hidden="true"
+                          appearance="plain"
+                          size="xs"
+                          [attr.data-testid]="'task-stat-' + stat.id"
+                          [class.pending-stat]="
+                            stat.id === 'pending' &&
+                            stat.value !== null &&
+                            stat.value > 0
+                          "
+                          [label]="stat.label"
+                          [value]="loading ? '' : (stat.value ?? '—')"
+                          placeholder=""
+                          [valueTone]="stat.tone"
+                          [title]="stat.title"
+                        >
+                          @if (
+                            stat.id === 'pending' &&
+                            stat.value !== null &&
+                            stat.value > 0
+                          ) {
+                            <lucide-angular
+                              ptahStatIcon
+                              [img]="pendingIcon"
+                              class="size-3 text-state-need"
+                            />
+                          }
+                          @if (loading) {
+                            <ptah-skeleton
+                              ptahStatMedia
+                              [lines]="1"
+                              size="sm"
+                              class="block h-5 w-7 pt-1.5"
+                            />
+                          }
+                        </ptah-stat>
+                      </div>
+                    }
+                  </div>
+                </div>
+
+                <!-- Slot 9: Digest Error Inline Strip -->
+                @if (failed) {
+                  <div
+                    role="status"
+                    class="flex items-center gap-2 rounded-lg border border-surface-border px-2 py-1.5 text-xs text-base-content-muted"
+                  >
+                    <lucide-angular
+                      [img]="alertIcon"
+                      class="size-3.5 shrink-0 text-state-need"
+                      aria-hidden="true"
+                    />
+                    <span class="flex-1">Task statistics unavailable</span>
+                    <button
+                      type="button"
+                      ptahButton
+                      variant="ghost"
+                      size="xs"
+                      aria-label="Retry loading task statistics"
+                      (click)="reader.retry()"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                }
+
+                <!-- Slot 10: Footer Disclosures (Documents & Folders) -->
+                <div class="task-disclosures">
+                  <ng-container [ngTemplateOutlet]="documentsDisclosureTpl" />
+
+                  @let folders = digest?.directories ?? [];
+                  @if (folders.length) {
+                    <ptah-disclosure
+                      class="folders-disclosure"
+                      label=""
+                      size="sm"
+                      [open]="foldersOpen()"
+                      (openChange)="foldersOpen.set($event)"
+                    >
+                      <span ptahDisclosureLead aria-hidden="true">Folders</span>
+                      <span ptahDisclosureSummary class="tile-summary">
+                        <span class="sr-only">{{
+                          folderDisclosureLabel()
+                        }}</span>
+                        <span
+                          aria-hidden="true"
+                          class="text-base font-semibold tabular-nums"
+                          >{{ folderCount() }}</span
+                        >
+                        <span aria-hidden="true" class="tile-sub">
+                          <b class="tabular-nums">{{ folderFileTotal() }}</b>
+                          files
+                        </span>
+                      </span>
+                      @if (foldersOpen()) {
+                        <div
+                          class="task-panel"
+                          role="region"
+                          aria-label="Task folders, file counts only"
+                        >
+                          <ul class="grid">
+                            @for (folder of folders; track folder.name) {
+                              <li
+                                class="flex min-w-0 items-baseline gap-x-2 text-[11px] leading-[18px] text-base-content-muted"
+                              >
+                                <lucide-angular
+                                  [img]="folderIcon"
+                                  class="size-3 shrink-0 self-center"
+                                  aria-hidden="true"
+                                />
+                                <span
+                                  class="flex-1 truncate font-mono text-base-content"
+                                  [title]="folder.name + '/'"
+                                  >{{ folder.name }}/</span
+                                >
+                                @if (!hasFolderCount(folder)) {
+                                  <span class="shrink-0">not counted</span>
+                                } @else {
+                                  @if (
+                                    folder.markdown > 0 || folder.images > 0
+                                  ) {
+                                    <span class="shrink-0 tabular-nums">
+                                      @if (folder.markdown > 0) {
+                                        {{ folder.markdown }} md
+                                      }
+                                      @if (
+                                        folder.markdown > 0 && folder.images > 0
+                                      ) {
+                                        ·
+                                      }
+                                      @if (folder.images > 0) {
+                                        {{ folder.images }} img
+                                      }
+                                    </span>
+                                  }
+                                  <span class="shrink-0 tabular-nums"
+                                    ><b
+                                      >{{ folder.truncated ? '≥' : ''
+                                      }}{{ folder.files }}</b
+                                    >
+                                    files</span
+                                  >
+                                }
+                              </li>
+                            }
+                          </ul>
+                        </div>
+                      }
+                    </ptah-disclosure>
+                  } @else if (loading || failed) {
+                    <button
+                      type="button"
+                      disabled
+                      class="folders-unavailable"
+                      [attr.aria-label]="
+                        loading ? 'Folders loading' : 'Folders not available'
+                      "
+                    >
+                      <span class="text-xs text-base-content-muted"
+                        >Folders</span
+                      >
                       <span
-                        class="inline-flex items-center gap-1 whitespace-nowrap"
-                        [title]="'Depends on: ' + task.dependsOn.join(', ')"
+                        class="block text-base font-semibold text-base-content-muted"
+                      >
+                        @if (failed) {
+                          —
+                        }
+                      </span>
+                      <span class="tile-sub">
+                        @if (failed) {
+                          files —
+                        }
+                      </span>
+                    </button>
+                    @if (loading) {
+                      <div
+                        class="folder-skeleton pointer-events-none grid gap-2"
+                      >
+                        <ptah-skeleton
+                          [lines]="1"
+                          size="sm"
+                          class="block w-7"
+                        />
+                        <ptah-skeleton
+                          [lines]="1"
+                          size="sm"
+                          class="block w-11"
+                        />
+                      </div>
+                    }
+                  }
+                </div>
+              </article>
+            }
+
+            <!-- Shared polite live region for Re-check lifecycle announcements (§3, §6.3) -->
+            <p
+              class="sr-only"
+              [attr.role]="recheckAnnouncement() ? 'status' : null"
+              aria-live="polite"
+              aria-atomic="true"
+              data-testid="task-recheck-status"
+            >
+              {{ recheckAnnouncement() }}
+            </p>
+
+            <!-- Reusable Worktree Source Strip (Loaded, Worktree & Carrierless states) -->
+            <ng-template #worktreeStripTpl>
+              <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                @if (sourceLine(); as source) {
+                  @if (source.worktree) {
+                    <button
+                      type="button"
+                      data-testid="task-source"
+                      class="task-source peer inline-flex min-h-6 min-w-6 max-w-full items-center"
+                      [attr.aria-expanded]="sourceDetailOpen()"
+                      [attr.aria-controls]="sourceDetailId"
+                      [attr.aria-describedby]="sourceDetailId"
+                      [title]="source.title"
+                      (click)="sourceDetailOpen.set(!sourceDetailOpen())"
+                    >
+                      <span
+                        ptahBadge
+                        size="xs"
+                        appearance="outline"
+                        tone="info"
+                        class="min-w-0 gap-1 font-mono"
                       >
                         <lucide-angular
                           [img]="branchIcon"
                           class="size-3 shrink-0"
                           aria-hidden="true"
                         />
-                        <b class="tabular-nums text-base-content">{{
-                          task.dependsOn.length
-                        }}</b>
-                        {{ task.dependsOn.length === 1 ? 'dep' : 'deps' }}
+                        <span class="ptah-badge-text">{{ source.branch }}</span>
                       </span>
-                    }
-                    @if (task.relatesTo.length > 0) {
-                      <span
-                        class="inline-flex items-center gap-1 whitespace-nowrap"
-                        [title]="'Related: ' + task.relatesTo.join(', ')"
-                      >
-                        <lucide-angular
-                          [img]="linkIcon"
-                          class="size-3 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <b class="tabular-nums text-base-content">{{
-                          task.relatesTo.length
-                        }}</b>
-                        related
-                      </span>
-                    }
-                  }
-                  @if (relatedCount() > 0) {
-                    <button
-                      type="button"
-                      class="task-chip min-h-6 min-w-6 items-center"
-                      [attr.aria-expanded]="relatedOpen()"
-                      [attr.aria-controls]="relatedId"
-                      [attr.aria-label]="relatedLabel()"
-                      (click)="relatedOpen.set(!relatedOpen())"
-                    >
-                      <span
-                        ptahBadge
-                        size="xs"
-                        appearance="outline"
-                        tone="neutral"
-                        class="tabular-nums"
-                        >+{{ relatedCount() }} related</span
-                      >
                     </button>
+                  } @else {
+                    <p
+                      data-testid="task-source"
+                      class="m-0 text-[11px] text-base-content-muted"
+                      [title]="source.title"
+                      [attr.aria-describedby]="sourceDetailId"
+                    >
+                      {{ source.text }}
+                    </p>
                   }
-                </div>
-
-                @if (data && relatedCount() > 0) {
-                  <ul
-                    [id]="relatedId"
-                    [hidden]="!relatedOpen()"
-                    [class.flex]="relatedOpen()"
-                    [class.hidden]="!relatedOpen()"
-                    aria-label="Other linked tasks"
-                    class="mt-1 flex-col gap-0.5 border-t border-surface-border pt-1.5"
-                  >
-                    @for (related of data.related; track related.taskId) {
-                      <li
-                        class="truncate font-mono text-[11px] text-base-content-muted"
-                        [title]="related.title ?? related.taskId"
-                      >
-                        {{ related.taskId }}
-                        @if (related.title) {
-                          · {{ related.title }}
-                        }
-                      </li>
-                    }
-                  </ul>
                 }
-              </div>
-            }
 
-            <!-- Slot 7: Batch Progress Meter Row (deprecated stage removed per U2) -->
-            <div
-              class="flex items-center gap-2 text-[11px] text-base-content-muted"
-            >
-              @if (digest?.progress; as progress) {
-                @if (progressCapped()) {
-                  <ptah-meter
-                    class="min-w-0 flex-1"
-                    role="img"
-                    [attr.aria-label]="
-                      'Task progress incomplete: at least ' +
-                      progress.done +
-                      ' of at least ' +
-                      progress.total +
-                      ' tasks complete, ' +
-                      progress.source +
-                      ' was read in part'
-                    "
-                    label=""
-                    [value]="0"
-                    [max]="0"
-                    size="xs"
-                    [hideLabel]="true"
-                    [showValue]="false"
-                    [animate]="false"
-                  />
-                  <span
-                    class="shrink-0"
-                    aria-hidden="true"
-                    [title]="progress.source + ' was read in part'"
+                @if (otherWorktreesInfo(); as other) {
+                  <button
+                    type="button"
+                    data-testid="task-other-worktrees"
+                    class="task-chip task-other-worktrees peer/other inline-flex min-h-6 min-w-6 items-center"
+                    [attr.aria-expanded]="otherWorktreesOpen()"
+                    [attr.aria-controls]="otherWorktreesDetailId"
+                    [attr.aria-label]="other.ariaLabel"
+                    [title]="other.title"
+                    (click)="otherWorktreesOpen.set(!otherWorktreesOpen())"
                   >
-                    <b class="tabular-nums text-base-content"
-                      >≥{{ progress.done }}/≥{{ progress.total }}</b
-                    >
-                    tasks
-                  </span>
-                } @else {
-                  <ptah-meter
-                    class="min-w-0 flex-1"
-                    [value]="progress.done"
-                    [max]="progress.total"
-                    [label]="
-                      progress.done +
-                      ' of ' +
-                      progress.total +
-                      ' tasks complete, from ' +
-                      progress.source
-                    "
-                    size="xs"
-                    tone="neutral"
-                    [hideLabel]="true"
-                    [showValue]="false"
-                    [animate]="false"
-                    barRole="progressbar"
-                  />
-                  <span
-                    class="shrink-0"
-                    aria-hidden="true"
-                    [title]="'Task progress from ' + progress.source"
-                  >
-                    <b class="tabular-nums text-base-content"
-                      >{{ progress.done }}/{{ progress.total }}</b
-                    >
-                    tasks
-                  </span>
-                }
-              } @else {
-                <ptah-meter
-                  class="min-w-0 flex-1"
-                  role="img"
-                  aria-label="Task progress not available"
-                  label=""
-                  [value]="0"
-                  [max]="0"
-                  size="xs"
-                  [hideLabel]="true"
-                  [showValue]="false"
-                  [animate]="false"
-                />
-                <span class="shrink-0"
-                  ><span aria-hidden="true">—</span
-                  ><span class="sr-only">Not available</span> tasks</span
-                >
-              }
-            </div>
-
-            <!-- Slot 8: Digest Metrics Well -->
-            <div
-              class="rounded-lg border border-surface-border px-2 py-1.5"
-            >
-              <div
-                class="task-stats"
-                role="group"
-                aria-label="Task statistics"
-              >
-                @for (stat of stats(); track stat.id) {
-                  <div
-                    class="task-stat"
-                    role="group"
-                    [attr.aria-label]="
-                      stat.name +
-                      ': ' +
-                      (loading ? 'loading' : (stat.value ?? 'not available'))
-                    "
-                  >
-                    <ptah-stat
-                      aria-hidden="true"
-                      appearance="plain"
-                      size="xs"
-                      [attr.data-testid]="'task-stat-' + stat.id"
-                      [class.pending-stat]="
-                        stat.id === 'pending' &&
-                        stat.value !== null &&
-                        stat.value > 0
-                      "
-                      [label]="stat.label"
-                      [value]="loading ? '' : (stat.value ?? '—')"
-                      placeholder=""
-                      [valueTone]="stat.tone"
-                      [title]="stat.title"
-                    >
-                      @if (
-                        stat.id === 'pending' &&
-                        stat.value !== null &&
-                        stat.value > 0
-                      ) {
-                        <lucide-angular
-                          ptahStatIcon
-                          [img]="pendingIcon"
-                          class="size-3 text-state-need"
-                        />
-                      }
-                      @if (loading) {
-                        <ptah-skeleton
-                          ptahStatMedia
-                          [lines]="1"
-                          size="sm"
-                          class="block h-5 w-7 pt-1.5"
-                        />
-                      }
-                    </ptah-stat>
-                  </div>
-                }
-              </div>
-            </div>
-
-            <!-- Slot 9: Digest Error Inline Strip -->
-            @if (failed) {
-              <div
-                role="status"
-                class="flex items-center gap-2 rounded-lg border border-surface-border px-2 py-1.5 text-xs text-base-content-muted"
-              >
-                <lucide-angular
-                  [img]="alertIcon"
-                  class="size-3.5 shrink-0 text-state-need"
-                  aria-hidden="true"
-                />
-                <span class="flex-1">Task statistics unavailable</span>
-                <button
-                  type="button"
-                  ptahButton
-                  variant="ghost"
-                  size="xs"
-                  aria-label="Retry loading task statistics"
-                  (click)="reader.retry()"
-                >
-                  Retry
-                </button>
-              </div>
-            }
-
-            <!-- Slot 10: Footer Disclosures (Documents & Folders) -->
-            <div class="task-disclosures">
-              <ng-container [ngTemplateOutlet]="documentsDisclosureTpl" />
-
-              @let folders = digest?.directories ?? [];
-              @if (folders.length) {
-                <ptah-disclosure
-                  class="folders-disclosure"
-                  label=""
-                  size="sm"
-                  [open]="foldersOpen()"
-                  (openChange)="foldersOpen.set($event)"
-                >
-                  <span ptahDisclosureLead aria-hidden="true">Folders</span>
-                  <span ptahDisclosureSummary class="tile-summary">
-                    <span class="sr-only">{{ folderDisclosureLabel() }}</span>
                     <span
-                      aria-hidden="true"
-                      class="text-base font-semibold tabular-nums"
-                      >{{ folderCount() }}</span
+                      ptahBadge
+                      size="xs"
+                      appearance="outline"
+                      tone="neutral"
+                      class="tabular-nums"
+                      >{{ other.pillText }}</span
                     >
-                    <span aria-hidden="true" class="tile-sub">
-                      <b class="tabular-nums">{{ folderFileTotal() }}</b> files
-                    </span>
-                  </span>
-                  @if (foldersOpen()) {
-                    <div
-                      class="task-panel"
-                      role="region"
-                      aria-label="Task folders, file counts only"
-                    >
-                      <ul class="grid">
-                        @for (folder of folders; track folder.name) {
-                          <li
-                            class="flex min-w-0 items-baseline gap-x-2 text-[11px] leading-[18px] text-base-content-muted"
-                          >
-                            <lucide-angular
-                              [img]="folderIcon"
-                              class="size-3 shrink-0 self-center"
-                              aria-hidden="true"
-                            />
-                            <span
-                              class="flex-1 truncate font-mono text-base-content"
-                              [title]="folder.name + '/'"
-                              >{{ folder.name }}/</span
-                            >
-                            @if (!hasFolderCount(folder)) {
-                              <span class="shrink-0">not counted</span>
-                            } @else {
-                              @if (folder.markdown > 0 || folder.images > 0) {
-                                <span class="shrink-0 tabular-nums">
-                                  @if (folder.markdown > 0) {
-                                    {{ folder.markdown }} md
-                                  }
-                                  @if (
-                                    folder.markdown > 0 && folder.images > 0
-                                  ) {
-                                    ·
-                                  }
-                                  @if (folder.images > 0) {
-                                    {{ folder.images }} img
-                                  }
-                                </span>
-                              }
-                              <span class="shrink-0 tabular-nums"
-                                ><b
-                                  >{{ folder.truncated ? '≥' : ''
-                                  }}{{ folder.files }}</b
-                                >
-                                files</span
-                              >
-                            }
-                          </li>
-                        }
-                      </ul>
-                    </div>
-                  }
-                </ptah-disclosure>
-              } @else if (loading || failed) {
-                <button
-                  type="button"
-                  disabled
-                  class="folders-unavailable"
-                  [attr.aria-label]="
-                    loading ? 'Folders loading' : 'Folders not available'
-                  "
-                >
-                  <span class="text-xs text-base-content-muted">Folders</span>
-                  <span
-                    class="block text-base font-semibold text-base-content-muted"
-                  >
-                    @if (failed) {
-                      —
-                    }
-                  </span>
-                  <span class="tile-sub">
-                    @if (failed) {
-                      files —
-                    }
-                  </span>
-                </button>
-                @if (loading) {
-                  <div class="folder-skeleton pointer-events-none grid gap-2">
-                    <ptah-skeleton [lines]="1" size="sm" class="block w-7" />
-                    <ptah-skeleton [lines]="1" size="sm" class="block w-11" />
-                  </div>
+                  </button>
                 }
-              }
-            </div>
-          </article>
-        }
 
-        <!-- Shared polite live region for Re-check lifecycle announcements (§3, §6.3) -->
-        <p
-          class="sr-only"
-          [attr.role]="recheckAnnouncement() ? 'status' : null"
-          aria-live="polite"
-          aria-atomic="true"
-          data-testid="task-recheck-status"
-        >
-          {{ recheckAnnouncement() }}
-        </p>
+                @if (sourceLine(); as source) {
+                  @if (source.worktree) {
+                    <p
+                      data-testid="task-source-detail"
+                      [id]="sourceDetailId"
+                      class="task-source-detail order-last m-0 basis-full rounded-md border border-surface-border px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-all peer-focus-visible:not-sr-only peer-focus-visible:block"
+                      [class.sr-only]="!sourceDetailOpen()"
+                      [title]="source.title"
+                    >
+                      {{ source.detail }}
+                    </p>
+                  } @else {
+                    <p
+                      data-testid="task-source-detail"
+                      [id]="sourceDetailId"
+                      class="sr-only"
+                      [title]="source.title"
+                    >
+                      {{ source.detail }}
+                    </p>
+                  }
+                }
 
-        <!-- Reusable Worktree Source Strip (Loaded, Worktree & Carrierless states) -->
-        <ng-template #worktreeStripTpl>
-          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-            @if (sourceLine(); as source) {
-              @if (source.worktree) {
-                <button
-                  type="button"
-                  data-testid="task-source"
-                  class="task-source peer inline-flex min-h-6 min-w-6 max-w-full items-center"
-                  [attr.aria-expanded]="sourceDetailOpen()"
-                  [attr.aria-controls]="sourceDetailId"
-                  [attr.aria-describedby]="sourceDetailId"
-                  [title]="source.title"
-                  (click)="sourceDetailOpen.set(!sourceDetailOpen())"
-                >
-                  <span
-                    ptahBadge
-                    size="xs"
-                    appearance="outline"
-                    tone="info"
-                    class="min-w-0 gap-1 font-mono"
+                @if (otherWorktreesInfo(); as other) {
+                  <p
+                    data-testid="task-other-worktrees-detail"
+                    [id]="otherWorktreesDetailId"
+                    class="task-other-worktrees-detail order-last m-0 basis-full rounded-md border border-surface-border px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-words peer-focus-visible/other:not-sr-only peer-focus-visible/other:block"
+                    [class.sr-only]="!otherWorktreesOpen()"
                   >
-                    <lucide-angular
-                      [img]="branchIcon"
-                      class="size-3 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span class="ptah-badge-text">{{ source.branch }}</span>
-                  </span>
-                </button>
-              } @else {
-                <p
-                  data-testid="task-source"
-                  class="m-0 text-[11px] text-base-content-muted"
-                  [title]="source.title"
-                  [attr.aria-describedby]="sourceDetailId"
-                >
-                  {{ source.text }}
-                </p>
-              }
-            }
+                    {{ other.detail }}
+                  </p>
+                }
+              </div>
+            </ng-template>
 
-            @if (otherWorktreesInfo(); as other) {
-              <button
-                type="button"
-                data-testid="task-other-worktrees"
-                class="task-chip task-other-worktrees peer/other inline-flex min-h-6 min-w-6 items-center"
-                [attr.aria-expanded]="otherWorktreesOpen()"
-                [attr.aria-controls]="otherWorktreesDetailId"
-                [attr.aria-label]="other.ariaLabel"
-                [title]="other.title"
-                (click)="otherWorktreesOpen.set(!otherWorktreesOpen())"
+            <!-- Reusable Documents Disclosure (Loaded, Error & Carrierless states) -->
+            <ng-template #documentsDisclosureTpl>
+              @let docs = documentGroups();
+              <ptah-disclosure
+                class="documents-disclosure"
+                label=""
+                size="sm"
+                [open]="documentsOpen()"
+                (openChange)="setDocumentsOpen($event)"
               >
-                <span
-                  ptahBadge
-                  size="xs"
-                  appearance="outline"
-                  tone="neutral"
-                  class="tabular-nums"
-                  >{{ other.pillText }}</span
-                >
-              </button>
-            }
-
-            @if (sourceLine(); as source) {
-              @if (source.worktree) {
-                <p
-                  data-testid="task-source-detail"
-                  [id]="sourceDetailId"
-                  class="task-source-detail order-last m-0 basis-full rounded-md border border-surface-border px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-all peer-focus-visible:not-sr-only peer-focus-visible:block"
-                  [class.sr-only]="!sourceDetailOpen()"
-                  [title]="source.title"
-                >
-                  {{ source.detail }}
-                </p>
-              } @else {
-                <p
-                  data-testid="task-source-detail"
-                  [id]="sourceDetailId"
-                  class="sr-only"
-                  [title]="source.title"
-                >
-                  {{ source.detail }}
-                </p>
-              }
-            }
-
-            @if (otherWorktreesInfo(); as other) {
-              <p
-                data-testid="task-other-worktrees-detail"
-                [id]="otherWorktreesDetailId"
-                class="task-other-worktrees-detail order-last m-0 basis-full rounded-md border border-surface-border px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-words peer-focus-visible/other:not-sr-only peer-focus-visible/other:block"
-                [class.sr-only]="!otherWorktreesOpen()"
-              >
-                {{ other.detail }}
-              </p>
-            }
-          </div>
-        </ng-template>
-
-        <!-- Reusable Documents Disclosure (Loaded, Error & Carrierless states) -->
-        <ng-template #documentsDisclosureTpl>
-          @let docs = documentGroups();
-          <ptah-disclosure
-            class="documents-disclosure"
-            label=""
-            size="sm"
-            [open]="documentsOpen()"
-            (openChange)="setDocumentsOpen($event)"
-          >
-            <span ptahDisclosureLead aria-hidden="true">Documents</span>
-            <span ptahDisclosureSummary class="tile-summary">
-              <span class="sr-only">{{ documentDisclosureLabel() }}</span>
-              <span
-                aria-hidden="true"
-                class="text-base font-semibold tabular-nums"
-                >{{ docs.primary.length + docs.other.length }}</span
-              >
-              @if (!loading) {
-                <span aria-hidden="true" class="tile-sub tabular-nums">
-                  {{ reviewSummary() }}
-                  @if (reviseCount() > 0) {
-                    ·
-                    <span class="font-semibold tabular-nums text-state-need"
-                      >! {{ reviseCount() }} revise</span
-                    >
-                  } @else if (allReviewsApproved()) {
-                    ·
-                    <span class="font-semibold text-state-done"
-                      >✓ approved</span
-                    >
+                <span ptahDisclosureLead aria-hidden="true">Documents</span>
+                <span ptahDisclosureSummary class="tile-summary">
+                  <span class="sr-only">{{ documentDisclosureLabel() }}</span>
+                  <span
+                    aria-hidden="true"
+                    class="text-base font-semibold tabular-nums"
+                    >{{ docs.primary.length + docs.other.length }}</span
+                  >
+                  @if (!loading) {
+                    <span aria-hidden="true" class="tile-sub tabular-nums">
+                      {{ reviewSummary() }}
+                      @if (reviseCount() > 0) {
+                        ·
+                        <span class="font-semibold tabular-nums text-state-need"
+                          >! {{ reviseCount() }} revise</span
+                        >
+                      } @else if (allReviewsApproved()) {
+                        ·
+                        <span class="font-semibold text-state-done"
+                          >✓ approved</span
+                        >
+                      }
+                    </span>
                   }
                 </span>
-              }
-            </span>
-            @if (loading) {
-              <ptah-skeleton
-                ptahDisclosureMeta
-                [lines]="1"
-                size="sm"
-                class="disclosure-skeleton pointer-events-none block w-16"
-              />
-            }
+                @if (loading) {
+                  <ptah-skeleton
+                    ptahDisclosureMeta
+                    [lines]="1"
+                    size="sm"
+                    class="disclosure-skeleton pointer-events-none block w-16"
+                  />
+                }
 
-            @if (documentsOpen()) {
-              <div
-                class="task-panel"
-                role="region"
-                aria-label="Task documents"
-              >
-                <div class="flex flex-wrap items-center gap-1">
-                  @for (doc of docs.primary; track doc.name) {
-                    <button
-                      type="button"
-                      class="task-chip max-w-full"
-                      [disabled]="doc.unreadable"
-                      [attr.aria-label]="doc.label"
-                      [attr.aria-pressed]="
-                        reader.preview()?.file === doc.name
-                      "
-                      [attr.aria-controls]="
-                        reader.preview()?.file === doc.name ? previewId : null
-                      "
-                      [title]="doc.label"
-                      (click)="toggleDocument(doc.name)"
-                    >
-                      <span
-                        ptahBadge
-                        appearance="outline"
-                        class="min-w-0 gap-1 font-mono"
-                      >
-                        <lucide-angular
-                          [img]="fileIcon"
-                          class="size-3 shrink-0"
-                          aria-hidden="true"
-                        />
-                        <span class="ptah-badge-text">{{ doc.name }}</span>
-                        @if (doc.unreadable) {
-                          <span class="shrink-0 text-base-content-muted"
-                            >unreadable</span
-                          >
-                        } @else if (doc.review) {
-                          @switch (doc.review.verdict) {
-                            @case ('Approved') {
-                              <span class="verdict text-state-done">
-                                <lucide-angular
-                                  [img]="checkIcon"
-                                  class="size-3"
-                                />
-                                Approved
-                              </span>
-                            }
-                            @case ('Revise') {
-                              <span class="verdict text-state-need">
-                                <lucide-angular
-                                  [img]="pendingIcon"
-                                  class="size-3"
-                                />
-                                Revise
-                              </span>
-                            }
-                            @default {
-                              <span class="verdict text-base-content-muted"
-                                >—</span
-                              >
-                            }
-                          }
-                          @if (doc.review.findings) {
-                            <span
-                              class="shrink-0 tabular-nums text-base-content-muted"
-                              >{{ doc.review.findings }}</span
-                            >
-                          }
-                        }
-                      </span>
-                    </button>
-                  }
-                  @if (docs.other.length) {
-                    <div #dropdownRoot class="min-w-0 max-w-full">
-                      <button
-                        #documentsToggle
-                        type="button"
-                        class="task-chip"
-                        aria-haspopup="menu"
-                        [attr.aria-expanded]="menuOpen()"
-                        [attr.aria-controls]="documentsMenuId"
-                        [attr.aria-label]="
-                          docs.other.length + ' more task documents'
-                        "
-                        (click)="toggleMenu($event)"
-                        (keydown.arrowdown)="openMenuFromKeyboard($event)"
-                      >
-                        <span ptahBadge appearance="outline" class="tabular-nums"
-                          >+{{ docs.other.length }} more</span
+                @if (documentsOpen()) {
+                  <div
+                    class="task-panel"
+                    role="region"
+                    aria-label="Task documents"
+                  >
+                    <div class="flex flex-wrap items-center gap-1">
+                      @for (doc of docs.primary; track doc.name) {
+                        <button
+                          type="button"
+                          class="task-chip max-w-full"
+                          [disabled]="doc.unreadable"
+                          [attr.aria-label]="doc.label"
+                          [attr.aria-pressed]="
+                            reader.preview()?.file === doc.name
+                          "
+                          [attr.aria-controls]="
+                            reader.preview()?.file === doc.name
+                              ? previewId
+                              : null
+                          "
+                          [title]="doc.label"
+                          (click)="toggleDocument(doc.name)"
                         >
-                      </button>
-                      <ul
-                        [id]="documentsMenuId"
-                        role="menu"
-                        aria-label="More task documents"
-                        [hidden]="!menuOpen()"
-                        [class.hidden]="!menuOpen()"
-                        (keydown)="navigateMenu($event)"
-                        (focusout)="closeOnFocusLeave($event)"
-                        class="document-menu"
+                          <span
+                            ptahBadge
+                            appearance="outline"
+                            class="min-w-0 gap-1 font-mono"
+                          >
+                            <lucide-angular
+                              [img]="fileIcon"
+                              class="size-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span class="ptah-badge-text">{{ doc.name }}</span>
+                            @if (doc.unreadable) {
+                              <span class="shrink-0 text-base-content-muted"
+                                >unreadable</span
+                              >
+                            } @else if (doc.review) {
+                              @switch (doc.review.verdict) {
+                                @case ('Approved') {
+                                  <span class="verdict text-state-done">
+                                    <lucide-angular
+                                      [img]="checkIcon"
+                                      class="size-3"
+                                    />
+                                    Approved
+                                  </span>
+                                }
+                                @case ('Revise') {
+                                  <span class="verdict text-state-need">
+                                    <lucide-angular
+                                      [img]="pendingIcon"
+                                      class="size-3"
+                                    />
+                                    Revise
+                                  </span>
+                                }
+                                @default {
+                                  <span class="verdict text-base-content-muted"
+                                    >—</span
+                                  >
+                                }
+                              }
+                              @if (doc.review.findings) {
+                                <span
+                                  class="shrink-0 tabular-nums text-base-content-muted"
+                                  >{{ doc.review.findings }}</span
+                                >
+                              }
+                            }
+                          </span>
+                        </button>
+                      }
+                      @if (docs.other.length) {
+                        <div #dropdownRoot class="min-w-0 max-w-full">
+                          <button
+                            #documentsToggle
+                            type="button"
+                            class="task-chip"
+                            aria-haspopup="menu"
+                            [attr.aria-expanded]="menuOpen()"
+                            [attr.aria-controls]="documentsMenuId"
+                            [attr.aria-label]="
+                              docs.other.length + ' more task documents'
+                            "
+                            (click)="toggleMenu($event)"
+                            (keydown.arrowdown)="openMenuFromKeyboard($event)"
+                          >
+                            <span
+                              ptahBadge
+                              appearance="outline"
+                              class="tabular-nums"
+                              >+{{ docs.other.length }} more</span
+                            >
+                          </button>
+                          <ul
+                            [id]="documentsMenuId"
+                            role="menu"
+                            aria-label="More task documents"
+                            [hidden]="!menuOpen()"
+                            [class.hidden]="!menuOpen()"
+                            (keydown)="navigateMenu($event)"
+                            (focusout)="closeOnFocusLeave($event)"
+                            class="document-menu"
+                          >
+                            @if (menuOpen()) {
+                              @for (doc of docs.other; track doc.name) {
+                                <li role="none">
+                                  <button
+                                    type="button"
+                                    ptahButton
+                                    variant="ghost"
+                                    size="xs"
+                                    role="menuitem"
+                                    tabindex="-1"
+                                    class="w-full min-w-0 justify-start font-mono"
+                                    [title]="doc.label"
+                                    [attr.aria-label]="doc.label"
+                                    (click)="selectOtherDocument(doc.name)"
+                                  >
+                                    <span class="truncate">{{ doc.name }}</span>
+                                  </button>
+                                </li>
+                              }
+                            }
+                          </ul>
+                        </div>
+                      }
+                      @if (
+                        !docs.primary.length && !docs.other.length && !loading
+                      ) {
+                        <p class="text-xs text-base-content-muted">
+                          No documents yet
+                        </p>
+                      }
+                    </div>
+
+                    @if (reader.preview(); as preview) {
+                      <div
+                        [id]="previewId"
+                        role="region"
+                        [attr.aria-label]="'Preview of ' + preview.file"
+                        class="mt-2 min-w-0 rounded-lg border border-surface-border bg-surface-1 p-2.5"
                       >
-                        @if (menuOpen()) {
-                          @for (doc of docs.other; track doc.name) {
-                            <li role="none">
+                        <div
+                          class="flex items-baseline justify-between gap-2 text-xs"
+                        >
+                          <span
+                            class="min-w-0 flex-1 truncate font-mono"
+                            [title]="preview.file"
+                            >{{ preview.file }}</span
+                          >
+                          @if (reader.canOpen && preview.status === 'ready') {
+                            <button
+                              #openButton
+                              type="button"
+                              ptahButton
+                              variant="ghost"
+                              size="xs"
+                              [attr.aria-describedby]="
+                                reader.openError()?.file === preview.file
+                                  ? openErrorId
+                                  : null
+                              "
+                              (click)="
+                                reader.openDocument(preview.file, openButton)
+                              "
+                            >
+                              Open
+                            </button>
+                          }
+                          <button
+                            type="button"
+                            ptahIconButton
+                            variant="ghost"
+                            size="xs"
+                            label="Close document preview"
+                            (click)="reader.closePreview()"
+                          >
+                            ×
+                          </button>
+                        </div>
+                        @switch (preview.status) {
+                          @case ('loading') {
+                            <div
+                              role="status"
+                              aria-label="Loading document preview"
+                            >
+                              <ptah-skeleton shape="block" size="sm" />
+                            </div>
+                          }
+                          @case ('error') {
+                            <p class="text-xs text-base-content-muted">
+                              {{ documentFailure[preview.reason] }}
                               <button
                                 type="button"
                                 ptahButton
                                 variant="ghost"
                                 size="xs"
-                                role="menuitem"
-                                tabindex="-1"
-                                class="w-full min-w-0 justify-start font-mono"
-                                [title]="doc.label"
-                                [attr.aria-label]="doc.label"
-                                (click)="selectOtherDocument(doc.name)"
+                                (click)="reader.previewDocument(preview.file)"
                               >
-                                <span class="truncate">{{ doc.name }}</span>
+                                Retry
                               </button>
-                            </li>
+                            </p>
+                          }
+                          @case ('ready') {
+                            <pre
+                              class="mt-1 max-h-[12lh] overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-4 text-base-content-muted"
+                              >{{ preview.content }}</pre>
                           }
                         }
-                      </ul>
-                    </div>
-                  }
-                  @if (!docs.primary.length && !docs.other.length && !loading) {
-                    <p class="text-xs text-base-content-muted">
-                      No documents yet
-                    </p>
-                  }
-                </div>
-
-                @if (reader.preview(); as preview) {
-                  <div
-                    [id]="previewId"
-                    role="region"
-                    [attr.aria-label]="'Preview of ' + preview.file"
-                    class="mt-2 min-w-0 rounded-lg border border-surface-border bg-surface-1 p-2.5"
-                  >
-                    <div
-                      class="flex items-baseline justify-between gap-2 text-xs"
-                    >
-                      <span
-                        class="min-w-0 flex-1 truncate font-mono"
-                        [title]="preview.file"
-                        >{{ preview.file }}</span
-                      >
-                      @if (reader.canOpen && preview.status === 'ready') {
-                        <button
-                          #openButton
-                          type="button"
-                          ptahButton
-                          variant="ghost"
-                          size="xs"
-                          [attr.aria-describedby]="
-                            reader.openError()?.file === preview.file
-                              ? openErrorId
-                              : null
-                          "
-                          (click)="
-                            reader.openDocument(preview.file, openButton)
-                          "
-                        >
-                          Open
-                        </button>
-                      }
-                      <button
-                        type="button"
-                        ptahIconButton
-                        variant="ghost"
-                        size="xs"
-                        label="Close document preview"
-                        (click)="reader.closePreview()"
-                      >
-                        ×
-                      </button>
-                    </div>
-                    @switch (preview.status) {
-                      @case ('loading') {
-                        <div
-                          role="status"
-                          aria-label="Loading document preview"
-                        >
-                          <ptah-skeleton shape="block" size="sm" />
-                        </div>
-                      }
-                      @case ('error') {
-                        <p class="text-xs text-base-content-muted">
-                          {{ documentFailure[preview.reason] }}
-                          <button
-                            type="button"
-                            ptahButton
-                            variant="ghost"
-                            size="xs"
-                            (click)="reader.previewDocument(preview.file)"
+                        @if (reader.openError()?.file === preview.file) {
+                          <p
+                            [id]="openErrorId"
+                            role="alert"
+                            class="text-[11px] text-state-err"
                           >
-                            Retry
-                          </button>
-                        </p>
-                      }
-                      @case ('ready') {
-                        <pre
-                          class="mt-1 max-h-[12lh] overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-4 text-base-content-muted"
-                          >{{ preview.content }}</pre
-                        >
-                      }
-                    }
-                    @if (reader.openError()?.file === preview.file) {
-                      <p
-                        [id]="openErrorId"
-                        role="alert"
-                        class="text-[11px] text-state-err"
-                      >
-                        Could not open {{ preview.file }}.
-                        @if (reader.openError(); as openError) {
-                          {{ documentFailure[openError.reason] }}
+                            Could not open {{ preview.file }}.
+                            @if (reader.openError(); as openError) {
+                              {{ documentFailure[openError.reason] }}
+                            }
+                          </p>
                         }
-                      </p>
+                      </div>
                     }
                   </div>
                 }
-              </div>
-            }
-          </ptah-disclosure>
-        </ng-template>
+              </ptah-disclosure>
+            </ng-template>
+          }
+        </div>
       </ptah-surface-section>
     }
   `,
   styles: `
     :host {
       container-type: inline-size;
+    }
+    /* TASK_2026_2492, the closed state: one short row. */
+    .task-disclose {
+      display: grid;
+      flex: none;
+      place-items: center;
+      width: 18px;
+      height: 18px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--rounded-btn);
+      background: transparent;
+      color: var(--base-content-muted);
+      font: inherit;
+      cursor: pointer;
+    }
+    .task-disclose:hover {
+      background: var(--surface-block-fill-hover);
+    }
+    /* base-content, not primary: primary is about 1.40:1 on the light
+       surface and fails the 3:1 minimum for a focus indicator. */
+    .task-disclose:focus-visible {
+      outline: 2px solid var(--base-content);
+      outline-offset: 2px;
+    }
+    .task-chev {
+      display: block;
+      width: 12px;
+      height: 12px;
+      transition: transform var(--ptah-duration-fast) var(--ptah-ease-standard);
+    }
+    .task-disclose[aria-expanded='true'] .task-chev {
+      transform: rotate(180deg);
+    }
+    .task-row {
+      display: flex;
+      align-items: center;
+      gap: var(--ptah-space-2);
+      width: 100%;
+      min-height: 24px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: var(--base-content);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    .task-row:hover {
+      background: var(--surface-block-fill-hover);
+    }
+    .task-row:focus-visible {
+      outline: 2px solid var(--base-content);
+      outline-offset: -2px;
+    }
+    .task-row-glyph {
+      flex: none;
+      width: 14px;
+      height: 14px;
+      color: currentColor;
+    }
+    .task-row-title {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      font-size: 12px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--base-content);
+    }
+    .task-row-status,
+    .task-row-age {
+      flex: none;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      color: var(--base-content-muted);
+    }
+    /* The tone inks the glyph only; the text stays base-content, because
+       every state colour fails contrast as text in at least one theme. */
+    .task-tone-run {
+      color: var(--state-ink-run);
+    }
+    .task-tone-need {
+      color: var(--state-ink-need);
+    }
+    .task-tone-error {
+      color: var(--state-ink-err);
+    }
+    .task-tone-done {
+      color: var(--state-ink-done);
+    }
+    .task-tone-idle {
+      color: var(--state-ink-idle);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .task-chev {
+        transition: none;
+      }
     }
     :host(.task-menu-open) {
       position: relative;
@@ -1618,22 +1868,31 @@ let nextTaskSectionId = 0;
       background: var(--surface-block-fill);
       border: var(--ptah-border-width) solid var(--elev-block-ink);
       box-shadow: var(--elev-block-shadow);
-      transition: background-color var(--ptah-duration-fast) var(--ptah-ease-standard),
-                  border-color var(--ptah-duration-fast) var(--ptah-ease-standard),
-                  box-shadow var(--ptah-duration-fast) var(--ptah-ease-standard);
+      transition:
+        background-color var(--ptah-duration-fast) var(--ptah-ease-standard),
+        border-color var(--ptah-duration-fast) var(--ptah-ease-standard),
+        box-shadow var(--ptah-duration-fast) var(--ptah-ease-standard);
     }
-    .task-block-card:hover { background: var(--surface-block-fill-hover); }
+    .task-block-card:hover {
+      background: var(--surface-block-fill-hover);
+    }
     .task-block-card:has(:focus-visible) {
       border-color: var(--elev-block-ink-strong);
       box-shadow: var(--elev-block-shadow-strong);
     }
-    @media (prefers-reduced-motion: reduce) { .task-block-card { transition: none; } }
+    @media (prefers-reduced-motion: reduce) {
+      .task-block-card {
+        transition: none;
+      }
+    }
     /* :hover is named here for the same reason as on the plan-limit block: \`.task-block-card\`
        alone loses to \`.task-block-card:hover\`, so hover would hand the wash back to a user who
        asked for an opaque surface. */
     @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
       .task-block-card,
-      .task-block-card:hover { background: var(--surface-2); }
+      .task-block-card:hover {
+        background: var(--surface-2);
+      }
     }
     .task-stats,
     .task-disclosures {
@@ -1661,12 +1920,16 @@ let nextTaskSectionId = 0;
       padding-inline: 0.875rem 0;
     }
     @container (max-width: 380px) {
-      .task-block-card { box-shadow: var(--elev-block-shadow-sm); }
+      .task-block-card {
+        box-shadow: var(--elev-block-shadow-sm);
+      }
       /* The focus rule must be repeated here. Outside the query,
          \`.task-block-card:has(:focus-visible)\` is (0,2,0) and outranks the (0,1,0) resting rule
          above, so a focused narrow card would keep the 4px offset while its resting neighbour
          shows 3px. This selector matches that specificity and comes later, so it wins. */
-      .task-block-card:has(:focus-visible) { box-shadow: var(--elev-block-shadow-strong-sm); }
+      .task-block-card:has(:focus-visible) {
+        box-shadow: var(--elev-block-shadow-strong-sm);
+      }
       .task-stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -1868,6 +2131,48 @@ export class InspectorTaskSectionComponent {
   protected readonly documentsMenuId = `ptah-task-documents-menu-${this.sectionId}`;
   protected readonly previewId = `ptah-task-preview-${this.sectionId}`;
   protected readonly openErrorId = `ptah-task-open-err-${this.sectionId}`;
+  protected readonly bodyId = `ptah-task-body-${this.sectionId}`;
+
+  /**
+   * View-scoped on purpose, as the stats summary does it: the chat view lists
+   * the state in its own `providers`, and anything rendered outside that view
+   * keeps its own instance rather than failing to inject.
+   */
+  private readonly expansion =
+    inject(StatsTileExpansionState, { optional: true }) ??
+    new StatsTileExpansionState();
+
+  /** One flag for the section, not one per document (TASK_2026_2492). */
+  protected open(): boolean {
+    return this.expansion.isOpen(
+      this.expansion.sessionKey(this, this.tabId()),
+      TASK_SECTION_TILE_ID,
+    );
+  }
+
+  protected toggleSection(): void {
+    this.expansion.toggle(
+      this.expansion.sessionKey(this, this.tabId()),
+      TASK_SECTION_TILE_ID,
+    );
+  }
+
+  /** The closed row: one line that summarises whichever state the card is in. */
+  protected readonly compact = computed(() => {
+    const state = this.reader.state();
+    const data = state?.data;
+    return taskCompactSummary({
+      status: state?.status,
+      task: data?.task ?? null,
+      taskId: data?.lead?.taskId ?? null,
+      absencePill: this.absence()?.pill ?? null,
+      lastModified: this.readyDigest()?.lastModified ?? null,
+    });
+  });
+
+  protected discloseLabel(): string {
+    return taskDiscloseLabel(this.open(), this.compact());
+  }
 
   private readonly sectionHeading =
     viewChild<ElementRef<HTMLHeadingElement>>('sectionHeading');

@@ -195,13 +195,25 @@ describe('InspectorTaskSectionComponent', () => {
     });
   });
 
+  /**
+   * TASK_2026_2492 put the card behind a disclosure: closed the section is one
+   * short row, open it is the card these tests assert. `mount` therefore opens
+   * the section, so every existing test keeps asserting the same markup.
+   * `mount(state, { closed: true })` leaves it closed for the row tests.
+   */
   function mount(
     nextState: SectionState<TaskSectionData> | null = readyState(),
+    options: { closed?: boolean } = {},
   ) {
     state.set(nextState);
     const fixture = TestBed.createComponent(InspectorTaskSectionComponent);
     fixture.componentRef.setInput('tabId', 'tab-1');
     fixture.detectChanges();
+    if (!options.closed) {
+      const root0: HTMLElement = fixture.nativeElement;
+      root0.querySelector<HTMLButtonElement>('[data-testid="task-disclose"]')?.click();
+      fixture.detectChanges();
+    }
     const root: HTMLElement = fixture.nativeElement;
     const button = (selector: string) =>
       root.querySelector<HTMLButtonElement>(selector);
@@ -218,6 +230,83 @@ describe('InspectorTaskSectionComponent', () => {
   it('renders nothing without a linked task', () => {
     const { root } = mount(null);
     expect(root.querySelector('ptah-surface-section')).toBeNull();
+  });
+
+  // TASK_2026_2492, concept "C closed + D opened".
+  describe('compact closed state', () => {
+    it('shows one short row and no card until it is opened', () => {
+      const { root } = mount(readyState(), { closed: true });
+      const row = root.querySelector('[data-testid="task-compact-row"]');
+      expect(row).not.toBeNull();
+      expect(row?.getAttribute('data-kind')).toBe('task');
+      // The card's own controls are absent, not merely hidden by styling.
+      expect(root.querySelector('[data-testid="task-recheck"]')).toBeNull();
+      expect(root.querySelector('[data-testid="task-source"]')).toBeNull();
+      // The header keeps Open board, so the board is reachable while closed.
+      expect(root.querySelector('[data-testid="task-open-board"]')).not.toBeNull();
+    });
+
+    it('names the row and the disclosure, and wires aria-controls', () => {
+      const { root } = mount(readyState(), { closed: true });
+      const row = root.querySelector('[data-testid="task-compact-row"]');
+      const disclose = root.querySelector('[data-testid="task-disclose"]');
+      expect(row?.getAttribute('aria-label')).toMatch(/^Task .+, .+$/);
+      expect(disclose?.getAttribute('aria-expanded')).toBe('false');
+      expect(disclose?.getAttribute('aria-label')).toContain(
+        'Show the full task detail',
+      );
+      const bodyId = disclose?.getAttribute('aria-controls') ?? '';
+      expect(bodyId).not.toBe('');
+      expect(root.querySelector(`#${bodyId}`)).not.toBeNull();
+    });
+
+    it('opens and closes from the row and from the disclosure', () => {
+      const { root, fixture } = mount(readyState(), { closed: true });
+      const click = (selector: string) => {
+        root.querySelector<HTMLButtonElement>(selector)?.click();
+        fixture.detectChanges();
+      };
+      click('[data-testid="task-compact-row"]');
+      expect(root.querySelector('[data-testid="task-compact-row"]')).toBeNull();
+      expect(
+        root.querySelector('[data-testid="task-disclose"]')?.getAttribute('aria-expanded'),
+      ).toBe('true');
+      click('[data-testid="task-disclose"]');
+      expect(root.querySelector('[data-testid="task-compact-row"]')).not.toBeNull();
+    });
+
+    it('puts no flow content inside the row and names every button', () => {
+      const { root } = mount(readyState(), { closed: true });
+      for (const button of root.querySelectorAll('button')) {
+        const label = button.getAttribute('aria-label')?.trim() ?? '';
+        const text = button.textContent?.trim() ?? '';
+        expect(label.length > 0 || text.length > 0).toBe(true);
+        expect(
+          button.querySelector('div, p, section, ul, ol, li, h1, h2, h3, h4, h5, h6, table'),
+        ).toBeNull();
+      }
+      const row = root.querySelector('[data-testid="task-compact-row"]');
+      // The status word and the age repeat the accessible name, so they are
+      // decorative; the name already carries both.
+      for (const selector of ['.task-row-glyph', '.task-row-status', '.task-row-age']) {
+        for (const node of row?.querySelectorAll(selector) ?? []) {
+          // Hidden itself, or inside a hidden host: lucide copies its class
+          // onto the inner svg, which the aria-hidden host already covers.
+          expect(node.closest('[aria-hidden="true"]')).not.toBeNull();
+        }
+      }
+    });
+
+    it('summarises an absent task folder on the row', () => {
+      const data = taskData(null);
+      const { root } = mount(
+        { status: 'unknown', data, error: null } as SectionState<TaskSectionData>,
+        { closed: true },
+      );
+      const row = root.querySelector('[data-testid="task-compact-row"]');
+      expect(row?.getAttribute('data-kind')).toBe('absent');
+      expect(row?.getAttribute('aria-label')).toContain('Task: ');
+    });
   });
 
   it('keeps the missing linked folder state', () => {
@@ -1599,6 +1688,10 @@ describe('InspectorTaskSectionComponent', () => {
       rechecking.set(false);
       fixture.componentRef.setInput('tabId', 'tab-2');
       fixture.detectChanges();
+      // Expansion is keyed per tab, so the new tab opens closed (V5). Open it
+      // again to reach the card's Re-check control.
+      root.querySelector<HTMLButtonElement>('[data-testid="task-disclose"]')?.click();
+      fixture.detectChanges();
 
       const secondBtn = button('[data-testid="task-recheck"]');
       secondBtn?.focus();
@@ -1981,6 +2074,12 @@ describe('InspectorTaskSectionComponent', () => {
       expect(disclosure('documents')?.getAttribute('aria-expanded')).toBe('true');
 
       fixture.componentRef.setInput('tabId', 'tab-2');
+      fixture.detectChanges();
+
+      // The section itself is keyed per tab too, so the new tab starts on the
+      // compact row; re-open it to read the inner disclosures.
+      expect(root.querySelector('[data-testid="task-compact-row"]')).not.toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-testid="task-disclose"]')?.click();
       fixture.detectChanges();
 
       expect(button('[data-testid="task-source"]')?.getAttribute('aria-expanded')).toBe('false');
