@@ -71,6 +71,13 @@ export interface McpHttpClientOptions {
    * segment is how the server attributes the call to a workspace.
    */
   readonly baseUrl: string;
+  /**
+   * Caller credential, sent as `Authorization: Bearer`. The host refuses an
+   * untokened request with HTTP 401 (TASK_2026_2498), so a run without this
+   * reports `HTTP_401` on every call. The bench host issues it from its own
+   * registry and prints it on the ready line.
+   */
+  readonly token?: string;
   /** Reuse one TCP connection across calls. Default `true`. */
   readonly keepAlive?: boolean;
   /** Per-request deadline; the socket is destroyed when it passes. Default 120 s. */
@@ -90,9 +97,14 @@ export class McpHttpClient implements McpToolCaller {
   private readonly url: URL;
   private readonly agent: http.Agent;
   private readonly requestTimeoutMs: number;
+  private readonly authorization: string | undefined;
   private nextId = 1;
 
   constructor(options: McpHttpClientOptions) {
+    this.authorization =
+      options.token === undefined || options.token === ''
+        ? undefined
+        : `Bearer ${options.token}`;
     this.url = new URL(options.baseUrl);
     if (this.url.protocol !== 'http:') {
       throw new Error(
@@ -190,6 +202,9 @@ export class McpHttpClient implements McpToolCaller {
             'Content-Type': 'application/json',
             Accept: 'application/json',
             'Content-Length': Buffer.byteLength(body),
+            ...(this.authorization === undefined
+              ? {}
+              : { Authorization: this.authorization }),
           },
         },
         (res) => {

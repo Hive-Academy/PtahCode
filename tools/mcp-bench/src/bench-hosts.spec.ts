@@ -39,6 +39,8 @@ function fakeLaunched(): LaunchedHost {
     ready: {
       port: 1,
       workspaceRoot: '/x',
+      mcpToken: 'b'.repeat(43),
+      mcpTokens: {},
       homedir: '/h',
       userDataPath: '/h/.ptah',
       dbPath: '/h/.ptah/state/ptah.sqlite',

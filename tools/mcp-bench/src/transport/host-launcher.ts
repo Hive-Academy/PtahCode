@@ -46,6 +46,15 @@ import {
 export interface HostReadyLine {
   readonly port: number;
   readonly workspaceRoot: string;
+  /** The client's caller credential; an untokened request gets HTTP 401. */
+  readonly mcpToken: string;
+  /**
+   * One credential per root the host serves, keyed by the root string the
+   * client must write in the URL. A call on a root with no entry here is
+   * refused with HTTP 403, because a binding carries one root only. The
+   * runner names the extra roots with `MCP_ROOTS_ENV`.
+   */
+  readonly mcpTokens: Readonly<Record<string, string>>;
   readonly homedir: string;
   readonly userDataPath: string;
   readonly dbPath: string;
@@ -303,6 +312,18 @@ export class HostEnvRefusedError extends Error {
   }
 }
 
+/** A ready line's `mcpTokens`: a record of root to non-empty token. */
+function isTokenMap(
+  value: unknown,
+): value is Readonly<Record<string, string>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  return Object.values(value).every(
+    (token) => typeof token === 'string' && token !== '',
+  );
+}
+
 function parseReadyLine(
   line: string,
 ): HostReadyLine | { error: string } | null {
@@ -321,15 +342,20 @@ function parseReadyLine(
     message['benchHost'] !== 'ready' ||
     typeof message['port'] !== 'number' ||
     typeof message['workspaceRoot'] !== 'string' ||
+    typeof message['mcpToken'] !== 'string' ||
+    message['mcpToken'] === '' ||
     typeof message['homedir'] !== 'string' ||
     typeof message['userDataPath'] !== 'string' ||
-    typeof message['dbPath'] !== 'string'
+    typeof message['dbPath'] !== 'string' ||
+    !isTokenMap(message['mcpTokens'])
   ) {
     return null;
   }
   return {
     port: message['port'],
     workspaceRoot: message['workspaceRoot'],
+    mcpToken: message['mcpToken'],
+    mcpTokens: message['mcpTokens'],
     homedir: message['homedir'],
     userDataPath: message['userDataPath'],
     dbPath: message['dbPath'],
@@ -453,6 +479,7 @@ export async function launchBenchHost(
   const baseUrl = workspaceBaseUrl(ready.port, ready.workspaceRoot);
   const client = new McpHttpClient({
     baseUrl,
+    token: ready.mcpToken,
     keepAlive: options.keepAlive,
     requestTimeoutMs: options.requestTimeoutMs,
   });

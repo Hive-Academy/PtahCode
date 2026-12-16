@@ -17,6 +17,7 @@ import { resolveBenchDataDir } from './bench-data';
 
 import type { BenchSession } from './lifecycle/lifecycle-scenarios';
 import type { Scorecard } from './scorecard/scorecard.types';
+import { MCP_ROOTS_ENV } from './transport/mcp-roots-env';
 import {
   MEMORY_SEED_ENV,
   type MemorySeedRoots,
@@ -155,6 +156,12 @@ const LAUNCH_ATTEMPTS = 2;
  * retried once; each failed attempt is kept on the record (exit code, kind,
  * stderr tail, time to death) for the scorecard. A second failure rethrows
  * the `HostLaunchError`; a guard error always propagates.
+ *
+ * `extraRoots` names every other root a scenario calls a tool on. The host
+ * mints one credential per root, because the gate binds a token to a single
+ * root; a root left out of the list answers HTTP 403. A root that the run
+ * creates later still belongs in the list: the gate compares the URL segment
+ * as a string and never reads the directory.
  */
 export async function startHost(
   target: HostTarget,
@@ -164,6 +171,7 @@ export async function startHost(
   memoryRoots: MemorySeedRoots | null,
   log: (line: string) => void,
   launchCli: typeof launchBenchHost = launchBenchHost,
+  extraRoots: readonly string[] = [],
 ): Promise<RunningHost> {
   const record: HostRecord = {
     label,
@@ -190,6 +198,7 @@ export async function startHost(
         memoryRoots,
         log,
         launchCli,
+        extraRoots,
       );
       record.started = true;
       return host;
@@ -249,6 +258,7 @@ async function startHostOnce(
   memoryRoots: MemorySeedRoots | null,
   log: (line: string) => void,
   launchCli: typeof launchBenchHost,
+  extraRoots: readonly string[],
 ): Promise<RunningHost> {
   const clients = new Map<string, McpHttpClient>();
   let port: number;
@@ -256,6 +266,11 @@ async function startHostOnce(
   let dbPath: string | null;
   let client: McpHttpClient;
   let memoryNaReason: string | null = null;
+  // The credential for a root other than the host's own. Only the
+  // `cli-headless` host can mint one: it owns the DI container the credential
+  // registry lives in. The Electron host is attached or launched as a separate
+  // app, which prints no token, so a second root stays untokened there.
+  let tokenFor: (root: string) => string | undefined = () => undefined;
   let stopHost: () => Promise<{
     exit: HostExit;
     guard: GuardReport | null;
@@ -264,13 +279,19 @@ async function startHostOnce(
   if (target.host === 'cli-headless') {
     const launched = await launchCli({
       workspaceRoot,
-      ...(memoryRoots === null
-        ? {}
-        : { env: { [MEMORY_SEED_ENV]: JSON.stringify(memoryRoots) } }),
+      env: {
+        ...(memoryRoots === null
+          ? {}
+          : { [MEMORY_SEED_ENV]: JSON.stringify(memoryRoots) }),
+        ...(extraRoots.length === 0
+          ? {}
+          : { [MCP_ROOTS_ENV]: JSON.stringify(extraRoots) }),
+      },
     });
     record.guardMode = launched.guardMode;
     ({ port, coldStartMs, client } = launched);
     dbPath = launched.ready.dbPath;
+    tokenFor = (root) => launched.ready.mcpTokens[root];
     if (memoryRoots === null)
       memoryNaReason = 'memory roots were not seeded for this host';
     stopHost = async () => {
@@ -345,7 +366,11 @@ async function startHostOnce(
     if (root === workspaceRoot) return client;
     let found = clients.get(root);
     if (found === undefined) {
-      found = new McpHttpClient({ baseUrl: workspaceBaseUrl(port, root) });
+      const token = tokenFor(root);
+      found = new McpHttpClient({
+        baseUrl: workspaceBaseUrl(port, root),
+        ...(token === undefined ? {} : { token }),
+      });
       clients.set(root, found);
     }
     return found;

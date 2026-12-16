@@ -146,7 +146,11 @@ server.listen(0, 'localhost', () => {
   }
   const home = mode === 'lie-home' ? process.env.FIXTURE_FAKE_HOME : os.homedir();
   process.stdout.write('some log line that is not the wire\n');
+  // The fixture server ignores the Authorization header; the token only has to
+  // satisfy the ready-line contract the launcher checks.
+  const token = 'f'.repeat(43);
   process.stdout.write(JSON.stringify({ benchHost: 'ready', port: server.address().port, workspaceRoot: workspace,
+    mcpToken: token, mcpTokens: { [workspace]: token },
     homedir: home, userDataPath: process.env.PTAH_CONFIG_PATH, dbPath: process.env.PTAH_DB_PATH }) + '\n');
   if (mode !== 'hang') {
     process.stdin.on('end', () => {

@@ -24,7 +24,10 @@ jest.mock('@ptah-extension/vscode-core', () => ({
   startCodeExecutionMcp: jest.fn(),
 }));
 jest.mock('@ptah-extension/platform-core', () => ({
-  PLATFORM_TOKENS: { WORKSPACE_PROVIDER: 'WORKSPACE_PROVIDER' },
+  PLATFORM_TOKENS: {
+    WORKSPACE_PROVIDER: 'WORKSPACE_PROVIDER',
+    MCP_CALLER_CREDENTIALS: 'MCP_CALLER_CREDENTIALS',
+  },
 }));
 
 const withEngineMock = jest.mocked(withEngine);
@@ -111,6 +114,7 @@ describe('bootCodeExecutionHost', () => {
   };
   let port: number | null;
   let registered: boolean;
+  let issuedFor: string[];
 
   beforeEach(() => {
     // Paths only: the engine is mocked, nothing is written under the home.
@@ -140,11 +144,21 @@ describe('bootCodeExecutionHost', () => {
         events.push(`config:${section}.${key}=${String(value)}`);
       },
     };
+    // One token per root, so a spec can assert which roots were bound.
+    issuedFor = [];
+    const credentials = {
+      issue: async (binding: { workspaceRoot?: string }) => {
+        const root = binding.workspaceRoot ?? '';
+        issuedFor.push(root);
+        return `token-for:${root}`;
+      },
+    };
     container = {
       isRegistered: jest.fn(() => registered),
       resolve: jest.fn((token: string) => {
         if (token === 'WORKSPACE_PROVIDER') return provider;
         if (token === 'CODE_EXECUTION_MCP') return mcp;
+        if (token === 'MCP_CALLER_CREDENTIALS') return credentials;
         return {};
       }),
       register: jest.fn(),
