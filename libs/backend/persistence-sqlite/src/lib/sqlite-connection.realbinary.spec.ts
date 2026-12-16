@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { getLoadablePath } from 'sqlite-vec';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -33,6 +34,49 @@ describe('SqliteConnectionService — real-binary vec load (skipped without nati
   }
 
   const maybe = nativeAvailable ? it : it.skip;
+
+  maybe(
+    'finishes deferred vec migrations before reporting successful reload',
+    async () => {
+      const file = makeTempDbPath();
+      const service = new SqliteConnectionService(file, createMockLogger());
+      try {
+        service.configure({
+          vecPathResolver: null,
+          vecPathPlatformResolver: null,
+        });
+        await service.openAndMigrate();
+        expect(service.vecExtensionLoaded).toBe(false);
+        expect(
+          service.db
+            .prepare('SELECT version FROM schema_migrations_vec_pending')
+            .all(),
+        ).toEqual(
+          expect.arrayContaining([
+            { version: 7 },
+            { version: 13 },
+            { version: 19 },
+          ]),
+        );
+        service.configure({ vecPathResolver: getLoadablePath });
+        expect(service.reloadVecExtension().ok).toBe(true);
+        expect(
+          service.db
+            .prepare('SELECT version FROM schema_migrations_vec_pending')
+            .all(),
+        ).toEqual([]);
+        expect(
+          service.db.prepare('SELECT * FROM code_symbols_vec').all(),
+        ).toEqual([]);
+        service.db.exec('INSERT INTO schema_migrations_vec_pending VALUES(13)');
+        expect(service.reloadVecExtension().ok).toBe(false);
+        expect(service.vecExtensionLoaded).toBe(false);
+      } finally {
+        service.close();
+        fs.rmSync(path.dirname(file), { recursive: true, force: true });
+      }
+    },
+  );
 
   maybe(
     'loads sqlite-vec with the default resolver and exposes vec_version()',

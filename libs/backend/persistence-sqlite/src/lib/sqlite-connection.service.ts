@@ -463,6 +463,21 @@ export class SqliteConnectionService {
       return this.vecDiagnostic;
     }
     this.loadVecExtension(this.database as SqliteDatabase);
+    if (this.vecLoaded && this.migrationRunner) {
+      try {
+        this.migrationRunner.catchUpAfterReload(MIGRATIONS);
+      } catch (error) {
+        this.logger.warn('[persistence-sqlite] Deferred vec migration failed', {
+          error,
+        });
+        this.vecLoaded = false;
+        this.vecDiagnostic = buildBaseDiagnostic({
+          ok: false,
+          reason: 'load-failed',
+          error: { message: 'Deferred vector migration failed' },
+        });
+      }
+    }
     return this.vecDiagnostic;
   }
 

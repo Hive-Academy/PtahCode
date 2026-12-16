@@ -110,7 +110,7 @@ export class MemoryDiagnosticsService {
       const route = reader.lookup(localSpace(), kind);
       const handle = route && reader.resolve(route);
       const stage = route && registry.job(route.namespaceId)?.stage;
-      if (!handle || (stage && stage !== 'ready')) rebuilding.push(kind);
+      if (!handle || stage !== 'ready') rebuilding.push(kind);
       return handle?.kind === kind ? handle : null;
     };
     const memory = pinned('memory');

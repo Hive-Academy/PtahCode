@@ -64,7 +64,11 @@ interface Fixture {
  * `knn` answers the scoped (`k = ?`) and unscoped KNN statements; every other
  * statement answers `rows`.
  */
-function makeConnection(rows: ChunkRow[], knn: () => unknown[]): Fixture {
+function makeConnection(
+  rows: ChunkRow[],
+  knn: () => unknown[],
+  stage = 'ready',
+): Fixture {
   const knnK: number[] = [];
   const statementFor = (sql: string): SqliteStatement => ({
     all: (...params: unknown[]) => {
@@ -77,7 +81,7 @@ function makeConnection(rows: ChunkRow[], knn: () => unknown[]): Fixture {
     },
     get: () =>
       sql.includes('embedding_index_jobs')
-        ? { generation: 1, selectionRevision: 0, sequence: 1, stage: 'ready' }
+        ? { generation: 1, selectionRevision: 0, sequence: 1, stage }
         : {
             ...localSpace({ modelId: 'test-model', dim: 384 }),
             namespaceId: 1,
@@ -141,6 +145,30 @@ function makeService(
     resolver,
   );
 }
+it('reranks a published dirty index and refreshes both paths until coverage settles', async () => {
+  const rows = [1, 2, 3, 4, 5].map(chunk);
+  const { connection, knnK } = makeConnection(
+    rows,
+    () => [{ rowid: 1, distance: 0.1 }],
+    'dirty',
+  );
+  const rerank = jest.fn(async () =>
+    rows.map(({ rowid }) => ({ id: String(rowid), score: 1 / rowid })),
+  );
+  const embedder = { ...staticEmbedder(), rerank };
+  const service = makeService(connection, embedder, makeLogger());
+  for (let i = 0; i < 2; i++) {
+    expect((await service.searchRich('text', 5, '/a')).bm25Only).toBe(false);
+    const index = await service.searchIndex({
+      query: 'text',
+      workspaceRoot: '/a',
+    });
+    expect(index.bm25Only).toBe(false);
+  }
+  expect(rerank).toHaveBeenCalledTimes(2);
+  expect(knnK).toHaveLength(4);
+});
+
 it('never caches a degraded resolver response in either search path', async () => {
   const { connection, knnK } = makeConnection([chunk(1)], () => [
     { rowid: 1, distance: 0.1 },

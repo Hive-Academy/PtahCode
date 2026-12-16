@@ -337,6 +337,45 @@ describe('CodeSymbolStore (native-gated)', () => {
   }
 
   maybe(
+    'keeps a ready job clean on inline fills and avoids pending parse and query work',
+    async () => {
+      const { service, store, embedder } = await bootstrap();
+      try {
+        const db = service.db;
+        db.exec(
+          "INSERT INTO embedding_index_jobs(namespace_id,scope,selection_revision,generation,stage,updated_at) SELECT namespace_id,'*',0,generation,'ready',1 FROM embedding_index_meta WHERE kind='code'",
+        );
+        const entry = makeEntry();
+        const replace = () =>
+          store.replaceFileSymbols(
+            entry.workspaceRoot,
+            entry.filePath,
+            [entry],
+            'fp',
+          );
+        await replace();
+        await replace();
+        expect(
+          db.prepare('SELECT stage FROM embedding_index_jobs').get(),
+        ).toEqual({ stage: 'ready' });
+        expect(
+          db.prepare('SELECT 1 FROM embedding_index_dirty').get(),
+        ).toBeUndefined();
+        db.exec("UPDATE embedding_index_meta SET schema_state='pending'");
+        const before = db.prepare('SELECT total_changes() n').get();
+        expect(
+          store.isFileUnchanged(entry.workspaceRoot, entry.filePath, 'fp'),
+        ).toBe(true);
+        expect(db.prepare('SELECT total_changes() n').get()).toEqual(before);
+        await store.searchSymbols('query', 5, entry.workspaceRoot);
+        expect(embedder.embed).toHaveBeenCalledTimes(1);
+      } finally {
+        service.close();
+      }
+    },
+  );
+
+  maybe(
     'purges a missing root in batches and keeps a present root',
     async () => {
       const { service, store, dbPath } = await bootstrap();

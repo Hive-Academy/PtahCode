@@ -203,14 +203,17 @@ export class SearchWorkerRuntime {
     };
     const vecStatus: VecAvailability = { available: vecLoaded };
     const bridge = new HostBridgeEmbedder({
-      lookup: (kind) =>
-        new VectorIndexReader(db).lookup(
+      lookup: (kind) => {
+        const reader = new VectorIndexReader(db);
+        const route = reader.lookup(
           localSpace({
             dim: message.embedderDim,
             modelId: message.embedderModelId,
           }),
           kind,
-        ),
+        );
+        return route && reader.resolve(route)?.kind === kind ? route : null;
+      },
       dim: message.embedderDim,
       modelId: message.embedderModelId,
       canRerank: message.rerankAvailable,

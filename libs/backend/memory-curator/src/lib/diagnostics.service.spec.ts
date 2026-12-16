@@ -173,6 +173,7 @@ function makeSqlite(
         const match = /FROM (\w+)/.exec(sql);
         if (!match) return { n: 0 };
         if (match[1] === 'code_vector_keys') return { n: c.code_symbols_vec };
+        if (match[1] === 'embedding_index_jobs') return { stage: 'ready' };
         const t = match[1];
         if (throwSet.has(t)) {
           throw new Error(`no such column: T.chunk_id (${t})`);
@@ -475,6 +476,10 @@ describe('MemoryDiagnosticsService with bot-owned memory (0088)', () => {
       makeVecStatus(true),
       makeRetention(),
     );
+    expect((await service.getSnapshot()).dbHealth.rebuilding).toContain('code');
+    db.prepare(
+      "INSERT INTO embedding_index_jobs(namespace_id,scope,selection_revision,generation,stage,updated_at) VALUES(?,'*',0,1,'ready',1)",
+    ).run(handle.namespaceId);
     for (const root of ['a', 'b'])
       db.prepare(
         `INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at) VALUES (?,?,'x','function','f','f','same','hash',1,1,1)`,

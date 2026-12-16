@@ -845,6 +845,38 @@ describe('SearchWorkerRuntime bot partition isolation (real database)', () => {
 
     afterAll(() => fixture.close());
 
+    it('skips host inference while the registered namespace is pending', async () => {
+      const { runtime, posted } = realRuntime(new Array(DIMENSIONS).fill(0));
+      const update = fixture.db.prepare(
+        "UPDATE embedding_index_meta SET schema_state=? WHERE kind='memory'",
+      );
+      update.run('pending');
+      try {
+        runtime.handle({
+          ...init,
+          dbPath: fixture.dbPath,
+          embedderDim: DIMENSIONS,
+          vecPath,
+        });
+        runtime.handle({
+          kind: 'memory',
+          id: 1,
+          query: 'vector',
+          topK: 1,
+          workspaceRoot: FIXTURE_ROOT_W1,
+        });
+        const result = searchWorkerResultSchemas.memory.parse(
+          await resultOf(posted, 1),
+        );
+        expect(posted).toContainEqual({ kind: 'ready', vecLoaded: true });
+        expect(result.bm25Only).toBe(true);
+        expect(posted.some((message) => message.kind === 'embed')).toBe(false);
+      } finally {
+        update.run('ready');
+        await runtime.dispose();
+      }
+    });
+
     it('fills the page with the partition rows in distance order', async () => {
       const { runtime, posted } = realRuntime(new Array(DIMENSIONS).fill(0));
       runtime.handle({

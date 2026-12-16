@@ -200,11 +200,19 @@ function createLoader<T extends Target>(target: T) {
     }
 
     try {
-      const pipeline = await Promise.race([initialize(), timeout]);
+      // Observe initialization through settlement even when the watchdog
+      // wins. Late pipeline and disposal failures belong to the old attempt.
+      const attempt = initialize().then(
+        (pipeline) => ({ pipeline }),
+        (error: unknown) => ({ error }),
+      );
+      const result = await Promise.race([attempt, timeout]);
+      if ('error' in result) throw result.error;
       progress({ status: 'ready' });
-      return pipeline;
+      return result.pipeline;
     } catch (error) {
       cached = undefined;
+      progress({ status: 'failed' });
       throw error;
     } finally {
       active = false;
@@ -217,9 +225,17 @@ function createLoader<T extends Target>(target: T) {
   return {
     get: () => (cached ??= load()),
     dispose: async () => {
-      if (cancel) cancel();
-      else if (cached) await (await cached).dispose();
-      cached = undefined;
+      const pending = cached;
+      if (!pending) return;
+      // Let the cancelled load clear its own cache and watchdogs before
+      // acknowledging disposal. Its callers still receive the load error.
+      cancel?.();
+      const pipeline = await pending.catch(() => {
+        // degradation-audit: reported - load emitted failed progress for this target.
+        return undefined;
+      });
+      if (cached === pending) cached = undefined;
+      await pipeline?.dispose();
     },
   };
 }
@@ -281,6 +297,26 @@ async function warmup(): Promise<void> {
   }
 }
 
+function workerError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  // The wire carries a string. Preserve a network code even when fetch
+  // exposes it only on the cause, without forwarding arbitrary cause data.
+  for (const source of [error, error instanceof Error && error.cause]) {
+    if (
+      source &&
+      typeof source === 'object' &&
+      'code' in source &&
+      typeof source.code === 'string' &&
+      /^(ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|ENOTFOUND|ECONNRESET|ETIMEDOUT)$/.test(
+        source.code,
+      )
+    ) {
+      return `${source.code}: ${message}`;
+    }
+  }
+  return message;
+}
+
 async function handleMessage(msg: EmbedderWorkerInbound): Promise<void> {
   if (msg.type === 'init') {
     modelCacheDir = msg.modelCacheDir;
@@ -325,7 +361,7 @@ async function handleMessage(msg: EmbedderWorkerInbound): Promise<void> {
     post({
       id: msg.id,
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: workerError(err),
     });
   }
 }

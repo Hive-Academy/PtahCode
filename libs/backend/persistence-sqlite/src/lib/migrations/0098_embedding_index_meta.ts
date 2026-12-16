@@ -49,6 +49,10 @@ CREATE TABLE code_vector_keys (
   text_hash TEXT NOT NULL,
   UNIQUE(namespace_id, text_hash)
 );
-CREATE INDEX idx_code_symbols_hash_root ON code_symbols(text_hash, workspace_root);
-CREATE INDEX idx_code_symbols_root_hash ON code_symbols(workspace_root, text_hash);
+-- 0077 already indexes text_hash. Do not rebuild large occurrence indexes on open.
+DROP TRIGGER IF EXISTS code_symbols_au;
+CREATE TRIGGER code_symbols_au AFTER UPDATE OF text ON code_symbols WHEN old.text IS NOT new.text BEGIN
+  INSERT INTO code_symbols_fts(code_symbols_fts,rowid,text) VALUES('delete',old.rowid,old.text);
+  INSERT INTO code_symbols_fts(rowid,text) VALUES(new.rowid,new.text);
+END;
 `;

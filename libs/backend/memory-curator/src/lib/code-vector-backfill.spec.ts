@@ -35,7 +35,12 @@ it('normalizes old hashes, rejects changed representatives and retries one vecto
         `INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at) VALUES (?,?,'x','function','f','f','same',?,1,1,1)`,
       ).run(id, id, id);
     const progress = { stage: 'hash', cursor: null, completed: 0, total: 2 };
-    const next = normalizeCodeHashes(db, lease, progress);
+    db.exec(
+      "CREATE TRIGGER reject_rewrite BEFORE UPDATE OF text_hash ON code_symbols WHEN old.text_hash=new.text_hash BEGIN SELECT RAISE(ABORT,'redundant hash write'); END",
+    );
+    const first = normalizeCodeHashes(db, lease, progress);
+    if (!first) throw new Error('Missing first page');
+    const next = normalizeCodeHashes(db, first, progress);
     if (!next) throw new Error('Missing next');
     expect(countCodeHashes(db)).toBe(1);
     const page = readCodePage(db, next, null);

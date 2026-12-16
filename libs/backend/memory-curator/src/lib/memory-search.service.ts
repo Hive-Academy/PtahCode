@@ -263,11 +263,10 @@ export class LocalQueryResolver implements MemoryQueryResolver {
     text: string,
     deadlineMs?: number,
   ) {
-    const route = new VectorIndexReader(this.connection.db).lookup(
-      localSpace(this.embedder),
-      kind,
-    );
-    if (!route) throw new Error('Local index pending');
+    const reader = new VectorIndexReader(this.connection.db);
+    const route = reader.lookup(localSpace(this.embedder), kind);
+    if (!route || reader.resolve(route)?.kind !== kind)
+      throw new Error('Local index pending');
     const [vector] = await this.embedder.embed([text], {
       inputType: 'query',
       deadlineMs,
@@ -523,9 +522,8 @@ export class MemorySearchService implements IMemoryReader {
     // but never cached: the next identical query retries the full ranking
     // instead of serving the fallback until the next write.
     let degraded = false;
-    // A partial answer (rerank skipped) keeps its rows and its bm25Only flag,
-    // but is not cached as full quality either. The pre-filtered KNN is exact,
-    // so the vector branch never makes an answer partial.
+    // Dirty coverage and skipped reranks keep the available vector hits
+    // without caching the answer as full quality.
     let partial = false;
     if (!bm25Only) {
       try {
@@ -545,6 +543,7 @@ export class MemorySearchService implements IMemoryReader {
         );
         vecRows = result.rows;
         degraded = result.degraded;
+        partial = result.partial;
       } catch (err) {
         this.logger.warn(
           '[memory-curator] vec search failed; falling back to BM25',
@@ -688,11 +687,15 @@ export class MemorySearchService implements IMemoryReader {
     const result = reader.withResolved(route, (handle) => {
       if (handle.kind !== 'memory') return null;
       const job = new VectorIndexRegistry(db).job(route.namespaceId);
+      // markDirty moves a published job from ready to dirty. Its scoped
+      // candidates can still be reranked, but coverage can change between
+      // writes without advancing the job sequence. Keep both LRUs cold.
       return {
         rows: this.vectorRows(vec, limit, partition, handle),
+        partial: job?.stage === 'dirty',
         degraded:
           degraded ||
-          job?.stage !== 'ready' ||
+          (job?.stage !== 'ready' && job?.stage !== 'dirty') ||
           job.generation !== route.generation ||
           job.selectionRevision !== route.selectionRevision,
       };
@@ -896,7 +899,7 @@ export class MemorySearchService implements IMemoryReader {
             remaining - 200,
             'vector search',
           );
-          degraded = result.degraded;
+          degraded = result.degraded || result.partial;
           const seen = new Set<string>();
           for (const row of result.rows) {
             if (!seen.has(row.memory_id)) {

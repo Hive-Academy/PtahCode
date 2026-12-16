@@ -1,4 +1,8 @@
 import 'reflect-metadata';
+import type { StatsFs } from 'node:fs';
+import { truncateSync, statSync } from 'node:fs';
+import { MemoryStore } from './memory.store';
+import { VecStatusService } from '@ptah-extension/persistence-sqlite';
 import type {
   BackgroundWorkAdmission,
   Logger,
@@ -137,6 +141,7 @@ it('resumes a failed second page, draining a write behind the cursor before read
   const failed = stage('failed');
   coordinator.start();
   const snapshot = await failed;
+  expect(snapshot.reasonCode).toBe('offline');
   expect(snapshot.memory.done).toBe(32);
   expect(JSON.stringify(snapshot)).not.toContain('sensitive');
   expect(logger.warn).toHaveBeenCalledWith(
@@ -330,4 +335,196 @@ it('reserves offline namespaces, resumes on vec recovery and releases its subscr
   await ready;
   coordinator.dispose();
   expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+it('backs off without writes under a growing large WAL with a pinned reader and resumes at a stable size', async () => {
+  const reader = fixture.secondConnection();
+  const path = fixture.dbPath + '-wal';
+  reader.exec('BEGIN; SELECT * FROM embedding_index_meta');
+  const changes = () => fixture.db.prepare('SELECT total_changes() n').get();
+  const clock = jest.spyOn(Date, 'now');
+  try {
+    const now = Date.now();
+    clock.mockReturnValue(now);
+    truncateSync(path, 1800 * 1024 * 1024);
+    await coordinator['step']();
+    const before = changes();
+    const length = 1850 * 1024 * 1024;
+    truncateSync(path, length);
+    clock.mockReturnValue(now + 6000);
+    await coordinator['step']();
+    expect(coordinator.snapshot()?.reasonCode).toBe('checkpoint-pressure');
+    expect(changes()).toEqual(before);
+    expect(statSync(path).size).toBe(length);
+    await coordinator['step']();
+    expect(changes()).not.toEqual(before);
+    const ready = stage('ready');
+    coordinator.start();
+    await ready;
+  } finally {
+    reader.exec('ROLLBACK');
+    clock.mockRestore();
+  }
+});
+
+it('budgets for new pages without reserving a second backup or the existing WAL', async () => {
+  const filesystem = jest.requireActual<{
+    statfs(path: string): Promise<StatsFs>;
+  }>('node:fs/promises');
+  const space = await filesystem.statfs(fixture.dbPath);
+  const probe = jest.spyOn(filesystem, 'statfs');
+  try {
+    truncateSync(fixture.dbPath + '-wal', 1800 * 1024 * 1024);
+    probe.mockResolvedValue({ ...space, bavail: 1024 * 1024, bsize: 1024 });
+    await expect(
+      coordinator['preflight'](fixture.db, new AbortController().signal),
+    ).resolves.toBeUndefined();
+    probe.mockResolvedValue({ ...space, bavail: 1 });
+    await expect(
+      coordinator['preflight'](fixture.db, new AbortController().signal),
+    ).resolves.toBe('low-disk');
+  } finally {
+    probe.mockRestore();
+  }
+});
+
+it('does not register or claim a namespace while pressure persists before acquisition', async () => {
+  const path = fixture.dbPath + '-wal';
+  const signal = new AbortController().signal;
+  truncateSync(path, 1800 * 1024 * 1024);
+  await coordinator['preflight'](fixture.db, signal);
+  const changes = () => fixture.db.prepare('SELECT total_changes() n').get();
+  const initial = changes();
+  for (const size of [1850, 1900]) {
+    truncateSync(path, size * 1024 * 1024);
+    await coordinator['step']();
+    expect(coordinator.snapshot()?.reasonCode).toBe('checkpoint-pressure');
+    expect(changes()).toEqual(initial);
+  }
+  await coordinator['step']();
+  expect(warmup).toHaveBeenCalledTimes(1);
+});
+
+it('does not claim or download when vec migrations are pending', async () => {
+  fixture.db.exec('INSERT INTO schema_migrations_vec_pending VALUES(13)');
+  await coordinator['step']();
+  expect(coordinator.snapshot()?.reasonCode).toBe('unavailable');
+  expect(warmup).not.toHaveBeenCalled();
+  expect(
+    fixture.db.prepare('SELECT 1 FROM embedding_index_jobs').get(),
+  ).toBeUndefined();
+});
+
+it('renews across a cold download and classifies a failed fetch as offline', async () => {
+  jest.useFakeTimers();
+  try {
+    const registry = new VectorIndexRegistry(fixture.db);
+    const route = new VectorIndexSchemaService(fixture.db).register(
+      localSpace(provider),
+      'memory',
+    );
+    warmup.mockImplementationOnce(async () => {
+      jest.advanceTimersByTime(160000);
+      expect(registry.claim(route, 'peer', 60000)).toBeNull();
+      throw new Error('fetch failed');
+    });
+    await coordinator['run']();
+    expect(coordinator.snapshot()?.reasonCode).toBe('offline');
+    expect(registry.job(route.namespaceId)?.leaseOwner).toBeNull();
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it.each(['SQLITE_BUSY_SNAPSHOT', 'SQLITE_LOCKED_SHAREDCACHE'])(
+  'backs off for %s even with an opaque message',
+  async (code) => {
+    warmup.mockRejectedValueOnce(
+      Object.assign(new Error('contention'), { code }),
+    );
+    await coordinator['run']();
+    expect(coordinator.snapshot()).toMatchObject({
+      stage: 'waiting',
+      reasonCode: 'busy',
+    });
+  },
+);
+
+it('restarts after workspace close and removes orphan vectors before manual success', async () => {
+  seed(1);
+  const ready = stage('ready');
+  coordinator.start();
+  await ready;
+  coordinator.dispose();
+  coordinator.start();
+  const add = fixture.db.prepare(
+    'INSERT INTO memory_chunks_vec(rowid,embedding) VALUES(?,?)',
+  );
+  for (let i = 2; i < 36; i++)
+    add.run(BigInt(i), Buffer.alloc(provider.dim * 4));
+  await coordinator.ensure('memory', 'manual');
+  expect(
+    fixture.db.prepare('SELECT count(*) n FROM memory_chunks_vec').get(),
+  ).toEqual({ n: 1 });
+  await coordinator.query(undefined, 'code', 'after');
+  expect(embed.mock.calls.at(-1)?.[1]).not.toHaveProperty('signal');
+});
+
+it('keeps inline memory writes ready and embeds deferred writes once', async () => {
+  const ready = stage('ready');
+  coordinator.start();
+  await ready;
+  const store = new MemoryStore(
+    logger,
+    fixture.connection,
+    provider,
+    new VecStatusService(logger, fixture.connection),
+  );
+  const insert = () =>
+    store.insertMemoryWithChunks(
+      { tier: 'core', kind: 'fact', content: 'body', workspaceRoot: '/ws' },
+      [{ ord: 0, text: 'body', tokenCount: 1 }],
+    );
+  await insert();
+  const job = () =>
+    fixture.db
+      .prepare(
+        "SELECT stage FROM embedding_index_jobs JOIN embedding_index_meta USING(namespace_id) WHERE kind='memory'",
+      )
+      .get();
+  expect(job()).toEqual({ stage: 'ready' });
+  expect(embed).toHaveBeenCalledTimes(1);
+  embed.mockResolvedValueOnce([]);
+  await insert();
+  expect(job()).toEqual({ stage: 'dirty' });
+  const again = stage('ready');
+  await coordinator.retry();
+  await again;
+  expect(embed).toHaveBeenCalledTimes(3);
+});
+
+it('repairs a legacy hash introduced after installation before inference', async () => {
+  const ready = stage('ready');
+  coordinator.start();
+  await ready;
+  fixture.db.exec(
+    "INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at) VALUES('late','root','x','function','f','f','fresh','legacy',1,1,1)",
+  );
+  const route = new VectorIndexSchemaService(fixture.db).lookup(
+    localSpace(provider),
+    'code',
+  );
+  if (!route) throw new Error('missing code route');
+  new VectorIndexRegistry(fixture.db).markDirty(route.namespaceId, {
+    sourceKey: 'legacy',
+    sourceRevision: 'old',
+  });
+  const again = stage('ready');
+  await coordinator.retry();
+  await again;
+  expect(embed).toHaveBeenCalledTimes(1);
+  expect(
+    fixture.db.prepare('SELECT length(text_hash) n FROM code_symbols').get(),
+  ).toEqual({ n: 64 });
 });

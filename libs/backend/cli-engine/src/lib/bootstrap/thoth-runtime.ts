@@ -13,6 +13,7 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import {
   MEMORY_TOKENS,
+  type ReembedCoordinator,
   type MemoryCuratorService,
   type MemoryTriggerService,
   type IndexingControlService,
@@ -71,6 +72,7 @@ export interface ThothRefs {
    * Boot-time code-symbol index. Set only for the runtime tier. Optional so
    * refs built before this field existed still dispose.
    */
+  coordinator?: ReembedCoordinator;
   workspaceIndex?: { dispose(): void } | null;
 }
 
@@ -146,6 +148,20 @@ export async function activateThoth(
     return refs;
   }
 
+  if (
+    refs.sqliteConnection &&
+    container.isRegistered(MEMORY_TOKENS.REEMBED_COORDINATOR)
+  ) {
+    try {
+      refs.coordinator = container.resolve<ReembedCoordinator>(
+        MEMORY_TOKENS.REEMBED_COORDINATOR,
+      );
+      refs.coordinator.start(5000);
+    } catch (error) {
+      logger.warn('[CLI Thoth] Vector rebuild startup skipped', { error });
+    }
+  }
+
   const workspaceRoot = resolveWorkspaceRoot(container, logger);
   // Direct runtime callers (and the existing tier spec) start here.
   // `withEngine` passes `workspaceIndex: false` and is the only start for
@@ -179,6 +195,9 @@ export async function disposeThoth(
 ): Promise<void> {
   if (!refs) return;
 
+  await guard('coordinator.dispose', logger, async () =>
+    refs.coordinator?.dispose(),
+  );
   await guard('workspaceIndex.dispose', logger, () =>
     Promise.resolve().then(() => refs.workspaceIndex?.dispose()),
   );
@@ -359,16 +378,24 @@ async function startCron(
           container.resolve<IJobStore>(CRON_TOKENS.CRON_JOB_STORE),
         );
         if (result.disabled > 0) {
-          logger.info('[CLI Thoth] Disabled retired skill pipeline jobs', { count: result.disabled });
+          logger.info('[CLI Thoth] Disabled retired skill pipeline jobs', {
+            count: result.disabled,
+          });
         }
         if (result.failed.length > 0) {
-          logger.warn('[CLI Thoth] Failed to disable retired skill pipeline jobs', { ids: result.failed });
+          logger.warn(
+            '[CLI Thoth] Failed to disable retired skill pipeline jobs',
+            { ids: result.failed },
+          );
         }
       } catch (error: unknown) {
         // degradation-audit: reported - cron still starts; the failed retirement is warned.
-        logger.warn('[CLI Thoth] Retired skill pipeline job disable failed (non-fatal)', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.warn(
+          '[CLI Thoth] Retired skill pipeline job disable failed (non-fatal)',
+          {
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
       }
     }
     await cronScheduler.start({

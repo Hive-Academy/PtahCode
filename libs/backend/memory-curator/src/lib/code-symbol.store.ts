@@ -438,11 +438,11 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     const registry = new VectorIndexRegistry(db);
     const hashes = new Set(rows.map((row) => row.text_hash).filter(Boolean));
     const handle = this.vecStatus.available && reader.resolve(route);
+    if (missingOnly && !handle) return;
     if (handle && !missingOnly) releaseUnreferenced(db, handle, hashes);
-    const pending =
-      handle && missingOnly
-        ? resolveMisses(db, handle, hashes).map((row) => row.text_hash)
-        : hashes;
+    const pending = handle
+      ? resolveMisses(db, handle, hashes).map((row) => row.text_hash)
+      : hashes;
     for (const sourceKey of pending)
       registry.markDirty(route.namespaceId, {
         sourceKey,
@@ -469,13 +469,20 @@ export class CodeSymbolStore implements ICodeSymbolReader {
           resolveMisses(db, h, batch),
         );
         if (!sources) return;
-        if (!sources.length) continue;
-        const vectors = await this.embedderEmbed(sources.map((s) => s.text));
+        const vectors = sources.length
+          ? await this.embedderEmbed(sources.map((s) => s.text))
+          : [];
+        // Roots sharing a hash can arrive during inference. Capture revisions
+        // just before publication, which revalidates each representative.
+        const dirty = registry.dirtyForKeys(lease, batch);
+        if (!sources.length && !dirty.length) continue;
+        const caughtUp =
+          progress.stage === 'dirty' && registry.coversDirtyQueue(lease, batch);
         const next = publishCodePage(
           db,
           lease,
-          progress,
-          { hashes: batch, sources, dirty: [] },
+          caughtUp ? { ...progress, stage: 'ready' } : progress,
+          { hashes: batch, sources, dirty },
           vectors,
         );
         if (!next) return;
@@ -1232,7 +1239,8 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       : null;
     const route =
       result?.route ?? reader.lookup(localSpace(this.embedder), 'code');
-    if (!route) throw new Error('Code index pending');
+    if (!route || reader.resolve(route)?.kind !== 'code')
+      throw new Error('Code index pending');
     const vec =
       result?.vector ??
       (

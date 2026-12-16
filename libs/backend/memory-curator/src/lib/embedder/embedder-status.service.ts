@@ -208,6 +208,18 @@ export class EmbedderStatusService {
   private handlePipelineProgress(info: PipelineProgressInfo): void {
     const target = info.target ?? 'embedder';
     if (info.status === 'done') return;
+    if (info.status === 'failed') {
+      this.completed.add(target);
+      if (target === 'embedder') this.ready = false;
+      if (this.downloadTarget === target) {
+        this.downloadTarget = undefined;
+        this.downloading = false;
+        this.progress = undefined;
+      }
+      this.emitRing('failed');
+      this.notifyChange();
+      return;
+    }
     if (info.status === 'ready') {
       this.completed.add(target);
       if (target === 'embedder') {

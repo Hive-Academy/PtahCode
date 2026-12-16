@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
-import { stat, statfs } from 'node:fs/promises';
+import { statfs } from 'node:fs/promises';
 import { inject, injectable } from 'tsyringe';
 import {
   TOKENS,
@@ -28,14 +28,10 @@ import type { ReembedProgressSource } from './embedder/embedder-status.service';
 import type { Disposable } from './embedder/embedder-worker-client';
 import type { MemoryRebuildCoordinator } from './memory.store';
 import type { CodeQueryResolver } from './code-symbol.store';
+import { textHash } from './code-vector-keys';
 import { localSpace } from './scoped-vector-search';
+import { readMemoryPage, publishMemoryPage } from './memory-vector-backfill';
 import {
-  countMemoryChunks,
-  readMemoryPage,
-  publishMemoryPage,
-} from './memory-vector-backfill';
-import {
-  countCodeHashes,
   normalizeCodeHashes,
   readCodePage,
   publishCodePage,
@@ -53,18 +49,21 @@ interface ActiveIndex {
   lease: IndexLease;
 }
 
-function count(db: SqliteDatabase, kind: IndexKind): number {
-  return kind === 'memory' ? countMemoryChunks(db) : countCodeHashes(db);
-}
-
 function initial(stage: string, total = 0): IndexProgress {
   return { stage, cursor: null, completed: 0, total };
 }
 
+function errorText(error: unknown): string {
+  if (!error || typeof error !== 'object') return String(error);
+  return [
+    'code' in error && error.code,
+    'message' in error && error.message,
+  ].join(' ');
+}
+
 function busy(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    /SQLITE_BUSY|database is locked/.test(error.message)
+  return /SQLITE_(BUSY|LOCKED)|database (?:table )?is locked/i.test(
+    errorText(error),
   );
 }
 
@@ -75,7 +74,7 @@ export class ReembedCoordinator
 {
   private readonly owner = randomUUID();
   private readonly listeners = new Set<Listener>();
-  private readonly controller = new AbortController();
+  private controller = new AbortController();
   private readonly counts = {
     memory: { done: 0, total: 0 },
     code: { done: 0, total: 0 },
@@ -90,6 +89,7 @@ export class ReembedCoordinator
   private warmed = false;
   private checkedAt = 0;
   private walBytes = 0;
+  private pressure = false;
   private backoff = 250;
   private manual?: {
     promise: Promise<void>;
@@ -104,7 +104,8 @@ export class ReembedCoordinator
     private readonly connection: Pick<
       SqliteConnectionService,
       'db' | 'dbPath' | 'isOpen'
-    >,
+    > &
+      Partial<Pick<SqliteConnectionService, 'vecLoadDiagnostic'>>,
     @inject(PERSISTENCE_TOKENS.EMBEDDER)
     private readonly embedder: IEmbedder & { readonly available?: boolean },
     @inject(PERSISTENCE_TOKENS.VEC_STATUS)
@@ -170,13 +171,22 @@ export class ReembedCoordinator
     );
   }
 
-  start(): void {
+  private get file() {
+    const { dbPath, vecLoadDiagnostic } = this.connection;
+    const extension = vecLoadDiagnostic?.attemptedPath;
+    return dbPath && dbPath !== ':memory:' && extension
+      ? { dbPath, extension }
+      : undefined;
+  }
+
+  start(delayMs = 0): void {
+    if (this.controller.signal.aborted) this.controller = new AbortController();
     if (this.started || !this.writable()) return;
     this.started = true;
     this.subscription = this.vec.on?.('change', ({ available }) => {
       if (available) this.schedule(0);
     });
-    this.schedule(0);
+    this.schedule(delayMs);
   }
 
   ensure(_kind: 'memory', _reason: 'manual'): Promise<void> {
@@ -193,7 +203,7 @@ export class ReembedCoordinator
       promise,
       resolve,
       reject,
-      reset: this.active?.kind !== 'memory',
+      reset: true,
     };
     this.emit('preparing');
     this.schedule(0);
@@ -219,7 +229,6 @@ export class ReembedCoordinator
     const [vector] = await this.embedder.embed([text], {
       inputType: 'query',
       deadlineMs,
-      signal: this.controller.signal,
     });
     if (vector?.length !== route.dim || !schema.resolve(route))
       throw new Error('Code index unavailable');
@@ -236,7 +245,16 @@ export class ReembedCoordinator
     this.controller.abort();
     clearTimeout(this.timer);
     this.subscription?.dispose();
-    this.listeners.clear();
+    this.started = false;
+    this.warmed = false;
+    this.running = false;
+    this.requested = false;
+    this.checkedAt = 0;
+    this.walBytes = 0;
+    this.pressure = false;
+    this.backoff = 250;
+    // Status subscribes once per singleton. Workspace listeners own their
+    // subscription and detach independently of the background loop.
     this.release();
     this.manual?.reject(new Error('Rebuild stopped'));
     this.manual = undefined;
@@ -265,6 +283,7 @@ export class ReembedCoordinator
   }
 
   private async run() {
+    const { signal } = this.controller;
     this.running = true;
     let delay: number | undefined;
     try {
@@ -272,20 +291,28 @@ export class ReembedCoordinator
       if (delay === 0) this.backoff = 250;
     } catch (error) {
       // degradation-audit: optional-capability - shutdown aborted the run.
-      if (this.controller.signal.aborted) return;
+      if (signal.aborted) return;
       if (busy(error)) delay = this.defer('busy');
+      else if (
+        /ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|ENOTFOUND|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+          errorText(error),
+        )
+      )
+        this.fail('offline', error);
       else this.fail('failed', error);
     } finally {
-      this.running = false;
-      if (this.requested) {
-        this.requested = false;
-        this.schedule(0);
-      } else if (delay !== undefined) this.schedule(delay);
+      if (!signal.aborted) {
+        this.running = false;
+        if (this.requested) {
+          this.requested = false;
+          this.schedule(0);
+        } else if (delay !== undefined) this.schedule(delay);
+      }
     }
   }
 
   private defer(reason: Reason) {
-    this.release();
+    if (reason !== 'checkpoint-pressure') this.release();
     this.emit('waiting', reason);
     this.backoff = Math.min(10_000, this.backoff * 2);
     return this.backoff;
@@ -344,6 +371,53 @@ export class ReembedCoordinator
       this.fail('unavailable');
       return;
     }
+    if (!schema.available()) {
+      this.fail('unavailable');
+      return;
+    }
+    // Idle polling must not classify an already complete index as low-disk
+    // or contend for the background lane.
+    if (
+      !this.active &&
+      !this.manual &&
+      (['memory', 'code'] as const).every((kind) => {
+        const route = schema.lookup(space, kind);
+        const job = route && registry.job(route.namespaceId);
+        if (!route || job?.stage !== 'ready' || !schema.resolve(route))
+          return false;
+        this.counts[kind] = { done: job.completed, total: job.total };
+        return true;
+      })
+    ) {
+      this.emit('ready');
+      return this.started ? IDLE_MS : undefined;
+    }
+    if (this.governor && !this.governor.isClear()) {
+      await this.governor.whenClear({
+        lane: 'memory-reembed',
+        signal,
+        maxDeferMs: 5000,
+      });
+      signal.throwIfAborted();
+      if (!this.governor.isClear()) return this.defer('busy');
+    }
+    // No reservation, claim, renewal or release during WAL pressure.
+    if (
+      !this.checkedAt ||
+      Date.now() - this.checkedAt >= 5000 ||
+      this.pressure
+    ) {
+      const reason = await this.preflight(db, signal);
+      signal.throwIfAborted();
+      this.checkedAt = Date.now();
+      this.pressure = reason === 'checkpoint-pressure';
+      if (reason === 'checkpoint-pressure') return this.defer(reason);
+      if (reason) {
+        this.checkedAt = 0;
+        this.fail(reason);
+        return;
+      }
+    }
     if (this.manual && this.active?.kind === 'code') this.release();
     if (!this.active) {
       const kinds: IndexKind[] =
@@ -371,25 +445,6 @@ export class ReembedCoordinator
     }
     const index = this.active;
     signal.throwIfAborted();
-    if (this.governor && !this.governor.isClear()) {
-      await this.governor.whenClear({
-        lane: 'memory-reembed',
-        signal,
-        maxDeferMs: 5000,
-      });
-      signal.throwIfAborted();
-      if (!this.governor.isClear()) return this.defer('busy');
-    }
-    if (this.checkedAt === 0 || Date.now() - this.checkedAt > 5000) {
-      const reason = await this.preflight(db);
-      signal.throwIfAborted();
-      if (reason === 'checkpoint-pressure') return this.defer(reason);
-      if (reason) {
-        this.fail(reason);
-        return;
-      }
-      this.checkedAt = Date.now();
-    }
     return this.processIndex(index, db, schema);
   }
 
@@ -407,13 +462,11 @@ export class ReembedCoordinator
     if (kind === 'memory' && this.manual?.reset) {
       this.manual.reset = false;
       if (job.stage === 'ready' || job.stage === 'dirty') {
+        const total = await schema.countSources(kind, this.file);
+        signal.throwIfAborted();
         return this.advance(
           index,
-          registry.checkpoint(
-            lease,
-            initial('embedding', count(db, kind)),
-            () => true,
-          ),
+          registry.checkpoint(lease, initial('rebuilding', total), () => true),
         );
       }
     }
@@ -435,25 +488,47 @@ export class ReembedCoordinator
     if (!this.warmed && (!installed || job.stage !== 'dirty')) {
       this.emit('downloading');
       signal.throwIfAborted();
-      await this.embedder.warmup?.();
+      const heartbeat = setInterval(() => {
+        try {
+          if (!registry.renew(lease, LEASE_MS)) clearInterval(heartbeat);
+        } catch (error) {
+          this.logger.warn('[reembed] Warmup lease renewal failed', {
+            busy: busy(error),
+          });
+        }
+      }, LEASE_MS / 3);
+      heartbeat.unref?.();
+      const stop = () => clearInterval(heartbeat);
+      signal.addEventListener('abort', stop, { once: true });
+      try {
+        await this.embedder.warmup?.();
+      } finally {
+        stop();
+        signal.removeEventListener('abort', stop);
+      }
       signal.throwIfAborted();
       this.warmed = true;
       return 0;
     }
     if (!installed) {
-      const handle = schema.ensure(space, kind, lease);
+      const handle = this.file
+        ? await schema.installLocal(this.file, space, kind, lease)
+        : schema.ensure(space, kind, lease);
+      signal.throwIfAborted();
+      if (!handle && !schema.available()) {
+        this.fail('unavailable');
+        return;
+      }
       if (!handle) return this.defer('busy');
       if (handle.generation !== lease.generation) this.release();
       return 0;
     }
     if (job.stage === 'pending' || job.stage === 'installing') {
+      const total = await schema.countSources(kind, this.file);
+      signal.throwIfAborted();
       return this.advance(
         index,
-        registry.checkpoint(
-          lease,
-          initial('embedding', count(db, kind)),
-          () => true,
-        ),
+        registry.checkpoint(lease, initial('embedding', total), () => true),
       );
     }
     this.emit('embedding');
@@ -508,6 +583,7 @@ export class ReembedCoordinator
     index: ActiveIndex,
     job: IndexProgress,
   ) {
+    const { signal } = this.controller;
     const { lease, registry, kind } = index;
     const dirty = registry.dirty(lease.namespaceId);
     const progress = (size: number, cursor: string): IndexProgress => {
@@ -515,23 +591,35 @@ export class ReembedCoordinator
       return dirty.length
         ? job
         : {
-            stage: 'embedding',
+            stage: job.stage === 'rebuilding' ? 'rebuilding' : 'embedding',
             cursor,
             completed,
             total: Math.max(completed, job.total),
           };
     };
     if (kind === 'memory') {
+      if (job.stage === 'dirty' && !dirty.length)
+        return this.reconcile(db, index, job);
       const page = readMemoryPage(db, lease, job.cursor, dirty);
       if (!page) return null;
       const last = page.rows.at(-1);
       if (last || dirty.length) {
-        const vectors = await this.infer(page.rows.map((row) => row.text));
+        // Inline inserts and dirty repairs may already have covered part
+        // of this page. A manual rebuild still overwrites every vector.
+        const missing = !dirty.length && job.stage === 'embedding';
+        const existing = missing
+          ? db.prepare('SELECT 1 FROM memory_chunks_vec_rowids WHERE rowid=?')
+          : null;
+        const rows = existing
+          ? page.rows.filter((row) => !existing.get(row.rowid))
+          : page.rows;
+        const vectors = await this.infer(rows.map((row) => row.text));
+        signal.throwIfAborted();
         return publishMemoryPage(
           db,
           lease,
           progress(page.rows.length, String(last?.rowid)),
-          page,
+          { ...page, rows },
           vectors,
         );
       }
@@ -540,7 +628,35 @@ export class ReembedCoordinator
       if (!page) return null;
       const last = page.hashes.at(-1);
       if (last !== undefined) {
+        // A legacy peer may have written a model-salted hash after normalization.
+        const mismatches = page.sources.filter(
+          (row) => textHash(row.text) !== row.text_hash,
+        );
+        if (mismatches.length)
+          return registry.publish(lease, job, () => {
+            const update = db.prepare(
+              'UPDATE code_symbols SET text_hash=? WHERE id=? AND workspace_root=? AND text=? AND text_hash=?',
+            );
+            for (const row of mismatches) {
+              const hash = textHash(row.text);
+              if (
+                update.run(
+                  hash,
+                  row.id,
+                  row.workspace_root,
+                  row.text,
+                  row.text_hash,
+                ).changes
+              )
+                registry.markDirty(lease.namespaceId, {
+                  sourceKey: hash,
+                  sourceRevision: randomUUID(),
+                });
+            }
+            return true;
+          });
         const vectors = await this.infer(page.sources.map((row) => row.text));
+        signal.throwIfAborted();
         return publishCodePage(
           db,
           lease,
@@ -550,46 +666,44 @@ export class ReembedCoordinator
         );
       }
     }
-    // Recheck physical coverage outside the publish lock. Concurrent source
-    // changes enqueue dirty keys, which fence the final ready transaction.
-    const gaps = new VectorIndexSchemaService(db).withResolved(
-      lease,
-      (handle) => {
-        if (handle.kind === 'memory') {
-          return db
-            .prepare(
-              `SELECT c.id AS sourceKey FROM memory_chunks c
-          JOIN memories m ON m.id=c.memory_id
-          LEFT JOIN memory_chunks_vec_rowids v ON v.rowid=c.rowid
-          WHERE v.rowid IS NULL AND c.owned=(m.owner_bot_id IS NOT NULL) LIMIT 32`,
-            )
-            .all();
-        }
-        return db
-          .prepare(
-            `SELECT s.text_hash AS sourceKey
-        FROM (SELECT DISTINCT text_hash FROM code_symbols) s
-        LEFT JOIN code_vector_keys k ON k.namespace_id=? AND k.text_hash=s.text_hash
-        LEFT JOIN code_symbols_vec_rowids v ON v.rowid=k.vector_id
-        WHERE v.rowid IS NULL AND s.text_hash IS NOT NULL
-        UNION ALL SELECT text_hash FROM code_vector_keys k WHERE namespace_id=?
-        AND NOT EXISTS(SELECT 1 FROM code_symbols s WHERE s.text_hash=k.text_hash)
-        LIMIT 32`,
-          )
-          .all(lease.namespaceId, lease.namespaceId);
-      },
-    ) as { sourceKey: string }[] | null;
+    signal.throwIfAborted();
+    return this.reconcile(db, index, job);
+  }
+
+  private async reconcile(
+    db: SqliteDatabase,
+    index: ActiveIndex,
+    job: IndexProgress,
+  ) {
+    const { signal } = this.controller;
+    const { lease, registry, kind } = index;
+    const schema = new VectorIndexSchemaService(db);
+    const gaps = await schema.localGaps(lease, this.file);
+    signal.throwIfAborted();
     if (!gaps) return null;
-    if (gaps.length) {
-      for (const { sourceKey } of gaps) {
-        registry.markDirty(lease.namespaceId, {
-          sourceKey,
-          sourceRevision: randomUUID(),
-        });
-      }
-      return lease;
-    }
-    const total = count(db, kind);
+    if (gaps.length)
+      return registry.publish(lease, job, () => {
+        for (const gap of gaps) {
+          if (gap.orphan !== null) {
+            // Recheck rowid reuse after the maintenance snapshot.
+            if (
+              !db
+                .prepare('SELECT 1 FROM memory_chunks WHERE rowid=?')
+                .get(gap.orphan)
+            )
+              db.prepare('DELETE FROM memory_chunks_vec WHERE rowid=?').run(
+                BigInt(gap.orphan),
+              );
+          } else
+            registry.markDirty(lease.namespaceId, {
+              sourceKey: gap.sourceKey,
+              sourceRevision: randomUUID(),
+            });
+        }
+        return true;
+      });
+    const total = await schema.countSources(kind, this.file);
+    signal.throwIfAborted();
     return registry.publish(
       lease,
       { stage: 'ready', cursor: job.cursor, completed: total, total },
@@ -597,35 +711,33 @@ export class ReembedCoordinator
     );
   }
 
-  private async preflight(db: SqliteDatabase): Promise<Reason | undefined> {
+  private async preflight(
+    db: SqliteDatabase,
+    signal: AbortSignal,
+  ): Promise<Reason | undefined> {
     const path = this.connection.dbPath;
     if (!path || path === ':memory:') return;
     const disk = await statfs(path);
-    const backup = (await stat(path)).size;
+    signal.throwIfAborted();
     const wal = statSync(path + '-wal', { throwIfNoEntry: false })?.size ?? 0;
     const growing =
-      wal > 512 * MIB && wal > this.walBytes && this.walBytes > 512 * MIB;
+      this.walBytes > 512 * MIB && wal - this.walBytes >= 32 * MIB;
     this.walBytes = wal;
     if (growing) return 'checkpoint-pressure';
-    // Reserve a backup and WAL headroom, both q8 models, and destination pages.
-    this.controller.signal.throwIfAborted();
-    // Before normalization, NULL hashes have to be budgeted individually.
-    const rows =
-      this.checkedAt === 0
-        ? countMemoryChunks(db) +
-          (
-            db
-              .prepare(
-                'SELECT count(DISTINCT text_hash)+count(*)-count(text_hash) AS n FROM code_symbols',
-              )
-              .get() as { n: number }
-          ).n
-        : 0;
+    // Backup and current WAL are already allocated. Reserve incremental WAL,
+    // weights and the next window of destination writes. Recheck every 5 s.
+    const highWater = (table: string) =>
+      (
+        db.prepare(`SELECT max(rowid) n FROM ${table}`).get() as {
+          n: number | null;
+        }
+      ).n ?? 0;
+    const rows = Math.min(
+      65536,
+      highWater('memory_chunks') + highWater('code_symbols'),
+    );
     const required =
-      backup +
-      Math.max(wal, 256 * MIB) +
-      320 * MIB +
-      rows * (this.embedder.dim * 4 + 128);
+      256 * MIB + 320 * MIB + rows * (this.embedder.dim * 4 + 128);
     if (disk.bavail * disk.bsize < required) return 'low-disk';
     return undefined;
   }

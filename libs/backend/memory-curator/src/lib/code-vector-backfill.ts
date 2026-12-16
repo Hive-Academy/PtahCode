@@ -22,12 +22,13 @@ export function normalizeCodeHashes(
 ): IndexLease | null {
   const rows = db
     .prepare(
-      'SELECT rowid,id,text FROM code_symbols WHERE rowid>? ORDER BY rowid LIMIT 256',
+      'SELECT rowid,id,text,text_hash FROM code_symbols WHERE rowid>? ORDER BY rowid LIMIT 256',
     )
     .all(Number(progress.cursor ?? 0)) as {
     rowid: number;
     id: string;
     text: string;
+    text_hash: string | null;
   }[];
   if (!rows.length) return lease;
   const hashes = rows.map((row) => textHash(row.text));
@@ -38,10 +39,12 @@ export function normalizeCodeHashes(
       const update = db.prepare(
         'UPDATE code_symbols SET text_hash=? WHERE rowid=? AND id=? AND text=?',
       );
-      return rows.every(
-        (row, i) =>
-          update.run(hashes[i], row.rowid, row.id, row.text).changes === 1,
-      );
+      for (const [i, row] of rows.entries()) {
+        // A replacement or delete owns its new hash and dirty record.
+        if (row.text_hash !== hashes[i])
+          update.run(hashes[i], row.rowid, row.id, row.text);
+      }
+      return true;
     },
   );
 }

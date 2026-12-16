@@ -2060,6 +2060,40 @@ describe('MemorySearchService — real SQLite scope and quarantine', () => {
         .map((r) => r.id)
         .sort();
 
+    it('keeps dirty vector hits scoped and excludes quarantined rows', async () => {
+      seedMemories(t.raw, [
+        kiwi('visible', '/ws/a'),
+        kiwi('hidden', '/ws/a'),
+        kiwi('other', '/ws/b'),
+      ]);
+      quarantine('hidden');
+      t.raw.exec("UPDATE embedding_index_jobs SET stage='dirty'");
+      const search = makeSearch();
+      const rich = await search.searchRich('nohits', 10, '/ws/a');
+      const index = await search.searchIndex({
+        query: 'nohits',
+        workspaceRoot: '/ws/a',
+      });
+      expect(rich.bm25Only).toBe(false);
+      expect(hitIds(rich.hits)).toEqual(['visible']);
+      expect(index.bm25Only).toBe(false);
+      expect(index.rows.map((row) => row.id)).toEqual(['visible']);
+    });
+
+    it('returns keyword hits without embedding a pending namespace', async () => {
+      seedMemories(t.raw, [kiwi('n-1', null)]);
+      t.raw.exec("UPDATE embedding_index_meta SET schema_state='pending'");
+      const embed = jest.spyOn(zeroEmbedder, 'embed');
+      try {
+        const search = makeSearch();
+        expect(await richIds(search)).toEqual(['n-1']);
+        expect(await indexIds(search)).toEqual(['n-1']);
+        expect(embed).not.toHaveBeenCalled();
+      } finally {
+        embed.mockRestore();
+      }
+    });
+
     it('does not reuse results across equal-width model switches', async () => {
       seedMemories(t.raw, [kiwi('n-1', null)]);
       const search = makeSearch();

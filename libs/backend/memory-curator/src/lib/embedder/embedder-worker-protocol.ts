@@ -97,7 +97,13 @@ export type EmbedderWorkerResponse =
 
 export interface PipelineProgressInfo {
   readonly target?: keyof typeof LOCAL_INFERENCE;
-  readonly status: 'initiate' | 'download' | 'progress' | 'done' | 'ready';
+  readonly status:
+    | 'initiate'
+    | 'download'
+    | 'progress'
+    | 'done'
+    | 'ready'
+    | 'failed';
   readonly name?: string;
   readonly file?: string;
   readonly progress?: number;

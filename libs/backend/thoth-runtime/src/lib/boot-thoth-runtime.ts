@@ -275,7 +275,7 @@ export async function bootThothRuntime(
       );
       // A new workspace boot takes over shutdown ownership of the singleton.
       const previous = rebuildOwners.get(coordinator);
-      if (!previous) coordinator.start();
+      if (!previous) coordinator.start(5000);
       previous?.();
       const detach = () => signal?.removeEventListener('abort', dispose);
       const dispose = () => {

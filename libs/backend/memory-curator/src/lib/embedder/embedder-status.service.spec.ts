@@ -292,6 +292,31 @@ describe('EmbedderStatusService', () => {
   });
 
   describe('pipeline progress forwarding', () => {
+    it('ends a failed coordinator download and accepts a fresh attempt', () => {
+      const { svc, embedder } = buildService();
+      embedder.triggerProgress({ status: 'initiate', target: 'embedder' });
+      embedder.triggerProgress({ status: 'failed', target: 'embedder' });
+      embedder.triggerProgress({ status: 'progress', progress: 70 });
+      expect(svc.getStatus()).toMatchObject({ ready: false, downloading: false });
+      expect(svc.getStatus().downloadTarget).toBeUndefined();
+      expect(svc.getStatus().progress).toBeUndefined();
+      embedder.triggerProgress({ status: 'initiate', target: 'embedder' });
+      expect(svc.getStatus().downloading).toBe(true);
+      embedder.triggerProgress({ status: 'ready', target: 'embedder' });
+      expect(svc.getStatus().ready).toBe(true);
+    });
+
+    it('keeps the embedder ready when optional reranker warmup fails', () => {
+      const { svc, embedder } = buildService();
+      embedder.triggerProgress({ status: 'ready', target: 'embedder' });
+      embedder.triggerProgress({ status: 'initiate', target: 'reranker' });
+      embedder.triggerProgress({ status: 'failed', target: 'reranker' });
+      expect(svc.getStatus()).toMatchObject({ ready: true, downloading: false });
+      expect(svc.getStatus().downloadTarget).toBeUndefined();
+      expect(svc.getStatus().progress).toBeUndefined();
+      expect(svc.getStatus().error).toBeUndefined();
+    });
+
     it('marks downloading on initiate / download statuses', () => {
       const { svc, embedder, curator } = buildService();
       embedder.triggerProgress({ status: 'initiate', name: 'm', file: 'f' });

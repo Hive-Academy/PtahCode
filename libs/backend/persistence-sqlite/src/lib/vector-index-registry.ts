@@ -193,6 +193,32 @@ export class VectorIndexRegistry {
       .all(namespaceId, scope) as DirtyKey[];
   }
 
+  dirtyForKeys(
+    lease: IndexLease,
+    keys: readonly string[],
+  ): readonly DirtyKey[] {
+    if (!keys.length) return [];
+    return this.db
+      .prepare(
+        `SELECT source_key AS sourceKey, source_revision AS sourceRevision
+      FROM embedding_index_dirty WHERE namespace_id=? AND scope=? AND source_key IN (${keys.map(() => '?').join(',')})`,
+      )
+      .all(lease.namespaceId, lease.scope, ...keys) as DirtyKey[];
+  }
+
+  /** Publication checks the queue again under the write lock. */
+  coversDirtyQueue(lease: IndexLease, keys: readonly string[]): boolean {
+    return (
+      keys.length > 0 &&
+      !this.db
+        .prepare(
+          `SELECT 1 FROM embedding_index_dirty
+      WHERE namespace_id=? AND scope=? AND source_key NOT IN (${keys.map(() => '?').join(',')}) LIMIT 1`,
+        )
+        .get(lease.namespaceId, lease.scope, ...keys)
+    );
+  }
+
   /** Before DDL, persist relational hash pages or a non-ready job status. */
   checkpoint(
     lease: IndexLease,

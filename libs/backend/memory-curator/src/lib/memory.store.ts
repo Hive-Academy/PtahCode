@@ -640,10 +640,16 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     );
   }
 
-  // The vec trigger deletes the physical row. Coalesce count reconciliation.
+  // A resolved local table includes the cascading delete trigger.
   private markDeletion(): void {
     const route = this.memoryRoute();
-    if (route)
+    if (
+      route &&
+      !(
+        this.vecStatus.available &&
+        new VectorIndexReader(this.connection.db).resolve(route)
+      )
+    )
       new VectorIndexRegistry(this.connection.db).markDirty(route.namespaceId, {
         sourceKey: 'deleted',
         sourceRevision: ulid(),
@@ -750,17 +756,13 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         created_at: now,
         owned,
       });
-      if (route)
-        registry.markDirty(route.namespaceId, {
-          sourceKey: cid,
-          sourceRevision: ulid(),
-        });
       if (insertVecStmt) {
         const vec = embeddings.vectors[c.index];
         if (
           vec &&
           vec.length === this.embedder.dim &&
-          vec.byteLength === this.embedder.dim * 4
+          vec.byteLength === this.embedder.dim * 4 &&
+          vec.every(Number.isFinite)
         ) {
           const found = fetchRowidStmt.get(cid) as
             { rowid: number } | undefined;
@@ -769,9 +771,15 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
               BigInt(found.rowid),
               Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
             );
+            continue;
           }
         }
       }
+      if (route)
+        registry.markDirty(route.namespaceId, {
+          sourceKey: cid,
+          sourceRevision: ulid(),
+        });
     }
   }
 

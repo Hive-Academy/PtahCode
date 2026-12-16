@@ -1,3 +1,4 @@
+import { VectorIndexRegistry } from './vector-index-registry';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -85,6 +86,80 @@ describe('VectorIndexSchemaService', () => {
         .get(),
     ).toBeDefined();
   }
+
+  it('keeps the existing hash index and does no FTS writes on hash normalization', () => {
+    expect(
+      db
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE name LIKE 'idx_code_symbols_%hash%'",
+        )
+        .all(),
+    ).toEqual([{ name: 'idx_code_symbols_text_hash' }]);
+    const changes = () =>
+      (db.prepare('SELECT total_changes() n').get() as { n: number }).n;
+    const before = changes();
+    db.exec("UPDATE code_symbols SET text_hash='normalized'");
+    expect(changes() - before).toBe(1);
+    db.exec("UPDATE code_symbols SET text='updated'");
+    expect(
+      db
+        .prepare(
+          "SELECT rowid FROM code_symbols_fts WHERE code_symbols_fts MATCH 'needle'",
+        )
+        .get(),
+    ).toBeUndefined();
+    expect(
+      db
+        .prepare(
+          "SELECT rowid FROM code_symbols_fts WHERE code_symbols_fts MATCH 'updated'",
+        )
+        .get(),
+    ).toBeDefined();
+  });
+
+  it('removes dirty entries of the superseded local namespace', () => {
+    const old = required(schema.ensure(space, 'code'));
+    db.prepare(
+      "INSERT INTO embedding_index_dirty VALUES (?,'*','old','rev')",
+    ).run(old.namespaceId);
+    required(schema.ensure({ ...space, modelId: 'next' }, 'code'));
+    expect(
+      db.prepare('SELECT 1 FROM embedding_index_dirty').get(),
+    ).toBeUndefined();
+  });
+
+  it('fences stale background DDL, rolls back failed installs and retires an old owner', async () => {
+    const registry = new VectorIndexRegistry(db);
+    const route = schema.register(space, 'code');
+    const target = { dbPath: file, extension: vec.getLoadablePath() };
+    const stale = required(registry.claim(route, 'one', 60000));
+    registry.release(stale);
+    const lease = required(registry.claim(route, 'two', 60000));
+    expect(await schema.installLocal(target, space, 'code', stale)).toBeNull();
+    db.exec(
+      "CREATE TRIGGER abort_install BEFORE UPDATE ON embedding_index_meta BEGIN SELECT RAISE(ABORT,'reject'); END",
+    );
+    await expect(
+      schema.installLocal(target, space, 'code', lease),
+    ).rejects.toThrow('reject');
+    expect(
+      db
+        .prepare("SELECT sql FROM sqlite_schema WHERE name='code_symbols_vec'")
+        .get(),
+    ).toMatchObject({ sql: expect.stringContaining('384') });
+    db.exec('DROP TRIGGER abort_install');
+    expect(
+      await schema.installLocal(target, space, 'code', lease),
+    ).toMatchObject(route);
+    registry.release(lease);
+    const next = { ...space, modelId: 'next' };
+    const other = schema.register(next, 'code');
+    const replacement = required(registry.claim(other, 'other', 60000));
+    expect(
+      await schema.installLocal(target, next, 'code', replacement),
+    ).toMatchObject(other);
+    expect(schema.resolve(route)).toBeNull();
+  });
 
   it('replaces both 384 tables with implicit 768 rowids, survives restart and deletes by chunk', () => {
     const route = schema.register(space, 'memory');

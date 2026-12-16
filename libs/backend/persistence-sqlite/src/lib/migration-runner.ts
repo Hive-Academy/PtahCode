@@ -448,6 +448,18 @@ export class SqliteMigrationRunner {
     });
   }
 
+  catchUpAfterReload(migrations: readonly Migration[]): void {
+    const applied: number[] = [];
+    if (
+      this.readPendingVecVersions().includes(
+        FIRST_DESTRUCTIVE_SKILL_PIPELINE_VERSION,
+      )
+    ) {
+      this.ensureArchive(migrations, applied, true);
+    }
+    this.runVecCatchUp(migrations, applied, { fatal: true });
+  }
+
   private runVecCatchUp(
     sorted: readonly Migration[],
     appliedNow: number[],
@@ -470,6 +482,12 @@ export class SqliteMigrationRunner {
       const vecStart = this.now();
       this.db.exec('BEGIN IMMEDIATE');
       try {
+        // A peer may have completed this DDL after our initial ledger read.
+        // In particular, replaying 0007 would drop its new memory index.
+        if (!this.readPendingVecVersions().includes(version)) {
+          this.db.exec('COMMIT');
+          continue;
+        }
         this.db.exec(migration.vecSql);
         if (needsApplyRecord) {
           this.db
@@ -487,7 +505,10 @@ export class SqliteMigrationRunner {
       } catch (err: unknown) {
         this.db.exec('ROLLBACK');
         if (fatal) {
-          throw new Error(`SqliteMigrationRunner: vec catch-up ${version} failed before archive: ${stringifyError(err)}`);
+          throw new Error(
+            `SqliteMigrationRunner: vec catch-up ${version} failed: ${stringifyError(err)}`,
+            { cause: err },
+          );
         }
         this.logger.warn(
           `[persistence-sqlite] vec catch-up for migration ${version} (${migration.name}) failed; left deferred, vector search stays disabled until next boot: ` +
