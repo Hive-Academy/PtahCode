@@ -1390,6 +1390,8 @@ export class ProvidersSettingsStateService {
         this.effort(),
         this.memory(),
         this.enhancement(),
+        this.intern(),
+        this.voiceRefiner(),
         this.setupModel(),
         this.cliAgents(),
         this.cliModels(),

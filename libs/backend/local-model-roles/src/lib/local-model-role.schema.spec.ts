@@ -72,4 +72,18 @@ describe('LocalModelRoleDescriptorSchema', () => {
       LocalModelRoleDescriptorSchema.safeParse(validDescriptor({ trainingInterlock: 'preempt' as never })).success,
     ).toBe(false);
   });
+
+  it('rejects an exclusive role with concurrency above 1', () => {
+    const result = LocalModelRoleDescriptorSchema.safeParse(
+      validDescriptor({ exclusive: true, concurrency: 2 }),
+    );
+    expect(result.success).toBe(false);
+  });
+
+  it('accepts a non-exclusive role with concurrency above 1', () => {
+    const result = LocalModelRoleDescriptorSchema.safeParse(
+      validDescriptor({ exclusive: false, concurrency: 2 }),
+    );
+    expect(result.success).toBe(true);
+  });
 });

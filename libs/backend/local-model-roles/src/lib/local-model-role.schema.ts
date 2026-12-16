@@ -32,20 +32,27 @@ export const LocalModelAdapterRefSchema = z.object({
   adapterPath: z.string().min(1),
 });
 
-export const LocalModelRoleDescriptorSchema = z.object({
-  roleId: BackgroundRoleIdSchema,
-  providerId: ProviderIdSchema,
-  model: z.string(),
-  enabled: z.boolean(),
-  budget: LocalModelRoleBudgetSchema,
-  adapter: LocalModelAdapterRefSchema.nullable(),
-  device: z.enum(['gpu', 'cpu', 'remote']),
-  exclusive: z.boolean(),
-  concurrency: z.number().int().positive(),
-  vramBudgetMiB: z.number().int().positive().optional(),
-  sampling: z.record(z.string(), z.number()).optional(),
-  trainingInterlock: z.enum(['yield', 'block']),
-});
+export const LocalModelRoleDescriptorSchema = z
+  .object({
+    roleId: BackgroundRoleIdSchema,
+    providerId: ProviderIdSchema,
+    model: z.string(),
+    enabled: z.boolean(),
+    budget: LocalModelRoleBudgetSchema,
+    adapter: LocalModelAdapterRefSchema.nullable(),
+    device: z.enum(['gpu', 'cpu', 'remote']),
+    exclusive: z.boolean(),
+    concurrency: z.number().int().positive(),
+    vramBudgetMiB: z.number().int().positive().optional(),
+    sampling: z.record(z.string(), z.number()).optional(),
+    trainingInterlock: z.enum(['yield', 'block']),
+  })
+  // An exclusive role holds the device alone: `concurrency` must stay at 1
+  // (local-model-role.types.ts's own documented invariant on the field).
+  .refine((value) => !value.exclusive || value.concurrency === 1, {
+    message: 'An exclusive role must have concurrency 1.',
+    path: ['concurrency'],
+  });
 
 export const LocalModelRoleDescriptorsSchema = z.array(LocalModelRoleDescriptorSchema);
 
