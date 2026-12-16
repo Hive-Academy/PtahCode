@@ -122,8 +122,15 @@ const postJson = async (
       // Only failures before TCP connection are safe to retry. Never replay a POST.
       const { syscall, code } = error as NodeJS.ErrnoException;
       if (
-        syscall !== 'connect' ||
-        !['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code ?? '')
+        (syscall !== 'connect' &&
+          !(syscall === 'socket' && code === 'EAFNOSUPPORT')) ||
+        ![
+          'ECONNREFUSED',
+          'ENETUNREACH',
+          'EHOSTUNREACH',
+          'EADDRNOTAVAIL',
+          'EAFNOSUPPORT',
+        ].includes(code ?? '')
       )
         throw error;
     }

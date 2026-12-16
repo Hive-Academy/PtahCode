@@ -61,19 +61,24 @@ function normalize(config: Destination): Destination {
       : { ...base, providerId, ...(rerankModel ? { rerankModel } : {}) },
   );
 }
-export function embeddingDirectory(root: string) {
-  if (!isAbsolute(root) || resolve(root) !== root) return undefined;
+export function embeddingDirectory(root: string, readOnly = false) {
+  if (!isAbsolute(root) || resolve(root) !== normalizeShareRoot(root))
+    return undefined;
   try {
-    const canonical = realpathSync.native(root);
+    const canonical = normalizeShareRoot(realpathSync.native(root));
     const stat = statSync(canonical, { bigint: true });
-    if (!stat.isDirectory() || !stat.ino) return undefined;
-    return { canonical, identity: stat.dev + ':' + stat.ino };
+    if (!stat.isDirectory() || (!stat.ino && !readOnly)) return undefined;
+    return { canonical, identity: stat.ino ? stat.dev + ':' + stat.ino : '' };
   } catch {
     // degradation-audit: optional-capability - missing or inaccessible directories cannot authorize uploads.
     return undefined;
   }
 }
 
+// Mapped drives can resolve to a UNC share without Windows' root separator.
+export function normalizeShareRoot(root: string) {
+  return /^\\\\[^\\]+\\[^\\]+$/.test(root) ? root + '\\' : root;
+}
 function digest(
   root: string,
   identity: string,
@@ -112,13 +117,17 @@ export function readSelection(
   authorization?: Authorization;
 } {
   const directory = workspaceTableAvailable(db) && embeddingDirectory(root);
-  const row = directory
-    ? readEmbeddingWorkspace(db, directory.canonical)
-    : null;
+  const row =
+    directory && directory.identity
+      ? readEmbeddingWorkspace(db, directory.canonical, directory.identity)
+      : null;
   const revision = row?.selection_revision ?? 0;
   const local = { revision, config: { providerId: 'local' } as const };
   if (!row || row.provider_id === 'local' || !directory) return local;
-  const { canonical, identity } = directory;
+  const { identity } = directory;
+  // An alias can preserve caller casing. The signed canonical path must still
+  // be the live target of the original source, with the requested identity.
+  const canonical = row.workspace_root;
   // Source tables retain the spelling used by the workspace that configured indexing.
   const source = row.source_root;
   const live =
@@ -185,6 +194,14 @@ export function selectedRoute(
   root: string | null | undefined,
   kind: IndexKind,
 ) {
+  return selectedIndex(db, root, kind)?.route ?? null;
+}
+
+export function selectedIndex(
+  db: SqliteDatabase,
+  root: string | null | undefined,
+  kind: IndexKind,
+) {
   const auth = authorize(db, root);
   if (!auth) return null;
   const reader = new VectorIndexReader(db);
@@ -198,7 +215,7 @@ export function selectedRoute(
     !['dirty', 'ready'].includes(job.stage)
   )
     return null;
-  return route;
+  return { route, job };
 }
 
 export function configure(
@@ -211,7 +228,7 @@ export function configure(
 ) {
   const directory = embeddingDirectory(root);
   if (
-    !directory ||
+    !directory?.identity ||
     (expectedDirectory &&
       (expectedDirectory.identity !== directory.identity ||
         expectedDirectory.canonical !== directory.canonical))
@@ -219,8 +236,6 @@ export function configure(
     throw new Error('Workspace changed');
   const { canonical, identity } = directory;
   if (
-    !isAbsolute(root) ||
-    resolve(root) !== root ||
     !Number.isSafeInteger(expected) ||
     expected < 0 ||
     !Number.isSafeInteger(expected + 1)
@@ -232,26 +247,32 @@ export function configure(
     c && allowHosted === true && !isLoopbackEndpoint(new URL(c.endpoint))
       ? digest(canonical, identity, root, c, revision)
       : null;
-  return (
-    db
-      .prepare(
-        `INSERT INTO embedding_workspace(workspace_root,source_root,directory_id,provider_id,endpoint,model_id,dim,rerank_model,selection_revision,consent_digest,consent_at)
- SELECT @root,@source,@identity,@id,@endpoint,@model,@dim,@rerank,@revision,@consent,@time WHERE @expected=0 OR EXISTS(SELECT 1 FROM embedding_workspace WHERE workspace_root=@root AND selection_revision=@expected)
- ON CONFLICT(workspace_root) DO UPDATE SET source_root=@source,directory_id=@identity,provider_id=@id, endpoint=@endpoint,model_id=@model,dim=@dim,rerank_model=@rerank,selection_revision=@revision,consent_digest=@consent,consent_at=@time WHERE selection_revision=@expected`,
-      )
-      .run({
-        root: canonical,
-        source: root,
-        identity,
-        id: c?.providerId ?? 'local',
-        endpoint: c?.endpoint ?? null,
-        model: c?.model ?? null,
-        dim: c?.dimension ?? null,
-        rerank: c?.rerankModel ?? null,
-        revision,
-        expected,
-        consent,
-        time: consent ? Date.now() : null,
-      }).changes === 1
-  );
+  return db.transaction(() => {
+    const current = readEmbeddingWorkspace(db, canonical, identity);
+    if ((current?.selection_revision ?? 0) !== expected) return false;
+    // Collapse older alias rows atomically, including on revocation.
+    db.prepare(
+      'DELETE FROM embedding_workspace WHERE directory_id=? OR workspace_root=?',
+    ).run(identity, canonical);
+    return (
+      db
+        .prepare(
+          `INSERT INTO embedding_workspace(workspace_root,source_root,directory_id,provider_id,endpoint,model_id,dim,rerank_model,selection_revision,consent_digest,consent_at)
+ VALUES (@root,@source,@identity,@id,@endpoint,@model,@dim,@rerank,@revision,@consent,@time)`,
+        )
+        .run({
+          root: canonical,
+          source: root,
+          identity,
+          id: c?.providerId ?? 'local',
+          endpoint: c?.endpoint ?? null,
+          model: c?.model ?? null,
+          dim: c?.dimension ?? null,
+          rerank: c?.rerankModel ?? null,
+          revision,
+          consent,
+          time: consent ? Date.now() : null,
+        }).changes === 1
+    );
+  })();
 }

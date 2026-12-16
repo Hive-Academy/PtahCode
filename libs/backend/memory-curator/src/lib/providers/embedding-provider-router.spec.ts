@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { symlinkSync } from 'node:fs';
+import { MemorySearchService } from '../memory-search.service';
 import { embeddingDirectories } from '../testing/embedding-directories.fixture';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
@@ -107,6 +109,33 @@ function publishSelection(root: string) {
   }
   return auth;
 }
+it('uses the source job for alias cache versions and vector coverage', async () => {
+  const { root } = select();
+  const alias = root + '-alias';
+  symlinkSync(root, alias, 'junction');
+  const service = new MemorySearchService(
+    logger,
+    fixture.connection,
+    local,
+    {} as never,
+    {} as never,
+    { available: true },
+    undefined,
+    null,
+    router,
+  );
+  const source = service['indexVersion'](true, root);
+  expect(source).toContain('ready');
+  expect(service['indexVersion'](true, alias)).toEqual(source);
+  await expect(
+    service['vecSearchInner'](
+      'needle',
+      5,
+      { kind: 'unowned', root: alias },
+      performance.now() + 5000,
+    ),
+  ).resolves.toMatchObject({ degraded: false, partial: false });
+});
 it('keeps missing, unknown, unconsented and all-root queries local', async () => {
   configure(fixture.db, folder('a'), 0, config, false);
   for (const root of [undefined, folder('a'), folder('b'), ''])
@@ -294,7 +323,8 @@ it('uses local search until this workspace has coverage in a shared space', asyn
   expect(transport).not.toHaveBeenCalled();
 });
 
-it('reranks verified worker candidates on a native route without a local reranker', async () => {
+const modes = ['native', 'embedding only', 'fallback'];
+it.each(modes)('checks worker reranking for %s', async (mode) => {
   const { db } = fixture;
   const root = folder('a');
   configure(
@@ -305,7 +335,7 @@ it('reranks verified worker candidates on a native route without a local reranke
       ...config,
       providerId: 'voyage',
       endpoint: 'https://api.voyageai.com',
-      rerankModel: 'rank',
+      ...(mode === 'embedding only' ? {} : { rerankModel: 'rank' }),
     },
     true,
   );
@@ -347,7 +377,14 @@ it('reranks verified worker candidates on a native route without a local reranke
     },
   });
   await bridge.withRequest(parent, async () => {
-    await bridge.query(partition, 'memory', 'needle');
+    if (mode === 'fallback')
+      transport.mockRejectedValueOnce(new Error('offline'));
+    const response = await bridge.query(partition, 'memory', 'needle');
+    expect(response.degraded).toBe(mode === 'fallback');
+    if (mode !== 'native') {
+      expect(bridge.reranker(partition)).toBeNull();
+      return;
+    }
     transport.mockResolvedValueOnce({
       data: [{ index: 0, relevance_score: 0.75 }],
     });

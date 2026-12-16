@@ -130,10 +130,13 @@ export class HostBridgeEmbedder implements IEmbedder {
     return { route: binding.route, vector, degraded: this.degraded };
   }
 
+  private readonly rerankable = new WeakSet<QueryBinding>();
+  private hasReranker() {
+    const binding = this.context.getStore();
+    return this.canRerank || (!!binding && this.rerankable.has(binding));
+  }
   reranker(_scope: MemoryPartition) {
-    return this.canRerank || this.context.getStore()?.route?.selectionRevision
-      ? this
-      : null;
+    return this.hasReranker() ? this : null;
   }
 
   embed(
@@ -200,7 +203,7 @@ export class HostBridgeEmbedder implements IEmbedder {
     topK: number,
     deadlineMs?: number,
   ): Promise<ReadonlyArray<{ id: string; score: number }>> {
-    if (!this.canRerank && !this.context.getStore()?.route?.selectionRevision)
+    if (!this.hasReranker())
       return Promise.reject(new Error('host reranker unavailable'));
     const binding = this.context.getStore();
     const bounded = candidates
@@ -279,6 +282,11 @@ export class HostBridgeEmbedder implements IEmbedder {
         }
         call.binding.route = reply.fallbackRoute;
         this.partial.add(call.binding);
+      }
+      if (call.binding) {
+        if (reply.canRerank && call.binding.route?.selectionRevision)
+          this.rerankable.add(call.binding);
+        else this.rerankable.delete(call.binding);
       }
       const vectors = reply.vectors.map((v) => Float32Array.from(v));
       if (

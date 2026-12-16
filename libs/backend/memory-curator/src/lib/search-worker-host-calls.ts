@@ -245,7 +245,9 @@ export class SearchWorkerHostCalls {
             id: message.id,
             binding,
             vectors: [Array.from(result.vector)],
-            ...(result.degraded ? { fallbackRoute: result.route } : {}),
+            ...(result.degraded
+              ? { fallbackRoute: result.route }
+              : { canRerank: !!partition && !!router.reranker(partition) }),
           };
         }
         if (!partition || this.rerankRunning) throw new HostRerankBusyError();

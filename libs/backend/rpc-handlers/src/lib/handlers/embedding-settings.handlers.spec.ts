@@ -140,7 +140,7 @@ it('only returns presence and never reflects storage exceptions or key values', 
     new Error('test-secret'),
   );
   await expect(call('key', payload)).rejects.toThrow(
-    /^Embedding settings unavailable or outdated$/,
+    /^Unlock your operating system keychain before saving an embedding key\.$/,
   );
   router.enabled = false;
   await expect(call('key', payload)).rejects.toThrow();
@@ -240,4 +240,30 @@ it('retries before settings are read with a normalized root and a cold local mod
   expect(await call('retry', {})).toMatchObject({ ok: true });
   expect(retry).toHaveBeenCalled();
   expect(refreshWorkspace).toHaveBeenCalledWith(root);
+});
+it('allows only local settings reads without a usable directory identity', async () => {
+  const fs = jest.requireActual<typeof import('node:fs')>('node:fs');
+  const stat = fs.statSync(root, { bigint: true });
+  const spy = jest
+    .spyOn(fs, 'statSync')
+    .mockReturnValue(Object.assign(stat, { ino: 0n }));
+  try {
+    const snapshot = await read();
+    expect(snapshot).toMatchObject({
+      effectiveProvider: 'local',
+      optedIn: false,
+      revision: 0,
+    });
+    await expect(
+      call('configure', {
+        workspaceRevision: snapshot.workspaceRevision,
+        expectedRevision: 0,
+        config,
+        allowHosted: true,
+      }),
+    ).rejects.toBeInstanceOf(RpcUserError);
+    expect(refreshWorkspace).not.toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
 });

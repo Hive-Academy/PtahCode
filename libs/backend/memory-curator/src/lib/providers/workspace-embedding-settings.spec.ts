@@ -1,5 +1,13 @@
 import 'reflect-metadata';
-import { renameSync, symlinkSync, unlinkSync, mkdirSync } from 'node:fs';
+import { win32 } from 'node:path';
+import {
+  existsSync,
+  realpathSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  mkdirSync,
+} from 'node:fs';
 import { embeddingDirectories } from '../testing/embedding-directories.fixture';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
@@ -7,6 +15,7 @@ import {
   type MemoryOwnershipFixture,
 } from '../testing/memory-ownership.fixture';
 import {
+  normalizeShareRoot,
   authorize,
   configure,
   readSelection,
@@ -126,4 +135,38 @@ it('fails closed on missing or replaced directories', () => {
   expect(authorize(db, root)).toBeUndefined();
   expect(configure(db, root, 1, config, true)).toBe(true);
   expect(authorize(db, root)).toBeDefined();
+});
+it('shares one revision and revokes every spelling when realpath preserves case', () => {
+  const { db } = fixture;
+  const root = folder('repo');
+  const alias = root.slice(0, -4) + 'REPO';
+  // Simulate a case-preserving mount on a case-sensitive test host.
+  if (!existsSync(alias)) symlinkSync(root, alias, 'junction');
+  const native = realpathSync.native;
+  const spy = jest
+    .spyOn(realpathSync, 'native')
+    .mockImplementation(((path: string) =>
+      path === alias ? alias : native(path)) as typeof native);
+  try {
+    expect(configure(db, root, 0, config, true)).toBe(true);
+    expect(authorize(db, alias)?.root).toBe(root);
+    expect(configure(db, alias, 0, config, true)).toBe(false);
+    expect(configure(db, alias, 1, { providerId: 'local' }, false)).toBe(true);
+    expect(authorize(db, root)).toBeUndefined();
+    expect(readSelection(db, root).revision).toBe(2);
+    expect(
+      db.prepare('SELECT consent_digest FROM embedding_workspace').all(),
+    ).toEqual([{ consent_digest: null }]);
+    expect(configure(db, alias, 2, config, true)).toBe(true);
+    expect(authorize(db, root)?.root).toBe(alias);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('round trips a bare UNC share root without relaxing child path checks', () => {
+  const share = '\\\\SERVER\\Share';
+  expect(normalizeShareRoot(share)).toBe(win32.resolve(share));
+  expect(normalizeShareRoot(win32.resolve(share))).toBe(win32.resolve(share));
+  expect(normalizeShareRoot(share + '\\repo\\..')).toBe(share + '\\repo\\..');
 });

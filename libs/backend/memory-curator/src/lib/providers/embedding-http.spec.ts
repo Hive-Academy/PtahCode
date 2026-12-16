@@ -239,7 +239,18 @@ describe.each([
   });
 });
 
-it('tries both validated localhost literals after an IPv6 connect refusal with one lookup', async () => {
+it.each([
+  ['connect', 'real IPv6 loopback'],
+  ['connect', 'EADDRNOTAVAIL'],
+  ['connect', 'EAFNOSUPPORT'],
+  ['socket', 'EAFNOSUPPORT'],
+])('tries the next pinned literal after %s %s', async (syscall, code) => {
+  const http = jest.requireActual<typeof import('node:http')>('node:http');
+  const request = jest.spyOn(http, 'request');
+  if (code !== 'real IPv6 loopback')
+    request.mockImplementationOnce(() => {
+      throw Object.assign(new Error('IPv6 unavailable'), { syscall, code });
+    });
   const pin = jest
     .spyOn(endpoints, 'pinEmbeddingEndpoint')
     .mockResolvedValue(['::1', '127.0.0.1']);
@@ -254,9 +265,11 @@ it('tries both validated localhost literals after an IPv6 connect refusal with o
         });
         await expect(client.embed(['test'])).resolves.toHaveLength(1);
         expect(pin).toHaveBeenCalledTimes(1);
+        expect(request).toHaveBeenCalledTimes(2);
       },
     );
   } finally {
+    request.mockRestore();
     pin.mockRestore();
   }
 });

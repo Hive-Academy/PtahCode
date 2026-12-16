@@ -27,14 +27,17 @@ export interface EmbeddingWorkspaceRow {
 export function readEmbeddingWorkspace(
   db: SqliteDatabase,
   workspaceRoot: string,
+  identity?: string,
 ): EmbeddingWorkspaceRow | null {
   const row = db
     .prepare(
       `SELECT workspace_root, source_root, directory_id, provider_id, endpoint, model_id, dim,
     rerank_model, selection_revision, consent_digest, consent_at
-    FROM embedding_workspace WHERE workspace_root=?`,
+    FROM embedding_workspace WHERE directory_id=@identity OR workspace_root=@workspaceRoot
+    ORDER BY directory_id=@identity DESC, selection_revision DESC, provider_id='local' DESC LIMIT 1`,
     )
-    .get(workspaceRoot) as EmbeddingWorkspaceRow | undefined;
+    .get({ workspaceRoot, identity: identity ?? null }) as
+    EmbeddingWorkspaceRow | undefined;
   return row ?? null;
 }
 

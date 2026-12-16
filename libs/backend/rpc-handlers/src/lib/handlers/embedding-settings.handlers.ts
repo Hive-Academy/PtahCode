@@ -108,7 +108,7 @@ export class EmbeddingSettingsHandlers {
       'hasProviderKey' | 'setProtectedProviderKey' | 'deleteProviderKey'
     >,
   ) {}
-  private active(token?: string) {
+  private active(token?: string, readOnly = false) {
     const current = this.workspace?.getWorkspaceRoot();
     const folder =
       current &&
@@ -119,7 +119,7 @@ export class EmbeddingSettingsHandlers {
       throw new Error('No workspace');
     }
     const root = resolve(folder);
-    const directory = embeddingDirectory(root);
+    const directory = embeddingDirectory(root, readOnly);
     if (!directory) {
       this.binding = undefined;
       throw new Error('Workspace unavailable');
@@ -142,7 +142,7 @@ export class EmbeddingSettingsHandlers {
     token?: string,
     conflict = false,
   ): Promise<EmbedderSettingsResult> {
-    const binding = this.active(token);
+    const binding = this.active(token, true);
     const { config, revision, authorization } = readEmbeddingSelection(
       this.db,
       binding.root,
@@ -155,7 +155,7 @@ export class EmbeddingSettingsHandlers {
       !!(await this.secrets?.hasProviderKey(
         embeddingKeySlot(config.providerId, config.endpoint),
       ));
-    this.active(binding.token);
+    this.active(binding.token, true);
     if (readEmbeddingSelection(this.db, binding.root).revision !== revision)
       throw new Error('Selection changed');
     const state = authorization && this.router?.failure(authorization);
@@ -253,10 +253,17 @@ export class EmbeddingSettingsHandlers {
             throw new StorageUnavailable();
           const id = embeddingKeySlot(input.providerId, input.endpoint);
           if (input.action === 'set') {
-            if (
-              !(await this.secrets.setProtectedProviderKey?.(id, input.value))
-            )
+            let stored;
+            try {
+              stored = await this.secrets.setProtectedProviderKey?.(
+                id,
+                input.value,
+              );
+            } catch {
+              // degradation-audit: reported - protected storage errors are sanitized at the RPC boundary.
               throw new StorageUnavailable();
+            }
+            if (!stored) throw new StorageUnavailable();
           } else await this.secrets.deleteProviderKey(id);
           const affected = new Set([root]);
           for (const auth of embeddingSelections(this.db))

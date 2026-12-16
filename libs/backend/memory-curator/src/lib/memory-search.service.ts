@@ -1,5 +1,6 @@
 import {
   selectedRoute,
+  selectedIndex,
   readSelection,
 } from './providers/workspace-embedding-settings';
 /**
@@ -338,14 +339,12 @@ export class MemorySearchService implements IMemoryReader {
     try {
       const db = this.connection.db;
       const reader = new VectorIndexReader(db);
-      const selected = selectedRoute(db, root, 'memory');
+      const selected = selectedIndex(db, root, 'memory');
       const route =
-        selected ?? reader.lookup(localSpace(this.embedder), 'memory');
+        selected?.route ?? reader.lookup(localSpace(this.embedder), 'memory');
       if (!route || !reader.resolve(route)) return null;
-      const job = new VectorIndexRegistry(db).job(
-        route.namespaceId,
-        selected ? (root ?? undefined) : undefined,
-      );
+      const job =
+        selected?.job ?? new VectorIndexRegistry(db).job(route.namespaceId);
       return [
         root ? readSelection(db, root).revision : 0,
         'query',
@@ -733,17 +732,17 @@ export class MemorySearchService implements IMemoryReader {
     )
       throw new Error('Stale memory route');
     const result = reader.withResolved(route, (handle) => {
+      const selected = route.selectionRevision
+        ? selectedIndex(db, partition.root, 'memory')
+        : null;
       if (
         handle.kind !== 'memory' ||
         (route.selectionRevision &&
-          selectedRoute(db, partition.root, 'memory')?.namespaceId !==
-            route.namespaceId)
+          selected?.route.namespaceId !== route.namespaceId)
       )
         return null;
-      const job = new VectorIndexRegistry(db).job(
-        route.namespaceId,
-        route.selectionRevision ? (partition.root ?? undefined) : undefined,
-      );
+      const job =
+        selected?.job ?? new VectorIndexRegistry(db).job(route.namespaceId);
       // markDirty moves a published job from ready to dirty. Its scoped
       // candidates can still be reranked, but coverage can change between
       // writes without advancing the job sequence. Keep both LRUs cold.

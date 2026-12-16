@@ -191,6 +191,7 @@ export const searchWorkerHostReplySchema = z.discriminatedUnion('kind', [
     id: requestId,
     binding: bindingSchema.optional(),
     fallbackRoute: bindingSchema.shape.route.optional(),
+    canRerank: z.boolean().optional(),
     vectors: z
       .array(z.array(z.number().finite()).max(4096))
       .max(MAX_EMBED_TEXTS),
