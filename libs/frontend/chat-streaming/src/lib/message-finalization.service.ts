@@ -211,6 +211,9 @@ export class MessageFinalizationService {
     const stateCopy = this.deepCopyStreamingState(streamingState);
     const cacheKey = `tab-${targetTabId}`;
     let finalTree = this.treeBuilder.buildTree(stateCopy, cacheKey);
+    // The local tree survives the memo. Release pre-cap indexes even when
+    // there are no new renderable roots to commit.
+    this.treeBuilder.clearForTab(targetTabId);
     if (isAborted) {
       finalTree = finalTree.map((tree) =>
         this.markStreamingNodesAsInterrupted(tree),
@@ -352,13 +355,6 @@ export class MessageFinalizationService {
       targetTabId,
       placeFinalizedTrees(existingMessages, stateCopy, newMessages),
     );
-    // The turn is committed, so the builder's memo for this tab now holds only
-    // the PRE-CAP nodes — the uncapped payloads this pass just bounded, kept
-    // alive by the identity maps. The next turn starts a fresh `streamingState`
-    // via `clearStreamingForLoaded` / `applyFinalizedTurn`, so the entry is
-    // dead weight either way. Third caller of an existing release
-    // (`TranscriptRetentionService.dispose`, `StreamRouter` on tab close).
-    this.treeBuilder.clearForTab(targetTabId);
     // `SessionManager` status is a global singleton scoped to the active
     // conversation. Only reflect 'loaded' when finalizing the ACTIVE tab —
     // finalizing a background tab must not flip the foreground UI's status.
@@ -469,12 +465,18 @@ export class MessageFinalizationService {
       return [];
     }
     const stateCopy = this.deepCopyStreamingState(streamingState);
-    const finalMessages = this.historyBuilder.build(stateCopy, {
-      cacheKey: `tab-${tabId}`,
-      releaseCacheAfterBuild: false,
-      sessionId: targetTab?.claudeSessionId ?? undefined,
-      resumableSubagents,
-    });
+    // This tab owns the cache lifetime. Leave any independent older page alone.
+    let finalMessages: ExecutionChatMessage[];
+    try {
+      finalMessages = this.historyBuilder.build(stateCopy, {
+        cacheKey: `tab-${tabId}`,
+        releaseCacheAfterBuild: false,
+        sessionId: targetTab?.claudeSessionId ?? undefined,
+        resumableSubagents,
+      });
+    } finally {
+      this.treeBuilder.clearForTab(tabId);
+    }
     this.tabManager.applyFinalizedHistory(tabId, finalMessages);
 
     return finalMessages;

@@ -439,12 +439,14 @@ export class ChatMessageHandler implements MessageHandler {
    * between workspaces, so a hit stays true until the tab set is replaced.
    */
   private readonly _workspaceBySession = new Map<string, string>();
-  private _workspaceMemoTabs: readonly unknown[] | null = null;
+  // The last lookup can predate a history reload. Do not pin that tab's
+  // entire message graph (including compaction summaries) until another ping.
+  private _workspaceMemoTabs?: WeakRef<readonly unknown[]>;
 
   private workspaceFor(sessionId: string): string | undefined {
     const tabs = this.tabManager.tabs();
-    if (tabs !== this._workspaceMemoTabs) {
-      this._workspaceMemoTabs = tabs;
+    if (tabs !== this._workspaceMemoTabs?.deref()) {
+      this._workspaceMemoTabs = new WeakRef(tabs);
       this._workspaceBySession.clear();
     }
 
