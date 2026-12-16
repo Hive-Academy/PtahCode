@@ -18,6 +18,7 @@
 // attribute parser is enough. Exported functions are covered by
 // scripts/seo/check-site.test.mjs.
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,10 +94,10 @@ export function decodeEntities(text) {
 const TAG_ATTRS = `(?:=\\s*"[^"]*"|=\\s*'[^']*'|=(?!\\s*["'])|[^>=])*`;
 const TAG_REST = `${TAG_ATTRS}>`;
 // What stripInert leaves in place of a text-only element's content when it is
-// given a `raw` table: the index of that element's record in the table.
-// extractPage turns these two private-use characters in the source into
-// U+FFFD first, so every slot it reads is one that stripInert wrote.
-const RAW_SLOT = '\uE000(\\d+)\uE001';
+// given a `raw` table: a random key and the index of that element's record in
+// the table. The key is new for each document, so text in the source can never
+// pass for a slot, and the source itself is left as it is.
+const rawSlot = (key, index) => `\uE000${key}:${index}\uE001`;
 
 /**
  * Drop everything that is not live markup: comments, the text of elements
@@ -106,11 +107,12 @@ const RAW_SLOT = '\uE000(\\d+)\uE001';
  * not a comment. Tags that remain are live. With a `raw` array, those
  * text-only elements keep their tags, and their content moves into `raw` as
  * { name, tag, text } (the element name in lower case, its opening tag and its
- * content), leaving its index in its place: text inside a script can then
+ * content), leaving a slot with `key` and its index in its place: text
+ * inside a script can then
  * never be read as a tag, such as a "</head>" in a string (JSON-LD and the
  * title are read back from `raw`, by the element that held them).
  */
-export function stripInert(html, { raw = null } = {}) {
+export function stripInert(html, { raw = null, key = '' } = {}) {
   const token = new RegExp(
     `<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes)(?=[\\s/>])${TAG_REST}|<(\\/?)template(?=[\\s/>])${TAG_REST}`,
     'gi',
@@ -140,7 +142,7 @@ export function stripInert(html, { raw = null } = {}) {
         out +=
           before +
           html.slice(m.index, token.lastIndex) +
-          `\uE000${raw.length - 1}\uE001` +
+          rawSlot(key, raw.length - 1) +
           html.slice(closeAt, resume);
         from = resume;
         token.lastIndex = resume;
@@ -238,13 +240,12 @@ export function extractPage(source) {
   // keep their tags, but their content waits in `raw`, so a "</head>" or a
   // "<meta>" inside a script's string never counts as markup.
   const raw = [];
-  const html = stripInert(source.replace(/[\uE000\uE001]/g, '\uFFFD'), {
-    raw,
-  });
+  const slotKey = randomUUID();
+  const html = stripInert(source, { raw, key: slotKey });
   // The text-only elements named `name` whose content sat in `fragment`, read
   // by the record stripInert made for each, never by tag-like text around it.
   const rawIn = (fragment, name) =>
-    [...fragment.matchAll(new RegExp(RAW_SLOT, 'g'))]
+    [...fragment.matchAll(new RegExp(rawSlot(slotKey, '(\\d+)'), 'g'))]
       .map((m) => raw[Number(m[1])])
       .filter((r) => r?.name === name);
   const tag = (name, flags = 'i') =>

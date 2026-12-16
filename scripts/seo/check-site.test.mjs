@@ -1381,3 +1381,13 @@ test('an empty lastmod is reported in both of its spellings', () => {
     );
   }
 });
+
+test('private-use characters in the page are read as they are', () => {
+  const page = extractPage(
+    '<html><head><title>A \uE000 B</title>' +
+      '<link rel="canonical" href="https://ptah.live/\uE0001\uE001">' +
+      '</head><body></body></html>',
+  );
+  assert.deepEqual(page.titles, ['A \uE000 B']);
+  assert.deepEqual(page.canonicals, ['https://ptah.live/\uE0001\uE001']);
+});
