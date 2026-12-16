@@ -12,7 +12,7 @@ import {
   setCustomProviderEntries,
 } from './provider-registry';
 
-const CELLS = ['setup-tools', 'setup-tools-off', 'memory-curator', 'enhancement'] as const;
+const CELLS = ['setup-tools', 'setup-tools-off', 'memory-curator', 'enhancement', 'intern', 'voice-refiner'] as const;
 const NATIVE_IDS = ['openai-codex', 'codex-api', ...PROVIDER_SESSION_PROVIDER_IDS] as const;
 const REGISTRY_IDS = new Set([
   ...ANTHROPIC_PROVIDERS.map(({ id }) => id),
@@ -20,7 +20,7 @@ const REGISTRY_IDS = new Set([
 ]);
 
 describe('Phase 1 background role matrix', () => {
-  it('ships all four policy cells across three roles', () => {
+  it('ships all policy cells across every background role', () => {
     expect(BACKGROUND_ROLES_SHIPPED).toBe(true);
     expect(Object.values(BACKGROUND_ROLE_CELLS).flat()).toEqual(CELLS);
     expect(Object.keys(BACKGROUND_ROLE_MATRIX).sort()).toEqual([...CELLS].sort());
@@ -55,7 +55,7 @@ describe('Phase 1 background role matrix', () => {
   it.each(CELLS)('keeps Codex ephemeral, Copilot unverified, and excluded providers deferred in %s', (roleCell) => {
     const providers = BACKGROUND_ROLE_MATRIX[roleCell];
 
-    const toolsOff = roleCell === 'setup-tools-off' || roleCell === 'enhancement';
+    const toolsOff = roleCell === 'setup-tools-off' || roleCell === 'enhancement' || roleCell === 'voice-refiner';
     expect(providers['openai-codex']?.disclosures).toEqual(toolsOff ? undefined : ['native-automatic-mode']);
     expect(providers['copilot-cli']?.status).toBe('supported-unverified');
     for (const providerId of ['kimi-cli', 'antigravity-cli', 'gemini-api', 'copilot-cli']) {
@@ -69,7 +69,7 @@ describe('Phase 1 background role matrix', () => {
     }
   });
 
-  it.each(['setup-tools-off', 'enhancement'] as const)('records plan-mode workspace access for %s', role => {
+  it.each(['setup-tools-off', 'enhancement', 'voice-refiner'] as const)('records plan-mode workspace access for %s', role => {
     const cells = BACKGROUND_ROLE_MATRIX[role];
     for (const providerId of ['kimi-cli', 'antigravity-cli', 'gemini-api']) {
       expect(cells[providerId]).toMatchObject({

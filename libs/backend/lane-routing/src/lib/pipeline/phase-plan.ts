@@ -219,12 +219,12 @@ export function planRoutePhases(
     // Requirement 14: the policy effort is a floor for plan, architecture and
     // review kinds. A pin or a rule effort keeps precedence (R14.5).
     const floored = !effortFixed && EFFORT_FLOOR_PHASE_KINDS.some((kind) => kind === phase.kind);
-    const choice: ChoiceInput | undefined = evidence === undefined ? undefined : {
+    const choice: ChoiceInput = {
       evidence,
       policyEffort: policy.effort,
       effortFixed,
       exploreTurn: taskKind !== 'review' && pin === undefined && matchedRule === undefined,
-      ...(floored ? { effortFloor: policy.effort } : {}),
+      ...(floored && evidence !== undefined ? { effortFloor: policy.effort } : {}),
     };
     const pinned = pin === undefined ? null : resolvePin(candidates, pin.executor);
     const tools = toolNamesByPhase?.get(phase.id);

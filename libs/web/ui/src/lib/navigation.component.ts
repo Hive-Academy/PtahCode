@@ -48,11 +48,11 @@ import {
       <a
         routerLink="/"
         class="flex items-center gap-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:outline-offset-2 rounded-md"
-        aria-label="Ptah home"
+        aria-label="PtahCode home"
         (click)="closeMobileMenu()"
       >
         <img
-          ngSrc="/assets/icons/ptah-icon.webp"
+          ngSrc="/assets/icons/ptah-icon-96.webp"
           alt="PtahCode logo"
           width="96"
           height="96"
@@ -79,9 +79,10 @@ import {
 
       <!-- Desktop Navigation Links + CTAs -->
       <div class="hidden md:flex items-center gap-2 lg:gap-4">
+        <!-- Plain href: the router's fragment scroll did not move the page, while a native
+             same-document fragment link (the hero's "Watch it work") does. -->
         <a
-          routerLink="/"
-          fragment="features"
+          href="/#features"
           class="text-white/80 hover:text-amber-500 transition-colors text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:outline-offset-2 rounded-md inline-flex items-center min-h-11 px-2"
         >
           Features
@@ -221,8 +222,7 @@ import {
         <div class="flex flex-col py-4 px-4 space-y-1">
           <!-- Features Anchor -->
           <a
-            routerLink="/"
-            fragment="features"
+            href="/#features"
             class="flex items-center px-4 py-3 text-white/80 hover:text-amber-500 hover:bg-white/5 rounded-lg transition-colors text-base font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:outline-offset-2"
             (click)="closeMobileMenu()"
           >

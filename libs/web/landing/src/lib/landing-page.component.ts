@@ -4,6 +4,7 @@ import { FooterComponent, NavigationComponent } from '@ptah-web/ui';
 import { AlwaysOnSectionComponent } from './sections/always-on/always-on-section.component';
 import { CommandCenterSectionComponent } from './sections/command-center/command-center-section.component';
 import { DecisionLoopSectionComponent } from './sections/decision-loop/decision-loop-section.component';
+import { FaqSectionComponent } from './sections/faq/faq-section.component';
 import { FinalCtaSectionComponent } from './sections/final-cta/final-cta-section.component';
 import { HeroComponent } from './sections/hero/hero.component';
 import { MemorySkillsSectionComponent } from './sections/memory-skills/memory-skills-section.component';
@@ -26,6 +27,7 @@ import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-an
     MemorySkillsSectionComponent,
     AlwaysOnSectionComponent,
     ProvidersSectionComponent,
+    FaqSectionComponent,
     FinalCtaSectionComponent,
     FooterComponent,
   ],
@@ -40,7 +42,7 @@ import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-an
       <main>
         <ptah-hero />
         <!-- The navigation's "Features" link lands on the first section. -->
-        <ptah-command-center-section id="features" />
+        <ptah-command-center-section id="features" class="block scroll-mt-16" />
         <ptah-voice-and-apps-section />
         <ptah-decision-loop-section />
         <ptah-tribunal-section />
@@ -48,6 +50,7 @@ import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-an
         <ptah-memory-skills-section />
         <ptah-always-on-section />
         <ptah-providers-section />
+        <ptah-faq-section />
         <ptah-final-cta-section />
       </main>
 
@@ -67,10 +70,10 @@ import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-an
 export class LandingPageComponent {
   constructor() {
     inject(SeoService).setPage({
-      title: 'PtahCode — Your AI dev team. Free and open source.',
+      title: 'PtahCode — Free, open-source AI coding agent desktop app',
       description:
-        'PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you.',
-      url: 'https://ptah.live',
+        'PtahCode is a free, open-source (MIT) AI coding agent desktop app for Windows, macOS and Linux. Run a team of AI agents on your machine with any model.',
+      url: 'https://ptah.live/',
       ogTitle: 'PtahCode — Your AI dev team. Free and open source.',
       ogDescription:
         'PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you.',
