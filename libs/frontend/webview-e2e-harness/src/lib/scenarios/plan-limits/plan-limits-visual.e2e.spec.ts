@@ -165,25 +165,24 @@ test.describe('plan limits > session inspector', () => {
         // (a) RPC snapshot: Sonnet session, 5-hour window at 94%. The Plan
         // limits section owns the notice; the stats show no plan-limit row.
         //
-        // TASK_2026_2492: the section is concept "C closed + D opened". Closed
-        // it is one chip per limit window inside one cluster per provider;
-        // open it is one row per window. The chip carries the bare number, so
-        // the percent is read from the accessible name, which states it in
-        // words.
+        // TASK_2026_2492 (V2 "Dials"): the section is one tile (cell) per
+        // provider, with one ring dial (gauge) per limit window. The gauge
+        // carries the bare number, so the percent is read from the
+        // accessible name, which states it in words.
         const cluster = (id: string) =>
-          limits.locator(`[data-testid="limit-cluster"][data-provider-id="${id}"]`);
+          limits.locator(`[data-testid="limit-cell"][data-provider-id="${id}"]`);
         const sessionCluster = cluster('session-provider');
         const chip = (windowKey: string) =>
-          limits.locator(`[data-testid="limit-chip"][data-window-key="${windowKey}"]`);
+          limits.locator(`[data-testid="limit-gauge"][data-window-key="${windowKey}"]`);
         const planTile = (windowKey: string) => chip(windowKey).first();
-        await expect(sessionCluster.locator('.cluster-name')).toBeVisible();
+        await expect(sessionCluster.locator('.cell-name')).toBeVisible();
         await expect(planTile('five_hour')).toHaveAttribute(
           'aria-label',
           /94 percent used/,
         );
         await expect(planTile('five_hour')).toContainText('94');
         await expect(stats).not.toContainText('5-hour');
-        const providerRows = limits.locator('[data-testid="limit-cluster"]');
+        const providerRows = limits.locator('[data-testid="limit-cell"]');
         const providerRow = (cli: string) => cluster(`provider:${cli}`);
         await expect(providerRows).toHaveCount(7);
         await expect(providerRow('codex')).toContainText('38');
@@ -196,23 +195,23 @@ test.describe('plan limits > session inspector', () => {
         await expect(opencodeUsage).toHaveText(/^Usage only · /);
         await expect(providerRow('opencode')).not.toContainText('No source');
         await expect(
-          providerRow('opencode').locator('[data-testid="limit-chip"][data-window-key]'),
+          providerRow('opencode').locator('[data-testid="limit-gauge"][data-window-key]'),
         ).toHaveCount(0);
         await expect(limits).toContainText('Usage not tracked');
         const cloud = limits.locator(
-          '[data-testid="limit-cluster"][data-provider-id^="provider:owner:ollama-cloud#"]',
+          '[data-testid="limit-cell"][data-provider-id^="provider:owner:ollama-cloud#"]',
         );
         await expect(cloud).toContainText('40');
         // No run of this chat binds the Grok owner, so its local totals stay
         // hidden: the reason promises no machine usage and no figure follows.
         await expect(limits).toContainText('Grok does not report plan limits.');
         const grok = limits.locator(
-          '[data-testid="limit-cluster"][data-provider-id^="provider:owner:grok#"]',
+          '[data-testid="limit-cell"][data-provider-id^="provider:owner:grok#"]',
         );
         await expect(
-          grok.locator('[data-testid="limit-chip"][data-window-key]'),
+          grok.locator('[data-testid="limit-gauge"][data-window-key]'),
         ).toHaveCount(0);
-        await expect(grok.locator('.chip-na')).toContainText('n/a');
+        await expect(grok.locator('[data-testid="limit-no-source"]')).toContainText('n/a');
         // The restored cards, including the two that this task brings back.
         await fitViewportHeight(page, limits, width);
         await capture(
@@ -220,14 +219,15 @@ test.describe('plan limits > session inspector', () => {
           shotPath('session-inspector', 'restored', theme, width),
         );
         await page.setViewportSize({ width, height: HEIGHT });
-        // The owner lines belong to the open state: the closed strip is one
-        // chip per window and says nothing about how many accounts a provider
-        // has. Open the section, read them, then close it again.
-        const disclose = limits.locator('[data-testid="limits-disclose"]');
-        await disclose.click();
-        await expect(limits.locator('[data-testid="limits-ledger"]')).toBeVisible();
+        // The owner lines belong to a provider's own open detail panel: the
+        // closed cell says nothing about how many accounts a provider has.
+        // Open that provider's cell, read them, then close it again.
+        const ptahCli = providerRow('ptah-cli');
+        const ptahCliDisclose = ptahCli.locator('[data-testid="limit-cell-disclose"]');
+        await ptahCliDisclose.click();
+        await expect(ptahCli.locator('[data-testid="limit-detail"]')).toBeVisible();
         await expect(
-          limits.locator('[data-testid="limit-provider"][data-provider-id="provider:ptah-cli"]'),
+          ptahCli.locator('[data-testid="limit-detail-owner"]'),
         ).toContainText('Multiple accounts');
         await fitViewportHeight(page, limits, width);
         await capture(
@@ -235,8 +235,8 @@ test.describe('plan limits > session inspector', () => {
           shotPath('session-limits', 'ledger-open', theme, width),
         );
         await page.setViewportSize({ width, height: HEIGHT });
-        await disclose.click();
-        await expect(limits.locator('[data-testid="limits-strip"]')).toBeVisible();
+        await ptahCliDisclose.click();
+        await expect(ptahCli.locator('[data-testid="limit-detail"]')).toBeHidden();
         await capture(
           stats,
           shotPath('session-inspector', 'near', theme, width),
@@ -254,8 +254,8 @@ test.describe('plan limits > session inspector', () => {
         );
         await capture(tile, shotPath('chat-tile', 'at-limit', theme, width));
 
-        // (b) Session plan chips and one cluster per CLI family.
-        const planTiles = sessionCluster.locator('[data-testid="limit-chip"]');
+        // (b) Session plan gauges and one cell per CLI family.
+        const planTiles = sessionCluster.locator('[data-testid="limit-gauge"]');
         await expect(providerRows).toHaveCount(7);
         await expect(planTiles.first()).toBeVisible();
         await expect(providerRow('ptah-cli')).toBeVisible();
@@ -272,7 +272,7 @@ test.describe('plan limits > session inspector', () => {
         // (c) The Opus limit is visible in the compact plan list; inspect the Codex review run in AGENTS.
         const opusTile = planTile('weekly_model:opus');
         await expect(opusTile).toBeVisible();
-        // The chip shows the bare number; the accessible name says the state.
+        // The gauge shows the bare number; the accessible name says the state.
         await expect(opusTile).toContainText('100');
         await expect(opusTile).toHaveAttribute('aria-label', /limit reached/);
 

@@ -37,6 +37,12 @@ import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
 import { fiveStateSnapshotForSession } from './plan-limits-cards.fixtures';
+import {
+  BATCHES_FILE,
+  CARRIER_FILE,
+  IMPLEMENTATION_PLAN_FILE,
+  TASK_DESCRIPTION_FILE,
+} from '@ptah-extension/shared';
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
@@ -128,11 +134,11 @@ const DIGEST = {
     entryCount: 14,
     lastModified: TASK_MTIME,
     documents: [
-      doc('task.md', 'carrier'),
-      doc('task-description.md', 'requirements'),
+      doc(CARRIER_FILE, 'carrier'),
+      doc(TASK_DESCRIPTION_FILE, 'requirements'),
       doc('design-brief.md', 'design'),
-      doc('implementation-plan.md', 'plan'),
-      doc('batches.md', 'batches'),
+      doc(IMPLEMENTATION_PLAN_FILE, 'plan'),
+      doc(BATCHES_FILE, 'batches'),
     ],
     counts: {
       carrier: 1,
