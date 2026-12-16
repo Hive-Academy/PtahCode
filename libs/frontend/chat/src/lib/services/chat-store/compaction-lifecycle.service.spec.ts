@@ -119,6 +119,7 @@ describe('CompactionLifecycleService', () => {
   let findContainingSessionMock: jest.Mock;
   let createMock: jest.Mock;
   let warn: jest.SpyInstance;
+  let debug: jest.SpyInstance;
   let info: jest.SpyInstance;
   let runInAngularZone: jest.SpyInstance;
 
@@ -219,6 +220,7 @@ describe('CompactionLifecycleService', () => {
     } as unknown as TabSessionBinding;
 
     warn = jest.spyOn(console, 'warn').mockImplementation();
+    debug = jest.spyOn(console, 'debug').mockImplementation();
     info = jest.spyOn(console, 'info').mockImplementation();
 
     TestBed.configureTestingModule({
@@ -240,6 +242,7 @@ describe('CompactionLifecycleService', () => {
 
   afterEach(() => {
     warn.mockRestore();
+    debug.mockRestore();
     info.mockRestore();
     runInAngularZone.mockRestore();
     jest.useRealTimers();
@@ -994,7 +997,7 @@ describe('CompactionLifecycleService', () => {
       expect(markCompactionCompleteMock).toHaveBeenCalledTimes(2);
     });
 
-    it('warns and no-ops when no tab is bound to the session id', () => {
+    it('logs at debug and no-ops when no tab is bound to the session id', () => {
       tabs = [];
 
       service.handleCompactionCompleteNotification(
@@ -1002,7 +1005,8 @@ describe('CompactionLifecycleService', () => {
       );
 
       expect(markCompactionCompleteMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleCompactionCompleteNotification: no tab bound to sessionId',
         { sessionId: SESS_UNKNOWN },
       );
@@ -1144,7 +1148,8 @@ describe('CompactionLifecycleService', () => {
           durationMs: null,
         }),
       );
-      expect(info).toHaveBeenCalledWith(
+      expect(info).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] PostCompact advisory fallback applying one targeted reload without boundary metrics',
         { sessionId: SESS_1, tabId: 'tab-1' },
       );
@@ -1617,7 +1622,7 @@ describe('CompactionLifecycleService', () => {
       expect(switchSessionMock).toHaveBeenCalledTimes(1);
     });
 
-    it('Post for an id unknown to every tab and conversation still warns and no-ops', () => {
+    it('Post for an id unknown to every tab and conversation still logs at debug and no-ops', () => {
       const unknown = SessionId.create();
       service.handleCompactionStart(SESS_A);
 
@@ -1626,7 +1631,8 @@ describe('CompactionLifecycleService', () => {
 
       expect(markCompactionCompleteMock).not.toHaveBeenCalled();
       expect(switchSessionMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleCompactionCompleteNotification: no tab bound to sessionId',
         { sessionId: unknown },
       );
@@ -1745,12 +1751,14 @@ describe('CompactionLifecycleService — unbound-tab binding recovery (real regi
   let binding: TabSessionBinding;
   let tabs: TabState[];
   let warn: jest.SpyInstance;
+  let debug: jest.SpyInstance;
 
   beforeEach(() => {
     TestBed.resetTestingModule();
     jest.useFakeTimers();
     tabs = [makeTab({ id: TAB_ID, claudeSessionId: SESS })];
     warn = jest.spyOn(console, 'warn').mockImplementation();
+    debug = jest.spyOn(console, 'debug').mockImplementation();
 
     const tabManagerMock = {
       applyCompactionTimeoutReset: jest.fn(),
@@ -1795,6 +1803,7 @@ describe('CompactionLifecycleService — unbound-tab binding recovery (real regi
     // Cancel the pending safety timer so it cannot leak into the next test.
     service.clearCompactionState();
     warn.mockRestore();
+    debug.mockRestore();
     jest.useRealTimers();
     TestBed.resetTestingModule();
   });
@@ -1986,7 +1995,8 @@ describe('CompactionLifecycleService — unbound-tab binding recovery (real regi
     });
 
     expect(registry.conversations()).toHaveLength(0);
-    expect(warn).toHaveBeenCalledWith(
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
       '[ChatStore] handleCompactionCompleteNotification: no tab bound to sessionId',
       { sessionId: orphanSession },
     );

@@ -8,7 +8,7 @@
  *     loadAuthStatus
  *   - handleSessionIdResolved: direct tabId routing
  *   - handleSessionIdResolved: falls back to streaming/draft active tab
- *   - handleSessionIdResolved: warns when no tab found
+ *   - handleSessionIdResolved: logs at debug when no tab found
  *   - handleChatError: clears compaction state first
  *   - handleChatError: tabId routing wins
  *   - handleChatError: sessionId fallback when tabId absent
@@ -96,6 +96,7 @@ describe('ChatLifecycleService', () => {
   let completeBindingMock: jest.Mock;
   let onChatErrorMock: jest.Mock;
   let warn: jest.SpyInstance;
+  let debug: jest.SpyInstance;
   let error: jest.SpyInstance;
   beforeEach(() => {
     tabs = [makeTab()];
@@ -185,6 +186,7 @@ describe('ChatLifecycleService', () => {
     completeBindingMock = jest.fn();
     onChatErrorMock = jest.fn();
     warn = jest.spyOn(console, 'warn').mockImplementation();
+    debug = jest.spyOn(console, 'debug').mockImplementation();
     error = jest.spyOn(console, 'error').mockImplementation();
 
     const tabManagerMock = {
@@ -265,6 +267,7 @@ describe('ChatLifecycleService', () => {
 
   afterEach(() => {
     warn.mockRestore();
+    debug.mockRestore();
     error.mockRestore();
     TestBed.resetTestingModule();
   });
@@ -346,13 +349,14 @@ describe('ChatLifecycleService', () => {
         realSessionId: 'foreign-uuid',
       });
       expect(attachSessionMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] No tab found for session ID resolution:',
         { tabId: 'missing', realSessionId: 'foreign-uuid' },
       );
     });
 
-    it('warns when no tab matches and active tab is not streaming/draft', () => {
+    it('logs at debug when no tab matches and active tab is not streaming/draft', () => {
       tabs = [
         makeTab({ id: 'tab-2', status: 'loaded', claudeSessionId: null }),
       ];
@@ -360,7 +364,8 @@ describe('ChatLifecycleService', () => {
         tabId: 'missing',
         realSessionId: 'real-uuid',
       });
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] No tab found for session ID resolution:',
         { tabId: 'missing', realSessionId: 'real-uuid' },
       );

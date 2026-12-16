@@ -14,6 +14,7 @@ export type RpcCallResult<T> = {
   success: boolean;
   data?: T;
   error?: string;
+  errorCode?: string;
 };
 
 /**
@@ -105,10 +106,14 @@ class RpcClient {
             ? String((rawError as { message?: unknown }).message ?? rawError)
             : String(rawError);
 
+    const errorCode = [data.errorCode, rawError?.errorCode, rawError?.code].find(
+      (code): code is string => typeof code === 'string' && code.length > 0,
+    );
     entry.resolve({
       success: Boolean(data.success),
       data: data.data as unknown,
       error: errorStr,
+      ...(errorCode && { errorCode }),
     });
   };
 

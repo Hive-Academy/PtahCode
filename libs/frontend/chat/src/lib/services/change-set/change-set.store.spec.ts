@@ -7,7 +7,7 @@
  */
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { VSCodeService } from '@ptah-extension/core';
+import { UnavailableGitRootsStore, VSCodeService } from '@ptah-extension/core';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { SessionGitStatsStore } from '../session-git-stats/session-git-stats.store';
 import {
@@ -454,7 +454,7 @@ describe('ChangeSetStore', () => {
     });
 
     it('keeps marks identity when untracked directories reorder', async () => {
-      const dirs = [
+      const dirs: Partial<GitFileStatus>[] = [
         { path: 'one/', status: '??', isDirectory: true },
         { path: 'two/', status: '??', isDirectory: true },
       ];
@@ -630,6 +630,11 @@ describe('ChangeSetStore', () => {
       store.handleMessage({ type: MESSAGE_TYPES.SESSION_TURN_ENDED, payload: { sessionId: 's1' } });
       await passDebounce();
       expect(store.marksFor(set).reconciled.size).toBe(2);
+      const reads = rpcCallsFor('git:info').length;
+      await jest.advanceTimersByTimeAsync(RECONCILE_FAILURE_BACKOFF_MS);
+      store.handleMessage({ type: MESSAGE_TYPES.SESSION_TURN_ENDED, payload: { sessionId: 's1' } });
+      await passDebounce();
+      expect(rpcCallsFor('git:info')).toHaveLength(reads + 1);
     });
 
     it('backs off a missing root like an unavailable root and clears its snapshot', async () => {
@@ -654,6 +659,12 @@ describe('ChangeSetStore', () => {
       store.handleMessage({ type: MESSAGE_TYPES.SESSION_TURN_ENDED, payload: { sessionId: 's1' } });
       await passDebounce();
       expect(rpcCallsFor('git:info')).toHaveLength(reads);
+      expect(warn).toHaveBeenCalledTimes(1);
+      mockRpcCall.mockResolvedValueOnce({ success: true, data: status([]) });
+      TestBed.inject(UnavailableGitRootsStore).clear(ROOT);
+      await passDebounce();
+      expect(rpcCallsFor('git:info')).toHaveLength(reads + 1);
+      expect(store.marksFor(set).reconciled.size).toBe(2);
     });
 
     it.each([

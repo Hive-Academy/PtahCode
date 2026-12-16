@@ -1,6 +1,6 @@
 import { inject, injectable } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { canonicalUsageModelId, canonicalUsageProviderId, UNATTRIBUTED_MODEL_ID, UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
+import { canonicalUsageModelId, canonicalUsageProviderId, UNATTRIBUTED_MODEL_ID, UNKNOWN_USAGE_PROVIDER_ID, UsageFactSchema, UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
 import { ANALYTICS_VALUATION_LIMIT, SessionStatsRepository, type AnalyticsUsageOverride } from '@ptah-extension/persistence-sqlite';
 import type { UsageFact, UsageRepositoryTotals, UsageSummary, UsageSummaryParams, UsageSourceStatus, UsageTopSession } from '@ptah-extension/shared';
 import { ClaudeLedgerSource } from './sources/claude-ledger.source';
@@ -117,7 +117,23 @@ export class UsageAnalyticsService {
     let ledgerSessionCount = 0;
     const sessionModels = new Map<string, Map<string, { providerId: string; modelId: string; costUsd: number | null; tokens: number }>>();
     const subagents = new Set<string>();
-    const invalidSessionSources = new Set<string>();
+    let warnedInvalidId = false;
+    const outputId = (field: 'providerId' | 'modelId' | 'sourceId', value: string, fallback: string): string => {
+      if (UsageFactSchema.shape[field].safeParse(value).success) return value;
+      if (!warnedInvalidId) {
+        warnedInvalidId = true;
+        this.logger.warn('[UsageAnalytics] Invalid usage id replaced', { field });
+      }
+      return fallback;
+    };
+    const validSession = (sessionId: string, sourceId: string): boolean => {
+      if (UsageTopSessionSchema.shape.sessionId.safeParse(sessionId).success) return true;
+      if (!warnedInvalidId) {
+        warnedInvalidId = true;
+        this.logger.warn('[UsageAnalytics] Invalid session id omitted', { sourceId });
+      }
+      return false;
+    };
     /** Canonical providers with ledger rows in this window. */
     const ledgerProviders = new Set<string>();
     let importStatuses: ImportStatusRead = 'failed';
@@ -289,7 +305,9 @@ export class UsageAnalyticsService {
           const costSource = row.has_unpriced === 0 && (row.cost_authority === 'provider-reported' || row.cost_authority === 'model-priced')
             ? row.cost_authority : 'unpriced';
           const fact: UsageFact = {
-            day: row.day, providerId: canonicalUsageProviderId(row.provider_id, row.model_id), modelId: canonicalUsageModelId(row.provider_id, row.model_id),
+            day: row.day,
+            providerId: outputId('providerId', canonicalUsageProviderId(row.provider_id, row.model_id), UNKNOWN_USAGE_PROVIDER_ID),
+            modelId: outputId('modelId', canonicalUsageModelId(row.provider_id, row.model_id), UNATTRIBUTED_MODEL_ID),
             sourceId: 'claude-ledger', costSource,
              ...(row.cost_basis === undefined ? {} : { costBasis: row.cost_basis }),
             inputUncachedTokens: row.input_tokens, outputTokens: row.output_tokens,
@@ -328,11 +346,12 @@ export class UsageAnalyticsService {
         const topRows = await this.statsRepository.getWorkspaceTopSessions(workspaceKey, since, until, overrides, readFilter);
         await yieldImmediate();
         for (const row of topRows) {
+          if (!validSession(row.session_id, 'claude-ledger')) continue;
           ledgerTopSessions.push(UsageTopSessionSchema.parse({
             sessionId: row.session_id,
             title: (row.title.trim() || `Session ${row.session_id.slice(0, 8)}`).slice(0, 500),
-            providerId: canonicalUsageProviderId(row.provider_id, row.model_id),
-            modelId: canonicalUsageModelId(row.provider_id, row.model_id),
+            providerId: outputId('providerId', canonicalUsageProviderId(row.provider_id, row.model_id), UNKNOWN_USAGE_PROVIDER_ID),
+            modelId: outputId('modelId', canonicalUsageModelId(row.provider_id, row.model_id), UNATTRIBUTED_MODEL_ID),
             costUsd: row.known_cost_micro_usd === null ? null : row.known_cost_micro_usd / 1_000_000,
             unpriced: row.has_unpriced === 1,
             tokens: row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_write_tokens,
@@ -431,24 +450,23 @@ export class UsageAnalyticsService {
           const priced = await untilAborted(this.pricing.price(contribution, catalogBudget), signal);
           if (priced === ABORTED) { interrupted = true; break; }
           const day = new Date(contribution.timestampMs).toISOString().slice(0, 10);
-          const key = JSON.stringify([day, contribution.providerId, contribution.modelId, contribution.sourceId, priced.costSource, priced.costBasis]);
+          // Price and deduplicate using the original provider identifiers.
+          const providerId = outputId('providerId', contribution.providerId, UNKNOWN_USAGE_PROVIDER_ID);
+          const modelId = outputId('modelId', contribution.modelId, UNATTRIBUTED_MODEL_ID);
+          const factSourceId = outputId('sourceId', contribution.sourceId, sourceId);
+          const key = JSON.stringify([day, providerId, modelId, factSourceId, priced.costSource, priced.costBasis]);
           const previous = groups.get(key);
           if (!previous && groups.size >= MAX_FACTS) { overflow = true; break; }
-          const validSessionId = contribution.sessionId && UsageTopSessionSchema.shape.sessionId.safeParse(contribution.sessionId).success;
-          if (contribution.sessionId && !validSessionId && !invalidSessionSources.has(contribution.sourceId)) {
-            invalidSessionSources.add(contribution.sourceId);
-            this.logger.warn('[UsageAnalytics] Invalid session id omitted', { sourceId: contribution.sourceId });
-          }
-          if (validSessionId && contribution.sessionId) {
+          if (contribution.sessionId && validSession(contribution.sessionId, factSourceId)) {
             const sessionKey = JSON.stringify([contribution.sourceId, contribution.accountRef ?? 'ambient', contribution.sessionId]);
             const previousSession = sessions.get(sessionKey);
             const tokens = contribution.inputUncachedTokens + contribution.cacheReadTokens + contribution.cacheWriteTokens + contribution.outputTokens;
             let models = sessionModels.get(sessionKey);
             if (!models) { models = new Map(); sessionModels.set(sessionKey, models); }
-            const modelKey = JSON.stringify([contribution.providerId, contribution.modelId]);
+            const modelKey = JSON.stringify([providerId, modelId]);
             const previousModel = models.get(modelKey);
             models.set(modelKey, {
-              providerId: contribution.providerId, modelId: contribution.modelId,
+              providerId, modelId,
               costUsd: priced.costUsd === null ? (previousModel?.costUsd ?? null) : (previousModel?.costUsd ?? 0) + priced.costUsd,
               tokens: (previousModel?.tokens ?? 0) + tokens,
             });
@@ -476,8 +494,8 @@ export class UsageAnalyticsService {
           }
           if (priced.priceSource === 'openrouter' || (priced.priceSource === 'bundled' && priceSource === 'unavailable')) priceSource = priced.priceSource;
           const row: UsageFact = {
-            day, providerId: contribution.providerId, modelId: contribution.modelId,
-            sourceId: contribution.sourceId, costSource: priced.costSource,
+            day, providerId, modelId,
+            sourceId: factSourceId, costSource: priced.costSource,
              ...(priced.costBasis === undefined ? {} : { costBasis: priced.costBasis }),
             inputUncachedTokens: (previous?.inputUncachedTokens ?? 0) + contribution.inputUncachedTokens,
             cacheReadTokens: (previous?.cacheReadTokens ?? 0) + contribution.cacheReadTokens,
