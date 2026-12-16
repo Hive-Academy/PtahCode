@@ -6,6 +6,7 @@ import {
 import type { NativeChatAdapter } from './routing-agent-adapter';
 import type { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
 import type { SessionIdResolvedCallbackRegistry } from '../helpers/session-id-resolved-callback-registry';
+import type { SdkAdapterEvents } from '../helpers/sdk-adapter-events.service';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { randomUUID } from 'node:crypto';
 import type { DependencyContainer } from 'tsyringe';
@@ -290,11 +291,20 @@ export class CodexChatAdapter implements NativeChatAdapter {
     private readonly ports: CodexChatAdapterPorts,
     private readonly turnState: Pick<
       SessionTurnStateRegistry,
-      'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle'
+      'markGenerating' | 'settleTurn' | 'recordFailure' | 'forceIdle' | 'openTurn'
     >,
     private readonly sessionIdResolvedRegistry?: Pick<
       SessionIdResolvedCallbackRegistry,
       'notifyAll'
+    >,
+    /**
+     * Provider-neutral turn lifecycle. The host binds the shared bus so a
+     * native terminal reaches the same consumers as a Claude Stop hook
+     * (child-session settlement included).
+     */
+    private readonly turnLifecycle?: Pick<
+      SdkAdapterEvents,
+      'emitTurnEnded' | 'emitTurnFailed'
     >,
   ) {
     this.peerQueue = new CodexChatPeerQueue(this.ports.logger);
@@ -1167,6 +1177,16 @@ export class CodexChatAdapter implements NativeChatAdapter {
       input,
       {
         turnState: this.turnState,
+        ...(this.turnLifecycle
+          ? {
+              turnLifecycle: {
+                turnEnded: (event) =>
+                  this.turnLifecycle?.emitTurnEnded(event),
+                turnFailed: (event) =>
+                  this.turnLifecycle?.emitTurnFailed(event),
+              },
+            }
+          : {}),
         logger: this.ports.logger,
         markUnsupported: (context, method) =>
           this.runtimeForScope(
