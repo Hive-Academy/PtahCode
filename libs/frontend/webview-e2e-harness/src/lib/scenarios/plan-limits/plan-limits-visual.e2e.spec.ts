@@ -219,16 +219,20 @@ test.describe('plan limits > session inspector', () => {
           shotPath('session-inspector', 'restored', theme, width),
         );
         await page.setViewportSize({ width, height: HEIGHT });
-        // The owner lines belong to a provider's own open detail panel: the
-        // closed cell says nothing about how many accounts a provider has.
-        // Open that provider's cell, read them, then close it again.
+        // A multi-account provider's notice ("Multiple accounts") is the
+        // reason line under the grid, visible whether or not the cell is
+        // open; opening the cell additionally lists each account's own
+        // window reading. Open it, read both, then close it again.
         const ptahCli = providerRow('ptah-cli');
         const ptahCliDisclose = ptahCli.locator('[data-testid="limit-cell-disclose"]');
+        await expect(
+          limits.locator('[data-testid="limits-dials-reason"][data-provider-id="provider:ptah-cli"]'),
+        ).toContainText('Multiple accounts');
         await ptahCliDisclose.click();
         await expect(ptahCli.locator('[data-testid="limit-detail"]')).toBeVisible();
         await expect(
-          ptahCli.locator('[data-testid="limit-detail-owner"]'),
-        ).toContainText('Multiple accounts');
+          ptahCli.locator('[data-testid="limit-detail-owner"]').first(),
+        ).toBeVisible();
         await fitViewportHeight(page, limits, width);
         await capture(
           limits,
