@@ -1025,7 +1025,9 @@ export class IpcBridge {
           return { path, memoryUsage, heapStatistics };
         } catch (error) {
           // Preserve the capture error even if removing a partial dump fails.
-          await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+          await rm(dir, { recursive: true, force: true }).catch((cleanupError: unknown) => {
+            console.warn('[IpcBridge] Failed to remove partial heap snapshot directory', cleanupError);
+          });
           throw error;
         }
       } finally {
