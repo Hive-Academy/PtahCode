@@ -131,10 +131,47 @@ describe('ArtifactStore', () => {
       expect(store.panelArtifacts('tile-tab', raw.id)).toEqual([adopted]);
     });
 
+    it('resolves a public MCP reply by id after the path-free host notification', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation();
+      try {
+        const notification = record('report', 'publishing-tab');
+        const { id, title, revision, viewerUrl } = notification;
+        const reply = {
+          id, title, revision, viewerUrl,
+          note: 'Each publish creates a new artifact.',
+          hint: 'The user sees it as a card in chat; describe it in one sentence, do not paste the HTML.',
+        };
+        expect(await store.adoptPublishResult(reply)).toBeNull();
+        expect(store.records()).toEqual({});
+        expect(await store.adoptPublishResult(notification)).toEqual(notification);
+        expect(await store.adoptPublishResult(reply)).toEqual(notification);
+        expect(warn).not.toHaveBeenCalled();
+        expect(await store.adoptPublishResult({ ...reply, viewerUrl: 'https://example.org' })).toBeNull();
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('rejects extra keys on a public MCP reply even for a known artifact', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation();
+      try {
+        const notification = record('report', 'publishing-tab');
+        const { id, title, revision, viewerUrl } = notification;
+        await store.adoptPublishResult(notification);
+        const reply = { id, title, revision, viewerUrl, note: 'Published', hint: 'Describe it' };
+        expect(await store.adoptPublishResult(reply)).toEqual(notification);
+        expect(await store.adoptPublishResult({ ...reply, extra: true })).toBeNull();
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it('rejects an invalid publish result and keeps a newer stored revision', async () => {
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       expect(await store.adoptPublishResult({ id: 'short', html: '<script>bad</script>' })).toBeNull();
-      expect(await store.adoptPublishResult(record('no-saved-path'))).toBeNull();
+      expect(await store.adoptPublishResult({ ...record('invalid'), savedPath: 42 })).toBeNull();
       expect(store.records()).toEqual({});
       expect(warn).toHaveBeenCalledTimes(2);
       warn.mockRestore();

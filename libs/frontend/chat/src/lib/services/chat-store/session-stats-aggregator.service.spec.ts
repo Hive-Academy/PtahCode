@@ -273,7 +273,8 @@ describe('SessionStatsAggregatorService', () => {
   it('N7 — drops the event without active-tab fallback when no tab is bound', () => {
     findTabsBySessionIdMock.mockReturnValue([]);
     service.handleSessionStats({ ...baseStats, sessionId: SESS_UNKNOWN });
-    expect(warn).toHaveBeenCalledWith(
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
       '[ChatStore] handleSessionStats: no tab bound to sessionId, dropping event',
       { sessionId: SESS_UNKNOWN },
     );
@@ -387,14 +388,14 @@ describe('SessionStatsAggregatorService', () => {
     });
   });
 
-  it('still warns when neither a tab nor a surface owns the session', () => {
-    // Nothing routed the event anywhere — that is a real drop and a real bug.
+  it('logs at debug when neither a tab nor a surface owns the session', () => {
     findTabsBySessionIdMock.mockReturnValue([]);
     surfacesForSessionMock.mockReturnValue([]);
 
     service.handleSessionStats({ ...baseStats, sessionId: SESS_UNKNOWN });
 
-    expect(warn).toHaveBeenCalledWith(
+    expect(warn).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
       '[ChatStore] handleSessionStats: no tab bound to sessionId, dropping event',
       { sessionId: SESS_UNKNOWN },
     );
