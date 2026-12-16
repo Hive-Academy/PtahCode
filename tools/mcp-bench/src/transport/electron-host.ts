@@ -29,6 +29,15 @@
  * writes them under `app.getPath('logs')`, which lies inside the temp home)
  * and the child's stdout/stderr, whichever shows it first.
  *
+ * Caller credentials come from the same two sources. Since TASK_2026_2498 the
+ * MCP refuses an untokened request, and a credential is bound to one workspace
+ * root, so the launched app mints one per root it serves and logs them as one
+ * JSON line (`issueBenchMcpCredentials` in
+ * `apps/ptah-electron/src/activation/bench-mcp-credentials.ts`). The app does
+ * that only on a throwaway temp home, so a token never reaches a user's own
+ * log. The launcher keeps the tokens in memory and redacts the line from every
+ * diagnostic it prints ({@link redactBenchCredentials}).
+ *
  * The real-state guard runs as for `cli-headless` (`real-state-guard.ts`):
  * `hash`, or `process-watch` over the Electron process tree when a desktop
  * Ptah is writing the real database.
@@ -57,6 +66,7 @@ import { killProcessTree } from '@ptah-extension/platform-core';
 
 import { removeTempDir } from './temp-cleanup';
 import { classifyHostExit, isolatedEnv, type HostExit } from './host-launcher';
+import { MCP_ROOTS_ENV } from './mcp-roots-env';
 import { McpHttpClient, workspaceBaseUrl } from './mcp-client';
 import {
   armRealStateGuard,
@@ -66,6 +76,16 @@ import {
 } from './real-state-guard';
 
 export const ELECTRON_URL_ENV = 'PTAH_BENCH_ELECTRON_URL';
+
+/**
+ * Attach mode only: the caller credential of the app already running. The
+ * benchmark cannot mint one for an app it did not launch, and since
+ * TASK_2026_2498 an untokened request is refused with HTTP 401. A desktop app
+ * on the user's real home never prints a credential to its log, by design, so
+ * the operator supplies one here. Launch mode needs nothing: the app it starts
+ * runs on a throwaway temp home and prints its tokens there.
+ */
+export const ELECTRON_TOKEN_ENV = 'PTAH_BENCH_ELECTRON_TOKEN';
 export const ATTACH_MODE_NA_REASON = 'attach mode never writes to a user DB';
 
 /** The desktop app's default MCP port and its two fallbacks (`getMcpPortCandidates`). */
@@ -109,6 +129,12 @@ export interface ElectronLaunchOptions {
   readonly stopTimeoutMs?: number;
   readonly keepAlive?: boolean;
   readonly requestTimeoutMs?: number;
+  /**
+   * Other absolute roots a scenario calls tools on. The launched app mints one
+   * credential per root, because a binding carries a single root and the gate
+   * compares the URL segment to it exactly. `workspaceRoot` is always included.
+   */
+  readonly extraWorkspaceRoots?: readonly string[];
 }
 
 export interface ElectronAttachOptions {
@@ -116,6 +142,8 @@ export interface ElectronAttachOptions {
   readonly workspaceRoot: string;
   /** Server URL. Default `process.env.PTAH_BENCH_ELECTRON_URL`. */
   readonly url?: string;
+  /** Caller credential. Default `process.env.PTAH_BENCH_ELECTRON_TOKEN`. */
+  readonly token?: string;
   readonly keepAlive?: boolean;
   readonly requestTimeoutMs?: number;
 }
@@ -155,6 +183,12 @@ export interface ElectronHost {
    */
   readonly dbPath: string | null;
   readonly client: McpHttpClient;
+  /**
+   * One credential per root this host serves, keyed by the root string the
+   * client writes in the URL. Launch mode reads it from the app's log; attach
+   * mode holds the single token it was given.
+   */
+  readonly mcpTokens: Readonly<Record<string, string>>;
   /** `not-applied` in attach mode, which refuses state-writing suites instead. */
   readonly guardMode: GuardMode | 'not-applied';
   suiteNaReason(suite: BenchSuiteKind): string | null;
@@ -169,6 +203,146 @@ const LOG_POLL_MS = 250;
 const OUTPUT_TAIL_CHARS = 4_000;
 const MCP_STARTED_LINE =
   /CodeExecutionMCP server started on http:\/\/localhost:(\d+)/;
+
+/**
+ * The bench credential line the app prints when it was launched with
+ * `PTAH_BENCH_MCP_ROOTS`. Written by `issueBenchMcpCredentials` in
+ * `apps/ptah-electron/src/activation/bench-mcp-credentials.ts`; keep the two in
+ * step. The capture is the JSON object of root to token.
+ */
+const MCP_CREDENTIALS_LINE = /CodeExecutionMCP bench credentials: (\{[^\n]*\})/;
+
+/**
+ * Everything from the prefix to the end of the line, for
+ * {@link redactBenchCredentials}. Deliberately wider than
+ * {@link MCP_CREDENTIALS_LINE}: it must also catch a line that a chunk boundary
+ * or the tail's own `slice` cut in the middle of the token map.
+ */
+const MCP_CREDENTIALS_TAIL_GLOBAL =
+  /CodeExecutionMCP bench credentials:[^\n]*/g;
+
+/** The same pattern without `g`, so a test keeps no `lastIndex` state. */
+const MCP_CREDENTIALS_TAIL = /CodeExecutionMCP bench credentials:/;
+
+/** The line the app logs when it was asked for tokens and could not issue them. */
+const MCP_CREDENTIALS_FAILED_LINE =
+  /CodeExecutionMCP bench credentials failed: ([^\n]*)/;
+
+/** What replaces the token map in any text this module hands to a caller. */
+export const REDACTED_CREDENTIALS = '{<redacted>}';
+
+/**
+ * `text` with every bench credential line stripped of its token map.
+ *
+ * The app's output tail is quoted in the diagnostics this module throws, and a
+ * bench failure is printed to the console and ends up in a CI log, so the raw
+ * tail must never leave this module. The tokens themselves travel only in the
+ * {@link ElectronHost.mcpTokens} map, in memory.
+ *
+ * This is the second layer. The first is {@link readAppOutput}, which keeps a
+ * complete credential line out of the tail in the first place.
+ */
+export function redactBenchCredentials(text: string): string {
+  return text.replace(
+    MCP_CREDENTIALS_TAIL_GLOBAL,
+    'CodeExecutionMCP bench credentials: ' + REDACTED_CREDENTIALS,
+  );
+}
+
+/** The reason the app gave for issuing no tokens, or `null`. */
+export function parseBenchCredentialsFailure(text: string): string | null {
+  return MCP_CREDENTIALS_FAILED_LINE.exec(text)?.[1] ?? null;
+}
+
+/**
+ * The token map in `text`, or `null` when the line is absent or unusable.
+ * A partial or malformed line reads as absent, so a cut line never yields a
+ * half-filled map.
+ */
+export function parseBenchCredentials(
+  text: string,
+): Readonly<Record<string, string>> | null {
+  const match = MCP_CREDENTIALS_LINE.exec(text);
+  if (match?.[1] === undefined) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[1]);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const entries = Object.entries(parsed as Record<string, unknown>);
+  if (entries.length === 0) return null;
+  for (const [, token] of entries) {
+    if (typeof token !== 'string' || token === '') return null;
+  }
+  return parsed as Record<string, string>;
+}
+
+/** What {@link readAppOutput} keeps while it reads the app's two streams. */
+export interface AppOutputReader {
+  /** Feed one stdout or stderr chunk. */
+  readonly push: (chunk: string) => void;
+  /** The MCP port from a complete start line, or `null`. */
+  readonly port: () => number | null;
+  /** The token map from a complete credential line, or `null`. */
+  readonly credentials: () => Readonly<Record<string, string>> | null;
+  /** The reason the app logged for issuing no tokens, or `null`. */
+  readonly credentialsFailure: () => string | null;
+  /** The tail, with no token in it, safe to quote in a diagnostic. */
+  readonly safeTail: () => string;
+  /** Append a launcher-side note, for example a spawn error. */
+  readonly note: (text: string) => void;
+}
+
+/**
+ * Read the launched app's output one whole line at a time.
+ *
+ * Line buffering is what keeps a credential out of the tail: a complete
+ * credential line is parsed and then dropped, never appended. Only the last
+ * fragment, which may be half a line, can still hold part of one, and
+ * {@link redactBenchCredentials} covers that before the tail is quoted.
+ */
+export function readAppOutput(tailChars = OUTPUT_TAIL_CHARS): AppOutputReader {
+  let pending = '';
+  let tail = '';
+  let port: number | null = null;
+  let credentials: Readonly<Record<string, string>> | null = null;
+  let failure: string | null = null;
+
+  const keep = (text: string): void => {
+    tail = (tail + text).slice(-tailChars);
+  };
+
+  return {
+    push: (chunk: string): void => {
+      pending += chunk;
+      let cut = pending.indexOf('\n');
+      while (cut !== -1) {
+        const line = pending.slice(0, cut + 1);
+        pending = pending.slice(cut + 1);
+        const tokens = parseBenchCredentials(line);
+        if (tokens !== null) {
+          credentials ??= tokens;
+        } else {
+          failure ??= parseBenchCredentialsFailure(line);
+          // A cut or malformed credential line is dropped too, not kept.
+          if (!MCP_CREDENTIALS_TAIL.test(line)) keep(line);
+          const started = MCP_STARTED_LINE.exec(line);
+          if (started && port === null) port = Number(started[1]);
+        }
+        cut = pending.indexOf('\n');
+      }
+    },
+    port: () => port,
+    credentials: () => credentials,
+    credentialsFailure: () => failure,
+    safeTail: () => redactBenchCredentials(tail + pending),
+    note: (text: string): void => keep(text),
+  };
+}
 
 /** `dist/apps/ptah-electron/main.mjs` under the current (workspace-root) directory. */
 export function defaultElectronEntry(): string {
@@ -218,9 +392,22 @@ export async function attachElectronHost(
     );
   }
   const port = parseAttachUrl(raw);
+  // The benchmark cannot mint a credential for an app it did not launch, so
+  // attach mode takes one. Without it every call answers HTTP 401; the
+  // `tools/list` probe below turns that into a clear refusal to attach.
+  const token = options.token ?? process.env[ELECTRON_TOKEN_ENV];
+  if (token === undefined || token === '') {
+    throw new Error(
+      `attach mode needs ${ELECTRON_TOKEN_ENV}: the MCP refuses an untokened ` +
+        'request with HTTP 401, and a desktop app never prints a credential ' +
+        'to its own log. Supply a privileged credential for ' +
+        `${options.workspaceRoot}, or use launch mode, which mints its own.`,
+    );
+  }
   const baseUrl = workspaceBaseUrl(port, options.workspaceRoot);
   const client = new McpHttpClient({
     baseUrl,
+    token,
     keepAlive: options.keepAlive,
     requestTimeoutMs: options.requestTimeoutMs,
   });
@@ -243,6 +430,7 @@ export async function attachElectronHost(
     coldStartMs: null,
     dbPath: null,
     client,
+    mcpTokens: { [options.workspaceRoot]: token },
     guardMode: 'not-applied',
     suiteNaReason: (suite) => suiteNaReason('attach', suite),
     stop: () =>
@@ -279,11 +467,23 @@ export async function launchElectronHost(
     join(userDataDir, 'config.json'),
     JSON.stringify({ ptah: { mcpPort: 0 } }),
   );
+  // The app mints one privileged credential per root named here and prints
+  // them once the MCP server is listening. Its own root is always included,
+  // because every client the benchmark builds needs a token of its own.
+  const tokenRoots = [
+    options.workspaceRoot,
+    ...(options.extraWorkspaceRoots ?? []),
+  ].filter((root, index, all) => all.indexOf(root) === index);
   const env: NodeJS.ProcessEnv = {
     ...isolatedEnv(tempHome),
     NODE_ENV: 'production',
+    [MCP_ROOTS_ENV]: JSON.stringify(tokenRoots),
   };
   delete env['ELECTRON_RUN_AS_NODE'];
+  // `isolatedEnv` spreads the parent environment, so an attach credential left
+  // in the runner's shell would reach this app and every agent it spawns.
+  delete env[ELECTRON_TOKEN_ENV];
+  delete env[ELECTRON_URL_ENV];
   const isolatedDb = env['PTAH_DB_PATH'] ?? '';
 
   const spawnedAt = performance.now();
@@ -298,17 +498,11 @@ export async function launchElectronHost(
       detached: process.platform !== 'win32',
     },
   );
-  let outputTail = '';
-  let portFromOutput: number | null = null;
-  const onOutput = (chunk: string): void => {
-    outputTail = (outputTail + chunk).slice(-OUTPUT_TAIL_CHARS);
-    const match = MCP_STARTED_LINE.exec(outputTail);
-    if (match && portFromOutput === null) portFromOutput = Number(match[1]);
-  };
+  const output = readAppOutput();
   child.stdout?.setEncoding('utf8');
   child.stderr?.setEncoding('utf8');
-  child.stdout?.on('data', onOutput);
-  child.stderr?.on('data', onOutput);
+  child.stdout?.on('data', output.push);
+  child.stderr?.on('data', output.push);
   let ended: { code: number | null; signal: string | null } | undefined;
   let spawnError: string | undefined;
   const exited = new Promise<number | null>((done) => {
@@ -319,7 +513,7 @@ export async function launchElectronHost(
     // A binary that cannot be spawned never exits; report it as an exit.
     // Kept on: a later error (a failed kill) must not go unhandled either.
     child.on('error', (error) => {
-      outputTail += `\nchild error: ${error.message}`;
+      output.note(`\nchild error: ${error.message}\n`);
       if (child.pid !== undefined) return;
       spawnError ??= `${electronBinary}: ${error.message}`;
       ended ??= { code: null, signal: null };
@@ -359,9 +553,9 @@ export async function launchElectronHost(
     ({ port, source: portSource } = await discoverPort({
       tempHome,
       timeoutMs: bootTimeoutMs,
-      fromOutput: () => portFromOutput,
+      fromOutput: output.port,
       exitCode,
-      outputTail: () => outputTail,
+      outputTail: output.safeTail,
     }));
     if (DESKTOP_MCP_PORTS.includes(port)) {
       throw new Error(
@@ -373,9 +567,38 @@ export async function launchElectronHost(
     return discard(error);
   }
 
+  // The credential line follows the port line, so it may not have arrived with
+  // it. Wait for it before the first call, or every call answers HTTP 401.
+  let mcpTokens: Readonly<Record<string, string>>;
+  try {
+    mcpTokens = await waitForBenchCredentials({
+      tempHome,
+      timeoutMs: bootTimeoutMs,
+      roots: tokenRoots,
+      fromOutput: output.credentials,
+      failureFromOutput: output.credentialsFailure,
+      outputTail: output.safeTail,
+      exitCode,
+    });
+  } catch (error: unknown) {
+    return discard(error);
+  }
+
+  // `waitForBenchCredentials` already proved this, so the branch is a type
+  // guard rather than a check: the client must never go out untokened.
+  const ownToken = mcpTokens[options.workspaceRoot];
+  if (ownToken === undefined) {
+    return discard(
+      new Error(
+        `no bench credential for the host's own root ${options.workspaceRoot}`,
+      ),
+    );
+  }
+
   const baseUrl = workspaceBaseUrl(port, options.workspaceRoot);
   const client = new McpHttpClient({
     baseUrl,
+    token: ownToken,
     keepAlive: options.keepAlive,
     requestTimeoutMs: options.requestTimeoutMs,
   });
@@ -397,6 +620,7 @@ export async function launchElectronHost(
     portSource,
     pid: child.pid ?? null,
     coldStartMs,
+    mcpTokens,
     dbPath: isolatedDb === '' ? null : isolatedDb,
     client,
     guardMode: guard.mode,
@@ -425,6 +649,7 @@ interface PortDiscovery {
   readonly timeoutMs: number;
   readonly fromOutput: () => number | null;
   readonly exitCode: () => number | null | undefined;
+  /** Must already be redacted: every message below quotes it. */
   readonly outputTail: () => string;
 }
 
@@ -455,6 +680,108 @@ async function discoverPort(
     }
     await new Promise((done) => setTimeout(done, LOG_POLL_MS));
   }
+}
+
+/**
+ * The bench credentials the launched app printed, from its output or from any
+ * log under its temp home. Throws when the app exits or the deadline passes
+ * first, because a run without the tokens can only answer HTTP 401.
+ */
+export async function waitForBenchCredentials(discovery: {
+  readonly tempHome: string;
+  readonly timeoutMs: number;
+  /** Every root the app was asked for. All of them must come back. */
+  readonly roots: readonly string[];
+  /** The token map parsed out of the app's output, or `null`. */
+  readonly fromOutput: () => Readonly<Record<string, string>> | null;
+  /** The reason the app logged for issuing no tokens, or `null`. */
+  readonly failureFromOutput: () => string | null;
+  /** The tail with every credential line redacted. The only one a message quotes. */
+  readonly outputTail: () => string;
+  readonly exitCode: () => number | null | undefined;
+}): Promise<Readonly<Record<string, string>>> {
+  const deadline = performance.now() + discovery.timeoutMs;
+  for (;;) {
+    const fromOutput = discovery.fromOutput();
+    if (fromOutput !== null) return complete(fromOutput, discovery.roots);
+    const fromLogs = await credentialsFromLogs(discovery.tempHome);
+    if (fromLogs !== null && 'tokens' in fromLogs) {
+      return complete(fromLogs.tokens, discovery.roots);
+    }
+    // The app says it could not issue them. Waiting out the deadline adds
+    // nothing, and the reason is more useful than a timeout.
+    const refused = discovery.failureFromOutput() ?? fromLogs?.failure ?? null;
+    if (refused !== null) {
+      throw new Error(
+        `the Electron app issued no bench credentials: ${refused}`,
+      );
+    }
+    const code = discovery.exitCode();
+    if (code !== undefined) {
+      throw new Error(
+        `the Electron app exited (code ${code}) before it printed its bench ` +
+          `credentials. Output: ${discovery.outputTail()}`,
+      );
+    }
+    if (performance.now() > deadline) {
+      throw new Error(
+        `the Electron app printed no bench credentials within ${discovery.timeoutMs} ms. ` +
+          'Its MCP refuses an untokened request with HTTP 401, so the run cannot ' +
+          `continue. Output: ${discovery.outputTail()}`,
+      );
+    }
+    await new Promise((done) => setTimeout(done, LOG_POLL_MS));
+  }
+}
+
+/**
+ * `tokens` when it covers every root, else a throw naming the ones it misses.
+ *
+ * A map short of a root would leave one client untokened, and that surfaces
+ * much later as a bare HTTP 401 on whichever scenario touches that root. The
+ * message names the roots only, never a token.
+ */
+function complete(
+  tokens: Readonly<Record<string, string>>,
+  roots: readonly string[],
+): Readonly<Record<string, string>> {
+  const missing = roots.filter((root) => tokens[root] === undefined);
+  if (missing.length > 0) {
+    throw new Error(
+      'the Electron app issued no bench credential for ' +
+        `${missing.length} of ${roots.length} roots: ${missing.join(', ')}`,
+    );
+  }
+  return tokens;
+}
+
+/**
+ * What any `*.log` under the temp home says about the bench credentials.
+ *
+ * This is the route that matters in production: the app's logger does not echo
+ * to the console, so both the token line and the failure line reach the log
+ * file only.
+ */
+async function credentialsFromLogs(
+  root: string,
+): Promise<
+  | { readonly tokens: Readonly<Record<string, string>> }
+  | { readonly failure: string }
+  | null
+> {
+  let failure: string | null = null;
+  for (const file of await logFiles(root, 6)) {
+    let text: string;
+    try {
+      text = await readFile(file, 'utf8');
+    } catch {
+      continue; // rolled over or still being created
+    }
+    const found = parseBenchCredentials(text);
+    if (found !== null) return { tokens: found };
+    failure ??= parseBenchCredentialsFailure(text);
+  }
+  return failure === null ? null : { failure };
 }
 
 /** The MCP port from any `*.log` under the temp home, or `null`. */

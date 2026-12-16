@@ -6,10 +6,16 @@ import { join } from 'node:path';
 import {
   ATTACH_MODE_NA_REASON,
   attachElectronHost,
+  ELECTRON_TOKEN_ENV,
   ELECTRON_URL_ENV,
   launchElectronHost,
   parseAttachUrl,
+  parseBenchCredentials,
+  readAppOutput,
+  redactBenchCredentials,
+  REDACTED_CREDENTIALS,
   suiteNaReason,
+  waitForBenchCredentials,
   type ElectronHost,
 } from './electron-host';
 
@@ -34,6 +40,17 @@ const userData = process.argv.find((a) => a.startsWith('--user-data-dir=')).slic
 const workspace = process.argv[process.argv.length - 1];
 const config = JSON.parse(fs.readFileSync(path.join(userData, 'config.json'), 'utf8'));
 const line = (port) => '[INFO] CodeExecutionMCP server started on http://localhost:' + port + '\n';
+// What issueBenchMcpCredentials logs: one privileged token per requested root.
+const roots = JSON.parse(process.env.PTAH_BENCH_MCP_ROOTS || '[]');
+const tokens = {};
+roots.forEach((root, i) => { tokens[root] = 'tok-' + i + '-' + Buffer.from(root).toString('hex').slice(-12); });
+const credLine = mode === 'no-credentials'
+  ? ''
+  : mode === 'bad-credentials'
+    ? '[INFO] CodeExecutionMCP bench credentials: {"/a":"tok-deadbeef","/b":7}\n'
+    : mode === 'cred-failed'
+      ? '[WARN] CodeExecutionMCP bench credentials failed: MCP_CALLER_CREDENTIALS is not registered\n'
+      : '[INFO] CodeExecutionMCP bench credentials: ' + JSON.stringify(tokens) + '\n';
 if (mode === 'desktop-port') {
   fs.mkdirSync(path.join(userData, 'logs'), { recursive: true });
   fs.writeFileSync(path.join(userData, 'logs', 'Ptah Electron-2026-10-06.log'), line(51820));
@@ -48,7 +65,9 @@ if (mode === 'desktop-port') {
       if (msg.method === 'tools/list') result = { tools: [{ name: 'fx_env' }] };
       else result = { content: [{ type: 'text', text: JSON.stringify({
         argv: process.argv.slice(2), home: os.homedir(), nodeEnv: process.env.NODE_ENV,
-        dbPath: process.env.PTAH_DB_PATH, configuredPort: config.ptah.mcpPort, userData, workspace }) }] };
+        dbPath: process.env.PTAH_DB_PATH, configuredPort: config.ptah.mcpPort, userData, workspace,
+        authorization: req.headers['authorization'] || null,
+        benchRoots: process.env.PTAH_BENCH_MCP_ROOTS || null }) }] };
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }));
     });
@@ -57,10 +76,10 @@ if (mode === 'desktop-port') {
     fs.mkdirSync(path.dirname(process.env.PTAH_DB_PATH), { recursive: true });
     fs.writeFileSync(process.env.PTAH_DB_PATH, '');
     const port = server.address().port;
-    if (mode === 'stdout') process.stdout.write('boot noise\n' + line(port));
+    if (mode === 'stdout' || mode === 'bad-credentials' || mode === 'cred-failed') process.stdout.write('boot noise\n' + line(port) + credLine);
     else setTimeout(() => {
       fs.mkdirSync(path.join(userData, 'logs'), { recursive: true });
-      fs.appendFileSync(path.join(userData, 'logs', 'Ptah Electron-2026-10-06.log'), '[x] other\n' + line(port));
+      fs.appendFileSync(path.join(userData, 'logs', 'Ptah Electron-2026-10-06.log'), '[x] other\n' + line(port) + credLine);
     }, 200);
   });
 }
@@ -97,15 +116,18 @@ describe('attachElectronHost', () => {
   let server: http.Server;
   let port: number;
   let listCalls: number;
+  let seenAuth: string | undefined;
 
   beforeEach(async () => {
     listCalls = 0;
+    seenAuth = undefined;
     server = http.createServer((req, res) => {
       let body = '';
       req.on('data', (c: Buffer) => (body += c.toString('utf8')));
       req.on('end', () => {
         const msg = JSON.parse(body) as { id: number; method: string };
         if (msg.method === 'tools/list') listCalls += 1;
+        seenAuth = req.headers['authorization'];
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [] } }),
@@ -118,13 +140,17 @@ describe('attachElectronHost', () => {
 
   afterEach(async () => {
     delete process.env[ELECTRON_URL_ENV];
+    delete process.env[ELECTRON_TOKEN_ENV];
     await new Promise<void>((done) => server.close(() => done()));
   });
 
   it('targets PTAH_BENCH_ELECTRON_URL, applies no guard and refuses state-writing suites', async () => {
     process.env[ELECTRON_URL_ENV] = `http://localhost:${port}`;
+    process.env[ELECTRON_TOKEN_ENV] = 'attach-token';
     const host = await attachElectronHost({ workspaceRoot: 'D:\\corpus' });
 
+    expect(seenAuth).toBe('Bearer attach-token');
+    expect(host.mcpTokens).toEqual({ 'D:\\corpus': 'attach-token' });
     expect(host.mode).toBe('attach');
     expect(host.portSource).toBe('attach-url');
     expect(host.host).toBe('electron');
@@ -150,6 +176,18 @@ describe('attachElectronHost', () => {
     );
   });
 
+  it('requires a caller credential and never asks the app to log one', async () => {
+    const attach = attachElectronHost({
+      workspaceRoot: '/w',
+      url: `http://localhost:${port}`,
+    });
+
+    await expect(attach).rejects.toThrow(ELECTRON_TOKEN_ENV);
+    await expect(attach).rejects.toThrow(/HTTP 401/);
+    await expect(attach).rejects.toThrow(/never prints a credential/);
+    expect(listCalls).toBe(0);
+  });
+
   it('fails when nothing answers there', async () => {
     const dead = port;
     await new Promise<void>((done) => server.close(() => done()));
@@ -160,6 +198,7 @@ describe('attachElectronHost', () => {
       attachElectronHost({
         workspaceRoot: '/w',
         url: `http://localhost:${dead}`,
+        token: 'attach-token',
       }),
     ).rejects.toThrow(/no Ptah MCP answers/);
   });
@@ -196,15 +235,23 @@ describe('launchElectronHost', () => {
     });
   });
 
-  const launch = async (): Promise<ElectronHost> => {
+  const launch = async (
+    extra: {
+      readonly extraWorkspaceRoots?: readonly string[];
+      readonly bootTimeoutMs?: number;
+    } = {},
+  ): Promise<ElectronHost> => {
     const host = await launchElectronHost({
       workspaceRoot: workspace,
       appEntry,
       electronBinary: process.execPath,
       realHome,
-      bootTimeoutMs: 20_000,
+      bootTimeoutMs: extra.bootTimeoutMs ?? 20_000,
       stopTimeoutMs: 2_000,
       guard: { ci: false, preSampleMs: 50 },
+      ...(extra.extraWorkspaceRoots === undefined
+        ? {}
+        : { extraWorkspaceRoots: extra.extraWorkspaceRoots }),
     });
     launched.push(host);
     return host;
@@ -220,6 +267,8 @@ describe('launchElectronHost', () => {
     configuredPort: number;
     userData: string;
     workspace: string;
+    authorization: string | null;
+    benchRoots: string | null;
   }> => {
     const outcome = await host.client.callTool('fx_env', {});
     if (outcome.kind !== 'result')
@@ -285,5 +334,246 @@ describe('launchElectronHost', () => {
         electronBinary: process.execPath,
       }),
     ).rejects.toThrow(/nx build-dev ptah-electron/);
+  });
+
+  it('asks the app for a token per root and sends its own on every call', async () => {
+    const second = join(root, 'second-root');
+    const host = await launch({ extraWorkspaceRoots: [second] });
+    const app = await seen(host);
+
+    // The app was told both roots, through PTAH_BENCH_MCP_ROOTS.
+    expect(JSON.parse(app.benchRoots ?? '[]')).toEqual([workspace, second]);
+    expect(Object.keys(host.mcpTokens)).toEqual([workspace, second]);
+    expect(host.mcpTokens[workspace]).toMatch(/^tok-/);
+    expect(host.mcpTokens[second]).toMatch(/^tok-/);
+    expect(host.mcpTokens[second]).not.toBe(host.mcpTokens[workspace]);
+    // The keep-alive client carries the token for the host's own root.
+    expect(app.authorization).toBe(`Bearer ${host.mcpTokens[workspace]}`);
+  });
+
+  it('names the own root once when it is also passed as an extra', async () => {
+    const host = await launch({ extraWorkspaceRoots: [workspace] });
+
+    expect(JSON.parse((await seen(host)).benchRoots ?? '[]')).toEqual([
+      workspace,
+    ]);
+    expect(Object.keys(host.mcpTokens)).toEqual([workspace]);
+  });
+
+  it('refuses a launch whose app printed no credentials, without quoting one', async () => {
+    process.env['FIXTURE_MODE'] = 'no-credentials';
+
+    await expect(launch({ bootTimeoutMs: 5_000 })).rejects.toThrow(
+      /printed no bench credentials within 5000 ms.*HTTP 401/s,
+    );
+  });
+
+  it('keeps a token out of the boot diagnostic it quotes', async () => {
+    // An unusable line, printed on stdout with a real-looking token: the wait
+    // times out and the message quotes the output tail the line went through.
+    process.env['FIXTURE_MODE'] = 'bad-credentials';
+
+    const error = await launch({ bootTimeoutMs: 5_000 }).then(
+      () => new Error('expected the launch to be refused'),
+      (reason: unknown) => reason as Error,
+    );
+
+    expect(error.message).toMatch(/printed no bench credentials/);
+    expect(error.message).toContain('boot noise');
+    expect(error.message).not.toContain('tok-deadbeef');
+  });
+
+  it('refuses at once when the app reports why it issued nothing', async () => {
+    process.env['FIXTURE_MODE'] = 'cred-failed';
+    const started = Date.now();
+
+    await expect(launch({ bootTimeoutMs: 30_000 })).rejects.toThrow(
+      /issued no bench credentials: MCP_CALLER_CREDENTIALS is not registered/,
+    );
+    // The reason arrives with the port line, long before the 30 s deadline.
+    expect(Date.now() - started).toBeLessThan(25_000);
+  });
+});
+
+describe('parseBenchCredentials', () => {
+  const line = (json: string): string =>
+    `[INFO] CodeExecutionMCP bench credentials: ${json}\nnext line\n`;
+
+  it('reads the token map out of a log line', () => {
+    expect(parseBenchCredentials(line('{"/a":"t1","/b":"t2"}'))).toEqual({
+      '/a': 't1',
+      '/b': 't2',
+    });
+  });
+
+  it.each([
+    ['no line at all', 'nothing here'],
+    ['an empty map', line('{}')],
+    ['an empty token', line('{"/a":""}')],
+    ['a token that is not a string', line('{"/a":5}')],
+    ['an array', line('[]')],
+    ['broken JSON', line('{"/a":')],
+  ])('treats %s as absent', (_name, text) => {
+    expect(parseBenchCredentials(text)).toBeNull();
+  });
+});
+
+describe('readAppOutput', () => {
+  const CRED = 'CodeExecutionMCP bench credentials: ';
+
+  it('keeps a complete credential line out of the tail and parses it', () => {
+    const output = readAppOutput();
+
+    output.push('boot noise\n');
+    output.push(`[INFO] ${CRED}{"/a":"secret-one"}\n`);
+    output.push(
+      '[INFO] CodeExecutionMCP server started on http://localhost:7001\n',
+    );
+
+    expect(output.credentials()).toEqual({ '/a': 'secret-one' });
+    expect(output.port()).toBe(7001);
+    expect(output.safeTail()).not.toContain('secret-one');
+    expect(output.safeTail()).toContain('boot noise');
+  });
+
+  it('holds back a token that arrives split over two chunks', () => {
+    const output = readAppOutput();
+
+    output.push(`[INFO] ${CRED}{"/a":"secr`);
+    // The deadline could pass here, with half the line still pending.
+    expect(output.credentials()).toBeNull();
+    expect(output.safeTail()).not.toContain('secr');
+    expect(output.safeTail()).toContain(`${CRED}${REDACTED_CREDENTIALS}`);
+
+    output.push('et-one"}\n');
+    expect(output.credentials()).toEqual({ '/a': 'secret-one' });
+    expect(output.safeTail()).not.toContain('secret-one');
+  });
+
+  it('drops a credential line the tail limit would cut', () => {
+    const output = readAppOutput(40);
+
+    output.push(`[INFO] ${CRED}{"/a":"secret-one"}\n`);
+    output.push('a line that pushes the tail past its limit\n');
+
+    // Without line buffering the slice would leave `…ret-one"}` behind.
+    expect(output.safeTail()).not.toContain('ret-one');
+    expect(output.credentials()).toEqual({ '/a': 'secret-one' });
+  });
+
+  it('drops a malformed credential line instead of keeping its token', () => {
+    const output = readAppOutput();
+
+    output.push(`[INFO] ${CRED}{"/a":"secret-one","/b":7}\n`);
+
+    expect(output.credentials()).toBeNull();
+    expect(output.safeTail()).not.toContain('secret-one');
+  });
+
+  it('reads the failure line the app logs when it issues nothing', () => {
+    const output = readAppOutput();
+
+    output.push(
+      '[WARN] CodeExecutionMCP bench credentials failed: MCP_CALLER_CREDENTIALS is not registered\n',
+    );
+
+    expect(output.credentialsFailure()).toBe(
+      'MCP_CALLER_CREDENTIALS is not registered',
+    );
+    expect(output.credentials()).toBeNull();
+  });
+
+  it('keeps a launcher note and the ordinary output', () => {
+    const output = readAppOutput();
+
+    output.push('first\n');
+    output.note('\nchild error: ENOENT\n');
+
+    expect(output.safeTail()).toContain('first');
+    expect(output.safeTail()).toContain('child error: ENOENT');
+  });
+});
+
+describe('waitForBenchCredentials', () => {
+  const never = (): null => null;
+
+  const wait = (
+    over: Partial<Parameters<typeof waitForBenchCredentials>[0]>,
+  ): Promise<Readonly<Record<string, string>>> =>
+    waitForBenchCredentials({
+      tempHome: join(tmpdir(), 'mcp-bench-absent-home'),
+      timeoutMs: 200,
+      roots: ['/a'],
+      fromOutput: never,
+      failureFromOutput: never,
+      outputTail: () => 'tail',
+      exitCode: () => undefined,
+      ...over,
+    });
+
+  it('returns the map when it covers every requested root', async () => {
+    await expect(
+      wait({
+        roots: ['/a', '/b'],
+        fromOutput: () => ({ '/a': 't1', '/b': 't2' }),
+      }),
+    ).resolves.toEqual({ '/a': 't1', '/b': 't2' });
+  });
+
+  it('names the roots a short map misses, and no token', async () => {
+    const failed = await wait({
+      roots: ['/a', '/b', '/c'],
+      fromOutput: () => ({ '/a': 'secret-one' }),
+    }).catch((reason: unknown) => reason as Error);
+
+    expect(failed.message).toMatch(
+      /no bench credential for 2 of 3 roots: \/b, \/c/,
+    );
+    expect(failed.message).not.toContain('secret-one');
+  });
+
+  it('fails at once on the failure line, well before the deadline', async () => {
+    const started = Date.now();
+
+    await expect(
+      wait({
+        timeoutMs: 30_000,
+        failureFromOutput: () => 'PTAH_BENCH_MCP_ROOTS is not JSON',
+      }),
+    ).rejects.toThrow(
+      /issued no bench credentials: PTAH_BENCH_MCP_ROOTS is not JSON/,
+    );
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('reports an app that exited during the wait', async () => {
+    await expect(wait({ exitCode: () => 1 })).rejects.toThrow(
+      /exited \(code 1\) before it printed its bench credentials/,
+    );
+  });
+});
+
+describe('redactBenchCredentials', () => {
+  it('removes every token map and keeps the rest of the text', () => {
+    const text = [
+      'boot noise',
+      'CodeExecutionMCP bench credentials: {"/a":"secret-one"}',
+      'CodeExecutionMCP server started on http://localhost:1234',
+      'CodeExecutionMCP bench credentials: {"/b":"secret-two"}',
+    ].join('\n');
+
+    const safe = redactBenchCredentials(text);
+
+    expect(safe).not.toContain('secret-one');
+    expect(safe).not.toContain('secret-two');
+    expect(safe).toContain('boot noise');
+    expect(safe).toContain('http://localhost:1234');
+    expect(
+      safe.match(/CodeExecutionMCP bench credentials: \{<redacted>\}/g),
+    ).toHaveLength(2);
+  });
+
+  it('leaves text with no credential line unchanged', () => {
+    expect(redactBenchCredentials('plain output')).toBe('plain output');
   });
 });

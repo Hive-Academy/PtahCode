@@ -27,10 +27,45 @@ creates it. That is safe: `extractCallerWorkspaceRoot` is a plain
 `decodeURIComponent` with no normalization, and the gate never reads the
 directory.
 
-Known gap, left on purpose: the Electron bench host is attached to, or launched
-as, a separate app that prints no token, so a client for a **second** root stays
-untokened there. Its own root is unaffected. Closing it needs the Electron app
-to publish a credential, which is outside this change.
+The Electron bench host closes the same gap in a second commit, `fix(mcp-bench,
+ptah-electron): give the Electron bench host its caller tokens`. The benchmark
+launches the built app as its own process and observes it only through its log,
+so the app has to issue the credentials itself:
+
+- `apps/ptah-electron/src/activation/bench-mcp-credentials.ts` mints one
+  privileged `workspace` credential per requested root and logs them as one JSON
+  line. `wire-runtime.ts` calls it after `startCodeExecutionMcp`.
+- `PTAH_BENCH_MCP_ROOTS` carries the roots in. `electron-host.ts` waits for the
+  line, keeps the map in memory, and gives each client the token for its own
+  root.
+- Attach mode cannot mint anything for an app it did not launch, so it now
+  requires `PTAH_BENCH_ELECTRON_TOKEN` and refuses the run without it.
+
+Containment, because this writes a credential to a log:
+
+1. The app mints nothing unless `PTAH_BENCH_MCP_ROOTS` is set **and**
+   `PTAH_BENCH_ISOLATED_HOME` is set **and** `os.homedir()` resolves to it. Only
+   `isolatedEnv` in `host-launcher.ts` creates that combination, and it points
+   the home at a throwaway temp directory. A desktop app on a real home mints
+   nothing and logs nothing, not even a diagnostic.
+2. The call site is the Electron app alone, not the shared
+   `startCodeExecutionMcp`, so neither the VS Code extension nor the
+   `cli-headless` bench host prints a credential line.
+3. The app derives its log directory from the same temp home, which the
+   benchmark removes when it stops the host, including on a failed boot.
+4. The launcher reads the app's output one whole line at a time. A complete
+   credential line is parsed and then dropped, so it never enters the output
+   tail that a diagnostic quotes. `redactBenchCredentials` is the second layer:
+   it strips anything from the prefix to the end of the line, which also covers
+   a line that a chunk boundary cut in the middle of the token map. No token
+   reaches the console, a CI log or the benchmark output.
+
+Two failure modes also got a clear answer instead of a silent one. The launcher
+now refuses the run when the token map misses any requested root, naming the
+roots and no token, and the app logs one
+`CodeExecutionMCP bench credentials failed: <reason>` line when it cannot issue
+them, so the launcher reports the reason at once instead of waiting out its
+whole boot timeout.
 
 ### Benchmark comparison
 

@@ -266,10 +266,10 @@ async function startHostOnce(
   let dbPath: string | null;
   let client: McpHttpClient;
   let memoryNaReason: string | null = null;
-  // The credential for a root other than the host's own. Only the
-  // `cli-headless` host can mint one: it owns the DI container the credential
-  // registry lives in. The Electron host is attached or launched as a separate
-  // app, which prints no token, so a second root stays untokened there.
+  // The credential for each root this host serves. The `cli-headless` host
+  // mints its own, because it owns the DI container the registry lives in. The
+  // launched Electron app mints them too and prints them on its log; an
+  // attached app can only supply the one token it was given.
   let tokenFor: (root: string) => string | undefined = () => undefined;
   let stopHost: () => Promise<{
     exit: HostExit;
@@ -306,10 +306,14 @@ async function startHostOnce(
     const electron =
       target.electronMode === 'attach'
         ? await attachElectronHost({ workspaceRoot })
-        : await launchElectronHost({ workspaceRoot });
+        : await launchElectronHost({
+            workspaceRoot,
+            extraWorkspaceRoots: extraRoots,
+          });
     record.guardMode = electron.guardMode;
     ({ port, coldStartMs, client } = electron);
     dbPath = electron.dbPath;
+    tokenFor = (root) => electron.mcpTokens[root];
     memoryNaReason =
       electron.mode === 'attach'
         ? ATTACH_MODE_NA_REASON

@@ -48,6 +48,7 @@ import type { BootCoordinator, BootRefs } from './boot-coordinator';
 import { MachinesService } from '@ptah-extension/remote-machines';
 import { createHeavyServicesBooter } from './boot-heavy-services';
 import { bootStep } from './boot-trace';
+import { issueBenchMcpCredentials } from './bench-mcp-credentials';
 
 /**
  * How much heap the embedder warmup may ADD to the Electron MAIN process.
@@ -479,6 +480,11 @@ export async function wireRuntimePreWindow(
         setPtahMcpPort(port ?? 0);
       },
     });
+    // Bench-only, and a no-op in every normal run: the benchmark launches this
+    // app as a separate process and reads its log, so the caller tokens its
+    // client needs can only come from here. Guarded on an isolated temp home,
+    // see `bench-mcp-credentials.ts`.
+    await issueBenchMcpCredentials({ container, logger });
     bootStep('MCP server started');
   } catch (bringUpError: unknown) {
     console.warn(
@@ -652,7 +658,9 @@ export function captureShutdownHandles(
     coordinator.refs.sdkAdapter = container.isRegistered(
       SDK_TOKENS.SDK_AGENT_ADAPTER,
     )
-      ? container.resolve<NonNullable<BootRefs['sdkAdapter']>>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+      ? container.resolve<NonNullable<BootRefs['sdkAdapter']>>(
+          SDK_TOKENS.SDK_AGENT_ADAPTER,
+        )
       : null;
   } catch (error: unknown) {
     // degradation-audit: reported - shutdown can continue without an adapter.
