@@ -497,7 +497,7 @@ Two tool calls carrying the content were rejected for malformed JSON:
 
 1. `Write`, 17,748-byte payload:
    `InputValidationError: Write was called with input that could not be parsed as JSON.`
-   `You sent (first 200 of 17748 bytes): {"file_path":"/home/abdo/projects/PtahCode/...`
+   `You sent (first 200 of 17748 bytes): {"file_path":"/home/<user>/projects/PtahCode/...`
 2. `Edit`, 1,024-byte payload:
    `InputValidationError: Edit was called with input that could not be parsed as JSON.`
 
@@ -685,7 +685,7 @@ One `Edit` was still rejected as malformed at a **556-byte** payload:
 
 ```
 InputValidationError: Edit was called with input that could not be parsed as JSON.
-You sent (first 200 of 556 bytes): {"file_path":"/home/abdo/.../v2.intern.html","old_string":"        <!-- CELLS -->", ...
+You sent (first 200 of 556 bytes): {"file_path":"/home/<user>/.../v2.intern.html","old_string":"        <!-- CELLS -->", ...
 ```
 
 Smallest malformed payloads seen so far: 63 B (V1), 556 B (V2 fix), 1,024 B
@@ -1026,7 +1026,7 @@ The one malformed call:
 ```
 Write [1051 B payload] InputValidationError: Write was called with input
 that could not be parsed as JSON.
-  args: {"__unparsedToolInput":{"raw":"{\"file_path\":\"/home/abdo/...
+  args: {"__unparsedToolInput":{"raw":"{\"file_path\":\"/home/<user>/...
 ```
 
 The seven failures that ran and returned an error:

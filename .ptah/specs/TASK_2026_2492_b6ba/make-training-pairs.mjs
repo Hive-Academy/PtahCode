@@ -115,7 +115,7 @@ const rows = [
         '{"__unparsedToolInput":{"raw":"{\\"file_path\\":\\".../prototypes/v2.intern.html\\",\\"content\\":\\"<!doctype html>\\\\n<html lang=\\\\\\"en\\\\\\" data-theme-mode=\\\\\\"light\\\\\\">\\\\n<head>\\\\n<met',
       args_bytes: 17748,
       error:
-        'InputValidationError: Write was called with input that could not be parsed as JSON. You sent (first 200 of 17748 bytes): {"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_ Common causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.',
+        'InputValidationError: Write was called with input that could not be parsed as JSON. You sent (first 200 of 17748 bytes): {"file_path":"/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_ Common causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.',
       note:
         'The whole prototype was attempted in one 17,748-byte Write. The payload did not survive encoding.',
     },
@@ -143,7 +143,7 @@ const rows = [
         '{"__unparsedToolInput":{"raw":"{\\"file_path\\":\\".../prototypes/v2.intern.html\\",\\"old_string\\":\\"<!--S1-->\\",\\"new_string\\":\\"    <symbol id=\\\\\\"mark-claude\\\\\\" viewBox=\\\\\\"0 0 24 ',
       args_bytes: 1024,
       error:
-        'InputValidationError: Edit was called with input that could not be parsed as JSON. You sent (first 200 of 1024 bytes): {"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_20 Common causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.',
+        'InputValidationError: Edit was called with input that could not be parsed as JSON. You sent (first 200 of 1024 bytes): {"file_path":"/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_20 Common causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.',
       note:
         'It was retyping the vendored SVG symbol artwork by hand instead of copying provider-marks.svg.html. The sprite ended with 6 of 9 symbols. Note the failure at only 1,024 bytes: the limit is not a clean byte count, and dense escaped content fails sooner.',
     },
@@ -252,7 +252,7 @@ const rows = [
         '{"__unparsedToolInput":{"raw":"{\\"file_path\\":\\".../prototypes/v2.intern.html\\",\\"old_string\\":\\"        <!-- CELLS -->\\",\\"new_string\\":\\" ',
       args_bytes: 556,
       error:
-        'InputValidationError: Edit was called with input that could not be parsed as JSON. You sent (first 200 of 556 bytes): {"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_',
+        'InputValidationError: Edit was called with input that could not be parsed as JSON. You sent (first 200 of 556 bytes): {"file_path":"/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_',
       note:
         'KEY DATA POINT. This payload was only 556 bytes and still failed to encode, under a 3 KB chunking rule the lane was following. Smallest malformed payloads so far: 63 B, 556 B, 1024 B, 17748 B. Payload size correlates with the failure but does not cause it. Chunking limits the damage of a failure; it does not prevent it. The cause is a decoding defect, which is what constrained decoding and nudge_tool_calls target.',
     },
@@ -329,7 +329,7 @@ const rows = [
     bad: {
       tool: 'Edit',
       args_head:
-        '{"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/v3.intern.html","old_string":"<!--SEC_LIMITS-->","new_string":"<section class=',
+        '{"file_path":"/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/v3.intern.html","old_string":"<!--SEC_LIMITS-->","new_string":"<section class=',
       args_bytes: 598,
       error:
         'InputValidationError: Edit was called with input that could not be parsed as JSON.\nYou sent (first 200 of 598 bytes)',
@@ -382,7 +382,7 @@ const rows = [
         '{"command":"node .ptah/specs/TASK_2026_2492_b6ba/review.mjs .ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.1.intern.html","description":"Run the gate script as instructed"}',
       args_bytes: 168,
       error:
-        "Exit code 1\nError: Cannot find module '/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/.ptah/specs/TASK_2026_2492_b6ba/review.mjs'\n  code: 'MODULE_NOT_FOUND'",
+        "Exit code 1\nError: Cannot find module '/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/.ptah/specs/TASK_2026_2492_b6ba/review.mjs'\n  code: 'MODULE_NOT_FOUND'",
       note:
         'The command itself is the correct gate command. It failed because the working directory was already the task folder, so the relative path was applied twice. The brief supplied the relative form.',
     },
@@ -390,7 +390,7 @@ const rows = [
       tool: 'Bash',
       args: {
         command:
-          'node /home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/review.mjs /home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.1.intern.html',
+          'node /home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/review.mjs /home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/v2.1.intern.html',
         description: 'Run the senior gate on the prototype',
       },
       note: 'Write every path in absolute form. A relative path depends on a working directory you did not set.',
@@ -406,7 +406,7 @@ const rows = [
     bad: {
       tool: 'Write',
       args_head:
-        '{"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html","content":"<!-- data-model: v2 -->\\n<section class=\\"panel\\" ...',
+        '{"file_path":"/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html","content":"<!-- data-model: v2 -->\\n<section class=\\"panel\\" ...',
       args_bytes: 0,
       error: 'File has not been read yet. Read it first before writing to it.',
       note:
@@ -416,7 +416,7 @@ const rows = [
       tool: 'Read',
       args: {
         file_path:
-          '/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html',
+          '/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html',
       },
       then: 'Write the same file with the full corrected content.',
       note: 'Read the file, then write it whole in the next call.',
@@ -432,7 +432,7 @@ const rows = [
     bad: {
       tool: 'Write',
       args_head:
-        '{"__unparsedToolInput":{"raw":"{\\"file_path\\":\\"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_202',
+        '{"__unparsedToolInput":{"raw":"{\\"file_path\\":\\"/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_202',
       args_bytes: 1051,
       error:
         'InputValidationError: Write was called with input that could not be parsed as JSON.',
@@ -443,7 +443,7 @@ const rows = [
       tool: 'Write',
       args: {
         file_path:
-          '/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html',
+          '/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html',
         content: '<!-- data-model: v2 -->\n<section class="panel" ...',
       },
       note: 'Emit the same call again. A rejected call is a decoding failure, not a wrong plan.',
@@ -459,7 +459,7 @@ const rows = [
     bad: {
       tool: 'mcp__ptah__ptah_read_symbol',
       args_head:
-        '{"file":"/home/abdo/.../prototypes/parts-v21/06-limits.html","startLine":328,"maxLines":30}',
+        '{"file":"/home/<user>/.../prototypes/parts-v21/06-limits.html","startLine":328,"maxLines":30}',
       args_bytes: 180,
       error:
         'Error: startLine 328 is past the end of .ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html (255 lines).',
@@ -470,7 +470,7 @@ const rows = [
       args: {
         pattern: 'Concept: Dials',
         path:
-          '/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html',
+          '/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v21/06-limits.html',
       },
       note: 'To find a region, search for it. Read a line range only once you know the line number.',
     },
@@ -487,7 +487,7 @@ const rows = [
     bad: {
       tool: 'Write',
       args_head:
-        '{"file_path":"/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4/06-limits.html","content":"‹!-- data-model',
+        '{"file_path":"/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4/06-limits.html","content":"‹!-- data-model',
       args_bytes: 749,
       error:
         'InputValidationError: Write was called with input that could not be parsed as JSON. You sent (first 200 of 749 bytes) ... Common causes: unescaped backslashes in file paths (use / or \\\\), unescaped control characters, or truncated output. Retry with valid JSON.',
@@ -498,7 +498,7 @@ const rows = [
       tool: 'Write',
       args: {
         file_path:
-          '/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4/06-limits.html',
+          '/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4/06-limits.html',
         content: '<!-- data-model: v2 -->\n<section class="panel" ...',
       },
       note: 'Send the same call again. Do not rewrite the content and do not switch tool.',
@@ -524,7 +524,7 @@ const rows = [
       tool: 'mcp__ptah__ptah_inspect',
       args: {
         workspaceRoot:
-          '/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a',
+          '/home/<user>/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a',
         ops: [{ op: 'list', path: '.ptah/specs/TASK_2026_2492_b6ba/prototypes/parts-v4' }],
       },
       note: 'Name the root, or give the path in full.',

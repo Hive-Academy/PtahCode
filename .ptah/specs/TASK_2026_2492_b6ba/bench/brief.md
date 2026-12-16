@@ -1,8 +1,12 @@
 # Benchmark brief — the fixed task for the settings comparison
 
-Sent verbatim as the `task` of `ptah_agent_spawn`, with `<RUN>` replaced by
-the run id (`a1`, `a2`, `b1`, `b2`). Nothing else changes between runs, so a
-difference in the result belongs to the inference settings.
+Sent verbatim as the `task` of `ptah_agent_spawn`, with two substitutions:
+`<RUN>` becomes the run id (`a1`, `a2`, `b1`, `b2`), and `<WORKTREE>` becomes
+the absolute path of the worktree root. Nothing else changes between runs, so
+a difference in the result belongs to the inference settings.
+
+This repository is public, so the brief holds no home path with a real user
+name (`scripts/check-home-paths.mjs` enforces that).
 
 The task is deliberately small: one dataset of five rows, one output file,
 one mechanical gate. A run takes a few minutes, which keeps the comparison
@@ -24,7 +28,7 @@ Write ONE small static HTML file. This is a benchmark, so follow the steps in
 order and change nothing else.
 
 Call the task folder $T =
-/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba
+<WORKTREE>/.ptah/specs/TASK_2026_2492_b6ba
 Write every path you send to a tool in absolute form.
 
 STEP 1 — run the gate NOW, as your first action, before you plan or read
