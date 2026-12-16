@@ -724,7 +724,11 @@ export function checkDist(dir, { origin = SITE_ORIGIN } = {}) {
       origin,
     });
     const inSitemap = new Set(locs.map(normalizeUrl));
+    // checkSitemap already reported each URL that is invalid or on another
+    // site; only the site's own URLs are compared with the build.
+    const siteOrigin = new URL(origin).origin;
     for (const loc of locs) {
+      if (URL.parse(loc)?.origin !== siteOrigin) continue;
       const route = routeForUrl(loc);
       const page = pages.get(route);
       if (robots && !robotsAllowsUrl(robots, 'Googlebot', loc))

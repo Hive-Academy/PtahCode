@@ -1006,3 +1006,20 @@ test('a FAQPage question whose name or answer is not text is an error, not a cra
     2,
   );
 });
+
+test('a relative or off-site sitemap URL is reported and the check goes on', () => {
+  const report = checkDist(
+    build(
+      goodSite({
+        'sitemap.xml': sitemap('/', '/download').replace(
+          '</urlset>',
+          '<url><loc>/pricing</loc></url><url><loc>https://other.example/x</loc></url></urlset>',
+        ),
+      }),
+    ),
+  );
+  const errors = messages(report, 'error').join('\n');
+  assert.match(errors, /sitemap URL \/pricing is not on https:\/\/ptah.live/);
+  assert.match(errors, /sitemap URL https:\/\/other.example\/x is not on/);
+  assert.doesNotMatch(errors, /has no prerendered page/);
+});
