@@ -522,7 +522,9 @@ export class LanguageAwareDiagnosticsProvider implements IDiagnosticsProvider {
    *   (`registerTypeScriptDiagnosticsProvider`); absent, Go stays Tier 0.
    */
   constructor(
-    private readonly typeScript: IDiagnosticsProvider & { dispose?(): Promise<void> },
+    private readonly typeScript: IDiagnosticsProvider & {
+      dispose?(): Promise<void>;
+    },
     private readonly fs: IFileSystemProvider,
     private readonly parser: SyntaxParser,
     private readonly platform: NodeJS.Platform = process.platform,

@@ -171,7 +171,12 @@ describe('TsDiagnosticsWorker', () => {
 
   it('uses the installed host for both caps and retires idle workers', async () => {
     jest.useFakeTimers();
-    const spawn = jest.fn(() => new Worker('mock', { resourceLimits: { maxOldGenerationSizeMb: 1024 } }));
+    const spawn = jest.fn(
+      () =>
+        new Worker('mock', {
+          resourceLimits: { maxOldGenerationSizeMb: 1024 },
+        }),
+    );
     sut.setSpawner(spawn);
     const scoped = sut.run(request('/ts.js', '/ws', 'scoped'));
     const unscoped = sut.run(request('/ts.js'));

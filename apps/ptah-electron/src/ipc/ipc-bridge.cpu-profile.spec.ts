@@ -112,9 +112,14 @@ describe('IpcBridge — diag:cpu-profile duration clamping', () => {
 
   it('restricts snapshots to main, serializes capture and releases after failure', async () => {
     const captureHeap = ipcMainHandlers.get('diag:heap-snapshot');
-    await expect(captureHeap?.({ ...TRUSTED, senderFrame: null })).rejects.toThrow('main window');
+    await expect(
+      captureHeap?.({ ...TRUSTED, senderFrame: null }),
+    ).rejects.toThrow('main window');
     expect(mkdtemp).not.toHaveBeenCalled();
-    jest.mocked(mkdtemp).mockRejectedValueOnce(new Error('disk full')).mockResolvedValue('/logs/private');
+    jest
+      .mocked(mkdtemp)
+      .mockRejectedValueOnce(new Error('disk full'))
+      .mockResolvedValue('/logs/private');
     const first = captureHeap?.(TRUSTED);
     await expect(captureHeap?.(TRUSTED)).rejects.toThrow('already in progress');
     await expect(first).rejects.toThrow('disk full');

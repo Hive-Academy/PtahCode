@@ -280,7 +280,8 @@ parentPort.on('message', function (message) {
 });
 `;
 
-export const TS_DIAGNOSTICS_WORKER_SOURCE = String.raw`
+export const TS_DIAGNOSTICS_WORKER_SOURCE =
+  String.raw`
 'use strict';
 const { parentPort, workerData } = require('node:worker_threads');
 ` + TS_DIAGNOSTICS_BODY;

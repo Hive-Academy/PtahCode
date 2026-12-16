@@ -41,7 +41,9 @@ function setup() {
   const scope = container.createChildContainer();
   registerElectronDiagnosticsWorker(scope, { warn: jest.fn() }, '/bundle');
   const spawn = install.mock.calls[0][0];
-  expect(scope.resolve(TypeScriptDiagnosticsProvider.WORKER_SPAWNER)).toBe(spawn);
+  expect(scope.resolve(TypeScriptDiagnosticsProvider.WORKER_SPAWNER)).toBe(
+    spawn,
+  );
   return { child, transport: spawn('/ts.js', 1024) };
 }
 
@@ -54,7 +56,11 @@ afterEach(() => {
 it('keeps the thread default for a missing bundle', () => {
   jest.mocked(existsSync).mockReturnValue(false);
   const warn = jest.fn();
-  registerElectronDiagnosticsWorker(container.createChildContainer(), { warn }, '/bundle');
+  registerElectronDiagnosticsWorker(
+    container.createChildContainer(),
+    { warn },
+    '/bundle',
+  );
   expect(warn).toHaveBeenCalledTimes(1);
   expect(install).not.toHaveBeenCalled();
   expect(fork).not.toHaveBeenCalled();
@@ -62,11 +68,15 @@ it('keeps the thread default for a missing bundle', () => {
 
 it('passes the cap, relays messages and waits for exit on termination', async () => {
   const { child, transport } = setup();
-  expect(fork).toHaveBeenCalledWith(join('/bundle', 'ts-diagnostics-worker.mjs'), ['/ts.js'], {
-    stdio: ['ignore', 'inherit', 'pipe'],
-    serviceName: 'ptah-ts-diagnostics',
-    execArgv: ['--max-old-space-size=1024'],
-  });
+  expect(fork).toHaveBeenCalledWith(
+    join('/bundle', 'ts-diagnostics-worker.mjs'),
+    ['/ts.js'],
+    {
+      stdio: ['ignore', 'inherit', 'pipe'],
+      serviceName: 'ptah-ts-diagnostics',
+      execArgv: ['--max-old-space-size=1024'],
+    },
+  );
   const receive = jest.fn();
   transport.on('message', receive);
   transport.postMessage({ id: 1 });
@@ -101,7 +111,10 @@ it('recognizes a V8 heap abort split across stderr chunks', () => {
   const { child, transport } = setup();
   const error = jest.fn();
   transport.on('error', error);
-  child.stderr.emit('data', Buffer.from('FATAL ERROR: JavaScript heap out of '));
+  child.stderr.emit(
+    'data',
+    Buffer.from('FATAL ERROR: JavaScript heap out of '),
+  );
   child.stderr.emit('data', Buffer.from('memory'));
   expect(error.mock.calls[0][0].code).toBe('ERR_WORKER_OUT_OF_MEMORY');
 });
@@ -198,7 +211,9 @@ it('rejects a real pool run at the cap and waits for exit before respawning', as
   // Use the pool directly so this test sees the rejection before provider formatting.
   const { TsDiagnosticsWorker } = jest.requireActual<
     typeof import('../../../../libs/backend/workspace-intelligence/src/diagnostics/ts-diagnostics-worker')
-  >('../../../../libs/backend/workspace-intelligence/src/diagnostics/ts-diagnostics-worker');
+  >(
+    '../../../../libs/backend/workspace-intelligence/src/diagnostics/ts-diagnostics-worker',
+  );
   const pool = new TsDiagnosticsWorker();
   const first = makeChild();
   const second = makeChild();

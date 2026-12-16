@@ -45,7 +45,11 @@ class DiagnosticsProcess extends EventEmitter {
     this.emit('message', message);
   };
 
-  private readonly onFatal = (_type: string, location: string, report: string): void => {
+  private readonly onFatal = (
+    _type: string,
+    location: string,
+    report: string,
+  ): void => {
     // Never forward diagnostic reports, which can contain environment secrets.
     this.fail(HEAP_FAILURE.test(location) || HEAP_FAILURE.test(report));
   };
@@ -108,7 +112,11 @@ class DiagnosticsProcess extends EventEmitter {
 
   private readonly requestKill = (): void => {
     try {
-      if (!this.child.kill() && this.child.pid === undefined && this.exitCode === undefined) {
+      if (
+        !this.child.kill() &&
+        this.child.pid === undefined &&
+        this.exitCode === undefined
+      ) {
         this.child.once('spawn', this.requestKill);
       }
     } catch {
@@ -145,9 +153,12 @@ export function registerElectronDiagnosticsWorker(
 ): void {
   const file = join(bundleDir, 'ts-diagnostics-worker.mjs');
   if (!existsSync(file)) {
-    logger.warn('[Electron DI] TypeScript worker bundle missing, using threads', {
-      file,
-    });
+    logger.warn(
+      '[Electron DI] TypeScript worker bundle missing, using threads',
+      {
+        file,
+      },
+    );
     return;
   }
 

@@ -4,7 +4,10 @@ function loadEntry(args: string[], withPort = true) {
   const argv = process.argv;
   const port = Object.assign(new EventEmitter(), { postMessage: jest.fn() });
   const original = Object.getOwnPropertyDescriptor(process, 'parentPort');
-  Object.defineProperty(process, 'parentPort', { configurable: true, value: withPort ? port : undefined });
+  Object.defineProperty(process, 'parentPort', {
+    configurable: true,
+    value: withPort ? port : undefined,
+  });
   process.argv = ['node', 'entry', ...args];
   try {
     jest.isolateModules(() => {
