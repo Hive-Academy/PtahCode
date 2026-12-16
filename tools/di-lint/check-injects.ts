@@ -1,4 +1,5 @@
 #!/usr/bin/env npx ts-node
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';
@@ -97,6 +98,40 @@ const SCAN_IGNORE = [
   '**/*.test.ts',
   '**/*.d.ts',
 ];
+
+/** The subtrees every scan glob lives under, so git lists only those. */
+const SCAN_ROOTS = ['libs', 'apps'];
+
+/**
+ * Repository-relative paths of every file git knows: tracked files plus
+ * untracked files that are not ignored. A CI checkout has exactly this set on
+ * disk, and Nx hashes exactly this set for its task cache key. fast-glob walks
+ * the raw filesystem instead, so without this filter a git-ignored file under
+ * libs/ or apps/ (a *.bak copy, a tmp-scratch-* harness, generated output) can
+ * change the scan result without changing the Nx hash: `nx run di-lint:lint`
+ * then replays a cached PASS for a tree that CI rejects (issue #1722).
+ * Returns null when git is unavailable, which keeps the plain filesystem scan.
+ */
+function gitVisibleFiles(): Set<string> | null {
+  try {
+    const out = execFileSync(
+      'git',
+      [
+        'ls-files',
+        '-z',
+        '--cached',
+        '--others',
+        '--exclude-standard',
+        '--',
+        ...SCAN_ROOTS,
+      ],
+      { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+    return new Set(out.split('\0').filter(Boolean));
+  } catch {
+    return null;
+  }
+}
 
 function expressionText(node: ts.Expression): string {
   return node.getText().replace(/\s+/g, '');
@@ -552,18 +587,27 @@ async function analyze(options: { selfTest: boolean }): Promise<Result> {
     return { registered, injected, missing, defaultConstructed };
   }
 
-  const tokenFiles = await fg(TOKEN_FILE_GLOBS, {
-    cwd: REPO_ROOT,
-    ignore: SCAN_IGNORE,
-    absolute: true,
-  });
+  const visibleFiles = gitVisibleFiles();
+  /**
+   * The scan globs, restricted to git-visible files when git can answer
+   * (see gitVisibleFiles). Every scan of the workspace goes through here.
+   */
+  const scan = async (globs: string[]): Promise<string[]> => {
+    const files = await fg(globs, {
+      cwd: REPO_ROOT,
+      ignore: SCAN_IGNORE,
+      absolute: true,
+    });
+    if (!visibleFiles) return files;
+    return files.filter((file) =>
+      visibleFiles.has(path.relative(REPO_ROOT, file).replace(/\\/g, '/')),
+    );
+  };
+
+  const tokenFiles = await scan(TOKEN_FILE_GLOBS);
   const aliases = buildTokenAliasMap(tokenFiles);
 
-  const injectableClasses = await fg(INJECTION_GLOBS, {
-    cwd: REPO_ROOT,
-    ignore: SCAN_IGNORE,
-    absolute: true,
-  });
+  const injectableClasses = await scan(INJECTION_GLOBS);
   const parsedInjectionFiles: Array<{
     filePath: string;
     sourceFile: ts.SourceFile;
@@ -601,22 +645,14 @@ async function analyze(options: { selfTest: boolean }): Promise<Result> {
     );
   }
 
-  const registrationFiles = await fg(REGISTRATION_GLOBS, {
-    cwd: REPO_ROOT,
-    ignore: SCAN_IGNORE,
-    absolute: true,
-  });
+  const registrationFiles = await scan(REGISTRATION_GLOBS);
   for (const filePath of registrationFiles) {
     const src = fs.readFileSync(filePath, 'utf8');
     const sf = ts.createSourceFile(filePath, src, ts.ScriptTarget.ES2022, true);
     findRegistrationCalls(sf, registered, aliases);
   }
 
-  const injectionFiles = await fg(INJECTION_GLOBS, {
-    cwd: REPO_ROOT,
-    ignore: SCAN_IGNORE,
-    absolute: true,
-  });
+  const injectionFiles = await scan(INJECTION_GLOBS);
   for (const filePath of injectionFiles) {
     const src = fs.readFileSync(filePath, 'utf8');
     if (!src.includes('@inject(')) continue;
@@ -636,6 +672,36 @@ async function analyze(options: { selfTest: boolean }): Promise<Result> {
   }
 
   return { registered, injected, missing, defaultConstructed };
+}
+
+/**
+ * Files this tool scans that the Nx inputs of `di-lint:lint` do not hash. The
+ * task cache key is a hash of those inputs only, so any scanned-but-unhashed
+ * file changes the scan result without invalidating a cached PASS (issue
+ * #1722). Empty when the two glob sets agree. Runs in --self-test, which CI
+ * runs before the lint.
+ */
+async function unhashedScanFiles(): Promise<string[]> {
+  const projectJsonPath = path.join(__dirname, 'project.json');
+  const project = JSON.parse(fs.readFileSync(projectJsonPath, 'utf8')) as {
+    targets?: { lint?: { inputs?: string[] } };
+  };
+  const projectRoot = path.relative(REPO_ROOT, __dirname).replace(/\\/g, '/');
+  const normalize = (pattern: string): string =>
+    pattern
+      .replace('{workspaceRoot}/', '')
+      .replace('{projectRoot}/', `${projectRoot}/`);
+  const hashed = new Set(
+    await fg((project.targets?.lint?.inputs ?? []).map(normalize), {
+      cwd: REPO_ROOT,
+      ignore: SCAN_IGNORE,
+    }),
+  );
+  const scanned = await fg(
+    [...TOKEN_FILE_GLOBS, ...REGISTRATION_GLOBS, ...INJECTION_GLOBS],
+    { cwd: REPO_ROOT, ignore: SCAN_IGNORE },
+  );
+  return scanned.filter((file) => !hashed.has(file));
 }
 
 function relPath(p: string): string {
@@ -663,6 +729,16 @@ async function main(): Promise<number> {
   }
 
   if (selfTest) {
+    // A cache key that misses a scanned file can replay a PASS for a tree
+    // that fails, so the inputs are part of what the self-test must hold.
+    const unhashed = await unhashedScanFiles();
+    if (unhashed.length > 0) {
+      console.error(
+        `di-lint self-test BROKEN: ${unhashed.length} scanned file(s) are not covered by the Nx inputs of di-lint:lint, so a cached PASS can hide a failing tree:`,
+      );
+      for (const file of unhashed) console.error(`  ${file}`);
+      return 2;
+    }
     const violations = injected.filter(
       (site) => !registered.has(site.resolved),
     );
