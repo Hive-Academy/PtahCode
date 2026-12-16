@@ -183,6 +183,27 @@ Two findings stand without the B arm:
    Prompt cache state dominates it. Any future comparison must report tokens
    per second from the completion signal instead.
 
+## B arm, first attempt: void, and the arm is on hold
+
+Run b1 (agent `d890189f`, CLI session `1335f7ec`) ended after 190 seconds with
+`503 No GGUF model loaded`. The model had dropped out of the server, so the
+run measured nothing: 0 tool calls, no output file. It is not comparable and
+it is not counted.
+
+Its one recorded call is still worth a line. The lane's first `Bash` call came
+back as `__unparsed`, a malformed payload, before the 503. One malformed call
+tells nothing on its own, but it does show the first call of a cold session
+stays a risk under both settings.
+
+Loading the model again with `unsloth studio run` started a second Studio
+server on port 8889 and left port 8888, the port the lanes use, reporting the
+model as unloaded. Stopping that second server made the Studio desktop app
+restart its own backend. Load the model through `POST /api/inference/load` on
+port 8888, or from the Studio window, not with the one-liner command.
+
+The arm is on hold at the user's instruction: a training trial needs the GPU
+and the memory. No intern lane runs until the user says the intern is free.
+
 ## What this changes for the lane work
 
 Neither change is needed for the prototypes. The parts method already brought
