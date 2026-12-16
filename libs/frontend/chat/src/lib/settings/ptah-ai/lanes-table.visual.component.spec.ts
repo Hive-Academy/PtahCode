@@ -430,12 +430,12 @@ describe('LanesTableComponent visual presentation', () => {
   it('keeps the full missing-key status and a single reachable row model at compact width', async () => {
     const { fixture, host } = await mount([
       system('codex', {
-        status: { kind: 'needs-key', label: 'Needs API key', tone: 'warning' },
+        status: { kind: 'needs-key', label: 'Needs key', tone: 'warning' },
       }),
     ]);
     narrow(fixture);
     const row = q(host, '[data-testid="cli-provider-card-codex"]');
-    expect(row?.textContent).toContain('Needs API key');
+    expect(row?.textContent).toContain('Needs key');
     const triggers = row?.querySelectorAll<HTMLButtonElement>(
       '[data-popover-kind="model"]',
     );
@@ -629,7 +629,7 @@ describe('LanesTableComponent visual presentation', () => {
       version: null,
       versionLabel: null,
       credentialAction: true,
-      status: { kind: 'needs-key', label: 'Needs API key', tone: 'warning' },
+      status: { kind: 'needs-key', label: 'Needs key', tone: 'warning' },
     } as LaneTableRow;
     const { fixture, host } = await mount([cursor, instance('a')]);
     const lane = q(host, '[data-testid="cli-provider-card-cursor"]');
