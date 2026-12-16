@@ -173,6 +173,7 @@ export type {
   LaneModelListing,
 } from './lib/lane-model-listing.port';
 export type { RouteCandidateSource, RouteLimitEvidence } from './lib/route-candidate-source.port';
+export { selectLimitWindow } from './lib/pipeline/select-limit-window';
 export { HostRoutingSetting } from './lib/scope/host-routing-setting';
 export { RoutingRulesModelCap } from './lib/scope/routing-rules-model-cap';
 export { DEFAULT_SPAWN_ROUTING_POLICY, SpawnRoutingPolicySetting } from './lib/scope/spawn-routing-policy-setting';

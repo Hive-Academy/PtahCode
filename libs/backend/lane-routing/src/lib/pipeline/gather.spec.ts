@@ -11,7 +11,7 @@ import { CAPABILITY_SEED_ASSET } from '../matrix/seed/capability-seed.asset';
 import { matchSeedToCatalog, type SeedCatalogLane } from '../matrix/seed-catalog-match';
 import { parseSeedDocument } from '../matrix/seed-document';
 import type { PhaseDefinitionReader } from '../phase-definition-reader.port';
-import { defaultLaneFacts } from '../ranking/candidate.types';
+import { defaultLaneFacts, toLaneCandidate } from '../ranking/candidate.types';
 import { emptyRotationState } from '../ranking/rotation.store';
 import { constrainPhase } from '../ranking/hard-constraints';
 import type { RouteCandidateSource, RouteLimitEvidence } from '../route-candidate-source.port';
@@ -22,6 +22,9 @@ import {
   readCandidateToolsDetailed,
 } from './candidate-tools';
 import { gatherRouteCall, type RouteMatrix, type RouteRotation } from './gather';
+import { antigravityLimits, ANTIGRAVITY_MODELS, POOL_NOW } from './model-pool.test-support';
+import { laneForModel, scoreModelPool } from './phase-pool';
+import { scoreCandidate } from './phase-score';
 import {
   capRouteDeadline,
   createRouteDeadline,
@@ -154,6 +157,115 @@ describe('route-deadline', () => {
 });
 
 describe('gatherRouteCall', () => {
+  it.each([true, false])('applies live settings without mutating discovery (catalog %s)', async (choice) => {
+    const efforts = { provenance: 'native', supported: ['low'], default: 'low' } as const;
+    const models = [
+      { id: 'first', provenance: 'reported', efforts },
+      { id: 'second', provenance: 'fallback', efforts },
+      { id: 'auto', provenance: 'reported', efforts },
+      { id: 'dynamic', provenance: 'reported', auto: true, efforts },
+    ] as const;
+    const entry = { laneId: 'codex', models, status: 'ok', fetchedAt: 1000, lastOkAt: 1000 } as const;
+    const catalog = { get: () => entry, refreshIfDue: jest.fn(), refresh: jest.fn() };
+    const list = jest.fn(async () => models);
+    let setting: string | undefined;
+    const listing: LaneModelListing = { list, configuredModel: () => setting };
+    for (setting of ['first', 'second', undefined, 'missing', 'auto', 'dynamic']) {
+      const gathered = await gatherRouteCall({
+        source: { rows: async () => [lane('codex')], limits: async () => new Map(), roles: async () => [] },
+        choice, catalog, listing, matrix: neutralMatrix(), rotation: okRotation(),
+        logger: testLogger(), nowMs: 1000, listingBudgetMs: 100,
+      });
+      const expected = setting === 'first' || setting === 'second' ? setting : undefined;
+      const facts = gathered.models.get('codex');
+      expect(facts?.configuredModel?.id).toBe(expected);
+      expect(facts?.models.filter(model => model.provenance === 'configured')).toEqual(
+        expected ? [{ id: expected, provenance: 'configured', efforts }] : [],
+      );
+      expect(scoreCandidate(gathered.lanes[0], 'sonnet', 'implement', undefined, gathered).model)
+        .toBe(expected ?? 'lane-default');
+    }
+    expect(list).toHaveBeenCalledTimes(choice ? 0 : 6);
+    expect(catalog.refresh).not.toHaveBeenCalled();
+    expect(models.map(model => model.provenance)).toEqual(['reported', 'fallback', 'reported', 'reported']);
+  });
+
+  it.each([true, false])('scores the selected pool after replacing burn (penalty %s)', async (burnRatePenalty) => {
+    const evidence = antigravityLimits(74, false, 13);
+    const limits = evidence.modelLimits;
+    if (!limits) throw new Error('expected pool fixture');
+    const weekly = (usedPct: number) => ({
+      name: 'Weekly', kind: 'weekly' as const, usedPct, resetsAt: POOL_NOW + 4 * 86_400_000,
+    });
+    const entry: RouteLimitEvidence = {
+      ...evidence, state: 'confirmed-room', billing: 'subscription',
+      modelLimits: {
+        ...limits,
+        pools: limits.pools.map(pool => ({
+          ...pool, window: weekly(pool.key === 'antigravity/gemini' ? 74 : 13),
+        })),
+      },
+    };
+    const gathered = await gatherRouteCall({
+      source: {
+        rows: async () => [lane('antigravity')], roles: async () => [], limits: async () => new Map(),
+        limitEvidence: async (_rows, options) => {
+          expect(options?.burnRatePenalty ?? true).toBe(burnRatePenalty);
+          return new Map([['antigravity', entry]]);
+        },
+      },
+      listing: { list: async () => [...ANTIGRAVITY_MODELS, { id: 'unmapped-model', provenance: 'reported' }] },
+      burnRatePenalty, matrix: neutralMatrix(), rotation: okRotation(),
+      logger: testLogger(), nowMs: POOL_NOW, listingBudgetMs: 100,
+    });
+    const gemini = scoreModelPool(gathered.lanes[0], 'sonnet', 'implement', 'gemini-3-pro', gathered);
+    expect(gemini.candidate.limitWindow).toEqual(weekly(74));
+    expect(gemini.candidate.facts.burn?.pressure).toBe(burnRatePenalty ? 'high' : undefined);
+    expect(gemini.scored).toMatchObject({ total: burnRatePenalty ? 43 : 55, parts: { limit: burnRatePenalty ? -12 : 0 } });
+    const claude = scoreModelPool(gemini.candidate, 'sonnet', 'implement', 'claude-sonnet-4-6', gathered);
+    expect(claude.candidate.facts.window?.usedPct).toBe(13);
+    expect(claude.candidate.facts.burn?.pressure).toBe(burnRatePenalty ? 'none' : undefined);
+    expect(claude.scored).toMatchObject({ total: 55, parts: { limit: 0 } });
+    for (const model of ['lane-default', 'unmapped-model']) {
+      const unmapped = scoreModelPool(claude.candidate, 'sonnet', 'implement', model, gathered);
+      expect(unmapped.scored?.model).toBe(model);
+      expect(unmapped.scored?.parts.limit).toBe(burnRatePenalty ? -12 : 0);
+      expect(unmapped.candidate.limitWindow).toEqual(weekly(74));
+      expect(unmapped.candidate.facts.window?.usedPct).toBe(74);
+      expect(unmapped.candidate.facts.burn?.pressure).toBe(burnRatePenalty ? 'high' : undefined);
+    }
+  });
+
+  it('clears inherited burn for a mapped pool without a window', () => {
+    const evidence = antigravityLimits(74, false, 13);
+    const window = { name: 'Weekly', kind: 'weekly', usedPct: 74, resetsAt: POOL_NOW + 4 * 86_400_000 } as const;
+    const entry = { ...evidence, window };
+    const candidate = toLaneCandidate(lane('antigravity'), null, new Map([['antigravity', entry]]), POOL_NOW);
+    expect(candidate.facts.burn?.pressure).toBe('high');
+    const mapped = laneForModel(candidate, 'claude-sonnet-4-6');
+    expect(mapped.limitWindow).toBeUndefined();
+    expect(mapped.facts.window).toBeUndefined();
+    expect(mapped.facts.burn).toBeUndefined();
+  });
+
+  it('orders possible pools by pressure then usage, or usage alone when disabled', () => {
+    const evidence = antigravityLimits(74, false, 13);
+    const limits = evidence.modelLimits;
+    if (!limits) throw new Error('expected pool fixture');
+    const candidate = toLaneCandidate(lane('antigravity'), null);
+    const weekly = { name: 'Weekly', kind: 'weekly', usedPct: 74, resetsAt: POOL_NOW + 4 * 86_400_000 } as const;
+    for (const other of [{ ...weekly, usedPct: 80 }, { ...weekly, usedPct: 85, resetsAt: POOL_NOW + 60_000 }]) {
+      const pools = limits.pools.map(pool => ({ ...pool, window: pool.key === 'antigravity/gemini' ? weekly : other }));
+      for (const order of [pools, [...pools].reverse()]) {
+        const modelLimits = { ...limits, pools: order };
+        expect(laneForModel({ ...candidate, modelLimits }, 'lane-default').limitWindow?.usedPct)
+          .toBe(other.usedPct === 80 ? 80 : 74);
+        const disabled = { ...candidate, modelLimits: { ...modelLimits, burnRatePenalty: false } };
+        expect(laneForModel(disabled, 'lane-default').limitWindow).toEqual(other);
+      }
+    }
+  });
+
   it('retains only known effort evidence when matching effort-specific seed profiles', async () => {
     const nowMs = Date.UTC(2026, 10, 29);
     const matrix = neutralMatrix();

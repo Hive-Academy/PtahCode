@@ -8,7 +8,9 @@
 
 import { createHash } from 'node:crypto';
 import { inject, injectable } from 'tsyringe';
+import { PLATFORM_TOKENS, type IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
+  AgentSpawnEnvironment,
   CLI_AGENT_RUNTIME_TOKENS,
   PTAH_CLI_KEY_PREFIX,
 } from '@ptah-extension/cli-agent-runtime';
@@ -108,7 +110,18 @@ export class LaneModelListingAdapter implements LaneModelListing {
       IAuthSecretsService,
       'getProviderKey' | 'getCredential'
     >,
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+    private readonly workspace: Pick<IWorkspaceProvider, 'getConfiguration'>,
   ) {}
+
+  configuredModel(cli: SystemCliType): string | undefined {
+    try {
+      return AgentSpawnEnvironment.configuredModel(this.workspace, cli);
+    } catch (error: unknown) {
+      this.logger.debug('[lane-routing] model setting unavailable', { cli, reason: failureReason(error) });
+      return undefined;
+    }
+  }
 
   async list(
     row: CliDetectionResult,

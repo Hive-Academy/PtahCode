@@ -517,7 +517,8 @@ function alternateOptions(
     if (facts?.status !== undefined && facts.status !== 'ok') continue;
     for (const listed of facts?.models ?? []) {
       if (
-        listed.provenance !== 'reported' || !isPromotable(listed) || seen.has(listed.id)
+        (listed.provenance !== 'reported' && listed.provenance !== 'configured') ||
+        !isPromotable(listed) || seen.has(listed.id)
       ) continue;
       seen.add(listed.id);
       const candidate = laneForModel(lane, listed.id);
