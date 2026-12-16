@@ -70,10 +70,10 @@ import { VoiceAndAppsSectionComponent } from './sections/voice-and-apps/voice-an
 export class LandingPageComponent {
   constructor() {
     inject(SeoService).setPage({
-      title: 'PtahCode — Your AI dev team. Free and open source.',
+      title: 'PtahCode — Free, open-source AI coding agent desktop app',
       description:
-        'PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you.',
-      url: 'https://ptah.live',
+        'PtahCode is a free, open-source (MIT) AI coding agent desktop app for Windows, macOS and Linux. Run a team of AI agents on your machine with any model.',
+      url: 'https://ptah.live/',
       ogTitle: 'PtahCode — Your AI dev team. Free and open source.',
       ogDescription:
         'PtahCode is a free, MIT-licensed desktop app that runs a team of AI agents on your own machine. Bring any model — open-weight or frontier — and keep your code and keys with you.',
