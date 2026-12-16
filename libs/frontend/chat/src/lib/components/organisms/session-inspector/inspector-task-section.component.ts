@@ -1645,8 +1645,22 @@ let nextTaskSectionId = 0;
     }
     .task-stat {
       --ptah-chart-warn: var(--state-ink-need);
+      display: grid;
       min-width: 0;
       padding: 0.125rem 0.25rem 0.25rem 0.5rem;
+    }
+    /* One baseline for the values, however tall a label grows: the cell
+       stretches the stat, and the value row is pushed to the cell's bottom
+       edge. A fixed label box would break again on a third line. */
+    .task-stat ::ng-deep > ptah-stat {
+      display: flex;
+      flex-direction: column;
+    }
+    .task-stat ::ng-deep > ptah-stat > div {
+      flex: 1 1 auto;
+    }
+    .task-stat ::ng-deep > ptah-stat > div > span:last-of-type {
+      margin-top: auto;
     }
     .task-stat + .task-stat {
       border-inline-start: 1px solid var(--surface-border);
