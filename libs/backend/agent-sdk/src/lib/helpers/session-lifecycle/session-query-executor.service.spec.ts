@@ -499,7 +499,7 @@ describe('hosted Claude runtime cancellation', () => {
       hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: toolUseId,
       tool_input: { command: 'private-hook-input' }, session_id, transcript_path: '', cwd: '',
     }, toolUseId, { signal: run.abortController.signal })).resolves.toBe(denial);
-    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
+    expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
       sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
       toolUseIds: [toolUseId], operationId: expect.any(String), disposition: 'policy-deny', origin: 'pre-tool-use',
       callback: 'pre-tool-use', elapsedMs: expect.any(Number),
@@ -619,7 +619,7 @@ describe('hosted Claude runtime cancellation', () => {
             behavior: scenario === 'permission signal aborted' ? 'allow' : 'deny',
           });
         }
-        expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
+        expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
           sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
           toolUseIds: [toolUseId], operationId: 'test', disposition: permissionDisposition, origin: permissionOrigin,
           callback: 'can-use-tool', elapsedMs: expect.any(Number),

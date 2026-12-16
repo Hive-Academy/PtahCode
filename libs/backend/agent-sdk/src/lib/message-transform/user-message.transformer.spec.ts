@@ -125,7 +125,7 @@ describe('UserMessageTransformer', () => {
       parent_tool_use_id: null,
       message: { content: [{ type: 'tool_result', tool_use_id: 'tool', is_error: true, content: stock }] },
     } as SDKUserMessage;
-    const guard = new FalseCancellationGuard({ info: jest.fn() }, Date.now);
+    const guard = new FalseCancellationGuard({ debug: jest.fn(), info: jest.fn() }, Date.now);
     const query = { tabId: 'tab', realSessionId: null, yieldSequence: 1 };
     guard.recordAbort(query, 'tab', 'host.shutdown', 'host-shutdown');
     guard.observe(query, frame);

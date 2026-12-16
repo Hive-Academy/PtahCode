@@ -572,7 +572,7 @@ export class SessionStreamPump {
       this.registry.falseCancellation.recordHumanInput(session, session.turnInFlight);
     }
 
-    this.logger.info(`[SessionLifecycle] Sending message to ${sessionId}`, {
+    this.logger.debug(`[SessionLifecycle] Sending message to ${sessionId}`, {
       contentLength: content.length,
       fileCount: files?.length || 0,
       imageCount: images?.length || 0,
@@ -680,7 +680,7 @@ export class SessionStreamPump {
       session.resolveNext = null;
     }
 
-    this.logger.info(
+    this.logger.debug(
       session.turnInFlight
         ? `[SessionLifecycle] Message held for ${sessionId} — turn in flight, will send at turn end`
         : `[SessionLifecycle] Message queued for ${sessionId}`,

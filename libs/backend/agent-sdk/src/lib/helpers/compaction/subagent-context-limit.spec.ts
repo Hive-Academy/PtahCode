@@ -33,7 +33,7 @@ it('warns at the effective threshold and deduplicates streamed blocks without a 
     stopFired: false, stopInFlight: false, initialContext: undefined as number | undefined, warningRequestCount: undefined as number | undefined };
   const effective = limits.settings(settings, state, message, route);
   const usage = { inputTokens: 153_000, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  const logger = { info: jest.fn(), warn: jest.fn() };
+  const logger = { debug: jest.fn(), warn: jest.fn() };
   for (let i = 0; i < 2; i++) countSubagentUsage(state, { id: 'request1', model: 'batch2-model' }, usage, effective, new AgentBudgetPolicy(effective), 'spawn', 'session', 'task', logger);
   expect(state.policySnapshot.warned).toBe(true);
   expect(state.warningRequestCount).toBe(1);
@@ -70,7 +70,7 @@ it('treats a detected provider context limit as a warning threshold that pauses 
   const effective = limits.settings(settings, state, message, route);
   expect(effective.handoffContextTokens).toBe(180_000);
   const usage = { inputTokens: 185_000, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  countSubagentUsage(state, { id: 'over-limit', model: 'batch2-model' }, usage, effective, new AgentBudgetPolicy(effective), 'spawn', 'session', 'task', { info: jest.fn(), warn: jest.fn() });
+  countSubagentUsage(state, { id: 'over-limit', model: 'batch2-model' }, usage, effective, new AgentBudgetPolicy(effective), 'spawn', 'session', 'task', { debug: jest.fn(), warn: jest.fn() });
   // Reaching the detected limit marks the warning; the agent is neither finalized nor forced to stop here.
   expect(state.policySnapshot.warned).toBe(true);
   expect(state.stopFired).toBe(false);

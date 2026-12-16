@@ -40,7 +40,7 @@ function runningCancellation(corrected: boolean): SDKMessage {
 }
 
 function setup() {
-  const logger = { info: jest.fn(), warn: jest.fn() };
+  const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn() };
   let time = 0;
   const guard = new FalseCancellationGuard(logger, () => time);
   return { guard, logger, setTime: (next: number) => { time = next; } };
@@ -158,7 +158,7 @@ describe('FalseCancellationGuard', () => {
     const query = queryIdentity();
     guard.observe(query, runningCancellation(false));
     expect(guard.observe(query, result)).toBeUndefined();
-    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Tool result classified', expect.objectContaining({
+    expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Tool result classified', expect.objectContaining({
       toolUseIds: [toolUseId], classification: 'other-tool-error',
     }));
 
@@ -398,7 +398,7 @@ describe('FalseCancellationGuard', () => {
       setTime(4_000);
       guard.observe(query, result);
 
-      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', expect.objectContaining({
+      expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', expect.objectContaining({
         toolUseIds: ['toolu_seen'], callback: 'pre-tool-use', elapsedMs: 0,
       }));
       expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
