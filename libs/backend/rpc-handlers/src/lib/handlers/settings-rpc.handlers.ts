@@ -71,6 +71,8 @@ const SETUP_PAIR_KEYS = new Set(['setup.provider', 'setup.model']);
 const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
   ['skills.enhancement.provider', 'enhancement'],
   ['memory.curatorProvider', 'memory-curator'],
+  ['training.intern.provider', 'intern'],
+  ['voice.refiner.provider', 'voice-refiner'],
 ]);
 
 /**

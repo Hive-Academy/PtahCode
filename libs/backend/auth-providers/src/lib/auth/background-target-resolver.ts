@@ -22,6 +22,7 @@ import {
   toBackgroundMatrixProviderId,
   type BackgroundRole,
   type InheritedBackgroundTarget,
+  type ProviderTierScope,
   type SetupPairState,
 } from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
@@ -38,6 +39,15 @@ import {
 function freezeAuth(auth: OneShotAuthOverride): Readonly<OneShotAuthOverride> {
   return Object.freeze({ ...auth, env: Object.freeze({ ...auth.env }) });
 }
+
+/** Tier scope for the inherited-target preview. `lane` mirrors a tools-off, one-shot role. */
+const INHERITED_TARGET_TIER_SCOPE: Readonly<Record<BackgroundRole, ProviderTierScope>> = {
+  setup: 'mainAgent',
+  'memory-curator': 'mainAgent',
+  enhancement: 'lane',
+  intern: 'mainAgent',
+  'voice-refiner': 'lane',
+};
 
 function isKnownProvider(providerId: string): boolean {
   return isClaudeConnectionProviderId(providerId) ||
@@ -77,7 +87,10 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     checkBackgroundSignal(signal);
     const scope = request.scope;
     const runtime = providerRuntimeFor(providerId);
-    const preferredTier = request.role === 'enhancement' && runtime === 'claude-sdk' ? 'haiku' : undefined;
+    const preferredTier =
+      (request.role === 'enhancement' || request.role === 'voice-refiner') && runtime === 'claude-sdk'
+        ? 'haiku'
+        : undefined;
     const { model, modelSource, rejectedModel } = this.workspace.selectBackgroundModel(
       providerId, scope, request.workspaceRoot.trim(), request.model, undefined, preferredTier,
     );
@@ -246,7 +259,7 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     const path = workspaceRoot?.trim() ?? '';
     const requestedModel = this.workspace.readInheritedRoleModel(role, path);
     const { providerId, model, modelSource, rejectedModel } = await this.workspace.selectBackgroundWorkspace(
-      path, role === 'enhancement' ? 'lane' : 'mainAgent', requestedModel, signal,
+      path, INHERITED_TARGET_TIER_SCOPE[role], requestedModel, signal,
     );
     checkBackgroundSignal(signal);
     return isKnownProvider(providerId) ? { providerId, model, modelSource, ...(rejectedModel && { rejectedModel }) } : null;

@@ -56,6 +56,7 @@ import {
 import {
   backgroundSaveRejectionMessage,
   buildConsumerRows,
+  CONSUMER_PROVIDER_KEYS,
   consumerPatch,
   formatProviderDisplayName,
   providerReadiness,
@@ -72,6 +73,13 @@ const FOCUS =
 const ACTION = `btn btn-ghost btn-sm px-2 text-xs font-medium text-base-content underline underline-offset-2 ${FOCUS}`;
 const CELL = `flex w-full min-w-0 items-center justify-between gap-2 text-left ${FOCUS}`;
 const SAVE_SCOPE = 'global';
+/** Local-model runtime facts shown read-only until the GPU lease and adapter catalog land. */
+const LOCAL_RUNTIME_DISPLAY: Readonly<
+  Partial<Record<ProviderConsumerId, { adapter: string; device: string; interlock: string }>>
+> = {
+  intern: { adapter: 'Base model (no adapter yet)', device: 'GPU · exclusive (planned)', interlock: 'Block (planned)' },
+  'voice-refiner': { adapter: 'Base model (no adapter yet)', device: 'CPU (planned)', interlock: 'Yield (planned)' },
+};
 // Matches the ENHANCE_TIMEOUT_* values in file-settings-keys.ts.
 const TIMEOUT_MIN_SEC = 15;
 const TIMEOUT_MAX_SEC = 600;
@@ -159,6 +167,23 @@ const TIMEOUT_DEFAULT_SEC = 120;
                   class="mt-[var(--ptah-gap-label)] text-sm leading-snug text-base-content-muted"
                 >
                   Keeps useful context for future chats.
+                </p>
+              }
+              @if (localRuntime[row.id]; as runtime) {
+                <!-- Display only: the local model runtime is not configurable yet. -->
+                <dl
+                  class="mt-[var(--ptah-gap-label)] grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-xs text-base-content-muted"
+                  [attr.data-testid]="'consumer-runtime-' + row.id"
+                >
+                  <dt>Adapter</dt>
+                  <dd [attr.data-testid]="'consumer-runtime-adapter-' + row.id">{{ runtime.adapter }}</dd>
+                  <dt>Device</dt>
+                  <dd [attr.data-testid]="'consumer-runtime-device-' + row.id">{{ runtime.device }}</dd>
+                  <dt>Training interlock</dt>
+                  <dd [attr.data-testid]="'consumer-runtime-interlock-' + row.id">{{ runtime.interlock }}</dd>
+                </dl>
+                <p class="text-xs italic text-base-content-muted" [attr.data-testid]="'consumer-runtime-note-' + row.id">
+                  Local runtime settings are not configurable yet.
                 </p>
               }
             </div>
@@ -734,6 +759,7 @@ export class ProviderConsumerAssignmentsComponent {
   protected readonly action = ACTION;
   protected readonly cell = CELL;
   protected readonly providerName = formatProviderDisplayName;
+  protected readonly localRuntime = LOCAL_RUNTIME_DISPLAY;
   readonly timeoutNotice = input<{ seconds: number } | null>(null);
   readonly disabled = input<boolean>(false);
   readonly initialEditingConsumerId = input<ProviderConsumerId | null>(null);
@@ -882,6 +908,8 @@ export class ProviderConsumerAssignmentsComponent {
         setup: this.state.setupModel(),
         memory: this.state.memory(),
         enhancement: this.state.enhancement(),
+        intern: this.state.intern(),
+        voiceRefiner: this.state.voiceRefiner(),
       },
       this.effectiveRoute(),
       (key) => this.state.scopeEntry(key),
@@ -1156,7 +1184,7 @@ export class ProviderConsumerAssignmentsComponent {
       context,
     );
     const commit = this.state.commit();
-    const field = id === 'memory-curator' ? 'memory.curatorProvider' : 'skills.enhancement.provider';
+    const field = CONSUMER_PROVIDER_KEYS[id];
     const rejection = commit.rejections?.find(({ fields }) => fields.includes(field));
     if (rejection) {
       const draft = this.currentDraft();
@@ -1175,6 +1203,8 @@ export class ProviderConsumerAssignmentsComponent {
   ): Promise<void> {
     if (retryKey === 'setup') await this.state.refreshSetupModel();
     else if (retryKey === 'memory') await this.state.refreshMemory();
+    else if (retryKey === 'intern') await this.state.refreshIntern();
+    else if (retryKey === 'voiceRefiner') await this.state.refreshVoiceRefiner();
     else await this.state.refreshEnhancement();
   }
   protected editTimeout(): void {

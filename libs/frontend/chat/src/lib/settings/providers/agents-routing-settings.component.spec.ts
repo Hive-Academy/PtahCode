@@ -200,13 +200,13 @@ describe('AgentsRoutingSettingsComponent', () => {
       'background-roles-summary',
     );
     expect(summary?.textContent).toContain('Background models');
-    expect(summary?.textContent).toContain('4 roles');
+    expect(summary?.textContent).toContain('6 roles');
     expect(
       summary
         ?.querySelector('[data-testid="background-roles-list"]')
         ?.textContent?.replace(/\s+/g, ' ')
         .trim(),
-    ).toBe('Setup, Memory curator, enhancement, decision');
+    ).toBe('Setup, Memory curator, enhancement, Intern, Voice refiner, decision');
     const list = Array.from(summary?.querySelectorAll('span') ?? []).find(
       (span) => span.textContent?.includes('enhancement'),
     );

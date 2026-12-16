@@ -74,6 +74,8 @@ const AGENTS_ROUTING_SECTIONS: ReadonlySet<string> =
     'cli-agents',
     'memory-curator',
     'enhancement',
+    'intern',
+    'voice-refiner',
   ]);
 
 const isProvidersSection = (

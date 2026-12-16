@@ -101,6 +101,22 @@ function directPinMethod(pin: string): 'apiKey' | 'claudeCli' | undefined {
   return undefined;
 }
 
+/**
+ * The settings keys `readInheritedRoleModel` falls back to per role, or `null`
+ * for a role with no inherited-model resolution. `Record<BackgroundRole, …>`
+ * makes a role added without its keys a compile error rather than a role that
+ * silently reads another role's keys.
+ */
+const INHERITED_ROLE_MODEL_KEYS: Readonly<
+  Record<BackgroundRole, { readonly providerKey: string; readonly modelKey: string } | null>
+> = {
+  setup: null,
+  enhancement: { providerKey: 'skills.enhancement.provider', modelKey: 'skills.enhancement.model' },
+  'memory-curator': { providerKey: 'memory.curatorProvider', modelKey: 'memory.curatorModel' },
+  intern: { providerKey: 'training.intern.provider', modelKey: 'training.intern.model' },
+  'voice-refiner': { providerKey: 'voice.refiner.provider', modelKey: 'voice.refiner.model' },
+};
+
 export function checkBackgroundSignal(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw new BackgroundRunError('cancelled', { providerId: '' });
@@ -298,10 +314,9 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   }
 
   readInheritedRoleModel(role: BackgroundRole, path: string): string {
-    if (role === 'setup') return '';
-    const [providerKey, modelKey] = role === 'enhancement'
-      ? ['skills.enhancement.provider', 'skills.enhancement.model']
-      : ['memory.curatorProvider', 'memory.curatorModel'];
+    const keys = INHERITED_ROLE_MODEL_KEYS[role];
+    if (!keys) return '';
+    const { providerKey, modelKey } = keys;
     if (this.scope.readForPath<string>(providerKey, path, true)?.trim()) return '';
     const model = this.scope.readForPath<string>(modelKey, path, true)?.trim();
     return model === 'inherit' ? '' : model ?? '';

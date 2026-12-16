@@ -73,6 +73,8 @@ import type {
   ProvidersEffectiveRoute,
   ProvidersEnhancementSettings,
   ProvidersExternalAuthAction,
+  ProvidersInternSettings,
+  ProvidersVoiceRefinerSettings,
   ProvidersMainSources,
   ProvidersCliTest,
   ProvidersCliAgents,
@@ -84,7 +86,11 @@ import type {
   ProvidersSetupRowState,
   SaveOperation,
 } from './providers-settings.types';
-import { PROVIDERS_ENHANCEMENT_KEYS } from './providers-settings.types';
+import {
+  PROVIDERS_ENHANCEMENT_KEYS,
+  PROVIDERS_INTERN_KEYS,
+  PROVIDERS_VOICE_REFINER_KEYS,
+} from './providers-settings.types';
 import { WorkspaceScopeService } from './workspace-scope.service';
 
 export type {
@@ -92,6 +98,10 @@ export type {
   ProvidersEffectiveRoute,
   ProvidersEnhancementSettings,
   ProvidersEnhancementPatch,
+  ProvidersInternSettings,
+  ProvidersInternPatch,
+  ProvidersVoiceRefinerSettings,
+  ProvidersVoiceRefinerPatch,
   ProvidersEditContext,
   ProvidersSettingsCommit,
   ProvidersSettingsPatch,
@@ -249,6 +259,9 @@ export class ProvidersSettingsStateService {
     createSectionStore<RpcMethodResult<'memory:getTriggers'>['triggers']>();
   private readonly enhancementStore =
     createSectionStore<ProvidersEnhancementSettings>();
+  private readonly internStore = createSectionStore<ProvidersInternSettings>();
+  private readonly voiceRefinerStore =
+    createSectionStore<ProvidersVoiceRefinerSettings>();
   private readonly setupModelStore = createSectionStore<SetupModelData>();
   private readonly backgroundEligibilityStore =
     createSectionStore<BackgroundEligibilityResult>();
@@ -278,6 +291,8 @@ export class ProvidersSettingsStateService {
   readonly effort = this.freshEffortView(this.effortStore, this.effortRevision);
   readonly memory = this.view(this.memoryStore);
   readonly enhancement = this.view(this.enhancementStore);
+  readonly intern = this.view(this.internStore);
+  readonly voiceRefiner = this.view(this.voiceRefinerStore);
   readonly setupModel = this.view(this.setupModelStore);
   private readonly backgroundEligibilitySection = this.view(
     this.backgroundEligibilityStore,
@@ -386,6 +401,8 @@ export class ProvidersSettingsStateService {
       this.refreshEffort(),
       this.refreshMemory(),
       this.refreshEnhancement(),
+      this.refreshIntern(),
+      this.refreshVoiceRefiner(),
       this.refreshSetupModel(),
       this.refreshCliAgents(),
       this.refreshCliModels(),
@@ -1028,6 +1045,43 @@ export class ProvidersSettingsStateService {
         throw new Error('Enhancement settings unavailable');
       return { provider, model: model === 'inherit' ? '' : model, timeoutMs };
     });
+  }
+  async refreshIntern(): Promise<void> {
+    await this.read(this.internStore, () =>
+      this.readRolePair(PROVIDERS_INTERN_KEYS, 'Intern settings unavailable'),
+    );
+  }
+  async refreshVoiceRefiner(): Promise<void> {
+    await this.read(this.voiceRefinerStore, () =>
+      this.readRolePair(
+        PROVIDERS_VOICE_REFINER_KEYS,
+        'Voice refiner settings unavailable',
+      ),
+    );
+  }
+  /**
+   * Reads one background role's provider and model keys. An unset key has no
+   * registered default and reads back `undefined`: the role follows the main
+   * agent, so it stays absent rather than failing the section.
+   */
+  private async readRolePair(
+    keys: { readonly provider: string; readonly model: string },
+    unavailable: string,
+  ): Promise<{ provider?: string; model?: string }> {
+    const [provider, model] = await Promise.all(
+      (['provider', 'model'] as const).map(async (field) => {
+        const result = await this.require('settings:get', { key: keys[field] });
+        if (!result.success) throw new Error(unavailable);
+        const value: unknown = result.value;
+        if (value !== undefined && value !== null && typeof value !== 'string')
+          throw new Error(unavailable);
+        return value ?? undefined;
+      }),
+    );
+    return {
+      ...(provider !== undefined ? { provider } : {}),
+      ...(model !== undefined ? { model } : {}),
+    };
   }
   /** The newest lane reads (orchestration, CLI agents); `redetectClis()` waits for them. Never rejected. */
   private orchestrationRead: Promise<void> = Promise.resolve();
