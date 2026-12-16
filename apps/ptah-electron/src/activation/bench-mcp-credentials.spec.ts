@@ -86,7 +86,7 @@ describe('isBenchTempHome', () => {
 
   it.each([
     ['a real POSIX home', '/home/user', '/tmp', 'linux'],
-    ['a real win32 home', 'C:\\Users\\abdo', 'C:\\Temp', 'win32'],
+    ['a real win32 home', 'C:\\Users\\dev', 'C:\\Temp', 'win32'],
     [
       'a temp directory of another tool',
       '/tmp/some-other-tool-1',
