@@ -186,7 +186,7 @@ Implicit requirements not addressed: updating `esm-bundle-gate.spec.ts` when add
 
 ## Verification Evidence
 
-Checks run directly in `/home/abdo/projects/PtahCode/.claude-worktrees/memory-models-byo-embeddings`:
+Checks run directly in `/home/<user>/projects/PtahCode/.claude-worktrees/memory-models-byo-embeddings`:
 
 1. `ptah_get_diagnostics` on the 4 changed `workspace-intelligence` source files: **0 errors, 0 warnings** (`clean`).
 2. `npx tsc --noEmit --project apps/ptah-electron/tsconfig.ts-diagnostics-worker.json`: **exited 0** (0 errors).
