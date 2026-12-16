@@ -22,6 +22,7 @@ import {
   normalizeUrl,
   parseRobots,
   parseSitemap,
+  decodeEntities,
   robotsAllows,
   robotsBlocksRoot,
   routeForFile,
@@ -1110,4 +1111,37 @@ test('a custom element named like a text-only tag does not hide the page', () =>
     }),
   );
   assert.deepEqual(p.h1s, ['Ptah', 'Second']);
+});
+
+test('a processing instruction holding ">" and tag-like text does not hide the sitemap', () => {
+  const xml = `<?xml version="1.0"?><?note a > b <urlset> ?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>`;
+  assert.deepEqual(parseSitemap(xml), {
+    isIndex: true,
+    locs: ['https://ptah.live/pages.xml'],
+  });
+});
+
+test('non-ASCII element names keep sitemap nesting right', () => {
+  const ns = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+  const xml = `<urlset xmlns="${ns}" xmlns:é="${ns}">
+<url><vidéo xmlns="https://example.com/v"><loc>https://ptah.live/v.mp4</loc></vidéo><loc>https://ptah.live/watch</loc></url>
+<é:url><é:loc>https://ptah.live/b</é:loc></é:url></urlset>`;
+  assert.deepEqual(parseSitemap(xml).locs, [
+    'https://ptah.live/watch',
+    'https://ptah.live/b',
+  ]);
+});
+
+test('a bad character reference in another attribute does not stop the sitemap read', () => {
+  const xml =
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url data-x="&#99999999;"><loc>https://ptah.live/a</loc></url></urlset>';
+  assert.deepEqual(parseSitemap(xml).locs, ['https://ptah.live/a']);
+  assert.equal(decodeEntities('&#99999999;'), '&#99999999;');
+});
+
+test('references are decoded once, so a namespace URI cannot turn into another', () => {
+  const xml = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><x xmlns="http://www.sitemaps.org/schemas/sitemap/0.&#38;#x39;"><loc>https://ptah.live/x.png</loc></x><loc>https://ptah.live/page</loc></url></urlset>`;
+  assert.deepEqual(parseSitemap(xml).locs, ['https://ptah.live/page']);
+  assert.equal(decodeEntities('&#38;#x39;'), '&#x39;');
 });

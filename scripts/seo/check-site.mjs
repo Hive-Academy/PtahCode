@@ -60,18 +60,29 @@ export function parseAttributes(tag) {
 }
 
 /** Decode the few entities Angular's serializer emits in attributes and text. */
+const NAMED_ENTITIES = {
+  quot: '"',
+  apos: "'",
+  lt: '<',
+  gt: '>',
+  nbsp: ' ',
+  amp: '&',
+};
+
+/**
+ * Decode character references and the few named entities Angular's
+ * serializer emits, in one pass, so an "&" that a reference produces never
+ * starts another one. A reference to no real character is left as written.
+ */
 export function decodeEntities(text) {
-  return text
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) =>
-      String.fromCodePoint(parseInt(n, 16)),
-    )
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&');
+  return text.replace(
+    /&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|(quot|apos|lt|gt|nbsp|amp));/g,
+    (ref, dec, hex, name) => {
+      if (name) return NAMED_ENTITIES[name];
+      const cp = dec !== undefined ? Number(dec) : parseInt(hex, 16);
+      return cp <= 0x10ffff ? String.fromCodePoint(cp) : ref;
+    },
+  );
 }
 
 /**
@@ -562,14 +573,19 @@ export function checkRobots(
   return robots;
 }
 
-/** Parse the <loc> values out of a sitemap or sitemap index. */
+// The characters of an XML name (letters and digits of any script included),
+// less the colon, which splits a prefix from the local name.
+const XML_NAME = '[\\p{L}\\p{M}\\p{N}_.\\-\\u00B7]+';
+
 /** True when a response body is a sitemap, not an HTML error page served with 200. */
 function sitemapRoot(text) {
   // The document's first element, after the XML prolog, comments and doctype.
   const rest = (text ?? '')
     .replace(/^\uFEFF/, '')
     .replace(/^(?:\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i, '');
-  const m = rest.match(/^<([\w.-]+:)?(urlset|sitemapindex)\b/i);
+  const m = rest.match(
+    new RegExp(`^<(${XML_NAME}:)?(urlset|sitemapindex)(?=[\\s/>])`, 'iu'),
+  );
   return m ? { prefix: m[1] ?? '', name: m[2].toLowerCase() } : null;
 }
 
@@ -579,8 +595,20 @@ export function isSitemapXml(text) {
 
 // One XML token: a comment, CDATA, a processing instruction or doctype, a
 // start, end or empty-element tag, or a run of text.
-const XML_TOKEN =
-  /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<[?!][^>]*>?|<(\/?)([\w.:-]+)((?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|[^<]+|</g;
+const XML_TOKEN = new RegExp(
+  [
+    '<!--[\\s\\S]*?(?:-->|$)',
+    '<!\\[CDATA\\[([\\s\\S]*?)(?:\\]\\]>|$)',
+    // A processing instruction runs to its own "?>", whatever it holds.
+    '<\\?[\\s\\S]*?(?:\\?>|$)',
+    '<!DOCTYPE[^[>]*(?:\\[[\\s\\S]*?\\][^>]*)?>?',
+    '<![^>]*>?',
+    `<(\\/?)(${XML_NAME}(?::${XML_NAME})?)((?:\\s+[^\\s=/>]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+))?)*)\\s*(\\/?)>`,
+    '[^<]+',
+    '<',
+  ].join('|'),
+  'gu',
+);
 
 /**
  * The root type and <loc> values of a sitemap or sitemap index, read from
@@ -627,12 +655,12 @@ export function parseSitemap(xml) {
     }
     const parent = stack.at(-1);
     const ns = new Map(parent?.ns);
+    // Only namespace declarations matter here; other attributes are skipped.
     for (const a of (attrs ?? '').matchAll(
-      /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g,
+      /(xmlns(?::[^\s=/>]+)?)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g,
     )) {
       const value = decodeEntities(a[2] ?? a[3] ?? a[4] ?? '');
-      if (a[1] === 'xmlns') ns.set('', value);
-      else if (a[1].startsWith('xmlns:')) ns.set(a[1].slice(6), value);
+      ns.set(a[1] === 'xmlns' ? '' : a[1].slice(6), value);
     }
     const colon = qname.indexOf(':');
     const prefix = colon < 0 ? '' : qname.slice(0, colon);
