@@ -787,6 +787,58 @@ describe('ProvidersSettingsStateService', () => {
     );
   });
 
+  it('loads Intern and Voice refiner from their own keys, treating an unset key as absent', async () => {
+    enhancementResponse['training.intern.provider'] = 'ollama';
+    enhancementResponse['training.intern.model'] = 'qwen3:8b';
+    handlers.set('settings:get', async (params) => {
+      const key = (params as { key: string }).key;
+      return success({
+        success: true,
+        value: key in enhancementResponse ? enhancementResponse[key] : undefined,
+      });
+    });
+    await service.refreshIntern();
+    await service.refreshVoiceRefiner();
+    expect(service.intern().data).toEqual({ provider: 'ollama', model: 'qwen3:8b' });
+    expect(service.voiceRefiner()).toEqual({ status: 'ready', data: {}, error: null });
+  });
+
+  it('fails the Voice refiner section on a non-string value', async () => {
+    enhancementResponse['voice.refiner.provider'] = 42;
+    await service.refreshVoiceRefiner();
+    expect(service.voiceRefiner().status).toBe('error');
+    expect(service.voiceRefiner().data).toBeNull();
+  });
+
+  it('saves Intern and Voice refiner fields to their own keys with readback', async () => {
+    const reviewed = await context();
+    call.mockClear();
+    await service.saveSettings(
+      {
+        intern: { provider: 'ollama', model: ' qwen3:8b ' },
+        voiceRefiner: { provider: '', model: '' },
+      },
+      reviewed,
+    );
+    expect(service.commit()).toMatchObject({
+      status: 'saved',
+      saved: [
+        'training.intern.provider',
+        'training.intern.model',
+        'voice.refiner.provider',
+        'voice.refiner.model',
+      ],
+    });
+    for (const [key, value] of [
+      ['training.intern.provider', 'ollama'],
+      ['training.intern.model', 'qwen3:8b'],
+      ['voice.refiner.provider', ''],
+      ['voice.refiner.model', ''],
+    ] as const) {
+      expect(call.mock.calls).toContainEqual(['settings:set', { key, value }]);
+    }
+  });
+
   it('saves enhancement fields with readback', async () => {
     const reviewed = await context();
     call.mockClear();

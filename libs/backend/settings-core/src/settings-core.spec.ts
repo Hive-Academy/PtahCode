@@ -814,6 +814,9 @@ describe('TC-18: Isolation guarantee — zero unauthorized consumers', () => {
       /libs[\\/]backend[\\/]cli-engine[\\/]/,
       // auth-providers consumes WorkspaceScopeResolver for per-workspace provider resolution.
       /libs[\\/]backend[\\/]auth-providers[\\/]/,
+      // local-model-roles extends BaseSettingsRepository (mirrors CustomProviderStore)
+      // for its own settings-backed LocalModelRoleDescriptor store.
+      /libs[\\/]backend[\\/]local-model-roles[\\/]/,
       // output-styles reads `outputStyle.selectedName` (and its workspace scope)
       // to resolve the per-session activation. It owns that read for BOTH the
       // chat path and the CLI-agent spawn path, which cannot see each other.
