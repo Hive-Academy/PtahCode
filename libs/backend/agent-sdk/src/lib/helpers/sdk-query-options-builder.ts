@@ -2028,8 +2028,68 @@ export class SdkQueryOptionsBuilder {
       );
     }
 
-    // `credential` and `endpoint` describe `effectiveAuthEnv`: the env the beta,
-    // settingSources and base-URL decisions read, not the composed child env.
+    // The env the child process actually starts with: the certified named
+    // launch, or the three-step composition from the session's own resolution.
+    // Never `effectiveAuthEnv`, which a non-named profile override can
+    // replace; assigned to `options.env` below (#1766).
+    const childEnv = named
+      ? certifiedNamedEnv(
+          named.route,
+          named.launch,
+          namedRunPolicy(
+            sessionConfig?.workflowsDisabled,
+            experimentalBetaEnv(effectiveAuthEnv.ANTHROPIC_BASE_URL),
+          ),
+        )
+      : (() => {
+          // The three-step composition (#1715, D-016): strip every
+          // provider name from the host env, restore the user's own
+          // ambient values the resolution does not conflict with, then
+          // apply the resolved provider's own values. Replaces the old
+          // `{ ...process.env, ...effectiveAuthEnv }` spread, which
+          // carried the user's ENTIRE shell environment (including
+          // stale provider names) into the chat child.
+          const composed = composeChildEnv(
+            process.env,
+            ambientSeed,
+            resolvedProviderEnv as ResolvedProviderEnv,
+          );
+          // D-016's visible diagnostic: report, never remove.
+          const routing = ambientRoutingNotice(
+            ambientSeed,
+            resolvedProviderEnv as ResolvedProviderEnv,
+          );
+          if (routing && shouldReportAmbientRouting(routing, 'chat')) {
+            this.logger.warn(
+              `[SdkQueryOptionsBuilder] ${describeAmbientRouting(routing, 'chat')}`,
+              { sessionId, host: routing.host, source: routing.source },
+            );
+          }
+          return {
+            ...composed,
+            NO_PROXY: '127.0.0.1,localhost',
+            ...experimentalBetaEnv(composed['ANTHROPIC_BASE_URL']),
+            // SDK first-byte wait below the no-activity watchdog window, so the
+            // SDK retry is announced before the watchdog can fire. A named run
+            // keeps the SDK default: its certified env takes '1' keys only.
+            ...firstByteTimeoutEnv({ ...process.env, ...composed }),
+            // No CLAUDE_CODE_MAX_CONTEXT_TOKENS: the pinned CLI reads it only
+            // when DISABLE_COMPACT is also set (see auto-compact-control.ts).
+            // Kill switch: disable the SDK's built-in workflows (ultracode/workflow
+            // keyword) only when the persisted `workflows.disabled` config resolved
+            // to true at the session origination point (chat-session.service). When
+            // absent/false the env is untouched so workflows stay ON.
+            ...(sessionConfig?.workflowsDisabled
+              ? { CLAUDE_CODE_DISABLE_WORKFLOWS: '1' }
+              : {}),
+          };
+        })();
+
+    // `credential` and `endpoint` describe `childEnv`, the env assigned to
+    // `options.env`, so the line never claims a route the child does not run.
+    // `betas`, `betaDecision` and `settingSources` still describe the gates
+    // above, which read `effectiveAuthEnv` on purpose (B14b); moving them to
+    // the child env is a separate behavior change (#1766 decision).
     const { betas, betaDecision } = this.buildBetas(effectiveAuthEnv);
     this.logger.info(
       '[SdkQueryOptionsBuilder] Claude route',
@@ -2039,7 +2099,7 @@ export class SdkQueryOptionsBuilder {
         settingSources,
         betas,
         betaDecision,
-        env: effectiveAuthEnv,
+        env: childEnv,
       }),
     );
 
@@ -2121,59 +2181,10 @@ export class SdkQueryOptionsBuilder {
         // Computed once above so the built-in skill guard scans exactly the
         // tiers this child loads.
         settingSources,
-        // A named run gets the certified env only, plus run-policy keys.
-        env: named
-          ? certifiedNamedEnv(
-              named.route,
-              named.launch,
-              namedRunPolicy(
-                sessionConfig?.workflowsDisabled,
-                experimentalBetaEnv(effectiveAuthEnv.ANTHROPIC_BASE_URL),
-              ),
-            )
-          : (() => {
-              // The three-step composition (#1715, D-016): strip every
-              // provider name from the host env, restore the user's own
-              // ambient values the resolution does not conflict with, then
-              // apply the resolved provider's own values. Replaces the old
-              // `{ ...process.env, ...effectiveAuthEnv }` spread, which
-              // carried the user's ENTIRE shell environment (including
-              // stale provider names) into the chat child.
-              const composed = composeChildEnv(
-                process.env,
-                ambientSeed,
-                resolvedProviderEnv as ResolvedProviderEnv,
-              );
-              // D-016's visible diagnostic: report, never remove.
-              const routing = ambientRoutingNotice(
-                ambientSeed,
-                resolvedProviderEnv as ResolvedProviderEnv,
-              );
-              if (routing && shouldReportAmbientRouting(routing, 'chat')) {
-                this.logger.warn(
-                  `[SdkQueryOptionsBuilder] ${describeAmbientRouting(routing, 'chat')}`,
-                  { sessionId, host: routing.host, source: routing.source },
-                );
-              }
-              return {
-                ...composed,
-                NO_PROXY: '127.0.0.1,localhost',
-                ...experimentalBetaEnv(composed['ANTHROPIC_BASE_URL']),
-                // SDK first-byte wait below the no-activity watchdog window, so the
-                // SDK retry is announced before the watchdog can fire. A named run
-                // keeps the SDK default: its certified env takes '1' keys only.
-                ...firstByteTimeoutEnv({ ...process.env, ...composed }),
-                // No CLAUDE_CODE_MAX_CONTEXT_TOKENS: the pinned CLI reads it only
-                // when DISABLE_COMPACT is also set (see auto-compact-control.ts).
-                // Kill switch: disable the SDK's built-in workflows (ultracode/workflow
-                // keyword) only when the persisted `workflows.disabled` config resolved
-                // to true at the session origination point (chat-session.service). When
-                // absent/false the env is untouched so workflows stay ON.
-                ...(sessionConfig?.workflowsDisabled
-                  ? { CLAUDE_CODE_DISABLE_WORKFLOWS: '1' }
-                  : {}),
-              };
-            })(),
+        // A named run gets the certified env only, plus run-policy keys; the
+        // ambient path the composed session env. Built once above so the route
+        // log describes exactly what the child receives.
+        env: childEnv,
         // A named account child's stderr can carry its config path, email,
         // organization or credential text, so none of it is logged, parsed or
         // published: only a fixed severity classification is (the lane does
