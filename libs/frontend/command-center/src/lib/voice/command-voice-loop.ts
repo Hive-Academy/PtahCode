@@ -399,8 +399,17 @@ export class CommandVoiceLoop {
     this.options.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
   }
 
-  /** Called after the assistant stream and its tool calls settle. */
-  public onTurnBoundary(assistantText: string, turnToken: number): void {
+  /**
+   * Called after the assistant stream and its tool calls settle. Pass
+   * `speak: false` when the caller already showed the reply as a caption and
+   * the text itself must not be spoken (e.g. a recap cut to its character
+   * cap, unreadable aloud mid-sentence or mid-word).
+   */
+  public onTurnBoundary(
+    assistantText: string,
+    turnToken: number,
+    speak = true,
+  ): void {
     if (
       !this.active ||
       turnToken !== this.awaitingTurnToken ||
@@ -410,12 +419,14 @@ export class CommandVoiceLoop {
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
     if (this.store.voiceError()?.kind === 'chat') this.store.setVoiceError(null);
-    this.lastReply = toSpokenText(assistantText, 'reply');
-    this.enqueueSpoken(
-      this.lastReply || 'The turn finished without a spoken reply.',
-      this.nextGroup(`reply:${turnToken}`),
-      this.lastReply ? this.currentReplyOrigin : null,
-    );
+    if (speak) {
+      this.lastReply = toSpokenText(assistantText, 'reply');
+      this.enqueueSpoken(
+        this.lastReply || 'The turn finished without a spoken reply.',
+        this.nextGroup(`reply:${turnToken}`),
+        this.lastReply ? this.currentReplyOrigin : null,
+      );
+    }
     this.finishTurn();
   }
 
