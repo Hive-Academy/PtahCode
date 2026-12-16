@@ -83,7 +83,7 @@ Sources: `~/.config/Ptah/logs/Ptah Electron-2026-12-14.log` (64 MB, 439k lines),
 
 | Phase | Task ID | PR | State |
 |---|---|---|---|
-| 1 | TASK_2026_2487_01f9 | (this PR) | in_review |
+| 1 | TASK_2026_2487_01f9 | #1887 | in_review |
 | 2 | TASK_2026_2487_01f9 | | in_progress |
 | 3 | TASK_2026_2487_01f9 | #1883 | in_review |
 | 4 | TASK_2026_2487_01f9 | | awaiting approval |
