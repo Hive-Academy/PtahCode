@@ -64,7 +64,7 @@ Read-only through `/proc`, with the app left running:
 
 - watches per process: count `inotify wd:` lines in `/proc/<pid>/fdinfo/*`;
 - watched paths: parse `ino:` and `sdev:` from each line, then join the inode
-  numbers against `find /home/abdo /opt/Ptah /tmp -xdev -printf '%i %y %p\n'`.
+  numbers against `find "$HOME" /opt/Ptah /tmp -xdev -printf '%i %y %p\n'`.
 
 The helper scripts stay in `.ptah/tmp/inotify/` (git-ignored):
 `parse_fdinfo.py`, `resolve.py`, `breakdown.py`, `detail.py`.
