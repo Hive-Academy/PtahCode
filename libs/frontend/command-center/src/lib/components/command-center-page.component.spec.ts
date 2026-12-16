@@ -913,6 +913,9 @@ describe('CommandCenterPageComponent', () => {
     expect(notices).toContain('overflow-y: auto');
     expect(liveScroller).toContain('flex: 1 1 auto');
     expect(liveScroller).toContain('min-block-size: 8rem');
+    // Live: the bound view's own scroller is the only one (TASK_2026_2493).
+    expect(rule('.rail-scroll.live')).toContain('overflow: hidden');
+    expect(rule('.rail-scroll.live')).not.toContain('overflow-y: auto');
     // The Work list has no frame or scroller of its own any more.
     expect(styles).not.toContain('.work-list-region');
     expect(styles).not.toContain('.rail-head ');
