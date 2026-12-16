@@ -174,7 +174,9 @@ export class EmbeddingSettingsService {
         if (!result.isSuccess() || !result.data) return null;
         return { ...s, hasKey: result.data.hasKey };
       },
-      'Could not update the key. Check secure storage and try again.',
+      change.action === 'set'
+        ? 'Could not save the key. Enable and unlock your operating system keychain, then try again.'
+        : 'Could not delete the key. Check secure storage and try again.',
       true,
     );
   }

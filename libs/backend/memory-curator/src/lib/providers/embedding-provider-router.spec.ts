@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { embeddingDirectories } from '../testing/embedding-directories.fixture';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   createMemoryOwnershipFixture,
@@ -19,6 +20,7 @@ import { EmbeddingHttpError, type EmbeddingTransport } from './embedding-http';
 import { SearchWorkerHostCalls } from '../search-worker-host-calls';
 import { HostBridgeEmbedder } from '../search-worker-host-embedder';
 
+const folder = embeddingDirectories(() => fixture.dbPath);
 const logger = {
   info: jest.fn(),
   warn: jest.fn(),
@@ -79,9 +81,13 @@ beforeEach(() => {
   for (const kind of ['memory', 'code'] as const)
     schema.ensure(localSpace(local), kind);
 });
-function select(root = '/a', endpoint = config.endpoint as string) {
+function select(root = folder('a'), endpoint = config.endpoint as string) {
   const { db } = fixture;
   configure(db, root, 0, { ...config, endpoint }, true);
+  return publishSelection(root);
+}
+function publishSelection(root: string) {
+  const { db } = fixture;
   const auth = authorize(db, root);
   if (!auth) throw new Error('No authorization');
   const registry = new VectorIndexRegistry(db);
@@ -102,18 +108,18 @@ function select(root = '/a', endpoint = config.endpoint as string) {
   return auth;
 }
 it('keeps missing, unknown, unconsented and all-root queries local', async () => {
-  configure(fixture.db, '/a', 0, config, false);
-  for (const root of [undefined, '/a', '/b', ''])
+  configure(fixture.db, folder('a'), 0, config, false);
+  for (const root of [undefined, folder('a'), folder('b'), ''])
     await router.query(root, 'code', 'query');
   expect(transport).not.toHaveBeenCalled();
   expect(secrets.getProviderKey).not.toHaveBeenCalled();
 });
 it('routes equal-width requests independently and resolves only the matching slot', async () => {
   const a = select(),
-    b = select('/b', 'https://two.example');
+    b = select(folder('b'), 'https://two.example');
   const [first, second] = await Promise.all([
-    router.query('/a', 'code', 'a'),
-    router.query('/b', 'code', 'b'),
+    router.query(folder('a'), 'code', 'a'),
+    router.query(folder('b'), 'code', 'b'),
   ]);
   expect(first.route.namespaceId).not.toBe(second.route.namespaceId);
   expect(
@@ -141,7 +147,7 @@ it.each(['offline', 'missing', '401', '429', 'malformed', 'timeout'])(
           : new EmbeddingHttpError(Number(reason)),
       );
     const deadline = performance.now() + 3000;
-    const pending = router.query('/a', 'code', 'needle', deadline);
+    const pending = router.query(folder('a'), 'code', 'needle', deadline);
     await jest.advanceTimersByTimeAsync(1801);
     const result = await pending;
     expect(result.degraded).toBe(true);
@@ -155,19 +161,21 @@ it.each(['offline', 'missing', '401', '429', 'malformed', 'timeout'])(
 );
 it('reserves local time and fences revocation while credentials are pending', async () => {
   select();
-  await router.query('/a', 'code', 'short', performance.now() + 1100);
+  await router.query(folder('a'), 'code', 'short', performance.now() + 1100);
   secrets.getProviderKey.mockImplementationOnce(async () => {
-    configure(fixture.db, '/a', 1, { providerId: 'local' }, false);
+    configure(fixture.db, folder('a'), 1, { providerId: 'local' }, false);
     return 'test-secret';
   });
-  expect((await router.query('/a', 'code', 'revoked')).degraded).toBe(true);
+  expect((await router.query(folder('a'), 'code', 'revoked')).degraded).toBe(
+    true,
+  );
   expect(transport).not.toHaveBeenCalled();
 });
 it('returns local fallback metadata through the bridge without secrets', async () => {
   select();
   const parent = {
     kind: 'symbols' as const,
-    workspaceRoot: '/a',
+    workspaceRoot: folder('a'),
     query: 'needle',
     topK: 4,
     id: 1,
@@ -178,7 +186,7 @@ it('returns local fallback metadata through the bridge without secrets', async (
     modelId: local.modelId,
     dim: 32,
     canRerank: true,
-    lookup: () => selectedRoute(fixture.db, '/a', 'code'),
+    lookup: () => selectedRoute(fixture.db, folder('a'), 'code'),
     post: (message) => {
       if (message.kind !== 'embed') throw new Error();
       wire.push(message);
@@ -190,7 +198,7 @@ it('returns local fallback metadata through the bridge without secrets', async (
   });
   transport.mockRejectedValueOnce(new Error('test-secret'));
   const answer = await bridge.withRequest(parent, () =>
-    bridge.query('/a', 'code', 'needle'),
+    bridge.query(folder('a'), 'code', 'needle'),
   );
   expect(answer).toMatchObject({
     degraded: true,
@@ -203,7 +211,7 @@ it('keeps mixed or forged rerank excerpts local', async () => {
   const { db } = fixture;
   configure(
     db,
-    '/a',
+    folder('a'),
     0,
     {
       ...config,
@@ -213,7 +221,7 @@ it('keeps mixed or forged rerank excerpts local', async () => {
     },
     true,
   );
-  const candidates = ['/a', '/b'].map((workspaceRoot, i) => {
+  const candidates = [folder('a'), folder('b')].map((workspaceRoot, i) => {
     fixture.seedMemory({ id: 'm' + i, workspaceRoot });
     fixture.seedChunk({
       id: 'c' + i,
@@ -226,7 +234,7 @@ it('keeps mixed or forged rerank excerpts local', async () => {
       .get('c' + i) as { rowid: number };
     return { id: String(row.rowid), text: workspaceRoot };
   });
-  const ranker = router.reranker({ kind: 'unowned', root: '/a' });
+  const ranker = router.reranker({ kind: 'unowned', root: folder('a') });
   await ranker?.rerank('q', candidates, 1);
   expect(local.rerank).toHaveBeenCalled();
   expect(transport).not.toHaveBeenCalled();
@@ -236,7 +244,7 @@ it('reranks only verified text and retries the identical set locally on failure'
   const { db } = fixture;
   configure(
     db,
-    '/a',
+    folder('a'),
     0,
     {
       ...config,
@@ -246,13 +254,13 @@ it('reranks only verified text and retries the identical set locally on failure'
     },
     true,
   );
-  fixture.seedMemory({ id: 'ma', workspaceRoot: '/a' });
+  fixture.seedMemory({ id: 'ma', workspaceRoot: folder('a') });
   fixture.seedChunk({ id: 'ca', memoryId: 'ma', text: 'excerpt', ord: 0 });
   const row = db
     .prepare("SELECT rowid FROM memory_chunks WHERE id='ca'")
     .get() as { rowid: number };
   const candidates = [{ id: String(row.rowid), text: 'excerpt' }];
-  const ranker = router.reranker({ kind: 'unowned', root: '/a' });
+  const ranker = router.reranker({ kind: 'unowned', root: folder('a') });
   transport.mockRejectedValueOnce(new EmbeddingHttpError(429));
   const deadline = performance.now() + 4500;
   await ranker?.rerank('q', candidates, 1, deadline);
@@ -270,18 +278,84 @@ it('aborts dispatched calls on revoke and returns the local route', async () => 
   transport.mockImplementationOnce(
     (_url, _body, _key, signal) => new Promise(() => begin(signal)),
   );
-  const pending = router.query('/a', 'code', 'waiting');
+  const pending = router.query(folder('a'), 'code', 'waiting');
   const signal = await started;
-  configure(fixture.db, '/a', 1, { providerId: 'local' }, false);
-  router.invalidate('/a');
+  configure(fixture.db, folder('a'), 1, { providerId: 'local' }, false);
+  router.invalidate(folder('a'));
   expect(signal.aborted).toBe(true);
   expect((await pending).route.selectionRevision).toBe(0);
 });
 
 it('uses local search until this workspace has coverage in a shared space', async () => {
-  select('/a');
-  configure(fixture.db, '/b', 0, config, true);
-  const result = await router.query('/b', 'code', 'not indexed yet');
+  select(folder('a'));
+  configure(fixture.db, folder('b'), 0, config, true);
+  const result = await router.query(folder('b'), 'code', 'not indexed yet');
   expect(result.route.selectionRevision).toBe(0);
   expect(transport).not.toHaveBeenCalled();
+});
+
+it('reranks verified worker candidates on a native route without a local reranker', async () => {
+  const { db } = fixture;
+  const root = folder('a');
+  configure(
+    db,
+    root,
+    0,
+    {
+      ...config,
+      providerId: 'voyage',
+      endpoint: 'https://api.voyageai.com',
+      rerankModel: 'rank',
+    },
+    true,
+  );
+  publishSelection(root);
+  fixture.seedMemory({ id: 'ma', workspaceRoot: root });
+  fixture.seedChunk({ id: 'ca', memoryId: 'ma', text: 'excerpt', ord: 0 });
+  const row = db
+    .prepare("SELECT rowid FROM memory_chunks WHERE id='ca'")
+    .get() as { rowid: number };
+  const candidate = { id: String(row.rowid), text: 'excerpt' };
+  router.dispose();
+  const embedder = { ...local, canRerank: false };
+  router = new EmbeddingProviderRouter(
+    fixture.connection,
+    embedder,
+    secrets,
+    transport,
+  );
+  const host = new SearchWorkerHostCalls(embedder, logger);
+  const parent = {
+    kind: 'memory' as const,
+    id: 1,
+    query: 'needle',
+    workspaceRoot: root,
+    topK: 1,
+  };
+  const partition = { kind: 'unowned' as const, root };
+  const route = selectedRoute(db, root, 'memory');
+  const bridge = new HostBridgeEmbedder({
+    modelId: local.modelId,
+    dim: 32,
+    canRerank: false,
+    lookup: () => route,
+    post: (message) => {
+      if (message.kind === 'embed' || message.kind === 'rerank')
+        void host
+          .answer(message, parent, undefined, JSON.stringify(route))
+          .then((reply) => bridge.settle(reply));
+    },
+  });
+  await bridge.withRequest(parent, async () => {
+    await bridge.query(partition, 'memory', 'needle');
+    transport.mockResolvedValueOnce({
+      data: [{ index: 0, relevance_score: 0.75 }],
+    });
+    const ranker = bridge.reranker(partition);
+    expect(
+      await ranker?.rerank('needle', [candidate], 1, performance.now() + 4500),
+    ).toEqual([{ id: candidate.id, score: 0.75 }]);
+  });
+  expect(local.rerank).not.toHaveBeenCalled();
+  await bridge.dispose();
 });

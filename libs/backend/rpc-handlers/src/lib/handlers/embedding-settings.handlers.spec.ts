@@ -1,8 +1,18 @@
 import 'reflect-metadata';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, renameSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
+import { RpcUserError } from '@ptah-extension/vscode-core';
+import {
+  configureEmbeddingWorkspace,
+  readEmbeddingSelection,
+} from '@ptah-extension/memory-curator';
+import {
+  VectorIndexSchemaService,
+  VectorIndexRegistry,
+} from '@ptah-extension/persistence-sqlite';
+import { EmbedderRpcHandlers } from './embedder-rpc.handlers';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { EmbedderSettingsResult } from '@ptah-extension/shared';
 import { EmbeddingSettingsHandlers } from './embedding-settings.handlers';
@@ -10,7 +20,9 @@ import { EmbeddingSettingsHandlers } from './embedding-settings.handlers';
 const handlers = new Map<string, (params: unknown) => Promise<unknown>>();
 const secrets = {
   hasProviderKey: jest.fn(async () => true),
-  setProviderKey: jest.fn(async (_slot: string, _value: string) => undefined),
+  setProtectedProviderKey: jest.fn(
+    async (_slot: string, _value: string) => true,
+  ),
   deleteProviderKey: jest.fn(async (_slot: string) => undefined),
 };
 const logger = {
@@ -22,13 +34,14 @@ const logger = {
 let root: string;
 let dir: string;
 let connection: SqliteConnectionService;
-const router = { enabled: true, failure: () => undefined };
+const refreshWorkspace = jest.fn();
+const router = { enabled: true, failure: jest.fn() };
 const config = {
   providerId: 'openai-compat',
   endpoint: 'https://one.example',
   model: 'm',
   dimension: 32,
-};
+} as const;
 function call(method: string, params: unknown) {
   const handler = handlers.get('embedder:' + method);
   if (!handler) throw new Error('No handler');
@@ -37,19 +50,22 @@ function call(method: string, params: unknown) {
 const read = () => call('settings', {}) as Promise<EmbedderSettingsResult>;
 beforeEach(async () => {
   jest.clearAllMocks();
-  root = '/a';
+  refreshWorkspace.mockClear();
   router.enabled = true;
   dir = mkdtempSync(join(tmpdir(), 'ptah-embedding-rpc-'));
+  root = join(dir, 'a');
+  mkdirSync(root);
+  mkdirSync(join(dir, 'b'));
   connection = new SqliteConnectionService(join(dir, 'db'), logger);
   await connection.openAndMigrate();
   const settings = new EmbeddingSettingsHandlers(
     {
       getWorkspaceRoot: () => root,
-      getWorkspaceFolders: () => ['/a', '/b'],
+      getWorkspaceFolders: () => [join(dir, 'a'), join(dir, 'b')],
     } as never,
     connection,
     router as never,
-    { refreshWorkspace: jest.fn() },
+    { refreshWorkspace },
     secrets,
   );
   settings.register({
@@ -78,7 +94,7 @@ it('rejects forged roots, malformed URLs and stale workspace mutations', async (
       config: { ...config, endpoint: 'http://private' },
     }),
   ).rejects.toThrow();
-  root = '/b';
+  root = join(dir, 'b');
   await expect(call('configure', payload)).rejects.toThrow();
   expect((await read()).config.providerId).toBe('local');
 });
@@ -116,19 +132,112 @@ it('only returns presence and never reflects storage exceptions or key values', 
     value: 'test-secret',
   };
   expect(await call('key', payload)).toEqual({ hasKey: true });
-  expect(secrets.setProviderKey).toHaveBeenCalledWith(
+  expect(secrets.setProtectedProviderKey).toHaveBeenCalledWith(
     expect.stringMatching(/^embedding\.openai-compat\.[a-f0-9]{64}$/),
     'test-secret',
   );
-  secrets.setProviderKey.mockRejectedValueOnce(new Error('test-secret'));
+  secrets.setProtectedProviderKey.mockRejectedValueOnce(
+    new Error('test-secret'),
+  );
   await expect(call('key', payload)).rejects.toThrow(
     /^Embedding settings unavailable or outdated$/,
   );
   router.enabled = false;
   await expect(call('key', payload)).rejects.toThrow();
   expect(JSON.stringify(await read())).not.toContain('test-secret');
-  root = '/b';
+  root = join(dir, 'b');
   router.enabled = true;
   await expect(call('key', payload)).rejects.toThrow();
-  expect(secrets.setProviderKey).toHaveBeenCalledTimes(2);
+  expect(secrets.setProtectedProviderKey).toHaveBeenCalledTimes(2);
+});
+
+it('rejects stale workspace tokens after directory replacement as user errors', async () => {
+  const { workspaceRevision } = await read();
+  renameSync(root, root + '-old');
+  mkdirSync(root);
+  await expect(
+    call('configure', {
+      workspaceRevision,
+      config,
+      expectedRevision: 0,
+      allowHosted: true,
+    }),
+  ).rejects.toBeInstanceOf(RpcUserError);
+  expect((await read()).revision).toBe(0);
+});
+it('rejects unprotected writes and refreshes all users of the same slot on set and delete', async () => {
+  const { workspaceRevision } = await read();
+  const other = join(dir, 'b');
+  for (const target of [root, other])
+    configureEmbeddingWorkspace(connection.db, target, 0, config, true);
+  const payload = {
+    workspaceRevision,
+    providerId: config.providerId,
+    endpoint: config.endpoint,
+  };
+  secrets.setProtectedProviderKey.mockResolvedValueOnce(false);
+  await expect(
+    call('key', { ...payload, action: 'set', value: 'secret' }),
+  ).rejects.toThrow('keychain');
+  expect(refreshWorkspace).not.toHaveBeenCalled();
+  await call('key', { ...payload, action: 'set', value: 'secret' });
+  await call('key', { ...payload, action: 'delete' });
+  expect(refreshWorkspace.mock.calls).toEqual([
+    [root],
+    [other],
+    [root],
+    [other],
+  ]);
+});
+it('reports a live dirty memory route before code is ready and maps pause reasons', async () => {
+  const db = connection.db;
+  configureEmbeddingWorkspace(db, root, 0, config, true);
+  const auth = readEmbeddingSelection(db, root).authorization;
+  if (!auth) throw new Error();
+  const schema = new VectorIndexSchemaService(db);
+  schema.ensure(auth.space, 'memory');
+  const route = schema.lookup(auth.space, 'memory', 1);
+  const registry = new VectorIndexRegistry(db);
+  const lease = route && registry.claim(route, 'test', 30000, root);
+  if (!lease) throw new Error();
+  registry.publish(
+    lease,
+    { stage: 'dirty', cursor: null, total: 0, completed: 0 },
+    () => true,
+  );
+  expect((await read()).effectiveProvider).toBe(config.providerId);
+  for (const [reason, code] of [
+    ['rate-limited', 'busy'],
+    ['missing-key', 'failed'],
+    ['timeout', 'offline'],
+  ]) {
+    router.failure.mockReturnValueOnce({ reason, until: Infinity });
+    expect((await read()).reembed?.reasonCode).toBe(code);
+  }
+});
+it('retries before settings are read with a normalized root and a cold local model', async () => {
+  configureEmbeddingWorkspace(connection.db, root, 0, config, true);
+  const rpc = {
+    registerMethod: (
+      name: string,
+      handler: (input: unknown) => Promise<unknown>,
+    ) => handlers.set(name, handler),
+  };
+  const retry = jest.fn();
+  new EmbedderRpcHandlers(
+    logger,
+    rpc as never,
+    { retry, getStatus: () => ({ ready: false, downloading: false }) } as never,
+    {
+      getWorkspaceRoot: () => root + '/',
+      getWorkspaceFolders: () => [root],
+    } as never,
+    connection,
+    router as never,
+    { refreshWorkspace } as never,
+    secrets as never,
+  ).register();
+  expect(await call('retry', {})).toMatchObject({ ok: true });
+  expect(retry).toHaveBeenCalled();
+  expect(refreshWorkspace).toHaveBeenCalledWith(root);
 });

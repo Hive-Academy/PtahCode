@@ -342,6 +342,34 @@ describe('ReplayRecorder and gate (B4)', () => {
   });
 
   describe('raw capture format, rpcCases creation, and rpc:response exclusion', () => {
+    it('excludes embedder:key before reading either the request or fallback params', () => {
+      const recorder = new ReplayRecorder({
+        outputPath: '/tmp/capture.json',
+        writeFile: () => undefined,
+      });
+      const read = jest.fn(() => 'secret');
+      const params = Object.defineProperty({}, 'value', {
+        enumerable: true,
+        get: read,
+      });
+      recorder.recordRpcCall('embedder:key', params, 'set');
+      recorder.recordRpcResult(
+        'set',
+        { success: true, data: { hasKey: true } },
+        'embedder:key',
+        params,
+      );
+      recorder.recordRpcResult(
+        'other',
+        { success: false, error: 'secret' },
+        'embedder:key',
+        params,
+      );
+      expect(read).not.toHaveBeenCalled();
+      expect(JSON.stringify(recorder.flush())).not.toMatch(
+        /secret|embedder:key/,
+      );
+    });
     it('records rpc, creates rpcCases only when same method returns different data for different params, and records rpcErrors', () => {
       let currentNow = 1000;
       const writes: string[] = [];

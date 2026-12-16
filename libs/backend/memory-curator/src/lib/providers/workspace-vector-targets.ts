@@ -16,9 +16,10 @@ import {
   workspaceTableAvailable,
   type Authorization,
 } from './workspace-embedding-settings';
+import { embeddable, embeddingBatches } from './embedding-http';
 import type { EmbeddingProviderRouter } from './embedding-provider-router';
 
-function selections(db: SqliteDatabase) {
+export function selections(db: SqliteDatabase) {
   if (!workspaceTableAvailable(db)) return [];
   const roots = db
     .prepare(
@@ -35,21 +36,23 @@ export function queueWorkspaceVectors(
   db: SqliteDatabase,
   kind: IndexKind,
   keys: readonly string[],
-  memoryId?: string,
+  memoryIdOrCodeRoot: string,
 ) {
   const targets = selections(db);
   if (!targets.length) return;
   const reader = new VectorIndexReader(db);
   const registry = new VectorIndexRegistry(db);
-  const root = memoryId
-    ? (
-        db
-          .prepare('SELECT workspace_root FROM memories WHERE id=?')
-          .get(memoryId) as { workspace_root: string | null } | undefined
-      )?.workspace_root
-    : null;
+  const root =
+    kind === 'memory'
+      ? (
+          db
+            .prepare('SELECT workspace_root FROM memories WHERE id=?')
+            .get(memoryIdOrCodeRoot) as
+            { workspace_root: string | null } | undefined
+        )?.workspace_root
+      : memoryIdOrCodeRoot;
   for (const auth of targets) {
-    if (kind === 'memory' && auth.root !== root) continue;
+    if (auth.root !== root) continue;
     const route = reader.lookup(auth.space, kind, auth.revision);
     if (!route) continue;
     for (const sourceKey of new Set(keys))
@@ -181,6 +184,75 @@ function page(
   };
 }
 
+// Retain at most one uncommitted response per router across a transient lease
+// failure. Never retain source text or reuse results across partitions or jobs.
+const unpublished = new WeakMap<
+  EmbeddingProviderRouter,
+  { job: string; vectors: Map<string, Float32Array> }
+>();
+
+function planPage(missing: Source[], handle: VectorIndexHandle) {
+  const code = handle.kind === 'code';
+  // Never combine bot and ordinary documents in the same provider request.
+  const groups = new Map<string | null, Source[]>();
+  for (const row of missing) {
+    // Skip permanent misses. A subsequent source write queues a fresh attempt.
+    if (!embeddable(row.text) || (code && textHash(row.text) !== row.text_hash))
+      continue;
+    const owner = code ? null : row.owner_bot_id;
+    const group = groups.get(owner) ?? [];
+    group.push(row);
+    groups.set(owner, group);
+  }
+  return [...groups.values()].flatMap((group) =>
+    embeddingBatches(group, handle.dim, (row) => row.text),
+  );
+}
+
+async function nextBatch(
+  router: EmbeddingProviderRouter,
+  auth: Authorization,
+  lease: IndexLease,
+  plan: Source[][],
+  live: (row: Source) => boolean,
+) {
+  const job = JSON.stringify([
+    auth.canonical,
+    auth.identity,
+    auth.root,
+    auth.revision,
+    lease.namespaceId,
+    lease.generation,
+  ]);
+  const fingerprint = (row: Source) => textHash(JSON.stringify(row));
+  const pending = unpublished.get(router);
+  if (pending?.job === job) {
+    // A retry can see different page boundaries or edits. Recover the paid
+    // survivors before considering any new request.
+    const recovered = plan.flatMap((group) =>
+      group.flatMap((row) => {
+        const vector = pending.vectors.get(fingerprint(row));
+        return vector ? [{ row, vector }] : [];
+      }),
+    );
+    if (recovered.length) return recovered;
+  }
+  const rows = plan[0];
+  const vectors = await router.documents(
+    auth,
+    rows.map((row) => row.text),
+    () => rows.every(live),
+  );
+  const results = rows.map((row, i) => ({ row, vector: vectors[i] }));
+  unpublished.set(router, {
+    job,
+    vectors: new Map(
+      results.map(({ row, vector }) => [fingerprint(row), vector]),
+    ),
+  });
+  return results;
+}
+
 async function processPage(
   db: SqliteDatabase,
   router: EmbeddingProviderRouter,
@@ -199,22 +271,18 @@ async function processPage(
     draining && !keys.length
       ? { missing: [], next: null, count: 0 }
       : page(db, handle, auth.root, job.cursor, keys);
-  const valid = () =>
-    router.current(auth) &&
-    batch.missing.every((row) =>
-      code
-        ? textHash(row.text) === row.text_hash &&
-          !!db
-            .prepare(
-              'SELECT 1 FROM code_symbols WHERE id=? AND workspace_root=? AND text_hash=? AND text=?',
-            )
-            .get(row.id, auth.root, row.text_hash, row.text)
-        : !!db
-            .prepare(
-              `SELECT 1 ${memoryFrom} AND c.id=? AND c.rowid=? AND c.text=? AND m.owner_bot_id IS ?`,
-            )
-            .get(auth.root, row.id, row.rowid, row.text, row.owner_bot_id),
-    );
+  const live = (row: Source) =>
+    code
+      ? !!db
+          .prepare(
+            'SELECT 1 FROM code_symbols WHERE id=? AND workspace_root=? AND text_hash=? AND text=?',
+          )
+          .get(row.id, auth.root, row.text_hash, row.text)
+      : !!db
+          .prepare(
+            `SELECT 1 ${memoryFrom} AND c.id=? AND c.rowid=? AND c.text=? AND m.owner_bot_id IS ?`,
+          )
+          .get(auth.root, row.id, row.rowid, row.text, row.owner_bot_id);
   const count = () =>
     (
       db
@@ -226,58 +294,73 @@ async function processPage(
         .get(auth.root) as { n: number }
     ).n;
   const total = job.stage === 'pending' ? count() : job.total;
-  // Never combine bot and ordinary documents in the same provider request.
-  const groups = new Map<string | null, Source[]>();
-  for (const row of batch.missing) {
-    const owner = code ? null : row.owner_bot_id;
-    const group = groups.get(owner) ?? [];
-    group.push(row);
-    groups.set(owner, group);
-  }
-  const vectors: Float32Array[] = [];
-  batch.missing = [...groups.values()].flat();
-  for (const group of groups.values())
-    vectors.push(
-      ...(await router.documents(
-        auth,
-        group.map((row) => row.text),
-        valid,
-      )),
-    );
-  const ready = draining && !keys.length;
-  const completed = ready
-    ? count()
-    : Math.min(total, job.completed + batch.count);
-  const next = registry.publish(
-    lease,
-    {
-      cursor: batch.next,
-      stage: ready ? 'ready' : draining || !batch.next ? 'dirty' : 'embedding',
-      completed,
-      total: ready ? completed : total,
-    },
-    (current) => {
-      if (!valid()) return false;
-      if (code) {
-        releaseKeys(db, current, keys);
-        return publish(db, current, batch.missing, vectors);
-      }
-      const insert = db.prepare(
-        `INSERT INTO ${current.table}(rowid,embedding) VALUES (?,?)`,
-      );
-      for (const [i, row] of batch.missing.entries()) {
-        const vector = vectors[i];
+  const plan = planPage(batch.missing, handle);
+  // One paid request per lease. Existing vectors are excluded on the next scan,
+  // so an outage in a later group never replays a completed request.
+  let changed = false;
+  let more = false;
+  if (plan.length) {
+    const results = await nextBatch(router, auth, lease, plan, live);
+    more = plan.length > 1 || results.length < plan[0].length;
+    const saved = registry.publish(lease, job, (current) => {
+      if (!router.current(auth)) return false;
+      const insert = code
+        ? undefined
+        : db.prepare(
+            `INSERT INTO ${current.table}(rowid,embedding) VALUES (?,?)`,
+          );
+      for (const { row, vector } of results) {
+        if (!live(row)) {
+          changed = true;
+          continue;
+        }
         if (vector?.length !== current.dim) return false;
-        insert.run(
-          BigInt(row.rowid),
-          Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength),
-        );
+        if (insert)
+          insert.run(
+            BigInt(row.rowid),
+            Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength),
+          );
+        else if (!publish(db, current, [row], [vector])) return false;
       }
       return true;
-    },
-    dirty,
-  );
-  if (next) registry.release(next);
+    });
+    if (!saved) throw new Error('Workspace vector publication deferred');
+    unpublished.delete(router);
+    lease = saved;
+  }
+  // Keep the cursor and dirty acknowledgements separate from paid vectors.
+  // A stale revision must not roll back the siblings already persisted.
+  try {
+    if (changed) throw new Error('Workspace sources changed');
+    if (more) return;
+    const ready = draining && !keys.length;
+    const completed = ready
+      ? count()
+      : Math.min(total, job.completed + batch.count);
+    const next = registry.publish(
+      lease,
+      {
+        cursor: batch.next,
+        stage: ready
+          ? 'ready'
+          : draining || !batch.next
+            ? 'dirty'
+            : 'embedding',
+        completed,
+        total: ready ? completed : total,
+      },
+      (current) => {
+        if (!router.current(auth)) return false;
+        if (code) releaseKeys(db, current, keys);
+        return true;
+      },
+      dirty,
+    );
+    if (!next) throw new Error('Workspace checkpoint deferred');
+    lease = next;
+  } finally {
+    registry.release(lease);
+  }
 }
 
 export function workspaceProgress(

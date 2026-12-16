@@ -3,6 +3,8 @@
 export const sql = `
 CREATE TABLE embedding_workspace (
   workspace_root TEXT PRIMARY KEY CHECK(length(trim(workspace_root)) > 0),
+  source_root TEXT,
+  directory_id TEXT,
   provider_id TEXT NOT NULL CHECK(provider_id IN ('local','openai-compat','voyage','cohere','jina')),
   endpoint TEXT,
   model_id TEXT,

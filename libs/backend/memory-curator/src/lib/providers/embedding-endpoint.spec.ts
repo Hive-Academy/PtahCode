@@ -70,7 +70,7 @@ describe('embedding endpoints', () => {
         { address: '::1' },
         { address: '127.0.0.1' },
       ]),
-    ).resolves.toBe('::1');
+    ).resolves.toEqual(['::1', '127.0.0.1']);
     await expect(
       pinEmbeddingEndpoint(url, async () => [
         { address: '127.0.0.1' },
@@ -87,9 +87,9 @@ describe('embedding endpoints', () => {
         { address: '192.168.1.1' },
       ]);
     const url = 'https://public.example';
-    await expect(pinEmbeddingEndpoint(url, dns)).resolves.toBe(
+    await expect(pinEmbeddingEndpoint(url, dns)).resolves.toEqual([
       '2606:4700:4700::1111',
-    );
+    ]);
     expect(dns).toHaveBeenCalledTimes(1);
     await expect(pinEmbeddingEndpoint(url, dns)).rejects.toThrow();
   });

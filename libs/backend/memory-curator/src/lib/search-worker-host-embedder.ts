@@ -131,7 +131,9 @@ export class HostBridgeEmbedder implements IEmbedder {
   }
 
   reranker(_scope: MemoryPartition) {
-    return this.canRerank ? this : null;
+    return this.canRerank || this.context.getStore()?.route?.selectionRevision
+      ? this
+      : null;
   }
 
   embed(
@@ -198,7 +200,7 @@ export class HostBridgeEmbedder implements IEmbedder {
     topK: number,
     deadlineMs?: number,
   ): Promise<ReadonlyArray<{ id: string; score: number }>> {
-    if (!this.canRerank)
+    if (!this.canRerank && !this.context.getStore()?.route?.selectionRevision)
       return Promise.reject(new Error('host reranker unavailable'));
     const binding = this.context.getStore();
     const bounded = candidates

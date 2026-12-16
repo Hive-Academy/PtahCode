@@ -115,7 +115,9 @@ describe('Embedding key', () => {
     click('Replace key');
     await settle();
     expect(input.value).toBe('');
-    expect(root.textContent).toContain('Could not update the key');
+    expect(root.textContent).toContain(
+      'Enable and unlock your operating system keychain',
+    );
     expect(root.textContent).not.toContain('test-value');
   });
 

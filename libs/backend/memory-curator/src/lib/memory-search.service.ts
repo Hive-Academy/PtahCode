@@ -562,6 +562,7 @@ export class MemorySearchService implements IMemoryReader {
     // Dirty coverage and skipped reranks keep the available vector hits
     // without caching the answer as full quality.
     let partial = false;
+    let localFallback = false;
     if (!bm25Only) {
       try {
         const remaining = remainingMs(deadlineMs);
@@ -580,8 +581,9 @@ export class MemorySearchService implements IMemoryReader {
           'vector search',
         );
         vecRows = result.rows;
-        degraded = result.degraded;
-        partial = result.partial;
+        localFallback = result.localFallback;
+        degraded = result.degraded && !localFallback;
+        partial = result.partial || localFallback;
       } catch (err) {
         this.logger.warn(
           '[memory-curator] vec search failed; falling back to BM25',
@@ -597,7 +599,11 @@ export class MemorySearchService implements IMemoryReader {
     const bm25Weight = tokenCount < 4 ? 0.6 : 0.3;
     const weights = { bm25: bm25Weight, vec: 1 - bm25Weight };
     let fused = this.rrfFuse(bm25Rows, vecRows, limit * 4, { k: 25, weights });
-    const reranker = this.resolver.reranker(inference);
+    const reranker = localFallback
+      ? isReranker(this.embedder)
+        ? this.embedder
+        : null
+      : this.resolver.reranker(inference);
     if (!degraded && fused.length >= 5 && reranker !== null) {
       const reranked = await rerankFused(
         reranker,
@@ -743,6 +749,7 @@ export class MemorySearchService implements IMemoryReader {
       // writes without advancing the job sequence. Keep both LRUs cold.
       return {
         rows: this.vectorRows(vec, limit, partition, handle),
+        localFallback: degraded && route.selectionRevision === 0,
         partial: job?.stage === 'dirty',
         degraded:
           degraded ||

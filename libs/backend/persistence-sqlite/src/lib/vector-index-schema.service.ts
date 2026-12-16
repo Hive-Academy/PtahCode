@@ -11,6 +11,8 @@ import type { SqliteDatabase } from './sqlite-connection.service';
  * recomputes consent against the canonical root before authorizing a call. */
 export interface EmbeddingWorkspaceRow {
   readonly workspace_root: string;
+  readonly source_root: string | null;
+  readonly directory_id: string | null;
   readonly provider_id:
     'local' | 'openai-compat' | 'voyage' | 'cohere' | 'jina';
   readonly endpoint: string | null;
@@ -28,7 +30,7 @@ export function readEmbeddingWorkspace(
 ): EmbeddingWorkspaceRow | null {
   const row = db
     .prepare(
-      `SELECT workspace_root, provider_id, endpoint, model_id, dim,
+      `SELECT workspace_root, source_root, directory_id, provider_id, endpoint, model_id, dim,
     rerank_model, selection_revision, consent_digest, consent_at
     FROM embedding_workspace WHERE workspace_root=?`,
     )

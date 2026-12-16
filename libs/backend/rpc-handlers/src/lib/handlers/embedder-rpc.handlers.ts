@@ -114,28 +114,34 @@ export class EmbedderRpcHandlers {
 
   private async handleRetry(): Promise<EmbedderRetryResult> {
     const resume = this.readStatus().reembed?.stage === 'failed';
+    const workspace = this.settings.retry();
     try {
-      this.settings.retry();
       await this.embedderStatus.retry();
       const status = this.readStatus();
-      const ok = resume
-        ? !!status.reembed && status.reembed.stage !== 'failed'
-        : status.ready;
+      const ok =
+        workspace ||
+        (resume
+          ? !!status.reembed && status.reembed.stage !== 'failed'
+          : status.ready);
       return {
         ok,
         status,
-        message: ok
-          ? resume
-            ? 'Indexing resumed.'
-            : 'The model is ready.'
-          : 'The retry failed.',
+        message: workspace
+          ? 'Workspace indexing resumed.'
+          : ok
+            ? resume
+              ? 'Indexing resumed.'
+              : 'The model is ready.'
+            : 'The retry failed.',
       };
     } catch {
       this.logger.warn('[embedder] Retry failed.');
       return {
-        ok: false,
+        ok: workspace,
         status: this.readStatus(),
-        message: 'The retry failed.',
+        message: workspace
+          ? 'Workspace indexing resumed.'
+          : 'The retry failed.',
       };
     }
   }

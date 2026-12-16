@@ -1,4 +1,5 @@
 import { createServer, type RequestListener } from 'node:http';
+import * as endpoints from './embedding-endpoint';
 import { once } from 'node:events';
 import { EmbeddingHttpError } from './embedding-http';
 import { createOpenAICompatibleProvider } from './openai-compatible';
@@ -236,4 +237,37 @@ describe.each([
     await expect(client.embed(['text'])).rejects.toThrow('Embedding aborted');
     expect(transport).toHaveBeenCalledTimes(1);
   });
+});
+
+it('tries both validated localhost literals after an IPv6 connect refusal with one lookup', async () => {
+  const pin = jest
+    .spyOn(endpoints, 'pinEmbeddingEndpoint')
+    .mockResolvedValue(['::1', '127.0.0.1']);
+  try {
+    await loopback(
+      (_req, res) =>
+        res.end(JSON.stringify({ data: [{ index: 0, embedding: [1, 0] }] })),
+      async (url) => {
+        const client = createOpenAICompatibleProvider({
+          space,
+          endpoint: url.replace('127.0.0.1', 'localhost'),
+        });
+        await expect(client.embed(['test'])).resolves.toHaveLength(1);
+        expect(pin).toHaveBeenCalledTimes(1);
+      },
+    );
+  } finally {
+    pin.mockRestore();
+  }
+});
+it('rejects a bad final row before sending the first full batch', async () => {
+  const transport = jest.fn();
+  const client = createOpenAICompatibleProvider({
+    space,
+    endpoint: 'https://one.example',
+    apiKey: 'key',
+    transport,
+  });
+  await expect(client.embed(['a'.repeat(80000), 'ok', ''])).rejects.toThrow();
+  expect(transport).not.toHaveBeenCalled();
 });

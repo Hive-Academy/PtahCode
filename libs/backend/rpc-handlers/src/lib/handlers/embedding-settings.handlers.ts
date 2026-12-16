@@ -2,13 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
-import type {
-  IAuthSecretsService,
-  RpcHandler,
+import {
+  RpcUserError,
+  type IAuthSecretsService,
+  type RpcHandler,
 } from '@ptah-extension/vscode-core';
 import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import {
   configureEmbeddingWorkspace,
+  embeddingDirectory,
+  embeddingSelections,
+  selectedEmbeddingRoute,
   readEmbeddingSelection,
   embeddingKeySlot,
   workspaceProgress,
@@ -69,17 +73,31 @@ const key = z.discriminatedUnion('action', [
   z.object({ ...slot, action: z.literal('delete') }).strict(),
 ]);
 
+class StorageUnavailable extends Error {}
 async function sanitized<T>(work: () => Promise<T>) {
   try {
     return await work();
-  } catch {
+  } catch (error) {
     // degradation-audit: reported - discard storage exceptions and all input details at the RPC boundary.
-    throw new Error('Embedding settings unavailable or outdated');
+    if (error instanceof StorageUnavailable)
+      throw new RpcUserError(
+        'Unlock your operating system keychain before saving an embedding key.',
+        'INVALID_PARAMS',
+      );
+    throw new RpcUserError(
+      'Embedding settings unavailable or outdated',
+      'INVALID_PARAMS',
+    );
   }
 }
 
 export class EmbeddingSettingsHandlers {
-  private binding?: { root: string; token: string };
+  private binding?: {
+    root: string;
+    token: string;
+    canonical: string;
+    identity: string;
+  };
   constructor(
     private readonly workspace?: IWorkspaceProvider,
     private readonly connection?: { readonly db: SqliteDatabase },
@@ -87,7 +105,7 @@ export class EmbeddingSettingsHandlers {
     private readonly coordinator?: Pick<ReembedCoordinator, 'refreshWorkspace'>,
     private readonly secrets?: Pick<
       IAuthSecretsService,
-      'hasProviderKey' | 'setProviderKey' | 'deleteProviderKey'
+      'hasProviderKey' | 'setProtectedProviderKey' | 'deleteProviderKey'
     >,
   ) {}
   private active(token?: string) {
@@ -101,8 +119,17 @@ export class EmbeddingSettingsHandlers {
       throw new Error('No workspace');
     }
     const root = resolve(folder);
-    if (this.binding?.root !== root)
-      this.binding = { root, token: randomUUID() };
+    const directory = embeddingDirectory(root);
+    if (!directory) {
+      this.binding = undefined;
+      throw new Error('Workspace unavailable');
+    }
+    if (
+      this.binding?.root !== root ||
+      this.binding.identity !== directory.identity ||
+      this.binding.canonical !== directory.canonical
+    )
+      this.binding = { root, ...directory, token: randomUUID() };
     if (token !== undefined && token !== this.binding.token)
       throw new Error('Workspace changed');
     return this.binding;
@@ -131,7 +158,12 @@ export class EmbeddingSettingsHandlers {
     this.active(binding.token);
     if (readEmbeddingSelection(this.db, binding.root).revision !== revision)
       throw new Error('Selection changed');
-    const failure = authorization && this.router?.failure(authorization);
+    const state = authorization && this.router?.failure(authorization);
+    const failure = state && state.until > Date.now() ? state : undefined;
+    const routing =
+      authorization &&
+      (selectedEmbeddingRoute(this.db, binding.root, 'memory') ||
+        selectedEmbeddingRoute(this.db, binding.root, 'code'));
     const reembed = authorization && workspaceProgress(this.db, authorization);
     const reasonCode =
       hosted && !authorization
@@ -148,25 +180,35 @@ export class EmbeddingSettingsHandlers {
       consentRequired: hosted,
       optedIn: !!authorization?.hosted,
       hasKey,
-      effectiveProvider:
-        reasonCode || reembed?.stage !== 'ready' ? 'local' : config.providerId,
+      effectiveProvider: reasonCode || !routing ? 'local' : config.providerId,
       reasonCode: conflict ? 'revision-conflict' : reasonCode,
       reembed:
         reembed && failure
           ? {
               ...reembed,
               stage: failure.until === Infinity ? 'failed' : 'waiting',
-              reasonCode: 'offline',
+              reasonCode:
+                failure.reason === 'rate-limited'
+                  ? 'busy'
+                  : failure.reason === 'timeout'
+                    ? 'offline'
+                    : 'failed',
             }
           : reembed,
     };
   }
   retry() {
-    if (
-      this.binding &&
-      this.workspace?.getWorkspaceRoot() === this.binding.root
-    )
-      this.coordinator?.refreshWorkspace(this.binding.root);
+    if (!this.coordinator || !this.router?.enabled) return false;
+    try {
+      const { root } = this.active();
+      const auth = readEmbeddingSelection(this.db, root).authorization;
+      if (!auth) return false;
+      this.coordinator.refreshWorkspace(auth.root);
+      return true;
+    } catch {
+      // degradation-audit: optional-capability - no active BYO workspace; local retry remains available.
+      return false;
+    }
   }
   register(rpc: Pick<RpcHandler, 'registerMethod'>) {
     rpc.registerMethod<EmbedderSettingsParams, EmbedderSettingsResult>(
@@ -182,15 +224,22 @@ export class EmbeddingSettingsHandlers {
       (params) =>
         sanitized(async () => {
           const input = save.parse(params);
-          const { root, token } = this.active(input.workspaceRevision);
+          const binding = this.active(input.workspaceRevision);
+          const { root, token } = binding;
+          const previous = readEmbeddingSelection(this.db, root).authorization;
           const changed = configureEmbeddingWorkspace(
             this.db,
             root,
             input.expectedRevision,
             input.config,
             input.allowHosted,
+            binding,
           );
-          if (changed) this.coordinator?.refreshWorkspace(root);
+          if (changed) {
+            if (previous && previous.root !== root)
+              this.coordinator?.refreshWorkspace(previous.root);
+            this.coordinator?.refreshWorkspace(root);
+          }
           return this.snapshot(token, !changed);
         }),
     );
@@ -201,12 +250,19 @@ export class EmbeddingSettingsHandlers {
           const input = key.parse(params);
           const { root, token } = this.active(input.workspaceRevision);
           if (!this.router?.enabled || !this.secrets)
-            throw new Error('No secure storage');
+            throw new StorageUnavailable();
           const id = embeddingKeySlot(input.providerId, input.endpoint);
-          if (input.action === 'set')
-            await this.secrets.setProviderKey(id, input.value);
-          else await this.secrets.deleteProviderKey(id);
-          this.coordinator?.refreshWorkspace(root);
+          if (input.action === 'set') {
+            if (
+              !(await this.secrets.setProtectedProviderKey?.(id, input.value))
+            )
+              throw new StorageUnavailable();
+          } else await this.secrets.deleteProviderKey(id);
+          const affected = new Set([root]);
+          for (const auth of embeddingSelections(this.db))
+            if (auth.slot === id) affected.add(auth.root);
+          for (const target of affected)
+            this.coordinator?.refreshWorkspace(target);
           const hasKey = await this.secrets.hasProviderKey(id);
           this.active(token);
           return { hasKey };

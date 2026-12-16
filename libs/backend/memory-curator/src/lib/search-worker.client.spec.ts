@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
 import type { MemoryPartition } from '@ptah-extension/memory-contracts';
+import { SearchWorkerHostCalls } from './search-worker-host-calls';
 import { SearchWorkerClient } from './search-worker.client';
 import {
   memoryPartitionSchema,
@@ -339,6 +340,63 @@ describe('SearchWorkerClient', () => {
     });
   });
 
+  it('binds a following rerank to the actual fallback route', async () => {
+    const children: FakeProcess[] = [];
+    const local = {
+      namespaceId: 1,
+      generation: 1,
+      dim: 32,
+      selectionRevision: 0,
+    };
+    const binding = {
+      requestId: 1,
+      scope: JSON.stringify(['memory', 'unowned', { root: '/work' }, null]),
+      inputType: 'query' as const,
+      route: { ...local, namespaceId: 2, selectionRevision: 1 },
+    };
+    const rank = jest.fn(async () => [{ id: '1', score: 1 }]);
+    const embedder = { ...makeEmbedder(), dim: 32, rerank: rank };
+    const client = new SearchWorkerClient(
+      makeFactory(children),
+      embedder,
+      makeLogger(),
+    );
+    const answer = jest
+      .spyOn(SearchWorkerHostCalls.prototype, 'answer')
+      .mockResolvedValueOnce({
+        kind: 'embed-result',
+        id: 1,
+        binding,
+        fallbackRoute: local,
+        vectors: [Array(32).fill(1)],
+      });
+    try {
+      void client.searchMemory('needle', 3, '/work');
+      const budget = { budgetMs: 3000, sentAtMs: Date.now() };
+      children[0].reply({
+        kind: 'embed',
+        id: 1,
+        texts: ['needle'],
+        binding,
+        ...budget,
+      });
+      await flush();
+      children[0].reply({
+        kind: 'rerank',
+        id: 2,
+        query: 'needle',
+        binding: { ...binding, route: local },
+        candidates: [{ id: '1', text: 'a' }],
+        topK: 1,
+        ...budget,
+      });
+      await flush();
+      expect(rank).toHaveBeenCalled();
+    } finally {
+      answer.mockRestore();
+      void client.dispose();
+    }
+  });
   it('answers a rerank call as failed when the host embedder cannot rerank', async () => {
     const children: FakeProcess[] = [];
     const client = new SearchWorkerClient(

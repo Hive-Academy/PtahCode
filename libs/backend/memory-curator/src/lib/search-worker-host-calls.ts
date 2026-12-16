@@ -176,7 +176,11 @@ export class SearchWorkerHostCalls {
         message: `host ${message.kind} deadline expired`,
       };
     }
-    if (message.kind === 'rerank' && !isReranker(this.embedder)) {
+    if (
+      message.kind === 'rerank' &&
+      !binding?.route?.selectionRevision &&
+      !isReranker(this.embedder)
+    ) {
       return {
         kind: 'host-call-failed',
         id: message.id,

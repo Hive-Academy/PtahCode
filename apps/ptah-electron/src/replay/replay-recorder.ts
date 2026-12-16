@@ -321,7 +321,8 @@ export class ReplayRecorder {
    */
   recordRpcCall(method: string, params: unknown, correlationId: string): void {
     this.runSafely(() => {
-      if (!method || typeof method !== 'string') return;
+      if (!method || typeof method !== 'string' || method === 'embedder:key')
+        return;
       const key = correlationId || `__anon_${method}`;
       if (
         !this.pendingCalls.has(key) &&
@@ -364,7 +365,12 @@ export class ReplayRecorder {
         this.pendingCalls.delete(correlationId);
       }
       const method = pending?.method ?? methodFallback;
-      if (!method) return;
+      if (
+        !method ||
+        method === 'embedder:key' ||
+        methodFallback === 'embedder:key'
+      )
+        return;
       const params = pending ? pending.params : cloneJson(paramsFallback);
 
       if (!response.success) {

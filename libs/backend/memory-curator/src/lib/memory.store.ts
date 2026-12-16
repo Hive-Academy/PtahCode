@@ -1510,11 +1510,24 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
           SET quarantined_at = NULL, quarantine_reason = NULL
         WHERE quarantined_at IS NOT NULL
           AND (${pred.sql})
-          ${selectorSql}`,
+          ${selectorSql} RETURNING id`,
     );
     const txn = db.transaction((() => {
       this.assertPrincipalLive(access);
-      return Number(statement.run(...params).changes);
+      const restored = statement.all(...params) as { id: string }[];
+      const chunks = db.prepare(
+        'SELECT id FROM memory_chunks WHERE memory_id=?',
+      );
+      for (const { id } of restored) {
+        const rows = chunks.all(id) as { id: string }[];
+        queueWorkspaceVectors(
+          db,
+          'memory',
+          rows.map((row) => row.id),
+          id,
+        );
+      }
+      return restored.length;
     }) as (...args: unknown[]) => unknown) as unknown as () => number;
     let restored: number;
     try {

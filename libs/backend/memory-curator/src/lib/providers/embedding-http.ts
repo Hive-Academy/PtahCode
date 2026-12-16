@@ -86,36 +86,49 @@ const postJson = async (
   const url = new URL(endpoint);
   const data = Buffer.from(JSON.stringify(body));
   if (data.length > MAX_REQUEST) throw new Error('Oversized embedding request');
-  const hostname = await pinEmbeddingEndpoint(endpoint);
-  signal.throwIfAborted();
-  beforeDispatch?.();
-  const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
-  return new Promise<unknown>((resolve, reject) => {
-    const req = request(
-      {
-        method: 'POST',
-        hostname,
-        port: url.port || undefined,
-        path: url.pathname,
-        agent: false,
-        rejectUnauthorized: true,
-        signal,
-        servername:
-          url.hostname === hostname || url.hostname.startsWith('[')
-            ? ''
-            : url.hostname,
-        headers: {
-          Host: url.host,
-          'Content-Type': 'application/json',
-          'Content-Length': data.length,
-          ...(key ? { Authorization: 'Bearer ' + key } : {}),
-        },
-      },
-      (response) => resolve(readResponse(response)),
-    );
-    req.on('error', reject);
-    req.end(data);
-  });
+  const addresses = await pinEmbeddingEndpoint(endpoint);
+  for (const hostname of addresses) {
+    signal.throwIfAborted();
+    beforeDispatch?.();
+    const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const req = request(
+          {
+            method: 'POST',
+            hostname,
+            port: url.port || undefined,
+            path: url.pathname,
+            agent: false,
+            rejectUnauthorized: true,
+            signal,
+            servername:
+              url.hostname === hostname || url.hostname.startsWith('[')
+                ? ''
+                : url.hostname,
+            headers: {
+              Host: url.host,
+              'Content-Type': 'application/json',
+              'Content-Length': data.length,
+              ...(key ? { Authorization: 'Bearer ' + key } : {}),
+            },
+          },
+          (response) => resolve(readResponse(response)),
+        );
+        req.on('error', reject);
+        req.end(data);
+      });
+    } catch (error) {
+      // Only failures before TCP connection are safe to retry. Never replay a POST.
+      const { syscall, code } = error as NodeJS.ErrnoException;
+      if (
+        syscall !== 'connect' ||
+        !['ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code ?? '')
+      )
+        throw error;
+    }
+  }
+  throw new Error('Embedding connection failed');
 };
 
 interface Protocol {
@@ -136,26 +149,46 @@ interface NativeProtocol extends Protocol {
   results: 'data' | 'results';
 }
 
-function* batches(texts: readonly string[], dim: number) {
+export function embeddable(text: string) {
+  return (
+    typeof text === 'string' &&
+    text.length > 0 &&
+    text.length <= 80_000 &&
+    Buffer.byteLength(text) <= 80_000
+  );
+}
+
+// Materialize the complete plan before the first paid request.
+export function embeddingBatches<T>(
+  items: readonly T[],
+  dim: number,
+  input: (item: T) => string,
+) {
+  const plan: T[][] = [];
   // Cohere caps each call at 96. Leave room for JSON framing and 25 bytes per float.
   const limit = Math.min(96, Math.floor(MAX_RESPONSE / (dim * 25 + 256)));
-  let batch: string[] = [];
+  let batch: T[] = [];
   let bytes = 0;
-  for (const text of texts) {
-    if (typeof text !== 'string' || !text.length || text.length > 80_000)
-      throw new Error('Invalid embedding input');
+  for (const item of items) {
+    const text = input(item);
+    if (!embeddable(text))
+      throw new Error(
+        typeof text === 'string' && text.length
+          ? 'Oversized embedding input'
+          : 'Invalid embedding input',
+      );
     const length = Buffer.byteLength(text);
-    if (length > 80_000) throw new Error('Oversized embedding input');
     // Stay below the smallest Voyage aggregate token cap even for byte fallback.
     if (batch.length === limit || bytes + length > 80_000) {
-      yield batch;
+      plan.push(batch);
       batch = [];
       bytes = 0;
     }
-    batch.push(text);
+    batch.push(item);
     bytes += length;
   }
-  if (batch.length) yield batch;
+  if (batch.length) plan.push(batch);
+  return plan;
 }
 
 type Post = (path: string, body: Record<string, unknown>) => Promise<unknown>;
@@ -260,7 +293,7 @@ function createClient(options: ProviderOptions, protocol: Protocol) {
     async embed(texts, call = { inputType: 'document' }) {
       return run(call, async (post) => {
         const vectors: Float32Array[] = [];
-        for (const input of batches(texts, dim)) {
+        for (const input of embeddingBatches(texts, dim, (text) => text)) {
           const result = await post(
             protocol.path,
             protocol.body(modelId, input, call.inputType, dim),

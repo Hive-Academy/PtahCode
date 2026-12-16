@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import {
   readEmbeddingWorkspace,
@@ -21,6 +22,9 @@ import {
 type Destination = Exclude<EmbeddingConfigWire, { providerId: 'local' }>;
 export interface Authorization {
   readonly root: string;
+  readonly canonical: string;
+  readonly identity: string;
+  readonly requested: string;
   readonly revision: number;
   readonly config: Destination;
   readonly space: Space;
@@ -57,10 +61,31 @@ function normalize(config: Destination): Destination {
       : { ...base, providerId, ...(rerankModel ? { rerankModel } : {}) },
   );
 }
-function digest(root: string, c: Destination, revision: number) {
+export function embeddingDirectory(root: string) {
+  if (!isAbsolute(root) || resolve(root) !== root) return undefined;
+  try {
+    const canonical = realpathSync.native(root);
+    const stat = statSync(canonical, { bigint: true });
+    if (!stat.isDirectory() || !stat.ino) return undefined;
+    return { canonical, identity: stat.dev + ':' + stat.ino };
+  } catch {
+    // degradation-audit: optional-capability - missing or inaccessible directories cannot authorize uploads.
+    return undefined;
+  }
+}
+
+function digest(
+  root: string,
+  identity: string,
+  source: string,
+  c: Destination,
+  revision: number,
+) {
   return hash(
     JSON.stringify([
       root,
+      identity,
+      source,
       c.providerId,
       c.endpoint,
       c.model,
@@ -86,16 +111,24 @@ export function readSelection(
   revision: number;
   authorization?: Authorization;
 } {
-  const row = workspaceTableAvailable(db)
-    ? readEmbeddingWorkspace(db, root)
+  const directory = workspaceTableAvailable(db) && embeddingDirectory(root);
+  const row = directory
+    ? readEmbeddingWorkspace(db, directory.canonical)
     : null;
   const revision = row?.selection_revision ?? 0;
   const local = { revision, config: { providerId: 'local' } as const };
+  if (!row || row.provider_id === 'local' || !directory) return local;
+  const { canonical, identity } = directory;
+  // Source tables retain the spelling used by the workspace that configured indexing.
+  const source = row.source_root;
+  const live =
+    source === root ? directory : source && embeddingDirectory(source);
   if (
-    !row ||
-    row.provider_id === 'local' ||
-    !isAbsolute(root) ||
-    resolve(root) !== root
+    !source ||
+    !live ||
+    live.canonical !== canonical ||
+    live.identity !== identity ||
+    row.directory_id !== identity
   )
     return local;
   try {
@@ -111,7 +144,8 @@ export function readSelection(
       row.endpoint !== config.endpoint ||
       (hosted &&
         (row.consent_at === null ||
-          row.consent_digest !== digest(root, config, revision)))
+          row.consent_digest !==
+            digest(canonical, identity, source, config, revision)))
     )
       return { config, revision };
     const space = Object.freeze({
@@ -125,7 +159,10 @@ export function readSelection(
       config,
       revision,
       authorization: Object.freeze({
-        root,
+        root: source,
+        canonical,
+        identity,
+        requested: root,
         revision,
         config,
         space,
@@ -170,7 +207,17 @@ export function configure(
   expected: number,
   config: EmbeddingConfigWire,
   allowHosted: boolean,
+  expectedDirectory?: { canonical: string; identity: string },
 ) {
+  const directory = embeddingDirectory(root);
+  if (
+    !directory ||
+    (expectedDirectory &&
+      (expectedDirectory.identity !== directory.identity ||
+        expectedDirectory.canonical !== directory.canonical))
+  )
+    throw new Error('Workspace changed');
+  const { canonical, identity } = directory;
   if (
     !isAbsolute(root) ||
     resolve(root) !== root ||
@@ -183,17 +230,19 @@ export function configure(
   const revision = expected + 1;
   const consent =
     c && allowHosted === true && !isLoopbackEndpoint(new URL(c.endpoint))
-      ? digest(root, c, revision)
+      ? digest(canonical, identity, root, c, revision)
       : null;
   return (
     db
       .prepare(
-        `INSERT INTO embedding_workspace(workspace_root,provider_id,endpoint,model_id,dim,rerank_model,selection_revision,consent_digest,consent_at)
- SELECT @root,@id,@endpoint,@model,@dim,@rerank,@revision,@consent,@time WHERE @expected=0 OR EXISTS(SELECT 1 FROM embedding_workspace WHERE workspace_root=@root AND selection_revision=@expected)
- ON CONFLICT(workspace_root) DO UPDATE SET provider_id=@id, endpoint=@endpoint,model_id=@model,dim=@dim,rerank_model=@rerank,selection_revision=@revision,consent_digest=@consent,consent_at=@time WHERE selection_revision=@expected`,
+        `INSERT INTO embedding_workspace(workspace_root,source_root,directory_id,provider_id,endpoint,model_id,dim,rerank_model,selection_revision,consent_digest,consent_at)
+ SELECT @root,@source,@identity,@id,@endpoint,@model,@dim,@rerank,@revision,@consent,@time WHERE @expected=0 OR EXISTS(SELECT 1 FROM embedding_workspace WHERE workspace_root=@root AND selection_revision=@expected)
+ ON CONFLICT(workspace_root) DO UPDATE SET source_root=@source,directory_id=@identity,provider_id=@id, endpoint=@endpoint,model_id=@model,dim=@dim,rerank_model=@rerank,selection_revision=@revision,consent_digest=@consent,consent_at=@time WHERE selection_revision=@expected`,
       )
       .run({
-        root,
+        root: canonical,
+        source: root,
+        identity,
         id: c?.providerId ?? 'local',
         endpoint: c?.endpoint ?? null,
         model: c?.model ?? null,

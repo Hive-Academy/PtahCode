@@ -634,7 +634,9 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
       )
         return;
       if (reply.kind === 'embed-result')
-        slot.embeddedRoute = JSON.stringify(reply.binding?.route);
+        slot.embeddedRoute = JSON.stringify(
+          reply.fallbackRoute ?? reply.binding?.route,
+        );
     }
     try {
       child.postMessage(reply);

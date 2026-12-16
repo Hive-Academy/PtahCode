@@ -71,10 +71,13 @@ export class EmbeddingProviderRouter {
     return failure?.revision === auth.revision ? failure : undefined;
   }
   current(auth: Authorization) {
-    const live = authorize(this.connection.db, auth.root);
+    const live = authorize(this.connection.db, auth.requested);
     return (
       this.enabled &&
       live?.revision === auth.revision &&
+      live.canonical === auth.canonical &&
+      live.identity === auth.identity &&
+      live.root === auth.root &&
       live.slot === auth.slot &&
       live.space.modelId === auth.space.modelId &&
       live.space.dim === auth.space.dim &&
@@ -90,9 +93,14 @@ export class EmbeddingProviderRouter {
     deadline: number,
     valid: () => boolean,
     work: (provider: IEmbeddingProvider) => Promise<T>,
+    publishingDocuments = false,
   ) {
-    const check = () => {
-      if (!this.current(auth) || !valid() || remainingMs(deadline) <= 0)
+    const check = (validateSources = true) => {
+      if (
+        !this.current(auth) ||
+        (validateSources && !valid()) ||
+        remainingMs(deadline) <= 0
+      )
         throw new Error('Embedding permission expired');
     };
     check();
@@ -127,7 +135,8 @@ export class EmbeddingProviderRouter {
         remainingMs(deadline),
         'provider',
       );
-      check();
+      // Document rows are rechecked individually under the publication lock.
+      check(!publishingDocuments);
       this.failures.delete(auth.root);
       return result;
     } catch (error) {
@@ -169,8 +178,12 @@ export class EmbeddingProviderRouter {
     valid: () => boolean,
   ) {
     const deadlineMs = performance.now() + 30000;
-    return this.run(auth, deadlineMs, valid, (p) =>
-      p.embed(texts, { inputType: 'document', deadlineMs }),
+    return this.run(
+      auth,
+      deadlineMs,
+      valid,
+      (p) => p.embed(texts, { inputType: 'document', deadlineMs }),
+      true,
     );
   }
   async query(

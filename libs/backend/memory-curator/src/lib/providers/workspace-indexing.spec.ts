@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { VectorIndexRegistry } from '@ptah-extension/persistence-sqlite';
+import { embeddingDirectories } from '../testing/embedding-directories.fixture';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   createMemoryOwnershipFixture,
@@ -22,6 +24,7 @@ import { MemoryStore } from '../memory.store';
 import { ObservationQueueStore } from '../observation-queue.store';
 import { CodeSymbolStore } from '../code-symbol.store';
 
+const folder = embeddingDirectories(() => fixture.dbPath);
 const logger = {
   info: jest.fn(),
   warn: jest.fn(),
@@ -96,8 +99,8 @@ function seed(root: string, id: string) {
 it('shares one verified code key across ten roots and releases the last reference on revoke', async () => {
   const { db } = fixture;
   for (let i = 0; i < 10; i++) {
-    seed('/w' + i, 'm' + i);
-    configure(db, '/w' + i, 0, config, true);
+    seed(folder('w' + i), 'm' + i);
+    configure(db, folder('w' + i), 0, config, true);
   }
   seed('/unauthorized', 'private');
   await drain();
@@ -110,18 +113,18 @@ it('shares one verified code key across ten roots and releases the last referenc
   const keys = () => db.prepare('SELECT * FROM code_vector_keys').all();
   expect(keys()).toHaveLength(1);
   for (let i = 0; i < 9; i++)
-    configure(db, '/w' + i, 1, { providerId: 'local' }, false);
+    configure(db, folder('w' + i), 1, { providerId: 'local' }, false);
   await drain();
   expect(keys()).toHaveLength(1);
-  configure(db, '/w9', 1, { providerId: 'local' }, false);
+  configure(db, folder('w9'), 1, { providerId: 'local' }, false);
   await drain();
   expect(keys()).toHaveLength(0);
 });
 it('resumes after outage and processes writes behind the cursor outside transactions', async () => {
   const { db } = fixture;
-  seed('/a', 'm');
-  configure(db, '/a', 0, config, true);
-  const auth = authorize(db, '/a');
+  seed(folder('a'), 'm');
+  configure(db, folder('a'), 0, config, true);
+  const auth = authorize(db, folder('a'));
   if (!auth) throw new Error();
   transport.mockRejectedValueOnce(new Error('offline'));
   await expect(drain()).rejects.toThrow();
@@ -134,35 +137,35 @@ it('resumes after outage and processes writes behind the cursor outside transact
   );
   await drain();
   expect(workspaceProgress(db, auth).stage).toBe('ready');
-  seed('/a', 'a');
+  seed(folder('a'), 'a');
   queueWorkspaceVectors(db, 'memory', ['chunka'], 'a');
   expect(workspaceProgress(db, auth).stage).not.toBe('ready');
   await drain();
   expect(workspaceProgress(db, auth).memory.done).toBe(2);
-  expect(selectedRoute(db, '/a', 'memory')?.namespaceId).not.toBe(
-    selectedRoute(db, '/a', 'code')?.namespaceId,
+  expect(selectedRoute(db, folder('a'), 'memory')?.namespaceId).not.toBe(
+    selectedRoute(db, folder('a'), 'code')?.namespaceId,
   );
 });
 it('fences publication during a model change', async () => {
   const { db } = fixture;
-  seed('/a', 'm');
-  configure(db, '/a', 0, config, true);
+  seed(folder('a'), 'm');
+  configure(db, folder('a'), 0, config, true);
   transport.mockImplementationOnce(async () => {
     expect(db.inTransaction).toBe(false);
-    configure(db, '/a', 1, { ...config, model: 'other' }, false);
+    configure(db, folder('a'), 1, { ...config, model: 'other' }, false);
     return { data: [{ index: 0, embedding: Array(32).fill(1) }] };
   });
   await expect(drain()).rejects.toThrow();
   await drain();
   expect(transport).toHaveBeenCalledTimes(1);
-  expect(selectedRoute(db, '/a', 'memory')).toBeNull();
+  expect(selectedRoute(db, folder('a'), 'memory')).toBeNull();
 });
 
 it('searches both scoped tables directly without a local index', async () => {
   const { db, connection } = fixture;
-  seed('/a', 'ma');
-  seed('/b', 'mb');
-  configure(db, '/a', 0, config, true);
+  seed(folder('a'), 'ma');
+  seed(folder('b'), 'mb');
+  configure(db, folder('a'), 0, config, true);
   await drain();
   const vec = { available: true };
   const store = new MemoryStore(logger, connection, local, vec);
@@ -186,17 +189,17 @@ it('searches both scoped tables directly without a local index', async () => {
     router,
   );
   transport.mockClear();
-  const partition = { kind: 'workspace' as const, root: '/a' };
-  await memory.searchRich('unmatched', 5, '/b', undefined, partition);
+  const partition = { kind: 'workspace' as const, root: folder('a') };
+  await memory.searchRich('unmatched', 5, folder('b'), undefined, partition);
   await memory.searchIndex(
-    { query: 'unmatched', workspaceRoot: '/b' },
+    { query: 'unmatched', workspaceRoot: folder('b') },
     partition,
   );
   expect(transport).not.toHaveBeenCalled();
-  const memories = await memory.searchRich('unmatched', 5, '/a');
+  const memories = await memory.searchRich('unmatched', 5, folder('a'));
   expect(memories.bm25Only).toBe(false);
   expect(memories.hits.map((hit) => hit.memory.id)).toEqual(['ma']);
-  const symbols = await code.searchSymbols('unmatched', 5, '/a');
+  const symbols = await code.searchSymbols('unmatched', 5, folder('a'));
   expect(symbols.bm25Only).toBe(false);
   expect(symbols.hits).toHaveLength(1);
   expect(local.embed).not.toHaveBeenCalled();
@@ -204,7 +207,7 @@ it('searches both scoped tables directly without a local index', async () => {
 
 it('sends each workspace’s memory and code only to its chosen endpoint during catch-up', async () => {
   const { db } = fixture;
-  const roots = ['/a', '/b'];
+  const roots = [folder('a'), folder('b')];
   for (const root of roots) {
     const id = 'memory' + root;
     seed(root, id);
@@ -218,7 +221,7 @@ it('sends each workspace’s memory and code only to its chosen endpoint during 
       db,
       root,
       0,
-      { ...config, endpoint: 'https://' + root.slice(1) + '.example' },
+      { ...config, endpoint: 'https://' + root.slice(-1) + '.example' },
       true,
     );
   }
@@ -230,4 +233,92 @@ it('sends each workspace’s memory and code only to its chosen endpoint during 
       .flatMap(([, body]) => body['input']);
     expect(texts).toEqual(['memory' + root, 'code' + root]);
   }
+});
+
+function chunk(id: string, text: string, quarantineReason?: string) {
+  fixture.seedMemory({ id, workspaceRoot: folder('a'), quarantineReason });
+  fixture.seedChunk({ memoryId: id, id: 'chunk' + id, text, ord: 0 });
+}
+const sent = () =>
+  transport.mock.calls.flatMap(([, body]) => body['input'] as string[]);
+it('skips permanently ineligible rows and legacy hashes while finishing both indexes', async () => {
+  const { db } = fixture,
+    root = folder('a');
+  seed(root, 'valid');
+  db.exec("UPDATE code_symbols SET text_hash='legacy' WHERE id='valid'");
+  chunk('empty', '');
+  chunk('large', 'é'.repeat(40001));
+  configure(db, root, 0, config, true);
+  await drain();
+  expect(sent()).toEqual(['valid']);
+  expect(selectedRoute(db, root, 'code')).toBeTruthy();
+  expect(selectedRoute(db, root, 'memory')).toBeTruthy();
+});
+it('persists a paid batch before a later request fails', async () => {
+  const { db } = fixture,
+    root = folder('a');
+  chunk('a', 'x'.repeat(80000));
+  chunk('b', 'second');
+  configure(db, root, 0, config, true);
+  await pendingWorkspacePage(db, router, 'host')?.();
+  transport.mockRejectedValueOnce(new Error('offline'));
+  await expect(drain()).rejects.toThrow();
+  router.invalidate(root);
+  await drain();
+  expect(sent().map((text) => text.length)).toEqual([80000, 6, 6]);
+});
+it('retains paid siblings after an in-flight edit and defers the changed page', async () => {
+  const { db } = fixture,
+    root = folder('a');
+  chunk('a', 'first');
+  chunk('b', 'other');
+  configure(db, root, 0, config, true);
+  transport.mockImplementationOnce(async () => {
+    db.exec("UPDATE memory_chunks SET text='edited' WHERE id='chunkb'");
+    return {
+      data: [0, 1].map((index) => ({ index, embedding: Array(32).fill(1) })),
+    };
+  });
+  await expect(drain()).rejects.toThrow('sources changed');
+  await drain();
+  expect(sent()).toEqual(['first', 'other', 'edited']);
+});
+it('reports failed publication to the coordinator for idle backoff', async () => {
+  const { db } = fixture,
+    root = folder('a');
+  chunk('a', 'first');
+  configure(db, root, 0, config, true);
+  chunk('b', 'second');
+  const spy = jest
+    .spyOn(VectorIndexRegistry.prototype, 'publish')
+    .mockReturnValueOnce(null);
+  try {
+    await expect(drain()).rejects.toThrow('publication deferred');
+  } finally {
+    spy.mockRestore();
+  }
+  db.exec("UPDATE memory_chunks SET text='edited' WHERE id='chunkb'");
+  await drain();
+  expect(sent()).toEqual(['first', 'second', 'edited']);
+});
+it('scopes code deletions and queues restored memories', async () => {
+  const { db, connection } = fixture,
+    root = folder('a');
+  seed(folder('b'), 'unrelated');
+  chunk('hidden', 'restored', 'test');
+  configure(db, root, 0, config, true);
+  await drain();
+  const auth = authorize(db, root);
+  if (!auth) throw new Error();
+  const vec = { available: true };
+  const code = new CodeSymbolStore(logger, connection, local, vec);
+  code.purgeWorkspace(folder('b'));
+  expect(workspaceProgress(db, auth).stage).toBe('ready');
+  const store = new MemoryStore(logger, connection, local, vec);
+  expect(store.restoreQuarantined({ ids: ['hidden'] }, root)).toEqual({
+    restored: 1,
+  });
+  expect(workspaceProgress(db, auth).stage).toBe('embedding');
+  await drain();
+  expect(sent()).toEqual(['restored']);
 });

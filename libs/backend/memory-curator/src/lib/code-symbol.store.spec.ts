@@ -271,7 +271,8 @@ describe('CodeSymbolStore — workspaceRoot tri-state (SQL shape)', () => {
         query.includes('DELETE FROM code_symbols'),
       );
       expect(sql).toBeDefined();
-      expect(sql).not.toContain('workspace_root');
+      expect(sql?.split(' RETURNING ')[0]).not.toContain('workspace_root');
+      expect(sql).toContain('RETURNING workspace_root, text_hash');
     });
   });
 });

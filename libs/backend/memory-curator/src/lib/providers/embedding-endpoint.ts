@@ -119,14 +119,14 @@ type ResolveHost = (
   hostname: string,
 ) => Promise<readonly { address: string }[]>;
 
-/** Check every answer. The HTTP client connects to this literal without another lookup. */
+/** Check every answer. The HTTP client connects to these literals without another lookup. */
 export async function pinEmbeddingEndpoint(
   endpoint: string,
   resolve: ResolveHost = (name) => lookup(name, { all: true }),
-): Promise<string> {
+): Promise<string[]> {
   const url = parseEndpoint(endpoint);
   const name = host(url);
-  if (isIP(name)) return name;
+  if (isIP(name)) return [name];
   let answers: readonly { address: string }[];
   try {
     answers = await resolve(name);
@@ -137,5 +137,5 @@ export async function pinEmbeddingEndpoint(
   if (!answers.length) rejectEndpoint();
   for (const { address } of answers)
     validateAddress(address, isLoopbackEndpoint(url));
-  return answers[0].address;
+  return [...new Set(answers.map(({ address }) => address))];
 }
