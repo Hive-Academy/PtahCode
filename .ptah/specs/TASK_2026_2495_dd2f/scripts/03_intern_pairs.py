@@ -20,10 +20,21 @@ import pathlib
 
 from common import SCRIPT_VERSION, write_jsonl
 
-INTERN_PAIRS_PATH = pathlib.Path(
-    "/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a"
-    "/.ptah/specs/TASK_2026_2492_b6ba/training-pairs.jsonl"
-)
+CLAUDE_PROJECTS_DIR = pathlib.Path.home() / ".claude" / "projects"
+
+
+def find_intern_pairs_jsonl():
+    """Find training-pairs.jsonl in any .claude-worktrees subdirectory."""
+    for item in CLAUDE_PROJECTS_DIR.glob("-*-*-*-*"):
+        pair_file = item / ".ptah" / "specs" / "TASK_2026_2492_b6ba" / "training-pairs.jsonl"
+        if pair_file.exists():
+            return pair_file
+    raise FileNotFoundError(
+        f"training-pairs.jsonl not found in any .claude/projects subdirectory under {CLAUDE_PROJECTS_DIR}"
+    )
+
+
+INTERN_PAIRS_PATH = find_intern_pairs_jsonl()
 WORK_DIR = pathlib.Path.home() / ".ptah" / "intern-datasets" / "stage-a-pilot" / "work"
 
 # Hand-written synthetic (instruction, synthetic_result, answer) per tool-call row, in file

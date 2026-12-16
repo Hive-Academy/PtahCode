@@ -3,14 +3,38 @@
 Run every script with `python3 -I` (transcripts and sqlite rows are untrusted data).
 """
 import json
+import os
+import pathlib
 import re
 
 SCRIPT_VERSION = "stage-a-pilot-1.0"
 
-REPO_ROOT_MARKERS = [
-    "/home/abdo/projects/PtahCode/.claude-worktrees/",
-    "/home/abdo/projects/PtahCode",
-]
+# Repo root markers are constructed at runtime to be portable. The environment
+# variable WORKSPACE_ROOT or git rev-parse can override, but for standalone
+# execution we default to reasonable patterns. The goal is to redact local paths
+# from tool outputs without hardcoding specific home directory paths.
+def build_repo_root_markers():
+    markers = []
+    # Try to find the workspace root via WORKSPACE_ROOT env var
+    if "WORKSPACE_ROOT" in os.environ:
+        ws = os.environ["WORKSPACE_ROOT"]
+        markers.append(ws.rstrip("/") + "/.claude-worktrees/")
+        markers.append(ws)
+    # Try to find it by looking for PtahCode/.claude-worktrees in parent of current script
+    script_dir = pathlib.Path(__file__).resolve().parent
+    for parent in script_dir.parents:
+        if parent.name == "PtahCode" and (parent / ".claude-worktrees").exists():
+            markers.append(str(parent / ".claude-worktrees") + "/")
+            markers.append(str(parent))
+            break
+    # Always add a generic pattern for paths like ~/.claude/projects/...
+    # (redacted by string instead of hardcoded home)
+    if not markers:
+        markers.append(".claude-worktrees/")
+    return markers
+
+
+REPO_ROOT_MARKERS = build_repo_root_markers()
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 BEARER_RE = re.compile(r"\bBearer\s+([A-Za-z0-9._\-]{10,})", re.IGNORECASE)
