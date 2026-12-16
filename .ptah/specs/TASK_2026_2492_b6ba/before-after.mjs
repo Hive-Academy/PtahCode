@@ -61,8 +61,12 @@ function arg(flag, fallback) {
 
 const OLD_DIR = resolve(arg('--old', join(tmpdir(), 'ptah-mainshots-2492')));
 const NEW_DIR = resolve(arg('--new', join(REPO, '.ptah/specs/TASK_2026_2482_d8c6/screenshots')));
-/** Both sides of the TASK section, from `inspector-task-row.shot.ts`. */
-const TASK_SHOT_DIR = resolve(arg('--tasks', join(tmpdir(), 'ptah-taskshots-2492')));
+/** File-name prefix of each side, as the capture scenarios wrote it. */
+const OLD_PREFIX = arg('--old-prefix', 'old');
+const NEW_PREFIX = arg('--new-prefix', 'after');
+/** The TASK section, from `inspector-task-row.shot.ts`, one directory per side. */
+const TASK_OLD_DIR = resolve(arg('--tasks-old', join(tmpdir(), 'ptah-taskshots-2492')));
+const TASK_NEW_DIR = resolve(arg('--tasks-new', TASK_OLD_DIR));
 const OUT = resolve(arg('--out', join(REPO, '.ptah/tmp/before-after-2492.html')));
 
 /** Read one PNG, re-encode it as WebP, and return it as a data URI with its size. */
@@ -93,8 +97,12 @@ async function main() {
   let total = 0;
   for (const state of STATES) {
     for (const theme of THEMES) {
-      const before = await dataUri(join(OLD_DIR, `old-rail-dense-${state.slug}-${theme}.png`));
-      const after = await dataUri(join(NEW_DIR, `after-rail-dense-${state.slug}-${theme}.png`));
+      const before = await dataUri(
+        join(OLD_DIR, `${OLD_PREFIX}-rail-dense-${state.slug}-${theme}.png`),
+      );
+      const after = await dataUri(
+        join(NEW_DIR, `${NEW_PREFIX}-rail-dense-${state.slug}-${theme}.png`),
+      );
       total += before.bytes + after.bytes;
       pairs.push({ state, theme, before, after });
     }
@@ -102,8 +110,8 @@ async function main() {
 
   const taskPairs = [];
   for (const theme of THEMES) {
-    const before = await dataUri(join(TASK_SHOT_DIR, `old-task-section-${theme}.png`));
-    const after = await dataUri(join(TASK_SHOT_DIR, `after-task-section-${theme}.png`));
+    const before = await dataUri(join(TASK_OLD_DIR, `${OLD_PREFIX}-task-section-${theme}.png`));
+    const after = await dataUri(join(TASK_NEW_DIR, `${NEW_PREFIX}-task-section-${theme}.png`));
     total += before.bytes + after.bytes;
     taskPairs.push({
       state: {
@@ -202,8 +210,8 @@ async function main() {
     <dl>
       <dt>Before</dt><dd>${escapeHtml(base)}</dd>
       <dt>After</dt><dd>${escapeHtml(head)}</dd>
-      <dt>Scenario</dt><dd>apps/ptah-electron-e2e/src/design-preview/plan-limits-rail.shot.ts</dd>
-      <dt>Host</dt><dd>Electron, design preview, 1 worker, 5 tests passed per side</dd>
+      <dt>Scenarios</dt><dd>design-preview/plan-limits-rail.shot.ts and design-preview/inspector-task-row.shot.ts</dd>
+      <dt>Host</dt><dd>Electron, design preview, 1 worker, same stubbed data on both sides</dd>
       <dt>Built</dt><dd>${new Date().toISOString()}</dd>
     </dl>
   </div>
@@ -211,9 +219,9 @@ async function main() {
   <div class="caveats">
     <strong>What this page does not show</strong>
     <ul>
-      <li>The opened state. Both scenarios capture the closed default, which is the
-          strip and the one-line task row. The ledger and the full task card, which
-          each section becomes when it opens, are not captured.</li>
+      <li>The opened state. Both scenarios capture the closed default. The detail
+          panel of a provider cell, and the Documents disclosure of the task card,
+          are not captured.</li>
       <li>A height saving in the whole-dock pairs. The dock fills the rail, so every
           dock capture is 360 by about 690 pixels on both sides. The change in
           density is inside the dock, not in its outline. The TASK pairs below are
@@ -222,6 +230,11 @@ async function main() {
   </div>
 
   <h2>Plan limits — whole docked inspector</h2>
+  <p class="lede">
+    The new section is concept B "Dials": one cell per provider, one ring per
+    limit window, and a disclosure on each cell that opens that provider's own
+    detail. The reason line of a provider stays under the grid in every state.
+  </p>
   <div class="grid">
 ${cards}
   </div>
@@ -229,8 +242,9 @@ ${cards}
   <h2>Tasks section</h2>
   <p class="lede">
     The TASK section alone, same linked task on both sides, captured by
-    <code>inspector-task-row.shot.ts</code>. The old section is a card; the new one
-    is a single row that opens into that same card.
+    <code>inspector-task-row.shot.ts</code>. The section keeps the same structure,
+    the same elements and the same behavior. Only its spacing is tighter: the
+    measured height falls from 406 to 364 pixels.
   </p>
   <div class="grid">
 ${taskCards}

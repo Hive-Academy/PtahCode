@@ -171,6 +171,21 @@ A pilot run with a simpler brief, one file instead of four, is kept as
 `bench/runs/pilot-v1.html`. It also passed, with 8 calls and no malformed
 call, which is why the benchmark was made write-heavy before the real runs.
 
+## The B arm is cancelled, by the user, on 2026-12-16
+
+The user stopped the local intern model: it stays unused until they have done
+the training for it. This covers every lane on `ptahCliId
+pc-1f6b20e0-1340-4f12-82d2-70ae22b2b3cc`, every resume of an intern session
+and every Studio inference run. A training job may hold the Studio instance,
+which explains the unloaded model.
+
+**No B arm exists and none will be measured here.** Two b1 attempts were made
+and both are void: each died with `503 No GGUF model loaded` on port 8888,
+with 0 and 1 tool calls and no output file. They are not comparable and they
+are not counted. Arm A above stands alone, and the settings difference between
+the arms (temperature 0.3 against 1.0, presence penalty 0 against 1.5, and a
+context of 82944 allocated against 78080) is recorded but untested.
+
 Two findings stand without the B arm:
 
 1. **The baseline is clean on a small task.** Twenty-nine calls, twelve of
