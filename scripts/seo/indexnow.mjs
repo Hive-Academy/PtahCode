@@ -17,8 +17,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   indexNowKeys,
+  isSitemapXml,
   parseSitemap,
   REQUEST_TIMEOUT_MS,
+  requestSignal,
 } from './check-site.mjs';
 
 export const INDEXNOW_ENDPOINT = 'https://api.indexnow.org/indexnow';
@@ -35,68 +37,118 @@ export function findKey(dir) {
 
 /** IndexNow takes at most this many URLs in one request. */
 const MAX_URLS = 10_000;
+/**
+ * Sitemap reading stops after this, leaving the deploy step (3 minutes) time
+ * for the key check and the POST; whatever was found by then is submitted.
+ */
+export const DISCOVERY_DEADLINE_MS = 90_000;
+const SITEMAP_CONCURRENCY = 4;
+
+/** Run `fn` over `items`, `limit` at a time. */
+async function eachLimited(items, limit, fn) {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      await fn(items[i], i);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, worker),
+  );
+}
 
 /**
  * All page URLs in a live sitemap: sitemap.xml, or sitemap-index.xml when
- * there is none, following every child of a sitemap index. `incomplete` is
- * true when a sitemap could not be read or a limit was reached.
+ * there is none, following every child of a sitemap index a few at a time.
+ * `incomplete` is true when a sitemap could not be read (or was not a
+ * sitemap), a limit was reached, or the time ran out; the URLs found until
+ * then are still returned. `fetchText(url, { signal })` returns the body.
  */
 export async function sitemapUrls(
   origin,
   fetchText,
-  { maxSitemaps = 50 } = {},
+  { maxSitemaps = 50, deadlineMs = DISCOVERY_DEADLINE_MS } = {},
 ) {
-  let start = null;
-  for (const candidate of [
-    `${origin}/sitemap.xml`,
-    `${origin}/sitemap-index.xml`,
-  ]) {
-    const text = await fetchText(candidate).catch(() => null);
-    if (text) {
-      start = { url: candidate, text };
-      break;
-    }
-  }
-  if (!start) return { urls: [], incomplete: false };
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), deadlineMs);
+  timer.unref?.();
+  // A body that is not a sitemap (an HTML page served with 200) counts as unread.
+  const read = async (url) => {
+    const text = await fetchText(url, { signal: stop.signal }).catch(
+      () => null,
+    );
+    return isSitemapXml(text) ? text : null;
+  };
 
-  const found = new Set();
-  let incomplete = false;
-  const queue = [start.url];
-  const seen = new Set();
-  while (queue.length) {
-    const url = queue.shift();
-    if (seen.has(url)) continue;
-    if (seen.size >= maxSitemaps) {
-      incomplete = true;
-      break;
+  try {
+    let start = null;
+    for (const candidate of [
+      `${origin}/sitemap.xml`,
+      `${origin}/sitemap-index.xml`,
+    ]) {
+      if (stop.signal.aborted) break;
+      const text = await read(candidate);
+      if (text) {
+        start = { url: candidate, text };
+        break;
+      }
     }
-    seen.add(url);
-    const text =
-      url === start.url ? start.text : await fetchText(url).catch(() => null);
-    if (!text) {
-      incomplete = true;
-      continue;
+    if (!start) return { urls: [], incomplete: stop.signal.aborted };
+
+    const found = new Set();
+    let incomplete = false;
+    const seen = new Set();
+    // One level of the sitemap tree at a time, so the URL order stays stable.
+    let level = [start.url];
+    while (level.length && !stop.signal.aborted) {
+      const batch = [];
+      for (const url of level) {
+        if (seen.has(url)) continue;
+        if (seen.size >= maxSitemaps) {
+          incomplete = true;
+          break;
+        }
+        seen.add(url);
+        batch.push(url);
+      }
+      const results = new Array(batch.length).fill(null);
+      await eachLimited(batch, SITEMAP_CONCURRENCY, async (url, i) => {
+        const text = url === start.url ? start.text : await read(url);
+        if (text) results[i] = parseSitemap(text);
+        else incomplete = true;
+      });
+      level = [];
+      for (const r of results) {
+        if (!r) continue;
+        if (r.isIndex) level.push(...r.locs);
+        else for (const loc of r.locs) found.add(loc);
+      }
     }
-    const { isIndex, locs } = parseSitemap(text);
-    if (isIndex) queue.push(...locs);
-    else for (const loc of locs) found.add(loc);
+    if (stop.signal.aborted) incomplete = true;
+
+    let urls = [...found].filter(
+      (u) => u.startsWith(`${origin}/`) || u === origin,
+    );
+    if (urls.length > MAX_URLS) {
+      urls = urls.slice(0, MAX_URLS);
+      incomplete = true;
+    }
+    return { urls, incomplete };
+  } finally {
+    clearTimeout(timer);
   }
-  let urls = [...found].filter(
-    (u) => u.startsWith(`${origin}/`) || u === origin,
-  );
-  if (urls.length > MAX_URLS) {
-    urls = urls.slice(0, MAX_URLS);
-    incomplete = true;
-  }
-  return { urls, incomplete };
 }
 
-export async function ping({ origin, key, fetchImpl = fetch }) {
+export async function ping({
+  origin,
+  key,
+  fetchImpl = fetch,
+  discoveryDeadlineMs = DISCOVERY_DEADLINE_MS,
+}) {
   // Each request, body included, has a deadline, so a stalled answer cannot hold up the deploy job.
-  const fetchText = async (url) => {
-    const r = await fetchImpl(url, {
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+  const fetchText = async (url, { signal } = {}) => {
+    const r = await fetchImpl(url, { signal: requestSignal(signal) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.text();
   };
@@ -107,7 +159,9 @@ export async function ping({ origin, key, fetchImpl = fetch }) {
       `${origin}/${key}.txt is not live yet; IndexNow would reject the ping`,
     );
 
-  const { urls: urlList, incomplete } = await sitemapUrls(origin, fetchText);
+  const { urls: urlList, incomplete } = await sitemapUrls(origin, fetchText, {
+    deadlineMs: discoveryDeadlineMs,
+  });
   if (urlList.length === 0)
     throw new Error(`no URLs found in ${origin}'s sitemap`);
 
@@ -154,7 +208,7 @@ async function main(argv) {
     );
     if (incomplete) {
       console.log(
-        `::warning title=IndexNow::${origin}: some sitemap files could not be read, so some pages were not submitted`,
+        `::warning title=IndexNow::${origin}: some sitemap files could not be read in time, so some pages were not submitted`,
       );
       return 1;
     }

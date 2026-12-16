@@ -18,6 +18,7 @@ import {
   parseRobots,
   robotsBlocksRoot,
   routeForFile,
+  stripInert,
 } from './check-site.mjs';
 import { findKey, ping, sitemapUrls } from './indexnow.mjs';
 
@@ -522,4 +523,136 @@ test('live mode: no robots.txt is a warning and sitemap-index.xml is found (the 
   const report = await checkLive('https://docs.ptah.live', { fetchUrl });
   assert.deepEqual(messages(report, 'error'), []);
   assert.match(messages(report, 'warning').join('\n'), /no robots.txt/);
+});
+
+test('robots meta inside a comment, script or template does not count', () => {
+  const report = createReport();
+  const p = checkPage(
+    page({
+      extraHead:
+        '<!-- <meta name="robots" content="noindex"> -->' +
+        '<script>const t = \'<meta name="robots" content="noindex">\';</script>' +
+        '<template><meta name="robots" content="noindex"></template>',
+    }),
+    'index.html',
+    report,
+    { expectedUrl: 'https://ptah.live/' },
+  );
+  assert.equal(p.noindex, false);
+});
+
+test('text after a nested </template> is still hidden', () => {
+  assert.equal(
+    stripInert(
+      '<p>A</p><template><template>x</template>Hidden answer</template><p>B</p>',
+    ).replace(/<[^>]+>|\s+/g, ''),
+    'AB',
+  );
+  assert.equal(
+    extractPage(
+      '<html><body><p>Shown</p><template><template></template>Hidden</template></body></html>',
+    ).bodyText,
+    'Shown',
+  );
+});
+
+test('live mode stops at its time limit and reports how far it got', async () => {
+  const site = {
+    'https://ptah.live/robots.txt':
+      'User-agent: *\nAllow: /\nSitemap: https://ptah.live/sitemap.xml\n',
+    'https://ptah.live/sitemap.xml':
+      '<urlset><url><loc>https://ptah.live/</loc></url><url><loc>https://ptah.live/slow</loc></url></urlset>',
+    'https://ptah.live/': page(),
+  };
+  const fetchUrl = (url, { signal } = {}) =>
+    url === 'https://ptah.live/slow'
+      ? new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(new Error('aborted'))),
+        )
+      : Promise.resolve(
+          site[url] === undefined
+            ? { status: 404, text: '', headers: new Headers() }
+            : { status: 200, text: site[url], headers: new Headers() },
+        );
+  const report = await checkLive('https://ptah.live', {
+    fetchUrl,
+    deadlineMs: 50,
+  });
+  const errors = messages(report, 'error');
+  assert.equal(errors.length, 1, errors.join('\n'));
+  assert.match(errors[0], /time limit after checking 1 of the 2 pages/);
+});
+
+test('live mode: a soft 404 at /sitemap.xml does not hide sitemap-index.xml', async () => {
+  const site = {
+    'https://docs.ptah.live/sitemap.xml': '<html><body>Not found</body></html>',
+    'https://docs.ptah.live/sitemap-index.xml':
+      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
+    'https://docs.ptah.live/sitemap-0.xml':
+      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+    'https://docs.ptah.live/': page({ url: 'https://docs.ptah.live/' }),
+  };
+  const fetchUrl = async (url) =>
+    site[url] === undefined
+      ? { status: 404, text: '', headers: new Headers() }
+      : { status: 200, text: site[url], headers: new Headers() };
+  const report = await checkLive('https://docs.ptah.live', { fetchUrl });
+  assert.deepEqual(messages(report, 'error'), []);
+});
+
+test('IndexNow: a page that is not a sitemap is skipped and marks the list incomplete', async () => {
+  const files = {
+    'https://docs.ptah.live/sitemap.xml': '<html><body>Not found</body></html>',
+    'https://docs.ptah.live/sitemap-index.xml':
+      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
+      '<sitemap><loc>https://docs.ptah.live/sitemap-1.xml</loc></sitemap></sitemapindex>',
+    'https://docs.ptah.live/sitemap-0.xml':
+      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+    'https://docs.ptah.live/sitemap-1.xml': '<html>oops</html>',
+  };
+  const fetchText = async (url) => {
+    if (files[url] === undefined) throw new Error('404');
+    return files[url];
+  };
+  assert.deepEqual(await sitemapUrls('https://docs.ptah.live', fetchText), {
+    urls: ['https://docs.ptah.live/'],
+    incomplete: true,
+  });
+});
+
+test('IndexNow: when sitemap reading runs out of time, the URLs found so far are still sent', async () => {
+  const files = {
+    'https://docs.ptah.live/sitemap-index.xml':
+      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
+      '<sitemap><loc>https://docs.ptah.live/slow.xml</loc></sitemap></sitemapindex>',
+    'https://docs.ptah.live/sitemap-0.xml':
+      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+    [`https://docs.ptah.live/${KEY}.txt`]: KEY,
+  };
+  const posted = [];
+  const fetchImpl = (url, init = {}) => {
+    if (url === 'https://api.indexnow.org/indexnow') {
+      posted.push(JSON.parse(init.body).urlList);
+      return Promise.resolve(new Response('', { status: 200 }));
+    }
+    if (url.endsWith('/slow.xml'))
+      return new Promise((_, reject) =>
+        init.signal.addEventListener('abort', () =>
+          reject(new Error('aborted')),
+        ),
+      );
+    return Promise.resolve(
+      files[url] === undefined
+        ? new Response('', { status: 404 })
+        : new Response(files[url], { status: 200 }),
+    );
+  };
+  const result = await ping({
+    origin: 'https://docs.ptah.live',
+    key: KEY,
+    fetchImpl,
+    discoveryDeadlineMs: 50,
+  });
+  assert.deepEqual(result, { status: 200, count: 1, incomplete: true });
+  assert.deepEqual(posted, [['https://docs.ptah.live/']]);
 });

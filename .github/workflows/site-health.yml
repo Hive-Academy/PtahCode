@@ -40,9 +40,9 @@ jobs:
 
       - name: Check ptah.live
         timeout-minutes: 8
-        run: node scripts/seo/check-site.mjs --url https://ptah.live
+        run: node scripts/seo/check-site.mjs --url https://ptah.live --deadline 420
 
       - name: Check docs.ptah.live
         if: always()
         timeout-minutes: 8
-        run: node scripts/seo/check-site.mjs --url https://docs.ptah.live
+        run: node scripts/seo/check-site.mjs --url https://docs.ptah.live --deadline 420

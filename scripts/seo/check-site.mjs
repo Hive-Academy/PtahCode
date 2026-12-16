@@ -74,16 +74,36 @@ export function decodeEntities(text) {
     .replace(/&amp;/g, '&');
 }
 
-/** Visible-ish text of an HTML fragment: tags, scripts, styles and inert <template> content removed, whitespace collapsed. */
+/**
+ * Drop everything a browser never renders as page content: comments, the raw
+ * text of <script> and <style>, and whole <template> subtrees, nested ones
+ * included. Tags that remain are live.
+ */
+export function stripInert(html) {
+  const noRaw = html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    .replace(/<script\b[\s\S]*?(?:<\/script>|$)/gi, ' ')
+    .replace(/<style\b[\s\S]*?(?:<\/style>|$)/gi, ' ');
+  // Count <template> nesting so text after an inner </template> stays hidden.
+  const tag = /<(\/?)template\b[^>]*>/gi;
+  let out = '';
+  let depth = 0;
+  let from = 0;
+  for (const m of noRaw.matchAll(tag)) {
+    if (!m[1]) {
+      if (depth === 0) out += noRaw.slice(from, m.index) + ' ';
+      depth++;
+    } else if (depth > 0 && --depth === 0) {
+      from = m.index + m[0].length;
+    }
+  }
+  // An unclosed <template> hides the rest of the document.
+  return depth === 0 ? out + noRaw.slice(from) : out;
+}
+
+/** Visible-ish text of an HTML fragment: tags and inert content removed, whitespace collapsed. */
 export function textOf(html) {
-  return decodeEntities(
-    html
-      .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
-      .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<template\b[\s\S]*?<\/template>/gi, ' ')
-      .replace(/<!--[\s\S]*?-->/g, ' ')
-      .replace(/<[^>]+>/g, ' '),
-  )
+  return decodeEntities(stripInert(html).replace(/<[^>]+>/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -97,19 +117,21 @@ export function extractPage(html) {
     (m) => textOf(m[1]),
   );
 
+  const liveHead = stripInert(head);
   const meta = {};
-  // Every robots directive counts: a later noindex wins over an earlier index.
+  // Every live robots directive counts: a later noindex wins over an earlier
+  // index. Tags inside comments, scripts or templates do nothing in a browser.
   const robotsMeta = [];
-  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+  for (const m of stripInert(html).matchAll(/<meta\b[^>]*>/gi)) {
     const a = parseAttributes(m[0]);
     const key = (a.name ?? a.property ?? '').toLowerCase();
     if (key === 'robots' || key === 'googlebot')
       robotsMeta.push((a.content ?? '').toLowerCase());
-    if (key && !(key in meta) && head.includes(m[0]))
+    if (key && !(key in meta) && liveHead.includes(m[0]))
       meta[key] = a.content ?? '';
   }
 
-  const canonicals = [...head.matchAll(/<link\b[^>]*>/gi)]
+  const canonicals = [...liveHead.matchAll(/<link\b[^>]*>/gi)]
     .map((m) => parseAttributes(m[0]))
     .filter((a) =>
       (a.rel ?? '').toLowerCase().split(/\s+/).includes('canonical'),
@@ -456,6 +478,11 @@ export function checkRobots(
 }
 
 /** Parse the <loc> values out of a sitemap or sitemap index. */
+/** True when a response body is a sitemap, not an HTML error page served with 200. */
+export function isSitemapXml(text) {
+  return /<(urlset|sitemapindex)\b/i.test(text ?? '');
+}
+
 export function parseSitemap(xml) {
   const isIndex = /<sitemapindex\b/i.test(xml);
   const locs = [...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi)].map((m) =>
@@ -470,7 +497,7 @@ export function checkSitemap(
   report,
   { origin = SITE_ORIGIN } = {},
 ) {
-  if (!/<(urlset|sitemapindex)\b/i.test(xml)) {
+  if (!isSitemapXml(xml)) {
     report.error(where, 'sitemap is not a <urlset> or <sitemapindex>');
     return { isIndex: false, locs: [] };
   }
@@ -667,13 +694,24 @@ export const REQUEST_TIMEOUT_MS = 20_000;
 export const MAX_SITEMAPS = 50;
 export const MAX_PAGES = 1000;
 const PAGE_CONCURRENCY = 6;
+/**
+ * A live check starts no request after this and aborts the ones in flight, so
+ * it always prints its findings before the workflow step's own limit.
+ */
+export const LIVE_DEADLINE_MS = 240_000;
 
-async function get(url) {
+/** The per-request timeout, plus `signal` when the caller has one. */
+export function requestSignal(signal) {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function get(url, { signal } = {}) {
   // The signal also aborts reading the body.
   const res = await fetch(url, {
     redirect: 'follow',
     headers: { 'user-agent': UA },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: requestSignal(signal),
   });
   return {
     status: res.status,
@@ -684,26 +722,44 @@ async function get(url) {
 }
 
 /** Check a deployed site through its robots.txt and sitemap. Returns the report. */
-export async function checkLive(origin, { fetchUrl = get } = {}) {
+export async function checkLive(
+  origin,
+  { fetchUrl = get, deadlineMs = LIVE_DEADLINE_MS } = {},
+) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), deadlineMs);
+  timer.unref?.();
+  try {
+    return await checkLiveUntil(origin, fetchUrl, stop.signal, deadlineMs);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
   const report = createReport();
   origin = origin.replace(/\/+$/, '');
+  const timedOut = () => stopSignal.aborted;
+  const fetchAny = (url) => fetchUrl(url, { signal: stopSignal });
 
   const fetchOk = async (url, what) => {
     try {
-      const r = await fetchUrl(url);
+      const r = await fetchAny(url);
       if (r.status !== 200) {
         report.error(url, `${what} returned HTTP ${r.status}`);
         return null;
       }
       return r;
     } catch (e) {
-      report.error(url, `${what} could not be fetched: ${e.message}`);
+      // A request cut off by the time limit is counted once, at the end.
+      if (!timedOut())
+        report.error(url, `${what} could not be fetched: ${e.message}`);
       return null;
     }
   };
 
   // A missing robots.txt means "crawl everything", so it is only a warning.
-  const robots = await fetchUrl(`${origin}/robots.txt`).catch(() => null);
+  const robots = await fetchAny(`${origin}/robots.txt`).catch(() => null);
   const sitemapUrls = [];
   if (robots?.status === 200)
     sitemapUrls.push(
@@ -721,8 +777,9 @@ export async function checkLive(origin, { fetchUrl = get } = {}) {
       `${origin}/sitemap.xml`,
       `${origin}/sitemap-index.xml`,
     ]) {
-      const r = await fetchUrl(candidate).catch(() => null);
-      if (r?.status === 200) {
+      const r = await fetchAny(candidate).catch(() => null);
+      // A soft 404 page served with 200 is not a sitemap; try the next name.
+      if (r?.status === 200 && isSitemapXml(r.text)) {
         sitemapUrls.push(candidate);
         break;
       }
@@ -737,7 +794,7 @@ export async function checkLive(origin, { fetchUrl = get } = {}) {
   const pageUrls = new Set();
   const queue = [...sitemapUrls];
   const seenMaps = new Set();
-  while (queue.length) {
+  while (queue.length && !timedOut()) {
     const url = queue.shift();
     if (seenMaps.has(url)) continue;
     if (seenMaps.size >= MAX_SITEMAPS) {
@@ -754,7 +811,7 @@ export async function checkLive(origin, { fetchUrl = get } = {}) {
     if (isIndex) queue.push(...locs);
     else for (const loc of locs) pageUrls.add(loc);
   }
-  if (sitemapUrls.length > 0 && pageUrls.size === 0)
+  if (sitemapUrls.length > 0 && pageUrls.size === 0 && !timedOut())
     report.error(origin, 'the sitemap lists no pages');
 
   // Every sitemap page, a few at a time.
@@ -765,8 +822,11 @@ export async function checkLive(origin, { fetchUrl = get } = {}) {
       `the sitemap lists ${pages.length} pages; only the first ${MAX_PAGES} were checked`,
     );
   const todo = pages.slice(0, MAX_PAGES);
+  const total = todo.length;
+  let checked = 0;
   const checkOne = async (url) => {
     const r = await fetchOk(url, 'page');
+    if (!timedOut()) checked++;
     if (!r) return;
     if (r.finalUrl && normalizeUrl(r.finalUrl) !== normalizeUrl(url)) {
       report.error(
@@ -788,12 +848,20 @@ export async function checkLive(origin, { fetchUrl = get } = {}) {
   const workers = Array.from(
     { length: Math.min(PAGE_CONCURRENCY, todo.length) },
     async () => {
-      while (todo.length) await checkOne(todo.shift());
+      while (todo.length && !timedOut()) await checkOne(todo.shift());
     },
   );
   await Promise.all(workers);
 
-  const llms = await fetchUrl(`${origin}/llms.txt`).catch(() => null);
+  if (timedOut()) {
+    report.error(
+      origin,
+      `stopped at the ${Math.round(deadlineMs / 1000)}-second time limit after checking ${checked} of the ${total} pages found so far; the rest were not checked`,
+    );
+    return report;
+  }
+
+  const llms = await fetchAny(`${origin}/llms.txt`).catch(() => null);
   if (llms?.status === 200)
     checkLlmsTxt(llms.text, `${origin}/llms.txt`, report);
 
@@ -827,9 +895,16 @@ async function main(argv) {
   const dirs = [];
   const urls = [];
   let strict = false;
+  let deadlineMs = LIVE_DEADLINE_MS;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--dir') dirs.push(argv[++i]);
-    else if (argv[i] === '--url') urls.push(argv[++i]);
+    else if (argv[i] === '--deadline') {
+      deadlineMs = Number(argv[++i]) * 1000;
+      if (!(deadlineMs > 0)) {
+        console.error('--deadline takes a number of seconds');
+        return 2;
+      }
+    } else if (argv[i] === '--url') urls.push(argv[++i]);
     else if (argv[i] === '--strict') strict = true;
     else {
       console.error(`unknown argument ${argv[i]}`);
@@ -838,7 +913,7 @@ async function main(argv) {
   }
   if (!dirs.length && !urls.length) {
     console.error(
-      'usage: check-site.mjs --dir <build dir> | --url <origin> [--strict]',
+      'usage: check-site.mjs --dir <build dir> | --url <origin> [--deadline <seconds>] [--strict]',
     );
     return 2;
   }
@@ -850,7 +925,7 @@ async function main(argv) {
       report.errors.length > 0 || (strict && report.warnings.length > 0);
   }
   for (const url of urls) {
-    const report = await checkLive(url);
+    const report = await checkLive(url, { deadlineMs });
     printReport(report, { label: url, github: false });
     failed ||=
       report.errors.length > 0 || (strict && report.warnings.length > 0);

@@ -105,4 +105,4 @@ jobs:
       - name: Check the live site
         continue-on-error: true
         timeout-minutes: 5
-        run: node scripts/seo/check-site.mjs --url https://ptah.live
+        run: node scripts/seo/check-site.mjs --url https://ptah.live --deadline 240
