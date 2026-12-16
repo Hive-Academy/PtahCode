@@ -225,13 +225,27 @@ export class CronScheduler {
   }
 
   /**
-   * Returns the next firing time (epoch ms) for a job — or null if the job
-   * is disabled or has no future occurrence (e.g. a one-shot expression
-   * already in the past).
+   * Returns the next firing time (epoch ms) for a job id — or null if the
+   * job does not exist, is disabled or has no future occurrence (e.g. a
+   * one-shot expression already in the past).
    */
   nextFire(id: JobId): number | null {
     const job = this.jobs.get(id);
-    if (!job || !job.enabled) return null;
+    return job ? this.nextFireFor(job) : null;
+  }
+
+  /**
+   * Next firing time (epoch ms) of an already-loaded job row, or null if it
+   * is disabled or has no future occurrence.
+   *
+   * The cron expression and timezone are the source of truth, not the stored
+   * `nextRunAt`: that column is written only when a job is saved, so it can
+   * name a time in the past after one timer tick (or a restart) while the
+   * schedule already has a future occurrence (#1595). Every read that
+   * reports a next fire goes through this one calculation.
+   */
+  nextFireFor(job: ScheduledJob): number | null {
+    if (!job.enabled) return null;
     const Cron = loadCron();
     try {
       const probe = new Cron(job.cronExpr, {
@@ -246,7 +260,7 @@ export class CronScheduler {
       // degradation-audit: reported - logged at warn here; the caller gets
       // null ("no next run") for a job whose expression cannot be probed.
       this.logger.warn('[cron-scheduler] nextFire probe failed', {
-        jobId: id,
+        jobId: job.id,
         error: error instanceof Error ? error.message : String(error),
       });
       return null;

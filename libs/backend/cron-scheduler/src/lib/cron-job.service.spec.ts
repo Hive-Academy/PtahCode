@@ -5,7 +5,11 @@ import { JobId } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { CronJobService } from './cron-job.service';
-import type { CronScheduler } from './cron-scheduler';
+import { CronScheduler } from './cron-scheduler';
+import type { CatchupCoordinator } from './catchup-coordinator';
+import type { JobRunner } from './job-runner';
+import type { IJobStore } from './job.store';
+import type { IRunStore } from './run.store';
 import { CronJobValidationError, type CronJobValidationField } from './errors';
 import type { JobRun, ScheduledJob } from './types';
 
@@ -25,6 +29,7 @@ type SchedulerFake = jest.Mocked<
     | 'runNow'
     | 'listRuns'
     | 'nextFire'
+    | 'nextFireFor'
   >
 >;
 
@@ -39,6 +44,7 @@ function createSchedulerFake(): SchedulerFake {
     runNow: jest.fn(),
     listRuns: jest.fn(),
     nextFire: jest.fn(),
+    nextFireFor: jest.fn(),
   };
 }
 
@@ -157,6 +163,7 @@ describe('CronJobService', () => {
     it("passes a 'user' creator through and returns the job DTO", () => {
       const job = makeJob({ lastRunStatus: 'succeeded' });
       scheduler.create.mockReturnValue(job);
+      scheduler.nextFireFor.mockReturnValue(job.nextRunAt);
 
       const dto = service.create(validInput, { kind: 'user' });
 
@@ -602,6 +609,79 @@ describe('CronJobService', () => {
         () => service.previewNextFire('not a cron', 'UTC', 3),
         'cronExpr',
       );
+    });
+  });
+
+  /**
+   * #1595: `scheduled_jobs.next_run_at` is written only when a job is saved, so
+   * after one timer tick (or a restart) the stored value names a time in the
+   * past while `CronScheduler.nextFire` already computes the future
+   * occurrence. These tests run the real scheduler against the same fake
+   * clock, so `list`, `get` and `nextFire` are the three production read paths
+   * and not mocks of each other.
+   */
+  describe('next-fire read paths agree (#1595)', () => {
+    const NOW = new Date('2026-01-15T09:00:00.000Z').getTime();
+
+    function serviceWithRealScheduler(jobs: ScheduledJob[]): CronJobService {
+      const jobStore = {
+        list: jest.fn(() => jobs),
+        get: jest.fn((id: JobId) => jobs.find((job) => job.id === id) ?? null),
+      };
+      const scheduler = new CronScheduler(
+        jobStore as unknown as IJobStore,
+        {} as IRunStore,
+        {} as JobRunner,
+        {} as CatchupCoordinator,
+        createMockLogger() as unknown as Logger,
+      );
+      return new CronJobService(
+        scheduler,
+        createMockLogger() as unknown as Logger,
+      );
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('list and get ignore a persisted nextRunAt in the past and agree with nextFire', () => {
+      // The state after a timer tick: the stored snapshot still names the
+      // slot that already fired, the schedule has a future occurrence.
+      const job = makeJob({
+        cronExpr: '0 9 * * *',
+        timezone: 'UTC',
+        nextRunAt: NOW - 86_400_000,
+      });
+      const service = serviceWithRealScheduler([job]);
+      const expected = new Date('2026-01-16T09:00:00.000Z').getTime();
+
+      expect(service.nextFire(JOB_ID)).toBe(expected);
+      expect(service.list()[0].nextRunAt).toBe(expected);
+      expect(service.get(JOB_ID)?.nextRunAt).toBe(expected);
+    });
+
+    it('all three reads return null for a disabled job, even with a future stored nextRunAt', () => {
+      const job = makeJob({ enabled: false, nextRunAt: NOW + 3_600_000 });
+      const service = serviceWithRealScheduler([job]);
+
+      expect(service.nextFire(JOB_ID)).toBeNull();
+      expect(service.list()[0].nextRunAt).toBeNull();
+      expect(service.get(JOB_ID)?.nextRunAt).toBeNull();
+    });
+
+    it('all three reads return null when the schedule has no future occurrence', () => {
+      // February 30 never exists, so croner finds no next run at all.
+      const job = makeJob({ cronExpr: '0 9 30 2 *', nextRunAt: NOW + 3_600_000 });
+      const service = serviceWithRealScheduler([job]);
+
+      expect(service.nextFire(JOB_ID)).toBeNull();
+      expect(service.list()[0].nextRunAt).toBeNull();
+      expect(service.get(JOB_ID)?.nextRunAt).toBeNull();
     });
   });
 });
