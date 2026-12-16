@@ -1390,22 +1390,67 @@ test('many broken sitemap tags after a valid entry are read in one pass', () => 
   assert.deepEqual(locs, ['https://ptah.live/']);
 });
 
-test('IndexNow: discovery that runs past its deadline is incomplete', async () => {
+test('IndexNow: discovery that runs past its deadline keeps the root and is incomplete', async () => {
   // A slow synchronous step keeps the timer from firing; the clock still
-  // shows that the time ran out.
-  const fetchText = async () => {
+  // shows that the time ran out, and the root already read still counts.
+  const index =
+    '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>';
+  const urlset =
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>';
+  const block = () => {
     const end = Date.now() + 80;
     while (Date.now() < end);
-    return '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>';
   };
-  const { incomplete } = await sitemapUrls(
-    'https://docs.ptah.live',
-    fetchText,
-    {
-      deadlineMs: 20,
-    },
+  assert.deepEqual(
+    await sitemapUrls(
+      'https://docs.ptah.live',
+      async () => {
+        block();
+        return urlset;
+      },
+      { deadlineMs: 20 },
+    ),
+    { urls: ['https://docs.ptah.live/'], incomplete: true },
   );
-  assert.equal(incomplete, true);
+
+  // After the time runs out, no child sitemap is requested.
+  const asked = [];
+  const result = await sitemapUrls(
+    'https://docs.ptah.live',
+    async (url) => {
+      asked.push(url);
+      block();
+      return url.endsWith('/sitemap.xml') ? index : urlset;
+    },
+    { deadlineMs: 20 },
+  );
+  assert.deepEqual(asked, ['https://docs.ptah.live/sitemap.xml']);
+  assert.equal(result.incomplete, true);
+});
+
+test('IndexNow: a root read past the deadline still reaches the ping', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    if (init?.method === 'POST') return new Response('', { status: 202 });
+    if (url === `https://ptah.live/${KEY}.txt`)
+      return new Response(KEY, { status: 200 });
+    if (url === 'https://ptah.live/sitemap.xml') {
+      const end = Date.now() + 80;
+      while (Date.now() < end);
+      return new Response(sitemap('/'), { status: 200 });
+    }
+    return new Response('', { status: 404 });
+  };
+  const result = await ping({
+    origin: 'https://ptah.live',
+    key: KEY,
+    fetchImpl,
+    discoveryDeadlineMs: 20,
+  });
+  assert.deepEqual(result, { status: 202, count: 1, incomplete: true });
+  const post = calls.find((c) => c.init?.method === 'POST');
+  assert.deepEqual(JSON.parse(post.init.body).urlList, ['https://ptah.live/']);
 });
 
 test('the CLI needs a value after --dir, --url and --deadline, not another option', () => {

@@ -99,7 +99,11 @@ export async function sitemapUrls(
     // Walk one sitemap tree, one level at a time so the URL order stays stable.
     const walk = async (rootUrl, rootText) => {
       let level = [rootUrl];
-      while (level.length && !timedOut()) {
+      // The root text is already in hand, so its URLs count even when the
+      // time ran out while it was read; only further requests stop.
+      let first = true;
+      while (level.length && (first || !timedOut())) {
+        first = false;
         const batch = [];
         for (const url of level) {
           if (seen.has(url)) continue;
@@ -112,7 +116,8 @@ export async function sitemapUrls(
         }
         const results = new Array(batch.length).fill(null);
         await eachLimited(batch, SITEMAP_CONCURRENCY, async (url, i) => {
-          const text = url === rootUrl ? rootText : await read(url);
+          const text =
+            url === rootUrl ? rootText : timedOut() ? null : await read(url);
           if (text) results[i] = parseSitemap(text);
           else incomplete = true;
         });
