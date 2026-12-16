@@ -195,6 +195,61 @@ describe('ElevenLabsClient — transcribe (Scribe multipart)', () => {
     expect(file).toBeInstanceOf(Blob);
     expect((file as Blob).type).toBe('audio/webm');
   });
+
+  it('biases the recognizer with the project term list, no language_code', async () => {
+    fetchMock.mockResolvedValue(fakeResponse({ json: { text: 'ok' } }));
+    const client = makeClient();
+
+    await client.transcribe({
+      audio: new Uint8Array([1]),
+      mimeType: 'audio/webm',
+      fileName: 'note.webm',
+      modelId: 'scribe_v2',
+    });
+
+    const [, init] = fetchMock.mock.calls[0];
+    const form = init.body as FormData;
+    const keyterms = form.getAll('keyterms');
+    expect(keyterms).toEqual(
+      expect.arrayContaining(['Ptah', 'Unsloth', 'MCP', 'Codex', 'CLI lane']),
+    );
+    expect(keyterms.length).toBeGreaterThanOrEqual(5);
+    expect(form.get('language_code')).toBeNull();
+  });
+
+  it('retries once without keyterms on a provider-error, instead of failing outright', async () => {
+    fetchMock
+      .mockResolvedValueOnce(fakeResponse({ status: 422, json: {} }))
+      .mockResolvedValueOnce(fakeResponse({ json: { text: 'retried ok' } }));
+    const client = makeClient();
+
+    const result = await client.transcribe({
+      audio: new Uint8Array([1]),
+      mimeType: 'audio/webm',
+      fileName: 'note.webm',
+      modelId: 'scribe_v2',
+    });
+
+    expect(result).toEqual({ text: 'retried ok' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const retryForm = fetchMock.mock.calls[1][1].body as FormData;
+    expect(retryForm.getAll('keyterms')).toEqual([]);
+  });
+
+  it('does not retry an auth failure (retrying without keyterms would not fix it)', async () => {
+    fetchMock.mockResolvedValue(fakeResponse({ status: 401, json: {} }));
+    const client = makeClient();
+
+    await expect(
+      client.transcribe({
+        audio: new Uint8Array([1]),
+        mimeType: 'audio/webm',
+        fileName: 'note.webm',
+        modelId: 'scribe_v2',
+      }),
+    ).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('ElevenLabsClient — testConnection', () => {

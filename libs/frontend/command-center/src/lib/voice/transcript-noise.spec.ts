@@ -102,6 +102,88 @@ describe('filterTranscriptNoise numbers (CodeRabbit 4813752636)', () => {
   });
 });
 
+describe('filterTranscriptNoise Arabic filler (PR K)', () => {
+  it.each([
+    ['stretched alef madda', 'آآآ'],
+    ['stretched alef', 'اااا'],
+    ['stretched meem', 'ممم'],
+  ])('discards %s alone', (_label, input) => {
+    expect(filterTranscriptNoise(input)).toBe('');
+  });
+
+  it('keeps meaningful Arabic speech mixed with a filler', () => {
+    expect(filterTranscriptNoise('آآآ انشر الكود دلوقتي')).toBe('انشر الكود دلوقتي');
+  });
+});
+
+describe('splitNarrationEndPhrase Arabic end phrases (PR K)', () => {
+  it.each(['خلاص', 'ابعت'])('treats "%s" as a cue with empty text', (input) => {
+    expect(splitNarrationEndPhrase(input)).toEqual({ text: '', done: true });
+  });
+
+  it('strips a terminal Arabic phrase and keeps the rest', () => {
+    expect(splitNarrationEndPhrase('انشر الكود خلاص')).toEqual({
+      text: 'انشر الكود',
+      done: true,
+    });
+  });
+
+  // PtahReview logic finding 2: an Arabic negation before the phrase must not auto-submit.
+  it.each(['لا ابعت', 'مش دلوقتي ابعت'])(
+    'does not treat a negated Arabic phrase "%s" as a cue',
+    (input) => {
+      expect(splitNarrationEndPhrase(input)).toEqual({ text: input, done: false });
+    },
+  );
+});
+
+describe('filterTranscriptNoise glossary (PR K)', () => {
+  it.each([
+    ['Bataj', 'Ptah'],
+    ['MCB', 'MCP'],
+    ['Anaslos', 'Unsloth'],
+    ['Anoslos', 'Unsloth'],
+  ])('corrects %s to %s', (misheard, canonical) => {
+    expect(filterTranscriptNoise(`Open ${misheard} settings`)).toBe(
+      `Open ${canonical} settings`,
+    );
+  });
+
+  it('does not touch a real word that only resembles a glossary entry', () => {
+    expect(filterTranscriptNoise('Ask about MCBride the engineer')).toBe(
+      'Ask about MCBride the engineer',
+    );
+  });
+
+  it('leaves "فتاح" unchanged: a real Arabic name and word, not only a mishearing', () => {
+    expect(filterTranscriptNoise('اسمه فتاح وهو يعمل هنا')).toBe('اسمه فتاح وهو يعمل هنا');
+  });
+});
+
+describe('filterTranscriptNoise adjacent repetition (PR K)', () => {
+  it.each([
+    ['deploy it, deploy it', 'deploy it'],
+    ['the the build', 'the build'],
+    ['um, deploy it, deploy it', 'deploy it'],
+    ['run the tests, run the tests, and deploy', 'run the tests, and deploy'],
+  ])('collapses "%s" to "%s"', (input, expected) => {
+    expect(filterTranscriptNoise(input)).toBe(expected);
+  });
+
+  it('collapses a triple repeat to one occurrence', () => {
+    expect(filterTranscriptNoise('deploy it deploy it deploy it')).toBe('deploy it');
+  });
+
+  it('collapses a quadruple repeat fully, not halfway (PtahReview logic finding 1)', () => {
+    expect(filterTranscriptNoise('the the the the build')).toBe('the build');
+    expect(filterTranscriptNoise('deploy it deploy it deploy it deploy it')).toBe('deploy it');
+  });
+
+  it('leaves non-repeated speech unchanged', () => {
+    expect(filterTranscriptNoise('the quick brown fox')).toBe('the quick brown fox');
+  });
+});
+
 describe('filterTranscriptNoise real words (PtahReview 4813966800)', () => {
   it.each([
     ['ER diagram', 'Draw the ER diagram', 'Draw the ER diagram'],
