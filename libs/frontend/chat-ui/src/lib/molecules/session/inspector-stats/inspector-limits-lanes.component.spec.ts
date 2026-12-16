@@ -11,15 +11,6 @@ import type {
 } from '../plan-limits/stats-limit-view-model.types';
 import type { PlanLimitCardVm } from '@ptah-extension/ui';
 
-/**
- * TASK_2026_2492 replaced the per-provider dense card with concept
- * "C closed + D opened": a strip of chips when the section is closed, a
- * ledger of window rows when it is open. These tests assert the same facts
- * the card tests asserted — the reason, the grouping, "never 0%" — through
- * the new markup. The card's own rendering stays covered by
- * `plan-limit-card.component.spec.ts` in `libs/frontend/ui`.
- */
-
 /** A dense card view model that carries only an official source badge. */
 const cardVm = (title: string): PlanLimitCardVm => ({
   id: title,
@@ -147,6 +138,32 @@ describe('InspectorLimitsLanesComponent', () => {
     disclose?.click();
     fixture.detectChanges();
     expect(root.querySelector('[data-testid="limit-detail"]')).toBeNull();
+  });
+
+  it('keeps the sole recorded usage digest visible before and after disclosure', () => {
+    const summary = 'Usage only · $0.0123 · 14.2k tok';
+    const reason = 'Showing usage from this machine.';
+    TestBed.configureTestingModule({ imports: [InspectorLimitsLanesComponent] });
+    const fixture = TestBed.createComponent(InspectorLimitsLanesComponent);
+    fixture.componentRef.setInput('limits', {
+      planTiles: [],
+      providerLimits: [{
+        id: 'provider:codex',
+        label: 'Codex',
+        windows: [],
+        ownerDetails: [],
+        message: '',
+        card: { ...cardVm('Codex'), usageOnly: { summary, reason, cells: [] } },
+      }],
+    });
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.gauge')).toBeNull();
+    expect(root.querySelector('[data-testid="limit-usage"]')?.textContent).toBe(summary);
+    expect(root.querySelector('[data-testid="limits-dials-reason"]')?.textContent).toContain(reason);
+    openSection(root, fixture);
+    expect(root.querySelector('[data-testid="limit-usage-summary"]')?.textContent).toContain(summary);
+    expect(root.querySelector('[data-testid="limits-dials-reason"]')?.textContent).toContain(reason);
   });
 
   it('keeps Claude first in one section and names every provider once', () => {
@@ -426,6 +443,51 @@ describe('Plan Limits provider states', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
+  it('pairs independently labelled and coloured 5h and 7d readings in one tile', () => {
+    const fixture = renderFixture({
+      owner: ollama,
+      status: 'available',
+      windowSetEstablished: true,
+      source: 'provider-api',
+      ownerEvidence: [],
+      windows: [
+        {
+          ...hourly,
+          used: { kind: 'percent', percent: 23 },
+          resetsAt: now + 300_000,
+          resetSource: 'provider-api',
+        },
+        {
+          ...hourly, key: 'weekly', kind: 'weekly', label: 'Weekly',
+          used: { kind: 'percent', percent: 95 },
+          resetsAt: now + 600_000, resetSource: 'provider-api',
+        },
+      ],
+    });
+    const root = fixture.nativeElement as HTMLElement;
+    const tile = root.querySelectorAll('[data-testid="limit-cell"]')[0];
+    const gauges = [...tile.querySelectorAll('.dial-pair .gauge')];
+    expect(gauges.map(gauge => [
+      gauge.querySelector('.gauge-cap')?.textContent,
+      gauge.querySelector('.dial-value')?.textContent,
+      gauge.getAttribute('data-state'),
+      gauge.querySelector<SVGCircleElement>('.ring-arc')?.style.getPropertyValue('--pct'),
+    ])).toEqual([['5h', '23', 'healthy', '23'], ['7d', '95', 'warning', '95']]);
+    expect(tile.querySelectorAll('.cell-name')).toHaveLength(1);
+    for (const gauge of gauges) {
+      expect(gauge.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 36 36');
+      expect(gauge.querySelector('.ring-track')?.getAttribute('pathLength')).toBe('100');
+      expect(gauge.querySelector('.ring-arc')?.getAttribute('r')).toBe('15.9');
+    }
+    expect(tile.querySelector('.cell-dot')).toBeNull();
+    openSection(root, fixture);
+    const lines = tile.querySelectorAll('.det-item[data-window-key]');
+    expect(lines).toHaveLength(2);
+    expect(lines[1].textContent).toContain('95%');
+    expect(lines[1].textContent).toMatch(/reset/i);
+    expect(lines[1].textContent).toMatch(/Provider API/i);
+  });
+
   it('shows Ollama Cloud at limit with an exact 100% and a 0% window', () => {
     const root = renderOpen({
       owner: ollama,
@@ -452,6 +514,8 @@ describe('Plan Limits provider states', () => {
       '0',
       '100',
     ]);
+    expect(own[0].querySelector('.ring-arc')).toBeNull();
+    expect(own[1].closest('.cell')?.querySelector('.cell-dot')).not.toBeNull();
     expect(own[1]?.getAttribute('data-state')).toBe('at-limit');
     // A reached limit is named in words, not only drawn in red.
     expect(own[1]?.getAttribute('aria-label')).toMatch(
@@ -478,11 +542,11 @@ describe('Plan Limits provider states', () => {
       ...root.querySelectorAll('[data-testid="limits-dials-reason"]'),
     ].map((node) => node.textContent?.trim());
     expect(reasons).toContain('Grok account: Sign in to the Grok CLI (run grok login)');
-    // No ring is drawn for a provider that reports no window: the cell says
-    // so in words, and the tooltip states the count is unknown, not zero.
-    expect(
-      root.querySelector('[data-testid="limit-no-source"]')?.textContent?.trim(),
-    ).toBe('No source');
+    const gauge = root.querySelector('.gauge');
+    expect(gauge?.getAttribute('data-state')).toBe('muted');
+    expect(gauge?.hasAttribute('data-window-key')).toBe(false);
+    expect(gauge?.querySelector('.ring-track')).not.toBeNull();
+    expect(gauge?.querySelector('[data-testid="limit-no-source"]')?.textContent).toBe('n/a');
     expect(root.querySelector('.ring-arc')).toBeNull();
     expect(root.textContent).not.toMatch(/[0-9]+%/);
     expect(root.querySelector('ptah-meter')).toBeNull();
@@ -535,7 +599,7 @@ describe('Plan Limits provider states', () => {
       .querySelector('[data-testid="limit-cell-disclose"]')
       ?.getAttribute('aria-label');
     expect(name).toBe(
-      'Show every plan limit window of Antigravity (subscription), 1 in total',
+      'Show every plan limit window of Antigravity (subscription) (#c41e), 1 in total',
     );
   });
 
@@ -590,6 +654,9 @@ describe('Plan Limits provider states', () => {
       key: 'other:claude-5h',
       group: 'Claude and GPT models',
     };
+    const othersWeekly: PlanLimitWindow = {
+      ...others, key: 'other:claude-weekly', label: 'Week',
+    };
     const legacy: PlanLimitWindow = {
       ...hourly,
       key: 'other:legacy',
@@ -606,17 +673,24 @@ describe('Plan Limits provider states', () => {
       source: 'cli-command',
     } as const;
     for (const windows of [
-      [gemini, geminiWeekly, others],
+      [gemini, geminiWeekly, others, othersWeekly],
       [legacy, hourly],
       [malformed, others],
     ]) {
       const root = renderOpen({ ...base, windows });
-      // Every reported window gets exactly one row, in both states.
-      const own = [...root.querySelectorAll('[data-provider-id] .gauge')].slice(
-        0,
-        windows.length,
-      );
-      expect(own).toHaveLength(windows.length);
+      const tile = root.querySelectorAll('[data-testid="limit-cell"]')[0];
+      expect(tile.querySelectorAll('.gauge')).toHaveLength(windows.length);
+      expect(tile.querySelectorAll('.det-item[data-window-key]')).toHaveLength(windows.length);
+      if (windows.includes(othersWeekly)) {
+        const families = [...tile.querySelectorAll('.family-row')];
+        expect(families.map(row => row.getAttribute('data-family'))).toEqual([
+          'Gemini models', 'Claude and GPT models',
+        ]);
+        for (const row of families) {
+          expect([...row.querySelectorAll('.gauge-cap')].map(cap => cap.textContent))
+            .toEqual(['5h', '7d']);
+        }
+      }
       TestBed.resetTestingModule();
     }
   });
@@ -702,7 +776,7 @@ describe('Plan Limits provider states', () => {
     expect(root.querySelector('[data-provider-id]')?.textContent).toBeDefined();
   });
 
-  it('shows a window with unknown usage as n/a, never as 0%', () => {
+  it('shows a single plain ring and a dash for unknown window usage', () => {
     const root = renderOpen({
       owner: ollama,
       status: 'available',
@@ -711,7 +785,9 @@ describe('Plan Limits provider states', () => {
       windows: [{ ...hourly, used: undefined }],
     });
     const row = root.querySelector('.gauge');
-    expect(row?.querySelector('.dial-value')?.textContent?.trim()).toBe('n/a');
+    expect(row?.closest('.cell')?.querySelectorAll('.ring-track')).toHaveLength(1);
+    expect(row?.getAttribute('data-window-key')).toBe('five_hour');
+    expect(row?.querySelector('.dial-value')?.textContent?.trim()).toBe('—');
     // An unknown reading draws no arc: not a full ring and not an empty one.
     expect(row?.querySelector('.ring-arc')).toBeNull();
     expect(row?.getAttribute('aria-label')).toContain('usage unknown');

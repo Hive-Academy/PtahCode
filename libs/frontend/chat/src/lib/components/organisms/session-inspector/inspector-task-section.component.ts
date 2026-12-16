@@ -517,7 +517,7 @@ let nextTaskSectionId = 0;
 
         @if (state.status === 'unknown' && absence(); as gap) {
           <article
-            class="task-block-card flex min-w-0 flex-col gap-1.5 rounded-box p-2 text-base-content"
+            class="task-block-card flex min-w-0 flex-col gap-2 rounded-box p-2.5 text-base-content"
             [attr.data-testid]="
               gap.kind === 'carrier-missing'
                 ? 'task-carrier-missing'
@@ -528,7 +528,7 @@ let nextTaskSectionId = 0;
               class="flex flex-nowrap items-center justify-between gap-1.5"
             >
               <span
-                class="inline-flex h-[18px] min-w-0 shrink-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none text-state-need [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
+                class="inline-flex h-5 min-w-0 shrink-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none text-state-need [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
                 data-testid="task-absence-pill"
               >
                 <lucide-angular
@@ -629,18 +629,18 @@ let nextTaskSectionId = 0;
           </article>
         } @else {
           <article
-            class="task-block-card flex min-w-0 flex-col gap-1.5 rounded-box p-2 text-base-content"
+            class="task-block-card flex min-w-0 flex-col gap-2 rounded-box p-2.5 text-base-content"
             data-testid="task-card"
           >
             <!-- Slot 1: Card Header Row (Untinted outline status pill + age / partial / validation) -->
             <div
-              class="flex flex-nowrap items-center justify-between gap-1"
+              class="flex flex-nowrap items-center justify-between gap-1.5"
             >
-              <div class="flex min-w-0 items-center gap-1">
+              <div class="flex min-w-0 items-center gap-1.5">
                 @if (data?.task; as task) {
                   <span
                     data-testid="task-status"
-                    class="inline-flex h-[18px] min-w-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
+                    class="inline-flex h-5 min-w-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
                     [class.text-state-run]="task.status === 'in_progress'"
                     [class.text-state-need]="task.status === 'in_review'"
                     [class.text-state-err]="task.status === 'blocked'"
@@ -679,7 +679,7 @@ let nextTaskSectionId = 0;
                 }
               </div>
 
-              <div class="flex shrink-0 items-center gap-1">
+              <div class="flex shrink-0 items-center gap-1.5">
                 @if (loading && !data?.task && data?.lead?.taskId; as id) {
                   <span
                     ptahBadge
@@ -1024,7 +1024,7 @@ let nextTaskSectionId = 0;
 
             <!-- Slot 8: Digest Metrics Well -->
             <div
-              class="rounded-lg border border-surface-border px-2 py-1"
+              class="rounded-lg border border-surface-border px-1 py-0.5"
             >
               <div
                 class="task-stats"
@@ -1086,7 +1086,7 @@ let nextTaskSectionId = 0;
             @if (failed) {
               <div
                 role="status"
-                class="flex items-center gap-1.5 rounded-lg border border-surface-border px-2 py-1 text-xs text-base-content-muted"
+                class="flex items-center gap-2 rounded-lg border border-surface-border px-2 py-1.5 text-xs text-base-content-muted"
               >
                 <lucide-angular
                   [img]="alertIcon"
@@ -1610,11 +1610,9 @@ let nextTaskSectionId = 0;
       position: relative;
       z-index: 20;
     }
-    /* TASK_2026_2492: the section keeps its structure and only loses space.
-       Every value below is the main one, reduced by one step. */
     .task-section ::ng-deep > section {
-      padding: 0.5rem;
-      gap: 0.375rem;
+      padding: 0.75rem;
+      gap: 0.5rem;
     }
     .task-block-card {
       background: var(--surface-block-fill);
@@ -1643,12 +1641,25 @@ let nextTaskSectionId = 0;
       min-width: 0;
     }
     .task-stats {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: 1fr 1.25fr 1fr 0.8fr;
     }
     .task-stat {
       --ptah-chart-warn: var(--state-ink-need);
       min-width: 0;
-      padding: 0 0.25rem 0.125rem 0.375rem;
+      padding: 1px 4px;
+    }
+    .task-stat ::ng-deep ptah-stat > div {
+      gap: 0;
+    }
+    /* Reclaim the stat label's icon gutter. The pending icon sits by its value. */
+    .task-stats .task-stat ptah-stat ::ng-deep > div > span.contents + span {
+      padding-inline: 0;
+      font-size: 10px;
+      line-height: 13px;
+    }
+    .task-stat ::ng-deep .tabular-nums {
+      font-size: 12px;
+      line-height: 15px;
     }
     .task-stat + .task-stat {
       border-inline-start: 1px solid var(--surface-border);
@@ -1657,9 +1668,9 @@ let nextTaskSectionId = 0;
       padding-inline-start: 0;
     }
     .pending-stat ::ng-deep [ptahStatIcon] {
-      inset: 0.125rem auto auto 0;
+      inset: 14px auto auto 0;
     }
-    .pending-stat ::ng-deep > div > span:nth-child(2) {
+    .pending-stat ::ng-deep .tabular-nums {
       padding-inline: 0.875rem 0;
     }
     @container (max-width: 380px) {
@@ -1669,6 +1680,8 @@ let nextTaskSectionId = 0;
          above, so a focused narrow card would keep the 4px offset while its resting neighbour
          shows 3px. This selector matches that specificity and comes later, so it wins. */
       .task-block-card:has(:focus-visible) { box-shadow: var(--elev-block-shadow-strong-sm); }
+    }
+    @container (max-width: 319px) {
       .task-stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -1684,7 +1697,7 @@ let nextTaskSectionId = 0;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       grid-template-rows: auto auto auto;
       border-top: 1px solid var(--surface-border);
-      padding-block-start: 0.375rem;
+      padding-block-start: 0.5rem;
     }
     .task-disclosures > ptah-disclosure {
       display: contents;
@@ -1714,7 +1727,7 @@ let nextTaskSectionId = 0;
       justify-content: start;
       column-gap: 0.25rem;
       row-gap: 0.125rem;
-      min-height: 2.5rem;
+      min-height: 3.5rem;
       text-align: start;
       font-weight: normal;
       color: oklch(var(--bcm, var(--bc)));
@@ -1762,7 +1775,7 @@ let nextTaskSectionId = 0;
     }
     .tile-sub {
       display: block;
-      font-size: 0.625rem;
+      font-size: 0.6875rem;
       font-variant-numeric: tabular-nums;
       color: oklch(var(--bcm, var(--bc)));
     }
@@ -1772,10 +1785,34 @@ let nextTaskSectionId = 0;
     }
     .folders-unavailable {
       grid-row: 1;
-      min-height: 2.5rem;
       display: grid;
-      gap: 0.125rem;
+      column-gap: 4px;
       text-align: start;
+    }
+    /* Only the loaded card pairs the controls with a statistics well. */
+    .task-block-card:has(.task-stats) .task-disclosures {
+      padding-block-start: 4px;
+    }
+    .task-block-card:has(.task-stats) .task-disclosures ::ng-deep ptah-disclosure > div:first-child > button,
+    .folders-unavailable {
+      grid-template-columns: auto auto 1fr;
+      min-height: 30px;
+      font-size: 10px;
+      line-height: 13px;
+      row-gap: 0;
+    }
+    .task-block-card:has(.task-stats) .tile-summary {
+      display: contents;
+    }
+    .task-block-card:has(.task-stats) .tile-summary > .text-base,
+    .folders-unavailable > .text-base {
+      font-size: 12px;
+      line-height: 15px;
+    }
+    .task-block-card:has(.task-stats) .tile-sub {
+      grid-column: 1 / -1;
+      font-size: 10px;
+      line-height: 13px;
     }
     .folder-skeleton {
       grid-area: 1 / 2;
@@ -1784,12 +1821,12 @@ let nextTaskSectionId = 0;
     }
     .task-panel {
       position: relative;
-      margin-top: 0.25rem;
+      margin-top: 0.375rem;
       border: 1px solid var(--surface-border-strong);
       border-radius: var(--ptah-card-radius);
       background: var(--surface-3);
       box-shadow: var(--elev-shadow-raised);
-      padding: 0.5rem 0.625rem;
+      padding: 0.625rem 0.75rem;
     }
     .task-chip {
       display: inline-flex;

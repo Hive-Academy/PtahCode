@@ -68,6 +68,11 @@ const NEW_PREFIX = arg('--new-prefix', 'after');
 const TASK_OLD_DIR = resolve(arg('--tasks-old', join(tmpdir(), 'ptah-taskshots-2492')));
 const TASK_NEW_DIR = resolve(arg('--tasks-new', TASK_OLD_DIR));
 const OUT = resolve(arg('--out', join(REPO, '.ptah/tmp/before-after-2492.html')));
+/** The user's own reference image of the target design; '' leaves it out. */
+const REFERENCE = arg(
+  '--reference',
+  join(REPO, '.ptah/specs/TASK_2026_2492_b6ba/reference/v2-dials-reference.png'),
+);
 
 /** Read one PNG, re-encode it as WebP, and return it as a data URI with its size. */
 async function dataUri(file) {
@@ -105,6 +110,16 @@ async function main() {
       );
       total += before.bytes + after.bytes;
       pairs.push({ state, theme, before, after });
+    }
+  }
+
+  let reference = null;
+  if (REFERENCE) {
+    try {
+      reference = await dataUri(resolve(REFERENCE));
+      total += reference.bytes;
+    } catch {
+      reference = null;
     }
   }
 
@@ -189,6 +204,9 @@ async function main() {
   .pair-head .note { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; }
   .shots { display: flex; gap: 14px; }
   figure { margin: 0; }
+  .reference { margin: 0 0 24px; border: 1px solid var(--line); border-radius: 10px;
+               overflow: hidden; max-width: 760px; }
+  .reference img { display: block; width: 100%; height: auto; }
   figcaption { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
   .tag { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 11px;
          font-weight: 600; margin-right: 6px; color: #0f1115; }
@@ -229,11 +247,30 @@ async function main() {
     </ul>
   </div>
 
+  ${
+    reference
+      ? `<h2>The target: the user's reference image</h2>
+  <p class="lede">
+    Prototype V2, "Concept B: Dials". The new PLAN LIMITS section is built to
+    this. Each tile holds a ring dial with the percent in its centre, and the
+    provider mark and name below. The ring takes its colour from the state, a
+    reached limit adds a red dot in the corner, an em dash means the usage is
+    unknown and a dashed ring with "n/a" means the provider has no usage
+    source.
+  </p>
+  <figure class="reference">
+    <img src="${reference.uri}" width="${reference.width}" height="${reference.height}" alt="The reference image of prototype V2, Concept B: Dials" />
+  </figure>`
+      : ''
+  }
+
   <h2>Plan limits — whole docked inspector</h2>
   <p class="lede">
-    The new section is concept B "Dials": one cell per provider, one ring per
-    limit window, and a disclosure on each cell that opens that provider's own
-    detail. The reason line of a provider stays under the grid in every state.
+    One tile for each provider, one ring dial for each limit window, and a
+    disclosure on the tile foot that opens the detail of that provider alone.
+    A provider that reports both a 5-hour and a weekly window shows both dials
+    side by side, each with its own cap and its own colour. The reason line of
+    a provider stays under the grid in every state.
   </p>
   <div class="grid">
 ${cards}
@@ -243,8 +280,9 @@ ${cards}
   <p class="lede">
     The TASK section alone, same linked task on both sides, captured by
     <code>inspector-task-row.shot.ts</code>. The section keeps the same structure,
-    the same elements and the same behavior. Only its spacing is tighter: the
-    measured height falls from 406 to 364 pixels.
+    the same elements and the same behavior. The only change is the lower
+    block: the four count cells and the Documents control now fit in two rows,
+    with smaller text.
   </p>
   <div class="grid">
 ${taskCards}

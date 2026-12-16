@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { PtahTooltipDirective } from '@ptah-extension/ui';
 import { inspectorLimitProviders } from '../plan-limits/inspector-limit-presentation';
 import { InspectorLimitsDialsComponent } from '../plan-limits/inspector-limits-dials.component';
 import type { ProviderLaneLimitModel, StatsLimitViewModel } from '../plan-limits/stats-limit-view-model.types';
@@ -14,7 +15,7 @@ import type { ProviderLaneLimitModel, StatsLimitViewModel } from '../plan-limits
 @Component({
   selector: 'ptah-inspector-limits-lanes',
   standalone: true,
-  imports: [InspectorLimitsDialsComponent],
+  imports: [InspectorLimitsDialsComponent, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @let vm = limits();
@@ -22,7 +23,15 @@ import type { ProviderLaneLimitModel, StatsLimitViewModel } from '../plan-limits
       <section class="border-t border-surface-border px-3 py-3" data-inspector-section="limits" aria-labelledby="inspector-plan-limits-heading">
         <div class="mb-1.5 flex items-center justify-between gap-2">
           <h3 id="inspector-plan-limits-heading" tabindex="-1" class="sec-label text-[10.5px] font-semibold uppercase">PLAN LIMITS</h3>
-          <span data-testid="providers-count" class="text-[10.5px] text-base-content-muted">{{ providers().length }} {{ providers().length === 1 ? 'provider' : 'providers' }}</span>
+          <div class="flex items-center gap-2 text-[11px] text-base-content-muted">
+            <span data-testid="providers-count">{{ providers().length }} {{ providers().length === 1 ? 'provider' : 'providers' }}</span>
+            <span
+              class="limits-info"
+              role="img"
+              [attr.aria-label]="legend"
+              [ptahTooltip]="legend"
+            >i</span>
+          </div>
         </div>
         @if (vm.refreshNotice) {
           <p role="status" data-testid="limits-refresh-failed" class="border-l-2 border-info pl-2 text-[11px] text-base-content-muted">{{ vm.refreshNotice }}</p>
@@ -34,17 +43,29 @@ import type { ProviderLaneLimitModel, StatsLimitViewModel } from '../plan-limits
     }
   `,
   styles: `
-    /* The section owns the container, so a narrow dock can switch the grid of
-       the dials to two columns. */
     :host {
       container-type: inline-size;
       display: block;
+    }
+    .limits-info {
+      display: grid;
+      place-items: center;
+      width: 14px;
+      height: 14px;
+      border: 1px solid currentColor;
+      border-radius: 50%;
+      font-weight: 600;
+      line-height: 1;
+      cursor: help;
     }
   `,
 })
 export class InspectorLimitsLanesComponent {
   readonly limits = input.required<StatsLimitViewModel>();
   readonly sessionId = input<string | null>(null);
+
+  protected readonly legend =
+    'Dials show percent used per window. A dash means usage is unknown. n/a means no usage source. Select a provider for details.';
 
   protected readonly providers = computed((): readonly ProviderLaneLimitModel[] => {
     const vm = this.limits();

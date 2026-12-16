@@ -1,5 +1,4 @@
-import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
 import {
   PtahTooltipDirective,
   PlanLimitUsageRowsComponent,
@@ -12,34 +11,11 @@ import {
 import { StatsTileExpansionState } from './stats-tile-expansion.state';
 import { newPanelId } from './stats-tile.styles';
 
-/**
- * The inspector's plan-limit section as concept B "Dials"
- * (TASK_2026_2492, prototype `prototypes/v2.1.html`, chosen by the user on
- * 2026-12-16 in place of concepts C and D).
- *
- * One cell per provider, one ring per limit window. The ring carries the bare
- * percent, the cap under it names the window, and the provider mark and name
- * sit at the foot of the cell. A provider with model families takes a cell of
- * full width with one row per family, so two families never share a ring.
- *
- * What stays visible, by the user's standing decisions:
- *
- * 1. An unknown percent stays unknown. The ring draws no arc and the dial
- *    reads `n/a`; it is never a zero and never a full ring.
- * 2. The reason line — a sign-in prompt, a retry cooldown, a reader failure —
- *    is a line under the grid in every state, never a tooltip alone.
- * 3. A provider that reports no window but does report recorded usage keeps
- *    that digest on its own cell, so the reading cannot vanish.
- *
- * Each ring is a `<button>`, so a keyboard reaches the same tooltip facts as
- * a pointer, and it holds phrasing content only. The disclosure of a cell
- * opens the detail panel of that one provider.
- */
+/** Each family partitions a provider's windows, including the unnamed default group. */
 @Component({
   selector: 'ptah-inspector-limits-dials',
   standalone: true,
   imports: [
-    NgTemplateOutlet,
     PtahTooltipDirective,
     PlanLimitUsageRowsComponent,
     ProviderMarkComponent,
@@ -48,98 +24,99 @@ import { newPanelId } from './stats-tile.styles';
   template: `
     <div class="dial-grid" data-testid="limits-dials">
       @for (provider of providers(); track provider.id) {
+        @let open = isOpen(provider.id);
         <div
           class="cell"
-          [class.cell-wide]="provider.hasFamilies"
+          [class.cell-wide]="provider.hasFamilies || (!provider.cells.length && !!provider.usage)"
           data-testid="limit-cell"
           [attr.data-provider-id]="provider.id"
         >
-          @if (provider.hasFamilies) {
+          <div class="cell-main">
             @for (family of provider.families; track family.group) {
-              @if (family.group) {
+              @if (family.cells.length) {
                 <div class="family-row" [attr.data-family]="family.group">
-                  <button
-                    type="button"
-                    class="fam-label"
-                    [ptahTooltip]="family.tooltip"
-                    [attr.aria-label]="family.tooltip"
-                  >
-                    {{ family.group }}
-                  </button>
+                  @if (family.group) {
+                    <span class="fam-label" [ptahTooltip]="family.tooltip">{{ family.group }}</span>
+                  }
                   <span class="dial-pair">
                     @for (cell of family.cells; track cell.id) {
-                      <ng-container
-                        [ngTemplateOutlet]="gauge"
-                        [ngTemplateOutletContext]="{ $implicit: cell }"
-                      />
+                      <button
+                        type="button"
+                        class="gauge"
+                        data-testid="limit-gauge"
+                        [attr.data-window-key]="cell.windowKey"
+                        [attr.data-state]="cell.state"
+                        [attr.data-percent]="cell.percent"
+                        [ptahTooltip]="cell.tooltip"
+                        [attr.aria-label]="cell.ariaLabel"
+                        [attr.aria-expanded]="open"
+                        (click)="toggle(provider.id)"
+                      >
+                        <span class="dial">
+                          <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+                            <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100" />
+                            @if (cell.percent !== null && cell.percent > 0) {
+                              <circle class="ring-arc" cx="18" cy="18" r="15.9" pathLength="100"
+                                [style.--pct]="cell.percent" />
+                            }
+                          </svg>
+                          @if (cell.windowKey === null) {
+                            <span class="dial-value" data-testid="limit-no-source">{{ cell.placeholder }}</span>
+                          } @else {
+                            <span class="dial-value">{{ cell.percentText || '—' }}</span>
+                          }
+                        </span>
+                        @if (cell.windowKey !== null) {
+                          <span class="gauge-cap">{{ cell.shortLabel }}</span>
+                        }
+                      </button>
                     }
                   </span>
                 </div>
-              } @else {
-                <span class="dial-pair">
-                  @for (cell of family.cells; track cell.id) {
-                    <ng-container
-                      [ngTemplateOutlet]="gauge"
-                      [ngTemplateOutletContext]="{ $implicit: cell }"
-                    />
-                  }
-                </span>
               }
             }
-          } @else {
-            <span class="dial-pair">
-              @for (cell of provider.cells; track cell.id) {
-                <ng-container
-                  [ngTemplateOutlet]="gauge"
-                  [ngTemplateOutletContext]="{ $implicit: cell }"
-                />
-              }
-              <!-- Credits, an individual allowance or local usage are meters,
-                   not windows: no percent, so no ring. The value still shows,
-                   because it is the whole reading of that provider. -->
-              @for (tile of provider.extraTiles; track tile.id) {
-                <button
-                  type="button"
-                  class="meter"
-                  data-testid="limit-meter"
-                  [attr.data-tile-id]="tile.id"
-                  [ptahTooltip]="tile.caption || tile.label"
-                  [attr.aria-label]="tile.label + ': ' + tile.value"
-                >
-                  <span class="meter-value">{{ tile.value }}</span>
-                  <span class="gauge-cap">{{ tile.label }}</span>
-                </button>
-              }
-              <!-- Recorded spend and tokens are the whole reading of a
-                   provider that reports no window, so the digest stays on the
-                   cell; the detail panel lists every row. -->
-              @if (!provider.cells.length && provider.usage; as usage) {
-                <span class="cap-only" data-testid="limit-usage">{{ usage.summary }}</span>
-              }
-            </span>
+            @for (tile of provider.extraTiles; track tile.id) {
+              <button
+                type="button"
+                class="meter"
+                data-testid="limit-meter"
+                [attr.data-tile-id]="tile.id"
+                [ptahTooltip]="tile.caption || tile.label"
+                [attr.aria-label]="tile.label + ': ' + tile.value"
+                [attr.aria-expanded]="open"
+                (click)="toggle(provider.id)"
+              >
+                <span class="meter-value">{{ tile.value }}</span>
+                <span class="gauge-cap">{{ tile.label }}</span>
+              </button>
+            }
+            @if (!provider.cells.length && provider.usage; as usage) {
+              <span class="cap-only" data-testid="limit-usage">{{ usage.summary }}</span>
+            }
+          </div>
+
+          @if (atLimit().has(provider.id)) {
+            <span class="cell-dot" aria-hidden="true"></span>
           }
-
-          <!-- A long provider name clips at the 360 pixel dock, so the full
-               name rides a tooltip and the accessible name of the foot. -->
-          <span
-            class="cell-foot"
-            [ptahTooltip]="nameTooltip(provider)"
-            [attr.aria-label]="nameTooltip(provider)"
-            data-testid="limit-cell-name"
-          >
-            <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
-            <span class="cell-name">{{ provider.label }}</span>
-          </span>
-
           <button
             type="button"
             class="disclose"
             data-testid="limit-cell-disclose"
-            [attr.aria-expanded]="isOpen(provider.id)"
+            [ptahTooltip]="nameTooltip(provider)"
+            [attr.aria-expanded]="open"
             [attr.aria-controls]="panelIdOf(provider.id)"
-            [attr.aria-label]="discloseLabel(provider)"
+            [attr.aria-label]="discloseLabel(provider, open)"
             (click)="toggle(provider.id)"
           >
+            <span
+              class="cell-foot"
+              role="img"
+              [attr.aria-label]="nameTooltip(provider)"
+              data-testid="limit-cell-name"
+            >
+              <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
+              <span class="cell-name">{{ provider.label }}</span>
+            </span>
             <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
               <path
                 fill="none"
@@ -152,7 +129,7 @@ import { newPanelId } from './stats-tile.styles';
             </svg>
           </button>
 
-          @if (isOpen(provider.id)) {
+          @if (open) {
             <div class="detail-panel" [id]="panelIdOf(provider.id)" data-testid="limit-detail">
               <!-- The families partition the same cells as the flat list, so
                    listing them alone names every window exactly once. -->
@@ -206,173 +183,131 @@ import { newPanelId } from './stats-tile.styles';
         </p>
       }
     }
-    <!-- One ring per window. A provider that reports no window at all has no
-         ring to draw: it states the absence in words instead of drawing a
-         reading it does not have. -->
-    <ng-template #gauge let-cell>
-      @if (cell.windowKey === null) {
-        <button
-          type="button"
-          class="gauge gauge-flat"
-          data-testid="limit-gauge"
-          [attr.data-state]="cell.state"
-          [ptahTooltip]="cell.tooltip"
-          [attr.aria-label]="cell.ariaLabel"
-        >
-          <span class="cap-only" data-testid="limit-no-source">{{ cell.shortLabel }}</span>
-        </button>
-      } @else {
-        <button
-          type="button"
-          class="gauge"
-          data-testid="limit-gauge"
-          [attr.data-window-key]="cell.windowKey"
-          [attr.data-state]="cell.state"
-          [style.--pct]="cell.percent ?? 0"
-          [ptahTooltip]="cell.tooltip"
-          [attr.aria-label]="cell.ariaLabel"
-        >
-          <span class="dial">
-            <svg class="ring-gauge" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
-              <circle class="ring-track" cx="18" cy="18" r="15.9" pathLength="100" />
-              @if (cell.percent !== null) {
-                <circle class="ring-arc" cx="18" cy="18" r="15.9" pathLength="100" />
-              }
-            </svg>
-            @if (cell.percentText) {
-              <span class="dial-value">{{ cell.percentText }}</span>
-            } @else {
-              <span class="dial-value dial-na">{{ cell.placeholder || '—' }}</span>
-            }
-          </span>
-          <span class="gauge-cap">{{ cell.shortLabel }}</span>
-        </button>
-      }
-    </ng-template>
   `,
   styles: `
+    :host {
+      --dial-muted: var(--base-content-muted, oklch(var(--bcm, var(--bc))));
+      display: block;
+      min-width: 0;
+    }
     .dial-grid {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: var(--ptah-space-1);
-    }
-    @container (max-width: 300px) {
-      .dial-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 90px), 1fr));
+      gap: var(--ptah-space-2);
     }
     .cell {
       position: relative;
       display: flex;
       flex-direction: column;
-      align-items: flex-start;
-      gap: var(--ptah-space-1);
+      align-items: center;
       min-width: 0;
-      padding: var(--ptah-space-1);
+      min-height: 80px;
+      padding: var(--ptah-space-2) var(--ptah-space-1) var(--ptah-space-1);
       border: 1px solid var(--surface-border);
       border-radius: var(--ptah-card-radius-inset);
       background: var(--surface-block-fill);
-      color: var(--base-content);
+      color: var(--base-content, oklch(var(--bc)));
+      font-size: 11px;
+      line-height: 1.3;
     }
-    .cell-wide {
+    .cell:hover {
+      background: var(--surface-block-fill-hover);
+    }
+    .cell-wide,
+    .cell:has(.disclose[aria-expanded='true']) {
       grid-column: 1 / -1;
     }
-    /* Twin rings sit side by side, never concentric: two readings of the same
-       provider must stay separately readable. */
+    .cell-main {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      gap: var(--ptah-space-1);
+    }
+    .family-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--ptah-space-2);
+      width: 100%;
+    }
+    .family-row[data-family] {
+      padding: var(--ptah-space-1) var(--ptah-space-2);
+    }
+    .family-row + .family-row {
+      border-top: 1px solid var(--surface-border);
+    }
+    .fam-label {
+      flex: 1;
+      overflow-wrap: anywhere;
+    }
     .dial-pair {
       display: flex;
       flex-wrap: wrap;
-      align-items: flex-start;
-      gap: var(--ptah-space-1);
-      min-height: 40px;
-      max-width: 100%;
+      justify-content: center;
+      align-items: center;
+      gap: 6px;
+      min-height: 43px;
     }
     .gauge,
-    .meter {
+    .meter,
+    .disclose {
       display: inline-flex;
       flex-direction: column;
       align-items: center;
-      gap: 1px;
+      gap: 2px;
       padding: 0;
       border: 0;
       background: transparent;
-      color: var(--base-content-muted);
+      color: var(--dial-muted);
       font: inherit;
       cursor: pointer;
     }
-    .gauge:focus-visible,
-    .meter:focus-visible,
-    .fam-label:focus-visible,
-    .disclose:focus-visible {
-      outline: 2px solid var(--base-content);
-      outline-offset: 2px;
+    .cell button:focus-visible {
+      outline: 2px solid var(--state-ink-run);
+      outline-offset: 1px;
       border-radius: var(--rounded-btn);
     }
     .dial {
       position: relative;
       display: grid;
       place-items: center;
-      width: 28px;
-      height: 28px;
+      width: 30px;
+      height: 30px;
     }
     .ring-gauge {
-      display: block;
-      width: 28px;
-      height: 28px;
+      width: 100%;
+      height: 100%;
       transform: rotate(-90deg);
+      fill: none;
+      stroke-width: 3;
     }
     .ring-track {
-      fill: none;
       stroke: var(--surface-border);
-      stroke-width: 3;
+    }
+    .gauge:not([data-percent]) .ring-track {
+      stroke: var(--surface-border-strong);
     }
     .ring-arc {
-      fill: none;
       stroke: currentColor;
-      stroke-width: 3;
       stroke-linecap: round;
       stroke-dasharray: var(--pct) 100;
     }
     .dial-value {
       position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 9.5px;
+      font-size: 9px;
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       line-height: 1;
-      color: var(--base-content);
-      pointer-events: none;
-    }
-    .dial-na {
-      font-size: 8.5px;
-      color: var(--base-content-muted);
-    }
-    .meter-value {
-      font-size: 10px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      color: var(--base-content);
-    }
-    .meter,
-    .gauge-flat {
-      justify-content: center;
-      min-height: 28px;
+      color: var(--base-content, oklch(var(--bc)));
     }
     .gauge-cap {
-      max-width: 54px;
-      overflow: hidden;
       font-size: 9px;
-      line-height: 1.2;
-      color: var(--base-content-muted);
-      text-overflow: ellipsis;
+      color: var(--dial-muted);
       white-space: nowrap;
     }
-    /* The state comes from the window's own state field, never the percent,
-       and it rides the data-state attribute, not a class: ui-class-audit
-       cannot prove a built class expression safe. */
     .gauge[data-state='healthy'] {
       color: var(--state-ink-done);
     }
@@ -382,89 +317,67 @@ import { newPanelId } from './stats-tile.styles';
     .gauge[data-state='at-limit'] {
       color: var(--state-ink-err);
     }
+    .cell-dot {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      outline: 1px solid var(--surface-border);
+      outline-offset: 1px;
+      background: var(--state-ink-err);
+      pointer-events: none;
+    }
     .gauge[data-state='unconfirmed'] {
-      color: var(--state-ink-idle);
+      color: var(--state-ink-idle, var(--dial-muted));
+    }
+    .gauge[data-state='unconfirmed'][data-percent] .ring-track,
+    .gauge:not([data-window-key]) .ring-track {
+      stroke-dasharray: 3 2;
     }
     .gauge[data-state='muted'] {
-      color: var(--base-content-muted);
+      color: var(--dial-muted);
     }
-    /* Not confirmed reads without a sixth ink: the track goes dashed. */
-    .gauge[data-state='unconfirmed'] .ring-track {
-      stroke-dasharray: 2 2;
-    }
+    .meter,
     .cap-only {
-      display: flex;
-      align-items: center;
-      min-height: 28px;
-      font-size: 10px;
-      line-height: 1.3;
-      color: var(--base-content-muted);
+      max-width: 100%;
       overflow-wrap: anywhere;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+    .meter-value {
+      font-weight: 600;
+      color: var(--base-content, oklch(var(--bc)));
+    }
+    .meter .gauge-cap {
+      white-space: normal;
+    }
+    .disclose {
+      flex-direction: row;
+      justify-content: center;
+      width: 100%;
+      min-height: 24px;
     }
     .cell-foot {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: var(--ptah-space-1);
       min-width: 0;
-      max-width: 100%;
+    }
+    ptah-provider-mark {
+      flex: none;
+      color: var(--base-content, oklch(var(--bc)));
     }
     .cell-name {
       overflow: hidden;
-      font-size: 10.5px;
-      color: var(--base-content-muted);
       text-overflow: ellipsis;
       white-space: nowrap;
-    }
-    .family-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--ptah-space-1);
-      align-self: stretch;
-      min-width: 0;
-    }
-    .family-row .dial-pair {
-      min-height: 0;
-      flex: none;
-    }
-    .fam-label {
-      flex: 1 1 0;
-      min-width: 0;
-      overflow: hidden;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      color: var(--base-content-muted);
-      font: inherit;
-      font-size: 10px;
-      text-align: start;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      cursor: pointer;
-    }
-    .disclose {
-      position: absolute;
-      top: 2px;
-      right: 2px;
-      display: grid;
-      place-items: center;
-      width: 16px;
-      height: 16px;
-      padding: 0;
-      border: 0;
-      border-radius: var(--rounded-btn);
-      background: transparent;
-      color: var(--base-content-muted);
-      font: inherit;
-      cursor: pointer;
-    }
-    .disclose:hover {
-      background: var(--surface-block-fill-hover);
     }
     .chev-ic {
-      display: block;
-      width: 11px;
-      height: 11px;
+      flex: none;
+      width: 12px;
+      height: 12px;
       transition: transform var(--ptah-duration-fast) var(--ptah-ease-standard);
     }
     .disclose[aria-expanded='true'] .chev-ic {
@@ -480,24 +393,27 @@ import { newPanelId } from './stats-tile.styles';
       width: 100%;
       box-sizing: border-box;
       margin-top: var(--ptah-space-1);
-      padding-top: var(--ptah-space-1);
+      padding: var(--ptah-space-2);
       border-top: 1px solid var(--surface-border);
-      font-size: 10.5px;
-      line-height: 1.45;
-      color: var(--base-content-muted);
+      background: var(--surface-block-fill);
+      line-height: 1.5;
+      color: var(--dial-muted);
     }
     .det-item {
       margin: 0;
       overflow-wrap: anywhere;
     }
     .det-item + .det-item {
-      margin-top: 2px;
+      border-top: 1px solid var(--surface-border);
+      margin-top: var(--ptah-space-1);
+      padding-top: var(--ptah-space-1);
     }
     .dial-notice {
       margin: var(--ptah-space-1) 0 0;
+      overflow-wrap: anywhere;
       font-size: 11px;
       line-height: 1.4;
-      color: var(--base-content-muted);
+      color: var(--dial-muted);
     }
   `,
 })
@@ -506,6 +422,11 @@ export class InspectorLimitsDialsComponent {
   readonly sessionId = input<string | null>(null);
 
   protected readonly usageHasRows = usageHasRows;
+  protected readonly atLimit = computed(() => new Set(
+    this.providers()
+      .filter(provider => provider.cells.some(cell => cell.state === 'at-limit'))
+      .map(provider => provider.id),
+  ));
 
   /**
    * View-scoped on purpose, as the stats summary does it: the chat view lists
@@ -551,26 +472,20 @@ export class InspectorLimitsDialsComponent {
   }
 
   /**
-   * An icon-only control has no text to fall back on, so the name states what
-   * it does and for which provider. A provider with no readable window
-   * promises no windows rather than a count of zero.
+   * Name the account and count only the reported windows.
    */
-  protected discloseLabel(provider: InspectorLimitProvider): string {
+  protected discloseLabel(provider: InspectorLimitProvider, open: boolean): string {
     // The families partition the same cells, so only the flat list is counted,
     // and the stand-in cell of a provider with no window counts none: a name
     // must not promise a window that is not there.
     const windows = provider.cells.filter(
       (cell) => cell.windowKey !== null,
     ).length;
-    const open = this.isOpen(provider.id);
-    if (windows === 0) {
-      return open
-        ? `Hide the plan limit detail of ${provider.label}`
-        : `Show the plan limit detail of ${provider.label}`;
-    }
-    return open
-      ? `Hide the plan limit detail of ${provider.label}`
-      : `Show every plan limit window of ${provider.label}, ${windows} in total`;
+    const name = this.nameTooltip(provider);
+    if (open) return `Hide the plan limit detail of ${name}`;
+    return windows === 0
+      ? `Show the plan limit detail of ${name}`
+      : `Show every plan limit window of ${name}, ${windows} in total`;
   }
 
   private expansionKey(): string {
