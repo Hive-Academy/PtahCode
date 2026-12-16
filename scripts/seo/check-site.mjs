@@ -84,7 +84,7 @@ export function decodeEntities(text) {
  */
 export function stripInert(html, { keepRaw = false } = {}) {
   const token =
-    /<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes)\b[^>]*>|<(\/?)template\b[^>]*>/gi;
+    /<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes)(?=[\s/>])[^>]*>|<(\/?)template(?=[\s/>])[^>]*>/gi;
   let out = '';
   let depth = 0; // <template> nesting
   let from = 0; // start of the live text not yet copied
@@ -171,19 +171,21 @@ export function extractPage(source) {
   // Only live elements count: comments and <template> content are dropped
   // first. Script elements stay, because JSON-LD lives in them.
   const html = stripInert(source, { keepRaw: true });
-  const head = html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? '';
-  const body = html.match(/<body\b[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
+  const head =
+    html.match(/<head(?=[\s/>])[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? '';
+  const body =
+    html.match(/<body(?=[\s/>])[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
 
-  const titles = [...head.matchAll(/<title\b[^>]*>([\s\S]*?)<\/title>/gi)].map(
-    (m) => textOf(m[1]),
-  );
+  const titles = [
+    ...head.matchAll(/<title(?=[\s/>])[^>]*>([\s\S]*?)<\/title>/gi),
+  ].map((m) => textOf(m[1]));
 
   const liveHead = stripInert(head);
   const meta = {};
   // Every live robots directive counts: a later noindex wins over an earlier
   // index. Tags inside comments, scripts or templates do nothing in a browser.
   const robotsMeta = [];
-  for (const m of stripInert(html).matchAll(/<meta\b[^>]*>/gi)) {
+  for (const m of stripInert(html).matchAll(/<meta(?=[\s/>])[^>]*>/gi)) {
     const a = parseAttributes(m[0]);
     const key = (a.name ?? a.property ?? '').toLowerCase();
     if (key === 'robots' || key === 'googlebot')
@@ -192,7 +194,7 @@ export function extractPage(source) {
       meta[key] = a.content ?? '';
   }
 
-  const canonicals = [...liveHead.matchAll(/<link\b[^>]*>/gi)]
+  const canonicals = [...liveHead.matchAll(/<link(?=[\s/>])[^>]*>/gi)]
     .map((m) => parseAttributes(m[0]))
     .filter((a) =>
       (a.rel ?? '').toLowerCase().split(/\s+/).includes('canonical'),
@@ -200,13 +202,16 @@ export function extractPage(source) {
     .map((a) => a.href ?? '');
 
   const htmlLang =
-    parseAttributes((html.match(/<html\b[^>]*>/i) ?? ['<html>'])[0]).lang ?? '';
+    parseAttributes((html.match(/<html(?=[\s/>])[^>]*>/i) ?? ['<html>'])[0])
+      .lang ?? '';
 
   const h1s = [
-    ...stripInert(body).matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi),
+    ...stripInert(body).matchAll(/<h1(?=[\s/>])[^>]*>([\s\S]*?)<\/h1>/gi),
   ].map((m) => textOf(m[1]));
 
-  const jsonLd = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+  const jsonLd = [
+    ...html.matchAll(/<script(?=[\s/>])([^>]*)>([\s\S]*?)<\/script>/gi),
+  ]
     .filter((m) =>
       /application\/ld\+json/i.test(
         parseAttributes(`<script${m[1]}>`).type ?? '',
@@ -568,48 +573,98 @@ function sitemapRoot(text) {
   return m ? { prefix: m[1] ?? '', name: m[2].toLowerCase() } : null;
 }
 
-const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 export function isSitemapXml(text) {
   return sitemapRoot(text) !== null;
 }
 
+// One XML token: a comment, CDATA, a processing instruction or doctype, a
+// start, end or empty-element tag, or a run of text.
+const XML_TOKEN =
+  /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<[?!][^>]*>?|<(\/?)([\w.:-]+)((?:\s+[^\s=/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|[^<]+|</g;
+
 /**
  * The root type and <loc> values of a sitemap or sitemap index, read from
- * live elements only (comments dropped), with or without a namespace prefix
- * and with CDATA allowed. A document that is not a sitemap has no locs.
+ * live elements only (comments dropped), with CDATA allowed. Elements are
+ * matched by namespace, not by prefix: an entry is a direct child of the
+ * root in the root's namespace, and its loc is a direct child of the entry
+ * in that same namespace, so an extension's own <loc> (image, video, or one
+ * that sets its own default namespace) is never read as a page. A document
+ * that is not a sitemap has no locs.
  */
 export function parseSitemap(xml) {
-  const root = sitemapRoot(xml);
-  if (!root) return { isIndex: false, locs: [] };
-  const isIndex = root.name === 'sitemapindex';
-  // Entries and their <loc> use the root's prefix, so an extension's
-  // <image:loc> inside an entry is not read as a page.
-  const p = escapeRegExp(root.prefix);
-  const entry = isIndex ? 'sitemap' : 'url';
-  const live = xml.replace(/<!--[\s\S]*?-->/g, ' ');
+  if (!sitemapRoot(xml)) return { isIndex: false, locs: [] };
+  const stack = []; // { ns: Map of prefix -> URI, uri, local }
+  let root = null;
+  let entry = null; // the open entry: { loc }
+  let text = null; // the open entry loc's text, while inside it
   const locs = [];
-  for (const e of live.matchAll(
-    new RegExp(`<${p}${entry}\\b[^>]*>([\\s\\S]*?)</${p}${entry}\\s*>`, 'gi'),
-  )) {
-    // The entry's own <loc>, with any nested extension element removed first.
-    const own = e[1].replace(
-      /<([\w.-]+:[\w.-]+)\b[^>]*>[\s\S]*?<\/\1\s*>/g,
-      (m, name) =>
-        name.toLowerCase() === `${root.prefix}loc`.toLowerCase() ? m : ' ',
-    );
-    const m = own.match(
-      new RegExp(
-        `<${p}loc\\b[^>]*>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([^<]*?))\\s*</${p}loc\\s*>`,
-        'i',
-      ),
-    );
-    if (!m) continue;
-    // CDATA is literal text; only ordinary text has entities to decode.
-    const loc = m[1] !== undefined ? m[1].trim() : decodeEntities(m[2].trim());
-    if (loc) locs.push(loc);
+  for (const m of xml.matchAll(XML_TOKEN)) {
+    const [tok, cdata, close, qname, attrs, empty] = m;
+    if (qname === undefined) {
+      // Text directly inside an entry's <loc>; CDATA is literal.
+      if (text !== null && stack.length === 3) {
+        if (cdata !== undefined) text += cdata;
+        else if (!tok.startsWith('<')) text += decodeEntities(tok);
+      }
+      continue;
+    }
+    if (close) {
+      // Pop to the matching open element; a stray end tag changes nothing.
+      const i = stack.findLastIndex((e) => e.qname === qname);
+      if (i < 0) continue;
+      while (stack.length > i) {
+        const depth = stack.length;
+        stack.pop();
+        if (depth === 3 && text !== null) {
+          if (!entry.loc) entry.loc = text.trim();
+          text = null;
+        } else if (depth === 2 && entry) {
+          if (entry.loc) locs.push(entry.loc);
+          entry = null;
+        }
+      }
+      continue;
+    }
+    const parent = stack.at(-1);
+    const ns = new Map(parent?.ns);
+    for (const a of (attrs ?? '').matchAll(
+      /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g,
+    )) {
+      const value = decodeEntities(a[2] ?? a[3] ?? a[4] ?? '');
+      if (a[1] === 'xmlns') ns.set('', value);
+      else if (a[1].startsWith('xmlns:')) ns.set(a[1].slice(6), value);
+    }
+    const colon = qname.indexOf(':');
+    const prefix = colon < 0 ? '' : qname.slice(0, colon);
+    const local = qname.slice(colon + 1).toLowerCase();
+    // An undeclared prefix stands for itself, so it still matches its own kind.
+    const uri = ns.has(prefix) ? ns.get(prefix) : prefix ? `?${prefix}` : '';
+    const el = { qname, ns, uri, local };
+    const depth = stack.length + 1;
+    if (depth === 1) root = el;
+    else if (
+      depth === 2 &&
+      uri === root.uri &&
+      local === (root.local === 'sitemapindex' ? 'sitemap' : 'url')
+    )
+      entry = { loc: '' };
+    else if (
+      depth === 3 &&
+      entry &&
+      !entry.loc &&
+      text === null &&
+      uri === root.uri &&
+      local === 'loc'
+    )
+      text = '';
+    if (empty) {
+      if (depth === 2 && entry) entry = null;
+      if (depth === 3 && text !== null) text = null;
+      continue;
+    }
+    stack.push(el);
   }
-  return { isIndex, locs };
+  return { isIndex: root?.local === 'sitemapindex', locs };
 }
 
 export function checkSitemap(

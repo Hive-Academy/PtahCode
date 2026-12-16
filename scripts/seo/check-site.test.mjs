@@ -1082,3 +1082,32 @@ test('IndexNow: one time limit covers a whole redirect chain', async () => {
   await ping({ origin: 'https://ptah.live', key: KEY, fetchImpl });
   assert.equal(signals[0], signals[1]);
 });
+
+test('sitemap entries are matched by namespace, not by prefix', () => {
+  const ns = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+  const xml = `<s:urlset xmlns:s="${ns}" xmlns:t="${ns}">
+<url xmlns="${ns}"><loc>https://ptah.live/a</loc></url>
+<t:url><t:loc>https://ptah.live/b</t:loc></t:url>
+<s:url><s:loc>https://ptah.live/c</s:loc></s:url></s:urlset>`;
+  assert.deepEqual(parseSitemap(xml).locs, [
+    'https://ptah.live/a',
+    'https://ptah.live/b',
+    'https://ptah.live/c',
+  ]);
+});
+
+test('an extension that sets its own default namespace keeps its loc out of the page list', () => {
+  const xml = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<url><video xmlns="https://example.com/video"><loc>https://ptah.live/v.mp4</loc></video><loc>https://ptah.live/watch</loc></url></urlset>`;
+  assert.deepEqual(parseSitemap(xml).locs, ['https://ptah.live/watch']);
+});
+
+test('a custom element named like a text-only tag does not hide the page', () => {
+  const p = extractPage(
+    page({
+      h1: 'Ptah',
+      body: '<title-bar>Menu</title-bar><script-loader></script-loader><h1>Second</h1>',
+    }),
+  );
+  assert.deepEqual(p.h1s, ['Ptah', 'Second']);
+});
