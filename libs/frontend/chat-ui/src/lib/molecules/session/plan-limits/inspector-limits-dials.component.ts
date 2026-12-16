@@ -192,7 +192,7 @@ import { newPanelId } from './stats-tile.styles';
     }
     .dial-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(min(100%, 90px), 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 90px), 1fr));
       gap: var(--ptah-space-2);
     }
     .cell {
@@ -201,6 +201,7 @@ import { newPanelId } from './stats-tile.styles';
       flex-direction: column;
       align-items: center;
       min-width: 0;
+      max-width: 200px;
       min-height: 80px;
       padding: var(--ptah-space-2) var(--ptah-space-1) var(--ptah-space-1);
       border: 1px solid var(--surface-border);
@@ -215,6 +216,7 @@ import { newPanelId } from './stats-tile.styles';
     }
     .cell-wide,
     .cell:has(.disclose[aria-expanded='true']) {
+      max-width: none;
       grid-column: 1 / -1;
     }
     .cell-main {
