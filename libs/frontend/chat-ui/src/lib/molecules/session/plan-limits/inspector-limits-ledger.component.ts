@@ -5,7 +5,6 @@ import {
   ProviderMarkComponent,
 } from '@ptah-extension/ui';
 import {
-  rowClassOf,
   usageHasRows,
   LEDGER_SEGMENTS,
   type InspectorLimitProvider,
@@ -58,7 +57,7 @@ import {
             @for (cell of family.cells; track cell.id) {
               <button
                 type="button"
-                [class]="rowClassOf(cell.state)"
+                class="row"
                 data-testid="limit-row"
                 [attr.data-window-key]="cell.windowKey"
                 [attr.data-state]="cell.state"
@@ -233,25 +232,27 @@ import {
     .segs i.on {
       background: currentColor;
     }
-    /* The state class sits on the row, so segments, percent and flag share
-       one ink. It comes from the window's state field, never the percent. */
-    .seg-healthy {
+    /* The state sits on the row, so segments, percent and flag share one ink.
+       It comes from the window's state field, never the percent, and it rides
+       the data-state attribute, not a class: ui-class-audit cannot prove a
+       built class expression safe. */
+    .row[data-state='healthy'] {
       color: var(--state-ink-done);
     }
-    .seg-warning {
+    .row[data-state='warning'] {
       color: var(--state-ink-need);
     }
-    .seg-at-limit {
+    .row[data-state='at-limit'] {
       color: var(--state-ink-err);
     }
-    .seg-unconfirmed {
+    .row[data-state='unconfirmed'] {
       color: var(--state-ink-idle);
     }
-    .seg-muted {
+    .row[data-state='muted'] {
       color: var(--base-content-muted);
     }
     /* Not confirmed reads without a sixth ink: one dashed track, same fill. */
-    .seg-unconfirmed .segs {
+    .row[data-state='unconfirmed'] .segs {
       height: 8px;
       padding: 1px;
       border: 1px dashed currentColor;
@@ -295,7 +296,6 @@ import {
 })
 export class InspectorLimitsLedgerComponent {
   readonly providers = input.required<readonly InspectorLimitProvider[]>();
-  protected readonly rowClassOf = rowClassOf;
   protected readonly usageHasRows = usageHasRows;
 
   /**

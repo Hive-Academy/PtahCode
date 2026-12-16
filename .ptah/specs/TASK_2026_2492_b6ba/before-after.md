@@ -45,6 +45,29 @@ So `before-rail-*` already held the old design. Two independent captures of
 `origin/main` agree, which makes the comparison stronger, but the record was
 wrong and the pair was never put in front of the user.
 
+## The TASK section, now covered
+
+The handoff recorded that no design-preview scenario renders a linked task, so
+the compact task row had no capture. That gap is closed:
+`apps/ptah-electron-e2e/src/design-preview/inspector-task-row.shot.ts` stubs
+the two reads the section makes (`session:getOrganization` for the task link,
+`tasks:getDigest` for the folder digest) and captures the section by its own
+selector. It uses nothing the new components added, so it runs on
+`origin/main` as well. One test passed on each side.
+
+Measured height of the TASK section, same fixture, 360-pixel dock:
+
+| Side | Height |
+| --- | --- |
+| Before, origin/main | 406 pixels |
+| After, this branch | 89 pixels |
+
+The old section is a card: a status pill, the title, the folder name, a type
+chip, two label chips, a progress line, a four-cell count grid (decisions,
+pending, questions, entries) and a documents control. The new section is one
+row: the title, the status in words and the age. Everything else moves behind
+the disclosure, which opens the same card.
+
 ## What the pair shows
 
 The density claim holds. In the `at-limit` light state the PLAN LIMITS

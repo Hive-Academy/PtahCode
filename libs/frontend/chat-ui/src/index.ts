@@ -135,8 +135,6 @@ export { buildStatsLimitViewModel } from './lib/molecules/session/plan-limits/st
 export { InspectorLimitsLedgerComponent } from './lib/molecules/session/plan-limits/inspector-limits-ledger.component';
 export { InspectorLimitsStripComponent } from './lib/molecules/session/plan-limits/inspector-limits-strip.component';
 export {
-  chipClassOf,
-  rowClassOf,
   inspectorLimitProvider,
   inspectorLimitProviders,
   inspectorLimitStateClass,

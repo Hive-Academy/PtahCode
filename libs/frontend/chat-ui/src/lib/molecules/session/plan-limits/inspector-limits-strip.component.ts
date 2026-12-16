@@ -4,10 +4,7 @@ import {
   PtahTooltipDirective,
   ProviderMarkComponent,
 } from '@ptah-extension/ui';
-import {
-  chipClassOf,
-  type InspectorLimitProvider,
-} from './inspector-limit-presentation';
+import { type InspectorLimitProvider } from './inspector-limit-presentation';
 
 /**
  * The closed state of the inspector's plan-limit section (TASK_2026_2492,
@@ -107,7 +104,7 @@ import {
     <ng-template #chip let-cell>
       <button
         type="button"
-        [class]="chipClassOf(cell.state)"
+        class="chip"
         data-testid="limit-chip"
         [attr.data-window-key]="cell.windowKey"
         [attr.data-state]="cell.state"
@@ -252,22 +249,27 @@ import {
       height: 100%;
       background: currentColor;
     }
-    /* The state comes from the window's own state field, never the percent. */
-    .chip-healthy {
+    /* The state comes from the window's own state field, never the percent.
+       It rides the data-state attribute, not a class, so the chip keeps one
+       static class list: ui-class-audit cannot prove a built class expression
+       safe. */
+    .chip[data-state='healthy'] {
       color: var(--state-ink-done);
     }
-    .chip-warning {
+    .chip[data-state='warning'] {
       color: var(--state-ink-need);
     }
-    .chip-at-limit {
+    .chip[data-state='at-limit'] {
       color: var(--state-ink-err);
       border-color: var(--state-ink-err);
     }
-    .chip-unconfirmed {
+    .chip[data-state='unconfirmed'] {
       color: var(--state-ink-idle);
       border-style: dashed;
     }
-    .chip-muted {
+    /* The extra-meter chip has no state of its own, so it keeps the class. */
+    .chip-muted,
+    .chip[data-state='muted'] {
       color: var(--base-content-muted);
       border-style: dashed;
     }
@@ -293,5 +295,4 @@ import {
 })
 export class InspectorLimitsStripComponent {
   readonly providers = input.required<readonly InspectorLimitProvider[]>();
-  protected readonly chipClassOf = chipClassOf;
 }

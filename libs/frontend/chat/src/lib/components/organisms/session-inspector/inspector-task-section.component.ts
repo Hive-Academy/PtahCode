@@ -567,9 +567,10 @@ let nextTaskSectionId = 0;
         @if (!open() && compact(); as line) {
           <button
             type="button"
-            [class]="'task-row task-tone-' + line.tone"
+            class="task-row"
             data-testid="task-compact-row"
             [attr.data-kind]="line.kind"
+            [attr.data-tone]="line.tone"
             [attr.aria-label]="line.ariaLabel"
             (click)="toggleSection()"
           >
@@ -1835,20 +1836,22 @@ let nextTaskSectionId = 0;
       color: var(--base-content-muted);
     }
     /* The tone inks the glyph only; the text stays base-content, because
-       every state colour fails contrast as text in at least one theme. */
-    .task-tone-run {
+       every state colour fails contrast as text in at least one theme. It
+       rides the data-tone attribute, not a class, so the row keeps one static
+       class list: ui-class-audit cannot prove a built class expression safe. */
+    .task-row[data-tone='run'] {
       color: var(--state-ink-run);
     }
-    .task-tone-need {
+    .task-row[data-tone='need'] {
       color: var(--state-ink-need);
     }
-    .task-tone-error {
+    .task-row[data-tone='error'] {
       color: var(--state-ink-err);
     }
-    .task-tone-done {
+    .task-row[data-tone='done'] {
       color: var(--state-ink-done);
     }
-    .task-tone-idle {
+    .task-row[data-tone='idle'] {
       color: var(--state-ink-idle);
     }
     @media (prefers-reduced-motion: reduce) {

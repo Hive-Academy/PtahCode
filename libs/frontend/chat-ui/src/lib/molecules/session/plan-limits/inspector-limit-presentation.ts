@@ -138,18 +138,12 @@ export function inspectorLimitStateWords(state: PlanWindowState): string {
   return STATE_WORDS[state];
 }
 
-/**
- * Full class of a strip chip. One binding, not a static `class` beside a
- * `[class]` binding, which `@angular-eslint` rejects as a duplicate.
+/*
+ * A strip chip and a ledger row once carried a built class, `chip-${state}`
+ * and `seg-${state}`. `ui-class-audit` cannot prove a built class expression
+ * safe, so the state now rides the `data-state` attribute that both elements
+ * already carried, and the component styles select on it.
  */
-export function chipClassOf(state: InspectorLimitState): string {
-  return `chip chip-${state}`;
-}
-
-/** Full class of a ledger row; the state ink covers bar, percent and flag. */
-export function rowClassOf(state: InspectorLimitState): string {
-  return `row seg-${state}`;
-}
 
 /**
  * Short name of a window for the strip. A provider-specific key

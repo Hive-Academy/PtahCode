@@ -184,7 +184,7 @@ describe('InspectorLimitsLedgerComponent', () => {
       { ...claude, windows: [windowTile('x', 'Monthly', 'monthly', 4, 'limit-reached')] },
     ]);
     const row = root.querySelector('.row');
-    expect(row?.classList.contains('seg-at-limit')).toBe(true);
+    expect(row?.getAttribute('data-state')).toBe('at-limit');
     expect(row?.querySelectorAll('.segs i.on')).toHaveLength(LEDGER_SEGMENTS);
     expect(row?.querySelector('.row-flag')?.textContent?.trim()).toBe('■');
   });
@@ -196,7 +196,7 @@ describe('InspectorLimitsLedgerComponent', () => {
     const row = root.querySelector('.row');
     expect(row?.querySelector('.row-pct')?.textContent?.trim()).toBe('n/a');
     expect(row?.querySelectorAll('.segs i.on')).toHaveLength(0);
-    expect(row?.classList.contains('seg-muted')).toBe(true);
+    expect(row?.getAttribute('data-state')).toBe('muted');
   });
 
   it('gives every row an accessible name that carries the status', () => {

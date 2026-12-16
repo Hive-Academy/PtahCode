@@ -209,7 +209,7 @@ describe('InspectorLimitsStripComponent', () => {
   it('shows no source as n/a with a dashed muted chip', () => {
     const root = render();
     const zed = root.querySelector('[data-provider-id="provider:zed"] .chip');
-    expect(zed?.classList.contains('chip-muted')).toBe(true);
+    expect(zed?.getAttribute('data-state')).toBe('muted');
     expect(zed?.querySelector('.chip-na')?.textContent?.trim()).toBe('n/a');
     expect(zed?.querySelector('.chip-bar')).toBeNull();
     expect(zed?.getAttribute('data-window-key')).toBeNull();
@@ -223,7 +223,7 @@ describe('InspectorLimitsStripComponent', () => {
       } as ProviderLaneLimitModel,
     ]);
     const chip = root.querySelector('.chip');
-    expect(chip?.classList.contains('chip-at-limit')).toBe(true);
+    // The state inks the chip through `data-state`, not through a class.
     expect(chip?.getAttribute('data-state')).toBe('at-limit');
   });
 });

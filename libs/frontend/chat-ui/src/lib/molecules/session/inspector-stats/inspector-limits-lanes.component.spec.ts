@@ -450,7 +450,7 @@ describe('Plan Limits provider states', () => {
       '0%',
       '100%',
     ]);
-    expect(own[1]?.classList.contains('seg-at-limit')).toBe(true);
+    expect(own[1]?.getAttribute('data-state')).toBe('at-limit');
     // A reached limit is named in words, not only drawn in red.
     expect(own[1]?.getAttribute('aria-label')).toMatch(
       /Monthly allowance, 100 percent used, limit reached/,
@@ -626,7 +626,7 @@ describe('Plan Limits provider states', () => {
     expect(row?.textContent).not.toContain('?');
     expect(row?.querySelector('.row-pct')?.textContent?.trim()).toBe('3%');
     // Not confirmed reads as a dashed track, not as a sixth colour.
-    expect(row?.classList.contains('seg-unconfirmed')).toBe(true);
+    expect(row?.getAttribute('data-state')).toBe('unconfirmed');
     expect(row?.getAttribute('aria-label')).toContain('not confirmed');
   });
 

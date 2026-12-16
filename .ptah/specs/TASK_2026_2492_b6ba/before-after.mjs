@@ -61,6 +61,8 @@ function arg(flag, fallback) {
 
 const OLD_DIR = resolve(arg('--old', join(tmpdir(), 'ptah-mainshots-2492')));
 const NEW_DIR = resolve(arg('--new', join(REPO, '.ptah/specs/TASK_2026_2482_d8c6/screenshots')));
+/** Both sides of the TASK section, from `inspector-task-row.shot.ts`. */
+const TASK_SHOT_DIR = resolve(arg('--tasks', join(tmpdir(), 'ptah-taskshots-2492')));
 const OUT = resolve(arg('--out', join(REPO, '.ptah/tmp/before-after-2492.html')));
 
 /** Read one PNG, re-encode it as WebP, and return it as a data URI with its size. */
@@ -98,8 +100,25 @@ async function main() {
     }
   }
 
-  const cards = pairs
-    .map(
+  const taskPairs = [];
+  for (const theme of THEMES) {
+    const before = await dataUri(join(TASK_SHOT_DIR, `old-task-section-${theme}.png`));
+    const after = await dataUri(join(TASK_SHOT_DIR, `after-task-section-${theme}.png`));
+    total += before.bytes + after.bytes;
+    taskPairs.push({
+      state: {
+        name: 'Linked task',
+        note: `One task in progress, the same fixture on both sides. Section height: ${before.height} pixels before, ${after.height} after.`,
+      },
+      theme,
+      before,
+      after,
+    });
+  }
+
+  const cardOf = (list) =>
+    list
+      .map(
       ({ state, theme, before, after }) => `
       <article class="pair" data-theme="${theme}">
         <header class="pair-head">
@@ -119,8 +138,11 @@ async function main() {
           </figure>
         </div>
       </article>`,
-    )
-    .join('\n');
+      )
+      .join('\n');
+
+  const cards = cardOf(pairs);
+  const taskCards = cardOf(taskPairs);
 
   const html = `<!doctype html>
 <html lang="en">
@@ -189,19 +211,29 @@ async function main() {
   <div class="caveats">
     <strong>What this page does not show</strong>
     <ul>
-      <li>The TASK section. No design-preview scenario renders a linked task, so the
-          new compact task row has unit and markup tests only, and no capture.</li>
-      <li>The opened state. The scenario captures the closed default, which is the
-          strip. The ledger, which the section becomes when it opens, is not captured.</li>
-      <li>A height saving in the capture itself. The dock fills the rail, so every
-          capture is 360 by about 690 pixels on both sides. The change in density is
-          inside the dock, not in its outline.</li>
+      <li>The opened state. Both scenarios capture the closed default, which is the
+          strip and the one-line task row. The ledger and the full task card, which
+          each section becomes when it opens, are not captured.</li>
+      <li>A height saving in the whole-dock pairs. The dock fills the rail, so every
+          dock capture is 360 by about 690 pixels on both sides. The change in
+          density is inside the dock, not in its outline. The TASK pairs below are
+          element captures, so their height is the real measure.</li>
     </ul>
   </div>
 
-  <h2>Pairs</h2>
+  <h2>Plan limits — whole docked inspector</h2>
   <div class="grid">
 ${cards}
+  </div>
+
+  <h2>Tasks section</h2>
+  <p class="lede">
+    The TASK section alone, same linked task on both sides, captured by
+    <code>inspector-task-row.shot.ts</code>. The old section is a card; the new one
+    is a single row that opens into that same card.
+  </p>
+  <div class="grid">
+${taskCards}
   </div>
 
   <footer>
