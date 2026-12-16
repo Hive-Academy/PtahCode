@@ -187,8 +187,14 @@ test.describe('plan limits > session inspector', () => {
         const providerRow = (cli: string) => cluster(`provider:${cli}`);
         await expect(providerRows).toHaveCount(7);
         await expect(providerRow('codex')).toContainText('38');
-        // No usage source: the reason is a visible line, never a plan meter.
-        await expect(limits).toContainText('Usage only');
+        // A provider with no plan window still reports what it does know.
+        // The digest is its whole reading, so it rides on the provider's own
+        // row and never degrades to "No source".
+        const opencodeUsage = providerRow('opencode').locator(
+          '[data-testid="limit-usage"]',
+        );
+        await expect(opencodeUsage).toHaveText(/^Usage only · /);
+        await expect(providerRow('opencode')).not.toContainText('No source');
         await expect(
           providerRow('opencode').locator('[data-testid="limit-chip"][data-window-key]'),
         ).toHaveCount(0);
