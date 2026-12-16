@@ -66,10 +66,12 @@ export interface AsrPipeline {
    * Present on a real `@huggingface/transformers` pipeline instance; absent
    * on an older library build or a test double. `get_prompt_ids` tokenizes a
    * vocabulary hint for Whisper's `prompt_ids` generation option (PR J),
-   * without pinning a language.
+   * without pinning a language. Every caller awaits the result regardless of
+   * this declared type, since the real library may return it synchronously
+   * or as a promise.
    */
   readonly processor?: {
-    get_prompt_ids?: (text: string) => unknown;
+    get_prompt_ids?: (text: string) => unknown | Promise<unknown>;
   };
 }
 
@@ -230,14 +232,15 @@ export class WhisperPipeline {
    * Best-effort vocabulary bias (PR J): tokenizes the project term list with
    * the pipeline's own processor, so Whisper leans toward "Unsloth" or "MCP"
    * without a forced `language` option. Returns `undefined` on an older
-   * library build or any tokenizer failure, leaving transcription unbiased
-   * but unbroken.
+   * library build, a tokenizer failure, or an empty/non-array result, leaving
+   * transcription unbiased but unbroken.
    */
   private async biasPromptIds(asr: AsrPipeline): Promise<unknown> {
     try {
-      return await asr.processor?.get_prompt_ids?.(
+      const promptIds = await asr.processor?.get_prompt_ids?.(
         RECOGNIZER_BIAS_TERMS.join(', '),
       );
+      return Array.isArray(promptIds) && promptIds.length > 0 ? promptIds : undefined;
     } catch {
       return undefined;
     }

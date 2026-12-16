@@ -127,6 +127,14 @@ describe('splitNarrationEndPhrase Arabic end phrases (PR K)', () => {
       done: true,
     });
   });
+
+  // PtahReview logic finding 2: an Arabic negation before the phrase must not auto-submit.
+  it.each(['لا ابعت', 'مش دلوقتي ابعت'])(
+    'does not treat a negated Arabic phrase "%s" as a cue',
+    (input) => {
+      expect(splitNarrationEndPhrase(input)).toEqual({ text: input, done: false });
+    },
+  );
 });
 
 describe('filterTranscriptNoise glossary (PR K)', () => {
@@ -164,6 +172,11 @@ describe('filterTranscriptNoise adjacent repetition (PR K)', () => {
 
   it('collapses a triple repeat to one occurrence', () => {
     expect(filterTranscriptNoise('deploy it deploy it deploy it')).toBe('deploy it');
+  });
+
+  it('collapses a quadruple repeat fully, not halfway (PtahReview logic finding 1)', () => {
+    expect(filterTranscriptNoise('the the the the build')).toBe('the build');
+    expect(filterTranscriptNoise('deploy it deploy it deploy it deploy it')).toBe('deploy it');
   });
 
   it('leaves non-repeated speech unchanged', () => {

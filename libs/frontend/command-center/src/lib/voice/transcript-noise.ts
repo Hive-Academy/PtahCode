@@ -100,12 +100,10 @@ function applyGlossary(text: string): string {
   return GLOSSARY.reduce((acc, [pattern, replacement]) => acc.replace(pattern, replacement), text);
 }
 
-/** Lowercased, with leading/trailing punctuation stripped, for repeat comparison only. */
+/** Lowercased word core (via the shared `WORD_CORE` split), for repeat comparison only. */
 function normalizeForCompare(token: string): string {
-  return token
-    .toLowerCase()
-    .replace(/^[^\p{L}\p{N}]+/u, '')
-    .replace(/[^\p{L}\p{N}]+$/u, '');
+  const [, , core = ''] = WORD_CORE.exec(token) ?? [];
+  return core.toLowerCase();
 }
 
 const MAX_REPEAT_PHRASE_WORDS = 6;
@@ -129,7 +127,10 @@ function removeAdjacentRepetition(text: string): string {
   while (i < tokens.length) {
     const maxLength = Math.min(MAX_REPEAT_PHRASE_WORDS, Math.floor((tokens.length - i) / 2));
     let matchLength = 0;
-    for (let length = maxLength; length >= 1; length--) {
+    // Smallest period first: a 1-word unit repeated 4x ("the the the the") also looks like
+    // a 2-word period repeated twice, so starting from the longest length would leave half
+    // the repeats uncollapsed.
+    for (let length = 1; length <= maxLength; length++) {
       if (normalizeForCompare(tokens[i]) && sameBlock(tokens, i, i + length, length)) {
         matchLength = length;
         break;
@@ -172,12 +173,16 @@ export function filterTranscriptNoise(text: string): string {
  * Terminal end phrase ("that's all", "send it", "خلاص", "ابعت"), case-insensitive (Latin
  * only; Arabic has no case), trailing punctuation ignored. It must be the last words of the
  * clip, not a whole word glued to the one before, and not opened by a quote (`says "send
- * it".` only mentions the phrase). The Arabic phrases have no negation cue: see `NEGATED`.
+ * it".` only mentions the phrase).
  */
 const END_PHRASE = /(?<![\p{L}\p{N}_'’"“‘«])(?:that['’]?s\s+all|send\s+it|خلاص|ابعت)[\s\p{P}]*$/iu;
-/** A negation in the same clause, up to three words before the phrase ("do not automatically"). */
+/**
+ * A negation in the same clause, up to three words before the phrase ("do not automatically",
+ * "لا ابعت"). An over-eager match here only drops a valid end cue (the user repeats it or ends
+ * manually); a missed one would wrongly auto-submit, so this errs toward matching too much.
+ */
 const NEGATED =
-  /(?:^|[^\p{L}])(?:\p{L}*n['’]t|dont|do\s+not|never|not|cannot)(?:\s+[\p{L}'’]+){0,3}\s*$/iu;
+  /(?:^|[^\p{L}])(?:\p{L}*n['’]t|dont|do\s+not|never|not|cannot|لا|مش|ما)(?:\s+[\p{L}'’]+){0,3}\s*$/iu;
 
 /**
  * Detects a terminal end phrase in an already filtered clip and strips it. Mid-sentence
