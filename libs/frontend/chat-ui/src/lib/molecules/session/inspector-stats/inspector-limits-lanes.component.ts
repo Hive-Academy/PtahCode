@@ -148,7 +148,8 @@ export class InspectorLimitsLanesComponent {
       && provider.windows.every(tile => sessionTileIds.has(tile.id));
     return [...session, ...vm.providerLimits.filter(provider => !repeatsSession(provider)).map(provider => {
       const label = provider.id === 'provider:codex' ? 'Codex' : provider.label;
-      return { ...provider, label, card: { ...provider.card, title: label } };
+      // `card.title` is not rendered by either state, so it is not renamed.
+      return { ...provider, label };
     })];
   });
 
@@ -167,10 +168,17 @@ export class InspectorLimitsLanesComponent {
 
   /**
    * The accessible name states what the control does and how many windows it
-   * reveals, because an icon-only button has no text to fall back on.
+   * reveals, because an icon-only button has no text to fall back on. A
+   * provider with no readable window counts none, so the name omits a count
+   * of zero rather than promise windows that are not there.
    */
   protected discloseLabel(): string {
     const windows = inspectorWindowCount(this.cells());
+    if (windows === 0) {
+      return this.open()
+        ? 'Hide the plan limit detail and show the compact strip'
+        : 'Show the plan limit detail';
+    }
     return this.open()
       ? `Hide the plan limit detail and show the compact strip of ${windows} windows`
       : `Show every plan limit window in detail, ${windows} in total`;

@@ -128,8 +128,9 @@ describe('InspectorLimitsLanesComponent', () => {
     expect(root.querySelector('[data-testid="limits-strip"]')).not.toBeNull();
     expect(root.querySelector('[data-testid="limits-ledger"]')).toBeNull();
     expect(disclose?.getAttribute('aria-expanded')).toBe('false');
-    // The icon-only control is named, and the name says what it reveals.
-    expect(disclose?.getAttribute('aria-label')).toContain('Show every plan limit window');
+    // The icon-only control is named. This fixture owns no readable window,
+    // so the name carries no count; the counted form has its own test.
+    expect(disclose?.getAttribute('aria-label')).toBe('Show the plan limit detail');
     // `aria-controls` names the body it switches, and that body exists.
     const panelId = disclose?.getAttribute('aria-controls') ?? '';
     expect(panelId).not.toBe('');
@@ -504,6 +505,25 @@ describe('Plan Limits provider states', () => {
     expect(reasons.some((text) => text.includes('Usage not tracked'))).toBe(true);
     expect(root.textContent).not.toMatch(/[0-9]+%/);
     expect(root.querySelector('ptah-meter')).toBeNull();
+    // No window is readable, so the control must not promise "0 in total".
+    const name = root
+      .querySelector('[data-testid="limits-disclose"]')
+      ?.getAttribute('aria-label');
+    expect(name).toBe('Show the plan limit detail');
+  });
+
+  it('counts the readable windows in the disclose name', () => {
+    const root = render({
+      owner: agy,
+      status: 'available',
+      windowSetEstablished: true,
+      ownerEvidence: [],
+      windows: [{ ...hourly, used: { kind: 'percent', percent: 40 } }],
+    });
+    const name = root
+      .querySelector('[data-testid="limits-disclose"]')
+      ?.getAttribute('aria-label');
+    expect(name).toBe('Show every plan limit window in detail, 1 in total');
   });
 
   it('shows the reader-failure reason as a visible line and no meter', () => {
