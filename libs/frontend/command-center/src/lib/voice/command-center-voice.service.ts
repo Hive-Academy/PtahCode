@@ -80,6 +80,10 @@ export class CommandCenterVoiceService {
     graceEligible: boolean;
   }[] = [];
   private deliveredPulseSeq = 0;
+  /** Tabs with a send RPC in flight, so a fast terminal pulse cannot steal the arm. */
+  private readonly pendingSendTabs = new Set<string>();
+  /** Bumped whenever a pending send settles, so a pulse deferred during it is re-evaluated even if the send never arms a turn. */
+  private readonly pendingSendSettled = signal(0);
   private graceTimer: ReturnType<typeof setTimeout> | null = null;
   private stoppedTabId: string | null = null;
   private previousMarkedTabId: string | null = null;
@@ -108,9 +112,17 @@ export class CommandCenterVoiceService {
         });
         this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       },
-      onCaptureOpened: () => {
+      onCaptureOpened: (justActivated) => {
         const tabId = this.store.markedTabId();
         if (tabId) this.voiceSessions.activate(tabId);
+        // Baselined synchronously, in the same call stack as activation, not
+        // in a deferred effect: a zoneless host schedules the effect on a
+        // later tick, and a reply that finishes in that gap must still
+        // speak, not be hidden behind a baseline taken after it arrived.
+        // Only on the inactive-to-active transition: a later reopen (e.g.
+        // the next tap/ptt utterance) must not re-baseline over a pulse an
+        // already-armed turn is waiting for.
+        if (justActivated) this.baselinePulseSeq();
         this.publishPresence();
       },
       onTurnsAbandoned: () => this.clearArmedTurns(),
@@ -221,7 +233,6 @@ export class CommandCenterVoiceService {
       const rootId = projection.nodes[0]?.id;
       if (!rootId) return;
       this.store.setProjection(rootId, projection.nodes, projection.edges);
-      this.voice.onProjection(rootId);
     });
     trackTurnStatus(this.tabs, this.store, this.turnAbortable);
     effect(() => {
@@ -233,30 +244,49 @@ export class CommandCenterVoiceService {
     });
     effect(() => {
       const tabId = this.store.markedTabId();
-      const token = this.voiceTurnToken();
-      if (!tabId || token === null) return;
-      const armed = this.armedTurns[0];
-      if (!armed || armed.tabId !== tabId) return;
+      if (!tabId) return;
+      const activeNow = this.active();
+      // Tracked only to re-run once a queued arm finally receives its token.
+      this.voiceTurnToken();
+      // Tracked only to re-run once a pending send settles: a deferred pulse
+      // must be re-evaluated even when the send never calls armTypedTurn.
+      this.pendingSendSettled();
       const candidate = this.tabs.lastTerminalPulseByTab().get(tabId);
-      const pulse =
-        candidate &&
-        candidate.seq > armed.minPulseSeq &&
-        candidate.seq > this.deliveredPulseSeq
-          ? candidate
-          : null;
-      if (!pulse) return;
+      if (!candidate || candidate.seq <= this.deliveredPulseSeq) return;
+      let armed = this.armedTurns[0];
+      if (!armed || armed.tabId !== tabId) {
+        // A backend-started turn (task notification, agent report, child
+        // completion) reaches here with no prior armTypedTurn call. Arm it
+        // retroactively so its reply still speaks exactly once.
+        if (!activeNow) {
+          this.deliveredPulseSeq = candidate.seq;
+          return;
+        }
+        // sendCommand's own RPC can resolve at turn-start admission, before a
+        // fast reply's terminal pulse arrives, so a send already fences its
+        // own minPulseSeq ahead of this pulse. Stealing it here would arm a
+        // second, now-stale turn once that send finally calls armTypedTurn.
+        // Leave it unconsumed; sendCommand's own arm will claim it once the
+        // pending send settles (or voice deactivation marks it seen instead).
+        if (this.pendingSendTabs.has(tabId)) return;
+        this.voice.armTypedTurn(this.deliveredPulseSeq);
+        armed = this.armedTurns[0];
+        if (!armed || armed.tabId !== tabId) return;
+      }
+      if (!(candidate.seq > armed.minPulseSeq)) return;
+      const turnToken = armed.token;
       this.clearGraceTimer();
-      this.deliveredPulseSeq = pulse.seq;
+      this.deliveredPulseSeq = candidate.seq;
       this.armedTurns.shift();
       this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
-      if (pulse.classification === 'success') {
-        this.voice.onTurnBoundary(this.replySource(pulse), token);
+      if (candidate.classification === 'success') {
+        this.voice.onTurnBoundary(this.replySource(candidate), turnToken);
       } else
         this.voice.abandonTurn(
-          token,
+          turnToken,
           this.stoppedTabId === tabId ||
-            pulse.terminalReason === 'aborted_streaming' ||
-            pulse.terminalReason === 'aborted_tools'
+            candidate.terminalReason === 'aborted_streaming' ||
+            candidate.terminalReason === 'aborted_tools'
             ? 'aborted'
             : 'failed',
         );
@@ -340,10 +370,7 @@ export class CommandCenterVoiceService {
   }
 
   public pageEntered(): void {
-    if (!this.active()) {
-      this.store.setToast(null);
-      this.voice.resetNarration();
-    }
+    if (!this.active()) this.store.setToast(null);
     this.pageOpen.set(true);
   }
 
@@ -484,10 +511,17 @@ export class CommandCenterVoiceService {
     const generation = this.voiceGeneration;
     const workspace = this.tabs.activeWorkspacePath;
     const sessionId = this.store.sessionId();
-    const minPulseSeq = tabId
-      ? (this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0)
-      : 0;
-    const sent = await this.coordinator.send(content);
+    const minPulseSeq = this.currentPulseSeq();
+    if (tabId) this.pendingSendTabs.add(tabId);
+    let sent: boolean;
+    try {
+      sent = await this.coordinator.send(content);
+    } finally {
+      if (tabId) {
+        this.pendingSendTabs.delete(tabId);
+        this.pendingSendSettled.update((version) => version + 1);
+      }
+    }
     if (
       sent &&
       generation === this.voiceGeneration &&
@@ -527,6 +561,20 @@ export class CommandCenterVoiceService {
     this.clearGraceTimer();
     this.armedTurns.length = 0;
     this.voiceTurnToken.set(null);
+  }
+
+  /** The marked tab's latest terminal pulse sequence, the fence for a newly armed turn. */
+  private currentPulseSeq(): number {
+    const tabId = this.store.markedTabId();
+    return tabId
+      ? (this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0)
+      : 0;
+  }
+
+  /** Marks the marked tab's current pulse as already seen, so activating voice does not retroactively speak a reply that finished before it. */
+  private baselinePulseSeq(): void {
+    const currentSeq = this.currentPulseSeq();
+    if (currentSeq > this.deliveredPulseSeq) this.deliveredPulseSeq = currentSeq;
   }
 
   private replySource(pulse: TerminalTurnPulse): string {
