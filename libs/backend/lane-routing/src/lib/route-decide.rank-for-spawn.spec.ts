@@ -105,6 +105,43 @@ describe('rankForSpawn', () => {
     expect(store.mock.calls[0][1][0]).toMatchObject({ reason: expect.stringContaining(reason) });
   });
 
+  it.each([false, true])('routes native model-wide seed effort with performance routing %s', async (enabled) => {
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => enabled },
+      listing: { list: async () => [{
+        id: 'gpt-6-astra', provenance: 'reported',
+        efforts: { provenance: 'native', supported: ['low', 'medium', 'high', 'max'], default: null },
+      }] },
+      matrix: { load: async () => ({
+        reasons: [], outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        ...(enabled ? { evidence: deriveChoiceEvidence([], 0, []) } : {}),
+        resolve: (family, model, taskKind) => ({
+          family, model, taskKind, profileModel: model, score: 76, noProfile: false,
+          cell: { kind: 'value', score: 76, source: 'seed', asOf: '2026-10-04', stale: false },
+        }),
+      }) },
+    });
+    const candidates = { ...source, rows: async () => [systemRow('codex')], childSessionEligible: () => false };
+    const review = { task: 'Review routing', phaseKind: 'review' } as const;
+    for (const requestModel of [undefined, 'gpt-6-astra']) {
+      expect(await service.rankForSpawn({ ...review, pin: 'codex', requestModel }, candidates))
+        .toMatchObject({ kind: 'chosen', facts: { model: 'gpt-6-astra', effort: 'high', routedEffort: 'high' } });
+    }
+    expect(await service.rankForSpawn({ ...review, pin: 'claude' }, {
+      ...candidates,
+      rows: async () => [systemRow('codex'), { ...systemRow('claude'), disabled: true }],
+    })).toMatchObject({ kind: 'pin-held', alternative: { laneId: 'codex', effort: 'medium' } });
+    const expected = { model: 'gpt-6-astra', effort: 'medium', routedEffort: 'medium' };
+    expect(await service.rankForSpawn({ task: 'Implement routing' }, candidates))
+      .toMatchObject({ kind: 'chosen', facts: expected });
+    const gate = await decideTrace(service, {
+      stage: 'gate-0.1', request: 'Implement routing', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement', shape: 'logic' }],
+    }, candidates);
+    if (gate.stage !== 'gate-0.1' || !gate.routeId) throw new Error('expected a stored gate roster');
+    expect(service.spawnFacts(gate.routeId, 'build')).toMatchObject(expected);
+  });
+
   it.each([false, true])('carries the supported pair effort in gate and spawn facts with performance routing %s', async (enabled) => {
     const { service, source } = fixture([], undefined, {
       performanceRouting: { isEnabled: () => enabled },
@@ -131,7 +168,12 @@ describe('rankForSpawn', () => {
       },
     });
     const candidates = { ...source, rows: async () => [systemRow('codex')], childSessionEligible: () => false };
-    const expected = { model: 'gpt-5.4', effort: enabled ? 'high' : 'medium', routedEffort: 'high' };
+    const pinned = await service.rankForSpawn({
+      task: 'Implement routing', pin: 'codex', requestModel: 'gpt-5.4',
+    }, candidates);
+    expect(pinned).toMatchObject({ kind: 'chosen', facts: { model: 'gpt-5.4', effort: 'medium' } });
+    expect(pinned).not.toHaveProperty('facts.routedEffort');
+    const expected = { model: 'gpt-5.4', effort: 'high', routedEffort: 'high' };
     expect(await service.rankForSpawn({ task: 'Implement routing' }, candidates))
       .toMatchObject({ kind: 'chosen', facts: expected });
     expect(await service.rankForSpawn({ task: 'Implement routing', pin: 'claude' }, {
