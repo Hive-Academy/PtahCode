@@ -119,6 +119,8 @@ export * from './lib/embedder/embedder.interface';
 export * from './lib/embedding-index.types';
 export { VectorIndexRegistry } from './lib/vector-index-registry';
 export {
+  type EmbeddingWorkspaceRow,
+  readEmbeddingWorkspace,
   VectorIndexReader,
   VectorIndexSchemaService,
 } from './lib/vector-index-schema.service';

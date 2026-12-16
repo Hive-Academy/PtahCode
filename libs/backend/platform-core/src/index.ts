@@ -488,6 +488,7 @@ export {
   NON_AUTH_PROVIDER_KEY_SLOT_IDS,
   isSdkAuthSecretKey,
   authProviderIdOfSecretKey,
+  embeddingProviderKeySlot,
 } from './provider-key-slots';
 export type {
   SessionUsageSink,

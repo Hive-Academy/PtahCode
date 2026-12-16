@@ -251,3 +251,71 @@ export interface EmbedderRetryResult {
   readonly status: EmbedderStatusWire;
   readonly message: string;
 }
+
+export type EmbeddingProviderId =
+  'voyage' | 'cohere' | 'jina' | 'openai-compat';
+
+interface EmbeddingDestinationWire {
+  readonly endpoint: string;
+  readonly model: string;
+  readonly dimension: number;
+}
+
+/** Local defaults are host-owned. Compatible servers use the local reranker. */
+export type EmbeddingConfigWire =
+  | { readonly providerId: 'local' }
+  | (EmbeddingDestinationWire & {
+      readonly providerId: 'openai-compat';
+      readonly rerankModel?: never;
+    })
+  | (EmbeddingDestinationWire & {
+      readonly providerId: Exclude<EmbeddingProviderId, 'openai-compat'>;
+      readonly rerankModel?: string;
+    });
+
+export type EmbedderSettingsParams = Record<string, never>;
+
+export interface EmbedderSettingsResult {
+  /** Host-issued opaque binding to the displayed workspace. */
+  readonly workspaceRevision: string;
+  readonly config: EmbeddingConfigWire;
+  readonly revision: number;
+  readonly consentRequired: boolean;
+  readonly optedIn: boolean;
+  readonly hasKey: boolean;
+  readonly effectiveProvider: EmbeddingConfigWire['providerId'];
+  readonly reasonCode?:
+    | NonNullable<ReembedProgressWire['reasonCode']>
+    | 'consent-required'
+    | 'missing-key'
+    | 'invalid-response'
+    | 'rate-limited'
+    | 'timeout'
+    | 'revision-conflict';
+  readonly reembed?: ReembedProgressWire;
+}
+
+export interface EmbedderConfigureParams {
+  readonly workspaceRevision: string;
+  readonly expectedRevision: number;
+  readonly config: EmbeddingConfigWire;
+  readonly allowHosted: boolean;
+}
+
+/** A selection conflict returns the current snapshot with revision-conflict.
+ * A stale workspace binding must be rejected before reading another root. */
+export type EmbedderConfigureResult = EmbedderSettingsResult;
+
+/** Write-only ingress to main. Never trace or persist the request payload. */
+export type EmbedderKeyParams = {
+  readonly workspaceRevision: string;
+  readonly providerId: EmbeddingProviderId;
+  readonly endpoint: string;
+} & (
+  | { readonly action: 'set'; readonly value: string }
+  | { readonly action: 'delete'; readonly value?: never }
+);
+
+export interface EmbedderKeyResult {
+  readonly hasKey: boolean;
+}
