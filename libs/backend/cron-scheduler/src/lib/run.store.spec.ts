@@ -76,6 +76,7 @@ class FakeJobRunsDatabase {
             result_summary: null,
             error_message: null,
             session_id: null,
+            tool_trace: null,
           });
           return { changes: 1, lastInsertRowid: 0 };
         },
@@ -120,6 +121,22 @@ class FakeJobRunsDatabase {
           );
           if (!row) return { changes: 0, lastInsertRowid: 0 };
           row.session_id = sessionId;
+          return { changes: 1, lastInsertRowid: 0 };
+        },
+        get: () => undefined,
+        all: () => [],
+        iterate: () => [][Symbol.iterator](),
+      };
+    }
+
+    // setToolTrace — the bounded tool record, written once when the stream ends.
+    if (/UPDATE job_runs SET tool_trace/i.test(sql)) {
+      return {
+        run: (...params: unknown[]) => {
+          const [trace, id] = params;
+          const row = rows.find((candidate) => candidate.id === id);
+          if (!row) return { changes: 0, lastInsertRowid: 0 };
+          row.tool_trace = trace;
           return { changes: 1, lastInsertRowid: 0 };
         },
         get: () => undefined,
@@ -291,6 +308,38 @@ describe('RunStore.setSessionId', () => {
 });
 
 /**
+ * `job_runs.tool_trace` is the bounded record of what a scheduled run did
+ * (issue #1687). It is written once when the stream ends and read back as a
+ * parsed list, like `missing_outputs`.
+ */
+describe('RunStore.setToolTrace', () => {
+  it('stores the trace JSON and reads it back parsed', () => {
+    const { store } = buildStore();
+    const run = store.tryClaim(JOB_ID, 1_770_000_000_000);
+
+    store.setToolTrace(
+      run.id,
+      JSON.stringify([
+        { tool: 'Bash', toolUseId: 'tu-1', result: 'denied', isError: true },
+      ]),
+    );
+
+    expect(store.latestForJob(JOB_ID)?.toolTrace).toEqual([
+      { tool: 'Bash', toolUseId: 'tu-1', result: 'denied', isError: true },
+    ]);
+  });
+
+  it('reads a malformed trace as absent', () => {
+    const { store } = buildStore();
+    const run = store.tryClaim(JOB_ID, 1_770_000_000_000);
+    // The fake database writes whatever it is given; the reader validates.
+    store.setToolTrace(run.id, 'not json');
+
+    expect(store.latestForJob(JOB_ID)?.toolTrace).toBeNull();
+  });
+});
+
+/**
  * System jobs are upserted with deterministic handles rather than ULIDs
  * (`IJobStore.upsert`), so `job_runs.job_id` is NOT a ULID for any of them.
  * Row mapping used to push it through `JobId.from`, which made every read of a
@@ -327,7 +376,7 @@ it('round trips output metadata and warns on corrupt JSON', () => {
   const connection = { db } as unknown as SqliteConnectionService;
   try {
     for (const migration of MIGRATIONS.filter((m) =>
-      [4, 76, 81].includes(m.version),
+      [4, 76, 81, 98].includes(m.version),
     )) {
       if (migration.sql) db.exec(migration.sql);
     }
@@ -361,6 +410,18 @@ it('round trips output metadata and warns on corrupt JSON', () => {
     const aborted = store.tryClaim(JOB_ID, 2);
     store.markSkipped(aborted.id, 'aborted', 3, 'runner-abort');
     expect(store.get(aborted.id)?.cancelSource).toBe('runner-abort');
+    const traced = store.tryClaim(JOB_ID, 3);
+    store.setToolTrace(
+      traced.id,
+      JSON.stringify([{ tool: 'Bash', toolUseId: 'tu-1', isError: true }]),
+    );
+    expect(store.get(traced.id)?.toolTrace).toEqual([
+      { tool: 'Bash', toolUseId: 'tu-1', isError: true },
+    ]);
+    db.prepare("UPDATE job_runs SET tool_trace = 'not json' WHERE id = ?").run(
+      traced.id,
+    );
+    expect(store.get(traced.id)?.toolTrace).toBeNull();
     expect(logger.warn).toHaveBeenCalled();
   } finally {
     db.close();

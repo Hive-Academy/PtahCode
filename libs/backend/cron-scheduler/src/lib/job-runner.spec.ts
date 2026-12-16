@@ -90,6 +90,7 @@ interface Harness {
     markSkipped: jest.Mock;
     setTerminalFacts: jest.Mock;
     setSessionId: jest.Mock;
+    setToolTrace: jest.Mock;
     list: jest.Mock;
     get: jest.Mock;
     latestForJob: jest.Mock;
@@ -139,6 +140,7 @@ function makeHarness(
     markSkipped: jest.fn(),
     setTerminalFacts: jest.fn(),
     setSessionId: jest.fn(),
+    setToolTrace: jest.fn(),
     list: jest.fn(() => []),
     get: jest.fn(() => null),
     latestForJob: jest.fn(() => null),
@@ -580,12 +582,9 @@ describe('JobRunner prompt jobs — run session id', () => {
     ['PREP-DONEX', 'PREP-DONE', false],
     ['prefix PREP-DONE: 13/13', 'PREP-DONE', false],
     ['', 'PASS', false],
-  ])(
-    'lineMatchesMarker(%j, %j) -> %s',
-    (line, marker, expected) => {
-      expect(lineMatchesMarker(line, marker)).toBe(expected);
-    },
-  );
+  ])('lineMatchesMarker(%j, %j) -> %s', (line, marker, expected) => {
+    expect(lineMatchesMarker(line, marker)).toBe(expected);
+  });
 
   it.each([
     ['PREP-DONE: 13/13 scheduled', 'PREP-DONE'],
@@ -657,14 +656,14 @@ describe('JobRunner prompt jobs — run session id', () => {
       0,
     );
     expect(h.runs.markFailed).toHaveBeenCalledTimes(1);
-    const [runId, errorMessage, endedAt, missingOutputs, resultSummary] =
-      h.runs.markFailed.mock.calls[0] as [
-        unknown,
-        string,
-        unknown,
-        string[],
-        string | undefined,
-      ];
+    const [runId, errorMessage, endedAt, missingOutputs, resultSummary] = h.runs
+      .markFailed.mock.calls[0] as [
+      unknown,
+      string,
+      unknown,
+      string[],
+      string | undefined,
+    ];
     expect(runId).toBe(RUN_ID);
     expect(errorMessage).toBe('missing required outputs: PREP-DONE');
     expect(endedAt).toBeUndefined();
@@ -696,7 +695,9 @@ describe('JobRunner prompt jobs — run session id', () => {
     expect(boundaryOutput.slice(-500)).toContain(secretTail);
     expect(boundaryOutput.slice(-500)).not.toContain('Bearer ');
     h.internalQuery.execute.mockResolvedValue(
-      handleOf([{ type: 'result', subtype: 'success', result: boundaryOutput }]),
+      handleOf([
+        { type: 'result', subtype: 'success', result: boundaryOutput },
+      ]),
     );
     await h.runner.run(
       {
@@ -773,7 +774,7 @@ describe('JobRunner prompt jobs — run session id', () => {
       );
       expect(h.runs.markSucceeded).toHaveBeenCalledWith(
         RUN_ID,
-        'x'.repeat(500),
+        'x'.repeat(500) + '\n  PASS  \r\n',
       );
       await utimes(file, new Date(0), new Date(0));
       h.internalQuery.execute.mockResolvedValue(
@@ -887,6 +888,282 @@ describe('JobRunner prompt jobs — run session id', () => {
       RUN_ID,
       'claimed 1, done 1',
     );
+  });
+});
+
+describe('JobRunner prompt jobs — refused tool calls (issue #1687)', () => {
+  const REJECTION =
+    'Permission to use Bash has been denied: the user does not want to run this command.';
+
+  function handleOf(messages: readonly unknown[]) {
+    return {
+      stream: (async function* () {
+        for (const message of messages) yield message;
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    };
+  }
+
+  function promptJob(): ScheduledJob {
+    return {
+      ...drainJob(),
+      prompt: 'Summarise the repo',
+      workspaceRoot: '/ws/a',
+    };
+  }
+
+  /**
+   * One refused Bash call, reported the way the SDK reports it: the rejection
+   * tool result, the advisory permission message, and the authoritative
+   * `permission_denials` list on a terminal result that is still `success`.
+   */
+  function refusalMessages(result: Record<string, unknown> = {}) {
+    return [
+      {
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-1',
+              name: 'Bash',
+              input: { command: 'rm -rf build' },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu-1',
+              is_error: true,
+              content: REJECTION,
+            },
+          ],
+        },
+      },
+      {
+        type: 'system',
+        subtype: 'permission_denied',
+        tool_name: 'Bash',
+        tool_use_id: 'tu-1',
+        decision_reason_type: 'rule',
+        decision_reason: 'Bash(rm:*) is denied by a permission rule',
+        message: REJECTION,
+      },
+      {
+        type: 'result',
+        subtype: 'success',
+        result: "I've stopped because you declined my last command.",
+        num_turns: 8,
+        stop_reason: 'end_turn',
+        permission_denials: [
+          {
+            tool_name: 'Bash',
+            tool_use_id: 'tu-1',
+            tool_input: { command: 'rm -rf build' },
+          },
+        ],
+        ...result,
+      },
+    ];
+  }
+
+  it('records a run stopped by a refusal as FAILED, with turns, stop reason and the full summary', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(handleOf(refusalMessages()));
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    // The stop reason and turns are the SDK's, recorded before the verdict.
+    expect(h.runs.setTerminalFacts).toHaveBeenCalledWith(
+      RUN_ID,
+      'success',
+      8,
+      'end_turn',
+    );
+    expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+    expect(h.runs.markFailed).toHaveBeenCalledTimes(1);
+    const [id, message, , missingOutputs, summary] =
+      h.runs.markFailed.mock.calls[0];
+    expect(id).toBe(RUN_ID);
+    expect(message).toContain('run stopped early');
+    expect(message).toContain('Bash');
+    expect(message).toContain('Permission to use Bash');
+    expect(missingOutputs).toBeUndefined();
+    // The model's own account is kept beside the refusal, in full.
+    expect(summary).toBe("I've stopped because you declined my last command.");
+  });
+
+  it('logs the tool use and the rejection text of a refusal, once', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(handleOf(refusalMessages()));
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[cron-scheduler] tool call refused under bypassPermissions',
+      expect.objectContaining({
+        jobId: JOB_ID,
+        runId: RUN_ID,
+        tool: 'Bash',
+        toolUseId: 'tu-1',
+        decisionReasonType: 'rule',
+        decisionReason: 'Bash(rm:*) is denied by a permission rule',
+        message: REJECTION,
+      }),
+    );
+    // The advisory message and the result list describe the same call.
+    const refusalLogs = h.logger.warn.mock.calls.filter(
+      (call) =>
+        call[0] ===
+        '[cron-scheduler] tool call refused under bypassPermissions',
+    );
+    expect(refusalLogs).toHaveLength(1);
+  });
+
+  it('persists the last tool calls and results, redacted and capped', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'assistant',
+          message: {
+            content: [
+              {
+                type: 'tool_use',
+                id: 'tu-1',
+                name: 'Bash',
+                input: {
+                  command:
+                    'curl -H "Authorization: Bearer secret-token" sk-ant-abcdef123456',
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          message: {
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'tu-1',
+                is_error: true,
+                content: REJECTION,
+              },
+            ],
+          },
+        },
+        {
+          type: 'result',
+          subtype: 'success',
+          result: 'stopped',
+          num_turns: 2,
+          stop_reason: 'end_turn',
+          permission_denials: [
+            { tool_name: 'Bash', tool_use_id: 'tu-1', tool_input: {} },
+          ],
+        },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.setToolTrace).toHaveBeenCalledTimes(1);
+    const [, raw] = h.runs.setToolTrace.mock.calls[0] as [unknown, string];
+    const trace = JSON.parse(raw) as Array<Record<string, unknown>>;
+    expect(trace).toHaveLength(1);
+    expect(trace[0]).toMatchObject({
+      tool: 'Bash',
+      toolUseId: 'tu-1',
+      isError: true,
+    });
+    expect(trace[0].result).toBe(REJECTION);
+    const input = trace[0].input as string;
+    expect(input).toContain('curl');
+    expect(input).not.toContain('secret-token');
+    expect(input).not.toContain('sk-ant-abcdef123456');
+  });
+
+  it('a refusal reported only on the terminal result is still logged and failed', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'result',
+          subtype: 'success',
+          result: 'stopped',
+          num_turns: 3,
+          stop_reason: 'end_turn',
+          permission_denials: [
+            { tool_name: 'Write', tool_use_id: 'tu-9', tool_input: {} },
+          ],
+        },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[cron-scheduler] tool call refused under bypassPermissions',
+      expect.objectContaining({ tool: 'Write', toolUseId: 'tu-9' }),
+    );
+    expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      expect.stringContaining('Write'),
+      undefined,
+      undefined,
+      'stopped',
+    );
+  });
+
+  it('a successful run without refusals still succeeds, with its trace', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([
+        {
+          type: 'assistant',
+          message: {
+            content: [
+              {
+                type: 'tool_use',
+                id: 'tu-2',
+                name: 'Read',
+                input: { file: 'a' },
+              },
+            ],
+          },
+        },
+        {
+          type: 'user',
+          message: {
+            content: [
+              { type: 'tool_result', tool_use_id: 'tu-2', content: 'contents' },
+            ],
+          },
+        },
+        { type: 'result', subtype: 'success', result: 'done' },
+      ]),
+    );
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+    const [, raw] = h.runs.setToolTrace.mock.calls[0] as [unknown, string];
+    expect(JSON.parse(raw)).toEqual([
+      {
+        tool: 'Read',
+        toolUseId: 'tu-2',
+        input: '{"file":"a"}',
+        result: 'contents',
+      },
+    ]);
   });
 });
 
@@ -1010,7 +1287,7 @@ describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
     );
   });
 
-  it('caps the base at 500 and the warning at 300 characters', async () => {
+  it('keeps the full base summary and caps only the warning at 300 characters', async () => {
     const gateway = gatewayOf(
       Array.from({ length: 40 }, (_, i) => ({
         key: `k${i}`,
@@ -1028,14 +1305,16 @@ describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
 
     await h.runner.run(promptJob(), 1_700_000_000_000);
 
+    // Issue #1687: the summary is stored in full; the MCP warning keeps its
+    // own 300-character budget so a long server list cannot bloat the row.
     const summary = h.runs.markSucceeded.mock.calls[0][1] as string;
-    expect(summary.slice(0, 500)).toBe('x'.repeat(500));
-    const warning = summary.slice(500);
+    expect(summary.slice(0, 900)).toBe('x'.repeat(900));
+    const warning = summary.slice(900);
     expect(warning.startsWith('\n[warning] MCP unavailable: server-0(')).toBe(
       true,
     );
     expect(warning).toHaveLength(300);
-    expect(summary).toHaveLength(800);
+    expect(summary).toHaveLength(1200);
   });
 
   it('leaves the summary unchanged when every server is connected', async () => {

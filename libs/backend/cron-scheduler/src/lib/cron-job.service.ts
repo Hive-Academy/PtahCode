@@ -329,7 +329,10 @@ function assertModel(value: unknown): string | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new CronJobValidationError('model', 'model must be a non-empty string');
+    throw new CronJobValidationError(
+      'model',
+      'model must be a non-empty string',
+    );
   }
   if (value.length > CRON_JOB_MODEL_MAX) {
     throw new CronJobValidationError(
@@ -415,6 +418,7 @@ function toRunDto(run: JobRun): JobRunDto {
     resultSummary: run.resultSummary,
     errorMessage: run.errorMessage,
     sessionId: run.sessionId,
+    toolTrace: run.toolTrace,
   };
 }
 

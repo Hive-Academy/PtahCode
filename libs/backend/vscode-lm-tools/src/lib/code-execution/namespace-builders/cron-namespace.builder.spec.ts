@@ -588,6 +588,10 @@ describe('buildCronNamespace', () => {
           resultSummary: 'Report written.',
           errorMessage: null,
           sessionId: 'sdk-session-1',
+          terminalSubtype: null,
+          numTurns: null,
+          stopReason: null,
+          toolTrace: null,
         },
       });
     });
@@ -662,6 +666,21 @@ describe('buildCronNamespace', () => {
       service.runs.mockReturnValue([
         makeRun(),
         makeRun({ id: 'run-2', sessionId: null, startedAt: null }),
+        makeRun({
+          id: 'run-3',
+          status: 'failed',
+          terminalSubtype: 'success',
+          numTurns: 8,
+          stopReason: 'end_turn',
+          toolTrace: [
+            {
+              tool: 'Bash',
+              toolUseId: 'tu-1',
+              result: 'denied',
+              isError: true,
+            },
+          ],
+        }),
       ]);
 
       const result = await cron.runs({ id: 'job-1' });
@@ -671,6 +690,21 @@ describe('buildCronNamespace', () => {
         runs: [
           { id: 'run-1', sessionId: 'sdk-session-1', startedAt: LAST_RUN_ISO },
           { id: 'run-2', sessionId: null, startedAt: null },
+          {
+            id: 'run-3',
+            status: 'failed',
+            terminalSubtype: 'success',
+            numTurns: 8,
+            stopReason: 'end_turn',
+            toolTrace: [
+              {
+                tool: 'Bash',
+                toolUseId: 'tu-1',
+                result: 'denied',
+                isError: true,
+              },
+            ],
+          },
         ],
       });
     });

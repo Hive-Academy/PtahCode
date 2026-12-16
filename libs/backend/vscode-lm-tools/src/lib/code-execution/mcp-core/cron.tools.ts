@@ -83,7 +83,7 @@ const providerId = z
   .min(1)
   .describe(
     "Provider id this job pins (e.g. 'z-ai'), instead of the workspace's active provider. " +
-      "A provider with no background route (Codex, a provider-session id) is refused.",
+      'A provider with no background route (Codex, a provider-session id) is refused.',
   );
 const model = z
   .string()
@@ -270,7 +270,8 @@ const definitions: Record<CronToolName, MCPToolDefinition> = {
     name: CRON_RUNS_TOOL_NAME,
     description:
       'Run history of a scheduled job, newest first: status, scheduled / start / end time, ' +
-      'result summary, error message and the session id of the run.',
+      'result summary, error message, terminal subtype, turns used, stop reason, the last ' +
+      'tool calls (with a refused call and its rejection text) and the session id of the run.',
     inputSchema: inputSchemaOf(CronRunsArgsSchema),
     annotations: { readOnlyHint: true },
   },

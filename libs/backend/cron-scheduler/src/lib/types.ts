@@ -18,7 +18,12 @@
  * policy needs durability later, add a forward-only migration — never edit
  * 0004_cron.sql in place.
  */
-import type { JobId, RequiredOutput, RunId } from '@ptah-extension/shared';
+import type {
+  CronToolTraceEntry,
+  JobId,
+  RequiredOutput,
+  RunId,
+} from '@ptah-extension/shared';
 export type { RequiredOutput } from '@ptah-extension/shared';
 
 /** Job run status. Mirrors the SQL CHECK constraint exactly. */
@@ -87,6 +92,8 @@ export interface JobRun {
   stopReason?: string | null;
   cancelSource?: 'caller-signal' | 'runner-abort' | null;
   missingOutputs?: string[] | null;
+  /** Last tool calls of the run, bounded (issue #1687). */
+  toolTrace?: CronToolTraceEntry[] | null;
   id: RunId;
   jobId: JobId;
   /** The slot this run claims (epoch ms). UNIQUE(job_id, scheduled_for). */
