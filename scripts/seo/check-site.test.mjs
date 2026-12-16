@@ -1480,6 +1480,8 @@ test('a sitemap root must be in the Sitemap namespace', () => {
   assert.equal(isSitemapXml(`<s:urlset xmlns="${ns}"></s:urlset>`), false);
   assert.equal(isSitemapXml(`<s:urlset xmlns:s="${ns}"></s:urlset>`), true);
   assert.equal(isSitemapXml(`<sitemapindex xmlns='${ns}'/>`), true);
+  assert.equal(isSitemapXml(`<urlset xmlns=${ns}></urlset>`), false);
+  assert.equal(isSitemapXml(`<s:urlset xmlns:s=${ns}></s:urlset>`), false);
   const report = createReport();
   checkSitemap(
     '<urlset><url><loc>https://ptah.live/</loc></url></urlset>',
@@ -1507,6 +1509,8 @@ test('the canonical origin is compared after parsing the URL', () => {
   assert.match(errorsFor('https://ptah.live.example/'), /points off/);
   assert.match(errorsFor('http://ptah.live/'), /not an absolute https URL/);
   assert.match(errorsFor('https://'), /not an absolute https URL/);
+  assert.match(errorsFor('https:ptah.live/'), /not an absolute https URL/);
+  assert.match(errorsFor('https:\\\\ptah.live/'), /not an absolute https URL/);
 });
 
 test('fetched text never starts a new workflow log line', () => {

@@ -22,10 +22,7 @@ env:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-    # The build and deploy keep their 15 minutes; the IndexNow (3) and
-    # live-check (5) steps after them get their own, so they never cut
-    # into that time.
-    timeout-minutes: 23
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -95,6 +92,21 @@ jobs:
         run: |
           doctl apps update ${{ secrets.DO_APP_ID }} --spec .do/app.yaml
           doctl apps create-deployment ${{ secrets.DO_APP_ID }} --wait
+
+  # Best-effort steps after a successful deploy, in a job of their own, so a
+  # slow deploy can never leave them without time and they can never fail the
+  # deploy. They need only the repo's scripts, not its dependencies.
+  after-deploy:
+    needs: build-and-deploy
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
 
       # Tell Bing and the other IndexNow engines (Bing also feeds ChatGPT
       # search and Copilot) that the pages changed. The key file ships from
