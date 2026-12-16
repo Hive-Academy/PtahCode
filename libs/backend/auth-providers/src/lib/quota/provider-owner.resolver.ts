@@ -48,6 +48,7 @@ import type {
   QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
+import { antigravityProfileDir } from './antigravity-home';
 import {
   hasOpenCodeGoCredentialSync,
   openCodeDataDir,
@@ -747,5 +748,7 @@ function cliStorePath(cli: CliStoreOwner): string {
   }
   if (cli === 'kimi') return process.env['KIMI_CODE_HOME']?.trim() || join(homedir(), '.kimi-code');
   if (cli === 'opencode') return openCodeDataDir();
-  return join(homedir(), '.gemini');
+  // Antigravity has no confirmed config-home variable; its profile is
+  // `~/.gemini`, resolved the way its quota child resolves it (issue #1795).
+  return antigravityProfileDir();
 }
