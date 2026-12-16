@@ -28,6 +28,28 @@ this worktree. See "Gate probe" below.
 | Ptah CLI lane, Ollama Cloud (`llama code`) | SDK assembly, bearer header | not run, see note 1 | not run | not run | not run | US$0 |
 | Command Center child session (this session) | `sdk-query-options-builder.ts` bearer, re-issued each turn | pass | pass | pass | n/a, it is the parent | session |
 
+## Second round: the three low-price models the user asked for
+
+Run on 2026-12-16, after the hold was lifted. Each lane made the same three
+tool calls plus `ptah_agent_report`. The model of each lane is the exact
+vendor id, confirmed in `capability-seed.asset.ts` before the spawn.
+
+| Caller | Model id | ptah_grep | ptah_read_symbol | ptah_json_validate | ptah_agent_report | Authorization error |
+| ------ | -------- | --------- | ---------------- | ------------------ | ----------------- | ------------------- |
+| Claude CLI lane | `haiku` tier | pass, lines 13 and 32 | pass, lines 194-213 | pass, file overwritten | accepted | none |
+| Codex lane | `gpt-6-luna` | pass, lines 13 and 32 | pass, lines 194-213 | pass, file overwritten | accepted | none |
+| Antigravity lane | `gemini-4-hydrogen-low` | pass, lines 13 and 32 | pass, lines 194-213 | pass, file overwritten | accepted | none |
+
+Cost of this round, from `ptah_lane_usage` over the three hours that contain
+it: Claude US$0.028, Codex and Antigravity on their subscriptions at US$0.
+The ceiling for the benchmark and this round together was US$5.
+
+The first attempt of each lane gave `ptah_json_validate` an absolute path and
+was refused with "Absolute paths are not allowed. Use workspace-relative paths
+only." That rule is on `origin/main` as well, so it is not from this branch,
+and the brief was wrong, not the server. Each lane repeated the call with the
+relative path and passed.
+
 Each probe file in `.ptah/tmp/probe-<caller>.json` carried a trailing comma. The
 file on disk is valid JSON after the run, so the write path of
 `ptah_json_validate` really ran for every caller above.
