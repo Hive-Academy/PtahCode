@@ -453,10 +453,11 @@ export function checkPage(
     report.error(where, `${canonicals.length} canonical links`);
   else {
     const c = canonicals[0];
-    // The scheme and "//" must be written out: the URL parser repairs
-    // "https:ptah.live" or "https:\\ptah.live" into https://ptah.live/,
-    // which a crawler need not do.
-    const url = /^https:\/\//i.test(c) && URL.canParse(c) ? new URL(c) : null;
+    // The scheme, "//" and a host must be written out: the URL parser
+    // repairs "https:ptah.live", "https:\\ptah.live" or "https:///ptah.live"
+    // into https://ptah.live/, which a crawler need not do.
+    const url =
+      /^https:\/\/[^/\\?#]/i.test(c) && URL.canParse(c) ? new URL(c) : null;
     if (url?.protocol !== 'https:')
       report.error(where, `canonical "${c}" is not an absolute https URL`);
     // Compare parsed origins: https://PTAH.LIVE/ is the site, and
@@ -742,9 +743,11 @@ function sitemapRoot(text) {
     /\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gy,
   )) {
     if (a[1] !== declares) continue;
-    // XML attribute values are always quoted; an unquoted one is malformed.
-    if (a[4] !== undefined) return null;
-    if (decodeEntities(a[2] ?? a[3]) !== SITEMAP_NS) return null;
+    // XML attribute values are always quoted; an unquoted or missing value
+    // (a bare xmlns) is malformed.
+    const value = a[2] ?? a[3];
+    if (value === undefined) return null;
+    if (decodeEntities(value) !== SITEMAP_NS) return null;
     return { prefix, name: m[2].toLowerCase() };
   }
   return null;

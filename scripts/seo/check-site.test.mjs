@@ -495,6 +495,22 @@ test('IndexNow: follows a sitemap index (the docs site)', async () => {
   });
 });
 
+test('IndexNow: a bare xmlns on the first sitemap falls back to the next', async () => {
+  for (const root of ['<urlset xmlns>', '<s:urlset xmlns:s>']) {
+    const fetchText = async (url) => {
+      if (url === 'https://docs.ptah.live/sitemap.xml')
+        return `${root}<url><loc>https://docs.ptah.live/old/</loc></url></urlset>`;
+      if (url === 'https://docs.ptah.live/sitemap-index.xml')
+        return '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>';
+      throw new Error('404');
+    };
+    assert.deepEqual(await sitemapUrls('https://docs.ptah.live', fetchText), {
+      urls: ['https://docs.ptah.live/'],
+      incomplete: false,
+    });
+  }
+});
+
 test('IndexNow: reads every sitemap in an index and says when one is missing', async () => {
   const index =
     '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap>' +
@@ -1482,6 +1498,8 @@ test('a sitemap root must be in the Sitemap namespace', () => {
   assert.equal(isSitemapXml(`<sitemapindex xmlns='${ns}'/>`), true);
   assert.equal(isSitemapXml(`<urlset xmlns=${ns}></urlset>`), false);
   assert.equal(isSitemapXml(`<s:urlset xmlns:s=${ns}></s:urlset>`), false);
+  assert.equal(isSitemapXml('<urlset xmlns></urlset>'), false);
+  assert.equal(isSitemapXml('<s:urlset xmlns:s></s:urlset>'), false);
   const report = createReport();
   checkSitemap(
     '<urlset><url><loc>https://ptah.live/</loc></url></urlset>',
@@ -1511,6 +1529,8 @@ test('the canonical origin is compared after parsing the URL', () => {
   assert.match(errorsFor('https://'), /not an absolute https URL/);
   assert.match(errorsFor('https:ptah.live/'), /not an absolute https URL/);
   assert.match(errorsFor('https:\\\\ptah.live/'), /not an absolute https URL/);
+  assert.match(errorsFor('https:///ptah.live/'), /not an absolute https URL/);
+  assert.match(errorsFor('https://\\ptah.live/'), /not an absolute https URL/);
 });
 
 test('fetched text never starts a new workflow log line', () => {
