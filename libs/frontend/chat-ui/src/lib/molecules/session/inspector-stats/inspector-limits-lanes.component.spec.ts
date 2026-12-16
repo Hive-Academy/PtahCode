@@ -539,6 +539,25 @@ describe('Plan Limits provider states', () => {
     );
   });
 
+  it('keeps the full provider name reachable when the cell clips it', () => {
+    const root = render({
+      owner: agy,
+      status: 'available',
+      windowSetEstablished: true,
+      ownerEvidence: [],
+      windows: [{ ...hourly, used: { kind: 'percent', percent: 40 } }],
+    });
+    const foot = root.querySelector('[data-testid="limit-cell-name"]');
+    // The visible text clips to an ellipsis by CSS, so the full name has to
+    // stay on the tooltip and on the accessible name.
+    expect(foot?.getAttribute('aria-label')).toBe(
+      'Antigravity (subscription) (#c41e)',
+    );
+    expect(foot?.querySelector('.cell-name')?.textContent?.trim()).toBe(
+      'Antigravity (subscription)',
+    );
+  });
+
   it('shows the reader-failure reason as a visible line and no meter', () => {
     const root = render({
       owner: grok,

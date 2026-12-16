@@ -94,3 +94,39 @@ harder to read. That is the trade the user must judge.
 - The opened state: the scenario captures the closed strip, never the ledger.
 - A height saving in the capture outline: the dock fills the rail, so both
   sides measure 360 by about 690 pixels. The saving is inside the dock.
+
+## The V2 rebuild, 2026-12-16
+
+The user judged the pair above and decided. The strip and the ledger are
+withdrawn. PLAN LIMITS now follows prototype V2,
+`prototypes/v2.1.html`: one cell for each provider, one ring gauge for each
+limit window, and one disclosure on each cell that opens the detail of that
+provider alone. The TASK section comes back from `origin/main` with the same
+structure, the same elements and the same behavior, and only loses space.
+
+Measured height of the TASK section, same fixture, 360-pixel dock:
+
+| Side | Height |
+| --- | --- |
+| `origin/main` | 406 pixels |
+| This branch, compacted | 364 pixels |
+
+### The five defects, against V2
+
+| Defect | State |
+| --- | --- |
+| 1. The percent has no sign | Answered by V2. The ring is the unit, so the dial keeps the bare number. The sign stays in the tooltip, in the accessible name and in the open detail line. |
+| 2. The at-limit chip reads `5h = 100` | Fixed. The equals sign is gone; the window name sits under the ring as a cap. |
+| 3. The provider name truncates | Fixed here, because V2 clips the name as well. The cell foot now carries the full name, with the account, as a tooltip and as its accessible name. |
+| 4. The `No source n/a` chip is heavy | Fixed. A provider with no reading shows a plain "No source" cap, not a chip. |
+| 5. The source line is gone | Answered by V2. The source and the reset facts ride the window tooltip and the open detail line, where the old card printed them on the face. |
+
+### Captures of this state
+
+- Old: `$TMPDIR/ptah-mainshots-2492/old-rail-dense-<state>-<theme>.png` and
+  `$TMPDIR/ptah-taskshots-2492/old-task-section-<theme>.png`, both from
+  `origin/main`.
+- New: `$TMPDIR/ptah-v2shots-2492b/new-rail-dense-<state>-<theme>.png` and
+  `$TMPDIR/ptah-v2shots-2492b/new-task-section-<theme>.png`.
+- Page builder flags: `--old-prefix old --new-prefix new`, with `--tasks-old`
+  and `--tasks-new` for the two TASK directories.

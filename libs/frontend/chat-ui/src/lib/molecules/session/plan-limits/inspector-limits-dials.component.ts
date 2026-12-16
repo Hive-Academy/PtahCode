@@ -119,7 +119,14 @@ import { newPanelId } from './stats-tile.styles';
             </span>
           }
 
-          <span class="cell-foot">
+          <!-- A long provider name clips at the 360 pixel dock, so the full
+               name rides a tooltip and the accessible name of the foot. -->
+          <span
+            class="cell-foot"
+            [ptahTooltip]="nameTooltip(provider)"
+            [attr.aria-label]="nameTooltip(provider)"
+            data-testid="limit-cell-name"
+          >
             <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
             <span class="cell-name">{{ provider.label }}</span>
           </span>
@@ -530,6 +537,17 @@ export class InspectorLimitsDialsComponent {
 
   protected toggle(providerId: string): void {
     this.expansion.toggle(this.expansionKey(), providerId);
+  }
+
+  /**
+   * The cell is narrow, so a long provider name clips to an ellipsis. The full
+   * name, with the account that tells two cells of one provider apart, stays
+   * reachable by tooltip and by screen reader.
+   */
+  protected nameTooltip(provider: InspectorLimitProvider): string {
+    return provider.account
+      ? `${provider.label} (${provider.account})`
+      : provider.label;
   }
 
   /**

@@ -89,10 +89,10 @@ export interface InspectorLimitProvider {
   readonly extraTiles: readonly PlanLimitTileModel[];
   /**
    * The reading of a provider that reports no plan window at all: recorded
-   * spend and tokens. The strip shows its one-line digest and the ledger
-   * shows every cell, because this IS the provider's only reading. Dropping
-   * it would leave "OpenCode does not report plan limits" with nothing after
-   * it. `null` when the provider reports windows.
+   * spend and tokens. The closed cell shows its one-line digest and the
+   * detail panel shows every row, because this IS the provider's only
+   * reading. Dropping it would leave "OpenCode does not report plan limits"
+   * with nothing after it. `null` when the provider reports windows.
    */
   readonly usage: PlanLimitUsageOnlyVm | null;
   /** Owner lines ("2 accounts · Limits not tracked"); `[]` when there are none. */
