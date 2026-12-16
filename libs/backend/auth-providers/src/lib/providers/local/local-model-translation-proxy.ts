@@ -75,6 +75,7 @@ export class LocalModelTranslationProxy extends TranslationProxyBase {
       name: 'LMStudio',
       modelPrefix: '',
       completionsPath: '/chat/completions',
+      hardenToolCallStreaming: true,
     });
   }
 
