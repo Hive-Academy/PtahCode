@@ -58,6 +58,15 @@ export interface ClaudeUserMcpReaderOptions {
   /** Overridable so a spec never reaches the developer's real home. */
   homeDir?: string;
   /**
+   * Absolute path of the CLI state file. Defaults to
+   * `<homeDir>/.claude.json`.
+   *
+   * Named Claude accounts keep their own state file inside their config dir
+   * (`$CLAUDE_CONFIG_DIR/.claude.json`), so a caller that already knows one
+   * passes it here instead of faking a home directory.
+   */
+  configPath?: string;
+  /**
    * Whether to fold case when matching the project key. Defaults to `win32`
    * and `darwin`; see the file header for why it is not unconditional.
    */
@@ -65,8 +74,24 @@ export interface ClaudeUserMcpReaderOptions {
 }
 
 /** Absolute path of the Claude CLI state file. */
-export function claudeUserConfigPath(homeDir: string = homedir()): string {
-  return join(homeDir, '.claude.json');
+export function claudeUserConfigPath(
+  homeDir: string = homedir(),
+  configDir?: string,
+): string {
+  return configDir === undefined || configDir.trim() === ''
+    ? join(homeDir, '.claude.json')
+    : join(configDir, '.claude.json');
+}
+
+/** What one read of the state file established, for a caller that shows it. */
+export interface ClaudeUserMcpInspection {
+  /**
+   * `ok` = the file was read and understood (it may declare nothing);
+   * `missing` = it does not exist; `error` = it exists but is unreadable or
+   * malformed.
+   */
+  status: 'ok' | 'missing' | 'error';
+  entries: ClaudeUserMcpEntry[];
 }
 
 /**
@@ -107,10 +132,40 @@ export function readClaudeUserMcpServers(
       reason: 'verified-user-state-locator-unavailable',
     };
   }
-  const configPath = claudeUserConfigPath(options.homeDir);
+  const configPath =
+    options.configPath ?? claudeUserConfigPath(options.homeDir);
   const parsed = readJsonObject(configPath);
-  if (parsed === null) return [];
+  if (parsed.status !== 'ok') return [];
+  return entriesFrom(parsed.value, workspaceRoot, options, configPath);
+}
 
+/**
+ * {@link readClaudeUserMcpServers} with the reason attached: whether the file
+ * was read, absent, or present and unreadable. Same entries, same rules.
+ *
+ * Never throws, for the same reason.
+ */
+export function inspectClaudeUserMcpServers(
+  workspaceRoot: string | undefined,
+  options: ClaudeUserMcpReaderOptions = {},
+): ClaudeUserMcpInspection {
+  const configPath =
+    options.configPath ?? claudeUserConfigPath(options.homeDir);
+  const parsed = readJsonObject(configPath);
+  if (parsed.status !== 'ok') return { status: parsed.status, entries: [] };
+  return {
+    status: 'ok',
+    entries: entriesFrom(parsed.value, workspaceRoot, options, configPath),
+  };
+}
+
+/** Every server the parsed file declares for this workspace. */
+function entriesFrom(
+  parsed: Record<string, unknown>,
+  workspaceRoot: string | undefined,
+  options: ClaudeUserMcpReaderOptions,
+  configPath: string,
+): ClaudeUserMcpEntry[] {
   // A project entry wins over a user entry for the same key, matching how the
   // CLI resolves the two scopes.
   const byKey = new Map<string, ClaudeUserMcpEntry>();
@@ -175,12 +230,19 @@ function readServerMap(
   return entries;
 }
 
-/** The parsed file as an object, or `null` for absent / unreadable / invalid. */
-function readJsonObject(configPath: string): Record<string, unknown> | null {
+/** The parsed file as an object, or why it has none. */
+type JsonRead =
+  | { readonly status: 'ok'; readonly value: Record<string, unknown> }
+  | { readonly status: 'missing' }
+  | { readonly status: 'error' };
+
+function readJsonObject(configPath: string): JsonRead {
   try {
-    if (!existsSync(configPath)) return null;
+    if (!existsSync(configPath)) return { status: 'missing' };
     const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf-8'));
-    return isPlainObject(parsed) ? parsed : null;
+    return isPlainObject(parsed)
+      ? { status: 'ok', value: parsed }
+      : { status: 'error' };
   } catch {
     // degradation-audit: optional-capability - the file belongs to another
     // tool and this reader only feeds a display list, so an absent or
@@ -189,7 +251,9 @@ function readJsonObject(configPath: string): Record<string, unknown> | null {
     // Deliberately silent and unbound, exactly as the manifest stores' `load()`
     // is: the caller is a display list, the file belongs to another tool, and
     // "Claude's config is malformed" is not this surface's error to raise.
-    return null;
+    // The status still says `error`, so a caller that must not mistake it for
+    // "declares nothing" can tell the two apart.
+    return { status: 'error' };
   }
 }
 

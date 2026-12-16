@@ -55,6 +55,7 @@ export type * from './mcp-apps-contracts/artifact.types';
 export * from './lib/types/ptah-cli.types';
 export * from './lib/types/agent-permission.types';
 export * from './lib/types/mcp-directory.types';
+export * from './lib/types/mcp-import.types';
 export * from './lib/types/mcp-registry-config.mapper';
 export * from './lib/types/task-spec.types';
 export * from './lib/types/task-end-hook.types';
@@ -128,7 +129,12 @@ export type {
 } from './lib/types/rpc/rpc-auth.types';
 export { SCOPED_SETTING_KEYS } from './lib/types/rpc/rpc-auth.types';
 
-export type { ApiLaneSpend, LaneSpend, LaneSpendPeriod, PlanLaneUsage } from './lib/types/rpc-lane-spend.types';
+export type {
+  ApiLaneSpend,
+  LaneSpend,
+  LaneSpendPeriod,
+  PlanLaneUsage,
+} from './lib/types/rpc-lane-spend.types';
 
 export type { AgentLaneSpendResult } from './lib/types/rpc/rpc-lane-plan-limits.types';
 

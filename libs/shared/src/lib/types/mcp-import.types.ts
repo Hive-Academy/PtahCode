@@ -1,0 +1,198 @@
+/**
+ * Marketplace "Import from your CLIs" (GitHub issue #1503, Phase 1).
+ *
+ * A user's MCP servers also live in the config files of the CLIs they run
+ * (Claude Code, Codex, agy/Gemini, Copilot, Cursor). Since #1500 the `ptah` MCP
+ * gateway serves every Ptah install intent to main chat, cron runs and every
+ * CLI lane, but a server that exists only in a CLI's own config is not an
+ * intent. This contract is the scan of those files and the import of the
+ * servers the user ticks:
+ *
+ * - The scan is READ ONLY. Nothing here writes a native CLI config, and no
+ *   native file is ever a target of an import.
+ * - The import records ordinary install intents in `~/.ptah/mcp-installed.json`
+ *   (global or workspace scope), so the gateway serves them everywhere like
+ *   any other Ptah install.
+ * - Header and environment values that are literal secrets never cross this
+ *   boundary and never reach the intent file: they are stored in Ptah's
+ *   encrypted secret store and the intent holds a `ptah-secret:` reference
+ *   instead.
+ *
+ * Every type here is plain data (no zod, no runtime dependency beyond the MCP
+ * vocabulary of `mcp-directory.types.ts`), so the shared barrel stays zod-free.
+ */
+
+import type {
+  CapabilityScope,
+  McpInstallTarget,
+  McpServerConfig,
+} from './mcp-directory.types';
+
+/**
+ * A CLI whose own MCP config Ptah can read. Every one of them is a provider
+ * Ptah can also spawn, so the mapping to an install target is one to one.
+ */
+export type McpImportProviderId =
+  'claude' | 'codex' | 'antigravity' | 'copilot' | 'cursor';
+
+/** Provider display names, one place so the UI and the copy cannot disagree. */
+export const MCP_IMPORT_PROVIDER_LABELS: Readonly<
+  Record<McpImportProviderId, string>
+> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity (agy)',
+  copilot: 'GitHub Copilot',
+  cursor: 'Cursor',
+};
+
+/**
+ * The install target an imported server is recorded against. It is the source
+ * provider's own target: the gateway serves the intent to every provider, so
+ * the target only says where the server came from.
+ */
+export const MCP_IMPORT_PROVIDER_TARGETS: Readonly<
+  Record<McpImportProviderId, McpInstallTarget>
+> = {
+  claude: 'claude',
+  codex: 'codex',
+  antigravity: 'antigravity',
+  copilot: 'copilot',
+  cursor: 'cursor',
+};
+
+/** Why one found server cannot be imported. */
+export type McpImportBlockerCode = 'unset-env' | 'unsupported-transport';
+
+/** One reason a found server is not importable, with fixed copy. */
+export interface McpImportBlocker {
+  readonly code: McpImportBlockerCode;
+  /** Fixed, user-safe copy. Never a caught error's text. */
+  readonly message: string;
+  /** `unset-env`: the variable names the config references and nothing sets. */
+  readonly variables?: readonly string[];
+}
+
+/** The copy of {@link McpImportBlocker.message}, one per code. */
+export const MCP_IMPORT_BLOCKER_COPY: Readonly<
+  Record<McpImportBlockerCode, string>
+> = {
+  'unset-env': 'Uses environment variables that are not set on this computer.',
+  'unsupported-transport':
+    'This entry has no usable transport, so Ptah cannot run it.',
+};
+
+/**
+ * How a found server relates to what Ptah already records:
+ * `new` (nothing serves it), `changed` (the same key is recorded with a
+ * different config) or `imported` (the same key and the same config are
+ * already recorded). A second Import therefore reports `imported`, never a
+ * duplicate.
+ */
+export type McpImportCandidateState = 'new' | 'changed' | 'imported';
+
+/** One MCP server found in a CLI's config file. */
+export interface McpImportCandidate {
+  /**
+   * Stable across scans of an unchanged file: `<sourceId>:<serverKey>`. The
+   * import sends these, never a config, so the host re-reads the file and the
+   * renderer cannot substitute one server for another.
+   */
+  readonly id: string;
+  /** The key the source file declares. */
+  readonly serverKey: string;
+  readonly provider: McpImportProviderId;
+  /** Which config file this came from; matches {@link McpImportSource.id}. */
+  readonly sourceId: string;
+  /** Absolute path of that file. */
+  readonly configPath: string;
+  /** `stdio`, `http` or `sse`, as the file parses. */
+  readonly transport: McpServerConfig['type'];
+  /**
+   * The parsed transport config with every environment and header VALUE
+   * emptied (`maskMcpSecretValues`). Key names stay so the row can say
+   * what the server needs; no value crosses the RPC boundary.
+   */
+  readonly config: McpServerConfig;
+  readonly state: McpImportCandidateState;
+  /**
+   * Server keys Ptah already serves with the same endpoint URL, or the same
+   * command and args. More than one when several sources declare it.
+   */
+  readonly duplicatesOf: readonly string[];
+  readonly blockers: readonly McpImportBlocker[];
+  /** No blocker and not already imported: a tick can be imported. */
+  readonly selectable: boolean;
+}
+
+/** How reading one CLI config file went. */
+export type McpImportSourceStatus = 'ok' | 'missing' | 'error';
+
+/** One scanned config file. */
+export interface McpImportSource {
+  readonly id: string;
+  readonly provider: McpImportProviderId;
+  /** Absolute path of the file. */
+  readonly configPath: string;
+  readonly status: McpImportSourceStatus;
+  /** Fixed copy when the read failed. Never a caught error's text. */
+  readonly error?: string;
+  /** Servers the file declared (only meaningful when `status` is `ok`). */
+  readonly serverCount: number;
+}
+
+/** Result of `mcpDirectory:scanImportSources`. */
+export interface McpImportScanResult {
+  readonly sources: readonly McpImportSource[];
+  readonly servers: readonly McpImportCandidate[];
+  /** True when no source file was found or readable at all. */
+  readonly empty: boolean;
+  /** Fixed copy when the whole scan failed. Never a caught error's text. */
+  readonly error?: string;
+}
+
+/** Params of `mcpDirectory:scanImportSources` (no params needed). */
+export type McpImportScanParams = Record<string, never>;
+
+/** Params of `mcpDirectory:importCliServers`. */
+export interface McpImportServersParams {
+  /** {@link McpImportCandidate.id} values the user ticked. */
+  readonly ids: readonly string[];
+  /** Where the intents go: this workspace (the default) or every workspace. */
+  readonly scope: CapabilityScope;
+}
+
+/** What happened to one requested server. */
+export type McpImportEntryStatus =
+  'imported' | 'updated' | 'unchanged' | 'failed';
+
+/** One requested server's outcome. */
+export interface McpImportEntryResult {
+  readonly id: string;
+  /** The Ptah key it was recorded under (empty when it failed before that). */
+  readonly serverKey: string;
+  readonly status: McpImportEntryStatus;
+  /** Fixed copy for a failure; never a caught error's text. */
+  readonly error?: string;
+}
+
+/** Result of `mcpDirectory:importCliServers`. */
+export interface McpImportServersResult {
+  readonly results: readonly McpImportEntryResult[];
+  readonly imported: number;
+  readonly updated: number;
+  readonly unchanged: number;
+  readonly failed: number;
+}
+
+/** Fixed copy the import surface shows for a whole-call failure. */
+export const MCP_IMPORT_CALL_FAILURE_COPY = {
+  scanFailed: 'Could not read the MCP config files of your CLIs.',
+  importFailed: 'The servers could not be imported. Nothing was changed.',
+  invalidParams: 'The import request was not valid.',
+  noWorkspace: 'Open a folder first to import into this workspace.',
+} as const;
+
+/** Fixed copy of one server's import failure. */
+export const MCP_IMPORT_ENTRY_FAILURE_COPY =
+  'Ptah could not import this server.';

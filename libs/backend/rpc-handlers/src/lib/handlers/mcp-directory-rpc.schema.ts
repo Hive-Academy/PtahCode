@@ -204,3 +204,19 @@ export const DisconnectOAuthSchema = z.object({
 });
 
 export type DisconnectOAuthInput = z.infer<typeof DisconnectOAuthSchema>;
+
+/**
+ * Validated shape for the `mcpDirectory:importCliServers` RPC method (issue
+ * #1503).
+ *
+ * `ids` are the scan's candidate ids, never configs: the host re-reads the
+ * files, so a renderer cannot substitute one server for another. The bound
+ * keeps one call from importing an unbounded list. `scope` defaults to
+ * `'workspace'`, like an install; the handler refuses it with no folder open.
+ */
+export const ImportCliServersSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(200),
+  scope: z.enum(['workspace', 'global']).optional().default('workspace'),
+});
+
+export type ImportCliServersInput = z.infer<typeof ImportCliServersSchema>;

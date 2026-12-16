@@ -571,6 +571,105 @@ describe('GatewayServerSources', () => {
     });
   });
 
+  describe('imported secrets (#1503)', () => {
+    /** A secret store that serves exactly the given envelopes, by server key. */
+    function secrets(
+      envelopes: Record<
+        string,
+        { env?: Record<string, string>; header?: Record<string, string> }
+      >,
+    ) {
+      return {
+        read: jest.fn(async (serverKey: string) => envelopes[serverKey] ?? {}),
+      };
+    }
+
+    it('resolves a ptah-secret reference from its own server envelope', async () => {
+      const store = secrets({
+        acme: { header: { Authorization: 'Bearer stored-token' } },
+      });
+      const set = await sources({
+        secrets: store,
+        intents: {
+          listFor: () => [
+            intent('acme', {
+              type: 'http',
+              url: 'https://acme.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      const [endpoint] = remotes(set);
+      expect(await endpoint.resolveHeaders()).toEqual({
+        Authorization: 'Bearer stored-token',
+      });
+      expect(endpoint.authenticated).toBe(true);
+      expect(store.read).toHaveBeenCalledWith('acme');
+    });
+
+    it('resolves an env reference of a stdio intent', async () => {
+      const set = await sources({
+        secrets: secrets({ local: { env: { API_TOKEN: 'stdio-token' } } }),
+        intents: {
+          listFor: () => [
+            intent('local', {
+              type: 'stdio',
+              command: 'node',
+              args: ['server.js'],
+              env: { API_TOKEN: 'ptah-secret:env.API_TOKEN' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      expect(stdios(set)[0].env).toEqual({ API_TOKEN: 'stdio-token' });
+    });
+
+    it('skips a server whose referenced secret is not stored', async () => {
+      const warn = jest.fn();
+      const set = await sources({
+        logger: { debug: jest.fn(), warn },
+        secrets: secrets({}),
+        intents: {
+          listFor: () => [
+            intent('acme', {
+              type: 'http',
+              url: 'https://acme.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      expect(set.endpoints).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        'MCP gateway skipped a server',
+        expect.objectContaining({
+          serverName: 'acme',
+          reason: 'stored secret unavailable',
+        }),
+      );
+    });
+
+    it('skips a secret-bearing intent when the host has no secret store', async () => {
+      const set = await sources({
+        intents: {
+          listFor: () => [
+            intent('acme', {
+              type: 'http',
+              url: 'https://acme.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      expect(set.endpoints).toEqual([]);
+    });
+  });
+
   describe('linked worktree fallback (A6)', () => {
     it("adds the main checkout's intents and files after the worktree's own", async () => {
       const listFor = jest.fn((root: string) =>

@@ -33,6 +33,12 @@ const AUTH_PROVIDER_SLOT_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES = {
   /** Per-server MCP OAuth token records, refreshed at session start. */
   mcpOAuthToken: 'mcp.oauth.',
+  /**
+   * Per-server MCP import secret envelopes (issue #1503): the header and
+   * environment values the user imported from another CLI, resolved by the MCP
+   * gateway when it serves that server's intent.
+   */
+  mcpImport: 'mcp.import.',
   /** Ptah CLI agent keys, read only by the CLI agent runtime. */
   ptahCliAgentKey: 'ptahCli.',
 } as const;

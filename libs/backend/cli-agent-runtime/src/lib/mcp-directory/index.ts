@@ -73,13 +73,52 @@ export type {
  */
 export {
   claudeUserConfigPath,
+  inspectClaudeUserMcpServers,
   readClaudeUserMcpServers,
 } from './claude-user-mcp.reader';
 export type {
   ClaudeUserMcpEntry,
+  ClaudeUserMcpInspection,
   ClaudeUserMcpReaderOptions,
   ClaudeUserMcpScope,
 } from './claude-user-mcp.reader';
+/**
+ * Import of MCP servers from other CLIs' own config files (issue #1503):
+ * the read-only scanner, the intent/secret plumbing and the encrypted
+ * envelope the gateway resolves. No native CLI config is ever written.
+ */
+export {
+  CliMcpConfigScanner,
+  blockersOf,
+} from './import/cli-mcp-config.scanner';
+export type {
+  CliMcpScanResult,
+  CliMcpScannerOptions,
+  ScannedCliMcpServer,
+} from './import/cli-mcp-config.scanner';
+export {
+  configsEqual,
+  endpointIdentity,
+  McpImportService,
+  McpImportWorkspaceError,
+} from './import/mcp-import.service';
+export type {
+  McpImportDeclaration,
+  McpImportServiceOptions,
+} from './import/mcp-import.service';
+export {
+  extractMcpSecrets,
+  isEmptyEnvelope,
+  MCP_IMPORT_SECRET_PREFIX,
+  McpImportSecretStore,
+  McpImportSecretUnavailableError,
+  mcpImportSecretSlot,
+  resolveMcpSecretReferences,
+} from './mcp-import-secrets';
+export type {
+  McpImportSecretEnvelope,
+  McpImportSecretSlots,
+} from './mcp-import-secrets';
 /**
  * The MCP gateway (TASK_2026_979): serves the user's MCP servers through
  * Ptah's `ptah` server. Hosts consume it through `PLATFORM_TOKENS.MCP_GATEWAY`
