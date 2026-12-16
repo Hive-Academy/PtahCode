@@ -751,6 +751,56 @@ describe('McpGateway', () => {
       expect(h.gateway.status(SESSION)[0]?.status).toBe('connected');
     });
 
+    it('names both tool names when an output schema gets no structuredContent', async () => {
+      const contentSentinel = 'ACCOUNT-DETAIL-SENTINEL';
+      // McpError carries the refused result in `data`; a diagnostic must not
+      // quote it.
+      const sdkError = Object.assign(
+        new Error(
+          'MCP error -32600: Tool accounts_list has an output schema but did not return structured content',
+        ),
+        {
+          name: 'McpError',
+          code: -32600,
+          data: { accounts: [{ email: contentSentinel }] },
+        },
+      );
+      const h = harness([endpoint('zernio')], {
+        zernio: {
+          listTools: async () => [tool('accounts_list')],
+          callTool: () => Promise.reject(sdkError),
+        },
+      });
+      const listed = await h.gateway.listTools(SESSION);
+      const exposed = listed[0]?.name ?? '';
+      expect(exposed).toBe('zernio__accounts_list');
+
+      const result = await h.gateway.callTool(SESSION, exposed, {});
+      const text = (result.content as Array<{ text?: string }>)[0]?.text ?? '';
+
+      expect(result.isError).toBe(true);
+      expect(text).toContain(exposed);
+      expect(text).toContain('accounts_list');
+      expect(text).toContain('structuredContent');
+      expect(text).toContain('Ptah keeps output-schema validation');
+      expect(text).not.toContain(contentSentinel);
+      expect(h.gateway.status(SESSION)[0]?.status).toBe('connected');
+    });
+
+    it('reports another -32600 error verbatim, without the mismatch guidance', async () => {
+      const rpcError = Object.assign(new Error('MCP error -32600: Invalid Request'), {
+        code: -32600,
+      });
+      const h = harness([endpoint('zernio')], {
+        zernio: { callTool: () => Promise.reject(rpcError) },
+      });
+      await h.gateway.listTools(SESSION);
+      const result = await h.gateway.callTool(SESSION, 'zernio__search', {});
+      expect(result.content).toEqual([
+        { type: 'text', text: 'zernio error: MCP error -32600: Invalid Request' },
+      ]);
+    });
+
     it('refuses a server turned off after the list', async () => {
       const h = harness([endpoint('zernio')]);
       await h.gateway.listTools(SESSION);

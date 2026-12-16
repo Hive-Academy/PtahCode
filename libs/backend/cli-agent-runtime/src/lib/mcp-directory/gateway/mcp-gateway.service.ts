@@ -116,6 +116,7 @@ import {
   errorText,
   isProtocolError,
   isSlowOrRefusedList,
+  missingStructuredContentErrorText,
   normalizeCallResult,
   redactGatewayText,
 } from './gateway-call-result';
@@ -331,6 +332,13 @@ export class McpGateway implements IMcpGateway {
             ? 'needs-auth'
             : 'error',
       });
+      // Connector output-schema breach: keep validation, make it actionable.
+      const mismatch = missingStructuredContentErrorText(error, {
+        exposed: bare,
+        server: display,
+        upstreamTool: route.upstreamName,
+      });
+      if (mismatch !== undefined) return errorResult(mismatch);
       const message = state.unauthorized
         ? `authorization failed; ${NEEDS_AUTH_DETAIL}`
         : redactGatewayText(errorText(error), state.endpoint, state.key);
