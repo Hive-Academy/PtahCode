@@ -68,7 +68,7 @@ export class EmbedderStatusService {
     @inject(PERSISTENCE_TOKENS.EMBEDDER) private readonly embedder: IEmbedder,
     @inject(MEMORY_TOKENS.MEMORY_CURATOR)
     private readonly curator: MemoryCuratorService,
-    @inject(Symbol.for('PtahReembedCoordinator'), { isOptional: true })
+    @inject(MEMORY_TOKENS.REEMBED_COORDINATOR, { isOptional: true })
     private readonly coordinator?: ReembedProgressSource,
   ) {
     this.attachProgressSource();

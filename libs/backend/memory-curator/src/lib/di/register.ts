@@ -28,7 +28,10 @@ import {
 import { EmbedderStatusService } from '../embedder/embedder-status.service';
 import { ReembedCoordinator } from '../reembed-coordinator';
 import { MemoryStore } from '../memory.store';
-import { MemorySearchService } from '../memory-search.service';
+import {
+  LocalQueryResolver,
+  MemorySearchService,
+} from '../memory-search.service';
 import { MemoryCuratorService } from '../memory-curator.service';
 import { MemoryWriterAdapter } from '../memory-writer.adapter';
 import { MemoryStoreSymbolSink } from '../symbol-sink.adapter';
@@ -89,6 +92,13 @@ export function registerMemoryCuratorServices(
   });
   container.register('memory.codeQueryResolver', {
     useToken: MEMORY_TOKENS.REEMBED_COORDINATOR,
+  });
+  container.register('memory.queryResolver', {
+    useFactory: (c) =>
+      new LocalQueryResolver(
+        c.resolve(PERSISTENCE_TOKENS.SQLITE_CONNECTION),
+        c.resolve(PERSISTENCE_TOKENS.EMBEDDER),
+      ),
   });
 
   container.register(
