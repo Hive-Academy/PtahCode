@@ -21,6 +21,27 @@ describe('mcp caller policy', () => {
     expect(toolClass('ptah_session_clear_finished')).toBe('agent-control');
   });
 
+  it('classifies ptah_json_validate as a file mutation, not a read (TASK_2026_2497)', () => {
+    // `validate` repairs the file and writes it back
+    // (`json-namespace.builder.ts`), so a read-only caller must not reach it.
+    expect(toolClass('ptah_json_validate')).toBe('file-mutation');
+    expect(isToolPermitted('ptah_json_validate', 'read-only')).toBe(false);
+    expect(isToolPermitted('ptah_json_validate', 'lane-report')).toBe(false);
+    expect(isToolPermitted('ptah_json_validate', 'privileged')).toBe(true);
+  });
+
+  it.each([
+    'ptah_harness_search_skills',
+    'ptah_harness_search_mcp_registry',
+  ])('classifies %s as network, not a read (TASK_2026_2497)', (name) => {
+    // Each one sends the caller's own query string to an outside service, as
+    // `ptah_web_search` does, and reads nothing of the workspace.
+    expect(toolClass(name)).toBe('network');
+    expect(isToolPermitted(name, 'read-only')).toBe(false);
+    expect(isToolPermitted(name, 'lane-report')).toBe(false);
+    expect(isToolPermitted(name, 'privileged')).toBe(true);
+  });
+
   it('keeps ptah_lane_usage privileged only (TASK_2026_2405 U12)', () => {
     expect(toolClass('ptah_lane_usage')).toBe('agent-control');
     expect(isToolPermitted('ptah_lane_usage', 'read-only')).toBe(false);

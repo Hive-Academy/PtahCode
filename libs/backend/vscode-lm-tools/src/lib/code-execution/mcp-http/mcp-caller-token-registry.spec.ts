@@ -466,6 +466,36 @@ describe('McpCallerTokenRegistry', () => {
     });
   });
 
+  it('grants an untokened caller the read class only (TASK_2026_2497)', () => {
+    // The grace switch accepts a caller with no token as read-only. This pins
+    // what that level reaches, so a tool added to the policy table cannot
+    // widen it without this spec failing.
+    const registry = new McpCallerTokenRegistry({ logger: logger() });
+
+    const legacy = registry.authorize({ workspaceRoot: '/ws' });
+
+    expect(legacy).toMatchObject({ ok: true, legacy: true });
+    if (!legacy.ok) throw new Error('the grace switch refused the caller');
+    const { capability } = legacy.binding;
+    expect(capability).toBe('read-only');
+    for (const name of [
+      'execute_code',
+      'ptah_json_validate',
+      'ptah_agent_spawn',
+      'ptah_task_create',
+      'ptah_harness_install_mcp_server',
+      'ptah_browser_navigate',
+      'ptah_web_search',
+    ]) {
+      expect(isToolPermitted(name, capability)).toBe(false);
+    }
+    // A gateway name is privileged whatever its class.
+    expect(
+      isToolPermitted('zernio__create_post', capability, 'gateway'),
+    ).toBe(false);
+    expect(isToolPermitted('ptah_grep', capability)).toBe(true);
+  });
+
   it('warns once for each stored slot that matches the legacy workspace', async () => {
     const state = new MemoryState();
     const warnings = logger();

@@ -1917,6 +1917,24 @@ describe('protocol-handlers › tools/call individual tool routing', () => {
     });
 
     it.each([
+      ['a POSIX absolute pattern', '/etc/**'],
+      ['a Windows absolute pattern', 'C:/Users/**'],
+      ['a parent segment', '../**/*.ts'],
+      ['a parent segment in a brace list', '{..,src}/**/*.ts'],
+    ])(
+      'lists no file outside the workspace for %s (TASK_2026_2497)',
+      async (_label, pattern) => {
+        const findFiles = jest.fn().mockResolvedValue([]);
+
+        const { text, isError } = await searchFiles({ pattern }, findFiles);
+
+        expect(isError).toBe(true);
+        expect(text).toContain('pattern must');
+        expect(findFiles).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
       ['an empty string', ''],
       ['whitespace only', '   \t'],
       ['a number', 42],
@@ -10855,6 +10873,39 @@ describe('protocol-handlers › navigation tools bind workspaceRoot to a known r
       const supplied = await grepAsCaller(declared, outside);
       expect(supplied.isError).toBe(true);
       expect(supplied.text).not.toContain('needle there');
+    }
+  });
+
+  // The declared root is also the walk base of `ptah_search_files`, so the
+  // same rule applies there (TASK_2026_2497).
+  it('refuses a declared caller root for ptah_search_files too', async () => {
+    const findFiles = jest.fn(async () => [`${outside}/secret.enc`]);
+    for (const declared of ['/', outside]) {
+      const res = await handleMCPRequest(
+        makeRequest({
+          id: 'search-files-root-caller',
+          method: 'tools/call',
+          params: {
+            name: 'ptah_search_files',
+            arguments: { pattern: '**/*' },
+          },
+          _callerWorkspaceRoot: declared,
+        }),
+        buildDeps({
+          workspaceProvider: knownFolders(root),
+          ptahAPI: buildPtahAPIStub({
+            workspace: { getInfo: async () => ({ path: declared }) },
+            search: { findFiles },
+          }),
+        }),
+      );
+      const result = res.result as {
+        content: Array<{ text: string }>;
+        isError?: boolean;
+      };
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('not an open folder of this host');
+      expect(findFiles).not.toHaveBeenCalled();
     }
   });
 

@@ -510,10 +510,9 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     | { cursorPath: string; content: string; identifier: string }
     | LookupUnavailable
   > {
-    const cursorPath = this.resolveAbsolutePath(file);
-    if (!cursorPath) {
-      return { unavailable: `no workspace root to resolve ${file}` };
-    }
+    const resolved = await this.cursorFilePath(file);
+    if ('unavailable' in resolved) return resolved;
+    const cursorPath = resolved.path;
     const content = await this.safeReadFile(cursorPath);
     if (content === null) {
       return { unavailable: `could not read ${cursorPath}` };
@@ -1266,8 +1265,9 @@ export class ElectronIDECapabilities implements IIDECapabilities {
     line: number,
     col: number,
   ): Promise<string | null> {
-    const filePath = this.resolveAbsolutePath(file);
-    if (!filePath) return null;
+    const resolved = await this.cursorFilePath(file);
+    if ('unavailable' in resolved) return null;
+    const filePath = resolved.path;
     const content = await this.safeReadFile(filePath);
     if (content === null) return null;
     return extractIdentifier(content, line, col, identifierCharsFor(filePath));
@@ -1289,8 +1289,64 @@ export class ElectronIDECapabilities implements IIDECapabilities {
   }
 
   /**
+   * The cursor file to read: resolved, then held to the workspace.
+   *
+   * The file argument of `ptah_lsp_definitions` and `ptah_lsp_references` is
+   * caller input, so an absolute path used to name any file the host process
+   * could open (TASK_2026_2497). Containment is judged on the canonical form
+   * of both ends, as `findModuleFile` already judges an import target, so a
+   * `..` segment and a junction or symlink inside the workspace that points
+   * outside are both refused BEFORE the file is read.
+   *
+   * Every open folder is a root, not the active one alone: with several
+   * folders open, a lookup in a folder that is not the active one still
+   * reads its own file.
+   */
+  private async cursorFilePath(
+    file: string,
+  ): Promise<{ readonly path: string } | LookupUnavailable> {
+    const resolved = this.resolveAbsolutePath(file);
+    if (!resolved) {
+      return { unavailable: `no workspace root to resolve ${file}` };
+    }
+    const roots = this.workspaceRoots();
+    if (roots.length === 0) {
+      return { unavailable: 'no workspace root is open' };
+    }
+    for (const root of roots) {
+      if (
+        isInsideDirectory(resolved, root) &&
+        (await this.canonicalPathInside(resolved, root)) !== null
+      ) {
+        return { path: resolved };
+      }
+    }
+    return {
+      unavailable: `${file} is outside the workspace; only files inside an open workspace folder can be read`,
+    };
+  }
+
+  /** Open folders of the host, plus the active root, normalized. */
+  private workspaceRoots(): string[] {
+    const active = this.normalize(this.workspaceProvider.getWorkspaceRoot());
+    let folders: string[] = [];
+    try {
+      folders = this.workspaceProvider.getWorkspaceFolders();
+    } catch {
+      // degradation-audit: reported — a provider that cannot list folders
+      // leaves the active root as the only root.
+      folders = [];
+    }
+    const normalized = (Array.isArray(folders) ? folders : [])
+      .map((folder) => this.normalize(folder))
+      .filter((folder): folder is string => !!folder && folder.trim() !== '');
+    return [...(active ? [active] : []), ...normalized];
+  }
+
+  /**
    * Resolve a possibly-relative path to a normalized absolute path using the
    * workspace root. Returns null when a relative path cannot be resolved.
+   * Containment is NOT decided here; `cursorFilePath` decides it.
    */
   private resolveAbsolutePath(file: string): string | null {
     const normalized = this.normalize(file);

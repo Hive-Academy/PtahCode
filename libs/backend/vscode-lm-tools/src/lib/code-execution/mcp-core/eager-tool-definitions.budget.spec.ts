@@ -17,9 +17,15 @@ import {
  * The budget is the size measured on main plus five percent. A change that
  * makes an eager tool longer, or makes another tool eager, must raise it with
  * a measured reason in the same change.
+ *
+ * Raised for TASK_2026_2497: the `file`, `pattern` and `workspaceRoot` schema
+ * properties of the eager read tools now state that a path must stay inside
+ * the workspace, because the tools refuse a path that leaves it. The eager set
+ * measures 21_458 characters with that wording, so the budget is that size
+ * plus five percent.
  */
 const EAGER_TOOL_COUNT = 19;
-const EAGER_TOOL_CHAR_BUDGET = 21_225;
+const EAGER_TOOL_CHAR_BUDGET = 22_531;
 
 const deps: ProtocolHandlerDependencies = {
   ptahAPI: {} as PtahAPI,

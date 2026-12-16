@@ -198,6 +198,11 @@ function isTable(value: unknown): value is [string[], ...unknown[][]] {
 
 describe('ptah_ast_analyze result text (real parser)', () => {
   const files = new Map<string, string>();
+  /**
+   * Open folders of the host. `analyze` reads a file only inside one of them
+   * (TASK_2026_2497), so a suite with its own temporary tree adds that tree.
+   */
+  const workspaceFolders: string[] = [ROOT];
   let parser: TreeSitterParserService;
   let ast: AstNamespace;
 
@@ -219,6 +224,7 @@ describe('ptah_ast_analyze result text (real parser)', () => {
     } as unknown as IFileSystemProvider;
     const workspaceProvider = {
       getWorkspaceRoot: () => ROOT,
+      getWorkspaceFolders: () => workspaceFolders,
     } as unknown as IWorkspaceProvider;
     ast = buildAstNamespace({
       treeSitterParser: parser,
@@ -423,6 +429,7 @@ describe('ptah_ast_analyze result text (real parser)', () => {
 
     beforeAll(async () => {
       dir = await mkdtemp(nodePath.join(os.tmpdir(), 'ast-nested-'));
+      workspaceFolders.push(dir);
       await mkdir(nodePath.join(dir, 'src'));
       file = nodePath.join(dir, 'src', 'nested.ts');
       await writeFile(file, nestedSource);

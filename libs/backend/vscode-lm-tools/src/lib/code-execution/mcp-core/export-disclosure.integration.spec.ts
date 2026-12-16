@@ -229,6 +229,9 @@ describe('export-extraction gaps reach every consumer (real tree-sitter WASM)', 
         } as unknown as IFileSystemProvider,
         workspaceProvider: {
           getWorkspaceRoot: () => ROOT,
+          // A host reports its root as an open folder; the containment guard
+          // needs that list (TASK_2026_2497).
+          getWorkspaceFolders: () => [ROOT],
         } as unknown as IWorkspaceProvider,
       });
     }

@@ -271,6 +271,12 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
     // `ptah_lsp_references`'s shape, is the honest way to exercise the list
     // reducer path this tool actually has.
     args: { pattern: '**/*.ts', limit: 2500 },
+    // The walk base is the declared caller root, so this tool now refuses a
+    // declared root that is not an open folder of the host, as the navigation
+    // tools do (TASK_2026_2497). The matrix declares a root that is
+    // deliberately unknown, so the budget pass runs without one; the refusal
+    // itself is pinned in protocol-dispatcher.spec.ts.
+    requestExtra: { _callerWorkspaceRoot: undefined },
     mock: (api, marker) => {
       api.search = {
         findFiles: async () => [

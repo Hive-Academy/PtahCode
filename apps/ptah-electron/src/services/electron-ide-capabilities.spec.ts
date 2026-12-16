@@ -144,8 +144,14 @@ function makeLogger() {
   };
 }
 
-function makeWorkspace(root: string | undefined = 'C:/repo') {
-  return { getWorkspaceRoot: jest.fn(() => root) };
+function makeWorkspace(
+  root: string | undefined = 'C:/repo',
+  folders: string[] = root === undefined ? [] : [root],
+) {
+  return {
+    getWorkspaceRoot: jest.fn(() => root),
+    getWorkspaceFolders: jest.fn(() => folders),
+  };
 }
 
 function makeEditor(active: string | undefined = undefined) {
@@ -684,12 +690,13 @@ describe('ElectronIDECapabilities', () => {
     function buildOnDisk(
       reader: Reader | undefined,
       realpath: (p: string) => Promise<string> = (p) => nodeFs.realpath(p),
+      folders?: string[],
     ) {
       const fs = diskFs();
       const { cap } = build({
         reader,
         fs,
-        workspace: makeWorkspace(root),
+        workspace: makeWorkspace(root, folders),
         ast: ast as unknown as Ast,
         treeSitter: parser as unknown as TreeSitter,
         realpath,
@@ -764,6 +771,66 @@ describe('ElectronIDECapabilities', () => {
       expect(fs.readFile).not.toHaveBeenCalledWith(
         expect.stringContaining('outside/secret'),
       );
+    });
+
+    describe('cursor-file containment (TASK_2026_2497)', () => {
+      it('never reads a cursor file outside the workspace', async () => {
+        const { cap, fs } = buildOnDisk(emptyReader());
+
+        const result = await cap.lsp.getDefinition(
+          `${tmp}/outside/secret.ts`,
+          1,
+          13,
+        );
+
+        expect(result).toEqual([]);
+        expect(fs.readFile).not.toHaveBeenCalled();
+      });
+
+      it('never reads a cursor file reached through an in-workspace junction', async () => {
+        const { cap, fs } = buildOnDisk(emptyReader());
+
+        // Lexically inside the workspace, physically outside it.
+        const result = await cap.lsp.getReferences(
+          `${root}/linked/secret.ts`,
+          1,
+          13,
+        );
+
+        expect(result).toEqual([]);
+        expect(fs.readFile).not.toHaveBeenCalled();
+      });
+
+      it('reads a cursor file in a second open workspace folder', async () => {
+        const outside = nodePath.join(tmp, 'outside').replace(/\\/g, '/');
+        const { cap, fs } = buildOnDisk(emptyReader(), undefined, [
+          root,
+          outside,
+        ]);
+
+        // cursor on "Secret" in `export class Secret {}` (line 0, col 14)
+        const result = await cap.lsp.getDefinition(
+          `${outside}/secret.ts`,
+          0,
+          14,
+        );
+
+        expect(result).toEqual([
+          { file: `${outside}/secret.ts`, line: 0, column: 13 },
+        ]);
+        expect(fs.readFile).toHaveBeenCalledTimes(1);
+      });
+
+      it('names the refusal in the definition report', async () => {
+        const { cap } = buildOnDisk(emptyReader());
+
+        const lookup = cap.lsp.getDefinitionReport;
+        if (!lookup) throw new Error('getDefinitionReport is not implemented');
+
+        await expect(lookup(`${tmp}/outside/secret.ts`, 1, 13)).rejects.toThrow(
+          /outside the workspace/,
+        );
+      });
     });
 
     it('reports a package import as unresolved', async () => {

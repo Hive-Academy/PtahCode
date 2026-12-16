@@ -110,6 +110,8 @@ interface FsMock {
 
 interface WsMock {
   getWorkspaceRoot: jest.Mock;
+  /** Read by the containment guard of the path-taking reads (TASK_2026_2497). */
+  getWorkspaceFolders: jest.Mock;
 }
 
 function createParser(): ParserMock {
@@ -169,7 +171,10 @@ function makeDeps(): {
     readFile: jest.fn().mockResolvedValue('code'),
     stat: jest.fn().mockResolvedValue({ type: FileType.File }),
   };
-  const ws: WsMock = { getWorkspaceRoot: jest.fn().mockReturnValue('D:/ws') };
+  const ws: WsMock = {
+    getWorkspaceRoot: jest.fn().mockReturnValue('D:/ws'),
+    getWorkspaceFolders: jest.fn().mockReturnValue(['D:/ws']),
+  };
 
   const deps: AstNamespaceDependencies = {
     treeSitterParser: parser as unknown as TreeSitterParserService,
@@ -354,6 +359,7 @@ describe('buildAstNamespace — analyze', () => {
   it('throws when there is no workspace root for a relative path', async () => {
     const { deps, ws } = makeDeps();
     ws.getWorkspaceRoot.mockReturnValue(undefined);
+    ws.getWorkspaceFolders.mockReturnValue([]);
 
     await expect(buildAstNamespace(deps).analyze('src/a.ts')).rejects.toThrow(
       /No workspace folder/,
@@ -365,14 +371,30 @@ describe('buildAstNamespace — analyze', () => {
     analysis.analyzeSource.mockResolvedValue(
       Result.ok({ functions: [], classes: [], imports: [], exports: [] }),
     );
+    // The disambiguation case: both roots are open folders of the host.
+    ws.getWorkspaceFolders.mockReturnValue(['D:/ws', 'D:/other-ws']);
 
     await buildAstNamespace(deps).analyze('src/a.ts', 'D:/other-ws');
 
-    // The active-workspace root must be bypassed entirely.
-    expect(ws.getWorkspaceRoot).not.toHaveBeenCalled();
     const readPath = fs.readFile.mock.calls[0][0] as string;
     expect(readPath.replace(/\\/g, '/')).toBe('D:/other-ws/src/a.ts');
   });
+
+  it.each([
+    ['an explicit root the host does not have open', 'src/a.ts', 'D:/other-ws'],
+    ['an absolute path outside the workspace', 'D:/abs/a.ts', undefined],
+    ['a relative path that climbs out', '../abs/a.ts', undefined],
+  ])(
+    'reads no file for %s (TASK_2026_2497)',
+    async (_label, file, explicitRoot) => {
+      const { deps, fs } = makeDeps();
+
+      await expect(
+        buildAstNamespace(deps).analyze(file, explicitRoot),
+      ).rejects.toThrow(/outside the workspace/);
+      expect(fs.readFile).not.toHaveBeenCalled();
+    },
+  );
 
   it('falls back to the active workspace root when workspaceRoot is blank', async () => {
     const { deps, analysis, fs, ws } = makeDeps();
@@ -392,11 +414,11 @@ describe('buildAstNamespace — analyze', () => {
     analysis.analyzeSource.mockResolvedValue(
       Result.ok({ functions: [], classes: [], imports: [], exports: [] }),
     );
+    ws.getWorkspaceFolders.mockReturnValue(['D:/ws', 'D:/other-ws']);
 
-    await buildAstNamespace(deps).analyze('D:/abs/a.ts', 'D:/other-ws');
+    await buildAstNamespace(deps).analyze('D:/ws/abs/a.ts', 'D:/other-ws');
 
-    expect(ws.getWorkspaceRoot).not.toHaveBeenCalled();
-    expect(fs.readFile).toHaveBeenCalledWith('D:/abs/a.ts');
+    expect(fs.readFile).toHaveBeenCalledWith('D:/ws/abs/a.ts');
   });
 });
 
@@ -754,6 +776,9 @@ describe('buildAstNamespace — 24c parse honesty (REAL parser, .tsx with JSX)',
       } as unknown as IFileSystemProvider,
       workspaceProvider: {
         getWorkspaceRoot: () => 'D:/ws',
+        // A host reports its root as an open folder; the containment guard
+        // needs that list (TASK_2026_2497).
+        getWorkspaceFolders: () => ['D:/ws'],
       } as unknown as IWorkspaceProvider,
     });
     // Loading the WASM grammars exceeds Jest's 5 s default under parallel load.
@@ -825,6 +850,9 @@ describe('buildAstNamespace — import merge and parameter names (REAL parser, .
       } as unknown as IFileSystemProvider,
       workspaceProvider: {
         getWorkspaceRoot: () => 'D:/ws',
+        // A host reports its root as an open folder; the containment guard
+        // needs that list (TASK_2026_2497).
+        getWorkspaceFolders: () => ['D:/ws'],
       } as unknown as IWorkspaceProvider,
     });
   }, 60_000);

@@ -10,6 +10,7 @@
  */
 
 import * as vscode from 'vscode';
+import { isPathWithinRoots } from '@ptah-extension/platform-core';
 import type {
   Location,
   HoverInfo,
@@ -23,23 +24,35 @@ import type { IIDECapabilities } from './ide-namespace.builder';
 /**
  * Resolve a file path relative to workspace root if it's not absolute.
  * Handles relative paths like 'src/contexts/AuthContext.tsx' by prepending workspace root.
+ *
+ * The result must lie inside an open workspace folder (TASK_2026_2497). The
+ * file argument of `ptah_lsp_definitions` and `ptah_lsp_references` is caller
+ * input, and this host hands it to VS Code's own language server, so a path
+ * outside every folder is refused here instead. The check is lexical
+ * (`isPathWithinRoots`), which is the containment this host can decide
+ * without a file-system call; the Electron host, which reads the bytes
+ * itself, also checks the canonical form.
  */
 function resolveFilePath(filePath: string): vscode.Uri {
   const normalizedPath = filePath.replace(/\\/g, '/');
   const isAbsolute =
     /^[a-zA-Z]:/.test(normalizedPath) || normalizedPath.startsWith('/');
-
-  if (isAbsolute) {
-    return vscode.Uri.file(normalizedPath);
-  }
   const workspaceFolders = vscode.workspace.workspaceFolders;
   if (!workspaceFolders || workspaceFolders.length === 0) {
     throw new Error(
-      'No workspace folder open. Cannot resolve relative path: ' + filePath,
+      'No workspace folder open. Cannot resolve path: ' + filePath,
     );
   }
-
-  return vscode.Uri.joinPath(workspaceFolders[0].uri, normalizedPath);
+  const roots = workspaceFolders.map((folder) => folder.uri.fsPath);
+  const uri = isAbsolute
+    ? vscode.Uri.file(normalizedPath)
+    : vscode.Uri.joinPath(workspaceFolders[0].uri, normalizedPath);
+  if (!isPathWithinRoots(uri.fsPath, roots)) {
+    throw new Error(
+      `"${filePath}" resolves outside the workspace; only paths inside an open workspace folder can be read.`,
+    );
+  }
+  return uri;
 }
 
 /**

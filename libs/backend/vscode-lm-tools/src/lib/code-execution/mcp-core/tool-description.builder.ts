@@ -489,7 +489,7 @@ export function buildSearchFilesTool(): MCPToolDefinition {
         pattern: {
           type: 'string',
           description:
-            'Glob pattern (e.g., "**/*.ts", "src/**/auth*", "*.spec.ts")',
+            'Relative glob pattern inside the workspace (e.g., "**/*.ts", "src/**/auth*", "*.spec.ts"). An absolute pattern or a ".." segment is refused.',
         },
         limit: {
           type: 'integer',
@@ -712,7 +712,8 @@ export function buildLspReferencesTool(): MCPToolDefinition {
       properties: {
         file: {
           type: 'string',
-          description: 'File path (absolute or relative to workspace root)',
+          description:
+            'File path, workspace-relative or absolute inside the workspace.',
         },
         line: {
           type: 'number',
@@ -747,7 +748,8 @@ export function buildLspDefinitionsTool(): MCPToolDefinition {
       properties: {
         file: {
           type: 'string',
-          description: 'File path (absolute or relative to workspace root)',
+          description:
+            'File path, workspace-relative or absolute inside the workspace.',
         },
         line: {
           type: 'number',
@@ -2119,12 +2121,12 @@ export function buildAstAnalyzeTool(): MCPToolDefinition {
         file: {
           type: 'string',
           description:
-            'File path. Absolute is safest. A relative path resolves against workspaceRoot when provided, otherwise the active workspace root.',
+            'File path, workspace-relative or absolute inside the workspace. Absolute is safest. A relative path resolves against workspaceRoot when provided, otherwise the active workspace root.',
         },
         workspaceRoot: {
           type: 'string',
           description:
-            'Optional absolute workspace root to resolve a relative file path against. Omit to use the active workspace. Set this to disambiguate when multiple workspaces are open (ignored when file is already absolute).',
+            'Optional absolute workspace root to resolve a relative file path against; it must be an open workspace folder or a directory inside one. Omit to use the active workspace. Set this to disambiguate when multiple workspaces are open (ignored when file is already absolute).',
         },
       },
       required: ['file'],
@@ -2149,7 +2151,8 @@ export function buildContextEnrichFileTool(): MCPToolDefinition {
       properties: {
         file: {
           type: 'string',
-          description: 'File path (absolute or relative to workspace root)',
+          description:
+            'File path, workspace-relative or absolute inside the workspace.',
         },
         language: {
           type: 'string',

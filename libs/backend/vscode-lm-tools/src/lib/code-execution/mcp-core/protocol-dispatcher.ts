@@ -230,6 +230,7 @@ import { handleSessionToolCall } from './session-tool-handlers';
 import { lifecycleTools } from './lifecycle-tools';
 import { ROUTE_DECIDE_TOOL_NAME, buildRouteDecideTool } from './route-tools';
 import { describeZodIssues, handleRouteToolCall } from './route-tool-handlers';
+import { validateWorkspaceGlob } from './glob-pattern-validation';
 import { handleGrep } from './nav/grep';
 import { GREP_TOOL_NAME } from './nav/grep.limits';
 import { handleReadSymbol } from './nav/read-symbol';
@@ -1228,6 +1229,25 @@ async function handleIndividualTool(
             request,
             `Error: "limit" must be an integer from 1 to ${SEARCH_FILES_MAX_LIMIT} (omit it for the default ${SEARCH_FILES_DEFAULT_LIMIT}).`,
           );
+        }
+        // The pattern decides the walk base, so an absolute pattern or a `..`
+        // segment would list files outside the workspace (TASK_2026_2497).
+        // Same rule as the `list` op of `ptah_inspect`. The rule is about the
+        // pattern alone: a relative walk base lies at the same depth under
+        // any root, so the check needs no workspace root of its own.
+        const validatedPattern = validateWorkspaceGlob(pattern, '.');
+        if (validatedPattern.error !== undefined) {
+          return toolErrorResponse(
+            request,
+            `Error: ${validatedPattern.error}`,
+          );
+        }
+        // The walk base is the caller-declared root when the caller declares
+        // one, so that root is held to the same rule as the navigation tools:
+        // it must be an open folder of the host or a directory inside one.
+        const searchCallerRoot = await resolveNavCallerRoot(deps);
+        if ('error' in searchCallerRoot) {
+          return toolErrorResponse(request, searchCallerRoot.error);
         }
         // One file past the limit tells a capped result apart from one that
         // matched exactly `limit` files.

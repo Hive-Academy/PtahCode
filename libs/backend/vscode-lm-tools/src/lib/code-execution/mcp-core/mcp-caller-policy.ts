@@ -64,7 +64,6 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
   'ptah_lsp_references',
   'ptah_lsp_definitions',
   'ptah_get_dirty_files',
-  'ptah_json_validate',
   'ptah_task_get',
   'ptah_task_list',
   'ptah_task_check',
@@ -76,8 +75,6 @@ const READ_TOOLS: ReadonlySet<string> = new Set([
   'ptah_agent_message_status',
   'ptah_session_status',
   'ptah_session_read',
-  'ptah_harness_search_skills',
-  'ptah_harness_search_mcp_registry',
   'ptah_harness_list_installed_mcp',
   'ptah_surface_get_state',
   'ptah_cron_list',
@@ -111,6 +108,29 @@ const AGENT_CONTROL_TOOLS: ReadonlySet<string> = new Set([
   'ptah_cron_toggle',
   'ptah_cron_delete',
   'ptah_cron_run_now',
+]);
+
+/**
+ * Tools that write a file of the workspace. `ptah_json_validate` reads the
+ * file it is given, repairs the JSON and writes it back
+ * (`json-namespace.builder.ts`), so it is a write tool however its name reads
+ * (TASK_2026_2497).
+ */
+const FILE_MUTATION_TOOLS: ReadonlySet<string> = new Set([
+  'ptah_json_validate',
+]);
+
+/**
+ * Tools that send a caller-chosen string to an outside service: the MCP
+ * registry (`mcp-registry.provider.ts`) and the skills API
+ * (`skills-sh-api-client.ts`). They read nothing of the workspace, so they sit
+ * with `ptah_web_search` in the `network` class, not in the read class
+ * (TASK_2026_2497).
+ */
+const NETWORK_TOOLS: ReadonlySet<string> = new Set([
+  'ptah_web_search',
+  'ptah_harness_search_skills',
+  'ptah_harness_search_mcp_registry',
 ]);
 
 const TASK_GIT_TOOLS: ReadonlySet<string> = new Set([
@@ -175,8 +195,9 @@ export function toolClass(
   if (name.startsWith('ptah_browser_')) return 'browser-control';
   if (name === 'execute_code') return 'execute-code';
   if (name === 'approval_prompt') return 'approval';
-  if (name === 'ptah_web_search') return 'network';
+  if (NETWORK_TOOLS.has(name)) return 'network';
   if (READ_TOOLS.has(name)) return 'read';
+  if (FILE_MUTATION_TOOLS.has(name)) return 'file-mutation';
   if (AGENT_CONTROL_TOOLS.has(name)) return 'agent-control';
   if (TASK_GIT_TOOLS.has(name)) return 'task-git-mutation';
   if (HARNESS_TOOLS.has(name)) return 'harness-mutation';

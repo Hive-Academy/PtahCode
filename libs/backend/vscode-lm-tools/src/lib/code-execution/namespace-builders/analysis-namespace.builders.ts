@@ -53,6 +53,11 @@ import {
   SymbolIndexQuery,
 } from '../types';
 import { pageSymbolIndex, parseSymbolIndexQuery } from './symbol-index-query';
+import {
+  isAbsoluteFileArg,
+  resolveContainedReadPath,
+  type HostWorkspaceRootsFn,
+} from './workspace-read-guard';
 
 /**
  * Dependencies required for analysis namespaces
@@ -69,6 +74,12 @@ export interface AnalysisNamespaceDependencies {
   contextEnrichment: ContextEnrichmentService;
   dependencyGraph: DependencyGraphService;
   workspaceProvider: IWorkspaceProvider;
+  /**
+   * Roots the host itself recorded, for the containment check of
+   * `enrichFile` (TASK_2026_2497). Optional: without it the check falls back
+   * to the provider's open folders.
+   */
+  getHostWorkspaceRoots?: HostWorkspaceRootsFn;
   /** Bounded source discovery for the dependency graph. */
   fileSystemProvider: IFileSystemProvider;
   /**
@@ -81,6 +92,11 @@ export interface AnalysisNamespaceDependencies {
 /**
  * Resolve a tool-supplied file path to an absolute path, accepting either an
  * absolute path (POSIX, Windows drive, or UNC) or a workspace-relative one.
+ *
+ * No containment check: the only caller is the dependency-graph query, which
+ * answers from the graph's own nodes and reads no file. A path that reaches
+ * the file system goes through `resolveContainedReadPath` instead
+ * (TASK_2026_2497).
  */
 function resolveWorkspaceFilePath(
   filePath: string,
@@ -94,15 +110,6 @@ function resolveWorkspaceFilePath(
     throw new Error('No workspace folder open');
   }
   return path.join(workspaceRoot, filePath);
-}
-
-/** An absolute path (POSIX, Windows drive, or UNC), which resolves to itself. */
-function isAbsoluteFileArg(filePath: string): boolean {
-  return (
-    filePath.startsWith('/') ||
-    /^[A-Za-z]:/.test(filePath) ||
-    filePath.startsWith('\\\\')
-  );
 }
 
 // `resolveEnrichLanguage` (extension -> language inference for
@@ -127,6 +134,7 @@ export function buildContextNamespace(
     workspaceIndexer,
     contextEnrichment,
     workspaceProvider,
+    getHostWorkspaceRoots,
   } = deps;
 
   return {
@@ -135,9 +143,17 @@ export function buildContextNamespace(
       language?: string,
     ): Promise<StructuralSummaryResult> => {
       try {
-        const resolvedPath = resolveWorkspaceFilePath(
+        // Containment first (TASK_2026_2497): a summary falls back to the
+        // whole file for a language it cannot summarise, so a path outside
+        // the host's roots must never reach the read.
+        const resolvedPath = await resolveContainedReadPath(
           filePath.trim(),
           workspaceProvider,
+          {
+            ...(getHostWorkspaceRoots === undefined
+              ? {}
+              : { getHostWorkspaceRoots }),
+          },
         );
         return await contextEnrichment.generateStructuralSummary(
           resolvedPath,
