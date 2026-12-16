@@ -172,7 +172,7 @@ const TIMEOUT_DEFAULT_SEC = 120;
               @if (localRuntime[row.id]; as runtime) {
                 <!-- Display only: the local model runtime is not configurable yet. -->
                 <dl
-                  class="mt-[var(--ptah-gap-label)] grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-xs text-base-content-muted"
+                  class="mt-[var(--ptah-gap-label)] grid grid-cols-[auto_minmax(0,1fr)] gap-x-[var(--ptah-gap-inline)] text-xs text-base-content-muted"
                   [attr.data-testid]="'consumer-runtime-' + row.id"
                 >
                   <dt>Adapter</dt>

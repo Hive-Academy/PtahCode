@@ -819,6 +819,8 @@ function statefulSettingsFixtures(
           'setup-tools-off': { 'claude-cli': claude },
           'memory-curator': { 'claude-cli': claude },
           enhancement: { 'claude-cli': claude },
+          intern: { 'claude-cli': claude },
+          'voice-refiner': { 'claude-cli': claude },
         },
         facts: {
           'claude-cli': { connection: 'connected', auth: 'authenticated', stale: false },
@@ -827,8 +829,16 @@ function statefulSettingsFixtures(
           setup: ['setup-tools', 'setup-tools-off'],
           'memory-curator': ['memory-curator'],
           enhancement: ['enhancement'],
+          intern: ['intern'],
+          'voice-refiner': ['voice-refiner'],
         },
-        inherited: { setup: null, 'memory-curator': null, enhancement: null },
+        inherited: {
+          setup: null,
+          'memory-curator': null,
+          enhancement: null,
+          intern: null,
+          'voice-refiner': null,
+        },
       };
     },
     'auth:getAuthStatus': () => ({ ...state.authStatus }),
