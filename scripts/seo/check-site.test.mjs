@@ -1023,3 +1023,62 @@ test('a relative or off-site sitemap URL is reported and the check goes on', () 
   assert.match(errors, /sitemap URL https:\/\/other.example\/x is not on/);
   assert.doesNotMatch(errors, /has no prerendered page/);
 });
+
+test('image locs inside a sitemap entry are not pages, and CDATA is read literally', () => {
+  const xml = `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+<url><loc>https://ptah.live/</loc><image:image><image:loc>https://ptah.live/a.png</image:loc></image:image></url>
+<url><image:image><image:loc>https://ptah.live/b.png</image:loc></image:image><loc><![CDATA[https://ptah.live/s?a=1&amp;b=2]]></loc></url></urlset>`;
+  assert.deepEqual(parseSitemap(xml).locs, [
+    'https://ptah.live/',
+    'https://ptah.live/s?a=1&amp;b=2',
+  ]);
+  assert.deepEqual(
+    parseSitemap(
+      '<urlset><url><loc>https://ptah.live/s?a=1&amp;b=2</loc></url></urlset>',
+    ).locs,
+    ['https://ptah.live/s?a=1&b=2'],
+  );
+});
+
+test('a robots meta tag shown as text in a textarea or title does not count', () => {
+  const p = extractPage(
+    page({
+      body: '<textarea><meta name="robots" content="noindex"></textarea>',
+    }),
+  );
+  assert.deepEqual(p.robotsMeta, []);
+  assert.equal(p.titles.length, 1);
+});
+
+test('IndexNow: a relative child sitemap does not stop the valid ones from being sent', async () => {
+  const fetchText = async (url) => {
+    if (url === 'https://ptah.live/sitemap.xml')
+      return '<sitemapindex><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap><sitemap><loc>/broken.xml</loc></sitemap></sitemapindex>';
+    if (url === 'https://ptah.live/pages.xml') return sitemap('/');
+    throw new Error('404');
+  };
+  assert.deepEqual(await sitemapUrls('https://ptah.live', fetchText), {
+    urls: ['https://ptah.live/'],
+    incomplete: true,
+  });
+});
+
+test('IndexNow: one time limit covers a whole redirect chain', async () => {
+  const signals = [];
+  const fetchImpl = async (url, init) => {
+    if (init?.method === 'POST') return new Response('', { status: 202 });
+    signals.push(init.signal);
+    if (url === `https://ptah.live/${KEY}.txt`)
+      return new Response('', {
+        status: 301,
+        headers: { location: `/k/${KEY}.txt` },
+      });
+    if (url === `https://ptah.live/k/${KEY}.txt`)
+      return new Response(KEY, { status: 200 });
+    if (url === 'https://ptah.live/sitemap.xml')
+      return new Response(sitemap('/'), { status: 200 });
+    return new Response('', { status: 404 });
+  };
+  await ping({ origin: 'https://ptah.live', key: KEY, fetchImpl });
+  assert.equal(signals[0], signals[1]);
+});

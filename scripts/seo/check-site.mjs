@@ -75,14 +75,16 @@ export function decodeEntities(text) {
 }
 
 /**
- * Drop everything a browser never renders as page content: comments, the raw
- * text of <script> and <style>, and whole <template> subtrees, nested ones
- * included. One left-to-right pass, so a "<!--" inside a style or script is
- * text there, not a comment. Tags that remain are live. With `keepRaw`, live
- * <script> and <style> elements are kept whole (for JSON-LD).
+ * Drop everything that is not live markup: comments, the text of elements
+ * whose content is never parsed as tags (<script>, <style>, <textarea>,
+ * <title> and the like), and whole <template> subtrees, nested ones included.
+ * One left-to-right pass, so a "<!--" inside a style or script is text there,
+ * not a comment. Tags that remain are live. With `keepRaw`, those text-only
+ * elements are kept whole (for JSON-LD and the title).
  */
 export function stripInert(html, { keepRaw = false } = {}) {
-  const token = /<!--|<(script|style)\b[^>]*>|<(\/?)template\b[^>]*>/gi;
+  const token =
+    /<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes)\b[^>]*>|<(\/?)template\b[^>]*>/gi;
   let out = '';
   let depth = 0; // <template> nesting
   let from = 0; // start of the live text not yet copied
@@ -562,11 +564,11 @@ function sitemapRoot(text) {
   const rest = (text ?? '')
     .replace(/^\uFEFF/, '')
     .replace(/^(?:\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i, '');
-  return (
-    rest.match(/^<(?:[\w.-]+:)?(urlset|sitemapindex)\b/i)?.[1].toLowerCase() ??
-    null
-  );
+  const m = rest.match(/^<([\w.-]+:)?(urlset|sitemapindex)\b/i);
+  return m ? { prefix: m[1] ?? '', name: m[2].toLowerCase() } : null;
 }
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function isSitemapXml(text) {
   return sitemapRoot(text) !== null;
@@ -580,15 +582,34 @@ export function isSitemapXml(text) {
 export function parseSitemap(xml) {
   const root = sitemapRoot(xml);
   if (!root) return { isIndex: false, locs: [] };
+  const isIndex = root.name === 'sitemapindex';
+  // Entries and their <loc> use the root's prefix, so an extension's
+  // <image:loc> inside an entry is not read as a page.
+  const p = escapeRegExp(root.prefix);
+  const entry = isIndex ? 'sitemap' : 'url';
   const live = xml.replace(/<!--[\s\S]*?-->/g, ' ');
-  const locs = [
-    ...live.matchAll(
-      /<(?:[\w.-]+:)?loc\b[^>]*>\s*(?:<!\[CDATA\[\s*([\s\S]*?)\s*\]\]>|([^<]*?))\s*<\/(?:[\w.-]+:)?loc>/gi,
-    ),
-  ]
-    .map((m) => decodeEntities((m[1] ?? m[2] ?? '').trim()))
-    .filter(Boolean);
-  return { isIndex: root === 'sitemapindex', locs };
+  const locs = [];
+  for (const e of live.matchAll(
+    new RegExp(`<${p}${entry}\\b[^>]*>([\\s\\S]*?)</${p}${entry}\\s*>`, 'gi'),
+  )) {
+    // The entry's own <loc>, with any nested extension element removed first.
+    const own = e[1].replace(
+      /<([\w.-]+:[\w.-]+)\b[^>]*>[\s\S]*?<\/\1\s*>/g,
+      (m, name) =>
+        name.toLowerCase() === `${root.prefix}loc`.toLowerCase() ? m : ' ',
+    );
+    const m = own.match(
+      new RegExp(
+        `<${p}loc\\b[^>]*>\\s*(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([^<]*?))\\s*</${p}loc\\s*>`,
+        'i',
+      ),
+    );
+    if (!m) continue;
+    // CDATA is literal text; only ordinary text has entities to decode.
+    const loc = m[1] !== undefined ? m[1].trim() : decodeEntities(m[2].trim());
+    if (loc) locs.push(loc);
+  }
+  return { isIndex, locs };
 }
 
 export function checkSitemap(
@@ -829,13 +850,14 @@ const MAX_REDIRECTS = 5;
  * as it is, so the checker never sends a request to another site.
  */
 async function get(url, { signal, origin } = {}) {
+  // One time limit covers every redirect hop and the body.
+  const requestStop = requestSignal(signal);
   let current = url;
   for (let hop = 0; ; hop++) {
-    // The signal also aborts reading the body.
     const res = await fetch(current, {
       redirect: 'manual',
       headers: { 'user-agent': UA },
-      signal: requestSignal(signal),
+      signal: requestStop,
     });
     const location = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && location) {
@@ -872,7 +894,6 @@ export async function checkLive(
 ) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), deadlineMs);
-  timer.unref?.();
   try {
     return await checkLiveUntil(origin, fetchUrl, stop.signal, deadlineMs);
   } finally {

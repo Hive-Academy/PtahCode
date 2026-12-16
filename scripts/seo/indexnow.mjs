@@ -73,12 +73,11 @@ export async function sitemapUrls(
 ) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), deadlineMs);
-  timer.unref?.();
   const siteOrigin = new URL(origin).origin;
   // A body that is not a sitemap (an HTML page served with 200) counts as
   // unread, and so does a sitemap on another site, which is never fetched.
   const read = async (url) => {
-    if (new URL(url).origin !== siteOrigin) return null;
+    if (URL.parse(url)?.origin !== siteOrigin) return null;
     const text = await fetchText(url, { signal: stop.signal }).catch(
       () => null,
     );
@@ -155,13 +154,15 @@ export async function ping({
   // site itself, so nothing is fetched from another host.
   const siteOrigin = new URL(origin).origin;
   const fetchText = async (url, { signal } = {}) => {
+    // One time limit covers every redirect hop and the body.
+    const requestStop = requestSignal(signal);
     let current = url;
     for (let hop = 0; ; hop++) {
       if (new URL(current).origin !== siteOrigin)
         throw new Error(`${current} is not on ${siteOrigin}`);
       const r = await fetchImpl(current, {
         redirect: 'manual',
-        signal: requestSignal(signal),
+        signal: requestStop,
       });
       const location = r.headers?.get?.('location');
       if (r.status >= 300 && r.status < 400 && location) {
