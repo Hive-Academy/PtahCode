@@ -40,7 +40,7 @@ const reasons = {
         aria-label="Search indexes"
         class="mb-[var(--ptah-gap-controls)] flex flex-col gap-[var(--ptah-gap-controls)] text-sm text-base-content"
       >
-        <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <div class="flex flex-wrap items-baseline justify-between gap-[var(--ptah-gap-group)]">
           <h4 class="font-medium">Search indexes</h4>
           <span
             role="status"
@@ -52,7 +52,7 @@ const reasons = {
         </div>
         @if (status.downloading) {
           <label class="flex flex-col gap-[var(--ptah-gap-label)]">
-            <span class="flex flex-wrap justify-between gap-2">
+            <span class="flex flex-wrap justify-between gap-[var(--ptah-gap-group)]">
               {{
                 status.downloadTarget === 'reranker'
                   ? 'Reranker download'
@@ -75,7 +75,7 @@ const reasons = {
           @for (row of rows; track row.key) {
             @let count = job[row.key];
             <div class="flex flex-col gap-[var(--ptah-gap-label)]">
-              <div class="flex flex-wrap justify-between gap-2">
+              <div class="flex flex-wrap justify-between gap-[var(--ptah-gap-group)]">
                 <span>{{ row.label }}</span>
                 <span class="tabular-nums text-base-content-muted">
                   @if (count.total > 0) {
