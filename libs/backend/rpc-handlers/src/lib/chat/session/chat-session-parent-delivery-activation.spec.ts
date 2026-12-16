@@ -55,7 +55,7 @@ function deferred<T>() {
 
 type UserIntent = { readonly end: () => void };
 type UserActivation = {
-  beginUserIntent(keys: readonly string[]): UserIntent;
+  beginUserIntent(sessionId: string, tabId: string): UserIntent;
   withUserActivation<T>(
     intent: UserIntent, session: SessionId, tab: string, run: () => Promise<T>,
   ): Promise<T>;
@@ -204,6 +204,10 @@ function harness() {
       return deleteRpc({ sessionId });
     },
     activate: () => host.activateParentForDelivery({ parentSessionId: sessionId, deliveryId }),
+    openIntent(session: SessionId, tab: string) {
+      const activation = service as unknown as UserActivation;
+      return activation.beginUserIntent(session, tab);
+    },
     async endInitial(error?: Error) {
       await turnComplete.promise;
       closeInitial.resolve(error);
@@ -211,7 +215,7 @@ function harness() {
     },
     async resumeAsUser() {
       const activation = service as unknown as UserActivation;
-      const intent = activation.beginUserIntent([sessionId, tabId]);
+      const intent = activation.beginUserIntent(sessionId, tabId);
       try {
         await activation.withUserActivation(intent, sessionId, tabId, autoResumeIfInactive);
       } finally {
@@ -382,6 +386,33 @@ describe('offline parent delivery activation', () => {
     reading.resolve({ events: [], resolvedWorkspacePath: '/work/tree' });
     await expect(ownResume).resolves.toMatchObject({ success: true });
     expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+  });
+
+  it('does not contend for the recovering tab when a session id equals its tab id (#1634)', async () => {
+    await h.endInitial();
+    const resumed = deferred<void>();
+    const release = deferred<void>();
+    const resume = h.adapter.resumeSession.getMockImplementation();
+    if (!resume) throw new Error('Missing fake resume');
+    h.adapter.resumeSession.mockImplementation(async () => {
+      resumed.resolve();
+      await release.promise;
+      return resume();
+    });
+    const activation = h.activate();
+    await resumed.promise; // S1's SDK resume is in flight.
+
+    // An unrelated session whose UUID equals the recovering tab's id opens a
+    // chat:resume in another tab. It holds no intent for this tab, so it must
+    // not be mistaken for a contest that ends the stream just resumed.
+    const intent = h.openIntent(tabId as SessionId, 'other-tab');
+    try {
+      release.resolve();
+      await expect(activation).resolves.toEqual({ activated: true });
+      expect(h.adapter.interruptSession).not.toHaveBeenCalled();
+    } finally {
+      intent.end();
+    }
   });
 
   it('declines after tab-reset even after the follow-up stop receipt expires', async () => {

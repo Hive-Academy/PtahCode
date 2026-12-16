@@ -61,18 +61,13 @@ async function settle(): Promise<void> {
 
 type Service = {
   recoverAfterWatchdogStop: ChatSessionService['recoverAfterWatchdogStop'];
-  withActivationGate<T>(
-    keys: readonly string[],
-    owner: 'user' | 'recovery',
-    run: () => Promise<T>,
-  ): Promise<T>;
   withUserActivation<T>(
     intent: UserIntent,
     sessionId: string,
     tabId: string,
     run: () => Promise<T>,
   ): Promise<T | { error: { cancelled?: true } }>;
-  beginUserIntent(keys: readonly string[]): UserIntent;
+  beginUserIntent(sessionId: string, tabId: string): UserIntent;
   abortSession: ChatSessionService['abortSession'];
 };
 
@@ -157,7 +152,7 @@ function receiver(overrides: Record<string, unknown> = {}) {
    * preflight, here none) its auto-resume inside the user activation.
    */
   const userContinue = async (
-    intent = self.beginUserIntent([INPUT.sessionId, INPUT.tabId]),
+    intent = self.beginUserIntent(INPUT.sessionId, INPUT.tabId),
   ) => {
     try {
       return await self.withUserActivation(intent, INPUT.sessionId, INPUT.tabId, () =>
@@ -203,7 +198,7 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
 
   it('a user continue already in its preflight when recovery starts: no activation, no prompt', async () => {
     const r = receiver();
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     await expect(r.recover()).resolves.toEqual({
       recovered: false,
       reason: 'already-active',
@@ -220,7 +215,7 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     const recovery = r.recover();
     await settle();
     // chat:continue starts: account, folder and MCP preflight, not yet at the gate.
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     folder.resolve('/work/tree');
     await expect(recovery).resolves.toEqual({
       recovered: false,
@@ -458,7 +453,7 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     const recovery = r.recover();
     await settle();
     // chat:continue enters: intent first, then its preflight (folder, account).
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     r.abort(INPUT.tabId, INPUT.endedAt + 50); // tab close during the preflight
     // The preflight ends and the continue reaches the gate recovery holds.
     const waiting = r.userContinue(intent);
@@ -480,6 +475,21 @@ describe('ChatSessionService.recoverAfterWatchdogStop (TASK_2026_2288 C)', () =>
     r.abort(INPUT.tabId, 500);
     await expect(r.userContinue()).resolves.toEqual({ justResumed: true });
     expect(r.state.launches).toBe(1);
+  });
+
+  it('a session id equal to another tab id does not contend for this recovery (#1634)', async () => {
+    const r = receiver();
+    const folder = deferred<string>();
+    r.resolveSessionFolder.mockImplementationOnce(() => folder.promise);
+    const recovery = r.recover();
+    await settle();
+    // A different session whose UUID equals this tab's id opens a continue in
+    // another tab while the recovery is in flight; it is no contest for this tab.
+    const intent = r.self.beginUserIntent(INPUT.tabId, 'other-tab');
+    folder.resolve('/work/tree');
+    await expect(recovery).resolves.toEqual({ recovered: true });
+    intent.end();
+    expect(r.sendMessageToSession).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -610,7 +620,7 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
 
   it('leaves the session to a user continue that is already open', async () => {
     const r = receiver();
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     await expect((r.self as Recoverable).recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
       recovered: false,
       reason: 'already-active',
@@ -639,7 +649,7 @@ describe('ChatSessionService.recoverCancelledContinuation (phantom tool cancella
   it('does not spend the hourly budget on attempts a user continue vetoed', async () => {
     const r = receiver();
     const self = r.self as Recoverable;
-    const intent = r.self.beginUserIntent([INPUT.sessionId, INPUT.tabId]);
+    const intent = r.self.beginUserIntent(INPUT.sessionId, INPUT.tabId);
     for (let i = 0; i < 4; i++) {
       await expect(self.recoverCancelledContinuation(CONTINUATION)).resolves.toEqual({
         recovered: false,
