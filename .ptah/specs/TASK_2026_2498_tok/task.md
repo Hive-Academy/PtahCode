@@ -18,6 +18,11 @@ Evaluation: `small-fix-evaluation.md` in this folder (copied, read only)
    when `authenticateWithoutRegistry` refuses for that reason.
 5. The dead token-free Ptah MCP URL removed from `buildCodexLaneConfig`.
 6. The two documentation pages rewritten, plus the port-conflict page.
+7. Caller tokens for the benchmark, which drives the real HTTP transport. The
+   `cli-headless` host mints its own. The Electron host gets them from the
+   launched app, which issues one privileged credential per requested root and
+   logs them on a throwaway temp home only
+   (`apps/ptah-electron/src/activation/bench-mcp-credentials.ts`).
 
 No folder or path limit was added to any tool.
 
@@ -55,3 +60,26 @@ untokened grace path never applies to it.
 - Live gate probe with the `curl` binary against a server built from this
   worktree, and live lane runs against each installed caller. See
   `live-test-results.md`.
+
+### Round 2, the Electron bench host (commit `544a8de524`)
+
+- Focused checks: `tsc` for `mcp-bench` and for `ptah-electron` (app and spec
+  projects), `eslint` on the six changed files, and the Jest suites
+  `electron-host.spec.ts` (39), `bench-mcp-credentials.spec.ts` (18, new),
+  `bench-hosts.spec.ts`, `host-launcher.spec.ts`, `bench-host-boot.spec.ts`
+  (129 in total), plus the four Electron activation suites (93).
+- Independent logic review of the new diff before the push: no blocker, two
+  should-fix items, both fixed. A credential line cut by a chunk boundary or by
+  the tail limit could reach a diagnostic unredacted, and a token map short of a
+  requested root surfaced later as a bare HTTP 401.
+- Benchmarks, both branch against `main`: the `bench` smoke subset in GitHub
+  Actions, and the Haiku navigation harness of TASK_2026_2320_15a6 on two
+  isolated desktop instances. Both sides answered 8 of 8 navigation tasks with
+  no tool error and no authorization refusal. See `benchmark-comparison.md`.
+- Total live spend: about US$0.45 against a US$5 ceiling.
+
+### Known test gap
+
+Nothing asserts that `callerFor` in `bench-hosts.ts` hands an extra root the
+token from `electron.mcpTokens`. The same wiring for `cli-headless` is untested
+today; making it testable needs an injectable Electron launcher.
