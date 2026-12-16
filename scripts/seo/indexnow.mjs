@@ -43,6 +43,7 @@ const MAX_URLS = 10_000;
  */
 export const DISCOVERY_DEADLINE_MS = 90_000;
 const SITEMAP_CONCURRENCY = 4;
+const MAX_REDIRECTS = 5;
 
 /** Run `fn` over `items`, `limit` at a time. */
 async function eachLimited(items, limit, fn) {
@@ -73,8 +74,11 @@ export async function sitemapUrls(
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), deadlineMs);
   timer.unref?.();
-  // A body that is not a sitemap (an HTML page served with 200) counts as unread.
+  const siteOrigin = new URL(origin).origin;
+  // A body that is not a sitemap (an HTML page served with 200) counts as
+  // unread, and so does a sitemap on another site, which is never fetched.
   const read = async (url) => {
+    if (new URL(url).origin !== siteOrigin) return null;
     const text = await fetchText(url, { signal: stop.signal }).catch(
       () => null,
     );
@@ -146,11 +150,29 @@ export async function ping({
   fetchImpl = fetch,
   discoveryDeadlineMs = DISCOVERY_DEADLINE_MS,
 }) {
-  // Each request, body included, has a deadline, so a stalled answer cannot hold up the deploy job.
+  // Each request, body included, has a deadline, so a stalled answer cannot
+  // hold up the deploy job. Redirects are followed by hand and only on the
+  // site itself, so nothing is fetched from another host.
+  const siteOrigin = new URL(origin).origin;
   const fetchText = async (url, { signal } = {}) => {
-    const r = await fetchImpl(url, { signal: requestSignal(signal) });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return r.text();
+    let current = url;
+    for (let hop = 0; ; hop++) {
+      if (new URL(current).origin !== siteOrigin)
+        throw new Error(`${current} is not on ${siteOrigin}`);
+      const r = await fetchImpl(current, {
+        redirect: 'manual',
+        signal: requestSignal(signal),
+      });
+      const location = r.headers?.get?.('location');
+      if (r.status >= 300 && r.status < 400 && location) {
+        await r.body?.cancel?.();
+        if (hop >= MAX_REDIRECTS) throw new Error('too many redirects');
+        current = new URL(location, current).href;
+        continue;
+      }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.text();
+    }
   };
 
   const served = await fetchText(`${origin}/${key}.txt`).catch(() => '');
@@ -189,8 +211,8 @@ async function main(argv) {
   let origin = '';
   let keyDir = '';
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--origin') origin = argv[++i].replace(/\/+$/, '');
-    else if (argv[i] === '--key-dir') keyDir = argv[++i];
+    if (argv[i] === '--origin') origin = (argv[++i] ?? '').replace(/\/+$/, '');
+    else if (argv[i] === '--key-dir') keyDir = argv[++i] ?? '';
   }
   if (!origin || !keyDir) {
     console.error(

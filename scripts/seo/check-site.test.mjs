@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   checkDist,
   checkLive,
@@ -14,15 +16,21 @@ import {
   checkRobots,
   createReport,
   extractPage,
+  hasNoindex,
+  headerNoindex,
   isSitemapXml,
   normalizeUrl,
   parseRobots,
+  parseSitemap,
   robotsAllows,
   robotsBlocksRoot,
   routeForFile,
+  routeForUrl,
   stripInert,
 } from './check-site.mjs';
-import { findKey, ping, sitemapUrls } from './indexnow.mjs';
+import { findKey, INDEXNOW_ENDPOINT, ping, sitemapUrls } from './indexnow.mjs';
+
+const CHECK_SITE = fileURLToPath(new URL('./check-site.mjs', import.meta.url));
 
 const KEY = '0123456789abcdef0123456789abcdef';
 
@@ -771,4 +779,230 @@ test('IndexNow: when sitemap.xml lists no pages, sitemap-index.xml is tried', as
     urls: ['https://docs.ptah.live/'],
     incomplete: false,
   });
+});
+
+test('commented-out or template markup does not count as a title, JSON-LD or heading', () => {
+  const p = extractPage(
+    page({
+      extraHead:
+        '<!-- <title>Old</title> --><!-- <script type="application/ld+json">{"@type":"FAQPage"}</script> -->',
+      h1: 'Real',
+      body: '<template><h1>Draft</h1></template>',
+    }),
+  );
+  assert.equal(p.titles.length, 1);
+  assert.deepEqual(p.h1s, ['Real']);
+  assert.ok(!JSON.stringify(p.jsonLd).includes('FAQPage'));
+});
+
+test('max-image-preview:none is not noindex; a crawler-scoped X-Robots-Tag only binds that crawler', () => {
+  assert.equal(hasNoindex('max-image-preview:none'), false);
+  assert.equal(hasNoindex('index, follow, NONE'), true);
+  assert.equal(headerNoindex('max-image-preview:none'), false);
+  assert.equal(headerNoindex('otherbot: noindex'), false);
+  assert.equal(headerNoindex('googlebot: noindex'), true);
+  assert.equal(headerNoindex('otherbot: noindex, googlebot: none'), true);
+  assert.equal(headerNoindex('unavailable_after: 2027-01-01, noindex'), true);
+});
+
+test('parseSitemap reads real <loc> elements only: comments, CDATA and prefixes', () => {
+  const xml = `<?xml version="1.0"?><!-- <sitemapindex> --><s:urlset xmlns:s="http://www.sitemaps.org/schemas/sitemap/0.9">
+<!-- <s:url><s:loc>https://ptah.live/gone</s:loc></s:url> -->
+<s:url><s:loc>https://ptah.live/</s:loc></s:url>
+<s:url><s:loc><![CDATA[https://ptah.live/download]]></s:loc></s:url></s:urlset>`;
+  assert.deepEqual(parseSitemap(xml), {
+    isIndex: false,
+    locs: ['https://ptah.live/', 'https://ptah.live/download'],
+  });
+  assert.deepEqual(parseSitemap('<html><loc>x</loc></html>'), {
+    isIndex: false,
+    locs: [],
+  });
+});
+
+test('routeForUrl matches the build route of a page', () => {
+  assert.equal(
+    routeForUrl('https://ptah.live/download/index.html'),
+    '/download',
+  );
+  assert.equal(routeForUrl('https://ptah.live/download/'), '/download');
+  assert.equal(routeForUrl('https://ptah.live/'), '/');
+  assert.equal(routeForUrl('https://ptah.live/index.html'), '/');
+});
+
+test('a sitemap page that robots.txt blocks for Googlebot is an error', () => {
+  const report = checkDist(
+    build(
+      goodSite({
+        'robots.txt':
+          'User-agent: *\nAllow: /\nDisallow: /download\n\nSitemap: https://ptah.live/sitemap.xml\n',
+      }),
+    ),
+  );
+  assert.ok(
+    messages(report, 'error').some((m) =>
+      /download is listed in the sitemap but robots.txt blocks Googlebot/.test(
+        m,
+      ),
+    ),
+  );
+});
+
+function liveFetch(site) {
+  const fetched = [];
+  const fetchUrl = async (url) => {
+    fetched.push(url);
+    const r = site[url];
+    if (r instanceof Error) throw r;
+    if (r === undefined)
+      return { status: 404, text: '', headers: new Headers() };
+    if (typeof r === 'string')
+      return { status: 200, text: r, headers: new Headers() };
+    return {
+      status: r.status ?? 200,
+      text: r.text ?? '',
+      headers: new Headers(r.headers ?? {}),
+    };
+  };
+  return { fetchUrl, fetched };
+}
+
+test('live mode: robots.txt failures, blocked pages and other sites', async () => {
+  const pages = {
+    'https://ptah.live/sitemap.xml': sitemap('/', '/download'),
+    'https://ptah.live/': page(),
+    'https://ptah.live/download': page({ url: 'https://ptah.live/download' }),
+    'https://ptah.live/llms.txt': LLMS,
+  };
+  const run = async (site) => {
+    const { fetchUrl, fetched } = liveFetch({ ...pages, ...site });
+    const report = await checkLive('https://ptah.live', { fetchUrl });
+    return { report, fetched };
+  };
+
+  const down = await run({ 'https://ptah.live/robots.txt': { status: 503 } });
+  assert.match(
+    messages(down.report, 'error').join('\n'),
+    /robots.txt: robots.txt returned HTTP 503/,
+  );
+  const limited = await run({
+    'https://ptah.live/robots.txt': { status: 429 },
+  });
+  assert.match(messages(limited.report, 'error').join('\n'), /HTTP 429/);
+  const broken = await run({
+    'https://ptah.live/robots.txt': new Error('connection reset'),
+  });
+  assert.match(
+    messages(broken.report, 'error').join('\n'),
+    /could not be fetched \(connection reset\)/,
+  );
+  const missing = await run({});
+  assert.deepEqual(messages(missing.report, 'error'), []);
+  assert.match(
+    messages(missing.report, 'warning').join('\n'),
+    /no robots.txt \(HTTP 404\)/,
+  );
+
+  const blocked = await run({
+    'https://ptah.live/robots.txt':
+      'User-agent: *\nDisallow: /download\n\nSitemap: https://ptah.live/sitemap.xml\n',
+  });
+  assert.deepEqual(messages(blocked.report, 'error'), [
+    'https://ptah.live/download: is listed in the sitemap but robots.txt blocks Googlebot from it',
+  ]);
+
+  const scoped = await run({
+    'https://ptah.live/robots.txt': ROBOTS,
+    'https://ptah.live/download': {
+      text: page({ url: 'https://ptah.live/download' }),
+      headers: { 'x-robots-tag': 'otherbot: noindex' },
+    },
+  });
+  assert.deepEqual(messages(scoped.report, 'error'), []);
+
+  const elsewhere = await run({
+    'https://ptah.live/robots.txt': ROBOTS,
+    'https://ptah.live/sitemap.xml':
+      '<sitemapindex><sitemap><loc>https://evil.example/s.xml</loc></sitemap><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>',
+    'https://ptah.live/pages.xml': sitemap('/'),
+  });
+  assert.ok(
+    !elsewhere.fetched.some((u) => !u.startsWith('https://ptah.live/')),
+  );
+  assert.match(
+    messages(elsewhere.report, 'error').join('\n'),
+    /sitemap URL https:\/\/evil.example\/s.xml is not on https:\/\/ptah.live/,
+  );
+});
+
+test('IndexNow: never fetches a sitemap or a redirect on another site', async () => {
+  const fetched = [];
+  const fetchImpl = async (url, init) => {
+    fetched.push(url);
+    if (init?.method === 'POST') return new Response('', { status: 202 });
+    const body = {
+      [`https://ptah.live/${KEY}.txt`]: KEY,
+      'https://ptah.live/sitemap.xml':
+        '<sitemapindex><sitemap><loc>https://evil.example/s.xml</loc></sitemap><sitemap><loc>https://ptah.live/moved.xml</loc></sitemap><sitemap><loc>https://ptah.live/pages.xml</loc></sitemap></sitemapindex>',
+      'https://ptah.live/pages.xml': sitemap('/'),
+    }[url];
+    if (url === 'https://ptah.live/moved.xml')
+      return new Response('', {
+        status: 301,
+        headers: { location: 'https://evil.example/moved.xml' },
+      });
+    return body === undefined
+      ? new Response('', { status: 404 })
+      : new Response(body, { status: 200 });
+  };
+  const result = await ping({
+    origin: 'https://ptah.live',
+    key: KEY,
+    fetchImpl,
+  });
+  assert.deepEqual(result, { status: 202, count: 1, incomplete: true });
+  assert.ok(
+    !fetched.some(
+      (u) => !u.startsWith('https://ptah.live/') && u !== INDEXNOW_ENDPOINT,
+    ),
+  );
+});
+
+test('the CLI needs a value after --dir and --url', () => {
+  for (const flag of ['--dir', '--url']) {
+    const r = spawnSync(process.execPath, [CHECK_SITE, flag], {
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, new RegExp(`${flag} needs a value`));
+  }
+});
+
+test('a FAQPage question whose name or answer is not text is an error, not a crash', () => {
+  const report = createReport();
+  checkPage(
+    page({
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@graph': [
+          { '@type': 'SoftwareApplication', name: 'PtahCode' },
+          {
+            '@type': 'FAQPage',
+            mainEntity: [
+              { name: { a: 1 }, acceptedAnswer: { text: 'x' } },
+              { name: 'Q', acceptedAnswer: { text: 42 } },
+            ],
+          },
+        ],
+      },
+    }),
+    'index.html',
+    report,
+  );
+  assert.equal(
+    messages(report, 'error').filter((m) =>
+      /FAQPage question without a name or an accepted answer/.test(m),
+    ).length,
+    2,
+  );
 });

@@ -78,9 +78,10 @@ export function decodeEntities(text) {
  * Drop everything a browser never renders as page content: comments, the raw
  * text of <script> and <style>, and whole <template> subtrees, nested ones
  * included. One left-to-right pass, so a "<!--" inside a style or script is
- * text there, not a comment. Tags that remain are live.
+ * text there, not a comment. Tags that remain are live. With `keepRaw`, live
+ * <script> and <style> elements are kept whole (for JSON-LD).
  */
-export function stripInert(html) {
+export function stripInert(html, { keepRaw = false } = {}) {
   const token = /<!--|<(script|style)\b[^>]*>|<(\/?)template\b[^>]*>/gi;
   let out = '';
   let depth = 0; // <template> nesting
@@ -111,12 +112,49 @@ export function stripInert(html) {
       from = token.lastIndex;
       continue;
     }
-    if (depth === 0) out += before + ' ';
+    if (depth === 0)
+      out += before + (keepRaw && m[1] ? html.slice(m.index, resume) : ' ');
     from = resume;
     token.lastIndex = resume;
   }
   // An unclosed <template> hides the rest of the document.
   return depth === 0 ? out + html.slice(from) : out;
+}
+
+/** True when a robots directive list ("noindex, nofollow") holds noindex or none as a whole directive. */
+export function hasNoindex(directives) {
+  return directives
+    .toLowerCase()
+    .split(',')
+    .some((d) => ['noindex', 'none'].includes(d.trim()));
+}
+
+/** Directive names that take a value after a colon; any other "name:" starts a crawler-scoped list. */
+const VALUED_DIRECTIVES = new Set([
+  'max-snippet',
+  'max-image-preview',
+  'max-video-preview',
+  'unavailable_after',
+  'indexifembedded',
+]);
+
+/**
+ * True when an X-Robots-Tag header hides the page from `agent`: a noindex or
+ * none that is unscoped or scoped to that crawler ("googlebot: noindex").
+ */
+export function headerNoindex(header, agent = 'googlebot') {
+  let scope = null; // null: applies to every crawler
+  for (const raw of header.toLowerCase().split(',')) {
+    let d = raw.trim();
+    const m = d.match(/^([a-z0-9_.-]+)\s*:\s*(.*)$/);
+    if (m && !VALUED_DIRECTIVES.has(m[1])) {
+      scope = m[1];
+      d = m[2].trim();
+    }
+    if ((scope === null || scope === agent) && ['noindex', 'none'].includes(d))
+      return true;
+  }
+  return false;
 }
 
 /** Visible-ish text of an HTML fragment: tags and inert content removed, whitespace collapsed. */
@@ -127,7 +165,10 @@ export function textOf(html) {
 }
 
 /** Pull the SEO-relevant facts out of one HTML document. */
-export function extractPage(html) {
+export function extractPage(source) {
+  // Only live elements count: comments and <template> content are dropped
+  // first. Script elements stay, because JSON-LD lives in them.
+  const html = stripInert(source, { keepRaw: true });
   const head = html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? '';
   const body = html.match(/<body\b[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
 
@@ -159,9 +200,9 @@ export function extractPage(html) {
   const htmlLang =
     parseAttributes((html.match(/<html\b[^>]*>/i) ?? ['<html>'])[0]).lang ?? '';
 
-  const h1s = [...body.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map((m) =>
-    textOf(m[1]),
-  );
+  const h1s = [
+    ...stripInert(body).matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi),
+  ].map((m) => textOf(m[1]));
 
   const jsonLd = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
     .filter((m) =>
@@ -224,6 +265,12 @@ export function routeForFile(relPath) {
   return p.length > 1 ? p.replace(/\/$/, '') : '/';
 }
 
+/** The build route a site URL maps to, the same key as routeForFile: /download/index.html is /download. */
+export function routeForUrl(url) {
+  const p = new URL(url).pathname.replace(/\/index\.html$/, '/');
+  return p.length > 1 ? p.replace(/\/+$/, '') : '/';
+}
+
 // --------------------------------------------------------------------------
 // Checks
 // --------------------------------------------------------------------------
@@ -258,7 +305,7 @@ export function checkPage(
   const page = extractPage(html);
   const { titles, meta, canonicals, h1s, jsonLd } = page;
 
-  page.noindex = page.robotsMeta.some((r) => /\b(noindex|none)\b/.test(r));
+  page.noindex = page.robotsMeta.some(hasNoindex);
 
   // Title
   if (titles.length === 0 || !titles[0]) report.error(where, 'missing <title>');
@@ -369,8 +416,10 @@ export function checkPage(
     const questions = [].concat(faq.mainEntity ?? []);
     if (questions.length === 0) report.error(where, 'FAQPage has no questions');
     for (const q of questions) {
-      const name = (q?.name ?? '').trim();
-      const answer = textOf(q?.acceptedAnswer?.text ?? '');
+      const rawName = q?.name;
+      const rawAnswer = q?.acceptedAnswer?.text;
+      const name = typeof rawName === 'string' ? rawName.trim() : '';
+      const answer = typeof rawAnswer === 'string' ? textOf(rawAnswer) : '';
       if (!name || !answer)
         report.error(
           where,
@@ -470,6 +519,12 @@ export function robotsAllows(robots, agent, urlPath = '/') {
   return best ? best.allow : true;
 }
 
+/** robotsAllows for a full URL: its path and query, as crawlers match them. */
+export function robotsAllowsUrl(robots, agent, url) {
+  const u = new URL(url);
+  return robotsAllows(robots, agent, `${u.pathname}${u.search}`);
+}
+
 /** True when the robots rules for `agent` block the site root. */
 export function robotsBlocksRoot(robots, agent) {
   return !robotsAllows(robots, agent, '/');
@@ -502,20 +557,38 @@ export function checkRobots(
 
 /** Parse the <loc> values out of a sitemap or sitemap index. */
 /** True when a response body is a sitemap, not an HTML error page served with 200. */
-export function isSitemapXml(text) {
+function sitemapRoot(text) {
   // The document's first element, after the XML prolog, comments and doctype.
   const rest = (text ?? '')
     .replace(/^\uFEFF/, '')
     .replace(/^(?:\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i, '');
-  return /^<(?:[\w.-]+:)?(urlset|sitemapindex)\b/i.test(rest);
+  return (
+    rest.match(/^<(?:[\w.-]+:)?(urlset|sitemapindex)\b/i)?.[1].toLowerCase() ??
+    null
+  );
 }
 
+export function isSitemapXml(text) {
+  return sitemapRoot(text) !== null;
+}
+
+/**
+ * The root type and <loc> values of a sitemap or sitemap index, read from
+ * live elements only (comments dropped), with or without a namespace prefix
+ * and with CDATA allowed. A document that is not a sitemap has no locs.
+ */
 export function parseSitemap(xml) {
-  const isIndex = /<sitemapindex\b/i.test(xml);
-  const locs = [...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/gi)].map((m) =>
-    decodeEntities(m[1]),
-  );
-  return { isIndex, locs };
+  const root = sitemapRoot(xml);
+  if (!root) return { isIndex: false, locs: [] };
+  const live = xml.replace(/<!--[\s\S]*?-->/g, ' ');
+  const locs = [
+    ...live.matchAll(
+      /<(?:[\w.-]+:)?loc\b[^>]*>\s*(?:<!\[CDATA\[\s*([\s\S]*?)\s*\]\]>|([^<]*?))\s*<\/(?:[\w.-]+:)?loc>/gi,
+    ),
+  ]
+    .map((m) => decodeEntities((m[1] ?? m[2] ?? '').trim()))
+    .filter(Boolean);
+  return { isIndex: root === 'sitemapindex', locs };
 }
 
 export function checkSitemap(
@@ -538,7 +611,11 @@ export function checkSitemap(
     if (seen.has(key)) report.warn(where, `sitemap lists ${loc} twice`);
     seen.add(key);
   }
-  for (const m of xml.matchAll(/<lastmod>\s*([^<]+?)\s*<\/lastmod>/gi)) {
+  for (const m of xml
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .matchAll(
+      /<(?:[\w.-]+:)?lastmod>\s*([^<]+?)\s*<\/(?:[\w.-]+:)?lastmod>/gi,
+    )) {
     const d = Date.parse(m[1]);
     if (Number.isNaN(d)) report.error(where, `lastmod "${m[1]}" is not a date`);
     else if (d > Date.now() + 36 * 3600 * 1000)
@@ -636,8 +713,9 @@ export function checkDist(dir, { origin = SITE_ORIGIN } = {}) {
     report.error('index.html', 'home page has no SoftwareApplication JSON-LD');
 
   const robotsTxt = read('robots.txt');
+  let robots = null;
   if (robotsTxt === null) report.error('robots.txt', 'missing');
-  else checkRobots(robotsTxt, 'robots.txt', report, { origin });
+  else robots = checkRobots(robotsTxt, 'robots.txt', report, { origin });
 
   const sitemapXml = read('sitemap.xml');
   if (sitemapXml === null) report.error('sitemap.xml', 'missing');
@@ -647,8 +725,13 @@ export function checkDist(dir, { origin = SITE_ORIGIN } = {}) {
     });
     const inSitemap = new Set(locs.map(normalizeUrl));
     for (const loc of locs) {
-      const route = new URL(loc).pathname.replace(/\/$/, '') || '/';
+      const route = routeForUrl(loc);
       const page = pages.get(route);
+      if (robots && !robotsAllowsUrl(robots, 'Googlebot', loc))
+        report.error(
+          'sitemap.xml',
+          `${loc} is listed in the sitemap but robots.txt blocks Googlebot from it`,
+        );
       if (!page)
         report.error(
           'sitemap.xml',
@@ -681,7 +764,7 @@ export function checkDist(dir, { origin = SITE_ORIGIN } = {}) {
     for (const link of checkLlmsTxt(llms, 'llms.txt', report)) {
       if (!link.startsWith(`${origin}/`) && link !== origin) continue;
       const p = new URL(link).pathname;
-      const route = p.replace(/\/$/, '') || '/';
+      const route = routeForUrl(link);
       if (!pages.has(route) && read(p.replace(/^\//, '')) === null)
         report.error(
           'llms.txt',
@@ -734,20 +817,48 @@ export function requestSignal(signal) {
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-async function get(url, { signal } = {}) {
-  // The signal also aborts reading the body.
-  const res = await fetch(url, {
-    redirect: 'follow',
-    headers: { 'user-agent': UA },
-    signal: requestSignal(signal),
-  });
-  return {
-    status: res.status,
-    redirected: res.redirected,
-    finalUrl: res.url,
-    headers: res.headers,
-    text: await res.text(),
-  };
+const MAX_REDIRECTS = 5;
+
+/**
+ * Fetch a URL, following up to five redirects by hand. With `origin`, a
+ * redirect that leaves that origin is not followed: the 3xx answer comes back
+ * as it is, so the checker never sends a request to another site.
+ */
+async function get(url, { signal, origin } = {}) {
+  let current = url;
+  for (let hop = 0; ; hop++) {
+    // The signal also aborts reading the body.
+    const res = await fetch(current, {
+      redirect: 'manual',
+      headers: { 'user-agent': UA },
+      signal: requestSignal(signal),
+    });
+    const location = res.headers.get('location');
+    if (res.status >= 300 && res.status < 400 && location) {
+      const next = new URL(location, current).href;
+      const leaves = origin && new URL(next).origin !== new URL(origin).origin;
+      if (!leaves && hop < MAX_REDIRECTS) {
+        await res.body?.cancel();
+        current = next;
+        continue;
+      }
+      await res.body?.cancel();
+      return {
+        status: res.status,
+        redirected: true,
+        finalUrl: next,
+        headers: res.headers,
+        text: '',
+      };
+    }
+    return {
+      status: res.status,
+      redirected: hop > 0,
+      finalUrl: current,
+      headers: res.headers,
+      text: await res.text(),
+    };
+  }
 }
 
 /** Check a deployed site through its robots.txt and sitemap. Returns the report. */
@@ -769,7 +880,14 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
   const report = createReport();
   origin = origin.replace(/\/+$/, '');
   const timedOut = () => stopSignal.aborted;
-  const fetchAny = (url) => fetchUrl(url, { signal: stopSignal });
+  const siteOrigin = new URL(origin).origin;
+  // Only URLs on the site being checked are fetched; a sitemap that points
+  // elsewhere is reported, not followed.
+  const fetchAny = async (url) => {
+    if (new URL(url).origin !== siteOrigin)
+      throw new Error(`not fetched because it is not on ${siteOrigin}`);
+    return fetchUrl(url, { signal: stopSignal, origin: siteOrigin });
+  };
 
   const fetchOk = async (url, what) => {
     try {
@@ -787,19 +905,36 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
     }
   };
 
-  // A missing robots.txt means "crawl everything", so it is only a warning.
-  const robots = await fetchAny(`${origin}/robots.txt`).catch(() => null);
+  // A missing robots.txt (4xx) means "crawl everything", so it is only a
+  // warning. A server error, 429 or failed request makes Google stop crawling
+  // the site, so that is an error.
+  let robotsError = null;
+  const robots = await fetchAny(`${origin}/robots.txt`).catch((e) => {
+    robotsError = e;
+    return null;
+  });
   const sitemapUrls = [];
-  if (robots?.status === 200)
-    sitemapUrls.push(
-      ...checkRobots(robots.text, `${origin}/robots.txt`, report, { origin })
-        .sitemaps,
-    );
-  else if (!timedOut())
-    report.warn(
-      `${origin}/robots.txt`,
-      `no robots.txt (HTTP ${robots?.status ?? 'error'}); crawlers have to guess where the sitemap is`,
-    );
+  let robotsRules = null;
+  if (robots?.status === 200) {
+    robotsRules = checkRobots(robots.text, `${origin}/robots.txt`, report, {
+      origin,
+    });
+    sitemapUrls.push(...robotsRules.sitemaps);
+  } else if (!timedOut()) {
+    const status = robots?.status;
+    if (!robots || status === 429 || status >= 500)
+      report.error(
+        `${origin}/robots.txt`,
+        robots
+          ? `robots.txt returned HTTP ${status}; Google stops crawling a site while its robots.txt fails`
+          : `robots.txt could not be fetched (${robotsError?.message ?? 'error'}); Google stops crawling a site while its robots.txt fails`,
+      );
+    else
+      report.warn(
+        `${origin}/robots.txt`,
+        `no robots.txt (HTTP ${status}); crawlers have to guess where the sitemap is`,
+      );
+  }
   if (sitemapUrls.length === 0 && !timedOut()) {
     // Astro/Starlight writes sitemap-index.xml; most other sites write sitemap.xml.
     for (const candidate of [
@@ -838,8 +973,10 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
     const r = await fetchOk(url, 'sitemap');
     if (!r) continue;
     const { isIndex, locs } = checkSitemap(r.text, url, report, { origin });
-    if (isIndex) queue.push(...locs);
-    else for (const loc of locs) pageUrls.add(loc);
+    // checkSitemap already reports a URL on another site; it is not fetched.
+    const own = locs.filter((loc) => URL.parse(loc)?.origin === siteOrigin);
+    if (isIndex) queue.push(...own);
+    else for (const loc of own) pageUrls.add(loc);
   }
   if (sitemapUrls.length > 0 && pageUrls.size === 0 && !timedOut())
     report.error(origin, 'the sitemap lists no pages');
@@ -869,8 +1006,13 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
       );
       return;
     }
-    const xRobots = (r.headers.get?.('x-robots-tag') ?? '').toLowerCase();
-    if (/noindex/.test(xRobots))
+    if (robotsRules && !robotsAllowsUrl(robotsRules, 'Googlebot', url))
+      report.error(
+        url,
+        'is listed in the sitemap but robots.txt blocks Googlebot from it',
+      );
+    const xRobots = r.headers.get?.('x-robots-tag') ?? '';
+    if (headerNoindex(xRobots))
       report.error(
         url,
         `X-Robots-Tag: ${xRobots} hides a sitemap page from search`,
@@ -938,7 +1080,10 @@ async function main(argv) {
   let strict = false;
   let deadlineMs = LIVE_DEADLINE_MS;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--dir') dirs.push(argv[++i]);
+    if ((argv[i] === '--dir' || argv[i] === '--url') && !argv[i + 1]) {
+      console.error(`${argv[i]} needs a value`);
+      return 2;
+    } else if (argv[i] === '--dir') dirs.push(argv[++i]);
     else if (argv[i] === '--deadline') {
       deadlineMs = Number(argv[++i]) * 1000;
       // setTimeout fires at once for delays above 2^31 - 1 ms (about 24 days).
