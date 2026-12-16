@@ -20,6 +20,7 @@ const knownGit = {
 
 function render(git: SessionGitState, originBranch?: string) {
   const state = signal(git);
+  const paused = signal(false);
   const untrack = jest.fn();
   const track = jest.fn(() => untrack);
   const openScm = jest.fn().mockResolvedValue(undefined);
@@ -36,7 +37,10 @@ function render(git: SessionGitState, originBranch?: string) {
           }),
         },
       },
-      { provide: UnavailableGitRootsStore, useValue: { roots: () => [] } },
+      { provide: UnavailableGitRootsStore, useValue: {
+        roots: () => paused() ? [{ path: '/workspace' }] : [],
+        isPaused: () => paused(),
+      } },
       { provide: VSCodeService, useValue: { config: () => ({}) } },
       { provide: SessionGitStatsStore, useValue: { stateFor: state, track } },
       { provide: SessionWorktreeLookup, useValue: { worktreeFor: () => ({ worktreePath: null }) } },
@@ -48,10 +52,24 @@ function render(git: SessionGitState, originBranch?: string) {
   fixture.componentRef.setInput('tabId', 'tab-1');
   fixture.detectChanges();
   const root = fixture.nativeElement as HTMLElement;
-  return { fixture, root, state, track, untrack, openScm };
+  return { fixture, root, state, track, untrack, openScm, paused };
 }
 
 describe(InspectorGitSectionComponent.name, () => {
+  it('replaces stale counts and actions with one live worktree notice until recovery', () => {
+    const { fixture, root, paused } = render(knownGit);
+    paused.set(true);
+    fixture.detectChanges();
+    expect(root.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(root.querySelector('[role="status"]')?.textContent).toContain('Ptah will check again.');
+    expect(root.textContent).not.toContain('Review changes');
+    expect(root.textContent).not.toContain('feat/inspector');
+    paused.set(false);
+    fixture.detectChanges();
+    expect(root.querySelector('[role="status"]')).toBeNull();
+    expect(root.textContent).toContain('feat/inspector');
+  });
+
   it('shows the branch and signed counts in the shared section and opens Review changes', () => {
     const { root, openScm } = render(knownGit);
     const section = root.querySelector('ptah-surface-section[role="region"]');
