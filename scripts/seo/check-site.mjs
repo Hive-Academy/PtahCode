@@ -733,7 +733,7 @@ function sitemapRoot(text) {
     .replace(/^(?:\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i, '');
   const m = rest.match(
     new RegExp(
-      `^<(?:(${XML_NAME}):)?(urlset|sitemapindex)((?:\\s+[^\\s=/>]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+))?)*)\\s*\\/?>`,
+      `^<(?:(${XML_NAME}):)?(urlset|sitemapindex)((?:\\s+[^\\s=/>]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>"'][^\\s>]*))?)*)\\s*\\/?>`,
       'iu',
     ),
   );
@@ -761,7 +761,9 @@ export function isSitemapXml(text) {
 }
 
 // One XML token: a comment, CDATA, a processing instruction or doctype, a
-// start, end or empty-element tag, or a run of text.
+// start, end or empty-element tag, or a run of text. An unquoted attribute
+// value never starts with a quote, so a quoted value has only one reading and
+// a tag with no closing ">" fails in one pass instead of backtracking.
 const XML_TOKEN = new RegExp(
   [
     '<!--[\\s\\S]*?(?:-->|$)',
@@ -770,7 +772,7 @@ const XML_TOKEN = new RegExp(
     '<\\?[\\s\\S]*?(?:\\?>|$)',
     '<!DOCTYPE[^[>]*(?:\\[[\\s\\S]*?\\][^>]*)?>?',
     '<![^>]*>?',
-    `<(\\/?)(${XML_NAME}(?::${XML_NAME})?)((?:\\s+[^\\s=/>]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+))?)*)\\s*(\\/?)>`,
+    `<(\\/?)(${XML_NAME}(?::${XML_NAME})?)((?:\\s+[^\\s=/>]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>"'][^\\s>]*))?)*)\\s*(\\/?)>`,
     '[^<]+',
     '<',
   ].join('|'),

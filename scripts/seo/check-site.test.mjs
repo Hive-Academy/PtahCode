@@ -1370,6 +1370,15 @@ test('a tag with no closing ">" fails fast instead of backtracking', () => {
   assert.ok(performance.now() - started < 1000);
 });
 
+test('a sitemap tag with no closing ">" fails fast instead of backtracking', () => {
+  const ns = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+  const attrs = Array.from({ length: 40 }, (_, i) => ` a${i}="b c"`).join('');
+  const started = performance.now();
+  assert.equal(isSitemapXml(`<urlset xmlns="${ns}"${attrs}!`), false);
+  parseSitemap(`<urlset xmlns="${ns}"><url${attrs}!`);
+  assert.ok(performance.now() - started < 1000);
+});
+
 test('the CLI needs a value after --dir, --url and --deadline, not another option', () => {
   for (const flag of ['--dir', '--url', '--deadline']) {
     const r = spawnSync(process.execPath, [CHECK_SITE, flag, '--strict'], {
