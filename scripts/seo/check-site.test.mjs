@@ -1346,3 +1346,38 @@ test('the CLI needs a value after --dir, --url and --deadline, not another optio
     assert.match(r.stderr, new RegExp(`${flag} needs a value`));
   }
 });
+
+test('a title or JSON-LD is read from its own element, not from tag-like attribute text', () => {
+  const html =
+    '<html><head><script data-x="<title>99"></script>' +
+    '<script data-y="<title "></script><title>Real title</title>' +
+    '<script type="application/ld+json">{"@type":"Organization"}</script>' +
+    '</head><body></body></html>';
+  const page = extractPage(html);
+  assert.deepEqual(page.titles, ['Real title']);
+  assert.deepEqual(page.jsonLd, ['{"@type":"Organization"}']);
+});
+
+test('an entry with a very long list of lastmods does not throw', () => {
+  const lastmods = '<lastmod>2026-12-01</lastmod>'.repeat(200_000);
+  const { lastmods: read } = parseSitemap(
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/</loc>${lastmods}</url></urlset>`,
+  );
+  assert.equal(read.length, 200_000);
+});
+
+test('an empty lastmod is reported in both of its spellings', () => {
+  for (const empty of ['<lastmod/>', '<lastmod></lastmod>']) {
+    const report = createReport();
+    checkSitemap(
+      `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/</loc>${empty}</url></urlset>`,
+      'sitemap.xml',
+      report,
+    );
+    assert.match(
+      report.errors.map((e) => e.message).join('\n'),
+      /lastmod "" is not a date/,
+      empty,
+    );
+  }
+});

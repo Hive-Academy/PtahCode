@@ -93,7 +93,9 @@ export function decodeEntities(text) {
 const TAG_ATTRS = `(?:=\\s*"[^"]*"|=\\s*'[^']*'|=(?!\\s*["'])|[^>=])*`;
 const TAG_REST = `${TAG_ATTRS}>`;
 // What stripInert leaves in place of a text-only element's content when it is
-// given a `raw` table: the index of that content in the table.
+// given a `raw` table: the index of that element's record in the table.
+// extractPage turns these two private-use characters in the source into
+// U+FFFD first, so every slot it reads is one that stripInert wrote.
 const RAW_SLOT = '\uE000(\\d+)\uE001';
 
 /**
@@ -102,10 +104,11 @@ const RAW_SLOT = '\uE000(\\d+)\uE001';
  * <title> and the like), and whole <template> subtrees, nested ones included.
  * One left-to-right pass, so a "<!--" inside a style or script is text there,
  * not a comment. Tags that remain are live. With a `raw` array, those
- * text-only elements keep their tags, and their content moves into `raw`,
- * leaving its index in its place: text inside a script can then never be
- * read as a tag, such as a "</head>" in a string (JSON-LD and the title are
- * read back from `raw`).
+ * text-only elements keep their tags, and their content moves into `raw` as
+ * { name, tag, text } (the element name in lower case, its opening tag and its
+ * content), leaving its index in its place: text inside a script can then
+ * never be read as a tag, such as a "</head>" in a string (JSON-LD and the
+ * title are read back from `raw`, by the element that held them).
  */
 export function stripInert(html, { raw = null } = {}) {
   const token = new RegExp(
@@ -129,7 +132,11 @@ export function stripInert(html, { raw = null } = {}) {
       const closeAt = close < 0 ? html.length : token.lastIndex + close;
       resume = close < 0 ? html.length : html.indexOf('>', closeAt) + 1;
       if (raw && depth === 0) {
-        raw.push(html.slice(token.lastIndex, closeAt));
+        raw.push({
+          name: m[1].toLowerCase(),
+          tag: html.slice(m.index, token.lastIndex),
+          text: html.slice(token.lastIndex, closeAt),
+        });
         out +=
           before +
           html.slice(m.index, token.lastIndex) +
@@ -231,7 +238,15 @@ export function extractPage(source) {
   // keep their tags, but their content waits in `raw`, so a "</head>" or a
   // "<meta>" inside a script's string never counts as markup.
   const raw = [];
-  const html = stripInert(source, { raw });
+  const html = stripInert(source.replace(/[\uE000\uE001]/g, '\uFFFD'), {
+    raw,
+  });
+  // The text-only elements named `name` whose content sat in `fragment`, read
+  // by the record stripInert made for each, never by tag-like text around it.
+  const rawIn = (fragment, name) =>
+    [...fragment.matchAll(new RegExp(RAW_SLOT, 'g'))]
+      .map((m) => raw[Number(m[1])])
+      .filter((r) => r?.name === name);
   const tag = (name, flags = 'i') =>
     new RegExp(`<${name}(?=[\\s/>])${TAG_REST}`, flags);
   const head =
@@ -245,11 +260,9 @@ export function extractPage(source) {
 
   // The title is text only: its content is read as it stands, with
   // references decoded.
-  const titles = [
-    ...head.matchAll(
-      new RegExp(`<title(?=[\\s/>])${TAG_REST}${RAW_SLOT}`, 'gi'),
-    ),
-  ].map((m) => decodeEntities(raw[Number(m[1])]).replace(/\s+/g, ' ').trim());
+  const titles = rawIn(head, 'title').map((r) =>
+    decodeEntities(r.text).replace(/\s+/g, ' ').trim(),
+  );
 
   const liveHead = stripInert(head);
   const meta = {};
@@ -283,17 +296,11 @@ export function extractPage(source) {
 
   // A JSON-LD block is a live <script> (one inside a <textarea> is text) of
   // type application/ld+json; its text comes back from `raw`.
-  const jsonLd = [
-    ...html.matchAll(
-      new RegExp(`<script(?=[\\s/>])(${TAG_ATTRS})>${RAW_SLOT}`, 'gi'),
-    ),
-  ]
-    .filter((m) =>
-      /application\/ld\+json/i.test(
-        parseAttributes(`<script${m[1]}>`).type ?? '',
-      ),
+  const jsonLd = rawIn(html, 'script')
+    .filter((r) =>
+      /application\/ld\+json/i.test(parseAttributes(r.tag).type ?? ''),
     )
-    .map((m) => raw[Number(m[2])]);
+    .map((r) => r.text);
 
   return {
     titles,
@@ -751,7 +758,8 @@ export function parseSitemap(xml) {
           field = null;
         } else if (depth === 2 && entry) {
           if (entry.loc) locs.push(entry.loc);
-          lastmods.push(...entry.lastmods);
+          // One at a time: spreading a huge list would pass too many arguments.
+          for (const lastmod of entry.lastmods) lastmods.push(lastmod);
           entry = null;
         }
       }
@@ -793,7 +801,11 @@ export function parseSitemap(xml) {
       field = { name: local, text: '' };
     if (empty) {
       if (depth === 2 && entry) entry = null;
-      if (depth === 3 && field) field = null;
+      if (depth === 3 && field) {
+        // <lastmod/> is an empty lastmod, as <lastmod></lastmod> is.
+        if (field.name === 'lastmod') entry.lastmods.push('');
+        field = null;
+      }
       continue;
     }
     stack.push(el);
