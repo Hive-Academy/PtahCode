@@ -59,7 +59,7 @@ Design-only task. No product code. No pull request. Two documents in this folder
 
 ## Existing episode data (the manual precedent)
 
-`/home/abdo/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/`
+`~/projects/PtahCode/.claude-worktrees/feat-chat-stats-sidebar-compact-eaeb447d8f1a/.ptah/specs/TASK_2026_2492_b6ba/`
 
 - `intern-ledger.md` (28 KB): hand-written by one senior session. Sections: scoring scale,
   training data, tool-use tracking, provenance, shared inputs, one block per attempt
@@ -78,14 +78,14 @@ Design-only task. No product code. No pull request. Two documents in this folder
   3,419 unique matched pairs. `Bash` is 61.3 percent of calls.
 - `tool_result` sizes: p50 563 chars, p90 5,765, p99 199,658, max 671,386. Redaction and
   truncation are mandatory.
-- Verdict store: `/home/abdo/.ptah/state/ptah.sqlite`. Table `skill_session_verdicts`
+- Verdict store: `~/.ptah/state/ptah.sqlite`. Table `skill_session_verdicts`
   (`session_id, workspace_root, intent, outcome, evidence_class, friction_map, routine,
   turn_count, lane, model, passes, degraded_reason, created_at, updated_at`) has **0 rows**.
   `skill_task_grades` 8, `lane_outcome_records` 851, `skill_invocation_events` 240.
 
 ## Voice findings (Doc 1 background)
 
-Source: `/home/abdo/projects/PtahCode/.claude-worktrees/research-cc-voice-release-gap-cc2264ddb079/.ptah/tmp/cc-voice-release-gap-findings.md`,
+Source: `~/projects/PtahCode/.claude-worktrees/research-cc-voice-release-gap-cc2264ddb079/.ptah/tmp/cc-voice-release-gap-findings.md`,
 sections 3b and 3c.
 
 ### Reported transcript defects
