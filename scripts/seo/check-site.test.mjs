@@ -1379,6 +1379,35 @@ test('a sitemap tag with no closing ">" fails fast instead of backtracking', () 
   assert.ok(performance.now() - started < 1000);
 });
 
+test('many broken sitemap tags after a valid entry are read in one pass', () => {
+  const ns = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+  const tail = '<url a="b" c=d '.repeat(20_000);
+  const started = performance.now();
+  const { locs } = parseSitemap(
+    `<urlset xmlns="${ns}"><url><loc>https://ptah.live/</loc></url>${tail}`,
+  );
+  assert.ok(performance.now() - started < 1000);
+  assert.deepEqual(locs, ['https://ptah.live/']);
+});
+
+test('IndexNow: discovery that runs past its deadline is incomplete', async () => {
+  // A slow synchronous step keeps the timer from firing; the clock still
+  // shows that the time ran out.
+  const fetchText = async () => {
+    const end = Date.now() + 80;
+    while (Date.now() < end);
+    return '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.ptah.live/</loc></url></urlset>';
+  };
+  const { incomplete } = await sitemapUrls(
+    'https://docs.ptah.live',
+    fetchText,
+    {
+      deadlineMs: 20,
+    },
+  );
+  assert.equal(incomplete, true);
+});
+
 test('the CLI needs a value after --dir, --url and --deadline, not another option', () => {
   for (const flag of ['--dir', '--url', '--deadline']) {
     const r = spawnSync(process.execPath, [CHECK_SITE, flag, '--strict'], {
@@ -1546,6 +1575,10 @@ test('the canonical origin is compared after parsing the URL', () => {
   );
   assert.match(
     errorsFor('https://ptah.live/&#10;'),
+    /not an absolute https URL/,
+  );
+  assert.match(
+    errorsFor('https://ptah.live/&#1;'),
     /not an absolute https URL/,
   );
 });

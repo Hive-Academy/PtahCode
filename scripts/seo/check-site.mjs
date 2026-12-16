@@ -456,9 +456,12 @@ export function checkPage(
     // The scheme, "//" and a host must be written out: the URL parser
     // repairs "https:ptah.live", "https:\\ptah.live" or "https:///ptah.live"
     // into https://ptah.live/, which a crawler need not do. It also drops
-    // tabs and line breaks anywhere, so "https://&#9;/ptah.live/" would pass.
+    // tabs and line breaks anywhere and trims control characters and spaces
+    // at the ends, so "https://&#9;/ptah.live/" or a trailing &#1; would pass.
     const url =
-      /^https:\/\/[^/\\?#]/i.test(c) && !/[\t\n\r]/.test(c) && URL.canParse(c)
+      /^https:\/\/[^/\\?#]/i.test(c) &&
+      !/[\p{Cc}\s]/u.test(c) &&
+      URL.canParse(c)
         ? new URL(c)
         : null;
     if (url?.protocol !== 'https:')
@@ -733,7 +736,7 @@ function sitemapRoot(text) {
     .replace(/^(?:\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i, '');
   const m = rest.match(
     new RegExp(
-      `^<(?:(${XML_NAME}):)?(urlset|sitemapindex)((?:\\s+[^\\s=/>]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>"'][^\\s>]*))?)*)\\s*\\/?>`,
+      `^<(?:(${XML_NAME}):)?(urlset|sitemapindex)((?:\\s+[^\\s=/><]+(?:\\s*=\\s*(?:"[^"<]*"|'[^'<]*'|[^\\s>"'<][^\\s><]*))?)*)\\s*\\/?>`,
       'iu',
     ),
   );
@@ -763,7 +766,9 @@ export function isSitemapXml(text) {
 // One XML token: a comment, CDATA, a processing instruction or doctype, a
 // start, end or empty-element tag, or a run of text. An unquoted attribute
 // value never starts with a quote, so a quoted value has only one reading and
-// a tag with no closing ">" fails in one pass instead of backtracking.
+// a tag with no closing ">" fails in one pass instead of backtracking. No
+// attribute takes a "<" (XML forbids it in values), so a broken tag fails at
+// the next "<" and many broken tags in a row are read in one pass.
 const XML_TOKEN = new RegExp(
   [
     '<!--[\\s\\S]*?(?:-->|$)',
@@ -772,7 +777,7 @@ const XML_TOKEN = new RegExp(
     '<\\?[\\s\\S]*?(?:\\?>|$)',
     '<!DOCTYPE[^[>]*(?:\\[[\\s\\S]*?\\][^>]*)?>?',
     '<![^>]*>?',
-    `<(\\/?)(${XML_NAME}(?::${XML_NAME})?)((?:\\s+[^\\s=/>]+(?:\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>"'][^\\s>]*))?)*)\\s*(\\/?)>`,
+    `<(\\/?)(${XML_NAME}(?::${XML_NAME})?)((?:\\s+[^\\s=/><]+(?:\\s*=\\s*(?:"[^"<]*"|'[^'<]*'|[^\\s>"'<][^\\s><]*))?)*)\\s*(\\/?)>`,
     '[^<]+',
     '<',
   ].join('|'),

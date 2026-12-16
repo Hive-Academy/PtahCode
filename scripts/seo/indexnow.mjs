@@ -75,6 +75,10 @@ export async function sitemapUrls(
 ) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), deadlineMs);
+  // Reading a large sitemap is synchronous, so the timer can fire late: check
+  // the clock too.
+  const endsAt = Date.now() + deadlineMs;
+  const timedOut = () => stop.signal.aborted || Date.now() >= endsAt;
   const siteOrigin = new URL(origin).origin;
   // A body that is not a sitemap (an HTML page served with 200) counts as
   // unread, and so does a sitemap on another site, which is never fetched.
@@ -95,7 +99,7 @@ export async function sitemapUrls(
     // Walk one sitemap tree, one level at a time so the URL order stays stable.
     const walk = async (rootUrl, rootText) => {
       let level = [rootUrl];
-      while (level.length && !stop.signal.aborted) {
+      while (level.length && !timedOut()) {
         const batch = [];
         for (const url of level) {
           if (seen.has(url)) continue;
@@ -126,12 +130,12 @@ export async function sitemapUrls(
       `${origin}/sitemap.xml`,
       `${origin}/sitemap-index.xml`,
     ]) {
-      if (stop.signal.aborted || eligible().length > 0) break;
+      if (timedOut() || eligible().length > 0) break;
       if (seen.has(candidate)) continue;
       const text = await read(candidate);
       if (text) await walk(candidate, text);
     }
-    if (stop.signal.aborted) incomplete = true;
+    if (timedOut()) incomplete = true;
 
     let urls = eligible();
     if (urls.length > MAX_URLS) {
