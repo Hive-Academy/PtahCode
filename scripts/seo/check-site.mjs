@@ -85,17 +85,31 @@ export function decodeEntities(text) {
   );
 }
 
+// The rest of a tag after its name: attributes up to the ">" that ends it. A
+// ">" inside a quoted attribute value (content="A > B") does not end the tag;
+// a quote only opens a value right after "=", as in the HTML tokenizer.
+const TAG_ATTRS = `(?:=\\s*"[^"]*"|=\\s*'[^']*'|[^>])*`;
+const TAG_REST = `${TAG_ATTRS}>`;
+// What stripInert leaves in place of a text-only element's content when it is
+// given a `raw` table: the index of that content in the table.
+const RAW_SLOT = '\uE000(\\d+)\uE001';
+
 /**
  * Drop everything that is not live markup: comments, the text of elements
  * whose content is never parsed as tags (<script>, <style>, <textarea>,
  * <title> and the like), and whole <template> subtrees, nested ones included.
  * One left-to-right pass, so a "<!--" inside a style or script is text there,
- * not a comment. Tags that remain are live. With `keepRaw`, those text-only
- * elements are kept whole (for JSON-LD and the title).
+ * not a comment. Tags that remain are live. With a `raw` array, those
+ * text-only elements keep their tags, and their content moves into `raw`,
+ * leaving its index in its place: text inside a script can then never be
+ * read as a tag, such as a "</head>" in a string (JSON-LD and the title are
+ * read back from `raw`).
  */
-export function stripInert(html, { keepRaw = false } = {}) {
-  const token =
-    /<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes)(?=[\s/>])[^>]*>|<(\/?)template(?=[\s/>])[^>]*>/gi;
+export function stripInert(html, { raw = null } = {}) {
+  const token = new RegExp(
+    `<!--|<(script|style|textarea|title|xmp|iframe|noembed|noframes)(?=[\\s/>])${TAG_REST}|<(\\/?)template(?=[\\s/>])${TAG_REST}`,
+    'gi',
+  );
   let out = '';
   let depth = 0; // <template> nesting
   let from = 0; // start of the live text not yet copied
@@ -110,10 +124,19 @@ export function stripInert(html, { keepRaw = false } = {}) {
       const close = html
         .slice(token.lastIndex)
         .search(new RegExp(`</${m[1]}\\s*>`, 'i'));
-      resume =
-        close < 0
-          ? html.length
-          : html.indexOf('>', token.lastIndex + close) + 1;
+      const closeAt = close < 0 ? html.length : token.lastIndex + close;
+      resume = close < 0 ? html.length : html.indexOf('>', closeAt) + 1;
+      if (raw && depth === 0) {
+        raw.push(html.slice(token.lastIndex, closeAt));
+        out +=
+          before +
+          html.slice(m.index, token.lastIndex) +
+          `\uE000${raw.length - 1}\uE001` +
+          html.slice(closeAt, resume);
+        from = resume;
+        token.lastIndex = resume;
+        continue;
+      }
     } else if (!m[2]) {
       if (depth === 0) out += before + ' ';
       depth++;
@@ -125,8 +148,7 @@ export function stripInert(html, { keepRaw = false } = {}) {
       from = token.lastIndex;
       continue;
     }
-    if (depth === 0)
-      out += before + (keepRaw && m[1] ? html.slice(m.index, resume) : ' ');
+    if (depth === 0) out += before + ' ';
     from = resume;
     token.lastIndex = resume;
   }
@@ -154,25 +176,37 @@ const VALUED_DIRECTIVES = new Set([
 /**
  * True when an X-Robots-Tag header hides the page from `agent`: a noindex or
  * none that is unscoped or scoped to that crawler ("googlebot: noindex").
+ * Pass an array to give each header line on its own: a crawler name scopes
+ * only the rest of its own line. A string is the value fetch() returns, where
+ * repeated header lines are joined with ", " and the line breaks are lost; there,
+ * a bare noindex after another crawler's name may have been a line of its own,
+ * so it counts too.
  */
 export function headerNoindex(header, agent = 'googlebot') {
-  let scope = null; // null: applies to every crawler
-  for (const raw of header.toLowerCase().split(',')) {
-    let d = raw.trim();
-    const m = d.match(/^([a-z0-9_.-]+)\s*:\s*(.*)$/);
-    if (m && !VALUED_DIRECTIVES.has(m[1])) {
-      scope = m[1];
-      d = m[2].trim();
+  const lines = Array.isArray(header) ? header : [header];
+  const joined = !Array.isArray(header);
+  for (const line of lines) {
+    let scope = null; // null: applies to every crawler
+    for (const raw of String(line).toLowerCase().split(',')) {
+      let d = raw.trim();
+      const m = d.match(/^([a-z0-9_.-]+)\s*:\s*(.*)$/);
+      const scoped = Boolean(m && !VALUED_DIRECTIVES.has(m[1]));
+      if (scoped) {
+        scope = m[1];
+        d = m[2].trim();
+      }
+      if (!['noindex', 'none'].includes(d)) continue;
+      if (scope === null || scope === agent || (joined && !scoped)) return true;
     }
-    if ((scope === null || scope === agent) && ['noindex', 'none'].includes(d))
-      return true;
   }
   return false;
 }
 
 /** Visible-ish text of an HTML fragment: tags and inert content removed, whitespace collapsed. */
+const ANY_TAG = new RegExp(`<[/!?]?[a-zA-Z]${TAG_REST}`, 'g');
+
 export function textOf(html) {
-  return decodeEntities(stripInert(html).replace(/<[^>]+>/g, ' '))
+  return decodeEntities(stripInert(html).replace(ANY_TAG, ' '))
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -180,23 +214,36 @@ export function textOf(html) {
 /** Pull the SEO-relevant facts out of one HTML document. */
 export function extractPage(source) {
   // Only live elements count: comments and <template> content are dropped
-  // first. Script elements stay, because JSON-LD lives in them.
-  const html = stripInert(source, { keepRaw: true });
+  // first. Text-only elements (script, style, title, textarea and the like)
+  // keep their tags, but their content waits in `raw`, so a "</head>" or a
+  // "<meta>" inside a script's string never counts as markup.
+  const raw = [];
+  const html = stripInert(source, { raw });
+  const tag = (name, flags = 'i') =>
+    new RegExp(`<${name}(?=[\\s/>])${TAG_REST}`, flags);
   const head =
-    html.match(/<head(?=[\s/>])[^>]*>([\s\S]*?)<\/head>/i)?.[1] ?? '';
+    html.match(
+      new RegExp(`<head(?=[\\s/>])${TAG_REST}([\\s\\S]*?)<\\/head\\s*>`, 'i'),
+    )?.[1] ?? '';
   const body =
-    html.match(/<body(?=[\s/>])[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
+    html.match(
+      new RegExp(`<body(?=[\\s/>])${TAG_REST}([\\s\\S]*)<\\/body\\s*>`, 'i'),
+    )?.[1] ?? html;
 
+  // The title is text only: its content is read as it stands, with
+  // references decoded.
   const titles = [
-    ...head.matchAll(/<title(?=[\s/>])[^>]*>([\s\S]*?)<\/title>/gi),
-  ].map((m) => textOf(m[1]));
+    ...head.matchAll(
+      new RegExp(`<title(?=[\\s/>])${TAG_REST}${RAW_SLOT}`, 'gi'),
+    ),
+  ].map((m) => decodeEntities(raw[Number(m[1])]).replace(/\s+/g, ' ').trim());
 
   const liveHead = stripInert(head);
   const meta = {};
   // Every live robots directive counts: a later noindex wins over an earlier
   // index. Tags inside comments, scripts or templates do nothing in a browser.
   const robotsMeta = [];
-  for (const m of stripInert(html).matchAll(/<meta(?=[\s/>])[^>]*>/gi)) {
+  for (const m of stripInert(html).matchAll(tag('meta', 'gi'))) {
     const a = parseAttributes(m[0]);
     const key = (a.name ?? a.property ?? '').toLowerCase();
     if (key === 'robots' || key === 'googlebot')
@@ -205,7 +252,7 @@ export function extractPage(source) {
       meta[key] = a.content ?? '';
   }
 
-  const canonicals = [...liveHead.matchAll(/<link(?=[\s/>])[^>]*>/gi)]
+  const canonicals = [...liveHead.matchAll(tag('link', 'gi'))]
     .map((m) => parseAttributes(m[0]))
     .filter((a) =>
       (a.rel ?? '').toLowerCase().split(/\s+/).includes('canonical'),
@@ -213,22 +260,27 @@ export function extractPage(source) {
     .map((a) => a.href ?? '');
 
   const htmlLang =
-    parseAttributes((html.match(/<html(?=[\s/>])[^>]*>/i) ?? ['<html>'])[0])
-      .lang ?? '';
+    parseAttributes((html.match(tag('html')) ?? ['<html>'])[0]).lang ?? '';
 
   const h1s = [
-    ...stripInert(body).matchAll(/<h1(?=[\s/>])[^>]*>([\s\S]*?)<\/h1>/gi),
+    ...stripInert(body).matchAll(
+      new RegExp(`<h1(?=[\\s/>])${TAG_REST}([\\s\\S]*?)<\\/h1\\s*>`, 'gi'),
+    ),
   ].map((m) => textOf(m[1]));
 
+  // A JSON-LD block is a live <script> (one inside a <textarea> is text) of
+  // type application/ld+json; its text comes back from `raw`.
   const jsonLd = [
-    ...html.matchAll(/<script(?=[\s/>])([^>]*)>([\s\S]*?)<\/script>/gi),
+    ...html.matchAll(
+      new RegExp(`<script(?=[\\s/>])(${TAG_ATTRS})>${RAW_SLOT}`, 'gi'),
+    ),
   ]
     .filter((m) =>
       /application\/ld\+json/i.test(
         parseAttributes(`<script${m[1]}>`).type ?? '',
       ),
     )
-    .map((m) => m[2]);
+    .map((m) => raw[Number(m[2])]);
 
   return {
     titles,
@@ -481,17 +533,37 @@ export function parseRobots(text) {
       lastWasAgent = true;
       continue;
     }
-    lastWasAgent = false;
+    // As in Google's parser, only a rule ends a run of user-agent lines; a
+    // Sitemap: or other line between them leaves them in one group.
     if (key === 'sitemap') sitemaps.push(value);
-    else if (current && key === 'allow') current.allow.push(value);
-    else if (current && key === 'disallow') current.disallow.push(value);
+    else if (key === 'allow' || key === 'disallow') {
+      lastWasAgent = false;
+      if (current) current[key].push(robotsEscape(value));
+    }
   }
   return { groups, sitemaps };
+}
+
+/**
+ * A robots.txt path or pattern in one spelling, as Google compares them:
+ * non-ASCII characters percent-encoded as UTF-8 and every %xx escape in
+ * upper case, so "/café" and "/caf%c3%a9" match the same URLs.
+ */
+export function robotsEscape(path) {
+  return path
+    .replace(/%[0-9a-fA-F]{2}/g, (e) => e.toUpperCase())
+    .replace(/[^\p{ASCII}]+/gu, (chars) =>
+      [...new TextEncoder().encode(chars)]
+        .map((b) => `%${b.toString(16).toUpperCase().padStart(2, '0')}`)
+        .join(''),
+    );
 }
 
 /** True when a robots.txt path pattern (with `*` and a trailing `$`) matches `urlPath`. */
 export function robotsRuleMatches(pattern, urlPath) {
   if (!pattern) return false; // an empty Disallow allows everything
+  pattern = robotsEscape(pattern);
+  urlPath = robotsEscape(urlPath);
   const anchored = pattern.endsWith('$');
   const body = (anchored ? pattern.slice(0, -1) : pattern)
     .split('*')
@@ -548,6 +620,12 @@ export function robotsBlocksRoot(robots, agent) {
   return !robotsAllows(robots, agent, '/');
 }
 
+/** True when `url` is an absolute URL on the same origin as `origin` (":443" and case included). */
+function onOrigin(url, origin) {
+  const u = URL.parse(url);
+  return u !== null && u.origin === URL.parse(origin)?.origin;
+}
+
 export function checkRobots(
   text,
   where,
@@ -567,7 +645,7 @@ export function checkRobots(
   if (robots.sitemaps.length === 0)
     report.warn(where, 'robots.txt has no Sitemap: line');
   for (const s of robots.sitemaps) {
-    if (!s.startsWith(`${origin}/`))
+    if (!onOrigin(s, origin))
       report.warn(where, `Sitemap: ${s} is not on ${origin}`);
   }
   return robots;
@@ -575,7 +653,7 @@ export function checkRobots(
 
 // The characters of an XML name (letters and digits of any script included),
 // less the colon, which splits a prefix from the local name.
-const XML_NAME = '[\\p{L}\\p{M}\\p{N}_.\\-\\u00B7]+';
+const XML_NAME = '[\\p{L}\\p{M}\\p{N}_.\\-\\u00B7\\u203F\\u2040]+';
 
 /** True when a response body is a sitemap, not an HTML error page served with 200. */
 function sitemapRoot(text) {
@@ -616,23 +694,25 @@ const XML_TOKEN = new RegExp(
  * matched by namespace, not by prefix: an entry is a direct child of the
  * root in the root's namespace, and its loc is a direct child of the entry
  * in that same namespace, so an extension's own <loc> (image, video, or one
- * that sets its own default namespace) is never read as a page. A document
- * that is not a sitemap has no locs.
+ * that sets its own default namespace) is never read as a page. Each
+ * entry's <lastmod> is read the same way, into `lastmods`. A document that is
+ * not a sitemap has no locs.
  */
 export function parseSitemap(xml) {
-  if (!sitemapRoot(xml)) return { isIndex: false, locs: [] };
+  if (!sitemapRoot(xml)) return { isIndex: false, locs: [], lastmods: [] };
   const stack = []; // { ns: Map of prefix -> URI, uri, local }
   let root = null;
-  let entry = null; // the open entry: { loc }
-  let text = null; // the open entry loc's text, while inside it
+  let entry = null; // the open entry: { loc, lastmod }
+  let field = null; // the entry's open <loc> or <lastmod>: { name, text }
   const locs = [];
+  const lastmods = [];
   for (const m of xml.matchAll(XML_TOKEN)) {
     const [tok, cdata, close, qname, attrs, empty] = m;
     if (qname === undefined) {
-      // Text directly inside an entry's <loc>; CDATA is literal.
-      if (text !== null && stack.length === 3) {
-        if (cdata !== undefined) text += cdata;
-        else if (!tok.startsWith('<')) text += decodeEntities(tok);
+      // Text directly inside an entry's <loc> or <lastmod>; CDATA is literal.
+      if (field && stack.length === 3) {
+        if (cdata !== undefined) field.text += cdata;
+        else if (!tok.startsWith('<')) field.text += decodeEntities(tok);
       }
       continue;
     }
@@ -643,11 +723,12 @@ export function parseSitemap(xml) {
       while (stack.length > i) {
         const depth = stack.length;
         stack.pop();
-        if (depth === 3 && text !== null) {
-          if (!entry.loc) entry.loc = text.trim();
-          text = null;
+        if (depth === 3 && field) {
+          if (!entry[field.name]) entry[field.name] = field.text.trim();
+          field = null;
         } else if (depth === 2 && entry) {
           if (entry.loc) locs.push(entry.loc);
+          if (entry.lastmod) lastmods.push(entry.lastmod);
           entry = null;
         }
       }
@@ -655,10 +736,13 @@ export function parseSitemap(xml) {
     }
     const parent = stack.at(-1);
     const ns = new Map(parent?.ns);
-    // Only namespace declarations matter here; other attributes are skipped.
+    // Read the attributes one by one, from the start, so only an attribute
+    // named exactly xmlns or xmlns:prefix declares a namespace (not
+    // data-xmlns, nor text inside another attribute's value).
     for (const a of (attrs ?? '').matchAll(
-      /(xmlns(?::[^\s=/>]+)?)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g,
+      /\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gy,
     )) {
+      if (a[1] !== 'xmlns' && !a[1].startsWith('xmlns:')) continue;
       const value = decodeEntities(a[2] ?? a[3] ?? a[4] ?? '');
       ns.set(a[1] === 'xmlns' ? '' : a[1].slice(6), value);
     }
@@ -675,24 +759,24 @@ export function parseSitemap(xml) {
       uri === root.uri &&
       local === (root.local === 'sitemapindex' ? 'sitemap' : 'url')
     )
-      entry = { loc: '' };
+      entry = { loc: '', lastmod: '' };
     else if (
       depth === 3 &&
       entry &&
-      !entry.loc &&
-      text === null &&
+      !field &&
       uri === root.uri &&
-      local === 'loc'
+      (local === 'loc' || local === 'lastmod') &&
+      !entry[local]
     )
-      text = '';
+      field = { name: local, text: '' };
     if (empty) {
       if (depth === 2 && entry) entry = null;
-      if (depth === 3 && text !== null) text = null;
+      if (depth === 3 && field) field = null;
       continue;
     }
     stack.push(el);
   }
-  return { isIndex: root?.local === 'sitemapindex', locs };
+  return { isIndex: root?.local === 'sitemapindex', locs, lastmods };
 }
 
 export function checkSitemap(
@@ -703,27 +787,24 @@ export function checkSitemap(
 ) {
   if (!isSitemapXml(xml)) {
     report.error(where, 'sitemap is not a <urlset> or <sitemapindex>');
-    return { isIndex: false, locs: [] };
+    return { isIndex: false, locs: [], lastmods: [] };
   }
   const sitemap = parseSitemap(xml);
   if (sitemap.locs.length === 0) report.error(where, 'sitemap lists no URLs');
   const seen = new Set();
   for (const loc of sitemap.locs) {
-    if (!loc.startsWith(`${origin}/`) && loc !== origin)
+    if (!onOrigin(loc, origin))
       report.error(where, `sitemap URL ${loc} is not on ${origin}`);
     const key = normalizeUrl(loc);
     if (seen.has(key)) report.warn(where, `sitemap lists ${loc} twice`);
     seen.add(key);
   }
-  for (const m of xml
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .matchAll(
-      /<(?:[\w.-]+:)?lastmod>\s*([^<]+?)\s*<\/(?:[\w.-]+:)?lastmod>/gi,
-    )) {
-    const d = Date.parse(m[1]);
-    if (Number.isNaN(d)) report.error(where, `lastmod "${m[1]}" is not a date`);
+  for (const lastmod of sitemap.lastmods) {
+    const d = Date.parse(lastmod);
+    if (Number.isNaN(d))
+      report.error(where, `lastmod "${lastmod}" is not a date`);
     else if (d > Date.now() + 36 * 3600 * 1000)
-      report.warn(where, `lastmod ${m[1]} is in the future`);
+      report.warn(where, `lastmod ${lastmod} is in the future`);
   }
   return sitemap;
 }
@@ -870,7 +951,7 @@ export function checkDist(dir, { origin = SITE_ORIGIN } = {}) {
     );
   else {
     for (const link of checkLlmsTxt(llms, 'llms.txt', report)) {
-      if (!link.startsWith(`${origin}/`) && link !== origin) continue;
+      if (!onOrigin(link, origin)) continue;
       const p = new URL(link).pathname;
       const route = routeForUrl(link);
       if (!pages.has(route) && read(p.replace(/^\//, '')) === null)
@@ -1013,8 +1094,8 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
     }
   };
 
-  // A missing robots.txt (4xx) means "crawl everything", so it is only a
-  // warning. A server error, 429 or failed request makes Google stop crawling
+  // Any 2xx answer is the robots file. A missing robots.txt (4xx) means
+  // "crawl everything", so it is only a warning. A server error, 429 or failed request makes Google stop crawling
   // the site, so that is an error.
   let robotsError = null;
   const robots = await fetchAny(`${origin}/robots.txt`).catch((e) => {
@@ -1023,7 +1104,7 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
   });
   const sitemapUrls = [];
   let robotsRules = null;
-  if (robots?.status === 200) {
+  if (robots && robots.status >= 200 && robots.status < 300) {
     robotsRules = checkRobots(robots.text, `${origin}/robots.txt`, report, {
       origin,
     });
@@ -1188,7 +1269,11 @@ async function main(argv) {
   let strict = false;
   let deadlineMs = LIVE_DEADLINE_MS;
   for (let i = 0; i < argv.length; i++) {
-    if ((argv[i] === '--dir' || argv[i] === '--url') && !argv[i + 1]) {
+    // An option needs a value of its own: "--url --strict" lacks one.
+    if (
+      ['--dir', '--url', '--deadline'].includes(argv[i]) &&
+      (!argv[i + 1] || argv[i + 1].startsWith('--'))
+    ) {
       console.error(`${argv[i]} needs a value`);
       return 2;
     } else if (argv[i] === '--dir') dirs.push(argv[++i]);

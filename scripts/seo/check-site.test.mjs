@@ -14,6 +14,7 @@ import {
   checkLlmsTxt,
   checkPage,
   checkRobots,
+  checkSitemap,
   createReport,
   extractPage,
   hasNoindex,
@@ -814,10 +815,12 @@ test('parseSitemap reads real <loc> elements only: comments, CDATA and prefixes'
   assert.deepEqual(parseSitemap(xml), {
     isIndex: false,
     locs: ['https://ptah.live/', 'https://ptah.live/download'],
+    lastmods: [],
   });
   assert.deepEqual(parseSitemap('<html><loc>x</loc></html>'), {
     isIndex: false,
     locs: [],
+    lastmods: [],
   });
 });
 
@@ -1118,6 +1121,7 @@ test('a processing instruction holding ">" and tag-like text does not hide the s
   assert.deepEqual(parseSitemap(xml), {
     isIndex: true,
     locs: ['https://ptah.live/pages.xml'],
+    lastmods: [],
   });
 });
 
@@ -1144,4 +1148,134 @@ test('references are decoded once, so a namespace URI cannot turn into another',
 <url><x xmlns="http://www.sitemaps.org/schemas/sitemap/0.&#38;#x39;"><loc>https://ptah.live/x.png</loc></x><loc>https://ptah.live/page</loc></url></urlset>`;
   assert.deepEqual(parseSitemap(xml).locs, ['https://ptah.live/page']);
   assert.equal(decodeEntities('&#38;#x39;'), '&#x39;');
+});
+
+test('a ">" inside a quoted attribute value does not end the tag', () => {
+  const p = extractPage(
+    '<html><head><title>T</title><meta name="description" content="Fast > slow"></head>' +
+      '<body><h1 title="a>b">Real</h1><p data-x="1>2">Shown</p></body></html>',
+  );
+  assert.equal(p.meta.description, 'Fast > slow');
+  assert.deepEqual(p.h1s, ['Real']);
+  assert.equal(p.bodyText, 'Real Shown');
+});
+
+test('text inside a script or textarea never counts as markup', () => {
+  const p = extractPage(
+    '<html><head><title>T</title><script>var end = "</head>";</script>' +
+      '<link rel="canonical" href="https://ptah.live/"></head><body><h1>H</h1>' +
+      '<textarea><script type="application/ld+json">{"@type":"FAQPage"}</script></textarea>' +
+      '<script type="application/ld+json">{"@type":"Organization"}</script></body></html>',
+  );
+  assert.deepEqual(p.canonicals, ['https://ptah.live/']);
+  assert.deepEqual(p.jsonLd, ['{"@type":"Organization"}']);
+});
+
+test('a Sitemap: line between user-agent lines keeps them in one group', () => {
+  const robots = parseRobots(
+    'User-agent: Googlebot\nSitemap: https://ptah.live/sitemap.xml\nUser-agent: otherbot\nDisallow: /\n',
+  );
+  assert.equal(robotsAllows(robots, 'Googlebot', '/'), false);
+  assert.deepEqual(robots.sitemaps, ['https://ptah.live/sitemap.xml']);
+});
+
+test('robots rules match non-ASCII paths in either spelling', () => {
+  const plain = parseRobots('User-agent: *\nDisallow: /café\n');
+  assert.equal(robotsAllows(plain, 'Googlebot', '/caf%C3%A9'), false);
+  assert.equal(robotsAllows(plain, 'Googlebot', '/caf%c3%a9/menu'), false);
+  const encoded = parseRobots('User-agent: *\nDisallow: /caf%c3%a9\n');
+  assert.equal(robotsAllows(encoded, 'Googlebot', '/café'), false);
+  assert.equal(robotsAllows(encoded, 'Googlebot', '/cafe'), true);
+});
+
+test('only attributes named xmlns or xmlns:prefix declare a namespace', () => {
+  const ns = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+  assert.deepEqual(
+    parseSitemap(
+      `<urlset xmlns="${ns}"><url data-xmlns="urn:other"><loc>https://ptah.live/</loc></url>` +
+        `<url title='xmlns="urn:x"'><loc>https://ptah.live/download</loc></url></urlset>`,
+    ).locs,
+    ['https://ptah.live/', 'https://ptah.live/download'],
+  );
+});
+
+test('XML names may hold the connector characters U+203F and U+2040', () => {
+  const ns = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+  assert.deepEqual(
+    parseSitemap(
+      `<urlset xmlns="${ns}"><url><a\u203Fb><loc>https://ptah.live/x</loc></a\u203Fb>` +
+        `<loc>https://ptah.live/y</loc></url></urlset>`,
+    ).locs,
+    ['https://ptah.live/y'],
+  );
+});
+
+test('a URL with the default port is on the site', () => {
+  const report = createReport();
+  checkRobots(
+    'User-agent: *\nAllow: /\nSitemap: https://ptah.live:443/sitemap.xml\n',
+    'robots.txt',
+    report,
+  );
+  checkSitemap(
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live:443/download</loc></url></urlset>`,
+    'sitemap.xml',
+    report,
+  );
+  assert.deepEqual(report.errors, []);
+  assert.deepEqual(report.warnings, []);
+});
+
+test('lastmod is read from live entries only', () => {
+  const report = createReport();
+  const sitemap = checkSitemap(
+    `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
+      `<?note <lastmod>not a date</lastmod> ?><url><loc>https://ptah.live/</loc>` +
+      `<lastmod>2026-12-01</lastmod><image:image xmlns:image="urn:img"><image:lastmod>bad</image:lastmod></image:image></url></urlset>`,
+    'sitemap.xml',
+    report,
+  );
+  assert.deepEqual(sitemap.lastmods, ['2026-12-01']);
+  assert.deepEqual(report.errors, []);
+  const bad = createReport();
+  checkSitemap(
+    `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://ptah.live/</loc><lastmod>soon</lastmod></url></urlset>`,
+    'sitemap.xml',
+    bad,
+  );
+  assert.match(bad.errors.map((e) => e.message).join('\n'), /lastmod "soon"/);
+});
+
+test('any 2xx robots.txt answer is read as the robots file', async () => {
+  const { fetchUrl } = liveFetch({
+    'https://ptah.live/robots.txt': { status: 203, text: ROBOTS },
+    'https://ptah.live/sitemap.xml': sitemap('/'),
+    'https://ptah.live/': page(),
+    'https://ptah.live/llms.txt': LLMS,
+  });
+  const report = await checkLive('https://ptah.live', { fetchUrl });
+  const all = [...report.errors, ...report.warnings]
+    .map((e) => e.message)
+    .join('\n');
+  assert.doesNotMatch(all, /robots\.txt/);
+});
+
+test('X-Robots-Tag: a crawler name scopes only its own header line', () => {
+  assert.equal(headerNoindex(['bingbot: noindex', 'noindex']), true);
+  assert.equal(headerNoindex(['bingbot: noindex, nofollow']), false);
+  assert.equal(headerNoindex(['bingbot: noindex', 'nofollow']), false);
+  // fetch() joins repeated lines with ", ", so a bare noindex there may have
+  // been a line of its own.
+  assert.equal(headerNoindex('bingbot: noindex, noindex'), true);
+  assert.equal(headerNoindex('bingbot: noindex, nofollow'), false);
+});
+
+test('the CLI needs a value after --dir, --url and --deadline, not another option', () => {
+  for (const flag of ['--dir', '--url', '--deadline']) {
+    const r = spawnSync(process.execPath, [CHECK_SITE, flag, '--strict'], {
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, new RegExp(`${flag} needs a value`));
+  }
 });
