@@ -64,6 +64,18 @@ const PARITY = [
   ],
 ] as const;
 describe('session tool definitions', () => {
+  it('requests a scoped fix brief on both start and send', () => {
+    const tools = [buildSessionStartTool(), buildSessionSendTool()];
+    for (const tool of tools) {
+      expect(tool.description).toContain(
+        'write paths, read ranges and a verify command',
+      );
+    }
+    // Combined character count before adding the brief.
+    expect(
+      tools.map((tool) => tool.description).join('').length,
+    ).toBeLessThanOrEqual(1747);
+  });
   it('describes child succession and its status', () => {
     expect(buildSessionHandoffTool().description).toContain(
       'same worktree and branch',

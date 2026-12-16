@@ -56,6 +56,9 @@ function inputSchemaOf(schema: z.ZodType): InputSchema {
   return { ...fragment, type: 'object' } as InputSchema;
 }
 
+const FIX_BRIEF =
+  'For fixes include write paths, read ranges and a verify command. ';
+
 const HELD_NOTE =
   'Every ptah_session_* result ends with any completion a child produced ' +
   'while this session was not live ("Held while this session was not live").';
@@ -76,17 +79,18 @@ export function buildSessionStartTool(): MCPToolDefinition {
       'Start a child chat session on a new branch and worktree; attachToSessionId ' +
       '(same taskId and branch) shares one, kept on failure. phase and skills are ' +
       'optional. Low memory queues the start; stop cancels ' +
-      "it. It opens in the user's tab and runs unattended: file edits " +
+      "it. It runs unattended in the user's tab: file edits " +
       'and allowlisted Bash run without asking; other actions wait in that ' +
-      'tab, then are denied. Steer with ptah_session_send. The child reports with ' +
-      'ptah_agent_report; completion is pushed here after each turn. A task starting ' +
+      'tab, then are denied. Steer with ptah_session_send; completion is pushed ' +
+      'here after each turn. A task starting ' +
       'with "/" is a slash command. Children cannot start sessions. Succession ' +
-      'sets handed-off status with succeededBy. The user owns merge, PR and cleanup; ' +
-      'branch and worktree remain. No permission, path or parent argument: you are ' +
+      'sets handed-off status with succeededBy. The user owns merge, PR and cleanup. ' +
+      'No permission, path or parent argument: you are ' +
       'the parent. Refusals include a code. Without model or effort the host ranks by ' +
       'phase.kind or workKind: code work gets a balanced model at high effort, ' +
       'investigation, security and design get the most capable model; set workKind ' +
       "'coordination' for Git, CI or status work only. " +
+      FIX_BRIEF +
       SESSION_START_TIMEOUT_NOTE +
       ' ' +
       HELD_NOTE,
@@ -99,12 +103,10 @@ export function buildSessionSendTool(): MCPToolDefinition {
   return {
     name: SESSION_SEND_TOOL_NAME,
     description:
-      'Send a message to one of your child sessions: the primary way to steer ' +
-      'it. mode "queue" (default) starts a turn now when it is idle, or holds ' +
-      'the message until its current turn ends. "steer" also queues while busy. ' +
-      '"if-idle" delivers only ' +
-      'when it is idle and is refused as busy otherwise. The result states the ' +
-      'effect, or the refusal with its reason. ' +
+      'Message your child session. ' +
+      FIX_BRIEF +
+      'Modes "queue" (default) and "steer" start a turn if idle or queue until ' +
+      'turn end. "if-idle" refuses busy sessions. Returns effect or refusal reason. ' +
       HELD_NOTE,
     inputSchema: inputSchemaOf(SessionSendArgsSchema),
   };

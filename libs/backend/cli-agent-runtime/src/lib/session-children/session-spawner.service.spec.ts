@@ -1830,6 +1830,7 @@ describe('SessionSpawnerService.start — success', () => {
       model: 'claude-x',
     });
     expect(input.prompt).toMatch(/^<ptah-session-contract>/);
+    expect(input.prompt).toContain('For initial and later parent fixes');
     expect(input.prompt).toMatch(/Fix the parser$/);
     expect(input.descriptor).toEqual({
       tabId: child.childSessionId,
@@ -3090,6 +3091,7 @@ describe('SessionSpawnerService.send', () => {
         mode: 'queue',
       }),
     ).resolves.toEqual({ delivered: true, effect: 'held-until-turn-end' });
+    expect(h.adapter.sendMessageToSession.mock.calls[0][1]).toBe('m');
   });
 
   it('if-idle passes require-idle and maps SessionAdmissionRefusedError(busy)', async () => {
@@ -3262,6 +3264,9 @@ describe('SessionSpawnerService.stop', () => {
       prompt: 'step 2',
     });
     if (!s1.ok) throw new Error('expected s1');
+    expect(h.host.startChildSession.mock.calls[1][0].prompt).toContain(
+      'For initial and later parent fixes',
+    );
     const childB = s1.successor;
     const s2 = await h.spawner.succeed({
       callerSessionId: childB.childSessionId,

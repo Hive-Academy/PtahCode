@@ -408,6 +408,7 @@ function createMockSessionBudget(): jest.Mocked<
     | 'observe'
     | 'observeLive'
     | 'observeInTurn'
+    | 'observeToolUses'
     | 'onBudgetStreamEnd'
     | 'recordCompaction'
     | 'release'
@@ -419,6 +420,7 @@ function createMockSessionBudget(): jest.Mocked<
     observe: jest.fn().mockReturnValue(undefined),
     observeLive: jest.fn(),
     observeInTurn: jest.fn(),
+    observeToolUses: jest.fn(),
     onBudgetStreamEnd: jest.fn(),
     setBoundaryPublisher: jest.fn(),
     recordCompaction: jest.fn(),
@@ -2560,6 +2562,33 @@ describe('SdkAgentAdapter', () => {
       };
     }
 
+    it('keeps budget and terminal callbacks bound after a cold resume changes SDK ID', async () => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      const tab = 'tab_resume';
+      const fork = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000534' as SessionId;
+      h.sessionLifecycle.executeQuery.mockResolvedValueOnce(queryResult('resumed'));
+      await h.adapter.resumeSession(SESSION as SessionId, makeSessionConfig({ tabId: tab }));
+      const stream = h.streamTransformer.transform.mock.calls[0][0];
+      await stream.onSessionIdResolved?.(tab, fork);
+      const record = {
+        realSessionId: fork,
+        token: stream.runToken,
+        turnInFlight: true,
+        abortController: new AbortController(),
+      } as unknown as ReturnType<SessionLifecycleManager['find']>;
+      // A successful rebind removes the old ID and keeps the same tab.
+      h.sessionLifecycle.find.mockImplementation((key) =>
+        key === tab || key === fork ? record : undefined,
+      );
+      stream.onBudgetToolUses?.(fork, ['call']);
+      stream.onTurnEnd?.();
+      stream.onBudgetStreamEnd?.();
+      expect(h.sessionBudget.observeToolUses).toHaveBeenCalledWith(fork, ['call']);
+      expect(h.sessionLifecycle.onTurnTerminal).toHaveBeenCalledWith(tab, false, stream.runToken);
+      expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith(fork);
+    });
+
     it('seeds cold history before launching a resumed query and never reseeds active reuse', async () => {
       const h = makeAdapter();
       await h.adapter.initialize();
@@ -3849,7 +3878,14 @@ describe('SdkAgentAdapter', () => {
       h.sessionLifecycle.find.mockReturnValue(record as ReturnType<SessionLifecycleManager['find']>);
       arg.onBudgetUsage?.(snapshot);
       expect(h.sessionBudget.observeInTurn).toHaveBeenCalledWith(snapshot);
+      const tools = () => arg.onBudgetToolUses?.(REAL_ID as SessionId, ['id']);
+      tools();
+      expect(h.sessionBudget.observeToolUses).toHaveBeenCalledWith(REAL_ID, [
+        'id',
+      ]);
+      arg.onBudgetToolUses?.('wrong' as SessionId, ['id']);
       record.turnInFlight = false;
+      tools();
       arg.onBudgetUsage?.(snapshot);
       arg.onCompactBoundary?.(REAL_ID as SessionId);
       expect(h.sessionBudget.recordCompaction).not.toHaveBeenCalled();
@@ -3858,6 +3894,7 @@ describe('SdkAgentAdapter', () => {
       (arg.onResultStats as ResultStatsCallback)(resultStats(snapshotFor(REAL_ID)));
       expect(h.sessionBudget.observe).not.toHaveBeenCalled();
       record.abortController.abort();
+      tools();
       arg.onBudgetUsage?.(snapshot);
       arg.onBudgetStreamEnd?.();
       expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledWith(REAL_ID);
@@ -3865,6 +3902,8 @@ describe('SdkAgentAdapter', () => {
       record.abortController = new AbortController();
       arg.onBudgetUsage?.(snapshot);
       arg.onBudgetStreamEnd?.();
+      tools();
+      expect(h.sessionBudget.observeToolUses).toHaveBeenCalledTimes(1);
       expect(h.sessionBudget.observeInTurn).toHaveBeenCalledTimes(1);
       expect(h.sessionBudget.onBudgetStreamEnd).toHaveBeenCalledTimes(1);
     });
