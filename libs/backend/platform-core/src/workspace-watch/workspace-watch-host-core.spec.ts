@@ -1304,3 +1304,119 @@ describe('WorkspaceWatchHostCore', () => {
     });
   });
 });
+
+/**
+ * TASK_2026_2502 F4 — the host reports what its roots cost in inotify watches.
+ *
+ * The probe is injected, so these specs never read `/proc` and run on every
+ * platform. A host with no probe wired posts nothing, which is what keeps every
+ * other spec in this file unchanged.
+ */
+describe('WorkspaceWatchHostCore watch budget', () => {
+  const notices = (posted: readonly WorkspaceWatchHostOutbound[], code: string) =>
+    posted.filter(
+      (message) => message.type === 'notice' && message.code === code,
+    );
+
+  it('posts the root cost and the process total after a native subscribe', async () => {
+    const readings = [
+      { watches: 1_000, limit: 65_536, usedFraction: 1_000 / 65_536 },
+      { watches: 1_705, limit: 65_536, usedFraction: 1_705 / 65_536 },
+    ];
+    const { posted, core, subscribe } = setup(
+      {},
+      { readWatchBudget: () => readings.shift() ?? null },
+    );
+    core.start();
+
+    subscribe(1);
+    await flush();
+
+    expect(notices(posted, 'watch-budget')).toEqual([
+      {
+        type: 'notice',
+        code: 'watch-budget',
+        root: ROOT,
+        detail:
+          '705 watches added by this root; 1705 held by this process of 65536 allowed (2.6%)',
+      },
+    ]);
+    expect(notices(posted, 'watch-budget-high')).toHaveLength(0);
+  });
+
+  it('warns again after the process drops back below the fraction', async () => {
+    // high, high (warn), then a pair that starts BELOW the fraction and ends
+    // above it: an unsubscribe freed watches in between, so the next crossing
+    // is news again.
+    const readings = [
+      { watches: 60_000, limit: 65_536, usedFraction: 60_000 / 65_536 },
+      { watches: 60_000, limit: 65_536, usedFraction: 60_000 / 65_536 },
+      { watches: 10_000, limit: 65_536, usedFraction: 10_000 / 65_536 },
+      { watches: 60_000, limit: 65_536, usedFraction: 60_000 / 65_536 },
+    ];
+    const { posted, core, subscribe } = setup(
+      {},
+      { readWatchBudget: () => readings.shift() ?? null },
+    );
+    core.start();
+
+    subscribe(1);
+    await flush();
+    subscribe(2, {}, '/other-repo');
+    await flush();
+
+    expect(notices(posted, 'watch-budget-high')).toHaveLength(2);
+  });
+
+  it('reports the count but never warns while the ceiling is unreadable', async () => {
+    const unknown = { watches: 60_000, limit: 0, usedFraction: 0 };
+    const { posted, core, subscribe } = setup(
+      {},
+      { readWatchBudget: () => unknown },
+    );
+    core.start();
+
+    subscribe(1);
+    await flush();
+
+    expect(notices(posted, 'watch-budget')).toHaveLength(1);
+    expect(notices(posted, 'watch-budget-high')).toHaveLength(0);
+  });
+
+  it('warns once per crossing when the process passes the warning fraction', async () => {
+    const high = { watches: 60_000, limit: 65_536, usedFraction: 60_000 / 65_536 };
+    const { posted, core, subscribe } = setup({}, { readWatchBudget: () => high });
+    core.start();
+
+    subscribe(1);
+    await flush();
+    subscribe(2, {}, '/other-repo');
+    await flush();
+
+    expect(notices(posted, 'watch-budget')).toHaveLength(2);
+    // Two subscribes, both over the fraction, ONE warning.
+    expect(notices(posted, 'watch-budget-high')).toHaveLength(1);
+  });
+
+  it('posts nothing when no probe is wired, and nothing when the probe throws', async () => {
+    const bare = setup();
+    bare.core.start();
+    bare.subscribe(1);
+    await flush();
+    expect(notices(bare.posted, 'watch-budget')).toHaveLength(0);
+
+    const throwing = setup(
+      {},
+      {
+        readWatchBudget: () => {
+          throw new Error('EACCES /proc');
+        },
+      },
+    );
+    throwing.core.start();
+    throwing.subscribe(1);
+    await flush();
+    expect(notices(throwing.posted, 'watch-budget')).toHaveLength(0);
+    expect(throwing.ofType('subscribed')).toHaveLength(1);
+  });
+});
