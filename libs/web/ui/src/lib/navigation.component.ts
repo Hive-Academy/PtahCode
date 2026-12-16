@@ -48,7 +48,7 @@ import {
       <a
         routerLink="/"
         class="flex items-center gap-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 focus-visible:outline-offset-2 rounded-md"
-        aria-label="Ptah home"
+        aria-label="PtahCode home"
         (click)="closeMobileMenu()"
       >
         <img
