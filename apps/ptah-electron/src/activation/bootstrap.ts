@@ -70,6 +70,7 @@ import {
 } from '../di/provider-session-orphan-sweep';
 import { ElectronDIContainer } from '../di/container';
 import { restoreWorkspaces } from './workspace-restore';
+import { wireErrorReporting, ERROR_REPORTING_SETTING_KEY } from './error-reporting';
 import { resolveInitialWorkspaceArg } from './initial-workspace-arg';
 import { runSessionStoreMigration } from './session-store-migration';
 import { IpcBridge } from '../ipc/ipc-bridge';
@@ -437,19 +438,40 @@ async function runBootstrap(
   loadCustomProviders(container);
   // Run outside the settings try so settings failures cannot skip key migration.
   await runCursorApiKeyMigration(container);
-  const sentryDsn = typeof __SENTRY_DSN__ !== 'undefined' ? __SENTRY_DSN__ : '';
-  if (sentryDsn) {
-    const sentryService = container.resolve<SentryService>(
-      TOKENS.SENTRY_SERVICE,
+  // Error reporting is opt-in (#1695): the DSN only says where a report could
+  // go; `sentry.enabled` (Settings > Advanced > Privacy, default off) decides
+  // whether Sentry starts at all. The subscription applies a toggle without a
+  // restart, through the same configuration event `settings:set` fires.
+  {
+    const workspaceProvider = container.resolve<IWorkspaceProvider>(
+      PLATFORM_TOKENS.WORKSPACE_PROVIDER,
     );
-    const environment =
-      process.env['NODE_ENV'] === 'development' ? 'development' : 'production';
-    sentryService.initialize({
-      dsn: sentryDsn,
-      environment,
+    wireErrorReporting({
+      dsn: typeof __SENTRY_DSN__ !== 'undefined' ? __SENTRY_DSN__ : '',
+      environment:
+        process.env['NODE_ENV'] === 'development'
+          ? 'development'
+          : 'production',
       release: app.getVersion(),
       platform: 'electron',
-      extensionVersion: app.getVersion(),
+      readEnabled: () =>
+        workspaceProvider.getConfiguration<unknown>(
+          'ptah',
+          ERROR_REPORTING_SETTING_KEY,
+        ) === true,
+      onDidChangeEnabled: (listener) =>
+        workspaceProvider.onDidChangeConfiguration((event) => {
+          if (
+            event.affectsConfiguration(`ptah.${ERROR_REPORTING_SETTING_KEY}`)
+          ) {
+            listener();
+          }
+        }),
+      sentry: container.resolve<SentryService>(TOKENS.SENTRY_SERVICE),
+      onError: (error) =>
+        container
+          .resolve<Logger>(TOKENS.LOGGER)
+          .error('[Ptah Electron] Error reporting failed', error),
     });
   }
   {

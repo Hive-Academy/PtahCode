@@ -161,6 +161,7 @@ describe('SentryService noise filter (beforeSend logic)', () => {
 });
 
 const sentryInitMock = jest.fn();
+const sentryCloseMock = jest.fn(async (_timeout?: number) => true);
 const sentryStartSpanMock = jest.fn(
   (_opts: unknown, fn: (...args: unknown[]) => unknown) => fn(),
 );
@@ -169,6 +170,7 @@ jest.mock(
   '@sentry/node',
   () => ({
     init: (...args: unknown[]) => sentryInitMock(...args),
+    close: (timeout?: number) => sentryCloseMock(timeout),
     startSpan: (opts: unknown, fn: (...args: unknown[]) => unknown) =>
       sentryStartSpanMock(opts, fn),
   }),
@@ -282,5 +284,62 @@ describe('SentryService — tracing', () => {
       Promise.resolve('async-ok'),
     );
     await expect(result).resolves.toBe('async-ok');
+  });
+});
+
+describe('SentryService — opt-in lifecycle (#1695)', () => {
+  const originalNodeEnv = process.env['NODE_ENV'];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    sentryCloseMock.mockImplementation(async () => true);
+    delete process.env['NODE_ENV'];
+  });
+
+  afterAll(() => {
+    if (originalNodeEnv === undefined) delete process.env['NODE_ENV'];
+    else process.env['NODE_ENV'] = originalNodeEnv;
+  });
+
+  it('sends nothing before initialize: capture and breadcrumb are no-ops', () => {
+    const svc = new SentryService(makeServiceLogger());
+    expect(svc.isInitialized()).toBe(false);
+    svc.captureException(new Error('boom'));
+    svc.captureMessage('hello');
+    svc.addBreadcrumb('category', 'message');
+    expect(sentryInitMock).not.toHaveBeenCalled();
+    expect(sentryStartSpanMock).not.toHaveBeenCalled();
+  });
+
+  it('reports off as soon as shutdown starts, so a re-enable during the close can initialize', async () => {
+    const svc = new SentryService(makeServiceLogger());
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    let resolveClose: () => void = () => undefined;
+    sentryCloseMock.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveClose = () => resolve(true);
+        }),
+    );
+    const closing = svc.shutdown();
+    expect(svc.isInitialized()).toBe(false);
+    resolveClose();
+    await closing;
+    expect(sentryCloseMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('initializes again after shutdown', async () => {
+    const svc = new SentryService(makeServiceLogger());
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    await svc.shutdown();
+    svc.initialize({ ...baseOptions, environment: 'production' });
+    expect(sentryInitMock).toHaveBeenCalledTimes(2);
+    expect(svc.isInitialized()).toBe(true);
+  });
+
+  it('does not call the SDK close when it was never initialized', async () => {
+    const svc = new SentryService(makeServiceLogger());
+    await svc.shutdown();
+    expect(sentryCloseMock).not.toHaveBeenCalled();
   });
 });

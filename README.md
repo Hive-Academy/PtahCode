@@ -178,6 +178,23 @@ Harness write targets verified in this tree: Claude, `codex`, `copilot`, `cursor
 
 ---
 
+## Error reports
+
+Error reports are **off by default**. Nothing is sent to Sentry unless you turn them on in
+**Settings → Advanced → Privacy → Send error reports** (stored as `sentry.enabled` in
+`~/.ptah/settings.json`).
+
+When they are on, a crash or error in the desktop app is sent to Sentry with the error and its
+stack trace, the app version, the platform and environment, the active provider id, a short hash
+of the workspace path (never the path itself), and small diagnostic extras such as the failing
+RPC method. Error messages can contain file paths from the failure. It is not a usage tracker:
+no prompts, file contents, or API keys are attached.
+
+Turning the setting off closes the Sentry client immediately, so nothing more is sent and no
+restart is needed. A development build has no Sentry destination configured and never sends.
+
+---
+
 ## Providers
 
 ![Provider and orchestration settings](https://raw.githubusercontent.com/Hive-Academy/PtahCode/main/apps/ptah-docs/public/screenshots/agents-orchestration.webp)

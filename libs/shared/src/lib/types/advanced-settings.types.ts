@@ -34,7 +34,8 @@ export type AdvancedSettingGroupId =
   | 'scheduled-jobs'
   | 'workspace-harness'
   | 'notifications'
-  | 'display';
+  | 'display'
+  | 'privacy';
 
 /**
  * When a saved value takes effect.
@@ -131,6 +132,11 @@ export const ADVANCED_SETTING_GROUPS: readonly AdvancedSettingGroup[] = [
     id: 'display',
     title: 'Display',
     description: 'How the Display panel shows what the agent publishes.',
+  },
+  {
+    id: 'privacy',
+    title: 'Privacy',
+    description: 'What leaves this machine when something goes wrong.',
   },
 ];
 
@@ -440,6 +446,17 @@ export const ADVANCED_SETTINGS: readonly AdvancedSetting[] = [
     label: 'Open artifacts when published',
     help: 'Opens the Display panel on a newly published artifact.',
     default: true,
+    apply: 'live',
+  },
+  // Privacy (#1695). Read by the Electron main process at boot and on every
+  // change: off means Sentry is never initialized, so nothing is sent.
+  {
+    key: 'sentry.enabled',
+    group: 'privacy',
+    kind: 'boolean',
+    label: 'Send error reports',
+    help: 'Sends crash and error reports to Sentry when something fails. Off unless you turn it on; turning it off stops sending right away.',
+    default: false,
     apply: 'live',
   },
 ];
