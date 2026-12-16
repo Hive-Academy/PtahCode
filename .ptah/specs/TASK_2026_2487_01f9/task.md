@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2487_01f9
-status: in_progress
+status: in_review
 type: FEATURE
 title: "Cut Electron memory, fix WAL growth, update models, add bring-your-own embeddings"
 depends_on: []
