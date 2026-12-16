@@ -1,5 +1,8 @@
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
-import { PtahTooltipDirective, ProviderMarkComponent } from '@ptah-extension/ui';
+import {
+  PtahTooltipDirective,
+  ProviderMarkComponent,
+} from '@ptah-extension/ui';
 import {
   rowClassOf,
   LEDGER_SEGMENTS,
@@ -24,14 +27,27 @@ import {
   template: `
     <div data-testid="limits-ledger">
       @for (provider of providers(); track provider.id) {
-        <div class="limit-row" data-testid="limit-provider" [attr.data-provider-id]="provider.id">
+        <div
+          class="limit-row"
+          data-testid="limit-provider"
+          [attr.data-provider-id]="provider.id"
+        >
           <div class="prov-head">
             <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
             <span class="prov-name">{{ provider.label }}</span>
+            <!-- Two accounts of one provider share a name; the account is
+                 what tells their blocks apart. -->
+            @if (provider.account) {
+              <span class="prov-account" data-testid="limit-account">{{
+                provider.account
+              }}</span>
+            }
           </div>
           @for (family of provider.families; track family.group) {
             @if (family.group) {
-              <p class="fam-row" [attr.data-family]="family.group">{{ family.group }}</p>
+              <p class="fam-row" [attr.data-family]="family.group">
+                {{ family.group }}
+              </p>
             }
             @for (cell of family.cells; track cell.id) {
               <button
@@ -53,23 +69,43 @@ import {
                 <span class="row-pct">{{
                   cell.percentText ? cell.percentText + '%' : cell.placeholder
                 }}</span>
-                <span class="row-flag" aria-hidden="true">{{ cell.flagGlyph }}</span>
+                <span class="row-flag" aria-hidden="true">{{
+                  cell.flagGlyph
+                }}</span>
               </button>
             }
           }
           @if (provider.reason) {
-            <p class="prov-note" data-testid="limits-ledger-reason">{{ provider.reason }}</p>
+            <p class="prov-note" data-testid="limits-ledger-reason">
+              {{ provider.reason }}
+            </p>
           }
-          @for (line of provider.ownerDetails; track line) {
-            <p class="prov-note" data-testid="limits-ledger-owner">{{ line }}</p>
+          @for (line of provider.ownerDetails; track $index) {
+            <p class="prov-note" data-testid="limits-ledger-owner">
+              {{ line }}
+            </p>
           }
           <!-- Credits, individual allowance and local usage are not windows,
                so they keep their own line under the provider's windows. -->
           @for (tile of provider.extraTiles; track tile.id) {
-            <p class="prov-extra" [attr.data-tile-id]="tile.id" data-testid="plan-extra-tile">
+            <p
+              class="prov-extra"
+              [attr.data-tile-id]="tile.id"
+              data-testid="plan-extra-tile"
+            >
               <span>{{ tile.label }}</span>
               <span class="prov-extra-value">{{ tile.value }}</span>
             </p>
+            <!-- The reset and the source qualify the value above, so dropping
+                 them would leave an unqualified number. -->
+            @if (tile.chip; as chip) {
+              @if (chip.text !== tile.value) {
+                <p class="prov-note">{{ chip.text }}</p>
+              }
+            }
+            @if (tile.resetLine) {
+              <p class="prov-note">{{ tile.resetLine }}</p>
+            }
           }
         </div>
       }
@@ -85,6 +121,12 @@ import {
       align-items: center;
       gap: var(--ptah-space-2);
       height: 20px;
+    }
+    .prov-account {
+      flex: none;
+      font-family: ui-monospace, monospace;
+      font-size: 10px;
+      color: var(--base-content-muted);
     }
     .prov-name {
       min-width: 0;

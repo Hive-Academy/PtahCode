@@ -2142,8 +2142,14 @@ export class InspectorTaskSectionComponent {
     inject(StatsTileExpansionState, { optional: true }) ??
     new StatsTileExpansionState();
 
-  /** One flag for the section, not one per document (TASK_2026_2492). */
+  /**
+   * One flag for the section, not one per document (TASK_2026_2492).
+   *
+   * A state the compact row cannot summarise stays open: a closed row with
+   * nothing in it would hide the card behind a control that is not there.
+   */
   protected open(): boolean {
+    if (!this.compact()) return true;
     return this.expansion.isOpen(
       this.expansion.sessionKey(this, this.tabId()),
       TASK_SECTION_TILE_ID,
@@ -2151,10 +2157,22 @@ export class InspectorTaskSectionComponent {
   }
 
   protected toggleSection(): void {
+    const wasOpen = this.open();
     this.expansion.toggle(
       this.expansion.sessionKey(this, this.tabId()),
       TASK_SECTION_TILE_ID,
     );
+    // Collapsing removes the body, so its own disclosures must not stay
+    // "open": the documents menu would otherwise reappear on the next open
+    // and swallow the first Escape press.
+    if (wasOpen) {
+      this.dismissMenu(false);
+      this.documentsOpen.set(false);
+      this.foldersOpen.set(false);
+      this.sourceDetailOpen.set(false);
+      this.otherWorktreesOpen.set(false);
+      this.relatedOpen.set(false);
+    }
   }
 
   /** The closed row: one line that summarises whichever state the card is in. */

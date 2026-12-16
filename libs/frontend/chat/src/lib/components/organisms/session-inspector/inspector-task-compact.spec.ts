@@ -67,6 +67,25 @@ describe('taskCompactSummary', () => {
     expect(line?.ariaLabel).toContain(line?.statusText ?? '');
   });
 
+  it('says the refresh failed even when the held task still reads fine', () => {
+    // handleDigestFailure publishes status 'error' with the held data, task
+    // included, so a row that only looked at `task` would read as healthy.
+    const line = taskCompactSummary({
+      status: 'error',
+      task: task(),
+      taskId: 'TASK_1',
+      absencePill: null,
+      lastModified: 1_700_000_000_000,
+    });
+    expect(line?.kind).toBe('error');
+    expect(line?.tone).toBe('error');
+    expect(line?.text).toBe('Compact chat stats sidebar');
+    expect(line?.statusText).toBe('In Progress \u00B7 not refreshed');
+    expect(line?.ariaLabel).toBe(
+      'Task Compact chat stats sidebar, In Progress, the last refresh failed',
+    );
+  });
+
   it('reports a read failure before anything else', () => {
     const line = taskCompactSummary({
       status: 'error',

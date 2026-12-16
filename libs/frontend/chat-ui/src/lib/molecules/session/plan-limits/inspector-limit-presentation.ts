@@ -23,11 +23,7 @@ import type {
 
 /** Visual state of a cell. Five classes, each with its own ink and border. */
 export type InspectorLimitState =
-  | 'healthy'
-  | 'warning'
-  | 'at-limit'
-  | 'unconfirmed'
-  | 'muted';
+  'healthy' | 'warning' | 'at-limit' | 'unconfirmed' | 'muted';
 
 /** Number of segments in a ledger bar; one segment is ten percent. */
 export const LEDGER_SEGMENTS = 10;
@@ -74,6 +70,8 @@ export interface InspectorLimitProvider {
   readonly label: string;
   /** Provider id of the brand mark, as the shared card resolves it. */
   readonly providerId: string;
+  /** Short account mark ("#c91f"); `null` when the provider has no account. */
+  readonly account: string | null;
   /**
    * Why this provider reports what it reports: a sign-in prompt, a retry
    * cooldown, a reader failure or "no usage source". It stays visible in both
@@ -154,11 +152,12 @@ export function shortWindowLabel(
   label: string,
 ): string {
   if (windowKey === 'overage') return 'over';
-  if (windowKey.endsWith('five_hour')) return '5h';
-  if (windowKey.endsWith('monthly')) return '30d';
-  if (windowKey.endsWith('weekly') || windowKey.startsWith('weekly_model:')) {
-    return '7d';
-  }
+  // `other:` aliases name the same periods in several spellings (`other:5h`,
+  // `other:limit7d`, `other:monthtotal`), so match the period, not the key.
+  const key = windowKey.toLowerCase();
+  if (/(5h|five_?hour)([^a-z0-9]|$)/.test(key)) return '5h';
+  if (/(7d([^a-z0-9]|$)|week)/.test(key)) return '7d';
+  if (/month/.test(key)) return '30d';
   const word = label.trim().split(/\s+/)[0] ?? '';
   return word.length > 0 ? word.slice(0, 4) : 'win';
 }
@@ -182,13 +181,20 @@ function listOf(parts: readonly string[]): string {
  * read as "nothing used".
  */
 function roundedPercent(detail: PlanWindowDetailModel): number | null {
-  return typeof detail.percent === 'number' && Number.isFinite(detail.percent)
-    ? Math.round(detail.percent)
-    : null;
+  if (typeof detail.percent !== 'number' || !Number.isFinite(detail.percent)) {
+    return null;
+  }
+  const rounded = Math.round(detail.percent);
+  // Only a reached limit may read 100: rounding 99.6 up would promise the
+  // window is spent while its own state still says it is not.
+  return detail.state === 'limit-reached'
+    ? Math.min(100, rounded)
+    : Math.max(0, Math.min(99, rounded));
 }
 
 function cellOfWindow(
   providerLabel: string,
+  account: string | null,
   tile: PlanLimitTileModel,
   detail: PlanWindowDetailModel,
 ): InspectorLimitCell {
@@ -200,6 +206,8 @@ function cellOfWindow(
   // A reached limit means the window is spent, which the state asserts on its
   // own; any other state with no percent lights nothing, because an unknown
   // value must not draw as a full or an empty reading.
+  // Floored, so only a reached limit or an exact 100 lights every segment: a
+  // full bar must not mean "95 percent".
   const filledSegments =
     detail.state === 'limit-reached'
       ? LEDGER_SEGMENTS
@@ -207,7 +215,7 @@ function cellOfWindow(
         ? 0
         : Math.min(
             LEDGER_SEGMENTS,
-            Math.max(0, Math.round((percent / 100) * LEDGER_SEGMENTS)),
+            Math.max(0, Math.floor((percent / 100) * LEDGER_SEGMENTS)),
           );
   return {
     id: tile.id,
@@ -222,7 +230,9 @@ function cellOfWindow(
     // A glyph already reports the state, so the chip needs no "n/a" beside it.
     placeholder: percent === null && glyph === '' ? 'n/a' : '',
     tooltip: sentences([
-      `${providerLabel} · ${detail.label}`,
+      account
+        ? `${providerLabel} (${account}) · ${detail.label}`
+        : `${providerLabel} · ${detail.label}`,
       detail.state === 'ok' ? detail.usedText : `${detail.usedText}, ${words}`,
       tile.unavailableReason,
       detail.note,
@@ -236,9 +246,11 @@ function cellOfWindow(
 }
 
 /**
- * The reason a provider reports what it reports, most specific first. A status
- * tile states it best ("Sign in to the Grok CLI"); the card notice and the
- * owner message are the fallbacks. `null` when the provider explains nothing.
+ * The reason a provider reports what it reports. `card.notice` comes first
+ * because it is the superset: it carries the failure *and* the retry cooldown,
+ * the estimate-only evidence and the owner's limit-hit line, where a tile's
+ * `unavailableReason` carries the bare failure alone. `null` when the provider
+ * explains nothing.
  */
 function reasonOf(provider: ProviderLaneLimitModel): string | null {
   const fromTile = provider.windows
@@ -246,10 +258,10 @@ function reasonOf(provider: ProviderLaneLimitModel): string | null {
     .map((tile) => tile.unavailableReason?.trim() ?? '')
     .find((text) => text.length > 0);
   const candidates = [
-    fromTile,
     provider.card.notice?.trim(),
     provider.card.usageOnly?.reason?.trim(),
     provider.message.trim(),
+    fromTile,
   ];
   return candidates.find((text) => text && text.length > 0) ?? null;
 }
@@ -285,7 +297,10 @@ function cellWithoutWindow(
 /** Groups the cells by model family, keeping the view model's order. */
 function familiesOf(
   provider: ProviderLaneLimitModel,
-  windows: readonly { tile: PlanLimitTileModel; detail: PlanWindowDetailModel }[],
+  windows: readonly {
+    tile: PlanLimitTileModel;
+    detail: PlanWindowDetailModel;
+  }[],
   cells: readonly InspectorLimitCell[],
 ): readonly InspectorLimitFamily[] {
   const order: (string | null)[] = [];
@@ -319,29 +334,39 @@ export function inspectorLimitProvider(
   provider: ProviderLaneLimitModel,
 ): InspectorLimitProvider {
   const reason = reasonOf(provider);
+  // Two accounts of one provider carry the same name, so the account is what
+  // tells their clusters apart. It rides in the tooltip and in the open state.
+  const account =
+    provider.card.accountChip?.trim() || provider.accountId?.trim() || null;
   const windows = provider.windows
     .filter((tile) => tile.kind === 'window' && tile.window)
     .map((tile) => ({
       tile,
       detail: tile.window as PlanWindowDetailModel,
     }));
-  const cells =
-    windows.length > 0
-      ? windows.map(({ tile, detail }) =>
-          cellOfWindow(provider.label, tile, detail),
-        )
-      : [cellWithoutWindow(provider, reason)];
-  const families = familiesOf(provider, windows, cells);
   const extraTiles = provider.windows.filter(
     (tile) =>
       tile.kind !== 'window' &&
       !tile.unavailableReason &&
       (tile.kind === 'local-usage' || tile.id.startsWith('plan-allowance:')),
   );
+  // A provider with a request meter but no plan window is not sourceless: the
+  // meter IS its reading. Claiming "no source" there contradicts the value the
+  // open state shows right below it.
+  const cells =
+    windows.length > 0
+      ? windows.map(({ tile, detail }) =>
+          cellOfWindow(provider.label, account, tile, detail),
+        )
+      : extraTiles.length > 0
+        ? []
+        : [cellWithoutWindow(provider, reason)];
+  const families = familiesOf(provider, windows, cells);
   return {
     id: provider.id,
     label: provider.label,
     providerId: provider.card.providerId,
+    account,
     reason,
     hasFamilies: families.some((family) => family.group !== null),
     families,
@@ -363,8 +388,7 @@ export function inspectorWindowCount(
 ): number {
   return providers.reduce(
     (total, provider) =>
-      total +
-      provider.cells.filter((cell) => cell.windowKey !== null).length,
+      total + provider.cells.filter((cell) => cell.windowKey !== null).length,
     0,
   );
 }

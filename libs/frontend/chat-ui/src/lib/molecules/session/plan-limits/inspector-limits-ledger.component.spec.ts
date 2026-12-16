@@ -115,7 +115,8 @@ describe('InspectorLimitsLedgerComponent', () => {
     const rows = [...root.querySelectorAll('.row')];
     const lit = (row: Element) => row.querySelectorAll('.segs i.on').length;
     expect(rows[0]?.querySelectorAll('.segs i')).toHaveLength(LEDGER_SEGMENTS);
-    expect(lit(rows[0] as Element)).toBe(2);
+    // Floored: 18% lights one segment, 41% lights four.
+    expect(lit(rows[0] as Element)).toBe(1);
     expect(lit(rows[1] as Element)).toBe(4);
   });
 

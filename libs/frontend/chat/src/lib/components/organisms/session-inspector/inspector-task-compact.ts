@@ -64,22 +64,28 @@ export function taskCompactSummary(
   input: TaskCompactInput,
 ): TaskCompactSummary | null {
   const { status, task, taskId, absencePill, lastModified } = input;
+  const failed = status === 'error';
 
   if (task) {
     const statusText = TASK_STATUS_LABELS[task.status];
     const title = task.title.trim() || task.id;
+    // A failed refresh keeps the held task, so the row would otherwise read
+    // as healthy while the newest read failed. The tone and the name both
+    // have to say so, or the user sees nothing wrong until they open it.
     return {
-      kind: 'task',
+      kind: failed ? 'error' : 'task',
       status: task.status,
       text: title,
-      statusText,
-      tone: STATUS_TONE[task.status],
+      statusText: failed ? `${statusText} · not refreshed` : statusText,
+      tone: failed ? 'error' : STATUS_TONE[task.status],
       lastModified,
-      ariaLabel: `Task ${title}, ${statusText}`,
+      ariaLabel: failed
+        ? `Task ${title}, ${statusText}, the last refresh failed`
+        : `Task ${title}, ${statusText}`,
     };
   }
 
-  if (status === 'error') {
+  if (failed) {
     return {
       kind: 'error',
       status: null,

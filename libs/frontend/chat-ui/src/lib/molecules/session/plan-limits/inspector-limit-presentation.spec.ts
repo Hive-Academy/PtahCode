@@ -83,6 +83,14 @@ describe('shortWindowLabel', () => {
     expect(shortWindowLabel(key, 'Weekly')).toBe(expected);
   });
 
+  it('reads the period out of a provider alias key', () => {
+    expect(shortWindowLabel('other:5h', 'Five')).toBe('5h');
+    expect(shortWindowLabel('other:limit5h', 'Five')).toBe('5h');
+    expect(shortWindowLabel('other:7d', 'Week')).toBe('7d');
+    expect(shortWindowLabel('other:limit7d', 'Week')).toBe('7d');
+    expect(shortWindowLabel('other:monthtotal', 'Month')).toBe('30d');
+  });
+
   it('falls back to the window label for an unknown provider key', () => {
     expect(shortWindowLabel('other:burst-credits', 'Burst credits')).toBe('Burs');
   });
@@ -344,6 +352,69 @@ describe('inspectorLimitProvider', () => {
     expect(model.cells[0]?.ariaLabel).toContain('unknown, not zero');
   });
 
+  it('does not call a provider sourceless when a meter is its reading', () => {
+    // Ollama Cloud reports a request count and no plan window. Saying "no
+    // source" there contradicts the value the open state shows below it.
+    const model = inspectorLimitProvider(
+      provider({
+        id: 'provider:ollama',
+        label: 'Ollama',
+        card: card('ollama-cloud'),
+        windows: [
+          {
+            id: 'local',
+            kind: 'local-usage',
+            label: 'Requests',
+            captionLead: '',
+            caption: 'Requests this month',
+            value: '240',
+            resetLine: 'resets 1 January',
+            tone: 'neutral',
+            sourceChips: [],
+            detailLines: [],
+          },
+        ],
+      }),
+    );
+    expect(model.cells).toHaveLength(0);
+    expect(model.extraTiles.map((tile) => tile.id)).toEqual(['local']);
+  });
+
+  it('prefers the card notice, which carries the cooldown as well', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        card: card('claude', 'Read failed. Retry in 4 minutes.'),
+        windows: [
+          {
+            id: 'plan-status:claude',
+            kind: 'status',
+            label: 'Usage',
+            captionLead: '',
+            caption: '',
+            value: 'Read failed',
+            unavailableReason: 'Read failed',
+            resetLine: '',
+            tone: 'neutral',
+            sourceChips: [],
+            detailLines: [],
+          },
+        ],
+      }),
+    );
+    expect(model.reason).toBe('Read failed. Retry in 4 minutes.');
+  });
+
+  it('carries the account, because two accounts share one provider name', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        accountId: 'abcd227d',
+        windows: [windowTile('plan:claude:weekly', { windowKey: 'weekly', percent: 41 })],
+      }),
+    );
+    expect(model.account).toBe('abcd227d');
+    expect(model.cells[0]?.tooltip).toContain('Claude (abcd227d)');
+  });
+
   it('has no reason when the provider explains nothing', () => {
     expect(
       inspectorLimitProvider(
@@ -387,7 +458,7 @@ describe('inspectorLimitProvider', () => {
     expect(model.cells).toHaveLength(1);
   });
 
-  it('rounds the segments to the nearest tenth of the bar', () => {
+  it('floors the segments, so a full bar only means a full window', () => {
     const cellFor = (percent: number) =>
       inspectorLimitProvider(
         provider({
@@ -397,11 +468,28 @@ describe('inspectorLimitProvider', () => {
         }),
       ).cells[0];
     expect(cellFor(0)?.filledSegments).toBe(0);
-    expect(cellFor(4)?.filledSegments).toBe(0);
-    expect(cellFor(5)?.filledSegments).toBe(1);
+    expect(cellFor(9)?.filledSegments).toBe(0);
+    expect(cellFor(10)?.filledSegments).toBe(1);
     expect(cellFor(41)?.filledSegments).toBe(4);
-    expect(cellFor(100)?.filledSegments).toBe(LEDGER_SEGMENTS);
-    expect(cellFor(140)?.filledSegments).toBe(LEDGER_SEGMENTS);
+    // 95 must not draw the same full bar as a reached limit.
+    expect(cellFor(95)?.filledSegments).toBe(9);
+    // An `ok` window at 100 is clamped to 99, so only a reached limit fills
+    // the bar; 140 is clamped the same way.
+    expect(cellFor(100)?.filledSegments).toBe(9);
+    expect(cellFor(140)?.filledSegments).toBe(9);
+  });
+
+  it('never rounds a percent up to 100 unless the limit is reached', () => {
+    const at = (percent: number, state: PlanWindowState) =>
+      inspectorLimitProvider(
+        provider({
+          windows: [
+            windowTile('plan:claude:weekly', { windowKey: 'weekly', percent, state }),
+          ],
+        }),
+      ).cells[0];
+    expect(at(99.6, 'near-limit')?.percentText).toBe('99');
+    expect(at(100, 'limit-reached')?.percentText).toBe('100');
   });
 });
 

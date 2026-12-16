@@ -1,6 +1,9 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, input } from '@angular/core';
-import { PtahTooltipDirective, ProviderMarkComponent } from '@ptah-extension/ui';
+import {
+  PtahTooltipDirective,
+  ProviderMarkComponent,
+} from '@ptah-extension/ui';
 import {
   chipClassOf,
   type InspectorLimitProvider,
@@ -61,6 +64,22 @@ import {
               }
             }
           }
+          <!-- A provider whose only reading is a meter (credits, a request
+               count, local usage) has no window chip, so the value would
+               vanish from the closed state. -->
+          @for (tile of provider.extraTiles; track tile.id) {
+            <button
+              type="button"
+              class="chip chip-muted"
+              data-testid="limit-extra-chip"
+              [attr.data-tile-id]="tile.id"
+              [ptahTooltip]="tile.caption || tile.label"
+              [attr.aria-label]="tile.label + ': ' + tile.value"
+            >
+              <span class="chip-win">{{ tile.label }}</span>
+              <span class="chip-num">{{ tile.value }}</span>
+            </button>
+          }
         </span>
       }
     </div>
@@ -68,7 +87,11 @@ import {
          in the closed state instead of hiding inside a tooltip. -->
     @for (provider of providers(); track provider.id) {
       @if (provider.reason) {
-        <p class="strip-notice" [attr.data-provider-id]="provider.id" data-testid="limits-strip-reason">
+        <p
+          class="strip-notice"
+          [attr.data-provider-id]="provider.id"
+          data-testid="limits-strip-reason"
+        >
           {{ provider.label }}: {{ provider.reason }}
         </p>
       }
@@ -85,7 +108,9 @@ import {
       >
         <span class="chip-win">{{ cell.shortLabel }}</span>
         @if (cell.flagGlyph) {
-          <span class="chip-glyph" aria-hidden="true">{{ cell.flagGlyph }}</span>
+          <span class="chip-glyph" aria-hidden="true">{{
+            cell.flagGlyph
+          }}</span>
         }
         @if (cell.percentText) {
           <span class="chip-num">{{ cell.percentText }}</span>
