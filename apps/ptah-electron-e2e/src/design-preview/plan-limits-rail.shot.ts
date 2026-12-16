@@ -113,6 +113,13 @@ async function settled(page: Page): Promise<void> {
 
 async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   if ((await page.locator('html').getAttribute('data-theme-mode')) !== theme) {
+    // `ptah-tooltip-panel` carries no `pointer-events: none`, so a tooltip
+    // left open under the pointer swallows the next click. Park the pointer
+    // in a dead corner and wait for every panel to close before clicking.
+    await page.mouse.move(2, 2);
+    await expect(page.locator('ptah-tooltip-panel')).toHaveCount(0, {
+      timeout: 5_000,
+    });
     await page.getByRole('button', { name: 'Change theme' }).click();
     await page
       .getByRole('tab', { name: theme === 'dark' ? 'Dark' : 'Light', exact: true })
