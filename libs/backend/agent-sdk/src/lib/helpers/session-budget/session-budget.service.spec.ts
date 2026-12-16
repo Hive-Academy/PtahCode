@@ -566,6 +566,99 @@ describe('SessionBudgetService automatic handoff route', () => {
   });
 });
 
+describe('SessionBudgetService.observeToolUses', () => {
+  const ids = Array.from({ length: 61 }, (_, index) => 'tool-' + index);
+
+  it('counts distinct calls across compaction only once per turn, independently per session', () => {
+    const { service, notices } = harness({ autoHandoffAtLimit: false });
+    service.observeToolUses(SID, ids.slice(0, 59));
+    service.observeToolUses(SID, ids.slice(0, 59));
+    service.recordCompaction(SID);
+    service.observeToolUses('other', ids.slice(59));
+    expect(notices.take(SID)).toBeUndefined();
+    expect(notices.take('other')).toBeUndefined();
+    service.observeToolUses(SID, ids.slice(59, 60));
+    expect(notices.take(SID)).toContain(
+      'At least 60 tool calls requested this turn',
+    );
+    service.observeToolUses(SID, ids);
+    expect(notices.take(SID)).toBeUndefined();
+    service.onTurnTerminal(SID);
+    service.observeToolUses(SID, ids);
+    expect(notices.take(SID)).toContain('delegating');
+    expect(service.current(SID)).toBeUndefined();
+  });
+
+  it.each(['tools', 'usage'])('disabling through %s clears partial and pending calls', (path) => {
+    const h = harness();
+    const disable = () => {
+      h.setConfig({ enabled: false });
+      if (path === 'tools') h.service.observeToolUses(SID, ids);
+      else h.service.observeInTurn(live(10, 1));
+      h.setConfig({ enabled: true });
+    };
+    h.service.observeToolUses(SID, ids.slice(0, 59));
+    disable();
+    h.service.observeToolUses(SID, ids.slice(59));
+    expect(h.notices.take(SID)).toBeUndefined();
+    const post = jest.spyOn(h.notices, 'post');
+    h.service.observeToolUses(SID, ids);
+    expect(post).toHaveBeenCalledTimes(1);
+    h.notices.post(SID, 'other');
+    disable();
+    expect(h.notices.take(SID)).toBe('other');
+    h.service.observeToolUses(SID, ids);
+    expect(h.notices.take(SID)).toBeUndefined();
+    h.service.onTurnTerminal(SID);
+    h.service.observeToolUses(SID, ids);
+    expect(h.notices.take(SID)).toContain('60 tool calls');
+  });
+
+  it('warns once on repeated tool budget config failures and recovers', () => {
+    const h = harness();
+    const fail = () => { throw new Error('unavailable'); };
+    h.getConfig.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    h.service.observeToolUses(SID, ids);
+    h.service.observeToolUses(SID, ids);
+    expect(h.logger.warn).toHaveBeenCalledTimes(1);
+    expect(h.notices.take(SID)).toBeUndefined();
+    h.service.observeToolUses(SID, ids);
+    expect(h.notices.take(SID)).toContain('60 tool calls');
+  });
+
+  it('preserves the separate handoff notice and its delivery state', () => {
+    const { service, notices } = harness({ autoHandoffAtLimit: true });
+    service.observeInTurn(live(85, 1));
+    service.observeToolUses(SID, ids);
+    const text = notices.take(SID);
+    expect(text).toContain('/session-handoff');
+    expect(text).toContain('60 tool calls');
+    service.onTurnTerminal(SID);
+    expect(service.observe(at(85, 2))?.autoHandoff).toBe(false);
+  });
+
+  it('withdraws only its own hint on stream teardown and drops interrupted counts', () => {
+    const { service, notices } = harness();
+    service.observeToolUses(SID, ids);
+    notices.post(SID, 'other');
+    service.onBudgetStreamEnd(SID);
+    expect(notices.take(SID)).toBe('other');
+    service.observeToolUses(SID, ids.slice(0, 59));
+    service.onTurnTerminal(SID);
+    service.observeToolUses(SID, ids.slice(59));
+    expect(notices.take(SID)).toBeUndefined();
+    service.release(SID);
+    service.observeToolUses(SID, ids);
+    expect(notices.take(SID)).toBeUndefined();
+  });
+
+  it('stays silent when budgeting is disabled', () => {
+    const { service, notices } = harness({ enabled: false });
+    service.observeToolUses(SID, ids);
+    expect(notices.take(SID)).toBeUndefined();
+  });
+});
+
 describe('SessionBudgetService.observeInTurn', () => {
   it('keeps the stage across settlement but replaces the amount and runs actions only once', async () => {
     const h = harness();

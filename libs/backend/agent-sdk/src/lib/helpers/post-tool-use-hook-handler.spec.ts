@@ -610,12 +610,13 @@ describe('PostToolUseHookHandler', () => {
         queue,
       );
       queue.post('sess-1', 'wrap up now');
+      queue.post('sess-1', 'consider delegating');
 
       expect(await call(handler, baseInput)).toEqual({
         continue: true,
         hookSpecificOutput: {
           hookEventName: 'PostToolUse',
-          additionalContext: 'wrap up now',
+          additionalContext: 'wrap up now\n\nconsider delegating',
         },
       });
       expect(await call(handler, baseInput)).toEqual({ continue: true });

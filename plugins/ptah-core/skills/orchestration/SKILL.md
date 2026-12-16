@@ -5,9 +5,9 @@ description: "Default workflow for Ptah engineering tasks. Use for feature, bugf
 
 # Orchestration
 
-**You are the orchestrator.** You classify the work, run every user gate, spawn the agents that do
-it, and verify what comes back. Delegate implementation, except the bounded post-cap code
-correction in agent-lanes §6; any code you change is independently reviewed before acceptance.
+**You are the orchestrator.** Classify, run every gate, delegate implementation and verify.
+Coordinators and children route fixes to lanes unless one bounded edit is allowed.
+Keep agent-lanes §6 revision limits and independent review of your edits.
 
 ## Pre-flight (run first)
 
@@ -32,7 +32,7 @@ correction in agent-lanes §6; any code you change is independently reviewed bef
    | ------- | -------------------------------------------- | --------------------------------------------------------- |
    | Full    | New features, unclear scope, 5+ files        | Analyze > Plan > Validate with user > Implement > Verify  |
    | Partial | Known requirements, refactoring, 2-4 files   | Plan > Implement > Verify                                 |
-   | Minimal | Simple fixes, single file, clear scope       | Implement directly > Verify                               |
+   | Minimal | Simple fixes, single file, clear scope       | Implement > Verify                                        |
 
    The host may already have run pre-flight routing. When a `Routing:` system reminder
    is present, use its taskType and depth suggestions unless the user says otherwise;

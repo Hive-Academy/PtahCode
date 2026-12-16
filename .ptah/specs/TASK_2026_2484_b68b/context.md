@@ -72,8 +72,8 @@ trace (routeId f062b95d-b68b-43c9-b188-846fc2192f4a).
 | A | Handoff at the handoff stage; delivery to busy sessions; compaction window default; budget count mismatch | TASK_2026_2485_8cda | #1831 | merged |
 | A2 | In-turn budget accounting and in-turn handoff notice (backend) | TASK_2026_2489_25d5 | #1834 | merged |
 | B | Effort floor depends on model tier; seed effort not fixed at max | TASK_2026_2499_234f | #1885 | merged |
-| C | Cost and headroom in the score; real exploration; limit-read fallback and burn penalty; configured model for system CLIs; Ollama bad-output | TASK_2026_2500_a379 (follow-ups TASK_2026_2501_7d45) | #1899 | in_review |
-| D | Workflow: coordinator and child sessions delegate edits; per-turn call ceiling | — | — | planned |
+| C | Cost and headroom in the score; real exploration; limit-read fallback and burn penalty; configured model for system CLIs; Ollama bad-output | TASK_2026_2500_a379 (follow-ups TASK_2026_2501_7d45) | #1899 | merged |
+| D | Workflow: coordinator and child sessions delegate edits; per-turn call ceiling | TASK_2026_2503_4792 | — | in_review |
 
 Each phase runs in its own worktree from `main` and opens its own PR. Order: A, A2, B, C, D
 (B, C and D do not depend on A2 and can start in parallel worktrees if lanes allow).
