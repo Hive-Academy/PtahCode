@@ -124,6 +124,7 @@ import { run as run0094TaskEndRetiredReason } from './0094_task_end_retired_reas
 import { sql as sql0095SessionOrganizationOrigin } from './0095_session_organization_origin';
 import { sql as sql0096CommandCenterOriginRepair } from './0096_command_center_origin_repair';
 import { sql as sql0097ProviderAccountCodex } from './0097_provider_account_codex';
+import { sql as sql0098EmbeddingIndexMeta } from './0098_embedding_index_meta';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -624,5 +625,10 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 97,
     name: '0097_provider_account_codex',
     sql: sql0097ProviderAccountCodex,
+  },
+  {
+    version: 98,
+    name: '0098_embedding_index_meta',
+    sql: sql0098EmbeddingIndexMeta,
   },
 ];

@@ -438,7 +438,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'browser.recordingDir': '',
   'workflows.disabled': false,
   'diff.renderSideBySide': true,
-  'memory.embeddingModel': 'Xenova/bge-small-en-v1.5',
+  'memory.embeddingModel': 'Alibaba-NLP/gte-modernbert-base',
   'memory.curatorModel': '',
   'memory.curatorProvider': '',
   'memory.searchTopK': 20,

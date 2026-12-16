@@ -1,0 +1,231 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { SqliteDatabase } from './sqlite-connection.service';
+import { sql as memory } from './migrations/0002_memory';
+import { vecSql as local } from './migrations/0007_fix_vec0_rowid';
+import { sql as symbols, vecSql as code } from './migrations/0013_code_symbols';
+import { vecSql as cleanup } from './migrations/0019_memory_chunks_vec_cleanup';
+import { sql as fingerprints } from './migrations/0077_code_symbol_files';
+import { sql as registry } from './migrations/0098_embedding_index_meta';
+import {
+  VectorIndexReader,
+  VectorIndexSchemaService,
+} from './vector-index-schema.service';
+
+const Database = require('better-sqlite3') as new (
+  file: string,
+  options?: { readonly: boolean },
+) => SqliteDatabase;
+const vec = require('sqlite-vec') as { getLoadablePath(): string };
+const space = {
+  providerId: 'local',
+  endpointId: 'local',
+  modelId: 'gte',
+  dim: 768,
+  formatRevision: 'cls',
+};
+
+function required<T>(value: T | null): T {
+  if (value === null)
+    throw new Error('Expected available vector index or lease');
+  return value;
+}
+
+describe('VectorIndexSchemaService', () => {
+  let root: string;
+  let file: string;
+  let db: SqliteDatabase;
+  let schema: VectorIndexSchemaService;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'vector-schema-'));
+    file = path.join(root, 'test.db');
+    db = new Database(file);
+    db.loadExtension?.(vec.getLoadablePath());
+    db.exec(
+      memory + symbols + fingerprints + registry + local + code + cleanup,
+    );
+    db.exec(`
+      CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
+      CREATE TABLE schema_migrations_vec_pending(version INTEGER PRIMARY KEY);
+      INSERT INTO schema_migrations VALUES (7),(13),(19),(98);
+      INSERT INTO memories(id,tier,kind,subject,content,created_at,updated_at,last_used_at)
+        VALUES ('m','core','fact','s','body',1,1,1);
+      INSERT INTO memory_chunks VALUES ('c','m',0,'needle',1,1);
+      INSERT INTO code_symbols VALUES ('id','root','file','kind','name','s','needle',1,1,1,'hash');
+    `);
+    schema = new VectorIndexSchemaService(db);
+  });
+
+  afterEach(() => {
+    if (db.open) db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function expectSources(): void {
+    expect(db.prepare('SELECT id FROM memory_chunks').get()).toEqual({
+      id: 'c',
+    });
+    expect(db.prepare('SELECT id FROM code_symbols').get()).toEqual({
+      id: 'id',
+    });
+    expect(
+      db
+        .prepare(
+          "SELECT rowid FROM memory_chunks_fts WHERE memory_chunks_fts MATCH 'needle'",
+        )
+        .get(),
+    ).toBeDefined();
+    expect(
+      db
+        .prepare(
+          "SELECT rowid FROM code_symbols_fts WHERE code_symbols_fts MATCH 'needle'",
+        )
+        .get(),
+    ).toBeDefined();
+  }
+
+  it('replaces both 384 tables with implicit 768 rowids, survives restart and deletes by chunk', () => {
+    const route = schema.register(space, 'memory');
+    expect(schema.resolve(route)).toBeNull();
+    for (const kind of ['memory', 'code'] as const) {
+      const table =
+        kind === 'memory' ? 'memory_chunks_vec' : 'code_symbols_vec';
+      db.prepare(`INSERT INTO ${table}(rowid,embedding) VALUES (1,?)`).run(
+        Buffer.alloc(384 * 4),
+      );
+      expect(schema.ensure(space, kind)?.table).toBe(table);
+      expect(db.prepare(`SELECT rowid FROM ${table}`).get()).toBeUndefined();
+      db.prepare(`INSERT INTO ${table}(rowid,embedding) VALUES (1,?)`).run(
+        Buffer.alloc(768 * 4),
+      );
+      expect(
+        db.prepare('SELECT sql FROM sqlite_schema WHERE name=?').get(table),
+      ).toEqual({
+        sql: `CREATE VIRTUAL TABLE ${table} USING vec0(embedding FLOAT[768])`,
+      });
+    }
+    expectSources();
+    db.close();
+    db = new Database(file);
+    const restarted = new VectorIndexSchemaService(db);
+    expect(restarted.resolve(route)).toBeNull();
+    expect(restarted.ensure(space, 'memory')).toBeNull();
+    expectSources();
+    db.loadExtension?.(vec.getLoadablePath());
+    expect(restarted.ensure(space, 'memory')).toMatchObject(route);
+    const readonly = new Database(file, { readonly: true });
+    try {
+      readonly.loadExtension?.(vec.getLoadablePath());
+      const reader = new VectorIndexReader(readonly);
+      expect(
+        reader.withResolved(route, (handle) =>
+          readonly.prepare(`SELECT rowid FROM ${handle.table}`).get(),
+        ),
+      ).toEqual({ rowid: 1 });
+    } finally {
+      readonly.close();
+    }
+    db.exec('DELETE FROM memory_chunks');
+    expect(
+      db.prepare('SELECT rowid FROM memory_chunks_vec').get(),
+    ).toBeUndefined();
+    expect(
+      db.prepare('SELECT rowid FROM code_symbols_vec').get(),
+    ).toBeDefined();
+  });
+
+  it('defers while migrations are pending, rejects untrusted dimensions and identifiers', () => {
+    db.exec('INSERT INTO schema_migrations_vec_pending VALUES (19)');
+    expect(schema.ensure(space, 'code')).toBeNull();
+    for (const dim of [31, 4097, Infinity, 32.5, NaN]) {
+      expect(() => schema.ensure({ ...space, dim }, 'memory')).toThrow(
+        RangeError,
+      );
+    }
+    expect(() =>
+      schema.ensure(space, 'code; DELETE FROM code_symbols' as 'code'),
+    ).toThrow(RangeError);
+    const route = schema.register(space, 'memory');
+    for (const namespaceId of [0, -1, 1.2, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(schema.resolve({ ...route, namespaceId })).toBeNull();
+    }
+    expectSources();
+  });
+
+  it.each([32, 4096])('accepts a supported boundary dimension of %i', (dim) => {
+    const handle = required(schema.ensure({ ...space, dim }, 'code'));
+    db.prepare(
+      'INSERT INTO code_symbols_vec(rowid,embedding) VALUES (?,?)',
+    ).run(BigInt(1), Buffer.alloc(dim * 4));
+    expect(schema.resolve(handle)).toEqual(handle);
+    expectSources();
+  });
+
+  it('fences stale routes on same-width switches and physical mismatch', () => {
+    const old = required(schema.ensure(space, 'code'));
+    const other = required(schema.ensure({ ...space, modelId: 'new' }, 'code'));
+    expect(old.namespaceId).not.toBe(other.namespaceId);
+    expect(schema.resolve(old)).toBeNull();
+    const read = jest.fn();
+    expect(schema.withResolved(old, read)).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    const current = required(schema.ensure(space, 'code'));
+    expect(current.generation).toBeGreaterThan(old.generation);
+    expect(schema.resolve(old)).toBeNull();
+    db.exec(
+      'DROP TABLE code_symbols_vec; CREATE VIRTUAL TABLE code_symbols_vec USING vec0(embedding FLOAT[384])',
+    );
+    expect(schema.resolve(current)).toBeNull();
+    expect(schema.ensure(space, 'code')?.generation).toBeGreaterThan(
+      current.generation,
+    );
+    expectSources();
+  });
+
+  it('keeps the legacy table and trigger on busy or failed DDL and restores timeout', () => {
+    const peer = new Database(file);
+    db.pragma('busy_timeout=1357');
+    try {
+      peer.exec('BEGIN IMMEDIATE');
+      expect(() => schema.ensure(space, 'memory')).toThrow(/locked/);
+    } finally {
+      peer.close();
+    }
+    expect(db.pragma('busy_timeout', { simple: true })).toBe(1357);
+    db.exec(`CREATE TRIGGER fail_ready BEFORE UPDATE ON embedding_index_meta
+      BEGIN SELECT RAISE(ABORT, 'abort publication'); END`);
+    expect(() => schema.ensure(space, 'memory')).toThrow(/abort publication/);
+    expect(db.inTransaction).toBe(false);
+    expectSources();
+    db.prepare(
+      'INSERT INTO memory_chunks_vec(rowid,embedding) VALUES (1,?)',
+    ).run(Buffer.alloc(384 * 4));
+    db.exec('DELETE FROM memory_chunks');
+    expect(
+      db.prepare('SELECT rowid FROM memory_chunks_vec').get(),
+    ).toBeUndefined();
+  });
+
+  it('derives additional table names from numeric IDs and cleans up every namespace', () => {
+    const localHandle = required(schema.ensure(space, 'memory'));
+    const provider = {
+      ...space,
+      providerId: 'remote',
+      modelId: 'unsafe; DROP TABLE memories',
+      endpointId: 'a'.repeat(64),
+    };
+    const remote = required(schema.ensure(provider, 'memory'));
+    expect(remote.table).toBe(`memory_chunks_vec_${remote.namespaceId}`);
+    expect(schema.resolve(localHandle)).toEqual(localHandle);
+    db.prepare(`INSERT INTO ${remote.table}(rowid,embedding) VALUES (1,?)`).run(
+      Buffer.alloc(768 * 4),
+    );
+    expectSources();
+    db.exec('DELETE FROM memory_chunks');
+    expect(
+      db.prepare(`SELECT rowid FROM ${remote.table}`).get(),
+    ).toBeUndefined();
+  });
+});
