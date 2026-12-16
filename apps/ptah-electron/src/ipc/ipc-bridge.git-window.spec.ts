@@ -271,6 +271,16 @@ describe('IpcBridge — detached Git window sender role', () => {
     expect(storageUpdate).toHaveBeenCalledWith('webview-state', { ok: true });
   });
 
+  it('logs and rejects heap snapshots from the child', async () => {
+    trustGit();
+    await expect(
+      handlers.get('diag:heap-snapshot')?.(eventFrom(git)),
+    ).rejects.toThrow('main window only');
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Refused 'diag:heap-snapshot' from the git window"),
+    );
+  });
+
   it('refuses diag:cpu-profile from the child', async () => {
     trustGit();
     await expect(

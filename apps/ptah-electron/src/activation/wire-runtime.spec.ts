@@ -70,6 +70,16 @@ describe('shutdown handle capture', () => {
       '[Ptah Electron] SDK adapter eager resolve failed (non-fatal)', failure);
   });
 
+  it('captures the disposable diagnostics provider for quit', () => {
+    const provider = { dispose: jest.fn() };
+    const container = rootContainer.createChildContainer();
+    container.register(PLATFORM_TOKENS.DIAGNOSTICS_PROVIDER, { useValue: provider });
+    const coordinator = new BootCoordinator();
+    captureShutdownHandles(container, coordinator, { warn: jest.fn() });
+    expect(coordinator.refs.diagnosticsProvider).toBe(provider);
+    expect(provider.dispose).not.toHaveBeenCalled();
+  });
+
   it('captures the tree-sitter parser phase 2 already built, without building another', () => {
     const logger = { warn: jest.fn() };
     const parser = { dispose: jest.fn() };

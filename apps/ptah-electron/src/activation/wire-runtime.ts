@@ -830,6 +830,22 @@ export function captureShutdownHandles(
     coordinator.refs.workspaceWatcher = null;
   }
 
+  // Phase 2 registers the compiler provider as a value. A stub may lack disposal.
+  try {
+    const token = PLATFORM_TOKENS.DIAGNOSTICS_PROVIDER;
+    const provider = container.isRegistered(token)
+      ? container.resolve<BootRefs['diagnosticsProvider']>(token)
+      : null;
+    coordinator.refs.diagnosticsProvider =
+      typeof provider?.dispose === 'function' ? provider : null;
+  } catch (error) {
+    logger.warn(
+      '[Ptah Electron] Diagnostics provider resolve failed (non-fatal)',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    coordinator.refs.diagnosticsProvider = null;
+  }
+
   // Phase 2 already built the parser (its registration resolves it), so this
   // returns that singleton; `will-quit` then stops the tree-sitter worker it
   // owns without ever constructing a parser mid-teardown.
