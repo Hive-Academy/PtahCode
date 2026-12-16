@@ -35,7 +35,7 @@ When a caller calls a tool that its level does not permit, the server refuses th
 ## Who gets which level
 
 - **Chat sessions and Command Center child sessions** get a privileged token for the session. PtahCode issues a new token on each turn.
-- **CLI lanes that PtahCode starts** get their own privileged token for the lane. This includes Antigravity and Grok lanes, which carry the token over the Agent Client Protocol. The token expires 4 hours after the last tool call of the lane. PtahCode also revokes it when the lane stops.
+- **CLI lanes that PtahCode starts** get their own privileged token for the lane. This includes Antigravity and Grok lanes, which carry the token over the Agent Client Protocol. Two limits apply to that token, and the first one reached ends it. An idle window of 4 hours: each authenticated request restarts the window, and a connection or a catalog request counts, not only a tool call. A maximum lifetime of 24 hours after PtahCode issued the token: a lane that still works at that deadline gets HTTP 401 on its next request. PtahCode also revokes the token when the lane stops.
 - **A `pi` lane** gets no token.
 - **A token from an older config file** gets the level that **External MCP callers** sets.
 
