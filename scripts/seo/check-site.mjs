@@ -77,28 +77,46 @@ export function decodeEntities(text) {
 /**
  * Drop everything a browser never renders as page content: comments, the raw
  * text of <script> and <style>, and whole <template> subtrees, nested ones
- * included. Tags that remain are live.
+ * included. One left-to-right pass, so a "<!--" inside a style or script is
+ * text there, not a comment. Tags that remain are live.
  */
 export function stripInert(html) {
-  const noRaw = html
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
-    .replace(/<script\b[\s\S]*?(?:<\/script>|$)/gi, ' ')
-    .replace(/<style\b[\s\S]*?(?:<\/style>|$)/gi, ' ');
-  // Count <template> nesting so text after an inner </template> stays hidden.
-  const tag = /<(\/?)template\b[^>]*>/gi;
+  const token = /<!--|<(script|style)\b[^>]*>|<(\/?)template\b[^>]*>/gi;
   let out = '';
-  let depth = 0;
-  let from = 0;
-  for (const m of noRaw.matchAll(tag)) {
-    if (!m[1]) {
-      if (depth === 0) out += noRaw.slice(from, m.index) + ' ';
+  let depth = 0; // <template> nesting
+  let from = 0; // start of the live text not yet copied
+  let m;
+  while ((m = token.exec(html))) {
+    const before = html.slice(from, m.index);
+    let resume;
+    if (m[0] === '<!--') {
+      const close = html.indexOf('-->', token.lastIndex);
+      resume = close < 0 ? html.length : close + 3;
+    } else if (m[1]) {
+      const close = html
+        .slice(token.lastIndex)
+        .search(new RegExp(`</${m[1]}\\s*>`, 'i'));
+      resume =
+        close < 0
+          ? html.length
+          : html.indexOf('>', token.lastIndex + close) + 1;
+    } else if (!m[2]) {
+      if (depth === 0) out += before + ' ';
       depth++;
-    } else if (depth > 0 && --depth === 0) {
-      from = m.index + m[0].length;
+      from = token.lastIndex;
+      continue;
+    } else {
+      if (depth > 0) depth--;
+      else out += before + ' ';
+      from = token.lastIndex;
+      continue;
     }
+    if (depth === 0) out += before + ' ';
+    from = resume;
+    token.lastIndex = resume;
   }
   // An unclosed <template> hides the rest of the document.
-  return depth === 0 ? out + noRaw.slice(from) : out;
+  return depth === 0 ? out + html.slice(from) : out;
 }
 
 /** Visible-ish text of an HTML fragment: tags and inert content removed, whitespace collapsed. */
@@ -416,15 +434,20 @@ export function robotsRuleMatches(pattern, urlPath) {
 }
 
 /**
- * Whether `agent` may crawl `urlPath`, as Google reads robots.txt: the rules
- * of every group naming the agent are combined (or of every `*` group when
- * none names it), the longest matching rule wins, and Allow wins a tie.
+ * Whether `agent` may crawl `urlPath`, as Google reads robots.txt: only the
+ * most specific user-agent token that matches the agent counts, the rules of
+ * every group naming that token are combined (or of every `*` group when no
+ * token matches), the longest matching rule wins, and Allow wins a tie.
  */
 export function robotsAllows(robots, agent, urlPath = '/') {
   const name = agent.toLowerCase();
-  let groups = robots.groups.filter((g) =>
-    g.agents.some((a) => a !== '*' && name.startsWith(a)),
-  );
+  const tokens = robots.groups
+    .flatMap((g) => g.agents)
+    .filter((a) => a !== '*' && name.startsWith(a));
+  const token = tokens.reduce((a, b) => (b.length > a.length ? b : a), '');
+  let groups = token
+    ? robots.groups.filter((g) => g.agents.includes(token))
+    : [];
   if (groups.length === 0)
     groups = robots.groups.filter((g) => g.agents.includes('*'));
   let best = null;
@@ -480,7 +503,11 @@ export function checkRobots(
 /** Parse the <loc> values out of a sitemap or sitemap index. */
 /** True when a response body is a sitemap, not an HTML error page served with 200. */
 export function isSitemapXml(text) {
-  return /<(urlset|sitemapindex)\b/i.test(text ?? '');
+  // The document's first element, after the XML prolog, comments and doctype.
+  const rest = (text ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/^(?:\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)*/i, '');
+  return /^<(?:[\w.-]+:)?(urlset|sitemapindex)\b/i.test(rest);
 }
 
 export function parseSitemap(xml) {
@@ -699,6 +726,7 @@ const PAGE_CONCURRENCY = 6;
  * it always prints its findings before the workflow step's own limit.
  */
 export const LIVE_DEADLINE_MS = 240_000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** The per-request timeout, plus `signal` when the caller has one. */
 export function requestSignal(signal) {
@@ -715,6 +743,7 @@ async function get(url, { signal } = {}) {
   });
   return {
     status: res.status,
+    redirected: res.redirected,
     finalUrl: res.url,
     headers: res.headers,
     text: await res.text(),
@@ -766,17 +795,18 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
       ...checkRobots(robots.text, `${origin}/robots.txt`, report, { origin })
         .sitemaps,
     );
-  else
+  else if (!timedOut())
     report.warn(
       `${origin}/robots.txt`,
       `no robots.txt (HTTP ${robots?.status ?? 'error'}); crawlers have to guess where the sitemap is`,
     );
-  if (sitemapUrls.length === 0) {
+  if (sitemapUrls.length === 0 && !timedOut()) {
     // Astro/Starlight writes sitemap-index.xml; most other sites write sitemap.xml.
     for (const candidate of [
       `${origin}/sitemap.xml`,
       `${origin}/sitemap-index.xml`,
     ]) {
+      if (timedOut()) break;
       const r = await fetchAny(candidate).catch(() => null);
       // A soft 404 page served with 200 is not a sitemap; try the next name.
       if (r?.status === 200 && isSitemapXml(r.text)) {
@@ -784,7 +814,7 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
         break;
       }
     }
-    if (sitemapUrls.length === 0)
+    if (sitemapUrls.length === 0 && !timedOut())
       report.error(
         origin,
         'no sitemap found at /sitemap.xml or /sitemap-index.xml',
@@ -828,7 +858,11 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
     const r = await fetchOk(url, 'page');
     if (!timedOut()) checked++;
     if (!r) return;
-    if (r.finalUrl && normalizeUrl(r.finalUrl) !== normalizeUrl(url)) {
+    // Any redirect counts, even one that only adds or drops a slash.
+    const moved =
+      r.redirected ||
+      (r.finalUrl && new URL(r.finalUrl).href !== new URL(url).href);
+    if (moved) {
       report.error(
         url,
         `redirects to ${r.finalUrl}; list the final URL in the sitemap instead`,
@@ -862,6 +896,13 @@ async function checkLiveUntil(origin, fetchUrl, stopSignal, deadlineMs) {
   }
 
   const llms = await fetchAny(`${origin}/llms.txt`).catch(() => null);
+  if (timedOut()) {
+    report.error(
+      origin,
+      `stopped at the ${Math.round(deadlineMs / 1000)}-second time limit while reading llms.txt; all ${total} pages were checked`,
+    );
+    return report;
+  }
   if (llms?.status === 200)
     checkLlmsTxt(llms.text, `${origin}/llms.txt`, report);
 
@@ -900,8 +941,13 @@ async function main(argv) {
     if (argv[i] === '--dir') dirs.push(argv[++i]);
     else if (argv[i] === '--deadline') {
       deadlineMs = Number(argv[++i]) * 1000;
-      if (!(deadlineMs > 0)) {
-        console.error('--deadline takes a number of seconds');
+      // setTimeout fires at once for delays above 2^31 - 1 ms (about 24 days).
+      if (
+        !Number.isFinite(deadlineMs) ||
+        deadlineMs <= 0 ||
+        deadlineMs > MAX_TIMER_MS
+      ) {
+        console.error('--deadline takes a number of seconds, up to 2147483');
         return 2;
       }
     } else if (argv[i] === '--url') urls.push(argv[++i]);
@@ -937,5 +983,8 @@ if (
   process.argv[1] &&
   fileURLToPath(import.meta.url) === path.resolve(process.argv[1])
 ) {
-  main(process.argv.slice(2)).then((code) => process.exit(code));
+  // exitCode, not exit(): Node then writes all of a long report to a pipe first.
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
 }

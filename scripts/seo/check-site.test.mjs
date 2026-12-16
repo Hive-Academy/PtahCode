@@ -14,8 +14,10 @@ import {
   checkRobots,
   createReport,
   extractPage,
+  isSitemapXml,
   normalizeUrl,
   parseRobots,
+  robotsAllows,
   robotsBlocksRoot,
   routeForFile,
   stripInert,
@@ -655,4 +657,118 @@ test('IndexNow: when sitemap reading runs out of time, the URLs found so far are
   });
   assert.deepEqual(result, { status: 200, count: 1, incomplete: true });
   assert.deepEqual(posted, [['https://docs.ptah.live/']]);
+});
+
+test('a "<!--" inside a style or script does not hide the markup after it', () => {
+  const html =
+    '<style>a::before { content: "<!--"; }</style><link rel="canonical" href="https://ptah.live/">' +
+    '<script>const s = "<!-- <template>";</script><p>Visible</p>';
+  const live = stripInert(html);
+  assert.match(live, /rel="canonical"/);
+  assert.match(live, /Visible/);
+});
+
+test('robots.txt: only the most specific matching user-agent group counts', () => {
+  const robots = parseRobots(
+    'User-agent: Google\nDisallow: /\n\nUser-agent: Googlebot\nAllow: /\n',
+  );
+  assert.equal(robotsAllows(robots, 'Googlebot', '/'), true);
+  assert.equal(robotsBlocksRoot(robots, 'Googlebot'), false);
+  assert.equal(robotsAllows(robots, 'Google-Extended', '/'), false);
+});
+
+test('a sitemap is recognised by its root element only', () => {
+  assert.equal(
+    isSitemapXml('<?xml version="1.0"?>\n<!-- made by x --><urlset></urlset>'),
+    true,
+  );
+  assert.equal(isSitemapXml('\uFEFF<sitemapindex></sitemapindex>'), true);
+  assert.equal(
+    isSitemapXml('<!doctype html><html><!-- <urlset> --></html>'),
+    false,
+  );
+});
+
+test('live mode: a sitemap URL that redirects only to add a slash is an error', async () => {
+  const site = {
+    'https://ptah.live/robots.txt':
+      'User-agent: *\nAllow: /\nSitemap: https://ptah.live/sitemap.xml\n',
+    'https://ptah.live/sitemap.xml':
+      '<urlset><url><loc>https://ptah.live/download</loc></url></urlset>',
+    'https://ptah.live/download': page({ url: 'https://ptah.live/download' }),
+  };
+  const fetchUrl = async (url) =>
+    site[url] === undefined
+      ? { status: 404, text: '', headers: new Headers() }
+      : {
+          status: 200,
+          text: site[url],
+          headers: new Headers(),
+          redirected: url.endsWith('/download'),
+          finalUrl: url.endsWith('/download') ? `${url}/` : url,
+        };
+  const report = await checkLive('https://ptah.live', { fetchUrl });
+  assert.match(messages(report, 'error').join('\n'), /download: redirects to/);
+});
+
+test('live mode: running out of time on robots.txt is not reported as a missing sitemap', async () => {
+  const fetchUrl = (url, { signal } = {}) =>
+    new Promise((_, reject) => {
+      if (signal.aborted) reject(new Error('aborted'));
+      signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+  const report = await checkLive('https://ptah.live', {
+    fetchUrl,
+    deadlineMs: 30,
+  });
+  const errors = messages(report, 'error');
+  assert.equal(errors.length, 1, errors.join('\n'));
+  assert.match(errors[0], /time limit/);
+  assert.deepEqual(messages(report, 'warning'), []);
+});
+
+test('live mode: a time limit reached while reading llms.txt is reported', async () => {
+  const site = {
+    'https://ptah.live/robots.txt':
+      'User-agent: *\nAllow: /\nSitemap: https://ptah.live/sitemap.xml\n',
+    'https://ptah.live/sitemap.xml':
+      '<urlset><url><loc>https://ptah.live/</loc></url></urlset>',
+    'https://ptah.live/': page(),
+  };
+  const fetchUrl = (url, { signal } = {}) =>
+    url.endsWith('/llms.txt')
+      ? new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(new Error('aborted'))),
+        )
+      : Promise.resolve({
+          status: 200,
+          text: site[url],
+          headers: new Headers(),
+        });
+  const report = await checkLive('https://ptah.live', {
+    fetchUrl,
+    deadlineMs: 50,
+  });
+  assert.match(
+    messages(report, 'error').join('\n'),
+    /time limit while reading llms.txt/,
+  );
+});
+
+test('IndexNow: when sitemap.xml lists no pages, sitemap-index.xml is tried', async () => {
+  const files = {
+    'https://docs.ptah.live/sitemap.xml': '<urlset></urlset>',
+    'https://docs.ptah.live/sitemap-index.xml':
+      '<sitemapindex><sitemap><loc>https://docs.ptah.live/sitemap-0.xml</loc></sitemap></sitemapindex>',
+    'https://docs.ptah.live/sitemap-0.xml':
+      '<urlset><url><loc>https://docs.ptah.live/</loc></url></urlset>',
+  };
+  const fetchText = async (url) => {
+    if (files[url] === undefined) throw new Error('404');
+    return files[url];
+  };
+  assert.deepEqual(await sitemapUrls('https://docs.ptah.live', fetchText), {
+    urls: ['https://docs.ptah.live/'],
+    incomplete: false,
+  });
 });

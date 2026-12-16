@@ -82,54 +82,54 @@ export async function sitemapUrls(
   };
 
   try {
-    let start = null;
+    const found = new Set();
+    let incomplete = false;
+    const seen = new Set();
+    const eligible = () =>
+      [...found].filter((u) => u.startsWith(`${origin}/`) || u === origin);
+
+    // Walk one sitemap tree, one level at a time so the URL order stays stable.
+    const walk = async (rootUrl, rootText) => {
+      let level = [rootUrl];
+      while (level.length && !stop.signal.aborted) {
+        const batch = [];
+        for (const url of level) {
+          if (seen.has(url)) continue;
+          if (seen.size >= maxSitemaps) {
+            incomplete = true;
+            break;
+          }
+          seen.add(url);
+          batch.push(url);
+        }
+        const results = new Array(batch.length).fill(null);
+        await eachLimited(batch, SITEMAP_CONCURRENCY, async (url, i) => {
+          const text = url === rootUrl ? rootText : await read(url);
+          if (text) results[i] = parseSitemap(text);
+          else incomplete = true;
+        });
+        level = [];
+        for (const r of results) {
+          if (!r) continue;
+          if (r.isIndex) level.push(...r.locs);
+          else for (const loc of r.locs) found.add(loc);
+        }
+      }
+    };
+
+    // Try the next root name while the trees read so far give no pages.
     for (const candidate of [
       `${origin}/sitemap.xml`,
       `${origin}/sitemap-index.xml`,
     ]) {
-      if (stop.signal.aborted) break;
+      if (stop.signal.aborted || eligible().length > 0) break;
+      if (seen.has(candidate)) continue;
       const text = await read(candidate);
-      if (text) {
-        start = { url: candidate, text };
-        break;
-      }
-    }
-    if (!start) return { urls: [], incomplete: stop.signal.aborted };
-
-    const found = new Set();
-    let incomplete = false;
-    const seen = new Set();
-    // One level of the sitemap tree at a time, so the URL order stays stable.
-    let level = [start.url];
-    while (level.length && !stop.signal.aborted) {
-      const batch = [];
-      for (const url of level) {
-        if (seen.has(url)) continue;
-        if (seen.size >= maxSitemaps) {
-          incomplete = true;
-          break;
-        }
-        seen.add(url);
-        batch.push(url);
-      }
-      const results = new Array(batch.length).fill(null);
-      await eachLimited(batch, SITEMAP_CONCURRENCY, async (url, i) => {
-        const text = url === start.url ? start.text : await read(url);
-        if (text) results[i] = parseSitemap(text);
-        else incomplete = true;
-      });
-      level = [];
-      for (const r of results) {
-        if (!r) continue;
-        if (r.isIndex) level.push(...r.locs);
-        else for (const loc of r.locs) found.add(loc);
-      }
+      if (text) await walk(candidate, text);
     }
     if (stop.signal.aborted) incomplete = true;
 
-    let urls = [...found].filter(
-      (u) => u.startsWith(`${origin}/`) || u === origin,
-    );
+    let urls = eligible();
     if (urls.length > MAX_URLS) {
       urls = urls.slice(0, MAX_URLS);
       incomplete = true;
@@ -223,5 +223,7 @@ if (
   process.argv[1] &&
   fileURLToPath(import.meta.url) === path.resolve(process.argv[1])
 ) {
-  main(process.argv.slice(2)).then((code) => process.exit(code));
+  main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
 }
