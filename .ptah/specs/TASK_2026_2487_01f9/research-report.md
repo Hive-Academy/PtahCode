@@ -115,7 +115,7 @@ Evidence & reasoning:
 
 ## 5. Codebase Map (Phases 4–5)
 
-Every path and line below was `[verified]` directly in `/home/abdo/projects/PtahCode/.claude-worktrees/memory-models-byo-embeddings`.
+Every path and line below was `[verified]` directly in `/home/<user>/projects/PtahCode/.claude-worktrees/memory-models-byo-embeddings`.
 
 ### 5.1 Runtime & Installed Dependencies
 
@@ -264,7 +264,7 @@ Complete inventory of every `vec0` virtual table and hardcoded dimension in the 
 ### Repository & Installed Package Sources (Verified 2026-12-16)
 - `package.json:67,94,129,141,235`
 - `apps/ptah-electron/scripts/patch-transformers-onnx-dep.js:14-21,87-92`
-- `/home/abdo/projects/PtahCode/node_modules/@huggingface/transformers/types/models.d.ts:293-333` & `types/pipelines.d.ts:569,1754` & `dist/transformers.node.mjs` (`MODEL_MAPPING_NAMES_ENCODER_ONLY`, `MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES`, `BASE_IF_FAIL`)
+- `/home/<user>/projects/PtahCode/node_modules/@huggingface/transformers/types/models.d.ts:293-333` & `types/pipelines.d.ts:569,1754` & `dist/transformers.node.mjs` (`MODEL_MAPPING_NAMES_ENCODER_ONLY`, `MODEL_FOR_SEQUENCE_CLASSIFICATION_MAPPING_NAMES`, `BASE_IF_FAIL`)
 - `.ptah/specs/TASK_2026_2487_01f9/context.md:10-83` & `.ptah/specs/TASK_2026_2487_01f9/decisions.md:5-12`
 - `libs/backend/persistence-sqlite/src/lib/embedder/embedder.interface.ts:12-32`
 - `libs/backend/persistence-sqlite/src/lib/migration-runner.ts:254-320` & `migration-runner.spec.ts:588`

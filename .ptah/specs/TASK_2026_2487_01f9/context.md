@@ -22,7 +22,7 @@ Ptah process tree: **5.7 GB RSS**.
 
 Sources: `~/.config/Ptah/logs/Ptah Electron-2026-12-14.log` (64 MB, 439k lines),
 `~/.config/Ptah/logs/ptah-hang.log`, renderer heap snapshot
-`/home/abdo/projects/Heap-20261214T222200.heapsnapshot`.
+`/home/<user>/projects/Heap-20261214T222200.heapsnapshot`.
 
 ## Workstreams
 

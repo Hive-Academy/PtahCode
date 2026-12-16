@@ -12,7 +12,7 @@ Two independently reviewable PRs. PR 4 ships a working local upgrade. PR 5 start
 
 Absolute file notation throughout the plan uses these roots. A slash after a letter appends to its source base. Project root is the part before /src. R denotes this task folder.
 
-| Prefix | Source base under /home/abdo/projects/PtahCode/.claude-worktrees/memory-models-byo-embeddings/ |
+| Prefix | Source base under /home/<user>/projects/PtahCode/.claude-worktrees/memory-models-byo-embeddings/ |
 |---|---|
 | P | libs/backend/persistence-sqlite/src/lib |
 | M | libs/backend/memory-curator/src/lib |
