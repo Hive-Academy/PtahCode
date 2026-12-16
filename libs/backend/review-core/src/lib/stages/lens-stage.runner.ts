@@ -29,7 +29,7 @@ function canRetryLens(result: ReviewLaneResult): result is Extract<ReviewLaneRes
 const ResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('partial'), reason: z.string(), limitCheck: z.literal('unavailable').optional(), lane: ReviewLaneUseSchema.optional() }),
   z.object({ status: z.literal('completed'), family: z.string(), output: LensOutputSchema, limitCheck: z.literal('unavailable').optional(),
-    lane: ReviewLaneUseSchema.optional() }),
+    deadlinePublished: z.literal(true).optional(), lane: ReviewLaneUseSchema.optional() }),
 ]);
 
 /** Families of lenses that already ran or were reused (requirements 2.7, 3.2). */
@@ -69,7 +69,7 @@ export class LensStageRunner {
       const recorded = firstTry ? ResultSchema.parse(await this.repository.getCheckpoint(claim.attemptId, name, 0)) : null;
       let result = recorded && canRetryLens(recorded) && recorded.lane ? recorded : await this.runTry(name, 0, request);
       for (let ordinal = 1; ordinal <= MAX_LENS_FAILOVERS; ordinal++) {
-        if (signal?.aborted || !canRetryLens(result) || !result.lane || !this.lanes.hasFailoverWindow(deadline)) break;
+        if (signal?.aborted || !canRetryLens(result) || !result.lane || !await this.lanes.hasFailoverWindow(deadline, attempt, lens)) break;
         result = await this.runTry(name, ordinal, { ...request, failoverFrom: result.lane }, result.reason);
       }
       if (signal?.aborted) break;
@@ -108,6 +108,7 @@ export class LensStageRunner {
         endedAt: new Date().toISOString(), outcome: result.status,
         errorSummary: result.status === 'partial' ? sanitizeReviewFailureMessage(
           `${result.limitCheck === 'unavailable' ? 'Ran without a limit check; ' : ''}${result.reason}`) :
+          result.deadlinePublished ? 'deadline; published the output the lane had written' :
           result.limitCheck === 'unavailable' ? 'Ran without a limit check' : null });
       return result;
     } catch (error: unknown) {

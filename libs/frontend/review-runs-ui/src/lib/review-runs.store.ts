@@ -695,9 +695,10 @@ function sameLaneEntry(a: ReviewLaneEntry | undefined, b: ReviewLaneEntry | unde
   return a?.lane === b?.lane && a?.model === b?.model;
 }
 
-/** Pool order counts; pins compare per role. */
+/** Pool order counts; pins and lane windows compare per role. */
 function sameLaneSettings(a: ReviewLaneSettings, b: ReviewLaneSettings): boolean {
   return a.pool.length === b.pool.length &&
     a.pool.every((entry, index) => sameLaneEntry(entry, b.pool[index])) &&
-    ReviewLaneRoleSchema.options.every((role) => sameLaneEntry(a.pins[role], b.pins[role]));
+    ReviewLaneRoleSchema.options.every((role) => sameLaneEntry(a.pins[role], b.pins[role]) &&
+      a.windows?.[role] === b.windows?.[role]);
 }

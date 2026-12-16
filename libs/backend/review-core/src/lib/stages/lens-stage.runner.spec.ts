@@ -56,6 +56,8 @@ interface HarnessOptions {
   settings?: ReviewLaneSettings;
   listModels?: IReviewLaneGateway['listModels'];
   spawn?: IReviewLaneGateway['spawn'];
+  /** Replaces the default valid lens output reader, e.g. to model a lane that wrote nothing. */
+  readOutput?: IReviewLaneFiles['readOutput'];
   findings?: () => CandidateFinding[];
   now?: () => number;
   /** Replaces the in-memory fake, e.g. with a real SQLite repository. */
@@ -77,7 +79,7 @@ function harness(options: HarnessOptions = {}) {
     },
   };
   const files: IReviewLaneFiles = { prepare: async () => 'same', sourceChecksum: async () => 'same', clearOutput: async () => undefined,
-    readOutput: async () => JSON.stringify({ schemaVersion: 1, headSha: sha, findings: options.findings?.() ?? [], coverage: [] }) };
+    readOutput: options.readOutput ?? (async () => JSON.stringify({ schemaVersion: 1, headSha: sha, findings: options.findings?.() ?? [], coverage: [] })) };
   const clock: IReviewLaneClock = { now: options.now ?? (() => 0), setTimeout, clearTimeout };
   const logger = { error: jest.fn(), warn: jest.fn() };
   const runner = new ReviewLaneRunner(gateway, files, clock, new ReviewLaneAdmissionService(clock), logger,
@@ -88,7 +90,7 @@ function harness(options: HarnessOptions = {}) {
   const attempt = selection.beginAttempt();
   const memory = memoryRepository();
   const lenses = new LensStageRunner(runner, options.repository ?? memory.repository);
-  return { ...memory, gateway, spawned, attempt, selection, store, logger,
+  return { ...memory, gateway, files, spawned, attempt, selection, store, logger,
     run: (target: ReviewQueueClaim = claim, signal?: AbortSignal, deadline = 10_000_000) =>
       lenses.run(target, context, deadline, attempt, signal) };
 }
@@ -234,13 +236,53 @@ describe('LensStageRunner lane diversity through the real lane runner (#1481)', 
   it('does not start failover when the attempt window is exhausted', async () => {
     let now = 0;
     const deadline = 480_000;
-    const h = harness({ now: () => now, spawn: async () => {
+    const h = harness({ now: () => now, readOutput: async () => {
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    }, spawn: async () => {
       now = deadline;
       throw new Error('timeout');
     } });
     expect((await h.run(claim, undefined, deadline))[0].result).toMatchObject({ status: 'partial', reason: 'deadline' });
     expect(h.spawned).toHaveLength(1);
     expect(h.repository.beginStageLaneRun).not.toHaveBeenCalledWith(claim.attemptId, 'lens:correctness-lifecycle', 1);
+  });
+
+  it('publishes the findings a lens had written when its window expires', async () => {
+    let now = 0;
+    let calls = 0;
+    const h = harness({ now: () => now, spawn: async () => {
+      if (++calls === 1) {
+        now = 480_000;
+        throw new Error('timeout');
+      }
+      return { usage: UNKNOWN_LANE_RUN_USAGE(false) };
+    } });
+    const [first] = await h.run();
+    expect(first.result).toMatchObject({ status: 'completed', deadlinePublished: true });
+    expect(h.stages.get('lens:correctness-lifecycle')?.state).toBe('completed');
+    expect(h.stages.get('lens:correctness-lifecycle')?.errorSummary).toBe('deadline; published the output the lane had written');
+    expect(h.spawned[0]).toEqual({ laneId: 'codex' });
+  });
+
+  it('fails over to another lane after a deadline stop when a window remains', async () => {
+    let now = 0;
+    let calls = 0;
+    const h = harness({ now: () => now,
+      readOutput: async () => {
+        if (calls === 1) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return JSON.stringify({ schemaVersion: 1, headSha: sha, findings: [], coverage: [] });
+      },
+      spawn: async () => {
+        if (++calls === 1) {
+          now = 480_000;
+          throw new Error('timeout');
+        }
+        return { usage: UNKNOWN_LANE_RUN_USAGE(false) };
+      } });
+    const [first] = await h.run();
+    expect(first.result).toMatchObject({ status: 'completed', lane: { lane: 'claude' } });
+    expect(h.spawned.slice(0, 2).map(({ laneId }) => laneId)).toEqual(['codex', 'claude']);
+    expect(h.order).toContain('stage:lens:correctness-lifecycle:interrupted');
   });
 
   it('can fail over to a different lane in the same family', async () => {

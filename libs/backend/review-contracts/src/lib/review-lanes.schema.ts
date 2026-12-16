@@ -3,6 +3,13 @@ import { LensSchema } from './review-config.schema';
 
 /** Most entries the review lane pool may hold. The UI reads this bound instead of hard-coding it. */
 export const REVIEW_LANE_POOL_MAX = 12;
+/** Lane window when a role configures none, in minutes. */
+export const REVIEW_LANE_WINDOW_DEFAULT_MINUTES = 8;
+/**
+ * Longest configurable lane window, in minutes. The lane gateway stops a run
+ * after 15 minutes on its own, so a longer window would never be reached.
+ */
+export const REVIEW_LANE_WINDOW_MAX_MINUTES = 15;
 /** Most model ids one lane catalog carries. Producers truncate to this bound before parsing. */
 export const REVIEW_LANE_CATALOG_MAX = 500;
 
@@ -44,6 +51,23 @@ export const ReviewLanePinsSchema = z.partialRecord(ReviewLaneRoleSchema, Review
 export type ReviewLanePins = z.infer<typeof ReviewLanePinsSchema>;
 
 /**
+ * Lane window of one role, in minutes: how long one lane try may run before it
+ * is stopped as `deadline`, capped by the attempt deadline. Longer windows suit
+ * the heavier lenses. A role without an entry uses the 8-minute default.
+ */
+export const ReviewLaneWindowMinutesSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(REVIEW_LANE_WINDOW_MAX_MINUTES);
+export type ReviewLaneWindowMinutes = z.infer<typeof ReviewLaneWindowMinutesSchema>;
+export const ReviewLaneWindowsSchema = z.partialRecord(
+  ReviewLaneRoleSchema,
+  ReviewLaneWindowMinutesSchema.optional(),
+);
+export type ReviewLaneWindows = z.infer<typeof ReviewLaneWindowsSchema>;
+
+/**
  * Index of the first pool entry that repeats an earlier entry's lane and model, or `null`.
  * Models compare exactly; `null` (lane default) equals `null`.
  */
@@ -70,6 +94,8 @@ export const ReviewLaneSettingsSchema = z
         }
       }),
     pins: ReviewLanePinsSchema,
+    /** Per-role lane window in minutes; a missing entry uses the 8-minute default. */
+    windows: ReviewLaneWindowsSchema.optional(),
   })
   .strict();
 export type ReviewLaneSettings = z.infer<typeof ReviewLaneSettingsSchema>;

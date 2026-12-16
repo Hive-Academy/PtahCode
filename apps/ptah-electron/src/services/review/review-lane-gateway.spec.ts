@@ -349,6 +349,7 @@ describe('ReviewLaneGateway lane usage', () => {
     statuses?: AgentStatus[];
     failed?: Partial<AgentProcessInfo>;
     usage?: () => Usage;
+    evidence?: AgentProcessInfo['sessionUsageEvidence'];
     limit?: 'confirmed-room' | 'at-limit';
     resolveUsageWorkspace?: (repo: typeof reviewRepo, signal: AbortSignal) => Promise<string | null>;
     spawnImpl?: (signal: AbortController) => Promise<void>;
@@ -363,7 +364,8 @@ describe('ReviewLaneGateway lane usage', () => {
     const statuses = options.statuses ?? ['completed'];
     let poll = 0;
     jest.spyOn(manager, 'findAgentInfo').mockImplementation(() =>
-      info(agentId, statuses[Math.min(poll++, statuses.length - 1)], options.failed));
+      info(agentId, statuses[Math.min(poll++, statuses.length - 1)],
+        { ...options.failed, ...(options.evidence ? { sessionUsageEvidence: options.evidence } : {}) }));
     const findAgentUsage = jest.spyOn(manager, 'findAgentUsage').mockImplementation(options.usage ?? (() => undefined));
     const stop = jest.spyOn(manager, 'stop').mockResolvedValue(info(agentId, 'stopped'));
     const detection = Object.create(CliDetectionService.prototype) as CliDetectionService;
@@ -392,6 +394,12 @@ describe('ReviewLaneGateway lane usage', () => {
     const h = setup({ usage: () => ({ inputTokens: 10 }) });
     await expect(h.run()).resolves.toEqual({ usage: { ...unread, inputTokens: 10, partial: false } });
     expect(h.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to the session usage evidence when no turn total arrived', async () => {
+    const h = setup({ usage: () => undefined,
+      evidence: { processGeneration: 1, usage: { inputTokens: 7, outputTokens: 3, model: 'gpt-model' } } });
+    await expect(h.run()).resolves.toEqual({ usage: { ...unread, inputTokens: 7, outputTokens: 3, model: 'gpt-model', partial: false } });
   });
 
   it.each([

@@ -288,6 +288,21 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
       costUsd: fieldOf(USAGE_FIELDS.costUsd, usage.costUsd), model: fieldOf(USAGE_FIELDS.model, usage.model) };
   }
 
+  /**
+   * The provider's latest session usage evidence, or null. A lane stopped at its deadline
+   * never ends its turn, so its turn total never arrives; this keeps the tokens the
+   * discarded work spent on the record.
+   */
+  private readEvidenceUsage(agentId: string): LaneUsageRead | null {
+    const evidence = this.manager.findAgentInfo(agentId)?.sessionUsageEvidence?.usage;
+    if (!evidence) return null;
+    return { inputTokens: fieldOf(USAGE_FIELDS.inputTokens, evidence.inputTokens),
+      outputTokens: fieldOf(USAGE_FIELDS.outputTokens, evidence.outputTokens),
+      cacheReadTokens: fieldOf(USAGE_FIELDS.cacheReadTokens, evidence.cacheReadTokens),
+      cacheWriteTokens: fieldOf(USAGE_FIELDS.cacheWriteTokens, evidence.cacheWriteTokens),
+      costUsd: fieldOf(USAGE_FIELDS.costUsd, evidence.costUsd), model: fieldOf(USAGE_FIELDS.model, evidence.model) };
+  }
+
   private async runLane(agentId: string, signal: AbortSignal): Promise<ReviewLaneSpawnResult> {
     let last = this.readUsage(agentId);
     let pollFailed = false;
@@ -357,8 +372,8 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
       stopError = error;
       this.logger?.warn('[ReviewLaneGateway] Lane stop failed', { error: messageOf(error) });
     }
-    // A record released by stop can read empty; the newest earlier read then stands.
-    const usage = this.readUsage(agentId) ?? last ?? UNREAD_USAGE;
+    // A record released by stop can read empty; the provider evidence, then the newest earlier read, stands.
+    const usage = this.readUsage(agentId) ?? this.readEvidenceUsage(agentId) ?? last ?? UNREAD_USAGE;
     if (pollFailed) throw ReviewLaneSpawnError.from(pollError, true, { ...usage, partial: true });
     if (stopFailed) throw ReviewLaneSpawnError.from(stopError, true, { ...usage, partial: true });
     return { usage: { ...usage, partial: false } };
