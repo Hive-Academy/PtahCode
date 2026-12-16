@@ -1,0 +1,228 @@
+{
+  "_note": "Shared sample data. Every prototype renders exactly these rows, so the four concepts stay comparable. Values are realistic, not real.",
+
+  "thresholds": {
+    "_source": "libs/frontend/chat-ui/src/lib/molecules/session/plan-limits/stats-tile.styles.ts and plan-limit-tile.component.ts",
+    "warningFromPercent": 75,
+    "atLimitRule": "At-limit is a window state (limit-reached), not a percent. The provider refused a request. Never compute it from the percent.",
+    "healthy": "below 75 percent and state ok"
+  },
+
+  "planLimits": {
+    "sectionLabel": "PLAN LIMITS",
+    "providerCount": 6,
+    "refreshNotice": "Last refresh failed. Showing the reading from 14:02.",
+    "providers": [
+      {
+        "id": "session-provider",
+        "label": "Claude",
+        "mark": "mark-claude",
+        "monogram": "C",
+        "role": "session",
+        "state": "healthy",
+        "stateInk": "run",
+        "primaryValue": "41%",
+        "percent": 41,
+        "windowLabel": "Weekly",
+        "account": "abdo@work",
+        "source": "OAuth reading",
+        "resetLine": "Resets Mon 09:00",
+        "resetsIn": "3d 4h",
+        "tooltip": "Claude · Weekly plan window. 41% of the weekly allowance used. Reading from the OAuth session on account abdo@work. Resets Monday at 09:00, in 3 days 4 hours.",
+        "windows": [
+          { "label": "5-hour", "percent": 18, "value": "18%", "state": "healthy", "resetLine": "Resets in 2h 11m" },
+          { "label": "Weekly", "percent": 41, "value": "41%", "state": "healthy", "resetLine": "Resets Mon 09:00" }
+        ]
+      },
+      {
+        "id": "provider:codex",
+        "label": "Codex",
+        "mark": "mark-codex",
+        "monogram": "Cx",
+        "role": "lane",
+        "state": "warning",
+        "stateInk": "need",
+        "primaryValue": "78%",
+        "percent": 78,
+        "windowLabel": "Weekly",
+        "account": "abdo@openai",
+        "source": "CLI reading",
+        "resetLine": "Resets Thu 02:00",
+        "resetsIn": "1d 9h",
+        "tooltip": "Codex · Weekly plan window. 78% of the weekly allowance used. Reading from the CLI on account abdo@openai. Resets Thursday at 02:00, in 1 day 9 hours.",
+        "windows": [
+          { "label": "5-hour", "percent": 64, "value": "64%", "state": "warning", "resetLine": "Resets in 48m" },
+          { "label": "Weekly", "percent": 78, "value": "78%", "state": "warning", "resetLine": "Resets Thu 02:00" }
+        ]
+      },
+      {
+        "id": "provider:antigravity",
+        "label": "Antigravity",
+        "mark": "mark-antigravity-google",
+        "monogram": "Ag",
+        "role": "lane",
+        "state": "healthy",
+        "stateInk": "run",
+        "primaryValue": "12%",
+        "percent": 12,
+        "windowLabel": "Daily",
+        "account": "abdo@gmail",
+        "source": "Subscription reading",
+        "resetLine": "Resets 00:00",
+        "resetsIn": "5h 26m",
+        "tooltip": "Antigravity · Daily plan window. 12% of the daily allowance used. Subscription reading on account abdo@gmail. Resets at 00:00, in 5 hours 26 minutes.",
+        "windows": [
+          { "label": "Daily", "percent": 12, "value": "12%", "state": "healthy", "resetLine": "Resets 00:00" }
+        ]
+      },
+      {
+        "id": "provider:kimi",
+        "label": "Kimi",
+        "mark": "mark-moonshot",
+        "monogram": "K",
+        "role": "lane",
+        "state": "at-limit",
+        "stateInk": "err",
+        "primaryValue": "100%",
+        "percent": 100,
+        "windowLabel": "Daily",
+        "account": "abdo@moonshot",
+        "source": "CLI reading",
+        "resetLine": "Cooldown until 21:40",
+        "resetsIn": "1h 02m",
+        "chip": "At limit",
+        "tooltip": "Kimi · Daily plan window. The limit is reached: the CLI refused the last request at 20:38. Account abdo@moonshot. Cooldown ends at 21:40, in 1 hour 2 minutes.",
+        "windows": [
+          { "label": "Daily", "percent": 100, "value": "100%", "state": "at-limit", "resetLine": "Cooldown until 21:40" }
+        ]
+      },
+      {
+        "id": "provider:ollama",
+        "label": "Ollama",
+        "mark": "mark-ollama",
+        "monogram": "O",
+        "role": "lane",
+        "state": "not-tracked",
+        "stateInk": "idle",
+        "primaryValue": "—",
+        "percent": null,
+        "windowLabel": "Local",
+        "account": "localhost:11434",
+        "source": "Local usage",
+        "resetLine": "",
+        "chip": "Not tracked",
+        "tooltip": "Ollama runs locally, so it has no plan window. Local usage only: 1.2M tokens this session on localhost:11434.",
+        "localUsage": "1.2M tokens",
+        "windows": []
+      },
+      {
+        "id": "provider:zed",
+        "label": "Zed",
+        "mark": null,
+        "monogram": "Z",
+        "_markNote": "Zed has no vendored brand mark. This row proves the monogram fallback and the unavailable state at the same time.",
+        "role": "lane",
+        "state": "unavailable",
+        "stateInk": "idle",
+        "primaryValue": "?",
+        "percent": null,
+        "windowLabel": "Premium requests",
+        "account": "abdo@zed",
+        "source": "No usage source",
+        "resetLine": "",
+        "chip": "Unavailable",
+        "tooltip": "Zed has no usage source. The CLI returned no reading for premium requests on account abdo@zed. The count is unknown, not zero.",
+        "windows": []
+      }
+    ]
+  },
+
+  "tasks": {
+    "sectionLabel": "TASKS",
+    "rows": [
+      {
+        "id": "TASK_2026_2492_b6ba",
+        "title": "Design compact chat stats sidebar prototypes",
+        "status": "in_progress",
+        "statusLabel": "In progress",
+        "stateInk": "run",
+        "type": "FEATURE",
+        "estimate": "M",
+        "executor": "frontend-developer",
+        "deps": 0,
+        "related": 1,
+        "labels": ["design", "chat-ui", "inspector"],
+        "age": "4m ago",
+        "worktree": "feat/chat-stats-sidebar-compact",
+        "tooltip": "TASK_2026_2492_b6ba · FEATURE · estimate M · executor frontend-developer. In progress, updated 4 minutes ago. Worktree feat/chat-stats-sidebar-compact. 1 related task, no dependencies. Labels: design, chat-ui, inspector."
+      },
+      {
+        "id": "TASK_2026_2487_41ca",
+        "title": "Collapse plan-window detail panel into the card",
+        "status": "in_review",
+        "statusLabel": "In review",
+        "stateInk": "need",
+        "type": "REFACTORING",
+        "estimate": "S",
+        "executor": "frontend-developer",
+        "deps": 1,
+        "related": 0,
+        "labels": ["chat-ui"],
+        "age": "2h ago",
+        "worktree": "refactor/plan-window-detail",
+        "pr": "#1841",
+        "tooltip": "TASK_2026_2487_41ca · REFACTORING · estimate S. In review on pull request #1841, updated 2 hours ago. 1 dependency. Worktree refactor/plan-window-detail."
+      },
+      {
+        "id": "TASK_2026_2455_9f30",
+        "title": "Antigravity lane reports a stale weekly reading",
+        "status": "blocked",
+        "statusLabel": "Blocked",
+        "stateInk": "err",
+        "type": "BUGFIX",
+        "estimate": "M",
+        "executor": "backend-developer",
+        "deps": 2,
+        "related": 2,
+        "labels": ["limits", "antigravity"],
+        "age": "1d ago",
+        "worktree": "fix/antigravity-stale-weekly",
+        "blockedReason": "Waiting for the vendor to confirm the quota endpoint.",
+        "tooltip": "TASK_2026_2455_9f30 · BUGFIX · estimate M. Blocked: waiting for the vendor to confirm the quota endpoint. 2 dependencies, 2 related tasks. Updated 1 day ago."
+      },
+      {
+        "id": "TASK_2026_2401_c7d2",
+        "title": "Share one Nx cache across every worktree",
+        "status": "done",
+        "statusLabel": "Done",
+        "stateInk": "done",
+        "type": "DEVOPS",
+        "estimate": "L",
+        "executor": "devops-engineer",
+        "deps": 0,
+        "related": 0,
+        "labels": ["ci"],
+        "age": "3d ago",
+        "worktree": "chore/shared-nx-cache",
+        "pr": "#1812",
+        "tooltip": "TASK_2026_2401_c7d2 · DEVOPS · estimate L. Done, merged in pull request #1812 3 days ago."
+      },
+      {
+        "id": "TASK_2026_2399_0a11",
+        "title": "Task folder not found in this checkout",
+        "status": "missing",
+        "statusLabel": "Missing",
+        "stateInk": "need",
+        "type": "FEATURE",
+        "estimate": "S",
+        "executor": "—",
+        "deps": 0,
+        "related": 0,
+        "labels": [],
+        "age": "—",
+        "worktree": "—",
+        "tooltip": "TASK_2026_2399_0a11 folder was not found in this checkout. Searched the open checkout (.ptah/specs) and 0 registered worktrees. The folder may have been deleted or renamed."
+      }
+    ]
+  }
+}

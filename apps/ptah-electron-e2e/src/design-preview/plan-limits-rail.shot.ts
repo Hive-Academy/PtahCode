@@ -1,9 +1,12 @@
 /**
  * TASK_2026_2482_d8c6 visual review: the Orchestra Canvas rail's docked
- * session-details inspector (`ptah-inspector-limits-lanes`,
- * `ptah-provider-lane-limit-tile` with `layout="bars"` `density="dense"`) at
- * the 360px dock width, dark and light, across the same five owner states as
+ * session-details inspector (`ptah-inspector-limits-lanes`) at the 360px dock
+ * width, dark and light, across the same five owner states as
  * `plan-limits-cards.shot.ts`.
+ *
+ * TASK_2026_2492 replaced the per-provider dense card with concept B
+ * "Dials" (`ptah-inspector-limits-dials`): one cell per provider, one ring
+ * per limit window, and a disclosure per cell.
  *
  * The inspector's docked width comes from `InspectorDockWidthStore`
  * (`inspector-dock-width.store.ts`), a root-provided service that reads
@@ -110,6 +113,13 @@ async function settled(page: Page): Promise<void> {
 
 async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   if ((await page.locator('html').getAttribute('data-theme-mode')) !== theme) {
+    // `ptah-tooltip-panel` carries no `pointer-events: none`, so a tooltip
+    // left open under the pointer swallows the next click. Park the pointer
+    // in a dead corner and wait for every panel to close before clicking.
+    await page.mouse.move(2, 2);
+    await expect(page.locator('ptah-tooltip-panel')).toHaveCount(0, {
+      timeout: 5_000,
+    });
     await page.getByRole('button', { name: 'Change theme' }).click();
     await page
       .getByRole('tab', { name: theme === 'dark' ? 'Dark' : 'Light', exact: true })

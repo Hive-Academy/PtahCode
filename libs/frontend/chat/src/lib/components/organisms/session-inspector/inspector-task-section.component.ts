@@ -1024,7 +1024,7 @@ let nextTaskSectionId = 0;
 
             <!-- Slot 8: Digest Metrics Well -->
             <div
-              class="rounded-lg border border-surface-border px-2 py-1.5"
+              class="rounded-lg border border-surface-border px-1 py-0.5"
             >
               <div
                 class="task-stats"
@@ -1641,12 +1641,25 @@ let nextTaskSectionId = 0;
       min-width: 0;
     }
     .task-stats {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: 1fr 1.25fr 1fr 0.8fr;
     }
     .task-stat {
       --ptah-chart-warn: var(--state-ink-need);
       min-width: 0;
-      padding: 0.125rem 0.25rem 0.25rem 0.5rem;
+      padding: 1px 4px;
+    }
+    .task-stat ::ng-deep ptah-stat > div {
+      gap: 0;
+    }
+    /* Reclaim the stat label's icon gutter. The pending icon sits by its value. */
+    .task-stats .task-stat ptah-stat ::ng-deep > div > span.contents + span {
+      padding-inline: 0;
+      font-size: 10px;
+      line-height: 13px;
+    }
+    .task-stat ::ng-deep .tabular-nums {
+      font-size: 12px;
+      line-height: 15px;
     }
     .task-stat + .task-stat {
       border-inline-start: 1px solid var(--surface-border);
@@ -1655,9 +1668,9 @@ let nextTaskSectionId = 0;
       padding-inline-start: 0;
     }
     .pending-stat ::ng-deep [ptahStatIcon] {
-      inset: 0.125rem auto auto 0;
+      inset: 14px auto auto 0;
     }
-    .pending-stat ::ng-deep > div > span:nth-child(2) {
+    .pending-stat ::ng-deep .tabular-nums {
       padding-inline: 0.875rem 0;
     }
     @container (max-width: 380px) {
@@ -1667,6 +1680,8 @@ let nextTaskSectionId = 0;
          above, so a focused narrow card would keep the 4px offset while its resting neighbour
          shows 3px. This selector matches that specificity and comes later, so it wins. */
       .task-block-card:has(:focus-visible) { box-shadow: var(--elev-block-shadow-strong-sm); }
+    }
+    @container (max-width: 319px) {
       .task-stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
@@ -1770,10 +1785,34 @@ let nextTaskSectionId = 0;
     }
     .folders-unavailable {
       grid-row: 1;
-      min-height: 3.5rem;
       display: grid;
-      gap: 0.125rem;
+      column-gap: 4px;
       text-align: start;
+    }
+    /* Only the loaded card pairs the controls with a statistics well. */
+    .task-block-card:has(.task-stats) .task-disclosures {
+      padding-block-start: 4px;
+    }
+    .task-block-card:has(.task-stats) .task-disclosures ::ng-deep ptah-disclosure > div:first-child > button,
+    .folders-unavailable {
+      grid-template-columns: auto auto 1fr;
+      min-height: 30px;
+      font-size: 10px;
+      line-height: 13px;
+      row-gap: 0;
+    }
+    .task-block-card:has(.task-stats) .tile-summary {
+      display: contents;
+    }
+    .task-block-card:has(.task-stats) .tile-summary > .text-base,
+    .folders-unavailable > .text-base {
+      font-size: 12px;
+      line-height: 15px;
+    }
+    .task-block-card:has(.task-stats) .tile-sub {
+      grid-column: 1 / -1;
+      font-size: 10px;
+      line-height: 13px;
     }
     .folder-skeleton {
       grid-area: 1 / 2;
