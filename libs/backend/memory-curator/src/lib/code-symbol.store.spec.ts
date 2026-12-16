@@ -4,7 +4,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
+import {
+  VectorIndexSchemaService,
+  type IEmbedder,
+} from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
 import {
   SqliteConnectionService,
   VecStatusService,
@@ -157,10 +161,14 @@ describe('CodeSymbolStore — workspaceRoot tri-state (SQL shape)', () => {
       expect(prepared[0]).toContain('COUNT(*)');
       expect(prepared[0]).toContain('MAX(updated_at)');
       expect(prepared[0]).toContain('WHERE workspace_root = ?');
-      expect(prepared[0]).toContain('SELECT validated_at FROM code_index_roots');
+      expect(prepared[0]).toContain(
+        'SELECT validated_at FROM code_index_roots',
+      );
       expect(boundArgs[0]).toEqual(['/ws/a', '/ws/a']);
       expect(freshness).toEqual({
-        symbolCount: 0, newestUpdatedAt: null, validatedAt: null,
+        symbolCount: 0,
+        newestUpdatedAt: null,
+        validatedAt: null,
       });
     });
   });
@@ -227,8 +235,12 @@ describe('CodeSymbolStore — workspaceRoot tri-state (SQL shape)', () => {
       store.purgeMissing('/ws/a', ['/ws/a/src/keep.ts']);
       const paths = prepared.findIndex((sql) => sql.includes('UNION'));
       expect(paths).toBeGreaterThanOrEqual(0);
-      expect(prepared[paths]).toContain('FROM code_symbols WHERE workspace_root = ?');
-      expect(prepared[paths]).toContain('FROM code_symbol_files WHERE workspace_root = ?');
+      expect(prepared[paths]).toContain(
+        'FROM code_symbols WHERE workspace_root = ?',
+      );
+      expect(prepared[paths]).toContain(
+        'FROM code_symbol_files WHERE workspace_root = ?',
+      );
       expect(boundArgs[paths]).toEqual(['/ws/a', '/ws/a']);
     });
   });
@@ -237,21 +249,27 @@ describe('CodeSymbolStore — workspaceRoot tri-state (SQL shape)', () => {
     it('null scopes the DELETE to unscoped rows', () => {
       const { store, prepared } = makeSqlCapturingStore();
       store.purgeJunk(null);
-      const sql = prepared.find((query) => query.includes('DELETE FROM code_symbols'));
+      const sql = prepared.find((query) =>
+        query.includes('DELETE FROM code_symbols'),
+      );
       expect(sql).toContain('AND workspace_root IS NULL');
     });
 
     it('a string scopes the DELETE to that workspace', () => {
       const { store, prepared, boundArgs } = makeSqlCapturingStore();
       store.purgeJunk('/ws/a');
-      expect(prepared).toContainEqual(expect.stringContaining('AND workspace_root IS ?'));
+      expect(prepared).toContainEqual(
+        expect.stringContaining('AND workspace_root IS ?'),
+      );
       expect(boundArgs).toContainEqual([expect.any(String), '/ws/a']);
     });
 
     it('undefined purges across every workspace (raw store capability)', () => {
       const { store, prepared } = makeSqlCapturingStore();
       store.purgeJunk();
-      const sql = prepared.find((query) => query.includes('DELETE FROM code_symbols'));
+      const sql = prepared.find((query) =>
+        query.includes('DELETE FROM code_symbols'),
+      );
       expect(sql).toBeDefined();
       expect(sql).not.toContain('workspace_root');
     });
@@ -309,49 +327,78 @@ describe('CodeSymbolStore (native-gated)', () => {
     await service.openAndMigrate();
     expect(service.vecExtensionLoaded).toBe(true);
     const embedder = makeDeterministicEmbedder();
+    new VectorIndexSchemaService(service.db).ensure(
+      localSpace(embedder),
+      'code',
+    );
     const vecStatus = new VecStatusService(logger, service);
     const store = new CodeSymbolStore(logger, service, embedder, vecStatus);
     return { service, store, embedder, dbPath };
   }
 
-  maybe('purges a missing root in batches and keeps a present root', async () => {
-    const { service, store, dbPath } = await bootstrap();
-    const presentRoot = path.dirname(dbPath);
-    const missingRoot = path.join(presentRoot, 'removed-worktree');
-    try {
-      await store.insertBatch([
-        makeEntry({ workspaceRoot: presentRoot, filePath: path.join(presentRoot, 'a.ts'), subject: 'code:present:a' }),
-        makeEntry({ workspaceRoot: missingRoot, filePath: path.join(missingRoot, 'b.ts'), subject: 'code:missing:b' }),
-      ]);
-      const result = await store.purgeStaleRoots();
-      expect(result).toEqual({ roots: 1, rows: 1 });
-      expect(store.count(presentRoot)).toBe(1);
-      expect(store.count(missingRoot)).toBe(0);
-    } finally {
-      service.close();
-    }
-  });
+  maybe(
+    'purges a missing root in batches and keeps a present root',
+    async () => {
+      const { service, store, dbPath } = await bootstrap();
+      const presentRoot = path.dirname(dbPath);
+      const missingRoot = path.join(presentRoot, 'removed-worktree');
+      try {
+        await store.insertBatch([
+          makeEntry({
+            workspaceRoot: presentRoot,
+            filePath: path.join(presentRoot, 'a.ts'),
+            subject: 'code:present:a',
+          }),
+          makeEntry({
+            workspaceRoot: missingRoot,
+            filePath: path.join(missingRoot, 'b.ts'),
+            subject: 'code:missing:b',
+          }),
+        ]);
+        const result = await store.purgeStaleRoots();
+        expect(result).toEqual({ roots: 1, rows: 1 });
+        expect(store.count(presentRoot)).toBe(1);
+        expect(store.count(missingRoot)).toBe(0);
+      } finally {
+        service.close();
+      }
+    },
+  );
 
-  maybe('keeps later batches when a root is recreated after the first batch', async () => {
-    const { service, store, dbPath } = await bootstrap();
-    const root = path.join(path.dirname(dbPath), 'recreated-worktree');
-    const stat = await import('node:fs/promises');
-    let probes = 0;
-    const statPath: (filePath: string) => ReturnType<typeof stat.stat> = async (filePath) => {
-      if (filePath === root && ++probes === 3) fs.mkdirSync(root);
-      return stat.stat(filePath);
-    };
-    try {
-      await store.insertBatch(Array.from({ length: 129 }, (_, i) =>
-        makeEntry({ workspaceRoot: root, filePath: path.join(root, `${i}.ts`), subject: `code:recreated:${i}` }),
-      ));
-      expect(await store.purgeStaleRoots(0, statPath)).toEqual({ roots: 1, rows: 128 });
-      expect(store.count(root)).toBe(1);
-    } finally {
-      service.close();
-      if (fs.existsSync(root)) fs.rmdirSync(root);
-    }
-  });
+  maybe(
+    'keeps later batches when a root is recreated after the first batch',
+    async () => {
+      const { service, store, dbPath } = await bootstrap();
+      const root = path.join(path.dirname(dbPath), 'recreated-worktree');
+      const stat = await import('node:fs/promises');
+      let probes = 0;
+      const statPath: (
+        filePath: string,
+      ) => ReturnType<typeof stat.stat> = async (filePath) => {
+        if (filePath === root && ++probes === 3) fs.mkdirSync(root);
+        return stat.stat(filePath);
+      };
+      try {
+        await store.insertBatch(
+          Array.from({ length: 129 }, (_, i) =>
+            makeEntry({
+              workspaceRoot: root,
+              filePath: path.join(root, `${i}.ts`),
+              subject: `code:recreated:${i}`,
+            }),
+          ),
+        );
+        expect(await store.purgeStaleRoots(0, statPath)).toEqual({
+          roots: 1,
+          rows: 128,
+        });
+        expect(store.count(root)).toBe(1);
+      } finally {
+        service.close();
+        if (fs.existsSync(root)) fs.rmdirSync(root);
+      }
+    },
+  );
 
   maybe('stops purging between deletion batches when aborted', async () => {
     const { service, store, dbPath } = await bootstrap();
@@ -359,16 +406,25 @@ describe('CodeSymbolStore (native-gated)', () => {
     const controller = new AbortController();
     const stat = await import('node:fs/promises');
     let probes = 0;
-    const statPath: (filePath: string) => ReturnType<typeof stat.stat> = async (filePath) => {
+    const statPath: (filePath: string) => ReturnType<typeof stat.stat> = async (
+      filePath,
+    ) => {
       if (filePath === root && ++probes === 3) controller.abort();
       return stat.stat(filePath);
     };
     try {
-      await store.insertBatch(Array.from({ length: 129 }, (_, i) =>
-        makeEntry({ workspaceRoot: root, filePath: path.join(root, `${i}.ts`), subject: `code:abort:${i}` }),
-      ));
-      await expect(store.purgeStaleRoots(0, statPath, controller.signal))
-        .rejects.toMatchObject({ name: 'AbortError' });
+      await store.insertBatch(
+        Array.from({ length: 129 }, (_, i) =>
+          makeEntry({
+            workspaceRoot: root,
+            filePath: path.join(root, `${i}.ts`),
+            subject: `code:abort:${i}`,
+          }),
+        ),
+      );
+      await expect(
+        store.purgeStaleRoots(0, statPath, controller.signal),
+      ).rejects.toMatchObject({ name: 'AbortError' });
       expect(store.count(root)).toBe(1);
     } finally {
       service.close();
@@ -381,20 +437,32 @@ describe('CodeSymbolStore (native-gated)', () => {
     const controller = new AbortController();
     const stat = await import('node:fs/promises');
     let probes = 0;
-    const statPath: (filePath: string) => ReturnType<typeof stat.stat> = async (filePath) => {
+    const statPath: (filePath: string) => ReturnType<typeof stat.stat> = async (
+      filePath,
+    ) => {
       if (filePath === root && ++probes === 3) controller.abort();
       return stat.stat(filePath);
     };
     try {
-      await store.insertBatch(Array.from({ length: 129 }, (_, i) =>
-        makeEntry({ workspaceRoot: root, filePath: path.join(root, `${i}.ts`), subject: `code:abort-retry:${i}` }),
-      ));
-      await expect(store.purgeStaleRoots(0, statPath, controller.signal))
-        .rejects.toMatchObject({ name: 'AbortError' });
+      await store.insertBatch(
+        Array.from({ length: 129 }, (_, i) =>
+          makeEntry({
+            workspaceRoot: root,
+            filePath: path.join(root, `${i}.ts`),
+            subject: `code:abort-retry:${i}`,
+          }),
+        ),
+      );
+      await expect(
+        store.purgeStaleRoots(0, statPath, controller.signal),
+      ).rejects.toMatchObject({ name: 'AbortError' });
       expect(store.count(root)).toBe(1);
       // The aborted attempt must not advance the six-hour throttle: the next
       // call runs the scan again and removes the row the abort left behind.
-      expect(await store.purgeStaleRoots(0, statPath)).toEqual({ roots: 1, rows: 1 });
+      expect(await store.purgeStaleRoots(0, statPath)).toEqual({
+        roots: 1,
+        rows: 1,
+      });
       expect(store.count(root)).toBe(0);
     } finally {
       service.close();
@@ -405,13 +473,18 @@ describe('CodeSymbolStore (native-gated)', () => {
     const { service, store, dbPath } = await bootstrap();
     const root = path.dirname(dbPath);
     let checks = 0;
-    const statPath: (filePath: string) => ReturnType<typeof import('node:fs/promises').stat> =
-      async (filePath) => {
-        checks++;
-        return import('node:fs/promises').then((fs) => fs.stat(filePath));
-      };
+    const statPath: (
+      filePath: string,
+    ) => ReturnType<typeof import('node:fs/promises').stat> = async (
+      filePath,
+    ) => {
+      checks++;
+      return import('node:fs/promises').then((fs) => fs.stat(filePath));
+    };
     try {
-      await store.insertBatch([makeEntry({ workspaceRoot: root, filePath: path.join(root, 'a.ts') })]);
+      await store.insertBatch([
+        makeEntry({ workspaceRoot: root, filePath: path.join(root, 'a.ts') }),
+      ]);
       const first = store.purgeStaleRoots(0, statPath);
       const second = store.purgeStaleRoots(0, statPath);
       await Promise.all([first, second]);
@@ -425,9 +498,15 @@ describe('CodeSymbolStore (native-gated)', () => {
 
   maybe('keeps a missing root when its parent is also missing', async () => {
     const { service, store, dbPath } = await bootstrap();
-    const root = path.join(path.dirname(dbPath), 'missing-parent', 'removed-worktree');
+    const root = path.join(
+      path.dirname(dbPath),
+      'missing-parent',
+      'removed-worktree',
+    );
     try {
-      await store.insertBatch([makeEntry({ workspaceRoot: root, filePath: path.join(root, 'a.ts') })]);
+      await store.insertBatch([
+        makeEntry({ workspaceRoot: root, filePath: path.join(root, 'a.ts') }),
+      ]);
       expect(await store.purgeStaleRoots()).toEqual({ roots: 0, rows: 0 });
       expect(store.count(root)).toBe(1);
     } finally {
@@ -435,40 +514,61 @@ describe('CodeSymbolStore (native-gated)', () => {
     }
   });
 
-  maybe.each(['EACCES', 'EPERM'])('keeps an inaccessible root (%s) and purges another', async (code) => {
-    const { service, store, dbPath } = await bootstrap();
-    const parent = path.dirname(dbPath);
-    const inaccessible = path.join(parent, 'inaccessible-worktree');
-    const missing = path.join(parent, 'removed-worktree');
-    try {
-      await store.insertBatch([
-        makeEntry({ workspaceRoot: inaccessible, filePath: path.join(inaccessible, 'a.ts') }),
-        makeEntry({ workspaceRoot: missing, filePath: path.join(missing, 'b.ts') }),
-      ]);
-      const statPath: (filePath: string) => ReturnType<typeof import('node:fs/promises').stat> =
-        async (filePath) => {
-          if (filePath === inaccessible) throw Object.assign(new Error('inaccessible'), { code });
+  maybe.each(['EACCES', 'EPERM'])(
+    'keeps an inaccessible root (%s) and purges another',
+    async (code) => {
+      const { service, store, dbPath } = await bootstrap();
+      const parent = path.dirname(dbPath);
+      const inaccessible = path.join(parent, 'inaccessible-worktree');
+      const missing = path.join(parent, 'removed-worktree');
+      try {
+        await store.insertBatch([
+          makeEntry({
+            workspaceRoot: inaccessible,
+            filePath: path.join(inaccessible, 'a.ts'),
+          }),
+          makeEntry({
+            workspaceRoot: missing,
+            filePath: path.join(missing, 'b.ts'),
+          }),
+        ]);
+        const statPath: (
+          filePath: string,
+        ) => ReturnType<typeof import('node:fs/promises').stat> = async (
+          filePath,
+        ) => {
+          if (filePath === inaccessible)
+            throw Object.assign(new Error('inaccessible'), { code });
           return import('node:fs/promises').then((fs) => fs.stat(filePath));
         };
-      expect(await store.purgeStaleRoots(0, statPath)).toEqual({ roots: 1, rows: 1 });
-      expect(store.count(inaccessible)).toBe(1);
-      expect(store.count(missing)).toBe(0);
-    } finally {
-      service.close();
-    }
-  });
+        expect(await store.purgeStaleRoots(0, statPath)).toEqual({
+          roots: 1,
+          rows: 1,
+        });
+        expect(store.count(inaccessible)).toBe(1);
+        expect(store.count(missing)).toBe(0);
+      } finally {
+        service.close();
+      }
+    },
+  );
 
   maybe('throttles full stale-root scans for six hours', async () => {
     const { service, store, dbPath } = await bootstrap();
     const root = path.dirname(dbPath);
     let checks = 0;
-    const statPath: (filePath: string) => ReturnType<typeof import('node:fs/promises').stat> =
-      async (filePath) => {
-        checks++;
-        return import('node:fs/promises').then((fs) => fs.stat(filePath));
-      };
+    const statPath: (
+      filePath: string,
+    ) => ReturnType<typeof import('node:fs/promises').stat> = async (
+      filePath,
+    ) => {
+      checks++;
+      return import('node:fs/promises').then((fs) => fs.stat(filePath));
+    };
     try {
-      await store.insertBatch([makeEntry({ workspaceRoot: root, filePath: path.join(root, 'a.ts') })]);
+      await store.insertBatch([
+        makeEntry({ workspaceRoot: root, filePath: path.join(root, 'a.ts') }),
+      ]);
       await store.purgeStaleRoots(0, statPath);
       await store.purgeStaleRoots(6 * 60 * 60 * 1000 - 1, statPath);
       expect(checks).toBe(1);
@@ -480,7 +580,7 @@ describe('CodeSymbolStore (native-gated)', () => {
   });
 
   maybe(
-    'insertBatch writes symbol + vec rows with matching rowid',
+    'insertBatch writes symbols joined to vectors by shared keys',
     async () => {
       const { service, store } = await bootstrap();
       try {
@@ -513,7 +613,7 @@ describe('CodeSymbolStore (native-gated)', () => {
 
         const rowids = service.db
           .prepare(
-            'SELECT s.rowid AS srowid, v.rowid AS vrowid FROM code_symbols s LEFT JOIN code_symbols_vec v ON v.rowid = s.rowid ORDER BY s.rowid',
+            'SELECT k.vector_id AS srowid, v.rowid AS vrowid FROM code_symbols s JOIN code_vector_keys k USING(text_hash) LEFT JOIN code_symbols_vec v ON v.rowid = k.vector_id ORDER BY s.rowid',
           )
           .all() as Array<{ srowid: number; vrowid: number | null }>;
         expect(rowids).toHaveLength(2);
@@ -590,7 +690,13 @@ describe('CodeSymbolStore (native-gated)', () => {
             rowid: number;
           }
         ).rowid;
-        expect(vecRowid).toBe(updatedSymbolRowid);
+        expect(
+          service.db
+            .prepare(
+              'SELECT vector_id FROM code_vector_keys JOIN code_symbols USING(text_hash) WHERE code_symbols.rowid=?',
+            )
+            .get(updatedSymbolRowid),
+        ).toEqual({ vector_id: vecRowid });
       } finally {
         service.close();
       }
@@ -643,7 +749,7 @@ describe('CodeSymbolStore (native-gated)', () => {
   );
 
   maybe(
-    'rolls back code_symbols when vec INSERT throws (transaction contract preserved)',
+    'keeps sources dirty and rolls back vector publication on vec insertion error',
     async () => {
       const { service, store } = await bootstrap();
       try {
@@ -683,6 +789,7 @@ describe('CodeSymbolStore (native-gated)', () => {
           store.insertBatch([
             makeEntry({
               symbolName: 'should_roll_back',
+              text: 'distinct',
               subject: 'code:/test/ws/src/a.ts#should_roll_back',
             }),
           ]),
@@ -695,7 +802,7 @@ describe('CodeSymbolStore (native-gated)', () => {
             .prepare('SELECT COUNT(*) AS n FROM code_symbols')
             .get() as { n: number }
         ).n;
-        expect(after).toBe(1);
+        expect(after).toBe(2);
       } finally {
         service.close();
       }
@@ -992,6 +1099,10 @@ describe('CodeSymbolStore (native-gated)', () => {
     const logger = makeLogger();
     const service = new SqliteConnectionService(':memory:', logger);
     await service.openAndMigrate();
+    new VectorIndexSchemaService(service.db).ensure(
+      localSpace(makeDeterministicEmbedder()),
+      'code',
+    );
     const vecStatus = new VecStatusService(logger, service);
     const store = new CodeSymbolStore(
       logger,
@@ -1791,16 +1902,11 @@ describe('CodeSymbolStore (native-gated)', () => {
             subject: 'code:/test/ws/src/a.ts#old',
           }),
         ]);
-        // One donor read transaction and one write transaction for the
-        // whole file, regardless of its symbol count.
-        const transactionSpy = jest.spyOn(service.db, 'transaction');
         await store.replaceFileSymbols(
           '/test/ws',
           '/test/ws/src/a.ts',
           entries,
         );
-        expect(transactionSpy).toHaveBeenCalledTimes(2);
-        transactionSpy.mockRestore();
 
         const stored = service.db
           .prepare(
@@ -1952,636 +2058,220 @@ describe('CodeSymbolStore (native-gated)', () => {
     return row?.embedding;
   }
 
-  function staleMarkerCount(service: SqliteConnectionService): number {
-    return (
-      service.db
-        .prepare(
-          'SELECT COUNT(*) AS n FROM indexing_state WHERE workspace_fingerprint = ?',
-        )
-        .get('code-symbols-vec-stale') as { n: number }
-    ).n;
-  }
-
-  async function openPeer(dbPath: string, embedder = makeDeterministicEmbedder()) {
-    const logger = makeLogger();
-    const service = new SqliteConnectionService(dbPath, logger);
-    await service.openAndMigrate();
-    return {
-      service,
-      store: new CodeSymbolStore(logger, service, embedder, new VecStatusService(logger, service)),
-    };
-  }
-
-  function setStaleMarker(service: SqliteConnectionService): void {
-    service.db.prepare('INSERT INTO indexing_state (workspace_fingerprint) VALUES (?)')
-      .run('code-symbols-vec-stale');
-  }
-
-  function readTextHash(service: SqliteConnectionService, subject: string): string {
-    const row = service.db.prepare('SELECT text_hash FROM code_symbols WHERE subject = ?')
+  function readTextHash(
+    service: SqliteConnectionService,
+    subject: string,
+  ): string {
+    const row = service.db
+      .prepare('SELECT text_hash FROM code_symbols WHERE subject = ?')
       .get(subject) as { text_hash: string };
     return row.text_hash;
   }
 
-  function expectedTextHash(embedder: IEmbedder, text: string): string {
-    return createHash('sha256').update(`${embedder.modelId}\0${text}`).digest('hex');
+  function expectedTextHash(_embedder: IEmbedder, text: string): string {
+    return createHash('sha256').update(text).digest('hex');
   }
-
-  maybe('round trips a fingerprint with the model id and deletes it on an unrecorded write', async () => {
-    const { service, store, embedder } = await bootstrap();
-    const entry = makeEntry();
-    const { workspaceRoot: root, filePath: file } = entry;
-    try {
-      await store.replaceFileSymbols(root, file, [entry], 'candidate');
-      expect(service.db.prepare('SELECT fingerprint FROM code_symbol_files').get())
-        .toEqual({ fingerprint: `candidate:${embedder.modelId}` });
-      expect(store.isFileUnchanged(root, file, 'candidate')).toBe(true);
-      expect(store.isFileUnchanged(root, file, 'different')).toBe(false);
-      expect(readTextHash(service, entry.subject)).toBe(expectedTextHash(embedder, entry.text));
-      await store.replaceFileSymbols(root, file, [entry]);
-      expect(countTable(service, 'code_symbol_files')).toBe(0);
-    } finally {
-      service.close();
-    }
-  });
-
-  maybe('a model change on the same file misses both the fingerprint and the donor', async () => {
-    const { service, store, dbPath } = await bootstrap();
-    const embedder = { ...makeDeterministicEmbedder(), modelId: 'test/upgraded' };
-    const peer = await openPeer(dbPath, embedder);
-    const entry = makeEntry();
-    const { workspaceRoot: root, filePath: file } = entry;
-    try {
-      await store.replaceFileSymbols(root, file, [entry], 'candidate');
-      expect(peer.store.isFileUnchanged(root, file, 'candidate')).toBe(false);
-      await peer.store.replaceFileSymbols(root, file, [entry], 'candidate');
-      expect(embedder.embed).toHaveBeenCalledTimes(1);
-      expect(embedder.embed).toHaveBeenCalledWith([entry.text]);
-      expect(readTextHash(service, entry.subject)).toBe(expectedTextHash(embedder, entry.text));
-      expect(peer.store.isFileUnchanged(root, file, 'candidate')).toBe(true);
-      expect(store.isFileUnchanged(root, file, 'candidate')).toBe(false);
-    } finally {
-      peer.service.close();
-      service.close();
-    }
-  });
-
-  maybe('a missing vector clears the file record while writing all symbols', async () => {
-    const { service, store, embedder } = await bootstrap();
-    const entry = makeEntry();
-    const missing = makeEntry({ subject: 'code:missing', text: 'missing vector' });
-    const { workspaceRoot: root, filePath: file } = entry;
-    try {
-      await store.replaceFileSymbols(root, file, [entry], 'before');
-      jest.mocked(embedder.embed).mockResolvedValueOnce([]);
-      await store.replaceFileSymbols(root, file, [entry, missing], 'candidate');
-      expect(countTable(service, 'code_symbols')).toBe(2);
-      expect(countTable(service, 'code_symbols_vec')).toBe(1);
-      expect(countTable(service, 'code_symbol_files')).toBe(0);
-      expect(store.isFileUnchanged(root, file, 'candidate')).toBe(false);
-    } finally {
-      service.close();
-    }
-  });
-
-  maybe('the unchanged lookup warns once and misses on repeated errors', async () => {
-    const { service } = await bootstrap();
-    const logger = makeLogger();
-    const reader = new CodeSymbolStore(
-      logger, service, makeDeterministicEmbedder(), new VecStatusService(logger, service),
-    );
-    const originalPrepare = service.db.prepare.bind(service.db);
-    const spy = jest.spyOn(service.db, 'prepare').mockImplementation((sql) => {
-      if (sql.includes('SELECT 1 AS present FROM code_symbol_files')) {
-        throw new Error('record lookup failed');
-      }
-      return originalPrepare(sql);
-    });
-    try {
-      expect(reader.isFileUnchanged('/test/ws', '/test/ws/a.ts', 'candidate')).toBe(false);
-      expect(reader.isFileUnchanged('/test/ws', '/test/ws/a.ts', 'candidate')).toBe(false);
-      expect(logger.warn).toHaveBeenCalledTimes(1);
-    } finally {
-      spy.mockRestore();
-      service.close();
-    }
-  });
-
-  maybe('a warm skip recovers a marker written by a peer and keeps rows written after recovery', async () => {
-    const { service, store, dbPath } = await bootstrap();
-    const peer = await openPeer(dbPath);
-    const entry = makeEntry();
-    const { workspaceRoot: root, filePath: file } = entry;
-    try {
-      await store.replaceFileSymbols(root, file, [entry], 'candidate');
-      store.markRootValidated(root);
-      expect(store.isFileUnchanged(root, file, 'candidate')).toBe(true);
-      setVecAvailable(peer.service, false);
-      await peer.store.replaceFileSymbols(root, file, [entry], 'peer');
-      expect(staleMarkerCount(service)).toBe(1);
-      expect(countTable(service, 'code_symbol_files')).toBe(1);
-      expect(peer.store.isFileUnchanged(root, file, 'peer')).toBe(false);
-      expect(store.isFileUnchanged(root, file, 'peer')).toBe(false);
-      expect(countTable(service, 'code_symbols_vec')).toBe(0);
-      expect(countTable(service, 'code_symbol_files')).toBe(0);
-      expect(countTable(service, 'code_index_roots')).toBe(0);
-      expect(staleMarkerCount(service)).toBe(0);
-
-      await store.replaceFileSymbols(root, file, [entry], 'recovered');
-      store.markRootValidated(root);
-      expect(store.isFileUnchanged(root, file, 'peer')).toBe(false);
-      expect(store.isFileUnchanged(root, file, 'recovered')).toBe(true);
-      expect(countTable(service, 'code_symbols_vec')).toBe(1);
-      expect(countTable(service, 'code_symbol_files')).toBe(1);
-      expect(countTable(service, 'code_index_roots')).toBe(1);
-    } finally {
-      peer.service.close();
-      service.close();
-    }
-  });
-
-  maybe('recovery rechecks the marker after a peer has already recovered and written a record', async () => {
-    const { service, store, dbPath } = await bootstrap();
-    const peer = await openPeer(dbPath);
-    const entry = makeEntry();
-    const { workspaceRoot: root, filePath: file } = entry;
-    const exec = service.db.exec.bind(service.db);
-    let intercepted = false;
-    const spy = jest.spyOn(service.db, 'exec').mockImplementation((sql) => {
-      if (sql === 'BEGIN IMMEDIATE' && !intercepted) {
-        intercepted = true;
-        expect(peer.store.isFileUnchanged(root, file, 'before')).toBe(false);
-        peer.service.db.prepare('INSERT INTO code_symbol_files VALUES (?, ?, ?, ?)')
-          .run(root, file, 'after:test/deterministic', 1);
-      }
-      return exec(sql);
-    });
-    try {
-      await store.replaceFileSymbols(root, file, [entry], 'before');
-      setStaleMarker(peer.service);
-      expect(store.isFileUnchanged(root, file, 'after')).toBe(true);
-      expect(intercepted).toBe(true);
-      expect(staleMarkerCount(service)).toBe(0);
-    } finally {
-      spy.mockRestore();
-      peer.service.close();
-      service.close();
-    }
-  });
-
-  for (const operation of ['replace', 'search'] as const) {
-    maybe(`a warm ${operation} recovers a marker written by a peer`, async () => {
-      const { service, store, embedder, dbPath } = await bootstrap();
-      const peer = await openPeer(dbPath);
+  maybe(
+    'round trips a fingerprint independent of the model id and deletes it on an unrecorded write',
+    async () => {
+      const { service, store, embedder } = await bootstrap();
       const entry = makeEntry();
       const { workspaceRoot: root, filePath: file } = entry;
       try {
-        await store.replaceFileSymbols(root, file, [entry], 'before');
-        store.markRootValidated(root);
-        await store.searchSymbols(entry.symbolName, 10, root);
-        setStaleMarker(peer.service);
-        jest.mocked(embedder.embed).mockClear();
-        if (operation === 'replace') {
-          const target = makeEntry({ filePath: '/test/ws/b.ts', subject: 'code:target' });
-          await store.replaceFileSymbols(root, target.filePath, [target], 'after');
-          expect(embedder.embed).toHaveBeenCalledTimes(1);
-          expect(embedder.embed).toHaveBeenCalledWith([entry.text]);
-          expect(countTable(service, 'code_symbols_vec')).toBe(1);
-          expect(store.isFileUnchanged(root, target.filePath, 'after')).toBe(true);
-        } else {
-          await store.searchSymbols(entry.symbolName, 10, root);
-          expect(countTable(service, 'code_symbols_vec')).toBe(0);
-        }
-        expect(staleMarkerCount(service)).toBe(0);
-        expect(countTable(service, 'code_index_roots')).toBe(0);
-        expect(store.isFileUnchanged(root, file, 'before')).toBe(false);
+        await store.replaceFileSymbols(root, file, [entry], 'candidate');
+        expect(
+          service.db.prepare('SELECT fingerprint FROM code_symbol_files').get(),
+        ).toEqual({ fingerprint: 'candidate' });
+        expect(store.isFileUnchanged(root, file, 'candidate')).toBe(true);
+        expect(store.isFileUnchanged(root, file, 'different')).toBe(false);
+        expect(readTextHash(service, entry.subject)).toBe(
+          expectedTextHash(embedder, entry.text),
+        );
+        await store.replaceFileSymbols(root, file, [entry]);
+        expect(countTable(service, 'code_symbol_files')).toBe(0);
       } finally {
-        peer.service.close();
         service.close();
       }
-    });
-  }
+    },
+  );
 
-  maybe('donor reads miss when a peer sets the marker after reconciliation', async () => {
-    const { service, store, embedder, dbPath } = await bootstrap();
-    const peer = await openPeer(dbPath);
-    const donor = makeEntry();
-    const target = { ...donor, subject: 'code:target', filePath: '/test/ws/b.ts' };
-    const prepare = service.db.prepare.bind(service.db);
-    const spy = jest.spyOn(service.db, 'prepare');
-    try {
-      await store.insertBatch([donor]);
-      jest.mocked(embedder.embed).mockClear();
-      let markerReads = 0;
-      spy.mockImplementation((sql) => {
-        if (sql.includes('SELECT 1 AS present FROM indexing_state') && ++markerReads === 2) {
-          setStaleMarker(peer.service);
+  maybe(
+    'shares one inference across ten roots and releases the final reference',
+    async () => {
+      const { service, store, embedder } = await bootstrap();
+      try {
+        const roots = Array.from({ length: 10 }, (_, i) => '/root/' + i);
+        await Promise.all(
+          roots.map((root) =>
+            store.replaceFileSymbols(
+              root,
+              'a',
+              [makeEntry({ workspaceRoot: root, filePath: 'a' })],
+              'fp',
+            ),
+          ),
+        );
+        expect(embedder.embed).toHaveBeenCalledTimes(1);
+        expect(countTable(service, 'code_symbols_vec')).toBe(1);
+        const all = await store.searchSymbols('nonsense', 20);
+        expect(new Set(all.hits.map((r) => r.id)).size).toBe(10);
+        for (const root of roots) {
+          expect(store.isFileUnchanged(root, 'a', 'fp')).toBe(true);
+          const scoped = await store.searchSymbols('nonsense', 20, root);
+          expect(scoped.hits).toHaveLength(1);
+          expect(all.hits.map((r) => r.id)).toContain(scoped.hits[0].id);
+          store.purgeWorkspace(root);
+          expect(countTable(service, 'code_symbols_vec')).toBe(
+            root === roots[9] ? 0 : 1,
+          );
         }
-        return prepare(sql);
-      });
-
-      await store.replaceFileSymbols(target.workspaceRoot, target.filePath, [target], 'candidate');
-      expect(markerReads).toBe(2);
-      expect(embedder.embed).toHaveBeenCalledTimes(1);
-      expect(embedder.embed).toHaveBeenCalledWith([target.text]);
-      expect(staleMarkerCount(service)).toBe(1);
-      expect(store.isFileUnchanged(target.workspaceRoot, target.filePath, 'candidate')).toBe(false);
-      expect(countTable(service, 'code_symbol_files')).toBe(0);
-    } finally {
-      spy.mockRestore();
-      peer.service.close();
-      service.close();
-    }
-  });
-
-  maybe('file, missing-path, junk, workspace and stale-root purges remove record-only entries', async () => {
-    const { service, store, dbPath } = await bootstrap();
-    const root = '/test/ws';
-    const gone = path.join(path.dirname(dbPath), 'file-only-root');
-    const validatedOnly = path.join(path.dirname(dbPath), 'validation-only-root');
-    const file = (name: string) => `${root}/${name}.ts`;
-    try {
-      for (const name of ['delete', 'missing', 'keep', 'dist/junk']) {
-        await store.replaceFileSymbols(root, file(name), [], 'candidate');
+      } finally {
+        service.close();
       }
-      expect(store.deleteByFile(root, file('delete'))).toBe(0);
-      expect(countTable(service, 'code_symbol_files')).toBe(3);
-      expect(store.purgeMissing(root, [file('keep'), file('dist/junk')])).toBe(0);
-      expect(countTable(service, 'code_symbol_files')).toBe(2);
-      expect(store.purgeJunk(root)).toBe(0);
-      expect(countTable(service, 'code_symbol_files')).toBe(1);
-      expect(store.isFileUnchanged(root, file('keep'), 'candidate')).toBe(true);
+    },
+  );
 
-      store.markRootValidated(root);
-      expect(store.purgeWorkspace(root)).toBe(0);
-      expect(countTable(service, 'code_symbol_files')).toBe(0);
-      expect(countTable(service, 'code_index_roots')).toBe(0);
+  maybe(
+    'queues parse hits during an outage and repairs misses on retry',
+    async () => {
+      const { service, store } = await bootstrap();
+      const entry = makeEntry();
+      try {
+        setVecAvailable(service, false);
+        await store.replaceFileSymbols(
+          entry.workspaceRoot,
+          entry.filePath,
+          [entry],
+          'fp',
+        );
+        expect(countTable(service, 'code_symbols_vec')).toBe(0);
+        setVecAvailable(service, true);
+        expect(
+          store.isFileUnchanged(entry.workspaceRoot, entry.filePath, 'fp'),
+        ).toBe(true);
+        expect(countTable(service, 'embedding_index_dirty')).toBe(1);
+        await store.insertBatch([entry]);
+        expect(countTable(service, 'code_symbols_vec')).toBe(1);
+      } finally {
+        service.close();
+      }
+    },
+  );
+  maybe(
+    'the unchanged lookup warns once and misses on repeated errors',
+    async () => {
+      const { service } = await bootstrap();
+      const logger = makeLogger();
+      const reader = new CodeSymbolStore(
+        logger,
+        service,
+        makeDeterministicEmbedder(),
+        new VecStatusService(logger, service),
+      );
+      const originalPrepare = service.db.prepare.bind(service.db);
+      const spy = jest
+        .spyOn(service.db, 'prepare')
+        .mockImplementation((sql) => {
+          if (sql.includes('SELECT 1 FROM code_symbol_files')) {
+            throw new Error('record lookup failed');
+          }
+          return originalPrepare(sql);
+        });
+      try {
+        expect(
+          reader.isFileUnchanged('/test/ws', '/test/ws/a.ts', 'candidate'),
+        ).toBe(false);
+        expect(
+          reader.isFileUnchanged('/test/ws', '/test/ws/a.ts', 'candidate'),
+        ).toBe(false);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
+      } finally {
+        spy.mockRestore();
+        service.close();
+      }
+    },
+  );
 
-      await store.replaceFileSymbols(gone, `${gone}/a.ts`, [], 'candidate');
-      store.markRootValidated(validatedOnly);
-      expect(await store.purgeStaleRoots()).toEqual({ roots: 2, rows: 0 });
-      expect(countTable(service, 'code_symbol_files')).toBe(0);
-      expect(countTable(service, 'code_index_roots')).toBe(0);
-    } finally {
-      service.close();
-    }
-  });
+  maybe(
+    'file, missing-path, junk, workspace and stale-root purges remove record-only entries',
+    async () => {
+      const { service, store, dbPath } = await bootstrap();
+      const root = '/test/ws';
+      const gone = path.join(path.dirname(dbPath), 'file-only-root');
+      const validatedOnly = path.join(
+        path.dirname(dbPath),
+        'validation-only-root',
+      );
+      const file = (name: string) => `${root}/${name}.ts`;
+      try {
+        for (const name of ['delete', 'missing', 'keep', 'dist/junk']) {
+          await store.replaceFileSymbols(root, file(name), [], 'candidate');
+        }
+        expect(store.deleteByFile(root, file('delete'))).toBe(0);
+        expect(countTable(service, 'code_symbol_files')).toBe(3);
+        expect(
+          store.purgeMissing(root, [file('keep'), file('dist/junk')]),
+        ).toBe(0);
+        expect(countTable(service, 'code_symbol_files')).toBe(2);
+        expect(store.purgeJunk(root)).toBe(0);
+        expect(countTable(service, 'code_symbol_files')).toBe(1);
+        expect(store.isFileUnchanged(root, file('keep'), 'candidate')).toBe(
+          true,
+        );
+
+        store.markRootValidated(root);
+        expect(store.purgeWorkspace(root)).toBe(0);
+        expect(countTable(service, 'code_symbol_files')).toBe(0);
+        expect(countTable(service, 'code_index_roots')).toBe(0);
+
+        await store.replaceFileSymbols(gone, `${gone}/a.ts`, [], 'candidate');
+        store.markRootValidated(validatedOnly);
+        expect(await store.purgeStaleRoots()).toEqual({ roots: 2, rows: 0 });
+        expect(countTable(service, 'code_symbol_files')).toBe(0);
+        expect(countTable(service, 'code_index_roots')).toBe(0);
+      } finally {
+        service.close();
+      }
+    },
+  );
 
   for (const operation of ['replace', 'insertBatch'] as const) {
-    maybe(`${operation} moves a conflicting subject, invalidates both records and updates the hash`, async () => {
-      const { service, store, embedder } = await bootstrap();
-      const original = makeEntry();
-      const { workspaceRoot: root, filePath: oldPath } = original;
-      const newPath = '/test/ws/b.ts';
-      const moved = { ...original, filePath: newPath, text: 'changed text' };
-      try {
-        await store.replaceFileSymbols(root, oldPath, [original], 'old');
-        await store.replaceFileSymbols(root, newPath, [], 'new');
-        const priorRowid = symbolRowid(service, original.subject);
-        expect(vecEmbedding(service, priorRowid)).toBeDefined();
-        jest.mocked(embedder.embed).mockResolvedValueOnce([new Float32Array(1)]);
-        if (operation === 'replace') {
-          await store.replaceFileSymbols(root, newPath, [moved], 'changed');
-        } else {
-          await store.insertBatch([moved]);
-        }
-        expect(store.count(root)).toBe(1);
-        expect(symbolRowid(service, moved.subject)).toBe(priorRowid);
-        expect(vecEmbedding(service, priorRowid)).toBeUndefined();
-        expect(countTable(service, 'code_symbol_files')).toBe(0);
-        expect(readTextHash(service, moved.subject)).toBe(expectedTextHash(embedder, moved.text));
-      } finally {
-        service.close();
-      }
-    });
-  }
-
-  maybe('G6 uses the indexed rowid donor query and embeds unique misses across roots', async () => {
-    const { service, store, embedder } = await bootstrap();
-    const donor = makeEntry();
-    const prepare = jest.spyOn(service.db, 'prepare');
-    try {
-      await store.insertBatch([donor]);
-      expect(readTextHash(service, donor.subject)).toBe(expectedTextHash(embedder, donor.text));
-      const original = vecEmbedding(service, symbolRowid(service, donor.subject));
-      const root = '/worktree';
-      const file = '/worktree/a.ts';
-      const target = makeEntry({ workspaceRoot: root, filePath: file, subject: 'code:copy' });
-      const miss = { ...target, subject: 'code:miss', text: 'new text' };
-      jest.mocked(embedder.embed).mockClear();
-      await store.replaceFileSymbols(root, file, [
-        target, { ...target, subject: 'code:copy2' }, miss, { ...miss, subject: 'code:miss2' },
-      ], 'candidate');
-      expect(embedder.embed).toHaveBeenCalledTimes(1);
-      expect(embedder.embed).toHaveBeenCalledWith([miss.text]);
-      expect(original).toBeDefined();
-      expect(vecEmbedding(service, symbolRowid(service, target.subject))).toEqual(original);
-      expect(store.isFileUnchanged(root, file, 'candidate')).toBe(true);
-
-      const sql = prepare.mock.calls.find(([sql]) => sql.includes('CROSS JOIN code_symbols_vec'))?.[0];
-      expect(sql).toBeDefined();
-      const plan = service.db.prepare(`EXPLAIN QUERY PLAN ${sql}`)
-        .all(expectedTextHash(embedder, donor.text), embedder.dim * 4) as Array<{ detail: string }>;
-      const pointRead = service.db
-        .prepare('EXPLAIN QUERY PLAN SELECT embedding FROM code_symbols_vec WHERE rowid = ?')
-        .get(1) as { detail: string };
-      expect(plan.map(({ detail }) => detail)).toEqual([
-        'SEARCH s USING COVERING INDEX idx_code_symbols_text_hash (text_hash=?)',
-        pointRead.detail.replace('code_symbols_vec', 'v'),
-      ]);
-      process.stdout.write(`B2 donor query plan: ${JSON.stringify(plan)}\n`);
-    } finally {
-      prepare.mockRestore();
-      service.close();
-    }
-  });
-
-  maybe('rejects a donor BLOB whose byte length differs from the requested dimension', async () => {
-    const { service, store, dbPath } = await bootstrap();
-    const embedder = makeDeterministicEmbedder(2);
-    const peer = await openPeer(dbPath, embedder);
-    const donor = makeEntry();
-    const target = { ...donor, subject: 'code:target', filePath: '/test/ws/b.ts' };
-    try {
-      await store.insertBatch([donor]);
-      expect(vecEmbedding(service, symbolRowid(service, donor.subject))).toHaveLength(384 * 4);
-      jest.mocked(embedder.embed).mockResolvedValueOnce([]);
-      await peer.store.replaceFileSymbols(target.workspaceRoot, target.filePath, [target]);
-      expect(embedder.embed).toHaveBeenCalledTimes(1);
-      expect(embedder.embed).toHaveBeenCalledWith([target.text]);
-      expect(vecEmbedding(service, symbolRowid(service, target.subject))).toBeUndefined();
-    } finally {
-      peer.service.close();
-      service.close();
-    }
-  });
-
-  maybe('finds a valid donor after four vectorless rows with the same hash', async () => {
-    const { service, store, embedder } = await bootstrap();
-    const donor = makeEntry();
-    try {
-      jest.mocked(embedder.embed).mockResolvedValueOnce([]);
-      await store.insertBatch(Array.from({ length: 4 }, (_, i) => ({
-        ...donor, subject: `code:vectorless-${i}`,
-      })));
-      await store.insertBatch([donor]);
-      const target = { ...donor, filePath: '/test/ws/b.ts', subject: 'code:target' };
-      jest.mocked(embedder.embed).mockClear();
-      await store.replaceFileSymbols(target.workspaceRoot, target.filePath, [target]);
-      expect(embedder.embed).not.toHaveBeenCalled();
-      const original = vecEmbedding(service, symbolRowid(service, donor.subject));
-      expect(original).toBeDefined();
-      expect(vecEmbedding(service, symbolRowid(service, target.subject))).toEqual(original);
-    } finally {
-      service.close();
-    }
-  });
-
-  maybe('keeps an owned donor vector when the peer deletes the donor during embedding', async () => {
-    const { service, store, embedder, dbPath } = await bootstrap();
-    const peer = await openPeer(dbPath);
-    const donor = makeEntry();
-    const target = { ...donor, filePath: '/test/ws/b.ts', subject: 'code:target' };
-    const miss = { ...target, subject: 'code:miss', text: 'miss' };
-    try {
-      await store.insertBatch([donor]);
-      const original = vecEmbedding(service, symbolRowid(service, donor.subject));
-      const embedMiss = makeDeterministicEmbedder().embed;
-      jest.mocked(embedder.embed).mockImplementationOnce(async (texts) => {
-        await Promise.resolve();
-        expect(peer.store.deleteByFile(donor.workspaceRoot, donor.filePath)).toBe(1);
-        return embedMiss(texts);
-      });
-      await store.replaceFileSymbols(target.workspaceRoot, target.filePath, [target, miss], 'candidate');
-      expect(embedder.embed).toHaveBeenLastCalledWith([miss.text]);
-      expect(original).toBeDefined();
-      expect(vecEmbedding(service, symbolRowid(service, target.subject))).toEqual(original);
-      expect(store.isFileUnchanged(target.workspaceRoot, target.filePath, 'candidate')).toBe(true);
-    } finally {
-      peer.service.close();
-      service.close();
-    }
-  });
-
-  maybe('all donor reads share a snapshot when a peer changes a later donor between reads', async () => {
-    const { service, store, embedder, dbPath } = await bootstrap();
-    const peer = await openPeer(dbPath);
-    const first = makeEntry();
-    const second = { ...first, subject: 'code:second', text: 'second text' };
-    const prepare = service.db.prepare.bind(service.db);
-    const spy = jest.spyOn(service.db, 'prepare');
-    try {
-      await store.insertBatch([first, second]);
-      const rowid = symbolRowid(service, second.subject);
-      const original = vecEmbedding(service, rowid);
-      const foreign = Buffer.from(new Float32Array(embedder.dim).fill(1).buffer);
-      let reads = 0;
-      spy.mockImplementation((sql) => {
-        const stmt = prepare(sql);
-        if (!sql.includes('CROSS JOIN code_symbols_vec')) return stmt;
-        return {
-          get: (...args: unknown[]) => {
-            const row = stmt.get(...args);
-            if (++reads === 1) {
-              peer.service.db.transaction(() => {
-                peer.service.db.prepare('UPDATE code_symbols SET text = ?, text_hash = ? WHERE rowid = ?')
-                  .run('foreign', expectedTextHash(embedder, 'foreign'), rowid);
-                peer.service.db.prepare('DELETE FROM code_symbols_vec WHERE rowid = ?').run(rowid);
-                peer.service.db.prepare('INSERT INTO code_symbols_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)')
-                  .run(rowid, foreign);
-              })();
-            }
-            return row;
-          },
-        } as typeof stmt;
-      });
-      jest.mocked(embedder.embed).mockClear();
-      const targets = [first, second].map((entry) => ({
-        ...entry, filePath: '/test/ws/b.ts', subject: `${entry.subject}:copy`,
-      }));
-      await store.replaceFileSymbols(first.workspaceRoot, targets[0].filePath, targets);
-      expect(reads).toBe(2);
-      expect(embedder.embed).not.toHaveBeenCalled();
-      expect(vecEmbedding(service, rowid)).toEqual(foreign);
-      expect(original).toBeDefined();
-      expect(vecEmbedding(service, symbolRowid(service, targets[1].subject))).toEqual(original);
-    } finally {
-      spy.mockRestore();
-      peer.service.close();
-      service.close();
-    }
-  });
-
-  maybe(
-    'vec outage leaves symbol-less vec rows, and the next vec-available call removes them',
-    async () => {
-      const { service, store } = await bootstrap();
-      try {
-        const entry = makeEntry({
-          symbolName: 'alpha',
-          subject: 'code:/test/ws/src/a.ts#alpha',
-          text: 'function alpha() { return 1; }',
-        });
-        await store.insertBatch([entry]);
-        expect(countTable(service, 'code_symbols')).toBe(1);
-        expect(countTable(service, 'code_symbols_vec')).toBe(1);
-
-        setVecAvailable(service, false);
-        expect(store.deleteByFile(entry.workspaceRoot, entry.filePath)).toBe(1);
-        expect(countTable(service, 'code_symbols')).toBe(0);
-        // The vec table cannot be touched while the extension is unloaded.
-        expect(countTable(service, 'code_symbols_vec')).toBe(1);
-
-        setVecAvailable(service, true);
-        await store.searchSymbols('alpha', 5, entry.workspaceRoot);
-        expect(countTable(service, 'code_symbols_vec')).toBe(0);
-      } finally {
-        service.close();
-      }
-    },
-  );
-
-  maybe(
-    'a reused rowid does not keep the previous embedding once vec writes resume',
-    async () => {
-      const { service, store } = await bootstrap();
-      try {
-        const first = makeEntry({
-          symbolName: 'alpha',
-          subject: 'code:/test/ws/src/a.ts#alpha',
-          text: 'function alpha() { return 1; }',
-        });
-        await store.insertBatch([first]);
-        const firstRow = service.db
-          .prepare('SELECT rowid AS rowid FROM code_symbols WHERE subject = ?')
-          .get(first.subject) as { rowid: number };
-        const firstEmbedding = (
-          service.db
-            .prepare(
-              'SELECT embedding AS embedding FROM code_symbols_vec WHERE rowid = ?',
-            )
-            .get(firstRow.rowid) as { embedding: Buffer }
-        ).embedding;
-
-        setVecAvailable(service, false);
-        store.deleteByFile(first.workspaceRoot, first.filePath);
-        const second = makeEntry({
-          symbolName: 'beta',
-          subject: 'code:/test/ws/src/b.ts#beta',
-          filePath: '/test/ws/src/b.ts',
-          text: 'function beta() { return 222222; }',
-        });
-        await store.insertBatch([second]);
-        const secondRow = service.db
-          .prepare('SELECT rowid AS rowid FROM code_symbols WHERE subject = ?')
-          .get(second.subject) as { rowid: number };
-
-        setVecAvailable(service, true);
-        await store.insertBatch([second]);
-
-        expect(countTable(service, 'code_symbols')).toBe(1);
-        expect(countTable(service, 'code_symbols_vec')).toBe(1);
-        const joined = service.db
-          .prepare(
-            `SELECT COUNT(*) AS n FROM code_symbols s
-             JOIN code_symbols_vec v ON v.rowid = s.rowid`,
-          )
-          .get() as { n: number };
-        expect(joined.n).toBe(1);
-        const current = (
-          service.db
-            .prepare(
-              'SELECT embedding AS embedding FROM code_symbols_vec WHERE rowid = ?',
-            )
-            .get(secondRow.rowid) as { embedding: Buffer }
-        ).embedding;
-        expect(Buffer.compare(current, firstEmbedding)).not.toBe(0);
-      } finally {
-        service.close();
-      }
-    },
-  );
-
-  maybe(
-    'a replace during a vec outage is not served with the old embedding after search',
-    async () => {
-      const { service, store } = await bootstrap();
-      try {
-        const first = makeEntry({
-          symbolName: 'alpha',
-          subject: 'code:/test/ws/src/a.ts#alpha',
-          text: 'function alpha() { return 1; }',
-        });
-        await store.replaceFileSymbols(first.workspaceRoot, first.filePath, [
-          first,
-        ]);
-        const firstRow = service.db
-          .prepare('SELECT rowid AS rowid FROM code_symbols WHERE subject = ?')
-          .get(first.subject) as { rowid: number };
-        const firstEmbedding = (
-          service.db
-            .prepare(
-              'SELECT embedding AS embedding FROM code_symbols_vec WHERE rowid = ?',
-            )
-            .get(firstRow.rowid) as { embedding: Buffer }
-        ).embedding;
-
-        setVecAvailable(service, false);
-        const second = makeEntry({
-          symbolName: 'beta',
-          subject: 'code:/test/ws/src/a.ts#beta',
-          text: 'function beta() { return 222222; }',
-        });
-        await store.replaceFileSymbols(second.workspaceRoot, second.filePath, [
-          second,
-        ]);
-        const secondRow = service.db
-          .prepare('SELECT rowid AS rowid FROM code_symbols WHERE subject = ?')
-          .get(second.subject) as { rowid: number };
-        // The only symbol was deleted, so SQLite reuses its implicit rowid.
-        expect(secondRow.rowid).toBe(firstRow.rowid);
-        const stale = service.db
-          .prepare(
-            'SELECT embedding AS embedding FROM code_symbols_vec WHERE rowid = ?',
-          )
-          .get(secondRow.rowid) as { embedding: Buffer } | undefined;
-        expect(stale).toBeDefined();
-        if (!stale)
-          throw new Error(
-            'expected the reused rowid to keep the old embedding',
+    maybe(
+      `${operation} moves a conflicting subject, invalidates both records and updates the hash`,
+      async () => {
+        const { service, store, embedder } = await bootstrap();
+        const original = makeEntry();
+        const { workspaceRoot: root, filePath: oldPath } = original;
+        const newPath = '/test/ws/b.ts';
+        const moved = { ...original, filePath: newPath, text: 'changed text' };
+        try {
+          await store.replaceFileSymbols(root, oldPath, [original], 'old');
+          await store.replaceFileSymbols(root, newPath, [], 'new');
+          const priorRowid = symbolRowid(service, original.subject);
+          expect(vecEmbedding(service, priorRowid)).toBeDefined();
+          jest
+            .mocked(embedder.embed)
+            .mockResolvedValueOnce([new Float32Array(1)]);
+          if (operation === 'replace') {
+            await store.replaceFileSymbols(root, newPath, [moved], 'changed');
+          } else {
+            await store.insertBatch([moved]);
+          }
+          expect(store.count(root)).toBe(1);
+          expect(symbolRowid(service, moved.subject)).toBe(priorRowid);
+          expect(vecEmbedding(service, priorRowid)).toBeUndefined();
+          expect(countTable(service, 'code_symbol_files')).toBe(
+            operation === 'replace' ? 1 : 0,
           );
-        expect(Buffer.compare(stale.embedding, firstEmbedding)).toBe(0);
-        const marked = service.db
-          .prepare(
-            'SELECT COUNT(*) AS n FROM indexing_state WHERE workspace_fingerprint = ?',
-          )
-          .get('code-symbols-vec-stale') as { n: number };
-        expect(marked.n).toBe(1);
-
-        setVecAvailable(service, true);
-        const page = await store.searchSymbols('alpha', 5, first.workspaceRoot);
-        expect(page.bm25Only).toBe(false);
-        expect(page.hits.map((hit) => hit.symbolName)).not.toContain('beta');
-        const served = service.db
-          .prepare(
-            `SELECT v.embedding AS embedding
-             FROM code_symbols s
-             JOIN code_symbols_vec v ON v.rowid = s.rowid
-             WHERE s.symbol_name = 'beta'`,
-          )
-          .get() as { embedding: Buffer } | undefined;
-        expect(served).toBeUndefined();
-        const markerLeft = service.db
-          .prepare(
-            'SELECT COUNT(*) AS n FROM indexing_state WHERE workspace_fingerprint = ?',
-          )
-          .get('code-symbols-vec-stale') as { n: number };
-        expect(markerLeft.n).toBe(0);
-      } finally {
-        service.close();
-      }
-    },
-  );
+          expect(readTextHash(service, moved.subject)).toBe(
+            expectedTextHash(embedder, moved.text),
+          );
+        } finally {
+          service.close();
+        }
+      },
+    );
+  }
 
   maybe(
     'purgeJunk deletes vec rows of junk symbols and leaves the others',
@@ -2636,45 +2326,6 @@ describe('CodeSymbolStore (native-gated)', () => {
         }
         expect(Buffer.compare(keepLeft, keepEmbedding)).toBe(0);
         expect(Buffer.compare(otherLeft, otherEmbedding)).toBe(0);
-        expect(staleMarkerCount(service)).toBe(0);
-      } finally {
-        service.close();
-      }
-    },
-  );
-
-  maybe(
-    'purgeJunk during a vec outage writes the stale marker only when rows are deleted',
-    async () => {
-      const { service, store } = await bootstrap();
-      try {
-        const junk = makeEntry({
-          workspaceRoot: '/ws/a',
-          symbolName: 'junkA',
-          subject: 'code:/ws/a/node_modules/x/i.ts#junkA',
-          filePath: '/ws/a/node_modules/x/i.ts',
-          text: 'function junkA() { return 1; }',
-        });
-        const keep = makeEntry({
-          workspaceRoot: '/ws/a',
-          symbolName: 'keepA',
-          subject: 'code:/ws/a/src/keep.ts#keepA',
-          filePath: '/ws/a/src/keep.ts',
-          text: 'function keepA() { return 2; }',
-        });
-        await store.insertBatch([junk, keep]);
-        expect(countTable(service, 'code_symbols_vec')).toBe(2);
-
-        setVecAvailable(service, false);
-        expect(store.purgeJunk(null)).toBe(0);
-        expect(staleMarkerCount(service)).toBe(0);
-        expect(countTable(service, 'code_symbols')).toBe(2);
-        expect(countTable(service, 'code_symbols_vec')).toBe(2);
-
-        expect(store.purgeJunk('/ws/a')).toBe(1);
-        expect(countTable(service, 'code_symbols')).toBe(1);
-        expect(countTable(service, 'code_symbols_vec')).toBe(2);
-        expect(staleMarkerCount(service)).toBe(1);
       } finally {
         service.close();
       }
@@ -2731,53 +2382,6 @@ describe('CodeSymbolStore (native-gated)', () => {
           throw new Error('expected the other workspace vec row to remain');
         }
         expect(Buffer.compare(otherLeft, otherEmbedding)).toBe(0);
-        expect(staleMarkerCount(service)).toBe(0);
-      } finally {
-        service.close();
-      }
-    },
-  );
-
-  maybe(
-    'purgeWorkspace during a vec outage writes the stale marker only when rows are deleted',
-    async () => {
-      const { service, store } = await bootstrap();
-      try {
-        const first = makeEntry({
-          workspaceRoot: '/ws/a',
-          symbolName: 'alpha',
-          subject: 'code:/ws/a/src/a.ts#alpha',
-          filePath: '/ws/a/src/a.ts',
-          text: 'function alpha() { return 1; }',
-        });
-        const second = makeEntry({
-          workspaceRoot: '/ws/a',
-          symbolName: 'beta',
-          subject: 'code:/ws/a/src/b.ts#beta',
-          filePath: '/ws/a/src/b.ts',
-          text: 'function beta() { return 2; }',
-        });
-        const other = makeEntry({
-          workspaceRoot: '/ws/b',
-          symbolName: 'gamma',
-          subject: 'code:/ws/b/src/c.ts#gamma',
-          filePath: '/ws/b/src/c.ts',
-          text: 'function gamma() { return 3; }',
-        });
-        await store.insertBatch([first, second, other]);
-        expect(countTable(service, 'code_symbols_vec')).toBe(3);
-
-        setVecAvailable(service, false);
-        expect(store.purgeWorkspace('/missing')).toBe(0);
-        expect(staleMarkerCount(service)).toBe(0);
-        expect(countTable(service, 'code_symbols')).toBe(3);
-        expect(countTable(service, 'code_symbols_vec')).toBe(3);
-
-        expect(store.purgeWorkspace('/ws/a')).toBe(2);
-        expect(countTable(service, 'code_symbols')).toBe(1);
-        expect(store.count('/ws/b')).toBe(1);
-        expect(countTable(service, 'code_symbols_vec')).toBe(3);
-        expect(staleMarkerCount(service)).toBe(1);
       } finally {
         service.close();
       }
@@ -2861,15 +2465,15 @@ describe('CodeSymbolStore (native-gated)', () => {
           .mockImplementation((sql: string) => {
             const stmt = originalPrepare(sql);
             if (sql.startsWith('DELETE FROM code_symbols WHERE')) {
-              const run = stmt.run.bind(stmt);
+              const all = stmt.all.bind(stmt);
               return {
                 ...stmt,
-                run: (...args: unknown[]) => {
+                all: (...args: unknown[]) => {
                   symbolDeletes += 1;
                   if (symbolDeletes > 200) {
                     throw new Error('batch-2 failure');
                   }
-                  return run(...args);
+                  return all(...args);
                 },
               } as unknown as ReturnType<typeof originalPrepare>;
             }
@@ -2944,6 +2548,41 @@ describe('CodeSymbolStore (native-gated)', () => {
         expect(remaining).toEqual([
           { root: 'C:/Repo', file: 'C:/Repo/src/keep.ts' },
         ]);
+      } finally {
+        service.close();
+      }
+    },
+  );
+  maybe(
+    'never publishes the old document when a replacement wins during inference',
+    async () => {
+      const { service, store, embedder } = await bootstrap();
+      const entry = makeEntry();
+      const newer = { ...entry, text: 'newer content' };
+      try {
+        jest.mocked(embedder.embed).mockImplementationOnce(async () => {
+          await store.replaceFileSymbols(
+            entry.workspaceRoot,
+            entry.filePath,
+            [newer],
+            'new',
+          );
+          return [new Float32Array(embedder.dim)];
+        });
+        await store.replaceFileSymbols(
+          entry.workspaceRoot,
+          entry.filePath,
+          [entry],
+          'old',
+        );
+        expect(countTable(service, 'code_symbols_vec')).toBe(0);
+        expect(
+          store.isFileUnchanged(entry.workspaceRoot, entry.filePath, 'new'),
+        ).toBe(true);
+        await store.insertBatch([newer]);
+        expect(
+          service.db.prepare('SELECT text_hash FROM code_vector_keys').all(),
+        ).toEqual([{ text_hash: expectedTextHash(embedder, newer.text) }]);
       } finally {
         service.close();
       }

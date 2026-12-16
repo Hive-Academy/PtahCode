@@ -316,7 +316,7 @@ export class VectorIndexRegistry {
       })();
     } catch (error) {
       if (error !== stale) throw error;
-      // degradation-audit: stale - transaction rolled back, caller must re-read the job.
+      // A stale lease is expected: the transaction rolled back, caller must re-read the job.
       return null;
     }
   }

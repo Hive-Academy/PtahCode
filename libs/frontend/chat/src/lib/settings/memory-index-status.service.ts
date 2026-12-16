@@ -1,0 +1,122 @@
+import {
+  DestroyRef,
+  Injectable,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
+import { ClaudeRpcService } from '@ptah-extension/core';
+import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
+import {
+  projectEmbedderStatus,
+  type EmbedderStatusWire,
+} from '@ptah-extension/shared';
+
+@Injectable()
+export class MemoryIndexStatusService {
+  private readonly rpc = inject(ClaudeRpcService);
+  private readonly destroyRef = inject(DestroyRef);
+  // The eager message handler receives pushes even while Fine-tuning is closed.
+  private readonly pushed = inject(VecEmbedderRecoveryService).embedderStatus;
+  private readonly current = signal<EmbedderStatusWire | null>(null);
+  readonly status = this.current.asReadonly();
+  readonly retrying = signal(false);
+  readonly retryFailed = signal(false);
+
+  constructor() {
+    let initial = true;
+    effect(() => {
+      const snapshot = this.pushed();
+      untracked(() => {
+        if (snapshot) this.accept(snapshot);
+        if (initial) {
+          initial = false;
+          void this.hydrate(snapshot);
+        }
+      });
+    });
+  }
+
+  private accept(snapshot: EmbedderStatusWire): void {
+    if (this.destroyRef.destroyed) return;
+    const next = projectEmbedderStatus(snapshot);
+    const previous = this.current()?.reembed;
+    const job = next.reembed;
+    if (
+      previous &&
+      (!job ||
+        job.generation < previous.generation ||
+        (job.generation === previous.generation &&
+          (job.sequence < previous.sequence ||
+            (job.sequence === previous.sequence &&
+              job.stage !== previous.stage) ||
+            (previous.stage === 'ready' && job.stage !== 'ready'))))
+    )
+      return;
+    this.current.set(next);
+    if (!next.error && job?.stage !== 'failed') this.retryFailed.set(false);
+  }
+
+  private async hydrate(before: EmbedderStatusWire | null): Promise<void> {
+    const initial = this.current();
+    try {
+      const result = await this.rpc.call(
+        'embedder:status',
+        {},
+        { timeout: 15000 },
+      );
+      if (result.isSuccess() && result.data?.status) {
+        // A retry can complete before the initial, unversioned pull.
+        if (!result.data.status.reembed && this.current() !== initial) return;
+        this.reconcile(before, result.data.status);
+      }
+    } catch {
+      // degradation-audit: optional-capability - keep the last push if the host is unavailable.
+    }
+  }
+
+  private reconcile(
+    before: EmbedderStatusWire | null,
+    snapshot: EmbedderStatusWire,
+  ): void {
+    const latest = this.pushed();
+    if (latest !== before && latest) {
+      this.accept(latest);
+      // An unversioned download response cannot supersede an intervening push.
+      const job = snapshot.reembed;
+      const known = this.current()?.reembed;
+      if (
+        !job ||
+        (known &&
+          job.generation === known.generation &&
+          job.sequence === known.sequence)
+      )
+        return;
+    }
+    this.accept(snapshot);
+  }
+
+  async retry(): Promise<void> {
+    if (this.retrying()) return;
+    this.retrying.set(true);
+    this.retryFailed.set(false);
+    const before = this.pushed();
+    try {
+      const result = await this.rpc.call(
+        'embedder:retry',
+        {},
+        { timeout: 60000 },
+      );
+      if (this.destroyRef.destroyed) return;
+      if (result.isSuccess() && result.data?.status)
+        this.reconcile(before, result.data.status);
+      this.retryFailed.set(!result.isSuccess() || !result.data?.ok);
+    } catch {
+      // degradation-audit: reported - the panel shows a fixed retry error.
+      if (!this.destroyRef.destroyed) this.retryFailed.set(true);
+    } finally {
+      if (!this.destroyRef.destroyed) this.retrying.set(false);
+    }
+  }
+}

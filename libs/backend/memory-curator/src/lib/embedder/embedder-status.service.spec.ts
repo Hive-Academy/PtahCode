@@ -5,12 +5,13 @@ import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
 import {
   EmbedderStatusService,
   type EmbedderStatusSnapshot,
+  type ReembedProgressSource,
 } from './embedder-status.service';
 import type {
   PipelineProgressInfo,
   PipelineProgressListener,
 } from './embedder-worker-client';
-import { EmbedderWorkerClient } from './embedder-worker-client';
+import type { ReembedProgressWire } from '@ptah-extension/shared';
 
 interface CapturedEmbedder {
   dim: number;
@@ -51,20 +52,7 @@ function makeCuratorSink(): {
 
 function makeEmbedder(): CapturedEmbedder {
   const listeners = new Set<PipelineProgressListener>();
-  const embedder = Object.create(EmbedderWorkerClient.prototype) as unknown as {
-    dim: number;
-    modelId: string;
-    embed: jest.Mock;
-    warmup: jest.Mock;
-    dispose: jest.Mock;
-    onPipelineProgress(listener: PipelineProgressListener): {
-      dispose(): void;
-    };
-    triggerProgress(info: PipelineProgressInfo): void;
-    warmupCallCount: number;
-    warmupBehavior: 'resolve' | 'reject';
-    warmupRejection?: Error;
-  };
+  const embedder = {} as CapturedEmbedder;
   Object.defineProperty(embedder, 'dim', { value: 384, writable: true });
   Object.defineProperty(embedder, 'modelId', {
     value: 'Xenova/bge-small-en-v1.5',
@@ -89,11 +77,12 @@ function makeEmbedder(): CapturedEmbedder {
   embedder.triggerProgress = (info: PipelineProgressInfo) => {
     for (const l of listeners) l(info);
   };
-  return embedder as unknown as CapturedEmbedder;
+  return embedder;
 }
 
 function buildService(opts?: {
   embedder?: CapturedEmbedder;
+  coordinator?: ReembedProgressSource;
   curator?: ReturnType<typeof makeCuratorSink>;
 }): {
   svc: EmbedderStatusService;
@@ -108,11 +97,126 @@ function buildService(opts?: {
     curator as unknown as ConstructorParameters<
       typeof EmbedderStatusService
     >[2],
+    opts?.coordinator,
   );
   return { svc, embedder, curator };
 }
 
 describe('EmbedderStatusService', () => {
+  describe('index progress', () => {
+    const job: ReembedProgressWire = {
+      jobId: 'local-1',
+      generation: 1,
+      sequence: 2,
+      stage: 'embedding',
+      memory: { done: 1, total: 8 },
+      code: { done: 2, total: 3 },
+    };
+    function withJob(initial = job) {
+      const dispose = jest.fn();
+      const retry = jest.fn(async () => undefined);
+      let push!: (state: ReembedProgressWire) => void;
+      const service = buildService({
+        coordinator: {
+          snapshot: () => initial,
+          on: (_event, listener) => {
+            push = listener;
+            return { dispose };
+          },
+          retry,
+        },
+      });
+      return { ...service, push, dispose, retry };
+    }
+
+    it('keeps the ready model, reranker and frozen index counts independent', async () => {
+      const { svc, embedder, push, dispose } = withJob();
+      await svc.ensureReady();
+      embedder.triggerProgress({
+        status: 'progress',
+        target: 'reranker',
+        progress: 25,
+      });
+      expect(svc.getStatus()).toMatchObject({
+        ready: true,
+        downloading: true,
+        downloadTarget: 'reranker',
+        progress: 0.25,
+        reembed: job,
+      });
+      expect(Object.isFrozen(svc.getStatus().reembed?.code)).toBe(true);
+      embedder.triggerProgress({ status: 'ready', target: 'reranker' });
+      embedder.triggerProgress({
+        status: 'progress',
+        target: 'reranker',
+        progress: 20,
+      });
+      push({ ...job, stage: 'ready', sequence: 4 });
+      push({ ...job, sequence: 3 });
+      push({ ...job, generation: 0, sequence: 20 });
+      expect(svc.getStatus()).toMatchObject({
+        downloading: false,
+        progress: 1,
+        reembed: { stage: 'ready' },
+      });
+      push({ ...job, generation: 2, sequence: 1 });
+      expect(svc.getStatus().reembed?.generation).toBe(2);
+      svc.dispose();
+      expect(dispose).toHaveBeenCalledTimes(1);
+      embedder.triggerProgress({ status: 'initiate' });
+      expect(svc.getStatus().downloading).toBe(false);
+    });
+
+    it('resumes a failed job and falls back to warmup without a coordinator', async () => {
+      const { svc, retry, embedder } = withJob({ ...job, stage: 'failed' });
+      await svc.retry();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(embedder.warmup).not.toHaveBeenCalled();
+      const cold = buildService();
+      await cold.svc.retry();
+      expect(cold.svc.getStatus().ready).toBe(true);
+    });
+
+    it('coalesces intermediate updates, flushes stage changes and releases the timer', () => {
+      jest.useFakeTimers();
+      try {
+        const { svc, push } = withJob();
+        const listener = jest.fn();
+        svc.on('change', listener);
+        push({ ...job, sequence: 3 });
+        push({ ...job, sequence: 4 });
+        expect(svc.getStatus().reembed?.sequence).toBe(4);
+        expect(listener).not.toHaveBeenCalled();
+        jest.advanceTimersByTime(250);
+        expect(listener).toHaveBeenCalledTimes(1);
+        push({ ...job, stage: 'waiting', sequence: 5 });
+        expect(listener).toHaveBeenCalledTimes(2);
+        push({ ...job, stage: 'waiting', sequence: 6 });
+        svc.dispose();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('allows a retry when a model error follows readiness', async () => {
+      const { svc, embedder } = buildService();
+      await svc.ensureReady();
+      svc.recordError({ message: 'download failed' });
+      await svc.retry();
+      expect(embedder.warmup).toHaveBeenCalledTimes(2);
+      expect(svc.getStatus().error).toBeUndefined();
+    });
+
+    it('keeps raw errors out of snapshots and diagnostic events', () => {
+      const { svc, curator } = buildService();
+      svc.recordError({ message: 'https://private', code: 'private' });
+      expect(JSON.stringify([svc.getStatus(), curator.events])).not.toContain(
+        'private',
+      );
+    });
+  });
+
   describe('initial state', () => {
     it('starts not-ready and not-downloading', () => {
       const { svc } = buildService();
@@ -169,10 +273,10 @@ describe('EmbedderStatusService', () => {
       const snap = svc.getStatus();
       expect(snap.ready).toBe(false);
       expect(snap.downloading).toBe(false);
-      expect(snap.error?.message).toBe('network down');
+      expect(snap.error?.message).toBe('The model could not load.');
       const failed = curator.events.find((e) => e.phase === 'failed');
       expect(failed).toBeDefined();
-      expect(failed?.error).toBe('network down');
+      expect(failed?.error).toBe('The model could not load.');
     });
 
     it('allows a retry after a previous failure', async () => {
@@ -261,10 +365,10 @@ describe('EmbedderStatusService', () => {
       const { svc, curator } = buildService();
       svc.recordError({ message: 'fetch failed', code: 'ENETUNREACH' });
       const snap = svc.getStatus();
-      expect(snap.error?.message).toBe('fetch failed');
+      expect(snap.error?.message).toBe('The model could not load.');
       expect(snap.error?.code).toBe('ENETUNREACH');
       const failed = curator.events.find((e) => e.phase === 'failed');
-      expect(failed?.error).toBe('fetch failed');
+      expect(failed?.error).toBe('The model could not load.');
     });
   });
 

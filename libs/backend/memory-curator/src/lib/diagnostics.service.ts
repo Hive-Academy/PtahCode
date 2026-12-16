@@ -3,10 +3,14 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
+  VectorIndexReader,
+  VectorIndexRegistry,
+  type IndexKind,
   PERSISTENCE_TOKENS,
   SqliteConnectionService,
   VecStatusService,
 } from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
 import { MEMORY_TOKENS } from './di/tokens';
 import { MemoryCuratorService } from './memory-curator.service';
 import { MemoryRetentionService } from './retention/memory-retention.service';
@@ -55,7 +59,7 @@ export class MemoryDiagnosticsService {
     const lastRun = this.curator.lastRunInfo();
     const recentEvents: readonly MemoryCuratorEvent[] =
       this.curator.recentEvents(eventLimit);
-    const dbHealth = this.readDbHealth();
+    const dbHealth = this.sqlite.db.transaction(() => this.readDbHealth())();
     const triggers = readMemoryTriggers(this.workspace);
 
     return {
@@ -98,7 +102,20 @@ export class MemoryDiagnosticsService {
       'code_symbols',
       'SELECT COUNT(*) AS n FROM code_symbols',
     );
-    const memory_chunks_vec = vecLoaded
+    const reader = new VectorIndexReader(db);
+    const registry = new VectorIndexRegistry(db);
+    const rebuilding: IndexKind[] = [];
+    const pinned = (kind: IndexKind) => {
+      if (!vecLoaded) return null;
+      const route = reader.lookup(localSpace(), kind);
+      const handle = route && reader.resolve(route);
+      const stage = route && registry.job(route.namespaceId)?.stage;
+      if (!handle || (stage && stage !== 'ready')) rebuilding.push(kind);
+      return handle?.kind === kind ? handle : null;
+    };
+    const memory = pinned('memory');
+    const code = pinned('code');
+    const memory_chunks_vec = memory
       ? this.safeCount(
           db,
           'memory_chunks_vec',
@@ -106,7 +123,7 @@ export class MemoryDiagnosticsService {
           countErrors,
         )
       : 0;
-    const allChunksVec = vecLoaded
+    const allChunksVec = memory
       ? this.safeCount(
           db,
           'memory_chunks_vec',
@@ -117,7 +134,7 @@ export class MemoryDiagnosticsService {
           countErrors,
         )
       : 0;
-    const code_symbols_vec = vecLoaded
+    const code_symbols_vec = code
       ? this.safeCount(
           db,
           'code_symbols_vec',
@@ -129,14 +146,52 @@ export class MemoryDiagnosticsService {
         )
       : 0;
 
+    const codeDistinctHashes = count(
+      'codeDistinctHashes',
+      'SELECT COUNT(DISTINCT text_hash) AS n FROM code_symbols',
+    );
+    const codeCoveredHashes = code
+      ? this.safeCount(
+          db,
+          'codeCoveredHashes',
+          [
+            `SELECT count(*) n FROM code_vector_keys k JOIN code_symbols_vec_rowids v ON v.rowid=k.vector_id
+       WHERE k.namespace_id=? AND EXISTS(SELECT 1 FROM code_symbols s WHERE s.text_hash=k.text_hash)`,
+          ],
+          countErrors,
+          [code.namespaceId],
+        )
+      : 0;
+    const keyCount = code
+      ? this.safeCount(
+          db,
+          'codeKeys',
+          ['SELECT count(*) n FROM code_vector_keys WHERE namespace_id=?'],
+          countErrors,
+          [code.namespaceId],
+        )
+      : 0;
+    const coveredMemory = memory
+      ? count(
+          'coveredMemory',
+          'SELECT count(*) n FROM memory_chunks_vec_rowids v JOIN memory_chunks c ON c.rowid=v.rowid',
+        )
+      : 0;
     const failedTables = new Set(countErrors.map((e) => e.split(':')[0]));
     const counted = (...labels: string[]): boolean =>
       labels.every((label) => !failedTables.has(label));
     const mismatches: string[] = [];
     if (
-      vecLoaded &&
-      counted('memory_chunks', 'memory_chunks_owned', 'memory_chunks_vec') &&
-      memory_chunks + ownedChunks !== allChunksVec
+      memory &&
+      !rebuilding.includes('memory') &&
+      counted(
+        'memory_chunks',
+        'memory_chunks_owned',
+        'memory_chunks_vec',
+        'coveredMemory',
+      ) &&
+      (memory_chunks + ownedChunks !== allChunksVec ||
+        coveredMemory !== allChunksVec)
     ) {
       mismatches.push('memory_chunks/memory_chunks_vec');
     }
@@ -150,9 +205,18 @@ export class MemoryDiagnosticsService {
       mismatches.push('memory_chunks/memory_chunks_fts');
     }
     if (
-      vecLoaded &&
-      counted('code_symbols', 'code_symbols_vec') &&
-      code_symbols !== code_symbols_vec
+      code &&
+      !rebuilding.includes('code') &&
+      counted(
+        'code_symbols',
+        'code_symbols_vec',
+        'codeDistinctHashes',
+        'codeCoveredHashes',
+        'codeKeys',
+      ) &&
+      (codeCoveredHashes !== codeDistinctHashes ||
+        codeCoveredHashes !== code_symbols_vec ||
+        keyCount !== codeCoveredHashes)
     ) {
       mismatches.push('code_symbols/code_symbols_vec');
     }
@@ -164,6 +228,9 @@ export class MemoryDiagnosticsService {
       memory_chunks_fts,
       code_symbols,
       code_symbols_vec,
+      codeDistinctHashes,
+      codeCoveredHashes,
+      rebuilding,
       coherent: mismatches.length === 0,
       mismatches,
       countErrors: countErrors.length > 0 ? countErrors : undefined,
@@ -180,11 +247,12 @@ export class MemoryDiagnosticsService {
     label: string,
     statements: readonly string[],
     errors: string[],
+    params: readonly unknown[] = [],
   ): number {
     let message = '';
     for (const sql of statements) {
       try {
-        const row = db.prepare(sql).get() as CountRow | undefined;
+        const row = db.prepare(sql).get(...params) as CountRow | undefined;
         return row?.n ?? 0;
       } catch (err: unknown) {
         // degradation-audit: reported - the next statement is tried; when all

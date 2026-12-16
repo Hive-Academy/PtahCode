@@ -14,6 +14,7 @@ import {
   MEMORY_TOKENS,
   type CorpusStore,
   type EmbedderStatusService,
+  type ReembedCoordinator,
   type IndexingControlService,
   type IndexingRunDeps,
   type MemoryCuratorService,
@@ -67,6 +68,7 @@ interface ActivePushBridge {
  * bridge.
  */
 const activePushBridges = new WeakMap<object, ActivePushBridge>();
+const rebuildOwners = new WeakMap<ReembedCoordinator, () => void>();
 
 /**
  * File the symbol index writes. The lifecycle has no container, so the boot
@@ -260,6 +262,34 @@ export async function bootThothRuntime(
       `${logPrefix} Thoth boot stopped after SQLite — shutdown in progress`,
     );
     return refs;
+  }
+
+  try {
+    if (
+      refs.sqliteConnection &&
+      container.isRegistered(MEMORY_TOKENS.EMBEDDER_WORKER_PROCESS_FACTORY) &&
+      container.isRegistered(MEMORY_TOKENS.REEMBED_COORDINATOR)
+    ) {
+      const coordinator = container.resolve<ReembedCoordinator>(
+        MEMORY_TOKENS.REEMBED_COORDINATOR,
+      );
+      // A new workspace boot takes over shutdown ownership of the singleton.
+      const previous = rebuildOwners.get(coordinator);
+      if (!previous) coordinator.start();
+      previous?.();
+      const detach = () => signal?.removeEventListener('abort', dispose);
+      const dispose = () => {
+        if (rebuildOwners.get(coordinator) !== detach) return;
+        rebuildOwners.delete(coordinator);
+        detach();
+        coordinator.dispose();
+      };
+      rebuildOwners.set(coordinator, detach);
+      signal?.addEventListener('abort', dispose, { once: true });
+      pushBridgeDisposables.push({ dispose });
+    }
+  } catch {
+    console.warn(`${logPrefix} Vector rebuild startup skipped (non-fatal)`);
   }
 
   let indexingControl: IndexingControlService | null = null;

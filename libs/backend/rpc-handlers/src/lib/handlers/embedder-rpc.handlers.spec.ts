@@ -1,14 +1,5 @@
-/**
- * Specs for EmbedderRpcHandlers.
- *
- * Coverage matrix:
- *   embedder:status — happy path snapshot mapping
- *   embedder:retry  — ensureReady succeeds -> ok:true
- *   embedder:retry  — ensureReady throws  -> ok:false, sanitised message
- *   METHODS constant — both names present
- */
-
 import 'reflect-metadata';
+import type { EmbedderStatusWire as EmbedderSnapshot } from '@ptah-extension/shared';
 import { EmbedderRpcHandlers } from './embedder-rpc.handlers';
 
 function makeLogger() {
@@ -36,13 +27,6 @@ function makeRpcHandler() {
   };
 }
 
-interface EmbedderSnapshot {
-  ready: boolean;
-  downloading: boolean;
-  progress?: number;
-  error?: { message: string; code?: string };
-}
-
 function makeEmbedderStatus(
   initial: Partial<EmbedderSnapshot> & { ready: boolean },
 ) {
@@ -54,7 +38,7 @@ function makeEmbedderStatus(
   };
   return {
     getStatus: jest.fn(() => snapshot),
-    ensureReady: jest.fn(async () => undefined),
+    retry: jest.fn(async () => undefined),
     setSnapshot(next: EmbedderSnapshot) {
       snapshot = next;
     },
@@ -92,7 +76,7 @@ describe('EmbedderRpcHandlers', () => {
     expect(result.status.progress).toBe(0.5);
   });
 
-  it('embedder:retry calls ensureReady and reports ok:true when ready', async () => {
+  it('embedder:retry calls retry and reports ok:true when ready', async () => {
     const handler = new EmbedderRpcHandlers(
       logger as never,
       rpcHandler as never,
@@ -103,13 +87,13 @@ describe('EmbedderRpcHandlers', () => {
       ok: boolean;
       message: string;
     };
-    expect(embedderStatus.ensureReady).toHaveBeenCalledTimes(1);
+    expect(embedderStatus.retry).toHaveBeenCalledTimes(1);
     expect(result.ok).toBe(true);
     expect(result.message).toContain('ready');
   });
 
-  it('embedder:retry returns ok:false with sanitised message when ensureReady throws', async () => {
-    embedderStatus.ensureReady.mockRejectedValueOnce(
+  it('embedder:retry returns ok:false with sanitised message when retry throws', async () => {
+    embedderStatus.retry.mockRejectedValueOnce(
       new Error(
         'Failed to fetch model from C:\\Users\\jane\\.cache\\huggingface',
       ),
@@ -130,9 +114,95 @@ describe('EmbedderRpcHandlers', () => {
       message: string;
     };
     expect(result.ok).toBe(false);
-    expect(result.message).toContain('Embedder retry failed');
+    expect(result.message).toBe('The retry failed.');
     expect(result.message).not.toContain('jane');
-    expect(result.message).toContain('[path redacted]');
+  });
+
+  describe('public projection', () => {
+    beforeEach(() => {
+      new EmbedderRpcHandlers(
+        logger as never,
+        rpcHandler as never,
+        embedderStatus as never,
+      ).register();
+    });
+
+    it('returns cold state and handles an unavailable source', async () => {
+      const cold = { ready: false, downloading: false };
+      embedderStatus.setSnapshot(cold);
+      expect(await rpcHandler._call('embedder:status', {})).toEqual({
+        status: cold,
+      });
+      embedderStatus.getStatus.mockImplementation(() => {
+        throw new Error('private');
+      });
+      expect(await rpcHandler._call('embedder:status', {})).toEqual({
+        status: { ...cold, error: { message: 'Model status is unavailable.' } },
+      });
+      expect(await rpcHandler._call('embedder:retry', {})).toMatchObject({
+        ok: false,
+      });
+    });
+
+    const push = {
+      ready: true,
+      downloading: true,
+      downloadTarget: 'reranker',
+      progress: 0.4,
+      reembed: {
+        jobId: 'job-1',
+        generation: 2,
+        sequence: 4,
+        stage: 'waiting',
+        reasonCode: 'busy',
+        memory: { done: 1, total: 2 },
+        code: { done: 0, total: 4 },
+      },
+    } as const;
+
+    it('matches the push fields without nested source details', async () => {
+      const raw = {
+        ...push,
+        endpoint: 'private',
+        reembed: {
+          ...push.reembed,
+          root: 'private',
+          memory: { ...push.reembed.memory, text: 'private' },
+        },
+      };
+      embedderStatus.setSnapshot(raw);
+      expect(await rpcHandler._call('embedder:status', {})).toStrictEqual({
+        status: push,
+      });
+    });
+
+    it('resumes a failed job before model readiness', async () => {
+      embedderStatus.setSnapshot({
+        ...push,
+        reembed: { ...push.reembed, stage: 'failed' },
+      });
+      embedderStatus.retry.mockImplementationOnce(async () => {
+        embedderStatus.setSnapshot({ ...push, ready: false });
+      });
+      expect(await rpcHandler._call('embedder:retry', {})).toMatchObject({
+        ok: true,
+        status: { ready: false, reembed: push.reembed },
+      });
+    });
+
+    it('excludes raw error messages and unknown codes from both responses', async () => {
+      embedderStatus.setSnapshot({
+        ready: false,
+        downloading: false,
+        error: { message: 'https://private', code: 'private' },
+      });
+      embedderStatus.retry.mockRejectedValueOnce(new Error('private'));
+      for (const name of ['embedder:status', 'embedder:retry']) {
+        expect(JSON.stringify(await rpcHandler._call(name, {}))).not.toContain(
+          'private',
+        );
+      }
+    });
   });
 
   it('METHODS contains both method names', () => {

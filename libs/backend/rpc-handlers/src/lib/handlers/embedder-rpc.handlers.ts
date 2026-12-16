@@ -5,7 +5,7 @@
  * from `@ptah-extension/memory-curator`:
  *
  *   - embedder:status  → snapshot of ready/downloading/progress/error
- *   - embedder:retry   → user-triggered re-warmup after a failed download
+ *   - embedder:retry   → resume a failed job or retry model loading
  *
  * A recovery surface, Electron-only (better-sqlite3 +
  * ONNX worker do not run in the VS Code extension host).
@@ -21,8 +21,8 @@ import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
   MEMORY_TOKENS,
   EmbedderStatusService,
-  type EmbedderStatusSnapshot,
 } from '@ptah-extension/memory-curator';
+import { projectEmbedderStatus } from '@ptah-extension/shared';
 import type {
   RpcMethodName,
   EmbedderStatusParams,
@@ -31,31 +31,6 @@ import type {
   EmbedderRetryParams,
   EmbedderRetryResult,
 } from '@ptah-extension/shared';
-
-function toEmbedderWire(snapshot: EmbedderStatusSnapshot): EmbedderStatusWire {
-  const base: EmbedderStatusWire = {
-    ready: snapshot.ready,
-    downloading: snapshot.downloading,
-  };
-  const withProgress =
-    snapshot.progress !== undefined
-      ? { ...base, progress: snapshot.progress }
-      : base;
-  return snapshot.error
-    ? {
-        ...withProgress,
-        error: snapshot.error.code
-          ? { code: snapshot.error.code, message: snapshot.error.message }
-          : { message: snapshot.error.message },
-      }
-    : withProgress;
-}
-
-function sanitiseErrorMessage(message: string): string {
-  return message
-    .replace(/[A-Za-z]:[/\\][^\s,'"]+/g, '[path redacted]')
-    .replace(/\/(?:home|Users|root)\/[^\s,'"]+/g, '[path redacted]');
-}
 
 @injectable()
 export class EmbedderRpcHandlers {
@@ -83,30 +58,46 @@ export class EmbedderRpcHandlers {
     this.logger.info('[embedder] RPC handlers registered');
   }
 
+  private readStatus(): EmbedderStatusWire {
+    try {
+      return projectEmbedderStatus(this.embedderStatus.getStatus());
+    } catch {
+      this.logger.warn('[embedder] Status unavailable.');
+      return {
+        ready: false,
+        downloading: false,
+        error: { message: 'Model status is unavailable.' },
+      };
+    }
+  }
+
   private async handleStatus(): Promise<EmbedderStatusResult> {
-    return { status: toEmbedderWire(this.embedderStatus.getStatus()) };
+    return { status: this.readStatus() };
   }
 
   private async handleRetry(): Promise<EmbedderRetryResult> {
+    const resume = this.readStatus().reembed?.stage === 'failed';
     try {
-      await this.embedderStatus.ensureReady();
-      const snapshot = this.embedderStatus.getStatus();
+      await this.embedderStatus.retry();
+      const status = this.readStatus();
+      const ok = resume
+        ? !!status.reembed && status.reembed.stage !== 'failed'
+        : status.ready;
       return {
-        ok: snapshot.ready,
-        status: toEmbedderWire(snapshot),
-        message: snapshot.ready
-          ? 'Embedder is ready.'
-          : 'Embedder warmup completed but readiness signal was not raised.',
+        ok,
+        status,
+        message: ok
+          ? resume
+            ? 'Indexing resumed.'
+            : 'The model is ready.'
+          : 'The retry failed.',
       };
-    } catch (err: unknown) {
-      const raw = err instanceof Error ? err.message : String(err);
-      const sanitised = sanitiseErrorMessage(raw);
-      this.logger.warn('[embedder] embedder:retry failed', { error: raw });
-      const snapshot = this.embedderStatus.getStatus();
+    } catch {
+      this.logger.warn('[embedder] Retry failed.');
       return {
         ok: false,
-        status: toEmbedderWire(snapshot),
-        message: `Embedder retry failed: ${sanitised}`,
+        status: this.readStatus(),
+        message: 'The retry failed.',
       };
     }
   }

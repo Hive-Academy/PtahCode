@@ -118,6 +118,35 @@ export interface DbOpenBindingFolderResult {
   message: string;
 }
 
+const stages = [
+  'preparing',
+  'downloading',
+  'hashing',
+  'embedding',
+  'waiting',
+  'failed',
+  'ready',
+] as const;
+const reasons = [
+  'busy',
+  'low-disk',
+  'checkpoint-pressure',
+  'offline',
+  'unavailable',
+  'failed',
+] as const;
+
+export interface ReembedProgressWire {
+  /** Opaque identifier. A new generation supersedes all earlier sequences. */
+  readonly jobId: string;
+  readonly generation: number;
+  readonly sequence: number;
+  readonly stage: (typeof stages)[number];
+  readonly memory: Readonly<{ done: number; total: number }>;
+  readonly code: Readonly<{ done: number; total: number }>;
+  readonly reasonCode?: (typeof reasons)[number];
+}
+
 /**
  * Wire shape mirroring `EmbedderStatusSnapshot`. Read by the renderer
  * DB Health panel and emitted via `embedder:statusChanged` push events.
@@ -129,8 +158,77 @@ export interface EmbedderStatusWire {
   readonly downloading: boolean;
   /** Optional download progress 0..1 — undefined when not downloading. */
   readonly progress?: number;
+  readonly downloadTarget?: 'embedder' | 'reranker';
+  readonly reembed?: ReembedProgressWire;
   /** Sanitised most-recent failure, if any. */
   readonly error?: { readonly code?: string; readonly message: string };
+}
+
+function validCount(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function projectJob(job: ReembedProgressWire): ReembedProgressWire | undefined {
+  if (
+    typeof job.jobId !== 'string' ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(job.jobId) ||
+    !stages.includes(job.stage) ||
+    !validCount(job.sequence) ||
+    !validCount(job.generation) ||
+    !validCount(job.memory?.done) ||
+    !validCount(job.memory?.total) ||
+    !validCount(job.code?.done) ||
+    !validCount(job.code?.total)
+  )
+    return undefined;
+  return Object.freeze({
+    jobId: job.jobId,
+    generation: job.generation,
+    sequence: job.sequence,
+    stage: job.stage,
+    memory: Object.freeze({ done: job.memory.done, total: job.memory.total }),
+    code: Object.freeze({ done: job.code.done, total: job.code.total }),
+    ...(job.reasonCode && reasons.includes(job.reasonCode)
+      ? { reasonCode: job.reasonCode }
+      : {}),
+  });
+}
+
+/** The same field allowlist applies to RPC replies and host broadcasts. */
+export function projectEmbedderStatus(
+  snapshot: EmbedderStatusWire,
+): EmbedderStatusWire {
+  const { downloadTarget, progress, error } = snapshot;
+  const reembed = snapshot.reembed && projectJob(snapshot.reembed);
+  const code = error?.code;
+  return Object.freeze({
+    ready: snapshot.ready === true,
+    downloading: snapshot.downloading === true,
+    ...(progress !== undefined && Number.isFinite(progress)
+      ? { progress: Math.max(0, Math.min(1, progress)) }
+      : {}),
+    ...(downloadTarget === 'embedder' || downloadTarget === 'reranker'
+      ? { downloadTarget }
+      : {}),
+    ...(reembed ? { reembed } : {}),
+    ...(error
+      ? {
+          error: Object.freeze({
+            message: 'The model could not load.',
+            ...(code &&
+            [
+              'ENETUNREACH',
+              'ENOSPC',
+              'ETIMEDOUT',
+              'ECONNRESET',
+              'EAI_AGAIN',
+            ].includes(code)
+              ? { code }
+              : {}),
+          }),
+        }
+      : {}),
+  });
 }
 
 /** Params for `embedder:status` — empty, but kept for shape consistency. */
@@ -145,7 +243,7 @@ export interface EmbedderStatusResult {
 export type EmbedderRetryParams = Record<string, never>;
 
 /**
- * Result for `embedder:retry`. `ok` reflects the post-retry readiness;
+ * Result for `embedder:retry`. `ok` indicates a resumed job or a ready model;
  * `message` is renderer-safe for the toast.
  */
 export interface EmbedderRetryResult {

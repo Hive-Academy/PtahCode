@@ -1,0 +1,333 @@
+import 'reflect-metadata';
+import type {
+  BackgroundWorkAdmission,
+  Logger,
+} from '@ptah-extension/vscode-core';
+import {
+  VectorIndexRegistry,
+  VectorIndexSchemaService,
+  type Call,
+  type IEmbedder,
+  type VecStatusSnapshot,
+} from '@ptah-extension/persistence-sqlite';
+import type { ReembedProgressWire } from '@ptah-extension/shared';
+import {
+  createMemoryOwnershipFixture,
+  type MemoryOwnershipFixture,
+} from './testing/memory-ownership.fixture';
+import { ReembedCoordinator } from './reembed-coordinator';
+import { localSpace } from './scoped-vector-search';
+
+const warn = jest.fn();
+const logger = {
+  info: jest.fn(),
+  warn,
+  debug: jest.fn(),
+  error: jest.fn(),
+} as unknown as Logger;
+let fixture: MemoryOwnershipFixture;
+let coordinator: ReembedCoordinator;
+const embed = jest.fn(async (texts: readonly string[], _call?: Call | number) =>
+  texts.map(() => new Float32Array(32)),
+);
+const warmup = jest.fn(async () => undefined);
+const provider: IEmbedder = {
+  modelId: 'test',
+  dim: 32,
+  embed,
+  warmup,
+  dispose: async () => undefined,
+};
+
+function create(governor?: BackgroundWorkAdmission) {
+  return new ReembedCoordinator(
+    logger,
+    fixture.connection,
+    provider,
+    { available: true },
+    governor,
+  );
+}
+function stage(target: ReembedProgressWire['stage']) {
+  return new Promise<ReembedProgressWire>((resolve, reject) => {
+    const sub = coordinator.on('change', (snapshot) => {
+      if (snapshot.stage !== target && snapshot.stage !== 'failed') return;
+      sub.dispose();
+      if (snapshot.stage === target) resolve(snapshot);
+      else reject(new Error(snapshot.reasonCode));
+    });
+  });
+}
+beforeEach(async () => {
+  jest.clearAllMocks();
+  fixture = await createMemoryOwnershipFixture({
+    logger,
+    prefix: 'ptah-reembed-',
+  });
+  coordinator = create();
+});
+afterEach(() => {
+  coordinator.dispose();
+  fixture.close();
+});
+
+it('boots once, publishes empty indexes and advances the wire generation on manual rebuild', async () => {
+  const ready = stage('ready');
+  coordinator.start();
+  coordinator.start();
+  expect(warmup).not.toHaveBeenCalled();
+  const first = await ready;
+  expect(first.memory).toEqual({ done: 0, total: 0 });
+  expect(first.code).toEqual({ done: 0, total: 0 });
+  expect(embed).not.toHaveBeenCalled();
+  expect(warmup).toHaveBeenCalledTimes(1);
+  const again = stage('ready');
+  const manual = coordinator.ensure('memory', 'manual');
+  expect(coordinator.ensure('memory', 'manual')).toBe(manual);
+  await manual;
+  expect((await again).generation).toBe(first.generation + 1);
+});
+
+it('normalizes duplicate hashes, counts reuse, and resolves local queries without a store dependency', async () => {
+  for (const id of ['a', 'b']) {
+    fixture.db
+      .prepare(
+        "INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at) VALUES (?,?,'x','function','f','f','same',?,1,1,1)",
+      )
+      .run(id, id, id);
+  }
+  const ready = stage('ready');
+  coordinator.start();
+  expect((await ready).code).toEqual({ done: 1, total: 1 });
+  expect(embed).toHaveBeenCalledTimes(1);
+  expect(embed).toHaveBeenCalledWith(
+    ['same'],
+    expect.objectContaining({ inputType: 'document' }),
+  );
+  const result = await coordinator.query('a', 'code', 'q', 123);
+  expect(result.degraded).toBe(false);
+  expect(embed).toHaveBeenLastCalledWith(
+    ['q'],
+    expect.objectContaining({ inputType: 'query', deadlineMs: 123 }),
+  );
+});
+
+function seed(size: number) {
+  fixture.seedMemory({ id: 'm' });
+  for (let i = 0; i < size; i++)
+    fixture.seedChunk({
+      id: 'chunk' + i,
+      memoryId: 'm',
+      text: 'text' + i,
+      ord: i,
+    });
+}
+
+it('resumes a failed second page, draining a write behind the cursor before ready', async () => {
+  seed(33);
+  const registry = new VectorIndexRegistry(fixture.db);
+  embed
+    .mockImplementationOnce(async (texts) =>
+      texts.map(() => new Float32Array(32)),
+    )
+    .mockImplementationOnce(async () => {
+      expect(fixture.db.inTransaction).toBe(false);
+      throw new Error('ETIMEDOUT sensitive');
+    });
+  const failed = stage('failed');
+  coordinator.start();
+  const snapshot = await failed;
+  expect(snapshot.memory.done).toBe(32);
+  expect(JSON.stringify(snapshot)).not.toContain('sensitive');
+  expect(logger.warn).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ cause: 'ETIMEDOUT' }),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('sensitive');
+  const route = new VectorIndexSchemaService(fixture.db).lookup(
+    localSpace(provider),
+    'memory',
+  );
+  if (!route) throw new Error('Expected route');
+  expect(registry.job(route.namespaceId)?.leaseOwner).toBeNull();
+  fixture.db
+    .prepare("UPDATE memory_chunks SET text='changed' WHERE id='chunk0'")
+    .run();
+  registry.markDirty(route.namespaceId, {
+    sourceKey: 'chunk0',
+    sourceRevision: 'updated',
+  });
+  const ready = stage('ready');
+  const retry = coordinator.retry();
+  expect(coordinator.snapshot()?.stage).toBe('preparing');
+  await retry;
+  expect((await ready).memory).toEqual({ done: 33, total: 33 });
+  expect(embed.mock.calls.slice(2).map(([texts]) => texts)).toEqual([
+    ['changed'],
+    ['text32'],
+  ]);
+  expect(registry.dirty(route.namespaceId)).toEqual([]);
+});
+
+it('waits for a competing lease and recovers after expiry', async () => {
+  const route = new VectorIndexSchemaService(fixture.db).register(
+    localSpace(provider),
+    'memory',
+  );
+  const registry = new VectorIndexRegistry(fixture.db);
+  expect(registry.claim(route, 'peer', 60000)).toBeTruthy();
+  const waiting = stage('waiting');
+  coordinator.start();
+  await waiting;
+  expect(warmup).not.toHaveBeenCalled();
+  fixture.db.prepare('UPDATE embedding_index_jobs SET lease_expiry=0').run();
+  await stage('ready');
+  expect(registry.job(route.namespaceId)?.stage).toBe('ready');
+});
+
+it('defers once on governor timeout and cancels the in-flight page on shutdown', async () => {
+  seed(1);
+  let clear = false;
+  const whenClear = jest.fn(async () => 'timeout' as const);
+  coordinator = create({ isClear: () => clear, whenClear });
+  const waiting = stage('waiting');
+  coordinator.start();
+  await waiting;
+  expect(whenClear).toHaveBeenCalledWith(
+    expect.objectContaining({ maxDeferMs: 5000 }),
+  );
+  expect(embed).not.toHaveBeenCalled();
+  clear = true;
+  const parked = new Promise<AbortSignal | undefined>((resolve) => {
+    embed.mockImplementationOnce(async (texts, call) => {
+      resolve(typeof call === 'object' ? call.signal : undefined);
+      return texts.map(() => new Float32Array(32));
+    });
+  });
+  const signal = await parked;
+  coordinator.dispose();
+  expect(signal?.aborted).toBe(true);
+  expect(
+    fixture.db
+      .prepare('SELECT stage,lease_owner FROM embedding_index_jobs')
+      .get(),
+  ).toMatchObject({ stage: 'embedding', lease_owner: null });
+  expect(
+    fixture.db.prepare('SELECT count(*) n FROM memory_chunks_vec').get(),
+  ).toEqual({ n: 0 });
+});
+
+it('never schedules writer work on a query-only handle', async () => {
+  fixture.db.pragma('query_only=1');
+  coordinator.start();
+  await expect(coordinator.ensure('memory', 'manual')).rejects.toThrow(
+    'unavailable',
+  );
+  expect(coordinator.snapshot()).toBeUndefined();
+  expect(
+    fixture.db.prepare('SELECT 1 FROM embedding_index_jobs').get(),
+  ).toBeUndefined();
+  fixture.db.pragma('query_only=0');
+});
+
+it('restarts from committed schema, hash and vector pages without repeating inference', async () => {
+  seed(33);
+  fixture.db
+    .exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<257)
+ INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,token_count,created_at,updated_at)
+ SELECT 'id'||n,'root','x','function','f','subject'||n,'same',1,1,1 FROM seq`);
+  // Interrupt at the next admission after each durable transition, ignoring
+  // lease renewal and reacquisition. No coordinator state survives a restart.
+  const state = () =>
+    JSON.stringify(
+      fixture.db
+        .prepare(
+          `SELECT m.kind,m.schema_state,j.stage,j.cursor
+ FROM embedding_index_meta m LEFT JOIN embedding_index_jobs j USING(namespace_id) ORDER BY m.kind`,
+        )
+        .all(),
+    );
+  let previous = state();
+  const checkpoints: string[] = [];
+  for (let restart = 0; restart < 20; restart++) {
+    let interrupted!: () => void;
+    const stopped = new Promise<'stopped'>((resolve) => {
+      interrupted = () => resolve('stopped');
+    });
+    coordinator = create({
+      isClear: () => state() === previous,
+      whenClear: async () => {
+        previous = state();
+        checkpoints.push(previous);
+        coordinator.dispose();
+        interrupted();
+        return 'timeout';
+      },
+    });
+    const ready = stage('ready');
+    coordinator.start();
+    const result = await Promise.race([ready, stopped]);
+    if (result !== 'stopped') {
+      expect(result.memory).toEqual({ done: 33, total: 33 });
+      expect(result.code).toEqual({ done: 1, total: 1 });
+      expect(checkpoints.join()).toContain('"cursor":"256"');
+      expect(embed.mock.calls.map(([texts]) => texts.length)).toEqual([
+        32, 1, 1,
+      ]);
+      return;
+    }
+  }
+  throw new Error('Rebuild did not converge');
+});
+
+it('repairs a missing physical row behind the committed cursor before ready', async () => {
+  seed(33);
+  embed
+    .mockImplementationOnce(async (texts) =>
+      texts.map(() => new Float32Array(32)),
+    )
+    .mockImplementationOnce(async (texts) => {
+      fixture.db.exec('DELETE FROM memory_chunks_vec WHERE rowid=1');
+      return texts.map(() => new Float32Array(32));
+    });
+  await coordinator.ensure('memory', 'manual');
+  expect(embed.mock.calls.map(([texts]) => texts.length)).toEqual([32, 1, 1]);
+  expect(
+    fixture.db.prepare('SELECT count(*) AS n FROM memory_chunks_vec').get(),
+  ).toEqual({ n: 33 });
+});
+
+it('reserves offline namespaces, resumes on vec recovery and releases its subscription', async () => {
+  let recover!: () => void;
+  const dispose = jest.fn();
+  const vec = {
+    available: false,
+    on: jest.fn(
+      (_event: 'change', listener: (snapshot: VecStatusSnapshot) => void) => {
+        recover = () => {
+          vec.available = true;
+          listener({ available: true } as VecStatusSnapshot);
+        };
+        return { dispose };
+      },
+    ),
+  };
+  coordinator = new ReembedCoordinator(
+    logger,
+    fixture.connection,
+    provider,
+    vec,
+  );
+  const offline = stage('failed');
+  coordinator.start();
+  expect((await offline).reasonCode).toBe('unavailable');
+  expect(
+    fixture.db.prepare('SELECT count(*) n FROM embedding_index_meta').get(),
+  ).toEqual({ n: 2 });
+  expect(warmup).not.toHaveBeenCalled();
+  const ready = stage('ready');
+  recover();
+  await ready;
+  coordinator.dispose();
+  expect(dispose).toHaveBeenCalledTimes(1);
+});

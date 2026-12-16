@@ -319,7 +319,7 @@ export class EmbedderWorkerClient implements IEmbeddingProvider, IReranker {
     try {
       worker.postMessage({ id: this.nextId++, type: 'dispose' });
     } catch {
-      // degradation-audit: cleanup - kill below also releases the worker.
+      // degradation-audit: optional-capability - kill below also releases the worker.
     }
     try {
       worker.kill();

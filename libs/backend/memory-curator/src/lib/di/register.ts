@@ -26,6 +26,7 @@ import {
   DEFAULT_EMBEDDER_IDLE_MS,
 } from '../embedder/embedder-worker-client';
 import { EmbedderStatusService } from '../embedder/embedder-status.service';
+import { ReembedCoordinator } from '../reembed-coordinator';
 import { MemoryStore } from '../memory.store';
 import { MemorySearchService } from '../memory-search.service';
 import { MemoryCuratorService } from '../memory-curator.service';
@@ -77,6 +78,18 @@ export function registerMemoryCuratorServices(
     { useClass: EmbedderWorkerClient },
     { lifecycle: Lifecycle.Singleton },
   );
+
+  container.register(
+    MEMORY_TOKENS.REEMBED_COORDINATOR,
+    { useClass: ReembedCoordinator },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  container.register('memory.reembedCoordinator', {
+    useToken: MEMORY_TOKENS.REEMBED_COORDINATOR,
+  });
+  container.register('memory.codeQueryResolver', {
+    useToken: MEMORY_TOKENS.REEMBED_COORDINATOR,
+  });
 
   container.register(
     MEMORY_TOKENS.MEMORY_STORE,

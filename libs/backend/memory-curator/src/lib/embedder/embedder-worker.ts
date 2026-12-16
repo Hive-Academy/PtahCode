@@ -277,7 +277,7 @@ async function warmup(): Promise<void> {
   try {
     await rerank('warmup', [{ id: 'x', text: 'warmup' }], 1);
   } catch {
-    // degradation-audit: optional - keep the embedder ready, retry on rerank.
+    // degradation-audit: optional-capability - keep the embedder ready, retry on rerank.
   }
 }
 

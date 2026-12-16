@@ -9,6 +9,8 @@ import { SearchWorkerRuntime } from './search-worker-runtime';
 import { CodeSymbolStore } from './code-symbol.store';
 import { MemorySearchService } from './memory-search.service';
 import { MemoryStore } from './memory.store';
+import { VectorIndexSchemaService } from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
 import {
   createSearchWorkerResultSchemas,
   searchWorkerOutboundSchema,
@@ -604,7 +606,12 @@ function realRuntime(queryVector?: readonly number[]): {
       if (message.kind === 'embed') {
         const vectors = message.texts.map(() => [...(queryVector ?? [])]);
         queueMicrotask(() =>
-          runtime.handle({ kind: 'embed-result', id: message.id, vectors }),
+          runtime.handle({
+            kind: 'embed-result',
+            id: message.id,
+            vectors,
+            binding: message.binding,
+          }),
         );
       }
     },
@@ -774,7 +781,7 @@ describe('SearchWorkerRuntime bot partition isolation (real database)', () => {
 (vecPath ? describe : describe.skip)(
   'SearchWorkerRuntime vector page fill (sqlite-vec)',
   () => {
-    const DIMENSIONS = 384;
+    const DIMENSIONS = 768;
     const FOREIGN = 2_100;
     const ELIGIBLE = 10;
     const vectorAt = (x: number): Buffer => {
@@ -791,6 +798,12 @@ describe('SearchWorkerRuntime bot partition isolation (real database)', () => {
         prefix: 'ptah-worker-vector-fill-',
       });
       expect(fixture.connection.vecExtensionLoaded).toBe(true);
+      expect(
+        new VectorIndexSchemaService(fixture.db).ensure(
+          localSpace({ dim: DIMENSIONS, modelId: init.embedderModelId }),
+          'memory',
+        ),
+      ).not.toBeNull();
       fixture.seedBot(FIXTURE_BOT_A);
       const insertVector = fixture.db.prepare(
         'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)',
@@ -857,6 +870,17 @@ describe('SearchWorkerRuntime bot partition isolation (real database)', () => {
           await resultOf(posted, 1),
         );
         expect(posted).toContainEqual({ kind: 'ready', vecLoaded: true });
+        expect(posted).toContainEqual(
+          expect.objectContaining({
+            kind: 'embed',
+            binding: expect.objectContaining({
+              requestId: 1,
+              inputType: 'query',
+              route: expect.objectContaining({ dim: DIMENSIONS }),
+            }),
+            budgetMs: expect.any(Number),
+          }),
+        );
         expect(result.bm25Only).toBe(false);
         expect(result.hits.map((hit) => String(hit.memory.id))).toEqual(
           eligibleIds,
