@@ -1,0 +1,423 @@
+import type { PlanWindowKey, PlanWindowState } from '@ptah-extension/shared';
+import type { PlanLimitCardVm } from '@ptah-extension/ui';
+import {
+  inspectorLimitProvider,
+  inspectorLimitStateClass,
+  inspectorLimitStateWords,
+  inspectorWindowCount,
+  shortWindowLabel,
+  LEDGER_SEGMENTS,
+} from './inspector-limit-presentation';
+import type {
+  PlanLimitTileModel,
+  PlanWindowDetailModel,
+  ProviderLaneLimitModel,
+} from './stats-limit-view-model.types';
+
+const card = (providerId: string, notice: string | null = null): PlanLimitCardVm => ({
+  id: providerId,
+  providerId,
+  title: providerId,
+  accountLine: null,
+  accountChip: null,
+  selected: false,
+  status: null,
+  primary: null,
+  sourceBadge: null,
+  pools: [],
+  usageOnly: null,
+  notice,
+  updatedText: null,
+  updatedTitle: null,
+  details: [],
+  action: null,
+});
+
+const windowTile = (
+  id: string,
+  detail: Partial<PlanWindowDetailModel> & { windowKey: PlanWindowKey },
+): PlanLimitTileModel => ({
+  id,
+  kind: 'window',
+  label: detail.label ?? 'Weekly',
+  captionLead: '',
+  caption: '',
+  value: '',
+  resetLine: '',
+  tone: 'neutral',
+  sourceChips: [],
+  detailLines: [],
+  window: {
+    label: 'Weekly',
+    state: 'ok',
+    usedText: '41% used',
+    resetFacts: [],
+    sourceChips: [],
+    ...detail,
+  },
+});
+
+const provider = (
+  over: Partial<ProviderLaneLimitModel> = {},
+): ProviderLaneLimitModel => ({
+  id: 'provider:claude',
+  label: 'Claude',
+  ownerState: 'single',
+  windows: [],
+  message: '',
+  ownerDetails: [],
+  card: card('claude'),
+  ...over,
+});
+
+describe('shortWindowLabel', () => {
+  it.each<[PlanWindowKey, string]>([
+    ['five_hour', '5h'],
+    ['weekly', '7d'],
+    ['monthly', '30d'],
+    ['overage', 'over'],
+    ['weekly_model:opus', '7d'],
+    ['other:cli-gemini-models-five_hour', '5h'],
+    ['other:cli-gemini-models-weekly', '7d'],
+  ])('shortens %s to %s', (key, expected) => {
+    expect(shortWindowLabel(key, 'Weekly')).toBe(expected);
+  });
+
+  it('falls back to the window label for an unknown provider key', () => {
+    expect(shortWindowLabel('other:burst-credits', 'Burst credits')).toBe('Burs');
+  });
+
+  it('never returns an empty short label', () => {
+    expect(shortWindowLabel('other:x', '   ')).toBe('win');
+  });
+});
+
+describe('inspectorLimitStateClass', () => {
+  it.each<[PlanWindowState, string]>([
+    ['limit-reached', 'at-limit'],
+    ['near-limit', 'warning'],
+    ['not-confirmed', 'unconfirmed'],
+    ['estimate-only', 'unconfirmed'],
+    ['aged', 'unconfirmed'],
+    ['usage-unknown', 'muted'],
+    ['reset-usage-unknown', 'muted'],
+    ['ok', 'healthy'],
+  ])('maps %s to %s', (state, expected) => {
+    expect(inspectorLimitStateClass(state)).toBe(expected);
+  });
+
+  it('gives every state words for the accessible name', () => {
+    const states: PlanWindowState[] = [
+      'limit-reached', 'reset-usage-unknown', 'usage-unknown', 'estimate-only',
+      'aged', 'not-confirmed', 'near-limit', 'ok',
+    ];
+    for (const state of states) {
+      expect(inspectorLimitStateWords(state).length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('inspectorLimitProvider', () => {
+  it('reads the state from the window, never from the percent', () => {
+    // 4% used, but the provider refused the last request: the state wins.
+    const model = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('plan:claude:weekly', {
+            windowKey: 'weekly',
+            state: 'limit-reached',
+            percent: 4,
+            usedText: '4% used',
+          }),
+        ],
+      }),
+    );
+    expect(model.cells[0]?.state).toBe('at-limit');
+    expect(model.cells[0]?.ariaLabel).toContain('limit reached');
+    // A reached limit means the window is spent, whatever the last reading was.
+    expect(model.cells[0]?.filledSegments).toBe(LEDGER_SEGMENTS);
+  });
+
+  it('keeps an absent percent unknown instead of showing a zero', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('plan:claude:weekly', {
+            windowKey: 'weekly',
+            state: 'usage-unknown',
+            usedText: 'unknown',
+          }),
+        ],
+      }),
+    );
+    const cell = model.cells[0];
+    expect(cell?.percent).toBeNull();
+    expect(cell?.percentText).toBe('');
+    expect(cell?.placeholder).toBe('n/a');
+    expect(cell?.filledSegments).toBe(0);
+    expect(cell?.ariaLabel).toContain('usage unknown');
+    expect(cell?.ariaLabel).not.toContain('0 percent');
+  });
+
+  it('drops the placeholder when a glyph already reports the state', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('plan:claude:monthly', {
+            windowKey: 'monthly',
+            label: 'Monthly',
+            state: 'limit-reached',
+            usedText: 'unknown',
+          }),
+        ],
+      }),
+    );
+    expect(model.cells[0]?.flagGlyph).toBe('■');
+    expect(model.cells[0]?.placeholder).toBe('');
+  });
+
+  it('names provider, window, number and state in the accessible name', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('plan:claude:five_hour', {
+            windowKey: 'five_hour',
+            label: '5 Hour',
+            state: 'near-limit',
+            percent: 78.4,
+            usedText: '78% used',
+          }),
+        ],
+      }),
+    );
+    const cell = model.cells[0];
+    expect(cell?.ariaLabel).toBe('Claude, 5 Hour, 78 percent used, near the limit');
+    expect(cell?.percentText).toBe('78');
+    expect(cell?.shortLabel).toBe('5h');
+  });
+
+  it('puts the family in the accessible name and groups the windows', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        id: 'provider:antigravity',
+        label: 'Antigravity',
+        card: card('antigravity'),
+        windows: [
+          windowTile('a:g5', {
+            windowKey: 'other:cli-gemini-models-five_hour',
+            label: '5 Hour',
+            state: 'not-confirmed',
+            percent: 1,
+            group: 'Gemini Models',
+          }),
+          windowTile('a:g7', {
+            windowKey: 'other:cli-gemini-models-weekly',
+            label: 'Weekly',
+            state: 'not-confirmed',
+            percent: 23,
+            group: 'Gemini Models',
+          }),
+          windowTile('a:c5', {
+            windowKey: 'other:cli-claude-models-five_hour',
+            label: '5 Hour',
+            state: 'not-confirmed',
+            percent: 0,
+            group: 'Claude and GPT models',
+          }),
+        ],
+      }),
+    );
+    expect(model.hasFamilies).toBe(true);
+    expect(model.families.map((family) => family.group)).toEqual([
+      'Gemini Models',
+      'Claude and GPT models',
+    ]);
+    expect(model.families[0]?.cells).toHaveLength(2);
+    expect(model.families[0]?.tooltip).toContain('Gemini Models');
+    expect(model.cells[0]?.ariaLabel).toBe(
+      'Antigravity, Gemini Models, 5 Hour, 1 percent used, not confirmed',
+    );
+  });
+
+  it('reports no source as unknown, not as zero', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        id: 'provider:zed',
+        label: 'Zed',
+        card: card('zed'),
+        message: 'The CLI returned no reading',
+        windows: [],
+      }),
+    );
+    expect(model.hasFamilies).toBe(false);
+    expect(model.cells).toHaveLength(1);
+    const cell = model.cells[0];
+    expect(cell?.windowKey).toBeNull();
+    expect(cell?.label).toBe('No source');
+    expect(cell?.state).toBe('muted');
+    expect(cell?.ariaLabel).toBe(
+      'Zed, no usage source, the count is unknown, not zero',
+    );
+    expect(cell?.tooltip).toContain('The CLI returned no reading');
+    expect(cell?.tooltip).toContain('unknown, not zero');
+  });
+
+  it('builds a tooltip from the reset facts, the note and the sources', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('plan:claude:weekly', {
+            windowKey: 'weekly',
+            state: 'not-confirmed',
+            percent: 23,
+            usedText: '23% used',
+            note: 'the last reset is unknown',
+            resetFacts: ['Resets Monday at 09:00', 'in 3 days 4 hours'],
+            sourceChips: ['Provider API'],
+          }),
+        ],
+      }),
+    );
+    const tooltip = model.cells[0]?.tooltip ?? '';
+    expect(tooltip).toContain('Claude · Weekly.');
+    expect(tooltip).toContain('23% used, not confirmed.');
+    expect(tooltip).toContain('the last reset is unknown.');
+    expect(tooltip).toContain('Resets Monday at 09:00 · in 3 days 4 hours.');
+    expect(tooltip).toContain('Provider API.');
+  });
+
+  it('carries the unavailable reason of a window into the tooltip', () => {
+    const tile = {
+      ...windowTile('plan:claude:weekly', {
+        windowKey: 'weekly',
+        state: 'usage-unknown',
+        usedText: 'unknown',
+      }),
+      unavailableReason: 'The provider reported no weekly window',
+    };
+    const model = inspectorLimitProvider(provider({ windows: [tile] }));
+    expect(model.cells[0]?.tooltip).toContain(
+      'The provider reported no weekly window',
+    );
+  });
+
+  it('keeps the card notice as the reason, with the owner lines', () => {
+    const model = inspectorLimitProvider(
+      provider({
+        card: card('claude', 'Retry in 4 minutes'),
+        ownerDetails: ['2 accounts · Limits not tracked'],
+        windows: [windowTile('plan:claude:weekly', { windowKey: 'weekly' })],
+      }),
+    );
+    expect(model.reason).toBe('Retry in 4 minutes');
+    expect(model.ownerDetails).toEqual(['2 accounts · Limits not tracked']);
+  });
+
+  it('prefers the status tile reason over the card notice', () => {
+    // The signed-out case: the view model emits one `status` tile whose
+    // `unavailableReason` names the exact command, and no window at all.
+    const model = inspectorLimitProvider(
+      provider({
+        id: 'provider:grok',
+        label: 'Grok',
+        card: card('grok', 'Sign in to the Grok CLI (run grok login)'),
+        windows: [
+          {
+            id: 'plan-status:grok',
+            kind: 'status',
+            label: 'Usage',
+            captionLead: '',
+            caption: '',
+            value: 'Sign in to the Grok CLI (run grok login)',
+            unavailableReason: 'Sign in to the Grok CLI (run grok login)',
+            resetLine: 'plan usage is not reported',
+            tone: 'neutral',
+            sourceChips: [],
+            detailLines: [],
+          },
+        ],
+      }),
+    );
+    expect(model.reason).toBe('Sign in to the Grok CLI (run grok login)');
+    expect(model.cells).toHaveLength(1);
+    expect(model.cells[0]?.tooltip).toContain('run grok login');
+    expect(model.cells[0]?.ariaLabel).toContain('unknown, not zero');
+  });
+
+  it('has no reason when the provider explains nothing', () => {
+    expect(
+      inspectorLimitProvider(
+        provider({
+          windows: [windowTile('plan:claude:weekly', { windowKey: 'weekly' })],
+        }),
+      ).reason,
+    ).toBeNull();
+  });
+
+  it('keeps only allowance and local-usage tiles beside the windows', () => {
+    const extra = (id: string, kind: PlanLimitTileModel['kind']): PlanLimitTileModel => ({
+      id,
+      kind,
+      label: id,
+      captionLead: '',
+      caption: '',
+      value: '4',
+      resetLine: '',
+      tone: 'neutral',
+      sourceChips: [],
+      detailLines: [],
+    });
+    const model = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('plan:claude:weekly', { windowKey: 'weekly' }),
+          extra('plan-allowance:claude', 'window'),
+          extra('local', 'local-usage'),
+          extra('plan-evidence:claude', 'evidence'),
+          extra('plan-cooldown:claude', 'cooldown'),
+        ],
+      }),
+    );
+    expect(model.extraTiles.map((tile) => tile.id)).toEqual([
+      'local',
+    ]);
+    // The allowance tile declares kind `window` without a window detail, so it
+    // is neither a cell nor an extra tile; the evidence and cooldown tiles are
+    // the card's notice, not a row.
+    expect(model.cells).toHaveLength(1);
+  });
+
+  it('rounds the segments to the nearest tenth of the bar', () => {
+    const cellFor = (percent: number) =>
+      inspectorLimitProvider(
+        provider({
+          windows: [
+            windowTile('plan:claude:weekly', { windowKey: 'weekly', percent }),
+          ],
+        }),
+      ).cells[0];
+    expect(cellFor(0)?.filledSegments).toBe(0);
+    expect(cellFor(4)?.filledSegments).toBe(0);
+    expect(cellFor(5)?.filledSegments).toBe(1);
+    expect(cellFor(41)?.filledSegments).toBe(4);
+    expect(cellFor(100)?.filledSegments).toBe(LEDGER_SEGMENTS);
+    expect(cellFor(140)?.filledSegments).toBe(LEDGER_SEGMENTS);
+  });
+});
+
+describe('inspectorWindowCount', () => {
+  it('counts windows, not providers, and ignores a no-source row', () => {
+    const withWindows = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('a', { windowKey: 'five_hour' }),
+          windowTile('b', { windowKey: 'weekly' }),
+        ],
+      }),
+    );
+    const withoutWindows = inspectorLimitProvider(
+      provider({ id: 'provider:zed', label: 'Zed', card: card('zed') }),
+    );
+    expect(inspectorWindowCount([withWindows, withoutWindows])).toBe(2);
+  });
+});
