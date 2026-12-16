@@ -525,7 +525,9 @@ describe('MemoryBotRetentionParticipant (unit, real SQLite 0088)', () => {
     const vecRowids = (): number[] =>
       (
         t.raw
-          .prepare('SELECT rowid FROM memory_chunks_vec_1_rowids ORDER BY rowid')
+          .prepare(
+            'SELECT rowid FROM memory_chunks_vec_1_rowids ORDER BY rowid',
+          )
           .all() as Array<{ rowid: number | bigint }>
       ).map((row) => Number(row.rowid));
 

@@ -207,7 +207,8 @@ export class EmbedderWorkerClient implements IEmbeddingProvider, IReranker {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       this.pending.delete(id);
-      if (this.pending.size === 0 && this.worker === worker) this.armIdleTimer();
+      if (this.pending.size === 0 && this.worker === worker)
+        this.armIdleTimer();
     }
   }
 

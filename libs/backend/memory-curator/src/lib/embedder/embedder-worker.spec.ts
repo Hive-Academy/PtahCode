@@ -5,10 +5,9 @@ import type {
 } from './embedder-worker-protocol';
 
 const extract = () =>
-  Object.assign(
-    async () => ({ data: new Float32Array(768), dims: [1, 768] }),
-    { dispose: jest.fn(async () => undefined) },
-  );
+  Object.assign(async () => ({ data: new Float32Array(768), dims: [1, 768] }), {
+    dispose: jest.fn(async () => undefined),
+  });
 
 async function startWorker() {
   const posted: EmbedderWorkerOutbound[] = [];

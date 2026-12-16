@@ -59,17 +59,17 @@ it('rolls back stale pages after text, owner, root and reused rowid changes, the
       `INSERT INTO memory_chunks(rowid,id,memory_id,text,owned,ord,created_at,token_count) VALUES (?,'replacement',?,?,?,99,1,1)`,
     ).run(last.rowid, last.memory_id, last.text, last.owned);
     expect(publishMemoryPage(db, lease, progress, page, vectors)).toBeNull();
-    expect(
-      db.prepare(`SELECT COUNT(*) n FROM ${route.table}`).get(),
-    ).toEqual({ n: 0 });
+    expect(db.prepare(`SELECT COUNT(*) n FROM ${route.table}`).get()).toEqual({
+      n: 0,
+    });
     const fresh = readMemoryPage(db, lease, null);
     if (!fresh) throw new Error('Missing fresh');
     expect(
       publishMemoryPage(db, lease, progress, fresh, vectors),
     ).not.toBeNull();
-    expect(
-      db.prepare(`SELECT COUNT(*) n FROM ${route.table}`).get(),
-    ).toEqual({ n: progress.total });
+    expect(db.prepare(`SELECT COUNT(*) n FROM ${route.table}`).get()).toEqual({
+      n: progress.total,
+    });
   } finally {
     fixture.close();
   }

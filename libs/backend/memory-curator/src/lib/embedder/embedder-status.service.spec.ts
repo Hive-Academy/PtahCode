@@ -297,7 +297,10 @@ describe('EmbedderStatusService', () => {
       embedder.triggerProgress({ status: 'initiate', target: 'embedder' });
       embedder.triggerProgress({ status: 'failed', target: 'embedder' });
       embedder.triggerProgress({ status: 'progress', progress: 70 });
-      expect(svc.getStatus()).toMatchObject({ ready: false, downloading: false });
+      expect(svc.getStatus()).toMatchObject({
+        ready: false,
+        downloading: false,
+      });
       expect(svc.getStatus().downloadTarget).toBeUndefined();
       expect(svc.getStatus().progress).toBeUndefined();
       embedder.triggerProgress({ status: 'initiate', target: 'embedder' });
@@ -311,7 +314,10 @@ describe('EmbedderStatusService', () => {
       embedder.triggerProgress({ status: 'ready', target: 'embedder' });
       embedder.triggerProgress({ status: 'initiate', target: 'reranker' });
       embedder.triggerProgress({ status: 'failed', target: 'reranker' });
-      expect(svc.getStatus()).toMatchObject({ ready: true, downloading: false });
+      expect(svc.getStatus()).toMatchObject({
+        ready: true,
+        downloading: false,
+      });
       expect(svc.getStatus().downloadTarget).toBeUndefined();
       expect(svc.getStatus().progress).toBeUndefined();
       expect(svc.getStatus().error).toBeUndefined();
