@@ -281,6 +281,24 @@ describe('LocalNativeStrategy', () => {
       expect(harness.discovery.checkVersion).toHaveBeenCalledWith('ollama');
     });
 
+    // Reproduces the doubled "/v1/v1" path found while setting up a custom
+    // local provider: the Claude Agent SDK always appends `/v1/messages` to
+    // `ANTHROPIC_BASE_URL`, so a base URL override the user saved WITH a
+    // trailing `/v1` must have that segment stripped before it reaches the
+    // SDK.
+    it('strips a trailing /v1 segment from a custom base URL override', async () => {
+      const harness = makeStrategy({
+        config: { 'provider.ollama.baseUrl': 'http://my-ollama:11434/v1' },
+      });
+
+      const ctx = makeContext('ollama');
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://my-ollama:11434',
+      );
+    });
+
     it('stops the running LM Studio proxy before configuring', async () => {
       const harness = makeStrategy();
       harness.lmStudioProxy.isRunning.mockReturnValue(true);
