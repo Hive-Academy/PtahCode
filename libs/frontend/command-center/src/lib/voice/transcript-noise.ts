@@ -86,12 +86,11 @@ function removeFillers(text: string): string {
 /**
  * Known recognizer mishearings corrected to their canonical spelling, matched whole-word
  * (Latin or Arabic) and case-insensitively. Each entry is an unambiguous mis-transcription
- * with no legitimate competing meaning. "Unsupervised" (a real ML term) and "Quinn"/"coin"
- * (a real name and a real word) are deliberately left out: a blind replace would corrupt a
- * sentence that genuinely uses them.
+ * with no legitimate competing meaning. "Unsupervised" (a real ML term), "Quinn"/"coin" (a
+ * real name and a real word) and "فتاح" (a real Arabic name and word, "opener") are
+ * deliberately left out: a blind replace would corrupt a sentence that genuinely uses them.
  */
 const GLOSSARY: ReadonlyArray<readonly [RegExp, string]> = [
-  [/(?<![\p{L}\p{N}_])فتاح(?![\p{L}\p{N}_])/gu, 'Ptah'],
   [/(?<![\p{L}\p{N}_])Bataj(?![\p{L}\p{N}_])/giu, 'Ptah'],
   [/(?<![\p{L}\p{N}_])MCB(?![\p{L}\p{N}_])/giu, 'MCP'],
   [/(?<![\p{L}\p{N}_])An[ao]slos(?![\p{L}\p{N}_])/giu, 'Unsloth'],

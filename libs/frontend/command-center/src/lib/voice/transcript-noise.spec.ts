@@ -131,7 +131,6 @@ describe('splitNarrationEndPhrase Arabic end phrases (PR K)', () => {
 
 describe('filterTranscriptNoise glossary (PR K)', () => {
   it.each([
-    ['فتاح', 'Ptah'],
     ['Bataj', 'Ptah'],
     ['MCB', 'MCP'],
     ['Anaslos', 'Unsloth'],
@@ -146,6 +145,10 @@ describe('filterTranscriptNoise glossary (PR K)', () => {
     expect(filterTranscriptNoise('Ask about MCBride the engineer')).toBe(
       'Ask about MCBride the engineer',
     );
+  });
+
+  it('leaves "فتاح" unchanged: a real Arabic name and word, not only a mishearing', () => {
+    expect(filterTranscriptNoise('اسمه فتاح وهو يعمل هنا')).toBe('اسمه فتاح وهو يعمل هنا');
   });
 });
 
