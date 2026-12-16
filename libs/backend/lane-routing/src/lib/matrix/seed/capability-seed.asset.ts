@@ -154,8 +154,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-6.2-astra',
-          effort: 'max'
+          model: 'gpt-6.2-astra'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/gpt-6.2-astra (catalogue: "GPT-6.2 Astra" = gpt-6.2-astra)'
@@ -167,8 +166,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-6.2-sol',
-          effort: 'max'
+          model: 'gpt-6.2-sol'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/gpt-6.2-sol (page title "GPT-6.2 Sol", id gpt-6.2-sol)'
@@ -180,8 +178,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-6.1-sol',
-          effort: 'max'
+          model: 'gpt-6.1-sol'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/all ("GPT-6.1 Sol" = gpt-6.1-sol)'
@@ -193,8 +190,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-6-astra',
-          effort: 'max'
+          model: 'gpt-6-astra'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/all ("GPT-6 Astra" = gpt-6-astra)'
@@ -206,8 +202,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-6.1-terra',
-          effort: 'max'
+          model: 'gpt-6.1-terra'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/gpt-6.1-terra ("GPT-6.1 Terra" = gpt-6.1-terra)'
@@ -219,8 +214,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-6-sol',
-          effort: 'max'
+          model: 'gpt-6-sol'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/all ("GPT-6 Sol" = gpt-6-sol)'
@@ -232,8 +226,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-5.6-sol',
-          effort: 'max'
+          model: 'gpt-5.6-sol'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/all ("GPT-5.6 Sol" = gpt-5.6-sol)'
@@ -245,8 +238,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-5.6-terra',
-          effort: 'max'
+          model: 'gpt-5.6-terra'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/all ("GPT-5.6 Terra" = gpt-5.6-terra)'
@@ -258,8 +250,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-5.6-luna',
-          effort: 'max'
+          model: 'gpt-5.6-luna'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/all ("GPT-5.6 Luna" = gpt-5.6-luna)'
@@ -271,8 +262,7 @@ export const CAPABILITY_SEED_ASSET = {
       targets: [
         {
           family: 'codex',
-          model: 'gpt-6-luna',
-          effort: 'max'
+          model: 'gpt-6-luna'
         }
       ],
       evidenceRef: 'https://developers.openai.com/api/docs/models/gpt-6-luna ("GPT-6 Luna" = gpt-6-luna)'

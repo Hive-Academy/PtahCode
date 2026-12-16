@@ -84,6 +84,91 @@ function matrix(values: Readonly<Record<string, ValueMatrixCell>> = {}): ScoreMa
 }
 
 describe('model and effort choices', () => {
+  describe.each([false, true])('native effort routing with performance routing %s', (enabled) => {
+    const policy = choice([], { policyEffort: 'high', ...(!enabled && { evidence: undefined }) });
+
+    it('routes a lowered effort without a seed only when natively supported', () => {
+      const pick = (supported: string[]) => score({
+        candidate: CODEX, fixedModel: model('claude-opus-5', supported), choice: policy,
+      }, 'review', matrix());
+      expect(pick(['medium', 'high'])).toMatchObject({ effort: 'medium', routedEffort: 'medium' });
+      expect(pick(['high']).routedEffort).toBeUndefined();
+    });
+
+    it.each(['local', 'user'] as const)('keeps an unchanged effort when %s shadows a seed', (source) => {
+      const id = 'gpt-6-sol';
+      const override = value(source, 90);
+      const result = score({
+        candidate: CODEX, fixedModel: model(id, ['high']),
+        choice: enabled && source === 'local'
+          ? choice(runs(4, { model: id, effort: 'medium' }), { policyEffort: 'high' })
+          : policy,
+      }, 'implement', {
+        resolve: () => ({
+          ...matrixCell(id, override), layers: { seed: value('seed', 80), [source]: override },
+        }),
+      });
+      expect(result.cell).toMatchObject({ source });
+      expect(result).toMatchObject({ effort: 'high', routedEffort: 'high' });
+    });
+  });
+
+  it.each([
+    [92, 'high'],
+    [80, 'medium'],
+  ] as const)('keeps legacy efforts consistent for a high pair scored %i', (pairScore, expected) => {
+    const id = 'gpt-6-astra';
+    const base = matrixCell(id, value('user', 80));
+    const result = score({
+      candidate: CODEX, fixedModel: model(id, ['medium', 'high']),
+      choice: choice([], { policyEffort: 'high', evidence: undefined }),
+    }, 'implement', {
+      resolve: () => base,
+      resolvePair: (_family, modelId, _kind, effort) => effort === 'high'
+        ? { ...matrixCell(modelId, value('user', pairScore)), pairProfile: true }
+        : base,
+    });
+    expect(result).toMatchObject({ effort: expected, routedEffort: expected });
+  });
+
+  it.each(['gpt-6-astra', 'gpt-6-sol'])('breaks model-wide seed ties at policy for %s', (id) => {
+    const result = score({
+      candidate: CODEX, models: [model(id, ['low', 'medium', 'high', 'max'])],
+      choice: choice([], { policyEffort: 'high' }),
+    }, 'implement', matrix({ [id]: value('seed', 80) }));
+    const expected = id === 'gpt-6-astra' ? 'medium' : 'high';
+    expect(result).toMatchObject({ model: id, effort: expected, routedEffort: expected });
+  });
+
+  it('uses the promoted model policy when the configured fallback has no evidence', () => {
+    const result = score({
+      candidate: CODEX, configuredModel: { id: 'other', provenance: 'configured' },
+      models: [model('opus')], choice: choice([], { policyEffort: 'xhigh' }),
+    }, 'implement', matrix({ opus: value('seed', 90) }));
+    expect(result).toMatchObject({ model: 'opus', effort: 'high' });
+  });
+
+  it('explores from the adjusted baseline and skips low below the adjusted floor', () => {
+    const result = score({
+      candidate: CODEX, configuredModel: { id: 'opus', provenance: 'configured' },
+      models: [model('opus', ['low', 'medium', 'high', 'xhigh'])],
+      choice: choice(runs(4, { model: 'opus', routingSource: 'ranking' }), {
+        exploreTurn: true, policyEffort: 'high', effortFloor: 'high',
+      }),
+    }, 'implement', matrix());
+    expect(result).toMatchObject({ effort: 'high', parts: { explore: true } });
+  });
+
+  it('explores an unsampled model at its own floor', () => {
+    const result = score({
+      candidate: CODEX, models: [model('fable')],
+      choice: choice(runs(4, { effort: 'high', routingSource: 'ranking' }), {
+        exploreTurn: true, policyEffort: 'high', effortFloor: 'high',
+      }),
+    }, 'implement', matrix());
+    expect(result).toMatchObject({ model: 'fable', effort: 'medium', parts: { explore: true } });
+  });
+
   it('promotes an own seed profile over the sentinel in both ranking modes', () => {
     const priors = matrix({ [FAMILY_PROFILE_MODEL]: value('user', 66), candidate: value('seed', 90) });
     const input: ScoreInput = { candidate: CODEX, models: [model('candidate', ['high'])] };
