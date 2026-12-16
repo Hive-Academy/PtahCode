@@ -139,6 +139,72 @@ here:
   development machine's `fs.inotify.max_user_instances` is 128. No kernel
   setting was changed.
 
+### Navigation benchmark with Claude Haiku, branch against `main`
+
+The core `bench` run takes no model, so it cannot answer "does the agent still
+use the tools well". The repository's one agent benchmark that does is the
+navigation harness of TASK_2026_2320_15a6 (round 7, PR #1493): 8 navigation
+tasks over a pinned corpus, with `haiku` hardcoded in `stage2.mjs`. The
+`ptah-haiku` arm runs them through Ptah's own chat on an isolated desktop
+instance, so it measures the tool surface this pull request changes.
+
+Both sides ran here, one after the other, on 2026-12-16:
+
+- Branch side: this worktree at `544a8de524`.
+- `main` side: the `bench-baseline` worktree, detached at `95bed7316e`, which is
+  this branch's merge base with `main`.
+- Same corpus on both: `git archive cd25c1cac` made into its own git repository,
+  14,247 files, and both instances indexed it to the same 50,718 code symbols.
+- Each instance is isolated: its own HOME, XDG, settings and database under
+  `.ptah/tmp/live-test-home`, launched through Playwright `_electron`. The
+  user's own app (PID 53504, port 51820) stayed alive and untouched.
+
+| Measure | `main` | This branch |
+| ------- | ------ | ----------- |
+| Correct answers | **8 of 8** | **8 of 8** |
+| Tool calls | 10 | 12 |
+| Calls by class | `ptah` 10 | `ptah` 12 |
+| Tool errors | **0** | **0** |
+| HTTP 401, HTTP 403 or authorization refusal | **0** | **0** |
+| Wall time, 8 tasks | 116 s | 114 s |
+
+Both sides used the same four tools, and nothing else: `ptah_grep` (4 against
+5), `ptah_read_symbol` (4 against 5), `ptah_ast_analyze` (1 against 1) and
+`ptah_search_files` (1 against 1). No tool was refused, and no answer needed a
+native fallback.
+
+The one per-task difference is noise, not degradation: on `main` the model
+answered `concept-clamp-read-tail` correctly with no tool call at all, and on
+the branch it used two. Both are correct rows.
+
+Weighted tokens are **not** comparable between these two runs and are left out
+of the table. The branch instance was restarted once, so its arm ran against a
+warm prompt cache (43k cache write, 727k cache read, 134k weighted), while the
+`main` arm wrote its cache fresh (189k cache write, 577k cache read, 303k
+weighted). That is a cache state, not a product difference.
+
+Two notes on method, for anyone who repeats this:
+
+- The committed harness links only the Codex login into the isolated home. The
+  Claude arms also need `~/.claude/.credentials.json` linked there, or
+  `chat:start` cannot authenticate. A symlink is enough, and no secret is
+  copied anywhere.
+- `stage2.mjs` takes 0-based inclusive task indices, so the full set is
+  `ptah-haiku 0 7`. The `1 8` of the round-7 header skips task 0 and then
+  throws on an index past the end.
+
+This run also confirms the containment claim of the Electron credential change
+in a real app run: the branch build started its MCP
+(`CodeExecutionMCP server started on http://localhost:51821`) and logged **zero**
+`bench credentials` lines, in the console output and in every log file under
+its home, because `PTAH_BENCH_MCP_ROOTS` was not set.
+
+Cost of this round: **US$0.42** of Claude usage, priced at the
+`claude-haiku-5-5` list rate in `anthropic-rate-card.ts`. That covers the two
+8-task arms, a first 7-task pass on the branch that an app exit cut short, and
+one authentication probe. It is an upper bound: a turn under 100k context bills
+at the low-context tier, which is about five times cheaper.
+
 ### Live test with three low-price models
 
 Each lane made the same three tool calls and then `ptah_agent_report`. The model
@@ -163,5 +229,15 @@ are not allowed. Use workspace-relative paths only." That rule is on
 repeated the call with a relative path and passed.
 
 Cost of this round: **US$0.028** for Claude, with Codex and Antigravity on their
-subscriptions at US$0. The benchmark and this round together had a US$5
-ceiling, so the total of about US$0.03 is well inside it.
+subscriptions at US$0.
+
+### Total live spend
+
+| Round | Cost |
+| ----- | ---- |
+| `bench` smoke comparison, both sides, in GitHub Actions | US$0.00 |
+| Live tool test, three low-price models | US$0.028 |
+| Navigation benchmark with Haiku, both sides | US$0.42 |
+| **Total** | **about US$0.45** |
+
+The ceiling for the whole task was US$5.
