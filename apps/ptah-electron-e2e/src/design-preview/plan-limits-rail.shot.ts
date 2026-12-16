@@ -4,9 +4,9 @@
  * width, dark and light, across the same five owner states as
  * `plan-limits-cards.shot.ts`.
  *
- * TASK_2026_2492 replaced the per-provider dense card with concept
- * "C closed + D opened": `ptah-inspector-limits-strip` when the section is
- * closed and `ptah-inspector-limits-ledger` when it is open.
+ * TASK_2026_2492 replaced the per-provider dense card with concept B
+ * "Dials" (`ptah-inspector-limits-dials`): one cell per provider, one ring
+ * per limit window, and a disclosure per cell.
  *
  * The inspector's docked width comes from `InspectorDockWidthStore`
  * (`inspector-dock-width.store.ts`), a root-provided service that reads

@@ -58,12 +58,13 @@ const run = (runId: string, role: string): StatsLimitLaneRun => ({
   usageTotals: null,
 });
 
-/** Opens the section, so the assertions can read the ledger rows. */
+/** Opens every provider cell, so the assertions can read the detail panels. */
 const openSection = (root: HTMLElement, fixture: { detectChanges(): void }) => {
-  const disclose = root.querySelector<HTMLButtonElement>(
-    '[data-testid="limits-disclose"]',
-  );
-  disclose?.click();
+  for (const disclose of root.querySelectorAll<HTMLButtonElement>(
+    '[data-testid="limit-cell-disclose"]',
+  )) {
+    disclose.click();
+  }
   fixture.detectChanges();
 };
 
@@ -103,7 +104,7 @@ describe('InspectorLimitsLanesComponent', () => {
     expect(root.querySelector('ptah-lane-usage-tile')).toBeNull();
   });
 
-  it('starts closed as the strip and opens into the ledger', () => {
+  it('gives every provider cell its own disclosure and detail panel', () => {
     TestBed.configureTestingModule({
       imports: [InspectorLimitsLanesComponent],
     });
@@ -122,29 +123,30 @@ describe('InspectorLimitsLanesComponent', () => {
     );
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="limits-dials"]')).not.toBeNull();
     const disclose = root.querySelector<HTMLButtonElement>(
-      '[data-testid="limits-disclose"]',
+      '[data-testid="limit-cell-disclose"]',
     );
-    expect(root.querySelector('[data-testid="limits-strip"]')).not.toBeNull();
-    expect(root.querySelector('[data-testid="limits-ledger"]')).toBeNull();
     expect(disclose?.getAttribute('aria-expanded')).toBe('false');
-    // The icon-only control is named. This fixture owns no readable window,
-    // so the name carries no count; the counted form has its own test.
-    expect(disclose?.getAttribute('aria-label')).toBe('Show the plan limit detail');
-    // `aria-controls` names the body it switches, and that body exists.
+    expect(root.querySelector('[data-testid="limit-detail"]')).toBeNull();
+    // This fixture owns no readable window, so the name carries no count;
+    // the counted form has its own test.
+    expect(disclose?.getAttribute('aria-label')).toBe(
+      'Show the plan limit detail of Session',
+    );
+
+    disclose?.click();
+    fixture.detectChanges();
     const panelId = disclose?.getAttribute('aria-controls') ?? '';
     expect(panelId).not.toBe('');
-    const panel = root.querySelector(`#${panelId}`);
-    expect(panel?.querySelector('[data-testid="limits-strip"]')).not.toBeNull();
-
-    openSection(root, fixture);
-    expect(root.querySelector('[data-testid="limits-ledger"]')).not.toBeNull();
-    expect(root.querySelector('[data-testid="limits-strip"]')).toBeNull();
+    // `aria-controls` names the panel the control opens, and it exists.
+    expect(root.querySelector(`#${panelId}`)).not.toBeNull();
+    expect(root.querySelector('[data-testid="limit-detail"]')).not.toBeNull();
     expect(disclose?.getAttribute('aria-expanded')).toBe('true');
-    expect(disclose?.getAttribute('aria-label')).toContain('show the compact strip');
 
-    openSection(root, fixture);
-    expect(root.querySelector('[data-testid="limits-strip"]')).not.toBeNull();
+    disclose?.click();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="limit-detail"]')).toBeNull();
   });
 
   it('keeps Claude first in one section and names every provider once', () => {
@@ -207,9 +209,9 @@ describe('InspectorLimitsLanesComponent', () => {
     ).toContain('2 providers');
     // The provider name appears once per provider, not once per window.
     expect(
-      [...root.querySelectorAll('.cluster-name')].map((n) => n.textContent?.trim()),
+      [...root.querySelectorAll('.cell-name')].map((n) => n.textContent?.trim()),
     ).toEqual(['Claude', 'Codex']);
-    expect(root.querySelectorAll('.chip')).toHaveLength(2);
+    expect(root.querySelectorAll('.gauge')).toHaveLength(2);
   });
 
   // Regression: the session row was always labelled "Claude", also when the
@@ -259,8 +261,8 @@ describe('InspectorLimitsLanesComponent', () => {
       );
       fixture.detectChanges();
       const root = fixture.nativeElement as HTMLElement;
-      const name = root.querySelector('.cluster-name')?.textContent ?? '';
-      const chip = root.querySelector('.chip')?.getAttribute('aria-label') ?? '';
+      const name = root.querySelector('.cell-name')?.textContent ?? '';
+      const chip = root.querySelector('.gauge')?.getAttribute('aria-label') ?? '';
       return `${name} ${chip}`;
     };
     const codex = render('codex-owner');
@@ -331,14 +333,14 @@ describe('InspectorLimitsLanesComponent dedupe (M8)', () => {
     );
     fixture.detectChanges();
     return [
-      ...(fixture.nativeElement as HTMLElement).querySelectorAll('.cluster'),
+      ...(fixture.nativeElement as HTMLElement).querySelectorAll('[data-testid="limit-cell"]'),
     ];
   };
 
   it('shows a Claude lane on the session account once, not twice', () => {
     const rows = renderRows(claude);
     expect(rows).toHaveLength(1);
-    expect(rows[0].querySelector('.chip-num')?.textContent?.trim()).toBe('81');
+    expect(rows[0].querySelector('.dial-value')?.textContent?.trim()).toBe('81');
   });
 
   it('keeps the row of a lane on another account', () => {
@@ -444,11 +446,11 @@ describe('Plan Limits provider states', () => {
         },
       ],
     });
-    const rows = [...root.querySelectorAll('[data-provider-id] .row')];
+    const rows = [...root.querySelectorAll('[data-provider-id] .gauge')];
     const own = rows.slice(0, 2);
-    expect(own.map((r) => r.querySelector('.row-pct')?.textContent?.trim())).toEqual([
-      '0%',
-      '100%',
+    expect(own.map((r) => r.querySelector('.dial-value')?.textContent?.trim())).toEqual([
+      '0',
+      '100',
     ]);
     expect(own[1]?.getAttribute('data-state')).toBe('at-limit');
     // A reached limit is named in words, not only drawn in red.
@@ -473,10 +475,15 @@ describe('Plan Limits provider states', () => {
     });
     // The reason is a visible line, not a tooltip only.
     const reasons = [
-      ...root.querySelectorAll('[data-testid="limits-strip-reason"]'),
+      ...root.querySelectorAll('[data-testid="limits-dials-reason"]'),
     ].map((node) => node.textContent?.trim());
     expect(reasons).toContain('Grok account: Sign in to the Grok CLI (run grok login)');
-    expect(root.querySelector('.chip-na')?.textContent?.trim()).toBe('n/a');
+    // No ring is drawn for a provider that reports no window: the cell says
+    // so in words, and the tooltip states the count is unknown, not zero.
+    expect(
+      root.querySelector('[data-testid="limit-no-source"]')?.textContent?.trim(),
+    ).toBe('No source');
+    expect(root.querySelector('.ring-arc')).toBeNull();
     expect(root.textContent).not.toMatch(/[0-9]+%/);
     expect(root.querySelector('ptah-meter')).toBeNull();
   });
@@ -499,17 +506,21 @@ describe('Plan Limits provider states', () => {
       null,
     );
     const reasons = [
-      ...root.querySelectorAll('[data-testid="limits-strip-reason"]'),
+      ...root.querySelectorAll('[data-testid="limits-dials-reason"]'),
     ].map((node) => node.textContent?.trim() ?? '');
     expect(reasons.some((text) => text.includes('No usage source'))).toBe(true);
     expect(reasons.some((text) => text.includes('Usage not tracked'))).toBe(true);
     expect(root.textContent).not.toMatch(/[0-9]+%/);
     expect(root.querySelector('ptah-meter')).toBeNull();
     // No window is readable, so the control must not promise "0 in total".
-    const name = root
-      .querySelector('[data-testid="limits-disclose"]')
-      ?.getAttribute('aria-label');
-    expect(name).toBe('Show the plan limit detail');
+    const names = [
+      ...root.querySelectorAll('[data-testid="limit-cell-disclose"]'),
+    ].map((node) => node.getAttribute('aria-label') ?? '');
+    // No window is readable, so no control may promise "0 in total".
+    expect(names.every((name) => !name.includes('0 in total'))).toBe(true);
+    expect(
+      names.some((name) => name.startsWith('Show the plan limit detail of')),
+    ).toBe(true);
   });
 
   it('counts the readable windows in the disclose name', () => {
@@ -521,9 +532,11 @@ describe('Plan Limits provider states', () => {
       windows: [{ ...hourly, used: { kind: 'percent', percent: 40 } }],
     });
     const name = root
-      .querySelector('[data-testid="limits-disclose"]')
+      .querySelector('[data-testid="limit-cell-disclose"]')
       ?.getAttribute('aria-label');
-    expect(name).toBe('Show every plan limit window in detail, 1 in total');
+    expect(name).toBe(
+      'Show every plan limit window of Antigravity (subscription), 1 in total',
+    );
   });
 
   it('shows the reader-failure reason as a visible line and no meter', () => {
@@ -580,7 +593,7 @@ describe('Plan Limits provider states', () => {
     ]) {
       const root = renderOpen({ ...base, windows });
       // Every reported window gets exactly one row, in both states.
-      const own = [...root.querySelectorAll('[data-provider-id] .row')].slice(
+      const own = [...root.querySelectorAll('[data-provider-id] .gauge')].slice(
         0,
         windows.length,
       );
@@ -605,7 +618,7 @@ describe('Plan Limits provider states', () => {
         },
       ],
     });
-    const headings = [...root.querySelectorAll('.fam-row')].map((node) =>
+    const headings = [...root.querySelectorAll('.fam-label')].map((node) =>
       node.textContent?.trim(),
     );
     expect(headings.slice(0, 2)).toEqual([
@@ -622,9 +635,9 @@ describe('Plan Limits provider states', () => {
       ownerEvidence: [],
       windows: [{ ...hourly, used: { kind: 'percent', percent: 3.4 } }],
     });
-    const row = root.querySelector('.row');
+    const row = root.querySelector('.gauge');
     expect(row?.textContent).not.toContain('?');
-    expect(row?.querySelector('.row-pct')?.textContent?.trim()).toBe('3%');
+    expect(row?.querySelector('.dial-value')?.textContent?.trim()).toBe('3');
     // Not confirmed reads as a dashed track, not as a sixth colour.
     expect(row?.getAttribute('data-state')).toBe('unconfirmed');
     expect(row?.getAttribute('aria-label')).toContain('not confirmed');
@@ -640,7 +653,7 @@ describe('Plan Limits provider states', () => {
       windows: [],
     });
     const reasons = [
-      ...root.querySelectorAll('[data-testid="limits-strip-reason"]'),
+      ...root.querySelectorAll('[data-testid="limits-dials-reason"]'),
     ].map((node) => node.textContent?.toLowerCase() ?? '');
     expect(reasons.some((text) => text.includes('no open session'))).toBe(true);
     expect(root.textContent).not.toMatch(
@@ -662,10 +675,10 @@ describe('Plan Limits provider states', () => {
         },
       ],
     });
-    const row = root.querySelector('.row');
+    const row = root.querySelector('.gauge');
     // The compact face shows one number; the full amount is in the tooltip,
     // which `ptahTooltip` also opens on focus.
-    expect(row?.querySelector('.row-pct')?.textContent?.trim()).toBe('30%');
+    expect(row?.querySelector('.dial-value')?.textContent?.trim()).toBe('30');
     expect(row?.getAttribute('data-state')).toBe('unconfirmed');
     expect(root.querySelector('[data-provider-id]')?.textContent).toBeDefined();
   });
@@ -678,9 +691,10 @@ describe('Plan Limits provider states', () => {
       ownerEvidence: [],
       windows: [{ ...hourly, used: undefined }],
     });
-    const row = root.querySelector('.row');
-    expect(row?.querySelector('.row-pct')?.textContent?.trim()).toBe('n/a');
-    expect(row?.querySelectorAll('.segs i.on')).toHaveLength(0);
+    const row = root.querySelector('.gauge');
+    expect(row?.querySelector('.dial-value')?.textContent?.trim()).toBe('n/a');
+    // An unknown reading draws no arc: not a full ring and not an empty one.
+    expect(row?.querySelector('.ring-arc')).toBeNull();
     expect(row?.getAttribute('aria-label')).toContain('usage unknown');
     expect(root.textContent).not.toMatch(/0%/);
     expect(root.querySelector('ptah-meter')).toBeNull();

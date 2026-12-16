@@ -132,8 +132,7 @@ export {
   type LiveModelStats,
 } from './lib/molecules/session/session-stats-summary.component';
 export { buildStatsLimitViewModel } from './lib/molecules/session/plan-limits/stats-limit-view-model';
-export { InspectorLimitsLedgerComponent } from './lib/molecules/session/plan-limits/inspector-limits-ledger.component';
-export { InspectorLimitsStripComponent } from './lib/molecules/session/plan-limits/inspector-limits-strip.component';
+export { InspectorLimitsDialsComponent } from './lib/molecules/session/plan-limits/inspector-limits-dials.component';
 export {
   inspectorLimitProvider,
   inspectorLimitProviders,
