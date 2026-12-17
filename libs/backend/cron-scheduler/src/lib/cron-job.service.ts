@@ -377,7 +377,7 @@ function clampPreviewCount(count: number): number {
   return Math.min(Math.max(1, Math.trunc(count)), CRON_PREVIEW_MAX_COUNT);
 }
 
-function toJobDto(job: ScheduledJob): ScheduledJobDto {
+function toJobDto(job: ScheduledJob, nextRunAt: number | null): ScheduledJobDto {
   return {
     id: job.id,
     name: job.name,
@@ -390,7 +390,7 @@ function toJobDto(job: ScheduledJob): ScheduledJobDto {
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     lastRunAt: job.lastRunAt,
-    nextRunAt: job.nextRunAt,
+    nextRunAt,
     createdBy: job.createdBy,
     lastRunStatus: job.lastRunStatus,
     maxTurns: job.maxTurns,
@@ -436,12 +436,23 @@ export class CronJobService {
     private readonly logger: Logger,
   ) {}
 
+  /**
+   * DTO of one job whose `nextRunAt` is the scheduler's next-fire calculation
+   * rather than the stored snapshot. The column is written only when a job is
+   * saved, so after one timer tick (or a restart) it can name a past time
+   * while the schedule already has a future occurrence (#1595). List, get and
+   * nextFire now derive from the same calculation.
+   */
+  private toDto(job: ScheduledJob): ScheduledJobDto {
+    return toJobDto(job, this.scheduler.nextFireFor(job));
+  }
+
   list(filter?: CronJobListFilter): ScheduledJobDto[] {
     const workspaceRoot =
       validateAndNormalizeWorkspaceRoot(filter?.workspaceRoot) ?? undefined;
     return this.scheduler
       .list({ enabledOnly: filter?.enabledOnly, workspaceRoot })
-      .map(toJobDto);
+      .map((job) => this.toDto(job));
   }
 
   /** `null` for an unknown or malformed id. */
@@ -449,7 +460,7 @@ export class CronJobService {
     const jobId = readableJobId(id);
     if (!jobId) return null;
     const job = this.scheduler.get(jobId);
-    return job ? toJobDto(job) : null;
+    return job ? this.toDto(job) : null;
   }
 
   create(input: CronJobCreateInput, creator: CronJobCreator): ScheduledJobDto {
@@ -481,7 +492,7 @@ export class CronJobService {
       jobId: job.id,
       createdBy: creator.kind,
     });
-    return toJobDto(job);
+    return this.toDto(job);
   }
 
   /**
@@ -549,11 +560,11 @@ export class CronJobService {
         );
       }
     }
-    return toJobDto(this.scheduler.update(jobId, next));
+    return this.toDto(this.scheduler.update(jobId, next));
   }
 
   toggle(id: string, enabled: boolean): ScheduledJobDto {
-    return toJobDto(this.scheduler.toggle(requireJobId(id), enabled));
+    return this.toDto(this.scheduler.toggle(requireJobId(id), enabled));
   }
 
   /** `false` for an unknown or malformed id. */
