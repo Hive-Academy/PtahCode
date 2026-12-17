@@ -63,7 +63,9 @@ describe('ReviewLaneRunner', () => {
         resolve(ended);
       }, { once: true });
     });
-    await expect(runner.run({ ...request, runDeadlineMs: 600_000 })).resolves.toMatchObject({ status: 'partial', reason: 'deadline' });
+    // Its written output parses, so the expired lane is published instead of dropped.
+    await expect(runner.run({ ...request, runDeadlineMs: 600_000 })).resolves.toMatchObject({
+      status: 'completed', deadlinePublished: true });
     expect(onStop).toHaveBeenCalledWith('deadline');
   });
 
@@ -178,8 +180,12 @@ describe('ReviewLaneRunner', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('removes a partial walkthrough when triage is aborted after spawn', async () => {
+  it('removes a partial walkthrough when triage is aborted after spawn with no usable output', async () => {
     gateway.spawn = async () => { now = 1000; return ended; };
+    files.readOutput = jest.fn().mockImplementation(async (_root: string, name: string) => {
+      if (name === 'lane-output.json') throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return '# Observed behavior\n# Inferred risks\n# Risk map\n';
+    });
     expect(await runner.run(request)).toMatchObject({ status: 'partial', reason: 'deadline' });
     expect(files.clearOutput).toHaveBeenLastCalledWith('/attempt', true);
   });
@@ -214,13 +220,36 @@ describe('ReviewLaneRunner', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
-  it('marks a lane that finishes after its deadline partial', async () => {
+  it('marks a lane that finishes after its deadline partial when no output is usable', async () => {
     gateway.spawn = async () => {
       now = 1000;
       return ended;
     };
+    files.readOutput = jest.fn().mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
     expect(await runner.run(request)).toEqual({ status: 'partial', reason: 'deadline', lane: { lane: 'lane', model: null, family: 'family-a', fallback: [] }, run: unknownRun });
     expect(files.sourceChecksum).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes the output a lane had written when its deadline passes', async () => {
+    gateway.spawn = async () => {
+      now = 1000;
+      return { usage: { ...counted, partial: true } };
+    };
+    expect(await runner.run(request)).toEqual({ status: 'completed', family: 'family-a', deadlinePublished: true,
+      lane: { lane: 'lane', model: null, family: 'family-a', fallback: [] }, run: { ...counted, partial: true },
+      output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] } });
+    // The kept triage walkthrough is not cleared again after the deadline.
+    expect(files.clearOutput).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the deadline partial result when the source cannot be shown unchanged', async () => {
+    gateway.spawn = async () => {
+      now = 1000;
+      return ended;
+    };
+    files.prepare = jest.fn().mockResolvedValue('before');
+    files.sourceChecksum = jest.fn().mockRejectedValue(new Error('Review snapshot aborted'));
+    expect(await runner.run(request)).toMatchObject({ status: 'partial', reason: 'deadline', run: unknownRun });
   });
 
   it('reports deadline when the after-spawn snapshot aborts', async () => {
@@ -247,6 +276,45 @@ describe('ReviewLaneRunner', () => {
     const setTimer = jest.spyOn(clock, 'setTimeout');
     expect(await runner.run({ ...request, runDeadlineMs: 600_000 })).toMatchObject({ status: 'completed' });
     expect(setTimer).toHaveBeenCalledWith(expect.any(Function), 480_000);
+  });
+
+  it('uses the configured lane window of the role', async () => {
+    laneSettings = { pool: [], pins: {}, windows: { 'contracts-callers': 12, triage: 3 } };
+    const setTimer = jest.spyOn(clock, 'setTimeout');
+    expect(await runner.run({ ...baseRequest, kind: 'contracts-callers', runDeadlineMs: 10_000_000, attempt: attemptFor() }))
+      .toMatchObject({ status: 'completed' });
+    expect(setTimer).toHaveBeenLastCalledWith(expect.any(Function), 720_000);
+    expect(await runner.run({ ...baseRequest, kind: 'triage', runDeadlineMs: 10_000_000, attempt: attemptFor() }))
+      .toMatchObject({ status: 'completed' });
+    expect(setTimer).toHaveBeenLastCalledWith(expect.any(Function), 180_000);
+  });
+
+  it('keeps the configured window bounded by the attempt deadline', async () => {
+    laneSettings = { pool: [], pins: {}, windows: { 'contracts-callers': 12 } };
+    const setTimer = jest.spyOn(clock, 'setTimeout');
+    await runner.run({ ...baseRequest, kind: 'contracts-callers', runDeadlineMs: 60_000, attempt: attemptFor() });
+    expect(setTimer).toHaveBeenLastCalledWith(expect.any(Function), 60_000);
+  });
+
+  it('requires a full window of the role before a failover', async () => {
+    laneSettings = { pool: [], pins: {}, windows: { 'contracts-callers': 12 } };
+    const attempt = attemptFor();
+    expect(await runner.hasFailoverWindow(11 * 60_000, attempt, 'contracts-callers')).toBe(false);
+    expect(await runner.hasFailoverWindow(12 * 60_000, attempt, 'contracts-callers')).toBe(true);
+    // A role without a configured window keeps the 8-minute default.
+    expect(await runner.hasFailoverWindow(9 * 60_000, attempt, 'security-privacy')).toBe(true);
+    expect(await runner.hasFailoverWindow(7 * 60_000, attempt, 'security-privacy')).toBe(false);
+  });
+
+  it('records partial usage when the window expires mid-spawn', async () => {
+    const partialRun = { ...counted, partial: true };
+    clock.setTimeout = (handler, delay) => setTimeout(() => { now += delay; handler(); }, 0);
+    files.readOutput = jest.fn().mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    gateway.spawn = ({ signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new ReviewLaneSpawnError(new Error('cancelled'), true, partialRun)), { once: true });
+    });
+    expect(await runner.run({ ...request, runDeadlineMs: 600_000 })).toMatchObject({
+      status: 'partial', reason: 'deadline', run: partialRun });
   });
 
   it('sends the chosen pool model on spawn and records the lane use on a completed result (Req 2.5)', async () => {

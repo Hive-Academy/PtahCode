@@ -13,6 +13,7 @@ import {
   ReviewLanePinsSchema,
   ReviewLaneRoleSchema,
   ReviewLaneSettingsSchema,
+  ReviewLaneWindowsSchema,
   ReviewModelIdSchema,
   StageRecordSchema,
   duplicatePoolEntryIndex,
@@ -83,6 +84,16 @@ describe('review lane settings', () => {
     for (const lens of LensSchema.options)
       expect(ReviewLanePinsSchema.safeParse({ [lens]: { lane: 'codex', model: null } }).success).toBe(true);
     expect(ReviewLanePinsSchema.safeParse({ triage: undefined }).success).toBe(true);
+  });
+
+  it('accepts a per-role window from 1 to 15 minutes and nothing else', () => {
+    expect(ReviewLaneWindowsSchema.parse({ 'contracts-callers': 12 })).toEqual({ 'contracts-callers': 12 });
+    expect(ReviewLaneWindowsSchema.parse({})).toEqual({});
+    for (const windows of [{ triage: 0 }, { triage: 16 }, { triage: 1.5 }, { reviewer: 8 }])
+      expect(ReviewLaneWindowsSchema.safeParse(windows).success).toBe(false);
+    expect(ReviewLaneSettingsSchema.parse({ pool: [], pins: {}, windows: { verifier: 5 } })).toEqual({ pool: [], pins: {}, windows: { verifier: 5 } });
+    // A settings document without windows still parses: older stored documents keep working.
+    expect(ReviewLaneSettingsSchema.parse({ pool: [], pins: {} })).toEqual({ pool: [], pins: {} });
   });
 
   it('rejects an unknown role key and unknown keys', () => {

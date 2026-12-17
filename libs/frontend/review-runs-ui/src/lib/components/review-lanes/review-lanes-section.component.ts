@@ -172,10 +172,10 @@ export class ReviewLanesSectionComponent {
   }
 
   setPool(pool: ReviewLaneEntry[]): void {
-    this.lanesChanged.emit({ pool, pins: this.lanes().pins });
+    this.lanesChanged.emit({ ...this.lanes(), pool });
   }
 
   setPins(pins: ReviewLanePins): void {
-    this.lanesChanged.emit({ pool: this.lanes().pool, pins });
+    this.lanesChanged.emit({ ...this.lanes(), pins });
   }
 }

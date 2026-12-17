@@ -79,17 +79,18 @@ describe('ReviewLanesSectionComponent', () => {
     expect(info.getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('emits the whole settings when the pool changes, keeping the pins', () => {
+  it('emits the whole settings when the pool changes, keeping the pins and windows', () => {
     const lanes: ReviewLaneSettings = {
       pool: [
         { lane: 'codex', model: null },
         { lane: 'codex', model: 'gpt-a' },
       ],
       pins: { verifier: { lane: 'codex', model: null } },
+      windows: { 'contracts-callers': 12 },
     };
     render({ lanes });
     button('Remove Codex, position 1 of 2').click();
-    expect(emitted).toEqual([{ pool: [{ lane: 'codex', model: 'gpt-a' }], pins: lanes.pins }]);
+    expect(emitted).toEqual([{ pool: [{ lane: 'codex', model: 'gpt-a' }], pins: lanes.pins, windows: lanes.windows }]);
     fixture.detectChanges();
     expect(el().querySelector('[role="status"][aria-live="polite"]')?.textContent).toBe('Codex removed. 1 in pool');
     expect(el().textContent).not.toContain('No lanes chosen.');

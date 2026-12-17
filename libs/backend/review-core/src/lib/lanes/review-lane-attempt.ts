@@ -91,6 +91,15 @@ export class ReviewLaneAttempt {
   }
 
   /**
+   * The attempt's lane settings, read at most once. Throws
+   * `ReviewLaneSettingsUnavailableError` when they cannot be read; the runner
+   * reports that and ends the role partial.
+   */
+  laneSettings(): Promise<ReviewLaneSettings> {
+    return this.loadSettings();
+  }
+
+  /**
    * Chooses the lane for one role. Throws `ReviewLaneSettingsUnavailableError` when the settings
    * cannot be read; a lane list failure is thrown as the gateway raised it. An invalid lane row is
    * dropped with a warn log, so the role chooses among the other lanes (M5).

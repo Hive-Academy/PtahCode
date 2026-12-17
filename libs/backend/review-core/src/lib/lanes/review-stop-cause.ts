@@ -19,7 +19,7 @@ export function classifyReviewStageStop(summary: string | null): ReviewStageStop
   else if (reason === 'status-failed: no-deliverable') cause = 'output-missing';
   else if (reason.startsWith('status-failed:')) cause = 'lane-failed';
   else if (reason === 'timeout') cause = 'timeout';
-  else if (reason === 'deadline') cause = 'deadline';
+  else if (reason === 'deadline' || reason.startsWith('deadline; ')) cause = 'deadline';
   else if (['no-confirmed-room', 'budget', 'review-capacity', 'operator-reserve'].includes(reason)) cause = 'no-room';
   else if (reason === 'output-missing') cause = 'output-missing';
   else if (reason.startsWith('output-invalid:')) cause = 'output-invalid';
