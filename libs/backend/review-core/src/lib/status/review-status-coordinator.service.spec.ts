@@ -67,6 +67,14 @@ describe('ReviewStatusCoordinatorService', () => {
     expect(f.records.get('new')).toMatchObject({ state: rowState, syncPending: false });
   });
 
+  it('publishes a skipped run as a non-blocking success with its reason', async () => {
+    const f = fixture();
+    await f.service.skipped(attempt, 'docs-only');
+    expect(f.port.upsertStatus).toHaveBeenCalledWith(expect.objectContaining({ state: 'completed', conclusion: 'success',
+      description: 'Review skipped: docs-only' }), null);
+    expect(f.records.get('new')).toMatchObject({ state: 'success', description: 'Review skipped: docs-only', syncPending: false });
+  });
+
   it('drops a failed older retry after a newer result was published', async () => {
     const f = fixture();
     f.records.set('old', { attemptId: 'old', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',

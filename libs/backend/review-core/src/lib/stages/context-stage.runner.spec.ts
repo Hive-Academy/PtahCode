@@ -82,6 +82,87 @@ describe('ContextStageRunner repository resolution', () => {
       expect.objectContaining({ name: 'degradation-audit' }),
     ]);
   });
+  it('excludes workflow artifacts from the diff, the changed paths and the prompt input', async () => {
+    const patch = [
+      'diff --git a/.ptah/specs/TASK_1/task.md b/.ptah/specs/TASK_1/task.md',
+      'index 111..222 100644',
+      '--- a/.ptah/specs/TASK_1/task.md',
+      '+++ b/.ptah/specs/TASK_1/task.md',
+      '@@ -1 +1 @@',
+      '+workflow notes',
+      'diff --git a/libs/backend/sample/src/a.ts b/libs/backend/sample/src/a.ts',
+      'index 333..444 100644',
+      '--- a/libs/backend/sample/src/a.ts',
+      '+++ b/libs/backend/sample/src/a.ts',
+      '@@ -1 +1 @@',
+      '+export function changedApi() {}',
+    ].join('\n');
+    const { runner, build } = setup(patch);
+    build.mockResolvedValue({ changedPaths: ['libs/backend/sample/src/a.ts'], changedLockfiles: [],
+      dependentPaths: ['.ptah/specs/TASK_1/helper.ts', 'libs/backend/other/src/b.ts'],
+      callers: [{ symbol: 'changedApi', path: '.ptah/specs/TASK_1/helper.ts', line: 2, outsideDiff: true },
+        { symbol: 'changedApi', path: 'libs/backend/other/src/b.ts', line: 4, outsideDiff: true }] });
+    const result = await runner.run(claim);
+    expect(build).toHaveBeenCalledWith(claim.repo, '/attempt/src', ['libs/backend/sample/src/a.ts'], ['changedApi'], expect.any(AbortSignal));
+    expect(result.promptInput.diff).not.toContain('.ptah/specs');
+    expect(result.promptInput.diff).toContain('diff --git a/libs/backend/sample/src/a.ts b/libs/backend/sample/src/a.ts');
+    expect(result.promptInput.fileContent).not.toContain('.ptah/specs');
+    expect(result.promptInput.fileContent).toContain('libs/backend/other/src/b.ts');
+    expect(JSON.parse(result.promptInput.deterministicEvidence).incrementalScope.dependentPaths)
+      .toEqual(['libs/backend/other/src/b.ts']);
+    expect(result.coverage).toContain('excluded:workflow-artifacts (1 file)');
+    expect(result.skipped).toBeUndefined();
+  });
+
+  it('skips a diff that is only excluded workflow artifacts before context, dependencies and checks', async () => {
+    const patch = 'diff --git a/.ptah/specs/TASK_1/task.md b/.ptah/specs/TASK_1/task.md\n+notes';
+    const { runner, build, prepare, runChecks } = setup(patch);
+    const result = await runner.run(claim);
+    expect(result.skipped).toBe('docs-only');
+    expect(result.coverage).toEqual(expect.arrayContaining(['diff-complete', 'excluded:workflow-artifacts (1 file)', 'skipped:docs-only']));
+    expect(build).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(runChecks).not.toHaveBeenCalled();
+  });
+
+  it('reviews workflow artifacts when the exclusion list is configured empty', async () => {
+    const patch = 'diff --git a/.ptah/specs/TASK_1/task.md b/.ptah/specs/TASK_1/task.md\n+notes';
+    const { runner, build } = setup(patch, { version: 1, workflowArtifactExcludes: [] });
+    const result = await runner.run(claim);
+    expect(result.skipped).toBeUndefined();
+    expect(build).toHaveBeenCalledWith(claim.repo, '/attempt/src', ['.ptah/specs/TASK_1/task.md'], [], expect.any(AbortSignal));
+    expect(result.promptInput.diff).toContain('.ptah/specs');
+    expect(result.coverage.some((entry) => entry.startsWith('excluded:workflow-artifacts'))).toBe(false);
+  });
+
+  it('does not skip a truncated diff whose visible paths are all excluded', async () => {
+    const patch = 'diff --git a/.ptah/specs/TASK_1/task.md b/.ptah/specs/TASK_1/task.md\n+notes';
+    const { runner } = setup(patch, { version: 1 }, true);
+    const result = await runner.run(claim);
+    expect(result.skipped).toBeUndefined();
+    expect(result.coverage).toContain('diff-truncated');
+    expect(result.coverage).not.toContain('skipped:docs-only');
+  });
+
+  function setup(patch: string, config: unknown = { version: 1 }, truncated = false) {
+    const github = Object.create(null) as IGitHubReviewPort;
+    github.getDiff = jest.fn().mockResolvedValue({ baseSha: 'b'.repeat(40), patch, truncated });
+    const worktree = Object.create(ReviewWorktreeService.prototype) as ReviewWorktreeService;
+    jest.spyOn(worktree, 'create').mockResolvedValue({ root: '/attempt', src: '/attempt/src', out: '/attempt/out', meta: '/attempt/meta' });
+    jest.spyOn(worktree, 'snapshot').mockResolvedValue({ headSha: claim.headSha, checksum: 'checksum', files: [] });
+    const context = Object.create(ReviewContextService.prototype) as ReviewContextService;
+    const build = jest.spyOn(context, 'build').mockResolvedValue({ changedPaths: [], changedLockfiles: [], dependentPaths: [], callers: [] });
+    const dependencies = Object.create(ReviewDependenciesService.prototype) as ReviewDependenciesService;
+    const prepare = jest.spyOn(dependencies, 'prepare').mockResolvedValue({ status: 'available', reason: null, source: 'test',
+      lockfileSha256: null, scriptsDisabled: true, invocation: null });
+    const checks = Object.create(ReviewChecksService.prototype) as ReviewChecksService;
+    const runChecks = jest.spyOn(checks, 'run').mockResolvedValue([]);
+    const runner = new ContextStageRunner(github, { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }),
+      settings: async () => null, baseConfig: async () => config }, worktree, context, dependencies, checks,
+    readRepository, new IncrementalScopeService());
+    return { runner, build, prepare, runChecks };
+  }
+
   describe('full diff unavailable', () => {
     const tooLarge = Object.assign(new Error("Diff exceeds GitHub's 20,000-line limit"), { code: 'diff-too-large' });
     function setup(previousHead: string | null) {

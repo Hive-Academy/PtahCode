@@ -94,6 +94,7 @@ function fixture(withStatuses = false) {
   jest.spyOn(statuses, 'claimed').mockResolvedValue(undefined);
   jest.spyOn(statuses, 'lensCompleted').mockResolvedValue(undefined);
   const finished = jest.spyOn(statuses, 'finished').mockResolvedValue(undefined);
+  const skippedStatus = jest.spyOn(statuses, 'skipped').mockResolvedValue(undefined);
   const laneSelection = Object.create(ReviewLaneSelectionService.prototype) as ReviewLaneSelectionService;
   const laneAttempt = new ReviewLaneAttempt({ source: { list: jest.fn(), listModels: jest.fn(), modelBlocked: jest.fn() },
     settings: { get: jest.fn() }, clock: { now: () => 0, setTimeout, clearTimeout }, logger: { warn: jest.fn() } });
@@ -103,7 +104,7 @@ function fixture(withStatuses = false) {
     { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => settings, baseConfig: async () => null }, logger,
     settingsStore, worktree, laneSelection, withStatuses ? statuses : undefined);
   return { heartbeat, requeue, beginAttempt, laneAttempt, releaseSource, listAttemptSources, prune, settingsStore, coordinator, finished, stages, checkpoints, repository, logger, claimMock, release, discover, contextRun, triageRun, lensRun,
-    verificationRun, publicationRun, github };
+    verificationRun, publicationRun, github, skippedStatus };
 }
 
 describe('ReviewOrchestratorService', () => {
@@ -634,6 +635,19 @@ describe('ReviewOrchestratorService', () => {
     await f.coordinator.drain('worker', Date.now() + 1000);
     expect(f.publicationRun).not.toHaveBeenCalled();
     expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'partial', { generation: claim.generation });
+  });
+  it('skips the lens stages for a docs-only diff and reports the skip', async () => {
+    const f = fixture(true);
+    f.contextRun.mockResolvedValue({ ...contextValue, skipped: 'docs-only',
+      coverage: ['diff-complete', 'excluded:workflow-artifacts (2 files)', 'skipped:docs-only'] });
+    await f.coordinator.drain('worker', Date.now() + 10_000);
+    expect(f.triageRun).not.toHaveBeenCalled();
+    expect(f.lensRun).not.toHaveBeenCalled();
+    expect(f.verificationRun).not.toHaveBeenCalled();
+    expect(f.publicationRun).not.toHaveBeenCalled();
+    expect(f.skippedStatus).toHaveBeenCalledWith(claim, 'docs-only');
+    expect(f.finished).not.toHaveBeenCalled();
+    expect(f.release).toHaveBeenCalledWith(claim.attemptId, claim.lease.owner, 'succeeded', { generation: claim.generation });
   });
   it.each([['diff-truncated', 'partial'], ['diff-complete', 'succeeded']] as const)('releases a run with %s coverage as %s', async (coverage, status) => {
     const f = fixture();
