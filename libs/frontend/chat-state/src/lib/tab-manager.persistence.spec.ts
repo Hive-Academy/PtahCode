@@ -610,6 +610,27 @@ describe('TabManagerService — persistence payload + write cadence', () => {
       expect(saveWarnings()[2]).toContain('retrying in 20 s');
     });
 
+    it('writes again when the previous generation has been collected', () => {
+      const id = service.createTab('collected');
+      jest.advanceTimersByTime(600);
+      const snapshot = service['_lastPersisted'];
+      if (!snapshot) throw new Error('Missing persistence snapshot');
+      jest.spyOn(snapshot.tabs, 'deref').mockReturnValue(undefined);
+      service.setStreamingState(id, createEmptyStreamingState());
+      jest.advanceTimersByTime(600);
+      expect(setItem).toHaveBeenCalledTimes(2);
+    });
+
+    it('releases the saved generation during quota back-off', () => {
+      const id = service.createTab('retention');
+      jest.advanceTimersByTime(600);
+      expect(service['_lastPersisted']?.tabs).toBeInstanceOf(WeakRef);
+      failWrites();
+      service.setMessages(id, [makeMessage('changed')]);
+      jest.advanceTimersByTime(600);
+      expect(service['_lastPersisted']).toBeNull();
+    });
+
     it('retries at once when the tab set shrank', () => {
       failWrites();
       service.createTab('keep');
