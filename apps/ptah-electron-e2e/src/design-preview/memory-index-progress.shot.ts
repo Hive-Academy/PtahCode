@@ -100,6 +100,7 @@ const job = {
 };
 const states = {
   embedding: { ...job, stage: 'embedding' },
+  retiring: { ...job, stage: 'retiring' },
   failed: { ...job, stage: 'failed', reasonCode: 'offline' },
 };
 
@@ -114,6 +115,15 @@ for (const [state, reembed] of Object.entries(states)) {
       await ui.mockRpc({
         ...staticMocks,
         ...dynamicMocks,
+        'embedder:settings': {
+          workspaceRevision: 'shot-workspace-rev',
+          config: { providerId: 'local' },
+          revision: 1,
+          consentRequired: false,
+          optedIn: false,
+          hasKey: false,
+          effectiveProvider: 'local',
+        },
         'embedder:status': {
           status: { ready: true, downloading: false, reembed },
         },

@@ -487,6 +487,37 @@ it('budgets for new pages without reserving a second backup or the existing WAL'
   }
 });
 
+it('reclaims a retired table under low disk pressure without failing the preflight', async () => {
+  const toReady = stage('ready');
+  coordinator.start();
+  await toReady;
+  // A legacy pre-namespace vec0 table left behind by a retirement sweep
+  // that was interrupted (e.g. by a restart).
+  fixture.db.exec(
+    'CREATE VIRTUAL TABLE memory_chunks_vec USING vec0(embedding FLOAT[32])',
+  );
+  expect(
+    new VectorIndexSchemaService(fixture.db).hasRetiredTables(),
+  ).toBe(true);
+  const filesystem = jest.requireActual<{
+    statfs(path: string): Promise<StatsFs>;
+  }>('node:fs/promises');
+  const space = await filesystem.statfs(fixture.dbPath);
+  const probe = jest
+    .spyOn(filesystem, 'statfs')
+    .mockResolvedValue({ ...space, bavail: 1, bsize: 1 });
+  try {
+    const retiring = stage('retiring');
+    await Promise.all([coordinator['step'](), retiring]);
+    expect(probe).not.toHaveBeenCalled();
+    expect(
+      new VectorIndexSchemaService(fixture.db).hasRetiredTables(),
+    ).toBe(false);
+  } finally {
+    probe.mockRestore();
+  }
+});
+
 it('does not register or claim a namespace while pressure persists before acquisition', async () => {
   const path = fixture.dbPath + '-wal';
   const signal = new AbortController().signal;
