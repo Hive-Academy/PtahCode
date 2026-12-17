@@ -34,6 +34,7 @@ import {
   planLimitReasonLabel,
   sourceBadge,
   type ApiLaneSpend,
+  type LaneModelRate,
   type LimitBadgeVm,
   type LocalTimeOptions,
   type PlanLimitOwnerSnapshot,
@@ -582,6 +583,7 @@ function apiSpendCard(
     inactive ? 'Not active' : null,
     providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null,
   ].filter(Boolean).join(' · ');
+  const rateDetails = (spend?.modelRates ?? []).map(modelRateDetail);
   const vm: PlanLimitCardVm = {
     id: tile.key,
     providerId,
@@ -604,13 +606,47 @@ function apiSpendCard(
     updatedTitle: formatInstantTitle(spend?.asOf, time) ?? null,
     details: [
       { key: 'source', term: 'Source', value: 'Recorded by Ptah' },
-      // D-52: the ledger stores the cost at turn time, not the per-model rate.
-      { key: 'rates', term: 'Pricing', value: 'USD, from model rates per million tokens when each turn completed.' },
+      // D-52: the ledger now keeps the applied rate per model. Rows recorded
+      // before it did carry no rate, so the generic line stays as their answer.
+      ...(rateDetails.length > 0 ? rateDetails : [{
+        key: 'rates', term: 'Pricing', value: 'USD, from model rates per million tokens when each turn completed.',
+      }]),
       ...(body.details ?? []),
     ],
     action: unavailable ? { kind: 'retry', label: 'Retry', providerId } : tile.action,
   };
   return { vm, rank: 5, label: tile.label };
+}
+
+/** Per-million-token USD of an integer micro-USD rate ("$15", "$0.075"). */
+function formatRateUsd(microUsdPerMtok: number): string {
+  const usd = microUsdPerMtok / 1_000_000;
+  if (usd === 0) return '$0';
+  if (usd >= 1) return `$${usd.toFixed(2).replace(/\.?0+$/, '')}`;
+  return `$${Number(usd.toPrecision(3))}`;
+}
+
+/**
+ * One Details line for a model's latest applied rate. Unknown buckets are
+ * left out (never shown as $0), and the supplier and its catalog version
+ * follow when known.
+ */
+function modelRateDetail({ modelId, rate }: LaneModelRate): PtahDescriptionItem {
+  const parts = [
+    rate.inputMicroUsdPerMtok === null ? null : `In ${formatRateUsd(rate.inputMicroUsdPerMtok)}/M`,
+    rate.outputMicroUsdPerMtok === null ? null : `Out ${formatRateUsd(rate.outputMicroUsdPerMtok)}/M`,
+    rate.cacheReadMicroUsdPerMtok === null ? null : `Cache read ${formatRateUsd(rate.cacheReadMicroUsdPerMtok)}/M`,
+    rate.cacheCreationMicroUsdPerMtok === null ? null : `Cache write ${formatRateUsd(rate.cacheCreationMicroUsdPerMtok)}/M`,
+  ].filter((part): part is string => part !== null);
+  const provenance = [
+    rate.source === 'unavailable' ? null : rate.source,
+    rate.version,
+  ].filter((part): part is string => Boolean(part)).join(' ');
+  return {
+    key: `rates:${modelId}`,
+    term: `Pricing · ${modelId}`,
+    value: [...parts, provenance].filter(Boolean).join(' · ') || 'Rate unknown',
+  };
 }
 
 export function buildProviderLimitCard(

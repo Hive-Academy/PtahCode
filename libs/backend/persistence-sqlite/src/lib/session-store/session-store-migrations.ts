@@ -304,6 +304,20 @@ const S0015_USAGE_IMPORT_COVERAGE = `
 ALTER TABLE usage_import_status ADD COLUMN cycle_incomplete INTEGER NOT NULL DEFAULT 0;
 `;
 
+// Issue #1782: the per-model rates that priced a usage row, kept with the row
+// so history shows the rate that applied at the time of use and cost can be
+// recomputed after a price change. Integer micro-USD per million tokens; a
+// NULL column is an unknown rate, so every row written before this migration
+// stays valid and unpriced-by-rate. pricing_source names the rate supplier
+// ('openrouter' | 'bundled' | 'unavailable'); pricing_version already exists.
+const S0016_USAGE_MODEL_RATES = `
+ALTER TABLE session_usage_turns ADD COLUMN input_rate_micro_usd_per_mtok INTEGER;
+ALTER TABLE session_usage_turns ADD COLUMN output_rate_micro_usd_per_mtok INTEGER;
+ALTER TABLE session_usage_turns ADD COLUMN cache_read_rate_micro_usd_per_mtok INTEGER;
+ALTER TABLE session_usage_turns ADD COLUMN cache_creation_rate_micro_usd_per_mtok INTEGER;
+ALTER TABLE session_usage_turns ADD COLUMN pricing_source TEXT;
+`;
+
 export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'S0001_sessions', sql: S0001_SESSIONS },
   { version: 2, name: 'S0002_session_stats', sql: S0002_SESSION_STATS },
@@ -320,4 +334,5 @@ export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 13, name: 'S0013_usage_live_owner_lookup', sql: S0013_USAGE_LIVE_OWNER_LOOKUP },
   { version: 14, name: 'S0014_usage_turn_accounts', sql: S0014_USAGE_TURN_ACCOUNTS },
   { version: 15, name: 'S0015_usage_import_coverage', sql: S0015_USAGE_IMPORT_COVERAGE },
+  { version: 16, name: 'S0016_usage_model_rates', sql: S0016_USAGE_MODEL_RATES },
 ];

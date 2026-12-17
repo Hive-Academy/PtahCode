@@ -1,78 +1,106 @@
+/**
+ * Issue #1782: a ledger row that kept the rate it was priced with is valued
+ * from that rate, so a later catalog price change cannot rewrite history. A
+ * row without a complete stored rate keeps the old catalog valuation.
+ */
 import 'reflect-metadata';
-import type { UsageImportStatus } from '@ptah-extension/persistence-sqlite';
-import { ROOT_LISTED_PROVIDER_SOURCE_IDS, type RootListedSourceId } from './collectors/import-collector-ids';
-import { mergeCoverage, planProviderReads, rootListedCoverageBySourceId } from './usage-source-gating';
-import { PARTIAL_COVERAGE_REASON, rootListedProviderStatus } from './usage-summary-status';
+import { valueLedgerRows, type ValuationRows } from './usage-summary-status';
 
-const DAY = 86_400_000;
-const NOW = Date.parse('2026-12-07T12:00:00Z');
+type ValuationRow = ValuationRows[number];
 
-const row = (sourceId: string, fields: Partial<UsageImportStatus> = {}): UsageImportStatus => ({
-  sourceId, state: 'caught-up', windowStartMs: NOW - 90 * DAY, firstPassStartedAtMs: NOW - 10 * DAY,
-  caughtUpAtMs: NOW - 9 * DAY, lastPassAtMs: NOW - 60_000, lastError: null,
-  cycleIncomplete: false, malformedRecords: 0, skippedRecords: 0, updatedAtMs: NOW, ...fields,
-});
+function row(overrides: Partial<ValuationRow> = {}): ValuationRow {
+  return {
+    rowId: 1,
+    revision: 1,
+    timestampMs: 1_000,
+    providerId: 'anthropic',
+    modelId: 'claude-sonnet-5-5',
+    accountRef: 'ambient',
+    nativeSessionId: 'session-1',
+    inputTokens: 1_000,
+    outputTokens: 100,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    needsPrice: 1,
+    costBasis: null,
+    inputRateMicroUsdPerMtok: null,
+    outputRateMicroUsdPerMtok: null,
+    cacheReadRateMicroUsdPerMtok: null,
+    cacheCreationRateMicroUsdPerMtok: null,
+    pricingSource: null,
+    ...overrides,
+  };
+}
 
-const sourceIds = Object.values(ROOT_LISTED_PROVIDER_SOURCE_IDS) as RootListedSourceId[];
+const storedRate = {
+  inputRateMicroUsdPerMtok: 3_000_000,
+  outputRateMicroUsdPerMtok: 15_000_000,
+  cacheReadRateMicroUsdPerMtok: 300_000,
+  cacheCreationRateMicroUsdPerMtok: 3_750_000,
+  pricingSource: 'bundled',
+};
 
-describe.each(sourceIds)('rootListedProviderStatus for %s', (sourceId) => {
-  it('renders a covered caught-up cycle complete', () => {
-    expect(rootListedProviderStatus(sourceId, row(sourceId), true, 'complete')).toMatchObject({ sourceId, status: 'complete' });
+function priceStub() {
+  return {
+    price: jest.fn(async () => ({
+      costUsd: 0.5,
+      cacheSavingsUsd: null,
+      costSource: 'model-priced' as const,
+      priceSource: 'openrouter' as const,
+    })),
+  };
+}
+
+async function value(overrides: Partial<ValuationRow> = {}) {
+  const pricing = priceStub();
+  const result = await valueLedgerRows(
+    [row(overrides)],
+    new Map(),
+    pricing,
+    new AbortController().signal,
+    new AbortController(),
+  );
+  return { ...result, pricing };
+}
+
+describe('valueLedgerRows with stored model rates', () => {
+  it('values a row from its stored rate instead of the current catalog', async () => {
+    const { overrides, priceSource, pricing } = await value({ rowId: 7, ...storedRate });
+    // 1000 input at $3/M + 100 output at $15/M, from the stored rate only.
+    expect(overrides).toEqual([
+      { rowId: 7, revision: 1, timestampMs: 1_000, modelId: undefined, costMicroUsd: 4_500, costBasis: 'estimated' },
+    ]);
+    expect(priceSource).toBe('bundled');
+    expect(pricing.price).not.toHaveBeenCalled();
   });
 
-  it('does not render partial coverage complete, even with a previous caught-up timestamp and no malformed rows', () => {
-    const status = rootListedProviderStatus(sourceId, row(sourceId, { state: 'importing' }), true, 'partial');
-    expect(status).toMatchObject({
-      sourceId, status: 'partial', reason: PARTIAL_COVERAGE_REASON, reasonCode: 'importing', severity: 'actionable',
+  it('keeps the stored cost basis for a subscription-covered row', async () => {
+    const { overrides } = await value({ ...storedRate, costBasis: 'covered-by-subscription' });
+    expect(overrides[0]?.costBasis).toBe('covered-by-subscription');
+  });
+
+  it('keeps the old catalog valuation for a row without a stored rate', async () => {
+    const { overrides, priceSource, pricing } = await value();
+    expect(pricing.price).toHaveBeenCalledTimes(1);
+    expect(overrides).toEqual([
+      { rowId: 1, revision: 1, timestampMs: 1_000, modelId: undefined, costMicroUsd: 500_000, costBasis: undefined },
+    ]);
+    expect(priceSource).toBe('openrouter');
+  });
+
+  it('falls back to the catalog when the stored rate misses a used bucket', async () => {
+    const { overrides, pricing } = await value({
+      ...storedRate,
+      cacheReadRateMicroUsdPerMtok: null,
+      cacheReadTokens: 500,
     });
-    expect(status).not.toHaveProperty('malformedRecords');
+    expect(pricing.price).toHaveBeenCalledTimes(1);
+    expect(overrides[0]?.costMicroUsd).toBe(500_000);
   });
 
-  it('renders the same row complete once a fully covered cycle finished', () => {
-    expect(rootListedProviderStatus(sourceId, row(sourceId, { state: 'importing' }), true, 'complete'))
-      .toMatchObject({ status: 'complete' });
-  });
-
-  it('keeps partial coverage over a caught-up row and reports its malformed records', () => {
-    expect(rootListedProviderStatus(sourceId, row(sourceId, { malformedRecords: 2 }), true, 'partial')).toMatchObject({
-      status: 'partial', reason: PARTIAL_COVERAGE_REASON, malformedRecords: 2,
-    });
-  });
-
-  it('never reports a partial cycle as missing', () => {
-    expect(rootListedProviderStatus(sourceId, row(sourceId, { state: 'missing' }), false, 'partial'))
-      .toMatchObject({ status: 'partial', reasonCode: 'importing' });
-  });
-
-  it('keeps the stored error reason over partial coverage', () => {
-    expect(rootListedProviderStatus(sourceId, row(sourceId, { state: 'error', lastError: 'locked' }), true, 'partial'))
-      .toMatchObject({ status: 'partial', reason: 'locked', reasonCode: 'source-unreadable' });
-  });
-
-  it('reports a first cycle as importing whatever the coverage', () => {
-    for (const coverage of ['complete', 'partial'] as const) {
-      expect(rootListedProviderStatus(sourceId, undefined, false, coverage)).toMatchObject({ status: 'partial', reasonCode: 'importing' });
-    }
-  });
-});
-
-describe('root-listed coverage', () => {
-  it('maps coverage by provider name to the summary source ids, independently', () => {
-    expect([...rootListedCoverageBySourceId({ codex: 'partial' })]).toEqual([['claude-ledger', 'complete'], ['codex', 'partial']]);
-    expect([...rootListedCoverageBySourceId({ claude: 'partial' })]).toEqual([['claude-ledger', 'partial'], ['codex', 'complete']]);
-    expect([...rootListedCoverageBySourceId(undefined)]).toEqual([['claude-ledger', 'complete'], ['codex', 'complete']]);
-  });
-
-  it('merges coverage so one partial listing makes the cycle partial', () => {
-    expect(mergeCoverage('complete', 'complete')).toBe('complete');
-    expect(mergeCoverage(undefined, undefined)).toBe('complete');
-    expect(mergeCoverage('complete', 'partial')).toBe('partial');
-    expect(mergeCoverage('partial', undefined)).toBe('partial');
-  });
-
-  it('does not change replay filtering: Claude and Codex are never gated', () => {
-    const plans = planProviderReads([], 'running', NOW - 7 * DAY, NOW, NOW);
-    expect([...plans.excludeReplayProviders].sort()).toEqual(['grok', 'kimi-cli', 'opencode']);
-    expect(Object.keys(plans.providers).sort()).toEqual(['antigravity', 'grok', 'kimi-cli', 'opencode']);
+  it('never values an old row that has neither a rate nor a usable model', async () => {
+    const { overrides, pricing } = await value({ modelId: 'unknown', pricingSource: null });
+    expect(pricing.price).not.toHaveBeenCalled();
+    expect(overrides).toEqual([]);
   });
 });

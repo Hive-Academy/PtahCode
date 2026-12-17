@@ -110,6 +110,73 @@ describe('SessionStatsRepository', () => {
     } finally { store.close(); }
   });
 
+  it('stores the applied model rate with a new row and leaves a row without one valid', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const rate = {
+        inputMicroUsdPerMtok: 3_000_000,
+        outputMicroUsdPerMtok: 15_000_000,
+        cacheReadMicroUsdPerMtok: 300_000,
+        cacheCreationMicroUsdPerMtok: 3_750_000,
+        source: 'bundled' as const,
+        version: 'v1',
+      };
+      await repository.recordUsage({ ...contribution, modelId: 'model-rated', eventKey: 'rated', rate });
+      // A producer without rate evidence (an import, an old row) writes NULLs.
+      await repository.recordUsage({ ...contribution, modelId: 'model-legacy', eventKey: 'legacy' });
+      expect(store.raw.prepare(`SELECT model_id, input_rate_micro_usd_per_mtok, output_rate_micro_usd_per_mtok,
+        cache_read_rate_micro_usd_per_mtok, cache_creation_rate_micro_usd_per_mtok, pricing_source
+        FROM session_usage_turns ORDER BY model_id`).all()).toEqual([
+        {
+          model_id: 'model-legacy',
+          input_rate_micro_usd_per_mtok: null,
+          output_rate_micro_usd_per_mtok: null,
+          cache_read_rate_micro_usd_per_mtok: null,
+          cache_creation_rate_micro_usd_per_mtok: null,
+          pricing_source: null,
+        },
+        {
+          model_id: 'model-rated',
+          input_rate_micro_usd_per_mtok: 3_000_000,
+          output_rate_micro_usd_per_mtok: 15_000_000,
+          cache_read_rate_micro_usd_per_mtok: 300_000,
+          cache_creation_rate_micro_usd_per_mtok: 3_750_000,
+          pricing_source: 'bundled',
+        },
+      ]);
+    } finally { store.close(); }
+  });
+
+  it('exposes a stored rate to the analytics valuation and keeps old rows rate-less', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const rate = {
+        inputMicroUsdPerMtok: 3_000_000,
+        outputMicroUsdPerMtok: 15_000_000,
+        cacheReadMicroUsdPerMtok: 300_000,
+        cacheCreationMicroUsdPerMtok: 3_750_000,
+        source: 'openrouter' as const,
+        version: 'or-1',
+      };
+      const unpriced = {
+        ...contribution,
+        workspaceKey: '/work/a',
+        knownCostMicroUsd: null,
+        costAuthority: 'unpriced' as const,
+      };
+      await repository.recordUsage({ ...unpriced, modelId: 'model-rated', eventKey: 'rated', rate });
+      await repository.recordUsage({ ...unpriced, modelId: 'model-legacy', eventKey: 'legacy' });
+      const rows = await repository.getAnalyticsValuationRows('/work/a', 0, 172_800_000);
+      expect(rows.map(({ modelId, inputRateMicroUsdPerMtok, pricingSource }) =>
+        ({ modelId, inputRateMicroUsdPerMtok, pricingSource }))).toEqual([
+        { modelId: 'model-legacy', inputRateMicroUsdPerMtok: null, pricingSource: null },
+        { modelId: 'model-rated', inputRateMicroUsdPerMtok: 3_000_000, pricingSource: 'openrouter' },
+      ]);
+    } finally { store.close(); }
+  });
+
   it.each(['replay first', 'live first'])('deduplicates mismatched provider ids with %s', async (arrivalOrder) => {
     const store = openTestStore();
     try {

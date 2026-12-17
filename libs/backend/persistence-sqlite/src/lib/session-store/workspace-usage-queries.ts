@@ -25,6 +25,12 @@ const valuationRowSchema = z.object({
   cacheReadTokens: safeInteger.nullable(),
   cacheWriteTokens: safeInteger.nullable(),
   needsPrice: z.number().int().min(0).max(1),
+  costBasis: SessionCostBasisSchema.nullable(),
+  inputRateMicroUsdPerMtok: safeInteger.nullable(),
+  outputRateMicroUsdPerMtok: safeInteger.nullable(),
+  cacheReadRateMicroUsdPerMtok: safeInteger.nullable(),
+  cacheCreationRateMicroUsdPerMtok: safeInteger.nullable(),
+  pricingSource: z.string().nullable(),
 });
 
 const groupedRowSchema = z.object({
@@ -92,7 +98,13 @@ async function readAnalyticsValuationRows(
       ${provider} AS providerId, t.model_id AS modelId, ${turnAccountRefSql('t')} AS accountRef,
       COALESCE(t.native_thread_id, CASE WHEN t.producer = 'codex-checkpoint' THEN t.run_id ELSE t.session_id END) AS nativeSessionId,
       ${analyticsInputSql} AS inputTokens, t.output_tokens AS outputTokens,
-      t.cache_read_tokens AS cacheReadTokens, t.cache_write_tokens AS cacheWriteTokens, ${needsPrice} AS needsPrice
+      t.cache_read_tokens AS cacheReadTokens, t.cache_write_tokens AS cacheWriteTokens, ${needsPrice} AS needsPrice,
+      t.cost_basis AS costBasis,
+      t.input_rate_micro_usd_per_mtok AS inputRateMicroUsdPerMtok,
+      t.output_rate_micro_usd_per_mtok AS outputRateMicroUsdPerMtok,
+      t.cache_read_rate_micro_usd_per_mtok AS cacheReadRateMicroUsdPerMtok,
+      t.cache_creation_rate_micro_usd_per_mtok AS cacheCreationRateMicroUsdPerMtok,
+      t.pricing_source AS pricingSource
     FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
     WHERE ${billableAnalyticsUsageSql('t')} AND ${replayExclusionSql('t')} AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
       AND ${scopeSql}

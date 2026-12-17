@@ -1,4 +1,4 @@
-import type { PhaseKind, SessionCostBasis } from '@ptah-extension/shared';
+import type { AppliedModelRate, PhaseKind, SessionCostBasis } from '@ptah-extension/shared';
 
 /** Declared in shared so renderer and lane segments use the same scope vocabulary. */
 export type { UsageScope } from '@ptah-extension/shared';
@@ -27,6 +27,11 @@ export interface SessionUsageModelDelta {
   knownCostMicroUsd: number | null;
   costAuthority: 'provider-reported' | 'model-priced' | 'unpriced';
   costBasis?: SessionCostBasis;
+  /**
+   * The rate this row was priced with, persisted so history keeps the rate
+   * that applied at the time of use. Absent when the producer had no rate.
+   */
+  rate?: AppliedModelRate | null;
 }
 
 /** Stable identity and accepted usage from one producer event. */

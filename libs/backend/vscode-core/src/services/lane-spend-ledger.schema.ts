@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { appliedModelRateSchema } from '@ptah-extension/shared';
 const count = z.number().int().nonnegative().safe();
 const authority = z.enum(['provider-reported', 'model-priced', 'unpriced']);
 export const SpendEventSchema = z.object({
@@ -9,6 +10,9 @@ export const SpendEventSchema = z.object({
     cacheReadTokens: count.nullable(), cacheCreationTokens: count.nullable(),
     cacheCreation1hTokens: count.nullable().optional(),
     knownCostMicroUsd: count.nullable(), costAuthority: authority,
+    // The rate this row was priced with (issue #1782); absent on rows written
+    // before rates were stored.
+    rate: appliedModelRateSchema.nullable().optional(),
   })),
   totalCostMicroUsd: count.nullable(), totalCostAuthority: authority,
   runCostSnapshot: z.boolean().default(false),

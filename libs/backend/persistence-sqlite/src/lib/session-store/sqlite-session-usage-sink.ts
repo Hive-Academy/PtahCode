@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
+import { appliedModelRateSchema, canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import type {
   SessionUsageContribution as LiveUsageContribution,
   SessionUsageSink,
@@ -42,6 +42,7 @@ const liveContributionSchema = z
             knownCostMicroUsd: safeInteger.nullable(),
             costAuthority: authority,
             costBasis: SessionCostBasisSchema.optional(),
+            rate: appliedModelRateSchema.nullable().optional(),
           })
           .strict(),
       )
@@ -262,6 +263,7 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
       knownCostMicroUsd: model.knownCostMicroUsd,
       costAuthority: model.costAuthority,
       costBasis: model.costBasis,
+      rate: model.rate ?? null,
       source: event.source ?? 'live',
       pricingVersion: event.pricingVersion,
       workspaceKey: event.workspaceKey ?? null,
