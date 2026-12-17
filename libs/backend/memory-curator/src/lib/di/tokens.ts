@@ -7,6 +7,7 @@
  *  - Frozen `as const` so consumer types narrow on the symbol values.
  */
 export const MEMORY_TOKENS = {
+  EMBEDDING_ROUTER: Symbol.for('PtahEmbeddingProviderRouter'),
   /** MemoryCuratorService — orchestrates extract → resolve → score on PreCompact. */
   MEMORY_CURATOR: Symbol.for('PtahMemoryCurator'),
   /** MemorySearchService — hybrid BM25 + vector search with RRF fusion. */

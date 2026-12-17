@@ -271,7 +271,8 @@ describe('CodeSymbolStore — workspaceRoot tri-state (SQL shape)', () => {
         query.includes('DELETE FROM code_symbols'),
       );
       expect(sql).toBeDefined();
-      expect(sql).not.toContain('workspace_root');
+      expect(sql?.split(' RETURNING ')[0]).not.toContain('workspace_root');
+      expect(sql).toContain('RETURNING workspace_root, text_hash');
     });
   });
 });
@@ -336,6 +337,37 @@ describe('CodeSymbolStore (native-gated)', () => {
     return { service, store, embedder, dbPath };
   }
 
+  maybe(
+    'keeps committed batches and replacements when vector publication fails',
+    async () => {
+      const { service, store } = await bootstrap();
+      try {
+        const entry = makeEntry();
+        service.db.exec(
+          "CREATE TRIGGER block_keys BEFORE INSERT ON code_vector_keys BEGIN SELECT RAISE(ABORT,'publication failed'); END",
+        );
+        await store.insertBatch([entry]);
+        expect(store.count()).toBe(1);
+        await store.replaceFileSymbols(
+          entry.workspaceRoot,
+          entry.filePath,
+          [{ ...entry, text: 'replacement' }],
+          'fp',
+        );
+        expect(
+          store.isFileUnchanged(entry.workspaceRoot, entry.filePath, 'fp'),
+        ).toBe(true);
+        expect(
+          service.db.prepare('SELECT text FROM code_symbols').get(),
+        ).toEqual({ text: 'replacement' });
+        expect(
+          service.db.prepare('SELECT 1 FROM embedding_index_dirty').get(),
+        ).toBeDefined();
+      } finally {
+        service.close();
+      }
+    },
+  );
   maybe(
     'keeps a ready job clean on inline fills and avoids pending parse and query work',
     async () => {
@@ -832,7 +864,14 @@ describe('CodeSymbolStore (native-gated)', () => {
               subject: 'code:/test/ws/src/a.ts#should_roll_back',
             }),
           ]),
-        ).rejects.toThrow(/Only integers are allows/);
+        ).resolves.toBeUndefined();
+        expect(
+          service.db
+            .prepare(
+              'SELECT source_key FROM embedding_index_dirty WHERE source_key=?',
+            )
+            .get(createHash('sha256').update('distinct').digest('hex')),
+        ).toBeDefined();
 
         prepareSpy.mockRestore();
 

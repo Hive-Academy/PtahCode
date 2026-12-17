@@ -68,6 +68,7 @@ import {
   type ProviderWizardCommit,
   type WizardCommitState,
 } from './provider-setup-wizard.component';
+import { EmbeddingKeyComponent } from './embedding-key.component';
 import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.component';
 import { MainAgentSectionComponent } from './main-agent-section.component';
 import {
@@ -199,6 +200,7 @@ function apiUsageRows(
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    EmbeddingKeyComponent,
     NgTemplateOutlet,
     PtahBadgeDirective,
     SettingsBusyDisabledDirective,
@@ -738,6 +740,11 @@ function apiUsageRows(
             </section>
           }
         </div>
+        @if (accountsAvailable) {
+          @defer (on immediate) {
+            <ptah-embedding-key class="block" data-glass-surface="content" />
+          }
+        }
         @if (state.externalAuth().data?.message; as message) {
           <p role="status" class="break-words text-sm">{{ message }}</p>
         }

@@ -1,3 +1,5 @@
+import { selectedRoute } from './providers/workspace-embedding-settings';
+import { queueWorkspaceVectors } from './providers/workspace-vector-targets';
 import { createHash } from 'node:crypto';
 import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -193,7 +195,7 @@ const UPSERT_FILE_RECORD_SQL = `INSERT INTO code_symbol_files (workspace_root, f
          fingerprint = excluded.fingerprint,
          updated_at = excluded.updated_at`;
 /** Current file path of the row a `(workspace_root, subject)` upsert would update. */
-const SELECT_SUBJECT_FILE_SQL = `SELECT text_hash, file_path AS file_path FROM code_symbols WHERE workspace_root = ? AND subject = ?`;
+const SELECT_SUBJECT_FILE_SQL = `SELECT workspace_root, text_hash, file_path AS file_path FROM code_symbols WHERE workspace_root = ? AND subject = ?`;
 
 function normalizeStoredPath(filePath: string): string {
   return filePath.replaceAll('\\', '/');
@@ -331,7 +333,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
         continue;
       }
       const select = db.prepare(
-        `SELECT rowid, text_hash FROM code_symbols WHERE workspace_root = ? LIMIT ${STALE_ROOT_BATCH}`,
+        `SELECT rowid, workspace_root, text_hash FROM code_symbols WHERE workspace_root = ? LIMIT ${STALE_ROOT_BATCH}`,
       );
       const deleteSymbol = db.prepare(
         'DELETE FROM code_symbols WHERE rowid = ?',
@@ -387,6 +389,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
           batch = db.transaction((): { rows: number; meta: number } => {
             const ids = select.all(root) as {
               rowid: number;
+              workspace_root: string;
               text_hash: string;
             }[];
             for (const { rowid } of ids) deleteSymbol.run(rowid);
@@ -427,10 +430,24 @@ export class CodeSymbolStore implements ICodeSymbolReader {
 
   /** Run after all occurrence changes, inside the source transaction. */
   private changed(
-    rows: readonly { text_hash: string }[],
+    rows: readonly { workspace_root: string; text_hash: string }[],
     missingOnly = false,
   ): void {
     if (!rows.length || this.readOnlySearch) return;
+    const byRoot = new Map<string, string[]>();
+    for (const row of rows) {
+      const keys = byRoot.get(row.workspace_root) ?? [];
+      keys.push(row.text_hash);
+      byRoot.set(row.workspace_root, keys);
+    }
+    for (const [root, keys] of byRoot)
+      queueWorkspaceVectors(
+        this.connection.db,
+        'code',
+        keys,
+        root,
+        missingOnly,
+      );
     const db = this.connection.db;
     const reader = new VectorIndexReader(db);
     const route = reader.lookup(localSpace(this.embedder), 'code');
@@ -533,25 +550,30 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     const forget = db.prepare(DELETE_FILE_RECORD_SQL);
     try {
       db.transaction(() => {
-        const touched: { text_hash: string }[] = file
+        const touched: { workspace_root: string; text_hash: string }[] = file
           ? (db
               .prepare(
-                'DELETE FROM code_symbols WHERE workspace_root=? AND file_path=? RETURNING text_hash',
+                'DELETE FROM code_symbols WHERE workspace_root=? AND file_path=? RETURNING workspace_root, text_hash',
               )
               .all(file.workspaceRoot, file.filePath) as {
+              workspace_root: string;
               text_hash: string;
             }[])
           : [];
         if (file) forget.run(file.workspaceRoot, file.filePath);
         rows.forEach((e, i) => {
           const old = prior.get(e.workspaceRoot, e.subject) as
-            { file_path: string; text_hash: string } | undefined;
+            | { file_path: string; workspace_root: string; text_hash: string }
+            | undefined;
           if (old) {
             touched.push(old);
             forget.run(e.workspaceRoot, old.file_path);
           }
           if (!file) forget.run(e.workspaceRoot, e.filePath);
-          touched.push({ text_hash: hashes[i] });
+          touched.push({
+            workspace_root: e.workspaceRoot,
+            text_hash: hashes[i],
+          });
           upsertStmt.run({
             id: ulid(),
             workspace_root: e.workspaceRoot,
@@ -576,10 +598,18 @@ export class CodeSymbolStore implements ICodeSymbolReader {
           );
       })();
       this.revision++;
-      await this.fill([...new Set(hashes)]);
     } catch (error: unknown) {
       this.connection.handleFatalWriteError(error);
       throw error;
+    }
+    try {
+      await this.fill([...new Set(hashes)]);
+    } catch (error: unknown) {
+      // degradation-audit: reported - source and dirty keys committed together.
+      this.connection.handleFatalWriteError(error);
+      this.logger.warn(
+        '[code-symbol-store] Vector publication deferred for repair',
+      );
     }
   }
 
@@ -616,7 +646,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     if (missing.length === 0) return 0;
 
     const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ? RETURNING text_hash`,
+      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ? RETURNING workspace_root, text_hash`,
     );
 
     const deleteRecordStmt = db.prepare(DELETE_FILE_RECORD_SQL);
@@ -627,6 +657,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       for (const filePath of payload.paths) {
         deleteRecordStmt.run(workspaceRoot, filePath);
         const rows = deleteSymbolsStmt.all(workspaceRoot, filePath) as {
+          workspace_root: string;
           text_hash: string;
         }[];
         this.changed(rows);
@@ -655,7 +686,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
   private deleteFileRows(workspaceRoot: string, filePath: string): number {
     const db = this.connection.db;
     const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ? RETURNING text_hash`,
+      `DELETE FROM code_symbols WHERE workspace_root = ? AND file_path = ? RETURNING workspace_root, text_hash`,
     );
     const deleteRecordStmt = db.prepare(DELETE_FILE_RECORD_SQL);
     type Payload = {
@@ -667,7 +698,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       const rows = deleteSymbolsStmt.all(
         payload.workspaceRoot,
         payload.filePath,
-      ) as { text_hash: string }[];
+      ) as { workspace_root: string; text_hash: string }[];
       this.changed(rows);
       return rows.length;
     }) as unknown as (...args: unknown[]) => unknown;
@@ -716,9 +747,12 @@ export class CodeSymbolStore implements ICodeSymbolReader {
         this.changed(
           db
             .prepare(
-              'SELECT DISTINCT text_hash FROM code_symbols WHERE workspace_root=? AND file_path=?',
+              'SELECT DISTINCT workspace_root, text_hash FROM code_symbols WHERE workspace_root=? AND file_path=?',
             )
-            .all(workspaceRoot, filePath) as { text_hash: string }[],
+            .all(workspaceRoot, filePath) as {
+            workspace_root: string;
+            text_hash: string;
+          }[],
           true,
         );
         return true;
@@ -913,13 +947,25 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     deadlineMs?: number,
   ): Promise<CodeSymbolHitPage> {
     if (this.searchWorker)
-      return this.searchWorker.searchSymbols(query, topK, workspaceRoot);
+      return this.searchWorker.searchSymbols(
+        query,
+        topK,
+        workspaceRoot,
+        deadlineMs ?? performance.now() + 5000,
+      );
     const changes = this.connection.db
       .prepare('SELECT total_changes() AS n')
       .get() as { n: number };
-    const key = JSON.stringify([query.trim(), topK, workspaceRoot, changes.n]);
+    const key = JSON.stringify([
+      query.trim(),
+      topK,
+      workspaceRoot,
+      changes.n,
+      selectedRoute(this.connection.db, workspaceRoot, 'code'),
+    ]);
+    const deadline = deadlineMs ?? performance.now() + 5000;
     const search = () =>
-      this.searchSymbolsInner(query, topK, workspaceRoot, deadlineMs);
+      this.searchSymbolsInner(query, topK, workspaceRoot, deadline);
     if (deadlineMs === undefined) return this.searchFlight.run(key, search);
     // Deadline-bound (the search worker): see MemorySearchService.searchRich.
     return this.searchFlight.run(
@@ -1257,6 +1303,19 @@ export class CodeSymbolStore implements ICodeSymbolReader {
     const startedAt = performance.now();
     const hits = reader.withResolved(route, (handle) => {
       if (handle.kind !== 'code') return null;
+      if (handle.space.providerId !== 'local') {
+        const current = selectedRoute(
+          this.connection.db,
+          workspaceRoot,
+          'code',
+        );
+        if (
+          current?.namespaceId !== route.namespaceId ||
+          current.selectionRevision !== route.selectionRevision ||
+          current.generation !== route.generation
+        )
+          return null;
+      }
       const distRows = codeVectorCandidates(
         this.connection,
         handle,
@@ -1349,7 +1408,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       clause.sql ? ` AND ${clause.sql}` : ''
     }`;
     const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE ${where} RETURNING text_hash`,
+      `DELETE FROM code_symbols WHERE ${where} RETURNING workspace_root, text_hash`,
     );
     const deleteRecordsStmt = db.prepare(
       `DELETE FROM code_symbol_files WHERE ${where}`,
@@ -1366,6 +1425,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       let totalDeleted = 0;
       for (const pattern of payload.patterns) {
         const rows = deleteSymbolsStmt.all(pattern, ...clause.values) as {
+          workspace_root: string;
           text_hash: string;
         }[];
         this.changed(rows);
@@ -1388,7 +1448,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
   purgeWorkspace(workspaceRoot: string): number {
     const db = this.connection.db;
     const deleteSymbolsStmt = db.prepare(
-      `DELETE FROM code_symbols WHERE workspace_root = ? RETURNING text_hash`,
+      `DELETE FROM code_symbols WHERE workspace_root = ? RETURNING workspace_root, text_hash`,
     );
     const deleteRecordsStmt = db.prepare(
       `DELETE FROM code_symbol_files WHERE workspace_root = ?`,
@@ -1401,6 +1461,7 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       deleteRecordsStmt.run(payload.workspaceRoot);
       deleteRootStmt.run(payload.workspaceRoot);
       const rows = deleteSymbolsStmt.all(payload.workspaceRoot) as {
+        workspace_root: string;
         text_hash: string;
       }[];
       this.changed(rows);

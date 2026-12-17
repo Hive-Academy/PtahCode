@@ -62,7 +62,7 @@ export interface HostBridgeEmbedderOptions {
   readonly modelId: string;
   readonly canRerank: boolean;
   readonly post: (message: SearchWorkerOutbound) => void;
-  readonly lookup?: (kind: IndexKind) => Route | null;
+  readonly lookup?: (kind: IndexKind, root?: string | null) => Route | null;
   /** Backstop on a host call. Default 5 000 ms. */
   readonly callTimeoutMs?: number;
 }
@@ -76,7 +76,15 @@ export class HostBridgeEmbedder implements IEmbedder {
   private readonly callTimeoutMs: number;
   private readonly calls = new Map<number, PendingCall>();
   private readonly context = new AsyncLocalStorage<QueryBinding>();
-  private readonly lookup?: (kind: IndexKind) => Route | null;
+  private readonly lookup?: (
+    kind: IndexKind,
+    root?: string | null,
+  ) => Route | null;
+  private readonly partial = new WeakSet<QueryBinding>();
+  get degraded() {
+    const binding = this.context.getStore();
+    return !!binding && this.partial.has(binding);
+  }
   private nextId = 1;
 
   constructor(options: HostBridgeEmbedderOptions) {
@@ -109,18 +117,26 @@ export class HostBridgeEmbedder implements IEmbedder {
     deadlineMs?: number,
   ) {
     const binding = this.context.getStore();
-    const route = this.lookup?.(kind);
+    const route = this.lookup?.(
+      kind,
+      typeof _scope === 'string' ? _scope : _scope?.root,
+    );
     if (!binding || !route) throw new Error('Missing local query route');
     binding.route = route;
     const [vector] = await this.embed([text], {
       inputType: 'query',
       deadlineMs: deadlineMs ?? performance.now() + 5000,
     });
-    return { route, vector, degraded: false };
+    return { route: binding.route, vector, degraded: this.degraded };
   }
 
+  private readonly rerankable = new WeakSet<QueryBinding>();
+  private hasReranker() {
+    const binding = this.context.getStore();
+    return this.canRerank || (!!binding && this.rerankable.has(binding));
+  }
   reranker(_scope: MemoryPartition) {
-    return this.canRerank ? this : null;
+    return this.hasReranker() ? this : null;
   }
 
   embed(
@@ -187,7 +203,7 @@ export class HostBridgeEmbedder implements IEmbedder {
     topK: number,
     deadlineMs?: number,
   ): Promise<ReadonlyArray<{ id: string; score: number }>> {
-    if (!this.canRerank)
+    if (!this.hasReranker())
       return Promise.reject(new Error('host reranker unavailable'));
     const binding = this.context.getStore();
     const bounded = candidates
@@ -256,6 +272,22 @@ export class HostBridgeEmbedder implements IEmbedder {
     ) {
       call.reject(new Error('Unexpected query route'));
     } else if (call.kind === 'embed' && reply.kind === 'embed-result') {
+      if (reply.fallbackRoute && call.binding) {
+        if (
+          reply.fallbackRoute.selectionRevision !== 0 ||
+          reply.fallbackRoute.dim !== this.dim
+        ) {
+          call.reject(new Error('Invalid local fallback'));
+          return;
+        }
+        call.binding.route = reply.fallbackRoute;
+        this.partial.add(call.binding);
+      }
+      if (call.binding) {
+        if (reply.canRerank && call.binding.route?.selectionRevision)
+          this.rerankable.add(call.binding);
+        else this.rerankable.delete(call.binding);
+      }
       const vectors = reply.vectors.map((v) => Float32Array.from(v));
       if (
         vectors.length !== call.count ||
@@ -268,6 +300,7 @@ export class HostBridgeEmbedder implements IEmbedder {
         call.reject(new Error('Invalid embedding response'));
       else call.resolve(vectors);
     } else if (call.kind === 'rerank' && reply.kind === 'rerank-result') {
+      if (reply.degraded && call.binding) this.partial.add(call.binding);
       call.resolve(reply.ranked);
     } else if (reply.kind === 'host-call-failed') {
       call.reject(

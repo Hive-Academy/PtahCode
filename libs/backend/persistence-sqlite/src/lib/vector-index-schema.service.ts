@@ -7,6 +7,40 @@ import type {
 } from './embedding-index.types';
 import type { SqliteDatabase } from './sqlite-connection.service';
 
+/** Host-private SQLite fields. The caller validates the destination and
+ * recomputes consent against the canonical root before authorizing a call. */
+export interface EmbeddingWorkspaceRow {
+  readonly workspace_root: string;
+  readonly source_root: string | null;
+  readonly directory_id: string | null;
+  readonly provider_id:
+    'local' | 'openai-compat' | 'voyage' | 'cohere' | 'jina';
+  readonly endpoint: string | null;
+  readonly model_id: string | null;
+  readonly dim: number | null;
+  readonly rerank_model: string | null;
+  readonly selection_revision: number;
+  readonly consent_digest: string | null;
+  readonly consent_at: number | null;
+}
+
+export function readEmbeddingWorkspace(
+  db: SqliteDatabase,
+  workspaceRoot: string,
+  identity?: string,
+): EmbeddingWorkspaceRow | null {
+  const row = db
+    .prepare(
+      `SELECT workspace_root, source_root, directory_id, provider_id, endpoint, model_id, dim,
+    rerank_model, selection_revision, consent_digest, consent_at
+    FROM embedding_workspace WHERE directory_id=@identity OR workspace_root=@workspaceRoot
+    ORDER BY directory_id=@identity DESC, selection_revision DESC, provider_id='local' DESC LIMIT 1`,
+    )
+    .get({ workspaceRoot, identity: identity ?? null }) as
+    EmbeddingWorkspaceRow | undefined;
+  return row ?? null;
+}
+
 interface Namespace extends Space {
   namespaceId: number;
   kind: IndexKind;
@@ -86,7 +120,19 @@ function tableSql({ table, dim }: VectorIndexHandle): string {
   return `CREATE VIRTUAL TABLE ${table} USING vec0(embedding FLOAT[${dim}])`;
 }
 
-function triggerSql({ table }: VectorIndexHandle): string {
+function needsDeleteTrigger(handle: VectorIndexHandle): boolean {
+  return handle.kind === 'memory' || handle.space.providerId !== 'local';
+}
+
+function triggerSql({ table, kind, namespaceId }: VectorIndexHandle): string {
+  // BYO code is shared by hash. Only removal of the final key releases the
+  // vector. Deleting an individual source occurrence must leave it intact.
+  if (kind === 'code') {
+    return `CREATE TRIGGER ${table}_ad AFTER DELETE ON code_vector_keys
+      WHEN old.namespace_id = ${namespaceId} BEGIN
+      DELETE FROM ${table} WHERE rowid = old.vector_id;
+    END`;
+  }
   return `CREATE TRIGGER ${table}_ad AFTER DELETE ON memory_chunks BEGIN
     DELETE FROM ${table} WHERE rowid = old.rowid;
   END`;
@@ -178,7 +224,7 @@ export class VectorIndexReader {
     );
     return (
       !!exists.get(handle.table, tableSql(handle)) &&
-      (handle.kind === 'code' ||
+      (!needsDeleteTrigger(handle) ||
         !!exists.get(`${handle.table}_ad`, triggerSql(handle)))
     );
   }
@@ -311,7 +357,7 @@ export class VectorIndexSchemaService extends VectorIndexReader {
   private retireOwner(owner: Namespace, now: number) {
     const id = owner.namespaceId;
     const handle = handleFor(owner, 0);
-    if (owner.kind === 'memory')
+    if (needsDeleteTrigger(handle))
       this.db.exec(`DROP TRIGGER IF EXISTS ${handle.table}_ad`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS embedding_retired_tables (
       namespace_id INTEGER NOT NULL, generation INTEGER NOT NULL,
@@ -442,11 +488,9 @@ export class VectorIndexSchemaService extends VectorIndexReader {
       next.selectionRevision,
     );
     this.db.exec(tableSql(handle));
-    if (kind === 'memory') {
-      if (space.providerId === 'local')
-        this.db.exec('DROP TRIGGER IF EXISTS memory_chunks_vec_ad');
-      this.db.exec(triggerSql(handle));
-    }
+    if (kind === 'memory' && space.providerId === 'local')
+      this.db.exec('DROP TRIGGER IF EXISTS memory_chunks_vec_ad');
+    if (needsDeleteTrigger(handle)) this.db.exec(triggerSql(handle));
     this.db
       .prepare(
         `UPDATE embedding_index_meta SET schema_state='ready', updated_at=?

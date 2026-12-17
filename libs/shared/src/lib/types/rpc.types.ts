@@ -883,6 +883,12 @@ import type {
   DbOpenBindingFolderResult,
   EmbedderStatusParams,
   EmbedderStatusResult,
+  EmbedderSettingsParams,
+  EmbedderSettingsResult,
+  EmbedderConfigureParams,
+  EmbedderConfigureResult,
+  EmbedderKeyParams,
+  EmbedderKeyResult,
   EmbedderRetryParams,
   EmbedderRetryResult,
 } from './rpc/rpc-persistence.types';
@@ -2972,6 +2978,18 @@ export interface RpcMethodRegistry
     params: EmbedderRetryParams;
     result: EmbedderRetryResult;
   };
+  'embedder:settings': {
+    params: EmbedderSettingsParams;
+    result: EmbedderSettingsResult;
+  };
+  'embedder:configure': {
+    params: EmbedderConfigureParams;
+    result: EmbedderConfigureResult;
+  };
+  'embedder:key': {
+    params: EmbedderKeyParams;
+    result: EmbedderKeyResult;
+  };
   'indexing:getStatus': {
     params: IndexingGetStatusParams;
     result: IndexingGetStatusResult;
@@ -4347,6 +4365,9 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
 
   'embedder:status': true,
   'embedder:retry': true,
+  'embedder:settings': true,
+  'embedder:configure': true,
+  'embedder:key': true,
 
   'indexing:getStatus': true,
   'indexing:start': true,

@@ -122,6 +122,17 @@ describe('embedder worker load attempts', () => {
     });
   });
 
+  it('answers warmup while the optional reranker is stalled', async () => {
+    const { posted, send, pipeline } = await startWorker();
+    pipeline
+      .mockResolvedValueOnce(extract())
+      .mockReturnValueOnce(new Promise(() => undefined));
+    send({ id: 1, type: 'warmup' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(posted).toContainEqual({ id: 1, ok: true, ranked: [] });
+    send({ id: 2, type: 'dispose' });
+    await jest.advanceTimersByTimeAsync(0);
+  });
   it('terminates reranker progress even when warmup succeeds', async () => {
     const { posted, send, pipeline } = await startWorker();
     pipeline

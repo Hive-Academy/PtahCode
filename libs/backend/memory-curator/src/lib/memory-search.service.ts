@@ -1,3 +1,8 @@
+import {
+  selectedRoute,
+  selectedIndex,
+  readSelection,
+} from './providers/workspace-embedding-settings';
 /**
  * MemorySearchService — hybrid BM25 (FTS5) + vector (sqlite-vec) search
  * with Reciprocal Rank Fusion (RRF). Falls back to BM25-only when
@@ -225,6 +230,16 @@ function ordinaryPartition(
   return { kind: 'unowned', root: workspaceRoot };
 }
 
+// A partition controls row access. Conflicting root hints cannot authorize inference.
+function inferenceScope(
+  partition: MemoryPartition,
+  root: string | null | undefined,
+) {
+  return root !== undefined && root !== partition.root
+    ? ordinaryPartition(undefined)
+    : partition;
+}
+
 /** The search-mode partition predicate on `memories m`, as an `AND` clause. */
 function searchScopeClause(partition: MemoryPartition): SqlFragment {
   const predicate = partitionPredicate(partition, 'search', 'm');
@@ -316,15 +331,22 @@ export class MemorySearchService implements IMemoryReader {
   private readonly resolver: MemoryQueryResolver;
 
   // A publication can change coverage without a source write, even at the same width.
-  private indexVersion(available: boolean): readonly unknown[] | null {
+  private indexVersion(
+    available: boolean,
+    root?: string | null,
+  ): readonly unknown[] | null {
     if (!available) return ['lexical'];
     try {
       const db = this.connection.db;
       const reader = new VectorIndexReader(db);
-      const route = reader.lookup(localSpace(this.embedder), 'memory');
+      const selected = selectedIndex(db, root, 'memory');
+      const route =
+        selected?.route ?? reader.lookup(localSpace(this.embedder), 'memory');
       if (!route || !reader.resolve(route)) return null;
-      const job = new VectorIndexRegistry(db).job(route.namespaceId);
+      const job =
+        selected?.job ?? new VectorIndexRegistry(db).job(route.namespaceId);
       return [
+        root ? readSelection(db, root).revision : 0,
         'query',
         route,
         job?.generation,
@@ -362,7 +384,7 @@ export class MemorySearchService implements IMemoryReader {
       principal,
       partitionCacheScope(partition, 'search'),
       this.store.getPartitionRevision(partition, 'search'),
-      this.indexVersion(this.vecStatus.available),
+      this.indexVersion(this.vecStatus.available, partition.root),
       normalizedQuery,
       limit,
     ]);
@@ -385,6 +407,7 @@ export class MemorySearchService implements IMemoryReader {
       this.store.getPartitionRevision(partition, 'search'),
       this.indexVersion(
         !!filter.query?.trim() && this.connection.vecExtensionLoaded,
+        partition.root,
       ),
       {
         q: (filter.query ?? '').trim().toLowerCase(),
@@ -461,19 +484,22 @@ export class MemorySearchService implements IMemoryReader {
         query,
         topK,
         workspaceRoot,
-        deadlineMs ?? performance.now() + 5000,
+        deadlineMs,
         partition,
       );
     const scope = partition ?? ordinaryPartition(workspaceRoot);
-    const key = this.makeCacheKey(
-      principal,
-      scope,
-      query.trim(),
-      Math.max(1, Math.min(50, topK)),
-    );
+    const inference = inferenceScope(scope, workspaceRoot);
+    const key =
+      (scope === inference ? '' : 'local:') +
+      this.makeCacheKey(
+        principal,
+        scope,
+        query.trim(),
+        Math.max(1, Math.min(50, topK)),
+      );
     const deadline = deadlineMs ?? performance.now() + 5000;
     const search = () =>
-      this.searchRichTracked(query, topK, scope, key, deadline);
+      this.searchRichTracked(query, topK, scope, key, inference, deadline);
     if (deadlineMs === undefined) return this.searchFlight.run(key, search);
     // A deadline-bound search (the search worker's) joins only work due in the
     // same second, and skips the process-wide serial queue: that wait would be
@@ -490,12 +516,21 @@ export class MemorySearchService implements IMemoryReader {
     topK: number,
     partition: MemoryPartition,
     cacheKey: string,
+    inference: MemoryPartition,
     deadlineMs?: number,
   ): Promise<MemorySearchResponse> {
     return this.tracer.startSpan(
       'memory.searchRich',
       { op: 'db.query', topK, queryLength: query.length },
-      () => this.searchRichInner(query, topK, partition, cacheKey, deadlineMs),
+      () =>
+        this.searchRichInner(
+          query,
+          topK,
+          partition,
+          cacheKey,
+          inference,
+          deadlineMs,
+        ),
     );
   }
 
@@ -504,6 +539,7 @@ export class MemorySearchService implements IMemoryReader {
     topK: number,
     partition: MemoryPartition,
     cacheKey: string,
+    inference: MemoryPartition,
     deadlineMs?: number,
   ): Promise<MemorySearchResponse> {
     const limit = Math.max(1, Math.min(50, topK));
@@ -525,6 +561,7 @@ export class MemorySearchService implements IMemoryReader {
     // Dirty coverage and skipped reranks keep the available vector hits
     // without caching the answer as full quality.
     let partial = false;
+    let localFallback = false;
     if (!bm25Only) {
       try {
         const remaining = remainingMs(deadlineMs);
@@ -535,6 +572,7 @@ export class MemorySearchService implements IMemoryReader {
           Math.min(100, limit * 2),
           partition,
           deadlineMs,
+          inference,
         );
         const result = await withinBudget(
           vector,
@@ -542,8 +580,9 @@ export class MemorySearchService implements IMemoryReader {
           'vector search',
         );
         vecRows = result.rows;
-        degraded = result.degraded;
-        partial = result.partial;
+        localFallback = result.localFallback;
+        degraded = result.degraded && !localFallback;
+        partial = result.partial || localFallback;
       } catch (err) {
         this.logger.warn(
           '[memory-curator] vec search failed; falling back to BM25',
@@ -559,7 +598,11 @@ export class MemorySearchService implements IMemoryReader {
     const bm25Weight = tokenCount < 4 ? 0.6 : 0.3;
     const weights = { bm25: bm25Weight, vec: 1 - bm25Weight };
     let fused = this.rrfFuse(bm25Rows, vecRows, limit * 4, { k: 25, weights });
-    const reranker = this.resolver.reranker(partition);
+    const reranker = localFallback
+      ? isReranker(this.embedder)
+        ? this.embedder
+        : null
+      : this.resolver.reranker(inference);
     if (!degraded && fused.length >= 5 && reranker !== null) {
       const reranked = await rerankFused(
         reranker,
@@ -653,11 +696,12 @@ export class MemorySearchService implements IMemoryReader {
     limit: number,
     partition: MemoryPartition,
     deadlineMs: number | undefined,
+    inference: MemoryPartition = partition,
   ) {
     return this.tracer.startSpan(
       'memory.vecSearch',
       { op: 'db.query.vector', topK: limit },
-      () => this.vecSearchInner(query, limit, partition, deadlineMs),
+      () => this.vecSearchInner(query, limit, partition, deadlineMs, inference),
     );
   }
   private async vecSearchInner(
@@ -665,19 +709,22 @@ export class MemorySearchService implements IMemoryReader {
     limit: number,
     partition: MemoryPartition,
     deadlineMs: number | undefined,
+    inference: MemoryPartition = partition,
   ) {
     const {
       route,
       vector: vec,
       degraded,
-    } = await this.resolver.query(partition, 'memory', query, deadlineMs);
+    } = await this.resolver.query(inference, 'memory', query, deadlineMs);
     if (!vec || vec.length !== route.dim || !vec.every(Number.isFinite))
       throw new Error('Invalid query vector');
     if (remainingMs(deadlineMs) <= 200)
       throw new BudgetExceededError('vector search', 0);
     const db = this.connection.db;
     const reader = new VectorIndexReader(db);
-    const current = reader.lookup(localSpace(this.embedder), 'memory');
+    const current = route.selectionRevision
+      ? selectedRoute(db, partition.root, 'memory')
+      : reader.lookup(localSpace(this.embedder), 'memory');
     if (
       current?.namespaceId !== route.namespaceId ||
       current.generation !== route.generation ||
@@ -685,13 +732,23 @@ export class MemorySearchService implements IMemoryReader {
     )
       throw new Error('Stale memory route');
     const result = reader.withResolved(route, (handle) => {
-      if (handle.kind !== 'memory') return null;
-      const job = new VectorIndexRegistry(db).job(route.namespaceId);
+      const selected = route.selectionRevision
+        ? selectedIndex(db, partition.root, 'memory')
+        : null;
+      if (
+        handle.kind !== 'memory' ||
+        (route.selectionRevision &&
+          selected?.route.namespaceId !== route.namespaceId)
+      )
+        return null;
+      const job =
+        selected?.job ?? new VectorIndexRegistry(db).job(route.namespaceId);
       // markDirty moves a published job from ready to dirty. Its scoped
       // candidates can still be reranked, but coverage can change between
       // writes without advancing the job sequence. Keep both LRUs cold.
       return {
         rows: this.vectorRows(vec, limit, partition, handle),
+        localFallback: degraded && route.selectionRevision === 0,
         partial: job?.stage === 'dirty',
         degraded:
           degraded ||
@@ -831,7 +888,9 @@ export class MemorySearchService implements IMemoryReader {
     // `partition` (bot access only) replaces `filter.workspaceRoot`; absent,
     // the listing is the ordinary unowned one (`''` and omitted = every root).
     const scope = partition ?? ordinaryPartition(filter.workspaceRoot);
-    const cacheKey = this.makeIndexCacheKey(principal, scope, filter);
+    const cacheKey =
+      (inferenceScope(scope, filter.workspaceRoot) === scope ? '' : 'local:') +
+      this.makeIndexCacheKey(principal, scope, filter);
     const deadlineMs = performance.now() + 5000;
     return this.indexFlight.run(cacheKey, () =>
       this.searchIndexTracked(filter, scope, cacheKey, deadlineMs),
@@ -895,6 +954,7 @@ export class MemorySearchService implements IMemoryReader {
               Math.min(100, limit * 2),
               partition,
               deadlineMs,
+              inferenceScope(partition, filter.workspaceRoot),
             ),
             remaining - 200,
             'vector search',

@@ -1,3 +1,4 @@
+import { selectedRoute } from './providers/workspace-embedding-settings';
 /**
  * Message handling for the SQLite search utility process. Transport-free so it
  * can be driven by a test; `search-worker.ts` wires it to Electron's
@@ -203,7 +204,9 @@ export class SearchWorkerRuntime {
     };
     const vecStatus: VecAvailability = { available: vecLoaded };
     const bridge = new HostBridgeEmbedder({
-      lookup: (kind) => {
+      lookup: (kind, root) => {
+        const selected = selectedRoute(db, root, kind);
+        if (selected) return selected;
         const reader = new VectorIndexReader(db);
         const route = reader.lookup(
           localSpace({

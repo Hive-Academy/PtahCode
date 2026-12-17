@@ -67,7 +67,8 @@ export async function rerankFused<E extends RerankEntry>(
     if (reranked.length !== topK) return { fused, outcome: 'partial' };
     return {
       fused: reranked.concat(fused.slice(head.length)).slice(0, limit),
-      outcome: 'reranked',
+      outcome:
+        'degraded' in reranker && reranker.degraded ? 'partial' : 'reranked',
     };
   } catch (err: unknown) {
     if (err instanceof BudgetExceededError) {

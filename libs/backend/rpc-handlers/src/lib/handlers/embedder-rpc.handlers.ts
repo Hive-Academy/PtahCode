@@ -1,3 +1,17 @@
+import { EmbeddingSettingsHandlers } from './embedding-settings.handlers';
+import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
+import {
+  PERSISTENCE_TOKENS,
+  type SqliteConnectionService,
+} from '@ptah-extension/persistence-sqlite';
+import type {
+  EmbeddingProviderRouter,
+  ReembedCoordinator,
+} from '@ptah-extension/memory-curator';
+import type { IAuthSecretsService } from '@ptah-extension/vscode-core';
 /**
  * Embedder RPC Handlers.
  *
@@ -35,6 +49,9 @@ import type {
 @injectable()
 export class EmbedderRpcHandlers {
   static readonly METHODS = [
+    'embedder:settings',
+    'embedder:configure',
+    'embedder:key',
     'embedder:status',
     'embedder:retry',
   ] as const satisfies readonly RpcMethodName[];
@@ -44,16 +61,36 @@ export class EmbedderRpcHandlers {
     @inject(TOKENS.RPC_HANDLER) private readonly rpcHandler: RpcHandler,
     @inject(MEMORY_TOKENS.EMBEDDER_STATUS)
     private readonly embedderStatus: EmbedderStatusService,
-  ) {}
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    workspace?: IWorkspaceProvider,
+    @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION, { isOptional: true })
+    connection?: SqliteConnectionService,
+    @inject(MEMORY_TOKENS.EMBEDDING_ROUTER, { isOptional: true })
+    router?: EmbeddingProviderRouter,
+    @inject(MEMORY_TOKENS.REEMBED_COORDINATOR, { isOptional: true })
+    coordinator?: ReembedCoordinator,
+    @inject(TOKENS.AUTH_SECRETS_SERVICE, { isOptional: true })
+    secrets?: IAuthSecretsService,
+  ) {
+    this.settings = new EmbeddingSettingsHandlers(
+      workspace,
+      connection,
+      router,
+      coordinator,
+      secrets,
+    );
+  }
+  private readonly settings: EmbeddingSettingsHandlers;
 
   register(): void {
+    this.settings.register(this.rpcHandler);
     this.rpcHandler.registerMethod<EmbedderStatusParams, EmbedderStatusResult>(
       'embedder:status',
       () => this.handleStatus(),
     );
     this.rpcHandler.registerMethod<EmbedderRetryParams, EmbedderRetryResult>(
       'embedder:retry',
-      () => this.handleRetry(),
+      (params) => this.handleRetry(params),
     );
     this.logger.info('[embedder] RPC handlers registered');
   }
@@ -75,22 +112,32 @@ export class EmbedderRpcHandlers {
     return { status: this.readStatus() };
   }
 
-  private async handleRetry(): Promise<EmbedderRetryResult> {
-    const resume = this.readStatus().reembed?.stage === 'failed';
+  private async handleRetry(
+    params: EmbedderRetryParams,
+  ): Promise<EmbedderRetryResult> {
+    if (
+      !params ||
+      typeof params !== 'object' ||
+      Array.isArray(params) ||
+      Object.keys(params).length
+    ) {
+      const queuedJobId = this.settings.retry(params);
+      return {
+        ok: false,
+        status: this.readStatus(),
+        ...(queuedJobId ? { queuedJobId } : {}),
+        message: queuedJobId
+          ? 'Workspace retry scheduled.'
+          : 'The retry failed.',
+      };
+    }
     try {
       await this.embedderStatus.retry();
       const status = this.readStatus();
-      const ok = resume
-        ? !!status.reembed && status.reembed.stage !== 'failed'
-        : status.ready;
       return {
-        ok,
+        ok: status.ready,
         status,
-        message: ok
-          ? resume
-            ? 'Indexing resumed.'
-            : 'The model is ready.'
-          : 'The retry failed.',
+        message: status.ready ? 'The model is ready.' : 'The retry failed.',
       };
     } catch {
       this.logger.warn('[embedder] Retry failed.');

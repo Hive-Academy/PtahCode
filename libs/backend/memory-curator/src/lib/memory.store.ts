@@ -1,3 +1,4 @@
+import { queueWorkspaceVectors } from './providers/workspace-vector-targets';
 import { localSpace } from './scoped-vector-search';
 import type {
   MemoryGraphParams,
@@ -745,8 +746,10 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     const fetchRowidStmt = db.prepare(
       `SELECT rowid AS rowid FROM memory_chunks WHERE id = ?`,
     );
+    const inserted: string[] = [];
     for (const c of chunks) {
       const cid = chunkId(ulid());
+      inserted.push(cid);
       insertChunkStmt.run({
         id: cid,
         memory_id: memory,
@@ -781,6 +784,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
           sourceRevision: ulid(),
         });
     }
+    queueWorkspaceVectors(db, 'memory', inserted, memory);
   }
 
   private async embedderEmbed(
@@ -1083,14 +1087,16 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   forget(id: MemoryId, access?: PartitionPrincipal): void {
     const partition = access?.partition ?? UNOWNED_ANY_ROOT;
     const pred = partitionPredicate(partition, 'id', '');
-    const change = this.inPrincipalTx(access, () => {
+    const change = this.connection.db.transaction(() => {
+      if (access) this.assertPrincipalLive(access);
       const found = this.lookupPartition(id, partition);
       this.connection.db
         .prepare(`DELETE FROM memories WHERE id = ? AND (${pred.sql})`)
         .run(id, ...pred.params);
       if (found) this.markDeletion();
       return found;
-    });
+    })();
+    // The in-memory cache generation advances only after a successful commit.
     if (change) this.markPartitionsChanged([change]);
   }
 
@@ -1506,11 +1512,24 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
           SET quarantined_at = NULL, quarantine_reason = NULL
         WHERE quarantined_at IS NOT NULL
           AND (${pred.sql})
-          ${selectorSql}`,
+          ${selectorSql} RETURNING id`,
     );
     const txn = db.transaction((() => {
       this.assertPrincipalLive(access);
-      return Number(statement.run(...params).changes);
+      const restored = statement.all(...params) as { id: string }[];
+      const chunks = db.prepare(
+        'SELECT id FROM memory_chunks WHERE memory_id=?',
+      );
+      for (const { id } of restored) {
+        const rows = chunks.all(id) as { id: string }[];
+        queueWorkspaceVectors(
+          db,
+          'memory',
+          rows.map((row) => row.id),
+          id,
+        );
+      }
+      return restored.length;
     }) as (...args: unknown[]) => unknown) as unknown as () => number;
     let restored: number;
     try {

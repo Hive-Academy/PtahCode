@@ -176,7 +176,7 @@ describe('EmbedderRpcHandlers', () => {
       });
     });
 
-    it('resumes a failed job before model readiness', async () => {
+    it('does not claim local readiness when only a job resumed', async () => {
       embedderStatus.setSnapshot({
         ...push,
         reembed: { ...push.reembed, stage: 'failed' },
@@ -185,7 +185,7 @@ describe('EmbedderRpcHandlers', () => {
         embedderStatus.setSnapshot({ ...push, ready: false });
       });
       expect(await rpcHandler._call('embedder:retry', {})).toMatchObject({
-        ok: true,
+        ok: false,
         status: { ready: false, reembed: push.reembed },
       });
     });
@@ -205,7 +205,23 @@ describe('EmbedderRpcHandlers', () => {
     });
   });
 
-  it('METHODS contains both method names', () => {
+  it('registers all settings and status methods', () => {
+    new EmbedderRpcHandlers(
+      logger as never,
+      rpcHandler as never,
+      embedderStatus as never,
+    ).register();
+    for (const method of [
+      'embedder:settings',
+      'embedder:configure',
+      'embedder:key',
+    ]) {
+      expect(EmbedderRpcHandlers.METHODS).toContain(method);
+      expect(rpcHandler.registerMethod).toHaveBeenCalledWith(
+        method,
+        expect.any(Function),
+      );
+    }
     expect(EmbedderRpcHandlers.METHODS).toContain('embedder:status');
     expect(EmbedderRpcHandlers.METHODS).toContain('embedder:retry');
   });

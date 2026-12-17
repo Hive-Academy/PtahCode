@@ -169,6 +169,38 @@ it('reranks a published dirty index and refreshes both paths until coverage sett
   expect(knnK).toHaveLength(4);
 });
 
+it('reranks successful local vector fallback locally and keeps the cache cold', async () => {
+  const rows = [1, 2, 3, 4, 5].map(chunk);
+  const { connection } = makeConnection(rows, () => [
+    { rowid: 1, distance: 0.1 },
+  ]);
+  const rerank = jest.fn(async () =>
+    rows.map(({ rowid }) => ({ id: String(rowid), score: 1 / rowid })),
+  );
+  const reranker = jest.fn(() => null);
+  const service = makeService(
+    connection,
+    { ...staticEmbedder(), rerank } as IEmbedder,
+    makeLogger(),
+    {
+      query: async () => ({
+        route: {
+          namespaceId: 1,
+          generation: 1,
+          selectionRevision: 0,
+          dim: 384,
+        },
+        vector: new Float32Array(384),
+        degraded: true,
+      }),
+      reranker,
+    },
+  );
+  for (let i = 0; i < 2; i++) await service.searchRich('text', 5, '/a');
+  expect(rerank).toHaveBeenCalledTimes(2);
+  expect(reranker).not.toHaveBeenCalled();
+});
+
 it('never caches a degraded resolver response in either search path', async () => {
   const { connection, knnK } = makeConnection([chunk(1)], () => [
     { rowid: 1, distance: 0.1 },

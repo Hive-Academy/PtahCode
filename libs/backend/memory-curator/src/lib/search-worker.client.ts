@@ -209,11 +209,13 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
     query: string,
     topK: number,
     workspaceRoot?: string,
+    deadlineMs?: number,
   ): Promise<CodeSymbolHitPage> {
     return this.request(
       { kind: 'symbols', query, topK: clampTopK(topK), workspaceRoot },
       this.schemas.symbols,
       { hits: [], bm25Only: true },
+      deadlineMs,
     );
   }
 
@@ -632,7 +634,9 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
       )
         return;
       if (reply.kind === 'embed-result')
-        slot.embeddedRoute = JSON.stringify(reply.binding?.route);
+        slot.embeddedRoute = JSON.stringify(
+          reply.fallbackRoute ?? reply.binding?.route,
+        );
     }
     try {
       child.postMessage(reply);

@@ -9,7 +9,9 @@ import { sql as symbols, vecSql as code } from './migrations/0013_code_symbols';
 import { vecSql as cleanup } from './migrations/0019_memory_chunks_vec_cleanup';
 import { sql as fingerprints } from './migrations/0077_code_symbol_files';
 import { sql as registry } from './migrations/0098_embedding_index_meta';
+import { sql as workspace } from './migrations/0099_embedding_workspace';
 import {
+  readEmbeddingWorkspace,
   VectorIndexReader,
   VectorIndexSchemaService,
 } from './vector-index-schema.service';
@@ -308,6 +310,126 @@ describe('VectorIndexSchemaService', () => {
     expect(
       db.prepare('SELECT rowid FROM memory_chunks_vec').get(),
     ).toBeUndefined();
+  });
+
+  it.each(['memory', 'code'] as const)(
+    'keeps %s selections separate across hosts, equal widths and restart',
+    (kind) => {
+      db.exec(workspace);
+      const wide = {
+        ...space,
+        providerId: 'voyage',
+        endpointId: 'a'.repeat(64),
+        dim: 1536,
+      };
+      const other = { ...wide, providerId: 'jina', endpointId: 'b'.repeat(64) };
+      const localHandle = required(schema.ensure(space, kind));
+      const peer = new Database(file);
+      peer.loadExtension?.(vec.getLoadablePath());
+      try {
+        const second = new VectorIndexSchemaService(peer);
+        db.prepare(
+          `INSERT INTO embedding_workspace
+        (workspace_root,provider_id,endpoint,model_id,dim,selection_revision,consent_digest,consent_at)
+        VALUES (?,?,'https://example.org',?,?,1,?,1)`,
+        ).run('/a', wide.providerId, wide.modelId, wide.dim, 'c'.repeat(64));
+        peer
+          .prepare(
+            `INSERT INTO embedding_workspace
+        (workspace_root,provider_id,endpoint,model_id,dim,selection_revision,consent_digest,consent_at)
+        VALUES (?,?,'https://other.example.org',?,?,1,?,1)`,
+          )
+          .run(
+            '/b',
+            other.providerId,
+            other.modelId,
+            other.dim,
+            'd'.repeat(64),
+          );
+        const first = required(schema.ensure(wide, kind));
+        const next = required(second.ensure(other, kind));
+        expect(second.ensure(wide, kind)).toEqual(first);
+        const handles = [localHandle, first, next];
+        expect(new Set(handles.map((h) => h.table)).size).toBe(3);
+        for (const [index, h] of handles.entries()) {
+          db.prepare(
+            `INSERT INTO ${h.table}(rowid,embedding) VALUES (1,?)`,
+          ).run(Buffer.alloc(h.dim * 4, index + 1));
+        }
+        const disable =
+          db.prepare(`UPDATE embedding_workspace SET provider_id='local',endpoint=NULL,
+        model_id=NULL,dim=NULL,consent_digest=NULL,consent_at=NULL,selection_revision=selection_revision+1
+        WHERE workspace_root=? AND selection_revision=?`);
+        expect(disable.run('/a', 1).changes).toBe(1);
+        expect(disable.run('/a', 1).changes).toBe(0);
+        expect(schema.ensure(space, kind)).toEqual(localHandle);
+        db.close();
+        db = new Database(file);
+        db.loadExtension?.(vec.getLoadablePath());
+        schema = new VectorIndexSchemaService(db);
+        expect(readEmbeddingWorkspace(db, '/a')).toMatchObject({
+          provider_id: 'local',
+          selection_revision: 2,
+          consent_digest: null,
+        });
+        expect(readEmbeddingWorkspace(db, '/b')).toMatchObject({
+          provider_id: 'jina',
+          selection_revision: 1,
+          dim: 1536,
+        });
+        for (const [index, h] of handles.entries()) {
+          expect(schema.resolve(h)).toEqual(h);
+          expect(
+            db.prepare(`SELECT embedding FROM ${h.table} WHERE rowid=1`).get(),
+          ).toEqual({ embedding: Buffer.alloc(h.dim * 4, index + 1) });
+        }
+        if (kind === 'memory') {
+          db.exec('DELETE FROM memory_chunks');
+          for (const h of handles)
+            expect(
+              db.prepare(`SELECT rowid FROM ${h.table}`).get(),
+            ).toBeUndefined();
+        }
+      } finally {
+        peer.close();
+      }
+    },
+  );
+
+  it('releases BYO code by registry key and repairs a missing trigger without touching local', () => {
+    const target = {
+      ...space,
+      providerId: 'cohere',
+      endpointId: 'c'.repeat(64),
+    };
+    const remote = required(schema.ensure(target, 'code'));
+    const localHandle = required(schema.ensure(space, 'code'));
+    db.prepare(
+      'INSERT INTO code_vector_keys(namespace_id,text_hash) VALUES (?,?)',
+    ).run(remote.namespaceId, 'hash');
+    for (const h of [remote, localHandle]) {
+      db.prepare(`INSERT INTO ${h.table}(rowid,embedding) VALUES(1,?)`).run(
+        Buffer.alloc(768 * 4),
+      );
+    }
+    db.exec('DELETE FROM code_symbols');
+    expect(db.prepare(`SELECT rowid FROM ${remote.table}`).get()).toEqual({
+      rowid: 1,
+    });
+    db.prepare('DELETE FROM code_vector_keys WHERE namespace_id=?').run(
+      remote.namespaceId,
+    );
+    expect(
+      db.prepare(`SELECT rowid FROM ${remote.table}`).get(),
+    ).toBeUndefined();
+    expect(db.prepare(`SELECT rowid FROM ${localHandle.table}`).get()).toEqual({
+      rowid: 1,
+    });
+    db.exec(`DROP TRIGGER ${remote.table}_ad`);
+    expect(schema.resolve(remote)).toBeNull();
+    const replacement = required(schema.ensure(target, 'code'));
+    expect(replacement.generation).toBeGreaterThan(remote.generation);
+    expect(schema.resolve(localHandle)).toEqual(localHandle);
   });
 
   it('derives additional table names from numeric IDs and cleans up every namespace', () => {

@@ -4,9 +4,10 @@ import { ClaudeRpcService } from '@ptah-extension/core';
 import { createMockRpcService, rpcSuccess } from '@ptah-extension/core/testing';
 import { VecEmbedderRecoveryService } from '@ptah-extension/memory-curator-ui/services';
 import type { EmbedderStatusWire } from '@ptah-extension/shared';
+import { EmbeddingSettingsService } from './embedding-settings.service';
 import { MemoryIndexStatusService } from './memory-index-status.service';
 
-function snapshot(sequence: number, generation = 1): EmbedderStatusWire {
+function snapshot(sequence: number, generation = 1) {
   return {
     ready: true,
     downloading: false,
@@ -18,10 +19,13 @@ function snapshot(sequence: number, generation = 1): EmbedderStatusWire {
       memory: { done: 1, total: 10 },
       code: { done: 2, total: 20 },
     },
-  };
+  } satisfies EmbedderStatusWire;
 }
 
-function setup(initial: EmbedderStatusWire | null = null) {
+function setup(
+  initial: EmbedderStatusWire | null = null,
+  scoped = signal<EmbedderStatusWire['reembed']>(undefined),
+) {
   const pushed = signal(initial);
   const rpc = createMockRpcService();
   let resolve!: (value: EmbedderStatusWire) => void;
@@ -32,6 +36,17 @@ function setup(initial: EmbedderStatusWire | null = null) {
   TestBed.configureTestingModule({
     providers: [
       MemoryIndexStatusService,
+      {
+        provide: EmbeddingSettingsService,
+        useValue: {
+          settings: () => ({
+            workspaceRevision: 'token',
+            config: { providerId: 'voyage' },
+            reembed: scoped(),
+          }),
+          refresh: jest.fn(),
+        },
+      },
       { provide: ClaudeRpcService, useValue: rpc },
       {
         provide: VecEmbedderRecoveryService,
@@ -51,6 +66,17 @@ function setup(initial: EmbedderStatusWire | null = null) {
 }
 
 describe('MemoryIndexStatusService', () => {
+  it('keeps scoped progress separate from local generations and restores local progress on revoke', () => {
+    const scoped = signal<EmbedderStatusWire['reembed']>(snapshot(1).reembed);
+    const { state, pushed } = setup(snapshot(4, 10), scoped);
+    pushed.set({ ...snapshot(5, 10), downloading: true });
+    TestBed.tick();
+    expect(state.status()?.downloading).toBe(true);
+    expect(state.status()?.reembed).toEqual(snapshot(1).reembed);
+    scoped.set(undefined);
+    expect(state.status()?.reembed).toEqual(snapshot(5, 10).reembed);
+  });
+
   it('uses pre-mount pushes and ignores a stale hydration and an older generation', async () => {
     const { state, pushed, rpc, hydrate } = setup(snapshot(4));
     expect(state.status()).toEqual(snapshot(4));
@@ -84,6 +110,53 @@ describe('MemoryIndexStatusService', () => {
     pushed.set({ ready: true, downloading: false });
     await hydrate({ ready: false, downloading: true });
     expect(state.status()?.ready).toBe(true);
+  });
+
+  it('requires the displayed workspace job acknowledgement instead of global success', async () => {
+    const scoped = signal<EmbedderStatusWire['reembed']>({
+      ...snapshot(1).reembed,
+      stage: 'failed',
+      jobId: 'workspace-7',
+    });
+    const { state, rpc, hydrate } = setup(null, scoped);
+    await hydrate(snapshot(1));
+    rpc.call.mockResolvedValueOnce(
+      rpcSuccess({ ok: true, status: snapshot(2) }),
+    );
+    await state.retry();
+    expect(rpc.call).toHaveBeenLastCalledWith(
+      'embedder:retry',
+      { workspaceRevision: 'token', jobId: 'workspace-7' },
+      { timeout: 60000 },
+    );
+    expect(state.retryFailed()).toBe(true);
+    rpc.call.mockResolvedValueOnce(
+      rpcSuccess({
+        ok: false,
+        queuedJobId: 'workspace-7',
+        status: snapshot(2),
+      }),
+    );
+    await state.retry();
+    expect(state.retryFailed()).toBe(false);
+  });
+  it('retries the local model first while its load error is displayed', async () => {
+    const scoped = signal<EmbedderStatusWire['reembed']>({
+      ...snapshot(1).reembed,
+      stage: 'failed',
+      jobId: 'workspace-7',
+    });
+    const { state, rpc, hydrate } = setup(null, scoped);
+    await hydrate({ ...snapshot(1), error: { message: 'load failed' } });
+    rpc.call.mockResolvedValueOnce(
+      rpcSuccess({ ok: true, status: snapshot(2) }),
+    );
+    await state.retry();
+    expect(rpc.call).toHaveBeenLastCalledWith(
+      'embedder:retry',
+      {},
+      { timeout: 60000 },
+    );
   });
 
   it('keeps a successful model retry when the initial pull finishes last', async () => {
