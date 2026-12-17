@@ -798,6 +798,22 @@ describe('StackSkillReviewComponent judged review', () => {
     expect(store.selectedIds().size).toBe(1);
   });
 
+  it('does not preview retained IDs that are absent from a non-empty pool', () => {
+    const { fixture, root, store } = setup();
+    store.setSelectedIds(new Set(['owner/repo/old-skill']));
+    const skip = jest.fn();
+    const requested = jest.fn();
+    fixture.componentInstance.skip.subscribe(skip);
+    fixture.componentInstance.continueRequested.subscribe(requested);
+    fixture.detectChanges();
+
+    button(root, 'Install 1 skill and continue').click();
+
+    expect(skip).toHaveBeenCalledTimes(1);
+    expect(requested).not.toHaveBeenCalled();
+    expect(store.selectedIds().size).toBe(1);
+  });
+
   it('shows the loading state, not the load-error state, during a normal first load', () => {
     const { fixture, root } = setup(null);
     // The host sets `loadError` optimistically before a first load's RPC has
