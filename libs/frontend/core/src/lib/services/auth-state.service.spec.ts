@@ -335,12 +335,25 @@ describe('AuthStateService', () => {
       const service = createService();
       service.flagAuthRequired('openai-codex', 'token expired');
       expect(service.authRequiredBanner()).toEqual({
+        errorCode: 'AUTH_REQUIRED',
         providerId: 'openai-codex',
         message: 'token expired',
         generation: 1,
         origin: null,
       });
       expect(service.codexTokenStale()).toBe(true);
+    });
+
+    it('stores a Codex provider mismatch without marking the token stale', () => {
+      const service = createService();
+      service.flagAuthRequired(
+        'openai-codex',
+        'Provider changed',
+        undefined,
+        'PROVIDER_MISMATCH',
+      );
+      expect(service.authRequiredBanner()?.errorCode).toBe('PROVIDER_MISMATCH');
+      expect(service.codexTokenStale()).toBe(false);
     });
 
     it('flagAuthRequired returns an incrementing generation', () => {

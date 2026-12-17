@@ -985,6 +985,118 @@ describe('AgentMonitorStore', () => {
 
     const card = () => store.agents().find((a) => a.agentId === 'a1');
 
+    const output = 'ptah_inspect 🧪\n'.repeat(4000);
+    const result = {
+      id: 'result',
+      messageId: 'msg',
+      timestamp: 1,
+      eventType: 'tool_result',
+      toolCallId: 'call',
+      output,
+      isError: false,
+    } as const;
+
+    it('releases the decoded segment when the matching result arrives on a later page', () => {
+      restoreLeanCard();
+      const decoded = Object.freeze({
+        type: 'tool-result',
+        toolCallId: 'call',
+        content: JSON.parse(JSON.stringify(output)) as string,
+      } as const);
+      store.appendCliOutputPage(
+        SESSION,
+        'a1',
+        [{ tag: 'segment', value: decoded }],
+        {
+          requestCursor: undefined,
+          nextCursor: '2',
+          done: false,
+        },
+      );
+      const first = card()?.segments;
+      expect(first?.[0]).toBe(decoded);
+      store.appendCliOutputPage(
+        SESSION,
+        'a1',
+        [{ tag: 'streamEvent', value: result }],
+        {
+          requestCursor: '2',
+          nextCursor: undefined,
+          done: true,
+        },
+      );
+      expect(card()?.streamEvents[0]).toBe(result);
+      expect(card()?.segments[0]).not.toBe(decoded);
+      expect(card()?.segments[0].content).toBe(result.output);
+      expect(first?.[0]).toBe(decoded);
+    });
+
+    it('shares live output across frames without replacing a different error preview', () => {
+      restoreLeanCard();
+      const delta = {
+        agentId: 'a1' as AgentId,
+        stdoutDelta: '',
+        stderrDelta: '',
+        timestamp: 1,
+      };
+      store.onAgentOutput({ ...delta, streamEvents: [result] });
+      store.flushPendingOutput();
+      const matched = {
+        type: 'tool-result',
+        toolCallId: 'call',
+        content: output,
+      } as const;
+      const preview = {
+        ...matched,
+        type: 'tool-result-error',
+        content: output + '!',
+      } as const;
+      store.onAgentOutput({ ...delta, segments: [matched, preview] });
+      store.flushPendingOutput();
+      expect(card()?.segments[0]).not.toBe(matched);
+      expect(card()?.segments[0].content).toBe(result.output);
+      expect(card()?.segments[1]).toBe(preview);
+    });
+
+    it('keeps the full review and provider fields on inline restore', () => {
+      const input = { Content: output, Path: 'review.md' };
+      store.loadCliSessions(
+        [
+          {
+            agentId: 'a1' as AgentId,
+            cliSessionId: 'cli',
+            cli: 'codex',
+            task: 'review',
+            status: 'completed',
+            startedAt: '2026-09-01T00:00:00.000Z',
+            segments: [
+              {
+                type: 'tool-call',
+                content: '',
+                toolCallId: 'call',
+                toolInput: input,
+              },
+            ],
+            streamEvents: [
+              {
+                eventType: 'tool_start',
+                id: 'start',
+                messageId: 'msg',
+                timestamp: 1,
+                toolCallId: 'call',
+                toolName: 'FileChange',
+                isTaskTool: false,
+                toolInput: { changes: [{ diff: output }] },
+              },
+            ],
+          },
+        ],
+        SESSION,
+      );
+      expect(card()?.segments[0].toolInput).not.toBe(input);
+      expect(card()?.segments[0].toolInput).toEqual(input);
+    });
+
     it('ignores pages replayed by a restarted load, so output is never duplicated', () => {
       restoreLeanCard();
       const first = { requestCursor: undefined, nextCursor: '2', done: false };

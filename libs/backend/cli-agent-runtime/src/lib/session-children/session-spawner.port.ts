@@ -283,6 +283,11 @@ export type SessionChildStartupCancelResult =
   | { readonly kind: 'already-advanced' }
   | { readonly kind: 'unavailable' };
 
+export type SessionChildStartupDismissResult =
+  | { readonly kind: 'dismissed' }
+  | { readonly kind: 'not-dismissable' }
+  | { readonly kind: 'unavailable' };
+
 export type SessionChildStartResult =
   | {
       readonly ok: true;
@@ -579,6 +584,15 @@ export interface ISessionSpawner {
     workspaceRoot: string,
     childSessionId: string,
   ): Promise<SessionChildStartupCancelResult>;
+  /**
+   * Remove a failed start from the startup list at the user's request.
+   * Refuses a start that is not failed, whose rollback left a failed step,
+   * or that a runtime, a succession or an undelivered completion still needs.
+   */
+  dismissFailedStart?(
+    workspaceRoot: string,
+    childSessionId: string,
+  ): Promise<SessionChildStartupDismissResult>;
   /** Notify once when a queued admission actually creates a child worktree. */
   onQueuedStart?(
     childSessionId: string,

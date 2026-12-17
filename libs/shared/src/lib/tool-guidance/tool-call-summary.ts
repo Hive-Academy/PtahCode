@@ -1,4 +1,9 @@
-import { classifyToolCall, type CallServer, type NativeClass } from './tool-call-classify';
+import {
+  classifyToolCall,
+  antigravityMcpToolName,
+  type CallServer,
+  type NativeClass,
+} from './tool-call-classify';
 import type { ToolCallSummary } from '../types/agent-process.types';
 
 /** Maximum distinct tool-name keys kept in `ToolCallSummary.byTool`. */
@@ -38,7 +43,10 @@ interface PendingSummaryState {
   lastUnkeyed: PendingToolCall | null;
 }
 
-const pendingStateBySummary = new WeakMap<ToolCallSummary, PendingSummaryState>();
+const pendingStateBySummary = new WeakMap<
+  ToolCallSummary,
+  PendingSummaryState
+>();
 
 const NATIVE_CLASS_TO_FIELD: Readonly<
   Record<NativeClass, keyof ToolCallSummary['substitutableNative']>
@@ -90,13 +98,36 @@ export function normalizeToolSummaryKey(
   server: CallServer,
 ): string {
   const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
-  if (
-    SAFE_TOOL_NAME_RE.test(trimmed) &&
-    !FORBIDDEN_TOOL_KEYS.has(trimmed)
-  ) {
-    return trimmed;
-  }
-  return fixedBucketForServer(server);
+  if (!trimmed || FORBIDDEN_TOOL_KEYS.has(trimmed))
+    return fixedBucketForServer(server);
+  return SAFE_TOOL_NAME_RE.test(trimmed)
+    ? trimmed
+    : fixedBucketForServer(server);
+}
+
+/**
+ * The `byTool` key of one recorded call. Only an Antigravity MCP call
+ * (`MCP Tool <tool>` title or `call_mcp_tool` with a ToolName) resolves to
+ * the tool it names; every other call keeps main's key, so a wrapper such as
+ * `use_tool`/`tool_call` stays keyed by its own name and no generic input
+ * field reaches a key. agy names its tool literally, so a tool of another
+ * server is always namespaced as `mcp__<server>__<tool>`, even when the
+ * literal looks qualified. Kept out of {@link normalizeToolSummaryKey}, whose
+ * callers also pass bare server names and persisted keys.
+ */
+function toolSummaryKeyForCall(
+  rawName: string,
+  server: CallServer,
+  input: unknown,
+): string {
+  const agyTool = antigravityMcpToolName(rawName, input);
+  if (agyTool === undefined) return normalizeToolSummaryKey(rawName, server);
+  const key = normalizeToolSummaryKey(agyTool, server);
+  if (!server.startsWith('mcp:') || key === 'mcp:other') return key;
+  const composed = `mcp__${server.slice(4)}__${key}`;
+  return SAFE_TOOL_NAME_RE.test(composed)
+    ? composed
+    : fixedBucketForServer(server);
 }
 
 function normalizedCallId(rawId: string | undefined): string | undefined {
@@ -183,12 +214,15 @@ export function recordToolCall(
     return;
   }
 
-  const rawName = typeof segment.toolName === 'string' ? segment.toolName.trim() : '';
+  const rawName =
+    typeof segment.toolName === 'string' ? segment.toolName.trim() : '';
+  const input =
+    segment.toolInput !== undefined ? segment.toolInput : segment.toolArgs;
   const classification = classifyToolCall({
     name: rawName.length > 0 ? rawName : 'unknown',
-    input: segment.toolInput !== undefined ? segment.toolInput : segment.toolArgs,
+    input,
   });
-  const toolName = normalizeToolSummaryKey(rawName, classification.server);
+  const toolName = toolSummaryKeyForCall(rawName, classification.server, input);
 
   const ordinal = summary.totalCalls;
   summary.totalCalls++;
@@ -368,7 +402,10 @@ export function recordToolSegment(
     toolName: 'bash',
     ...(toolInput !== undefined ? { toolInput } : {}),
   });
-  if (typeof segment.exitCode === 'number' && Number.isFinite(segment.exitCode)) {
+  if (
+    typeof segment.exitCode === 'number' &&
+    Number.isFinite(segment.exitCode)
+  ) {
     recordToolResult(summary, {
       type: segment.exitCode === 0 ? 'tool-result' : 'tool-result-error',
       ...(callId !== undefined ? { toolCallId: callId } : {}),

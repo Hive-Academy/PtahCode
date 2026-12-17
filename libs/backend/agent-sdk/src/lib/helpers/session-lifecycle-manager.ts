@@ -1102,7 +1102,7 @@ export class SessionLifecycleManager {
           origin: 'slash-relaunch', sessionId, outcome: 'retired',
         });
       } else {
-        this.logger.info('[SessionLifecycle] Automatic action', {
+        this.logger.debug('[SessionLifecycle] Automatic action', {
           origin: 'slash-relaunch', sessionId, outcome: 'refused-busy',
         });
         throw new Error('The session is busy. Retry the slash command after the current turn finishes.');
@@ -1110,7 +1110,7 @@ export class SessionLifecycleManager {
     }
     await config.beforeRelaunch?.();
     if (this._registry.find(sessionId as string)) {
-      this.logger.info('[SessionLifecycle] Automatic action', {
+      this.logger.debug('[SessionLifecycle] Automatic action', {
         origin: 'slash-relaunch', sessionId, outcome: 'refused-busy',
       });
       throw new Error('The session was reopened. Retry the slash command from the active session.');

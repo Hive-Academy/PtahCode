@@ -36,6 +36,7 @@ import {
   SCORE_MAX,
   SCORE_MIN,
 } from '../routing-constants';
+import { policyEffortForModel } from '../pipeline/tier-effort-policy';
 import { ANY_EFFORT, type ChoiceEvidence, type ChoiceKey } from '../matrix/choice-evidence';
 import { AUTOMATIC_MATRIX_MODEL } from '../matrix/local-derivation';
 import type { ScoreLayers } from '../matrix/capability-matrix.store';
@@ -135,7 +136,9 @@ export function score(
   matrix: ScoreMatrix,
 ): AdditiveCandidateScore {
   assertTaskKind(taskKind);
-  if (input.choice !== undefined) return scoreChoice(input, taskKind, matrix, input.choice);
+  if (input.choice?.evidence !== undefined) {
+    return scoreChoice(input, taskKind, matrix, input.choice, input.choice.evidence);
+  }
   const family = input.candidate.family;
   const cells = new Map<string, ScoredCell>();
   const resolve = (model: string) => {
@@ -151,14 +154,17 @@ export function score(
   const resolveListed = (listed: ListedModel): ChosenModel => {
     let best: ChosenModel = { model: listed.id, provenance: listed.provenance, resolved: resolve(listed.id) };
     if (!isSystemCliLane(input.candidate)) return best;
-    for (const effort of MODEL_EFFORTS) {
+    const policy = input.choice && effortFor(listed.id, input.choice);
+    for (const effort of orderedEfforts(policy)) {
+      if (input.choice?.effortFixed && effort !== policy) continue;
       if (!supportsEffort(listed, effort)) continue;
       const cell = matrix.resolvePair?.(family, listed.id, taskKind, effort);
       if (!cell?.pairProfile || cell.noProfile || cell.profileModel !== listed.id) continue;
       const resolved = scoreResolvedCell(input.candidate, cell, input.preferenceRank);
+      const winsTie = best.routedEffort === undefined && (policy === undefined || effort === policy);
       if (best.resolved.profileModel !== listed.id || best.resolved.noProfile ||
           resolved.total > best.resolved.total ||
-          (resolved.total === best.resolved.total && best.routedEffort === undefined)) {
+          (resolved.total === best.resolved.total && winsTie)) {
         best = { model: listed.id, provenance: listed.provenance, resolved, routedEffort: effort };
       }
     }
@@ -175,11 +181,12 @@ export function score(
     resolveListed,
     isSystemCliLane(input.candidate) && fallback.model === LANE_DEFAULT_MODEL ? -Infinity : baseline.total,
   ) ?? configured;
+  const listed = input.fixedModel ?? listing.find((model) => model.id === chosen.model);
   return {
     candidate: input.candidate,
     model: chosen.model,
     provenance: chosen.provenance,
-    ...(chosen.routedEffort === undefined ? {} : { routedEffort: chosen.routedEffort }),
+    ...legacyEfforts(chosen, listed, input.choice),
     score: chosen.resolved.score,
     total: chosen.resolved.total,
     parts: chosen.resolved.parts,
@@ -202,14 +209,55 @@ interface ScoredPair {
   readonly resolved: ScoredCell;
 }
 
+function legacyEfforts(
+  chosen: ChosenModel,
+  listed: ListedModel | undefined,
+  choice?: ChoiceInput,
+): Pick<CandidateScore, 'effort' | 'routedEffort'> {
+  if (chosen.routedEffort !== undefined) {
+    return { effort: chosen.routedEffort, routedEffort: chosen.routedEffort };
+  }
+  if (!choice) return {};
+  const effort = effortFor(chosen.model, choice);
+  if (listed && shouldRouteEffort({ model: listed, effort, resolved: chosen.resolved }, choice)) {
+    return { effort, routedEffort: effort };
+  }
+  // Unchanged legacy alternatives without a routed effort retain the lane default.
+  return effort === choice.policyEffort ? {} : { effort };
+}
+
+function shouldRouteEffort(pair: ScoredPair, choice: ChoiceInput): boolean {
+  const { model, effort, resolved } = pair;
+  if (!isOwnModelId(model.id) || !supportsEffort(model, effort)) return false;
+  const lowered = effort !== choice.policyEffort && effort === effortFor(model.id, choice);
+  const seeded = resolved.profileModel === model.id && scoreLayers(resolved).seed !== undefined;
+  return lowered || seeded || pair.pairProfile === true || resolved.parts.evidence === 'pair';
+}
+
+function effortFor(model: string, choice: ChoiceInput): ModelEffort {
+  return choice.effortFixed ? choice.policyEffort : policyEffortForModel(model, choice.policyEffort);
+}
+
+function orderedEfforts(policy?: ModelEffort): readonly ModelEffort[] {
+  return policy === undefined ? MODEL_EFFORTS : [policy, ...MODEL_EFFORTS.filter((effort) => effort !== policy)];
+}
+
+function betterConcrete(pair: ScoredPair, best?: ScoredPair): boolean {
+  if (!best) return true;
+  if (pair.resolved.total !== best.resolved.total) return pair.resolved.total > best.resolved.total;
+  // Within one model the policy effort was evaluated first.
+  return pair.model.id !== best.model.id && pair.pairProfile === true && !best.pairProfile;
+}
+
 function scoreChoice(
   input: ScoreInput,
   taskKind: OutcomeTaskKind,
   matrix: ScoreMatrix,
   choice: ChoiceInput,
+  evidence: ChoiceEvidence,
 ): AdditiveCandidateScore {
   const { candidate, configuredModel } = input;
-  const { policyEffort, evidence } = choice;
+  const policyFor = (model: ChoiceModel) => effortFor(model.id, choice);
   const listed = usableModels(input);
   const defaultModel = configuredModel !== undefined && isOwnModelId(configuredModel.id)
     ? configuredModel
@@ -246,17 +294,18 @@ function scoreChoice(
   };
   // Requirement 14: below the floor only with enough runs of that exact pair.
   // Model- or family-wide evidence says nothing about the lower effort itself.
-  const floorIndex = choice.effortFloor === undefined ? -1 : MODEL_EFFORTS.indexOf(choice.effortFloor);
   const belowFloor = (model: ChoiceModel, effort: ModelEffort): boolean =>
-    MODEL_EFFORTS.indexOf(effort) < floorIndex &&
+    !choice.effortFixed && choice.effortFloor !== undefined &&
+    MODEL_EFFORTS.indexOf(effort) < MODEL_EFFORTS.indexOf(policyEffortForModel(model.id, choice.effortFloor)) &&
     (evidence.cell(keyFor(model, effort))?.local?.sampleCount ?? 0) < EFFORT_FLOOR_SAMPLES;
 
-  const baseline = resolve(fallback, policyEffort);
+  const baseline = resolve(fallback, policyFor(fallback));
   let exploit = baseline;
   let concrete: ScoredPair | undefined;
   let hasEvidence = baseline.resolved.parts.evidence !== 'prior';
   for (const model of models) {
-    for (const effort of MODEL_EFFORTS) {
+    const policyEffort = policyFor(model);
+    for (const effort of orderedEfforts(policyEffort)) {
       if (model === fallback && effort === policyEffort) continue;
       if (effort !== policyEffort && (choice.effortFixed || !supportsEffort(model, effort))) continue;
       if (belowFloor(model, effort)) continue;
@@ -264,9 +313,7 @@ function scoreChoice(
       const explicitUserOverride = pair.resolved.parts.priorSource === 'user'
         && (model === fallback || pair.resolved.profileModel === model.id);
       const ownProfile = pair.resolved.profileModel === model.id && !pair.resolved.noProfile;
-      if (model !== fallback && ownProfile &&
-          (concrete === undefined || pair.resolved.total > concrete.resolved.total ||
-            (pair.resolved.total === concrete.resolved.total && pair.pairProfile && !concrete.pairProfile))) concrete = pair;
+      if (model !== fallback && ownProfile && betterConcrete(pair, concrete)) concrete = pair;
       if (pair.resolved.parts.evidence === 'prior' && !explicitUserOverride && !pair.pairProfile) continue;
       hasEvidence ||= pair.resolved.parts.evidence !== 'prior' || pair.pairProfile === true;
       if (pair.resolved.total - baseline.resolved.total <= CLOSENESS_BAND) continue;
@@ -280,13 +327,13 @@ function scoreChoice(
 
   if (!hasEvidence && exploit === baseline && input.fixedModel === undefined) {
     // Preserve a prior-only promotion that already won in the old model ranking.
-    const legacy = score({ ...input, choice: undefined }, taskKind, matrix);
+    const legacy = score({ ...input, choice: { ...choice, evidence: undefined } }, taskKind, matrix);
     if (legacy.model !== fallback.id || legacy.provenance !== fallback.provenance) {
       exploit = resolve({
         id: legacy.model,
         provenance: legacy.provenance,
         efforts: listed.find((model) => model.id === legacy.model)?.efforts,
-      }, policyEffort);
+      }, effortFor(legacy.model, choice));
     }
   }
 
@@ -309,7 +356,7 @@ function scoreChoice(
     // eligible pair is explored instead of the first one being refused.
     const eligible = (model: ChoiceModel, effort: ModelEffort): boolean =>
       input.canExploreModel?.(model.id) !== false && !belowFloor(model, effort);
-    const exploration = explorationPair(models, fallback, exploit, policyEffort, samples, eligible);
+    const exploration = explorationPair(models, fallback, exploit, policyFor, samples, eligible);
     if (exploration !== undefined) {
       selected = resolve(exploration.model, exploration.effort);
       // Requirement 15.3: the phase keeps the exploit pair's total, and the
@@ -331,8 +378,7 @@ function scoreChoice(
     model: selected.model.id,
     provenance: selected.model.provenance,
     effort: selected.effort,
-    ...((selected.pairProfile || parts.evidence === 'pair') &&
-      supportsEffort(selected.model, selected.effort) && isOwnModelId(selected.model.id)
+    ...(shouldRouteEffort(selected, choice)
       ? { routedEffort: selected.effort } : {}),
     score: selected.resolved.score,
     total: exploit.resolved.total,
@@ -394,24 +440,24 @@ function explorationPair(
   models: readonly ChoiceModel[],
   fallback: ChoiceModel,
   exploit: ScoredPair,
-  policyEffort: ModelEffort,
+  policyFor: (model: ChoiceModel) => ModelEffort,
   samples: (model: ChoiceModel, effort: ChoiceKey['effort']) => number,
   eligible: (model: ChoiceModel, effort: ModelEffort) => boolean,
 ): { model: ChoiceModel; effort: ModelEffort; sampleCount: number } | undefined {
   let leastSampled: ChoiceModel | undefined;
   let minSamples = EXPLORATION_MIN_SAMPLES;
   for (const model of models) {
-    if (model === fallback || !eligible(model, policyEffort)) continue;
+    if (model === fallback || !eligible(model, policyFor(model))) continue;
     const count = samples(model, ANY_EFFORT);
     if (count >= minSamples) continue;
     leastSampled = model;
     minSamples = count;
   }
   if (leastSampled !== undefined) {
-    return { model: leastSampled, effort: policyEffort, sampleCount: minSamples };
+    return { model: leastSampled, effort: policyFor(leastSampled), sampleCount: minSamples };
   }
 
-  const policyIndex = MODEL_EFFORTS.indexOf(policyEffort);
+  const policyIndex = MODEL_EFFORTS.indexOf(policyFor(exploit.model));
   for (const index of [policyIndex - 1, policyIndex + 1]) {
     const effort = MODEL_EFFORTS[index];
     if (effort === undefined || !supportsEffort(exploit.model, effort) || !eligible(exploit.model, effort)) continue;

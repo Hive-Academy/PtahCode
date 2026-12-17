@@ -1,0 +1,74 @@
+    <!-- data-model: v2 -->
+    <section class="panel" aria-labelledby="sec-plan-limits">
+      <div class="section-head">
+        <h2 id="sec-plan-limits" class="section-label">PLAN LIMITS</h2>
+        <span class="section-meta">
+          <span class="section-count">6</span>
+          <button type="button" class="info-glyph" data-tip="Last refresh failed. Showing the reading from 14:02." aria-label="Refresh notice">!</button>
+          <button type="button" class="disclose" aria-expanded="false" aria-controls="det-windows" data-tip="Show every window with its reset time and source" aria-label="Show every window"><svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        </span>
+      </div>
+      <div class="strip">
+
+        <span class="cluster">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-claude"/></svg>
+          <span class="cluster-name">Claude</span>
+          <button type="button" class="chip chip-healthy" data-window-key="five_hour" data-state="ok" data-tip="Claude · 5 Hour. 18% used. Provider API reading on account abdo@work. Resets in 2 hours 11 minutes." aria-label="Claude, 5 hour window, 18 percent used, healthy"><span class="chip-win">5h</span><span class="chip-num">18</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 18%"></i></span></button>
+          <button type="button" class="chip chip-healthy" data-window-key="weekly" data-state="ok" data-tip="Claude · Weekly. 41% used. Provider API reading on account abdo@work. Resets Monday at 09:00, in 3 days 4 hours." aria-label="Claude, weekly window, 41 percent used, healthy"><span class="chip-win">7d</span><span class="chip-num">41</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 41%"></i></span></button>
+        </span>
+
+        <span class="cluster">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-claude"/></svg>
+          <span class="cluster-name">Claude personal</span>
+          <button type="button" class="chip chip-healthy" data-window-key="weekly" data-state="ok" data-tip="Claude personal · Weekly. 63% used. Provider API reading on account abdo@gmail. Resets Wednesday at 00:00, in 2 days 6 hours. This account has no 5-hour window." aria-label="Claude personal account, weekly window, 63 percent used, healthy. This account has no 5 hour window."><span class="chip-win">7d</span><span class="chip-num">63</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 63%"></i></span></button>
+        </span>
+
+        <span class="cluster">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-codex"/></svg>
+          <span class="cluster-name">Codex</span>
+          <button type="button" class="chip chip-warning" data-window-key="weekly" data-state="near-limit" data-tip="Codex · Weekly. 78% used, near the limit. Provider API reading on account abdo@openai. Resets Thursday at 02:00, in 1 day 9 hours." aria-label="Codex, weekly window, 78 percent used, near the limit"><span class="chip-win">7d</span><span class="chip-glyph" aria-hidden="true">&#9650;</span><span class="chip-num">78</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 78%"></i></span></button>
+        </span>
+
+        <span class="cluster cluster-wide">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-antigravity-google"/></svg>
+          <span class="cluster-name">Antigravity</span>
+          <span class="fam-line" data-family="Gemini Models" data-tip="Gemini Models: this model family has its own 5-hour and weekly limits.">
+            <span class="fam-label">Gemini Models</span>
+            <button type="button" class="chip chip-unconfirmed" data-window-key="other:cli-gemini-models-five_hour" data-state="not-confirmed" data-tip="Gemini Models · 5 Hour. 1% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets in 1 hour 33 minutes." aria-label="Antigravity, Gemini models, 5 hour window, 1 percent used, not confirmed"><span class="chip-win">5h</span><span class="chip-num">1</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 1%"></i></span></button>
+            <button type="button" class="chip chip-unconfirmed" data-window-key="other:cli-gemini-models-weekly" data-state="not-confirmed" data-tip="Gemini Models · Weekly. 23% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets Saturday at 05:31, in 4 days 10 hours." aria-label="Antigravity, Gemini models, weekly window, 23 percent used, not confirmed"><span class="chip-win">7d</span><span class="chip-num">23</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 23%"></i></span></button>
+          </span>
+          <span class="fam-line" data-family="Claude and GPT models" data-tip="Claude and GPT models: this model family has its own 5-hour and weekly limits.">
+            <span class="fam-label">Claude and GPT models</span>
+            <button type="button" class="chip chip-unconfirmed" data-window-key="other:cli-claude-and-gpt-models-five_hour" data-state="not-confirmed" data-tip="Claude and GPT models · 5 Hour. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown." aria-label="Antigravity, Claude and GPT models, 5 hour window, 0 percent used, not confirmed, reset time unknown"><span class="chip-win">5h</span><span class="chip-num">0</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 0%"></i></span></button>
+            <button type="button" class="chip chip-unconfirmed" data-window-key="other:cli-claude-and-gpt-models-weekly" data-state="not-confirmed" data-tip="Claude and GPT models · Weekly. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown." aria-label="Antigravity, Claude and GPT models, weekly window, 0 percent used, not confirmed, reset time unknown"><span class="chip-win">7d</span><span class="chip-num">0</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 0%"></i></span></button>
+          </span>
+        </span>
+
+        <span class="cluster">
+          <svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-moonshot"/></svg>
+          <span class="cluster-name">Kimi</span>
+          <button type="button" class="chip chip-healthy" data-window-key="five_hour" data-state="ok" data-tip="Kimi · 5 Hour. 0% used. Provider API reading on account abdo@moonshot. Resets in 2 hours 4 minutes." aria-label="Kimi, 5 hour window, 0 percent used, healthy"><span class="chip-win">5h</span><span class="chip-num">0</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 0%"></i></span></button>
+          <button type="button" class="chip chip-at-limit" data-window-key="monthly" data-state="limit-reached" data-tip="Kimi · Monthly. The limit is reached: the provider refused the last request at 20:38. Account abdo@moonshot. Resets 25 December at 00:00, in 9 days 5 hours." aria-label="Kimi, monthly window, limit reached"><span class="chip-win">30d</span><span class="chip-glyph" aria-hidden="true">&#9632;</span><span class="chip-num">100</span><span class="chip-bar" aria-hidden="true"><i style="--pct: 100%"></i></span></button>
+        </span>
+
+        <span class="cluster">
+          <span class="monogram" aria-hidden="true">Z</span>
+          <span class="cluster-name">Zed</span>
+          <button type="button" class="chip chip-muted" data-state="no-window" data-tip="Zed has no usage source. The CLI returned no reading on account abdo@zed. The count is unknown, not zero." aria-label="Zed, no usage source, the count is unknown, not zero"><span class="chip-na">n/a</span></button>
+        </span>
+
+      </div>
+      <div id="det-windows" class="detail-panel" hidden>
+        <div class="det-row" data-tip="Claude · 5 Hour. 18% used. Provider API reading on account abdo@work. Resets in 2 hours 11 minutes."><span class="det-name">Claude &#183; 5 Hour</span> &#183; 18% &#183; ok &#183; resets in 2h 11m &#183; provider-api</div>
+        <div class="det-row" data-tip="Claude · Weekly. 41% used. Provider API reading on account abdo@work. Resets Monday at 09:00, in 3 days 4 hours."><span class="det-name">Claude &#183; Weekly</span> &#183; 41% &#183; ok &#183; resets Mon 09:00 &#183; provider-api</div>
+        <div class="det-row" data-tip="Claude personal · Weekly. 63% used. Provider API reading on account abdo@gmail. Resets Wednesday at 00:00, in 2 days 6 hours. This account has no 5-hour window."><span class="det-name">Claude (personal) &#183; Weekly</span> &#183; 63% &#183; ok &#183; resets Wed 00:00 &#183; provider-api</div>
+        <div class="det-row" data-tip="Codex · Weekly. 78% used, near the limit. Provider API reading on account abdo@openai. Resets Thursday at 02:00, in 1 day 9 hours."><span class="det-name">Codex &#183; Weekly</span> &#183; 78% &#183; near-limit &#183; resets Thu 02:00 &#183; provider-api</div>
+        <div class="det-row" data-tip="Gemini Models · 5 Hour. 1% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets in 1 hour 33 minutes."><span class="det-name">Gemini Models &#183; 5 Hour</span> &#183; 1% &#183; not-confirmed &#183; resets in 1h 33m &#183; provider-unofficial</div>
+        <div class="det-row" data-tip="Gemini Models · Weekly. 23% used, not confirmed: the last reset is unknown. Unofficial provider reading. Resets Saturday at 05:31, in 4 days 10 hours."><span class="det-name">Gemini Models &#183; Weekly</span> &#183; 23% &#183; not-confirmed &#183; resets Sat 05:31 &#183; provider-unofficial</div>
+        <div class="det-row" data-tip="Claude and GPT models · 5 Hour. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown."><span class="det-name">Claude and GPT models &#183; 5 Hour</span> &#183; 0% &#183; not-confirmed &#183; reset unknown &#183; provider-unofficial</div>
+        <div class="det-row" data-tip="Claude and GPT models · Weekly. 0% used, not confirmed: the last reset is unknown. Unofficial provider reading. Reset time unknown."><span class="det-name">Claude and GPT models &#183; Weekly</span> &#183; 0% &#183; not-confirmed &#183; reset unknown &#183; provider-unofficial</div>
+        <div class="det-row" data-tip="Kimi · 5 Hour. 0% used. Provider API reading on account abdo@moonshot. Resets in 2 hours 4 minutes."><span class="det-name">Kimi &#183; 5 Hour</span> &#183; 0% &#183; ok &#183; resets in 2h 04m &#183; provider-api</div>
+        <div class="det-row" data-tip="Kimi · Monthly. The limit is reached: the provider refused the last request at 20:38. Account abdo@moonshot. Resets 25 December at 00:00, in 9 days 5 hours."><span class="det-name">Kimi &#183; Monthly</span> &#183; 100% &#183; limit-reached &#183; resets Dec 25 00:00 &#183; provider-api</div>
+        <div class="det-row" data-tip="Zed has no usage source. The CLI returned no reading on account abdo@zed. The count is unknown, not zero."><span class="det-name">Zed</span> &#183; No usage source &#183; the count is unknown, not zero</div>
+      </div>
+    </section>

@@ -513,7 +513,9 @@ export class MemoryRetentionService {
       }
       stop = await budget.waitForGovernor();
       if (stop) break;
+      if (budget.isPaced) step = limits.minReclaimPagesPerStep;
       const result = this.reclaimer.reclaimStep(Math.min(step, room, freelist));
+      budget.observe('reclaim', result.durationMs);
       steps++;
       tally.pagesReclaimed += result.pagesReclaimed;
       this.logger.debug('[memory-curator] retention reclaim step', {

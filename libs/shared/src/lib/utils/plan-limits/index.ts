@@ -94,18 +94,22 @@ export {
 export { formatElapsed } from './format-elapsed';
 // Plan-limit view model shared by Analytics and the chat sidebar (TASK_2026_2402)
 export {
+  atLimitBadge,
   buildLimitPools,
   buildLimitPrimary,
   dominantWindowSource,
+  healthyBadge,
   IN_USE_BADGE,
   isDisabledWindow,
   limitRowId,
   limitRowLabel,
   limitsHeadline,
+  nearLimitBadge,
   newestObservedAt,
   pickPrimaryRow,
   scopedLimitRowId,
   SELECTED_BADGE,
+  staleBadge,
   sourceBadge,
   USAGE_ONLY_BADGE,
   type BuildLimitPoolsInput,

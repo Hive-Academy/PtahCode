@@ -64,7 +64,8 @@ function simulateRpcResponse(data: {
   type: string;
   success?: boolean;
   data?: unknown;
-  error?: string | { message: string } | null;
+  error?: string | { message: string; code?: string; errorCode?: string } | null;
+  errorCode?: string;
   correlationId?: string;
 }): void {
   window.dispatchEvent(new MessageEvent('message', { data }));
@@ -307,7 +308,7 @@ describe('getRpcClient() and RpcClient', () => {
     }).not.toThrow();
   });
 
-  it('onMessage normalizes string error from response', async () => {
+  it('preserves a top-level errorCode alongside a string error', async () => {
     postMessage.mockClear();
     const pending = rpcCall(vscodeService, 'editor:openFile', {
       path: '/f.ts',
@@ -324,15 +325,17 @@ describe('getRpcClient() and RpcClient', () => {
       type: MESSAGE_TYPES.RPC_RESPONSE,
       success: false,
       error: 'file not found',
+      errorCode: 'GIT_ROOT_UNAVAILABLE',
       correlationId: msg.payload.correlationId,
     });
 
     const result = await pending;
     expect(result.success).toBe(false);
     expect(result.error).toBe('file not found');
+    expect(result.errorCode).toBe('GIT_ROOT_UNAVAILABLE');
   });
 
-  it('onMessage normalizes { message } error object to string', async () => {
+  it.each(['code', 'errorCode'])('preserves %s alongside the error message', async (field) => {
     postMessage.mockClear();
     const pending = rpcCall(vscodeService, 'editor:openFile', {
       path: '/f.ts',
@@ -348,12 +351,13 @@ describe('getRpcClient() and RpcClient', () => {
     simulateRpcResponse({
       type: MESSAGE_TYPES.RPC_RESPONSE,
       success: false,
-      error: { message: 'structured error message' } as unknown as string,
+      error: { message: 'structured error message', [field]: 'GIT_ROOT_UNAVAILABLE' },
       correlationId: msg.payload.correlationId,
     });
 
     const result = await pending;
     expect(result.error).toBe('structured error message');
+    expect(result.errorCode).toBe('GIT_ROOT_UNAVAILABLE');
   });
 
   it('onMessage passes undefined error when error is null', async () => {

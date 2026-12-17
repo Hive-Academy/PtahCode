@@ -102,6 +102,7 @@ export async function start(
       workspacePath: offer.workspacePath,
     },
     bannerProviderId: ctx.authState.authRequiredBanner()?.providerId ?? null,
+    bannerErrorCode: ctx.authState.authRequiredBanner()?.errorCode ?? null,
     providerName: offer.providerName,
     trigger: 'button',
     rpcSettled: false,
@@ -168,6 +169,7 @@ export async function startFromCompact(
       workspacePath: request.workspacePath,
     },
     bannerProviderId: ownsBanner ? banner.providerId : null,
+    bannerErrorCode: ownsBanner ? banner.errorCode : null,
     providerName: request.providerName,
     trigger: 'compact',
     rpcSettled: false,
@@ -265,6 +267,7 @@ function mapFailure(
           entry.bannerProviderId,
           CARRY_OVER_UNREADABLE_TEXT,
           entry.origin,
+          entry.bannerErrorCode ?? 'AUTH_REQUIRED',
         );
         return { success: false, errorAlreadyShown: true };
       }
@@ -272,15 +275,29 @@ function mapFailure(
     case 'START_FAILED': {
       const providerId = failure.providerId ?? entry.bannerProviderId;
       if (owns && entry.generation !== null) {
-        ctx.authState.flagAuthRequired(providerId, failure.error, entry.origin);
+        ctx.authState.flagAuthRequired(
+          providerId,
+          failure.error,
+          entry.origin,
+          entry.bannerErrorCode ?? 'AUTH_REQUIRED',
+        );
         return { success: false, errorAlreadyShown: true };
       }
       // No banner owns the tab (compact only). Only an auth refusal of the
       // active provider becomes its banner, without an origin, so no offer
       // is made for the active provider's own refusal. Other failures are
       // the tab's send failure.
-      if (owns && failure.errorCode === 'AUTH_REQUIRED') {
-        ctx.authState.flagAuthRequired(providerId, failure.error);
+      if (
+        owns &&
+        (failure.errorCode === 'AUTH_REQUIRED' ||
+          failure.errorCode === 'PROVIDER_MISMATCH')
+      ) {
+        ctx.authState.flagAuthRequired(
+          providerId,
+          failure.error,
+          undefined,
+          failure.errorCode,
+        );
         return { success: false, errorAlreadyShown: true };
       }
       return { success: false, error: failure.error };

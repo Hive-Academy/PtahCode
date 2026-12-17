@@ -914,6 +914,17 @@ describe('will-quit — the tree-sitter worker', () => {
     expect(order.indexOf('treeSitterParser')).toBe(order.indexOf('voice') + 1);
   });
 
+  it('starts compiler disposal on quit and tolerates rejection', async () => {
+    const refs = minimalRefs([]);
+    const dispose = jest.fn().mockRejectedValue(new Error('worker lost'));
+    refs.diagnosticsProvider = { dispose };
+    const deps = quitDeps(refs);
+    handleWillQuit(deps);
+    await flushMicrotasks();
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(deps.disposeMcpGateway).toHaveBeenCalled();
+  });
+
   it('continues the quit when no parser was captured', async () => {
     const order: string[] = [];
     const deps = quitDeps(minimalRefs(order));

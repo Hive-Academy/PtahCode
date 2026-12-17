@@ -581,6 +581,15 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
   nonFatal('SQLite close', () => refs.sqliteConnection?.close());
   nonFatal('Voice worker dispose', deps.disposeVoiceWorker);
   nonFatal('Tree-sitter worker dispose', () => refs.treeSitterParser?.dispose());
+  const provider = refs.diagnosticsProvider;
+  const compilerStopped = provider
+    ? withBudget(
+        'TypeScript diagnostics dispose',
+        () => provider.dispose(),
+        7500,
+        'continuing shutdown.',
+      )
+    : null;
   nonFatal('CLI registry dispose', () => refs.cliRegistry?.disposeAll());
   // After the agent reap: a CLI lane reaches stdio MCP servers through the
   // gateway, so its processes stop only once no agent can call them. Started
@@ -605,6 +614,7 @@ async function disposeAfterPersistence(deps: DisposalDeps): Promise<void> {
     deps.mcpGatewayDisposeBudgetMs ?? MCP_GATEWAY_DISPOSE_BUDGET_MS,
     'quitting with stdio MCP servers possibly still alive.',
   );
+  if (compilerStopped) await compilerStopped;
 }
 
 /**

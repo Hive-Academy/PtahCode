@@ -265,8 +265,7 @@ export class SessionStatsAggregatorService {
    * same turn. `hasCompacted` comes from the conversation record rather than a
    * `TabState`, which is the only part that legitimately differs.
    *
-   * A session the router knows nothing about is still a genuine drop and still
-   * warns — that case means routing lost the event, which is a bug.
+   * Late stats can arrive after the last owner has detached.
    */
   private recordSurfaceStats(
     stats: SessionStatsEvent,
@@ -274,7 +273,7 @@ export class SessionStatsAggregatorService {
   ): void {
     const sessionId = stats.sessionId as ClaudeSessionId;
     if (this.streamRouter.surfacesForSession(sessionId).length === 0) {
-      console.warn(
+      console.debug(
         '[ChatStore] handleSessionStats: no tab bound to sessionId, dropping event',
         { sessionId: stats.sessionId },
       );

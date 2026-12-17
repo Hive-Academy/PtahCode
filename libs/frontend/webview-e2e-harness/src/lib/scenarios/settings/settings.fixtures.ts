@@ -289,6 +289,16 @@ function settingsGetResolver(params: unknown): {
   if (key === 'agentOrchestration.performanceRouting') {
     return { success: true, value: true };
   }
+  // Intern and Voice refiner pair keys (local model role registry): unset,
+  // like the Setup pair above, so both rows follow the main agent.
+  if (
+    key === 'training.intern.provider' ||
+    key === 'training.intern.model' ||
+    key === 'voice.refiner.provider' ||
+    key === 'voice.refiner.model'
+  ) {
+    return { success: true, value: '' };
+  }
   if (
     typeof key === 'string' &&
     Object.hasOwn(SESSION_BUDGET_SETTINGS_FIXTURE, key)
@@ -819,6 +829,8 @@ function statefulSettingsFixtures(
           'setup-tools-off': { 'claude-cli': claude },
           'memory-curator': { 'claude-cli': claude },
           enhancement: { 'claude-cli': claude },
+          intern: { 'claude-cli': claude },
+          'voice-refiner': { 'claude-cli': claude },
         },
         facts: {
           'claude-cli': { connection: 'connected', auth: 'authenticated', stale: false },
@@ -827,8 +839,16 @@ function statefulSettingsFixtures(
           setup: ['setup-tools', 'setup-tools-off'],
           'memory-curator': ['memory-curator'],
           enhancement: ['enhancement'],
+          intern: ['intern'],
+          'voice-refiner': ['voice-refiner'],
         },
-        inherited: { setup: null, 'memory-curator': null, enhancement: null },
+        inherited: {
+          setup: null,
+          'memory-curator': null,
+          enhancement: null,
+          intern: null,
+          'voice-refiner': null,
+        },
       };
     },
     'auth:getAuthStatus': () => ({ ...state.authStatus }),

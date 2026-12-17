@@ -208,6 +208,8 @@ describe('decideRoleAdmission', () => {
     'setup-tools-off': AVAILABLE,
     'memory-curator': AVAILABLE,
     enhancement: AVAILABLE,
+    intern: AVAILABLE,
+    'voice-refiner': AVAILABLE,
   };
   const roles = Object.keys(BACKGROUND_ROLE_CELLS) as BackgroundRole[];
   const mixed = AGREEMENT.mixedRoleMatrix;
@@ -216,6 +218,8 @@ describe('decideRoleAdmission', () => {
     'setup-tools-off': mixed['setup-tools-off'][PROVIDER],
     'memory-curator': mixed['memory-curator'][PROVIDER],
     enhancement: mixed.enhancement[PROVIDER],
+    intern: mixed.intern[PROVIDER],
+    'voice-refiner': mixed['voice-refiner'][PROVIDER],
   };
 
   it.each(roles)('preserves the role-local status and unions disclosures for %s', (role) => {

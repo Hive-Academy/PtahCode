@@ -81,7 +81,7 @@ describe('serializeEmbedderSnapshotForBridge', () => {
     expect('progress' in wire).toBe(false);
   });
 
-  it('carries progress and error through when present', () => {
+  it('carries progress and sanitizes the error for the renderer', () => {
     const wire = serializeEmbedderSnapshotForBridge({
       ready: false,
       downloading: true,
@@ -92,7 +92,7 @@ describe('serializeEmbedderSnapshotForBridge', () => {
       ready: false,
       downloading: true,
       progress: 0.5,
-      error: { code: 'E_NET', message: 'offline' },
+      error: { message: 'The model could not load.' },
     });
   });
 });

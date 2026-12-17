@@ -64,7 +64,7 @@ import { isSubagentMessage } from './session-lifecycle/root-quiet';
 import type { IPricingProvider } from '../pricing.port';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
 import { attributeProviderToolResults } from '../message-transform/user-message.transformer';
-import { LiveSessionStatsPublisher } from './live-session-stats-publisher';
+import { hasParentToolUse, LiveSessionStatsPublisher } from './live-session-stats-publisher';
 import type { SessionMcpStatusCallbackRegistry } from './session-mcp-status-callback-registry';
 import type { SessionPlanLimitCallbackRegistry } from './plan-limits/session-plan-limit-callback-registry';
 import {
@@ -228,10 +228,12 @@ export interface StreamTransformConfig {
    * In-turn session-stats estimates (TASK_2026_626): the owner's provisional
    * snapshot, throttled to one per interval, then one authoritative settle
    * payload when the estimate ends (result, owner release, stream end). Never
-   * a completion signal; the session budget never sees it. Absent: nothing
-   * live is computed.
+   * a completion signal. Budget observations have their own synchronous path.
    */
   onLiveStats?: LiveStatsCallback;
+  onBudgetUsage?: (snapshot: SessionStatsEntry) => void;
+  onBudgetToolUses?: (sessionId: SessionId, ids: readonly string[]) => void;
+  onBudgetStreamEnd?: () => void;
   /**
    * Fired on the SDK `result` message — the turn boundary — BEFORE any stats
    * work. Deliberately separate from `onResultStats`, which is skipped when
@@ -410,8 +412,9 @@ function monitoredToolUseId(message: SDKMessage): string | null {
   if ('parent_tool_use_id' in message && typeof message.parent_tool_use_id === 'string') {
     return message.parent_tool_use_id;
   }
-  if (!isAssistantMessage(message) || !Array.isArray(message.message.content)) return null;
+  if (!isAssistantMessage(message) || !Array.isArray(message.message?.content)) return null;
   for (const block of message.message.content) {
+    if (!block || typeof block !== 'object') continue;
     if (block.type === 'tool_use' && (block.name === 'Agent' || block.name === 'Task')) {
       return block.id;
     }
@@ -641,6 +644,7 @@ export class StreamTransformer {
           statsGeneration,
           runToken,
           onLiveStats,
+          onBudgetUsage: config.onBudgetUsage,
           logger,
           readMainContext: () => {
             const model = currentStreamModel;
@@ -817,6 +821,34 @@ export class StreamTransformer {
             // After the context tracking above, so a flush reads the current
             // main-loop context, and after `init`, so frames are keyed.
             livePublisher.observe(sdkMessage);
+            // Usage can stay flat across parallel tool requests, and includes subagents.
+            const { onBudgetToolUses } = config;
+            if (
+              onBudgetToolUses &&
+              statsGeneration !== null &&
+              isAssistantMessage(sdkMessage) &&
+              !hasParentToolUse(sdkMessage) &&
+              sdkMessage.session_id === effectiveSessionId &&
+              Array.isArray(sdkMessage.message?.content)
+            ) {
+              runGuardedCallback(logger, 'Tool budget observation failed', {}, () => {
+                const ids = sdkMessage.message.content.flatMap((block) =>
+                  block &&
+                  typeof block === 'object' &&
+                  block.type === 'tool_use' &&
+                  typeof block.id === 'string' &&
+                  block.id.trim()
+                    ? [block.id]
+                    : [],
+                );
+                if (
+                  ids.length &&
+                  statsOwner.leaseOf(effectiveSessionId)?.generation === statsGeneration
+                ) {
+                  onBudgetToolUses(effectiveSessionId, ids);
+                }
+              });
+            }
             // Plan limits (TASK_2026_596). Placed after `init` so signals carry
             // the real session id. Nothing here changes what is forwarded: the
             // limit messages are not forwarded below, and a rate-limited
@@ -1175,7 +1207,7 @@ export class StreamTransformer {
                 resultNeedsSettle = true;
               }
             }
-            if (isCompactBoundary(sdkMessage)) {
+            if (isCompactBoundary(sdkMessage) && !hasParentToolUse(sdkMessage)) {
               lastTurnContextByModel.clear();
               onCompactBoundary?.(effectiveSessionId);
             }
@@ -1324,6 +1356,14 @@ export class StreamTransformer {
               '[StreamTransformer] beforeLiveStatsDispose callback failed; teardown continues',
               { sessionId },
               beforeLiveStatsDispose,
+            );
+          }
+          if (config.onBudgetStreamEnd) {
+            runGuardedCallback(
+              logger,
+              '[StreamTransformer] budget cleanup failed; teardown continues',
+              { sessionId },
+              config.onBudgetStreamEnd,
             );
           }
           // Cancels the throttle timer, detaches the owner watcher and settles

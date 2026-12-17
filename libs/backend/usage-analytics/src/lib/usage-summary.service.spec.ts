@@ -1,5 +1,11 @@
 import 'reflect-metadata';
-import { registerProviderPricing, resetPricingMapForTesting } from '@ptah-extension/shared';
+import {
+  registerProviderPricing,
+  resetPricingMapForTesting,
+  UNATTRIBUTED_MODEL_ID,
+  UNKNOWN_USAGE_PROVIDER_ID,
+  UsageSummarySchema,
+} from '@ptah-extension/shared';
 import type { UsageSourceStatus, UsageSummary, UsageSummaryParams } from '@ptah-extension/shared';
 import { UsageAnalyticsService } from './usage-summary.service';
 import { mergeKnownCost, PARTIAL_COVERAGE_REASON } from './usage-summary-status';
@@ -361,7 +367,88 @@ describe('UsageAnalyticsService', () => {
     expect(other.facts[0].inputUncachedTokens).toBe(10);
   });
 
-  it('projects SQL ledger days, provider pricing, null cost, and session rankings', async () => {
+  describe('invalid SQL ledger identifiers', () => {
+    const now = Date.now();
+    const day = new Date(now).toISOString().slice(0, 10);
+    const group = {
+      day, provider_id: 'anthropic', model_id: '<synthetic>', source: 'live',
+      cost_authority: 'provider-reported', input_tokens: 1, output_tokens: 2,
+      cache_read_tokens: 3, cache_write_tokens: 4, known_cost_micro_usd: 1_250_000,
+      has_unpriced: 0, session_count: 1,
+    } as const;
+    let repository: SessionStatsRepository;
+    let service: UsageAnalyticsService;
+    let warn: jest.Mock;
+
+    beforeEach(() => {
+      repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
+      jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue({
+        first_captured_at_ms: now, last_captured_at_ms: now,
+      });
+      jest.spyOn(repository, 'getWorkspaceRepositoryIds').mockResolvedValue([]);
+      jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
+      jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(2);
+      jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(2);
+      const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
+      jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
+      jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
+      jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
+      jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
+      jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
+      warn = jest.fn();
+      service = new UsageAnalyticsService(
+        { read: async () => empty },
+        { price: async () => { throw new Error('unused'); } },
+        { warn },
+        repository,
+      );
+    });
+
+    it('sums all token and cost fields when two invalid models share a day', async () => {
+      jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([
+        group,
+        {
+          ...group, model_id: '<error>', input_tokens: 5, output_tokens: 7,
+          cache_read_tokens: 11, cache_write_tokens: 13, known_cost_micro_usd: 2_500_000,
+        },
+      ]);
+      jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
+
+      const summary = await service.summarize({ range: 7 }, 'C:/workspace');
+      expect(UsageSummarySchema.safeParse(summary).success).toBe(true);
+      expect(summary.facts).toMatchObject([{
+        day, providerId: 'anthropic', modelId: UNATTRIBUTED_MODEL_ID,
+        inputUncachedTokens: 6, outputTokens: 9, cacheReadTokens: 14, cacheWriteTokens: 17,
+        costUsd: 3.75, knownCostUsd: 3.75,
+      }]);
+      expect(warn.mock.calls.map(([message]) => message)).toEqual(['[UsageAnalytics] Invalid usage id replaced']);
+    });
+
+    it('keeps usage for an omitted session and replaces invalid providers in facts and rankings', async () => {
+      const omitted = { ...group, model_id: 'model-a', provider_id: '<invalid>' };
+      const ranked = { ...omitted, model_id: 'model-b' };
+      jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([omitted, ranked]);
+      jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([
+        { ...omitted, session_id: '<invalid>', title: 'Omitted', last_active_ms: now, message_count: 1 },
+        { ...ranked, session_id: 'session-b', title: 'Ranked', last_active_ms: now, message_count: 1 },
+      ]);
+
+      const summary = await service.summarize({ range: 7 }, 'C:/workspace');
+      expect(summary.facts).toContainEqual(expect.objectContaining({
+        modelId: 'model-a', providerId: UNKNOWN_USAGE_PROVIDER_ID, inputUncachedTokens: 1, costUsd: 1.25,
+      }));
+      expect(summary.topSessions).toMatchObject([{
+        sessionId: 'session-b', providerId: UNKNOWN_USAGE_PROVIDER_ID, modelId: 'model-b',
+      }]);
+      expect(warn.mock.calls.map(([message]) => message)).toEqual(['[UsageAnalytics] Invalid usage id replaced']);
+    });
+  });
+
+  it.each([
+    ['claude-sonnet-4', 'claude-sonnet-4'],
+    ['claude-opus-5[1m]', 'claude-opus-5[1m]'],
+    ['<synthetic>', UNATTRIBUTED_MODEL_ID],
+  ])('projects SQL ledger days, pricing and session rankings for %s', async (modelId, expectedId) => {
     const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
     const yesterday = new Date(today - 1).toISOString().slice(0, 10);
     const current = new Date(today).toISOString().slice(0, 10);
@@ -369,13 +456,13 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue({ first_captured_at_ms: today, last_captured_at_ms: today });
     jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([
-      { day: yesterday, provider_id: 'unknown', model_id: 'claude-sonnet-4', source: 'live', cost_authority: 'provider-reported', input_tokens: 3, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: 2_000_000, has_unpriced: 0, session_count: 1 },
+      { day: yesterday, provider_id: modelId === '<synthetic>' ? 'anthropic' : 'unknown', model_id: modelId, source: 'live', cost_authority: 'provider-reported', input_tokens: 3, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: 2_000_000, has_unpriced: 0, session_count: 1 },
       { day: current, provider_id: 'openai', model_id: 'codex', source: 'live', cost_authority: 'unpriced', input_tokens: 4, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: null, has_unpriced: 1, session_count: 1 },
     ]);
     jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(2);
     jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(3);
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([
-      { session_id: 'session-a', title: 'Priced', provider_id: 'anthropic', model_id: 'claude', last_active_ms: today - 1, message_count: 2, known_cost_micro_usd: 2_000_000, has_unpriced: 0, input_tokens: 3, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 },
+      { session_id: 'session-a', title: 'Priced', provider_id: 'anthropic', model_id: modelId, last_active_ms: today - 1, message_count: 2, known_cost_micro_usd: 2_000_000, has_unpriced: 0, input_tokens: 3, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 },
       { session_id: 'session-b', title: 'Unpriced', provider_id: 'openai', model_id: 'codex', last_active_ms: today, message_count: 1, known_cost_micro_usd: null, has_unpriced: 1, input_tokens: 4, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
     ]);
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
@@ -384,12 +471,16 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
-    const service = new UsageAnalyticsService({ read: async () => { throw new Error('JSONL should not run'); } }, { price: async () => { throw new Error('not used'); } }, { warn: jest.fn() }, repository);
+    const warn = jest.fn();
+    const service = new UsageAnalyticsService({ read: async () => { throw new Error('JSONL should not run'); } }, { price: async () => { throw new Error('not used'); } }, { warn }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
     expect(summary.facts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ day: yesterday, providerId: 'anthropic', modelId: 'claude-sonnet-4', costUsd: 2 }),
+      expect.objectContaining({ day: yesterday, providerId: 'anthropic', modelId: expectedId, costUsd: 2 }),
       expect.objectContaining({ day: current, providerId: 'openai', costUsd: null }),
     ]));
+    expect(summary.topSessions?.[0].modelId).toBe(expectedId);
+    expect(warn.mock.calls.filter(([message]) => message === '[UsageAnalytics] Invalid usage id replaced'))
+      .toHaveLength(modelId === expectedId ? 0 : 1);
     expect(summary.sessionCount).toBe(2);
     expect(summary.messageCount).toBe(3);
     expect(summary.topSessions?.map((row) => row.sessionId)).toEqual(['session-a', 'session-b']);
@@ -430,6 +521,31 @@ describe('UsageAnalyticsService', () => {
     const summary = await service.summarize({ range: 7 }, '');
     expect(summary.topSessions?.find((row) => row.sessionId === 'session-a')?.modelId).toBe('costly');
     expect(summary.topSessions?.find((row) => row.sessionId === 'session-b')?.modelId).toBe('tie-large');
+  });
+
+  it('prices live rows by the original model before bucketing invalid output IDs', async () => {
+    const base: UsageContribution = {
+      key: 'a', sessionId: 'a', timestampMs: Date.now(), providerId: 'anthropic', modelId: 'opus[1m]',
+      inputUncachedTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, sourceId: 'claude-ledger',
+    };
+    const contributions = [base, { ...base, key: 'b', sessionId: 'b', modelId: '<synthetic>' }];
+    const status = { sourceId: 'claude-ledger', status: 'complete' as const };
+    for (const source of [CodexSource, OpenCodeSource, GrokSource, KimiSource, CliSessionSource]) {
+      jest.spyOn(source.prototype, 'read').mockResolvedValue({ contributions: [], status: { ...status, sourceId: 'cli' } });
+    }
+    const warn = jest.fn();
+    const priced: string[] = [];
+    const service = new UsageAnalyticsService({ read: async () => ({ contributions, status }) }, {
+      price: async (row) => {
+        priced.push(row.modelId);
+        return { costUsd: 1, cacheSavingsUsd: null, costSource: 'model-priced', priceSource: 'bundled' };
+      },
+    }, { warn });
+    const summary = await service.summarize({ range: 7 }, '');
+    expect(priced).toEqual(['opus[1m]', '<synthetic>']);
+    expect(summary.facts.map(row => row.modelId).sort()).toEqual([UNATTRIBUTED_MODEL_ID, 'opus[1m]']);
+    expect(summary.topSessions?.map(row => row.modelId)).toEqual(['opus[1m]', UNATTRIBUTED_MODEL_ID]);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('keeps facts when a session id cannot be represented in the RPC response', async () => {

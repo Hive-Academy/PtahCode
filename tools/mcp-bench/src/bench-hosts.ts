@@ -17,6 +17,7 @@ import { resolveBenchDataDir } from './bench-data';
 
 import type { BenchSession } from './lifecycle/lifecycle-scenarios';
 import type { Scorecard } from './scorecard/scorecard.types';
+import { MCP_ROOTS_ENV } from './transport/mcp-roots-env';
 import {
   MEMORY_SEED_ENV,
   type MemorySeedRoots,
@@ -34,7 +35,7 @@ import {
 } from './transport/host-launcher';
 import {
   McpHttpClient,
-  workspaceBaseUrl,
+  siblingWorkspaceUrl,
   type McpToolCaller,
 } from './transport/mcp-client';
 import type { GuardReport } from './transport/real-state-guard';
@@ -155,6 +156,12 @@ const LAUNCH_ATTEMPTS = 2;
  * retried once; each failed attempt is kept on the record (exit code, kind,
  * stderr tail, time to death) for the scorecard. A second failure rethrows
  * the `HostLaunchError`; a guard error always propagates.
+ *
+ * `extraRoots` names every other root a scenario calls a tool on. The host
+ * mints one credential per root, because the gate binds a token to a single
+ * root; a root left out of the list answers HTTP 403. A root that the run
+ * creates later still belongs in the list: the gate compares the URL segment
+ * as a string and never reads the directory.
  */
 export async function startHost(
   target: HostTarget,
@@ -164,6 +171,7 @@ export async function startHost(
   memoryRoots: MemorySeedRoots | null,
   log: (line: string) => void,
   launchCli: typeof launchBenchHost = launchBenchHost,
+  extraRoots: readonly string[] = [],
 ): Promise<RunningHost> {
   const record: HostRecord = {
     label,
@@ -190,6 +198,7 @@ export async function startHost(
         memoryRoots,
         log,
         launchCli,
+        extraRoots,
       );
       record.started = true;
       return host;
@@ -249,13 +258,22 @@ async function startHostOnce(
   memoryRoots: MemorySeedRoots | null,
   log: (line: string) => void,
   launchCli: typeof launchBenchHost,
+  extraRoots: readonly string[],
 ): Promise<RunningHost> {
   const clients = new Map<string, McpHttpClient>();
-  let port: number;
   let coldStartMs: number | null;
   let dbPath: string | null;
   let client: McpHttpClient;
+  // The address the host was started or attached on. A client for a second
+  // root is built from it, so no client can carry a credential to another
+  // loopback listener than this host (TASK_2026_2498).
+  let baseUrl: string;
   let memoryNaReason: string | null = null;
+  // The credential for each root this host serves. The `cli-headless` host
+  // mints its own, because it owns the DI container the registry lives in. The
+  // launched Electron app mints them too and prints them on its log; an
+  // attached app can only supply the one token it was given.
+  let tokenFor: (root: string) => string | undefined = () => undefined;
   let stopHost: () => Promise<{
     exit: HostExit;
     guard: GuardReport | null;
@@ -264,13 +282,19 @@ async function startHostOnce(
   if (target.host === 'cli-headless') {
     const launched = await launchCli({
       workspaceRoot,
-      ...(memoryRoots === null
-        ? {}
-        : { env: { [MEMORY_SEED_ENV]: JSON.stringify(memoryRoots) } }),
+      env: {
+        ...(memoryRoots === null
+          ? {}
+          : { [MEMORY_SEED_ENV]: JSON.stringify(memoryRoots) }),
+        ...(extraRoots.length === 0
+          ? {}
+          : { [MCP_ROOTS_ENV]: JSON.stringify(extraRoots) }),
+      },
     });
     record.guardMode = launched.guardMode;
-    ({ port, coldStartMs, client } = launched);
+    ({ coldStartMs, client, baseUrl } = launched);
     dbPath = launched.ready.dbPath;
+    tokenFor = (root) => launched.ready.mcpTokens[root];
     if (memoryRoots === null)
       memoryNaReason = 'memory roots were not seeded for this host';
     stopHost = async () => {
@@ -285,10 +309,14 @@ async function startHostOnce(
     const electron =
       target.electronMode === 'attach'
         ? await attachElectronHost({ workspaceRoot })
-        : await launchElectronHost({ workspaceRoot });
+        : await launchElectronHost({
+            workspaceRoot,
+            extraWorkspaceRoots: extraRoots,
+          });
     record.guardMode = electron.guardMode;
-    ({ port, coldStartMs, client } = electron);
+    ({ coldStartMs, client, baseUrl } = electron);
     dbPath = electron.dbPath;
+    tokenFor = (root) => electron.mcpTokens[root];
     memoryNaReason =
       electron.mode === 'attach'
         ? ATTACH_MODE_NA_REASON
@@ -345,7 +373,11 @@ async function startHostOnce(
     if (root === workspaceRoot) return client;
     let found = clients.get(root);
     if (found === undefined) {
-      found = new McpHttpClient({ baseUrl: workspaceBaseUrl(port, root) });
+      const token = tokenFor(root);
+      found = new McpHttpClient({
+        baseUrl: siblingWorkspaceUrl(baseUrl, root),
+        ...(token === undefined ? {} : { token }),
+      });
       clients.set(root, found);
     }
     return found;

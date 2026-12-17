@@ -13,7 +13,7 @@ How to run any lane (discovery, addressing, prompts, resume, review, revise cap)
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | Task subagent | Work needs deep reasoning, a repo specialist role, or close coordination with this session. Brief it with the context it needs.                 |
 | CLI lane      | A fresh agent can complete a written brief: independent review, tests, docs, research, second-vendor opinion, or parallel file-disjoint implementation. |
-| Neither       | Q&A or a trivial or single-file edit.                                                                                                         |
+| Neither       | Q&A or one permitted, localized edit needing no exploration.                                                                                                         |
 
 ## Who spawns
 
@@ -34,6 +34,10 @@ Pass explicit user `pins` and known `preferenceSource`/`preferences` when
 available. The default result is a Decision Brief: read `phases[]`, one card per phase
 (`phase`, `kind`, `status`, `source`, `do`, `why`, `confidence`, `fallbacks`, `warnings`,
 `reviews`, `report`). Act on it as follows:
+
+For fixes, put `Fix <outcome>. Write <paths>. Read <paths:lines>. Verify <focused command>.`
+in `ptah_session_start.task` and `ptah_session_send.message`. Pass that brief to a permitted
+`ptah_agent_spawn` lane even for several edits in one file. Report missing scope before expanding it.
 
 - A `chosen` card is the executor: spawn with `do.tool` and the card's `do.args` copied as
   they are, plus the phase prompt. `ptah_agent_spawn` takes `task`; `ptah_session_start` takes

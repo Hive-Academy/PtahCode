@@ -61,6 +61,8 @@ import {
 import {
   SessionId,
   TabId,
+  createExecutionChatMessage,
+  createExecutionNode,
   type ChatSessionSummary,
   type ExecutionNode,
   type FlatStreamEventUnion,
@@ -154,6 +156,8 @@ describe('SessionLoaderService', () => {
   let activeTabSessionIdSignal: ReturnType<typeof signal<string | null>>;
   let activeTabStatusSignal: ReturnType<typeof signal<string | null>>;
   let activeTabIdSignal: ReturnType<typeof signal<string | null>>;
+  let visibleTabIdsSignal: ReturnType<typeof signal<ReadonlySet<string>>>;
+  const streamingTabIds = new Set<string>();
   let applyLoadedSessionStats: jest.Mock;
   let setLiveModelStats: jest.Mock;
   let priorLiveModelStats: LiveModelStatsPayload | null;
@@ -173,6 +177,8 @@ describe('SessionLoaderService', () => {
     activeTabSessionIdSignal = signal<string | null>(null);
     activeTabStatusSignal = signal<string | null>(null);
     activeTabIdSignal = signal<string | null>(null);
+    visibleTabIdsSignal = signal<ReadonlySet<string>>(new Set());
+    streamingTabIds.clear();
     tabBindingsSignal = signal<
       readonly { id: string; claudeSessionId: string | null }[]
     >([]);
@@ -191,6 +197,8 @@ describe('SessionLoaderService', () => {
       activeTabStatus: computed(() => activeTabStatusSignal()),
       activeTabId: computed(() => activeTabIdSignal()),
       tabs: computed(() => tabBindingsSignal()),
+      visibleTabIds: computed(() => visibleTabIdsSignal()),
+      isTabStreaming: jest.fn((tabId: string) => streamingTabIds.has(tabId)),
       findTabByIdAcrossWorkspaces: jest.fn((tabId: string) => {
         const sessionId = priorTabSessionId !== undefined && priorTabLookupCount++ > 0
           ? priorTabSessionId
@@ -1173,6 +1181,264 @@ describe('SessionLoaderService', () => {
     });
   });
 
+  describe('restored tab transcript check', () => {
+    const TAB_A = TabId.from('a1b2c3d4-0000-4000-8000-000000000001');
+    const TAB_B = TabId.from('a1b2c3d4-0000-4000-8000-000000000002');
+    const toolStart = (toolCallId: string): FlatStreamEventUnion =>
+      ({
+        id: `evt-${toolCallId}`,
+        eventType: 'tool_start',
+        timestamp: 1,
+        messageId: 'msg-1',
+        toolCallId,
+        toolName: 'Bash',
+        isTaskTool: false,
+      }) as FlatStreamEventUnion;
+    const cachedMessages = [
+      createExecutionChatMessage({
+        id: 'cached-1',
+        role: 'assistant',
+        streamingState: createExecutionNode({
+          id: 'root-1',
+          type: 'message',
+          children: [
+            createExecutionNode({ id: 'tool-1', type: 'tool', toolCallId: 'toolu_old' }),
+            createExecutionNode({ id: 'text-1', type: 'text', content: 'All tests\npass.' }),
+          ],
+        }),
+      }),
+      createExecutionChatMessage({
+        id: 'cached-0',
+        role: 'user',
+        rawContent: 'Run the  tests',
+        streamingState: null,
+      }),
+    ];
+    const textEvents = (
+      messageId: string,
+      role: 'user' | 'assistant',
+      ...blocks: string[]
+    ): FlatStreamEventUnion[] => [
+      { id: `${messageId}-s`, eventType: 'message_start', timestamp: 1, messageId, role } as FlatStreamEventUnion,
+      ...blocks.map(
+        (delta, blockIndex) =>
+          ({ id: `${messageId}-${blockIndex}`, eventType: 'text_delta', timestamp: 1, messageId, delta, blockIndex }) as FlatStreamEventUnion,
+      ),
+    ];
+    let tabStatus: string;
+    let switchSpy: jest.SpyInstance;
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    };
+    const resumeTabIds = (): unknown[] =>
+      rpcCall.mock.calls
+        .filter(([method]) => method === 'chat:resume')
+        .map(([, params]) => (params as { tabId: string }).tabId);
+
+    beforeEach(() => {
+      tabStatus = 'loaded';
+      (
+        TestBed.inject(TabManagerService).findTabByIdAcrossWorkspaces as jest.Mock
+      ).mockImplementation((tabId: string) => ({
+        tab: {
+          id: tabId,
+          claudeSessionId: activeTabSessionIdSignal(),
+          status: tabStatus,
+          messages: cachedMessages,
+        },
+        workspacePath: 'D:/repo',
+      }));
+      switchSpy = jest
+        .spyOn(service, 'switchSession')
+        .mockResolvedValue({ staleSnapshot: false });
+    });
+
+    const resumeWith = (events: FlatStreamEventUnion[]): void => {
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'chat:resume'
+            ? { success: true, data: { success: true, events } }
+            : { success: true },
+        ),
+      );
+    };
+    const activate = (tabId: TabId, sessionId: string): void => {
+      activeTabSessionIdSignal.set(sessionId);
+      activeTabStatusSignal.set('loaded');
+      activeTabIdSignal.set(tabId);
+      TestBed.tick();
+    };
+
+    it('reloads a stale cached tab once, in place and without activate', async () => {
+      resumeWith([toolStart('toolu_old'), toolStart('toolu_new')]);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(switchSpy).toHaveBeenCalledTimes(1);
+      expect(switchSpy).toHaveBeenCalledWith('sess-1', { targetTabId: TAB_A });
+    });
+
+    it('keeps an up-to-date cached tab as it is', async () => {
+      resumeWith([toolStart('toolu_old')]);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(resumeTabIds()).toEqual([TAB_A]);
+      expect(switchSpy).not.toHaveBeenCalled();
+    });
+
+    it('reloads when a text-only turn after the last save is missing', async () => {
+      resumeWith([
+        ...textEvents('u-1', 'user', 'Run the tests'),
+        ...textEvents('a-1', 'assistant', 'All tests pass.'),
+        ...textEvents('u-2', 'user', 'Now update the changelog'),
+        ...textEvents('a-2', 'assistant', 'Updated CHANGELOG.md.'),
+      ]);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(switchSpy).toHaveBeenCalledWith('sess-1', { targetTabId: TAB_A });
+    });
+
+    it('keeps a cached tab whose last prompt and reply match the tail text', async () => {
+      resumeWith([
+        ...textEvents('u-1', 'user', 'Run the tests'),
+        ...textEvents('a-1', 'assistant', 'Running them.', 'All tests pass.'),
+      ]);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(switchSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not reload for a slash-command or injected prompt that differs from the typed text', async () => {
+      resumeWith([
+        ...textEvents('u-1', 'user', '<command-name>/review</command-name> Run the tests'),
+        ...textEvents('a-1', 'assistant', 'All tests pass.'),
+      ]);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(switchSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not reload when the cache has no prompt text to compare', async () => {
+      const withoutPrompt = cachedMessages.map((message) =>
+        message.role === 'user' ? { ...message, rawContent: undefined } : message,
+      );
+      (
+        TestBed.inject(TabManagerService).findTabByIdAcrossWorkspaces as jest.Mock
+      ).mockImplementation((tabId: string) => ({
+        tab: { id: tabId, claudeSessionId: 'sess-1', status: 'loaded', messages: withoutPrompt },
+        workspacePath: 'D:/repo',
+      }));
+      resumeWith(textEvents('u-2', 'user', 'A prompt the cache cannot show'));
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(switchSpy).not.toHaveBeenCalled();
+    });
+
+    it('checks a tab again after its check failed', async () => {
+      rpcCall.mockImplementationOnce(() => Promise.resolve({ success: false, error: 'busy' }));
+      resumeWith([toolStart('toolu_old')]);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+      activate(TAB_B, 'sess-2');
+      await flush();
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(resumeTabIds()).toEqual([TAB_A, TAB_B, TAB_A]);
+    });
+
+    it('defers the reload of a stale tab while another tab streams', async () => {
+      resumeWith([toolStart('toolu_new')]);
+      tabBindingsSignal.set([
+        { id: TAB_B, claudeSessionId: 'sess-2' } as { id: string; claudeSessionId: string | null },
+      ]);
+      streamingTabIds.add(TAB_B);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(switchSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not reload when the tail has no root tool call to compare', async () => {
+      resumeWith([]);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(switchSpy).not.toHaveBeenCalled();
+    });
+
+    it('checks a second restored tab when it becomes active, each only once', async () => {
+      resumeWith([toolStart('toolu_old')]);
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+      activate(TAB_B, 'sess-2');
+      await flush();
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(resumeTabIds()).toEqual([TAB_A, TAB_B]);
+    });
+
+    it('checks a restored tile that is only visible on the canvas', async () => {
+      resumeWith([toolStart('toolu_old')]);
+      tabBindingsSignal.set([
+        { id: TAB_B, claudeSessionId: 'sess-2', status: 'loaded' } as {
+          id: string;
+          claudeSessionId: string | null;
+        },
+      ]);
+      visibleTabIdsSignal.set(new Set([TAB_B]));
+      TestBed.tick();
+      await flush();
+
+      expect(resumeTabIds()).toEqual([TAB_B]);
+    });
+
+    it('never reloads a tab that started streaming during the check', async () => {
+      rpcCall.mockImplementation((method: string) => {
+        if (method !== 'chat:resume') return Promise.resolve({ success: true });
+        tabStatus = 'streaming';
+        return Promise.resolve({
+          success: true,
+          data: { success: true, events: [toolStart('toolu_new')] },
+        });
+      });
+
+      activate(TAB_A, 'sess-1');
+      await flush();
+
+      expect(resumeTabIds()).toEqual([TAB_A]);
+      expect(switchSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not check a tab first seen streaming on this page', async () => {
+      activeTabSessionIdSignal.set('sess-1');
+      activeTabStatusSignal.set('streaming');
+      activeTabIdSignal.set(TAB_A);
+      TestBed.tick();
+      activeTabStatusSignal.set('loaded');
+      TestBed.tick();
+      await flush();
+
+      expect(resumeTabIds()).toEqual([]);
+    });
+  });
+
   describe('removeSessionFromList', () => {
     it('drops the session and decrements total count', async () => {
       // Seed the signals by calling loadSessions with pre-configured RPC.
@@ -1576,6 +1842,7 @@ describe('SessionLoaderService', () => {
         activeTabSessionId: computed(() => null),
         activeTabStatus: computed(() => null),
         activeTabId: computed(() => null),
+        visibleTabIds: signal<ReadonlySet<string>>(new Set()).asReadonly(),
         tabs: signal<Array<{ id: string }>>([]),
         findTabBySessionId: jest.fn().mockReturnValue(null),
         switchTab: jest.fn(),
@@ -1721,6 +1988,7 @@ describe('SessionLoaderService', () => {
         activeTabSessionId: computed(() => null),
         activeTabStatus: computed(() => null),
         activeTabId: computed(() => null),
+        visibleTabIds: signal<ReadonlySet<string>>(new Set()).asReadonly(),
         tabs: signal<Array<{ id: string }>>([]),
         findTabBySessionId: jest.fn().mockReturnValue(null),
         switchTab: jest.fn(),
@@ -1828,6 +2096,7 @@ describe('SessionLoaderService', () => {
         activeTabSessionId: computed(() => null),
         activeTabStatus: computed(() => null),
         activeTabId: computed(() => null),
+        visibleTabIds: signal<ReadonlySet<string>>(new Set()).asReadonly(),
         tabs: signal(args.activeWorkspaceTabs),
         findTabBySessionId: findTabBySessionIdMock,
         switchTab: switchTabMock,
@@ -2044,6 +2313,7 @@ describe('SessionLoaderService', () => {
         activeTabSessionId: computed(() => null),
         activeTabStatus: computed(() => null),
         activeTabId: computed(() => null),
+        visibleTabIds: signal<ReadonlySet<string>>(new Set()).asReadonly(),
         tabs: () => tabs,
         findTabByIdAcrossWorkspaces: jest.fn((tabId: TabId) => {
           const tab = tabs.find((candidate) => candidate.id === tabId);
@@ -2792,6 +3062,7 @@ describe('SessionLoaderService', () => {
         activeTabSessionId: computed(() => null),
         activeTabStatus: computed(() => null),
         activeTabId: computed(() => null),
+        visibleTabIds: signal<ReadonlySet<string>>(new Set()).asReadonly(),
         tabs: () => {
           tabsVersion();
           return tabs;

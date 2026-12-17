@@ -248,6 +248,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request. Report a
 
 - [Issues](https://github.com/Hive-Academy/PtahCode/issues)
 - [Documentation](https://docs.ptah.live)
+- [Linux workaround for inotify watch limits](docs/development/linux-inotify-limits.md)
 
 ---
 

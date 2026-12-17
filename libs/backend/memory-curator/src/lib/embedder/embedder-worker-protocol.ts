@@ -9,6 +9,23 @@
  * is an out-of-band stream, not keyed by `id`.
  */
 
+// Compile-time policy shared by the host and worker. The init message only
+// supplies the cache location, never a user-controlled repository ID.
+export const LOCAL_INFERENCE = {
+  embedder: {
+    modelId: 'Alibaba-NLP/gte-modernbert-base',
+    dim: 768,
+    dtype: 'q8',
+    pooling: 'cls',
+    normalize: true,
+  },
+  reranker: {
+    modelId: 'Alibaba-NLP/gte-reranker-modernbert-base',
+    dtype: 'q8',
+    maxLength: 512,
+  },
+} as const;
+
 /** Config delivered once, immediately after spawn, before any request. */
 export interface EmbedderWorkerInitMessage {
   readonly type: 'init';
@@ -79,7 +96,14 @@ export type EmbedderWorkerResponse =
   | ErrorResponse;
 
 export interface PipelineProgressInfo {
-  readonly status: 'initiate' | 'download' | 'progress' | 'done' | 'ready';
+  readonly target?: keyof typeof LOCAL_INFERENCE;
+  readonly status:
+    | 'initiate'
+    | 'download'
+    | 'progress'
+    | 'done'
+    | 'ready'
+    | 'failed';
   readonly name?: string;
   readonly file?: string;
   readonly progress?: number;

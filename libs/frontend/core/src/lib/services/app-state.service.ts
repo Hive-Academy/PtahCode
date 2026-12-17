@@ -155,6 +155,8 @@ export interface PendingSettingsTab {
     | 'more-providers'
     | 'memory-curator'
     | 'enhancement'
+    | 'intern'
+    | 'voice-refiner'
     | 'capability-matrix'
     | 'host-routing' | 'routing-suggestions' | 'lane-rotation' | 'decision-matrix'
     | 'matrix';

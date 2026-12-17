@@ -607,6 +607,39 @@ describe('the committed question bank', () => {
   });
 });
 
+describe('runNativeBaselines', () => {
+  it('keeps only metrics and scored answers after counting large results', async () => {
+    const def = definition();
+    const baseline = def.natives[0];
+    const run = async (question: Q) => ({
+      ...(await baseline.run(question)),
+      resultText: ' benchmark'.repeat(210_000),
+    });
+    const outcomes = await runNativeBaselines({
+      ...def,
+      natives: [
+        { ...baseline, run },
+        { ...baseline, run, id: 'cost', scored: false, decides: false },
+      ],
+    });
+
+    for (const question of def.questions) {
+      const entries = outcomes.get(question.id);
+      const metrics = {
+        commands: 1,
+        latencyMs: 5,
+        error: null,
+        tokens: expect.any(Number),
+      };
+      expect(entries?.get('cost')).toStrictEqual(metrics);
+      expect(entries?.get('native')).toStrictEqual({
+        ...metrics,
+        answer: { ranked: question.truth, abstained: false },
+      });
+    }
+  });
+});
+
 describe('assembleSuite with a run failure', () => {
   it('fails the suite with the host failure reason and keeps the native side', async () => {
     const def = definition();

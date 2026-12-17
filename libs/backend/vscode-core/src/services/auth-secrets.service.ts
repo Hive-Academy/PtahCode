@@ -94,6 +94,7 @@ export interface IAuthSecretsService {
    * @param value - API key to store. Empty string deletes the key.
    */
   setProviderKey(providerId: string, value: string): Promise<void>;
+  setProtectedProviderKey?(providerId: string, value: string): Promise<boolean>;
 
   /**
    * Delete API key for a specific provider
@@ -276,6 +277,21 @@ export class AuthSecretsService implements IAuthSecretsService {
     });
 
     return value;
+  }
+
+  async setProtectedProviderKey(
+    providerId: string,
+    value: string,
+  ): Promise<boolean> {
+    const storage = this.context.secrets as vscode.SecretStorage & {
+      storeProtected?(key: string, value: string): Promise<boolean>;
+    };
+    const key = this.getProviderSecretKey(providerId);
+    if (storage.storeProtected) return storage.storeProtected(key, value);
+    // Only a native extension context supplies VS Code's encrypted SecretStorage.
+    if (!this.context.extension) return false;
+    await storage.store(key, value);
+    return true;
   }
 
   /**

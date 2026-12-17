@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en" data-theme-mode="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Inspector concept V2 — Dials</title>
+<style>
+/* 1. prototypes/tokens.css, copied verbatim. */
+/* TOKENS_START */
+:root {
+  /* --- anubis-light base palette --- */
+  --b1: 97.788% 0.004 56.375;
+  --b2: 93.982% 0.007 61.449;
+  --b3: 91.586% 0.006 53.44;
+  --bc: 23.574% 0.066 313.189;
+  --bcm: 48.955188% 0.044796 348.478612;
+
+  --base-100: oklch(var(--b1));
+  --base-200: oklch(var(--b2));
+  --base-300: oklch(var(--b3));
+  --base-content: oklch(var(--bc));
+  /* Muted text tier. Never use base-content at an alpha: no single alpha
+     passes contrast on every theme (TASK_2026_186). */
+  --base-content-muted: oklch(var(--bcm));
+
+  --neutral: oklch(27% 0.006 286.033);
+  --neutral-content: oklch(92% 0.004 286.32);
+  --primary: oklch(85% 0.138 181.071);
+  --primary-content: oklch(36% 0.078 188.216);
+
+  /* --- state inks (light) --- */
+  --state-ink-run: #2a56c6;
+  --state-ink-need: #8f5200;
+  --state-ink-err: #b4232a;
+  --state-ink-done: #13713a;
+  --state-ink-idle: #6b6570;
+
+  /* --- semantic surfaces + elevation --- */
+  --surface-0: var(--base-100);
+  --surface-1: color-mix(in oklch, var(--base-200) 88%, var(--base-100));
+  --surface-2: var(--base-200);
+  --surface-3: color-mix(in oklch, var(--base-300) 86%, var(--base-200));
+  --surface-border: color-mix(in oklch, var(--base-content) 14%, transparent);
+  --surface-border-strong: color-mix(in oklch, var(--base-content) 22%, transparent);
+  --surface-highlight: color-mix(in oklch, var(--base-content) 10%, transparent);
+  --surface-block-fill: color-mix(in oklch, var(--base-content) 3.5%, transparent);
+  --surface-block-fill-hover: color-mix(in oklch, var(--base-content) 7%, transparent);
+  --elev-shadow: 0 1px 2px oklch(var(--bc) / 0.1);
+  --elev-shadow-raised: 0 8px 24px oklch(var(--bc) / 0.18);
+  --elev-block-ink: color-mix(in oklch, var(--base-content) 50%, var(--base-100));
+  --elev-block-ink-strong: color-mix(in oklch, var(--base-content) 70%, var(--base-100));
+  --elev-block-shadow-sm: 3px 3px 0 0 var(--elev-block-ink);
+  --elev-block-shadow: 4px 4px 0 0 var(--elev-block-ink);
+  --elev-block-shadow-strong-sm: 3px 3px 0 0 var(--elev-block-ink-strong);
+
+  /* --- radius --- */
+  --rounded-box: 1rem;
+  --rounded-btn: 0.375rem;
+  --rounded-badge: 1rem;
+  --ptah-card-radius-inset: 0.5rem;
+  --ptah-border-width: 1px;
+
+  /* --- spacing --- */
+  --ptah-space-1: 0.25rem;
+  --ptah-space-2: 0.5rem;
+  --ptah-space-3: 0.75rem;
+  --ptah-space-4: 1rem;
+  --ptah-space-6: 1.5rem;
+
+  /* --- type --- */
+  --ptah-text-label-size: 0.75rem;
+  --ptah-text-hint-size: 0.75rem;
+  --ptah-text-caption-size: 0.6875rem;
+
+  /* --- motion --- */
+  --ptah-duration-fast: 120ms;
+  --ptah-ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* --- prototype harness --- */
+  --inspector-width: 336px;
+}
+
+[data-theme-mode='dark'] {
+  /* --- anubis base palette --- */
+  --b1: 0% 0 0; /* unused: anubis gives literal hex bases */
+  --base-100: #131317;
+  --base-200: #1a1a20;
+  --base-300: #242430;
+  --base-content: #e8e6e1;
+  --bc: 92.3% 0.008 84; /* measured oklch of #e8e6e1, for color-mix and alpha */
+  --bcm: 66.509856% 0.007403 31.090978;
+  --base-content-muted: oklch(var(--bcm));
+
+  --neutral: #1e1e26;
+  --neutral-content: #d1d5db;
+  --primary: #2563eb;
+  --primary-content: #f8f7f4;
+
+  /* --- state inks (dark) --- */
+  --state-ink-run: #3b82f6;
+  --state-ink-need: #f97316;
+  --state-ink-err: #ef4444;
+  --state-ink-done: #16a34a;
+  --state-ink-idle: #9ca3af;
+
+  /* --- dark surface overrides --- */
+  --surface-0: var(--base-100);
+  --surface-1: color-mix(in oklch, var(--base-200) 88%, var(--base-100));
+  --surface-2: var(--base-200);
+  --surface-3: color-mix(in oklch, var(--base-300) 86%, var(--base-200));
+  --surface-highlight: color-mix(in oklch, var(--base-content) 13%, transparent);
+  --surface-block-fill: color-mix(in oklch, var(--base-content) 2%, transparent);
+  --surface-block-fill-hover: color-mix(in oklch, var(--base-content) 3.5%, transparent);
+  --elev-shadow: 0 1px 1px oklch(0% 0 0 / 0.28);
+  --elev-shadow-raised: 0 12px 30px oklch(0% 0 0 / 0.42);
+  --elev-block-ink: color-mix(in oklch, var(--base-content) 55%, var(--base-100));
+  --elev-block-shadow-sm: 3px 3px 0 0 var(--elev-block-ink);
+  --elev-block-shadow: 4px 4px 0 0 var(--elev-block-ink);
+
+  /* --- radius --- */
+  --rounded-box: 0.75rem;
+  --rounded-badge: 0.25rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+/*TOKENS_END*/
+
+/* 2. Harness CSS from prototype-kit.md, copied verbatim. */
+/* HARNESS_START */
+*, *::before, *::after { box-sizing: border-box; }
+html { color-scheme: light; }
+html[data-theme-mode='dark'] { color-scheme: dark; }
+body {
+  margin: 0;
+  background: var(--surface-2);
+  color: var(--base-content);
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: var(--ptah-text-label-size);
+  line-height: 1.45;
+}
+.harness-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--ptah-space-3);
+  padding: var(--ptah-space-3) var(--ptah-space-4);
+  border-bottom: 1px solid var(--surface-border);
+  background: var(--surface-1);
+}
+.harness-title { margin: 0; font-size: 0.8125rem; font-weight: 600; }
+.harness-button {
+  padding: var(--ptah-space-1) var(--ptah-space-3);
+  border: 1px solid var(--surface-border-strong);
+  border-radius: var(--rounded-btn);
+  background: var(--surface-0);
+  color: var(--base-content);
+  font: inherit;
+  cursor: pointer;
+}
+.harness-button:focus-visible {
+  outline: 2px solid var(--base-content);
+  outline-offset: 2px;
+}
+.harness-stage { padding: var(--ptah-space-6); }
+.inspector {
+  width: var(--inspector-width);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--rounded-box);
+  background: var(--surface-0);
+  overflow: hidden;
+}
+/* Provider mark. Always 14 px, always currentColor. */
+.mark { width: 14px; height: 14px; display: block; flex: 0 0 auto; }
+.monogram {
+  width: 14px; height: 14px; display: grid; place-items: center; flex: 0 0 auto;
+  border: 1px solid currentColor; border-radius: 3px;
+  font-size: 7px; font-weight: 700; line-height: 1; letter-spacing: -0.02em;
+}
+/* Tooltip panel. Mirrors ptah-tooltip-panel: neutral fill, hint-size text. */
+.tooltip {
+  position: fixed; z-index: 50; max-width: 272px;
+  padding: var(--ptah-space-2) var(--ptah-space-3);
+  border-radius: var(--rounded-btn);
+  background: var(--neutral);
+  color: var(--neutral-content);
+  font-size: var(--ptah-text-hint-size);
+  line-height: 1.4;
+  box-shadow: var(--elev-shadow-raised);
+  pointer-events: auto;
+}
+.tooltip[hidden] { display: none; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+/*HARNESS_END*/
+
+/* 3. Concept CSS: V2, concept B, "Dials". */
+/* 3. Concept CSS: V2, concept B, "Dials". No raw colour value appears here. */
+
+body.no-tips #tooltip { display: none !important; }
+
+.panel { display: block; position: relative; }
+.section + .section, .panel + .panel { border-top: 1px solid var(--surface-border); }
+.section-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--ptah-space-2);
+  height: 24px;
+  padding: 0 var(--ptah-space-3);
+}
+.section-label { margin: 0; font-size: 11px; font-weight: 600; color: var(--base-content-muted); }
+.section-meta { display: flex; align-items: center; gap: var(--ptah-space-2); min-width: 0; }
+.section-count { font-size: 11px; color: var(--base-content-muted); white-space: nowrap; }
+
+.info-glyph {
+  flex: none; width: 14px; height: 14px; padding: 0; margin: 0;
+  display: grid; place-items: center;
+  border: 1px solid var(--base-content-muted); border-radius: 50%;
+  background: transparent; color: var(--base-content-muted);
+  font: inherit; font-size: 9px; line-height: 1; cursor: help;
+}
+.info-glyph:focus-visible { outline: 2px solid var(--base-content); outline-offset: 2px; }
+
+.grid, .dial-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--ptah-space-2);
+  padding: 0 var(--ptah-space-3) var(--ptah-space-3);
+}
+
+.cell { position: relative; }
+.at-limit { border-color: var(--surface-border-strong); }
+.cell {
+  display: flex; flex-direction: column; align-items: center;
+  gap: var(--ptah-space-1);
+  padding: var(--ptah-space-2) var(--ptah-space-1);
+  border: 1px solid var(--surface-border);
+  border-radius: var(--ptah-card-radius-inset);
+  background: var(--surface-block-fill);
+  color: var(--base-content);
+  font: inherit; cursor: pointer; box-shadow: none;
+}
+.cell:hover { background: var(--surface-block-fill-hover); }
+.cell:focus-visible { outline: 2px solid var(--base-content); outline-offset: 2px; }
+
+.dial { position: relative; width: 40px; height: 40px; display: grid; place-items: center; }
+.ring { width: 40px; height: 40px; transform: rotate(-90deg); display: block; }
+.ring-track { fill: none; stroke: var(--surface-border); stroke-width: 3; }
+.ring-arc {
+  fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round;
+  stroke-dasharray: var(--pct) 100;
+}
+.dial-value {
+  position: absolute;
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--base-content); line-height: 1; pointer-events: none;
+}
+.dial-na { font-size: 9px; }
+.ring-healthy { color: var(--state-ink-done); }
+.ring-warning { color: var(--state-ink-need); }
+.ring-at-limit { color: var(--state-ink-err); }
+.ring-muted { color: var(--base-content-muted); }
+
+.cell-foot { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.cell-name { font-size: 11px; color: var(--base-content-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.cell-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--state-ink-err); pointer-events: none; }
+.at-limit .cell-dot { outline: 1px solid var(--surface-border); outline-offset: 1px; }
+
+.trow-group { display: block; }
+.trow {
+  display: flex; align-items: center; gap: var(--ptah-space-2);
+  width: 100%; height: 32px; padding: 0 var(--ptah-space-3);
+  border: 0; background: transparent; color: var(--base-content);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.trow + .trow { border-top: 1px solid var(--surface-border); }
+.trow:hover { background: var(--surface-block-fill-hover); }
+.trow:focus-visible { outline: 2px solid var(--base-content); outline-offset: -2px; }
+.tglyph { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: 50%; font-size: 9px; line-height: 1; border: 1px solid currentColor; }
+.tglyph-run { color: var(--state-ink-run); }
+.tglyph-review { color: var(--state-ink-need); }
+.tglyph-blocked { background: var(--state-ink-err); border-color: var(--state-ink-err); color: var(--base-100); }
+.tglyph-done { color: var(--state-ink-done); }
+.tglyph-missing { color: var(--base-content-muted); border-style: dashed; }
+.trow-title { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcount { flex: none; font-size: 11px; color: var(--base-content-muted); font-variant-numeric: tabular-nums; }
+.tmissing { flex: none; font-size: 11px; color: var(--base-content-muted); white-space: nowrap; }
+.tblock-reason { flex: none; width: 12px; height: 12px; display: grid; place-items: center; font-size: 9px; color: var(--state-ink-err); cursor: help; }
+</style>
+</head>
+<body>
+<!-- Sprite from prototypes/provider-marks.svg.html -->
+<!-- Provider marks sprite, copied from prototypes/provider-marks.svg.html. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="mark-claude" viewBox="0 0 24 24">
+      <path fill="currentColor" d="m4.71 15.96 4.72-2.65.08-.23-.08-.13H9.2l-.79-.05-2.7-.07-2.33-.1-2.27-.12-.57-.12-.53-.7.05-.36.48-.32.69.06 1.52.1 2.27.16 1.66.1 2.44.25h.4l.05-.15-.14-.1-.1-.1-2.36-1.6-2.55-1.68-1.33-.97-.73-.5L2 6.22l-.16-1 .66-.73.88.06.22.06.9.69 1.9 1.48L8.9 8.6l.36.3.14-.1.02-.07-.16-.28L7.9 6.02l-1.44-2.5L5.8 2.5l-.17-.62c-.06-.26-.1-.47-.1-.73L6.29.13 6.7 0l1 .13.41.37.62 1.41 1 2.23 1.56 3.03.45.9.25.83.09.26h.16V9l.12-1.7.24-2.1.23-2.7.08-.76.38-.9.74-.5.59.28.48.69-.07.44-.29 1.85-.55 2.9-.37 1.95h.21l.25-.25.98-1.3 1.65-2.07.73-.81.85-.9.55-.44h1.03l.76 1.13-.34 1.16-1.06 1.35-.89 1.14-1.26 1.7-.79 1.36.08.11.18-.02 2.86-.6 1.54-.28 1.84-.32.83.4.1.39-.34.8-1.96.49-2.31.46-3.44.81-.04.03.05.07 1.55.14.66.04h1.62l3.02.2 3.02.18.39.24.07.06.04.46-3.4-.08-1.47-.04H6.81l-1.62-.03-.55-.16-.36-.67.21-.4.1-.16Z" />
+    </symbol>    <symbol id="mark-codex" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M9.905 23.58a1.2 1.2 0 0 0 .77-1.12v-.91c0-.6-.34-1.03-.83-1.2L2.8 13.69a1.15 1.15 0 0 0-1.47.34 1.15 1.15 0 0 0 .34 1.47l7.8 5.02zm4.18-.79a1.15 1.15 0 0 0 .76-1.03v-.91c0-.6-.34-1.03-.83-1.2l-2.08-1.2L13.92 20l-.72.56-2.1 1.2a1.15 1.15 0 0 0 .34 1.47c.26.2.6.26.98 0zm3.88-3.1v.9c0 .6-.34 1.03-.83 1.2l-.72.56L16 17.7V6.3c.2-.09.34-.2.5-.34l7.6-5.02a1.15 1.15 0 0 1 1.47.34 1.15 1.15 0 0 1-.34 1.47L17.98 11.56zm-10.55-13.1c.2.16.3.34.34.6v9.09l-7.7 5.06a1.15 1.15 0 0 1-1.47-.34 1.15 1.15 0 0 1 .34-1.47Zm12.13-8.6c.34-.17.77-.17 1.12 0L9.9 11.56l7.3 5.45c.34-.17.77-.17 1.12 0 .34.2.55.6.55 1.03V6.78c0-1.29.69-2.41 1.8-2.93l-1.8 1.03Z" />
+    </symbol>
+    <symbol id="mark-antigravity-google" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M19.8333 3.375a1.6823 1.6823 0 0 0-.5689 1.1736v1.614c-.0034 1.0653-.8669 1.9264-1.9326 1.9264H6.668c-1.0648 0-1.9277-.8598-1.9326-1.9236l.0068-.215v-.2475a.2272.2272 0 0 0-.1102-.225V2.998c-.2068.0027-.4093.0673-.5792.1846C2.7173 3.5596 2.4293 4.4758 2.1663 5.362l-1.1294 3.741c-.0639.2309-.1507.4505-.2537.662C.604 11.0588.4407 12.1857.5037 13.296v.0025c-.0025.0912.0176.1821.0581.2641A.4595.4595 0 0 0 .841 13.725l.0412.0083c.0643.0159.1302.0184.1952.007L1.8355 14.832c.3128-.0575.631-.0325.9277.073l7.081 2.417a.4007.4007 0 0 1 .2729.38v1.2903c0 .4966-.4034.8985-.9008.9009H3.398a.292.292 0 0 0-.1957-.1102l-1.465-.1625c-.2074.018-.4048.1077-.5567.2545L.4854 17.659a.3222.3222 0 0 0 .2487.3458l3.3464.8194c.1695.0412.3106.148.3885.2969l-.0384-.002a4.124 4.124 0 0 1 .7908-.0552H7.432c.2904 0 .4876-.0246.7026-.1625l6.7187-4.029c.2105-.1263.3354-.3508.3354-1.0219V9.8149c.0033-.4434-.3544-.8045-.7978-.8045H4.6657l-.0246-.005C4.4563 8.9294 4.191 8.7855 3.999 8.5742c.0017.0562.0154.1091.0412.1625l-1.7018-.9928a1.1046 1.1046 0 0 0 .3308.722l5.3482 5.315c.2147.2018.3355.4843.3309.7766v3.4243c.0172-.1345.0172-.2707 0-.4053l-4.3354-4.308a1.104 1.104 0 0 0 .3115.6825l-.002-.002 2.7218 2.7243c.091.091.1475.2124.1577.3402l-.111-1.5625a1.103 1.103 0 0 0 .4757.9258h.0025l5.5102 3.742a1.103 1.103 0 0 0 1.064-.1055c.3287-.204.5247-.5798.5156-.9677V13.375c.2046.0013.4069-.0192.608-.06l.7578-.073a1.099 1.099 0 0 0 .8799-.6845l-.002.002.3691-.8741c.2516-.5973.831-.9858 1.4754-.989h1.2203v.0014c.2055.0014.4096-.0282.6057-.0873.505-.1522.902-.5502 1.0535-1.055l1.4063-4.935c.187-.6548.0086-1.3567-.4712-1.8594C20.4954 3.4623 20.163 3.3542 19.8333 3.375Z" />
+    </symbol>
+    <symbol id="mark-moonshot" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M.81 5.21a13.16 13.16 0 0 0 .67-.99c.51-1.01.82-1.02 1.34-.49.72.72 1.43 1.44 2.14 2.16l4.46 4.47V2.4c0-.95.18-1.48 1.31-1.71a2.78 2.78 0 0 0 2.14-2.6v.1l-.01.53v.11c.26 1.41 1.29 2.45 2.71 2.45a2.78 2.78 0 0 0 2.69-2.5V0v.76a13.18 13.18 0 0 0 .67-.99c.52-1.01.82-1.02 1.34-.49l2.13 2.16L23.82.75c.72-.58.98-1.5.59-2.34a2.78 2.78 0 0 0 1.92-.41v.24A13.19 13.19 0 0 0 .06 5.05c.18.09 1.48-1.01 1.83-1.66l3.79-.39c.62-.35 1.61.03 1.95.73.32.66.04 1.29-.53 1.72ZM1.63 20.1a13.18 13.18 0 0 0 .67-.99c.51-1.01.82-1.02 1.34-.49l2.14 2.16 4.46 4.47v-.38l-.01-1.16v-.11c.26 1.41 1.29 2.45 2.71 2.45a2.78 2.78 0 0 0 2.69-2.5v.23A13.18 13.18 0 0 0 .06 20.34c.18.09 1.48-1.01 1.83-1.66Z" />
+    </symbol>
+    <symbol id="mark-ollama" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M16.36 10.26a1 1 0 0 0-.56.47l-.07.15v.2c0 .2 0 .22.06.36.08.2.15.31.3.45q.33.35.86.2a1 1 0 0 0 .52-.43 1 1 0 0 0 .08-.5 1 1 0 0 0-.72-.9 1 1 0 0 0-.47 0m-9.2 0a1 1 0 0 0-.65.64 1 1 0 0 0-.06.52c.06.31.3.6.6.67q.53.15.87-.2c.14-.14.21-.26.29-.45a1 1 0 0 0 .06-.36v-.2l-.07-.15a1 1 0 0 0-.57-.47 1 1 0 0 0-.47 0m4.18 2c-.13.08-.22.26-.2.39q.06.22.36.4c.1.07.11.08.12.14l-.03.24-.04.23c0 .07.07.2.15.25.06.05.07.05.25.06.16 0 .2 0 .26-.03q.26-.1.15-.53c-.05-.24-.04-.28.1-.35a1 1 0 0 0 .32-.32.37.37 0 0 0-.18-.48.4.4 0 0 0-.18-.03c-.13 0-.2.03-.36.12l-.08.06-.05-.03c-.22-.13-.26-.15-.4-.15a.4.4 0 0 0-.19.03m.4-2.19c-.38.04-.48.05-.66.09-.3.06-.68.2-.95.32a3.2 3.2 0 0 0-1.79 2.12c-.04.17-.04.23-.04.53s0 .35.04.52c.26 1.16 1.33 2.02 2.71 2.17.3.04 1.6.04 1.9 0a3.2 3.2 0 0 0 2.5-1.57 2.3 2.3 0 0 0 .26-1.12c0-.3-.01-.36-.05-.53-.29-1.3-1.54-2.3-3.07-2.5a7 7 0 0 0-.86-.03zm.64.94a3 3 0 0 1 1.44.51c.22.15.53.46.67.66q.24.37.3.82c.02.15.01.25-.04.49-.08.34-.33.7-.67.95a3 3 0 0 1-.7.35c-.37.12-.62.14-1.52.14-.58 0-.68-.01-.85-.04a2.4 2.4 0 0 1-1.35-.68 1.6 1.6 0 0 1-.45-.95c-.03-.2.02-.5.14-.78.13-.32.48-.73.83-.96a3.3 3.3 0 0 1 2.2-.51M6.88 0a2 2 0 0 0-.69.3C5.62.73 5.17 1.66 5 2.8a10 10 0 0 0 .06 3.43l-.2.16a5 5 0 0 0-.94 1.02 5.5 5.5 0 0 0-.94 2.34 7 7 0 0 0-.02 1.36q.13 1.15.72 2.04l.13.2-.03.06a6 6 0 0 0-.7 3.03 5.7 5.7 0 0 0 .85 3.2l-.05.14a7 7 0 0 0-.54 1.87 5 5 0 0 0-.07 1c0 .56.03.83.14 1.27l.02.07H4.9l-.05-.1c-.3-.54-.33-1.57-.07-2.59.12-.47.25-.82.5-1.3l.15-.28v-.18c0-.17 0-.19-.06-.3a1 1 0 0 0-.2-.24 2 2 0 0 1-.38-.55 5.6 5.6 0 0 1-.2-3.45c.12-.48.32-.92.54-1.15a.8.8 0 0 0 .22-.53q0-.29-.23-.53a3 3 0 0 1-.81-1.72c-.14-.96.11-2 .69-2.84a3.4 3.4 0 0 1 2.23-1.47c.2-.04.57-.03.78 0 .23.05.37.04.51-.03.18-.09.27-.2.38-.43A3.3 3.3 0 0 1 10.08 5q.63-.43 1.35-.57c.17-.04.25-.04.57-.04s.4 0 .57.04a4 4 0 0 1 1.91 1c.12.1.4.45.5.6l.12.27c.1.24.2.34.38.43a1 1 0 0 0 .5.04c.34-.06.6-.05.94.02a3.6 3.6 0 0 1 2.58 2.43 3.6 3.6 0 0 1-.3 3.16q-.13.21-.33.42c-.3.32-.3.72 0 1.05.5.54.8 1.86.71 3.03a4 4 0 0 1-.53 1.86l-.23.26a1 1 0 0 0-.19.25c-.05.1-.06.12-.06.29v.18l.15.29c.25.47.38.82.5 1.3.25 1 .23 2-.06 2.57l-.04.1.73.01h.73l.02-.07.03-.14.1-.51a7.3 7.3 0 0 0-.64-3.62l.1-.16q.55-.84.72-2.23c.03-.26.03-1.38 0-1.63a7 7 0 0 0-.35-1.52 6 6 0 0 0-.32-.7l-.04-.07.13-.19q.59-.88.73-2.04a7 7 0 0 0-.03-1.36 5.5 5.5 0 0 0-.94-2.34 5 5 0 0 0-.95-1.02l-.18-.15.02-.2c.2-1.1.2-2.45-.02-3.51a4 4 0 0 0-.98-2.08A1.5 1.5 0 0 0 16.83 0c-1 .06-1.8 1.2-2.11 3.01l-.1.73q0 .05-.02.06l-.14-.07a5 5 0 0 0-2.46-.7c-.83 0-1.69.24-2.46.7l-.14.08q-.02 0-.02-.07l-.1-.73C9 1.4 8.34.31 7.46.05A2 2 0 0 0 6.88 0m.29 1.4c.25.2.52.76.68 1.39l.1.52q.1.54.11 1.24v.48l-.12.17-.11.18h-.28q-.5 0-.96.12l-.23.06c-.04.01-.04 0-.06-.14a8 8 0 0 1 .01-2.32c.13-.8.42-1.5.7-1.71.07-.05.08-.05.16 0m9.82-.01c.17.12.36.46.5.88.28.86.36 2.03.21 3.15-.02.14-.02.15-.05.14l-.24-.06a4 4 0 0 0-.96-.12h-.27l-.12-.18-.12-.17v-.48c0-.67.07-1.19.21-1.77.16-.62.44-1.18.68-1.38.08-.06.1-.06.16-.01"/>
+    </symbol>
+    <symbol id="mark-github-copilot" viewBox="0 0 24 24">
+      <path fill="currentColor" d="M16.395 20.61a1.74 1.74 0 0 1 .76-1.5l-.1.06c.87-.46 1.62-1.55 1.62-3.13V5.29a4.29 4.29 0 0 0-2.33-3.75A5.14 5.14 0 0 0 15.8 1.3c-.56-.32-1.1-.65-1.56-1.13l.07.07a2.87 2.87 0 0 0-4.27 0l-.07.07c-.46.48-1 .82-1.56 1.13v-.01A5.14 5.14 0 0 0 7.87 1.54a4.29 4.29 0 0 0-2.33 3.75v10.69c0 1.58.75 2.67 1.62 3.13l-.1-.06a.7.7 0 0 1 .21.56v1.45q.05.49.42.64q.18.07.4.07H15.9a.78.78 0 0 0 .49-.3ZM20.31 9.62c0 1.13.36 1.99.95 2.48l.11.07v-2.24q-.03-.34-.27-.49a1 1 0 0 0-.78 0ZM3.76 9.62a.77.77 0 0 0-.85.28l.04-.06V11.5q.15.27.42.34a1 1 0 0 0 .78 0c.4-.23.9-.8.9-1.88ZM12.64 5.87a3 3 0 0 0-2.82 2.89v.15l-.01.07q-.03.75.42 1.05l.08.03a.86.86 0 0 0 .54 0c.1-.03.15-.12.29-.34l.27-.43q.44-.57 1.4-.57c.97 0 1.3.39 1.78 1.01q.17.29.38.47l.07.04h.61v-.01l.06-.04q.16-.15.2-.36v-.01a.24.24 0 0 0 .01-.15Z" />
+    </symbol>
+<!--X9--><!--S4--><!--S5-->
+  </defs>
+</svg>
+<header class="harness-bar">
+  <h1 class="harness-title">V2 — Concept B: Dials</h1>
+  <div style="display:flex;gap:var(--ptah-space-2)">
+    <button type="button" id="theme-toggle" class="harness-button" aria-pressed="false">Dark theme</button>
+    <button type="button" id="tooltip-toggle" class="harness-button" aria-pressed="false">Tooltips off</button>
+  </div>
+</header>
+<main class="harness-stage">
+  <aside class="inspector" aria-label="Session inspector">
+    <section class="panel" aria-labelledby="sec-plan-limits">
+      <div class="section-head">
+        <h2 id="sec-plan-limits" class="section-label">PLAN LIMITS</h2>
+        <span class="section-meta">
+          <span class="section-count">6 providers</span>
+          <button type="button" class="info-glyph" data-tip="Last refresh failed. Showing the reading from 14:02." aria-label="Refresh notice">!</button>
+        </span>
+      </div>
+      <div class="dial-grid">
+        <button type="button" class="cell" data-tip="Claude · Weekly plan window. 41% of the weekly allowance used. Reading from the OAuth session on account abdo@work. Resets Monday at 09:00, in 3 days 4 hours." aria-label="Claude, 41 percent of the weekly allowance used, healthy"><span class="dial"><svg class="ring ring-healthy" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="ring-track" cx="18" cy="18" r="15.5" pathLength="100"/><circle class="ring-arc" cx="18" cy="18" r="15.5" pathLength="100" style="--pct: 41"/></svg><span class="dial-value">41</span></span><span class="cell-foot"><svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-claude"/></svg><span class="cell-name">Claude</span></span></button>
+        <button type="button" class="cell" data-tip="Codex · Weekly plan window. 78% of the weekly allowance used. Reading from the CLI on account abdo@openai. Resets Thursday at 02:00, in 1 day 9 hours." aria-label="Codex, 78 percent of the weekly allowance used, warning level"><span class="dial"><svg class="ring ring-warning" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="ring-track" cx="18" cy="18" r="15.5" pathLength="100"/><circle class="ring-arc" cx="18" cy="18" r="15.5" pathLength="100" style="--pct: 78"/></svg><span class="dial-value">78</span></span><span class="cell-foot"><svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-codex"/></svg><span class="cell-name">Codex</span></span></button>
+        <button type="button" class="cell" data-tip="Antigravity · Daily plan window. 12% of the daily allowance used. Subscription reading on account abdo@gmail. Resets at 00:00, in 5 hours 26 minutes." aria-label="Antigravity, 12 percent of the daily allowance used, healthy"><span class="dial"><svg class="ring ring-healthy" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="ring-track" cx="18" cy="18" r="15.5" pathLength="100"/><circle class="ring-arc" cx="18" cy="18" r="15.5" pathLength="100" style="--pct: 12"/></svg><span class="dial-value">12</span></span><span class="cell-foot"><svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-antigravity-google"/></svg><span class="cell-name">Antigravity</span></span></button>
+        <button type="button" class="cell at-limit" data-tip="Kimi · Daily plan window. The limit is reached: the CLI refused the last request at 20:38. Account abdo@moonshot. Cooldown ends at 21:40, in 1 hour 2 minutes." aria-label="Kimi, 100 percent used, limit reached"><span class="cell-dot" aria-hidden="true"></span><span class="dial"><svg class="ring ring-at-limit" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="ring-track" cx="18" cy="18" r="15.5" pathLength="100"/><circle class="ring-arc" cx="18" cy="18" r="15.5" pathLength="100" style="--pct: 100"/></svg><span class="dial-value">100</span></span><span class="cell-foot"><svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-moonshot"/></svg><span class="cell-name">Kimi</span></span></button>
+        <button type="button" class="cell" data-tip="Ollama runs locally, so it has no plan window. Local usage only: 1.2M tokens this session on localhost:11434." aria-label="Ollama, not tracked, local usage only"><span class="dial"><svg class="ring ring-muted" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="ring-track" cx="18" cy="18" r="15.5" pathLength="100"/></svg><span class="dial-value">—</span></span><span class="cell-foot"><svg class="mark" aria-hidden="true" focusable="false"><use href="#mark-ollama"/></svg><span class="cell-name">Ollama</span></span></button>
+        <button type="button" class="cell" data-tip="Zed has no usage source. The CLI returned no reading for premium requests on account abdo@zed. The count is unknown, not zero." aria-label="Zed, unavailable, no usage source"><span class="dial"><svg class="ring ring-muted" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle class="ring-track" cx="18" cy="18" r="15.5" pathLength="100" style="stroke-dasharray: 3 3"/></svg><span class="dial-value dial-na">n/a</span></span><span class="cell-foot"><span class="monogram" aria-hidden="true">Z</span><span class="cell-name">Zed</span></span></button>
+      </div>
+    </section>
+    <!-- Production shows one linked task. Five rows here show every state at once. -->
+    <section class="panel" aria-labelledby="sec-tasks">
+      <div class="section-head">
+        <h2 id="sec-tasks" class="section-label">TASKS</h2>
+        <span class="section-count">5 tasks</span>
+      </div>
+      <button type="button" class="trow" data-tip="TASK_2026_2492_b6ba · FEATURE · estimate M · executor frontend-developer. In progress, updated 4 minutes ago. Worktree feat/chat-stats-sidebar-compact. 1 related task, no dependencies. Labels: design, chat-ui, inspector." aria-label="TASK_2026_2492_b6ba, in progress, Design compact chat stats sidebar prototypes"><span class="tglyph tglyph-run" aria-hidden="true">&#9654;</span><span class="trow-title">Design compact chat stats sidebar prototypes</span><span class="sr-only">In progress</span><span class="tcount">+5</span></button>
+      <button type="button" class="trow" data-tip="TASK_2026_2487_41ca · REFACTORING · estimate S. In review on pull request #1841, updated 2 hours ago. 1 dependency. Worktree refactor/plan-window-detail." aria-label="TASK_2026_2487_41ca, in review, Collapse plan-window detail panel into the card"><span class="tglyph tglyph-review" aria-hidden="true">&#9679;</span><span class="trow-title">Collapse plan-window detail panel into the card</span><span class="sr-only">In Review</span><span class="tcount">+4</span></button>
+      <button type="button" class="trow" data-tip="TASK_2026_2455_9f30 · BUGFIX · estimate M. Blocked: waiting for the vendor to confirm the quota endpoint. 2 dependencies, 2 related tasks. Updated 1 day ago." aria-label="TASK_2026_2455_9f30, blocked, Antigravity lane reports a stale weekly reading"><span class="tglyph tglyph-blocked" aria-hidden="true">&#9632;</span><span class="trow-title">Antigravity lane reports a stale weekly reading</span><span class="sr-only">Blocked</span><span class="tblock-reason" data-tip="Waiting for the vendor to confirm the quota endpoint.">&#9888;</span><span class="tcount">+7</span></button>
+      <button type="button" class="trow" data-tip="TASK_2026_2401_c7d2 · DEVOPS · estimate L. Done, merged in pull request #1812 3 days ago." aria-label="TASK_2026_2401_c7d2, done, Share one Nx cache across every worktree"><span class="tglyph tglyph-done" aria-hidden="true">&#10003;</span><span class="trow-title">Share one Nx cache across every worktree</span><span class="sr-only">Done</span><span class="tcount">+3</span></button>
+      <button type="button" class="trow" data-tip="TASK_2026_2399_0a11 folder was not found in this checkout. Searched the open checkout (.ptah/specs) and 0 registered worktrees. The folder may have been deleted or renamed." aria-label="TASK_2026_2399_0a11, missing, Task folder not found in this checkout"><span class="tglyph tglyph-missing" aria-hidden="true">&#8212;</span><span class="trow-title">Task folder not found in this checkout</span><span class="tmissing">Missing</span></button>
+    </section>
+  </aside>
+</main>
+<!-- V2, concept B: Dials. Six provider rings in a 3-column grid, five task
+     rows. States rendered: healthy (41 and 12 percent), warning (78),
+     at-limit (100 percent plus corner dot), not tracked (Ollama track only),
+     unavailable (Zed dashed track, monogram). Tasks show in progress,
+     review, blocked with a reason glyph, done, and missing with the word
+     "Missing". Styles and harness script are copied verbatim from
+     prototype-kit.md; tokens.css is unchanged. Counts follow the task brief
+     (+5, +4, +7, +3), which differs from sample-data.json dependency sums.
+     No build step and no network: open this file directly in a browser. -->
+<div id="tooltip" role="tooltip" class="tooltip" hidden></div>
+<script>
+/* Harness script from prototype-kit.md. */
+(function () {
+  var SHOW_DELAY = 250;
+  var LEAVE_GRACE = 100;
+
+  var panel = document.getElementById('tooltip');
+  var host = null;
+  var timer = null;
+  var openedByFocus = false;
+  var overHost = false;
+  var overPanel = false;
+
+  function clearTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+
+  function place() {
+    if (!host) return;
+    var box = host.getBoundingClientRect();
+    var size = panel.getBoundingClientRect();
+    var left = box.left + box.width / 2 - size.width / 2;
+    left = Math.max(8, Math.min(left, window.innerWidth - size.width - 8));
+    var top = box.top - size.height - 8;
+    if (top < 8) top = box.bottom + 8;
+    panel.style.left = left + 'px';
+    panel.style.top = top + 'px';
+  }
+
+  function hide() {
+    clearTimer();
+    openedByFocus = false;
+    overPanel = false;
+    panel.hidden = true;
+    if (host) host.removeAttribute('aria-describedby');
+    host = null;
+  }
+
+  function scheduleHide() {
+    clearTimer();
+    if (!openedByFocus) timer = setTimeout(hide, LEAVE_GRACE);
+  }
+
+  function show(target, fromFocus) {
+    clearTimer();
+    var text = target.getAttribute('data-tip');
+    if (!text) return;
+    host = target;
+    openedByFocus = !!fromFocus;
+    panel.textContent = text;
+    panel.hidden = false;
+    place();
+    // aria-describedby, unless the tooltip repeats the accessible name.
+    var name = (target.getAttribute('aria-label') || target.textContent || '').trim();
+    if (name !== text) target.setAttribute('aria-describedby', 'tooltip');
+  }
+
+  document.addEventListener('pointerenter', function (event) {
+    var target = event.target instanceof Element ? event.target.closest('[data-tip]') : null;
+    if (!target || event.pointerType === 'touch') return;
+    overHost = true;
+    clearTimer();
+    if (panel.hidden) timer = setTimeout(function () { show(target, false); }, SHOW_DELAY);
+  }, true);
+
+  document.addEventListener('pointerleave', function (event) {
+    if (!(event.target instanceof Element) || !event.target.closest('[data-tip]')) return;
+    overHost = false;
+    // WCAG 1.4.13: stay open while the pointer is on the host or the panel.
+    if (!openedByFocus && !overPanel) scheduleHide();
+  }, true);
+
+  document.addEventListener('focusin', function (event) {
+    var target = event.target instanceof Element ? event.target.closest('[data-tip]') : null;
+    if (!target || !target.matches(':focus-visible')) return;
+    show(target, true);
+  });
+
+  document.addEventListener('focusout', function () {
+    if (!openedByFocus) return;
+    if (overHost || overPanel) openedByFocus = false;
+    else hide();
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !panel.hidden) { event.preventDefault(); hide(); }
+  });
+
+  panel.addEventListener('pointerenter', function () { overPanel = true; clearTimer(); });
+  panel.addEventListener('pointerleave', function () { overPanel = false; if (!overHost) scheduleHide(); });
+  window.addEventListener('scroll', place, true);
+  window.addEventListener('resize', place);
+
+  var toggle = document.getElementById('theme-toggle');
+  toggle.addEventListener('click', function () {
+    var dark = document.documentElement.getAttribute('data-theme-mode') === 'dark';
+    document.documentElement.setAttribute('data-theme-mode', dark ? 'light' : 'dark');
+    toggle.setAttribute('aria-pressed', String(!dark));
+    toggle.textContent = dark ? 'Dark theme' : 'Light theme';
+  });
+
+  var tipsToggle = document.getElementById('tooltip-toggle');
+  if (tipsToggle) {
+    tipsToggle.addEventListener('click', function () {
+      var off = document.body.classList.toggle('no-tips');
+      tipsToggle.setAttribute('aria-pressed', String(off));
+      tipsToggle.textContent = off ? 'Tooltips on' : 'Tooltips off';
+    });
+  }
+})();
+</script>
+</body>
+</html>

@@ -26,7 +26,7 @@ export function scoreCandidate(
       modelListStatus: facts?.status,
       canExploreModel,
       ...(configuredModel !== undefined ? { configuredModel } : {}),
-      ...(candidate.kind === 'lane' && choice !== undefined ? { choice } : {}),
+      choice: candidate.kind === 'lane' || !choice ? choice : { ...choice, evidence: undefined },
     },
     taskKind,
     gathered.matrix,

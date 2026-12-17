@@ -287,6 +287,15 @@ export type {
   WatcherLoggerGetter,
   WatcherMode,
 } from './utils/recursive-file-watcher';
+export {
+  WATCH_BUDGET_WARN_FRACTION,
+  describeWatchBudget,
+  readInotifyWatchBudget,
+} from './utils/inotify-watch-budget';
+export type {
+  WatchBudgetProbeOptions,
+  WatchBudgetSnapshot,
+} from './utils/inotify-watch-budget';
 export { classifyWatchBurst } from './utils/recursive-watch-events';
 export type {
   FileEventKind,
@@ -488,6 +497,7 @@ export {
   NON_AUTH_PROVIDER_KEY_SLOT_IDS,
   isSdkAuthSecretKey,
   authProviderIdOfSecretKey,
+  embeddingProviderKeySlot,
 } from './provider-key-slots';
 export type {
   SessionUsageSink,

@@ -11,7 +11,8 @@ import {
 export function isReplayExcludedRpc(method: string): boolean {
   return (
     method.startsWith(REMOTE_ACCESS_RPC_PREFIX) ||
-    method === 'agent:permissionResponse'
+    method === 'agent:permissionResponse' ||
+    method === 'embedder:key'
   );
 }
 

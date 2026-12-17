@@ -1342,6 +1342,10 @@ describe('inspector owner supplement', () => {
     expect(vm.subtotal).toBeUndefined();
   });
 
+  it.each([cloud, grok])('skips a ledger-only $providerId owner without a lane', retired => {
+    expect(model(snapshot(retired, { configured: false })).providerLimits).toEqual([]);
+  });
+
   it('explains a missing Ollama Cloud API key', () => {
     const vm = model(snapshot(cloud, {
       status: 'unsupported-config', unknownReason: 'missing-api-key', windows: [],

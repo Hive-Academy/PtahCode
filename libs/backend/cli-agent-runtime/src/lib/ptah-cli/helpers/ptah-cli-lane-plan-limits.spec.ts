@@ -7,8 +7,14 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { QuotaOwnerRef } from '@ptah-extension/shared';
 import {
+  ANTHROPIC_PROVIDERS,
+  clearCustomProviderEntries,
+  setCustomProviderEntries,
+} from '@ptah-extension/shared';
+import {
   LANE_OWNER_READ_TIMEOUT_MS,
   PtahCliLanePlanLimits,
+  isLocalOrCustomProxyLaneProvider,
   isPlanBilledLaneProvider,
   type LaneOwnerReader,
   type LanePlanLimitWriter,
@@ -382,6 +388,44 @@ describe('isPlanBilledLaneProvider', () => {
     ['z-ai', false],
   ])('%s → %s', (providerId, expected) => {
     expect(isPlanBilledLaneProvider(providerId)).toBe(expected);
+  });
+});
+
+describe('isLocalOrCustomProxyLaneProvider', () => {
+  afterEach(() => clearCustomProviderEntries());
+
+  it('is true only for LM Studio and custom openai-lane entries', () => {
+    setCustomProviderEntries([
+      {
+        id: 'my-openai-gateway',
+        name: 'My OpenAI Gateway',
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        lane: 'openai',
+        authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+        keyPrefix: '',
+        helpUrl: '',
+      },
+      {
+        id: 'my-anthropic-gateway',
+        name: 'My Anthropic Gateway',
+        baseUrl: 'https://gateway.example.com',
+        lane: 'anthropic',
+        authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+        keyPrefix: '',
+        helpUrl: '',
+      },
+    ]);
+    const ids = [
+      ...ANTHROPIC_PROVIDERS.map((provider) => provider.id),
+      'my-openai-gateway',
+      'my-anthropic-gateway',
+      'claude-cli',
+      'no-such-provider',
+    ];
+
+    const enabled = ids.filter(isLocalOrCustomProxyLaneProvider).sort();
+
+    expect(enabled).toEqual(['lm-studio', 'my-openai-gateway']);
   });
 });
 

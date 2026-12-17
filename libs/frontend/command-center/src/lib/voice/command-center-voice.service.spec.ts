@@ -103,11 +103,13 @@ describe('CommandCenterVoiceService', () => {
     next.destroy();
   });
 
-  it('speaks delegated work transitions while away and keeps the baseline on return', async () => {
+  it('never speaks a template line for a delegated work transition, but keeps the visual indicator current', async () => {
     const { fixture, service, projectionInput, rpc, page } = await start();
     expect(page.projection).toBe(service.projection);
     expect(page.now).toBe(service.now);
-    const reset = jest.spyOn(service.voice, 'resetNarration');
+    const synthesizeCallsBefore = rpc.call.mock.calls.filter(
+      ([method]) => method === 'voice:synthesize',
+    ).length;
     fixture.destroy();
     const change = (state: 'running' | 'completed') => {
       projectionInput.update((input) => ({
@@ -125,15 +127,12 @@ describe('CommandCenterVoiceService', () => {
     change('running');
     change('completed');
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    expect(rpc.call).toHaveBeenCalledWith(
-      'voice:synthesize',
-      { text: 'Implementation completed.' },
-      expect.anything(),
-    );
-    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    const synthesizeCallsAfter = rpc.call.mock.calls.filter(
+      ([method]) => method === 'voice:synthesize',
+    ).length;
+    expect(synthesizeCallsAfter).toBe(synthesizeCallsBefore);
     const next = TestBed.createComponent(CommandCenterPageComponent);
     next.detectChanges();
-    expect(reset).not.toHaveBeenCalled();
     expect(next.componentInstance.page.projection().nodes[1]?.state).toBe('completed');
     next.destroy();
   });

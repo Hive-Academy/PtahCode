@@ -285,7 +285,8 @@ function queued(h: SweepHarness) {
   h.register(handlers.ChatRpcHandlers, telemetry, {}, {}, chatSession, { readPage: respond({ events: [event] }) },
     { isAttached: () => false }, { listPendingQuestions: () => [pending] },
     { check: respond({ available: true }), carryOver: respond(session) },
-    { listUiDescriptors: () => [session], cancelQueuedStart: respond({ kind: 'cancelled' }) },
+    { listUiDescriptors: () => [session], cancelQueuedStart: respond({ kind: 'cancelled' }),
+      dismissFailedStart: respond({ kind: 'dismissed' }) },
     { updateViewport: respond(undefined) },
     { list: () => [item], withdraw: respond(true), steer: respond(ok) }, workspace, broadcaster);
 }
@@ -503,7 +504,8 @@ function indexer(h: SweepHarness) {
 }
 const ready = { ready: true };
 function embedding(h: SweepHarness) {
-  h.register(handlers.EmbedderRpcHandlers, { getStatus: () => ready, ensureReady: respond(undefined) });
+  h.register(handlers.EmbedderRpcHandlers, { getStatus: () => ready, ensureReady: respond(undefined),
+    retry: respond(undefined) });
 }
 function updates(h: SweepHarness) {
   h.register(handlers.UpdateRpcHandlers, { triggerCheck: respond(undefined), markDownloaded: respond(undefined),
@@ -1222,6 +1224,7 @@ export const REMOTE_LEAK_FIXTURES: Record<RemoteReachableMethod, LeakFixture> = 
   'chat:agent-sessions': drive(queued, { sessions: [session] }, project),
   'chat:running-agents': drive(queued, { agents: [child] }, session),
   'chat:cancel-queued-start': drive(queued, { kind: 'cancelled' }, { ...project, childSessionId: id }),
+  'chat:dismiss-failed-start': drive(queued, { kind: 'dismissed' }, { ...project, childSessionId: id }),
   'chat:carry-over': drive(queued, session, { ...tab, ...location }),
   'chat:carry-over-check': drive(queued, { available: true }, { ...session, ...location }),
   'chat:queued-withdraw': drive(queued, { withdrawn: true }, queuedItem),

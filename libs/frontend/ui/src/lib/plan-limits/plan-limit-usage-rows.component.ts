@@ -88,9 +88,9 @@ interface SpendRowView {
       <p class="flex min-w-0 items-start gap-1 text-xs font-normal text-base-content-muted">
         <lucide-angular [img]="InfoIcon" class="mt-0.5 size-3 shrink-0" aria-hidden="true" />
         <span
-          class="min-w-0"
-          [class.line-clamp-2]="!dense()"
-          [class.line-clamp-1]="dense()"
+          class="min-w-0 break-words"
+          [class.line-clamp-2]="!dense() && reasonClamped()"
+          [class.line-clamp-3]="dense() && reasonClamped()"
           [attr.title]="u.reason"
           data-testid="plan-limit-usage-reason"
           >{{ u.reason }}</span
@@ -102,7 +102,7 @@ interface SpendRowView {
           @for (cell of u.cells; track cell.key) {
             <div class="plan-limit-usage-row" [attr.data-cell]="cell.key">
               <dt
-                class="truncate text-xs font-normal text-base-content-muted"
+                class="break-words text-xs font-normal text-base-content-muted"
                 [attr.title]="cell.label"
                 >{{ cell.label }}</dt
               >
@@ -137,7 +137,7 @@ interface SpendRowView {
                 [attr.data-period]="entry.row.key"
                 [attr.title]="dense() ? entry.meta : null"
               >
-                <dt class="truncate text-xs font-normal text-base-content-muted">{{
+                <dt class="break-words text-xs font-normal text-base-content-muted">{{
                   entry.row.label
                 }}</dt>
                 <dd
@@ -176,6 +176,12 @@ export class PlanLimitUsageRowsComponent {
   /** The card's provider or owner name; names the spend group (§1.3). */
   readonly cardTitle = input.required<string>();
   readonly density = input<LimitsDensity>('comfortable');
+  /**
+   * `false` when the card's own notice paragraph is suppressed because it
+   * repeats this reason (finding 2, code-logic-review.md): the reason line is
+   * then the only copy left, so it must show in full, not clamped.
+   */
+  readonly reasonClamped = input(true);
 
   protected readonly InfoIcon = Info;
   protected readonly dense = computed(() => this.density() === 'dense');

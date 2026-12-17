@@ -24,6 +24,7 @@
  */
 export { StreamingHandlerService } from './lib/streaming-handler.service';
 export { TurnStateApplier } from './lib/turn-state-applier.service';
+export { capFinalizedTree } from './lib/execution-tree-retention';
 export { MessageFinalizationService } from './lib/message-finalization.service';
 export {
   HistoryMessageBuilder,

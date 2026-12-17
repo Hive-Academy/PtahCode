@@ -281,6 +281,7 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       'chat:running-agents',
       'chat:agent-sessions',
       'chat:cancel-queued-start',
+      'chat:dismiss-failed-start',
       'agent:backgroundList',
       'chat:carry-over-check',
       'chat:carry-over',
@@ -703,6 +704,22 @@ describe('ChatRpcHandlers (Wave C7e thin facade)', () => {
       await expect(cancel({ workspaceRoot: '/repo', childSessionId: TAB_UUID }))
         .resolves.toEqual({ kind: 'already-advanced' });
       expect(cancelQueuedStart.mock.calls).toEqual([['/repo', TAB_UUID]]);
+    });
+
+    it('validates dismiss input and active workspace, and forwards to the spawner', async () => {
+      const dismissFailedStart = jest.fn().mockResolvedValue({ kind: 'dismissed' });
+      const spawner = { ...spawnerReturning([]), dismissFailedStart };
+      const suite = buildSuite({ spawner, workspace });
+      suite.handlers.register();
+      const dismiss = getHandler(suite.rpc, 'chat:dismiss-failed-start');
+
+      await expect(dismiss({ workspaceRoot: '/repo', childSessionId: 'malformed' }))
+        .rejects.toMatchObject({ errorCode: 'INVALID_PARAMS' });
+      await expect(dismiss({ workspaceRoot: '/other', childSessionId: TAB_UUID }))
+        .resolves.toEqual({ kind: 'unavailable' });
+      await expect(dismiss({ workspaceRoot: '/repo', childSessionId: TAB_UUID }))
+        .resolves.toEqual({ kind: 'dismissed' });
+      expect(dismissFailedStart.mock.calls).toEqual([['/repo', TAB_UUID]]);
     });
 
     it('lists every live child when no workspace root is given', async () => {

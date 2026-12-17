@@ -21,6 +21,7 @@ export type {
   SessionChildEligibility,
   SessionChildReconciliation,
   SessionChildStartupCancelResult,
+  SessionChildStartupDismissResult,
   SessionChildStartupRow,
   SessionChildStartupSnapshot,
   SessionChildStartupState,
