@@ -8,6 +8,8 @@ import type { ISqliteSearchWorker } from './search-worker.port';
  *   - Per-workspace counters are independent
  */
 import 'reflect-metadata';
+import { localSpace } from './scoped-vector-search';
+import { VectorIndexSchemaService } from '@ptah-extension/persistence-sqlite';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
   SqliteConnectionService,
@@ -700,7 +702,7 @@ function makeDeterministicEmbedder(dim = 384): IEmbedder {
 }
 
 describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', () => {
-  let nativeAvailable = false;
+  let nativeAvailable: boolean;
   try {
     require.resolve('better-sqlite3');
     require.resolve('sqlite-vec');
@@ -711,6 +713,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
     probe.close();
     nativeAvailable = true;
   } catch {
+    // degradation-audit: optional-capability - native ABI unavailable in this test runner.
     nativeAvailable = false;
   }
 
@@ -727,6 +730,10 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
     await service.openAndMigrate();
     expect(service.vecExtensionLoaded).toBe(true);
     const embedder = makeDeterministicEmbedder();
+    new VectorIndexSchemaService(service.db).ensure(
+      localSpace(embedder),
+      'memory',
+    );
     const vecStatus = new VecStatusService(logger, service);
     const store = new MemoryStore(logger, service, embedder, vecStatus);
     return { service, store, embedder };
@@ -764,7 +771,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
         ).n;
         const vecCount = (
           service.db
-            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec')
+            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec_1')
             .get() as { n: number }
         ).n;
         expect(memoryCount).toBe(1);
@@ -773,7 +780,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
 
         const rowids = service.db
           .prepare(
-            'SELECT c.rowid AS crowid, v.rowid AS vrowid FROM memory_chunks c LEFT JOIN memory_chunks_vec v ON v.rowid = c.rowid ORDER BY c.rowid',
+            'SELECT c.rowid AS crowid, v.rowid AS vrowid FROM memory_chunks c LEFT JOIN memory_chunks_vec_1 v ON v.rowid = c.rowid ORDER BY c.rowid',
           )
           .all() as Array<{ crowid: number; vrowid: number | null }>;
         expect(rowids).toHaveLength(2);
@@ -824,7 +831,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
         ).n;
         const vecCount = (
           service.db
-            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec')
+            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec_1')
             .get() as { n: number }
         ).n;
         expect(memoryCount).toBe(2);
@@ -868,7 +875,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
         ).n;
         const vecCount = (
           service.db
-            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec')
+            .prepare('SELECT COUNT(*) AS n FROM memory_chunks_vec_1')
             .get() as { n: number }
         ).n;
         expect(chunkCount).toBe(3);
@@ -876,7 +883,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
 
         const rowids = service.db
           .prepare(
-            'SELECT c.rowid AS crowid, v.rowid AS vrowid FROM memory_chunks c LEFT JOIN memory_chunks_vec v ON v.rowid = c.rowid ORDER BY c.rowid',
+            'SELECT c.rowid AS crowid, v.rowid AS vrowid FROM memory_chunks c LEFT JOIN memory_chunks_vec_1 v ON v.rowid = c.rowid ORDER BY c.rowid',
           )
           .all() as Array<{ crowid: number; vrowid: number | null }>;
         expect(rowids).toHaveLength(3);
@@ -895,7 +902,7 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
 // ---------------------------------------------------------------------------
 
 describe('MemoryStore B7 — rebuildIndex FTS repopulation (native-gated)', () => {
-  let nativeAvailable = false;
+  let nativeAvailable: boolean;
   try {
     require.resolve('better-sqlite3');
     require.resolve('sqlite-vec');
@@ -906,6 +913,7 @@ describe('MemoryStore B7 — rebuildIndex FTS repopulation (native-gated)', () =
     probe.close();
     nativeAvailable = true;
   } catch {
+    // degradation-audit: optional-capability - native ABI unavailable in this test runner.
     nativeAvailable = false;
   }
 
@@ -922,10 +930,44 @@ describe('MemoryStore B7 — rebuildIndex FTS repopulation (native-gated)', () =
     expect(service.vecExtensionLoaded).toBe(true);
     const embedder = makeDeterministicEmbedder();
     const vecStatus = new VecStatusService(logger, service);
-    const store = new MemoryStore(logger, service, embedder, vecStatus);
+    const store = new MemoryStore(
+      logger,
+      service,
+      embedder,
+      vecStatus,
+      null,
+      null,
+      { ensure: jest.fn(async () => undefined) },
+    );
     return { service, store };
   }
 
+  maybe(
+    'propagates coordinator publication failure after rebuilding FTS',
+    async () => {
+      const { service } = await bootstrap();
+      try {
+        const ensure = jest.fn(async () => {
+          throw new Error('publication failed');
+        });
+        const store = new MemoryStore(
+          makeLogger(),
+          service,
+          makeDeterministicEmbedder(),
+          makeVecStatus(true),
+          null,
+          null,
+          { ensure },
+        );
+        await expect(store.rebuildIndex()).rejects.toThrow(
+          'publication failed',
+        );
+        expect(ensure).toHaveBeenCalledWith('memory', 'manual');
+      } finally {
+        service.close();
+      }
+    },
+  );
   maybe(
     'repopulates memory_chunks_fts so FTS MATCH returns inserted rows',
     async () => {
@@ -1053,7 +1095,7 @@ describe('MemoryStore B7 — rebuildIndex FTS repopulation (native-gated)', () =
 // ---------------------------------------------------------------------------
 
 describe('MemoryStore A1 — 5-field summary + concepts FTS round-trip (native-gated)', () => {
-  let nativeAvailable = false;
+  let nativeAvailable: boolean;
   try {
     require.resolve('better-sqlite3');
     require.resolve('sqlite-vec');
@@ -1064,6 +1106,7 @@ describe('MemoryStore A1 — 5-field summary + concepts FTS round-trip (native-g
     probe.close();
     nativeAvailable = true;
   } catch {
+    // degradation-audit: optional-capability - native ABI unavailable in this test runner.
     nativeAvailable = false;
   }
 
@@ -2601,7 +2644,7 @@ describe('MemoryStore.appendChunks atomic eligibility (real SQLite)', () => {
     await expect(pending).resolves.toBe('appended');
     const after = snapshot('target');
     expect(after.chunks).toBe(before.chunks + 1);
-    expect(after.vectors).toBe(before.vectors + 1);
+    expect(after.vectors).toBe(before.vectors); // No registered namespace in this legacy fixture.
     expect(after.row).toEqual(
       expect.objectContaining({ tier: 'recall', archived_at: null }),
     );

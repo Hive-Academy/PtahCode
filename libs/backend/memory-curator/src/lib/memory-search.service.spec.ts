@@ -22,11 +22,13 @@ import type { SqliteDbProvider } from './sqlite-reader-deps.types';
 import { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { MemoryStore } from './memory.store';
 import { MemorySearchService } from './memory-search.service';
-import { EmbedderWorkerClient } from './embedder/embedder-worker-client';
+import { VectorIndexSchemaService } from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
 import type { ObservationQueueStore } from './observation-queue.store';
 import { escapeFtsQuery } from './fts-query.util';
 import { memoryId } from './memory.types';
 import {
+  migrationSql,
   openRetentionTestDb,
   removeRetentionTempDirs,
   seedMemories,
@@ -95,30 +97,63 @@ function makeEmbedder(): IEmbedder {
     dim: 384,
   } as unknown as IEmbedder;
 }
-
-/**
- * Build a fake EmbedderWorkerClient so `instanceof EmbedderWorkerClient`
- * returns true inside MemorySearchService.workerClient.
- */
-function makeWorkerClient(rerankImpl?: jest.Mock): EmbedderWorkerClient {
-  const rerank = rerankImpl ?? jest.fn(async () => []);
-  const fake = Object.create(
-    EmbedderWorkerClient.prototype,
-  ) as EmbedderWorkerClient;
-  (fake as unknown as { embed: jest.Mock }).embed = jest.fn(async () => []);
-  (fake as unknown as { rerank: jest.Mock }).rerank = rerank;
-  (fake as unknown as { warmup: jest.Mock }).warmup = jest.fn(
-    async () => undefined,
+function metadata(sql: string) {
+  if (sql.includes('embedding_index_jobs'))
+    return { stage: 'ready', generation: 1, selectionRevision: 0, sequence: 1 };
+  return {
+    ...localSpace({ modelId: 'test-model', dim: 384 }),
+    namespaceId: 1,
+    generation: 1,
+    kind: 'memory',
+  };
+}
+function makeWorkerClient(
+  rerank: jest.Mock,
+): IEmbedder & { rerank: jest.Mock } {
+  return {
+    embed: async () => [],
+    dim: 384,
+    modelId: 'test-model',
+    dispose: async () => undefined,
+    rerank,
+  };
+}
+function prepareIndex(t: RetentionTestDb, zeroEmbedder: IEmbedder) {
+  Object.assign(t.connection, { handleFatalWriteError: () => false });
+  // The retention adapter always issues BEGIN. Join the outer write for nested dirty marks.
+  const transaction = t.db.transaction;
+  t.db.transaction = (fn) => {
+    const outer = transaction(fn);
+    return ((...args: unknown[]) =>
+      t.db.inTransaction ? fn(...args) : outer(...args)) as typeof fn;
+  };
+  t.raw.exec(`
+CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
+INSERT INTO schema_migrations VALUES (7),(13),(19),(98);
+CREATE TABLE schema_migrations_vec_pending(version INTEGER PRIMARY KEY);
+CREATE TABLE code_symbols(text_hash TEXT,workspace_root TEXT);
+`);
+  t.raw.exec(migrationSql(98));
+  expect(
+    new VectorIndexSchemaService(t.db).ensure(
+      localSpace(zeroEmbedder),
+      'memory',
+    ),
+  ).not.toBeNull();
+  t.raw.exec(
+    "INSERT INTO embedding_index_jobs(namespace_id,scope,selection_revision,generation,stage,updated_at) SELECT namespace_id,'*',0,generation,'ready',0 FROM embedding_index_meta WHERE schema_state='ready'",
   );
-  (fake as unknown as { dim: number }).dim = 384;
-  return fake;
 }
 
 function makeConnection(): SqliteConnectionService {
   return {
     vecExtensionLoaded: false,
     db: {
-      prepare: jest.fn(() => ({ all: jest.fn(() => []) })),
+      prepare: jest.fn((sql: string) => ({
+        all: jest.fn(() => []),
+        get: () => metadata(sql),
+      })),
+      transaction: (fn: () => unknown) => fn,
     },
   } as unknown as SqliteConnectionService;
 }
@@ -345,7 +380,9 @@ describe('MemorySearchService.searchRich — reranker (R1)', () => {
     const rerankImpl = jest
       .fn()
       .mockRejectedValueOnce(new Error('host rerank timed out after 2000 ms'))
-      .mockResolvedValue([{ id: '5', score: 0.99 }]);
+      .mockResolvedValue(
+        [5, 4, 3, 2, 1].map((id) => ({ id: String(id), score: id / 5 })),
+      );
     const { service } = makeServiceWithReranker({
       rerankImpl,
       rows,
@@ -361,15 +398,20 @@ describe('MemorySearchService.searchRich — reranker (R1)', () => {
     // Not served from the cache: the reranker runs again and its order wins.
     const reranked = await service.searchRich('test query', 5);
     expect(rerankImpl).toHaveBeenCalledTimes(2);
-    expect(reranked.hits.map((hit) => hit.chunk.id)).toEqual(['ck5']);
+    expect(reranked.hits.map((hit) => hit.chunk.id)).toEqual([
+      'ck5',
+      'ck4',
+      'ck3',
+      'ck2',
+      'ck1',
+    ]);
 
     // The complete answer is cached.
     await service.searchRich('test query', 5);
     expect(rerankImpl).toHaveBeenCalledTimes(2);
   });
 
-  it('4×K over-fetch: reranker receives limit*4 candidates when BM25 returns >limit*4 rows', async () => {
-    // topK = 3 → reranker should receive up to 12 candidates (3*4), not just 3.
+  it('sends only twice the limit to rerank even with more fused rows', async () => {
     const topK = 3;
     const totalRows = topK * 4 + 2; // 14 rows — more than 4×topK to prove no premature cap
     const rows = Array.from({ length: totalRows }, (_, i) =>
@@ -402,8 +444,7 @@ describe('MemorySearchService.searchRich — reranker (R1)', () => {
 
     // The reranker must have been called
     expect(rerankImpl).toHaveBeenCalledTimes(1);
-    // It must have received 4×topK candidates, not just topK
-    expect(capturedInputLength).toBe(topK * 4);
+    expect(capturedInputLength).toBe(topK * 2);
   });
 
   it('candidate text is truncated at 512 chars before being passed to reranker', async () => {
@@ -437,7 +478,7 @@ describe('MemorySearchService.searchRich — reranker (R1)', () => {
     // The long candidate's text must have been capped at 512 chars
     const longCandidate = capturedCandidates.find((c) => c.text.length > 100);
     expect(longCandidate).toBeDefined();
-    expect(longCandidate!.text.length).toBeLessThanOrEqual(512);
+    expect(longCandidate?.text).toHaveLength(512);
   });
 
   it('existing embedder (non-worker) => reranker not called', async () => {
@@ -479,7 +520,6 @@ describe('MemorySearchService.searchRich — reranker (R1)', () => {
 
 describe('MemorySearchService.searchRich — degraded vector branch', () => {
   it('answers bm25Only when the embed fails and does not cache that answer', async () => {
-    const rows = [1, 2].map((i) => ftsRow(i, `text ${i}`));
     const embed = jest
       .fn<Promise<Float32Array[]>, [readonly string[]]>()
       .mockRejectedValueOnce(new Error('host embed timed out after 4000 ms'))
@@ -521,9 +561,19 @@ describe('MemorySearchService.searchRich — degraded vector branch', () => {
         dispose: async () => undefined,
       };
       const service = new MemorySearchService(
-        makeLogger(), makeConnection(), embedder, makeStore(), makeObservationQueue(), makeVecStatus(true),
+        makeLogger(),
+        makeConnection(),
+        embedder,
+        makeStore(),
+        makeObservationQueue(),
+        makeVecStatus(true),
       );
-      const pending = service.searchRich('hello world', 10, undefined, Date.now() + 500);
+      const pending = service.searchRich(
+        'hello world',
+        10,
+        undefined,
+        performance.now() + 500,
+      );
       await Promise.resolve();
       jest.advanceTimersByTime(300);
       expect((await pending).bm25Only).toBe(true);
@@ -1102,7 +1152,7 @@ describe('MemorySearchService — Porter stemming integration (skipped without n
   // Detect whether the native module is available at the current Node ABI.
   // We must actually open a DB because require.resolve only checks the JS
   // shim, not whether the .node binary matches the host runtime ABI.
-  let nativeAvailable = false;
+  let nativeAvailable: boolean;
   try {
     require.resolve('better-sqlite3');
     const Database = require('better-sqlite3') as new (file: string) => {
@@ -1112,6 +1162,7 @@ describe('MemorySearchService — Porter stemming integration (skipped without n
     probe.close();
     nativeAvailable = true;
   } catch {
+    // degradation-audit: optional-capability - skip the native-only stemming case on incompatible Node ABIs.
     nativeAvailable = false;
   }
 
@@ -1605,6 +1656,7 @@ describe('MemorySearchService — real SQLite scope and quarantine', () => {
 
   /** Every seeded vector is zero, so each KNN distance ties at 0. */
   const zeroEmbedder = {
+    modelId: 'test-model',
     dim: 384,
     embed: async (texts: readonly string[]) =>
       texts.map(() => new Float32Array(384)),
@@ -1628,7 +1680,7 @@ describe('MemorySearchService — real SQLite scope and quarantine', () => {
       get db() {
         const db = t.db;
         return rewrite
-          ? { prepare: (sql: string) => db.prepare(rewrite(sql)) }
+          ? { ...db, prepare: (sql: string) => db.prepare(rewrite(sql)) }
           : db;
       },
     } as unknown as SqliteConnectionService;
@@ -1666,6 +1718,7 @@ describe('MemorySearchService — real SQLite scope and quarantine', () => {
 
   beforeEach(() => {
     t = openRetentionTestDb({ memorySchema: true, vec: true });
+    prepareIndex(t, zeroEmbedder);
     store = new MemoryStore(makeLogger(), t.connection, zeroEmbedder, {
       available: true,
     } as VecStatusService);
@@ -1969,12 +2022,19 @@ describe('MemorySearchService — real SQLite scope and quarantine', () => {
 
   it('ranks scoped vector candidates after the workspace predicate', async () => {
     seedMemories(t.raw, [kiwi('a-1', '/ws/a'), kiwi('b-1', '/ws/b')]);
-    await makeSearch({ vec: true }).searchIndex({ query: 'kiwi', workspaceRoot: '/ws/b' });
+    await makeSearch({ vec: true }).searchIndex({
+      query: 'kiwi',
+      workspaceRoot: '/ws/b',
+    });
     // Bounded vec0 KNN first, workspace predicate after it; never the
     // whole-table `vec_distance_l2` join that blocked the main thread.
-    expect(t.issued.some((sql) =>
-      sql.includes('embedding MATCH ? AND k = ?') && sql.includes('m.workspace_root IS ?')
-    )).toBe(true);
+    expect(
+      t.issued.some(
+        (sql) =>
+          sql.includes('embedding MATCH ? AND k = ?') &&
+          sql.includes('m.workspace_root IS ?'),
+      ),
+    ).toBe(true);
     expect(t.issued.some((sql) => sql.includes('vec_distance_l2'))).toBe(false);
   });
 
@@ -2000,6 +2060,83 @@ describe('MemorySearchService — real SQLite scope and quarantine', () => {
         .map((r) => r.id)
         .sort();
 
+    it('keeps dirty vector hits scoped and excludes quarantined rows', async () => {
+      seedMemories(t.raw, [
+        kiwi('visible', '/ws/a'),
+        kiwi('hidden', '/ws/a'),
+        kiwi('other', '/ws/b'),
+      ]);
+      quarantine('hidden');
+      t.raw.exec("UPDATE embedding_index_jobs SET stage='dirty'");
+      const search = makeSearch();
+      const rich = await search.searchRich('nohits', 10, '/ws/a');
+      const index = await search.searchIndex({
+        query: 'nohits',
+        workspaceRoot: '/ws/a',
+      });
+      expect(rich.bm25Only).toBe(false);
+      expect(hitIds(rich.hits)).toEqual(['visible']);
+      expect(index.bm25Only).toBe(false);
+      expect(index.rows.map((row) => row.id)).toEqual(['visible']);
+    });
+
+    it('returns keyword hits without embedding a pending namespace', async () => {
+      seedMemories(t.raw, [kiwi('n-1', null)]);
+      t.raw.exec("UPDATE embedding_index_meta SET schema_state='pending'");
+      const embed = jest.spyOn(zeroEmbedder, 'embed');
+      try {
+        const search = makeSearch();
+        expect(await richIds(search)).toEqual(['n-1']);
+        expect(await indexIds(search)).toEqual(['n-1']);
+        expect(embed).not.toHaveBeenCalled();
+      } finally {
+        embed.mockRestore();
+      }
+    });
+
+    it('does not reuse results across equal-width model switches', async () => {
+      seedMemories(t.raw, [kiwi('n-1', null)]);
+      const search = makeSearch();
+      const check = async () => [
+        (await search.searchRich('nohits', 10)).hits.length,
+        (await search.searchIndex({ query: 'nohits' })).rows.length,
+      ];
+      expect(await check()).toEqual([1, 1]);
+      const model = zeroEmbedder.modelId;
+      try {
+        Object.assign(zeroEmbedder, { modelId: 'other-model' });
+        expect(
+          new VectorIndexSchemaService(t.db).ensure(
+            localSpace(zeroEmbedder),
+            'memory',
+          ),
+        ).not.toBeNull();
+        expect(await check()).toEqual([0, 0]);
+      } finally {
+        Object.assign(zeroEmbedder, { modelId: model });
+      }
+    });
+    it('invalidates both paths on job sequence changes and skips partial caches', async () => {
+      seedMemories(t.raw, [kiwi('n-1', null)]);
+      const search = makeSearch();
+      const read = async () => {
+        await richIds(search);
+        await indexIds(search);
+      };
+      const count = () =>
+        t.issued.filter((sql) => sql.includes('embedding MATCH')).length;
+
+      await read();
+      await read();
+      expect(count()).toBe(2);
+      t.raw.exec('UPDATE embedding_index_jobs SET sequence=sequence+1');
+      await read();
+      expect(count()).toBe(4);
+      t.raw.exec("UPDATE embedding_index_jobs SET stage='building'");
+      await read();
+      await read();
+      expect(count()).toBe(8);
+    });
     it('an insert into /ws/a is visible to cached unscoped searchRich and searchIndex', async () => {
       seedMemories(t.raw, [kiwi('n-1', null)]);
       const search = makeSearch();
@@ -2063,7 +2200,7 @@ describe('MemorySearchService.searchRich — prefiltered vector candidates', () 
         }
         return rows;
       },
-      get: () => undefined,
+      get: () => metadata(sql),
       run: () => ({ changes: 0, lastInsertRowid: 0 }),
       iterate: () => [][Symbol.iterator](),
     });
@@ -2087,11 +2224,19 @@ describe('MemorySearchService.searchRich — prefiltered vector candidates', () 
       modelId: 'test-model',
       dispose: async () => undefined,
     };
-    const store: MemoryStore = Object.assign(Object.create(MemoryStore.prototype), {
-      getById: (id: string) => ({ id, subject: id, content: id, tier: 'recall' }),
-      recordUse: jest.fn(),
-      getPartitionRevision: () => 0,
-    });
+    const store: MemoryStore = Object.assign(
+      Object.create(MemoryStore.prototype),
+      {
+        getById: (id: string) => ({
+          id,
+          subject: id,
+          content: id,
+          tier: 'recall',
+        }),
+        recordUse: jest.fn(),
+        getPartitionRevision: () => 0,
+      },
+    );
     const logger = makeLogger();
     const service = new MemorySearchService(
       logger,
@@ -2102,12 +2247,20 @@ describe('MemorySearchService.searchRich — prefiltered vector candidates', () 
       { available: true },
     );
 
-    const result = await service.searchRich('lexical match', 5, '/tiny-workspace');
+    const result = await service.searchRich(
+      'lexical match',
+      5,
+      '/tiny-workspace',
+    );
 
     expect(result.bm25Only).toBe(false);
     expect(logger.warn).not.toHaveBeenCalled();
     expect(result.hits.map((hit) => hit.chunk.text)).toEqual(
-      expect.arrayContaining(['lexical match 1', 'lexical match 2', 'lexical match 3']),
+      expect.arrayContaining([
+        'lexical match 1',
+        'lexical match 2',
+        'lexical match 3',
+      ]),
     );
     // One KNN, bounded by k (2 * topK), over the partition's chunk rowids
     // only: the ordinary root is bound as a parameter of the prefilter.
@@ -2139,6 +2292,7 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
   let queue: ObservationQueueStore;
 
   const zeroEmbedder = {
+    modelId: 'test-model',
     dim: 384,
     embed: async (texts: readonly string[]) =>
       texts.map(() => new Float32Array(384)),
@@ -2192,7 +2346,7 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
       'SELECT rowid FROM memory_chunks WHERE id = ?',
     );
     const insertVec = t.raw.prepare(
-      'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)',
+      'INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (?, ?)',
     );
     t.raw.exec('BEGIN');
     try {
@@ -2216,6 +2370,7 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
 
   beforeEach(() => {
     t = openRetentionTestDb({ memorySchema: true, vec: true });
+    prepareIndex(t, zeroEmbedder);
     store = new MemoryStore(makeLogger(), t.connection, zeroEmbedder, {
       available: true,
     } as VecStatusService);
@@ -2234,16 +2389,34 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
       jest.spyOn(store, 'getPartitionRevision').mockReturnValue(7);
       const search = makeSearch(false);
 
-      const c = await search.searchRich('kiwi', 10, W1, undefined, ownedC, principalC);
-      const d = await search.searchRich('kiwi', 10, W1, undefined, ownedD, principalD);
+      const c = await search.searchRich(
+        'kiwi',
+        10,
+        W1,
+        undefined,
+        ownedC,
+        principalC,
+      );
+      const d = await search.searchRich(
+        'kiwi',
+        10,
+        W1,
+        undefined,
+        ownedD,
+        principalD,
+      );
       const o = await search.searchRich('kiwi', 10, W1);
 
       expect(ids(c.hits)).toEqual(['c-1']);
       expect(ids(d.hits)).toEqual(['d-1']);
       expect(ids(o.hits)).toEqual(['o-1']);
       // Each caller's own repeat is a cache hit; nobody else's is.
-      expect(await search.searchRich('kiwi', 10, W1, undefined, ownedC, principalC)).toBe(c);
-      expect(await search.searchRich('kiwi', 10, W1, undefined, ownedD, principalD)).toBe(d);
+      expect(
+        await search.searchRich('kiwi', 10, W1, undefined, ownedC, principalC),
+      ).toBe(c);
+      expect(
+        await search.searchRich('kiwi', 10, W1, undefined, ownedD, principalD),
+      ).toBe(d);
       expect(await search.searchRich('kiwi', 10, W1)).toBe(o);
     });
 
@@ -2253,7 +2426,14 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
       const search = makeSearch(false);
 
       const ord = await search.searchRich('kiwi', 10, W1);
-      const bot = await search.searchRich('kiwi', 10, W1, undefined, workspaceW1, principalC);
+      const bot = await search.searchRich(
+        'kiwi',
+        10,
+        W1,
+        undefined,
+        workspaceW1,
+        principalC,
+      );
 
       expect(bot).not.toBe(ord);
       expect(ids(bot.hits)).toEqual(ids(ord.hits));
@@ -2262,10 +2442,7 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
     it('the three search-cache keys differ while the revision is shared', () => {
       jest.spyOn(store, 'getPartitionRevision').mockReturnValue(1);
       const search = makeSearch(false);
-      const key = (
-        principal: readonly unknown[],
-        partition: unknown,
-      ): string =>
+      const key = (principal: readonly unknown[], partition: unknown): string =>
         (
           search as unknown as {
             makeCacheKey: (...a: unknown[]) => string;
@@ -2342,24 +2519,53 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
     it.each([
       ['owned', ownedC, { owned: true, plain: false }],
       ['workspace', workspaceW1, { owned: false, plain: true }],
-      ['unowned', { kind: 'unowned', root: W1 } as const, { owned: false, plain: true }],
-    ])('searchRich lexical read for a %s partition', async (_n, partition, expected) => {
-      seedOwned([{ id: 'x-1', owner: null, root: W1, token: 'kiwi orchard' }]);
-      t.issued.length = 0;
-      await makeSearch(false).searchRich('kiwi', 10, W1, undefined, partition, principalC);
-      expect(ftsTablesUsed(t.issued)).toEqual(expected);
-    });
+      [
+        'unowned',
+        { kind: 'unowned', root: W1 } as const,
+        { owned: false, plain: true },
+      ],
+    ])(
+      'searchRich lexical read for a %s partition',
+      async (_n, partition, expected) => {
+        seedOwned([
+          { id: 'x-1', owner: null, root: W1, token: 'kiwi orchard' },
+        ]);
+        t.issued.length = 0;
+        await makeSearch(false).searchRich(
+          'kiwi',
+          10,
+          W1,
+          undefined,
+          partition,
+          principalC,
+        );
+        expect(ftsTablesUsed(t.issued)).toEqual(expected);
+      },
+    );
 
     it.each([
       ['owned', ownedC, { owned: true, plain: false }],
       ['workspace', workspaceW1, { owned: false, plain: true }],
-      ['unowned', { kind: 'unowned', root: W1 } as const, { owned: false, plain: true }],
-    ])('searchIndex bm25-by-memory for a %s partition', async (_n, partition, expected) => {
-      seedOwned([{ id: 'x-1', owner: null, root: W1, token: 'kiwi orchard' }]);
-      t.issued.length = 0;
-      await makeSearch(false).searchIndex({ query: 'kiwi', topK: 10 }, partition, principalC);
-      expect(ftsTablesUsed(t.issued)).toEqual(expected);
-    });
+      [
+        'unowned',
+        { kind: 'unowned', root: W1 } as const,
+        { owned: false, plain: true },
+      ],
+    ])(
+      'searchIndex bm25-by-memory for a %s partition',
+      async (_n, partition, expected) => {
+        seedOwned([
+          { id: 'x-1', owner: null, root: W1, token: 'kiwi orchard' },
+        ]);
+        t.issued.length = 0;
+        await makeSearch(false).searchIndex(
+          { query: 'kiwi', topK: 10 },
+          partition,
+          principalC,
+        );
+        expect(ftsTablesUsed(t.issued)).toEqual(expected);
+      },
+    );
 
     it('the ordinary path without a partition reads memory_chunks_fts only', async () => {
       seedOwned([{ id: 'x-1', owner: null, root: W1, token: 'kiwi orchard' }]);
@@ -2388,7 +2594,12 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
       seedOwned([...foreign, ...mine]);
 
       const res = await makeSearch(true).searchRich(
-        'zzqq', 5, W1, undefined, ownedC, principalC,
+        'zzqq',
+        5,
+        W1,
+        undefined,
+        ownedC,
+        principalC,
       );
 
       expect(ids(res.hits)).toEqual(mine.map((m) => m.id).sort());
@@ -2405,7 +2616,13 @@ describe('MemorySearchService — ownership fixtures (real SQLite)', () => {
 
     beforeEach(() => {
       seedOwned([
-        { id: 'a-1', owner: 'A', root: W1, token: 'a secret', sessionId: 'sess-A' },
+        {
+          id: 'a-1',
+          owner: 'A',
+          root: W1,
+          token: 'a secret',
+          sessionId: 'sess-A',
+        },
       ]);
     });
 

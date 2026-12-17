@@ -730,7 +730,7 @@ describe('MemoryStore ownership (real fixture database)', () => {
       expect(ftsHits('memory_chunks_owned_fts', OWNED_WORD)).toBe(0);
 
       const result = await store.rebuildIndex();
-      expect(result.rebuiltFts).toBe(true);
+      expect(result).toEqual({ rebuiltFts: true, rebuiltVec: false });
 
       expect(ftsHits('memory_chunks_owned_fts', OWNED_WORD)).toBe(1);
       expect(ftsHits('memory_chunks_fts', OWNED_WORD)).toBe(0);

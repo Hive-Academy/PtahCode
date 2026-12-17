@@ -802,7 +802,7 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
 // ---------------------------------------------------------------------------
 
 {
-  let nativeAvailable = false;
+  let nativeAvailable: boolean;
   let vecAvailable = false;
   let Database:
     | (new (file: string) => {
@@ -839,6 +839,47 @@ describe('SqliteMigrationRunner — vec-optional split', () => {
   const maybe = nativeAvailable ? describe : describe.skip;
 
   maybe('SQL-M real better-sqlite3 migration invariants', () => {
+    for (const vec of [false, true]) {
+      const testRegistry = vec && !vecAvailable ? it.skip : it;
+      testRegistry.each([false, true])(
+        `installs the embedding registry once (vec=${vec}, upgrade=%s)`,
+        async (upgrade) => {
+          const { MIGRATIONS } = require('./migrations') as {
+            MIGRATIONS: readonly Migration[];
+          };
+          const root = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-'));
+          const db = openDb(':memory:', vec);
+          try {
+            const runner = new SqliteMigrationRunner(db, createMockLogger(), undefined, root);
+            const options = { vecExtensionLoaded: vec };
+            if (upgrade) {
+              await runner.applyAll(MIGRATIONS.filter((m) => m.version < 98), options);
+            }
+            const first = await runner.applyAll(MIGRATIONS, options);
+            expect(first.appliedVersions).toContain(98);
+            expect(runner.readPendingVecVersions()).not.toContain(98);
+            expect((await runner.applyAll(MIGRATIONS, options)).appliedVersions).toEqual([]);
+            const insert = db.prepare(`INSERT INTO embedding_index_meta
+              (kind,provider_id,endpoint_id,model_id,dim,format_revision,created_at,updated_at)
+              VALUES (?,'local','local',?,768,'cls',0,0)`);
+            insert.run('code', 'a');
+            insert.run('memory', 'a');
+            insert.run('memory', 'b');
+            expect(() => insert.run('memory', 'a')).toThrow(/UNIQUE/);
+            const key = db.prepare(`INSERT INTO code_vector_keys(namespace_id,text_hash)
+              VALUES (?, 'hash')`);
+            key.run(1);
+            expect(() => key.run(1)).toThrow(/UNIQUE/);
+            expect(db.prepare('SELECT * FROM embedding_index_dirty').all()).toEqual([]);
+            expect(db.prepare('SELECT * FROM embedding_index_jobs').all()).toEqual([]);
+          } finally {
+            db.close();
+            fs.rmSync(root, { recursive: true, force: true });
+          }
+        },
+      );
+    }
+
     function openDb(file = ':memory:', loadVec = false) {
       if (!Database) throw new Error('better-sqlite3 not available');
       const db = new Database(file);

@@ -145,6 +145,7 @@ export type {
   IEmbedderWorkerProcessFactory,
 } from './lib/embedder/worker-process.port';
 export type { EmbedderWorkerInitMessage } from './lib/embedder/embedder-worker-protocol';
+export { ReembedCoordinator } from './lib/reembed-coordinator';
 export { EmbedderStatusService } from './lib/embedder/embedder-status.service';
 export type {
   EmbedderStatusSnapshot,

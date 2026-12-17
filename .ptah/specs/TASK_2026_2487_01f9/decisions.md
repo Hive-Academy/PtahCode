@@ -14,3 +14,11 @@
 | D10 | Largest DB cost is code-index vector duplication across worktrees: 469,231 `code_symbols` rows in 10 live roots, only 62,526 distinct `text_hash`; `code_symbols_vec_vector_chunks00` = 1.25 GB. Fix in phase 4: key code vectors by (model namespace, text_hash) and share across roots; the re-embed migration builds the new table. Not in phase 1 (schema change). | Read-only queries on ~/.ptah/state/ptah.sqlite 2026-12-16. | yes |
 | D11 | Phase 4 defaults from research-report.md: Alibaba-NLP/gte-modernbert-base (768-d, cls pooling, q8, 143 MB) for memory + code index; Alibaba-NLP/gte-reranker-modernbert-base (q8, 151 MB); total ~294 MB; Apache-2.0; works on installed @huggingface/transformers 3.8.1. Embedder idle window 5 -> 30 min. Spot-checked memory-graph.ts:35 (384), embed-batches.ts:43 (mean pooling), embedder-worker-client.ts:55 (5 min). Final approval with the plan at Gate 2 + user. | research-report.md (antigravity lane) | yes |
 | D12 | Phase 6 gets no visual check: it changes only stores and services (retention and string sharing), no template, style or component file. Rendered text is covered by unit tests asserting the full text still reaches the view model. | git diff --name-only for phase 6; CLAUDE.md visual-check rule covers templates, styles, rendering components. | yes |
+
+## D13 - Phases 4-5 approved
+The user replied "Approved" to the plan and its four lane-introduced constraints (2026-12-16).
+
+## D14 - Phase 4 branch is stacked on phase 1
+Phase 4 edits the same persistence-sqlite files as PR #1887. The branch
+feat/memory-models-p4-local-models starts from the phase 1 branch. The PR targets main and
+contains the phase 1 commits until #1887 merges.

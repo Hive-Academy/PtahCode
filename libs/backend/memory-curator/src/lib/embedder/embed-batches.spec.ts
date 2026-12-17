@@ -26,10 +26,19 @@ describe('embedInBatches', () => {
       3, 3, 1,
     ]);
     expect(extract.mock.calls[0][1]).toEqual({
-      pooling: 'mean',
+      pooling: 'cls',
       normalize: true,
     });
     expect(vectors).toEqual(texts(7).map((_, i) => [i + 1, -(i + 1)]));
+  });
+
+  it('honors explicit pooling for each batch', async () => {
+    const extract = fakeExtractor();
+    await embedInBatches(extract, texts(3), 2, 'mean');
+    expect(extract.mock.calls.map(([, options]) => options.pooling)).toEqual([
+      'mean',
+      'mean',
+    ]);
   });
 
   it('makes no call for empty input', async () => {

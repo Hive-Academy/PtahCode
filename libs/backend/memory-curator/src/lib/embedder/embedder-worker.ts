@@ -31,9 +31,10 @@
  *   stream:   { type: 'pipeline-progress', info }
  */
 import { parentPort as workerThreadsParentPort } from 'node:worker_threads';
-import type {
-  EmbedderWorkerInbound,
-  PipelineProgressInfo,
+import {
+  LOCAL_INFERENCE,
+  type EmbedderWorkerInbound,
+  type PipelineProgressInfo,
 } from './embedder-worker-protocol';
 import { embedInBatches, type FeatureExtractor } from './embed-batches';
 
@@ -105,199 +106,215 @@ function configureTransformersEnv(env: TransformersEnv | undefined): void {
   envConfigured = true;
 }
 
-/** The feature-extraction pipeline, called with a batch of texts. */
-type PipelineFn = FeatureExtractor;
+interface CrossEncoder {
+  tokenizer(
+    queries: string[],
+    options: {
+      text_pair: string[];
+      padding: boolean;
+      truncation: boolean;
+      max_length: number;
+    },
+  ): Record<string, unknown>;
+  model(inputs: Record<string, unknown>): Promise<{
+    logits: { data: ArrayLike<number> };
+  }>;
+}
 
-let pipelineSingleton: PipelineFn | null = null;
-let pipelineLoading: Promise<PipelineFn> | null = null;
+const LOAD_INACTIVITY_MS = 120_000;
+const LOAD_LIMIT_MS = 600_000;
+const PROGRESS_EMIT_THROTTLE_MS = 250;
 
-const PROGRESS_EMIT_THROTTLE_MS = 500;
-let lastProgressEmitAt = 0;
+type Target = keyof typeof LOCAL_INFERENCE;
+interface Pipelines {
+  embedder: FeatureExtractor;
+  reranker: CrossEncoder;
+}
 
-function emitPipelineProgress(info: PipelineProgressInfo): void {
-  if (info.status === 'progress') {
-    const now = Date.now();
-    if (now - lastProgressEmitAt < PROGRESS_EMIT_THROTTLE_MS) return;
-    lastProgressEmitAt = now;
+function createLoader<T extends Target>(target: T) {
+  type Pipeline = Pipelines[T] & { dispose(): Promise<void> };
+  const { modelId, dtype } = LOCAL_INFERENCE[target];
+  const task =
+    target === 'embedder' ? 'feature-extraction' : 'text-classification';
+  let cached: Promise<Pipeline> | undefined;
+  let cancel: (() => void) | undefined;
+
+  async function load(): Promise<Pipeline> {
+    let active = true;
+    let lastProgress = -Infinity;
+    let inactivity: ReturnType<typeof setTimeout> | undefined;
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    let resetWatchdog: () => void;
+    const timeout = new Promise<never>((_, reject) => {
+      cancel = () => reject(new Error(`${target} load cancelled`));
+      resetWatchdog = () => {
+        clearTimeout(inactivity);
+        inactivity = setTimeout(
+          () => reject(new Error(`${target} load stalled`)),
+          LOAD_INACTIVITY_MS,
+        );
+      };
+      resetWatchdog();
+      limit = setTimeout(
+        () => reject(new Error(`${target} load timeout`)),
+        LOAD_LIMIT_MS,
+      );
+    });
+
+    function progress(info: PipelineProgressInfo): void {
+      if (!active) return;
+      resetWatchdog();
+      if (info.status === 'progress') {
+        const now = Date.now();
+        if (now - lastProgress < PROGRESS_EMIT_THROTTLE_MS) return;
+        lastProgress = now;
+      }
+      post({
+        type: 'pipeline-progress',
+        info: { name: modelId, ...info, target },
+      });
+    }
+
+    async function initialize(): Promise<Pipeline> {
+      progress({ status: 'initiate' });
+      const mod = (await import('@huggingface/transformers' as string)) as {
+        pipeline: (
+          task: string,
+          model: string,
+          options: Record<string, unknown>,
+        ) => Promise<Pipeline>;
+        env?: TransformersEnv;
+      };
+      if (!active) throw new Error('Model load expired');
+      configureTransformersEnv(mod.env);
+      const pipeline = await mod.pipeline(task, modelId, {
+        dtype,
+        progress_callback: (info: PipelineProgressInfo) => {
+          if (info.status !== 'ready') progress(info);
+        },
+      });
+      // Transformers.js 3 cannot cancel a pending pipeline. A late result
+      // belongs to this attempt only and must never replace a retried load.
+      if (!active) await pipeline.dispose();
+      return pipeline;
+    }
+
+    try {
+      // Observe initialization through settlement even when the watchdog
+      // wins. Late pipeline and disposal failures belong to the old attempt.
+      const attempt = initialize().then(
+        (pipeline) => ({ pipeline }),
+        (error: unknown) => ({ error }),
+      );
+      const result = await Promise.race([attempt, timeout]);
+      if ('error' in result) throw result.error;
+      progress({ status: 'ready' });
+      return result.pipeline;
+    } catch (error) {
+      cached = undefined;
+      progress({ status: 'failed' });
+      throw error;
+    } finally {
+      active = false;
+      cancel = undefined;
+      clearTimeout(inactivity);
+      clearTimeout(limit);
+    }
   }
-  post({
-    type: 'pipeline-progress',
-    info,
-  });
+
+  return {
+    get: () => (cached ??= load()),
+    dispose: async () => {
+      const pending = cached;
+      if (!pending) return;
+      // Let the cancelled load clear its own cache and watchdogs before
+      // acknowledging disposal. Its callers still receive the load error.
+      cancel?.();
+      const pipeline = await pending.catch(() => {
+        // degradation-audit: reported - load emitted failed progress for this target.
+        return undefined;
+      });
+      if (cached === pending) cached = undefined;
+      await pipeline?.dispose();
+    },
+  };
 }
 
-async function loadPipeline(): Promise<PipelineFn> {
-  if (pipelineSingleton) return pipelineSingleton;
-  if (pipelineLoading) return pipelineLoading;
-  pipelineLoading = (async () => {
-    const mod = (await import(
-      '@huggingface/transformers' as unknown as string
-    )) as {
-      pipeline: (
-        task: string,
-        model: string,
-        options: Record<string, unknown>,
-      ) => Promise<PipelineFn>;
-      env?: TransformersEnv;
-    };
-    configureTransformersEnv(mod.env);
-    const { pipeline } = mod;
-    lastProgressEmitAt = 0;
-    emitPipelineProgress({
-      status: 'initiate',
-      name: 'Xenova/bge-small-en-v1.5',
-    });
-    const fn: PipelineFn = await pipeline(
-      'feature-extraction',
-      'Xenova/bge-small-en-v1.5',
-      {
-        // v4 removed the `quantized` boolean; `dtype: 'q8'` selects the same
-        // 8-bit quantized ONNX weights (equivalent to the old `quantized: true`).
-        dtype: 'q8',
-        progress_callback: emitPipelineProgress,
-      },
-    );
-    emitPipelineProgress({
-      status: 'ready',
-      name: 'Xenova/bge-small-en-v1.5',
-    });
-    pipelineSingleton = fn;
-    return fn;
-  })();
-  pipelineLoading.catch(() => {
-    pipelineLoading = null;
-  });
+const embedder = createLoader('embedder');
+const reranker = createLoader('reranker');
 
-  return pipelineLoading;
-}
-
-/** One pipeline call per batch of texts; one vector per input, in order. */
 async function embed(texts: readonly string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
-  const fn = await loadPipeline();
-  return embedInBatches(fn, texts);
-}
-
-/**
- * A single label-score entry returned by the transformers text-classification
- * pipeline. When topk is null the pipeline returns ALL labels per input item;
- * the array is sorted descending by score. For the MS-MARCO binary relevance
- * model the highest-scored label is always at index 0.
- */
-interface LabelScore {
-  label: string;
-  score: number;
-}
-
-interface CrossEncoderFn {
-  (
-    pairs: ReadonlyArray<[string, string]>,
-    options?: Record<string, unknown>,
-  ): Promise<Array<LabelScore | LabelScore[]>>;
-}
-
-let crossEncoderSingleton: CrossEncoderFn | null = null;
-let crossEncoderLoading: Promise<CrossEncoderFn> | null = null;
-
-/**
- * Lazily load the cross-encoder model. Wrapped in a 10-second timeout per
- * §13 R-B (offline-boot guard): if the model download hangs, the loading
- * promise is cleared so the next call can retry instead of queuing forever.
- */
-async function loadCrossEncoder(): Promise<CrossEncoderFn> {
-  if (crossEncoderSingleton) return crossEncoderSingleton;
-  if (crossEncoderLoading) return crossEncoderLoading;
-
-  crossEncoderLoading = (async () => {
-    const mod = (await import(
-      '@huggingface/transformers' as unknown as string
-    )) as {
-      pipeline: (
-        task: string,
-        model: string,
-        options: Record<string, unknown>,
-      ) => Promise<CrossEncoderFn>;
-      env?: TransformersEnv;
-    };
-    configureTransformersEnv(mod.env);
-
-    const fn = await Promise.race([
-      mod.pipeline('text-classification', 'Xenova/ms-marco-MiniLM-L-6-v2', {
-        // v4 removed `quantized`; `dtype: 'q8'` selects the same q8 weights.
-        dtype: 'q8',
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error('Cross-encoder model load timeout')),
-          10_000,
-        ),
-      ),
-    ]);
-
-    crossEncoderSingleton = fn as unknown as CrossEncoderFn;
-    return crossEncoderSingleton;
-  })();
-  crossEncoderLoading.catch(() => {
-    crossEncoderLoading = null;
-  });
-
-  return crossEncoderLoading;
-}
-
-/**
- * Extract the relevance score from a single text-classification pipeline output
- * entry. When `topk: null` the pipeline returns an array of `{label, score}`
- * sorted descending — index 0 is the highest-scored label (the "relevant" class
- * for the MS-MARCO model). When a non-array is returned (some pipeline versions
- * return a bare object for single inputs), fall back to `entry.score`.
- */
-function extractScore(entry: LabelScore | LabelScore[]): number {
-  if (Array.isArray(entry)) {
-    return entry[0]?.score ?? 0;
+  const vectors = await embedInBatches(await embedder.get(), texts);
+  if (
+    vectors.some(
+      (v) =>
+        v.length !== LOCAL_INFERENCE.embedder.dim || !v.every(Number.isFinite),
+    )
+  ) {
+    throw new Error('Invalid ModernBERT embedding');
   }
-  return entry.score;
+  return vectors;
 }
 
-/**
- * Run cross-encoder reranking on the given (query, candidate) pairs.
- * Returns candidates sorted by descending score, truncated to topK.
- *
- * Positional correspondence guarantee: `@huggingface/transformers` processes
- * batched text-classification inputs sequentially and returns results in
- * input order (one array element per input pair). `results[i]` is guaranteed
- * to correspond to `pairs[i]`. The `topk: null` option controls how many
- * label-score objects are returned *per pair*, not the order of pairs.
- */
 async function rerank(
   query: string,
   candidates: ReadonlyArray<{ id: string; text: string }>,
   topK: number,
 ): Promise<ReadonlyArray<{ id: string; score: number }>> {
-  const fn = await loadCrossEncoder();
-  const pairs: Array<[string, string]> = candidates.map((c) => [query, c.text]);
-  const results = await fn(pairs, {
-    topk: null,
-    truncation: true,
-    max_length: 512,
+  if (candidates.length === 0 || topK <= 0) return [];
+  const classifier = await reranker.get();
+  // Transformers.js 3.8.1's classification helper drops text_pair and
+  // max_length, then applies softmax to a single logit (always 1).
+  const inputs = classifier.tokenizer(
+    candidates.map(() => query),
+    {
+      text_pair: candidates.map((candidate) => candidate.text),
+      padding: true,
+      truncation: true,
+      max_length: LOCAL_INFERENCE.reranker.maxLength,
+    },
+  );
+  const { logits } = await classifier.model(inputs);
+  if (logits.data.length !== candidates.length) {
+    throw new Error('Unexpected reranker output size');
+  }
+  const scored = candidates.map(({ id }, i) => {
+    const logit = logits.data[i];
+    if (!Number.isFinite(logit)) throw new Error('Invalid reranker score');
+    return { id, score: 1 / (1 + Math.exp(-logit)) };
   });
-  const scored = candidates.map((c, i) => ({
-    id: c.id,
-    score: extractScore(results[i]),
-  }));
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, topK);
 }
 
-/**
- * Pre-load both models and JIT-compile ONNX execution providers via a
- * small dummy inference pass. Called by the WARMUP message 3s after
- * window-ready so the first real query pays no cold-start cost.
- */
 async function warmup(): Promise<void> {
-  await loadPipeline();
-  await loadCrossEncoder();
-  const dummy = await embed(['warmup']);
-  await rerank('warmup', [{ id: 'x', text: dummy.toString() }], 1);
+  await embed(['warmup']);
+  try {
+    await rerank('warmup', [{ id: 'x', text: 'warmup' }], 1);
+  } catch {
+    // degradation-audit: optional-capability - keep the embedder ready, retry on rerank.
+  }
+}
+
+function workerError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  // The wire carries a string. Preserve a network code even when fetch
+  // exposes it only on the cause, without forwarding arbitrary cause data.
+  for (const source of [error, error instanceof Error && error.cause]) {
+    if (
+      source &&
+      typeof source === 'object' &&
+      'code' in source &&
+      typeof source.code === 'string' &&
+      /^(ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|ENOTFOUND|ECONNRESET|ETIMEDOUT)$/.test(
+        source.code,
+      )
+    ) {
+      return `${source.code}: ${message}`;
+    }
+  }
+  return message;
 }
 
 async function handleMessage(msg: EmbedderWorkerInbound): Promise<void> {
@@ -314,10 +331,7 @@ async function handleMessage(msg: EmbedderWorkerInbound): Promise<void> {
     }
 
     if (msg.type === 'dispose') {
-      pipelineSingleton = null;
-      pipelineLoading = null;
-      crossEncoderSingleton = null;
-      crossEncoderLoading = null;
+      await Promise.all([embedder.dispose(), reranker.dispose()]);
       post({ id: msg.id, ok: true, vectors: [] });
       return;
     }
@@ -347,7 +361,7 @@ async function handleMessage(msg: EmbedderWorkerInbound): Promise<void> {
     post({
       id: msg.id,
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: workerError(err),
     });
   }
 }

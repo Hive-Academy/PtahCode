@@ -27,13 +27,15 @@ import {
   type MemoryKindWire,
   type MemoryTierWire,
 } from '@ptah-extension/shared';
-import type { SqliteDatabase } from '@ptah-extension/persistence-sqlite';
+import {
+  VectorIndexReader,
+  type SqliteDatabase,
+  type VectorIndexHandle,
+} from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
 import type { MemoryPartition } from '@ptah-extension/memory-contracts';
 import { partitionPredicate } from './memory-partition';
 
-/** Dimension of `memory_chunks_vec.embedding` (`vec0(embedding FLOAT[384])`). */
-const EMBEDDING_DIMENSIONS = 384;
-const EMBEDDING_BYTES = EMBEDDING_DIMENSIONS * Float32Array.BYTES_PER_ELEMENT;
 /** Ids per `IN (…)` list, below SQLite's default bound-parameter limit. */
 const VECTOR_READ_BATCH = 400;
 /** Chunk rows between two deadline checks in the vector read. */
@@ -243,6 +245,7 @@ function readNodeVectors(
   db: SqliteDatabase,
   nodes: readonly MemoryGraphNodeWire[],
   deadlineMs: number | undefined,
+  handle: VectorIndexHandle,
 ): (Float32Array | null)[] {
   const sums = new Map<string, Float32Array>();
   for (let offset = 0; offset < nodes.length; offset += VECTOR_READ_BATCH) {
@@ -262,7 +265,7 @@ function readNodeVectors(
       .prepare(
         `SELECT c.memory_id AS memoryId, v.embedding AS embedding
            FROM memory_chunks c
-           JOIN memory_chunks_vec v ON v.rowid = c.rowid
+           JOIN ${handle.table} v ON v.rowid = c.rowid
           WHERE c.memory_id IN (${ids.map(() => '?').join(',')})`,
       )
       .iterate(...ids) as IterableIterator<{
@@ -279,14 +282,17 @@ function readNodeVectors(
         throw new SemanticDeadlineError();
       }
       const blob = row.embedding;
-      if (!Buffer.isBuffer(blob) || blob.byteLength !== EMBEDDING_BYTES)
+      if (
+        !Buffer.isBuffer(blob) ||
+        blob.byteLength !== handle.dim * Float32Array.BYTES_PER_ELEMENT
+      )
         continue;
       let sum = sums.get(row.memoryId);
       if (!sum) {
-        sum = new Float32Array(EMBEDDING_DIMENSIONS);
+        sum = new Float32Array(handle.dim);
         sums.set(row.memoryId, sum);
       }
-      for (let i = 0; i < EMBEDDING_DIMENSIONS; i++) {
+      for (let i = 0; i < handle.dim; i++) {
         sum[i] += blob.readFloatLE(i * Float32Array.BYTES_PER_ELEMENT);
       }
     }
@@ -297,11 +303,10 @@ function readNodeVectors(
     const vector = sums.get(node.id);
     if (!vector) return null;
     let squared = 0;
-    for (let i = 0; i < EMBEDDING_DIMENSIONS; i++)
-      squared += vector[i] * vector[i];
-    if (squared === 0) return null;
+    for (let i = 0; i < handle.dim; i++) squared += vector[i] * vector[i];
+    if (!Number.isFinite(squared) || squared === 0) return null;
     const norm = Math.sqrt(squared);
-    for (let i = 0; i < EMBEDDING_DIMENSIONS; i++) vector[i] /= norm;
+    for (let i = 0; i < handle.dim; i++) vector[i] /= norm;
     return vector;
   });
 }
@@ -319,7 +324,14 @@ function semanticEdges(
   p: ResolvedMemoryGraphParams,
   deadlineMs: number | undefined,
 ): MemoryGraphEdgeWire[] {
-  const vectors = readNodeVectors(db, nodes, deadlineMs);
+  const reader = new VectorIndexReader(db);
+  const route = reader.lookup(localSpace(), 'memory');
+  const vectors =
+    route &&
+    reader.withResolved(route, (h) =>
+      h.kind === 'memory' ? readNodeVectors(db, nodes, deadlineMs, h) : null,
+    );
+  if (!vectors) throw new Error('Local memory vector index unavailable');
   const neighbors: { index: number; weight: number }[][] = nodes.map(() => []);
   for (let i = 0; i < nodes.length; i++) {
     if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
@@ -331,7 +343,7 @@ function semanticEdges(
       const b = vectors[j];
       if (!b) continue;
       let dot = 0;
-      for (let d = 0; d < EMBEDDING_DIMENSIONS; d++) dot += a[d] * b[d];
+      for (let d = 0; d < a.length; d++) dot += a[d] * b[d];
       if (dot < p.minSimilarity) continue;
       const weight = Math.min(1, dot);
       neighbors[i].push({ index: j, weight });

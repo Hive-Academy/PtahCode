@@ -15,8 +15,7 @@ import { serializedWorkerErrorSchema } from './search-worker-error';
 const MAX_QUERY_CHARS = 10_000;
 /** Upper bound on texts the worker may ask the host to embed in one call. */
 export const MAX_EMBED_TEXTS = 64;
-/** Upper bound on rerank candidates (memory search sends at most limit * 4 = 200). */
-export const MAX_RERANK_CANDIDATES = 400;
+export const MAX_RERANK_CANDIDATES = 24;
 
 // ---------------------------------------------------------------------------
 // Host -> worker
@@ -150,16 +149,55 @@ export const searchWorkerQuerySchema = z.discriminatedUnion('kind', [
 export type SearchWorkerQuery = z.infer<typeof searchWorkerQuerySchema>;
 export type SearchWorkerQueryKind = SearchWorkerQuery['kind'];
 
+const bindingSchema = z
+  .object({
+    requestId,
+    scope: z.string().min(1),
+    inputType: z.literal('query'),
+    route: z
+      .object({
+        namespaceId: requestId,
+        generation: requestId,
+        dim: z.number().int().min(32).max(4096),
+        selectionRevision: z.number().int().nonnegative(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+export type QueryBinding = z.infer<typeof bindingSchema>;
+
+export function queryScope(query: SearchWorkerQuery): string | undefined {
+  if (query.kind === 'symbols')
+    return JSON.stringify(['code', query.workspaceRoot]);
+  if (query.kind !== 'memory') return undefined;
+  const partition = query.partition ?? {
+    kind: 'unowned',
+    root: query.workspaceRoot,
+  };
+  // Keep an omitted root distinct from the explicit NULL workspace.
+  return JSON.stringify([
+    'memory',
+    partition.kind,
+    { root: partition.root },
+    partition.kind === 'owned' ? partition.ownerBotId : null,
+  ]);
+}
+
 /** Host answers to the worker's embed / rerank calls. */
 export const searchWorkerHostReplySchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('embed-result'),
     id: requestId,
-    vectors: z.array(z.array(z.number())).max(MAX_EMBED_TEXTS),
+    binding: bindingSchema.optional(),
+    vectors: z
+      .array(z.array(z.number().finite()).max(4096))
+      .max(MAX_EMBED_TEXTS),
   }),
   z.object({
     kind: z.literal('rerank-result'),
     id: requestId,
+    binding: bindingSchema.optional(),
     ranked: z
       .array(z.object({ id: z.string(), score: z.number() }))
       .max(MAX_RERANK_CANDIDATES),
@@ -209,6 +247,7 @@ export const searchWorkerOutboundSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('embed'),
     id: requestId,
+    binding: bindingSchema.optional(),
     budgetMs,
     texts: z.array(z.string()).max(MAX_EMBED_TEXTS),
     sentAtMs,
@@ -216,13 +255,14 @@ export const searchWorkerOutboundSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('rerank'),
     id: requestId,
+    binding: bindingSchema.optional(),
     budgetMs,
     sentAtMs,
     query: z.string().max(MAX_QUERY_CHARS),
     candidates: z
-      .array(z.object({ id: z.string(), text: z.string() }))
+      .array(z.object({ id: z.string(), text: z.string().max(512) }))
       .max(MAX_RERANK_CANDIDATES),
-    topK: z.number().int().positive(),
+    topK: z.number().int().positive().max(MAX_RERANK_CANDIDATES),
   }),
 ]);
 export type SearchWorkerOutbound = z.infer<typeof searchWorkerOutboundSchema>;

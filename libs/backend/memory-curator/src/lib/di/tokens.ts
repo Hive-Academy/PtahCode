@@ -38,7 +38,8 @@ export const MEMORY_TOKENS = {
    * dual-literal convention. Keep the description in sync with that token.
    */
   KNOWLEDGE_AGENT_SERVICE: Symbol.for('PtahKnowledgeAgentService'),
-  /** EmbedderStatusService — single source of truth for bge-small ONNX readiness + lazy download progress. */
+  REEMBED_COORDINATOR: Symbol.for('PtahReembedCoordinator'),
+  /** EmbedderStatusService — single source of truth for local ONNX readiness + lazy download progress. */
   EMBEDDER_STATUS: Symbol.for('PtahEmbedderStatus'),
   /** IEmbedderWorkerProcessFactory — host impl (Electron utilityProcess); absent on VS Code/CLI → embedder degrades to unavailable. */
   EMBEDDER_WORKER_PROCESS_FACTORY: Symbol.for(

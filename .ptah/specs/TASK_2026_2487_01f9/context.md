@@ -86,8 +86,8 @@ Sources: `~/.config/Ptah/logs/Ptah Electron-2026-12-14.log` (64 MB, 439k lines),
 | 1 | TASK_2026_2487_01f9 | #1887 | in_review |
 | 2 | TASK_2026_2487_01f9 | #1888 | in_review |
 | 3 | TASK_2026_2487_01f9 | #1883 | in_review |
-| 4 | TASK_2026_2487_01f9 | | awaiting approval |
-| 5 | TASK_2026_2487_01f9 | | awaiting approval |
+| 4 | TASK_2026_2487_01f9 | #1901 | in_review |
+| 5 | TASK_2026_2487_01f9 | | approved, after phase 4 |
 | 6 | TASK_2026_2487_01f9 | #1891 | in_review |
 
 ## Lane limits recorded

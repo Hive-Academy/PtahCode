@@ -336,7 +336,11 @@ function prepareMemorySeedStatements(raw: RawDb): MemorySeedStatements {
       'SELECT rowid FROM memory_chunks WHERE id = ?',
     ),
     insertVec: raw.prepare(
-      'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)',
+      raw
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_chunks_vec_1'")
+        .get()
+        ? 'INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (?, ?)'
+        : 'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)',
     ),
     insertConcept: raw.prepare(
       'INSERT INTO memory_concepts_fts(memory_id, concept) VALUES (?, ?)',
