@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { deriveLaneBurn } from '@ptah-extension/shared';
 import type { LaneLimitResult } from '@ptah-extension/cli-agent-runtime';
 import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
 import {
@@ -349,8 +350,8 @@ describe('buildRouteNamespace', () => {
     expect((await source.limitEvidence?.([row]))?.get('antigravity')).toMatchObject({
       lookup: 'ok', status: 'available', readAt: 1000,
       modelLimits: { pools: [
-        { key: 'antigravity/claude-gpt', label: 'Claude and GPT', state: 'at-limit' },
-        { key: 'antigravity/gemini', label: 'Gemini', state: 'confirmed-room' },
+        { key: 'antigravity/claude-gpt', label: 'Claude and GPT', state: 'at-limit', window: { usedPct: 100 } },
+        { key: 'antigravity/gemini', label: 'Gemini', state: 'confirmed-room', window: { usedPct: 0 } },
       ] },
     });
   });
@@ -410,7 +411,72 @@ describe('buildRouteNamespace', () => {
     await expect(source.limits([grok])).resolves.toEqual(new Map([['grok', 'at-limit']]));
   });
 
-  it('reports the applicable window with the highest used percent as the lane window (R9.2)', async () => {
+  it('prioritizes high weekly pressure over a fuller but slower five-hour window in either order', async () => {
+    const codex = cliRow('codex');
+    const now = 1_000_000;
+    const slow = {
+      key: 'five_hour', kind: 'five_hour', label: '5-hour', observedAt: now,
+      used: { kind: 'percent', percent: 85 }, resetsAt: now + 60_000,
+    } as const;
+    const fast = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly', observedAt: now,
+      used: { kind: 'percent', percent: 74 }, resetsAt: now + 4 * 86_400_000,
+    } as const;
+    for (const windows of [[slow, fast], [fast, slow]]) {
+      const entry: LaneLimitResult<CliDetectionResult> = {
+        ...limitEntry(codex, 'confirmed-room'),
+        state: { state: 'confirmed-room', reasons: [], windows: windows.map(window => ({ state: 'ok', window })) },
+      };
+      const source = buildRouteCandidateSource(agent({ limits: async () => [entry] }), undefined, undefined, () => now);
+      expect((await source.limitEvidence?.([codex]))?.get('codex')?.window).toMatchObject({ usedPct: 74, kind: 'weekly' });
+      expect((await source.limitEvidence?.([codex], { burnRatePenalty: false }))?.get('codex')?.window)
+        .toMatchObject({ usedPct: 85, kind: 'five_hour' });
+    }
+  });
+
+  it('drops estimates and keeps only a future reset after usage was invalidated', () => {
+    const now = 1000;
+    const window = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly', observedAt: 900, lastResetAt: 950,
+      used: { kind: 'percent', percent: 85 }, resetsAt: now + 6 * 86_400_000,
+    } as const;
+    const reset = { state: 'reset-usage-unknown', window } as const;
+    const estimate = { state: 'estimate-only', window: { ...window, usedSource: 'estimated' } } as const;
+    const state = { state: 'unknown', reasons: [], windows: [reset, estimate] } as const;
+    expect(laneLimitWindow({ state }, now)).toEqual({
+      name: 'Weekly', kind: 'weekly', usedPct: null, resetsAt: window.resetsAt,
+    });
+    expect(laneLimitWindow({ state }, window.resetsAt)).toBeUndefined();
+    const fresh = { state: 'ok', window: { ...window, label: 'Fresh', used: { kind: 'percent', percent: 15 } } } as const;
+    expect(laneLimitWindow({ state: { ...state, windows: [reset, estimate, fresh] } }, now)?.usedPct).toBe(15);
+  });
+
+  it('keeps aged usage for display without deriving burn or outranking fresh pressure', () => {
+    const now = 1000;
+    const window = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly', observedAt: 900, durationMins: 10080,
+      used: { kind: 'percent', percent: 85 }, resetsAt: now + 6 * 86_400_000,
+    } as const;
+    const aged = { state: 'aged', window } as const;
+    const state = { state: 'unknown', reasons: [], windows: [aged] } as const;
+    const selected = laneLimitWindow({ state }, now);
+    expect(selected?.usedPct).toBe(85);
+    expect(selected && deriveLaneBurn(selected, now)).toBeUndefined();
+    const fresh = { state: 'not-confirmed', window: { ...window, used: { kind: 'percent', percent: 35 } } } as const;
+    expect(laneLimitWindow({ state: { ...state, windows: [aged, fresh] } }, now)?.usedPct).toBe(35);
+  });
+
+  it('ignores pressure from an inactive window', () => {
+    const window: PlanLimitWindow = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly', observedAt: 1000, disabled: true,
+      used: { kind: 'percent', percent: 74 }, resetsAt: 1000 + 4 * 86_400_000,
+    };
+    expect(laneLimitWindow({
+      state: { state: 'unknown', reasons: [], windows: [{ state: 'ok', window }] },
+    }, 1000)).toBeUndefined();
+  });
+
+  it('breaks pressure ties by highest used percent (R9.2)', async () => {
     const codex = cliRow('codex');
     const fiveHour = {
       key: 'five_hour', kind: 'five_hour', label: '5-hour',
@@ -435,12 +501,12 @@ describe('buildRouteNamespace', () => {
 
   it('never estimates a window: none without a used percent or a reset time', () => {
     const bare = { key: 'weekly', kind: 'weekly', label: 'Weekly', observedAt: 900 } as const;
-    expect(laneLimitWindow({ state: { state: 'unknown', reasons: [], windows: [] } })).toBeUndefined();
-    expect(laneLimitWindow({ state: { state: 'unknown', reasons: [], windows: [{ state: 'usage-unknown', window: bare }] } }))
+    expect(laneLimitWindow({ state: { state: 'unknown', reasons: [], windows: [] } }, 1000)).toBeUndefined();
+    expect(laneLimitWindow({ state: { state: 'unknown', reasons: [], windows: [{ state: 'usage-unknown', window: bare }] } }, 1000))
       .toBeUndefined();
     expect(laneLimitWindow({
       state: { state: 'unknown', reasons: [], windows: [{ state: 'usage-unknown', window: { ...bare, resetsAt: 5000 } }] },
-    })).toEqual({ name: 'Weekly', usedPct: null, resetsAt: 5000, kind: 'weekly' });
+    }, 1000)).toEqual({ name: 'Weekly', usedPct: null, resetsAt: 5000, kind: 'weekly' });
   });
 
   it('adds window kind and length, billing mode and API-key spend (issue #1734 items 2, 3)', async () => {

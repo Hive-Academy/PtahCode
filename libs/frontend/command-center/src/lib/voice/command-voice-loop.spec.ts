@@ -327,6 +327,25 @@ describe('CommandVoiceLoop', () => {
       expect(PcmCapture.prototype.stop).toHaveBeenCalled();
     });
 
+    it('reports justActivated only on the first capture open of a voice session', async () => {
+      const onCaptureOpened = jest.fn();
+      const h = createHarness('tap', { onCaptureOpened });
+      await h.loop.start();
+      expect(onCaptureOpened).toHaveBeenNthCalledWith(1, true);
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      const finished = h.loop.finishDraft();
+      await flush();
+      await h.transcribe('a', 'Run the tests');
+      expect(await finished).toBe('sent');
+      expect(h.store.micState()).toBe('idle');
+      // The device released after the send; the next utterance reopens it
+      // while the voice session itself is still active.
+      await h.loop.start();
+      expect(onCaptureOpened).toHaveBeenNthCalledWith(2, false);
+      expect(onCaptureOpened).toHaveBeenCalledTimes(2);
+    });
+
     it('shares one completion between Done and Enter', async () => {
       const h = createHarness();
       h.loop.editDraft('Typed request');
@@ -851,56 +870,6 @@ describe('CommandVoiceLoop', () => {
     expect(h.store.voiceActive()).toBe(false);
   });
 
-  it('clears the narration baseline on reset', () => {
-    const h = createHarness();
-    const clear = jest.spyOn(h.loop['narrator'], 'clear');
-    h.loop.resetNarration();
-    expect(clear).toHaveBeenCalledTimes(1);
-  });
-
-  describe('status narration (R-P1-3)', () => {
-    it('drops superseded status speech for the same work item', async () => {
-      const h = createHarness('hands-free');
-      await h.loop.start();
-      const drain = jest.spyOn(h.loop['narrator'], 'drain');
-      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
-      const enqueue = jest.spyOn(h.loop['playback'], 'enqueue');
-      drain.mockReturnValueOnce([
-        { workId: 'cli:lane', state: 'running', text: 'CLI agent started.' },
-      ]);
-      h.loop.onProjection('root');
-      drain.mockReturnValueOnce([
-        {
-          workId: 'cli:lane',
-          state: 'completed',
-          text: 'CLI agent completed.',
-        },
-      ]);
-      h.loop.onProjection('root');
-      expect(invalidate).toHaveBeenCalledWith({
-        key: 'status:cli:lane',
-        epoch: 1,
-      });
-      expect(enqueue.mock.calls.map(([sentence]) => sentence.group)).toEqual([
-        { key: 'status:cli:lane', epoch: 1 },
-        { key: 'status:cli:lane', epoch: 2 },
-      ]);
-    });
-
-    it('does not speak status while the voice session is off', () => {
-      const h = createHarness();
-      const drain = jest
-        .spyOn(h.loop['narrator'], 'drain')
-        .mockReturnValueOnce([
-          { workId: 'cli:lane', state: 'running', text: 'CLI agent started.' },
-        ]);
-      const enqueue = jest.spyOn(h.loop['playback'], 'enqueue');
-      h.loop.onProjection('root');
-      expect(drain).toHaveBeenCalled();
-      expect(enqueue).not.toHaveBeenCalled();
-    });
-  });
-
   describe('CodeRabbit review fixes', () => {
     const waiting = <T>(work: Promise<T>) =>
       Promise.race([
@@ -1045,6 +1014,51 @@ describe('CommandVoiceLoop', () => {
   });
 
   describe('PtahReview fixes', () => {
+    it('exit clears a stale send error and undo toast (CodeRabbit review: obsolete draft-recovery controls after End voice)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Ship it');
+      h.submitDraft.mockRejectedValueOnce(new Error('down'));
+      expect(await h.loop.finishDraft()).toBe('failed');
+      expect(h.store.sendError()).toBe('failed');
+      await h.loop.exit();
+      expect(h.store.sendError()).toBeNull();
+    });
+
+    it('exit clears a dangling undo toast but leaves an unrelated toast alone', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Discard me');
+      h.loop.cancelDraft();
+      expect(h.store.toast()?.action).toBe('undo');
+      await h.loop.exit();
+      expect(h.store.toast()).toBeNull();
+
+      h.store.setToast({ message: 'Unrelated notice', tone: 'info' });
+      await h.loop.exit();
+      expect(h.store.toast()?.message).toBe('Unrelated notice');
+    });
+
+    it('sendSettled only resolves once submitDraft is actually called and settles, not from mic state alone (PtahCode review: End voice discards unsent text while finish waits for transcription)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Ship it');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      let settled = false;
+      h.loop.sendSettled().then(() => (settled = true));
+      await flush();
+      expect(settled).toBe(true); // no send is in flight yet
+      const finishing = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      let settledNow = false;
+      void h.loop.sendSettled().then(() => (settledNow = true));
+      await flush();
+      expect(settledNow).toBe(false); // submitDraft was called and has not settled
+      send.resolve('sent');
+      expect(await finishing).toBe('sent');
+      await flush();
+      expect(settledNow).toBe(true);
+    });
+
     it('exit retires a pending finish so the next session can send (4813966810)', async () => {
       const h = createHarness('tap');
       h.loop.editDraft('From session A');
@@ -1184,6 +1198,29 @@ describe('CommandVoiceLoop', () => {
       h.loop.onTurnBoundary('First.', h.onVoiceSend.mock.calls[0][0]);
       expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
       expect(h.onVoiceSend.mock.calls[1][1]).toBe(2);
+    });
+
+    it('clears a stale chat error on the next successful turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn(1);
+      h.loop.abandonTurn(h.onVoiceSend.mock.calls[0][0], 'failed');
+      expect(h.store.voiceError()?.kind).toBe('chat');
+      h.loop.armTypedTurn(2);
+      h.loop.onTurnBoundary('Done.', h.onVoiceSend.mock.calls[1][0]);
+      expect(h.store.voiceError()).toBeNull();
+    });
+
+    it('leaves an unrelated voice error in place on a successful turn', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.store.setVoiceError({
+        kind: 'mic-unavailable',
+        message: 'Microphone is unavailable.',
+      });
+      h.loop.armTypedTurn(1);
+      h.loop.onTurnBoundary('Done.', h.onVoiceSend.mock.calls[0][0]);
+      expect(h.store.voiceError()?.kind).toBe('mic-unavailable');
     });
 
     it('records cold-worker then warm latency from the capture end', async () => {

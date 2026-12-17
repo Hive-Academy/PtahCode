@@ -11,7 +11,8 @@ import {
 export function isReplayExcludedRpc(method: string): boolean {
   return (
     method.startsWith(REMOTE_ACCESS_RPC_PREFIX) ||
-    method === 'agent:permissionResponse'
+    method === 'agent:permissionResponse' ||
+    method === 'embedder:key'
   );
 }
 
@@ -353,7 +354,8 @@ export class ReplayRecorder {
    */
   recordRpcCall(method: string, params: unknown, correlationId: string): void {
     this.runSafely(() => {
-      if (!method || typeof method !== 'string') return;
+      if (!method || typeof method !== 'string' || method === 'embedder:key')
+        return;
       const key = correlationId || `__anon_${method}`;
       if (isReplayExcludedRpc(method)) {
         this.pendingCalls.delete(key);

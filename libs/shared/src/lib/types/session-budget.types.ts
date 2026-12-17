@@ -36,7 +36,7 @@ export type SessionBudgetMeasure =
 
 /**
  * Why a per-session auto-compact window was not applied as requested.
- * - `disabled`: `tightenWindowTokens` is unset (advisory only).
+ * - `disabled`: `tightenWindowTokens` is explicitly `null` (advisory only).
  * - `env-override`: an environment variable already pins the window.
  * - `already-lower`: the runtime threshold is already at or below the target.
  * - `not-honoured`: the read-back showed the runtime ignored the window.
@@ -97,7 +97,10 @@ export interface SessionBudgetState {
   readonly window?: SessionBudgetWindow;
   /** Present while the session-rotation advisory is in force. */
   readonly rotation?: SessionBudgetRotation;
-  /** True when `sessionBudget.autoHandoffAtLimit` is on. */
+  /**
+   * Effective permission to queue the next-turn request at handoff or limit.
+   * False after an in-turn delivery even when autoHandoffAtLimit remains enabled.
+   */
   readonly autoHandoff: boolean;
 }
 
@@ -118,9 +121,15 @@ export interface SessionBudgetConfig {
   readonly handoffPercent: number;
   /** Compaction count that enters `handoff` regardless of percent. */
   readonly handoffAfterCompactions: number;
-  /** Auto-compact window applied at `tighten`; `null` = advisory only. */
+  /**
+   * Auto-compact window requested at `tighten`. Defaults to 200,000 tokens.
+   * Set `null` for advisory only.
+   */
   readonly tightenWindowTokens: number | null;
-  /** Queue `/session-handoff` once when the session reaches `limit`. */
+  /**
+   * Queue `/session-handoff` once when the session reaches `handoff`
+   * via `handoffPercent` or `handoffAfterCompactions`.
+   */
   readonly autoHandoffAtLimit: boolean;
 }
 
@@ -236,7 +245,7 @@ export const SESSION_BUDGET_SETTINGS = {
     max: 1_000_000,
     integer: true,
     nullable: true,
-    default: null,
+    default: 200_000,
   },
   autoHandoffAtLimit: {
     key: 'sessionBudget.autoHandoffAtLimit',

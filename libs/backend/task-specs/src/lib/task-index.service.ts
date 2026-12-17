@@ -2,10 +2,28 @@
  * TaskIndexService — lazy start, file watcher, debounced reindex, and the
  * `onDidChangeIndex` event that drives the `tasks:changed` push.
  *
+ * ## Why the watcher is the workspace watch host (TASK_2026_2502 F1)
+ *
+ * It used to be `IFileSystemProvider.createFileWatcher('.ptah/specs/**')`, which
+ * on Linux is chokidar, and chokidar opens one inotify watch per FILE. A specs
+ * tree of 705 directories and 5,523 files cost 6,228 watches PER WORKSPACE ROOT:
+ * seven roots held 41,804 of the user's 65,536 watches, and unrelated builds then
+ * died with `ENOSPC`. `IWorkspaceWatcher` is `@parcel/watcher` in the supervised
+ * watch host, which watches DIRECTORIES only — 705 for the same tree, and none
+ * at all when the host already watches an ancestor of it, because the kernel
+ * returns the existing watch descriptor for an inode already watched by that
+ * inotify instance.
+ *
+ * `createFileWatcher` remains the fallback for a host with no watch host wired
+ * and for a `watch()` that throws. On Windows and macOS it is ONE recursive
+ * `fs.watch` handle, so the fallback is cheap exactly where chokidar is not used.
+ *
  * Responsibilities (R3.2–R3.5, R4.5, NFR-2, D3):
- *  - `ensureStarted(root)`: lazy full reindex + a single `createFileWatcher`
- *    (the EXISTING `IFileSystemProvider` port — no new platform port). Keyed
+ *  - `ensureStarted(root)`: lazy full reindex + a single watcher. Keyed
  *    per normalized workspace root; idempotent.
+ *  - `stop(root)`: releases one root's watcher and state, and a
+ *    least-recently-used cap releases idle roots on its own (F2), so a session
+ *    that touches twenty worktrees does not hold twenty watchers.
  *  - Watcher events are filtered to `<root>/.ptah/specs/`, ignoring
  *    `registry.md` (self-write) and `.archive/` + dot-folders, coalesced into a
  *    pending set behind a 300ms debounce so a burst of N writes in one folder
@@ -28,6 +46,9 @@ import {
   type IFileWatcher,
   type IEvent,
   type IDisposable,
+  type IWorkspaceProvider,
+  type IWorkspaceWatcher,
+  type WorkspaceChangeBatch,
 } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
@@ -111,7 +132,34 @@ interface WorkspaceState {
    */
   startPromise: Promise<RebuildResult> | null;
   watcher: IFileWatcher | null;
+  /**
+   * Which mechanism is armed, or `null` for none. `'host'` is the batched
+   * workspace watch host (directory watches); `'file'` is the per-path
+   * `createFileWatcher` fallback. Also the re-arm guard: a root whose
+   * `.ptah/specs` did not exist yet keeps `null` and is armed by a later
+   * `ensureStarted`.
+   */
+  watchKind: 'host' | 'file' | null;
+  /**
+   * The armed watcher is the fallback, armed while `.ptah/specs` did not exist.
+   * The next `ensureStarted` swaps it for a host subscription once it does.
+   */
+  awaitingSpecsDir: boolean;
+  /**
+   * The in-flight `startWatcher`, if any. Concurrent callers JOIN it: the
+   * directory probe is awaited, and two callers that both got past the guard
+   * would otherwise arm two watchers and leak the first.
+   */
+  arming: Promise<void> | null;
   subscriptions: IDisposable[];
+  /**
+   * Monotonic use counter — the cap's order. A sequence rather than a clock:
+   * two `ensureStarted` calls in the same millisecond must not tie, or the cap
+   * releases whichever the map happens to list first.
+   */
+  lastUsedSeq: number;
+  /** Flushes started for this root and not yet settled ({@link isIdle}). */
+  flushing: number;
   specsDirExists: boolean;
   pending: Set<string>;
   pendingUnknown: boolean;
@@ -146,6 +194,59 @@ const REGISTRY_FILE = 'registry.md';
  * concrete `<root>/.ptah/specs` directory in the chokidar-backed adapters.
  */
 const SPECS_GLOB = '.ptah/specs/**';
+/** `<root>/.ptah/specs`, the directory the watch host subscribes to. */
+const SPECS_SEGMENTS = ['.ptah', 'specs'] as const;
+
+/**
+ * Most workspace roots that keep a live watcher at once (TASK_2026_2502 F2).
+ *
+ * It is a SOFT cap, the same shape as `WorkspaceFileIndexService`'s
+ * `MAX_CACHED_FOLDERS`: `releaseWatcherOverflow` never releases the root it was
+ * called for, never a root the workspace provider still lists as open, and never
+ * a root with pending work. When every candidate is protected the map simply
+ * exceeds the cap — a hard cap would evict a root the user is looking at and
+ * re-scan it on the next RPC.
+ *
+ * Eight covers a multi-root workspace. The roots over it are the ones a
+ * `tasks:*` RPC warmed for an agent worktree nobody has open, which is exactly
+ * what filled the watch table: each one cost a full watcher for the rest of the
+ * session, because nothing ever released a root.
+ */
+const MAX_WATCHED_ROOTS = 8;
+
+/**
+ * Host kinds mapped to the vocabulary the `eventClasses` telemetry already
+ * counts, so one log line means the same thing before and after F1.
+ */
+const WATCH_EVENT_KINDS = {
+  create: 'create',
+  update: 'change',
+  delete: 'delete',
+} as const;
+
+/**
+ * Exclusions handed to the watch host: NONE.
+ *
+ * The subscribed root is `<root>/.ptah/specs`, which no other subscriber
+ * watches as a root of its own, so the host's exclusion INTERSECTION has
+ * nothing to narrow here — the usual reason to pass the shared workspace policy
+ * does not apply. Every exclusion this index needs it applies itself, in
+ * `extractFolder`: anything outside the specs tree, the generated root files,
+ * `.archive/` and every dot-folder.
+ *
+ * Passing the shared policy instead would be actively WRONG here.
+ * `excludeDirNames` matches EVERY path segment, so a task folder named `dist`
+ * or `tmp` — the scanner accepts any non-dot name — would be indexed by a full
+ * scan and then never updated again. `nestedRepoDetection` is worse: one `.git`
+ * entry inside a task folder would suppress that folder for the life of the
+ * subscription, even after the entry is removed.
+ */
+const SPECS_WATCH_OPTIONS = {
+  excludeGlobs: [] as readonly string[],
+  excludeDirNames: [] as readonly string[],
+  excludeSegmentRules: [] as readonly (readonly string[])[],
+  nestedRepoDetection: false,
+} as const;
 
 interface RebuildResult {
   indexedCount: number;
@@ -173,6 +274,10 @@ export class TaskIndexService implements ITaskIndexNotifier {
   private readonly states = new Map<string, WorkspaceState>();
   private readonly activeFlushes = new Set<Promise<void>>();
   private readonly rootRebuildCounts = new Map<string, number>();
+  /** The over-cap notice is logged once per crossing ({@link releaseWatcherOverflow}). */
+  private overCapNoticeLogged = false;
+  /** Monotonic source of {@link WorkspaceState.lastUsedSeq}. */
+  private useSequence = 0;
   private readonly triggerRebuildCounts = new Map<string, number>();
   private readonly _onDidChangeIndex: IEvent<TaskIndexChangeEvent>;
   private readonly fireChange: (e: TaskIndexChangeEvent) => void;
@@ -193,6 +298,15 @@ export class TaskIndexService implements ITaskIndexNotifier {
     now?: () => number,
     @inject(TASK_SPECS_TOKENS.TASK_STATUS_OVERLAY, { isOptional: true })
     private readonly statusOverlay?: TaskStatusOverlay,
+    /**
+     * Optional so a host without the port — and every existing test — keeps the
+     * `createFileWatcher` fallback instead of failing to resolve.
+     */
+    @inject(PLATFORM_TOKENS.WORKSPACE_WATCHER, { isOptional: true })
+    private readonly workspaceWatcher?: IWorkspaceWatcher,
+    /** Optional: without it the cap cannot tell an open root from an idle one. */
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspaceProvider?: IWorkspaceProvider,
   ) {
     const [event, fire] = createEvent<TaskIndexChangeEvent>();
     // Each listener is guarded: a listener that throws must not stop the
@@ -292,6 +406,14 @@ export class TaskIndexService implements ITaskIndexNotifier {
     const root = normalizeWorkspaceRoot(workspaceRoot);
     const existing = this.states.get(root);
     if (existing?.started) {
+      existing.lastUsedSeq = ++this.useSequence;
+      // A root whose `.ptah/specs` did not exist at its first start holds the
+      // fallback, or nothing at all. EVERY `tasks:*` RPC and every task write
+      // comes through here, so this is where it is upgraded to a host
+      // subscription once the directory appears.
+      if (existing.watchKind === null || existing.awaitingSpecsDir) {
+        await this.startWatcher(root, existing);
+      }
       // Join a still-warming first call rather than returning an empty index.
       if (existing.startPromise) return existing.startPromise;
       return null;
@@ -301,7 +423,12 @@ export class TaskIndexService implements ITaskIndexNotifier {
       started: false,
       startPromise: null,
       watcher: null,
+      watchKind: null,
+      awaitingSpecsDir: false,
+      arming: null,
       subscriptions: [],
+      lastUsedSeq: 0,
+      flushing: 0,
       specsDirExists: false,
       pending: new Set<string>(),
       pendingUnknown: false,
@@ -322,7 +449,9 @@ export class TaskIndexService implements ITaskIndexNotifier {
       eventClasses: new Map(),
     };
     state.started = true;
+    state.lastUsedSeq = ++this.useSequence;
     this.states.set(root, state);
+    this.releaseWatcherOverflow(root);
 
     const start = this.performStart(root, state);
     state.startPromise = start;
@@ -359,7 +488,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
     root: string,
     state: WorkspaceState,
   ): Promise<RebuildResult> {
-    this.startWatcher(root, state);
+    await this.startWatcher(root, state);
     // Initial index is silent — the caller (RPC handler) returns the data
     // itself, so an extra push would be redundant noise.
     const result = await this.scheduleRebuild(root, [], 'reindex', false);
@@ -689,30 +818,36 @@ export class TaskIndexService implements ITaskIndexNotifier {
     }
   }
 
+  /**
+   * Release ONE root: its watcher, its timers and its state (TASK_2026_2502 F2).
+   *
+   * The host calls it when a workspace folder closes. The next `ensureStarted`
+   * for the same root starts it again from a full scan, so stopping is never
+   * more than a cost: the derived index itself lives in the store.
+   */
+  stop(workspaceRoot: string): void {
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    const state = this.states.get(root);
+    if (!state) return;
+    this.states.delete(root);
+    // Registered as active flushes, so a `dispose()` that lands right after a
+    // `stop()` still waits for the queued write instead of disposing the
+    // rebuild queue under it and failing the writer.
+    for (const write of this.releaseRoot(root, state)) {
+      this.activeFlushes.add(write);
+      void write.finally(() => this.activeFlushes.delete(write));
+    }
+    this.logger.debug('[task-specs] released a workspace root', {
+      root,
+      watchedRoots: this.states.size,
+    });
+  }
+
   /** Tear down all watchers + pending timers (container disposal). */
   dispose(): void {
     const pendingWrites: Promise<void>[] = [];
     for (const [root, state] of this.states) {
-      state.flushRetries.clear();
-      if (state.timer) clearTimeout(state.timer);
-      const folders = [...state.writerFolders];
-      const waiters = state.writerWaiters.splice(0);
-      state.writerFolders.clear();
-      if (waiters.length > 0) {
-        pendingWrites.push(this.scheduleRebuild(root, folders, 'write', false).then(
-          (result) => {
-            try {
-              this.assertIndexPersisted(result);
-              waiters.forEach(({ resolve }) => resolve(result.indexWritten ? undefined : false));
-            } catch (error: unknown) {
-              waiters.forEach(({ reject }) => reject(error));
-            }
-          },
-          (error: unknown) => waiters.forEach(({ reject }) => reject(error)),
-        ));
-      }
-      for (const sub of state.subscriptions) sub.dispose();
-      state.watcher?.dispose();
+      pendingWrites.push(...this.releaseRoot(root, state));
     }
     this.states.clear();
     if (pendingWrites.length > 0 || this.activeFlushes.size > 0) {
@@ -724,27 +859,326 @@ export class TaskIndexService implements ITaskIndexNotifier {
 
   // ── internals ──────────────────────────────────────────────────────────────
 
-  private startWatcher(root: string, state: WorkspaceState): void {
-    if (state.watcher) return;
+  /**
+   * Dispose one root's watcher and timers, and settle its writer waiters.
+   *
+   * The waiters are the one thing a release may not simply drop: a writer is
+   * awaiting the rebuild that persists what it just wrote to disk. So the
+   * rebuild is still scheduled and its result still delivered, exactly as a
+   * container disposal does. Returns those pending writes for the caller to
+   * await (or to let settle).
+   *
+   * The state is NOT removed from `states` here — the two callers remove it,
+   * one root or all of them.
+   */
+  private releaseRoot(root: string, state: WorkspaceState): Promise<void>[] {
+    const pendingWrites: Promise<void>[] = [];
+    state.flushRetries.clear();
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = null;
+    const folders = [...state.writerFolders];
+    const waiters = state.writerWaiters.splice(0);
+    state.writerFolders.clear();
+    if (waiters.length > 0) {
+      pendingWrites.push(
+        this.scheduleRebuild(root, folders, 'write', false).then(
+          (result) => {
+            try {
+              this.assertIndexPersisted(result);
+              waiters.forEach(({ resolve }) =>
+                resolve(result.indexWritten ? undefined : false),
+              );
+            } catch (error: unknown) {
+              waiters.forEach(({ reject }) => reject(error));
+            }
+          },
+          (error: unknown) => waiters.forEach(({ reject }) => reject(error)),
+        ),
+      );
+    }
+    for (const sub of state.subscriptions) sub.dispose();
+    state.subscriptions = [];
+    state.watcher?.dispose();
+    state.watcher = null;
+    state.watchKind = null;
+    return pendingWrites;
+  }
+
+  /**
+   * Keep at most {@link MAX_WATCHED_ROOTS} roots, least recently used first.
+   *
+   * Three protections, in the shape `WorkspaceFileIndexService.evictOverflow`
+   * uses: never the root this call is for, never a root the workspace provider
+   * still lists as open, and never a root with work in flight. A root with a
+   * pending flush, a running rebuild or a writer waiter is doing something for
+   * somebody; releasing it would turn the cap into a second failure mode.
+   */
+  private releaseWatcherOverflow(activeRoot: string): void {
+    if (this.states.size <= MAX_WATCHED_ROOTS) {
+      this.overCapNoticeLogged = false;
+      return;
+    }
+    const openKeys = this.openWorkspaceRoots();
+    if (openKeys === 'unknown') {
+      // Releasing now could take a root the user has open: without the open
+      // list there is no way to tell. The cap waits for the next call.
+      return;
+    }
+    const releasable = [...this.states.entries()]
+      .filter(
+        ([key, state]) =>
+          key !== activeRoot && !openKeys.has(key) && this.isIdle(state),
+      )
+      .sort(([, a], [, b]) => a.lastUsedSeq - b.lastUsedSeq);
+    let excess = this.states.size - MAX_WATCHED_ROOTS;
+    for (const [key, state] of releasable) {
+      if (excess <= 0) break;
+      this.states.delete(key);
+      // `isIdle` guarantees there are no writer waiters, so this returns [].
+      this.releaseRoot(key, state);
+      excess--;
+      this.logger.debug('[task-specs] released an idle workspace root', {
+        root: key,
+        watchedRoots: this.states.size,
+      });
+    }
+    if (excess <= 0) {
+      this.overCapNoticeLogged = false;
+      return;
+    }
+    // Once per crossing, not per call: `ensureStarted` runs on every RPC.
+    if (this.overCapNoticeLogged) return;
+    this.overCapNoticeLogged = true;
+    this.logger.debug(
+      '[task-specs] more roots are in use than the watcher cap; keeping them all rather than re-scanning a root in use',
+      { watchedRoots: this.states.size, cap: MAX_WATCHED_ROOTS },
+    );
+  }
+
+  /**
+   * Nothing in flight: no armed flush, no flush between its timer and its
+   * rebuild, no running or trailing rebuild, no pending events and no writer.
+   */
+  private isIdle(state: WorkspaceState): boolean {
+    return (
+      state.timer === null &&
+      state.flushing === 0 &&
+      state.arming === null &&
+      state.running === null &&
+      state.trailing === null &&
+      state.pending.size === 0 &&
+      !state.pendingUnknown &&
+      state.writerFolders.size === 0 &&
+      state.writerWaiters.length === 0
+    );
+  }
+
+  /**
+   * Open workspace folders as normalized keys.
+   *
+   * `'unknown'` means the provider FAILED, which is different from a host that
+   * has no provider at all: a failure must stop the cap (it cannot tell an open
+   * root from an idle one), while a host without the port has no open folders
+   * to protect and the cap runs on recency alone.
+   */
+  private openWorkspaceRoots(): Set<string> | 'unknown' {
+    if (!this.workspaceProvider) return new Set();
     try {
-      // Scoped to THIS root, not a bare cross-workspace glob. One watcher is
-      // created per workspace and `extractFolder` already discards anything
-      // outside `<root>/.ptah/specs/`, so an unscoped watch only bought every
-      // root a copy of every other root's events. Scoping also gives the Node
-      // adapters a concrete directory to watch instead of the workspace tree.
+      const folders = this.workspaceProvider.getWorkspaceFolders() ?? [];
+      return new Set(folders.map((folder) => normalizeWorkspaceRoot(folder)));
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability — the cap is skipped for this
+      // call rather than releasing a root the user may still have open.
+      this.logger.warn(
+        '[task-specs] could not read the open workspace folders (keeping every root)',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+      return 'unknown';
+    }
+  }
+
+  /**
+   * Arm ONE watcher for `root`, preferring the workspace watch host.
+   *
+   * Which mechanism, and why:
+   *  - `.ptah/specs` exists and the host is wired → a directory-level
+   *    subscription on that directory (F1). One watch per directory, and none
+   *    at all when the host already watches an ancestor of it.
+   *  - the host is missing, refuses, or `.ptah/specs` does not exist yet → the
+   *    `createFileWatcher` fallback, exactly as before this change. A host
+   *    without the watch port has nothing else, and a MISSING directory cannot
+   *    be subscribed: `planGlobWatch` walks up to the nearest existing ancestor
+   *    and prunes every branch that cannot lead to `.ptah/specs`, so the
+   *    fallback then watches a handful of directories, not the workspace tree.
+   *    That keeps a specs directory created from outside visible live.
+   *  - the fallback armed that way is swapped for the host subscription the
+   *    first time `ensureStarted` runs after the directory appears. Without the
+   *    swap, chokidar would start adding a watch per file again as tasks
+   *    accumulate under the newly created tree.
+   */
+  private startWatcher(root: string, state: WorkspaceState): Promise<void> {
+    // Two callers that both pass the guard would arm two watchers and leak the
+    // first, because only the last one is reachable through the state.
+    if (state.arming) return state.arming;
+    if (state.watchKind !== null && !state.awaitingSpecsDir) {
+      return Promise.resolve();
+    }
+    const arming = this.armWatcher(root, state).finally(() => {
+      if (state.arming === arming) state.arming = null;
+    });
+    state.arming = arming;
+    return arming;
+  }
+
+  private async armWatcher(root: string, state: WorkspaceState): Promise<void> {
+    const specsDir = path.join(root, ...SPECS_SEGMENTS);
+    let specsDirExists = false;
+    try {
+      specsDirExists = await this.fs.exists(specsDir);
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability — an unreadable root is treated
+      // as "no directory yet": the fallback still watches for its creation.
+      this.logger.debug('[task-specs] specs directory probe failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    // The root may have been stopped, released by the cap, or disposed while
+    // the probe ran. Arming here would attach a watcher to a detached state,
+    // which nothing can ever dispose.
+    if (this.states.get(root) !== state) return;
+
+    const upgrading = state.watchKind !== null;
+    if (upgrading) {
+      // A fallback armed before the directory existed. Replace it only when
+      // the host can really take over now.
+      if (!specsDirExists || !this.workspaceWatcher) return;
+      this.disarmWatcher(state);
+    }
+    state.awaitingSpecsDir = !specsDirExists;
+    if (!specsDirExists || !this.startHostWatch(root, state, specsDir)) {
+      this.startFileWatcher(root, state);
+    }
+    if (upgrading) {
+      // The tree was EMPTY when this root was scanned, and a watch host takes
+      // its first snapshot silently: without a rescan here, every task folder
+      // created before the handoff would stay invisible until something else
+      // changed.
+      this.queueFullRescan(root, state, 'the specs directory appeared');
+    }
+  }
+
+  /**
+   * Ask for ONE full rebuild of a root whose tree cannot be trusted — lost
+   * events, or a watcher armed after the tree already had content.
+   */
+  private queueFullRescan(
+    root: string,
+    state: WorkspaceState,
+    reason: string,
+  ): void {
+    state.pendingUnknown = true;
+    const now = Date.now();
+    if (state.firstEventAt === null) state.firstEventAt = now;
+    this.logger.info('[task-specs] full reindex queued', { root, reason });
+    this.armFlush(root, state, this.nextDebounceDelay(state, now));
+  }
+
+  /** Release the armed watcher, keeping every other part of the state. */
+  private disarmWatcher(state: WorkspaceState): void {
+    for (const sub of state.subscriptions) sub.dispose();
+    state.subscriptions = [];
+    state.watcher?.dispose();
+    state.watcher = null;
+    state.watchKind = null;
+  }
+
+  /** The watch host. Returns false when it is absent or refuses. */
+  private startHostWatch(
+    root: string,
+    state: WorkspaceState,
+    specsDir: string,
+  ): boolean {
+    const watcher = this.workspaceWatcher;
+    if (!watcher) return false;
+    try {
+      state.subscriptions.push(
+        watcher.watch(specsDir, SPECS_WATCH_OPTIONS, (batch) =>
+          this.onWatchBatch(root, batch),
+        ),
+      );
+      state.watchKind = 'host';
+      this.logger.debug('[task-specs] watching the specs tree', {
+        root,
+        mechanism: 'workspace-watch-host',
+      });
+      return true;
+    } catch (error: unknown) {
+      // degradation-audit: reported — falls through to `createFileWatcher`,
+      // which is correct everywhere and only expensive on Linux.
+      this.logger.warn(
+        '[task-specs] the watch host refused the specs tree; falling back to the file watcher',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+      return false;
+    }
+  }
+
+  /**
+   * The `IFileSystemProvider` fallback: one callback per path event.
+   *
+   * Scoped to THIS root, not a bare cross-workspace glob. `extractFolder`
+   * already discards anything outside `<root>/.ptah/specs/`, so an unscoped
+   * watch only bought every root a copy of every other root's events.
+   */
+  private startFileWatcher(root: string, state: WorkspaceState): void {
+    try {
       const watcher = this.fs.createFileWatcher(SPECS_GLOB, { cwd: root });
       state.watcher = watcher;
+      state.watchKind = 'file';
       state.subscriptions.push(
         watcher.onDidChange((p) => this.onWatchEvent(root, p, 'change')),
         watcher.onDidCreate((p) => this.onWatchEvent(root, p, 'create')),
         watcher.onDidDelete((p) => this.onWatchEvent(root, p, 'delete')),
       );
+      this.logger.debug('[task-specs] watching the specs tree', {
+        root,
+        mechanism: 'file-watcher',
+      });
     } catch (error: unknown) {
       // A host without a real watcher (or a failure) degrades to
       // reindex-on-RPC — the index is still correct, just not live.
       this.logger.warn('[task-specs] watcher unavailable', {
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+  }
+
+  /**
+   * One coalesced batch from the watch host.
+   *
+   * `overflow` and `truncated` both mean the batch does not describe the tree:
+   * events were lost, suppressed by a storm, or dropped over the per-batch cap.
+   * Either one asks for ONE full rebuild, which is what `pendingUnknown` makes
+   * `flush` do. The paths of a truncated batch are still applied — they are
+   * real — and the full rebuild subsumes them.
+   *
+   * A rename arrives as a delete of the old path and a create of the new one.
+   * Both map to their task folder through `extractFolder`, so a rename inside a
+   * folder rebuilds it once and a rename OF a folder rebuilds both names: the
+   * old one drops out of the index and the new one is read from disk.
+   */
+  private onWatchBatch(root: string, batch: WorkspaceChangeBatch): void {
+    const state = this.states.get(root);
+    if (!state) return;
+    if (batch.overflow || batch.truncated) {
+      this.queueFullRescan(
+        root,
+        state,
+        `the watcher lost events (overflow=${batch.overflow}, truncated=${batch.truncated}, dropped=${batch.droppedCount})`,
+      );
+    }
+    for (const change of batch.changes) {
+      this.onWatchEvent(root, change.path, WATCH_EVENT_KINDS[change.kind]);
     }
   }
 
@@ -787,7 +1221,13 @@ export class TaskIndexService implements ITaskIndexNotifier {
     if (isRetry && state.timer) return;
     if (state.timer) clearTimeout(state.timer);
     state.timer = setTimeout(() => {
-      const active = this.flush(root);
+      // Counted for `isIdle`: between clearing its timer and setting `running`,
+      // a flush is awaiting I/O with nothing else to show it is busy, and the
+      // cap must not release the root underneath it.
+      state.flushing++;
+      const active = this.flush(root).finally(() => {
+        state.flushing--;
+      });
       this.activeFlushes.add(active);
       void active.finally(() => this.activeFlushes.delete(active));
     }, delayMs);

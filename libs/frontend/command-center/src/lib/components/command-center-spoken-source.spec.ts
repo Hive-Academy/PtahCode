@@ -47,25 +47,57 @@ describe('commandCenterSpokenSource', () => {
         pulse,
         tab([text('first'), ...privateBlocks, text('  '), text('last')]),
       ),
-    ).toBe('first\n\nlast');
+    ).toEqual({ text: 'first\n\nlast', truncated: false });
   });
 
   it('falls back for private output, user messages and missing tabs', () => {
-    expect(commandCenterSpokenSource(pulse, tab(privateBlocks))).toBe(
-      'preview',
-    );
+    expect(commandCenterSpokenSource(pulse, tab(privateBlocks))).toEqual({
+      text: 'preview',
+      truncated: false,
+    });
     const other = tab([text('user text')]);
     expect(
       commandCenterSpokenSource(pulse, {
         ...other,
         messages: [{ ...other.messages[0], role: 'user' }],
       }),
-    ).toBe('preview');
+    ).toEqual({ text: 'preview', truncated: false });
     expect(
       commandCenterSpokenSource(
         { ...pulse, lastAssistantMessage: null },
         undefined,
       ),
-    ).toBe('');
+    ).toEqual({ text: '', truncated: false });
+  });
+
+  it('flags a recap at the character cap as truncated, even as a fallback', () => {
+    const cutRecap = 'x'.repeat(280);
+    expect(
+      commandCenterSpokenSource(
+        { ...pulse, lastAssistantMessage: cutRecap },
+        undefined,
+      ),
+    ).toEqual({ text: cutRecap, truncated: true });
+    expect(
+      commandCenterSpokenSource(
+        { ...pulse, lastAssistantMessage: cutRecap },
+        tab(privateBlocks),
+      ),
+    ).toEqual({ text: cutRecap, truncated: true });
+  });
+
+  it('does not flag a short recap, or a resolved full reply, as truncated', () => {
+    expect(
+      commandCenterSpokenSource(
+        { ...pulse, lastAssistantMessage: 'short preview' },
+        undefined,
+      ),
+    ).toEqual({ text: 'short preview', truncated: false });
+    expect(
+      commandCenterSpokenSource(
+        { ...pulse, lastAssistantMessage: 'x'.repeat(280) },
+        tab([text('full reply text')]),
+      ),
+    ).toEqual({ text: 'full reply text', truncated: false });
   });
 });

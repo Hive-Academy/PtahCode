@@ -201,10 +201,24 @@ export class SessionBudgetActionsService {
     });
   }
 
-  retryHandoff(): Promise<void> {
+  async retryHandoff(): Promise<void> {
     const sessionId = this.budget()?.sessionId;
-    if (sessionId) this.autoHandoff.retry(sessionId);
-    if (sessionId) this.setWrapUpSent(sessionId, false);
+    const tabId = this.view().tabId();
+    if (!sessionId || !tabId) return;
+    const previous = this.autoHandoff.entry(sessionId);
+    if (previous?.clientMessageId) {
+      if (previous.state !== 'failed') return;
+      const ready = await this.followUps.prepareBudgetAdvisoryRetry(
+        sessionId, previous.queued?.tabId ?? tabId, previous.clientMessageId,
+      );
+      if (!this.stillTargets(tabId, sessionId) || this.autoHandoff.entry(sessionId) !== previous) return;
+      if (!ready) {
+        this.actionBanner.showError('Could not confirm the previous handoff was cleared. Check the transcript before retrying.', tabId);
+        return;
+      }
+    }
+    this.autoHandoff.retry(sessionId);
+    this.setWrapUpSent(sessionId, false);
     return this.requestWrapUp();
   }
 
@@ -241,13 +255,15 @@ export class SessionBudgetActionsService {
    * the session. The button becomes available again. Nothing changes when a
    * turn already took it.
    */
-  cancelAutoHandoff(): void {
+  async cancelAutoHandoff(): Promise<void> {
     const sessionId = this.budget()?.sessionId;
     if (!sessionId || !this.autoHandoffQueued()) return;
     const queued = this.autoHandoff.entry(sessionId)?.queued;
     if (!queued) return;
-    if (!this.followUps.withdrawBudgetAdvisory(queued)) return;
-    this.autoHandoff.cancel(sessionId);
+    // Record confirmed cancellation before settlement can release the claim.
+    // If admission wins, keep the original claim for delivery and reconciliation.
+    const withdrawal = this.followUps.withdrawBudgetAdvisory(queued, () => this.autoHandoff.cancel(sessionId));
+    if (!(typeof withdrawal === 'boolean' ? withdrawal : await withdrawal)) return;
     this.setWrapUpSent(sessionId, false);
   }
 

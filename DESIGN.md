@@ -29,6 +29,6 @@ GSAP (`gsap`, `ScrollTrigger`, `MotionPathPlugin`) drives the hero, the final CT
 
 ## Assets
 
-`apps/ptah-landing-page/public/assets/`: `live-demo/` (clip posters and videos), `og/`, `showcase/` screenshots under `images/`, `textures/`, `backgrounds/`, `icons/` (including `glyphs/`).
+`apps/ptah-landing-page/public/assets/`: `live-demo/` (clip posters and videos), `og/`, `showcase/` screenshots under `images/`, `textures/`, `backgrounds/`, `icons/`.
 
 Icons come from `lucide-angular` (`libs/web/ui/src/lib/navigation.component.ts` uses it).

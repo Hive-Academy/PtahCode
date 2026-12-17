@@ -29,10 +29,32 @@ describe('Command Center gate', () => {
     expect(await use(name, { run_in_background: true })).toEqual({});
   });
 
-  it('limits the browser gate to the main agent', async () => {
+  it('denies browser calls for both callers and keeps the main-agent delegation reason', async () => {
     const { use } = query();
-    expect(await use('mcp__ptah__ptah_browser_click')).toEqual(denial);
-    expect(await use('mcp__ptah__ptah_browser_click', {}, 'child')).toEqual({});
+    const tool = 'mcp__ptah__ptah_browser_click';
+    const main = await use(tool);
+    expect(main).toEqual(denial);
+    expect(main).toHaveProperty(
+      'hookSpecificOutput.permissionDecisionReason',
+      expect.stringContaining('Browser work must be delegated.'),
+    );
+    expect(await use(tool, {}, 'child')).toEqual(denial);
+  });
+
+  it('denies Edit for the main agent and subagents', async () => {
+    const { use } = query();
+    expect(await use('Edit')).toEqual(denial);
+    expect(await use('Edit', {}, 'child')).toEqual(denial);
+  });
+
+  it('returns no decision when PreToolUse omits tool_name (S-8)', async () => {
+    const { gate } = createCommandCenterHooks();
+    const input = { hook_event_name: 'PreToolUse', tool_input: {} } as Parameters<typeof gate>[0];
+    expect(await gate(input, 't', { signal: new AbortController().signal })).toEqual({});
+  });
+
+  it('allows a subagent to use a permitted non-lookup tool', async () => {
+    expect(await query().use('mcp__ptah__ptah_session_status', {}, 'child')).toEqual({});
   });
 
   it('counts dependency, symbol, workspace and diagnostics lookups', async () => {

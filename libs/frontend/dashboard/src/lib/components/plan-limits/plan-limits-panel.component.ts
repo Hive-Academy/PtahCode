@@ -158,6 +158,7 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
             @for (card of cards(); track card.vm.id) {
               <ptah-plan-limit-card
                 class="h-full"
+                layout="rings"
                 [vm]="card.vm"
                 [accent]="accentFor(card.vm.providerId)"
                 data-testid="provider-limit-card"

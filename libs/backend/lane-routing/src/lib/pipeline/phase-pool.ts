@@ -1,9 +1,10 @@
-import { classifyOwnerModelLimits, modelPoolKeyForModel, type OutcomeTaskKind } from '@ptah-extension/shared';
+import { classifyOwnerModelLimits, deriveLaneBurn, modelPoolKeyForModel, type OutcomeTaskKind } from '@ptah-extension/shared';
 import type { LaneCandidate } from '../ranking/candidate.types';
 import type { ChoiceInput } from '../ranking/choice.types';
 import { isPromotable, limitAdjustment, score, type AdditiveCandidateScore } from '../ranking/score';
 import type { GatheredCall } from './gather';
 import { scoreCandidate } from './phase-score';
+import { selectLimitWindow } from './select-limit-window';
 import type { PhasePolicy } from './tier-effort-policy';
 
 const POOL_SEVERITY: Readonly<Record<LaneCandidate['limitState'], number>> = {
@@ -40,13 +41,27 @@ function poolStateOf(candidate: LaneCandidate, model: string): LaneCandidate['li
  */
 export function laneForModel(candidate: LaneCandidate, model: string): LaneCandidate {
   const evidence = candidate.limitEvidence;
-  if (candidate.modelLimits === undefined) return candidate;
+  const limits = candidate.modelLimits;
+  if (limits === undefined) return candidate;
+  const key = modelPoolKeyForModel(limits.owner.providerId, model);
+  const window = key === undefined
+    ? selectLimitWindow(limits.pools.map(pool => pool.window), limits.context.now, limits.burnRatePenalty)
+    : limits.pools.find(pool => pool.key === key)?.window;
+  const burn = window && limits.burnRatePenalty !== false ? deriveLaneBurn(window, limits.context.now) : undefined;
+  const { limitWindow: _previous, ...lane } = candidate;
+  const { window: _window, burn: _burn, ...facts } = candidate.facts;
   const state = poolStateOf(candidate, model);
   const limitState = candidate.recentLimit !== undefined && state !== 'at-limit' ? 'near-limit' : state;
   return {
-    ...candidate,
+    ...lane,
     limitState,
-    facts: { ...candidate.facts, limitState },
+    ...(window && { limitWindow: window }),
+    facts: {
+      ...facts,
+      limitState,
+      ...(window && { window: { name: window.name, usedPct: window.usedPct, resetsAt: window.resetsAt } }),
+      ...(burn && { burn }),
+    },
     ...(evidence === undefined ? {} : { limitEvidence: { ...evidence, state } }),
   };
 }

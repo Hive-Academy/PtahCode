@@ -1,4 +1,4 @@
-import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
 /**
  * Workspace Provider Profile Resolver
  *
@@ -425,6 +425,7 @@ export class WorkspaceProviderProfileResolver {
         this.rejectStoredProviderMismatch(
           existingIdentity.providerId,
           active.providerId,
+          input,
         );
       }
     }
@@ -964,12 +965,32 @@ export class WorkspaceProviderProfileResolver {
   private rejectStoredProviderMismatch(
     storedProviderId: string,
     activeProviderId: string,
+    request?: ExecutionProfileRequest,
   ): never {
+    const storedName = connectionDisplayName(storedProviderId) ?? storedProviderId;
+    const activeName = connectionDisplayName(activeProviderId) ?? activeProviderId;
+    // A fresh session on activeProviderId goes through the same checks a
+    // resumed one does: a provider-session id (e.g. antigravity-cli,
+    // gemini-api) only runs in Ptah's main chat, and a Codex connection id
+    // needs this request's native Codex capability. Offering "start a new
+    // session on X" when either would refuse it points the user at an
+    // action that cannot succeed. Without a request to check against (the
+    // other call site has none), default to offering it, as before.
+    const freshSessionBlocked =
+      !!request &&
+      ((request.consumer !== 'chat' &&
+        isProviderSessionProviderId(activeProviderId)) ||
+        (isCodexConnectionId(activeProviderId) &&
+          !this.hasNativeCodexCapability(request)));
+    const freshSessionOffer = freshSessionBlocked
+      ? ''
+      : `, or start a new session on ${activeName}`;
     throw new AuthRequiredError(
-      `Cannot resume this session: its provider (${storedProviderId}) differs from the workspace's active provider (${activeProviderId}). Restore the session's provider in Settings and retry.`,
+      `This session runs on ${storedName}; this workspace now uses ${activeName}.`,
       {
+        kind: 'provider-mismatch',
         providerId: storedProviderId,
-        recoveryHint: `Select ${storedProviderId} for this workspace in Settings and retry.`,
+        recoveryHint: `Restore ${storedName} for this workspace in Settings${freshSessionOffer}.`,
       },
     );
   }

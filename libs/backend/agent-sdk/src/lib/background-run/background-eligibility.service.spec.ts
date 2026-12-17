@@ -160,6 +160,8 @@ describe('BackgroundEligibilityService', () => {
       setup: { providerId: 'openai-codex', model: null, modelSource: 'runtime-default' },
       'memory-curator': null,
       enhancement: inheritedTarget,
+      intern: inheritedTarget,
+      'voice-refiner': inheritedTarget,
     });
     expect(runner.run).not.toHaveBeenCalled();
   });
@@ -177,7 +179,9 @@ describe('BackgroundEligibilityService', () => {
     expect(await service.decideCell('memory-curator', 'claude-cli')).toMatchObject({
       dispatchable: false, cause: 'disconnected',
     });
-    expect(result.inherited).toEqual({ setup: null, 'memory-curator': null, enhancement: null });
+    expect(result.inherited).toEqual({
+      setup: null, 'memory-curator': null, enhancement: null, intern: null, 'voice-refiner': null,
+    });
     expect(await service.decideCell('setup-tools', 'openai-codex')).toMatchObject({
       cause: 'disconnected',
     });

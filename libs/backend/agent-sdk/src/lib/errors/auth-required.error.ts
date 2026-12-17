@@ -20,6 +20,7 @@ import {
 import { SdkError } from './sdk.error';
 
 export class AuthRequiredError extends SdkError {
+  readonly kind: 'credential' | 'provider-mismatch';
   /** Provider whose authentication is required, when known (e.g. 'openai-codex'). */
   readonly providerId: string | null;
   /** Human-readable guidance on how to recover (re-authenticate). */
@@ -28,6 +29,7 @@ export class AuthRequiredError extends SdkError {
   constructor(
     message: string,
     details?: {
+      kind?: 'credential' | 'provider-mismatch';
       providerId?: string | null;
       recoveryHint?: string | null;
       cause?: unknown;
@@ -35,6 +37,7 @@ export class AuthRequiredError extends SdkError {
   ) {
     super(message, details?.cause ? { cause: details.cause } : undefined);
     this.name = 'AuthRequiredError';
+    this.kind = details?.kind ?? 'credential';
     this.providerId = details?.providerId ?? null;
     this.recoveryHint = details?.recoveryHint ?? null;
   }

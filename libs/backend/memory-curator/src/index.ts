@@ -145,6 +145,7 @@ export type {
   IEmbedderWorkerProcessFactory,
 } from './lib/embedder/worker-process.port';
 export type { EmbedderWorkerInitMessage } from './lib/embedder/embedder-worker-protocol';
+export { ReembedCoordinator } from './lib/reembed-coordinator';
 export { EmbedderStatusService } from './lib/embedder/embedder-status.service';
 export type {
   EmbedderStatusSnapshot,
@@ -264,3 +265,15 @@ export type {
   ResolvedMemoryGraphParams,
   BuildMemoryGraphOptions,
 } from './lib/memory-graph';
+export { EmbeddingProviderRouter } from './lib/providers/embedding-provider-router';
+export {
+  embeddingDirectory,
+  selectedRoute as selectedEmbeddingRoute,
+  configure as configureEmbeddingWorkspace,
+  readSelection as readEmbeddingSelection,
+  keySlot as embeddingKeySlot,
+} from './lib/providers/workspace-embedding-settings';
+export {
+  workspaceProgress,
+  selections as embeddingSelections,
+} from './lib/providers/workspace-vector-targets';

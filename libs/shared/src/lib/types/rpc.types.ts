@@ -299,6 +299,8 @@ import type {
   ChatAgentSessionsResult,
   ChatCancelQueuedStartParams,
   ChatCancelQueuedStartResult,
+  ChatDismissFailedStartParams,
+  ChatDismissFailedStartResult,
 } from './rpc/rpc-chat.types';
 // Carry-over (TASK_2026_865)
 import type {
@@ -885,6 +887,12 @@ import type {
   DbOpenBindingFolderResult,
   EmbedderStatusParams,
   EmbedderStatusResult,
+  EmbedderSettingsParams,
+  EmbedderSettingsResult,
+  EmbedderConfigureParams,
+  EmbedderConfigureResult,
+  EmbedderKeyParams,
+  EmbedderKeyResult,
   EmbedderRetryParams,
   EmbedderRetryResult,
 } from './rpc/rpc-persistence.types';
@@ -1345,6 +1353,10 @@ export interface RpcMethodRegistry
   'chat:cancel-queued-start': {
     params: ChatCancelQueuedStartParams;
     result: ChatCancelQueuedStartResult;
+  };
+  'chat:dismiss-failed-start': {
+    params: ChatDismissFailedStartParams;
+    result: ChatDismissFailedStartResult;
   };
   'session:list': { params: SessionListParams; result: SessionListResult };
   'session:load': { params: SessionLoadParams; result: SessionLoadResult };
@@ -2975,6 +2987,18 @@ export interface RpcMethodRegistry
     params: EmbedderRetryParams;
     result: EmbedderRetryResult;
   };
+  'embedder:settings': {
+    params: EmbedderSettingsParams;
+    result: EmbedderSettingsResult;
+  };
+  'embedder:configure': {
+    params: EmbedderConfigureParams;
+    result: EmbedderConfigureResult;
+  };
+  'embedder:key': {
+    params: EmbedderKeyParams;
+    result: EmbedderKeyResult;
+  };
   'indexing:getStatus': {
     params: IndexingGetStatusParams;
     result: IndexingGetStatusResult;
@@ -3919,6 +3943,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'chat:running-agents': true,
   'chat:agent-sessions': true,
   'chat:cancel-queued-start': true,
+  'chat:dismiss-failed-start': true,
   'chat:resume': true,
   'chat:history-page': true,
   'session:list': true,
@@ -4350,6 +4375,9 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
 
   'embedder:status': true,
   'embedder:retry': true,
+  'embedder:settings': true,
+  'embedder:configure': true,
+  'embedder:key': true,
 
   'indexing:getStatus': true,
   'indexing:start': true,

@@ -18,6 +18,18 @@ class ProviderAuthError extends Error {
   }
 }
 
+describe('AuthRequiredError', () => {
+  it('defaults to a credential error', () => {
+    expect(new AuthRequiredError('Sign in')).toMatchObject({ kind: 'credential' });
+  });
+
+  it('preserves an explicit provider mismatch', () => {
+    const details = { providerId: 'anthropic', kind: 'provider-mismatch' } as const;
+    const error = new AuthRequiredError('Provider changed', details);
+    expect(error).toMatchObject({ kind: 'provider-mismatch' });
+  });
+});
+
 describe('assertSdkAuthProvider', () => {
   it.each(['openai-codex', 'codex-api'])('refuses %s before SDK construction', (providerId) => {
     const createSdk = jest.fn();

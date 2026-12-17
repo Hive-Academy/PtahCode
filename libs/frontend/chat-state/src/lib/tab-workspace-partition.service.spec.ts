@@ -402,6 +402,7 @@ describe('TabWorkspacePartitionService', () => {
         expect.objectContaining({ workspacePath: '/ws/a' }),
       );
       jest.advanceTimersByTime(600);
+      expect(svc['_lastPersisted'].get('/ws/a')?.tabs).toBeInstanceOf(WeakRef);
       const stored = JSON.parse(
         localStorage.getItem(svc.getStorageKeyForWorkspace('/ws/a')) as string,
       );

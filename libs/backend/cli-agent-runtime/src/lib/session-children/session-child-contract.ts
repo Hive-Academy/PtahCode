@@ -49,6 +49,8 @@ export function renderSessionChildContract(
       'parent reads it later.',
     'You cannot start sessions of your own (ptah_session_start is refused for ' +
       'child sessions).',
+    'For initial and later parent fixes, delegate edits to a permitted lane with ' +
+      'write paths, read ranges and a focused verify command unless one bounded edit is allowed.',
     'Runtime and usage budget warnings are advice. Finish your current task or milestone. ' +
       'If the whole task is complete, report the result and stay idle. If substantial work remains ' +
       'after the milestone, write HANDOFF.md and call ptah_session_handoff at that boundary. ' +

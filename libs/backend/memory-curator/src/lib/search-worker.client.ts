@@ -31,7 +31,7 @@ import type { ResolvedMemoryGraphParams } from './memory-graph';
  *   exit, so the host can close SQLite after the reader is gone (app quit).
  */
 import { z } from 'zod';
-import type { IEmbedder } from '@ptah-extension/persistence-sqlite';
+import { isReranker, type IEmbedder } from '@ptah-extension/persistence-sqlite';
 import type {
   CodeSymbolHitPage,
   MemoryListPage,
@@ -42,7 +42,6 @@ import type {
   CodeSymbolSearchParams,
   CodeSymbolSearchResult,
 } from './code-symbol.store';
-import { EmbedderWorkerClient } from './embedder/embedder-worker-client';
 import { SearchWorkerHostCalls } from './search-worker-host-calls';
 import { wireBudgetMs } from './search-deadline';
 import type {
@@ -92,6 +91,7 @@ interface PendingRequest {
   /** Queue-wait timer until dispatch, then the run timer. */
   timer: ReturnType<typeof setTimeout>;
   dispatched: boolean;
+  embeddedRoute?: string;
   /** Resolve with a raw worker result; degrades when it fails its schema. */
   readonly settle: (raw: unknown) => void;
   /** Resolve with the empty result for this request kind. */
@@ -140,7 +140,6 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
   private readonly maxInFlight: number;
   private readonly livenessMs: number;
   private readonly exitWaitMs: number;
-  private readonly reranker: EmbedderWorkerClient | null;
   private readonly hostCalls: SearchWorkerHostCalls;
   private readonly schemas: SearchWorkerResultSchemas;
 
@@ -157,7 +156,6 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
     this.maxInFlight = Math.max(1, options.maxInFlight ?? 4);
     this.livenessMs = options.livenessMs ?? 10_000;
     this.exitWaitMs = options.exitWaitMs ?? 2_000;
-    this.reranker = embedder instanceof EmbedderWorkerClient ? embedder : null;
     this.hostCalls = new SearchWorkerHostCalls(embedder, logger);
     this.schemas = createSearchWorkerResultSchemas((report) =>
       reportDroppedRows(this.logger, report),
@@ -211,11 +209,13 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
     query: string,
     topK: number,
     workspaceRoot?: string,
+    deadlineMs?: number,
   ): Promise<CodeSymbolHitPage> {
     return this.request(
       { kind: 'symbols', query, topK: clampTopK(topK), workspaceRoot },
       this.schemas.symbols,
       { hits: [], bm25Only: true },
+      deadlineMs,
     );
   }
 
@@ -455,7 +455,7 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
         vecPath,
         embedderDim: this.embedder.dim,
         embedderModelId: this.embedder.modelId,
-        rerankAvailable: this.reranker !== null,
+        rerankAvailable: isReranker(this.embedder),
       };
       child = this.factory.spawn();
     } catch (error: unknown) {
@@ -606,8 +606,38 @@ export class SearchWorkerClient implements ISqliteSearchWorker {
     child: ISearchWorkerProcess,
     message: Extract<SearchWorkerOutbound, { kind: 'embed' | 'rerank' }>,
   ): Promise<void> {
-    const reply: SearchWorkerInbound = await this.hostCalls.answer(message);
+    const binding = message.binding;
+    // Old local workers have no binding. Only accept an unambiguous matching query.
+    const slot = binding
+      ? this.pending.get(binding.requestId)
+      : this.pending.size === 1
+        ? this.pending.values().next().value
+        : undefined;
+    const parent = slot?.dispatched ? slot.message : undefined;
+    const reply: SearchWorkerInbound = parent
+      ? await this.hostCalls.answer(
+          message,
+          parent,
+          slot?.deadlineMs,
+          slot?.embeddedRoute,
+        )
+      : {
+          kind: 'host-call-failed',
+          id: message.id,
+          message: 'No active search request',
+        };
     if (child !== this.process) return;
+    if (binding && slot) {
+      if (
+        this.pending.get(binding.requestId) !== slot ||
+        performance.now() >= slot.deadlineMs
+      )
+        return;
+      if (reply.kind === 'embed-result')
+        slot.embeddedRoute = JSON.stringify(
+          reply.fallbackRoute ?? reply.binding?.route,
+        );
+    }
     try {
       child.postMessage(reply);
     } catch (error: unknown) {

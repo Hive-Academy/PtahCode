@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, input, signal } from '@an
 import type { LimitPoolVm, LimitsDensity } from '@ptah-extension/shared';
 import { PtahTooltipDirective } from '../button/tooltip.directive';
 import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
+import { PlanLimitRingRowComponent } from './plan-limit-ring-row.component';
 import { PlanLimitRowComponent } from './plan-limit-row.component';
 
 let nextPoolId = 0;
@@ -15,7 +16,7 @@ let nextPoolId = 0;
 @Component({
   selector: 'ptah-plan-limit-pool',
   standalone: true,
-  imports: [PlanLimitBadgeComponent, PlanLimitRowComponent, PtahTooltipDirective],
+  imports: [PlanLimitBadgeComponent, PlanLimitRingRowComponent, PlanLimitRowComponent, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block min-w-0' },
   styles: `
@@ -46,18 +47,18 @@ let nextPoolId = 0;
       [attr.data-active]="p.active ? '' : null"
     >
       @if (p.heading) {
-        <div class="flex min-w-0 items-center justify-between gap-1">
+        <div class="flex min-w-0 flex-wrap items-center justify-between gap-1">
           <span
             [id]="headingId"
             role="heading"
             aria-level="4"
-            class="min-w-0 truncate text-xs font-semibold"
+            class="min-w-0 break-words text-xs font-semibold"
             [class.text-base-content]="p.active"
             [class.text-base-content-muted]="!p.active"
             data-testid="plan-limit-pool-heading"
           >{{ p.heading }}</span>
           @if (p.badges.length > 0) {
-            <span class="flex shrink-0 gap-1">
+            <span class="flex flex-wrap gap-1">
               @for (badge of p.badges; track badge.id) {
                 <ptah-plan-limit-badge [badge]="badge" />
               }
@@ -65,8 +66,16 @@ let nextPoolId = 0;
           }
         </div>
       }
-      @for (row of p.readableRows; track row.id) {
-        <ptah-plan-limit-row [row]="row" [density]="density()" [emphasis]="p.active" />
+      @if (layout() === 'rings' && p.readableRows.length) {
+        <div class="flex flex-wrap justify-center gap-[var(--ptah-space-4)]">
+          @for (row of p.readableRows; track row.id) {
+            <ptah-plan-limit-ring-row [row]="row" [size]="p.heading ? 'lg' : 'xl'" />
+          }
+        </div>
+      } @else {
+        @for (row of p.readableRows; track row.id) {
+          <ptah-plan-limit-row [row]="row" [density]="density()" [emphasis]="p.active" [adjacentStatus]="dense()" />
+        }
       }
       @if (p.unreadable; as unread) {
         <!-- A tap, with no hover and no keyboard, must still reach the names
@@ -74,7 +83,7 @@ let nextPoolId = 0;
              them as text rather than a tooltip alone. -->
         <button
           type="button"
-          class="min-w-0 truncate text-left text-xs font-normal text-base-content-muted focus-visible:outline focus-visible:outline-base-content"
+          class="min-w-0 break-words text-left text-xs font-normal text-base-content-muted focus-visible:outline focus-visible:outline-base-content"
           [attr.aria-label]="unread.text + '. ' + unread.title"
           [attr.aria-expanded]="namesOpen()"
           [attr.aria-controls]="namesOpen() ? namesId : null"
@@ -98,6 +107,7 @@ let nextPoolId = 0;
 })
 export class PlanLimitPoolComponent {
   readonly pool = input.required<LimitPoolVm>();
+  readonly layout = input<'bars' | 'rings'>('bars');
   readonly density = input<LimitsDensity>('comfortable');
   protected readonly headingId = `ptah-plan-limit-pool-${++nextPoolId}`;
   protected readonly namesId = `ptah-plan-limit-unread-${nextPoolId}`;

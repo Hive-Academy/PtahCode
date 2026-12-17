@@ -464,6 +464,20 @@ describe('AgentMonitorTreeBuilderService', () => {
       expect(tree[0].toolOutput).toBe('src/a.ts\nsrc/b.ts');
     });
 
+    it('derives the complete large tool result from the segment', () => {
+      const content = 'ptah_inspect 🧪\n'.repeat(4000);
+      const tree = service.buildTreeFromSegments('agent-1', [
+        {
+          type: 'tool-call',
+          toolCallId: 'call',
+          toolName: 'ptah_inspect',
+          content: '',
+        },
+        { type: 'tool-result', toolCallId: 'call', content },
+      ]);
+      expect(tree[0].toolOutput).toBe(content);
+    });
+
     it('pairs a tool-call with a tool-result by toolCallId', () => {
       const segments: CliOutputSegment[] = [
         {

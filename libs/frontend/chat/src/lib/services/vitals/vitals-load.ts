@@ -71,9 +71,9 @@ export class VitalsLoadCache<T> {
 
   /** `fetch` must resolve with the settled state; a rejection becomes `error`. */
   constructor(
-    private readonly fetch: () => Promise<VitalsLoad<T>>,
+    private readonly fetch: (failedAttempts: number) => Promise<VitalsLoad<T>>,
     private readonly errorRetryMs = VITALS_ERROR_RETRY_MS,
-    private readonly options: { exponentialBackoff?: boolean } = {},
+    private readonly maxRetryMs = errorRetryMs,
   ) {}
 
   /** The cached state; starts a fetch when nothing fresh is cached. */
@@ -102,9 +102,10 @@ export class VitalsLoadCache<T> {
     if (this.inFlight !== null) return false;
     const now = Date.now();
     if (this.lastFailureAt !== null) {
-      const retryMs = this.options.exponentialBackoff
-        ? Math.min(300_000, this.errorRetryMs * 2 ** Math.max(0, Math.min(this.consecutiveFailures - 1, 5)))
-        : this.errorRetryMs;
+      const retryMs = Math.min(
+        this.maxRetryMs,
+        this.errorRetryMs * 2 ** (this.consecutiveFailures - 1),
+      );
       return now - this.lastFailureAt >= retryMs;
     }
     return (
@@ -125,7 +126,7 @@ export class VitalsLoadCache<T> {
   private async settle(startedAt: number): Promise<void> {
     let next: VitalsLoad<T>;
     try {
-      next = await this.fetch();
+      next = await this.fetch(this.consecutiveFailures);
     } catch {
       // degradation-audit: reported - each fetch logs its own failure before
       // it resolves; a rejection that escapes it still ends as `error`, which

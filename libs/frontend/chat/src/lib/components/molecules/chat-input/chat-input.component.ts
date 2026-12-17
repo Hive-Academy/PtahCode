@@ -25,6 +25,10 @@ import {
 } from 'lucide-angular';
 import type { EffortLevel } from '@ptah-extension/shared';
 import { ChatStore } from '../../../services/chat.store';
+import {
+  SESSION_FOLDER_UNAVAILABLE_CODE,
+  SessionFolderUnavailableStore,
+} from '../../../services/message-sender.service';
 import { isTabBusyGenerating } from '../../../services/chat-store/tab-busy';
 import { ComposerRestoreService } from '../../../services/composer-restore.service';
 import {
@@ -164,6 +168,23 @@ function folderName(root: string): string {
           Command Center voice owns this session. Regular chat sends are held.
           <button type="button" class="link" (click)="openCommandCenter()">
             Open Command Center
+          </button>
+        </div>
+      }
+      @if (sessionFolderUnavailable(); as folderIssue) {
+        <div
+          role="alert"
+          data-testid="chat-folder-unavailable-notice"
+          class="flex items-center justify-between gap-2 text-xs text-error px-2 pb-1.5"
+        >
+          <span>{{ folderIssue }}</span>
+          <button
+            type="button"
+            class="link shrink-0"
+            data-testid="chat-folder-retry-btn"
+            (click)="retryUnavailableFolder()"
+          >
+            Enable retry
           </button>
         </div>
       }
@@ -406,7 +427,10 @@ function folderName(root: string): string {
             <button
               class="inline-flex items-center justify-center h-7 w-7 flex-shrink-0 rounded-full bg-base-content text-base-100 transition-transform enabled:hover:scale-105 enabled:active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[oklch(var(--s))]"
               [disabled]="
-                !canSend() || attachedReadOnly() || commandCenterHeld()
+                !canSend() ||
+                attachedReadOnly() ||
+                commandCenterHeld() ||
+                sessionFolderUnavailable() !== null
               "
               (click)="handleSend()"
               type="button"
@@ -490,6 +514,9 @@ function folderName(root: string): string {
 export class ChatInputComponent implements OnInit, OnDestroy {
   readonly chatStore = inject(ChatStore);
   readonly tabManager = inject(TabManagerService);
+  private readonly folderUnavailableStore = inject(
+    SessionFolderUnavailableStore,
+  );
   private readonly commandCenterSendLock = inject(CommandCenterSendLockService);
   private readonly appState = inject(AppStateManager);
   private readonly draftStore = inject(ComposerDraftStore);
@@ -673,6 +700,19 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
   public openCommandCenter(): void {
     this.appState.setCurrentView('command-center');
+  }
+
+  /** Non-null when the tab's session folder was reported unavailable (`SESSION_FOLDER_UNAVAILABLE`). */
+  public readonly sessionFolderUnavailable = computed(() => {
+    const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+    return this.folderUnavailableStore.forTab(tabId);
+  });
+
+  /** Clear the missing-folder gate so the user can retry after restoring or opening the folder. */
+  public retryUnavailableFolder(): void {
+    const tabId = this._sessionContext?.() ?? this.tabManager.activeTabId();
+    if (!tabId) return;
+    this.folderUnavailableStore.clear(tabId);
   }
 
   /**
@@ -928,7 +968,14 @@ export class ChatInputComponent implements OnInit, OnDestroy {
   async handleSend(): Promise<void> {
     // Composer is read-only while the session is attached to a messaging
     // binding — block sends; the user must "Resolve back to webview" first.
-    if (this.attachedReadOnly() || this.commandCenterHeld() || this.attachments.pendingReads() > 0) return;
+    if (
+      this.attachedReadOnly() ||
+      this.commandCenterHeld() ||
+      this.sessionFolderUnavailable() !== null ||
+      this.attachments.pendingReads() > 0
+    ) {
+      return;
+    }
     const content = this.currentMessage().trim();
     const images = this._pastedImages();
     if (!content && images.length === 0) return;
@@ -959,13 +1006,18 @@ export class ChatInputComponent implements OnInit, OnDestroy {
 
     try {
       const sendAttachments = this.attachments.toSendOptions();
-      await this.chatStore.sendOrQueueMessage(
+      const outcome = await this.chatStore.sendOrQueueMessage(
         normalizedContent || 'What is in this image?',
         {
           ...sendAttachments,
           tabId: this._sessionContext?.() ?? undefined,
         },
       );
+      // When the session folder is unavailable, the sender withdrew the prompt
+      // without appending a bubble; keep the draft so the user does not lose it.
+      if (outcome?.errorCode === SESSION_FOLDER_UNAVAILABLE_CODE) {
+        return;
+      }
       // A failed send also clears: the sender keeps the prompt as the user's
       // bubble, so a kept draft would duplicate it on retry.
       // Clear only what still holds the submitted draft: the sending tab's
@@ -1044,7 +1096,13 @@ export class ChatInputComponent implements OnInit, OnDestroy {
       // Read-only while attached to messaging or held by Command Center:
       // Enter must not send (handleSend checks the same gates).
       submit: () => {
-        if (this.attachedReadOnly() || this.commandCenterHeld()) return;
+        if (
+          this.attachedReadOnly() ||
+          this.commandCenterHeld() ||
+          this.sessionFolderUnavailable() !== null
+        ) {
+          return;
+        }
         void this.handleSend();
       },
     });

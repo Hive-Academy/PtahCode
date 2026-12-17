@@ -62,8 +62,7 @@ const KNOWN_AUTH_KEYS_FOR_FILE_ROUTING = [
  * `sessionBudget.*` → default (TASK_2026_597 N7), derived from the shared
  * bounds table so the key list, these defaults, the backend reader and the
  * settings card all read one source. `tightenWindowTokens` defaults to
- * `null` (advisory only): `PtahFileSettingsManager.get` returns a registered
- * `null` default as `null`, not as "unset".
+ * 200,000 tokens; a user value of `null` keeps the tighten stage advisory.
  *
  * Deliberately NOT in `KNOWN_CONFIG_KEYS` (settings export, AS-N7a): that
  * would write the shipped defaults into every export file.
@@ -225,6 +224,12 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'skills.enhancement.model',
   'skills.enhancement.timeoutMs',
   'skills.telemetry.enabled',
+  // Local model roles (TASK_2026_2496_6e9f PR 1): intern and voice-refiner
+  // each resolve a provider and model the same way enhancement does.
+  'training.intern.provider',
+  'training.intern.model',
+  'voice.refiner.provider',
+  'voice.refiner.model',
   // Setup wizard background model pair (global-only, committed atomically).
   'setup.provider',
   'setup.model',
@@ -439,7 +444,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'browser.recordingDir': '',
   'workflows.disabled': false,
   'diff.renderSideBySide': true,
-  'memory.embeddingModel': 'Xenova/bge-small-en-v1.5',
+  'memory.embeddingModel': 'Alibaba-NLP/gte-modernbert-base',
   'memory.curatorModel': '',
   'memory.curatorProvider': '',
   'memory.searchTopK': 20,
@@ -450,6 +455,10 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'skills.enhancement.model': 'inherit',
   'skills.enhancement.timeoutMs': ENHANCE_TIMEOUT_DEFAULT_MS,
   'skills.telemetry.enabled': true,
+  'training.intern.provider': '',
+  'training.intern.model': '',
+  'voice.refiner.provider': '',
+  'voice.refiner.model': '',
   'setup.provider': '',
   'setup.model': '',
   'memory.enabled': true,

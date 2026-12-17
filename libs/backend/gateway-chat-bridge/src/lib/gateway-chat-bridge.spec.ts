@@ -2940,6 +2940,42 @@ describe('GatewayChatBridge — per-workspace provider profile', () => {
     expect(h.gateway.completeOutboundTurn).not.toHaveBeenCalled();
   });
 
+  it('appends the recovery hint for a provider mismatch, whose message has no built-in instruction', async () => {
+    const h = setup();
+    const binding = makeBinding({ workspaceRoot: '/ws/proj' });
+    const conversation = makeConversation(binding, { ptahSessionId: SDK_UUID });
+    h.adapter.isSessionActive.mockReturnValue(true);
+    const message =
+      'This session runs on Claude (subscription); this workspace now uses Codex (subscription).';
+    const recoveryHint =
+      'Restore Claude (subscription) for this workspace in Settings, or start a new session on Codex (subscription).';
+    h.providerProfileResolver.resolveProviderProfileForWorkspace.mockRejectedValue(
+      new AuthRequiredError(message, {
+        kind: 'provider-mismatch',
+        providerId: 'claude-cli',
+        recoveryHint,
+      }),
+    );
+
+    h.bridge.start();
+    h.gateway.emit(
+      'inbound',
+      makeEvent(binding, 'go', { conversation, messageId: 'gwmsg-mismatch' }),
+    );
+    await flushUntil(
+      () => h.gateway.markInboundTurnState.mock.calls.length > 1,
+    );
+
+    expect(h.gateway.appendOutboundChunk).toHaveBeenCalledWith(
+      expect.objectContaining({ platform: binding.platform }),
+      `${message} ${recoveryHint}`,
+    );
+    expect(h.gateway.recordTurnOutcome).toHaveBeenCalledWith(binding.platform, {
+      ok: false,
+      reason: 'auth-required (claude-cli)',
+    });
+  });
+
   it('treats any other resolver failure like a session-context failure', async () => {
     const h = setup();
     const binding = makeBinding({ workspaceRoot: '/ws/proj' });

@@ -40,6 +40,7 @@ describe('Command Center accessible page integration', () => {
     const mute = jest.spyOn(page.voice, 'toggleOutputMute');
     const pause = jest.spyOn(page.voice, 'toggleOutputPause');
     const skip = jest.spyOn(page.voice, 'interruptSpeech');
+    const endVoice = jest.spyOn(page, 'endVoice').mockResolvedValue(undefined);
     const abort = jest.spyOn(page.coordinator, 'stop');
     const control = (selector: string): HTMLButtonElement | null =>
       fixture.nativeElement.querySelector(selector);
@@ -75,6 +76,13 @@ describe('Command Center accessible page integration', () => {
     expect(pause).toHaveBeenCalledTimes(1);
     expect(skip).toHaveBeenCalledTimes(1);
     expect(mute).toHaveBeenCalledTimes(1);
+    expect(abort).not.toHaveBeenCalled();
+
+    page.store.setVoiceActive(true);
+    fixture.detectChanges();
+    expectReachable(control('[data-testid="dock-end-voice"]'), 'End voice');
+    control('[data-testid="dock-end-voice"]')?.click();
+    expect(endVoice).toHaveBeenCalledTimes(1);
     expect(abort).not.toHaveBeenCalled();
     fixture.destroy();
   });

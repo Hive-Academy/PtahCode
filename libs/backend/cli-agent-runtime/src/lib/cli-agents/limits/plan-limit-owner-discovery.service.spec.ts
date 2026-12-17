@@ -241,7 +241,25 @@ describe('PlanLimitOwnerDiscoveryService', () => {
       expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud']]);
     });
 
-    it('keeps a selected keyless cloud decision to one owner lookup', async () => {
+    it('names the credential owner when a key appears while discovery settles', async () => {
+      const h = cloud(false, 'ollama-cloud');
+      h.owners.ownerForProviderKey.mockResolvedValueOnce(GLM_NO_KEY).mockResolvedValueOnce(OLLAMA_KEY);
+      await expect(h.entries()).resolves.toMatchObject([{
+        ...providerRead, origin: 'configured-provider',
+      }]);
+      expect(h.owners.ownerForProviderKey).toHaveBeenCalledTimes(2);
+    });
+
+    it('replaces a ledger-only placeholder with the live read when a key appears mid-recheck', async () => {
+      const h = cloud(false, 'ollama-cloud');
+      h.ledger.knownOwners.mockReturnValue([OLLAMA_KEY]);
+      h.owners.ownerForProviderKey.mockResolvedValueOnce(GLM_NO_KEY).mockResolvedValueOnce(OLLAMA_KEY);
+      await expect(h.entries()).resolves.toMatchObject([{
+        ...providerRead, origin: 'configured-provider',
+      }]);
+    });
+
+    it('shares the initial keyless lookup and rechecks once after settlement', async () => {
       const h = cloud(false, 'ollama-cloud');
       const entries = await h.service.discoverTargets({ selectedProviderId: 'ollama-cloud' });
       expect(entries).toHaveLength(1);
@@ -249,7 +267,7 @@ describe('PlanLimitOwnerDiscoveryService', () => {
         origin: 'selected-provider', kind: 'read',
         target: { ownerRef: GLM_NO_KEY },
       });
-      expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud']]);
+      expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud'], ['ollama-cloud']]);
     });
 
     it.each([undefined, 'ollama'])('omits unconfigured cloud with decision %s', async kind => {

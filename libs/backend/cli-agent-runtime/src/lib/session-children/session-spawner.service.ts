@@ -174,6 +174,7 @@ import type {
   SessionChildSettle,
   SessionChildSnapshot,
   SessionChildStartupCancelResult,
+  SessionChildStartupDismissResult,
   SessionChildStartupRow,
   SessionChildStartupSnapshot,
   SessionChildStartupState,
@@ -3266,6 +3267,39 @@ export class SessionSpawnerService implements ISessionSpawner {
       return { kind: 'already-advanced' };
     this.cancelAdmission(admission, 'cancelled before start');
     return { kind: 'cancelled' };
+  }
+
+  async dismissFailedStart(
+    workspaceRoot: string,
+    childSessionId: string,
+  ): Promise<SessionChildStartupDismissResult> {
+    if (
+      this.disposed || !SessionId.safeParse(childSessionId) ||
+      !workspaceRoot || !isPathWithinRoots(workspaceRoot, this.workspace.getWorkspaceFolders())
+    ) return { kind: 'unavailable' };
+    const row = this.startupRows.get(childSessionId);
+    if (!row || normalizeWorkspaceRoot(row.workspaceRoot) !== normalizeWorkspaceRoot(workspaceRoot))
+      return { kind: 'unavailable' };
+    // Same guards as clearFinished: a runtime or a retire window means a
+    // succession can still need the record, and a held completion goes to
+    // the parent first.
+    const record = this.registry.get(childSessionId) ?? this.startupRecords.get(childSessionId);
+    // A failed rollback step can leave a worktree or branch behind. The row
+    // is then the only on-screen record of it, so it stays.
+    if (
+      row.state.kind !== 'failed' ||
+      row.state.rollback?.some((step) => !step.ok || step.status === 'failed') ||
+      !record?.terminalStatus || record.heldCompletion ||
+      this.admissions.has(childSessionId) ||
+      this.runtimes.has(childSessionId) || this.retiring.has(childSessionId)
+    ) return { kind: 'not-dismissable' };
+    // removeEnded fires onRemoved, which removes the startup row and
+    // publishes the removal. A record that is only in the startup history
+    // is removed directly.
+    if (!this.registry.removeEnded(childSessionId)) await this.removeStartup(childSessionId);
+    this.startStore?.saveAfterClear([...this.startupRecords.values()]);
+    this.log(`dismissed failed start ${childSessionId}`);
+    return { kind: 'dismissed' };
   }
 
   private cancelAdmission(admission: StartAdmission, reason: string): void {

@@ -477,6 +477,18 @@ export type ChatCancelQueuedStartResult =
   | { readonly kind: 'already-advanced' }
   | { readonly kind: 'unavailable' };
 
+/** Remove a failed child session start from the startup list. */
+export interface ChatDismissFailedStartParams {
+  workspaceRoot: string;
+  childSessionId: string;
+}
+
+export type ChatDismissFailedStartResult =
+  | { readonly kind: 'dismissed' }
+  /** The start is not failed, or a completion or succession still needs it. */
+  | { readonly kind: 'not-dismissable' }
+  | { readonly kind: 'unavailable' };
+
 /** Parameters for chat:pending-questions RPC method */
 export interface ChatPendingQuestionsParams {
   /** Session whose still-unanswered AskUserQuestion requests to list */

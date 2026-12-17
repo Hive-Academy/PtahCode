@@ -68,6 +68,13 @@ export class SessionAutoHandoffService {
     this.set(sessionId, { ...current, queued, clientMessageId: queued?.clientMessageId ?? current.clientMessageId, attempts: current.attempts + 1 });
   }
 
+  /** Moving a queued advisory to a new owner does not count as another attempt. */
+  adoptQueued(sessionId: string, tabId: string): void {
+    const current = this.entry(sessionId);
+    if (current?.state !== 'pending' || !current.queued) return;
+    this.set(sessionId, { ...current, queued: { ...current.queued, tabId } });
+  }
+
   transition(sessionId: string, state: AutoHandoffState, statusError = false, retirement?: RetirementStatus): void {
     const current = this.entry(sessionId);
     if (!current || current.state === 'cancelled') return;

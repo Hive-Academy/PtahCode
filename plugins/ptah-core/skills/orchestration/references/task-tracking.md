@@ -16,24 +16,15 @@ never rename a folder to "fix" it.
 ## New task
 
 1. Create the worktree from `main` with `ptah_git_worktree_add`.
-2. Create the task folder inside it with `ptah_task_create { worktreePath }`. Never create task files in the main checkout.
-
-If the tool is unavailable, perform the allocation and writes below inside the new worktree only.
-
-1. **Prefer the `tasks:create` RPC** where it is available — it reserves atomically and never
-   overwrites.
-2. **Allocating by hand**: scan `.ptah/specs` on `origin/main` (`git fetch`, then `git ls-tree`),
-   every path from `git worktree list`, and the local folder. Take the highest `NNN` for the current
-   year, add 1, zero-pad, append `_` + four random lowercase hex characters.
-3. **Reserve** with an exclusive, fail-if-exists `mkdir` (`fs.mkdirSync(dir)` without `recursive`,
-   not `mkdir -p`). The folder creation is the lock. On `EEXIST`, re-scan and retry with a fresh
-   suffix; give up with an error rather than overwrite.
-4. **Write `task.md` first**, as an exclusive create that fails if the file exists.
-5. **Write `context.md`** from the template below.
+2. Create the task in that worktree. Use only `ptah_task_create { worktreePath }`,
+   the task board, or the `tasks:create` RPC. If none is available, report the failure
+   and stop. Do not create the task folder or `task.md` manually.
+   Never create task files in the main checkout.
+3. After task creation, write `context.md` from the template below.
 
 Never derive the ID from `registry.md` — it is generated and can be stale.
 
-A task folder the user names in chat is used as given; skip allocation.
+If the user names an existing task folder in chat, use it. Skip allocation.
 
 ---
 

@@ -245,6 +245,7 @@ export interface BootRefs extends ThothRuntimeRefs {
    * writes nothing. Captured after DI so quit never builds a new parser.
    */
   treeSitterParser: { dispose: () => void } | null;
+  diagnosticsProvider: { dispose(): Promise<void> } | null;
   /**
    * Window-bounds persistence storage. Not a disposable — `app.on('activate')`
    * needs it to recreate the window on macOS.
@@ -291,6 +292,7 @@ export function createEmptyBootRefs(): BootRefs {
     searchWorker: null,
     usageImportWorker: null,
     treeSitterParser: null,
+    diagnosticsProvider: null,
     resolvedStateStorage: null,
   };
 }

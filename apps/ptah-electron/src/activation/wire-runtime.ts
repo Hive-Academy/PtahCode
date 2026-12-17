@@ -61,6 +61,7 @@ import {
   RemoteUploadRetention,
   type RetentionSources,
 } from '../remote-access/remote-upload-retention';
+import { issueBenchMcpCredentials } from './bench-mcp-credentials';
 
 /**
  * How much heap the embedder warmup may ADD to the Electron MAIN process.
@@ -523,6 +524,11 @@ export async function wireRuntimePreWindow(
         setPtahMcpPort(port ?? 0);
       },
     });
+    // Bench-only, and a no-op in every normal run: the benchmark launches this
+    // app as a separate process and reads its log, so the caller tokens its
+    // client needs can only come from here. Guarded on an isolated temp home,
+    // see `bench-mcp-credentials.ts`.
+    await issueBenchMcpCredentials({ container, logger });
     bootStep('MCP server started');
   } catch (bringUpError: unknown) {
     console.warn(
@@ -701,7 +707,9 @@ export function captureShutdownHandles(
     coordinator.refs.sdkAdapter = container.isRegistered(
       SDK_TOKENS.SDK_AGENT_ADAPTER,
     )
-      ? container.resolve<NonNullable<BootRefs['sdkAdapter']>>(SDK_TOKENS.SDK_AGENT_ADAPTER)
+      ? container.resolve<NonNullable<BootRefs['sdkAdapter']>>(
+          SDK_TOKENS.SDK_AGENT_ADAPTER,
+        )
       : null;
   } catch (error: unknown) {
     // degradation-audit: reported - shutdown can continue without an adapter.
@@ -877,6 +885,22 @@ export function captureShutdownHandles(
         : String(workspaceWatcherError),
     );
     coordinator.refs.workspaceWatcher = null;
+  }
+
+  // Phase 2 registers the compiler provider as a value. A stub may lack disposal.
+  try {
+    const token = PLATFORM_TOKENS.DIAGNOSTICS_PROVIDER;
+    const provider = container.isRegistered(token)
+      ? container.resolve<BootRefs['diagnosticsProvider']>(token)
+      : null;
+    coordinator.refs.diagnosticsProvider =
+      typeof provider?.dispose === 'function' ? provider : null;
+  } catch (error) {
+    logger.warn(
+      '[Ptah Electron] Diagnostics provider resolve failed (non-fatal)',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    coordinator.refs.diagnosticsProvider = null;
   }
 
   // Phase 2 already built the parser (its registration resolves it), so this

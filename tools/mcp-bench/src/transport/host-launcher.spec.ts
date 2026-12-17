@@ -146,7 +146,11 @@ server.listen(0, 'localhost', () => {
   }
   const home = mode === 'lie-home' ? process.env.FIXTURE_FAKE_HOME : os.homedir();
   process.stdout.write('some log line that is not the wire\n');
+  // The fixture server ignores the Authorization header; the token only has to
+  // satisfy the ready-line contract the launcher checks.
+  const token = 'f'.repeat(43);
   process.stdout.write(JSON.stringify({ benchHost: 'ready', port: server.address().port, workspaceRoot: workspace,
+    mcpToken: token, mcpTokens: { [workspace]: token },
     homedir: home, userDataPath: process.env.PTAH_CONFIG_PATH, dbPath: process.env.PTAH_DB_PATH }) + '\n');
   if (mode !== 'hang') {
     process.stdin.on('end', () => {
@@ -856,6 +860,38 @@ describe('launchBenchHost', () => {
       expect(answer.final.errorClass).toBe('transport');
       expect(answer.final.text).toMatch(/^ECONNREFUSED/);
     });
+  });
+});
+
+describe('isolatedEnv attach secrets', () => {
+  // Both isolated launchers build their child environment here, so neither
+  // can pass an attach credential from the runner's shell to a child.
+  it('removes the attach credential and URL of the desktop app', () => {
+    const env = isolatedEnv(
+      '/tmp/home',
+      {
+        PATH: '/usr/bin',
+        PTAH_BENCH_ELECTRON_TOKEN: 'desktop-credential',
+        PTAH_BENCH_ELECTRON_URL: 'http://localhost:51820',
+      },
+      'linux',
+    );
+
+    expect(env['PTAH_BENCH_ELECTRON_TOKEN']).toBeUndefined();
+    expect(env['PTAH_BENCH_ELECTRON_URL']).toBeUndefined();
+    expect(env['PATH']).toBe('/usr/bin');
+    expect(env['HOME']).toBe('/tmp/home');
+  });
+
+  it('removes a case variant on win32 only, where names fold', () => {
+    const parent = { ptah_bench_electron_token: 'desktop-credential' };
+
+    expect(
+      isolatedEnv('/tmp/home', parent, 'win32')['ptah_bench_electron_token'],
+    ).toBeUndefined();
+    expect(
+      isolatedEnv('/tmp/home', parent, 'linux')['ptah_bench_electron_token'],
+    ).toBe('desktop-credential');
   });
 });
 

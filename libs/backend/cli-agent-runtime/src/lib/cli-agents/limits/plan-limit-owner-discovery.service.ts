@@ -403,6 +403,7 @@ export class PlanLimitOwnerDiscoveryService {
       ),
     ];
     for (const entries of await Promise.all(sources)) add(entries ?? []);
+    const cloudIncomplete = await this.recheckKeylessCloud(listed, deadlineAt);
     // A session link, active evidence and the selected card can all name
     // one key. Read its spend once, without delaying unrelated owner sources.
     let spendIncomplete = false;
@@ -447,7 +448,7 @@ export class PlanLimitOwnerDiscoveryService {
     // caller this roster needs another pull once its shared promise settles.
     return Object.assign(visible, {
       discoveryIncomplete:
-        spendIncomplete || (await detected) === undefined ||
+        cloudIncomplete || spendIncomplete || (await detected) === undefined ||
         (await configuredProvider) === undefined ||
         (this.usageProfiles !== undefined && (await named) === undefined),
     });
@@ -827,6 +828,42 @@ export class PlanLimitOwnerDiscoveryService {
         }
       });
     return read;
+  }
+
+  /** A key can appear while other sources settle. Return true if the recheck failed. */
+  private async recheckKeylessCloud(
+    listed: Map<string, DiscoveredPlanOwner>,
+    deadlineAt: number,
+  ): Promise<boolean> {
+    for (const [key, entry] of listed) {
+      const { origin } = entry;
+      if (origin !== 'configured-provider' && origin !== 'selected-provider') continue;
+      const owner = ownerOf(entry);
+      if (owner.providerId !== 'ollama-cloud' || owner.identityKind === 'credential') continue;
+      const fresh = await this.fromSource(
+        origin, () => this.owners.ownerForProviderKey('ollama-cloud'),
+        undefined, LIMIT_LOOKUP_DEADLINE_MS, deadlineAt,
+      );
+      if (!fresh) return true;
+      if (fresh.identityKind === 'credential') {
+        const replacement = this.ollamaCloudEntry(fresh, origin);
+        const existing = listed.get(fresh.key);
+        // Another source (for example a lane's own shared-sign-in fallback) can already have
+        // placed this same credentialed owner under a more specific, live origin. Keep that
+        // entry. A ledger-only placeholder (owner-key/active-evidence) is not live evidence,
+        // so the fresh credentialed read still replaces it.
+        const keepsExisting = existing && fresh.key !== key &&
+          existing.origin !== 'owner-key' && existing.origin !== 'active-evidence';
+        if (replacement && !keepsExisting) {
+          listed.delete(key);
+          listed.set(fresh.key, replacement);
+        } else if (replacement) {
+          listed.delete(key);
+        }
+      }
+      break;
+    }
+    return false;
   }
 
   /** A stored cloud key or cloud decision is independent of local CLI detection. */

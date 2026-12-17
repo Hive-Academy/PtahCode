@@ -22,6 +22,7 @@ import {
   type AdvancedSettingGroupId,
 } from '@ptah-extension/shared';
 import { AdvancedSettingsGroupComponent } from './advanced/advanced-settings-group.component';
+import { EmbeddingProviderComponent } from './embedding-provider.component';
 import { AdvancedOverviewStore } from './advanced/advanced-overview.store';
 import { VscodeLmConfigComponent } from './pro-features/vscode-lm-config.component';
 import { McpPortConfigComponent } from './pro-features/mcp-port-config.component';
@@ -94,6 +95,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
     AdvancedSettingsGroupComponent,
     RemoteAccessSectionComponent,
     RemoteAccessRemoteHintComponent,
+    EmbeddingProviderComponent,
     PtahButtonDirective,
     PtahInlineConfirmComponent,
     PtahDisclosureComponent,
@@ -237,6 +239,9 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                 >
                 <div class="pt-[var(--ptah-gap-controls)]">
                   @defer (on viewport) {
+                    @if (group.id === 'memory-upkeep' && isElectron) {
+                      <ptah-embedding-provider />
+                    }
                     <ptah-advanced-settings-group
                       [groupId]="group.id"
                       [contentSurface]="false"
@@ -261,6 +266,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
 export class AdvancedSettingsComponent {
   private readonly rpcService = inject(ClaudeRpcService);
   private readonly vscodeService = inject(VSCodeService);
+  protected readonly isElectron = this.vscodeService.isElectron;
   private readonly injector = inject(Injector);
   /** The page toast: the import's own result is said there (D15). */
   private readonly feedback = inject(SettingsSaveFeedbackService);
@@ -274,7 +280,6 @@ export class AdvancedSettingsComponent {
 
   /** Remote access guard (design 3.0): a paired browser also reports Electron, so it is checked first. */
   protected readonly isRemoteClient = this.vscodeService.isRemoteClient;
-  protected readonly isElectron = this.vscodeService.isElectron;
 
   /** VS Code LM model changes can change which CLIs are usable (#84). */
   readonly modelChanged = output<void>();

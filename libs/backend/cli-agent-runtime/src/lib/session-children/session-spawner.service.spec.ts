@@ -79,6 +79,7 @@ import type {
   SessionChildCompletionSubject,
   SessionChildSettle,
   SessionChildStartRequest,
+  SessionChildStartupUpdate,
 } from './session-spawner.port';
 import { buildSessionChildCompletionEnvelope } from '../cli-agents/lane-completion-notifier.service';
 import type {
@@ -1344,6 +1345,52 @@ describe('SessionSpawnerService.start — guards in order', () => {
     }
   });
 
+  it('dismisses a failed start from the startup list, durably, at the user request', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ptah-child-history-'));
+    try {
+      const first = makeHarness({ globalStoragePath: directory });
+      first.provisioner.create.mockResolvedValueOnce({
+        ok: false, refusal: 'worktree-failed', detail: 'disk full',
+      } as never);
+      const result = await first.spawner.start(first.request());
+      if (result.ok || !result.childSessionId) throw new Error('expected retained start failure');
+      const id = result.childSessionId;
+      expect(first.spawner.listStartup(ROOT).rows).toMatchObject([{ childSessionId: id, state: { kind: 'failed' } }]);
+      const updates: SessionChildStartupUpdate[] = [];
+      first.spawner.onStartupChanged((update) => updates.push(update));
+
+      expect(await first.spawner.dismissFailedStart('/elsewhere', id)).toEqual({ kind: 'unavailable' });
+      expect(await first.spawner.dismissFailedStart(ROOT, id)).toEqual({ kind: 'dismissed' });
+      expect(first.spawner.listStartup(ROOT).rows).toEqual([]);
+      expect(updates).toMatchObject([{ kind: 'removed', childSessionId: id }]);
+      expect(await first.spawner.dismissFailedStart(ROOT, id)).toEqual({ kind: 'unavailable' });
+      first.spawner.dispose();
+
+      const second = makeHarness({ globalStoragePath: directory });
+      expect(second.spawner.listStartup(ROOT).rows).toEqual([]);
+      second.spawner.dispose();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a failed start whose rollback left a failed step', async () => {
+    const h = makeHarness();
+    try {
+      const rollback = [{ step: 'remove-worktree', ok: false, phase: 'index-lock', status: 'failed', resource: 'index.lock' }];
+      h.provisioner.create.mockResolvedValueOnce({
+        ok: false, refusal: 'worktree-failed', detail: 'disk full', rollback,
+      } as never);
+      const result = await h.spawner.start(h.request());
+      if (result.ok || !result.childSessionId) throw new Error('expected retained start failure');
+
+      expect(await h.spawner.dismissFailedStart(ROOT, result.childSessionId)).toEqual({ kind: 'not-dismissable' });
+      expect(h.spawner.listStartup(ROOT).rows).toHaveLength(1);
+    } finally {
+      h.spawner.dispose();
+    }
+  });
+
   it('retains checkout reconciliation identity after restarting without replaying Git', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ptah-child-reconciliation-'));
     try {
@@ -1830,6 +1877,7 @@ describe('SessionSpawnerService.start — success', () => {
       model: 'claude-x',
     });
     expect(input.prompt).toMatch(/^<ptah-session-contract>/);
+    expect(input.prompt).toContain('For initial and later parent fixes');
     expect(input.prompt).toMatch(/Fix the parser$/);
     expect(input.descriptor).toEqual({
       tabId: child.childSessionId,
@@ -3090,6 +3138,7 @@ describe('SessionSpawnerService.send', () => {
         mode: 'queue',
       }),
     ).resolves.toEqual({ delivered: true, effect: 'held-until-turn-end' });
+    expect(h.adapter.sendMessageToSession.mock.calls[0][1]).toBe('m');
   });
 
   it('if-idle passes require-idle and maps SessionAdmissionRefusedError(busy)', async () => {
@@ -3262,6 +3311,9 @@ describe('SessionSpawnerService.stop', () => {
       prompt: 'step 2',
     });
     if (!s1.ok) throw new Error('expected s1');
+    expect(h.host.startChildSession.mock.calls[1][0].prompt).toContain(
+      'For initial and later parent fixes',
+    );
     const childB = s1.successor;
     const s2 = await h.spawner.succeed({
       callerSessionId: childB.childSessionId,

@@ -244,17 +244,18 @@ export class AgentSpawnEnvironment {
       : routeFacts?.model;
     const offered = resolveLaneModel(cli, request, undefined, routedModel);
     if (offered.model !== undefined) return offered;
-    const configKey = AgentSpawnEnvironment.MODEL_CONFIG_KEYS[cli];
-    const configuredModel = configKey
-      ? (
-          this.workspace.getConfiguration<string>(
-            'ptah',
-            `agentOrchestration.${configKey}`,
-            '',
-          ) ?? ''
-        ).trim()
-      : undefined;
-    return resolveLaneModel(cli, undefined, configuredModel);
+    return resolveLaneModel(cli, undefined, AgentSpawnEnvironment.configuredModel(this.workspace, cli));
+  }
+
+  /** The live fallback shared by routing and spawn, before the CLI's own default. */
+  static configuredModel(
+    workspace: Pick<IWorkspaceProvider, 'getConfiguration'>,
+    cli: CliType,
+  ): string | undefined {
+    const key = AgentSpawnEnvironment.MODEL_CONFIG_KEYS[cli];
+    if (!key) return undefined;
+    const value = workspace.getConfiguration<string>('ptah', `agentOrchestration.${key}`, '');
+    return typeof value === 'string' ? value.trim() || undefined : undefined;
   }
 
   /**
@@ -268,10 +269,14 @@ export class AgentSpawnEnvironment {
         'agentBudget.warnRatio',
         DEFAULT_AGENT_BUDGET_SETTINGS.warnRatio,
       ),
-      handoffContextTokens: this.workspace.getConfiguration(
+      // No fallback: an unset value must reach resolveCodexLaneBudgets as
+      // undefined, not as the live agentBudget.handoffContextTokens default,
+      // so a ratio-only override still scales from Codex's own historical
+      // baseline (see CODEX_AUTO_COMPACT_SAFE_CEILING in codex-lane-budgets.ts)
+      // instead of the larger advisory default.
+      handoffContextTokens: this.workspace.getConfiguration<number>(
         'ptah',
         'agentBudget.handoffContextTokens',
-        DEFAULT_AGENT_BUDGET_SETTINGS.handoffContextTokens,
       ),
       toolOutputTokenLimit: this.workspace.getConfiguration(
         'ptah',

@@ -1,0 +1,42 @@
+name: Privacy check
+
+# Runs on every pull request, including Markdown-only ones. ci.yml's
+# `checks` job skips on those PRs (top-level `paths-ignore` there excludes
+# `**/*.md`, `docs/**`, ...), which let PR #1858 merge a real home path into
+# main; #1879 fixed the leak. This workflow carries only the fast, dependency-
+# free privacy guard so it always runs, while the heavy jobs in ci.yml keep
+# their path filter.
+on:
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: privacy-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: 24
+
+jobs:
+  check-home-paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # Privacy guard: the repository is public, so no tracked text file may
+      # hold a home path with a real user name. Its own test runs first.
+      # Both scripts import only Node built-ins, so this job needs no
+      # `npm ci` and stays fast on every pull request.
+      - name: check-home-paths (privacy guard + self-test)
+        run: |
+          node --test scripts/check-home-paths.test.mjs
+          node scripts/check-home-paths.mjs --all

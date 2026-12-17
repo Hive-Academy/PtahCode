@@ -1,4 +1,9 @@
 export { stripSpokenBlock } from './strip-spoken-block';
+export { isInsideFence } from './markdown-fence';
+export {
+  scanSpokenDirectives,
+  type SpokenDirectiveMatch,
+} from './spoken-directive-scanner';
 export { Result } from './result';
 export { mergeHarnessConfigUpdates } from './merge-harness-config-updates';
 export * from './retry.utils';
@@ -214,6 +219,7 @@ export {
   type PlanWindowResetPassage,
   type PlanWindowState,
   // Plan-limit view model (TASK_2026_2402)
+  atLimitBadge,
   buildLimitPools,
   buildLimitPrimary,
   computePace,
@@ -223,17 +229,20 @@ export {
   formatResetAbsolute,
   formatResetRelative,
   formatUpdatedAgo,
+  healthyBadge,
   IN_USE_BADGE,
   isDisabledWindow,
   isProviderInstant,
   limitRowId,
   limitRowLabel,
   limitsHeadline,
+  nearLimitBadge,
   newestObservedAt,
   ownerLimitHitBadge,
   pickPrimaryRow,
   scopedLimitRowId,
   SELECTED_BADGE,
+  staleBadge,
   sourceBadge,
   USAGE_ONLY_BADGE,
   type BuildLimitPoolsInput,

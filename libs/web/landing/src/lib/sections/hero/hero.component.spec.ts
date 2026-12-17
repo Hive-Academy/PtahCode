@@ -83,8 +83,11 @@ describe('HeroComponent', () => {
   it('renders the headline, CTAs and the symbol lightning canvas on the server', () => {
     const start = jest.spyOn(HeroLightning.prototype, 'start');
     const { root, destroy } = mount('server');
-    expect(root.querySelector('.title-index')?.textContent?.trim()).toBe('PTAHCODE / YOUR AI DEV TEAM');
-    expect(root.querySelector('h1')?.textContent?.trim()).toBe('Free and open source.');
+    expect(root.querySelector('h1 .title-index')?.textContent?.trim()).toBe('PTAHCODE / YOUR AI DEV TEAM');
+    expect(root.querySelector('h1 [data-title-beat]')?.textContent?.trim()).toBe('Free and open source.');
+    expect(root.querySelector('h1')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'PTAHCODE / YOUR AI DEV TEAM Free and open source.',
+    );
     expect(root.querySelector('.title-lead')?.textContent).toContain('MIT-licensed desktop app');
     expect(root.querySelector('.title-footnote')?.textContent?.trim()).toBe('No account, no license key, no credit card');
     expect(root.querySelector<HTMLAnchorElement>('.download-link')?.getAttribute('href')).toBe('/download');

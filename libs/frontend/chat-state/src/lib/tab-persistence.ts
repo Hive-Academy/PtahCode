@@ -488,7 +488,8 @@ export function tabSetPersistEqual(
  */
 export interface PersistedSnapshot {
   readonly key: string;
-  readonly tabs: readonly TabState[];
+  // A collected generation costs one extra save. Never pin old transcripts.
+  readonly tabs: WeakRef<readonly TabState[]>;
   readonly activeTabId: string | null;
 }
 
@@ -565,5 +566,6 @@ export function persistNeeded(
   if (!snapshot) return true;
   if (snapshot.key !== key) return true;
   if (snapshot.activeTabId !== activeTabId) return true;
-  return !tabSetPersistEqual(snapshot.tabs, tabs);
+  const previous = snapshot.tabs.deref();
+  return !previous || !tabSetPersistEqual(previous, tabs);
 }

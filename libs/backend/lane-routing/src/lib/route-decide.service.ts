@@ -84,8 +84,7 @@ import {
 import { isSendable } from './pipeline/phase-resolve';
 import { byStakes, stakesOf } from './pipeline/question-order';
 import { reviewCoverageOf, reviewTargetsOf, type ReviewCoverage } from './pipeline/review-coverage';
-import { laneForModel, scoreSiblingPool } from './pipeline/phase-pool';
-import { scoreCandidate } from './pipeline/phase-score';
+import { laneForModel, scoreModelPool, scoreSiblingPool } from './pipeline/phase-pool';
 import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 import { emptyOutcome } from './pipeline/model-call';
 import {
@@ -365,16 +364,25 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const ranked = plan.ranked.find((entry) => entry.candidate.id === lane.id)?.scored;
     const pinnedModel = input.pin === undefined ? undefined : requestModel.data;
     const pinnedLane = pinnedModel === undefined ? lane : laneForModel(lane, pinnedModel);
-    const pinnedScore = pinnedModel === undefined || ranked === undefined || pinnedLane.limitState === 'at-limit' ? undefined
-      : scoreCandidate(pinnedLane, plan.policy.tier, plan.taskKind, pinnedModel, gathered, plan.choice);
-    const scored = pinnedModel === undefined ? ranked : pinnedScore?.model === pinnedModel ? pinnedScore : undefined;
+    // Only the pinned lane gets gate pin semantics. Alternatives keep the original choice.
+    let scored = ranked;
+    if (input.pin !== undefined && ranked !== undefined) {
+      const fixedChoice = {
+        evidence: plan.choice?.evidence,
+        policyEffort: plan.policy.effort,
+        effortFixed: true,
+        exploreTurn: false,
+      };
+      const pinned = scoreModelPool(lane, plan.policy.tier, plan.taskKind, pinnedModel, gathered, fixedChoice);
+      scored = pinnedModel === undefined || pinned.scored?.model === pinnedModel ? pinned.scored : undefined;
+    }
     const sibling = pinnedModel === undefined || ranked === undefined ? undefined
       : scoreSiblingPool(lane, pinnedModel, plan.taskKind, gathered, plan.choice);
     const sameLaneAlternative = sibling !== undefined && (pinnedLane.limitState === 'at-limit' ||
       (scored !== undefined && sibling.total > effectiveTotal(scored))) ? sibling : undefined;
     const held = chosen?.executor.id !== lane.id || sameLaneAlternative !== undefined ||
       (pinnedModel !== undefined && pinnedLane.limitState === 'at-limit');
-    const useChosenRecord = !held && chosen !== undefined && (pinnedModel === undefined || chosen.model === pinnedModel);
+    const useChosenRecord = input.pin === undefined && chosen !== undefined;
     const executor = lane.ptahCliId === undefined ? { cli: lane.cli } : { ptahCliId: lane.ptahCliId };
     const sourceOfPick = input.sourceOverride ?? (input.pin === undefined ? 'ranking' : 'pin');
     const record = useChosenRecord ? { ...chosen, source: sourceOfPick } : {

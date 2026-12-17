@@ -62,8 +62,10 @@ import type { SdkHandle } from '../cli-agents/cli-adapters';
 import {
   PtahCliStreamLoop,
   type PtahCliStreamLoopConfig,
+  DEFAULT_STALL_TIMEOUT_MS,
 } from '../ptah-cli/helpers/ptah-cli-stream-loop.service';
 import {
+  isLocalOrCustomProxyLaneProvider,
   isPlanBilledLaneProvider,
   type PtahCliLanePlanLimits,
 } from '../ptah-cli/helpers/ptah-cli-lane-plan-limits';
@@ -88,6 +90,8 @@ export const CLAUDE_STEER_MISSED_TEXT = 'A message may start the next turn.';
 const CLAUDE_STEER_REFUSED_TEXT =
   'Claude takes a message mid-turn only while one of its tools runs.';
 const CLAUDE_TURN_OPTIONS_ERROR = 'Lane options could not be read.';
+/** Refusal for a follow-up sent to a stall-guarded lane that already ended. */
+const CLAUDE_LANE_ENDED_TEXT = 'The Claude lane has ended.';
 /**
  * Claude commands hidden from lanes (D18). Empty until a permission-policy
  * command is proven to exist for Claude lanes.
@@ -293,10 +297,32 @@ export class ClaudeSdkLaneRunner {
     abortController.signal.addEventListener('abort', closeMailbox, {
       once: true,
     });
+    // Stall guard (local/custom proxy lanes only): an approval a person is
+    // deciding sends no SDK message, so the guard pauses while one is pending.
+    const stallGuard = isLocalOrCustomProxyLaneProvider(providerId);
+    let pendingApprovals = 0;
+    const baseCanUseTool = options.canUseTool;
+    const queryOptions =
+      stallGuard && baseCanUseTool
+        ? {
+            ...options,
+            canUseTool: async (
+              ...args: Parameters<typeof baseCanUseTool>
+            ): ReturnType<typeof baseCanUseTool> => {
+              pendingApprovals++;
+              try {
+                return await baseCanUseTool(...args);
+              } finally {
+                pendingApprovals--;
+              }
+            },
+          }
+        : options;
     let sdkQuery: ReturnType<LaneQueryFunction>;
     try {
       sdkQuery =
-        context.named?.query ?? queryFn({ prompt: mailbox.prompt, options });
+        context.named?.query ??
+        queryFn({ prompt: mailbox.prompt, options: queryOptions });
     } catch (error: unknown) {
       abortController.signal.removeEventListener('abort', closeMailbox);
       closeMailbox();
@@ -435,6 +461,10 @@ export class ClaudeSdkLaneRunner {
       },
       onPlanLimitSignal: (signal) => lanePlanLimits.onSignal(signal),
       planBilledSuccess: isPlanBilledLaneProvider(providerId),
+      stallTimeoutMs: stallGuard ? DEFAULT_STALL_TIMEOUT_MS : undefined,
+      // Armed only while a turn waits on the model: an idle lane between
+      // prompts and a pending approval both legitimately send nothing.
+      isStallGuardActive: () => inFlight.length > 0 && pendingApprovals === 0,
     });
     /**
      * The in-flight turns a result frame ends. The CLI lists the uuid of
@@ -732,11 +762,18 @@ export class ClaudeSdkLaneRunner {
           callback(resolvedSessionId);
         }
       },
-      supportsContinuation: () => true,
+      // A stall-guarded lane can end on its own (the guard exits the stream),
+      // so it stops offering continuation once finished; other lanes keep
+      // their existing behavior.
+      supportsContinuation: () => !(stallGuard && finished),
       // Called by the manager as soon as it tracks the run, which is when
       // the lane's owner can be recorded on it.
       setAgentId: attachAgentId,
       continue: async (message: string, content?: LaneTurnContent) => {
+        // A finished stall-guarded lane has a closed mailbox: a queued turn
+        // would be dropped and its `done` would never settle.
+        if (stallGuard && (finished || closed))
+          throw new Error(CLAUDE_LANE_ENDED_TEXT);
         if (context.named && (closed || abortController.signal.aborted))
           throw claudeLaneRefusal();
         // Built before the turn is queued: an unresolvable or refused image

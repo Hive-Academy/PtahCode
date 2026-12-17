@@ -124,6 +124,9 @@ import { run as run0094TaskEndRetiredReason } from './0094_task_end_retired_reas
 import { sql as sql0095SessionOrganizationOrigin } from './0095_session_organization_origin';
 import { sql as sql0096CommandCenterOriginRepair } from './0096_command_center_origin_repair';
 import { sql as sql0097ProviderAccountCodex } from './0097_provider_account_codex';
+import { sql as sql0098EmbeddingIndexMeta } from './0098_embedding_index_meta';
+import { sql as sql0099EmbeddingWorkspace } from './0099_embedding_workspace';
+import { sql as sql0100EmbeddingWorkspaceConsentMarker } from './0100_embedding_workspace_consent_marker';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -624,5 +627,20 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 97,
     name: '0097_provider_account_codex',
     sql: sql0097ProviderAccountCodex,
+  },
+  {
+    version: 98,
+    name: '0098_embedding_index_meta',
+    sql: sql0098EmbeddingIndexMeta,
+  },
+  {
+    version: 99,
+    name: '0099_embedding_workspace',
+    sql: sql0099EmbeddingWorkspace,
+  },
+  {
+    version: 100,
+    name: '0100_embedding_workspace_consent_marker',
+    sql: sql0100EmbeddingWorkspaceConsentMarker,
   },
 ];
