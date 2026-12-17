@@ -113,7 +113,6 @@ export function buildStatsLimitViewModel(
   const providers = new Map<string, StatsLimitViewModelInput['laneRuns'][number][]>();
   const represented = new Set([input.sessionOwnerKey]);
   for (const run of input.laneRuns) {
-    if (run.quotaOwner) represented.add(run.quotaOwner.key);
     const key = laneProviderKey(run);
     const group = providers.get(key) ?? [];
     group.push(run);
@@ -154,6 +153,10 @@ export function buildStatsLimitViewModel(
       };
     }
     const ownerKey = ownerKeys[0];
+    // Only this single-owner card shows the account. A "Multiple accounts"
+    // group above shows none, so its owners stay available for the
+    // configured-owner pass (issue #1807).
+    represented.add(ownerKey);
     const ownerSnapshot = input.owners.find(snapshot => snapshot.owner.key === ownerKey);
     const scopes = [...new Set(runs.filter(run => run.quotaOwner?.key === ownerKey).map(run => run.modelScope ?? null))];
     // Lanes of one owner on different models: each scope keeps its own
