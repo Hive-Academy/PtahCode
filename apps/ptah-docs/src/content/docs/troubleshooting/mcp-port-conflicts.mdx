@@ -48,5 +48,5 @@ netsh interface ipv4 show excludedportrange protocol=tcp
 ```
 
 <Aside type="tip">
-External MCP callers (Claude Code, Cursor, Codex, Antigravity) have read-only access by default. Change this with the external caller access setting in **Settings → Advanced** (`mcp.externalCallerAccess`).
+Every caller of the built-in MCP server must present a token. A request without a token is refused. A token that an older version of PtahCode wrote into a config file has read-only access by default; change this with the external caller access setting in **Settings → Advanced** (`mcp.externalCallerAccess`). See [External MCP callers](/mcp-and-skills/external-callers/).
 </Aside>
