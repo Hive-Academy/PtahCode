@@ -98,9 +98,19 @@ describe('suiteNaReason', () => {
 });
 
 describe('parseAttachUrl', () => {
-  it('accepts a loopback http URL with a port', () => {
-    expect(parseAttachUrl('http://localhost:51820')).toBe(51820);
-    expect(parseAttachUrl('http://127.0.0.1:6000/')).toBe(6000);
+  it('accepts a loopback http URL with a port and keeps its address', () => {
+    expect(parseAttachUrl('http://localhost:51820')).toEqual({
+      host: 'localhost',
+      port: 51820,
+    });
+    expect(parseAttachUrl('http://127.0.0.1:6000/')).toEqual({
+      host: '127.0.0.1',
+      port: 6000,
+    });
+    expect(parseAttachUrl('http://[::1]:6001')).toEqual({
+      host: '[::1]',
+      port: 6001,
+    });
   });
 
   it.each([
@@ -169,6 +179,40 @@ describe('attachElectronHost', () => {
     expect(await host.stop()).toEqual({ mode: 'attach' });
     // The user's app is left running.
     expect(server.listening).toBe(true);
+  });
+
+  it('keeps the address of the URL, so the credential reaches that listener', async () => {
+    // `localhost` can resolve to another loopback listener on the same port,
+    // and the first probe already carries the credential (TASK_2026_2498).
+    const explicit = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c: Buffer) => (body += c.toString('utf8')));
+      req.on('end', () => {
+        const msg = JSON.parse(body) as { id: number };
+        seenAuth = req.headers['authorization'];
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [] } }),
+        );
+      });
+    });
+    await new Promise<void>((done) => explicit.listen(0, '127.0.0.1', done));
+    const explicitPort = (explicit.address() as { port: number }).port;
+
+    try {
+      const host = await attachElectronHost({
+        workspaceRoot: '/w',
+        url: `http://127.0.0.1:${explicitPort}`,
+        token: 'attach-token',
+      });
+      expect(host.baseUrl).toBe(
+        `http://127.0.0.1:${explicitPort}/workspace/${encodeURIComponent('/w')}`,
+      );
+      expect(seenAuth).toBe('Bearer attach-token');
+      await host.stop();
+    } finally {
+      await new Promise<void>((done) => explicit.close(() => done()));
+    }
   });
 
   it('requires the URL', async () => {

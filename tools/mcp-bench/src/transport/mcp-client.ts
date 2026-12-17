@@ -88,9 +88,33 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const CLIENT_INFO = { name: 'ptah-mcp-bench', version: '1.0.0' } as const;
 const PROTOCOL_VERSION = '2024-11-05';
 
-/** `{root}` for the `/workspace/{root}` URL segment the server parses. */
-export function workspaceBaseUrl(port: number, workspaceRoot: string): string {
-  return `http://localhost:${port}/workspace/${encodeURIComponent(workspaceRoot)}`;
+/**
+ * `{root}` for the `/workspace/{root}` URL segment the server parses.
+ *
+ * `host` keeps the address the caller chose. Attach mode has to pass the
+ * address of the app it was pointed at: a client carries a reusable
+ * credential, and `localhost` can resolve to another loopback listener on the
+ * same port (TASK_2026_2498).
+ */
+export function workspaceBaseUrl(
+  port: number,
+  workspaceRoot: string,
+  host = 'localhost',
+): string {
+  return `http://${host}:${port}/workspace/${encodeURIComponent(workspaceRoot)}`;
+}
+
+/**
+ * The same server as `baseUrl`, addressed for another workspace root. Scheme,
+ * host and port are kept, so a second client cannot reach a different listener
+ * than the one the host was started or attached on.
+ */
+export function siblingWorkspaceUrl(
+  baseUrl: string,
+  workspaceRoot: string,
+): string {
+  const { origin } = new URL(baseUrl);
+  return `${origin}/workspace/${encodeURIComponent(workspaceRoot)}`;
 }
 
 export class McpHttpClient implements McpToolCaller {

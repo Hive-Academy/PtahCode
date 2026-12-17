@@ -863,6 +863,38 @@ describe('launchBenchHost', () => {
   });
 });
 
+describe('isolatedEnv attach secrets', () => {
+  // Both isolated launchers build their child environment here, so neither
+  // can pass an attach credential from the runner's shell to a child.
+  it('removes the attach credential and URL of the desktop app', () => {
+    const env = isolatedEnv(
+      '/tmp/home',
+      {
+        PATH: '/usr/bin',
+        PTAH_BENCH_ELECTRON_TOKEN: 'desktop-credential',
+        PTAH_BENCH_ELECTRON_URL: 'http://localhost:51820',
+      },
+      'linux',
+    );
+
+    expect(env['PTAH_BENCH_ELECTRON_TOKEN']).toBeUndefined();
+    expect(env['PTAH_BENCH_ELECTRON_URL']).toBeUndefined();
+    expect(env['PATH']).toBe('/usr/bin');
+    expect(env['HOME']).toBe('/tmp/home');
+  });
+
+  it('removes a case variant on win32 only, where names fold', () => {
+    const parent = { ptah_bench_electron_token: 'desktop-credential' };
+
+    expect(
+      isolatedEnv('/tmp/home', parent, 'win32')['ptah_bench_electron_token'],
+    ).toBeUndefined();
+    expect(
+      isolatedEnv('/tmp/home', parent, 'linux')['ptah_bench_electron_token'],
+    ).toBe('desktop-credential');
+  });
+});
+
 describe('refusedEnvKeys', () => {
   it('names every isolation key, in the given order, and nothing else', () => {
     expect(

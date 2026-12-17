@@ -33,6 +33,7 @@ import { join, resolve } from 'node:path';
 import { killProcessTree } from '@ptah-extension/platform-core';
 
 import { isSamePath } from '../bench-data';
+import { ATTACH_ENV_KEYS } from './electron-attach-env';
 import { McpHttpClient, workspaceBaseUrl } from './mcp-client';
 import { removeTempDir } from './temp-cleanup';
 import {
@@ -262,13 +263,24 @@ export function defaultHostScript(): string {
   return resolve('dist', 'tools', 'mcp-bench', 'bench-host.mjs');
 }
 
-/** The child environment: the parent's, with every home-like path in `tempHome`. */
+/**
+ * The child environment: the parent's, with every home-like path in `tempHome`
+ * and the attach credential of the desktop app removed.
+ *
+ * The parent is spread, so an attach credential left in the runner's shell
+ * would otherwise reach every isolated child and every agent it spawns. The
+ * child mints its own root-scoped credentials and needs none of it. Both
+ * isolated launchers build their environment here, so neither path can pass
+ * the secret on (TASK_2026_2498). Environment names are case-insensitive on
+ * win32, so there a case variant is removed too.
+ */
 export function isolatedEnv(
   tempHome: string,
   parent: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const ptahDir = join(tempHome, '.ptah');
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...parent,
     HOME: tempHome,
     USERPROFILE: tempHome,
@@ -282,6 +294,18 @@ export function isolatedEnv(
     PTAH_CONFIG_PATH: ptahDir,
     PTAH_DB_PATH: join(ptahDir, 'state', 'ptah.sqlite'),
   };
+  const attachKeys = new Set(
+    ATTACH_ENV_KEYS.map((key) => foldEnvKey(key, platform)),
+  );
+  for (const key of Object.keys(env)) {
+    if (attachKeys.has(foldEnvKey(key, platform))) delete env[key];
+  }
+  return env;
+}
+
+/** Environment names are case-insensitive on win32 and case-sensitive elsewhere. */
+function foldEnvKey(key: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? key.toUpperCase() : key;
 }
 
 /** The keys {@link isolatedEnv} sets, read from its output (an empty parent). */
@@ -296,8 +320,7 @@ export function refusedEnvKeys(
   env: Readonly<Record<string, string>>,
   platform: NodeJS.Platform = process.platform,
 ): string[] {
-  const fold = (key: string): string =>
-    platform === 'win32' ? key.toUpperCase() : key;
+  const fold = (key: string): string => foldEnvKey(key, platform);
   const isolation = new Set(ISOLATION_KEYS.map(fold));
   return Object.keys(env).filter((key) => isolation.has(fold(key)));
 }
@@ -313,9 +336,7 @@ export class HostEnvRefusedError extends Error {
 }
 
 /** A ready line's `mcpTokens`: a record of root to non-empty token. */
-function isTokenMap(
-  value: unknown,
-): value is Readonly<Record<string, string>> {
+function isTokenMap(value: unknown): value is Readonly<Record<string, string>> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
   }

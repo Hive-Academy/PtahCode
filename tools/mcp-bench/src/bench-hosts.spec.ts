@@ -218,7 +218,11 @@ describe('startHost callerFor on the Electron host', () => {
 
   let server: http.Server;
   let port: number;
-  let seen: { path: string; authorization: string | undefined }[];
+  let seen: {
+    path: string;
+    authorization: string | undefined;
+    host: string | undefined;
+  }[];
 
   beforeEach(async () => {
     seen = [];
@@ -229,6 +233,7 @@ describe('startHost callerFor on the Electron host', () => {
         seen.push({
           path: req.url ?? '',
           authorization: req.headers.authorization,
+          host: req.headers.host,
         });
         const { id } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
           id: number;
@@ -257,8 +262,10 @@ describe('startHost callerFor on the Electron host', () => {
   });
 
   function fakeElectron(): ElectronHost {
+    // An explicit loopback address, as attach mode produces: a client for a
+    // second root must keep it and not fall back to `localhost`.
     const client = new McpHttpClient({
-      baseUrl: workspaceBaseUrl(port, CORPUS),
+      baseUrl: workspaceBaseUrl(port, CORPUS, '127.0.0.1'),
       token: OWN_TOKEN,
     });
     jest
@@ -267,7 +274,7 @@ describe('startHost callerFor on the Electron host', () => {
     return {
       host: 'electron',
       mode: 'launch',
-      baseUrl: workspaceBaseUrl(port, CORPUS),
+      baseUrl: workspaceBaseUrl(port, CORPUS, '127.0.0.1'),
       port,
       portSource: 'log-file',
       pid: 7,
@@ -309,6 +316,9 @@ describe('startHost callerFor on the Electron host', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0].path).toBe(`/workspace/${encodeURIComponent(EXTRA_ROOT)}`);
     expect(seen[0].authorization).toBe(`Bearer ${EXTRA_TOKEN}`);
+    // The address of the host, not `localhost`: no credential may reach
+    // another loopback listener on the same port.
+    expect(seen[0].host).toBe(`127.0.0.1:${port}`);
     expect(jest.mocked(launchElectronHost).mock.calls[0][0]).toMatchObject({
       extraWorkspaceRoots: [EXTRA_ROOT],
     });

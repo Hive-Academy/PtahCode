@@ -35,7 +35,7 @@ import {
 } from './transport/host-launcher';
 import {
   McpHttpClient,
-  workspaceBaseUrl,
+  siblingWorkspaceUrl,
   type McpToolCaller,
 } from './transport/mcp-client';
 import type { GuardReport } from './transport/real-state-guard';
@@ -261,10 +261,13 @@ async function startHostOnce(
   extraRoots: readonly string[],
 ): Promise<RunningHost> {
   const clients = new Map<string, McpHttpClient>();
-  let port: number;
   let coldStartMs: number | null;
   let dbPath: string | null;
   let client: McpHttpClient;
+  // The address the host was started or attached on. A client for a second
+  // root is built from it, so no client can carry a credential to another
+  // loopback listener than this host (TASK_2026_2498).
+  let baseUrl: string;
   let memoryNaReason: string | null = null;
   // The credential for each root this host serves. The `cli-headless` host
   // mints its own, because it owns the DI container the registry lives in. The
@@ -289,7 +292,7 @@ async function startHostOnce(
       },
     });
     record.guardMode = launched.guardMode;
-    ({ port, coldStartMs, client } = launched);
+    ({ coldStartMs, client, baseUrl } = launched);
     dbPath = launched.ready.dbPath;
     tokenFor = (root) => launched.ready.mcpTokens[root];
     if (memoryRoots === null)
@@ -311,7 +314,7 @@ async function startHostOnce(
             extraWorkspaceRoots: extraRoots,
           });
     record.guardMode = electron.guardMode;
-    ({ port, coldStartMs, client } = electron);
+    ({ coldStartMs, client, baseUrl } = electron);
     dbPath = electron.dbPath;
     tokenFor = (root) => electron.mcpTokens[root];
     memoryNaReason =
@@ -372,7 +375,7 @@ async function startHostOnce(
     if (found === undefined) {
       const token = tokenFor(root);
       found = new McpHttpClient({
-        baseUrl: workspaceBaseUrl(port, root),
+        baseUrl: siblingWorkspaceUrl(baseUrl, root),
         ...(token === undefined ? {} : { token }),
       });
       clients.set(root, found);

@@ -65,6 +65,7 @@ import { join, resolve } from 'node:path';
 import { killProcessTree } from '@ptah-extension/platform-core';
 
 import { removeTempDir } from './temp-cleanup';
+import { ELECTRON_TOKEN_ENV, ELECTRON_URL_ENV } from './electron-attach-env';
 import { classifyHostExit, isolatedEnv, type HostExit } from './host-launcher';
 import { MCP_ROOTS_ENV } from './mcp-roots-env';
 import { McpHttpClient, workspaceBaseUrl } from './mcp-client';
@@ -75,7 +76,7 @@ import {
   type RealStateGuardOptions,
 } from './real-state-guard';
 
-export const ELECTRON_URL_ENV = 'PTAH_BENCH_ELECTRON_URL';
+export { ELECTRON_TOKEN_ENV, ELECTRON_URL_ENV } from './electron-attach-env';
 
 /**
  * The `mkdtemp` prefix of the throwaway home a launch makes.
@@ -90,15 +91,6 @@ export const ELECTRON_URL_ENV = 'PTAH_BENCH_ELECTRON_URL';
  */
 export const BENCH_TEMP_HOME_PREFIX = 'ptah-mcp-bench-electron-';
 
-/**
- * Attach mode only: the caller credential of the app already running. The
- * benchmark cannot mint one for an app it did not launch, and since
- * TASK_2026_2498 an untokened request is refused with HTTP 401. A desktop app
- * on the user's real home never prints a credential to its log, by design, so
- * the operator supplies one here. Launch mode needs nothing: the app it starts
- * runs on a throwaway temp home and prints its tokens there.
- */
-export const ELECTRON_TOKEN_ENV = 'PTAH_BENCH_ELECTRON_TOKEN';
 export const ATTACH_MODE_NA_REASON = 'attach mode never writes to a user DB';
 
 /** The desktop app's default MCP port and its two fallbacks (`getMcpPortCandidates`). */
@@ -373,8 +365,20 @@ export function resolveElectronBinary(): string {
   return resolved;
 }
 
-/** `PTAH_BENCH_ELECTRON_URL` → port. Loopback http only: the bench never calls out. */
-export function parseAttachUrl(raw: string): number {
+/** The loopback address and port of the app the bench attaches to. */
+export interface AttachTarget {
+  /** The hostname as written, `localhost`, `127.0.0.1` or `::1`. */
+  readonly host: string;
+  readonly port: number;
+}
+
+/**
+ * `PTAH_BENCH_ELECTRON_URL` → address and port. Loopback http only: the bench
+ * never calls out. The address is kept, not folded to `localhost`: the attach
+ * client sends a reusable credential on its first call, and `localhost` can
+ * resolve to another loopback listener on the same port.
+ */
+export function parseAttachUrl(raw: string): AttachTarget {
   let url: URL;
   try {
     url = new URL(raw);
@@ -391,7 +395,7 @@ export function parseAttachUrl(raw: string): number {
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
     throw new Error(`${ELECTRON_URL_ENV} carries no port: ${raw}`);
   }
-  return port;
+  return { host: url.hostname, port };
 }
 
 /** Attach to a running desktop app. Writes nothing and stops nothing. */
@@ -404,7 +408,7 @@ export async function attachElectronHost(
       `attach mode needs ${ELECTRON_URL_ENV} (e.g. http://localhost:51820)`,
     );
   }
-  const port = parseAttachUrl(raw);
+  const { host: address, port } = parseAttachUrl(raw);
   // The benchmark cannot mint a credential for an app it did not launch, so
   // attach mode takes one. Without it every call answers HTTP 401; the
   // `tools/list` probe below turns that into a clear refusal to attach.
@@ -417,7 +421,7 @@ export async function attachElectronHost(
         `${options.workspaceRoot}, or use launch mode, which mints its own.`,
     );
   }
-  const baseUrl = workspaceBaseUrl(port, options.workspaceRoot);
+  const baseUrl = workspaceBaseUrl(port, options.workspaceRoot, address);
   const client = new McpHttpClient({
     baseUrl,
     token,
@@ -493,10 +497,8 @@ export async function launchElectronHost(
     [MCP_ROOTS_ENV]: JSON.stringify(tokenRoots),
   };
   delete env['ELECTRON_RUN_AS_NODE'];
-  // `isolatedEnv` spreads the parent environment, so an attach credential left
-  // in the runner's shell would reach this app and every agent it spawns.
-  delete env[ELECTRON_TOKEN_ENV];
-  delete env[ELECTRON_URL_ENV];
+  // The attach credential and URL are already gone: `isolatedEnv` strips them
+  // for every isolated child, this app and the `cli-headless` host alike.
   const isolatedDb = env['PTAH_DB_PATH'] ?? '';
 
   const spawnedAt = performance.now();
