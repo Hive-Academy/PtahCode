@@ -15,12 +15,15 @@
  * let two targets disagree about which workspace they are reconciling and give
  * them two different manifests for the same tree.
  *
- * The marker set is `.ptah/` first, then `.git/`. `.ptah/` wins because it is
- * the directory Ptah itself creates for the workspace it was opened on, so it
- * marks the root the user chose even inside a repository with submodules or
- * nested `.git` directories. Neither marker present means the caller's path is
- * already as good an answer as exists, and it is returned unchanged rather than
- * walked to the filesystem root.
+ * The marker set is `.ptah/` and `.git/`, and the ascent accepts either one at
+ * each level: the NEAREST ancestor that holds a marker wins. A repository
+ * nested inside a folder that happens to carry a `.ptah` directory (a temp
+ * workspace below `%TEMP%`, whose `.ptah` the host's MCP output spool creates)
+ * must resolve to the repository, not to the outer folder. At one level both
+ * markers name the same directory, so their relative order is documentation,
+ * not behaviour. Neither marker present means the caller's path is already as
+ * good an answer as exists, and it is returned unchanged rather than walked to
+ * the filesystem root.
  *
  * **The ascent stops below the home directory, and that is load-bearing.**
  * `~/.ptah` is the USER LAYER — the source every target reads from. A walk that
@@ -45,7 +48,7 @@ import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, join, resolve } from 'path';
 
-/** Directory names whose presence identifies a workspace root, in priority order. */
+/** Directory names whose presence identifies a workspace root. */
 export const WORKSPACE_ROOT_MARKERS: readonly string[] = ['.ptah', '.git'];
 
 /** Ascent cap. A workspace nested 40 directories deep is a bug, not a layout. */
@@ -76,29 +79,22 @@ export function resolveHarnessWorkspaceRoot(
   // ones are.
   if (isSamePath(start, home)) return start;
 
-  for (const marker of WORKSPACE_ROOT_MARKERS) {
-    const found = findAncestorWith(start, marker, home);
-    if (found !== null) return found;
+  let current = start;
+  for (let depth = 0; depth < MAX_ASCENT; depth++) {
+    if (isSamePath(current, home)) return start;
+    if (hasWorkspaceMarker(current)) return current;
+    const parent = dirname(current);
+    // `dirname('/')` is `'/'` and `dirname('C:\\')` is `'C:\\'`, so the walk
+    // ends when the parent stops changing.
+    if (parent === current) return start;
+    current = parent;
   }
   return start;
 }
 
-function findAncestorWith(
-  start: string,
-  marker: string,
-  home: string,
-): string | null {
-  let current = start;
-  for (let depth = 0; depth < MAX_ASCENT; depth++) {
-    if (isSamePath(current, home)) return null;
-    if (existsSync(join(current, marker))) return current;
-    const parent = dirname(current);
-    // `dirname('/')` is `'/'` and `dirname('C:\\')` is `'C:\\'`, so the walk
-    // ends when the parent stops changing.
-    if (parent === current) return null;
-    current = parent;
-  }
-  return null;
+/** True when `dir` itself holds any {@link WORKSPACE_ROOT_MARKERS} entry. */
+function hasWorkspaceMarker(dir: string): boolean {
+  return WORKSPACE_ROOT_MARKERS.some((marker) => existsSync(join(dir, marker)));
 }
 
 /**
