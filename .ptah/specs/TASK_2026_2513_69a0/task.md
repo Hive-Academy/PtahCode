@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2513_69a0
-status: in_progress
+status: in_review
 type: DEVOPS
 title: 'PR gate, guidance and pre-commit for task.md'
 depends_on: []
 created: '2026-12-17T14:42:11.681Z'
-updated: '2026-12-17T14:42:19.867Z'
+updated: '2026-12-17T14:48:45.582Z'
 description: >-
   Phase P1: CI job and pre-commit check that block a new or changed task folder
   without a valid task.md; remove hand-creation guidance from CLAUDE.md and the
