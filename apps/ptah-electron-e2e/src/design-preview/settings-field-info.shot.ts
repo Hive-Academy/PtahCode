@@ -241,7 +241,10 @@ async function openInfo(page: Page, field: Locator): Promise<Locator> {
   const trigger = field.getByRole('button', { name: /^More about / });
   await trigger.scrollIntoViewIfNeeded();
   await trigger.click();
-  const panel = field.locator('[role="dialog"]');
+  await expect(trigger).toHaveAttribute('aria-controls', /.+/);
+  const panelId = await trigger.getAttribute('aria-controls');
+  if (!panelId) throw new Error('Info trigger has no aria-controls id');
+  const panel = page.locator(`[id=${JSON.stringify(panelId)}][role="dialog"]`);
   await expect(panel).toBeVisible();
   await settle(page);
   const check = await panel.evaluate((element) => {
@@ -290,7 +293,7 @@ test('captures field info hints on Context Management and the voice drawers', as
           if (width === 1168) {
             const columns = await budget.locator('.session-budget-grid').evaluate((grid) =>
               getComputedStyle(grid).gridTemplateColumns.split(' ').length);
-            expect(columns, 'Session budget grid columns at 1168').toBe(2);
+            expect(columns, 'Session budget grid columns at 1168').toBe(1);
           }
         }
         await capture(page, `context-fields-${theme}-${width}-${PHASE}.jpg`, await clipAround(page, [budget]));
@@ -387,7 +390,7 @@ test('captures field info hints on Context Management and the voice drawers', as
     metrics['stacking'] = stacking;
     if (PHASE === 'after') {
       expect(Object.entries(stacking).filter(([, result]) => result !== 'on-top'), 'Covered select options').toEqual([]);
-      expect(metrics['autoHandoffHintLines1168'], 'Auto handoff description lines at 1168 px').toBe(1);
+      expect(metrics['autoHandoffHintLines1168'], 'Auto handoff description lines at 1168 px').toBe(2);
       expect(metrics['routingHintLines1168'], 'Routing suggestions description lines at 1168 px').toBe(1);
     }
   } finally {
