@@ -41,13 +41,18 @@ export const OUTCOME_TASK_KIND_SOURCES = [
   'unclassified',
 ] as const;
 export type OutcomeTaskKindSource = (typeof OUTCOME_TASK_KIND_SOURCES)[number];
-/** Provider failure classes: the choices a failure classifier may answer. */
+/**
+ * Provider failure classes: the choices a failure classifier may answer.
+ * Infrastructure covers provider transport failures (e.g. connection refused)
+ * with no capability signal. Quality rates exclude it, and it carries no quota signal.
+ */
 export const LANE_FAILURE_CLASSES = [
   'usage-limit',
   'auth',
   'crash',
   'timeout',
   'bad-output',
+  'infrastructure',
 ] as const;
 /**
  * A caller stop (the user's Stop or `ptah_agent_stop`). Not a provider

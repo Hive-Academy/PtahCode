@@ -45,7 +45,9 @@ import {
 export const FAILURE_CLASS_QUESTION_KEY = 'failureClass' as const;
 
 const FAILURE_CLASS_INSTRUCTIONS =
-  'Classify this lane failure. Choose only one of the offered classes.';
+  'Classify this lane failure. Choose only one of the offered classes. ' +
+  'Prefer explicit failure evidence over inference. If explicit evidence indicates a usage limit, ' +
+  'authentication failure, or timeout, use that class before considering infrastructure.';
 
 const FAILURE_CLASS_OPTIONS: ReadonlySet<string> = new Set(
   LANE_FAILURE_CLASSES,
@@ -301,7 +303,9 @@ export function buildFailureClassificationPayload(
 ): FailureClassificationPayload {
   const criteria: Record<string, string> = {};
   for (const failureClass of LANE_FAILURE_CLASSES) {
-    criteria[failureClass] = failureClass;
+    criteria[failureClass] = failureClass === 'infrastructure'
+      ? 'Provider transport failure, such as a refused connection or a closed transport.'
+      : failureClass;
   }
   const question: FailureClassificationQuestion = {
     type: 'choice',

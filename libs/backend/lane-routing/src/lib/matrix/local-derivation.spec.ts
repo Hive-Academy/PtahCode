@@ -4,6 +4,7 @@ import {
   type OutcomeTaskKind,
 } from '@ptah-extension/shared';
 import { OUTCOME_WINDOW_MS } from '../routing-constants';
+import { ANY_EFFORT, deriveChoiceEvidence, type ChoiceKey } from './choice-evidence';
 import { CapabilityMatrixSchema } from './matrix.schema';
 import {
   FAMILY_PROFILE_MODEL,
@@ -16,14 +17,47 @@ import { AUTOMATIC_MATRIX_MODEL, deriveLocalMatrix, isCapacityFailure, isExclude
 
 describe('capacity and open reviews', () => {
   const base = { family: 'test-family', model: 'test-model', taskKind: 'implement' as const, endedAt: Date.parse('2026-10-14T23:59:59.000Z') };
-  it.each(['usage-limit', 'auth', 'timeout'] as const)('excludes %s from capability', (failureClass) => {
+  it.each(['usage-limit', 'auth', 'timeout', 'infrastructure'] as const)('excludes %s from capability', (failureClass) => {
     const failed = summary({ ...base, runId: failureClass, verdict: 'failed', failureClass });
     expect(isCapacityFailure(failureClass)).toBe(true);
     expect(deriveLocalMatrix([failed], NOW).profiles).toEqual([]);
   });
-  it.each(['usage-limit', 'auth', 'timeout'] as const)('excludes a %s no-deliverable from capability', (failureClass) => {
+  it.each(['usage-limit', 'auth', 'timeout', 'infrastructure'] as const)('excludes a %s no-deliverable from capability', (failureClass) => {
     const missing = summary({ ...base, runId: `nd-${failureClass}`, verdict: 'no-deliverable', failureClass });
     expect(deriveLocalMatrix([missing], NOW).profiles).toEqual([]);
+  });
+  it('counts infrastructure in the choice funnel and excludes its later review from quality', () => {
+    const delivered = summary({
+      ...base, runId: 'delivered', verdict: 'delivered', finalReview: 'approved',
+    });
+    const infrastructure = summary({
+      ...base,
+      runId: 'infrastructure',
+      verdict: 'no-deliverable',
+      failureClass: 'infrastructure',
+      finalReview: 'rejected',
+      reviseRounds: 2,
+    });
+    const key: ChoiceKey = {
+      family: base.family,
+      model: base.model,
+      effort: ANY_EFFORT,
+      taskKind: base.taskKind,
+    };
+    const baseline = deriveChoiceEvidence([delivered], NOW, []).cell(key);
+    const mixed = deriveChoiceEvidence([delivered, infrastructure], NOW, []).cell(key);
+    expect(baseline?.local).toMatchObject({ sampleCount: 1 });
+    expect(mixed?.local).toEqual(baseline?.local);
+    expect(mixed?.funnel).toMatchObject({
+      spawned: 2,
+      completed: 1,
+      capacityDropped: 1,
+      delivered: 1,
+      reviewed: 1,
+      rejected: 0,
+      reviseRounds: 2,
+    });
+    expect(deriveLocalMatrix([infrastructure], NOW).profiles).toEqual([]);
   });
   it('excludes a caller stop (user-stop) from capability, neither failure nor denominator', () => {
     const stopped = summary({ ...base, runId: 'stopped', verdict: 'failed', failureClass: 'user-stop' });

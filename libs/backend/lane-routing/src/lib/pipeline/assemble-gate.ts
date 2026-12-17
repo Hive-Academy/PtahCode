@@ -19,6 +19,7 @@ import type {
   UnavailableEntry,
 } from '../contracts/route-decide-result.schema';
 import { ModelTierSchema } from '../contracts/route-decide-result.schema';
+import { impliedSuffixEffort } from '../matrix/seed-catalog-match';
 import {
   candidateDisplayName,
   type LaneCandidate,
@@ -636,7 +637,8 @@ export function effortCheckOf(
       : inList ? 'native-match' : 'not-in-native-list';
   } else if (
     efforts.provenance === 'ptah-fallback' && efforts.supported.length === 0 &&
-    (candidate.cli === 'cursor' || candidate.cli === 'opencode')
+    (candidate.cli === 'cursor' || candidate.cli === 'opencode' ||
+      (candidate.cli === 'antigravity' && impliedSuffixEffort(candidate.family, model) !== undefined))
   ) {
     expected = 'lane-takes-no-effort';
   } else {

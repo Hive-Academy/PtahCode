@@ -17,7 +17,8 @@
  * - Grok        "subscription:free-usage-exhausted" (the `-32003` data), or
  *               "reached your free Grok Build usage limit" (`grok -p`);
  *               "HTTP 402 ... usage balance exhausted" (prepaid balance,
- *               pattern `grok-balance-exhausted`)
+ *               pattern `grok-balance-exhausted`);
+ *               "Grok is rate limited: Weekly usage limit reached"
  * - Kimi        "429 You've reached your 5-hour usage limit" (the
  *               `APIProviderQuotaExhaustedError` of a failed wire turn)
  *
@@ -77,6 +78,11 @@ const OLLAMA_LIMIT_REGEX =
 const GROK_LIMIT_REGEX =
   /subscription:free-usage-exhausted|reached your free Grok Build usage limit/i;
 
+/** The Grok provider line, optionally prefixed by the adapter's output label. */
+export const GROK_WEEKLY_LIMIT_ERROR =
+  /^(?:\[Grok\][ \t]{1,8})?Grok is rate limited[ \t]{0,8}:[ \t]{0,8}Weekly usage limit reached[.!]?(?:[ \t]{1,8}It resets in[ \t]{1,8}([\w., \t-]{1,40})\.)?(?::[ \t]{0,8}Buy credits to keep going now, or upgrade your plan for more weekly usage\.)?[ \t]{0,8}\r?$/im;
+const GROK_WEEKLY_LIMIT_LINES = new RegExp(GROK_WEEKLY_LIMIT_ERROR.source, 'gim');
+
 /**
  * Grok prepaid-balance exhaustion: HTTP 402 next to "usage balance exhausted".
  * The 402 must carry a status prefix (`HTTP`, `HTTP/1.1`, `status`,
@@ -125,6 +131,7 @@ export type LaneLimitPattern =
   | 'ollama-429'
   | 'grok-free-usage'
   | 'grok-balance-exhausted'
+  | 'grok-weekly'
   | 'kimi-5-hour-usage-limit';
 
 export interface LaneLimitClassification {
@@ -200,6 +207,21 @@ const matchGrok: PatternMatcher = (text) =>
       ? quota('grok-balance-exhausted', {})
       : null;
 
+const matchGrokWeekly: PatternMatcher = (text, observedAt) => {
+  const match = GROK_WEEKLY_LIMIT_ERROR.exec(text);
+  if (!match) return null;
+  const reset = match[1] ? resolveRelativeReset(match[1], observedAt) : undefined;
+  return quota('grok-weekly', {
+    windowKey: 'weekly',
+    resetsAt:
+      reset !== undefined &&
+      reset > observedAt &&
+      reset - observedAt <= MAX_ERROR_DERIVED_RESET_MS
+        ? reset
+        : undefined,
+  });
+};
+
 const matchKimi: PatternMatcher = (text) =>
   KIMI_LIMIT_REGEX.test(text)
     ? quota('kimi-5-hour-usage-limit', { windowKey: 'five_hour' })
@@ -216,7 +238,7 @@ const MATCHERS: Readonly<Record<string, readonly PatternMatcher[]>> = {
   codex: [matchCodex],
   antigravity: [matchAntigravity],
   opencode: [matchOpenCode],
-  grok: [matchGrok],
+  grok: [matchGrok, matchGrokWeekly],
   kimi: [matchKimi],
   'ptah-cli': [matchClaude],
   anthropic: [matchClaude],
@@ -253,7 +275,11 @@ export function classifyLaneLimit(
 ): LaneLimitClassification | null {
   const matchers = MATCHERS[input.cliOrProvider];
   if (!matchers) return null;
-  for (const text of input.texts) {
+  for (const output of input.texts) {
+    // Broad quota matchers also recognize fragments of this provider's line.
+    const text = input.cliOrProvider === 'grok'
+      ? output
+      : output.replace(GROK_WEEKLY_LIMIT_LINES, '');
     if (text.length === 0 || MODEL_CAPACITY_REGEX.test(text)) continue;
     for (const matcher of matchers) {
       const result = matcher(text, input.observedAt, input.tz);
