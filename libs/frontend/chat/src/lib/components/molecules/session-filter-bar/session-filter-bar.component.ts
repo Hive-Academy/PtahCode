@@ -105,12 +105,12 @@ function keepDraftUntilTrimmedChange(
       <div class="relative w-full min-w-0 sm:w-auto sm:flex-1 sm:min-w-[200px]">
         <lucide-angular
           [img]="SearchIcon"
-          class="absolute left-2 top-2.5 w-3 h-3 text-base-content-muted pointer-events-none"
+          class="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-base-content-muted pointer-events-none"
           aria-hidden="true"
         />
         <input
           type="text"
-          ptahInput size="sm" class="w-full pl-7 pr-8 text-xs min-w-0 placeholder:text-base-content-muted"
+          ptahInput size="sm" class="w-full pl-9 pr-8 text-xs min-w-0 placeholder:text-base-content-muted"
           placeholder="Search sessions..."
           aria-label="Search sessions by name"
           [value]="text()"
@@ -122,7 +122,7 @@ function keepDraftUntilTrimmedChange(
           <!-- Keep raw: this clear control is a 24 px circle; compact icon sizes are 20 or 28 px squares. -->
           <button
             type="button"
-            class="btn btn-ghost btn-xs btn-circle absolute right-1 top-1 w-6 h-6 min-h-6 p-0"
+            class="btn btn-ghost btn-xs btn-circle absolute right-1 top-1/2 -translate-y-1/2 w-6 h-6 min-h-6 p-0"
             aria-label="Clear search"
             (click)="clearText()"
           >
