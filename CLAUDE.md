@@ -102,8 +102,9 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 
      After creating a worktree, link its `node_modules` directory to the primary checkout's `node_modules`. Use a directory junction on Windows and a directory symlink on other platforms. Verify the target before using the worktree.
 
-  3. Create the task folder inside that worktree: `ptah_task_create { worktreePath }`, or
-     `.ptah/specs/<TASK_ID>/` under the worktree by hand.
+  3. Create the task in that worktree. Use only `ptah_task_create { worktreePath }`,
+     the task board, or the `tasks:create` RPC. If none is available, report the failure
+     and stop. Do not create the task folder or `task.md` manually.
 - Never create task files (`.ptah/specs/**`) or task changes in the main checkout.
 - Make every edit, check and commit of the task inside that worktree. The main checkout stays
   on `main` with no task changes in it. Give the worktree path to each subagent and as the
