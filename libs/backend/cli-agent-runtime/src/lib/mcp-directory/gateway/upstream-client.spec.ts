@@ -262,6 +262,80 @@ function fakeMcpServer(): ReturnType<typeof recordingFetch> {
   });
 }
 
+/**
+ * A synthetic MCP server for the structured-output contract: `accounts_list`
+ * advertises an object output schema but answers with text only (what the
+ * Zernio connector did in #1594), and `accounts_echo` answers with matching
+ * `structuredContent`. The text carries a sentinel that a diagnostic must
+ * never repeat.
+ */
+const ACCOUNT_DETAIL_SENTINEL = 'ACCOUNT-DETAIL-SENTINEL';
+
+function fakeStructuredOutputServer(): ReturnType<typeof recordingFetch> {
+  const accountsSchema = {
+    type: 'object',
+    properties: {
+      accounts: { type: 'array', items: { type: 'object' } },
+    },
+    required: ['accounts'],
+  };
+  return recordingFetch(async (call) => {
+    const method = (call.init.method ?? 'GET').toUpperCase();
+    if (method === 'GET') return new Response(null, { status: 405 });
+    if (method === 'DELETE') return new Response(null, { status: 200 });
+    const message = JSON.parse(String(call.init.body)) as {
+      id?: number;
+      method: string;
+      params?: { protocolVersion?: string; name?: string };
+    };
+    if (message.id === undefined) return new Response(null, { status: 202 });
+    const json = (result: unknown) =>
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    switch (message.method) {
+      case 'initialize':
+        return json({
+          protocolVersion: message.params?.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: 'structured', version: '1.0.0' },
+        });
+      case 'tools/list':
+        return json({
+          tools: [
+            {
+              name: 'accounts_list',
+              inputSchema: { type: 'object', properties: {} },
+              outputSchema: accountsSchema,
+            },
+            {
+              name: 'accounts_echo',
+              inputSchema: { type: 'object', properties: {} },
+              outputSchema: accountsSchema,
+            },
+          ],
+        });
+      case 'tools/call':
+        return message.params?.name === 'accounts_echo'
+          ? json({
+              content: [{ type: 'text', text: '{"accounts":[]}' }],
+              structuredContent: { accounts: [] },
+            })
+          : json({
+              content: [
+                {
+                  type: 'text',
+                  text: `accounts: ${ACCOUNT_DETAIL_SENTINEL}`,
+                },
+              ],
+            });
+      default:
+        return new Response(null, { status: 404 });
+    }
+  });
+}
+
 describe('createUpstreamClient (SDK over the redirect-safe fetch)', () => {
   it('connects, lists every page and calls a tool with per-request headers', async () => {
     const { fetch, calls } = fakeMcpServer();
@@ -362,6 +436,33 @@ describe('createUpstreamClient (SDK over the redirect-safe fetch)', () => {
       'redirected to another origin',
     );
     expect(calls.some((c) => c.url.includes('evil.example.net'))).toBe(false);
+  });
+});
+
+describe('createUpstreamClient structured output contract', () => {
+  it('refuses a text-only result for a tool that advertises an output schema', async () => {
+    const { fetch } = fakeStructuredOutputServer();
+    const client = createUpstreamClient({ endpoint: endpointWith(), fetch });
+    await client.listTools();
+
+    await expect(client.callTool('accounts_list', {})).rejects.toThrow(
+      'MCP error -32600: Tool accounts_list has an output schema but did not return structured content',
+    );
+    await client.close();
+  });
+
+  it('forwards the structuredContent the upstream did send unchanged', async () => {
+    const { fetch } = fakeStructuredOutputServer();
+    const client = createUpstreamClient({ endpoint: endpointWith(), fetch });
+    await client.listTools();
+
+    const result = await client.callTool('accounts_echo', {});
+
+    expect(result['structuredContent']).toEqual({ accounts: [] });
+    expect(result['content']).toEqual([
+      { type: 'text', text: '{"accounts":[]}' },
+    ]);
+    await client.close();
   });
 });
 
