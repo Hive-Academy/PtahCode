@@ -1,0 +1,39 @@
+name: Task carrier check
+
+# Keep Markdown-only PRs covered even when ci.yml skips them.
+on:
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: task-carrier-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-task-carriers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Test and check task carriers
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test scripts/check-task-carrier-pr-gate.test.mjs
+          node scripts/check-task-carrier-pr-gate.mjs "$BASE_SHA" "$HEAD_SHA"
