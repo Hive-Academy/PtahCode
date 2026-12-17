@@ -1994,7 +1994,6 @@ export class ChatSessionService {
 
         this.logger.info(`[ptah.main] ${logLabel} - prompt config`, {
           hasEnhancedPrompts: !!enhancedPromptsContent,
-          enhancedPromptsLength: enhancedPromptsContent?.length ?? 0,
         });
 
         if (files.length > 0) {
@@ -4052,7 +4051,6 @@ export class ChatSessionService {
 
     this.logger.info('[ptah.main] chat:continue resume - prompt config', {
       hasEnhancedPrompts: !!enhancedPromptsContent,
-      enhancedPromptsLength: enhancedPromptsContent?.length ?? 0,
     });
 
     try {

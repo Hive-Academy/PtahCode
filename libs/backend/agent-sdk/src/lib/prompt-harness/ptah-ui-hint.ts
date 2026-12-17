@@ -9,10 +9,10 @@
  * source, and a load sentence makes the model search the filesystem.
  * {@link PTAH_UI_HINT_CODEX} still states the HTML publish rule inline.
  */
-const PTAH_UI_HINT_SHARED = `Use \`\`\`ptah-ui blocks for compact turn summaries, stats, changed files, test results or charts in Ptah Electron; \`\`\`ptah-ui display [id] shows one in the side panel, and reusing an id updates it in place. Reference $diff $tests $usage $agents $limits; the host supplies real values—never type them yourself. For a report, dashboard or other visual view of the work, publish one self-contained HTML page with ptah_artifact_publish and describe it in one sentence. Do not answer a report with ptah-ui blocks alone.`;
+const PTAH_UI_HINT_SHARED = `In Ptah Electron use \`\`\`ptah-ui for compact summaries, stats, changed files, tests or charts. \`\`\`ptah-ui display [id] opens the side panel. Reuse the id to update in place. Reference $diff $tests $usage $agents $limits. The host supplies values. Never type them. For reports, dashboards or visual views, publish one self-contained HTML page via ptah_artifact_publish and describe it in one sentence. Blocks alone never suffice for reports.`;
 
 const PTAH_UI_HINT_SKILL_SENTENCE =
-  'Load the ptah-surface-authoring skill and any available design or data-visualization skill such as frontend-design or dataviz before publishing.';
+  'Before publishing load ptah-surface-authoring and any available design or data-visualization skill (frontend-design, dataviz).';
 
 export const PTAH_UI_HINT = `${PTAH_UI_HINT_SHARED} ${PTAH_UI_HINT_SKILL_SENTENCE}`;
 

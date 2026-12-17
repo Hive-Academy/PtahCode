@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { canonicalUsageProviderId, SESSION_RESIDUAL_MODEL_ID, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import type {
+  FirstCallMetrics,
   SessionUsageContribution as LiveUsageContribution,
   SessionUsageSink,
   SessionUsageTotals,
@@ -88,6 +89,14 @@ export class SqliteSessionUsageSink implements SessionUsageSink {
     private readonly repository: SessionStatsRepository,
     private readonly logger: Pick<Logger, 'error'>,
   ) {}
+
+  async recordFirstCall(sample: FirstCallMetrics): Promise<void> {
+    try {
+      await this.repository.insertFirstCall(sample);
+    } catch {
+      // Best effort only. Do not feed diagnostics or failedWrites/flush.
+    }
+  }
 
   recordUsage(raw: LiveUsageContribution): Promise<void> {
     const parsed = liveContributionSchema.safeParse(raw);
