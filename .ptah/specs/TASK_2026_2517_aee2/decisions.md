@@ -26,3 +26,8 @@
    with attribution, only from boards whose ToS do not forbid it, documented per board; no raw
    tables; option C remains fallback per board); user sources = local JSON import (no URL).
    Start PR1.
+10. task.md status = `in_progress`, not `in_review`, while PR1 (#1919) is open. Reason: this task
+    is the epic; the host closes out a task as `done` when its PR merges, which would close the
+    epic after PR1. PR2-PR4 get child tasks (parent TASK_2026_2517_aee2) with their own
+    worktrees; each child goes `in_review` when its PR opens. The parent goes `in_review` with
+    the last PR.

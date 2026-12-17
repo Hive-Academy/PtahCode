@@ -63,13 +63,13 @@ why it goes wrong, and fix it.
 | Architecture (epic plan) | architecture | codex gpt-6.3-astra max (route 00c6b5a0) | revision 1 delivered |
 | Plan review | document-review | antigravity gemini-4-neon-high (route 00c6b5a0) | r1 REVISE → r2 APPROVED (11/11 resolved) |
 | Gate 2 | user | user | APPROVED (curated option A, local JSON import) |
-| PR1 implement | implement | 4 batches, see batches.md (route dc0edbc6) | wave 1 running |
+| PR1 implement | implement | 4 batches, see batches.md (route dc0edbc6) | done; review APPROVED; PR #1919 |
 
 ## Epic PRs
 
 | PR | Scope | Root causes | PR # | State |
 | --- | --- | --- | --- | --- |
-| PR1 | Failure classification + antigravity seed match | D1-D3, C5 | - | planned |
+| PR1 | Failure classification + antigravity seed match | D1-D3, C5 | #1919 | open, CI pending |
 | PR2 | Scoring: challenger slot, exploration, seed fixes | B1-B6 | - | planned |
 | PR3 | Base-knowledge layer + user sources + settings UI | C1-C4, C6 | - | planned |
 | PR4 | Adoption: enforce pins, prompt, real-phase roster | A1-A4 | - | planned |
