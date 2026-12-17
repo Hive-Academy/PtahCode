@@ -42,7 +42,7 @@ export class RemoteClientHub implements RemotePushSink {
   private pongTimer?: NodeJS.Timeout;
   constructor(
     private readonly clock: Clock,
-    private readonly store: Pick<DeviceStore, 'touch'>,
+    private readonly store: Pick<DeviceStore, 'touch' | 'confirmDevice'>,
     private readonly log: RemoteLog,
     private readonly onChange: () => void = () => undefined,
   ) {}
@@ -69,6 +69,14 @@ export class RemoteClientHub implements RemotePushSink {
     const timer = this.pending.get(client);
     if (timer) this.clock.clearTimeout(timer);
     return this.pending.delete(client);
+  }
+  async confirmAndAuthenticate(client: RemoteClient, id: string) {
+    const verdict = await this.store.confirmDevice(id);
+    if (!verdict.ok) {
+      client.close(REMOTE_CLOSE.UNAUTHORIZED, verdict.reason);
+      return false;
+    }
+    return this.authenticate(client, verdict.record);
   }
   authenticate(client: RemoteClient, record: ClientDevice): boolean {
     if (!this.clearPending(client)) return false;
@@ -153,6 +161,11 @@ export class RemoteClientHub implements RemotePushSink {
       if (now >= c.deadline) c.close(REMOTE_CLOSE.UNAUTHORIZED, 'expired');
     this.scheduleExpiry();
   }
+  closeDevice(id: string) {
+    for (const client of this.live)
+      if (client.deviceId === id)
+        client.close(REMOTE_CLOSE.UNAUTHORIZED, 'revoked');
+  }
   closeAll(code: number, reason: string) {
     for (const c of [...this.pending.keys(), ...this.live])
       c.close(code, reason);
@@ -168,6 +181,7 @@ export class RemoteClientHub implements RemotePushSink {
       const text = serializeFrame(push, push.type, this.log);
       for (const client of this.live) client.sendText(text);
     } catch {
+      // degradation-audit: reported - log delivery failures without disrupting other pushes.
       this.log.event('push-failed');
     }
   }

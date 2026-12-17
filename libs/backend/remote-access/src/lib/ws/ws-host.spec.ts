@@ -27,6 +27,7 @@ const config = {
   isDevInstance: false,
 };
 const verify = jest.fn();
+const confirmDevice = jest.fn();
 const gateway = {
   readStartupConfig: jest.fn(() => ({ ...config, secret: 'never' }) as const),
   dispatchRpc: jest.fn(),
@@ -36,19 +37,28 @@ let server: ReturnType<typeof createServer>, port: number, hub: RemoteClientHub;
 const sockets = new Set<Socket>();
 beforeEach(async () => {
   jest.clearAllMocks();
-  verify.mockReturnValue({
+  const verdict = {
     ok: true,
     record: {
       deviceId: 'dev',
       absoluteExpiresAt: Date.now() + 60000,
       lastSeenAt: Date.now(),
     },
-  });
+  };
+  verify.mockReturnValue(verdict);
+  confirmDevice.mockResolvedValue(verdict);
   gateway.dispatchRpc.mockResolvedValue({
     type: 'rpc:response',
     success: true,
   });
-  hub = new RemoteClientHub(clock, { touch: jest.fn() }, { event: jest.fn() });
+  hub = new RemoteClientHub(
+    clock,
+    {
+      touch: jest.fn(),
+      confirmDevice,
+    },
+    { event: jest.fn() },
+  );
   const host = new WsHost({
     gateway,
     store: { verify },
@@ -115,6 +125,93 @@ it.each([
   expect(await closed(ws)).toEqual([4401, 'auth-required']);
   expect(verify).not.toHaveBeenCalled();
 });
+it('never admits a client when confirmation persistence fails', async () => {
+  confirmDevice.mockRejectedValueOnce(Error('write failed'));
+  const ws = await open();
+  const received = jest.fn();
+  ws.on('message', received);
+  ws.send(auth);
+  await closed(ws);
+  expect(received).not.toHaveBeenCalled();
+  expect(hub.count).toBe(0);
+});
+async function pendingLogin() {
+  let resolve!: (value: unknown) => void;
+  let reject!: (error: Error) => void;
+  const pending = new Promise<unknown>((accept, fail) => {
+    resolve = accept;
+    reject = fail;
+  });
+  confirmDevice.mockReturnValueOnce(pending);
+  const ws = await open();
+  const received = jest.fn();
+  ws.on('message', received);
+  const closing = closed(ws);
+  // A pong proves the server has processed both preceding frames.
+  const pong = once(ws, 'pong');
+  ws.send(auth);
+  ws.send(call);
+  ws.ping();
+  await pong;
+  expect(confirmDevice).toHaveBeenCalledWith('dev');
+  expect(received).not.toHaveBeenCalled();
+  expect(gateway.dispatchRpc).not.toHaveBeenCalled();
+  return {
+    ws,
+    closing,
+    received,
+    accept: () => resolve(verify.mock.results.at(-1)?.value),
+    revoke: () => resolve({ ok: false, reason: 'revoked' }),
+    fail: () => reject(Error('write failed')),
+  };
+}
+it('dispatches buffered RPCs only after confirmation succeeds', async () => {
+  const login = await pendingLogin();
+  expect(hub.count).toBe(0);
+  const reply = once(login.ws, 'message');
+  login.accept();
+  const [data] = await reply;
+  expect(data.toString()).toContain('auth:ok');
+  expect(gateway.dispatchRpc).toHaveBeenCalledTimes(1);
+  expect(hub.count).toBe(1);
+});
+it.each(['revoke', 'fail'] as const)(
+  'drops buffered RPCs and preserves the live peer on confirmation %s',
+  async (outcome) => {
+    const peer = await signedIn();
+    const login = await pendingLogin();
+    login[outcome]();
+    const result = await login.closing;
+    if (outcome === 'revoke') expect(result).toEqual([4401, 'revoked']);
+    else expect(result[0]).toBe(1006);
+    expect(login.received).not.toHaveBeenCalled();
+    expect(gateway.dispatchRpc).not.toHaveBeenCalled();
+    expect(peer.readyState).toBe(WebSocket.OPEN);
+    expect(hub.count).toBe(1);
+  },
+);
+it('closes with 1009 on pending overflow and discards buffered RPCs', async () => {
+  const login = await pendingLogin();
+  login.ws.send(call.padEnd(WS_LIMITS.preAuthRawBytes));
+  expect((await login.closing)[0]).toBe(1009);
+  login.accept();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(login.received).not.toHaveBeenCalled();
+  expect(gateway.dispatchRpc).not.toHaveBeenCalled();
+  expect(hub.count).toBe(0);
+});
+it.each(['accept', 'fail'] as const)(
+  'preserves closeAll and drops buffered RPCs on late confirmation %s',
+  async (outcome) => {
+    const login = await pendingLogin();
+    hub.closeAll(4410, 'quit');
+    login[outcome]();
+    expect(await login.closing).toEqual([4410, 'quit']);
+    expect(login.received).not.toHaveBeenCalled();
+    expect(gateway.dispatchRpc).not.toHaveBeenCalled();
+    expect(hub.count).toBe(0);
+  },
+);
 it('times out silent peers', async () => {
   expect(await closed(await open())).toEqual([4401, 'auth-timeout']);
 }, 10000);

@@ -98,17 +98,24 @@ export class WsHost {
     matched: AllowedAuthority,
   ) {
     const { hub, store, listenerInstanceId, gateway } = this.deps;
+    // The gate bounds coalesced RPCs until the confirmation write completes.
+    let waiting: unknown[] | undefined;
+    const dispatch = (frame: unknown) => {
+      void dispatchRemoteRpc(frame, client, hub, gateway).catch(() => {
+        // degradation-audit: reported - an unexpected RPC dispatch failure terminates this socket.
+        client.terminate();
+      });
+    };
     ws.on('pong', () => hub.pong(client));
     ws.on('message', (data, binary) => {
       if (gate.overflowed || client.closing || ws.readyState !== ws.OPEN)
         return;
       const frame = binary ? null : decode(data);
-      if (client.deviceId) {
-        void dispatchRemoteRpc(frame, client, hub, gateway).catch(() =>
-          client.terminate(),
-        );
+      if (waiting) {
+        waiting.push(frame);
         return;
       }
+      if (client.deviceId) return dispatch(frame);
       const auth = AuthFrameSchema.safeParse(frame);
       if (!auth.success)
         return client.close(REMOTE_CLOSE.UNAUTHORIZED, 'auth-required');
@@ -155,8 +162,20 @@ export class WsHost {
         client.terminate();
         return;
       }
-      if (!hub.authenticate(client, record)) return;
-      if (client.send(ok)) gate.unlimited();
+      const pending: unknown[] = [];
+      waiting = pending;
+      void hub
+        .confirmAndAuthenticate(client, record.deviceId)
+        .then((accepted) => {
+          if (!accepted || !client.send(ok)) return;
+          gate.unlimited();
+          waiting = undefined;
+          for (const rpc of pending) dispatch(rpc);
+        })
+        .catch(() => {
+          // degradation-audit: reported - failed confirmation aborts this handshake.
+          if (!client.closing) client.terminate();
+        });
     });
   }
 }

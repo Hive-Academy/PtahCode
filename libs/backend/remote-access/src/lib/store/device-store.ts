@@ -33,8 +33,8 @@ const device = z
     absoluteExpiresAt: integer,
     revokedAt: integer.nullable(),
     expiredAt: integer.nullable(),
-    // Tolerated for compatibility: a withdrawn fix wrote this for a short
-    // time. No code reads or writes it anymore.
+    // Only explicit null awaits confirmation. Legacy records omit the field
+    // and block pairing because throttled lastSeenAt cannot prove non-use.
     confirmedAt: integer.nullable().optional(),
     tokenHash: z.string().regex(/^[a-f0-9]{64}$/),
     credentialEpoch: integer,
@@ -101,6 +101,7 @@ export class DeviceStore {
     private readonly clock: Pick<Clock, 'now'>,
     private readonly canAdmit: () => boolean,
     private readonly write: AtomicWriter = atomicWrite,
+    private readonly onRevoked: (id: string) => void = () => undefined,
   ) {
     this.path = join(userDataDir, STORAGE_FILES.dir, STORAGE_FILES.devices);
   }
@@ -135,6 +136,34 @@ export class DeviceStore {
     return this.state.devices.filter(
       (r) => (!kind || kind === r.originKind) && this.live(r, now),
     ).length;
+  }
+  hasBlockingDevice(now = this.clock.now()): boolean {
+    return this.state.devices.some(
+      (r) => this.live(r, now) && r.confirmedAt !== null,
+    );
+  }
+  confirmDevice(id: string): Promise<TokenVerdict> {
+    return this.queue.run(async (): Promise<TokenVerdict> => {
+      this.assertReadable();
+      const now = this.clock.now();
+      const record = this.state.devices.find((d) => d.deviceId === id);
+      if (
+        !record ||
+        !this.canAdmit() ||
+        record.revokedAt !== null ||
+        record.credentialEpoch !== this.epoch
+      )
+        return { ok: false, reason: 'revoked' };
+      if (!this.live(record, now)) return { ok: false, reason: 'expired' };
+      if (record.confirmedAt != null)
+        return { ok: true, record: { ...record } };
+      const confirmed = { ...record, confirmedAt: now };
+      await this.persist({
+        ...this.state,
+        devices: this.state.devices.map((r) => (r === record ? confirmed : r)),
+      });
+      return { ok: true, record: { ...confirmed } };
+    });
   }
   verify(
     token: string,
@@ -189,34 +218,44 @@ export class DeviceStore {
       return keep;
     });
     const result = await savePrivateJson(this.path, next, this.write);
+    if (result.ok || result.stage === 'after-rename') {
+      const previous = this.state;
+      this.state = next;
+      // The rename commits revocations even if the subsequent sync fails.
+      const active = new Set(
+        previous.devices
+          .filter((r) => r.revokedAt === null)
+          .map((r) => r.deviceId),
+      );
+      for (const r of next.devices)
+        if (r.revokedAt !== null && active.has(r.deviceId))
+          this.onRevoked(r.deviceId);
+    }
     if (!result.ok) {
-      if (result.stage === 'after-rename') {
-        this.state = next;
-        if (created) {
-          created.revokedAt = this.clock.now();
-          // degradation-audit: reported - the save failure is thrown below; this revocation retry is best effort.
-          void this.revokeDevice(created.deviceId).catch(() => undefined);
-        }
+      if (result.stage === 'after-rename' && created) {
+        created.revokedAt = this.clock.now();
+        // degradation-audit: reported - the save failure is thrown below; this revocation retry is best effort.
+        void this.revokeDevice(created.deviceId).catch(() => undefined);
       }
       throw Error('Device save failed ' + result.stage);
     }
-    this.state = next;
   }
   createDevice(input: CreateInput) {
     return this.queue.run(async () => {
       this.assertReadable();
       if (input.epochAtCompare !== this.epoch || !this.canAdmit())
         throw new AdmissionClosedError();
-      // Inside the queue: a concurrent createDevice still persisting is counted.
-      if (this.liveRecordCount() >= 1) throw new DeviceLimitError();
+      // Serialize admission and replacement with first WebSocket confirmation.
+      const now = this.clock.now();
+      if (this.hasBlockingDevice(now)) throw new DeviceLimitError();
       const { token, deviceId, tokenHash } = mintDeviceToken();
       if (this.state.devices.some((d) => d.deviceId === deviceId))
         throw Error('Duplicate device');
-      const now = this.clock.now();
       const record = device.parse({
         deviceId,
         tokenHash,
         createdAt: now,
+        confirmedAt: null,
         lastSeenAt: now,
         absoluteExpiresAt: now + TOKENS.absoluteLifetimeMs,
         revokedAt: null,
@@ -228,10 +267,13 @@ export class DeviceStore {
           .replace(/\p{Cc}/gu, '')
           .slice(0, PAIRING.labelMaxChars),
       });
-      await this.persist(
-        { ...this.state, devices: [...this.state.devices, record] },
-        record,
+      const devices = this.state.devices.map((r) =>
+        this.live(r, now) && r.confirmedAt === null
+          ? { ...r, revokedAt: now }
+          : r,
       );
+      devices.push(record);
+      await this.persist({ ...this.state, devices }, record);
       return { token, record: { ...record } };
     });
   }

@@ -3,7 +3,7 @@ import { request, type IncomingHttpHeaders } from 'node:http';
 import { connect, createServer } from 'node:net';
 import { HttpHost } from './http/http-host';
 import WebSocket from 'ws';
-import { DeviceStore } from './store/device-store';
+import { DeviceLimitError, DeviceStore } from './store/device-store';
 import { PAIRING, TOKENS, WS_LIMITS } from './remote-access.constants';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -264,6 +264,67 @@ async function restart() {
   setup();
   await service.start();
 }
+it.each([false, true])(
+  'serializes first WebSocket login against replacement, loginFirst=%s',
+  async (loginFirst) => {
+    await service.enable();
+    const token = await pair();
+    const devices = service['devices'];
+    const confirm = devices.confirmDevice.bind(devices);
+    const replace = () =>
+      devices.createDevice({
+        label: 'replacement',
+        originKind: 'tailnet',
+        listenerInstanceId: null,
+        epochAtCompare: devices.epoch,
+      });
+    // Enqueue both operations after the initial token check, before either runs.
+    let creation: Promise<unknown> | undefined;
+    jest.spyOn(devices, 'confirmDevice').mockImplementationOnce((id) => {
+      const first = loginFirst ? confirm(id) : undefined;
+      creation = Promise.allSettled([replace()]);
+      return first ?? confirm(id);
+    });
+    const socket = await open();
+    const received = jest.fn();
+    socket.on('message', received);
+    auth(socket, token);
+    if (loginFirst) {
+      const frame = await message(socket);
+      expect(frame).toMatchObject({ type: 'auth:ok' });
+      expect(await creation).toEqual([
+        { status: 'rejected', reason: expect.any(DeviceLimitError) },
+      ]);
+      const closing = closed(socket, 4401, 'revoked');
+      await devices.revokeDevice(String(frame.deviceId));
+      await closing;
+    } else {
+      await closed(socket, 4401, 'revoked');
+      expect(received).not.toHaveBeenCalled();
+      expect(await creation).toMatchObject([{ status: 'fulfilled' }]);
+    }
+    expect(service['hub'].count).toBe(0);
+  },
+);
+it('replaces immediately, closes a stale socket and refuses the superseded token', async () => {
+  await service.enable();
+  const token = await pair();
+  // Reproduce the withdrawn implementation's live but unconfirmed socket.
+  const devices = service['devices'];
+  const host = service['host'];
+  if (!host) throw Error('Missing listener');
+  const verdict = devices.verify(token, {
+    authorityClass: 'loopback',
+    listenerInstanceId: host.listenerInstanceId,
+  });
+  jest.spyOn(devices, 'confirmDevice').mockResolvedValueOnce(verdict);
+  const socket = await login(token);
+  const closing = closed(socket, 4401, 'revoked');
+  const replacement = await pair();
+  await closing;
+  await refused(token);
+  (await login(replacement)).close();
+});
 it('H1, H10, H11 binds IPv4 promptly and serves the browser through its first RPC', async () => {
   cli = { path: '/fake', run };
   config = null;
@@ -729,12 +790,13 @@ it('H9 binds loopback credentials to the killed instance while preserving tailne
     await service.enable();
     const host = loop();
     const token = await pair();
+    (await login(token)).close();
     await service.setManualOrigin({ origin, exclusiveUse: true });
     // A store saved before the one-device limit can hold a loopback and a
     // tailnet credential together; admit the second here to cover that state.
     const legacy = jest
-      .spyOn(DeviceStore.prototype, 'liveRecordCount')
-      .mockReturnValue(0);
+      .spyOn(DeviceStore.prototype, 'hasBlockingDevice')
+      .mockReturnValue(false);
     const remote = await pair(domain);
     legacy.mockRestore();
     await service['host']?.stopAccepting();
