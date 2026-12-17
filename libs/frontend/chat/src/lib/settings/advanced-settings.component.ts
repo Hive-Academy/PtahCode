@@ -34,6 +34,7 @@ import {
   DatabaseBackup,
   Download,
   LucideAngularModule,
+  ShieldCheck,
   SlidersHorizontal,
   Upload,
 } from 'lucide-angular';
@@ -187,6 +188,28 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
       </section>
 
       <ptah-agent-behaviour-section />
+      @if (isElectron) {
+        <!-- Error reporting is an Electron-host concern (#1695): the main process
+             gates Sentry on this setting, so it is offered only where it acts. -->
+        <section data-glass-surface="content" data-testid="privacy-section">
+          <ptah-form-section
+            id="advanced-privacy"
+            heading="Privacy"
+            [divider]="true"
+            description="What leaves this machine when something goes wrong."
+            [wide]="true"
+            [icon]="PrivacyIcon"
+            flushInGlass
+          >
+            <ptah-advanced-settings-group
+              groupId="privacy"
+              headingStyle="hidden"
+              rowLayout="aligned"
+              [contentSurface]="false"
+            />
+          </ptah-form-section>
+        </section>
+      }
       <ptah-output-style-config />
       <ptah-mcp-port-config />
       <ptah-claude-builtins-config />
@@ -260,6 +283,9 @@ export class AdvancedSettingsComponent {
   protected readonly UploadIcon = Upload;
   protected readonly SlidersIcon = SlidersHorizontal;
   protected readonly DataIcon = DatabaseBackup;
+  protected readonly PrivacyIcon = ShieldCheck;
+  /** Error reporting is wired by the Electron main process only (#1695). */
+  protected readonly isElectron = this.vscodeService.isElectron;
 
   /** VS Code LM model changes can change which CLIs are usable (#84). */
   readonly modelChanged = output<void>();

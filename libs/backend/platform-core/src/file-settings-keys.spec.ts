@@ -940,6 +940,8 @@ describe('isFileBasedSettingKey', () => {
       'display.autoOpenArtifacts': true,
       'notifications.hostEnabled': true,
       'notifications.failureHostEnabled': false,
+      // Error reporting is opt-in (#1695).
+      'sentry.enabled': false,
     };
 
     it.each(Object.entries(advancedDefaults))(
@@ -1006,6 +1008,32 @@ describe('isFileBasedSettingKey', () => {
         );
         expect(reopened.get('notifications.hostEnabled')).toBe(false);
         expect(reopened.get('notifications.failureHostEnabled')).toBe(true);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('persists the error-reporting opt-in across store restart, off by default (#1695)', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-sentry-opt-in-'));
+      try {
+        const store = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        // Nothing sent before the user opts in.
+        expect(store.get('sentry.enabled')).toBe(false);
+        await store.set('sentry.enabled', true);
+        const enabled = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(enabled.get('sentry.enabled')).toBe(true);
+        await enabled.set('sentry.enabled', false);
+        const disabled = new PtahFileSettingsManager(
+          FILE_BASED_SETTINGS_DEFAULTS,
+          dir,
+        );
+        expect(disabled.get('sentry.enabled')).toBe(false);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }

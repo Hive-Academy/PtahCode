@@ -210,6 +210,9 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'workflows.disabled',
   'diff.renderSideBySide',
   'display.autoOpenArtifacts',
+  // Error reporting is opt-in (#1695): the Electron main process initializes
+  // Sentry only when this is true. Default false comes from ADVANCED_SETTINGS.
+  'sentry.enabled',
   'editorLauncher.lastTarget',
   'memory.embeddingModel',
   'memory.curatorModel',

@@ -38,9 +38,9 @@ describe('ADVANCED_SETTINGS table', () => {
     expect(numberSetting('compaction.idleCompactionMinTokens').default).toBe(750_000);
   });
 
-  it('describes the 27 surfaced keys, each once', () => {
+  it('describes the 28 surfaced keys, each once', () => {
     const keys = ADVANCED_SETTINGS.map((setting) => setting.key);
-    expect(keys).toHaveLength(27);
+    expect(keys).toHaveLength(28);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
@@ -131,7 +131,7 @@ describe('ADVANCED_SETTINGS table', () => {
     expect(help).toContain('Ptah never pauses or stops the agent.');
   });
 
-  it('describes the seven boolean keys', () => {
+  it('describes the eight boolean keys', () => {
     expect(booleanSettings.map((setting) => setting.key).sort()).toEqual([
       'agentOrchestration.codexWebSearch',
       'compaction.idleCompactionEnabled',
@@ -140,6 +140,7 @@ describe('ADVANCED_SETTINGS table', () => {
       'memory.symbolInjectionEnabled',
       'notifications.failureHostEnabled',
       'notifications.hostEnabled',
+      'sentry.enabled',
     ]);
   });
 
@@ -163,6 +164,16 @@ describe('ADVANCED_SETTINGS table', () => {
     expect(setting.apply).toBe('live');
     expect(ADVANCED_SETTING_GROUPS.map((group) => group.id)).toContain(
       'display',
+    );
+  });
+
+  it('describes sentry.enabled in the privacy group, off by default, live (#1695)', () => {
+    const setting = booleanSetting('sentry.enabled');
+    expect(setting.group).toBe('privacy');
+    expect(setting.default).toBe(false);
+    expect(setting.apply).toBe('live');
+    expect(ADVANCED_SETTING_GROUPS.map((group) => group.id)).toContain(
+      'privacy',
     );
   });
 });
