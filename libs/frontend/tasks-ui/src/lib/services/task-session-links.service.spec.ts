@@ -28,6 +28,7 @@ function session(
     livePhase: 'generating',
     prLinks: [],
     todos: null,
+    worktreePath: null,
     ...overrides,
   };
 }
@@ -277,6 +278,37 @@ describe('TaskSessionLinksService', () => {
     expect(service.linksFor('TASK_1')[0].todos).toEqual(todos);
     expect(service.linksFor('TASK_2').map((s) => s.todos)).toEqual([
       null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
+  it('keeps a worktree path string and drops a malformed one', async () => {
+    // An older host does not send the field at all.
+    const withoutWorktree: Record<string, unknown> = {
+      ...session({ sessionId: 's-5' }),
+    };
+    delete withoutWorktree['worktreePath'];
+    rpcCall.mockResolvedValue(
+      ok({
+        available: true,
+        links: {
+          TASK_1: [
+            session({ worktreePath: 'D:/repo/.claude-worktrees/feature-x' }),
+            session({ sessionId: 's-2', worktreePath: 7 as never }),
+            session({ sessionId: 's-3', worktreePath: '' }),
+            withoutWorktree,
+          ],
+        },
+      }),
+    );
+    configure();
+    service.retain();
+    await flush();
+
+    expect(service.linksFor('TASK_1').map((s) => s.worktreePath)).toEqual([
+      'D:/repo/.claude-worktrees/feature-x',
       null,
       null,
       null,

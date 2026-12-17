@@ -276,6 +276,9 @@ export class SessionOrganizationRpcHandlers {
             return {
               prLinks: (entry?.prLinks ?? []).map((pr) => ({ ...pr })),
               todos: entry?.todos ? { ...entry.todos } : null,
+              // The board shows a worktree copy only for a worktree linked to
+              // the task; the organization row is where that link lives.
+              worktreePath: entry?.worktreePath ?? null,
             };
           }),
         };
@@ -342,7 +345,7 @@ export class SessionOrganizationRpcHandlers {
     names: ReadonlyMap<string, string>,
     detailsOf: (
       sessionId: string,
-    ) => Pick<TaskLinkedSession, 'prLinks' | 'todos'>,
+    ) => Pick<TaskLinkedSession, 'prLinks' | 'todos' | 'worktreePath'>,
   ): Record<string, TaskLinkedSession[]> {
     const ordered = [...links].sort(
       (a, b) =>

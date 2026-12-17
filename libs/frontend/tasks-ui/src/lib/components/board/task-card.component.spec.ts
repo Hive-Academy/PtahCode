@@ -1664,8 +1664,43 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
 // Sibling-worktree rows (TASK_2026_2412 0f.1-0f.3, design-spec 3.4)
 // ---------------------------------------------------------------------------
 describe('TaskCardComponent — sibling worktree markers', () => {
+  let links: ReturnType<typeof signal<Map<string, TaskLinkedSession[]>>>;
+
+  function linked(worktreePath: string | null): TaskLinkedSession {
+    return {
+      sessionId: 'sess-1',
+      name: 'Board start',
+      role: 'primary',
+      source: 'board-start',
+      livePhase: 'generating',
+      prLinks: [],
+      todos: null,
+      worktreePath,
+    };
+  }
+
+  function linkTo(taskId: string, ...worktreePaths: string[]): void {
+    links.set(
+      new Map([
+        [taskId, worktreePaths.map((worktreePath) => linked(worktreePath))],
+      ]),
+    );
+  }
+
   beforeEach(() => {
-    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+    links = signal(new Map<string, TaskLinkedSession[]>());
+    TestBed.configureTestingModule({
+      imports: [TaskCardComponent],
+      providers: [
+        {
+          provide: TaskSessionLinksService,
+          useValue: {
+            retain: () => () => {},
+            linksFor: (taskId: string) => links().get(taskId) ?? [],
+          },
+        },
+      ],
+    });
   });
 
   function render(task: TaskSpecSummary) {
@@ -1716,9 +1751,15 @@ describe('TaskCardComponent — sibling worktree markers', () => {
 
     expect(badge?.textContent?.trim()).toBe('spike');
     expect(badge?.getAttribute('aria-label')).toContain('(detached HEAD)');
+    // D2: the Start reason names the worktree, falling back to its folder
+    // name for a detached HEAD, exactly like the list row and the header.
+    expect(
+      query(host, 'task-card-start-disabled-reason')?.textContent?.trim(),
+    ).toBe('Open worktree "spike" to start the task.');
   });
 
   it('0f.2: an open row with one sibling copy says "also in 1 worktree" and names it', () => {
+    linkTo('TASK_2026_200', 'C:/repo-wt/a');
     const host = render(
       makeTask({
         siblingCopies: [{ path: 'C:/repo-wt/a', branch: 'feat/a' }],
@@ -1738,6 +1779,7 @@ describe('TaskCardComponent — sibling worktree markers', () => {
   });
 
   it('0f.2: several copies are counted and every one is listed', () => {
+    linkTo('TASK_2026_200', 'C:/wt/a', 'C:/wt/b');
     const host = render(
       makeTask({
         siblingCopies: [
@@ -1757,6 +1799,7 @@ describe('TaskCardComponent — sibling worktree markers', () => {
   });
 
   it('visual review 3: a sibling row with copies names the worktree it shows, not this checkout', () => {
+    linkTo('TASK_2026_200', 'C:/wt/b');
     const host = render(
       makeTask({
         worktree: { path: 'C:/wt/a', branch: 'feat/a' },
@@ -1766,6 +1809,36 @@ describe('TaskCardComponent — sibling worktree markers', () => {
     expect(query(host, 'task-card-sibling-copies')?.getAttribute('aria-label')).toBe(
       'A copy also exists in C:/wt/b (branch feat/b). This card shows the copy in C:/wt/a.',
     );
+  });
+
+  it('GitHub #1771 D1: counts only copies whose worktree is linked to the task', () => {
+    linkTo('TASK_2026_200', 'C:/wt/a');
+    const host = render(
+      makeTask({
+        siblingCopies: [
+          { path: 'C:/wt/a', branch: 'feat/a' },
+          { path: 'C:/wt/plain', branch: 'feat/plain' },
+        ],
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-sibling-copies');
+
+    expect(badge?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'also in 1 worktree',
+    );
+    expect(badge?.getAttribute('aria-label')).toContain('C:/wt/a');
+    expect(badge?.getAttribute('aria-label')).not.toContain('C:/wt/plain');
+  });
+
+  it('GitHub #1771 D1: no copy badge when no copy is linked to the task', () => {
+    const host = render(
+      makeTask({
+        siblingCopies: [{ path: 'C:/wt/plain', branch: 'feat/plain' }],
+      }),
+    ).nativeElement as HTMLElement;
+
+    expect(query(host, 'task-card-sibling-copies')).toBeNull();
+    expect(query(host, 'task-card-worktree-row')).toBeNull();
   });
 
   it('visual review 4: open-root Start controls carry no title attribute at all', () => {
@@ -1846,11 +1919,11 @@ describe('TaskCardComponent — sibling worktree markers', () => {
     expect(startBtn).not.toBeNull();
     expect(startBtn?.disabled).toBe(true);
     expect(startBtn?.getAttribute('title')).toBe(
-      'Open this worktree to start the task.',
+      'Open worktree "feature/x" to start the task.',
     );
     expect(assignBtn?.disabled).toBe(true);
     expect(assignBtn?.getAttribute('title')).toBe(
-      'Open this worktree to start the task.',
+      'Open worktree "feature/x" to start the task.',
     );
     expect(isolateToggle?.disabled).toBe(true);
     expect(
@@ -1858,7 +1931,7 @@ describe('TaskCardComponent — sibling worktree markers', () => {
     ).toBeNull();
 
     expect(reason?.textContent?.trim()).toBe(
-      'Open this worktree to start the task.',
+      'Open worktree "feature/x" to start the task.',
     );
     const reasonId = reason?.getAttribute('id');
     expect(reasonId).toBeTruthy();
