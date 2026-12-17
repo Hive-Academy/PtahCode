@@ -347,7 +347,7 @@ describe('SqliteMigrationRunner', () => {
 
   // --- pre-migration backup hook ---
 
-  it('D2: calls backup then rotate before applying pending migrations', async () => {
+  it('D2: backs up before migrations and rotates after success', async () => {
     const db = new FakeSqliteDatabase();
     const backupCalls: string[] = [];
     const rotateCalls: Array<[string, number]> = [];
@@ -369,7 +369,10 @@ describe('SqliteMigrationRunner', () => {
     await runner.applyAll(FIXTURE_MIGRATIONS);
 
     expect(backupCalls).toEqual(['pre-migration']);
-    expect(rotateCalls).toEqual([['pre-migration', 1]]);
+    expect(rotateCalls).toEqual([['pre-migration', 2]]);
+    await runner.applyAll(FIXTURE_MIGRATIONS);
+    expect(backupCalls).toHaveLength(1);
+    expect(rotateCalls).toHaveLength(2);
   });
 
   it('D2: skips backup when there are no pending migrations', async () => {
@@ -464,7 +467,7 @@ describe('SqliteMigrationRunner', () => {
     expect(rotateCalls).toHaveLength(1);
   });
 
-  it('D2: backup order is backup → rotate → apply', async () => {
+  it('D2: backup order is backup → apply → rotate', async () => {
     const db = new FakeSqliteDatabase();
     const callOrder: string[] = [];
     const fakeBackupService = {
@@ -473,7 +476,7 @@ describe('SqliteMigrationRunner', () => {
         return '/path.sqlite';
       },
       rotate: async () => {
-        callOrder.push('rotate');
+        callOrder.push(db.tables.has('t1') ? 'rotate' : 'premature');
       },
     };
     // Intercept applyOne by checking tables after the run
@@ -485,13 +488,7 @@ describe('SqliteMigrationRunner', () => {
 
     await runner.applyAll(FIXTURE_MIGRATIONS);
 
-    // backup and rotate must precede any migrations; tables are created by applyOne
-    expect(callOrder.indexOf('backup')).toBeLessThan(
-      callOrder.indexOf('rotate'),
-    );
-    // Both backup and rotate completed before tables were populated
     expect(callOrder).toEqual(['backup', 'rotate']);
-    // Tables ARE created, confirming apply ran after
     expect(db.tables.has('t1')).toBe(true);
   });
 
