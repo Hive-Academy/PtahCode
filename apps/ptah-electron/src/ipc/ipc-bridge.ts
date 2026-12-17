@@ -18,7 +18,10 @@
  * This matches the VS Code WebviewMessageHandlerService pattern exactly.
  */
 
-import { ipcMain, type IpcMainEvent } from 'electron';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getHeapStatistics, writeHeapSnapshot } from 'node:v8';
+import { app, ipcMain, type IpcMainEvent } from 'electron';
 import { z } from 'zod';
 import type { DependencyContainer } from 'tsyringe';
 import type {
@@ -187,6 +190,7 @@ export const DISPLAY_WINDOW_ALLOWED_METHODS: ReadonlySet<string> = new Set([
  * - Provide sendToRenderer() for pushing events from main to renderer
  */
 export class IpcBridge {
+  private static snapshotRunning = false;
   private readonly rpcHandler: RpcHandler;
   private readonly stateStorage: IStateStorage;
   // Synchronous get-state must see a route received before the worker-backed
@@ -999,6 +1003,37 @@ export class IpcBridge {
         return await capture.captureFor(clampCpuProfileDuration(durationMs));
       },
     );
+    ipcMain.handle('diag:heap-snapshot', async (event) => {
+      const role = this.senderRole(event, 'diag:heap-snapshot');
+      if (role !== 'main') {
+        if (role !== null) this.refuseChildWindow('diag:heap-snapshot', role);
+        throw new Error('diag:heap-snapshot refused: main window only');
+      }
+      if (IpcBridge.snapshotRunning) {
+        throw new Error('Main heap snapshot already in progress');
+      }
+      IpcBridge.snapshotRunning = true;
+      try {
+        // Heap dumps can contain secrets. Give each a private directory.
+        const logs = app.getPath('logs');
+        await mkdir(logs, { recursive: true });
+        const dir = await mkdtemp(join(logs, 'main-heap-'));
+        try {
+          const memoryUsage = process.memoryUsage();
+          const heapStatistics = getHeapStatistics();
+          const path = writeHeapSnapshot(join(dir, 'main.heapsnapshot'));
+          return { path, memoryUsage, heapStatistics };
+        } catch (error) {
+          // Preserve the capture error even if removing a partial dump fails.
+          await rm(dir, { recursive: true, force: true }).catch((cleanupError: unknown) => {
+            console.warn('[IpcBridge] Failed to remove partial heap snapshot directory', cleanupError);
+          });
+          throw error;
+        }
+      } finally {
+        IpcBridge.snapshotRunning = false;
+      }
+    });
     console.log('[IpcBridge] Diagnostics IPC handlers initialized');
   }
 
@@ -1021,6 +1056,7 @@ export class IpcBridge {
     ipcMain.removeAllListeners('set-state');
     // `handle` channels need removeHandler, not removeAllListeners.
     ipcMain.removeHandler('diag:cpu-profile');
+    ipcMain.removeHandler('diag:heap-snapshot');
     console.log('[IpcBridge] IPC listeners disposed');
   }
 }

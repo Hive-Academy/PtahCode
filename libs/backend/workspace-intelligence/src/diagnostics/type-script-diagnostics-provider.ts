@@ -49,6 +49,7 @@ import type { IFileSystemProvider } from '@ptah-extension/platform-core';
 import { DEFAULT_WORKSPACE_EXCLUDES } from '../file-indexing/workspace-default-excludes';
 import {
   tsDiagnosticsWorker,
+  type DiagnosticsSpawner,
   type CollectedDiagnostic,
   type ConfigFailure,
   type TsDiagnosticsRunOutcome,
@@ -167,6 +168,13 @@ function resolveTypescriptModulePath(
 }
 
 export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
+  static readonly WORKER_SPAWNER = Symbol('TsDiagnosticsWorkerSpawner');
+
+  /** All providers in this process share the same two compiler lanes. */
+  static installWorkerSpawner(spawn: DiagnosticsSpawner): void {
+    tsDiagnosticsWorker.setSpawner(spawn);
+  }
+
   private readonly maxConfigs: number;
   private readonly cache = new Map<string, CachedResult>();
   private readonly inFlight = new Map<string, Promise<DiagnosticsResult>>();
