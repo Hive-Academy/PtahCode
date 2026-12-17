@@ -106,6 +106,8 @@ import type {
   Query,
 } from '../session-lifecycle-manager';
 import type { SessionRecord, SessionRegistry } from './session-registry.service';
+import type { SessionUsageSink } from '@ptah-extension/platform-core';
+import { FirstCallMetricsTap } from './first-call-metrics';
 import { isSubagentMessage, notifyRootBoundary } from './root-quiet';
 import {
   classifyInterruptedResult,
@@ -1500,6 +1502,7 @@ export class SessionQueryExecutor {
     private readonly agentNotices: Pick<AgentNoticeCallbackRegistry, 'notifyAll'> | null = null,
     private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
     private readonly reportCancellationBackstop?: (tabId: string, sessionId: string, text: string) => void,
+    private readonly usageSink: Pick<SessionUsageSink, 'recordFirstCall'> | null = null,
   ) {
     this.namedSettlements = new NamedAdmissionSettlements(logger);
   }
@@ -1744,11 +1747,13 @@ export class SessionQueryExecutor {
       this.idle,
       rec.capacityRoute?.kind === 'native',
     );
+    const firstCall = new FirstCallMetricsTap(this.usageSink);
     let subagentStartTap: SubagentStartTap | null = null;
     abortController.signal.addEventListener(
       'abort',
       () => {
         subagentStartTap?.clear();
+        firstCall.release();
         compactionTap.release('abort');
       },
       { once: true },
@@ -1889,6 +1894,7 @@ export class SessionQueryExecutor {
       const queryOptions = await (named
         ? named.wait(buildOptions)
         : buildOptions);
+      const { firstCallSections } = queryOptions;
       const sdkOptions: Options = {
         ...(queryOptions.options as Options),
         includeHookEvents: true,
@@ -2052,6 +2058,7 @@ export class SessionQueryExecutor {
       );
       const releaseStreamTaps = (): void => {
         subagentStartTap?.clear();
+        firstCall.release();
         compactionTap.release('stream-end');
       };
       return {
@@ -2064,6 +2071,11 @@ export class SessionQueryExecutor {
         // listener above stays for a run whose stream never reached the
         // transformer; release() is idempotent, so both paths are safe.
         onMessage: (message: SDKMessage) => {
+          if (message.type === 'assistant') {
+            if (abortController.signal.aborted || rec.ending || rec.query !== sdkQuery ||
+                this.registry.find(registerKey) !== rec) firstCall.release();
+            else firstCall.observe(message, firstCallSections);
+          }
           if (message.type === 'system' &&
               message.subtype === 'session_state_changed' && !isSubagentMessage(message)) {
             rec.rootSessionState = message.state;

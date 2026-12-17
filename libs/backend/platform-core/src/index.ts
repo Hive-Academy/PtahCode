@@ -511,6 +511,7 @@ export type {
   RepositoryIdentityResolver,
   UsageExecutorType,
 } from './interfaces/session-usage-sink.interface';
+export * from './first-call-metrics';
 export type {
   ISessionDriverLock,
   DriverHolder,

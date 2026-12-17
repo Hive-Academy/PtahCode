@@ -1,3 +1,4 @@
+import type { FirstCallMetrics } from './first-call-metrics';
 import type {
   SessionUsageContribution,
   SessionUsageSink,
@@ -23,6 +24,14 @@ export class CompositeSessionUsageSink implements SessionUsageSink {
     private readonly secondaries: readonly SessionUsageSink[],
     private readonly logger: CompositeSessionUsageSinkLogger,
   ) {}
+
+  async recordFirstCall(sample: FirstCallMetrics): Promise<void> {
+    try {
+      await this.primary.recordFirstCall?.(sample);
+    } catch {
+      // The ledger and the fan-out error reporter must never see this sample.
+    }
+  }
 
   recordUsage(event: SessionUsageContribution): Promise<void> {
     return this.fanOut('recordUsage', (sink) => sink.recordUsage(event));

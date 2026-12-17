@@ -94,6 +94,7 @@ import type { SessionEndCause } from './session-end-callback-registry';
 import type { SdkAdapterEvents } from './sdk-adapter-events.service';
 import type { SdkQueryRunner } from './sdk-query-runner.service';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
+import { SESSION_USAGE_SINK, type SessionUsageSink } from '../session-stats/session-usage-sink';
 import type { UsageCostSource } from '../session-stats/session-stats-owner.service';
 import type { HarnessPolicySync } from '../harness/harness-policy-sync';
 import type { CompactionConfigProvider } from './compaction-config-provider';
@@ -483,6 +484,8 @@ export class SessionLifecycleManager {
     private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly noticeWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
+    @inject(SESSION_USAGE_SINK, { isOptional: true })
+    usageSink: SessionUsageSink | null = null,
   ) {
     this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
     this._streamPump = new SessionStreamPump(
@@ -514,6 +517,7 @@ export class SessionLifecycleManager {
       (tabId, sessionId, text) => {
         void this.publishCancellationBackstop(tabId, sessionId, text);
       },
+      usageSink,
     );
     const compactionProvider = this.compactionConfigProvider;
     this._control = new SessionControl(
