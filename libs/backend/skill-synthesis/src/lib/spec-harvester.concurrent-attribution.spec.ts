@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SpecHarvesterService } from './spec-harvester.service';
 import { SkillInvocationEventStore } from './skill-invocation-event.store';
+import type { TaskCompletionLedger } from './completion/task-completion-ledger.port';
 
 interface BetterSqliteDb {
   exec(sql: string): void;
@@ -191,12 +192,28 @@ describe('SpecHarvesterService — end-to-end concurrent-task attribution (task 
   let store: SkillInvocationEventStore;
   let svc: SpecHarvesterService;
 
-  function harvester(): SpecHarvesterService {
+  function harvester(ledger?: TaskCompletionLedger): SpecHarvesterService {
     return new SpecHarvesterService(
       makeLogger() as never,
       { getWorkspaceRoot: () => root } as never,
       store as never,
+      undefined,
+      ledger,
     );
+  }
+
+  /** A merged close-out record for one task, read from this workspace. */
+  function mergedLedger(taskId: string): TaskCompletionLedger {
+    return {
+      readMerged: async () => ({
+        kind: 'ok',
+        repoKey: 'test-repo',
+        repositoryRoots: [root],
+        memoryRoot: null,
+        merged: new Map([[taskId, { prNumber: 1, prUrl: 'https://example.test/pull/1' }]]),
+      }),
+      requestRescan: () => undefined,
+    };
   }
 
   beforeEach(async () => {
@@ -257,13 +274,20 @@ describe('SpecHarvesterService — end-to-end concurrent-task attribution (task 
     },
   );
 
-  maybe('a cancelled task fails its events even with an approving review', async () => {
+  maybe('a cancelled task defers its events until a merged record lets the approving review decide', async () => {
     await writeSpecForSlug(specsRoot, 'TASK_2026_421', slug, 'APPROVED', 1_000, 3_000, 'cancelled');
     recordRun(store, slug, 2_100, 'TASK_2026_421', root);
 
-    expect(await svc.harvest()).toMatchObject({ reconciled: 1 });
+    // No merged record: the carrier fallback is deferred, never stamped failed.
+    expect(await svc.harvest()).toMatchObject({ reconciled: 0 });
     expect(rowByTask(db, slug, 'TASK_2026_421', root)).toMatchObject({
-      succeeded: 0, verdict_source: 'spec:TASK_2026_421',
+      succeeded: 1, reconciled_at: null, verdict_source: null,
+    });
+
+    // The merged record arrives: the approving work review now decides the row.
+    expect(await harvester(mergedLedger('TASK_2026_421')).harvest()).toMatchObject({ reconciled: 1 });
+    expect(rowByTask(db, slug, 'TASK_2026_421', root)).toMatchObject({
+      succeeded: 1, verdict_source: 'spec:TASK_2026_421',
     });
   });
 
