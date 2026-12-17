@@ -2069,6 +2069,37 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
   });
 
+  it('keeps a Codex child idle after its settled turn when the turn-state record is cleared', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.idResolved.notifyAll({
+      tabId: child.childSessionId,
+      realSessionId: CHILD_SDK,
+      timestamp: 1,
+    });
+    h.phases.set(CHILD_SDK, 'generating');
+    // The Codex turn stream publishes its native terminal on the adapter bus.
+    h.turnEnded(CHILD_SDK, {
+      lastAssistantMessage: 'wrote probe.md',
+      turnRevision: 3,
+    });
+    await flush();
+    // The broadcaster clears the turn-state record when the turn stream exits.
+    h.phases.delete(CHILD_SDK);
+
+    expect(h.spawner.status({ callerSessionId: PARENT })).toMatchObject({
+      ok: true,
+      children: [
+        {
+          sdkSessionId: CHILD_SDK,
+          status: 'idle',
+          turnsSettled: 1,
+          lastRecap: 'wrote probe.md',
+        },
+      ],
+    });
+  });
+
   it('dedupes a repeated event timestamp', async () => {
     const h = makeHarness();
     const child = await h.startChild();

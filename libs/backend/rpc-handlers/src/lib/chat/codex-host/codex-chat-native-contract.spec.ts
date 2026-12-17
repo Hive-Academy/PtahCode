@@ -24,6 +24,7 @@ import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testi
 import {
   CodexChatAdapter,
   CompactionBoundaryGenerationRegistry,
+  SdkAdapterEvents,
   SdkMessageTransformer,
   SessionTurnStateRegistry,
   SubagentStopNotices,
@@ -31,6 +32,7 @@ import {
   AskUserQuestionService,
   PendingResponseRegistry,
   type CodexChatEventCallbacks,
+  type SdkAdapterTurnEndedEvent,
   type SdkPermissionHandler,
   type SDKMessage,
 } from '@ptah-extension/agent-sdk';
@@ -551,12 +553,15 @@ function codexHarness(
       ...(sessionId ? { resume: liveIdentity } : {}),
     }),
   };
+  const adapterEvents = new SdkAdapterEvents(logger);
   const adapter = new CodexChatAdapter(
     {
       ...ports,
       driver: { admit: jest.fn(async () => ({ release: jest.fn() })) },
     },
     turnState,
+    undefined,
+    adapterEvents,
   );
   const {
     broadcaster,
@@ -580,6 +585,8 @@ function codexHarness(
     server,
     open,
     adapter,
+    adapterEvents,
+    turnState,
     ports: host,
     view,
     logger,
@@ -1067,6 +1074,38 @@ describe('Native Codex chat contracts end to end', () => {
       ).toBe(false);
       expect(h.callbacks.error).not.toHaveBeenCalled();
       expect(h.streamLogger.error).not.toHaveBeenCalled();
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('publishes the fake Codex terminal on the adapter bus, settling the child turn', async () => {
+    const h = codexHarness();
+    const ended: Array<{ event: SdkAdapterTurnEndedEvent; phase?: string }> = [];
+    h.adapterEvents.onTurnEnded((event) =>
+      ended.push({ event, phase: h.turnState.get(THREAD)?.phase }),
+    );
+    h.server.onTurnStart = () =>
+      h.server.notify(
+        turnStarted(),
+        ...agentText('Hello'),
+        tokenUsage(),
+        turnCompleted(),
+      );
+    try {
+      await h.start();
+      expect(ended).toHaveLength(1);
+      expect(ended[0].event).toMatchObject({
+        sessionId: THREAD,
+        cwd: '/workspace',
+        lastAssistantMessage: 'Hello',
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'completed',
+        turnRevision: expect.any(Number),
+      });
+      // The listener runs after the registry settled the turn.
+      expect(ended[0].phase).toBe('idle');
     } finally {
       h.dispose();
     }

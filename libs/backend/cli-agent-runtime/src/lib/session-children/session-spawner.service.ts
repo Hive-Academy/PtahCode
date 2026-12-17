@@ -3231,6 +3231,14 @@ export class SessionSpawnerService implements ISessionSpawner {
       case 'failed':
         return this.hasRunningLane(child) ? 'waiting' : 'idle';
       default:
+        // Between turns the broadcaster clears the turn-state record when the
+        // turn's stream exits, so a child that already settled a turn has no
+        // phase left to read. It is idle and ready for another turn, not
+        // starting again. A child with no settled turn is still in its
+        // first-turn window: the presentation layer labels it
+        // "starting (first turn not started)".
+        if (child.turnsSettled > 0)
+          return this.hasRunningLane(child) ? 'waiting' : 'idle';
         return 'starting';
     }
   }

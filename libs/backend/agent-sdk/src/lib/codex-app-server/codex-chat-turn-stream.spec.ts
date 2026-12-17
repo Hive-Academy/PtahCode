@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { SessionId } from '@ptah-extension/shared';
 import { CodexSessionUsageOwner } from './codex-session-usage-owner';
 import { streamCodexChatTurn, type CodexChatSession } from './codex-chat-turn-stream';
+import { SessionTurnStateRegistry } from '../helpers/session-turn-state.registry';
 
 describe('Codex dispatch billing', () => {
   it.each([
@@ -60,4 +61,121 @@ describe('Codex dispatch billing', () => {
       expect(JSON.stringify([events, checkpoint, stats.mock.calls, logger.warn.mock.calls,
         logger.error.mock.calls])).not.toContain('SENTINEL_ONLY');
     });
+});
+
+describe('Codex native turn lifecycle', () => {
+  const id = SessionId.from('12345678-1234-4234-8234-123456789abc');
+  const identity = {
+    threadId: id,
+    contextId: 'ctx',
+    processGeneration: 1,
+    providerId: 'openai-codex',
+  };
+
+  function harness(terminal: Record<string, unknown>) {
+    const usageOwner = new CodexSessionUsageOwner(id, id);
+    const session = {
+      id,
+      billingMode: 'subscription',
+      usageOwner,
+      abort: new AbortController(),
+      messageCount: 0,
+      profile: { cwd: '/worktree/child' },
+      sink: { endTurn: jest.fn() },
+      context: {
+        identity,
+        startTurn: async () => ({ turnId: 'turn' }),
+        async *events() {
+          yield {
+            ...identity,
+            turnId: 'turn',
+            type: 'textDelta',
+            itemId: 'answer',
+            delta: 'Hello',
+            sequence: 1,
+          };
+          yield {
+            ...identity,
+            turnId: 'turn',
+            type: 'terminal',
+            sequence: 2,
+            ...terminal,
+          };
+        },
+      },
+    } as unknown as CodexChatSession;
+    const turnState = new SessionTurnStateRegistry();
+    const ended = jest.fn();
+    const failed = jest.fn();
+    const deps = {
+      callbacks: () => ({
+        result: jest.fn(),
+        content: jest.fn(),
+        live: jest.fn(),
+        compaction: jest.fn(),
+        error: jest.fn(),
+      }),
+      turnState,
+      turnLifecycle: { turnEnded: ended, turnFailed: failed },
+      completedTurn: jest.fn(),
+      persistUsage: jest.fn(),
+      persistDuration: jest.fn(),
+      onIdle: jest.fn(),
+      stats: jest.fn(),
+      logger: { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn() },
+      error: (code: string, operation: string) =>
+        Object.assign(new Error(`${code}:${operation}`), { code, operation }),
+      failure: (error: unknown) => error,
+      interrupt: jest.fn(async () => true),
+      close: jest.fn(async () => undefined),
+      notifyCompaction: jest.fn(),
+    } as unknown as Parameters<typeof streamCodexChatTurn>[2];
+    return { session, deps, turnState, ended, failed };
+  }
+
+  it('publishes one turnEnded from a fake Codex terminal, settling the turn', async () => {
+    const h = harness({ status: 'completed' });
+    for await (const _event of streamCodexChatTurn(h.session, { text: 'go' }, h.deps)) {
+      // drain
+    }
+    expect(h.ended).toHaveBeenCalledTimes(1);
+    expect(h.ended).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: id,
+        cwd: '/worktree/child',
+        lastAssistantMessage: 'Hello',
+        backgroundTasks: [],
+        sessionCrons: [],
+        terminalReason: 'completed',
+        turnRevision: expect.any(Number),
+        timestamp: expect.any(Number),
+      }),
+    );
+    expect(h.failed).not.toHaveBeenCalled();
+    expect(h.turnState.get(id)?.phase).toBe('idle');
+  });
+
+  it('publishes turnFailed from a fake failed Codex terminal', async () => {
+    const h = harness({
+      status: 'failed',
+      error: { code: 'serverError', message: 'boom' },
+    });
+    await expect(async () => {
+      for await (const _event of streamCodexChatTurn(h.session, { text: 'go' }, h.deps)) {
+        // drain
+      }
+    }).rejects.toBeDefined();
+    expect(h.failed).toHaveBeenCalledTimes(1);
+    expect(h.failed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: id,
+        cwd: '/worktree/child',
+        error: 'unknown',
+        terminalReason: null,
+        turnRevision: expect.any(Number),
+      }),
+    );
+    expect(h.ended).not.toHaveBeenCalled();
+    expect(h.turnState.get(id)?.phase).toBe('failed');
+  });
 });
