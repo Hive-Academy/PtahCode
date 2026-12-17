@@ -297,6 +297,8 @@ import type {
   ChatAgentSessionsResult,
   ChatCancelQueuedStartParams,
   ChatCancelQueuedStartResult,
+  ChatDismissFailedStartParams,
+  ChatDismissFailedStartResult,
 } from './rpc/rpc-chat.types';
 // Carry-over (TASK_2026_865)
 import type {
@@ -1348,6 +1350,10 @@ export interface RpcMethodRegistry
   'chat:cancel-queued-start': {
     params: ChatCancelQueuedStartParams;
     result: ChatCancelQueuedStartResult;
+  };
+  'chat:dismiss-failed-start': {
+    params: ChatDismissFailedStartParams;
+    result: ChatDismissFailedStartResult;
   };
   'session:list': { params: SessionListParams; result: SessionListResult };
   'session:load': { params: SessionLoadParams; result: SessionLoadResult };
@@ -3934,6 +3940,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'chat:running-agents': true,
   'chat:agent-sessions': true,
   'chat:cancel-queued-start': true,
+  'chat:dismiss-failed-start': true,
   'chat:resume': true,
   'chat:history-page': true,
   'session:list': true,

@@ -72,6 +72,8 @@ import type {
   ChatAgentSessionsResult,
   ChatCancelQueuedStartParams,
   ChatCancelQueuedStartResult,
+  ChatDismissFailedStartParams,
+  ChatDismissFailedStartResult,
   ChatResumeParams,
   ChatResumeResult,
   ChatHistoryPageParams,
@@ -160,6 +162,7 @@ export class ChatRpcHandlers {
     'chat:running-agents',
     'chat:agent-sessions',
     'chat:cancel-queued-start',
+    'chat:dismiss-failed-start',
     'agent:backgroundList',
     'chat:carry-over-check',
     'chat:carry-over',
@@ -480,6 +483,26 @@ export class ChatRpcHandlers {
           ?? { kind: 'unavailable' };
       },
     );
+    this.wire<ChatDismissFailedStartParams, ChatDismissFailedStartResult>(
+      'chat:dismiss-failed-start',
+      'registerDismissFailedStart',
+      async (params) => {
+        if (!params || typeof params !== 'object' || Array.isArray(params) ||
+            !isWorkspacePath(params.workspaceRoot) || typeof params.childSessionId !== 'string' ||
+            !SessionId.safeParse(params.childSessionId)) {
+          throw new RpcUserError('Invalid failed start dismissal request', 'INVALID_PARAMS');
+        }
+        const activeRoot = this.workspace?.getWorkspaceRoot();
+        const { workspaceRoot, childSessionId } = params;
+        if (!activeRoot || !this.isOpenWorkspacePath(workspaceRoot) ||
+            !isPathWithinRoots(workspaceRoot, [activeRoot]) ||
+            !isPathWithinRoots(activeRoot, [workspaceRoot])) {
+          return { kind: 'unavailable' };
+        }
+        return this.sessionSpawner?.dismissFailedStart?.(workspaceRoot, childSessionId)
+          ?? { kind: 'unavailable' };
+      },
+    );
     this.unsubscribeStartup ??= this.webviewManager
       ? this.sessionSpawner?.onStartupChanged?.((update) => this.publishStartupUpdate(update))
       : undefined;
@@ -535,6 +558,7 @@ export class ChatRpcHandlers {
         'chat:running-agents',
         'chat:agent-sessions',
         'chat:cancel-queued-start',
+        'chat:dismiss-failed-start',
         'agent:backgroundList',
         'agent:backgroundStop',
         'chat:carry-over-check',
