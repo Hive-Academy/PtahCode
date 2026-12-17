@@ -48,7 +48,7 @@ export type CliEffortSettingKey =
 
 /**
  * Status column. System rows show only what detection reports (D11: no quota state, no system-CLI test):
- * Ready / Disabled / Not installed, and Needs API key for Cursor. Instance rows map `PtahCliSummary.status`
+ * Ready / Disabled / Not installed, and Needs key for Cursor. Instance rows map `PtahCliSummary.status`
  * (#43), with Disabled when the instance is switched off.
  */
 export type CliMatrixStatusKind =
@@ -318,7 +318,7 @@ const NOT_INSTALLED: CliMatrixStatus = {
 };
 const CURSOR_NEEDS_KEY: CliMatrixStatus = {
   kind: 'needs-key',
-  label: 'Needs API key',
+  label: 'Needs key',
   tone: 'warning',
 };
 

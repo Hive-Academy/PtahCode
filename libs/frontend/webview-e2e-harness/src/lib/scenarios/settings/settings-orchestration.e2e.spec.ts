@@ -548,11 +548,11 @@ for (const host of HOSTS) {
       await expect(
         page.locator('[data-testid="cli-provider-card-cursor"]'),
       ).toBeVisible();
-      // This row is the Ptah AI CLI agents table (`cli-matrix-rows.ts`), not a
-      // Settings > Providers card, so it keeps its own "Needs API key" label.
+      // This row is the Ptah AI CLI agents table (`cli-matrix-rows.ts`); its
+      // missing-key label matches the Settings > Providers cards.
       await expect(
         page.locator('[data-testid="cli-provider-card-cursor"]'),
-      ).toContainText('Needs API key');
+      ).toContainText('Needs key');
       await expect(
         page.locator('[data-testid="cli-provider-card-cursor"]'),
       ).toHaveAttribute('data-state', 'muted');

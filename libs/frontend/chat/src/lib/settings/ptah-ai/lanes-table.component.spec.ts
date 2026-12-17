@@ -109,7 +109,7 @@ const keylessCursor = (): LaneTableRow =>
     versionLabel: null,
     credentialAction: true,
     model: { key: 'cursorModel', value: '' },
-    status: { kind: 'needs-key', label: 'Needs API key', tone: 'warning' },
+    status: { kind: 'needs-key', label: 'Needs key', tone: 'warning' },
   }) as LaneTableRow;
 
 const expand = (
@@ -1266,7 +1266,7 @@ describe('LanesTableComponent', () => {
   describe('instance status', () => {
     it('shows Sign in for needs-key and emits attention', async () => {
       const row = instance('a', {
-        status: { kind: 'needs-key', label: 'Needs API key', tone: 'warning' },
+        status: { kind: 'needs-key', label: 'Needs key', tone: 'warning' },
       });
       const { fixture, host } = await mount([row]);
       const attention = jest.fn();

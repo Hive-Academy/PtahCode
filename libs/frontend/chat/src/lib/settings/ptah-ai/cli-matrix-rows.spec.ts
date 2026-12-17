@@ -342,7 +342,7 @@ describe('cliMatrixRows', () => {
 
     it('keeps Cursor actionable in the Uninstalled group with the Credentials action', () => {
       expect(row('cursor')).toMatchObject({
-        status: { kind: 'needs-key', label: 'Needs API key', tone: 'warning' },
+        status: { kind: 'needs-key', label: 'Needs key', tone: 'warning' },
         installed: false,
         interactive: false,
         credentialAction: true,
