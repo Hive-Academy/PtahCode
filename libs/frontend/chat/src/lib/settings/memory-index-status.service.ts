@@ -122,8 +122,11 @@ export class MemoryIndexStatusService {
     this.retryFailed.set(false);
     const before = this.pushed();
     const settings = this.scoped?.settings();
+    // A displayed local model error is retried first. The empty request does that.
+    const localError = this.current()?.error !== undefined;
     const target =
       settings &&
+      !localError &&
       settings.config.providerId !== 'local' &&
       settings.reembed?.stage === 'failed'
         ? {

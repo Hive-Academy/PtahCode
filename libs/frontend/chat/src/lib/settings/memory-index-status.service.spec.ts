@@ -140,6 +140,25 @@ describe('MemoryIndexStatusService', () => {
     await state.retry();
     expect(state.retryFailed()).toBe(false);
   });
+  it('retries the local model first while its load error is displayed', async () => {
+    const scoped = signal<EmbedderStatusWire['reembed']>({
+      ...snapshot(1).reembed,
+      stage: 'failed',
+      jobId: 'workspace-7',
+    });
+    const { state, rpc, hydrate } = setup(null, scoped);
+    await hydrate({ ...snapshot(1), error: { message: 'load failed' } });
+    rpc.call.mockResolvedValueOnce(
+      rpcSuccess({ ok: true, status: snapshot(2) }),
+    );
+    await state.retry();
+    expect(rpc.call).toHaveBeenLastCalledWith(
+      'embedder:retry',
+      {},
+      { timeout: 60000 },
+    );
+  });
+
   it('keeps a successful model retry when the initial pull finishes last', async () => {
     const failed = {
       ready: false,
