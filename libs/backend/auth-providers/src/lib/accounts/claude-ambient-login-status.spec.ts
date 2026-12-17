@@ -174,6 +174,36 @@ describe('ClaudeAmbientLoginStatusReader', () => {
     });
   });
 
+  describe('account identity', () => {
+    it('returns the identity a signed-in login proved, from the cached read', async () => {
+      await readWith(SIGNED_IN);
+      // The cached answer needs no second child.
+      await expect(reader.accountIdentity()).resolves.toBe('ref');
+      expect(commands.probes).toHaveLength(1);
+    });
+
+    it.each([
+      ['signed out', SIGNED_OUT],
+      ['unreadable', UNREADABLE],
+    ])('reports no identity for a %s login', async (_label, outcome) => {
+      await readWith(outcome);
+      await expect(reader.accountIdentity()).resolves.toBeNull();
+    });
+
+    it('drops the identity when a refresh reaches its deadline', async () => {
+      await readWith(SIGNED_IN);
+      const pending = reader.read({ refresh: true });
+      await flush();
+      jest.advanceTimersByTime(AMBIENT_READ_DEADLINE_MS);
+      await pending;
+      // The unverified read is cached as unknown; no positive identity survives.
+      await expect(reader.accountIdentity()).resolves.toBeNull();
+      expect(commands.probes).toHaveLength(2);
+      commands.last().resolve(UNREADABLE);
+      await flush();
+    });
+  });
+
   describe('probe env', () => {
     it('passes the allowlist plus CLAUDE_CONFIG_DIR and never an API key', async () => {
       env['CLAUDE_SECURESTORAGE_CONFIG_DIR'] = '/secure';

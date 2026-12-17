@@ -9,7 +9,8 @@
  * wordings, so a lane that merely printed another vendor's message (a grep
  * over this very repository, for instance) is not misread as limited:
  *
- * - Claude      "5-hour limit reached ∙ resets 2am"
+ * - Claude      "5-hour limit reached ∙ resets 2am" (the `claude` CLI, a
+ *               Ptah CLI lane on Claude, or the `anthropic` owner)
  * - Codex       "usage limit … try again at 5:05 PM"
  * - Antigravity "RESOURCE_EXHAUSTED … reset after 144h24m50s" (provisional)
  * - OpenCode    "Free usage exceeded" (provisional)
@@ -213,6 +214,7 @@ const matchKimi: PatternMatcher = (text) =>
  * it on an unknown provider would misread a plain rate limit as quota.
  */
 const MATCHERS: Readonly<Record<string, readonly PatternMatcher[]>> = {
+  claude: [matchClaude],
   codex: [matchCodex],
   antigravity: [matchAntigravity],
   opencode: [matchOpenCode],

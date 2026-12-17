@@ -73,6 +73,16 @@ describe('classifyLaneLimit', () => {
       expect(result).toMatchObject({ failureKind: 'quota' });
       expect(result?.windowKey).toBeUndefined();
     });
+
+    it('classifies the standalone Claude CLI by the same wording', () => {
+      expect(
+        classify('claude', '5-hour limit reached ∙ resets 2am'),
+      ).toMatchObject({
+        failureKind: 'quota',
+        windowKey: 'five_hour',
+        pattern: 'claude-limit-reached',
+      });
+    });
   });
 
   describe('F35 — Codex "usage limit … try again at <clock>"', () => {

@@ -250,6 +250,7 @@ const STRUCTURED_EXIT_ZERO_AUTH_ERROR =
  */
 const LANE_SUCCESS_BILLING: Partial<Record<CliType, PlanLimitBilling>> = {
   antigravity: 'plan',
+  claude: 'plan',
   codex: 'unknown',
   copilot: 'unknown',
   opencode: 'unknown',

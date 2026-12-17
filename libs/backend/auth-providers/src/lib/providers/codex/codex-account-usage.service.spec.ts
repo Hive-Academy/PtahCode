@@ -1575,6 +1575,7 @@ describe('CodexAccountUsageService', () => {
           {} as never,
           h.service,
           new CodexHomeResolver(h.syntheticHome),
+          { accountIdentity: async () => null } as never,
         );
         // Discovery establishes the owner; persistence restores it as canonical.
         const discovered = await resolver.resolveCodexHomeOwner();

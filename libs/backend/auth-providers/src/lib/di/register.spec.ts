@@ -183,6 +183,9 @@ describe('required auth registration without the memory curator', () => {
     const registry = { register: jest.fn(() => jest.fn()) };
     c.registerInstance(SDK_TOKENS.SDK_SESSION_PLAN_LIMIT_REGISTRY, registry);
     c.registerInstance(SDK_TOKENS.SDK_SESSION_QUOTA_PROBE, {});
+    // The owner resolver's Claude login reader needs the CLI process boundary.
+    c.registerInstance(SDK_TOKENS.SDK_CLI_DETECTOR, { findExecutable: jest.fn() });
+    c.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, { spawn: jest.fn() });
     c.registerInstance(PLATFORM_TOKENS.STATE_STORAGE, {
       get: () => undefined,
       update: async () => undefined,

@@ -39,6 +39,7 @@ function createResolver(): {
     ownerForCliStore: jest.fn((cli: string) => ref(cli, 'cli-store')),
     ownerForAntigravity: jest.fn(() => ref('antigravity', 'account')),
     ownerForClaudeAccount: jest.fn(() => ref('anthropic', 'account')),
+    resolveClaudeCliOwner: jest.fn(async () => ref('anthropic', 'account')),
     ownerForPtahCli: jest.fn(async () => ref('ollama-cloud', 'credential')),
   } as unknown as jest.Mocked<LaneOwnerSource>;
   const logger = {
@@ -127,6 +128,30 @@ describe('LaneOwnerResolver', () => {
     );
     expect(owners.ownerForAntigravity).toHaveBeenCalledTimes(1);
     expect(owners.ownerForCliStore).not.toHaveBeenCalled();
+  });
+
+  it('reads the Claude CLI login before answering its lookup', async () => {
+    const { resolver, owners } = createResolver();
+
+    await expect(resolver.resolveOwnerForLane('claude')).resolves.toEqual(
+      ref('anthropic', 'account'),
+    );
+    expect(owners.resolveClaudeCliOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a Claude lookup with no owner, and logs no detail, when the read rejects', async () => {
+    const { resolver, owners, logger } = createResolver();
+    owners.resolveClaudeCliOwner.mockRejectedValue(
+      new RangeError('secret-bearing message'),
+    );
+
+    await expect(resolver.resolveOwnerForLane('claude')).resolves.toBe(
+      undefined,
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[LaneOwnerResolver] lane owner lookup failed',
+      { cli: 'claude', errorName: 'RangeError' },
+    );
   });
 
   it('keeps the Copilot owner unknown without a credential lookup', () => {
