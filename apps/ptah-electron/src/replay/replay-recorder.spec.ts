@@ -354,6 +354,7 @@ describe('ReplayRecorder and gate (B4)', () => {
       for (const method of [
         'remoteAccess:createPairingCode',
         'agent:permissionResponse',
+        'embedder:key',
       ]) {
         expect(isReplayExcludedRpc(method)).toBe(true);
         for (const success of [true, false]) {

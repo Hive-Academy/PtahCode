@@ -354,8 +354,7 @@ export class ReplayRecorder {
    */
   recordRpcCall(method: string, params: unknown, correlationId: string): void {
     this.runSafely(() => {
-      if (!method || typeof method !== 'string' || method === 'embedder:key')
-        return;
+      if (!method || typeof method !== 'string') return;
       const key = correlationId || `__anon_${method}`;
       if (isReplayExcludedRpc(method)) {
         this.pendingCalls.delete(key);

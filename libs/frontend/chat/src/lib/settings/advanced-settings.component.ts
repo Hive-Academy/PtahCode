@@ -239,7 +239,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                 >
                 <div class="pt-[var(--ptah-gap-controls)]">
                   @defer (on viewport) {
-                    @if (group.id === 'memory-upkeep' && isElectron) {
+                    @if (group.id === 'memory-upkeep' && isElectron && !isRemoteClient) {
                       <ptah-embedding-provider />
                     }
                     <ptah-advanced-settings-group
