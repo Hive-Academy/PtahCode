@@ -142,7 +142,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       try {
         (options.writeLog ?? console.info)(line);
       } catch {
-        /* Logging must not interrupt revocation. */
+        // degradation-audit: optional-capability - logging must not interrupt revocation.
       }
     }, clientIdReference);
     const desktop = safeNotifier(options.notifier, () =>
@@ -152,8 +152,12 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       this.getStatus(),
     );
     this.settings = new RemoteAccessSettingsStore(platform.userDataDir);
-    this.devices = new DeviceStore(platform.userDataDir, this.clock, () =>
-      this.admission.canAdmit(),
+    this.devices = new DeviceStore(
+      platform.userDataDir,
+      this.clock,
+      () => this.admission.canAdmit(),
+      undefined,
+      (id) => this.hub.closeDevice(id),
     );
     this.uploads = new RemoteUploadStore(
       platform.userDataDir,
@@ -354,6 +358,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
           { replaceUnreadable: true },
         );
     } catch {
+      // degradation-audit: reported - surface the settings failure during startup.
       return this.fail(
         { kind: 'settings-unreadable', path: this.settings.path },
         false,
@@ -369,6 +374,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
     try {
       await this.startUploads();
     } catch {
+      // degradation-audit: reported - block startup with the upload store error.
       return this.fail({
         kind: 'uploads-unreadable',
         path: this.uploads.root,
@@ -417,6 +423,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
           );
         }
       } catch {
+        // degradation-audit: reported - surface the bind failure and clean up exposure.
         const held =
           !!saved.ownership ||
           report.configured.kind === 'owned' ||
@@ -450,6 +457,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       this.changed();
       return { ok: true };
     } catch {
+      // degradation-audit: reported - fail startup if the current settings cannot be applied.
       if (!current()) return failed();
       return this.fail(
         { kind: 'settings-unreadable', path: this.settings.path },
@@ -535,6 +543,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         { replaceUnreadable: true },
       );
     } catch {
+      // degradation-audit: reported - expose both sign-out and settings failures.
       this.view.storeError = {
         kind: 'signout-and-settings-not-saved',
         devicesPath: this.devices.path,
@@ -574,6 +583,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         this.pairing.expire();
         await this.exposure.refresh();
       } catch {
+        // degradation-audit: reported - log the failed exposure check.
         this.log.event('exposure-check-failed');
       } finally {
         this.changed();
@@ -646,6 +656,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         try {
           await this.settings.update({ enabled: false });
         } catch {
+          // degradation-audit: reported - report failure to persist the disabled state.
           this.settingsError();
           return this.signOutResult(false);
         }
@@ -728,7 +739,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         // Checked after not-running/denyAll: a failed revoke can leave a stale
         // live record while admission is closed, and "not-running" is the
         // real cause the user needs to see, not "already paired."
-        if (this.devices.liveRecordCount() >= 1)
+        if (this.devices.hasBlockingDevice())
           return { ok: false, reason: 'already-paired' };
         if (!this.admission.isCurrent(generation)) return pending;
         if (this.manager.paused) return { ok: false, reason: 'paused' };
@@ -744,6 +755,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
           try {
             check = await this.exposure.refresh();
           } catch {
+            // degradation-audit: reported - refuse pairing when exposure is unknown.
             check = 'check-unknown';
           }
           this.changed();

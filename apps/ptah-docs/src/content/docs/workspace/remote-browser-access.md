@@ -51,7 +51,7 @@ The browser opens PtahCode. The work runs on the computer, not on the phone.
 - Only one browser tab or connection can be live at a time.
 - When you open a second tab or device, it takes over the connection.
 - The older tab shows a message and a **Retry** button. Select **Retry** to take the connection back.
-- To pair a different device, sign out all devices first.
+- To pair a different device, sign out all devices first. A device that paired but never connected does not count.
 - There is no list of paired devices. You cannot remove a single device. **Sign out all devices** removes every paired device.
 
 ## Security model
@@ -84,7 +84,7 @@ A remote browser can use only the features that are safe for the host:
 - **The pairing code is refused.** The code expired or was used. Make a new code on the desktop.
 - **The tab shows "Opened on another tab or device".** Another tab or device took over the connection. Select **Retry** to use PtahCode in this tab again.
 - **The browser shows a certificate warning.** PtahCode needs an HTTPS certificate for the address that you open. Use the tailnet address that the desktop app shows.
-- **Pairing fails after you entered the code, and a new pairing says a device is already paired.** The desktop app made a device record before the browser finished saving it. Select **Sign out all devices** on the desktop, then pair again.
+- **Pairing fails after you entered the code.** The browser did not save the sign-in. Allow site storage for the address, make a new code on the desktop, and pair again. A device that never connected does not hold the pairing slot.
 
 ## Related
 

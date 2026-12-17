@@ -516,15 +516,17 @@ it.each([
     });
   },
 );
-it('refuses a pairing code while a device is already paired', async () => {
+it('allows immediate pairing retries until the device confirms', async () => {
   await service.enable();
   const devices = service['devices'];
-  await devices.createDevice({
+  const { record } = await devices.createDevice({
     label: 'phone',
     originKind: 'tailnet',
     listenerInstanceId: null,
     epochAtCompare: devices.epoch,
   });
+  expect(await service.createPairingCode()).toMatchObject({ ok: true });
+  await devices.confirmDevice(record.deviceId);
   expect(await service.createPairingCode()).toEqual({
     ok: false,
     reason: 'already-paired',

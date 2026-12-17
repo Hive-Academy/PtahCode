@@ -55,8 +55,10 @@ it('refuses expired sessions read-only and records expiry on default WS verifica
   expect(mark).toHaveBeenCalledWith(record.deviceId);
   await mark.mock.results[0].value;
 });
-it('refuses a second device while a live device exists', async () => {
-  const { token } = await store.createDevice(input);
+it('refuses a second device once the first confirms', async () => {
+  const { token, record } = await store.createDevice(input);
+  await store.confirmDevice(record.deviceId);
+  expect(store.hasBlockingDevice()).toBe(true);
   await expect(store.createDevice(input)).rejects.toThrow(DeviceLimitError);
   expect(store.liveRecordCount()).toBe(1);
   const restart = open();
@@ -64,17 +66,92 @@ it('refuses a second device while a live device exists', async () => {
   expect(restart.liveRecordCount()).toBe(1);
   expect(restart.verify(token, ctx)).toMatchObject({ ok: true });
 });
-it('admits exactly one of two concurrent creations', async () => {
-  const results = await Promise.allSettled([
+it('atomically replaces an unconfirmed device immediately', async () => {
+  const { token } = await store.createDevice(input);
+  expect(store.hasBlockingDevice()).toBe(false);
+  const replacement = await store.createDevice(input);
+  await store.load();
+  expect(store.verify(token, ctx)).toEqual({ ok: false, reason: 'revoked' });
+  expect(store.verify(replacement.token, ctx)).toMatchObject({ ok: true });
+  expect(store.liveRecordCount()).toBe(1);
+});
+it('persists first confirmation and keeps the slot across reconnect and restart', async () => {
+  const { record } = await store.createDevice(input);
+  const confirmedAt = ++now;
+  await store.confirmDevice(record.deviceId);
+  await store.load();
+  now++;
+  expect(await store.confirmDevice(record.deviceId)).toMatchObject({
+    ok: true,
+    record: { confirmedAt },
+  });
+  await expect(store.createDevice(input)).rejects.toThrow(DeviceLimitError);
+});
+it.each([false, true])(
+  'protects legacy records regardless of recorded activity, touched=%s',
+  async (touched) => {
+    const { record } = await store.createDevice(input);
+    delete record.confirmedAt;
+    if (touched) record.lastSeenAt++;
+    await writeFile(
+      store.path,
+      JSON.stringify({
+        version: 1,
+        credentialEpoch: 0,
+        devices: [record],
+      }),
+    );
+    expect(await store.load()).toBe('ok');
+    now++;
+    expect(store.hasBlockingDevice()).toBe(true);
+    await expect(store.createDevice(input)).rejects.toThrow(DeviceLimitError);
+  },
+);
+it('rejects confirmation after expiry or a queued epoch change', async () => {
+  const { record } = await store.createDevice(input);
+  now += TOKENS.idleLifetimeMs;
+  expect(await store.confirmDevice(record.deviceId)).toEqual({
+    ok: false,
+    reason: 'expired',
+  });
+  const bump = store.bumpEpoch('manual');
+  const login = store.confirmDevice(record.deviceId);
+  await bump;
+  expect(await login).toEqual({ ok: false, reason: 'revoked' });
+});
+it.each(['before-rename', 'after-rename'] as const)(
+  'reports only committed revocations on %s replacement failure',
+  async (stage) => {
+    const { record, token } = await store.createDevice(input);
+    const onRevoked = jest.fn();
+    let first = true;
+    const write: AtomicWriter = async (path, data) => {
+      if (!first) return atomicWrite(path, data);
+      first = false;
+      if (stage === 'after-rename') await atomicWrite(path, data);
+      return { ok: false, stage };
+    };
+    store = new DeviceStore(dir, clock, () => admit, write, onRevoked);
+    await store.load();
+    await expect(store.createDevice(input)).rejects.toThrow(stage);
+    // Drain any queued revocation of the token that was never handed out.
+    await store.load();
+    if (stage === 'before-rename') {
+      expect(onRevoked).not.toHaveBeenCalled();
+      expect(store.verify(token, ctx).ok).toBe(true);
+    } else {
+      expect(onRevoked.mock.calls).toEqual([[record.deviceId]]);
+      expect(store.liveRecordCount()).toBe(0);
+    }
+  },
+);
+it('keeps only the last of two concurrent unconfirmed creations', async () => {
+  const [first, second] = await Promise.all([
     store.createDevice(input),
     store.createDevice(input),
   ]);
-  expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-  const rejected = results.filter((r) => r.status === 'rejected');
-  expect(rejected).toHaveLength(1);
-  expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
-    DeviceLimitError,
-  );
+  expect(store.verify(first.token, ctx)).toMatchObject({ reason: 'revoked' });
+  expect(store.verify(second.token, ctx).ok).toBe(true);
   const restart = open();
   expect(await restart.load()).toBe('ok');
   expect(restart.liveRecordCount()).toBe(1);
@@ -104,10 +181,11 @@ it('saves only metadata in owner-only storage, in queue order', async () => {
   expect(await readFile(store.path, 'utf8')).not.toContain(record.deviceId);
 });
 it('checks secret, admission, kind, listener instance and expiry in order across restart', async () => {
-  const { token } = await store.createDevice(input);
+  const { token, record } = await store.createDevice(input);
+  await store.confirmDevice(record.deviceId);
   // A store saved before the one-device limit can still hold one record of
   // each kind; admit the second here to cover that state.
-  jest.spyOn(store, 'liveRecordCount').mockReturnValueOnce(0);
+  jest.spyOn(store, 'hasBlockingDevice').mockReturnValueOnce(false);
   const loop = await store.createDevice({
     ...input,
     originKind: 'loopback',
