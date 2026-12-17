@@ -79,6 +79,18 @@ function root(scope: BotScope): string | null {
     ? scope.workspaceRoot.toLowerCase()
     : scope.workspaceRoot;
 }
+/**
+ * True when two stored workspace-root keys name the same workspace. Windows
+ * paths are case-insensitive; every other platform compares exactly. It folds
+ * with the same `toLowerCase` that {@link root} applies when writing a key, so
+ * a row written before that fold still matches its folded key.
+ */
+function sameRoot(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return a === b;
+  return process.platform === 'win32'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+}
 function content(definition: BotDefinition): unknown {
   const { revision, updatedAt, ...rest } = definition;
   void revision;
@@ -87,9 +99,7 @@ function content(definition: BotDefinition): unknown {
 }
 
 @injectable()
-export class SqliteBotRepository
-  implements BotRepository, BotLivenessReader
-{
+export class SqliteBotRepository implements BotRepository, BotLivenessReader {
   private now: () => number = Date.now;
   /** Set once a rollback itself fails, leaving the shared connection mid-transaction. */
   private unusable = false;
@@ -122,9 +132,10 @@ export class SqliteBotRepository
     this.parse(BotScopeSchema, scope);
     return this.db
       .prepare(
-        'SELECT * FROM bots WHERE scope_kind = ? AND workspace_root IS ? AND deleted_at IS NULL ORDER BY name, id',
+        'SELECT * FROM bots WHERE scope_kind = ? AND deleted_at IS NULL ORDER BY name, id',
       )
-      .all(scope.kind, root(scope))
+      .all(scope.kind)
+      .filter((raw) => this.inScope(raw, scope))
       .map((raw) => this.decode(raw));
   }
 
@@ -133,10 +144,12 @@ export class SqliteBotRepository
     this.parse(BotScopeSchema, scope);
     const raw = this.db
       .prepare(
-        'SELECT * FROM bots WHERE id = ? AND scope_kind = ? AND workspace_root IS ? AND deleted_at IS NULL',
+        'SELECT * FROM bots WHERE id = ? AND scope_kind = ? AND deleted_at IS NULL',
       )
-      .get(id, scope.kind, root(scope));
-    return raw === undefined ? null : this.decode(raw);
+      .get(id, scope.kind);
+    return raw === undefined || !this.inScope(raw, scope)
+      ? null
+      : this.decode(raw);
   }
 
   /** Any scope; archived bots are live, tombstoned ones are not. */
@@ -200,7 +213,7 @@ export class SqliteBotRepository
         const current = this.parse(rowSchema, raw);
         if (
           current.scope_kind !== definition.scope.kind ||
-          current.workspace_root !== root(definition.scope)
+          !sameRoot(current.workspace_root, root(definition.scope))
         )
           this.fail('scope-denied');
         if (
@@ -330,14 +343,23 @@ export class SqliteBotRepository
           'DELETE FROM bot_avatar_images WHERE owner_bot_id IS NULL AND expires_at <= ?',
         )
         .run(now);
-      const total = z.object({ total: integer }).parse(
-        this.db
-          .prepare(
-            `SELECT COALESCE(SUM(length(bytes)), 0) AS total
-        FROM bot_avatar_images WHERE owner_bot_id IS NULL AND scope_kind = ? AND workspace_root IS ?`,
-          )
-          .get(scope.kind, root(scope)),
-      ).total;
+      const total = this.db
+        .prepare(
+          `SELECT workspace_root, length(bytes) AS size
+        FROM bot_avatar_images WHERE owner_bot_id IS NULL AND scope_kind = ?`,
+        )
+        .all(scope.kind)
+        .reduce<number>((sum, raw) => {
+          const row = z
+            .object({ workspace_root: z.string().nullable(), size: integer })
+            .safeParse(raw);
+          // The table CHECKs make an unreadable row a corruption signal, not
+          // a row to skip: skipping it would silently under-count the quota.
+          if (!row.success) this.fail('invalid');
+          return sameRoot(row.data.workspace_root, root(scope))
+            ? sum + row.data.size
+            : sum;
+        }, 0);
       if (total + bytes.length > QUOTA) this.fail('quota');
       this.db
         .prepare(
@@ -370,10 +392,10 @@ export class SqliteBotRepository
     const raw = this.db
       .prepare(
         `SELECT * FROM bot_avatar_images WHERE image_id = ? AND scope_kind = ?
-      AND workspace_root IS ? AND (owner_bot_id IS NOT NULL OR expires_at > ?)`,
+      AND (owner_bot_id IS NOT NULL OR expires_at > ?)`,
       )
-      .get(imageId, scope.kind, root(scope), this.now());
-    if (raw === undefined) return null;
+      .get(imageId, scope.kind, this.now());
+    if (raw === undefined || !this.inScope(raw, scope)) return null;
     const row = this.parse(imageSchema, raw);
     return {
       imageId: row.image_id,
@@ -402,7 +424,7 @@ export class SqliteBotRepository
         );
         if (
           stored.scope_kind !== scope.kind ||
-          stored.workspace_root !== root(scope)
+          !sameRoot(stored.workspace_root, root(scope))
         )
           this.fail('scope-denied');
       }
@@ -415,6 +437,19 @@ export class SqliteBotRepository
         'UPDATE bot_avatar_images SET owner_bot_id = ?, expires_at = NULL WHERE image_id = ?',
       )
       .run(botId, imageId);
+  }
+
+  /**
+   * True when a raw row belongs to `scope`. The workspace root is compared in
+   * JS through {@link sameRoot} rather than in SQL: SQLite's `NOCASE` and
+   * `lower()` fold ASCII only, the stored key is folded with JS `toLowerCase`,
+   * and a row may predate that fold.
+   */
+  private inScope(raw: unknown, scope: BotScope): boolean {
+    const stored = z
+      .object({ workspace_root: z.string().nullable() })
+      .safeParse(raw);
+    return stored.success && sameRoot(stored.data.workspace_root, root(scope));
   }
 
   private decode(raw: unknown): StoredBot {
@@ -451,7 +486,7 @@ export class SqliteBotRepository
       value.schemaVersion !== row.schema_version ||
       value.revision !== row.revision ||
       value.scope.kind !== row.scope_kind ||
-      root(value.scope) !== row.workspace_root ||
+      !sameRoot(row.workspace_root, root(value.scope)) ||
       value.name !== row.name ||
       Number(value.enabled) !== row.enabled ||
       value.createdAt !== row.created_at ||

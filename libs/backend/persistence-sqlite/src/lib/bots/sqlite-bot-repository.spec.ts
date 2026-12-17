@@ -111,6 +111,16 @@ function update(
     ...overrides,
   };
 }
+/** Runs `work` while `process.platform` reports `platform`, then restores it. */
+function asPlatform<T>(platform: NodeJS.Platform, work: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { value: platform });
+  try {
+    return work();
+  } finally {
+    if (original) Object.defineProperty(process, 'platform', original);
+  }
+}
 
 describe('SqliteBotRepository', () => {
   let store: ReturnType<typeof open>;
@@ -321,9 +331,7 @@ describe('SqliteBotRepository', () => {
   });
 
   it('finds a workspace bot by the same root under a different Windows casing', () => {
-    const original = Object.getOwnPropertyDescriptor(process, 'platform');
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    try {
+    asPlatform('win32', () => {
       const root: BotScope = {
         kind: 'workspace',
         workspaceRoot: 'C:\\Projects\\Foo',
@@ -338,9 +346,106 @@ describe('SqliteBotRepository', () => {
       expect(
         store.repo.list(reopened).map((row) => row.definition?.id),
       ).toEqual([bot.id]);
-    } finally {
-      if (original) Object.defineProperty(process, 'platform', original);
-    }
+    });
+  });
+
+  it('reads a workspace row written before the Windows case fold under any casing', () => {
+    const scope: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    const imageId = randomUUID();
+    const bot = definition({ scope, avatar: { kind: 'image', imageId } });
+    // A pre-fix build stored the root exactly as given, without the win32 fold.
+    asPlatform('linux', () => {
+      store.repo.stageAvatar(imageId, scope, 'image/png', Buffer.from('bytes'));
+      store.repo.save(bot, null);
+    });
+    asPlatform('win32', () => {
+      const reopened: BotScope = {
+        kind: 'workspace',
+        workspaceRoot: 'c:\\projects\\foo',
+      };
+      expect(store.repo.get(bot.id, reopened)?.definition?.id).toBe(bot.id);
+      expect(
+        store.repo.list(reopened).map((row) => row.definition?.id),
+      ).toEqual([bot.id]);
+      expect(store.repo.revisions(bot.id, reopened)).toHaveLength(1);
+      expect(store.repo.readAvatar(imageId, reopened)?.ownerBotId).toBe(bot.id);
+      store.repo.save(update(bot), 1);
+      expect(
+        store.repo.delete(bot.id, reopened, 2, {
+          memory: 'keep',
+          history: 'keep',
+        }),
+      ).toEqual({ revisionsRemoved: 0, imagesRemoved: 0 });
+      expect(store.repo.get(bot.id, reopened)).toBeNull();
+    });
+  });
+
+  it('keeps workspace-root matching case-sensitive outside Windows', () => {
+    const scope: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    const bot = definition({ scope });
+    asPlatform('linux', () => {
+      store.repo.save(bot, null);
+      const otherCasing: BotScope = {
+        kind: 'workspace',
+        workspaceRoot: 'c:\\projects\\foo',
+      };
+      expect(store.repo.get(bot.id, otherCasing)).toBeNull();
+      expect(store.repo.list(otherCasing)).toEqual([]);
+      expect(store.repo.get(bot.id, scope)?.definition?.id).toBe(bot.id);
+    });
+  });
+
+  it('lists only the rows of the requested workspace', () => {
+    const first: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    const second: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Bar',
+    };
+    const one = definition({ scope: first });
+    const two = definition({ scope: second });
+    store.repo.save(one, null);
+    store.repo.save(two, null);
+    expect(store.repo.list(first).map((row) => row.definition?.id)).toEqual([
+      one.id,
+    ]);
+    expect(store.repo.list(second).map((row) => row.definition?.id)).toEqual([
+      two.id,
+    ]);
+  });
+
+  it('counts staged images of a legacy-cased workspace against the quota', () => {
+    const scope: BotScope = {
+      kind: 'workspace',
+      workspaceRoot: 'C:\\Projects\\Foo',
+    };
+    asPlatform('linux', () => {
+      for (let index = 0; index < 10; index++)
+        store.repo.stageAvatar(
+          randomUUID(),
+          scope,
+          'image/png',
+          Buffer.alloc(2097152),
+        );
+    });
+    asPlatform('win32', () => {
+      expect(() =>
+        store.repo.stageAvatar(
+          randomUUID(),
+          { kind: 'workspace', workspaceRoot: 'c:\\projects\\foo' },
+          'image/png',
+          Buffer.from('one byte over'),
+        ),
+      ).toThrow('quota');
+    });
   });
 
   it('enforces scope/root and existing owner denial without changing records', () => {
