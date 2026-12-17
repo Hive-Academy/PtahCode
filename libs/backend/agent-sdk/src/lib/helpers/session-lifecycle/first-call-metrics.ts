@@ -57,6 +57,7 @@ export class FirstCallMetricsTap {
         cache_creation_input_tokens: counter(usage?.cache_creation_input_tokens),
         cache_read_input_tokens: counter(usage?.cache_read_input_tokens),
       });
+      // degradation-audit: optional-capability — local first-call metrics are best effort; by the privacy rule a write failure must not reach logs or Sentry.
       void sink.recordFirstCall?.(sample).catch(() => undefined);
     } catch {
       // A synchronous writer failure must also stay out of the stream error path.
