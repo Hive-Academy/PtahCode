@@ -186,6 +186,7 @@ describe('ChatInputComponent Command Center lock', () => {
               value: { text: string; files: never[]; images: never[] },
             ) => draft.set(id, value),
             clear: (id: string) => draft.delete(id),
+            registerLiveComposer: () => () => undefined,
           },
         },
         { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
