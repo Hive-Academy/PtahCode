@@ -18,9 +18,22 @@ describe('PTAH_CORE_SYSTEM_PROMPT', () => {
     );
   });
 
-  it('stays within the measured token budget plus five percent', () => {
-    expect(PTAH_CORE_SYSTEM_PROMPT.length).toBeLessThanOrEqual(9000);
-    expect(PTAH_CORE_SYSTEM_PROMPT_TOKENS).toBeLessThanOrEqual(2261);
+  it('stays within the measured token budget plus one percent', () => {
+    expect(PTAH_CORE_SYSTEM_PROMPT.length).toBeLessThanOrEqual(8600);
+    expect(PTAH_CORE_SYSTEM_PROMPT_TOKENS).toBeLessThanOrEqual(2150);
+  });
+
+  it('requires all three conditions and filters subagent questions', () => {
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('Ask only if all three hold');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('materially changes the outcome');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('cannot resolve it');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('costly to undo');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain(
+      'Bundle questions in at most one AskUserQuestion call per task (2–4 structured options, never plain-text lists)',
+    );
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain(
+      'Subagents cannot call it. They return questions to you for filtering first.',
+    );
   });
 
   it('carries the MCP substitution section exactly once', () => {
