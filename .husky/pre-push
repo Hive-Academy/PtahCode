@@ -23,8 +23,12 @@ echo "🚀 Running pre-push checks..."
 
 # DI invariant check — runs on every push regardless of branch (fast, ~2s).
 # Asserts every @inject(token) resolves to a register*(token, ...) call.
+# --skip-nx-cache: this gate must scan the tree as it is. The Nx cache key is
+# a hash of git-visible files, so a stale PASS entry (from another worktree,
+# or from a tree that carried a git-ignored registration file) must never
+# satisfy the hook while CI rejects the pushed tree (issue #1722).
 echo "🔗 Running di-lint (DI invariant check)..."
-npx nx run di-lint:lint
+npx nx run di-lint:lint --skip-nx-cache
 if [ $? -ne 0 ]; then
   echo "❌ di-lint failed — an @inject token has no matching registration."
   exit 1
