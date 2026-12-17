@@ -15,3 +15,8 @@ it.each([-1, NaN, Infinity, 1.1, Number.MAX_SAFE_INTEGER + 1, '4', undefined])(
     expect(firstCallBindings({ ...sample, input_tokens: value } as FirstCallMetrics)).toBeNull();
   },
 );
+
+it('rejects a missing or non-object sample', () => {
+  expect(firstCallBindings(null as unknown as FirstCallMetrics)).toBeNull();
+  expect(firstCallBindings(42 as unknown as FirstCallMetrics)).toBeNull();
+});

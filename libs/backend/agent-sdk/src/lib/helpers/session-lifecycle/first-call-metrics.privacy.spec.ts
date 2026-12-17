@@ -13,7 +13,7 @@ jest.mock('@sentry/node', () => ({
 
 const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
 
-async function build(full: boolean) {
+async function build(full: boolean, extra: Record<string, unknown> = {}) {
   const hooks = { createHooks: () => ({}) };
   const ctor = SdkQueryOptionsBuilder as unknown as new (...args: unknown[]) => SdkQueryOptionsBuilder;
   const builder = new ctor(
@@ -41,7 +41,7 @@ async function build(full: boolean) {
     sessionConfig: {
       projectPath: '/secret-path', tabId: 'secret-tab', model: 'claude-sonnet-4',
       preset: full ? 'enhanced' : undefined, systemPrompt: 'secret-prompt😀',
-      outputStyleBody: 'secret-style', corpusName: 'secret-name',
+      outputStyleBody: 'secret-style', corpusName: 'secret-name', ...extra,
     },
     enhancedPromptsContent: 'secret-guidance',
   });
@@ -141,4 +141,11 @@ it('skips replay, errors, subagents, streams and totals and latches even absent 
   expect(recordFirstCall.mock.calls[1][0].cache_read_input_tokens).toBeNull();
   new FirstCallMetricsTap(null).observe(assistant(), sections);
   new FirstCallMetricsTap({}).observe(assistant(), sections);
+});
+
+it('treats the default output style sentinel as no flag style', async () => {
+  const named = await build(false, { outputStyleName: 'custom-style', outputStyleBody: undefined });
+  const sentinel = await build(false, { outputStyleName: 'default', outputStyleBody: undefined });
+  expect(named.firstCallSections?.style_chars).toBeNull();
+  expect(sentinel.firstCallSections?.style_chars).not.toBeNull();
 });

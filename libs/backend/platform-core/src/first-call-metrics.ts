@@ -26,6 +26,7 @@ export type FirstCallSections = Omit<FirstCallMetrics,
 
 /** Snapshot exactly once before any await. Never bind caller-controlled keys. */
 export function firstCallBindings(sample: FirstCallMetrics): (number | null)[] | null {
+  if (!sample || typeof sample !== 'object') return null;
   if (Reflect.ownKeys(sample).length !== FIRST_CALL_FIELDS.length) return null;
   const values: (number | null)[] = [];
   for (const field of FIRST_CALL_FIELDS) {

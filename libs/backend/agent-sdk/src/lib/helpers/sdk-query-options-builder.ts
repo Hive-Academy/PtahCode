@@ -2065,7 +2065,7 @@ export class SdkQueryOptionsBuilder {
     );
 
     const delivered = withPhaseDelivery(systemPrompt, cwd, phase, skills, lengths);
-    if (flagStyleConfig?.outputStyleName?.trim()) lengths.style_chars = null;
+    if (normalizeOutputStyleSelection(flagStyleConfig?.outputStyleName)) lengths.style_chars = null;
     lengths.host_system_chars = Array.isArray(delivered)
       ? delivered.reduce((sum, block) => sum + block.length, 0)
       : typeof delivered === 'object' && delivered?.type === 'preset' ? delivered.append?.length ?? 0 : 0;
