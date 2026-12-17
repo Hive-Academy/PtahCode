@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2516_6255
-status: backlog
+status: in_review
 type: RESEARCH
 title: Audit the context at session start (53k) and propose reductions
 depends_on: []
