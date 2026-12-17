@@ -233,6 +233,10 @@ it('returns local fallback metadata through the bridge without secrets', async (
     degraded: true,
     route: { selectionRevision: 0 },
   });
+  expect(local.embed).toHaveBeenCalledWith(['needle'], {
+    inputType: 'query',
+    deadlineMs: undefined,
+  });
   expect(JSON.stringify(wire)).not.toContain('test-secret');
   await bridge.dispose();
 });
@@ -323,7 +327,7 @@ it('uses local search until this workspace has coverage in a shared space', asyn
   expect(transport).not.toHaveBeenCalled();
 });
 
-const modes = ['native', 'embedding only', 'fallback'];
+const modes = ['native', 'embedding only', 'fallback', 'ranking fallback'];
 it.each(modes)('checks worker reranking for %s', async (mode) => {
   const { db } = fixture;
   const root = folder('a');
@@ -347,7 +351,7 @@ it.each(modes)('checks worker reranking for %s', async (mode) => {
     .get() as { rowid: number };
   const candidate = { id: String(row.rowid), text: 'excerpt' };
   router.dispose();
-  const embedder = { ...local, canRerank: false };
+  const embedder = { ...local, canRerank: mode === 'ranking fallback' };
   router = new EmbeddingProviderRouter(
     fixture.connection,
     embedder,
@@ -367,7 +371,7 @@ it.each(modes)('checks worker reranking for %s', async (mode) => {
   const bridge = new HostBridgeEmbedder({
     modelId: local.modelId,
     dim: 32,
-    canRerank: false,
+    canRerank: embedder.canRerank,
     lookup: () => route,
     post: (message) => {
       if (message.kind === 'embed' || message.kind === 'rerank')
@@ -381,6 +385,19 @@ it.each(modes)('checks worker reranking for %s', async (mode) => {
       transport.mockRejectedValueOnce(new Error('offline'));
     const response = await bridge.query(partition, 'memory', 'needle');
     expect(response.degraded).toBe(mode === 'fallback');
+    if (mode === 'ranking fallback') {
+      transport.mockRejectedValueOnce(new Error('offline'));
+      await bridge
+        .reranker(partition)
+        ?.rerank('needle', [candidate], 1, performance.now() + 4500);
+      expect(local.rerank).toHaveBeenCalledWith(
+        'needle',
+        [candidate],
+        1,
+        undefined,
+      );
+      return;
+    }
     if (mode !== 'native') {
       expect(bridge.reranker(partition)).toBeNull();
       return;
@@ -393,6 +410,6 @@ it.each(modes)('checks worker reranking for %s', async (mode) => {
       await ranker?.rerank('needle', [candidate], 1, performance.now() + 4500),
     ).toEqual([{ id: candidate.id, score: 0.75 }]);
   });
-  expect(local.rerank).not.toHaveBeenCalled();
+  if (mode !== 'ranking fallback') expect(local.rerank).not.toHaveBeenCalled();
   await bridge.dispose();
 });

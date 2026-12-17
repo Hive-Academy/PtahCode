@@ -441,7 +441,13 @@ export class CodeSymbolStore implements ICodeSymbolReader {
       byRoot.set(row.workspace_root, keys);
     }
     for (const [root, keys] of byRoot)
-      queueWorkspaceVectors(this.connection.db, 'code', keys, root);
+      queueWorkspaceVectors(
+        this.connection.db,
+        'code',
+        keys,
+        root,
+        missingOnly,
+      );
     const db = this.connection.db;
     const reader = new VectorIndexReader(db);
     const route = reader.lookup(localSpace(this.embedder), 'code');
@@ -592,10 +598,18 @@ export class CodeSymbolStore implements ICodeSymbolReader {
           );
       })();
       this.revision++;
-      await this.fill([...new Set(hashes)]);
     } catch (error: unknown) {
       this.connection.handleFatalWriteError(error);
       throw error;
+    }
+    try {
+      await this.fill([...new Set(hashes)]);
+    } catch (error: unknown) {
+      // degradation-audit: reported - source and dirty keys committed together.
+      this.connection.handleFatalWriteError(error);
+      this.logger.warn(
+        '[code-symbol-store] Vector publication deferred for repair',
+      );
     }
   }
 

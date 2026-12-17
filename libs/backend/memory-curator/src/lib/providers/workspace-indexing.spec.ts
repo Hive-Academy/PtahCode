@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { renameSync, mkdirSync } from 'node:fs';
 import { VectorIndexRegistry } from '@ptah-extension/persistence-sqlite';
 import { embeddingDirectories } from '../testing/embedding-directories.fixture';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -96,6 +97,57 @@ function seed(root: string, id: string) {
     "INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at) VALUES (?,?,'x','function','f',?,'same',?,1,1,1)",
   ).run(id, root, id, textHash('same'));
 }
+it.each([1, 2])(
+  'fences old jobs at revision %i after a move and path reuse',
+  async (revision) => {
+    const { db } = fixture;
+    const root = folder('reuse');
+    for (let i = 0; i < revision; i++) configure(db, root, i, config, true);
+    await drain();
+    renameSync(root, root + '-moved');
+    expect(configure(db, root + '-moved', revision, config, true)).toBe(true);
+    mkdirSync(root);
+    expect(configure(db, root, 0, config, true)).toBe(true);
+    expect(selectedRoute(db, root, 'memory')).toBeNull();
+    await drain();
+    expect(
+      selectedRoute(db, root, 'memory')?.selectionRevision,
+    ).toBeGreaterThan(revision);
+  },
+);
+it('restarts a retiring job before the first textual chunk ID', async () => {
+  const { db } = fixture;
+  const root = folder('retire');
+  fixture.seedMemory({ id: 'm', workspaceRoot: root });
+  fixture.seedChunk({ id: '001', memoryId: 'm', ord: 0, text: 'restore' });
+  configure(db, root, 0, config, true);
+  await drain();
+  renameSync(root, root + '-away');
+  await pendingWorkspacePage(db, router, 'host')?.();
+  renameSync(root + '-away', root);
+  await drain();
+  expect(sent()).toEqual(['restore', 'restore']);
+});
+it('queues only uncovered hosted hashes on fingerprint hits', async () => {
+  const { db, connection } = fixture;
+  const root = folder('fp');
+  seed(root, 'x');
+  db.prepare(
+    "INSERT INTO code_symbol_files(workspace_root,file_path,fingerprint,updated_at) VALUES(?,'x','fp',1)",
+  ).run(root);
+  configure(db, root, 0, config, true);
+  await drain();
+  const store = new CodeSymbolStore(logger, connection, local, {
+    available: true,
+  });
+  const auth = authorize(db, root);
+  if (!auth) throw new Error();
+  expect(store.isFileUnchanged(root, 'x', 'fp')).toBe(true);
+  expect(workspaceProgress(db, auth).stage).toBe('ready');
+  db.exec('DELETE FROM code_vector_keys');
+  expect(store.isFileUnchanged(root, 'x', 'fp')).toBe(true);
+  expect(workspaceProgress(db, auth).stage).toBe('embedding');
+});
 it('shares one verified code key across ten roots and releases the last reference on revoke', async () => {
   const { db } = fixture;
   for (let i = 0; i < 10; i++) {

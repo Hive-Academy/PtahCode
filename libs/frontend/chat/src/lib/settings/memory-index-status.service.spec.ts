@@ -7,7 +7,7 @@ import type { EmbedderStatusWire } from '@ptah-extension/shared';
 import { EmbeddingSettingsService } from './embedding-settings.service';
 import { MemoryIndexStatusService } from './memory-index-status.service';
 
-function snapshot(sequence: number, generation = 1): EmbedderStatusWire {
+function snapshot(sequence: number, generation = 1) {
   return {
     ready: true,
     downloading: false,
@@ -19,7 +19,7 @@ function snapshot(sequence: number, generation = 1): EmbedderStatusWire {
       memory: { done: 1, total: 10 },
       code: { done: 2, total: 20 },
     },
-  };
+  } satisfies EmbedderStatusWire;
 }
 
 function setup(
@@ -40,6 +40,7 @@ function setup(
         provide: EmbeddingSettingsService,
         useValue: {
           settings: () => ({
+            workspaceRevision: 'token',
             config: { providerId: 'voyage' },
             reembed: scoped(),
           }),
@@ -66,7 +67,7 @@ function setup(
 
 describe('MemoryIndexStatusService', () => {
   it('keeps scoped progress separate from local generations and restores local progress on revoke', () => {
-    const scoped = signal(snapshot(1).reembed);
+    const scoped = signal<EmbedderStatusWire['reembed']>(snapshot(1).reembed);
     const { state, pushed } = setup(snapshot(4, 10), scoped);
     pushed.set({ ...snapshot(5, 10), downloading: true });
     TestBed.tick();
@@ -111,6 +112,34 @@ describe('MemoryIndexStatusService', () => {
     expect(state.status()?.ready).toBe(true);
   });
 
+  it('requires the displayed workspace job acknowledgement instead of global success', async () => {
+    const scoped = signal<EmbedderStatusWire['reembed']>({
+      ...snapshot(1).reembed,
+      stage: 'failed',
+      jobId: 'workspace-7',
+    });
+    const { state, rpc, hydrate } = setup(null, scoped);
+    await hydrate(snapshot(1));
+    rpc.call.mockResolvedValueOnce(
+      rpcSuccess({ ok: true, status: snapshot(2) }),
+    );
+    await state.retry();
+    expect(rpc.call).toHaveBeenLastCalledWith(
+      'embedder:retry',
+      { workspaceRevision: 'token', jobId: 'workspace-7' },
+      { timeout: 60000 },
+    );
+    expect(state.retryFailed()).toBe(true);
+    rpc.call.mockResolvedValueOnce(
+      rpcSuccess({
+        ok: false,
+        queuedJobId: 'workspace-7',
+        status: snapshot(2),
+      }),
+    );
+    await state.retry();
+    expect(state.retryFailed()).toBe(false);
+  });
   it('keeps a successful model retry when the initial pull finishes last', async () => {
     const failed = {
       ready: false,

@@ -331,7 +331,8 @@ function semanticEdges(
     reader.withResolved(route, (h) =>
       h.kind === 'memory' ? readNodeVectors(db, nodes, deadlineMs, h) : null,
     );
-  if (!vectors) throw new Error('Local memory vector index unavailable');
+  if (!vectors?.some(Boolean))
+    throw new Error('Local memory vector index unavailable');
   const neighbors: { index: number; weight: number }[][] = nodes.map(() => []);
   for (let i = 0; i < nodes.length; i++) {
     if (deadlineMs !== undefined && performance.now() >= deadlineMs) {

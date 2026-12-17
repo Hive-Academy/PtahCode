@@ -1,6 +1,9 @@
 import { MEMORY_TOKENS } from './di/tokens';
 import type { EmbeddingProviderRouter } from './providers/embedding-provider-router';
-import { pendingWorkspacePage } from './providers/workspace-vector-targets';
+import {
+  pendingWorkspacePage,
+  queueWorkspaceVectors,
+} from './providers/workspace-vector-targets';
 import { scanCoverage } from './vector-coverage';
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
@@ -128,7 +131,9 @@ export class ReembedCoordinator
   ) {}
   refreshWorkspace(root: string) {
     this.router?.invalidate(root);
-    if (this.started) this.schedule(0);
+    if (!this.started || !this.writable() || this.paused()) return false;
+    this.schedule(0);
+    return true;
   }
 
   snapshot() {
@@ -292,6 +297,7 @@ export class ReembedCoordinator
     let delay: number | undefined;
     try {
       delay = await this.step();
+      if (signal.aborted) return;
       if (delay === 0) this.backoff = 250;
     } catch (error) {
       // degradation-audit: optional-capability - shutdown aborted the run.
@@ -456,10 +462,12 @@ export class ReembedCoordinator
             await workspacePage();
           } catch {
             // degradation-audit: optional-capability - leave the scoped job pending, independent of local readiness.
+            if (signal.aborted) return;
             this.logger.warn('[reembed] Workspace indexing deferred');
             this.emit('ready', undefined, true);
             return IDLE_MS;
           }
+          if (signal.aborted) return;
           this.emit('ready', undefined, true);
           return 50;
         }
@@ -534,23 +542,24 @@ export class ReembedCoordinator
       return 0;
     }
     if (schema.hasRetiredTables() && schema.retireBatch()) return 0;
+    // A persisted full rebuild already covers earlier pages, even across a restart.
+    if (kind === 'memory' && this.manual && job.stage === 'rebuilding')
+      this.manual.reset = false;
     const manual = kind === 'memory' && this.manual?.reset;
-    const rebuild = manual && (job.stage === 'ready' || job.stage === 'dirty');
-    if (rebuild || job.stage === 'pending' || job.stage === 'installing') {
+    if (manual || job.stage === 'pending' || job.stage === 'installing') {
       const scan = (index.count ??= scanCoverage(db, kind));
       const count = db.transaction(() => scan.next())();
       if (!count.done) return 0;
       const progress = initial(
-        rebuild ? 'rebuilding' : 'embedding',
+        manual ? 'rebuilding' : 'embedding',
         count.value,
       );
       const next = registry.checkpoint(lease, progress, () => true);
-      if (next && this.manual) this.manual.reset = false;
+      if (next && manual && this.manual) this.manual.reset = false;
       index.count = undefined;
       index.coverage = undefined;
       return this.advance(index, next);
     }
-    if (manual && this.manual) this.manual.reset = false;
     this.emit('embedding');
     signal.throwIfAborted();
     const next = await this.page(db, index, job);
@@ -566,7 +575,7 @@ export class ReembedCoordinator
     this.counts[index.kind] = { done: job.completed, total: job.total };
     if (job.stage === 'ready') {
       this.release();
-      if (index.kind === 'memory' && this.manual) {
+      if (index.kind === 'memory' && this.manual && !this.manual.reset) {
         this.manual.resolve();
         this.manual = undefined;
         if (!this.started) {
@@ -669,11 +678,13 @@ export class ReembedCoordinator
                   row.text,
                   row.text_hash,
                 ).changes
-              )
+              ) {
                 registry.markDirty(lease.namespaceId, {
                   sourceKey: hash,
                   sourceRevision: randomUUID(),
                 });
+                queueWorkspaceVectors(db, 'code', [hash], row.workspace_root);
+              }
             }
             return true;
           });
@@ -723,12 +734,21 @@ export class ReembedCoordinator
         return true;
       });
     }
-    const total = page.value;
-    return registry.publish(
-      lease,
-      { stage: 'ready', cursor: job.cursor, completed: total, total },
-      () => true,
-    );
+    // A cascade can remove the last occurrence without leaving a dirty key.
+    // Share the source snapshot with publication so a concurrent writer
+    // forces a retry instead of committing an obsolete count.
+    return db.transaction(() => {
+      const sql =
+        kind === 'memory'
+          ? 'SELECT count(*) n FROM memory_chunks c JOIN memories m ON c.memory_id=m.id WHERE c.owned=(m.owner_bot_id IS NOT NULL)'
+          : 'SELECT count(DISTINCT text_hash) n FROM code_symbols';
+      const total = (db.prepare(sql).get() as { n: number }).n;
+      return registry.publish(
+        lease,
+        { stage: 'ready', cursor: job.cursor, completed: total, total },
+        () => true,
+      );
+    })();
   }
 
   private async preflight(

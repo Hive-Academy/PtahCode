@@ -5,6 +5,15 @@ import {
 } from './embedding-endpoint';
 
 describe('embedding endpoints', () => {
+  it('limits the full normalized URL including the embedding suffix', () => {
+    const base = 'https://example.org/'.padEnd(2034, 'a');
+    expect(normalizeEmbeddingEndpoint('openai-compat', base)).toHaveLength(
+      2048,
+    );
+    expect(() =>
+      normalizeEmbeddingEndpoint('openai-compat', base + 'a'),
+    ).toThrow();
+  });
   it.each([
     'http://localhost:8080',
     'http://127.12.34.56',

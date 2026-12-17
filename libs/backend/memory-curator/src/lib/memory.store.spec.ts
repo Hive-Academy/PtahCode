@@ -739,6 +739,31 @@ describe('MemoryStore B5 — sqlite-vec rowid INTEGER affinity (native-gated)', 
     return { service, store, embedder };
   }
 
+  maybe('rolls back ordinary forget when its repair marker fails', async () => {
+    const { service, store, embedder } = await bootstrap();
+    try {
+      const id = await store.insertMemoryWithChunks(
+        { tier: 'recall', kind: 'fact', content: 'x', workspaceRoot: '/ws/A' },
+        [],
+      );
+      const offline = new MemoryStore(
+        makeLogger(),
+        service,
+        embedder,
+        makeVecStatus(false),
+      );
+      service.db.exec(
+        "CREATE TRIGGER reject_marker BEFORE INSERT ON embedding_index_dirty BEGIN SELECT RAISE(ABORT,'marker failed'); END",
+      );
+      expect(() => offline.forget(id)).toThrow('marker failed');
+      expect(
+        service.db.prepare('SELECT id FROM memories WHERE id=?').get(id),
+      ).toEqual({ id });
+      expect(offline.getWriteCounter('/ws/A')).toBe(0);
+    } finally {
+      service.close();
+    }
+  });
   maybe(
     'insertMemoryWithChunks writes memory + chunk + vec rows with matching rowid',
     async () => {

@@ -10,7 +10,12 @@ import {
   type Route,
 } from '@ptah-extension/persistence-sqlite';
 import type { ReembedProgressWire } from '@ptah-extension/shared';
-import { publish, textHash, type CodeSource } from '../code-vector-keys';
+import {
+  publish,
+  resolveMisses,
+  textHash,
+  type CodeSource,
+} from '../code-vector-keys';
 import {
   authorize,
   workspaceTableAvailable,
@@ -37,9 +42,9 @@ export function queueWorkspaceVectors(
   kind: IndexKind,
   keys: readonly string[],
   memoryIdOrCodeRoot: string,
+  missingOnly = false,
 ) {
-  const targets = selections(db);
-  if (!targets.length) return;
+  if (!workspaceTableAvailable(db)) return;
   const reader = new VectorIndexReader(db);
   const registry = new VectorIndexRegistry(db);
   const root =
@@ -51,17 +56,20 @@ export function queueWorkspaceVectors(
             { workspace_root: string | null } | undefined
         )?.workspace_root
       : memoryIdOrCodeRoot;
-  for (const auth of targets) {
-    if (auth.root !== root) continue;
-    const route = reader.lookup(auth.space, kind, auth.revision);
-    if (!route) continue;
-    for (const sourceKey of new Set(keys))
-      registry.markDirty(
-        route.namespaceId,
-        { sourceKey, sourceRevision: randomUUID() },
-        auth.root,
-      );
-  }
+  const auth = authorize(db, root);
+  if (!auth || auth.root !== root) return;
+  const route = reader.lookup(auth.space, kind, auth.revision);
+  if (!route) return;
+  const handle = missingOnly && kind === 'code' && reader.resolve(route);
+  const pending = handle
+    ? resolveMisses(db, handle, keys).map((row) => row.text_hash)
+    : new Set(keys);
+  for (const sourceKey of pending)
+    registry.markDirty(
+      route.namespaceId,
+      { sourceKey, sourceRevision: randomUUID() },
+      auth.root,
+    );
 }
 
 function eligibleRoots(db: SqliteDatabase, handle: VectorIndexHandle) {

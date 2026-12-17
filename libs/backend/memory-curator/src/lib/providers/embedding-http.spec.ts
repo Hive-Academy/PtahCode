@@ -34,30 +34,42 @@ async function loopback(
 }
 
 describe('embedding JSON transport', () => {
-  it('posts to loopback without credentials', async () => {
-    let auth: string | undefined;
-    let path: string | undefined;
-    let data = '';
-    await loopback(
-      (req, res) => {
-        auth = req.headers.authorization;
-        path = req.url;
-        req.on('data', (chunk) => (data += chunk));
-        req.on('end', () =>
-          res.end(JSON.stringify({ data: [{ index: 0, embedding: [1, 0] }] })),
-        );
-      },
-      async (endpoint) => {
-        const client = createOpenAICompatibleProvider({ space, endpoint });
-        expect(await client.embed(['fixture'])).toEqual([
-          new Float32Array([1, 0]),
-        ]);
-      },
-    );
-    expect(auth).toBeUndefined();
-    expect(path).toBe('/v1/embeddings');
-    expect(JSON.parse(data)).toEqual({ model: 'fixture', input: ['fixture'] });
-  });
+  it.each([undefined, 'fixture'])(
+    'posts to pinned loopback with key %s',
+    async (apiKey) => {
+      let auth: string | undefined;
+      let path: string | undefined;
+      let data = '';
+      await loopback(
+        (req, res) => {
+          auth = req.headers.authorization;
+          path = req.url;
+          req.on('data', (chunk) => (data += chunk));
+          req.on('end', () =>
+            res.end(
+              JSON.stringify({ data: [{ index: 0, embedding: [1, 0] }] }),
+            ),
+          );
+        },
+        async (endpoint) => {
+          const client = createOpenAICompatibleProvider({
+            space,
+            endpoint,
+            apiKey,
+          });
+          expect(await client.embed(['fixture'])).toEqual([
+            new Float32Array([1, 0]),
+          ]);
+        },
+      );
+      expect(auth).toBe(apiKey ? 'Bearer ' + apiKey : undefined);
+      expect(path).toBe('/v1/embeddings');
+      expect(JSON.parse(data)).toEqual({
+        model: 'fixture',
+        input: ['fixture'],
+      });
+    },
+  );
   it.each([302, 307, 401, 429])(
     'reports status %i once without following or replaying',
     async (status) => {

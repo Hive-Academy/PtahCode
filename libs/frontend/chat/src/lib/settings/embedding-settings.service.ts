@@ -59,6 +59,12 @@ export class EmbeddingSettingsService {
   private pending = false;
 
   constructor() {
+    // Provider cooldowns can expire without a local progress notification.
+    effect((cleanup) => {
+      if (this.settings()?.reembed?.stage !== 'waiting') return;
+      const timer = setInterval(() => void this.refresh(), 5000);
+      cleanup(() => clearInterval(timer));
+    });
     effect(() => {
       const generation = this.scope.generation();
       this.pushed();

@@ -1,4 +1,8 @@
 import 'reflect-metadata';
+import * as targets from './providers/workspace-vector-targets';
+import { configure, authorize } from './providers/workspace-embedding-settings';
+import { EmbeddingProviderRouter } from './providers/embedding-provider-router';
+import { embeddingDirectories } from './testing/embedding-directories.fixture';
 import { DatabaseSync } from 'node:sqlite';
 import type { StatsFs } from 'node:fs';
 import { truncateSync, statSync } from 'node:fs';
@@ -129,6 +133,96 @@ function seed(size: number) {
     });
 }
 
+it('rewrites a checkpointed background page on manual request', async () => {
+  seed(33);
+  let requested: Promise<void> | undefined;
+  embed
+    .mockImplementationOnce(async (texts) =>
+      texts.map(() => new Float32Array(32)),
+    )
+    .mockImplementationOnce(async (texts) => {
+      requested = coordinator.ensure('memory', 'manual');
+      return texts.map(() => new Float32Array(32));
+    });
+  const ready = stage('ready');
+  coordinator.start();
+  await ready;
+  await requested;
+  expect(embed.mock.calls.map(([rows]) => rows.length)).toEqual([32, 1, 32, 1]);
+});
+
+it('resumes an already checkpointed full rebuild after restart', async () => {
+  seed(33);
+  embed
+    .mockImplementationOnce(async (texts) =>
+      texts.map(() => new Float32Array(32)),
+    )
+    .mockImplementationOnce(async (texts) => {
+      coordinator.dispose();
+      return texts.map(() => new Float32Array(32));
+    });
+  await expect(coordinator.ensure('memory', 'manual')).rejects.toThrow(
+    'Rebuild stopped',
+  );
+  coordinator = create();
+  await coordinator.ensure('memory', 'manual');
+  expect(embed.mock.calls.map(([rows]) => rows.length)).toEqual([32, 1, 1]);
+});
+it('recounts deletions between the coverage scan and orphan pass', async () => {
+  seed(1);
+  let passes = 0;
+  coordinator.on('change', ({ stage }) => {
+    if (stage === 'embedding' && ++passes === 3)
+      fixture.db.exec('DELETE FROM memory_chunks');
+  });
+  const ready = stage('ready');
+  coordinator.start();
+  expect((await ready).memory).toEqual({ done: 0, total: 0 });
+});
+
+it.each([false, true])(
+  'ignores a disposed workspace page after restart (reject=%s)',
+  async (reject) => {
+    const router = new EmbeddingProviderRouter(fixture.connection, provider);
+    coordinator = new ReembedCoordinator(
+      logger,
+      fixture.connection,
+      provider,
+      { available: true },
+      null,
+      null,
+      router,
+    );
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    let finish!: () => void;
+    const page = new Promise<void>((resolve) => (finish = resolve));
+    const spy = jest
+      .spyOn(targets, 'pendingWorkspacePage')
+      .mockReturnValue(async () => {
+        entered();
+        await page;
+        if (reject) throw new Error('old run');
+      });
+    try {
+      coordinator.start();
+      await started;
+      coordinator.dispose();
+      coordinator.start(10000);
+      const listener = jest.fn();
+      coordinator.on('change', listener);
+      finish();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(listener).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalledWith(
+        '[reembed] Workspace indexing deferred',
+      );
+    } finally {
+      spy.mockRestore();
+      router.dispose();
+    }
+  },
+);
 it('resumes a failed second page, draining a write behind the cursor before ready', async () => {
   seed(33);
   const registry = new VectorIndexRegistry(fixture.db);
@@ -513,9 +607,31 @@ it('repairs a legacy hash introduced after installation before inference', async
   const ready = stage('ready');
   coordinator.start();
   await ready;
+  const root = embeddingDirectories(() => fixture.dbPath)('repair');
+  const db = fixture.db;
+  configure(
+    db,
+    root,
+    0,
+    {
+      providerId: 'openai-compat',
+      endpoint: 'https://one.example',
+      dimension: 32,
+      model: 'm',
+    },
+    true,
+  );
+  const auth = authorize(db, root);
+  if (!auth) throw new Error();
+  const hosted = new VectorIndexSchemaService(db).register(
+    auth.space,
+    'code',
+    auth.revision,
+  );
   fixture.db.exec(
     "INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at) VALUES('late','root','x','function','f','f','fresh','legacy',1,1,1)",
   );
+  db.prepare('UPDATE code_symbols SET workspace_root=?').run(root);
   const route = new VectorIndexSchemaService(fixture.db).lookup(
     localSpace(provider),
     'code',
@@ -528,6 +644,11 @@ it('repairs a legacy hash introduced after installation before inference', async
   const again = stage('ready');
   await coordinator.retry();
   await again;
+  expect(new VectorIndexRegistry(db).dirty(hosted.namespaceId, root)).toEqual([
+    expect.objectContaining({
+      sourceKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+    }),
+  ]);
   expect(embed).toHaveBeenCalledTimes(1);
   expect(
     fixture.db.prepare('SELECT length(text_hash) n FROM code_symbols').get(),

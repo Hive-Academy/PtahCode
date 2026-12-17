@@ -484,7 +484,7 @@ export class MemorySearchService implements IMemoryReader {
         query,
         topK,
         workspaceRoot,
-        deadlineMs ?? performance.now() + 5000,
+        deadlineMs,
         partition,
       );
     const scope = partition ?? ordinaryPartition(workspaceRoot);

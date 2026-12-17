@@ -232,13 +232,20 @@ export class SearchWorkerHostCalls {
         const deadline = performance.now() + remainingBudgetMs;
         verify();
         if (message.kind === 'embed') {
-          const result = await this.runEmbed(
-            'scoped-' + message.id,
-            deadline,
-            () => {
-              verify();
-              return router.query(target, kind, message.texts[0], deadline);
-            },
+          const work = this.runEmbed('scoped-' + message.id, deadline, () => {
+            verify();
+            return router.query(
+              target,
+              kind,
+              message.texts[0],
+              deadline,
+              'host',
+            );
+          });
+          const result = await withinBudget(
+            work,
+            remainingMs(deadline) - 200,
+            'host embed',
           );
           return {
             kind: 'embed-result',
@@ -251,17 +258,22 @@ export class SearchWorkerHostCalls {
           };
         }
         if (!partition || this.rerankRunning) throw new HostRerankBusyError();
-        const ranker = router.reranker(partition);
+        const ranker = router.reranker(partition, 'host');
         if (!ranker) throw new Error('No reranker');
-        const ranked = await this.runExclusive(() => {
+        const work = this.runExclusive(() => {
           verify();
           return ranker.rerank(
             message.query,
             message.candidates,
             message.topK,
-            deadline,
+            ranker === this.embedder ? undefined : deadline,
           );
         }, 'rerank');
+        const ranked = await withinBudget(
+          work,
+          remainingMs(deadline) - 200,
+          'host rerank',
+        );
         return {
           kind: 'rerank-result',
           id: message.id,
@@ -334,11 +346,9 @@ export class SearchWorkerHostCalls {
     let work = this.embeds.get(key);
     if (work) this.queuedEmbeds.get(key)?.extend(deadlineMs);
     if (!work) {
-      const started = this.runEmbed(key, deadlineMs, (deadline) =>
-        this.embedder.embed(texts, {
-          inputType: 'query',
-          deadlineMs: deadline,
-        }),
+      // Only waiters expire. Keep the admission slot until the worker replies or exits.
+      const started = this.runEmbed(key, deadlineMs, () =>
+        this.embedder.embed(texts, { inputType: 'query' }),
       ).then((vectors) => {
         if (
           vectors.length !== texts.length ||
@@ -393,7 +403,7 @@ export class SearchWorkerHostCalls {
     if (!work) {
       if (this.rerankRunning) return Promise.reject(new HostRerankBusyError());
       const started = this.runExclusive(
-        () => reranker.rerank(query, candidates, topK, deadlineMs),
+        () => reranker.rerank(query, candidates, topK),
         'rerank',
       ).then((ranked) => {
         const ids = new Set(candidates.map((c) => c.id));
@@ -444,7 +454,7 @@ export class SearchWorkerHostCalls {
   private runEmbed<T>(
     key: string,
     deadlineMs: number | undefined,
-    work: (deadline?: number) => Promise<T>,
+    work: () => Promise<T>,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let queueDeadlineMs = deadlineMs ?? Infinity;
@@ -458,14 +468,7 @@ export class SearchWorkerHostCalls {
           return;
         }
         this.runningEmbeds++;
-        void this.track(
-          Promise.resolve().then(() =>
-            work(
-              Number.isFinite(queueDeadlineMs) ? queueDeadlineMs : undefined,
-            ),
-          ),
-          'embed',
-        )
+        void this.track(Promise.resolve().then(work), 'embed')
           .then(resolve, reject)
           .finally(() => {
             this.runningEmbeds--;

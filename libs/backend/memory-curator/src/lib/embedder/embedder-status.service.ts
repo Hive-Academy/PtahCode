@@ -210,7 +210,10 @@ export class EmbedderStatusService {
     if (info.status === 'done') return;
     if (info.status === 'failed') {
       this.completed.add(target);
-      if (target === 'embedder') this.ready = false;
+      if (target === 'embedder') {
+        this.ready = false;
+        this.lastError = { message: 'The model could not load.' };
+      }
       if (this.downloadTarget === target) {
         this.downloadTarget = undefined;
         this.downloading = false;

@@ -25,6 +25,8 @@ import { createOpenAICompatibleProvider } from './openai-compatible';
 
 type Scope = MemoryPartition | string | undefined;
 type Credentials = Pick<IAuthSecretsService, 'getProviderKey'>;
+// The search host owns the timer outside its admission gate. Hosted HTTP always has its own deadline.
+type LocalWaitOwner = 'router' | 'host';
 type Failure = {
   revision: number;
   reason: 'rate-limited' | 'timeout' | 'invalid-response' | 'missing-key';
@@ -191,6 +193,7 @@ export class EmbeddingProviderRouter {
     kind: IndexKind,
     text: string,
     deadline = performance.now() + 5000,
+    localWait: LocalWaitOwner = 'router',
   ) {
     const db = this.connection.db;
     const root = typeof scope === 'string' ? scope : scope?.root;
@@ -214,16 +217,20 @@ export class EmbeddingProviderRouter {
     const local = reader.lookup(localSpace(this.local), kind);
     if (!local || !reader.resolve(local) || remainingMs(deadline) <= 200)
       throw new Error('Local index unavailable');
+    const localDeadline = localWait === 'host' ? undefined : deadline;
     const [vector] = await withinBudget(
-      this.local.embed([text], { inputType: 'query', deadlineMs: deadline }),
-      remainingMs(deadline) - 200,
+      this.local.embed([text], {
+        inputType: 'query',
+        deadlineMs: localDeadline,
+      }),
+      remainingMs(localDeadline) - 200,
       'local query',
     );
     if (vector?.length !== local.dim || !reader.resolve(local))
       throw new Error('Invalid local vector');
     return { route: local, vector, degraded: !!auth };
   }
-  reranker(scope: MemoryPartition) {
+  reranker(scope: MemoryPartition, localWait: LocalWaitOwner = 'router') {
     const local = isReranker(this.local) ? this.local : null;
     const auth = this.enabled && authorize(this.connection.db, scope.root);
     if (!auth || !auth.config.rerankModel) return local;
@@ -262,9 +269,10 @@ export class EmbeddingProviderRouter {
         attempt.degraded = true;
         if (!local || remainingMs(deadline) <= 200)
           throw new Error('Local reranker unavailable');
+        const localDeadline = localWait === 'host' ? undefined : deadline;
         return withinBudget(
-          local.rerank(query, candidates, topK, deadline),
-          remainingMs(deadline) - 200,
+          local.rerank(query, candidates, topK, localDeadline),
+          remainingMs(localDeadline) - 200,
           'local ranking',
         );
       },

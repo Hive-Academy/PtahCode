@@ -100,6 +100,52 @@ async function setup(initial = local) {
 }
 
 describe('Embedding provider', () => {
+  it('refreshes paused routing after cooldown without another push', async () => {
+    const { rpc, pushed, detect, root } = await setup(hosted);
+    jest.useFakeTimers();
+    try {
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({
+          ...hosted,
+          hasKey: true,
+          reasonCode: 'rate-limited',
+          reembed: {
+            jobId: 'workspace-3',
+            generation: 3,
+            sequence: 2,
+            stage: 'waiting',
+            memory: { done: 1, total: 1 },
+            code: { done: 1, total: 1 },
+          },
+        }),
+      );
+      pushed.set({ ready: true, downloading: false });
+      detect();
+      await jest.advanceTimersByTimeAsync(0);
+      detect();
+      expect(root.textContent).toContain(
+        'The provider reached its request limit.',
+      );
+      rpc.call.mockResolvedValueOnce(
+        rpcSuccess({
+          ...hosted,
+          hasKey: true,
+          reasonCode: undefined,
+          effectiveProvider: 'voyage',
+        }),
+      );
+      await jest.advanceTimersByTimeAsync(5000);
+      detect();
+      expect(root.textContent).not.toContain(
+        'The provider reached its request limit.',
+      );
+      const count = rpc.call.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(rpc.call).toHaveBeenCalledTimes(count);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
   it('starts local, previews a loopback URL and saves without hosted permission', async () => {
     const { root, choose, change, button, rpc } = await setup();
     expect(root.textContent).toContain(
@@ -153,6 +199,9 @@ describe('Embedding provider', () => {
       'Memory, code, search queries and rerank excerpts leave this machine.',
     );
     const warning = root.querySelector('#embedding-warning')?.textContent;
+    expect(warning).toContain(
+      'all memory and code already stored for this folder path, including items saved from earlier contents of this folder',
+    );
     expect(warning).toContain('/projects/alpha');
     expect(warning).toContain('https://localhost.example/team/v1/embeddings');
     expect(input('Allow sharing').checked).toBe(false);

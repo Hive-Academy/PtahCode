@@ -90,7 +90,7 @@ export class EmbedderRpcHandlers {
     );
     this.rpcHandler.registerMethod<EmbedderRetryParams, EmbedderRetryResult>(
       'embedder:retry',
-      () => this.handleRetry(),
+      (params) => this.handleRetry(params),
     );
     this.logger.info('[embedder] RPC handlers registered');
   }
@@ -112,36 +112,39 @@ export class EmbedderRpcHandlers {
     return { status: this.readStatus() };
   }
 
-  private async handleRetry(): Promise<EmbedderRetryResult> {
-    const resume = this.readStatus().reembed?.stage === 'failed';
-    const workspace = this.settings.retry();
+  private async handleRetry(
+    params: EmbedderRetryParams,
+  ): Promise<EmbedderRetryResult> {
+    if (
+      !params ||
+      typeof params !== 'object' ||
+      Array.isArray(params) ||
+      Object.keys(params).length
+    ) {
+      const queuedJobId = this.settings.retry(params);
+      return {
+        ok: false,
+        status: this.readStatus(),
+        ...(queuedJobId ? { queuedJobId } : {}),
+        message: queuedJobId
+          ? 'Workspace retry scheduled.'
+          : 'The retry failed.',
+      };
+    }
     try {
       await this.embedderStatus.retry();
       const status = this.readStatus();
-      const ok =
-        workspace ||
-        (resume
-          ? !!status.reembed && status.reembed.stage !== 'failed'
-          : status.ready);
       return {
-        ok,
+        ok: status.ready,
         status,
-        message: workspace
-          ? 'Workspace indexing resumed.'
-          : ok
-            ? resume
-              ? 'Indexing resumed.'
-              : 'The model is ready.'
-            : 'The retry failed.',
+        message: status.ready ? 'The model is ready.' : 'The retry failed.',
       };
     } catch {
       this.logger.warn('[embedder] Retry failed.');
       return {
-        ok: workspace,
+        ok: false,
         status: this.readStatus(),
-        message: workspace
-          ? 'Workspace indexing resumed.'
-          : 'The retry failed.',
+        message: 'The retry failed.',
       };
     }
   }

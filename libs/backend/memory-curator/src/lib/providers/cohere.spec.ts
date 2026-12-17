@@ -10,6 +10,23 @@ describe('Cohere API', () => {
   };
   const options = { space, apiKey: 'fixture', rerankModel: 'rerank-v3.5' };
   it.each([
+    ['embed-v5.0-fast', 768],
+    ['embed-v5.0-pro', 768],
+    ['embed-english-v3.0', undefined],
+  ] as const)('selects the width for %s', async (modelId, width) => {
+    const dim = width ?? 1024;
+    const embedding = Array<number>(dim).fill(1);
+    const transport = jest
+      .fn()
+      .mockResolvedValue({ embeddings: { float: [embedding] } });
+    await createCohereProvider({
+      ...options,
+      space: { ...space, modelId, dim },
+      transport,
+    }).embed(['text']);
+    expect(transport.mock.calls[0][1].output_dimension).toBe(width);
+  });
+  it.each([
     ['query', 'search_query'],
     ['document', 'search_document'],
   ] as const)('maps %s', async (inputType, task) => {

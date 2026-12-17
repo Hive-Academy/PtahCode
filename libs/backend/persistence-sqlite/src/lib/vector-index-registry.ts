@@ -83,10 +83,10 @@ export class VectorIndexRegistry {
           `
         UPDATE embedding_index_jobs
         SET lease_owner=@owner, lease_expiry=@until, sequence=sequence+1, updated_at=@now,
-          stage=CASE WHEN selection_revision=@revision THEN stage ELSE 'pending' END,
-          cursor=CASE WHEN selection_revision=@revision THEN cursor END,
-          completed=CASE WHEN selection_revision=@revision THEN completed ELSE 0 END,
-          total=CASE WHEN selection_revision=@revision THEN total ELSE 0 END,
+          stage=CASE WHEN selection_revision=@revision AND stage!='retiring' THEN stage ELSE 'pending' END,
+          cursor=CASE WHEN selection_revision=@revision AND stage!='retiring' THEN cursor END,
+          completed=CASE WHEN selection_revision=@revision AND stage!='retiring' THEN completed ELSE 0 END,
+          total=CASE WHEN selection_revision=@revision AND stage!='retiring' THEN total ELSE 0 END,
           error_code=NULL, selection_revision=@revision
         WHERE namespace_id=@namespaceId AND scope=@scope AND generation=@generation
           AND selection_revision<=@revision
@@ -119,26 +119,32 @@ export class VectorIndexRegistry {
   }
 
   renew(lease: IndexLease, ttlMs: number): boolean {
-    const now = Date.now();
-    return (
+    return this.db.transaction(() => {
+      // A no-op write upgrades the deferred transaction before the clock read.
       this.db
-        .prepare(
-          `UPDATE embedding_index_jobs SET lease_expiry=?, updated_at=?
+        .prepare('UPDATE embedding_index_jobs SET sequence=sequence WHERE 0')
+        .run();
+      const now = Date.now();
+      return (
+        this.db
+          .prepare(
+            `UPDATE embedding_index_jobs SET lease_expiry=?, updated_at=?
       WHERE namespace_id=? AND scope=? AND generation=? AND selection_revision=?
       AND lease_owner=? AND sequence=? AND lease_expiry>?`,
-        )
-        .run(
-          expiry(now, ttlMs),
-          now,
-          lease.namespaceId,
-          lease.scope,
-          lease.generation,
-          lease.selectionRevision,
-          lease.owner,
-          lease.sequence,
-          now,
-        ).changes === 1
-    );
+          )
+          .run(
+            expiry(now, ttlMs),
+            now,
+            lease.namespaceId,
+            lease.scope,
+            lease.generation,
+            lease.selectionRevision,
+            lease.owner,
+            lease.sequence,
+            now,
+          ).changes === 1
+      );
+    })();
   }
 
   release(lease: IndexLease): boolean {

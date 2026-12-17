@@ -1087,14 +1087,16 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   forget(id: MemoryId, access?: PartitionPrincipal): void {
     const partition = access?.partition ?? UNOWNED_ANY_ROOT;
     const pred = partitionPredicate(partition, 'id', '');
-    const change = this.inPrincipalTx(access, () => {
+    const change = this.connection.db.transaction(() => {
+      if (access) this.assertPrincipalLive(access);
       const found = this.lookupPartition(id, partition);
       this.connection.db
         .prepare(`DELETE FROM memories WHERE id = ? AND (${pred.sql})`)
         .run(id, ...pred.params);
       if (found) this.markDeletion();
       return found;
-    });
+    })();
+    // The in-memory cache generation advances only after a successful commit.
     if (change) this.markPartitionsChanged([change]);
   }
 

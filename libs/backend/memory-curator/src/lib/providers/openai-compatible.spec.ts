@@ -47,11 +47,39 @@ describe('OpenAI compatibility', () => {
     ]);
     expect(transport).toHaveBeenCalledWith(
       new URL(endpoint).origin + '/v1/embeddings',
-      { model: modelId, input: ['text'] },
+      {
+        model: modelId,
+        input: ['text'],
+        ...(_ === 'OpenAI' ? { dimensions: 2 } : {}),
+      },
       apiKey,
       expect.any(AbortSignal),
     );
   });
+  it.each(['text-embedding-3-small', 'text-embedding-3-large'])(
+    'requests a shortened %s vector',
+    async (modelId) => {
+      const transport = jest
+        .fn()
+        .mockResolvedValue({
+          data: [{ index: 0, embedding: Array<number>(768).fill(1) }],
+        });
+      const provider = createOpenAICompatibleProvider({
+        space: { ...space, modelId, dim: 768 },
+        endpoint: 'https://api.openai.com/v1',
+        apiKey: 'fixture',
+        transport,
+      });
+      const [vector] = await provider.embed(['text']);
+      expect(vector).toHaveLength(768);
+      expect(transport).toHaveBeenCalledWith(
+        'https://api.openai.com/v1/embeddings',
+        { model: modelId, input: ['text'], dimensions: 768 },
+        'fixture',
+        expect.any(AbortSignal),
+      );
+    },
+  );
   it('requires a key off loopback and redacts resolver failures', async () => {
     const transport = jest.fn();
     for (const apiKey of [

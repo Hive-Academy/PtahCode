@@ -290,11 +290,9 @@ async function rerank(
 
 async function warmup(): Promise<void> {
   await embed(['warmup']);
-  try {
-    await rerank('warmup', [{ id: 'x', text: 'warmup' }], 1);
-  } catch {
-    // degradation-audit: optional-capability - keep the embedder ready, retry on rerank.
-  }
+  void rerank('warmup', [{ id: 'x', text: 'warmup' }], 1).catch(() => {
+    // degradation-audit: optional-capability - retry the independent model on rerank.
+  });
 }
 
 function workerError(error: unknown): string {

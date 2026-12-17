@@ -176,7 +176,7 @@ describe('EmbedderRpcHandlers', () => {
       });
     });
 
-    it('resumes a failed job before model readiness', async () => {
+    it('does not claim local readiness when only a job resumed', async () => {
       embedderStatus.setSnapshot({
         ...push,
         reembed: { ...push.reembed, stage: 'failed' },
@@ -185,7 +185,7 @@ describe('EmbedderRpcHandlers', () => {
         embedderStatus.setSnapshot({ ...push, ready: false });
       });
       expect(await rpcHandler._call('embedder:retry', {})).toMatchObject({
-        ok: true,
+        ok: false,
         status: { ready: false, reembed: push.reembed },
       });
     });

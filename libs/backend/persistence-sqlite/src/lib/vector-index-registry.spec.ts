@@ -59,6 +59,16 @@ describe('VectorIndexRegistry', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('samples renewal time inside the write transaction', () => {
+    const lease = required(registry.claim(route, 'first', 100));
+    const clock = jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() =>
+        db.inTransaction ? Number.MAX_SAFE_INTEGER - 1000 : 1,
+      );
+    expect(registry.renew(lease, 100)).toBe(false);
+    expect(clock).toHaveBeenCalled();
+  });
   it('supports existing doubles and respects explicit rerank opt-out', () => {
     const double: IEmbedder = {
       dim: 32,

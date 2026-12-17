@@ -121,20 +121,37 @@ export class MemoryIndexStatusService {
     this.retrying.set(true);
     this.retryFailed.set(false);
     const before = this.pushed();
+    const settings = this.scoped?.settings();
+    const target =
+      settings &&
+      settings.config.providerId !== 'local' &&
+      settings.reembed?.stage === 'failed'
+        ? {
+            workspaceRevision: settings.workspaceRevision,
+            jobId: settings.reembed.jobId,
+          }
+        : undefined;
+    const current = () =>
+      !this.destroyRef.destroyed &&
+      (!target ||
+        (this.scoped?.settings()?.workspaceRevision ===
+          target.workspaceRevision &&
+          this.scoped.settings()?.reembed?.jobId === target.jobId));
     try {
-      const result = await this.rpc.call(
-        'embedder:retry',
-        {},
-        { timeout: 60000 },
-      );
-      if (this.destroyRef.destroyed) return;
+      const result = await this.rpc.call('embedder:retry', target ?? {}, {
+        timeout: 60000,
+      });
+      if (!current()) return;
       if (result.isSuccess() && result.data?.status)
         this.reconcile(before, result.data.status);
-      this.retryFailed.set(!result.isSuccess() || !result.data?.ok);
+      const accepted = target
+        ? result.data?.queuedJobId === target.jobId
+        : result.data?.ok;
+      this.retryFailed.set(!result.isSuccess() || !accepted);
       void this.scoped?.refresh();
     } catch {
       // degradation-audit: reported - the panel shows a fixed retry error.
-      if (!this.destroyRef.destroyed) this.retryFailed.set(true);
+      if (current()) this.retryFailed.set(true);
     } finally {
       if (!this.destroyRef.destroyed) this.retrying.set(false);
     }

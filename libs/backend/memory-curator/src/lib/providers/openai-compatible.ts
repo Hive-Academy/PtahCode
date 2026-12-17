@@ -7,6 +7,13 @@ export function createOpenAICompatibleProvider(
     provider: 'openai-compat',
     path: '',
     format: 'indexed',
-    body: (model, input) => ({ model, input }),
+    body: (model, input, _type, dim) => ({
+      model,
+      input,
+      ...(model === 'text-embedding-3-small' ||
+      model === 'text-embedding-3-large'
+        ? { dimensions: dim }
+        : {}),
+    }),
   });
 }

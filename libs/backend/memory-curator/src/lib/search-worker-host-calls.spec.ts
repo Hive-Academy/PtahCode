@@ -410,6 +410,32 @@ describe('SearchWorkerHostCalls', () => {
     await Promise.all([first, second]);
   });
 
+  it('keeps running embed and rerank independent of the first waiter deadline', async () => {
+    jest.useFakeTimers();
+    const vectors = deferred<Float32Array[]>();
+    const ranks = deferred<Ranked>();
+    const embed = jest.fn(() => vectors.promise);
+    const rerank = jest.fn(() => ranks.promise);
+    const service = new SearchWorkerHostCalls(
+      { ...makeWorkerClient(rerank), embed },
+      makeLogger(),
+    );
+    const start = performance.now();
+    const short = service.embed(['q'], start + 50);
+    const first = service.rerank('q', candidates, 2, start + 50);
+    await flush();
+    const long = service.embed(['q'], start + 500);
+    const joined = service.rerank('q', candidates, 2, start + 500);
+    jest.advanceTimersByTime(51);
+    await expect(short).rejects.toThrow();
+    await expect(first).rejects.toThrow();
+    expect(embed).toHaveBeenCalledWith(['q'], { inputType: 'query' });
+    expect(rerank).toHaveBeenCalledWith('q', candidates, 2);
+    vectors.resolve([new Float32Array([1])]);
+    ranks.resolve([]);
+    await expect(long).resolves.toHaveLength(1);
+    await expect(joined).resolves.toEqual([]);
+  });
   it('holds an embed slot until the embedder settles, not until the caller stops waiting', async () => {
     jest.useFakeTimers();
     const calls: Array<Deferred<Float32Array[]>> = [];
@@ -422,14 +448,15 @@ describe('SearchWorkerHostCalls', () => {
       makeEmbedder(embed),
       makeLogger(),
     );
-    const first = service.embed(['a']);
-    const second = service.embed(['b']);
+    const first = service.embed(['a'], performance.now() + 5000);
+    const second = service.embed(['b'], performance.now() + 5000);
     await flush();
     jest.advanceTimersByTime(5_000);
     await expect(first).rejects.toThrow(
       'host embed did not finish within 5000 ms',
     );
     await expect(second).rejects.toThrow('did not finish');
+    expect(embed).toHaveBeenCalledWith(['a'], { inputType: 'query' });
     // Both embeds are still running in the embedder: a third distinct one waits.
     const third = service.embed(['c']);
     await flush();

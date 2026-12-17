@@ -239,14 +239,21 @@ export interface EmbedderStatusResult {
   readonly status: EmbedderStatusWire;
 }
 
-/** Params for `embedder:retry` — empty. */
-export type EmbedderRetryParams = Record<string, never>;
+/** Empty for local recovery. Workspace actions must identify the displayed job. */
+export type EmbedderRetryParams =
+  | Record<string, never>
+  | {
+      readonly workspaceRevision: string;
+      readonly jobId: string;
+    };
 
 /**
- * Result for `embedder:retry`. `ok` indicates a resumed job or a ready model;
+ * Result for `embedder:retry`. Only local readiness sets ok. A workspace
+ * acknowledgement identifies a scheduled pass and promises no progress.
  * `message` is renderer-safe for the toast.
  */
 export interface EmbedderRetryResult {
+  readonly queuedJobId?: string;
   readonly ok: boolean;
   readonly status: EmbedderStatusWire;
   readonly message: string;

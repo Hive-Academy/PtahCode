@@ -8,6 +8,7 @@ const variableDimensions = new Set([
   'voyage-3.5',
   'voyage-3.5-lite',
   'voyage-code-3',
+  'voyage-code-4',
 ]);
 
 export function createVoyageProvider(options: NativeOptions) {

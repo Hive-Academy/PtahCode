@@ -112,7 +112,9 @@ export function normalizeEmbeddingEndpoint(
   let path = url.pathname.replace(/\/+$/, '');
   while (path.endsWith('/v1') || path.endsWith('/v1/embeddings'))
     path = path.replace(/\/v1(?:\/embeddings)?$/, '').replace(/\/+$/, '');
-  return url.origin + path + '/v1/embeddings';
+  const normalized = url.origin + path + '/v1/embeddings';
+  if (normalized.length > 2048) rejectEndpoint();
+  return normalized;
 }
 
 type ResolveHost = (

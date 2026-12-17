@@ -263,7 +263,9 @@ function destination(config: EmbeddingConfigWire) {
                     <bdi>{{ target.endpoint }}</bdi
                     ><br />
                     Memory, code, search queries and rerank excerpts leave this
-                    machine.
+                    machine. Ptah sends all memory and code already stored for
+                    this folder path, including items saved from earlier
+                    contents of this folder.
                   </p>
                   @if (needsSave()) {
                     <label class="flex items-start gap-[var(--ptah-gap-group)]">

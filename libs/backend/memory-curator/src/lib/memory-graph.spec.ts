@@ -99,6 +99,9 @@ describe('memory graph', () => {
   }
   beforeEach(mockRegisteredSpaces);
   afterEach(() => jest.restoreAllMocks());
+  it('reports unavailable semantics for an empty replacement index', () => {
+    expect(graph({}, true).semanticAvailable).toBe(false);
+  });
   it('omits semantic edges when the pinned generation expires', () => {
     jest
       .spyOn(VectorIndexReader.prototype, 'withResolved')

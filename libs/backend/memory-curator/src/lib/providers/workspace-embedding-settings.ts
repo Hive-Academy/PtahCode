@@ -242,14 +242,23 @@ export function configure(
   )
     throw new Error('Invalid workspace selection');
   const c = config.providerId === 'local' ? null : normalize(config);
-  const revision = expected + 1;
-  const consent =
-    c && allowHosted === true && !isLoopbackEndpoint(new URL(c.endpoint))
-      ? digest(canonical, identity, root, c, revision)
-      : null;
   return db.transaction(() => {
     const current = readEmbeddingWorkspace(db, canonical, identity);
     if ((current?.selection_revision ?? 0) !== expected) return false;
+    // A moved directory can leave jobs behind after its selection follows it.
+    // Fence every lease and cursor still associated with this source path.
+    const prior = db
+      .prepare(
+        'SELECT max(selection_revision) AS revision FROM embedding_index_jobs WHERE scope=?',
+      )
+      .get(root) as { revision: number | null };
+    const revision = Math.max(expected, prior.revision ?? 0) + 1;
+    if (!Number.isSafeInteger(revision))
+      throw new Error('Invalid workspace selection');
+    const consent =
+      c && allowHosted === true && !isLoopbackEndpoint(new URL(c.endpoint))
+        ? digest(canonical, identity, root, c, revision)
+        : null;
     // Collapse older alias rows atomically, including on revocation.
     db.prepare(
       'DELETE FROM embedding_workspace WHERE directory_id=? OR workspace_root=?',

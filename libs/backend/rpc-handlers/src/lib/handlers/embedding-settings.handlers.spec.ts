@@ -151,6 +151,35 @@ it('only returns presence and never reflects storage exceptions or key values', 
   expect(secrets.setProtectedProviderKey).toHaveBeenCalledTimes(2);
 });
 
+it.each(['set', 'delete'] as const)(
+  'acknowledges a committed %s after switching workspaces',
+  async (action) => {
+    const { workspaceRevision } = await read();
+    const switchRoot = () => {
+      root = join(dir, 'b');
+    };
+    if (action === 'set')
+      secrets.setProtectedProviderKey.mockImplementationOnce(async () => {
+        switchRoot();
+        return true;
+      });
+    else
+      secrets.deleteProviderKey.mockImplementationOnce(async () => {
+        switchRoot();
+        return undefined;
+      });
+    await expect(
+      call('key', {
+        workspaceRevision,
+        providerId: config.providerId,
+        endpoint: config.endpoint,
+        action,
+        ...(action === 'set' ? { value: 'fixture' } : {}),
+      }),
+    ).resolves.toEqual({ hasKey: action === 'set' });
+    expect(secrets.hasProviderKey).not.toHaveBeenCalled();
+  },
+);
 it('rejects stale workspace tokens after directory replacement as user errors', async () => {
   const { workspaceRevision } = await read();
   renameSync(root, root + '-old');
@@ -215,7 +244,7 @@ it('reports a live dirty memory route before code is ready and maps pause reason
     expect((await read()).reembed?.reasonCode).toBe(code);
   }
 });
-it('retries before settings are read with a normalized root and a cold local model', async () => {
+it('separates local recovery from scheduling the displayed workspace job', async () => {
   configureEmbeddingWorkspace(connection.db, root, 0, config, true);
   const rpc = {
     registerMethod: (
@@ -237,9 +266,30 @@ it('retries before settings are read with a normalized root and a cold local mod
     { refreshWorkspace } as never,
     secrets as never,
   ).register();
-  expect(await call('retry', {})).toMatchObject({ ok: true });
-  expect(retry).toHaveBeenCalled();
+  retry.mockRejectedValueOnce(new Error('offline'));
+  expect(await call('retry', {})).toMatchObject({ ok: false });
+  expect(refreshWorkspace).not.toHaveBeenCalled();
+  const snapshot = await read();
+  const request = {
+    workspaceRevision: snapshot.workspaceRevision,
+    jobId: snapshot.reembed?.jobId,
+  };
+  expect(await call('retry', { ...request, jobId: 'old' })).not.toHaveProperty(
+    'queuedJobId',
+  );
+  expect(refreshWorkspace).not.toHaveBeenCalled();
+  refreshWorkspace.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  expect(await call('retry', request)).not.toHaveProperty('queuedJobId');
+  expect(await call('retry', request)).toMatchObject({
+    ok: false,
+    queuedJobId: request.jobId,
+  });
   expect(refreshWorkspace).toHaveBeenCalledWith(root);
+  root = join(dir, 'b');
+  configureEmbeddingWorkspace(connection.db, root, 0, config, true);
+  expect(await call('retry', request)).not.toHaveProperty('queuedJobId');
+  expect(refreshWorkspace).toHaveBeenCalledTimes(2);
+  expect(retry).toHaveBeenCalledTimes(1);
 });
 it('allows only local settings reads without a usable directory identity', async () => {
   const fs = jest.requireActual<typeof import('node:fs')>('node:fs');

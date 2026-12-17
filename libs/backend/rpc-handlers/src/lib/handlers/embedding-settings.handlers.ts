@@ -197,17 +197,23 @@ export class EmbeddingSettingsHandlers {
           : reembed,
     };
   }
-  retry() {
-    if (!this.coordinator || !this.router?.enabled) return false;
+  retry(params: unknown): string | undefined {
+    if (!this.coordinator || !this.router?.enabled) return;
+    const input = z
+      .object({ workspaceRevision, jobId: z.string().min(1) })
+      .strict()
+      .safeParse(params);
+    if (!input.success) return;
     try {
-      const { root } = this.active();
+      const { root } = this.active(input.data.workspaceRevision);
       const auth = readEmbeddingSelection(this.db, root).authorization;
-      if (!auth) return false;
-      this.coordinator.refreshWorkspace(auth.root);
-      return true;
+      if (!auth) return;
+      const { jobId } = workspaceProgress(this.db, auth);
+      if (jobId !== input.data.jobId) return;
+      return this.coordinator.refreshWorkspace(auth.root) ? jobId : undefined;
     } catch {
-      // degradation-audit: optional-capability - no active BYO workspace; local retry remains available.
-      return false;
+      // degradation-audit: reported - stale bindings cannot request a workspace retry.
+      return undefined;
     }
   }
   register(rpc: Pick<RpcHandler, 'registerMethod'>) {
@@ -248,7 +254,7 @@ export class EmbeddingSettingsHandlers {
       (params) =>
         sanitized(async () => {
           const input = key.parse(params);
-          const { root, token } = this.active(input.workspaceRevision);
+          const { root } = this.active(input.workspaceRevision);
           if (!this.router?.enabled || !this.secrets)
             throw new StorageUnavailable();
           const id = embeddingKeySlot(input.providerId, input.endpoint);
@@ -265,14 +271,18 @@ export class EmbeddingSettingsHandlers {
             }
             if (!stored) throw new StorageUnavailable();
           } else await this.secrets.deleteProviderKey(id);
-          const affected = new Set([root]);
-          for (const auth of embeddingSelections(this.db))
-            if (auth.slot === id) affected.add(auth.root);
-          for (const target of affected)
-            this.coordinator?.refreshWorkspace(target);
-          const hasKey = await this.secrets.hasProviderKey(id);
-          this.active(token);
-          return { hasKey };
+          // Storage completion belongs to the captured slot, even if the view
+          // changed. Never make a committed write depend on a second key read.
+          try {
+            const affected = new Set([root]);
+            for (const auth of embeddingSelections(this.db))
+              if (auth.slot === id) affected.add(auth.root);
+            for (const target of affected)
+              this.coordinator?.refreshWorkspace(target);
+          } catch {
+            // degradation-audit: optional-capability - the next coordinator pass reads current credentials.
+          }
+          return { hasKey: input.action === 'set' };
         }),
     );
   }

@@ -186,6 +186,39 @@ function escape(_service: MemorySearchService, q: string): string {
   return escapeFtsQuery(q);
 }
 
+it.each([undefined, 1234])(
+  'passes deadline %s through to worker queue admission',
+  async (deadline) => {
+    const searchMemory = jest
+      .fn()
+      .mockResolvedValue({ hits: [], bm25Only: true });
+    const service = new MemorySearchService(
+      makeLogger(),
+      makeConnection(),
+      makeEmbedder(),
+      makeStore(),
+      makeObservationQueue(),
+      makeVecStatus(false),
+      undefined,
+      {
+        searchMemory,
+        graphMemories: jest.fn(),
+        searchSymbols: jest.fn(),
+        searchSymbolPage: jest.fn(),
+        listMemories: jest.fn(),
+        getChunks: jest.fn(),
+      },
+    );
+    await service.searchRich('q', 10, '/w', deadline);
+    expect(searchMemory).toHaveBeenCalledWith(
+      'q',
+      10,
+      '/w',
+      deadline,
+      undefined,
+    );
+  },
+);
 function makeService(): MemorySearchService {
   return new MemorySearchService(
     makeLogger(),

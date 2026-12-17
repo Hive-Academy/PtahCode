@@ -10,6 +10,22 @@ describe('Voyage API', () => {
   };
   const options = { space, apiKey: 'fixture', rerankModel: 'rerank-2.5' };
   it.each([
+    ['voyage-code-4', 512],
+    ['voyage-3', undefined],
+  ] as const)('selects the width for %s', async (modelId, width) => {
+    const dim = width ?? 1024;
+    const embedding = Array<number>(dim).fill(1);
+    const transport = jest
+      .fn()
+      .mockResolvedValue({ data: [{ index: 0, embedding }] });
+    await createVoyageProvider({
+      ...options,
+      space: { ...space, modelId, dim },
+      transport,
+    }).embed(['text']);
+    expect(transport.mock.calls[0][1].output_dimension).toBe(width);
+  });
+  it.each([
     ['query', 'query'],
     ['document', 'document'],
   ] as const)('maps %s', async (inputType, task) => {

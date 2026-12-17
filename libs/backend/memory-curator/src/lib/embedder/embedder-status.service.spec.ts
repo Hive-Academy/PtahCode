@@ -296,6 +296,7 @@ describe('EmbedderStatusService', () => {
       const { svc, embedder } = buildService();
       embedder.triggerProgress({ status: 'initiate', target: 'embedder' });
       embedder.triggerProgress({ status: 'failed', target: 'embedder' });
+      expect(svc.getStatus().error?.message).toBe('The model could not load.');
       embedder.triggerProgress({ status: 'progress', progress: 70 });
       expect(svc.getStatus()).toMatchObject({
         ready: false,
@@ -307,6 +308,7 @@ describe('EmbedderStatusService', () => {
       expect(svc.getStatus().downloading).toBe(true);
       embedder.triggerProgress({ status: 'ready', target: 'embedder' });
       expect(svc.getStatus().ready).toBe(true);
+      expect(svc.getStatus().error).toBeUndefined();
     });
 
     it('keeps the embedder ready when optional reranker warmup fails', () => {

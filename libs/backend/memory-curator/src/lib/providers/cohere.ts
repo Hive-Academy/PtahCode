@@ -10,7 +10,9 @@ export function createCohereProvider(options: NativeOptions) {
       texts,
       input_type: type === 'query' ? 'search_query' : 'search_document',
       embedding_types: ['float'],
-      ...(model === 'embed-v4.0' ? { output_dimension: dim } : {}),
+      ...(['embed-v4.0', 'embed-v5.0-fast', 'embed-v5.0-pro'].includes(model)
+        ? { output_dimension: dim }
+        : {}),
     }),
     rerankPath: '/v2/rerank',
     top: 'top_n',
