@@ -116,7 +116,7 @@ $ node scripts/verify.mjs --exec --task bench-refresh-1 -- npx tsc --noEmit --pr
 $ node scripts/verify.mjs --exec --task bench-refresh-2 -- npx jest --config libs/backend/vscode-core/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/vscode-core/src/services/subsystem-bringup.spec.ts
 [verify 2026-12-17T14:40:36.285Z] lock slot 1 acquired after 0s: bench-refresh-2
 [verify 2026-12-17T14:40:36.285Z] starting npx jest --config libs/backend/vscode-core/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/vscode-core/src/services/subsystem-bringup.spec.ts
-(node:257677) Warning: Failed to load the ES module: /home/abdo/projects/PtahCode/.claude-worktrees/chore-bench-baseline-refresh-103b40839444/libs/backend/vscode-core/jest.config.ts. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
+(node:257677) Warning: Failed to load the ES module: /home/dev/projects/PtahCode/.claude-worktrees/chore-bench-baseline-refresh-103b40839444/libs/backend/vscode-core/jest.config.ts. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
 (Use `node --trace-warnings ...` to show where the warning was created)
 Test Suites: 1 passed, 1 total
 Tests:       7 passed, 7 total
@@ -176,7 +176,7 @@ warning No cached ProjectGraph is available. The rule will be skipped.
 $ node scripts/verify.mjs --exec --task bench-refresh-focused-ts -- node -e 'const ts=require("typescript"),path=require("path"),file=path.resolve("libs/backend/vscode-core/tsconfig.spec.json"),config=ts.getParsedCommandLineOfConfigFile(file,{},ts.sys),files=["libs/backend/vscode-core/src/services/subsystem-bringup.ts","libs/backend/vscode-core/src/services/subsystem-bringup.spec.ts"].map(f=>path.resolve(f)),p=ts.createProgram(files,{...config.options,noEmit:true});for(const f of files){const src=p.getSourceFile(f),d=[...p.getSyntacticDiagnostics(src),...p.getSemanticDiagnostics(src)];console.log(f,d.length,"diagnostics");if(d.length){console.log(ts.formatDiagnostics(d,{getCurrentDirectory:process.cwd,getNewLine:()=>"\n",getCanonicalFileName:x=>x}));process.exitCode=1}}'
 [verify 2026-12-17T14:42:01.273Z] lock slot 0 acquired after 0s: bench-refresh-focused-ts
 [verify 2026-12-17T14:42:01.273Z] starting node -e const ts=require("typescript"),path=require("path"),file=path.resolve("libs/backend/vscode-core/tsconfig.spec.json"),config=ts.getParsedCommandLineOfConfigFile(file,{},ts.sys),files=["libs/backend/vscode-core/src/services/subsystem-bringup.ts","libs/backend/vscode-core/src/services/subsystem-bringup.spec.ts"].map(f=>path.resolve(f)),p=ts.createProgram(files,{...config.options,noEmit:true});for(const f of files){const src=p.getSourceFile(f),d=[...p.getSyntacticDiagnostics(src),...p.getSemanticDiagnostics(src)];console.log(f,d.length,"diagnostics");if(d.length){console.log(ts.formatDiagnostics(d,{getCurrentDirectory:process.cwd,getNewLine:()=>"\n",getCanonicalFileName:x=>x}));process.exitCode=1}}
-/home/abdo/projects/PtahCode/.claude-worktrees/chore-bench-baseline-refresh-103b40839444/libs/backend/vscode-core/src/services/subsystem-bringup.ts 0 diagnostics
-/home/abdo/projects/PtahCode/.claude-worktrees/chore-bench-baseline-refresh-103b40839444/libs/backend/vscode-core/src/services/subsystem-bringup.spec.ts 0 diagnostics
+/home/dev/projects/PtahCode/.claude-worktrees/chore-bench-baseline-refresh-103b40839444/libs/backend/vscode-core/src/services/subsystem-bringup.ts 0 diagnostics
+/home/dev/projects/PtahCode/.claude-worktrees/chore-bench-baseline-refresh-103b40839444/libs/backend/vscode-core/src/services/subsystem-bringup.spec.ts 0 diagnostics
 [verify 2026-12-17T14:42:01.985Z] lock released after 0.7s, exit code 0
 ```
