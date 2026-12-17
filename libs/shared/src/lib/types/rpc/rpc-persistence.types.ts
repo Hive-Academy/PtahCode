@@ -123,6 +123,7 @@ const stages = [
   'downloading',
   'hashing',
   'embedding',
+  'retiring',
   'waiting',
   'failed',
   'ready',

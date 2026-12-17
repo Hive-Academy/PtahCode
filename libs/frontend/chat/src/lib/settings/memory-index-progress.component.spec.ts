@@ -107,6 +107,18 @@ describe('MemoryIndexProgressComponent', () => {
     expect(element.textContent).toContain('Updating');
   });
 
+  it('announces old-table retirement separately from a model download', () => {
+    const { element } = render({
+      ready: true,
+      downloading: false,
+      reembed: { ...job, stage: 'retiring' },
+    });
+    const announcement = element.querySelector('[aria-live="polite"]')
+      ?.textContent;
+    expect(announcement).toContain('Removing old indexes');
+    expect(announcement).not.toContain('model download');
+  });
+
   it('does not display host failure details', () => {
     const { element } = render({
       ready: false,

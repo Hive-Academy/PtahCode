@@ -391,11 +391,10 @@ export class ReembedCoordinator
         : undefined;
     // Idle polling must not classify an already complete index as low-disk
     // or contend for the background lane.
-    if (
+    const indexesReady =
       !this.active &&
       !this.manual &&
       !workspacePage &&
-      !schema.hasRetiredTables() &&
       (['memory', 'code'] as const).every((kind) => {
         const route = schema.lookup(space, kind);
         const job = route && registry.job(route.namespaceId);
@@ -403,8 +402,8 @@ export class ReembedCoordinator
           return false;
         this.counts[kind] = { done: job.completed, total: job.total };
         return true;
-      })
-    ) {
+      });
+    if (indexesReady && !schema.hasRetiredTables()) {
       this.emit('ready');
       return this.started ? IDLE_MS : undefined;
     }
@@ -417,11 +416,23 @@ export class ReembedCoordinator
       signal.throwIfAborted();
       if (!this.governor.isClear()) return this.defer('busy');
     }
+    // Every index is already ready and only retired tables remain: dropping
+    // them frees disk and WAL headroom rather than consuming it, so the
+    // reservation that protects an active re-embed must not block it.
+    // `indexesReady` was captured before the governor await above, which can
+    // suspend this call; re-check `active`/`manual` freshly here so a job
+    // that started while suspended is never treated as retirement-only.
+    const onlyRetirement =
+      indexesReady &&
+      !this.active &&
+      !this.manual &&
+      schema.hasRetiredTables();
     // No reservation, claim, renewal or release during WAL pressure.
     if (
-      !this.checkedAt ||
-      Date.now() - this.checkedAt >= 5000 ||
-      this.pressure
+      !onlyRetirement &&
+      (!this.checkedAt ||
+        Date.now() - this.checkedAt >= 5000 ||
+        this.pressure)
     ) {
       const reason = await this.preflight(db, signal);
       signal.throwIfAborted();
@@ -455,7 +466,10 @@ export class ReembedCoordinator
         break;
       }
       if (!this.active) {
-        if (schema.hasRetiredTables() && schema.retireBatch()) return 0;
+        if (schema.hasRetiredTables()) {
+          this.emit('retiring');
+          if (schema.retireBatch()) return 0;
+        }
         this.emit('ready');
         if (workspacePage) {
           try {
@@ -541,7 +555,10 @@ export class ReembedCoordinator
       if (handle.generation !== lease.generation) this.release();
       return 0;
     }
-    if (schema.hasRetiredTables() && schema.retireBatch()) return 0;
+    if (schema.hasRetiredTables()) {
+      this.emit('retiring');
+      if (schema.retireBatch()) return 0;
+    }
     // A persisted full rebuild already covers earlier pages, even across a restart.
     if (kind === 'memory' && this.manual && job.stage === 'rebuilding')
       this.manual.reset = false;

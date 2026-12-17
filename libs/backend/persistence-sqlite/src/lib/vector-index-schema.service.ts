@@ -22,6 +22,7 @@ export interface EmbeddingWorkspaceRow {
   readonly selection_revision: number;
   readonly consent_digest: string | null;
   readonly consent_at: number | null;
+  readonly consent_marker: string | null;
 }
 
 export function readEmbeddingWorkspace(
@@ -32,7 +33,7 @@ export function readEmbeddingWorkspace(
   const row = db
     .prepare(
       `SELECT workspace_root, source_root, directory_id, provider_id, endpoint, model_id, dim,
-    rerank_model, selection_revision, consent_digest, consent_at
+    rerank_model, selection_revision, consent_digest, consent_at, consent_marker
     FROM embedding_workspace WHERE directory_id=@identity OR workspace_root=@workspaceRoot
     ORDER BY directory_id=@identity DESC, selection_revision DESC, provider_id='local' DESC LIMIT 1`,
     )

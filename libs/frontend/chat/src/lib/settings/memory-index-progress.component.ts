@@ -14,6 +14,7 @@ const stages = {
   downloading: 'Waiting for the model download.',
   hashing: 'Checking for duplicate content.',
   embedding: 'Updating the indexes.',
+  retiring: 'Removing old indexes to free space.',
   waiting: 'Indexing is paused.',
   failed: 'Indexing failed.',
   ready: 'The indexes are ready.',

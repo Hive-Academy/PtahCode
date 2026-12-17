@@ -10,6 +10,7 @@ import { vecSql as cleanup } from './migrations/0019_memory_chunks_vec_cleanup';
 import { sql as fingerprints } from './migrations/0077_code_symbol_files';
 import { sql as registry } from './migrations/0098_embedding_index_meta';
 import { sql as workspace } from './migrations/0099_embedding_workspace';
+import { sql as workspaceConsentMarker } from './migrations/0100_embedding_workspace_consent_marker';
 import {
   readEmbeddingWorkspace,
   VectorIndexReader,
@@ -315,7 +316,7 @@ describe('VectorIndexSchemaService', () => {
   it.each(['memory', 'code'] as const)(
     'keeps %s selections separate across hosts, equal widths and restart',
     (kind) => {
-      db.exec(workspace);
+      db.exec(workspace + workspaceConsentMarker);
       const wide = {
         ...space,
         providerId: 'voyage',

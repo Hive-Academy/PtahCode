@@ -1,6 +1,13 @@
-import { createHash } from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import {
   readEmbeddingWorkspace,
   VectorIndexRegistry,
@@ -79,6 +86,60 @@ export function embeddingDirectory(root: string, readOnly = false) {
 export function normalizeShareRoot(root: string) {
   return /^\\\\[^\\]+\\[^\\]+$/.test(root) ? root + '\\' : root;
 }
+
+// A directory's (dev, inode) identity can be reused by the filesystem once
+// the original directory is deleted, so an unrelated later directory can
+// carry a consented identity at the same path. The marker token lives inside
+// the directory itself (not the DB) so deleting that directory always takes
+// the token with it, regardless of inode reuse. Only its hash is persisted
+// (`consent_marker`): a leaked DB (e.g. a backup) cannot hand out a value
+// that, written into some other directory, would itself pass the check.
+function markerDir(canonical: string) {
+  return join(canonical, '.ptah', 'memory');
+}
+function markerPath(canonical: string) {
+  return join(markerDir(canonical), 'embedding-consent.token');
+}
+
+function readMarkerToken(canonical: string): string | undefined {
+  try {
+    const value = readFileSync(markerPath(canonical), 'utf8').trim();
+    return /^[0-9a-f]{64}$/.test(value) ? value : undefined;
+  } catch {
+    // degradation-audit: optional-capability - a missing or unreadable marker cannot authorize traffic.
+    return undefined;
+  }
+}
+
+// Called only after the DB transaction that stores hash(token) has already
+// committed, so a failure here can only leave this directory's own new,
+// not-yet-readable grant unmatched (fails closed on the next read) — it can
+// never undo or corrupt a previously valid, unrelated grant via a DB
+// rollback racing an already-written file.
+function writeMarkerFile(canonical: string, token: string): void {
+  const dir = markerDir(canonical);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(markerPath(canonical), token + '\n', { mode: 0o600 });
+  // The token is a secret proof of physical continuity, not a build
+  // artifact: committing it would let a restored or re-cloned copy of this
+  // same path (including, in the rare case a filesystem reuses an inode, an
+  // unrelated directory someone deliberately seeded with the committed
+  // bytes) keep passing this check on this machine. Self-ignore regardless
+  // of whether the project's own .gitignore covers `.ptah/`.
+  writeFileSync(join(dir, '.gitignore'), '*\n');
+}
+
+// Mirrors the grant path: a revoked or reconfigured-away-from-hosted row no
+// longer has a `consent_marker` to match, so the file backing it is cleared
+// too, rather than left behind as a stale, still-valid-format token that a
+// restored older DB snapshot/backup could later match again.
+function clearMarkerFile(canonical: string): void {
+  try {
+    unlinkSync(markerPath(canonical));
+  } catch {
+    // degradation-audit: optional-capability - nothing to clear, or the directory is already gone.
+  }
+}
 function digest(
   root: string,
   identity: string,
@@ -149,10 +210,16 @@ export function readSelection(
       ...(row.rerank_model ? { rerankModel: row.rerank_model } : {}),
     } as Destination);
     const hosted = !isLoopbackEndpoint(new URL(config.endpoint));
+    const marker = readMarkerToken(canonical);
     if (
       row.endpoint !== config.endpoint ||
       (hosted &&
         (row.consent_at === null ||
+          // A pre-marker consent row (migrated from before this check
+          // existed) has no token to verify: fail closed and ask again.
+          row.consent_marker === null ||
+          marker === undefined ||
+          hash(marker) !== row.consent_marker ||
           row.consent_digest !==
             digest(canonical, identity, source, config, revision)))
     )
@@ -242,9 +309,10 @@ export function configure(
   )
     throw new Error('Invalid workspace selection');
   const c = config.providerId === 'local' ? null : normalize(config);
-  return db.transaction(() => {
+  const result = db.transaction(() => {
     const current = readEmbeddingWorkspace(db, canonical, identity);
-    if ((current?.selection_revision ?? 0) !== expected) return false;
+    if ((current?.selection_revision ?? 0) !== expected)
+      return { committed: false, token: null };
     // A moved directory can leave jobs behind after its selection follows it.
     // Fence every lease and cursor still associated with this source path.
     const prior = db
@@ -259,15 +327,24 @@ export function configure(
       c && allowHosted === true && !isLoopbackEndpoint(new URL(c.endpoint))
         ? digest(canonical, identity, root, c, revision)
         : null;
+    // Generated fresh on every grant, so it always matches the directory
+    // that is live right now, even if an earlier grant's marker was lost or
+    // belonged to a directory that has since been replaced at this path.
+    // Only the hash is persisted here; the plaintext file write happens
+    // after this transaction commits (see below), so a failure writing it
+    // can only leave this row's own, not-yet-readable grant unmatched —
+    // never a previously committed, unrelated grant.
+    const token = consent ? randomBytes(32).toString('hex') : null;
+    const marker = token ? hash(token) : null;
     // Collapse older alias rows atomically, including on revocation.
     db.prepare(
       'DELETE FROM embedding_workspace WHERE directory_id=? OR workspace_root=?',
     ).run(identity, canonical);
-    return (
+    const committed =
       db
         .prepare(
-          `INSERT INTO embedding_workspace(workspace_root,source_root,directory_id,provider_id,endpoint,model_id,dim,rerank_model,selection_revision,consent_digest,consent_at)
- VALUES (@root,@source,@identity,@id,@endpoint,@model,@dim,@rerank,@revision,@consent,@time)`,
+          `INSERT INTO embedding_workspace(workspace_root,source_root,directory_id,provider_id,endpoint,model_id,dim,rerank_model,selection_revision,consent_digest,consent_at,consent_marker)
+ VALUES (@root,@source,@identity,@id,@endpoint,@model,@dim,@rerank,@revision,@consent,@time,@marker)`,
         )
         .run({
           root: canonical,
@@ -281,7 +358,16 @@ export function configure(
           revision,
           consent,
           time: consent ? Date.now() : null,
-        }).changes === 1
-    );
+          marker,
+        }).changes === 1;
+    return { committed, token: committed ? token : null };
   })();
+  if (result.committed) {
+    // Mirrors the grant path for symmetry: a row that no longer carries a
+    // marker should not leave a stale, still-valid-format token file behind
+    // for a later DB restore to match again.
+    if (result.token) writeMarkerFile(canonical, result.token);
+    else clearMarkerFile(canonical);
+  }
+  return result.committed;
 }
