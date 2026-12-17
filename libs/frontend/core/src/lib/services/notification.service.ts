@@ -92,11 +92,24 @@ export class NotificationService {
       this.individuallyPaused.delete(item.key);
     } else if (presentationChanged) {
       stateChanged = this.dismissed.delete(item.key);
+      const clock = this.clocks.get(item.key);
+      if (clock && item.source === 'git') {
+        // A replaced Git warning presentation is a new outage, not a
+        // cosmetic update of the old one: inheriting the previous clock
+        // would show it for almost no time when the reason changes shortly
+        // before the old warning expires (issue #1617).
+        clock.remainingMs = this.transientDuration(item.kind);
+        if (!clock.paused) clock.startedAt = Date.now();
+        stateChanged = true;
+      }
     }
     if (!REQUEST_KINDS.has(item.kind) && !this.clocks.has(item.key) &&
         (newLifecycle || presentationChanged)) {
-      const duration = item.kind === 'failure' ? 8000 : item.kind === 'warning' ? 10000 : 6000;
-      this.clocks.set(item.key, { remainingMs: duration, startedAt: Date.now(), paused: this.allPaused });
+      this.clocks.set(item.key, {
+        remainingMs: this.transientDuration(item.kind),
+        startedAt: Date.now(),
+        paused: this.allPaused,
+      });
       stateChanged = true;
     }
     if (prior && [...new Set([...Object.keys(prior), ...Object.keys(presented)])].every(field => field === 'actions'
@@ -248,6 +261,11 @@ export class NotificationService {
 
   private isRecent(item: AttentionItem): boolean {
     return item.kind === 'failure' || item.kind === 'warning';
+  }
+
+  /** Display time of a transient notice before it expires. */
+  private transientDuration(kind: AttentionKind): number {
+    return kind === 'failure' ? 8000 : kind === 'warning' ? 10000 : 6000;
   }
 
   private touch(): void { this.revision.update(value => value + 1); }
