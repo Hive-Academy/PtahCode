@@ -231,13 +231,71 @@ repeated the call with a relative path and passed.
 Cost of this round: **US$0.028** for Claude, with Codex and Antigravity on their
 subscriptions at US$0.
 
+### Navigation benchmark, round 3, at the current head
+
+Round 2 above measured the branch at `544a8de524`. Three commits landed after
+it, and two of them change the Electron bench credential path
+(`1054d91ded`, `93d36c96f2`). Round 3 repeats the pair at the heads that
+matter now:
+
+- Branch side: this worktree at `93d36c96f2`. The built app under
+  `dist/apps/ptah-electron` was produced at 22:03 on 2026-12-16, after the
+  production commit `1054d91ded` (22:02:43). The last commit is test-only, so
+  the build matches the head.
+- `main` side: the `bench-baseline` worktree, detached at `95bed7316e`.
+- Same corpus, same isolated homes and the same `ptah-haiku` arm as round 2.
+
+| Measure | `main` | This branch |
+| ------- | ------ | ----------- |
+| Correct answers | **8 of 8** | **8 of 8** |
+| Tool calls | 13 | 11 |
+| Calls by class | `ptah` 12, `native` 1 | `ptah` 11 |
+| Tool errors | **0** | **0** |
+| MCP calls the server logged | 12 | 11 |
+| `callerKind` on every logged call | `session` | `session` |
+| HTTP 401, HTTP 403 or gate refusal | **0** | **0** |
+| Wall time, 8 tasks | 111 s | 118 s |
+| Output tokens | 8,129 | 8,253 |
+| Cache read tokens | 616,860 | 553,002 |
+| Cache write tokens | 187,194 | 208,170 |
+| List-price equivalent, 8 tasks | US$0.3364 | US$0.3568 |
+| List-price equivalent per task | US$0.0420 | US$0.0446 |
+
+Tools used, branch against `main`: `ptah_grep` 5 against 6,
+`ptah_read_symbol` 4 against 3, `ptah_ast_analyze` 1 against 1,
+`ptah_search_files` 1 against 1. The `main` side also used
+`ptah_lsp_references` once and the native `Read` once; the branch side used no
+native fallback. Both error logs hold the same pre-existing lines
+(`task-specs` fingerprint, `child-process-gone`), and neither holds a
+credential error.
+
+The cost difference between the two sides is cache state, not model work. Round
+2 measured the branch at US$0.1642 and `main` at US$0.3350 with the same price
+table, because the branch run met a warm prompt cache. Output tokens, which the
+cache does not change, differ by 1.5 percent between the sides in round 3.
+
+### Long runs and token problems
+
+A short run cannot show that a credential survives a long one. The evidence for
+that is the smoke `bench` job on the branch head (run 49896756751, job
+153772299796): **51 minutes 58 seconds**, 5 hosts started and stopped clean, 456
+scored tool calls over the real HTTP transport, and **no HTTP 401, HTTP 403 or
+credential error in the whole log**. The `main`-side job (run 49811845299, job
+153470684662) holds **2 `transport HTTP_403` lines** in the same suite.
+
 ### Total live spend
 
 | Round | Cost |
 | ----- | ---- |
 | `bench` smoke comparison, both sides, in GitHub Actions | US$0.00 |
 | Live tool test, three low-price models | US$0.028 |
-| Navigation benchmark with Haiku, both sides | US$0.42 |
-| **Total** | **about US$0.45** |
+| Navigation benchmark with Haiku, round 2, both sides | US$0.50 |
+| Navigation benchmark with Haiku, round 3, both sides | US$0.69 |
+| **Total** | **about US$1.22** |
 
-The ceiling for the whole task was US$5.
+The ceiling for the whole task was US$5. Every figure is the list-price
+equivalent of the recorded token counts (Haiku 5.5: US$1.00 input, US$5.00
+output, US$0.10 cache read, US$1.25 cache write, per million tokens). The
+account is a Max subscription, so the benchmark was not billed per token. The
+round-2 figure is recomputed here with the same price table as round 3; the
+earlier note of US$0.42 used a slightly different table.
