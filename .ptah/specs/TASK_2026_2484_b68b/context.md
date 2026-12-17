@@ -73,7 +73,7 @@ trace (routeId f062b95d-b68b-43c9-b188-846fc2192f4a).
 | A2 | In-turn budget accounting and in-turn handoff notice (backend) | TASK_2026_2489_25d5 | #1834 | merged |
 | B | Effort floor depends on model tier; seed effort not fixed at max | TASK_2026_2499_234f | #1885 | merged |
 | C | Cost and headroom in the score; real exploration; limit-read fallback and burn penalty; configured model for system CLIs; Ollama bad-output | TASK_2026_2500_a379 (follow-ups TASK_2026_2501_7d45) | #1899 | merged |
-| D | Workflow: coordinator and child sessions delegate edits; per-turn call ceiling | TASK_2026_2503_4792 | #1900 | in_review |
+| D | Workflow: coordinator and child sessions delegate edits; per-turn call ceiling | TASK_2026_2503_4792 | #1900 | merged |
 
 Each phase runs in its own worktree from `main` and opens its own PR. Order: A, A2, B, C, D
 (B, C and D do not depend on A2 and can start in parallel worktrees if lanes allow).
@@ -112,3 +112,17 @@ Evidence (session 9bd117e9, transcript + 8 subagent files, `.ptah/tmp/turn-analy
 3. Parent-to-child instructions ("Parent here ...") carry a write set and a verify command, so
    the child does not re-explore the workspace.
 4. Review the session-start context floor (53k): system prompt, tool schemas and skills list.
+
+## Follow-up 1: effect of #1900 (measured 2026-12-17)
+
+- The installed app (`/opt/Ptah` 2.1.3, `app.asar` built 2026-12-15 15:52) predates #1885, #1899
+  and #1900. Only the skill text of Phase D (orchestration `SKILL.md`, `lane-assignment.md`) was
+  live. The 60-call notice, the child contract and Phases B and C were not installed.
+- After b5d02ec22d: 3 turns with 60 or more tool calls (140, 125, 95; all child sessions), 0 with
+  the notice. Cause: build not installed, not a code defect.
+- Turns before / after (3.8 days / 0.96 day): tool calls per turn mean 9.6 / 6.6, weighted tokens
+  per turn mean 0.25M / 0.13M, lane spawns per turn 0.17 / 0.08, turns with 60 or more tool calls
+  3.2% / 1.3%. Fix turns with 10 or more tool calls: n = 54 / 4. The sample after the merge is too
+  small. The drop follows a lighter workload, not Phase D.
+- Next: measure again after a build from `main` runs (dev instance or new release) for 1-2 days.
+- Follow-up 2 (context at session start): TASK_2026_2516_6255.
