@@ -974,6 +974,47 @@ export class TaskDoctorService {
     }
   }
 
+  /** Read only the requested task, without exposing carrier contents to callers. */
+  async proposeTaskRepair(
+    workspaceRoot: string,
+    folderName: string,
+  ): Promise<{ status: TaskStatus; title: string } | null> {
+    const specsDir = path.join(
+      normalizeWorkspaceRoot(workspaceRoot),
+      '.ptah',
+      'specs',
+    );
+    if (!(await this.listTaskFolders(specsDir)).includes(folderName))
+      return null;
+
+    const folder = path.join(specsDir, folderName);
+    const entries = await this.fs.readDirectory(folder);
+    const carrier = entries.find((entry) => entry.name.toLowerCase() === CARRIER_FILE);
+    if (carrier) {
+      if (carrier.type !== FileType.File) return null;
+      const raw = await this.fs.readFile(path.join(folder, carrier.name));
+      const repair = proposeCarrierRepair(folderName, raw);
+      if (!repair) return null;
+      const parsed = parseTaskFile(folderName, repair.proposedText);
+      if (parsed.kind !== 'task' || !parsed.task.frontmatterValid) return null;
+      return { status: repair.proposedStatus, title: repair.title };
+    }
+
+    if (isResidueFolder(entries.map((entry) => entry.name))) return null;
+    if (
+      entries.some(
+        (entry) => entry.name.toLowerCase() === CONTEXT_FILE && entry.type !== FileType.File,
+      )
+    ) {
+      return null;
+    }
+    const docs = entries
+      .filter((entry) => entry.type === FileType.File)
+      .map((entry) => entry.name);
+    const { status, title } = await this.planAdoption(folder, folderName, docs);
+    return { status, title };
+  }
+
   private async listTaskFolders(specsDir: string): Promise<string[]> {
     if (!(await this.fs.exists(specsDir))) return [];
     const entries = await this.fs.readDirectory(specsDir);

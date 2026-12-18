@@ -1,7 +1,16 @@
+import 'reflect-metadata';
+import { join } from 'node:path';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
+import {
+  TaskDoctorService,
+  type TaskWriterService,
+} from '@ptah-extension/task-specs';
+import type { Logger } from '@ptah-extension/vscode-core';
 import {
   buildTaskCloseOutNamespace,
   type CloseOutRunLike,
   type TaskCloseOutServiceLike,
+  type TaskCloseOutDeps,
 } from './task-close-out.namespace';
 
 describe('task close-out namespace', () => {
@@ -30,10 +39,7 @@ describe('task close-out namespace', () => {
 
   function setup(
     taskStatus: 'done' | 'in_progress' | 'in_review' = 'done',
-    overrides: Pick<
-      Parameters<typeof buildTaskCloseOutNamespace>[0],
-      'getLinks' | 'getPrStatus' | 'allowRemoval'
-    > = {},
+    overrides: Partial<TaskCloseOutDeps> = {},
   ) {
     const start = jest.fn<
       ReturnType<TaskCloseOutServiceLike['start']>,
@@ -505,6 +511,94 @@ describe('task close-out namespace', () => {
     getDetail: async () => ({ ...doneTaskDetail, status }),
   });
 
+  it.each([
+    {
+      file: 'context.md',
+      text: '# Restore checkout',
+      status: 'done',
+      detail: null,
+    },
+    {
+      file: 'task.md',
+      text: '# Restore checkout\nStatus: in_review',
+      status: 'in_review',
+      detail: null,
+    },
+    {
+      file: 'task.md',
+      text: '# Restore checkout\nStatus: in_progress',
+      status: 'in_progress',
+      detail: { ...doneTaskDetail, frontmatterValid: false },
+    },
+  ])(
+    'proposes $status from $file without starting or writing',
+    async ({ file, text, status, detail }) => {
+      const fs = createMockFileSystemProvider();
+      const folder = join(input.workspaceRoot, '.ptah', 'specs', input.taskId);
+      await fs.writeFile(join(folder, file), text);
+      await fs.writeFile(join(folder, 'batch2-logic-review.md'), 'Reviewed');
+      fs.writeFile.mockClear();
+      const { namespace, start } = setup('done', {
+        taskDoctor: new TaskDoctorService(
+          fs,
+          { warn: jest.fn() } as unknown as Logger,
+          {} as TaskWriterService,
+        ),
+        getIndex: () => ({
+          ...unlinkedIndex(),
+          getDetail: async () => detail,
+        }),
+      });
+      await expect(namespace.closeOut(input)).resolves.toEqual({
+        status: 'refused',
+        reason: 'Task must be valid and in progress, in review or done.',
+        repairProposal: { status, title: 'Restore checkout' },
+      });
+      expect(start).not.toHaveBeenCalled();
+      expect(fs.writeFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the refusal when the Doctor cannot read the folder', async () => {
+    const failure = new Error('unreadable');
+    const proposeTaskRepair = jest.fn().mockRejectedValue(failure);
+    const logger = { error: jest.fn() };
+    const { namespace, start } = setup('done', {
+      taskDoctor: { proposeTaskRepair },
+      logger,
+      getIndex: () => ({ ...unlinkedIndex(), getDetail: async () => null }),
+    });
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'refused',
+      reason: 'Task must be valid and in progress, in review or done.',
+    });
+    expect(proposeTaskRepair).toHaveBeenCalledWith(
+      input.workspaceRoot,
+      input.taskId,
+    );
+    expect(logger.error).toHaveBeenCalledWith(expect.any(String), failure);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('skips Doctor outside the open workspace', async () => {
+    const proposeTaskRepair = jest.fn();
+    const { namespace, start } = setup('done', {
+      taskDoctor: { proposeTaskRepair },
+      getIndex: () => ({ ...unlinkedIndex(), getDetail: async () => null }),
+    });
+    await expect(
+      namespace.closeOut({
+        ...input,
+        workspaceRoot: join(input.workspaceRoot, '..'),
+      }),
+    ).resolves.toEqual({
+      status: 'refused',
+      reason: 'workspaceRoot must be the open workspace root.',
+    });
+    expect(proposeTaskRepair).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('refuses an unlinked in_progress task before checking the explicit branch', async () => {
     const start = jest.fn();
     const getPrStatus = jest.fn().mockResolvedValue({
@@ -640,7 +734,9 @@ describe('task close-out namespace', () => {
 
   it('refuses a backlog task even with a merged PR', async () => {
     const start = jest.fn();
+    const proposeTaskRepair = jest.fn();
     const namespace = buildTaskCloseOutNamespace({
+      taskDoctor: { proposeTaskRepair },
       getCloseOutService: () => ({
         start,
         status: jest.fn(),
@@ -663,6 +759,7 @@ describe('task close-out namespace', () => {
       status: 'refused',
       reason: 'Task must be valid and in progress, in review or done.',
     });
+    expect(proposeTaskRepair).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
   });
 
