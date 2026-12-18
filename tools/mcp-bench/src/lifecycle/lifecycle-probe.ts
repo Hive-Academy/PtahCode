@@ -53,6 +53,7 @@ export async function searchSymbol(
   const outcome = await caller.callTool('ptah_code_search_symbols', {
     query: name,
     maxResults: 10,
+    includeCoverage: true,
   });
   if (outcome.kind !== 'result')
     return {
