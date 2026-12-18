@@ -302,6 +302,24 @@ describe('BenchmarkSourcesComponent', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps Weight in place and restores focus after cancelling removal', async () => {
+    stored = { version: 1, sources: [packaged, local] };
+    await settle();
+    const weight = root().querySelector('#benchmark-weight-local');
+    click('Remove');
+    await settle();
+    const confirm = root().querySelector('.source-row > ptah-inline-confirm');
+    expect(confirm).not.toBeNull();
+    expect(root().querySelector('#benchmark-weight-local')).toBe(weight);
+    expect(root().querySelector('#reimport-local, #remove-local')).toBeNull();
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
+    click('Cancel');
+    await settle();
+    expect(document.activeElement?.id).toBe('remove-local');
+    expect(root().querySelector('#reimport-local')).not.toBeNull();
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves controls on reimport then requires confirmation for removal', async () => {
     stored = { version: 1, sources: [packaged, local] };
     await settle();

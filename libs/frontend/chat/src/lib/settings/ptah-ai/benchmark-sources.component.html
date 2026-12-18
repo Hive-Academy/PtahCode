@@ -279,9 +279,12 @@
               </p>
             </div>
           </div>
-          <div class="actions source-controls">
+          <div
+            class="actions source-controls"
+            [class.local-controls]="entry.kind === 'local'"
+          >
             @let error = invalid().has(entry.id);
-            <div>
+            <div class="weight-control">
               <label class="weight-field" [for]="'benchmark-weight-' + entry.id"
                 >Weight
                 <input
@@ -318,48 +321,48 @@
                 </p>
               }
             </div>
-            @if (entry.kind === 'local') {
-              @if (confirmId() === entry.id) {
-                <ptah-inline-confirm
-                  tone="danger"
-                  buttonSize="sm"
-                  [message]="'Remove ' + row.name + '?'"
-                  confirmLabel="Remove"
-                  [busy]="locked()"
-                  (confirm)="remove(entry)"
-                  (cancelled)="cancelRemove(entry.id)"
-                />
-              } @else {
-                <button
-                  ptahButton
-                  variant="ghost"
-                  size="sm"
-                  type="button"
-                  [id]="'reimport-' + entry.id"
-                  [attr.aria-label]="'Reimport ' + row.name"
-                  [ptahBusyDisabled]="locked()"
-                  (click)="choose(fileInput, entry)"
-                >
-                  <lucide-angular [img]="icons.RefreshCw" aria-hidden="true" />
-                  Reimport
-                </button>
-                <button
-                  ptahButton
-                  variant="ghost"
-                  tone="muted-danger"
-                  size="sm"
-                  type="button"
-                  [id]="'remove-' + entry.id"
-                  [attr.aria-label]="'Remove ' + row.name"
-                  [ptahBusyDisabled]="locked()"
-                  (click)="confirmId.set(entry.id)"
-                >
-                  <lucide-angular [img]="icons.Trash2" aria-hidden="true" />
-                  Remove
-                </button>
-              }
+            @if (entry.kind === 'local' && confirmId() !== entry.id) {
+              <button
+                ptahButton
+                variant="ghost"
+                size="sm"
+                type="button"
+                [id]="'reimport-' + entry.id"
+                [attr.aria-label]="'Reimport ' + row.name"
+                [ptahBusyDisabled]="locked()"
+                (click)="choose(fileInput, entry)"
+              >
+                <lucide-angular [img]="icons.RefreshCw" aria-hidden="true" />
+                Reimport
+              </button>
+              <button
+                ptahButton
+                variant="ghost"
+                tone="muted-danger"
+                size="sm"
+                type="button"
+                [id]="'remove-' + entry.id"
+                [attr.aria-label]="'Remove ' + row.name"
+                [ptahBusyDisabled]="locked()"
+                (click)="confirmId.set(entry.id)"
+              >
+                <lucide-angular [img]="icons.Trash2" aria-hidden="true" />
+                Remove
+              </button>
             }
           </div>
+          @if (entry.kind === 'local' && confirmId() === entry.id) {
+            <ptah-inline-confirm
+              class="[&>span]:w-full [&>span]:justify-center [&>span>span]:basis-[var(--prompt-basis)] [&>span>span]:text-center"
+              tone="danger"
+              buttonSize="sm"
+              [message]="'Remove ' + row.name + '?'"
+              confirmLabel="Remove"
+              [busy]="locked()"
+              (confirm)="remove(entry)"
+              (cancelled)="cancelRemove(entry.id)"
+            />
+          }
         </li>
       }
     </ul>

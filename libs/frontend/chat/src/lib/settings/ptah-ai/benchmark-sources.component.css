@@ -41,6 +41,9 @@
   font-variant-numeric: tabular-nums;
 }
 
+.weight-control {
+  flex-basis: 100%;
+}
 .weight-field {
   display: inline-flex;
   align-items: center;
@@ -51,6 +54,11 @@
   text-align: end;
   font-variant-numeric: tabular-nums;
 }
+ptah-inline-confirm {
+  grid-column: 1 / -1;
+  /* Keep the two actions together below the prompt in compact panels. */
+  --prompt-basis: 100%;
+}
 @container benchmark-sources (min-width: 40rem) {
   .source-row {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -58,6 +66,23 @@
   }
   .source-controls {
     justify-content: flex-end;
+  }
+  .local-controls {
+    /* Reserve the action space even while confirmation replaces the buttons. */
+    inline-size: 22rem;
+    justify-content: flex-start;
+    align-items: flex-start;
+  }
+  .weight-control {
+    flex-basis: auto;
+  }
+  .weight-control p {
+    /* Validation text wraps to the field width without moving its neighbours. */
+    contain: inline-size;
+  }
+  ptah-inline-confirm {
+    justify-self: end;
+    --prompt-basis: auto;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -128,10 +153,5 @@ lucide-angular {
   }
   .weight-field {
     flex-wrap: wrap;
-  }
-}
-@container benchmark-sources (min-width: 40rem) {
-  .source-controls {
-    max-inline-size: 24rem;
   }
 }
