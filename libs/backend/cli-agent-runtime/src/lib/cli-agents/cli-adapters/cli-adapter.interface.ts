@@ -561,4 +561,6 @@ export interface CliAdapter {
  */
 export interface CodexAdapterFactory {
   create(): CliAdapter;
+  /** Optional until the host can bind a dedicated API-key lane. */
+  createApi?(): CliAdapter;
 }

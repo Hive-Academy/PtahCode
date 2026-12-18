@@ -120,7 +120,8 @@ function mergeDefaults(
       row.permission = choice.permission;
     if (choice.network === null) delete row.network;
     else if (choice.network !== undefined) row.network = choice.network;
-    if (cli === 'codex' && Object.keys(row).length === 0) delete merged.codex;
+    if ((cli === 'codex' || cli === 'codex-api') && Object.keys(row).length === 0)
+      delete merged[cli];
     else merged[cli] = row;
   }
   return merged;

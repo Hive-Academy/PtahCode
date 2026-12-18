@@ -1,3 +1,4 @@
+import { mergeCodexApiProviderConfig } from './codex-mcp-config';
 import { buildCodexExecutionProfile } from './codex-execution-profile';
 import {
   buildCodexLaneThreadConfig,
@@ -45,6 +46,17 @@ function laneProfile(
 }
 
 describe('buildCodexLaneThreadConfig', () => {
+  it('keeps frozen feature settings and disabled servers through provider selection', () => {
+    const consumer = buildCodexLaneThreadConfig(laneProfile({ disabledUserMcpServers: ['other'] }));
+    const { config } = mergeCodexApiProviderConfig(consumer, {
+      id: 'ptah-api', envKey: 'PTAH_CODEX_API_KEY', baseUrl: 'https://api.openai.com/v1',
+    });
+    expect(config['features']).toEqual({ plugins: false, apps: false });
+    expect(config['mcp_servers']).toMatchObject({ other: { enabled: false } });
+    expect(config['mcp_servers']).toBe(consumer.mcp_servers);
+    expect(consumer).not.toHaveProperty('model_providers');
+  });
+
   it('resolves the lane auth reference only into the App Server frame', () => {
     const token = 't'.repeat(43);
     const profile = laneProfile({}, true, 'mcp.ptah.authorization');

@@ -7,6 +7,14 @@ import {
 const ALL_IDS: readonly CliType[] = [...SYSTEM_CLI_TYPES, 'ptah-cli'];
 
 describe('cliPermissionNote', () => {
+  it('warns about full access on the API lane', () => {
+    expect(cliPermissionNote('codex-api')).toEqual({
+      badge: 'Full auto',
+      tone: 'warning',
+      detail: 'Full auto — Codex (API) runs headless with full access.',
+    });
+  });
+
   it.each(ALL_IDS)('has a badge, a tone and detail copy for %s', (cli) => {
     const note = cliPermissionNote(cli);
     expect(note.badge.trim()).not.toBe('');

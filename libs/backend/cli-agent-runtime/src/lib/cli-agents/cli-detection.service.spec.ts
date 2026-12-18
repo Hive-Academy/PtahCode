@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import { ProcessTerminationError } from '@ptah-extension/platform-core';
 import type {
   AgentRoleChannel,
@@ -86,6 +87,7 @@ const CHANNELS: ReadonlyArray<[CliType, AgentRoleChannel]> = [
   ['pi', 'task-prompt'],
   ['grok', 'task-prompt'],
   ['kimi', 'task-prompt'],
+  ['codex-api', 'developer-instructions'],
 ];
 
 function createAdapter(
@@ -133,7 +135,8 @@ function createAdapter(
 
 function createService(codexAdapterFactory: CodexAdapterFactory | null = {
   create: () => mockAdapterFor('codex'),
-}): {
+  createApi: () => mockAdapterFor('codex-api'),
+}, nativeKeys?: NativeApiKeyAccess): {
   service: CliDetectionService;
   logger: Logger;
   sentry: { captureException: jest.Mock };
@@ -160,6 +163,9 @@ function createService(codexAdapterFactory: CodexAdapterFactory | null = {
     authSecretsService,
     null,
     codexAdapterFactory,
+    undefined,
+    undefined,
+    nativeKeys,
   );
   return { service, logger, sentry, authSecrets };
 }
@@ -290,6 +296,61 @@ describe('CliDetectionService role stamp', () => {
     for (const [name, channel] of CHANNELS) {
       mockAdapters.set(name, createAdapter(name, channel));
     }
+  });
+
+  it('refreshes cached API detection and models on Codex key save and deletion', async () => {
+    const store = new Map<string, string>();
+    const keys = new NativeApiKeyAccess({
+      getProviderKey: async slot => store.get(slot),
+      setProviderKey: async (slot, key) => { store.set(slot, key); },
+      deleteProviderKey: async slot => { store.delete(slot); },
+    });
+    const { service } = createService(undefined, keys);
+    const api = mockAdapterFor('codex-api');
+    api.detect.mockImplementation(async () => ({
+      cli: 'codex-api',
+      installed: (await keys.status('codex-api')).status === 'saved',
+      messagingMode: 'queue',
+    }));
+    const installed = async () =>
+      (await service.detectAll()).find(row => row.cli === 'codex-api')?.installed;
+    expect(await installed()).toBe(false);
+    expect(await service.listModelsForAll()).not.toHaveProperty('codex-api');
+    await keys.save('antigravity', 'fake-other');
+    expect(await installed()).toBe(false);
+    expect(api.detect).toHaveBeenCalledTimes(1);
+    expect(await keys.save('codex', 'fake-codex')).toBe(true);
+    expect(await installed()).toBe(true);
+    expect(await service.listModelsForAll()).toHaveProperty('codex-api');
+    expect(await keys.delete('codex')).toBe(true);
+    expect((await service.getDetection('codex-api'))?.installed).toBe(false);
+    expect(await installed()).toBe(false);
+    expect(await service.listModelsForAll()).not.toHaveProperty('codex-api');
+    expect(mockAdapterFor('codex').detect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('uses the API binary probe (installed=%s) without a key lookup', async installed => {
+    const { service, authSecrets } = createService();
+    mockAdapterFor('codex-api').detect.mockResolvedValue({
+      cli: 'codex-api', installed, messagingMode: 'queue',
+    });
+    expect(await service.getDetection('codex-api')).toMatchObject({ cli: 'codex-api', installed });
+    expect(authSecrets.getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('keeps a create-only host usable without substituting ChatGPT for the API lane', async () => {
+    const { service } = createService({ create: () => mockAdapterFor('codex') });
+    expect(service.getAdapter('codex')).toBe(mockAdapterFor('codex'));
+    expect(await service.getDetection('codex-api')).toMatchObject({ cli: 'codex-api', installed: false });
+  });
+
+  it('fails closed when the API factory returns the subscription adapter', async () => {
+    const { service } = createService({
+      create: () => mockAdapterFor('codex'),
+      createApi: () => mockAdapterFor('codex'),
+    });
+    expect(await service.getDetection('codex-api')).toMatchObject({ installed: false });
+    expect(await service.getDetection('codex')).toMatchObject({ installed: true });
   });
 
   it('reports an unavailable Codex slot when no native factory is registered', async () => {

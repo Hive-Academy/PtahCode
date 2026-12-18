@@ -1995,7 +1995,7 @@ function formatLanePolicyLines(
       default: return 'Built-in default';
     }
   };
-  const native = lane.cli === 'codex'
+  const native = lane.cli === 'codex' || lane.cli === 'codex-api'
     ? policy.permission === 'plan' ? ' (Codex sandbox read-only, approvals never)'
       : policy.permission === 'auto-edit' ? ' (Codex sandbox workspace-write, approvals never)'
       : policy.permission === 'yolo' ? ' (Codex sandbox danger-full-access, approvals never)' : ''

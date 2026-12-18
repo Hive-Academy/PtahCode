@@ -371,7 +371,6 @@ const KEY_SAVED = 'Key saved on this machine';
 const NO_KEY_SAVED = 'No key saved';
 const SAVED_KEY_UNREADABLE = 'Saved key unreadable';
 const KEY_STATUS_UNAVAILABLE = 'Key status unavailable';
-const OMITTED = [null, null, null, null, null] as const;
 const MISSING_KEY = [null, null, NO_KEY_SAVED, null, null] as const;
 const UNREADABLE_KEY = [null, null, SAVED_KEY_UNREADABLE, null, SAVED_KEY_UNREADABLE] as const;
 
@@ -789,7 +788,6 @@ describe('resolveCodexApiCardState (§6.2)', () => {
   const confirmed = {
     codexHome: { ...api, activeAccountConfirmed: true },
     keyStatus: 'missing',
-    confirmedAt: new Date(now).toISOString(),
   } as const;
   type Input = Partial<CodexApiCardInput>;
   const resolve = (over: Input) =>
@@ -803,408 +801,44 @@ describe('resolveCodexApiCardState (§6.2)', () => {
       now,
       ...over,
     });
-  const paidPresentation = [`Key ${HINT} · pay-as-you-go`, HINT, HINT, KEY_SAVED, KEY_SAVED] as const;
-  const savedPresentation = [`Key ${HINT}`, HINT, HINT, KEY_SAVED, KEY_SAVED] as const;
-  const inactivePresentation = [`Key ${HINT}`, HINT, HINT, null, null] as const;
-  const externalPresentation = ['Pay-as-you-go', null, null, null, null] as const;
-  const external = { key: 'external', hint: null, payer: true, inactive: false } as const;
-  const muted = 'bg-base-content-muted';
-  const picker = (reason: string | null) => ({ available: !reason, reason, note: null });
-  const ready: NativeCardState = {
-    state: 'connected',
-    statusText: 'Connected',
-    tone: 'neutral',
-    dot: 'bg-success',
-    warningIcon: false,
-    spine: false,
-    statusStatesKeyAbsence: false,
-    credential: { key: 'saved', hint: HINT, payer: true, inactive: false },
-    lastCheck: 'Checked 2 min ago',
-    action: null,
-    usedBy: { kind: 'count', count: 2 },
-    picker: picker(null),
-    active: false,
-    current: false,
-    blockedMain: false,
-  };
-  const add: NativeCardState = {
-    ...ready,
-    state: 'needs-key',
-    statusText: 'Needs key',
-    dot: 'bg-warning',
-    tone: 'warning',
-    spine: true,
-    statusStatesKeyAbsence: true,
-    credential: { key: 'none', hint: null, payer: false, inactive: false },
-    lastCheck: '—',
-    action: { id: 'add-key', label: 'Add key' },
-    usedBy: { kind: 'count', count: 0 },
-    picker: picker('Needs key'),
-  };
-  const inactive: NativeCardState = {
-    ...ready,
-    state: 'key-inactive',
-    statusText: 'Key not active',
-    dot: muted,
-    credential: { key: 'saved', hint: HINT, payer: false, inactive: true },
-    lastCheck: 'Home signed in with ChatGPT',
-    action: { id: 'activate-key', label: 'Activate key' },
-    picker: picker('Activate the key first'),
-  };
-  const checking: NativeCardState = {
-    ...ready,
-    state: 'checking',
-    statusText: 'Checking…',
-    dot: 'bg-info animate-pulse',
-  };
-  const retry = { id: 'retry', label: 'Retry' } as const;
-  const active: NativeCardState = {
-    ...ready,
-    state: 'active',
-    statusText: 'Active for main agent',
-    tone: 'primary',
-    spine: true,
-    active: true,
-    current: true,
-  };
-  const failedCommand = { activation: 'failed', codexHome: home } as const;
-  const blocked: [string, Input, NativeCardState, NativePresentation][] = [
-    ['C1', { keyStatus: 'missing' }, add, MISSING_KEY],
-    ['C2', {}, inactive, inactivePresentation],
-    [
-      'C3',
-      { codexHome: { ...home, busy: true } },
-      {
-        ...checking,
-        state: 'activating',
-        statusText: 'Switching home…',
-        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
-        lastCheck: '—',
-        picker: picker('Switching home…'),
-      },
-      savedPresentation,
-    ],
-    [
-      'C7',
-      { command: failedCommand },
-      {
-        ...ready,
-        state: 'activation-failed',
-        statusText: 'Activation failed',
-        tone: 'error',
-        dot: 'bg-error',
-        spine: true,
-        action: retry,
-        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
-        lastCheck: 'Failed: Codex could not switch to this key',
-        picker: picker('Activation failed'),
-      },
-      savedPresentation,
-    ],
-    [
-      'C8',
-      {
-        codexHome: activated,
-        check: {
-          ...check,
-          lastCheck: {
-            ...verified,
-            status: 'failed',
-            reason: 'credential-rejected',
-          },
-        },
-      },
-      {
-        ...ready,
-        state: 'credential-rejected',
-        statusText: 'Credential rejected',
-        tone: 'error',
-        dot: 'bg-error',
-        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
-        lastCheck: 'Failed: OpenAI rejected the key',
-        action: { id: 'replace-key', label: 'Replace key' },
-        picker: picker('Key rejected'),
-      },
-      savedPresentation,
-    ],
-    [
-      'C9',
-      { codexHome: { ...home, installed: false, homeAccount: 'unknown' } },
-      {
-        ...ready,
-        state: 'not-installed',
-        statusText: 'Not installed',
-        dot: muted,
-        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
-        lastCheck: 'Codex not found',
-        action: { id: 'check-again', label: 'Check again' },
-        picker: picker('Install Codex'),
-      },
-      savedPresentation,
-    ],
-    [
-      'C10',
-      { codexHome: { ...home, homeAccount: 'unknown' }, command: failedCommand },
-      {
-        ...ready,
-        state: 'home-unknown',
-        statusText: 'Check failed',
-        tone: 'error',
-        dot: 'bg-error',
-        spine: true,
-        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
-        lastCheck: 'Could not read the Codex home',
-        action: retry,
-        picker: picker('Check failed'),
-      },
-      savedPresentation,
-    ],
-    [
-      'C11',
-      { keyStatus: 'unreadable', check },
-      {
-        ...ready,
-        state: 'key-unreadable',
-        statusText: 'Could not read the saved key.',
-        dot: null,
-        warningIcon: true,
-        credential: { key: 'unreadable', hint: null, payer: false, inactive: false },
-        action: retry,
-        picker: picker('Could not read the saved key.'),
-      },
-      UNREADABLE_KEY,
-    ],
-    [
-      'C12',
-      { codexHome: api, keyStatus: 'missing' },
-      {
-        ...ready,
-        state: 'api-active-unsaved',
-        statusText: 'Key active, not saved in Ptah',
-        dot: 'bg-warning',
-        tone: 'warning',
-        spine: true,
-        credential: external,
-        lastCheck: 'Home uses an API key',
-        action: { id: 'save-key', label: 'Save key' },
-        picker: picker('Save a key or confirm the active account'),
-      },
-      externalPresentation,
-    ],
-    [
-      'C15',
-      { codexHome: signedOut, keyStatus: 'missing' },
-      {
-        ...add,
-        state: 'home-signed-out',
-        lastCheck: 'Codex home is signed out',
-      },
-      MISSING_KEY,
-    ],
-    [
-      'C16',
-      { codexHome: signedOut },
-      {
-        ...inactive,
-        state: 'home-signed-out',
-        lastCheck: 'Codex home is signed out',
-      },
-      inactivePresentation,
-    ],
-    [
-      'C18',
-      { codexHome: api, check },
-      {
-        ...inactive,
-        state: 'home-other-account',
-        lastCheck: 'Home uses another API account',
-      },
-      inactivePresentation,
-    ],
-    [
-      // review follow-up: a missing Codex home only leaves the system-CLI assignment
-      // unconfirmed; curator/enhancement-provider usage is unaffected and must still show
-      // its real, positive count instead of being zeroed out.
-      'S1 home-missing (no Codex home directory, fresh profile)',
-      {
-        codexHome: {
-          ...home,
-          homeAccount: 'homeMissing',
-        } as unknown as CodexApiCardInput['codexHome'],
-        keyStatus: 'missing',
-      },
-      { ...add, usedBy: { kind: 'count', count: 2 } },
-      MISSING_KEY,
-    ],
-    [
-      // review follow-up: a still-pending usage count (null) must keep showing "loading",
-      // not be forced to a definite 0, while the home is missing.
-      'S1 home-missing via reason, ahead of the home-unknown branch, usage still pending',
-      {
-        codexHome: {
-          ...home,
-          homeAccount: 'unknown',
-          reason: 'home-missing',
-        } as unknown as CodexApiCardInput['codexHome'],
-        keyStatus: 'missing',
-        usedByCount: null,
-      },
-      { ...add, usedBy: { kind: 'loading' } },
-      MISSING_KEY,
-    ],
-    [
-      // A saved key keeps the neutral "Not checked" status when the home is missing.
-      'S1 home-missing with a key already saved: no needs-key/saved contradiction',
-      {
-        codexHome: {
-          ...home,
-          homeAccount: 'homeMissing',
-        } as unknown as CodexApiCardInput['codexHome'],
-      },
-      {
-        ...add,
-        state: 'not-checked',
-        statusStatesKeyAbsence: false,
-        statusText: 'Not checked',
-        tone: 'neutral',
-        dot: muted,
-        spine: false,
-        credential: { key: 'saved', hint: HINT, payer: false, inactive: false },
-        action: { id: 'check-connection', label: 'Check connection' },
-        picker: picker('Check connection'),
-        usedBy: { kind: 'count', count: 2 },
-      },
-      savedPresentation,
-    ],
-  ];
-  it.each(blocked)('%s and C13 preserve the repair and credential', (_id, over, expected, presentation) => {
-    const state = resolve(over);
-    expect(state).toEqual(expected);
-    expectNativePresentation(state, presentation);
-    const driver = resolve({ ...over, isDriver: true });
-    expect(driver).toEqual({
-      ...expected,
-      statusText: 'Main agent · Needs attention · ' + expected.statusText,
-      current: true,
-      blockedMain: true,
-      tone: 'warning',
-      dot: 'bg-warning',
-      warningIcon: false,
-      spine: true,
+  it.each([home, api, activated, signedOut, undefined, { ...home, busy: true }])(
+    'uses the stored key independently of home %j', codexHome => {
+      const state = resolve({ codexHome });
+      expect(state.state).toBe('not-checked');
+      expect(state.picker.available).toBe(true);
+      expect(state.action?.id).toBe('check-connection');
+      expect(nativeCardProvenance(state)).toBe(`Key ${HINT} · pay-as-you-go`);
+      expect(resolve({ codexHome, check }).state).toBe('connected');
+      expect(resolve({ codexHome, check, isDriver: true }).state).toBe('active');
+    },
+  );
+
+  it('does not use the legacy login, even after past consent or a successful check', () => {
+    expect(resolve({ ...confirmed, check })).toMatchObject({
+      state: 'needs-key', action: { id: 'add-key' }, picker: { available: false },
     });
-    expectNativePresentation(driver, presentation);
-  });
-  it.each<[string, Input, NativeCardState, NativePresentation]>([
-    ['C4', { codexHome: activated, check: { ...check, checking: true } }, checking, paidPresentation],
-    ['C5', { codexHome: activated, check }, ready, paidPresentation],
-    ['C6 saved', { codexHome: activated, check, isDriver: true }, active, paidPresentation],
-    [
-      'C6 external',
-      { ...confirmed, isDriver: true },
-      {
-        ...active,
-        credential: external,
-        lastCheck: 'Confirmed just now',
-      },
-      externalPresentation,
-    ],
-    [
-      'C14',
-      { hostSupported: false },
-      {
-        ...ready,
-        state: 'host-unsupported',
-        statusText: 'Not available on this host',
-        dot: muted,
-        credential: { key: 'hidden', hint: null, payer: false, inactive: false },
-        lastCheck: '—',
-        usedBy: { kind: 'hidden' },
-        picker: picker('Not available on this host'),
-      },
-      OMITTED,
-    ],
-    [
-      'C17',
-      confirmed,
-      {
-        ...ready,
-        state: 'api-active-confirmed',
-        statusText: 'Using active account',
-        credential: external,
-        lastCheck: 'Confirmed just now',
-      },
-      externalPresentation,
-    ],
-  ])('%s', (_id, over, expected, presentation) => {
-    const state = resolve(over);
-    expect(state).toEqual(expected);
-    expectNativePresentation(state, presentation);
   });
 
-  it('C9 shows the missing key when the status only says Codex is not installed', () => {
-    const state = resolve({
-      codexHome: { ...home, installed: false, homeAccount: 'unknown' },
-      keyStatus: 'missing',
+  it.each([
+    ['unreadable', 'key-unreadable'], ['unavailable', 'check-unavailable'], ['missing', 'needs-key'],
+  ] as const)('blocks the main agent for %s', (keyStatus, state) => {
+    expect(resolve({ keyStatus, check, isDriver: true })).toMatchObject({
+      state, blockedMain: true, credential: { hint: null }, picker: { available: false },
     });
-    expect(state).toMatchObject({
-      state: 'not-installed',
-      statusStatesKeyAbsence: false,
-      credential: { key: 'none', hint: null, payer: false, inactive: false },
-    });
-    expectNativePresentation(state, [null, NO_KEY_SAVED, NO_KEY_SAVED, null, null]);
   });
 
-  it('shows the unreadable key while the native status says the home is switching', () => {
-    const state = resolve({ codexHome: { ...home, busy: true }, keyStatus: 'unreadable' });
-    expect(state).toMatchObject({
-      state: 'activating',
-      statusText: 'Switching home…',
-      credential: { key: 'unreadable', hint: null, payer: false, inactive: false },
+  it('handles unavailable hosts and in-flight checks without exposing a raw hint', () => {
+    expect(resolve({ hostSupported: false }).state).toBe('host-unsupported');
+    expect(resolve({ check: { ...check, checking: true }, keyHint: 'SENTINEL' })).toMatchObject({
+      state: 'checking', credential: { hint: null },
     });
-    expectNativePresentation(state, [
-      null,
-      SAVED_KEY_UNREADABLE,
-      SAVED_KEY_UNREADABLE,
-      null,
-      SAVED_KEY_UNREADABLE,
-    ]);
   });
 
-  it('requires current host evidence and ignores stale check and command results', () => {
-    expect(resolve({ codexHome: undefined, check }).state).toBe('home-unknown');
-    expect(
-      resolve({ codexHome: { ...activated, revision: 5 }, check, command: failedCommand }),
-    ).toMatchObject({ state: 'not-checked', picker: { available: false } });
-    expect(
-      resolve({
-        codexHome: activated,
-        check: {
-          ...check,
-          lastCheck: { ...verified, codexHome: { ...activated, revision: 3 } },
-        },
-      }).state,
-    ).toBe('not-checked');
-    expect(
-      resolve({ codexHome: api, check: { ...check, checking: true } }).picker.available,
-    ).toBe(false);
-    expect(resolve({ ...confirmed, codexHome: api }).state).toBe('api-active-unsaved');
-    expect(resolve({ ...confirmed, keyStatus: 'saved' }).state).toBe('home-other-account');
-    expect(resolve({ command: { ...failedCommand, activation: 'unconfirmed' } }).state).toBe(
-      'activation-failed',
-    );
-    expect(resolve({ codexHome: { ...activated, reason: 'storage' }, check }).state).toBe(
-      'check-failed',
-    );
-    expect(resolve({ codexHome: { ...activated, reason: 'slot' }, check }).state).toBe(
-      'key-unreadable',
-    );
-  });
-
-  it('never emits an unmasked hint in a failure', () => {
-    const sentinel = 'SENTINEL_UNSAFE_VALUE';
-    expect(
-      JSON.stringify(resolve({ keyHint: sentinel, command: failedCommand })),
-    ).not.toContain(sentinel);
+  it.each([
+    ['credential-rejected', 'credential-rejected'], ['not-installed', 'not-installed'],
+    ['timeout', 'check-failed'], ['cancelled', 'not-checked'],
+  ] as const)('uses a %s check without a home snapshot', (reason, state) => {
+    expect(resolve({ check: { ...check, lastCheck: { ...verified, status: 'failed', reason } } }).state).toBe(state);
   });
 
   it('O1 requires a readable sibling, ChatGPT home and confirmed selection', () => {

@@ -79,7 +79,26 @@ function setup(
   checkpoint?: CodexUsageCheckpoint,
 ) {
   const providerId = billingMode === 'api-key' ? 'codex-api' : 'openai-codex';
-  const liveIdentity = { ...identity, providerId };
+  const api = providerId === 'codex-api';
+  const liveIdentity = {
+    ...identity,
+    providerId,
+    ...(api && { apiTransport: 'env-key' as const }),
+  };
+  const apiLaunch = {
+    selection: {
+      selected: {
+        source: 'installed' as const,
+        path: '/tmp/codex',
+        version: '0.177.3',
+        reason: 'Using installed Codex 0.177.3.',
+      },
+    },
+    apiCredential: {
+      revision: 1,
+      materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: 'FAKE_CHAT_KEY' })),
+    },
+  };
   const logger = mockLogger();
   const turnState = new SessionTurnStateRegistry();
   const context: jest.Mocked<CodexContext> = {
@@ -198,7 +217,17 @@ function setup(
     },
     resolveBilling: jest.fn(async () => ({ billingMode })),
     profile: jest.fn(async (_config, resumeId) => ({
-      profile: { ...profile, consumer, model, providerId },
+      profile: {
+        ...profile,
+        consumer,
+        model,
+        providerId,
+        ...(api && {
+          admitChatDispatch: async () => true,
+          disabledUserMcpServers: ['user-child'],
+        }),
+      },
+      ...(api && { apiLaunch }),
       ...(resumeId ? { resume: liveIdentity } : {}),
     })),
     createScope: (value) => {

@@ -129,7 +129,7 @@ export function estimateCliLaneCost(
   agent: Pick<MonitoredAgent, 'cli' | 'model'>,
   usage: CliUsageTotals | null,
 ): number | null {
-  if (agent.cli !== 'codex' || !usage) return null;
+  if ((agent.cli !== 'codex' && agent.cli !== 'codex-api') || !usage) return null;
   const model = usage.model ?? agent.model;
   const { inputTokens, outputTokens } = usage;
   if (!model || !isValidTokenCount(inputTokens) || !isValidTokenCount(outputTokens)) {

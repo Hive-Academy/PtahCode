@@ -163,7 +163,7 @@ const TRANSPORTS: readonly Transport[] = ['http', 'stdio'];
 
 describe('agent spawn CLI selector (D31 drift)', () => {
   it('accepts the eight system CLIs plus claude, in tuple order', () => {
-    expect([...SYSTEM_CLI_TYPES]).toEqual([...NON_CLAUDE_SYSTEM_CLIS, 'claude']);
+    expect([...SYSTEM_CLI_TYPES]).toEqual([...NON_CLAUDE_SYSTEM_CLIS, 'claude', 'codex-api']);
     for (const cli of SYSTEM_CLI_TYPES) {
       expect(AgentSpawnArgsSchema.safeParse({ task: 't', cli }).success).toBe(
         true,
@@ -261,7 +261,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     });
   });
 
-  it.each(NON_CLAUDE_SYSTEM_CLIS)(
+  it.each([...NON_CLAUDE_SYSTEM_CLIS, 'codex-api'] as const)(
     'refuses a named selection on cli %s before spawn',
     async (cli) => {
       const run = await spawnOver(transport, {

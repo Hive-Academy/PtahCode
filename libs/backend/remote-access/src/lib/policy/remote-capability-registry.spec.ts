@@ -27,6 +27,15 @@ import {
 } from './remote-redactions';
 
 describe('remote capability registry', () => {
+  it.each([
+    'auth:setApiKey',
+    'auth:deleteStoredKey',
+    'auth:activateSavedCodexKey',
+    'auth:setCodexActiveAccountConsent',
+  ] as const)('keeps %s host-only', method => {
+    expect(remotePolicyOf(method).policy).toBe('host-only');
+  });
+
   it('contains exactly the shared RPC catalog and is frozen', () => {
     expect(Object.keys(REMOTE_METHOD_POLICIES).sort()).toEqual(
       [...RPC_METHOD_NAMES].sort(),

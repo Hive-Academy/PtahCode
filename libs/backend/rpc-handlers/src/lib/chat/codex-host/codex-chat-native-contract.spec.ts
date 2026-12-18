@@ -19,6 +19,14 @@ import { resolve } from 'node:path';
 import { container } from 'tsyringe';
 import { CodexHomeAuthService } from '@ptah-extension/auth-providers';
 import { Logger } from '@ptah-extension/vscode-core';
+
+// The host statically imports MCP discovery from cli-agent-runtime. Load only the real
+// discovery module: the full barrel pulls ESM-only workspace-intelligence files into Jest.
+jest.mock('@ptah-extension/cli-agent-runtime', () => ({
+  readCodexUserMcpServerNames: jest.requireActual(
+    '../../../../../cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-user-mcp-servers',
+  ).readCodexUserMcpServerNames,
+}));
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import {
@@ -378,6 +386,10 @@ class ScriptedAppServer {
       readBillingMode: this.readBillingMode,
       events,
       startTurn: async () => {
+        // Native API contexts revalidate the payer immediately before dispatch.
+        if (liveIdentity.providerId === 'codex-api' && (await this.readBillingMode?.()) !== 'api-key') {
+          throw new Error('API dispatch refused');
+        }
         this.onTurnStart();
         return { threadId: THREAD, turnId: this.turnId, revision: 1 };
       },
@@ -483,11 +495,31 @@ function codexHarness(
     'resolver' | 'workspaceProvider' | 'readResumeIdentity' | 'usageRefFor'
   >> = {},
 ) {
-  const liveIdentity = { ...identity, providerId };
-  const server = new ScriptedAppServer();
-  server.readBillingMode = jest.fn().mockResolvedValue(
-    providerId === 'codex-api' ? 'api-key' : 'subscription',
+  const api = providerId === 'codex-api';
+  const liveIdentity = {
+    ...identity,
+    providerId,
+    ...(api && { apiTransport: 'env-key' as const }),
+  };
+  const admitChatDispatch = jest.fn(async (home: string, connection: string) =>
+    home === identity.normalizedHome && connection === 'codex-api',
   );
+  const apiLaunch = {
+    selection: {
+      selected: {
+        source: 'installed' as const,
+        path: '/tmp/codex',
+        version: '0.177.3',
+        reason: 'Using installed Codex 0.177.3.',
+      },
+    },
+    apiCredential: {
+      revision: 1,
+      materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: 'sk-test-fake-0000' })),
+    },
+  };
+  const server = new ScriptedAppServer();
+  server.readBillingMode = jest.fn().mockResolvedValue('subscription');
   const turnState = new SessionTurnStateRegistry();
   const view = webview();
   const logger = mockLogger();
@@ -501,7 +533,17 @@ function codexHarness(
   };
   const scope = container.createChildContainer();
   // Every runtime open (fresh or resumed) is one App Server context.
-  const open = jest.fn(async () => server.context(liveIdentity));
+  type LaunchProfile = Awaited<ReturnType<CodexChatHostPorts['profile']>>['profile'];
+  const open = jest.fn(async (launch: LaunchProfile) => {
+    if (api) {
+      server.readBillingMode = jest.fn(async () =>
+        (await launch.admitChatDispatch?.(liveIdentity.normalizedHome, liveIdentity.providerId))
+          ? 'api-key' as const
+          : 'unknown' as const,
+      );
+    }
+    return server.context(liveIdentity);
+  });
   scope.register(CODEX_RUNTIME_TOKENS.Logger, {
     useValue: { warn: jest.fn() },
   });
@@ -546,7 +588,12 @@ function codexHarness(
   const ports: CodexChatHostPorts = {
     ...host,
     profile: async (_config, sessionId) => ({
-      profile: { ...profile, providerId },
+      profile: {
+        ...profile,
+        providerId,
+        ...(api && { admitChatDispatch, disabledUserMcpServers: ['inherited-stdio'] }),
+      },
+      ...(api && { apiLaunch }),
       // A resume carries the stored native identity of the thread it reopens.
       ...(sessionId ? { resume: liveIdentity } : {}),
     }),
@@ -578,6 +625,8 @@ function codexHarness(
   let bridge: InstanceType<typeof CodexApprovalBridge> | undefined;
   return {
     server,
+    apiLaunch,
+    admitChatDispatch,
     open,
     adapter,
     ports: host,
@@ -728,6 +777,15 @@ it('prices Luna tokens in main chat using the billing mode from its App Server',
   try {
     await h.start();
     expect(h.server.readBillingMode).toHaveBeenCalledTimes(2);
+    expect(h.admitChatDispatch).toHaveBeenCalledTimes(2);
+    expect(h.open).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'codex-api', disabledUserMcpServers: ['inherited-stdio'] }),
+      undefined,
+      undefined,
+      h.apiLaunch.selection,
+      expect.objectContaining({ apiCredential: h.apiLaunch.apiCredential }),
+    );
+    expect(h.apiLaunch.apiCredential.materializeEnv).not.toHaveBeenCalled();
     // 12 input tokens and 3 output tokens at Luna's rates, rounded to microdollars.
     const expected = 0.000003;
     expect(stats).toHaveBeenCalledWith(expect.objectContaining({

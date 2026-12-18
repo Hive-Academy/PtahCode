@@ -38,6 +38,11 @@ const FIXED_NOTES: Readonly<
     tone: 'warning',
     detail: 'Full auto — Codex runs headless with full access.',
   },
+  'codex-api': {
+    badge: 'Full auto',
+    tone: 'warning',
+    detail: 'Full auto — Codex (API) runs headless with full access.',
+  },
   cursor: {
     badge: 'Full auto',
     tone: 'warning',

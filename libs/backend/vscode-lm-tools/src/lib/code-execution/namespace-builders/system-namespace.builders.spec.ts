@@ -459,10 +459,11 @@ describe('HELP_DOCS — system CLI list drift (Batch 34)', () => {
     'kimi',
   ];
 
-  it('pins the tuple to the eight system CLIs plus claude', () => {
+  it('pins the tuple to the eight system CLIs plus claude and codex-api', () => {
     expect([...SYSTEM_CLI_TYPES]).toEqual([
       ...SYSTEM_CLIS_BEFORE_CLAUDE,
       'claude',
+      'codex-api',
     ]);
     expect(SYSTEM_CLI_TYPES).not.toContain('ptah-cli');
   });

@@ -48,7 +48,7 @@ export type CliEffortSettingKey =
 
 /**
  * Status column. System rows show only what detection reports (D11: no quota state, no system-CLI test):
- * Ready / Disabled / Not installed, and Needs API key for Cursor. Instance rows map `PtahCliSummary.status`
+ * Ready / Disabled / Not installed, and Needs API key for key-based lanes. Instance rows map `PtahCliSummary.status`
  * (#43), with Disabled when the instance is switched off.
  */
 export type CliMatrixStatusKind =
@@ -100,10 +100,7 @@ export interface SystemCliMatrixRow extends CliMatrixRowBase {
     readonly key: CliEffortSettingKey;
     readonly value: string;
   } | null;
-  /**
-   * Cursor only: the Credentials action. Cursor reports "installed" only once a key resolves
-   * (`cursor-cli.adapter.ts:208-223`), so the action stays on the Uninstalled row too.
-   */
+  /** Offer the lane’s credentials editor in the expanded row. */
   readonly credentialAction: boolean;
 }
 
@@ -250,6 +247,12 @@ const SYSTEM_CLIS: Readonly<Record<SystemCliSpecKey, SystemCliSpec>> = {
     modelKey: 'codexModel',
     effortKey: 'codexReasoningEffort',
   },
+  'codex-api': {
+    name: 'Codex (API)',
+    provider: CONNECTION_DISPLAY_NAMES['codex-api'],
+    modelKey: 'codexModel',
+    effortKey: 'codexReasoningEffort',
+  },
   copilot: {
     name: 'Copilot',
     provider: 'GitHub Copilot',
@@ -316,7 +319,7 @@ const NOT_INSTALLED: CliMatrixStatus = {
   label: 'Not installed',
   tone: 'neutral',
 };
-const CURSOR_NEEDS_KEY: CliMatrixStatus = {
+const NEEDS_KEY: CliMatrixStatus = {
   kind: 'needs-key',
   label: 'Needs API key',
   tone: 'warning',
@@ -381,15 +384,18 @@ function systemRows(
     const enabled = !disabled.has(cli);
     const installed = detected.installed;
     const model = spec.modelKey ? (orchestration[spec.modelKey] ?? '') : '';
+    const credentialAction =
+      cli === 'cursor' ||
+      (cli === 'codex-api' && !installed && detected.codexReason === 'needs-key');
     const status = !installed
-      ? cli === 'cursor'
-        ? CURSOR_NEEDS_KEY
+      ? credentialAction
+        ? NEEDS_KEY
         : NOT_INSTALLED
       : enabled
         ? READY
         : DISABLED;
     const version = detected.version?.trim();
-    const codexStatusLine = cli === 'codex' && installed && version && detected.codexSource
+    const codexStatusLine = (cli === 'codex' || cli === 'codex-api') && installed && version && detected.codexSource
       ? `${detected.codexSource === 'installed' ? 'Installed' : 'Bundled'} Codex ${version}` +
         (detected.codexSource === 'bundled' && detected.codexReason
           ? ` — ${detected.codexReason.split('; using bundled Codex')[0]}` : '')
@@ -419,8 +425,14 @@ function systemRows(
         ? { key: spec.effortKey, value: orchestration[spec.effortKey] ?? '' }
         : null,
       permission: cliPermissionNote(cli),
-      credentialAction: cli === 'cursor',
+      credentialAction,
     });
+  }
+  // Detection appends new lanes. Group Codex lanes before applying saved order.
+  const apiIndex = rows.findIndex((row) => row.cli === 'codex-api');
+  if (apiIndex >= 0 && seen.has('codex')) {
+    const [api] = rows.splice(apiIndex, 1);
+    rows.splice(rows.findIndex((row) => row.cli === 'codex') + 1, 0, api);
   }
   return rows;
 }

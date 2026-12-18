@@ -86,7 +86,7 @@ function resolveParentCeiling(
     const parentRank = ceiling < 0 ? order.length - 1 : ceiling;
     if (order[parentRank] === 'plan' || (permission ? order.indexOf(permission) < parentRank : parentRank > 0)) {
       for (const mode of order.slice(parentRank)) {
-        const codexReadOnly = mode === 'plan' && input.cli === 'codex';
+        const codexReadOnly = mode === 'plan' && isCodexLane(input.cli);
         const capped = resolveCliLaneDefaultPair(input.manifest, {
           permission: mode, network: codexReadOnly ? 'deny' : selectedNetwork,
         });
@@ -96,7 +96,7 @@ function resolveParentCeiling(
           networkSource: codexReadOnly ? 'parent-plan' : networkSource ?? capped.networkSource,
         });
       }
-      const codexReadOnly = order[parentRank] === 'plan' && input.cli === 'codex';
+      const codexReadOnly = order[parentRank] === 'plan' && isCodexLane(input.cli);
       return validateResolvedPolicy(input.cli, input.manifest, {
         permission: order[parentRank], network: codexReadOnly ? 'deny' : selectedNetwork,
         permissionSource: 'parent-plan', networkSource: codexReadOnly ? 'parent-plan' : networkSource,
@@ -137,6 +137,10 @@ function refusePromptingUnderFullAuto(
   });
 }
 
+function isCodexLane(cli: CliType): boolean {
+  return cli === 'codex' || cli === 'codex-api';
+}
+
 interface LanePolicyInput {
   cli: CliType;
   manifest: CliAdapterManifest;
@@ -168,7 +172,7 @@ export function resolveCliLanePolicy(input: LanePolicyInput): EffectiveLanePolic
     if (input.parentLevel === 'plan') {
       return validateResolvedPolicy(input.cli, input.manifest, {
         ...snapshot, permission: 'plan', permissionSource: 'parent-plan',
-        ...(input.cli === 'codex' ? { network: 'deny' as const, networkSource: 'parent-plan' as const } : {}),
+        ...(isCodexLane(input.cli) ? { network: 'deny' as const, networkSource: 'parent-plan' as const } : {}),
       });
     }
     return resolveParentCeiling(input, snapshot, snapshot.network)
@@ -178,7 +182,7 @@ export function resolveCliLanePolicy(input: LanePolicyInput): EffectiveLanePolic
     refusePromptingUnderFullAuto(input.cli, input.request);
   }
   const saved = CLI_LANE_DEFAULTS_SCHEMA.parse(input.saved ?? {});
-  const configured = saved[input.cli] ?? (input.cli === 'codex' && input.legacyCodexMode
+  const configured = saved[input.cli] ?? (isCodexLane(input.cli) && input.legacyCodexMode
     ? codexLegacyPolicy(input.legacyCodexMode) : undefined);
   // Under a full-auto parent, an unspecified permission takes the parent's own
   // full-auto level as the default instead of a (possibly stricter) saved or

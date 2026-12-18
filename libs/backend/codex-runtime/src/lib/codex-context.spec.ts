@@ -4,7 +4,7 @@ import { RuntimeContext } from './codex-context';
 import { CodexRequestRejectedError } from './codex-app-server-process';
 import { CodexEventTranslator } from './codex-event-translator';
 import { buildCodexExecutionProfile } from './codex-execution-profile';
-import { buildCodexThreadConfig } from './codex-mcp-config';
+import { buildCodexThreadConfig, mergeCodexApiProviderConfig } from './codex-mcp-config';
 import { CodexPermissionRuleStore } from './codex-permission-rule-store';
 import type {
   CodexApprovalRequest,
@@ -933,6 +933,10 @@ describe('CodexContext thread frame boundary', () => {
   } as const;
 
   function wireContext(profile: CodexExecutionProfile) {
+    const config = buildCodexThreadConfig(profile);
+    const api = profile.apiProvider && mergeCodexApiProviderConfig(config, profile.apiProvider);
+    const materializeEnv = jest.fn();
+    const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
     const request = jest.fn()
       .mockResolvedValueOnce({ thread: { id: 'root', turns: [] }, model: 'model' })
       .mockResolvedValueOnce({ turn: { id: 'first', status: 'completed', items: [] } })
@@ -950,21 +954,155 @@ describe('CodexContext thread frame boundary', () => {
         store,
         sink: { request: jest.fn() },
         clock: { now: jest.fn(), setTimeout: jest.fn() },
-        logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+        logger,
+        ...(api && { modelProvider: api.modelProvider, apiCredential: { revision: 1, materializeEnv } }),
       },
       new CodexPermissionRuleStore(),
       profile,
       1,
-      buildCodexThreadConfig(profile),
+      api?.config ?? config,
       jest.fn(),
     );
     const exited = Promise.resolve();
     Reflect.set(context, 'process', {
       start: jest.fn(), close: jest.fn(), request, exited, verifiedCodexHome: '/home',
     });
-    return { context, request, store, exited };
+    return { context, request, store, exited, logger, materializeEnv };
   }
 
+  function apiFixture() {
+    const admitChatDispatch = jest.fn().mockResolvedValue(true);
+    const profile = buildCodexExecutionProfile({
+      ...profileInput,
+      session: { ...profileInput.session, providerId: 'codex-api', consumer: 'chat' },
+    });
+    const admittedProfile = { ...profile, admitChatDispatch };
+    const fixture = wireContext(admittedProfile);
+    fixture.request.mockReset()
+      .mockResolvedValueOnce({ thread: { id: 'root', turns: [] }, modelProvider: 'ptah-api', model: 'model' })
+      .mockResolvedValueOnce({ turn: { id: 'turn', status: 'inProgress', items: [] } });
+    const identity = {
+      threadId: 'root', processGeneration: 0, contextId: 'context', workspaceId: 'workspace',
+      normalizedHome: '/home', providerId: 'codex-api', apiTransport: 'env-key' as const,
+      profileFingerprint: profile.profileFingerprint,
+    };
+    return { ...fixture, identity, admitChatDispatch };
+  }
+
+  it('preserves the API transport in the fingerprint after a policy update', async () => {
+    const { context } = apiFixture();
+    const expected = buildCodexExecutionProfile({
+      ...profileInput,
+      session: { ...profileInput.session, providerId: 'codex-api', consumer: 'chat', permissionLevel: 'plan' },
+    });
+    await context.open();
+    await context.updateNextTurn({ permissionLevel: 'plan' });
+    expect(context.identity.profileFingerprint).toBe(expected.profileFingerprint);
+    expect(context.identity.apiTransport).toBe('env-key');
+    await context.close();
+  });
+
+  it('refuses API open without a host admission callback', async () => {
+    const { context, request } = wireContext(buildCodexExecutionProfile({
+      ...profileInput,
+      session: { ...profileInput.session, providerId: 'codex-api', consumer: 'chat' },
+    }));
+    await expect(context.open()).rejects.toMatchObject({ code: 'codexApiKeyUnavailable' });
+    expect(request).not.toHaveBeenCalled();
+    await context.close();
+  });
+
+  it('refuses a custom provider response on a subscription thread', async () => {
+    const { context, request, store } = wireContext(buildCodexExecutionProfile({
+      ...profileInput,
+      session: { ...profileInput.session, providerId: 'openai-codex', consumer: 'chat' },
+    }));
+    request.mockReset().mockResolvedValue({ thread: { id: 'root' }, modelProvider: 'ptah-api' });
+    await expect(context.open()).rejects.toMatchObject({ code: 'codexApiProviderUnsupported' });
+    expect(store.persist).not.toHaveBeenCalled();
+    await context.close();
+  });
+
+  it.each(['thread/start', 'thread/resume'])('binds %s and billing to the verified API child', async method => {
+    const { context, request, store, identity, admitChatDispatch, materializeEnv } = apiFixture();
+    expect(await context.readBillingMode()).toBe('unknown');
+    await context.open(method === 'thread/start' ? undefined : identity);
+    expect(request).toHaveBeenCalledWith(method, expect.objectContaining({
+      modelProvider: 'ptah-api',
+      config: expect.objectContaining({
+        model_providers: { 'ptah-api': expect.objectContaining({
+          env_key: 'PTAH_CODEX_API_KEY', base_url: 'https://api.openai.com/v1',
+        }) },
+      }),
+    }));
+    expect(store.persist).toHaveBeenCalledWith({ ...identity, processGeneration: 1 });
+    expect(await context.readBillingMode()).toBe('api-key');
+    await context.startTurn({ text: 'hello' });
+    expect(request.mock.calls.map(([name]) => name)).toEqual([method, 'turn/start']);
+    expect(admitChatDispatch).toHaveBeenCalledTimes(3);
+    expect(admitChatDispatch).toHaveBeenCalledWith('/home', 'codex-api');
+    expect(materializeEnv).not.toHaveBeenCalled();
+    await context.close();
+    expect(await context.readBillingMode()).toBe('unknown');
+  });
+
+  it.each([{ providerId: 'openai-codex' }, { apiTransport: undefined }])(
+    'rejects contradictory resume %j before startup', async patch => {
+      const { context, identity, request } = apiFixture();
+      await expect(context.open({ ...identity, ...patch })).rejects.toThrow('different Codex provider');
+      expect(context['process'].start).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      await context.close();
+    },
+  );
+
+  it.each([true, false])('refuses provider fallback before persisting (resume %s)', async resume => {
+    const { context, identity, request, store } = apiFixture();
+    request.mockReset().mockResolvedValue({ thread: { id: 'root' }, modelProvider: 'openai' });
+    await expect(context.open(resume ? identity : undefined)).rejects.toMatchObject({
+      code: 'codexApiProviderUnsupported',
+    });
+    expect(store.persist).not.toHaveBeenCalled();
+    expect(context['process'].close).toHaveBeenCalled();
+    await context.close();
+  });
+
+  it.each(['open', 'start', 'steer', 'feedback', 'compact'])(
+    'closes on failed API admission at %s without dispatching or retaining the cause', async operation => {
+      const { context, admitChatDispatch, request, logger } = apiFixture();
+      if (operation !== 'open') await context.open();
+      if (operation === 'steer' || operation === 'feedback') await context.startTurn({ text: 'hello' });
+      request.mockClear();
+      const sentinel = 'sk-test-fake-0000';
+      admitChatDispatch.mockRejectedValueOnce(new Error(sentinel));
+      if (operation === 'feedback') {
+        await context['deliverDenialFeedback']('feedback', 'turn');
+      } else {
+        const result = operation === 'open' ? context.open()
+          : operation === 'compact' ? context.compact()
+          : operation === 'start' ? context.startTurn({ text: 'start' })
+          : context.steer({ text: 'steer' });
+        await expect(result).rejects.toMatchObject({ message: 'codexApiKeyUnavailable' });
+        await expect(result).rejects.not.toHaveProperty('cause');
+      }
+      expect(request).not.toHaveBeenCalled();
+      expect(context['process'].close).toHaveBeenCalled();
+      expect(JSON.stringify(Object.values(logger).map(fn => fn.mock.calls)).includes(sentinel)).toBe(false);
+      await context.close();
+    },
+  );
+
+  it('rechecks the generation after an asynchronous API host admission', async () => {
+    const { context, admitChatDispatch } = apiFixture();
+    await context.open();
+    admitChatDispatch.mockImplementationOnce(async () => {
+      Reflect.set(context, 'generation', 2);
+      return true;
+    });
+    expect(await context.readBillingMode()).toBe('unknown');
+    expect(context['process'].close).toHaveBeenCalled();
+    await context.close();
+  });
   it('forwards the process exit receipt', () => {
     const profile = buildCodexExecutionProfile({
       ...profileInput,

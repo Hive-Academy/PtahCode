@@ -240,9 +240,9 @@ export class LaneLimitLookupService {
   ): Promise<LaneOutcome> {
     try {
       const noUsageSource = NO_USAGE_SOURCE_CLIS.has(row.cli);
-      if (row.cli === 'codex') {
+      if (row.cli === 'codex' || row.cli === 'codex-api') {
         const connection = row.nativeConnectionId ?? row.providerId ?? row.quotaOwner?.providerId;
-        if (connection === 'codex-api') {
+        if (row.cli === 'codex-api' || row.providerId === 'codex-api' || connection === 'codex-api') {
           // Preserve a recorded home even when the current host uses another home.
           const owner = row.quotaOwner?.providerId === 'codex-api'
             ? row.quotaOwner

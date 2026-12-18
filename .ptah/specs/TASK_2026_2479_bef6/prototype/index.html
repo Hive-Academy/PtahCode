@@ -1,0 +1,937 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Codex (API) own home — design prototype (TASK_2026_2479_bef6)</title>
+<style>
+/* ---------------------------------------------------------------------------
+   Token values copied literally from the project. Sources:
+   apps/ptah-extension-webview/tailwind.config.js:317-358  (ptah-glass, dark default)
+   apps/ptah-extension-webview/tailwind.config.js:361-403  (ptah-glass-light)
+   libs/frontend/ui/src/lib/tokens/ptah-tokens.css:11-29   (spacing, pads)
+   apps/ptah-extension-webview/src/styles.css:246-257       (surface derivations)
+   Nothing here is invented. The prototype carries its own copy because the app's
+   production CSS purges classes that do not appear in a compiled template.
+--------------------------------------------------------------------------- */
+:root{
+  --ptah-space-1:0.25rem; --ptah-space-2:0.5rem; --ptah-space-3:0.75rem;
+  --ptah-space-4:1rem; --ptah-space-6:1.5rem; --ptah-space-8:2rem;
+  --ptah-gap-inline:var(--ptah-space-2); --ptah-gap-label:var(--ptah-space-1);
+  --ptah-gap-controls:var(--ptah-space-2); --ptah-gap-field:var(--ptah-space-4);
+  --ptah-gap-group:var(--ptah-space-6); --ptah-gap-section:var(--ptah-space-8);
+  --ptah-gap-heading:var(--ptah-space-3); --ptah-surface-pad:var(--ptah-space-4);
+  --ptah-card-padding-sm:var(--ptah-space-3);
+  --rounded-box:1.5rem; --rounded-btn:9999px; --rounded-badge:9999px;
+  --ptah-text-caption-size:0.6875rem;
+}
+.theme[data-theme-mode="dark"]{
+  --b1:#17191d; --b2:#202329; --b3:#2a2e35; --bc:#f2f2f1;
+  --bcm:oklch(90.050% 0.0071 268.54);
+  --state-ink-run:#93bdff; --state-ink-need:#ffb066; --state-ink-err:#ff9696;
+  --state-ink-done:#5fe0a0; --state-ink-idle:#dcdee3;
+  --p:#e4b94a; --pc:#1b1403; --wa:#ff9f45; --er:#ff6b6b;
+  color-scheme:dark;
+}
+.theme[data-theme-mode="light"]{
+  --b1:#f7f3fd; --b2:#eee8f8; --b3:#e2daf1; --bc:#1e1936;
+  --bcm:oklch(46.559% 0.0614 293.53);
+  --state-ink-run:#2449b0; --state-ink-need:#8f5200; --state-ink-err:#a31f26;
+  --state-ink-done:#0f6434; --state-ink-idle:#5f5878;
+  --p:#7c5700; --pc:#fff8e6; --wa:#f59a3a; --er:#cf3a3a;
+  color-scheme:light;
+}
+*{box-sizing:border-box;}
+/* The page scaffold behind the two shells uses base-100 of ptah-glass, so no
+   color on this page comes from outside the two theme palettes
+   (tailwind.config.js:317-358). */
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-size:0.875rem;line-height:1.25rem;background:#17191d;color:#f2f2f1;}
+.shell{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;}
+/* Below two readable columns the scaffold stacks, so the surfaces themselves
+   are measured at the real viewport width (400px check). */
+@media (max-width:1140px){.shell{grid-template-columns:1fr;}}
+@media (max-width:639.98px){.theme{padding:var(--ptah-space-4);}}
+.theme{background:var(--b1);color:var(--bc);padding:var(--ptah-gap-group);min-width:0;}
+.theme-label{font-size:0.6875rem;text-transform:uppercase;letter-spacing:.08em;
+  color:var(--bcm);margin:0 0 var(--ptah-gap-heading);}
+h2.sec{font-size:1rem;line-height:1.5rem;font-weight:600;margin:var(--ptah-gap-section) 0 var(--ptah-gap-label);}
+h2.sec:first-of-type{margin-top:0;}
+p.sechint{margin:0 0 var(--ptah-gap-heading);color:var(--bcm);font-size:0.75rem;line-height:1rem;}
+h3.state{font-size:0.75rem;line-height:1rem;font-weight:600;color:var(--bcm);
+  margin:var(--ptah-gap-field) 0 var(--ptah-gap-label);}
+
+/* --- row grammar: ambient-account-row.component.ts:44 ------------------- */
+.row{display:flex;flex-wrap:wrap;align-items:center;
+  column-gap:var(--ptah-gap-heading);row-gap:var(--ptah-gap-inline);
+  border-radius:var(--rounded-box);
+  border:1px solid color-mix(in srgb, var(--bc) 15%, transparent);
+  background:var(--b1);
+  padding:var(--ptah-gap-heading) var(--ptah-surface-pad);color:var(--bc);}
+.row.attn{border-left:4px solid var(--state-ink-err);}
+.avatar{display:flex;height:2rem;width:2rem;flex:0 0 auto;align-items:center;
+  justify-content:center;border-radius:9999px;background:var(--b3);
+  font-size:0.75rem;font-weight:700;}
+.rowtext{min-width:0;flex:1 1 10rem;display:flex;flex-direction:column;
+  gap:var(--ptah-gap-label);word-break:break-word;}
+.rowname{font-weight:600;margin:0;}
+.rowname.trunc{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.rowstatus{display:flex;min-width:0;align-items:center;gap:var(--ptah-gap-inline);
+  font-size:0.75rem;line-height:1rem;color:var(--bcm);margin:0;}
+.dot{display:inline-block;height:0.5rem;width:0.5rem;flex:0 0 auto;border-radius:9999px;}
+.dot.done{background:var(--state-ink-done);} .dot.need{background:var(--state-ink-need);}
+.dot.idle{background:var(--state-ink-idle);} .dot.err{background:var(--state-ink-err);}
+.dot.run{background:var(--state-ink-run);}
+.spin{display:inline-block;height:0.75rem;width:0.75rem;flex:0 0 auto;border-radius:9999px;
+  border:2px solid color-mix(in srgb, var(--bc) 25%, transparent);
+  border-top-color:var(--bc);animation:sp 1.4s linear infinite;}
+@keyframes sp{to{transform:rotate(360deg);}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none;}}
+.actions{display:flex;flex:0 0 auto;align-items:center;justify-content:flex-end;
+  gap:var(--ptah-gap-inline);margin-inline-start:auto;}
+ul.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;
+  gap:var(--ptah-gap-heading);}
+
+/* --- buttons: button-host.ts:11-30 + ptah-button.css -------------------- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--ptah-gap-label);
+  height:2rem;padding-inline:var(--ptah-space-3);border-radius:var(--rounded-btn);
+  border:1px solid transparent;font-size:0.8125rem;font-weight:600;line-height:1;
+  cursor:pointer;background:transparent;color:var(--bc);font-family:inherit;}
+.btn-primary{background:var(--p);border-color:var(--p);color:var(--pc);}
+.btn-secondary{background:var(--b2);border-color:color-mix(in srgb, var(--bc) 55%, var(--b1));color:var(--bc);}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--bc);}
+.btn-ghost:hover{background:var(--b3);}
+.btn[data-tone="danger"]{color:var(--state-ink-err);}
+.btn[data-tone="warning"]{/* paint stays primary; tone is an attribute hook */}
+.btn-square{width:2rem;padding-inline:0;}
+.btn[aria-busy="true"]{opacity:.6;cursor:wait;}
+.btn:focus-visible{outline:2px solid var(--p);outline-offset:2px;}
+
+/* --- badge: ptah-badge.css:6-63 ---------------------------------------- */
+.badge{display:inline-flex;align-items:center;gap:var(--ptah-gap-label);
+  height:1.25rem;padding-inline:var(--ptah-space-2);border:1px solid transparent;
+  border-radius:var(--rounded-badge);font-size:var(--ptah-text-caption-size);
+  font-weight:500;line-height:1;
+  background:color-mix(in srgb, var(--_ink) 10%, transparent);color:var(--_ink);}
+.badge[data-tone="neutral"]{--_ink:var(--bc);}
+.badge[data-tone="warn"]{--_ink:var(--state-ink-need);}
+.badge[data-tone="ok"]{--_ink:var(--state-ink-done);}
+.badge[data-tone="err"]{--_ink:var(--state-ink-err);}
+
+/* --- credentials sub-block: codex-api-key-block.component.ts:25 --------- */
+.subblock{border:1px solid var(--b3);background:var(--b2);border-radius:0.25rem;
+  padding:var(--ptah-card-padding-sm);font-size:0.875rem;}
+.subblock>*+*{margin-top:var(--ptah-gap-controls);}
+.subblock p{margin:0;}
+.blockhead{font-weight:600;color:var(--bc);}
+/* --- confirmation / migration callout: :56-59 -------------------------- */
+.callout{border:1px solid var(--wa);border-radius:0.25rem;
+  padding:var(--ptah-card-padding-sm);}
+.callout>*+*{margin-top:var(--ptah-gap-controls);}
+.callout p{margin:0;}
+.callout .title{font-weight:600;}
+.callout.primary{border-color:color-mix(in srgb, var(--bc) 22%, transparent);}
+.warnlead{font-weight:600;}
+.ctlrow{display:flex;flex-wrap:wrap;gap:var(--ptah-gap-controls);}
+.hint{font-size:0.75rem;line-height:1rem;color:var(--bcm);}
+.mask{font-family:ui-monospace,"JetBrains Mono",monospace;user-select:none;}
+
+/* --- form section: form-section.component.ts:58-115 --------------------- */
+.section{display:grid;grid-template-columns:1fr;gap:var(--ptah-gap-heading);
+  padding-block:var(--ptah-gap-group);container-type:inline-size;}
+@container (min-width:640px){
+  .section{grid-template-columns:15rem minmax(0,36rem);column-gap:var(--ptah-gap-section);}
+}
+.section .aside{display:flex;min-width:0;flex-direction:column;}
+.section .aside h3{font-size:1rem;line-height:1.5rem;font-weight:600;margin:0;}
+.section .aside .slot{margin-top:var(--ptah-gap-controls);display:flex;flex-wrap:wrap;
+  align-items:center;gap:var(--ptah-gap-inline);}
+.section .fields{display:flex;min-width:0;flex-direction:column;gap:var(--ptah-gap-field);}
+.alert{border-radius:var(--rounded-box);padding:var(--ptah-surface-pad);
+  background:color-mix(in srgb, var(--state-ink-err) 12%, transparent);
+  color:var(--bc);border:1px solid color-mix(in srgb, var(--state-ink-err) 45%, transparent);}
+
+/* --- cards & tab bar ---------------------------------------------------- */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(16.5rem,1fr));gap:0.75rem;}
+.card{border-radius:var(--rounded-box);
+  border:1px solid color-mix(in srgb, var(--bc) 15%, transparent);
+  background:var(--b1);padding:var(--ptah-surface-pad);
+  display:flex;flex-direction:column;gap:var(--ptah-gap-label);}
+.card .cname{font-weight:600;}
+.group{border-radius:var(--rounded-box);
+  border:1px solid color-mix(in srgb, var(--bc) 15%, transparent);
+  background:var(--b2);padding:var(--ptah-surface-pad);}
+.grouphead{display:flex;align-items:center;gap:var(--ptah-gap-inline);
+  margin-bottom:var(--ptah-gap-heading);font-weight:600;}
+.tabs{display:flex;flex-wrap:wrap;gap:var(--ptah-gap-inline);
+  border-bottom:1px solid color-mix(in srgb, var(--bc) 15%, transparent);
+  padding-bottom:var(--ptah-gap-label);}
+.tab{padding:0.25rem 0.75rem;border-radius:9999px;font-size:0.8125rem;color:var(--bcm);}
+.tab[aria-selected="true"]{background:var(--b3);color:var(--bc);font-weight:600;}
+.tab.new::after{content:" new";font-size:var(--ptah-text-caption-size);color:var(--state-ink-done);}
+.field{border-radius:0.5rem;border:1px solid color-mix(in srgb, var(--bc) 55%, var(--b1));
+  padding:0.375rem 0.625rem;background:var(--b1);color:var(--bc);
+  font-family:ui-monospace,monospace;}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;}
+</style>
+</head>
+<body>
+<p class="sr">Static design prototype. Not production code.</p>
+
+<template id="surfaces">
+  <!-- ===================== S1 Codex group ============================== -->
+  <h2 class="sec">S1 — Codex group in Settings</h2>
+  <p class="sechint">Two cards, independent status. Group order from connection-pairs.ts:118-122 (API first).</p>
+
+  <h3 class="state">Both ready at the same time (AC-6.5, AC-3.1)</h3>
+  <div class="group">
+    <div class="grouphead"><span class="avatar" aria-hidden="true">C</span><span>Codex</span></div>
+    <div class="cards">
+      <div class="card">
+        <span class="cname">Codex (API)</span>
+        <p class="rowstatus"><span class="dot done"></span>Ready</p>
+        <p class="hint">Runs in its own Codex home.</p>
+      </div>
+      <div class="card">
+        <span class="cname">Codex (subscription)</span>
+        <p class="rowstatus"><span class="dot done"></span>Ready</p>
+        <p class="hint">Signed in with ChatGPT.</p>
+      </div>
+    </div>
+  </div>
+
+  <h3 class="state">API not set up · subscription ready</h3>
+  <div class="group">
+    <div class="grouphead"><span class="avatar" aria-hidden="true">C</span><span>Codex</span></div>
+    <div class="cards">
+      <div class="card">
+        <span class="cname">Codex (API)</span>
+        <p class="rowstatus"><span class="dot idle"></span>Not set up</p>
+        <p class="hint">Needs an API key.</p>
+      </div>
+      <div class="card">
+        <span class="cname">Codex (subscription)</span>
+        <p class="rowstatus"><span class="dot done"></span>Ready</p>
+      </div>
+    </div>
+  </div>
+
+  <h3 class="state">API status unreadable · subscription keeps its own value (AC-6.9, AC-3.7)</h3>
+  <div class="group">
+    <div class="grouphead"><span class="avatar" aria-hidden="true">C</span><span>Codex</span></div>
+    <div class="cards">
+      <div class="card">
+        <span class="cname">Codex (API)</span>
+        <p class="rowstatus"><span class="dot idle"></span>Status unknown</p>
+        <p class="hint">Ptah could not read the Codex (API) home.</p>
+      </div>
+      <div class="card">
+        <span class="cname">Codex (subscription)</span>
+        <p class="rowstatus"><span class="dot done"></span>Ready</p>
+      </div>
+    </div>
+  </div>
+
+  <h3 class="state">Migration running (AC-7.9) — the subscription is not blocked</h3>
+  <div class="group">
+    <div class="grouphead"><span class="avatar" aria-hidden="true">C</span><span>Codex</span></div>
+    <div class="cards">
+      <div class="card">
+        <span class="cname">Codex (API)</span>
+        <p class="rowstatus"><span class="spin"></span>Working…</p>
+      </div>
+      <div class="card">
+        <span class="cname">Codex (subscription)</span>
+        <p class="rowstatus"><span class="dot done"></span>Ready</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== S2 tab bar ================================== -->
+  <h2 class="sec">S2 — drawer tab bars</h2>
+  <p class="sechint">Accounts sits in position two for codex-api, the same slot it holds for claude-cli (connection-kind.ts:50).</p>
+
+  <h3 class="state">Codex (API) — gains Accounts (AC-8.4)</h3>
+  <div role="tablist" class="tabs" aria-label="Codex (API) sections">
+    <span role="tab" class="tab">Overview &amp; Used By</span>
+    <span role="tab" class="tab new" aria-selected="true">Accounts</span>
+    <span role="tab" class="tab">Credentials</span>
+    <span role="tab" class="tab">Models &amp; Tiers</span>
+  </div>
+
+  <h3 class="state">Gemini (API) — unchanged, three tabs (AC-8.5, AC-6.11)</h3>
+  <div role="tablist" class="tabs" aria-label="Gemini (API) sections">
+    <span role="tab" class="tab" aria-selected="true">Overview &amp; Used By</span>
+    <span role="tab" class="tab">Credentials</span>
+    <span role="tab" class="tab">Models &amp; Tiers</span>
+  </div>
+
+  <h3 class="state">Claude — unchanged (AC-6.12)</h3>
+  <div role="tablist" class="tabs" aria-label="Claude sections">
+    <span role="tab" class="tab">Overview &amp; Used By</span>
+    <span role="tab" class="tab" aria-selected="true">Accounts</span>
+    <span role="tab" class="tab">Credentials</span>
+    <span role="tab" class="tab">Models &amp; Tiers</span>
+  </div>
+
+  <!-- ===================== S3 Accounts view ============================ -->
+  <h2 class="sec">S3 — Codex Accounts view</h2>
+  <p class="sechint">&lt;ptah-accounts-tab [provider]="'codex-api'"&gt;, bound at connection-detail-drawer.component.ts:102-104.
+    Read-only: the only controls are Check, Open credentials and Try again. No Add control (D-D1), no Manage
+    and no detail view (D-D5, design-spec §6.3). No path anywhere (NFR-2).</p>
+
+  <h3 class="state">A — no Codex (API) account yet (AC-6.6)</h3>
+  <div role="region" aria-label="Codex accounts">
+    <div class="section">
+      <div class="aside"><h3>Accounts</h3></div>
+      <div class="fields">
+        <ul class="list" role="list" aria-label="Codex accounts">
+          <li>
+            <div class="row" role="group" aria-labelledby="dflt-a">
+              <span class="avatar" aria-hidden="true">C</span>
+              <div class="rowtext">
+                <p class="rowname" id="dflt-a" tabindex="-1">Default Codex account</p>
+                <p class="rowstatus"><span class="dot done"></span>
+                  <span title="Last checked 2 minutes ago.">Signed in with ChatGPT</span>
+                  <span class="sr">Last checked 2 minutes ago.</span></p>
+              </div>
+            </div>
+          </li>
+          <li>
+            <div class="row">
+              <span class="avatar" aria-hidden="true">C</span>
+              <div class="rowtext">
+                <p class="rowname trunc" title="Codex (API)">Codex (API)</p>
+                <p class="rowstatus"><span class="dot idle"></span>
+                  <span title="Ptah creates this account the first time you activate an API key.">Not set up yet</span>
+                  <span class="sr">Ptah creates this account the first time you activate an API key.</span></p>
+              </div>
+              <span class="actions">
+                <button class="btn btn-ghost" aria-label="Open the Codex (API) credentials">Open credentials</button>
+              </span>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <h3 class="state">B — the Codex (API) home is ready (AC-3.1)</h3>
+  <ul class="list" role="list" aria-label="Codex accounts">
+    <li>
+      <div class="row" role="group" aria-labelledby="dflt-b">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname" id="dflt-b" tabindex="-1">Default Codex account</p>
+          <p class="rowstatus"><span class="dot done"></span><span>Signed in with ChatGPT</span></p>
+        </div>
+      </div>
+    </li>
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc" title="Codex (API)">Codex (API)</p>
+          <p class="rowstatus"><span class="dot done"></span>
+            <span title="Last checked 5 minutes ago.">Ready</span>
+            <span class="sr">Last checked 5 minutes ago.</span></p>
+        </div>
+        <span class="actions">
+          <button class="btn btn-ghost" aria-label="Open the Codex (API) credentials">Open credentials</button>
+        </span>
+      </div>
+    </li>
+  </ul>
+
+  <h3 class="state">C / D — the home is signed out, or holds a ChatGPT sign-in made outside Ptah (AC-3.6, AC-6.8)</h3>
+  <ul class="list" role="list" aria-label="Codex accounts">
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="dot need"></span>
+            <span title="Codex (API) cannot run until a key is active in its own Codex home.">Signed out</span>
+            <span class="sr">Codex (API) cannot run until a key is active in its own Codex home.</span></p>
+        </div>
+        <span class="actions">
+          <button class="btn btn-ghost" aria-label="Open the Codex (API) credentials">Open credentials</button>
+        </span>
+      </div>
+    </li>
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="dot need"></span>
+            <span title="Someone signed the Codex (API) home in with ChatGPT outside Ptah. Codex (API) needs an API key.">Using a ChatGPT sign-in</span>
+            <span class="sr">Someone signed the Codex (API) home in with ChatGPT outside Ptah. Codex (API) needs an API key.</span></p>
+        </div>
+        <span class="actions">
+          <button class="btn btn-ghost" aria-label="Open the Codex (API) credentials">Open credentials</button>
+        </span>
+      </div>
+    </li>
+  </ul>
+
+  <h3 class="state">E1 / E2 / E3 — the three consent states, each with its own sentence (AC-3.8, AC-3.9)</h3>
+  <p class="sechint">Review F6: the dot is never the only difference. E1 is consent recorded, E2 is consent
+    never granted, E3 is consent withdrawn or the marker lost — and E3 survives a restart.</p>
+  <ul class="list" role="list" aria-label="Codex accounts">
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="dot done"></span>
+            <span title="Ptah has no copy of that key and cannot see which key it is.">Using an account Ptah did not save</span>
+            <span class="sr">Ptah has no copy of that key and cannot see which key it is.</span></p>
+        </div>
+        <span class="actions"><button class="btn btn-ghost" aria-label="Open the Codex (API) credentials">Open credentials</button></span>
+      </div>
+    </li>
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="dot need"></span>
+            <span title="An API account Ptah did not save is active in the Codex (API) home. Codex (API) does not use it until you allow it.">Consent required</span>
+            <span class="sr">An API account Ptah did not save is active in the Codex (API) home. Codex (API) does not use it until you allow it.</span></p>
+        </div>
+        <span class="actions"><button class="btn btn-ghost" aria-label="Open the Codex (API) credentials">Open credentials</button></span>
+      </div>
+    </li>
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="dot need"></span>
+            <span title="Codex (API) does not start new runs with this account. Allow it again, or activate a saved key, in the Codex (API) home.">Consent required &middot; new runs stopped</span>
+            <span class="sr">Codex (API) does not start new runs with this account. Allow it again, or activate a saved key, in the Codex (API) home.</span></p>
+        </div>
+        <span class="actions"><button class="btn btn-ghost" aria-label="Open the Codex (API) credentials">Open credentials</button></span>
+      </div>
+    </li>
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="dot need"></span>
+            <span title="The key is saved in Ptah. Activate it in the Codex (API) home to use it.">Key saved · not active</span>
+            <span class="sr">The key is saved in Ptah. Activate it in the Codex (API) home to use it.</span></p>
+        </div>
+        <span class="actions">
+          <button class="btn btn-ghost" aria-label="Open the Codex (API) credentials">Open credentials</button>
+        </span>
+      </div>
+    </li>
+  </ul>
+
+  <h3 class="state">F / G / H — unknown, unavailable, working (AC-6.9, AC-7.9)</h3>
+  <ul class="list" role="list" aria-label="Codex accounts">
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="dot idle"></span>
+            <span title="Ptah could not read the Codex (API) home. Check again.">Status unknown</span>
+            <span class="sr">Ptah could not read the Codex (API) home. Check again.</span></p>
+        </div>
+        <span class="actions"><button class="btn btn-secondary" aria-label="Check Codex (API)">Check</button></span>
+      </div>
+    </li>
+    <li>
+      <div class="row attn">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="dot err"></span>
+            <span title="Ptah cannot reach the account store on this computer.">Unavailable</span>
+            <span class="sr">Ptah cannot reach the account store on this computer.</span></p>
+        </div>
+        <span class="actions"><button class="btn btn-secondary">Try again</button></span>
+      </div>
+    </li>
+    <li>
+      <div class="row">
+        <span class="avatar" aria-hidden="true">C</span>
+        <div class="rowtext">
+          <p class="rowname trunc">Codex (API)</p>
+          <p class="rowstatus"><span class="spin"></span><span>Working…</span></p>
+        </div>
+        <span class="actions">
+          <button class="btn btn-ghost" aria-label="Open the Codex (API) credentials" aria-disabled="true" aria-busy="true">Open credentials</button>
+        </span>
+      </div>
+    </li>
+  </ul>
+
+  <h3 class="state">Default Codex row — every state of its own home (S4)</h3>
+  <ul class="list" role="list" aria-label="Codex accounts">
+    <li><div class="row" role="group" aria-labelledby="d1"><span class="avatar" aria-hidden="true">C</span>
+      <div class="rowtext"><p class="rowname" id="d1" tabindex="-1">Default Codex account</p>
+      <p class="rowstatus"><span class="spin"></span><span>Checking…</span></p></div>
+      <span class="actions"><button class="btn btn-secondary" aria-label="Check the default Codex account" aria-busy="true">Check</button></span></div></li>
+    <li><div class="row" role="group" aria-labelledby="d2"><span class="avatar" aria-hidden="true">C</span>
+      <div class="rowtext"><p class="rowname" id="d2" tabindex="-1">Default Codex account</p>
+      <p class="rowstatus"><span class="dot idle"></span><span>Not checked yet</span></p></div>
+      <span class="actions"><button class="btn btn-secondary" aria-label="Check the default Codex account">Check</button></span></div></li>
+    <li><div class="row" role="group" aria-labelledby="d3"><span class="avatar" aria-hidden="true">C</span>
+      <div class="rowtext"><p class="rowname" id="d3" tabindex="-1">Default Codex account</p>
+      <p class="rowstatus"><span class="dot done"></span>
+      <span title="Codex (API) starts new runs in its own Codex home.">Signed in with an API key</span>
+      <span class="sr">Codex (API) starts new runs in its own Codex home.</span></p></div></div></li>
+    <li><div class="row" role="group" aria-labelledby="d3b"><span class="avatar" aria-hidden="true">C</span>
+      <div class="rowtext"><p class="rowname" id="d3b" tabindex="-1">Default Codex account</p>
+      <p class="rowstatus"><span class="dot done"></span>
+      <span title="Last checked 2 minutes ago.">Signed in with ChatGPT</span>
+      <span class="sr">Last checked 2 minutes ago.</span></p></div></div></li>
+    <li><div class="row" role="group" aria-labelledby="d3c"><span class="avatar" aria-hidden="true">C</span>
+      <div class="rowtext"><p class="rowname" id="d3c" tabindex="-1">Default Codex account</p>
+      <p class="rowstatus"><span class="dot idle"></span>
+      <span title="Ptah could not read the shared Codex home. Check again.">Status unknown</span>
+      <span class="sr">Ptah could not read the shared Codex home. Check again.</span></p></div>
+      <span class="actions"><button class="btn btn-secondary" aria-label="Check the default Codex account">Check</button></span></div></li>
+    <li><div class="row" role="group" aria-labelledby="d4"><span class="avatar" aria-hidden="true">C</span>
+      <div class="rowtext"><p class="rowname" id="d4" tabindex="-1">Default Codex account</p>
+      <p class="rowstatus"><span class="dot need"></span>
+      <span title="Codex (subscription) needs a ChatGPT sign-in.">Not signed in</span>
+      <span class="sr">Codex (subscription) needs a ChatGPT sign-in.</span></p></div>
+      <span class="actions"><button class="btn btn-secondary" aria-label="Check the default Codex account">Check</button></span></div></li>
+    <li><div class="row" role="group" aria-labelledby="d5"><span class="avatar" aria-hidden="true">C</span>
+      <div class="rowtext"><p class="rowname" id="d5" tabindex="-1">Default Codex account</p>
+      <p class="rowstatus"><span class="dot idle"></span>
+      <span title="Codex has not been used on this computer yet.">Not set up</span>
+      <span class="sr">Codex has not been used on this computer yet.</span></p></div>
+      <span class="actions"><button class="btn btn-secondary" aria-label="Check the default Codex account">Check</button></span></div></li>
+  </ul>
+
+  <h3 class="state">View-level: loading, stale, first-load error</h3>
+  <ul class="list" role="list" aria-label="Codex accounts" aria-busy="true">
+    <li><div class="row" style="color:var(--bcm)"><span class="spin"></span>&nbsp;Loading…</div></li>
+  </ul>
+  <div class="section" style="padding-block:var(--ptah-gap-heading)">
+    <div class="aside"><h3>Accounts</h3>
+      <div class="slot">
+        <span class="badge" data-tone="warn" role="status">&#9888; Out of date</span>
+        <button class="btn btn-ghost">Try again</button>
+      </div>
+    </div>
+    <div class="fields">
+      <ul class="list" role="list" aria-label="Codex accounts">
+        <li><div class="row"><span class="avatar" aria-hidden="true">C</span>
+          <div class="rowtext"><p class="rowname">Default Codex account</p>
+          <p class="rowstatus"><span class="dot done"></span><span>Signed in with ChatGPT</span></p></div></div></li>
+      </ul>
+    </div>
+  </div>
+  <div class="section" style="padding-block:var(--ptah-gap-heading)">
+    <div class="aside"><h3>Accounts</h3></div>
+    <div class="fields">
+      <div class="alert" role="alert">Could not load accounts</div>
+      <div><button class="btn btn-secondary">Try again</button></div>
+    </div>
+  </div>
+
+  <!-- ===================== S5 migration =============================== -->
+  <h2 class="sec">S5 — the migration offer (Credentials tab)</h2>
+  <p class="sechint">Path 1 changes no slot. Path 2 changes the slot, so the D23 warning comes before the key field.</p>
+
+  <h3 class="state">Path 1 — the key Ptah already stores (AC-7.1)</h3>
+  <section class="subblock" aria-labelledby="k1">
+    <p class="blockhead" id="k1">OpenAI API key</p>
+    <p class="hint"><span class="dot done"></span> <span class="mask">•••• ab12</span> · Active</p>
+    <div class="callout primary" role="group" tabindex="-1" aria-label="Give Codex (API) its own Codex home">
+      <p class="title">Give Codex (API) its own Codex home</p>
+      <p>Codex (API) and Codex (subscription) share one Codex home today, so only one of them can run at a
+        time. Ptah can activate your saved key <span class="mask">•••• ab12</span> in a new Codex home that
+        only Codex (API) uses. OpenAI bills Codex (API) requests to this key's API account. The shared
+        Codex home is not changed: it stays signed in with this API key, and other tools that use it keep
+        billing to that key.</p>
+      <div class="ctlrow">
+        <button class="btn btn-primary">Move key</button>
+        <button class="btn btn-ghost">Not now</button>
+      </div>
+    </div>
+  </section>
+
+  <h3 class="state">Path 2, case 2a — a key Ptah never stored (AC-7.5), with the mandatory warning (D23)</h3>
+  <section class="subblock" aria-labelledby="k2">
+    <p class="blockhead" id="k2">OpenAI API key</p>
+    <p class="hint">An API key is active in this Codex home and is not saved in Ptah. Ptah has no copy of
+      that key and cannot see which key it is.</p>
+    <div class="callout" role="group" tabindex="-1" aria-label="Give Codex (API) its own Codex home">
+      <p class="title">Give Codex (API) its own Codex home</p>
+      <p>Codex is signed in with an API key that Ptah did not save, so Ptah needs the key again to use it
+        in a home of its own. Ptah cannot read the key from Codex and does not copy it.</p>
+      <p><span class="badge" data-tone="warn">&#9888; Read this first</span></p>
+      <p class="warnlead">Before writing the key, Ptah stops using the shared Codex home for Codex (API).
+        Even if the save fails, Codex (API) can lose access. Other tools keep using the current API account
+        in the shared home.</p>
+      <p>If Ptah stops before it changes anything — a refusal, a stale revision, a failed provisioning —
+        nothing changes and Codex (API) keeps working as it does now. Ptah always tells you which step
+        failed, whether your key is saved, and what to do next.</p>
+      <p><label for="k2f" class="hint">Key</label><br />
+        <input id="k2f" class="field" type="password" value="sk-xxxxxxxxxxxxxxxx" readonly size="28" />
+        <button class="btn btn-ghost btn-square" aria-label="Show API key">&#128065;</button></p>
+      <p class="hint">Saved encrypted on this machine.</p>
+      <div class="ctlrow">
+        <button class="btn btn-primary" data-tone="warning">Save and move</button>
+        <button class="btn btn-ghost">Cancel</button>
+      </div>
+    </div>
+  </section>
+
+  <h3 class="state">Path 2, case 2b — the user replaces a key Ptah already stores (same warning, true lead)</h3>
+  <section class="subblock" aria-labelledby="k2b">
+    <p class="blockhead" id="k2b">OpenAI API key</p>
+    <p class="hint"><span class="dot done"></span> <span class="mask">•••• ab12</span> · Active</p>
+    <div class="callout" role="group" tabindex="-1" aria-label="Replace your saved key and give Codex (API) its own Codex home">
+      <p class="title">Replace your saved key and give Codex (API) its own Codex home</p>
+      <p>Ptah has your key <span class="mask">•••• ab12</span> saved. Entering a new key replaces the saved
+        one. Ptah can activate the new key in a Codex home that only Codex (API) uses.</p>
+      <p><span class="badge" data-tone="warn">&#9888; Read this first</span></p>
+      <p class="warnlead">Before writing the key, Ptah stops using the shared Codex home for Codex (API).
+        Even if the save fails, Codex (API) can lose access. Other tools keep using the current API account
+        in the shared home.</p>
+      <p>If Ptah stops before it changes anything, nothing changes and Codex (API) keeps working as it does
+        now. Ptah always tells you which step failed, whether your key is saved, and what to do next.</p>
+      <p><label for="k2bf" class="hint">Key</label><br />
+        <input id="k2bf" class="field" type="password" value="sk-xxxxxxxxxxxxxxxx" readonly size="28" />
+        <button class="btn btn-ghost btn-square" aria-label="Show API key">&#128065;</button></p>
+      <p class="hint">Saved encrypted on this machine.</p>
+      <div class="ctlrow">
+        <button class="btn btn-primary" data-tone="warning">Save and move</button>
+        <button class="btn btn-ghost">Cancel</button>
+      </div>
+    </div>
+  </section>
+
+  <h3 class="state">Field guidance — the Codex (API) home holds a verified ChatGPT sign-in (AC-6.4, AC-6.8, review F4)</h3>
+  <section class="subblock" aria-labelledby="k2c">
+    <p class="blockhead" id="k2c">OpenAI API key</p>
+    <p class="rowstatus"><span class="dot need"></span>
+      <span>Codex (API) home · Using a ChatGPT sign-in</span></p>
+    <p class="hint">After separation. A read of the Codex (API) home verified a ChatGPT sign-in there. Only
+      then are both buttons offered, and both act on that one home — so each has its own sentence.</p>
+    <p class="hint">Saving this key signs the Codex (API) home out of ChatGPT and uses the key there
+      instead. OpenAI bills Codex (API) requests to this key's API account. The shared Codex home is
+      unchanged. You confirm before anything changes.</p>
+    <p class="hint">Saving without activating stores the key in Ptah. No Codex home signs in or out, and no
+      account changes anywhere. Codex (API) is not ready until the key is active in its own Codex home —
+      and if Ptah was using an account it had recorded, saving clears that record, so Codex (API) stops
+      being ready at once.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Save key</button>
+      <button class="btn btn-ghost">Save without activating</button>
+    </div>
+    <p class="hint">Save key raises branch A: activation replaces the local ChatGPT sign-in of the Codex
+      (API) home. Save without activating reports the key as saved, and the activation stays unchanged:
+      the ChatGPT sign-in in the Codex (API) home stays as it is. When only the shared Codex home holds
+      ChatGPT and the Codex (API) home is new or signed out, only Save key is offered, and it raises
+      branch H.</p>
+  </section>
+
+  <h3 class="state">Recovery row 3 — the slot write failed, the old key is still saved (AC-7.12 row 3)</h3>
+  <section class="subblock" aria-labelledby="k3">
+    <p class="blockhead" id="k3">OpenAI API key</p>
+    <p class="hint"><span class="dot need"></span> <span class="mask">•••• ab12</span> · Not active</p>
+    <p role="alert">Your key was not replaced. The key Ptah had saved is still saved. Codex (API) no longer
+      uses the shared Codex home, so it is not ready until a key is active in its own home.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Activate the saved key</button>
+      <button class="btn btn-ghost">Replace the key</button>
+    </div>
+  </section>
+
+  <h3 class="state">Recovery row 3b — the slot write failed and no key is saved (AC-7.12 row 3)</h3>
+  <section class="subblock" aria-labelledby="k3b">
+    <p class="blockhead" id="k3b">OpenAI API key</p>
+    <p role="alert"><span class="dot err"></span> Your key was not saved, and Codex (API) cannot start new
+      runs. Enter your key to try again.</p>
+    <p>Or let Codex (API) use the API account that is already active in the shared Codex home. You confirm
+      first. This restores access without activating a key.</p>
+    <p><label for="k3bf" class="hint">Key</label><br />
+      <input id="k3bf" class="field" type="password" value="" placeholder="sk-…" readonly size="28" /></p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Save key</button>
+      <button class="btn btn-ghost">Use the account already active in Codex</button>
+    </div>
+    <p class="hint">The second sentence and the second control appear only while the consent is eligible:
+      before separation, no key saved, and an API account active in the shared home that Ptah did not
+      save. Each press asks for a fresh, explicit consent at the current revision. After separation the
+      same control is offered for the Codex (API) home only (AC-3.8, AC-3.9, D-P11).</p>
+  </section>
+
+  <h3 class="state">Recovery row 4 — the key is saved, the activation failed (AC-7.12 row 4)</h3>
+  <section class="subblock" aria-labelledby="k4">
+    <p class="blockhead" id="k4">OpenAI API key</p>
+    <p class="hint"><span class="dot need"></span> <span class="mask">•••• ab12</span> · Not active</p>
+    <p role="alert">Your key is saved. Codex did not switch to it in the Codex (API) home, so Codex (API) is
+      not ready. Activate the saved key again, replace it, or remove it.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Activate the saved key</button>
+      <button class="btn btn-ghost">Replace the key</button>
+      <button class="btn btn-ghost" data-tone="danger">Remove key</button>
+    </div>
+    <p class="hint">No occupant is named: no read made after the attempt verified one. A read made before
+      the attempt proves nothing about the result, and a newly created home has no previous account
+      (review F7).</p>
+  </section>
+
+  <h3 class="state">Recovery row 4b — the key is saved, the activation is unconfirmed (AC-2.7, AC-6.13)</h3>
+  <section class="subblock" aria-labelledby="k4b">
+    <p class="blockhead" id="k4b">OpenAI API key</p>
+    <p class="hint"><span class="dot idle"></span> <span class="mask">•••• ab12</span> · Status unknown</p>
+    <p role="alert">Your key is saved. Ptah could not confirm which API account the Codex (API) home uses.
+      Check again — you do not need to enter the key again.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Check again</button>
+      <button class="btn btn-ghost">Activate the saved key</button>
+      <button class="btn btn-ghost" data-tone="danger">Remove key</button>
+    </div>
+  </section>
+
+  <h3 class="state">Saved-slot migration failed at provisioning — access survives (AC-7.7)</h3>
+  <section class="subblock" aria-labelledby="k4c">
+    <p class="blockhead" id="k4c">OpenAI API key</p>
+    <p class="hint"><span class="dot done"></span> <span class="mask">•••• ab12</span> · Active</p>
+    <p role="alert">Codex (API) still uses the shared Codex home and works as before. Ptah could not create
+      the new Codex home. Your saved key is unchanged. You can try the move again.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Move key</button>
+      <button class="btn btn-ghost">Not now</button>
+    </div>
+  </section>
+
+  <h3 class="state">Store-only save that cleared a marker — not ready at once (AC-6.13, AC-7.11)</h3>
+  <section class="subblock" aria-labelledby="k4d">
+    <p class="blockhead" id="k4d">OpenAI API key</p>
+    <p class="hint"><span class="dot need"></span> <span class="mask">•••• cd34</span> · Not active</p>
+    <p role="status">Your key is saved and not active. Codex (API) is not ready until a key is active in
+      its own Codex home.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Activate the saved key</button>
+    </div>
+    <p class="hint">The S1 card changes at once, as rendered below, even though the home is still signed
+      in, because readiness came from the marker and not from the sign-in. The Accounts row of this state
+      is sample S3 I.</p>
+    <div class="cards">
+      <div class="card">
+        <span class="cname">Codex (API)</span>
+        <p class="rowstatus"><span class="dot need"></span>Key saved · not active</p>
+        <p class="hint">The key is saved in Ptah. Activate it in the Codex (API) home to use it.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== S6 confirmations ============================ -->
+  <h2 class="sec">S6 — confirmation branches, keyed on the target home</h2>
+  <p class="sechint">Each body states every true effect on the target home and no effect on the other one.</p>
+
+  <h3 class="state">Branch A — activate into the Codex (API) home (AC-6.1, AC-6.4)</h3>
+  <div class="callout" role="group" tabindex="-1" aria-label="Use the API key in the Codex (API) home?">
+    <p class="title">Use the API key in the Codex (API) home?</p>
+    <p>Codex keeps one account per home. This signs the Codex (API) home out of ChatGPT and uses your API
+      key there instead. The shared Codex home that Codex (subscription) uses is not changed. OpenAI
+      bills Codex (API) requests to this key's API account. Affected now: Chat, Lanes.</p>
+    <p class="hint">Shown only when a verified read said the Codex (API) home holds a ChatGPT sign-in
+      (AC-6.8). The body makes no claim about what the shared home holds (review F5).</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary" data-tone="warning">Activate key</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch B — ChatGPT sign-in, occupant of the shared home verified (AC-6.2)</h3>
+  <div class="callout primary" role="group" tabindex="-1" aria-label="Switch the shared Codex home to ChatGPT?">
+    <p class="title">Switch the shared Codex home to ChatGPT?</p>
+    <p>Codex keeps one account per home. Signing in with ChatGPT signs the shared Codex home out of the API
+      account of your saved key <span class="mask">•••• ab12</span>. From then on your ChatGPT plan pays
+      for Codex (subscription). This does not change the Codex (API) home. Affected now: Lanes.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Continue to ChatGPT sign-in</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch B — the same action when the shared home's occupant is unknown (review F5)</h3>
+  <div class="callout primary" role="group" tabindex="-1" aria-label="Sign the shared Codex home in with ChatGPT?">
+    <p class="title">Sign the shared Codex home in with ChatGPT?</p>
+    <p>Codex keeps one account per home. Ptah could not read what the shared Codex home uses now. If it is
+      signed in, signing in with ChatGPT ends that sign-in. From then on your ChatGPT plan pays for
+      Codex (subscription). This does not change the Codex (API) home. Affected now: Lanes.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Continue to ChatGPT sign-in</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch H — the first activation, into a new signed-out Codex (API) home (AC-1.6, AC-6.1)</h3>
+  <div class="callout" role="group" tabindex="-1" aria-label="Sign the Codex (API) home in with the API key?">
+    <p class="title">Sign the Codex (API) home in with the API key?</p>
+    <p>The Codex (API) home is signed out. Ptah signs it in with this key, and OpenAI bills Codex (API)
+      requests to this key's API account. No account is replaced and nothing is signed out. This changes no
+      other Codex home. Affected now: Chat.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary" data-tone="warning">Activate key</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+    <p class="hint">One confirmation, nothing written before it is approved. Creating the home does not
+      raise a second prompt (design-spec §8.0, D-D12).</p>
+  </div>
+
+  <h3 class="state">Branch F — replace the API account in the Codex (API) home (AC-6.4)</h3>
+  <div class="callout" role="group" tabindex="-1" aria-label="Replace the API account in the Codex (API) home?">
+    <p class="title">Replace the API account in the Codex (API) home?</p>
+    <p>Codex keeps one account per home. The Codex (API) home is signed in now with an API account that
+      Ptah did not save. This key replaces it, and OpenAI bills Codex (API) requests to this key's API
+      account. This changes no other Codex home. Affected now: Chat, Lanes.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary" data-tone="warning">Use this key</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch E — consent to the account already active, after separation (AC-3.8)</h3>
+  <div class="callout primary" role="group" tabindex="-1" aria-label="Use the API account already active in the Codex (API) home?">
+    <p class="title">Use the API account already active in the Codex (API) home?</p>
+    <p>The Codex (API) home is signed in with an API key that Ptah did not save. Ptah cannot see which key
+      it is and does not copy or save it. OpenAI bills Codex (API) runs to that account. This changes no
+      other Codex home.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Use active account</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch C — remove an active key from the Codex (API) home</h3>
+  <div class="callout" role="group" tabindex="-1" aria-label="Remove the active Codex (API) key?">
+    <p class="title">Remove the active Codex (API) key?</p>
+    <p>Ptah removes the key and signs the Codex (API) home out of it. Codex (API) stops until you save and
+      activate another key. This changes no other Codex home.</p>
+    <div class="ctlrow">
+      <button class="btn btn-ghost" data-tone="danger">Remove key</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch I — remove a key whose ownership is unconfirmed (AC-6.13)</h3>
+  <div class="callout" role="group" tabindex="-1" aria-label="Remove the saved Codex (API) key?">
+    <p class="title">Remove the saved Codex (API) key?</p>
+    <p>Ptah cannot confirm that the Codex (API) home uses this key. Ptah removes the key from Ptah only and
+      does not sign the home out. Check again after removal to see which account the home uses.</p>
+    <div class="ctlrow">
+      <button class="btn btn-ghost" data-tone="danger">Remove key</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch M1 — migration from the saved slot (AC-7.1)</h3>
+  <div class="callout primary" role="group" tabindex="-1" aria-label="Move your saved key into its own Codex home?">
+    <p class="title">Move your saved key into its own Codex home?</p>
+    <p>Ptah activates your saved key <span class="mask">•••• ab12</span> in a new Codex home that only
+      Codex (API) uses. OpenAI bills Codex (API) requests to this key's API account. The shared Codex home
+      is not changed: it stays signed in with this API key, and other tools that use it keep billing to
+      that key. Ptah copies nothing out of the shared home.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary">Move key</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch M2 — migration with new input (AC-7.5, AC-6.4, D23)</h3>
+  <div class="callout" role="group" tabindex="-1" aria-label="Save this key and move Codex (API) to its own home?">
+    <p class="title">Save this key and move Codex (API) to its own home?</p>
+    <p>Ptah saves the key you entered and activates it in a new Codex home that only Codex (API) uses.
+      OpenAI bills Codex (API) requests to this key's API account.</p>
+    <p><span class="badge" data-tone="warn">&#9888; Read this first</span></p>
+    <p class="warnlead">Before writing the key, Ptah stops using the shared Codex home for Codex (API).
+      Even if the save fails, Codex (API) can lose access. Other tools keep using the current API account
+      in the shared home.</p>
+    <p>If Ptah stops before it changes anything, nothing changes and Codex (API) keeps working as it does
+      now. Ptah always tells you which step failed, whether your key is saved, and what to do next.</p>
+    <div class="ctlrow">
+      <button class="btn btn-primary" data-tone="warning">Save and move</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+    <p class="hint">Case 2b appends: “Your previously saved key is replaced.” The title then reads
+      “Replace your saved key and move Codex (API) to its own home?”.</p>
+  </div>
+
+  <h3 class="state">Branch X — the separate sign-out of the shared home (AC-7.8)</h3>
+  <div class="callout" role="group" tabindex="-1" aria-label="Sign the shared Codex home out of the API key?">
+    <p class="title">Sign the shared Codex home out of the API key?</p>
+    <p>Ptah signs the shared Codex home out of its API account. Other tools that use this Codex home lose
+      that API sign-in. This does not change the Codex (API) home. Affected now: Lanes.</p>
+    <div class="ctlrow">
+      <button class="btn btn-ghost" data-tone="danger">Sign out</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Branch D — remove an inactive key, home holds a ChatGPT sign-in (AC-6.8)</h3>
+  <div class="callout" role="group" tabindex="-1" aria-label="Remove the saved Codex (API) key?">
+    <p class="title">Remove the saved Codex (API) key?</p>
+    <p>The key is not active. The ChatGPT sign-in in the Codex (API) home stays as it is. This changes no
+      other Codex home.</p>
+    <div class="ctlrow">
+      <button class="btn btn-ghost" data-tone="danger">Remove key</button>
+      <button class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <h3 class="state">Withdrawal has no prompt — only a result and a state (AC-3.9, review F5/F6)</h3>
+  <section class="subblock" aria-labelledby="k5">
+    <p class="blockhead" id="k5">Stop using the active account</p>
+    <p class="hint">The <code>stop</code> action carries no confirmation
+      (codex-connection-confirmation.ts:31). It is one press, and the consequence is carried by the result
+      sentence and by state E3.</p>
+    <div class="ctlrow">
+      <button class="btn btn-ghost">Stop using the active account</button>
+    </div>
+    <p role="status">Codex (API) no longer starts new runs with that account. Nothing was signed out, and
+      the account is unchanged. Allow it again, or activate a key, in the Codex (API) home.</p>
+    <p class="hint">A marker lost without any action — a failed probe, a key change, a sign-in made outside
+      Ptah — reports the same sentence, because the recovery is the same (AC-7.10).</p>
+  </section>
+</template>
+
+<div class="shell">
+  <section class="theme" data-theme-mode="dark" aria-label="Dark theme rendering">
+    <p class="theme-label">ptah-glass · dark (app default)</p>
+    <div data-slot></div>
+  </section>
+  <section class="theme" data-theme-mode="light" aria-label="Light theme rendering">
+    <p class="theme-label">ptah-glass-light</p>
+    <div data-slot></div>
+  </section>
+</div>
+
+<script>
+// Render the one authored surface set into both theme shells, so the two
+// renderings can never drift. Ids inside the clone are suffixed per theme.
+const tpl = document.getElementById('surfaces');
+document.querySelectorAll('.theme').forEach((shell, index) => {
+  const clone = tpl.content.cloneNode(true);
+  const suffix = '-' + (index === 0 ? 'd' : 'l');
+  clone.querySelectorAll('[id]').forEach((el) => {
+    const old = el.id;
+    el.id = old + suffix;
+    clone.querySelectorAll('[aria-labelledby="' + old + '"]').forEach((ref) => {
+      ref.setAttribute('aria-labelledby', el.id);
+    });
+    clone.querySelectorAll('label[for="' + old + '"]').forEach((ref) => {
+      ref.setAttribute('for', el.id);
+    });
+  });
+  shell.querySelector('[data-slot]').appendChild(clone);
+});
+</script>
+</body>
+</html>
