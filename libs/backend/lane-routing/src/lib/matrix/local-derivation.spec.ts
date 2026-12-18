@@ -266,7 +266,7 @@ describe('deriveLocalMatrix', () => {
       }),
     ];
     const cell = valueAt(deriveLocalMatrix(rows, NOW), 'codex', 'glm-5');
-    expect(cell.score).toBe(61);
+    expect(cell.score).toBe(58);
     expect(cell.sampleCount).toBe(5);
   });
 
@@ -327,8 +327,8 @@ describe('deriveLocalMatrix', () => {
       }),
     );
     const cell = valueAt(deriveLocalMatrix(rows, NOW, GLM5_SEED), 'z-ai', 'glm-5');
-    // Delivery 4/5 and review 2/5, each blended with 80, mean to 73.
-    expect(cell.score).toBe(73);
+    // Smoothed delivery 80 and approval 66.67, weighted 1:3.
+    expect(cell.score).toBe(70);
     expect(cell.sampleCount).toBe(5);
   });
 

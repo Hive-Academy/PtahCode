@@ -176,16 +176,23 @@ function emptyRateBucket(key: RateKey): RateBucket {
   };
 }
 
+export type LocalEvidence = {
+  readonly local: ValueMatrixCell;
+  readonly anchor: number;
+  readonly reviewCount: number;
+};
 /** Score the deduplicated, rate-eligible runs assigned to one choice key. */
 export function deriveLocalCell(
   key: ChoiceRateKey,
   summaries: readonly LaneOutcomeSummary[],
   nowMs: number,
   seedProfiles: readonly MatrixProfile[],
-): ValueMatrixCell | undefined {
+): LocalEvidence | undefined {
   const bucket = emptyRateBucket(key);
   for (const summary of summaries) countSummary(bucket, summary);
-  return cellFrom(bucket, nowMs, priorScore(key, seedProfiles));
+  const anchor = priorScore(key, seedProfiles);
+  const local = cellFrom(bucket, nowMs, anchor);
+  return local && { local, anchor, reviewCount: bucket.review.length };
 }
 
 function matrixModelKey(model: string): string {

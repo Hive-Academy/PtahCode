@@ -28,6 +28,8 @@ import {
   EXPLORATION_BONUS,
   EXPLORATION_MIN_SAMPLES,
   EXPLORATION_PERIOD,
+  DELIVERY_DELTA_CAP,
+  FALLBACK_DELTA_CAP,
   LEARNED_DELTA_CAP,
   BURN_ADJUST,
   LIMIT_ADJUST,
@@ -37,7 +39,7 @@ import {
   SCORE_MIN,
 } from '../routing-constants';
 import { policyEffortForModel } from '../pipeline/tier-effort-policy';
-import { ANY_EFFORT, type ChoiceEvidence, type ChoiceKey } from '../matrix/choice-evidence';
+import { ANY_EFFORT, type ChoiceCell, type ChoiceEvidence, type ChoiceKey } from '../matrix/choice-evidence';
 import { AUTOMATIC_MATRIX_MODEL } from '../matrix/local-derivation';
 import type { ScoreLayers } from '../matrix/capability-matrix.store';
 import { FAMILY_PROFILE_MODEL, type MatrixCell } from '../matrix/matrix.types';
@@ -94,7 +96,7 @@ export interface ScoreInput {
   readonly models?: readonly ListedModel[];
   readonly configuredModel?: FallbackModel;
   readonly preferenceRank?: number;
-  readonly choice?: ChoiceInput;
+  readonly choice?: ChoiceInput & { readonly lowRisk?: boolean };
   readonly modelListStatus?: ModelListStatus;
   /** Restrict scoring to an already resolved executable model. */
   readonly fixedModel?: ListedModel;
@@ -150,7 +152,9 @@ export function score(
     if (cached !== undefined) return cached;
     const cell = matrix.resolve(family, model, taskKind);
     assertCell(cell, family, model, taskKind);
-    const resolved = scoreResolvedCell(input.candidate, cell, input.preferenceRank);
+    const resolved = scoreResolvedCell(input.candidate, cell, input.preferenceRank, undefined, {
+      priorMode: 'capped', lowRisk: input.choice?.lowRisk,
+    });
     cells.set(model, resolved);
     return resolved;
   };
@@ -165,7 +169,9 @@ export function score(
           ((input.choice?.effortFixed && effort !== policy) || !supportsEffort(listed, effort))) continue;
       const cell = matrix.resolvePair?.(family, listed.id, taskKind, effort);
       if (!cell?.pairProfile || cell.noProfile || cell.profileModel !== listed.id) continue;
-      const resolved = scoreResolvedCell(input.candidate, cell, input.preferenceRank);
+      const resolved = scoreResolvedCell(input.candidate, cell, input.preferenceRank, undefined, {
+        priorMode: 'capped', lowRisk: input.choice?.lowRisk,
+      });
       const winsTie = best.effort === undefined && (policy === undefined || effort === policy);
       if (best.resolved.profileModel !== listed.id || best.resolved.noProfile ||
           resolved.total > best.resolved.total ||
@@ -261,7 +267,7 @@ function scoreChoice(
   input: ScoreInput,
   taskKind: OutcomeTaskKind,
   matrix: ScoreMatrix,
-  choice: ChoiceInput,
+  choice: ChoiceInput & { readonly lowRisk?: boolean },
   evidence: ChoiceEvidence,
 ): AdditiveCandidateScore {
   const { candidate, configuredModel } = input;
@@ -292,6 +298,9 @@ function scoreChoice(
     const pair = choiceScoreCell(base, key, evidence, model.id === fallback.id);
     const resolved = scoreResolvedCell(candidate, pair.cell, input.preferenceRank, undefined, {
       priorMode: 'blended',
+      source: pair.evidence,
+      local: pair.local,
+      lowRisk: choice.lowRisk,
     });
     return {
       model,
@@ -322,7 +331,8 @@ function scoreChoice(
         && (model === fallback || pair.resolved.profileModel === model.id);
       const ownProfile = pair.resolved.profileModel === model.id && !pair.resolved.noProfile;
       if (model !== fallback && ownProfile && betterConcrete(pair, concrete)) concrete = pair;
-      if (pair.resolved.parts.evidence === 'prior' && !explicitUserOverride && !pair.pairProfile) continue;
+      if (pair.resolved.parts.evidence === 'prior' && !explicitUserOverride &&
+          !pair.pairProfile && !(ownProfile && pair.resolved.parts.priorSource === 'seed')) continue;
       hasEvidence ||= pair.resolved.parts.evidence !== 'prior' || pair.pairProfile === true;
       if (pair.resolved.total - baseline.resolved.total <= CLOSENESS_BAND) continue;
       if (pair.resolved.total > exploit.resolved.total) exploit = pair;
@@ -356,6 +366,7 @@ function scoreChoice(
   let parts = exploit.resolved.parts;
   if (
     input.fixedModel === undefined
+    && parts.priorSource !== 'user'
     && choice.exploreTurn
     && !choice.effortFixed
     && taskKind !== 'review'
@@ -372,8 +383,9 @@ function scoreChoice(
     const eligible = (model: ChoiceModel, effort: ModelEffort): boolean =>
       input.canExploreModel?.(model.id) !== false && !belowFloor(model, effort);
     const exploration = explorationPair(models, fallback, exploit, policyFor, samples, eligible);
-    if (exploration !== undefined) {
-      selected = resolve(exploration.model, exploration.effort);
+    const experiment = exploration && resolve(exploration.model, exploration.effort);
+    if (exploration && experiment && experiment.resolved.parts.priorSource !== 'user') {
+      selected = experiment;
       // Requirement 15.3: the phase keeps the exploit pair's total, and the
       // difference to the explored pair's own total is exploration, so the
       // parts still add up to the returned total.
@@ -409,7 +421,7 @@ function choiceScoreCell(
   key: ChoiceKey,
   evidence: ChoiceEvidence,
   useFamily: boolean,
-): { cell: ScoreCell; evidence: EvidenceSource } {
+): { cell: ScoreCell; evidence: EvidenceSource; local?: ChoiceCell } {
   const { user, seed } = scoreLayers(base);
   const buckets: { model: string; effort: ChoiceKey['effort']; source: EvidenceSource }[] = [];
   if (key.model !== FAMILY_PROFILE_MODEL) {
@@ -418,22 +430,23 @@ function choiceScoreCell(
       { model: key.model, effort: ANY_EFFORT, source: 'model' },
     );
   }
-  if (useFamily) {
+  if (useFamily && !(seed && base.profileModel === key.model && key.model !== FAMILY_PROFILE_MODEL)) {
     buckets.push(
       { model: FAMILY_PROFILE_MODEL, effort: key.effort, source: 'family' },
       { model: FAMILY_PROFILE_MODEL, effort: ANY_EFFORT, source: 'family' },
     );
   }
-  let local;
+  let evidenceCell: ChoiceCell | undefined;
   let source: EvidenceSource = 'prior';
   let profileModel = base.profileModel;
   for (const bucket of buckets) {
-    local = evidence.cell({ ...key, model: bucket.model, effort: bucket.effort })?.local;
-    if (local === undefined) continue;
+    evidenceCell = evidence.cell({ ...key, model: bucket.model, effort: bucket.effort });
+    if (!evidenceCell?.local) continue;
     source = bucket.source;
     if (user === undefined) profileModel = bucket.model;
     break;
   }
+  const local = evidenceCell?.local;
   const value = user ?? local ?? seed;
   return {
     cell: {
@@ -443,6 +456,7 @@ function choiceScoreCell(
       profileModel,
       noProfile: value === undefined,
     },
+    local: evidenceCell,
     evidence: source,
   };
 }
@@ -557,57 +571,57 @@ export function scoreResolvedCell(
   cell: ScoreCell,
   preferenceRank?: number,
   override?: number,
-  options?: { readonly priorMode: 'capped' | 'blended' },
+  options?: {
+    readonly priorMode: 'capped' | 'blended';
+    readonly source?: EvidenceSource;
+    readonly local?: ChoiceCell;
+    readonly lowRisk?: boolean;
+  },
 ): ScoredCell {
   const { user, seed, local } = scoreLayers(cell);
   const blended = options?.priorMode === 'blended';
-  const prior = user?.score ?? (blended ? local?.score : undefined) ?? seed?.score ?? NEUTRAL_SCORE;
+  const prior = user?.score ?? seed?.score ?? NEUTRAL_SCORE;
   const sampleCount = local?.sampleCount ?? 0;
-  const exploration = user === undefined && sampleCount < EXPLORATION_MIN_SAMPLES
+  const exploration = user === undefined && options?.lowRisk !== false && sampleCount < EXPLORATION_MIN_SAMPLES
     ? EXPLORATION_BONUS
     : 0;
-  const delta = user === undefined ? (local?.score ?? prior) - prior : 0;
-  // Requirement 15.3: exploration is counted once, in `exploration` only.
-  const learned = blended ? 0 : Math.max(-LEARNED_DELTA_CAP, Math.min(LEARNED_DELTA_CAP, delta));
+  const anchor = options?.local?.anchor ?? prior;
+  const reviewed = (options?.local?.reviewCount ?? 0) > 0;
+  const fallback = options?.source === 'family' || options?.source === 'model';
+  const cap = !blended ? LEARNED_DELTA_CAP : fallback ? FALLBACK_DELTA_CAP
+    : reviewed ? LEARNED_DELTA_CAP : DELIVERY_DELTA_CAP;
+  const delta = user || !local ? 0 : local.score - anchor;
+  const learned = Math.max(-cap, Math.min(cap, delta));
   if (override !== undefined && !Number.isFinite(override)) {
     throw new Error('score override must be finite');
   }
   const parts: ScoreParts = {
     prior,
-    priorSource: priorSourceOf(user, blended ? local : undefined, seed),
+    priorSource: user ? 'user' : seed ? 'seed' : 'neutral',
     learned,
     exploration,
     sampleCount,
     preference: preferenceBoost(preferenceRank),
-    limit: limitAdjustment(candidate),
+    limit: limitAdjustment(candidate, blended),
     ...(override === undefined ? {} : { override }),
   };
   const total = prior + learned + exploration + parts.preference + parts.limit + (override ?? 0);
   return { ...cell, parts, total };
 }
 
-/** Layer the prior was read from (Requirement 15.4); `local` only when it is in play. */
-function priorSourceOf(
-  user: ScoreLayers['user'],
-  local: ScoreLayers['local'],
-  seed: ScoreLayers['seed'],
-): NonNullable<ScoreParts['priorSource']> {
-  if (user !== undefined) return 'user';
-  if (local !== undefined) return 'local';
-  return seed !== undefined ? 'seed' : 'neutral';
+export function hasNoUsageSource(candidate: RoutingCandidate): boolean {
+  if (candidate.kind !== 'lane' || candidate.limitState !== 'unknown') return false;
+  const evidence = candidate.limitEvidence;
+  return evidence?.status === 'no-usage-source' && (evidence.lookup === undefined || evidence.lookup === 'ok');
 }
-
-/**
- * Limit part by limit state alone (Requirement 16): every `unknown` cause,
- * subagents and child sessions included, gets the same part.
- */
-export function limitAdjustment(candidate: RoutingCandidate): number {
+/** In choice mode only an explicit absence of metering waives the unknown penalty. */
+export function limitAdjustment(candidate: RoutingCandidate, choice = true): number {
   const state = candidate.kind === 'lane' ? candidate.limitState : 'unknown';
   if (state === 'at-limit') throw new Error('at-limit candidates must be excluded before scoring');
   if (!Object.hasOwn(LIMIT_ADJUST, state)) {
     throw new Error(`invalid limit state for candidate ${candidate.id}`);
   }
-  return LIMIT_ADJUST[state] + burnAdjustment(candidate);
+  return (choice && hasNoUsageSource(candidate) ? 0 : LIMIT_ADJUST[state]) + burnAdjustment(candidate);
 }
 
 /**

@@ -428,7 +428,9 @@ function buildCandidateTrace(
       candidate: cand.id,
       displayName: candidateDisplayName(cand),
       total: selected === undefined ? null : effectiveTotal(selected),
-      ...(selected?.parts !== undefined ? { parts: selected.parts } : {}),
+      ...(selected?.parts !== undefined ? {
+        parts: plan.challenge ? { ...selected.parts, explore: true } : selected.parts,
+      } : {}),
       disposition: 'chosen',
       ...laneMetaOf(cand, gathered),
       ...(prefSource !== undefined ? { preferenceSource: prefSource } : {}),
@@ -749,7 +751,9 @@ function chosenEntry(
     confidence,
     fallbackCause: draft.resolution.cause,
     modelProposal: draft.resolution.proposal,
-    reason: withPolicyReason(detail === undefined ? reason : `${reason}; ${detail}`, plan, tier),
+    reason: plan.challenge
+      ? `challenger ${plan.challenge.laneId}, n=${plan.challenge.sampleCount}, ${plan.challenge.reason}`
+      : withPolicyReason(detail === undefined ? reason : `${reason}; ${detail}`, plan, tier),
     candidates: buildCandidateTrace(draft, gathered),
     explanation,
   };
