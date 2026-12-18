@@ -38,6 +38,8 @@ import * as vm from 'node:vm';
 
 import { Logger } from '@ptah-extension/vscode-core';
 import { PtahAPI } from '../types';
+import { GatePinPolicyRefusal } from './gate-pin-policy-refusal';
+import { SpawnRouteRefusal } from './spawn-route-resolver';
 
 /**
  * Dependencies for code execution
@@ -160,7 +162,9 @@ const SANDBOX_BOOTSTRAP = `(function (bridge, logConsole, hostTimers, shapeJson)
       catch (e) { argsJson = '[]'; }
       var envelope = JSON.parse(await bridge(path, argsJson));
       if (!envelope.ok) {
-        throw new Error(envelope.error);
+        var error = new Error(envelope.error);
+        if (typeof envelope.code === 'string') error.code = envelope.code;
+        throw error;
       }
       return envelope.value;
     };
@@ -278,7 +282,12 @@ function createBridge(
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      return JSON.stringify({ ok: false, error: message });
+      const code = error instanceof SpawnRouteRefusal ? error.refusal.code
+        : error instanceof GatePinPolicyRefusal ? error.code : undefined;
+      return JSON.stringify({
+        ok: false, error: message,
+        ...(code !== undefined ? { code } : {}),
+      });
     }
   };
   // Sever the prototype chain so `bridge.constructor` / `bridge.__proto__`

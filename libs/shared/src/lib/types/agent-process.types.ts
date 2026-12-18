@@ -570,15 +570,29 @@ export interface SpawnRoutingBypass {
 }
 
 /**
- * A structured spawn warning (TASK_2026_2404 R21.2). `pinned-at-limit`: the
- * pin proceeds although the spawn ranking holds the pinned lane at its limit;
- * `alternative` is the ranked lane to fall back to, when one exists.
+ * Structured warning emitted when an expired route reference is re-ranked
+ * against live session phase context rather than throwing (PR4 A3).
  */
-export interface SpawnRoutingWarning {
-  readonly code: 'pinned-at-limit';
+export interface RouteFallbackWarning {
+  readonly code: 'route-reranked';
   readonly lane: string;
-  readonly alternative: SpawnRoutingAlternative | null;
+  readonly alternative: null;
 }
+
+/**
+ * A structured spawn warning (TASK_2026_2404 R21.2; TASK_2026_2517 PR4 A3).
+ * - `pinned-at-limit`: the pin proceeds although the spawn ranking holds the
+ *   pinned lane at its limit; `alternative` is the ranked lane to fall back to.
+ * - `route-reranked`: an expired route reference was re-ranked once against
+ *   the caller's live phase context.
+ */
+export type SpawnRoutingWarning =
+  | {
+      readonly code: 'pinned-at-limit';
+      readonly lane: string;
+      readonly alternative: SpawnRoutingAlternative | null;
+    }
+  | RouteFallbackWarning;
 
 export interface SpawnRoutingSummary {
   readonly facts: RouteSpawnFacts;

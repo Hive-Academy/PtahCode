@@ -65,7 +65,9 @@ export {
   REMINDER_PHASES,
   type RankForSpawnInput,
   type RankForSpawnResult,
+  type RankedReminderRoster,
   type RankReminderInput,
+  type ReminderContext,
   type RouteRef,
 } from './lib/route-spawn.types';
 export {
@@ -96,7 +98,15 @@ export type {
 } from './lib/matrix/capability-matrix.store';
 export type { RotationPick, RotationStore } from './lib/ranking/rotation.store';
 export type { RotationStateReader } from './lib/route-decide.service';
-export type { RoutePhaseContext, RouteRecordReader } from './lib/route/route-record.registry';
+export {
+  gatePinAttestationKey,
+  type RouteOwnershipStatus,
+  type RoutePhaseContext,
+  type RouteRecordReader,
+  type SessionPhaseContext,
+  type StoredSessionPhase,
+  type StoredSessionPhasePin,
+} from './lib/route/route-record.registry';
 export { RoutingEvidenceService } from './lib/evidence/routing-evidence.service';
 export type { RoutingBypassReaderPort, RoutingBypassRecorderPort } from './lib/evidence/routing-bypass.port';
 export {
@@ -109,8 +119,17 @@ export {
   BRIEF_DETAILS,
   DEPTHS,
   PHASE_KINDS,
+  PHASE_SHAPES,
+  PIN_REASON_MAX_LENGTH,
+  PhaseHintsSchema,
+  PhaseSchema,
+  PhaseShapeSchema,
+  PinReasonSchema,
   RouteDecideArgsSchema,
   type BriefDetail,
+  type HostPhase,
+  type PhaseHints,
+  type PhaseShape,
   type RouteDecideArgs,
 } from './lib/contracts/route-decide-args.schema';
 export {

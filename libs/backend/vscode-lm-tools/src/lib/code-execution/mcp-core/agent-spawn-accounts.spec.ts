@@ -186,7 +186,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
   it.each(SYSTEM_CLI_TYPES)(
     'leaves an old caller unchanged: %s spawns with no accountSelection key',
     async (cli) => {
-      const run = await spawnOver(transport, { task: 't', cli });
+      const run = await spawnOver(transport, { task: 't', cli, pinReason: 'test explicit lane' });
 
       expect(isError(run.response)).toBe(false);
       expect(run.spawn).toHaveBeenCalledTimes(1);
@@ -205,6 +205,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
       const run = await spawnOver(transport, {
         task: 't',
         cli: 'claude',
+        pinReason: 'test explicit lane',
         accountSelection,
       });
 
@@ -221,6 +222,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     const run = await spawnOver(transport, {
       task: 't',
       cli: 'claude',
+      pinReason: 'test explicit lane',
       resume_session_id: 'sdk-session-1',
       accountSelection: { kind: 'ambient' },
     });
@@ -250,6 +252,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     const run = await spawnOver(transport, {
       task: 't',
       cli: 'claude',
+      pinReason: 'test explicit lane',
       accountSelection,
     });
 
@@ -267,6 +270,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
       const run = await spawnOver(transport, {
         task: 't',
         cli,
+        pinReason: 'test explicit lane',
         accountSelection: { kind: 'named', profileId: 'profile-0001' },
       });
 
@@ -280,6 +284,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
       task: 't',
       cli: 'codex',
       ptahCliId: 'p-1',
+      pinReason: 'test explicit lane',
       modelTier: 'haiku',
     });
 
@@ -297,6 +302,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     const run = await spawnOver(transport, {
       task: 't',
       ptahCliId: 'p-1',
+      pinReason: 'test explicit lane',
       accountSelection: { kind: 'ambient' },
     });
 
@@ -309,6 +315,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     const run = await spawnOver(transport, {
       task: 't',
       cli: 'claude',
+      pinReason: 'test explicit lane',
       modelTier: 'opus',
       accountSelection: { kind: 'ambient' },
     });
@@ -323,6 +330,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     const run = await spawnOver(transport, {
       task: 't',
       cli: 'claude',
+      pinReason: 'test explicit lane',
       effort: 'high',
       accountSelection: { kind: 'ambient' },
     });
@@ -334,6 +342,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     const run = await spawnOver(transport, {
       task: 't',
       ptahCliId: 'p-1',
+      pinReason: 'test explicit lane',
       effort: 'high',
     });
 
@@ -351,6 +360,7 @@ describe('agent spawn accounts: transport parity', () => {
     const args = {
       task: 't',
       cli: 'claude',
+      pinReason: 'test explicit lane',
       modelTier: 'sonnet',
       effort: 'medium',
       accountSelection: { kind: 'ambient' },

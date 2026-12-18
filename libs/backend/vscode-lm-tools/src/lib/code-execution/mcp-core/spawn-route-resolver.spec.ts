@@ -59,7 +59,7 @@ describe.each(['off', 'advise', 'enforce'] as const)('spawn policy %s', (policy)
       expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
     }
     if (policy === 'off' || intent !== 'pinned') expect(result.routingBypass).toBeUndefined();
-    if (intent === 'pinned' && policy === 'enforce') {
+    if ((intent === 'pinned' || intent === 'route-plus-pin') && policy === 'enforce') {
       expect(result.refusal).toEqual({
         code: 'policy-unjustified-pin', message: expect.stringContaining('cursor (gpt-5)'),
       });
@@ -145,7 +145,10 @@ it.each(['missing', 'unavailable', 'throw', 'timeout'] as const)('degrades a %s 
     if (mode === 'timeout') deps.route.rankForSpawn.mockImplementation(() => new Promise((_, reject) => {
       rejectLate = reject;
     }));
-    const settled = resolveSpawnRoute({ task: 'work', cli: 'codex' }, mode === 'missing' ? { route: {} } : deps);
+    const settled = resolveSpawnRoute(
+      { task: 'work', cli: 'codex' },
+      mode === 'missing' ? { route: { readSpawnRoutingPolicy: () => 'advise' } } : deps,
+    );
     if (mode === 'timeout') await jest.advanceTimersByTimeAsync(ROUTE_DEADLINE_MS['gate-0.1'] + ROUTE_RETURN_RESERVE_MS);
     const result = await settled;
     rejectLate(new Error('late'));
@@ -157,12 +160,16 @@ it.each(['missing', 'unavailable', 'throw', 'timeout'] as const)('degrades a %s 
   }
 });
 
-it('reports unavailable ranking to enforce, and keeps unpinned stdio native', async () => {
+it('reports unavailable ranking to enforce with coded refusal on HTTP, and keeps unpinned stdio native (M4)', async () => {
   const deps = ports('enforce');
   deps.route.rankForSpawn.mockResolvedValue(unavailable);
   const result = await resolveSpawnRoute({ task: 'work', cli: 'codex' }, deps);
   expect(result.refusal?.message).toContain('Spawn ranking is unavailable.');
-  await expect(resolveSpawnRoute({ task: 'work' }, deps)).rejects.toThrow('no eligible lane');
+  const unpinnedHttp = await resolveSpawnRoute({ task: 'work' }, deps);
+  expect(unpinnedHttp.refusal).toEqual({
+    code: 'ranking-unavailable',
+    message: 'no eligible lane Retry, or pass cli/ptahCliId with pinReason.',
+  });
   await expect(resolveSpawnRoute({ task: 'work' }, { ...deps, transport: 'stdio' }))
     .resolves.toMatchObject({ audit: { laneSelectedBy: 'native-fallback' } });
 });
@@ -192,8 +199,8 @@ it('logs policy read failure without the exception or reason and discards client
   const result = await resolveSpawnRoute({ task: 'work', routingSource: 'model' }, {
     route: { readSpawnRoutingPolicy: () => { throw new Error('secret'); } }, debug,
   });
-  expect(debug).toHaveBeenCalledWith('Spawn routing policy read failed. Using advise.');
-  expect(result.audit.policy).toBe('advise');
+  expect(debug).toHaveBeenCalledWith('Spawn routing policy read failed. Using enforce.');
+  expect(result.audit.policy).toBe('enforce');
   expect(result.spawnArgs).not.toHaveProperty('routingSource');
   expect(result.routing).toBeUndefined();
 });
@@ -205,12 +212,36 @@ it('passes through an unnamed HTTP resume when the host has no ranker', async ()
   })).resolves.toMatchObject({ spawnArgs: input, audit: { laneSelectedBy: 'native-fallback' } });
 });
 
-it('preserves expired route and unnamed resume errors', async () => {
+it('returns coded refusals for expired route and unnamed resume errors (M5)', async () => {
   const deps = ports();
   deps.route.spawnFacts.mockReturnValue(null);
-  await expect(resolveSpawnRoute({ task: 'work', route }, deps)).rejects.toThrow('Unknown or expired route stored/review');
-  await expect(resolveSpawnRoute({ task: 'work', resume_session_id: 'missing' }, { route: deps.route }))
-    .rejects.toThrow('No resume record for missing');
+  const expired = await resolveSpawnRoute({ task: 'work', route }, deps);
+  expect(expired.refusal).toMatchObject({
+    code: 'expired-route',
+    message: expect.stringContaining('Unknown or expired route stored/review'),
+  });
+  const missingResume = await resolveSpawnRoute({ task: 'work', resume_session_id: 'missing' }, { route: deps.route });
+  expect(missingResume.refusal).toMatchObject({
+    code: 'resume-record-missing',
+    message: expect.stringContaining('No resume record for missing'),
+  });
+});
+
+it('enforces pinReason on resume with an unknown session id and a named lane across HTTP and stdio (M3)', async () => {
+  for (const transport of ['http', 'stdio'] as const) {
+    const deps = { ...ports('enforce'), transport, resumeRecord: jest.fn().mockResolvedValue(null) };
+    const denied = await resolveSpawnRoute({ task: 'resume', resume_session_id: 'unknown-sess', cli: 'codex' }, deps);
+    expect(denied.refusal?.code).toBe('policy-unjustified-pin');
+
+    const allowed = await resolveSpawnRoute({
+      task: 'resume',
+      resume_session_id: 'unknown-sess',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested resuming on codex',
+    }, deps);
+    expect(allowed.refusal).toBeUndefined();
+    expect(allowed.spawnArgs).toMatchObject({ cli: 'codex', resume_session_id: 'unknown-sess' });
+  }
 });
 
 it('keeps off-mode stdio native and stamps off on a matching legacy route', async () => {
@@ -261,13 +292,23 @@ describe('Decision Brief do.args on the spawn path (R2.3)', () => {
     expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
   });
 
-  it.each(['advise', 'enforce'] as const)('resolves a lane fallback on the same route as a pin, never policy-unjustified-pin (%s)', async (policy) => {
-    const deps = cardPorts(policy);
-    const result = await resolveSpawnRoute(AgentSpawnArgsSchema.parse({ ...fallback.args, task: 'x' }), deps);
+  it('resolves a lane fallback on the same route under advise, refuses without pinReason under enforce, and allows with pinReason', async () => {
+    const advise = await resolveSpawnRoute(AgentSpawnArgsSchema.parse({ ...fallback.args, task: 'x' }), cardPorts('advise'));
     expect(fallback.args.route).toEqual(primary.args.route);
-    expect(result.refusal?.code).not.toBe('policy-unjustified-pin');
-    expect(result.refusal).toBeUndefined();
-    expect(result.routing?.facts).toMatchObject({
+    expect(advise.refusal).toBeUndefined();
+    expect(advise.routing?.facts).toMatchObject({
+      ...fallback.args.route, laneId: laneOf(fallback), source: 'pin', pinOverride: true,
+    });
+
+    const enforcedNoReason = await resolveSpawnRoute(AgentSpawnArgsSchema.parse({ ...fallback.args, task: 'x' }), cardPorts('enforce'));
+    expect(enforcedNoReason.refusal?.code).toBe('policy-unjustified-pin');
+
+    const enforcedWithReason = await resolveSpawnRoute(
+      AgentSpawnArgsSchema.parse({ ...fallback.args, task: 'x', pinReason: 'primary hit limit; using card fallback' }),
+      cardPorts('enforce'),
+    );
+    expect(enforcedWithReason.refusal).toBeUndefined();
+    expect(enforcedWithReason.routing?.facts).toMatchObject({
       ...fallback.args.route, laneId: laneOf(fallback), source: 'pin', pinOverride: true,
     });
   });
@@ -326,5 +367,331 @@ describe('pinned-at-limit spawn warning (R21.2)', () => {
     expect(result.refusal).toBeUndefined();
     expect(result.spawnArgs.cli).toBe('codex');
     expect(result.routingWarnings).toBeUndefined();
+  });
+});
+
+describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback and phase hints', () => {
+  it('defaults to enforce when policy reader is missing, throws, or returns invalid value', async () => {
+    for (const reader of [undefined, () => { throw new Error('boom'); }, () => 'bogus' as SpawnRoutingPolicy]) {
+      const deps = ports('enforce');
+      deps.route.readSpawnRoutingPolicy = reader as unknown as jest.Mock<SpawnRoutingPolicy>;
+      const result = await resolveSpawnRoute({ task: 'work', cli: 'codex' }, deps);
+      expect(result.audit.policy).toBe('enforce');
+      expect(result.refusal?.code).toBe('policy-unjustified-pin');
+    }
+  });
+
+  it('refuses an unjustified pin under enforce even when ranking is unavailable, and allows a chat user-pin reason', async () => {
+    const deps = ports('enforce');
+    deps.route.rankForSpawn.mockResolvedValue(unavailable);
+    const denied = await resolveSpawnRoute({ task: 'work', cli: 'codex' }, deps);
+    expect(denied.refusal?.code).toBe('policy-unjustified-pin');
+    expect(denied.refusal?.message).toContain('Spawn ranking is unavailable.');
+
+    const allowed = await resolveSpawnRoute({
+      task: 'work', cli: 'codex', pinReason: 'user: explicitly requested this lane',
+    }, deps);
+    expect(allowed.refusal).toBeUndefined();
+    expect(allowed.audit.hasPinReason).toBe(true);
+  });
+
+  it('requires host gatePinValidated proof when reusing a route with source=pin under enforce', async () => {
+    const deps = ports('enforce');
+    deps.route.spawnFacts.mockReturnValue({ ...recorded, source: 'pin' });
+    deps.route.spawnContext.mockReturnValue({
+      phaseKind: 'implement',
+      executor: { kind: 'lane', selector: { cli: 'claude' } },
+      earlierAuthors: [],
+      calibration: null,
+    });
+    expect((await resolveSpawnRoute({ task: 'work', route }, deps)).refusal?.code).toBe('policy-unjustified-pin');
+    expect((await resolveSpawnRoute({ task: 'work', route, pinReason: 'user asked' }, deps)).refusal).toBeUndefined();
+
+    deps.route.spawnContext.mockReturnValue({
+      phaseKind: 'implement',
+      executor: { kind: 'lane', selector: { cli: 'claude' } },
+      earlierAuthors: [],
+      calibration: null,
+      gatePinValidated: true,
+    });
+    expect((await resolveSpawnRoute({ task: 'work', route }, deps)).refusal).toBeUndefined();
+  });
+
+  it('re-ranks an expired unpinned route once against live session phase context with route-reranked warning and review constraints', async () => {
+    const deps = ports('enforce');
+    deps.route.spawnFacts.mockReturnValue(null);
+    const liveContext = {
+      sessionId: 'caller',
+      routeId: route.routeId,
+      revision: 2,
+      taskType: 'FEATURE' as const,
+      depth: 'Full' as const,
+      calibration: null,
+      phases: [{
+        phase: { id: 'review', kind: 'document-review' as const, shape: 'review' as const },
+        earlierAuthors: [{ phaseId: 'arch', kind: 'architecture' as const, family: 'openai' }],
+        requiresAuthorContext: true,
+      }],
+    };
+    const result = await resolveSpawnRoute({ task: 'review arch', route }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'expired-own',
+        sessionPhaseContext: (sid) => (sid === 'caller' ? liveContext : null),
+      },
+    });
+    expect(deps.route.rankForSpawn).toHaveBeenCalledTimes(1);
+    expect(deps.route.rankForSpawn.mock.calls[0][0]).toMatchObject({
+      phaseId: 'review',
+      phaseKind: 'document-review',
+      earlierAuthors: [{ phaseId: 'arch', kind: 'architecture', family: 'openai' }],
+      routingContext: { taskType: 'FEATURE', depth: 'Full', phaseId: 'review', shape: 'review' },
+    });
+    expect(result.refusal).toBeUndefined();
+    expect(result.routing?.facts.routeId).toBe('ranked');
+    expect(result.routingWarnings).toEqual([{ code: 'route-reranked', lane: 'codex', alternative: null }]);
+  });
+
+  it('refuses an unknown route ID even when its phase matches live session context', async () => {
+    const deps = ports('enforce');
+    deps.route.spawnFacts.mockReturnValue(null);
+    const result = await resolveSpawnRoute({ task: 'work', route: { ...route, routeId: 'typo' } }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'unknown',
+        sessionPhaseContext: () => ({
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full',
+          calibration: null, phases: [{ phase: { id: route.phaseId, kind: 'review' }, earlierAuthors: [] }],
+        }),
+      },
+    });
+    expect(result.refusal?.code).toBe('expired-route');
+    expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
+  });
+
+  it('returns coded refusals for foreign routes, mismatched live phase, non-lane executor, missing author context, and enforces pin policy on stale route+pin (M5)', async () => {
+    const deps = ports('enforce');
+    deps.route.spawnFacts.mockReturnValue(null);
+
+    const foreign = await resolveSpawnRoute({ task: 'work', route }, {
+      ...deps, route: { ...deps.route, routeOwnership: () => 'foreign' },
+    });
+    expect(foreign.refusal).toMatchObject({
+      code: 'foreign-route',
+      message: expect.stringContaining('belongs to another session'),
+    });
+
+    const mismatched = await resolveSpawnRoute({ task: 'work', route }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'expired-own',
+        sessionPhaseContext: () => ({
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          phases: [{ phase: { id: 'other', kind: 'implement' }, earlierAuthors: [] }],
+        }),
+      },
+    });
+    expect(mismatched.refusal).toMatchObject({
+      code: 'invalid-route-phase',
+      message: expect.stringContaining('does not match the live phase context'),
+    });
+
+    const nonLane = await resolveSpawnRoute({ task: 'work', route }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'expired-own',
+        sessionPhaseContext: () => ({
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          phases: [{ phase: { id: 'review', kind: 'review' }, earlierAuthors: [], executorKind: 'subagent' }],
+        }),
+      },
+    });
+    expect(nonLane.refusal?.code).toBe('non-lane-executor');
+
+    const missingAuthor = await resolveSpawnRoute({ task: 'work', route }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'expired-own',
+        sessionPhaseContext: () => ({
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          phases: [{ phase: { id: 'review', kind: 'review' }, earlierAuthors: [], requiresAuthorContext: true }],
+        }),
+      },
+    });
+    expect(missingAuthor.refusal).toMatchObject({
+      code: 'missing-author-context',
+      message: expect.stringContaining('missing required author context'),
+    });
+
+    const stalePin = await resolveSpawnRoute({ task: 'work', route, cli: 'codex' }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'expired-own',
+        sessionPhaseContext: () => ({
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          phases: [{ phase: { id: 'review', kind: 'implement' }, earlierAuthors: [] }],
+        }),
+      },
+    });
+    expect(stalePin.refusal?.code).toBe('policy-unjustified-pin');
+  });
+
+  it.each([
+    { selector: {}, reason: 'ineligible', eligibleIgnoringQuota: undefined, allowed: false },
+    { selector: { cli: 'codex' }, reason: 'ineligible', eligibleIgnoringQuota: undefined, allowed: false },
+    { selector: {}, reason: 'at-limit', eligibleIgnoringQuota: false, allowed: false },
+    { selector: { cli: 'codex' }, reason: 'at-limit', eligibleIgnoringQuota: false, allowed: false },
+    { selector: {}, reason: 'at-limit', eligibleIgnoringQuota: true, allowed: true },
+  ] as const)('checks browser eligibility on expired pins (%j)', async ({ selector, reason, eligibleIgnoringQuota, allowed }) => {
+    const deps = ports('enforce');
+    deps.route.spawnFacts.mockReturnValue(null);
+    deps.route.rankForSpawn.mockResolvedValue({
+      kind: 'pin-held',
+      reason,
+      eligibleIgnoringQuota,
+      facts: { ...recorded, laneId: 'codex', source: 'pin' },
+      executor: { cli: 'codex' },
+      alternative: null,
+    });
+    const result = await resolveSpawnRoute({ task: 'work', route, pinReason: 'user requested Codex', ...selector }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'expired-own',
+        sessionPhaseContext: () => ({
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          phases: [{
+            phase: { id: 'review', kind: 'implement', requiredCapabilities: ['browser'] },
+            earlierAuthors: [],
+            pin: { laneId: 'codex', selector: { cli: 'codex' }, gatePinValidated: true },
+          }],
+        }),
+      },
+    });
+    if (allowed) {
+      expect(result.refusal).toBeUndefined();
+      expect(result.routingWarnings).toContainEqual({ code: 'pinned-at-limit', lane: 'codex', alternative: null });
+    } else {
+      expect(result.refusal?.code).toBe('ranking-unavailable');
+      expect(result.routing).toBeUndefined();
+    }
+  });
+
+  it('honors a matching attestation from the expired route and preserves its requested model (S1)', async () => {
+    const pinnedContext = {
+      sessionId: 'caller',
+      routeId: route.routeId,
+      revision: 3,
+      taskType: 'FEATURE' as const,
+      depth: 'Full' as const,
+      calibration: null,
+      phases: [{
+        phase: { id: 'review', kind: 'implement' as const, shape: 'logic' as const },
+        earlierAuthors: [],
+        executorKind: 'lane' as const,
+        pin: {
+          laneId: 'codex',
+          selector: { cli: 'codex' as const },
+          model: 'gpt-5.4',
+          gatePinValidated: true,
+        },
+      }],
+    };
+    const deps = ports('enforce');
+    deps.route.spawnFacts.mockReturnValue(null);
+    deps.route.rankForSpawn.mockImplementation(async (input) => {
+      if (input.pin === 'codex') {
+        return {
+          kind: 'pin-held',
+          reason: 'at-limit',
+          facts: { ...recorded, routeId: 'ranked-pin', laneId: 'codex', source: 'pin', model: input.requestModel ?? 'gpt-5.4' },
+          executor: { cli: 'codex' },
+          alternative: { laneId: 'claude', total: 80, model: 'claude-sonnet', effort: 'high' },
+        };
+      }
+      return {
+        kind: 'chosen',
+        facts: { ...recorded, routeId: 'ranked-other', laneId: 'claude', source: 'ranking' },
+        executor: { cli: 'claude' },
+        alternative: null,
+      };
+    });
+    const scopedDeps = {
+      ...deps,
+      callerSessionId: 'caller',
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'expired-own' as const,
+        sessionPhaseContext: (sid: string) => (sid === 'caller' ? pinnedContext : null),
+      },
+    };
+
+    const implicit = await resolveSpawnRoute({ task: 'work', route }, scopedDeps);
+    expect(implicit.refusal).toBeUndefined();
+    expect(implicit.spawnArgs).toMatchObject({ cli: 'codex', model: 'gpt-5.4' });
+    const explicit = await resolveSpawnRoute({ task: 'work', route, cli: 'codex' }, scopedDeps);
+    expect(explicit.refusal).toBeUndefined();
+    expect(explicit.spawnArgs).toMatchObject({ cli: 'codex', model: 'gpt-5.4' });
+    expect(deps.route.rankForSpawn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pin: 'codex', requestModel: 'gpt-5.4' }),
+      expect.any(Function),
+    );
+
+    const changedLane = await resolveSpawnRoute({ task: 'work', route, cli: 'claude' }, scopedDeps);
+    expect(changedLane.refusal?.code).toBe('policy-unjustified-pin');
+    expect(deps.route.rankForSpawn.mock.calls.at(-1)?.[0].requestModel).toBeUndefined();
+
+    const unverified = {
+      ...pinnedContext,
+      phases: pinnedContext.phases.map((entry) => ({ ...entry, pin: { ...entry.pin, gatePinValidated: false } })),
+    };
+    const refused = await resolveSpawnRoute({ task: 'work', route }, {
+      ...scopedDeps,
+      route: { ...scopedDeps.route, sessionPhaseContext: () => unverified },
+    });
+    expect(refused.refusal?.code).toBe('policy-unjustified-pin');
+    expect(deps.route.rankForSpawn).toHaveBeenCalledWith(
+      expect.objectContaining({ pin: 'codex', requestModel: 'gpt-5.4' }),
+      expect.any(Function),
+    );
+
+    // Under enforce with pinReason: re-resolves through pin path, preserves codex + gpt-5.4 + pinHeld warning.
+    const allowed = await resolveSpawnRoute({
+      task: 'work',
+      route,
+      pinReason: 'user: explicitly requested codex',
+    }, scopedDeps);
+    expect(allowed.refusal).toBeUndefined();
+    expect(allowed.spawnArgs).toMatchObject({ cli: 'codex', model: 'gpt-5.4', routingSource: 'pin' });
+    expect(allowed.routing?.facts.laneId).toBe('codex');
+    expect(allowed.routing?.facts.source).toBe('pin');
+    expect(allowed.routingWarnings).toEqual([
+      { code: 'route-reranked', lane: 'codex', alternative: null },
+      {
+        code: 'pinned-at-limit',
+        lane: 'codex',
+        alternative: { laneId: 'claude', total: 80, model: 'claude-sonnet', effort: 'high' },
+      },
+    ]);
+  });
+
+  it('strips routingContext from spawnArgs and forwards it to rankForSpawn', async () => {
+    const deps = ports('enforce');
+    const result = await resolveSpawnRoute({
+      task: 'work',
+      taskKind: 'tests',
+      routingContext: { taskType: 'BUGFIX', depth: 'Minimal', phaseId: 't1', shape: 'test' },
+    }, deps);
+    expect(result.spawnArgs).not.toHaveProperty('routingContext');
+    expect(deps.route.rankForSpawn.mock.calls[0][0]).toMatchObject({
+      phaseKind: 'tests',
+      routingContext: { taskType: 'BUGFIX', depth: 'Minimal', phaseId: 't1', shape: 'test' },
+    });
   });
 });

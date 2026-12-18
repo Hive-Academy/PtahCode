@@ -1,4 +1,4 @@
-import { RouteDecideArgsSchema } from './route-decide-args.schema';
+import { PhaseHintsSchema, RouteDecideArgsSchema } from './route-decide-args.schema';
 
 const gateArgs = {
   stage: 'gate-0.1' as const,
@@ -130,5 +130,45 @@ describe('route-decide preferenceSource', () => {
     if (!tooLong.ok) {
       expect(tooLong.issues).toContain('200');
     }
+  });
+});
+
+describe('route-decide gate pins and PhaseHints (PR4 A1/A4)', () => {
+  it('accepts optional trimmed pinReason on gate pins up to 500 chars', () => {
+    const ok = RouteDecideArgsSchema.safeParse({
+      ...gateArgs,
+      pins: [{ phaseId: 'implement', executor: 'codex', pinReason: '  user: explicitly requested this lane  ' }],
+    });
+    expect(ok.success).toBe(true);
+    if (ok.success && ok.data.stage === 'gate-0.1') {
+      expect(ok.data.pins?.[0]?.pinReason).toBe('user: explicitly requested this lane');
+    }
+    expect(RouteDecideArgsSchema.safeParse({
+      ...gateArgs,
+      pins: [{ phaseId: 'implement', executor: 'codex', pinReason: 'x'.repeat(500) }],
+    }).success).toBe(true);
+  });
+
+  it('rejects whitespace-only, over-500 pinReason and forged fields on gate pins', () => {
+    expect(RouteDecideArgsSchema.safeParse({
+      ...gateArgs,
+      pins: [{ phaseId: 'implement', executor: 'codex', pinReason: '   \t ' }],
+    }).success).toBe(false);
+    expect(RouteDecideArgsSchema.safeParse({
+      ...gateArgs,
+      pins: [{ phaseId: 'implement', executor: 'codex', pinReason: 'x'.repeat(501) }],
+    }).success).toBe(false);
+    expect(RouteDecideArgsSchema.safeParse({
+      ...gateArgs,
+      pins: [{ phaseId: 'implement', executor: 'codex', pinReason: 'valid', pinProof: true }],
+    }).success).toBe(false);
+  });
+
+  it('validates PhaseHints strictly without accepting a competing kind field', () => {
+    expect(PhaseHintsSchema.safeParse({
+      taskType: 'BUGFIX', depth: 'Minimal', phaseId: 'batch-1', shape: 'logic',
+    }).success).toBe(true);
+    expect(PhaseHintsSchema.safeParse({ kind: 'implement' }).success).toBe(false);
+    expect(PhaseHintsSchema.safeParse({ shape: 'invalid' }).success).toBe(false);
   });
 });

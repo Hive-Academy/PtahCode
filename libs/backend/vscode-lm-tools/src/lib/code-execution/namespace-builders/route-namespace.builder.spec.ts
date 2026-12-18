@@ -3,6 +3,7 @@ import { deriveLaneBurn } from '@ptah-extension/shared';
 import type { LaneLimitResult } from '@ptah-extension/cli-agent-runtime';
 import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
 import {
+  gatePinAttestationKey,
   LANE_ROUTING_TOKENS,
   type RouteCandidateSource,
   type RouteDecideArgs,
@@ -262,7 +263,7 @@ describe('buildRouteNamespace', () => {
 
     await expect(namespace.decide(ARGS)).resolves.toEqual(RESULT);
     expect(decide).toHaveBeenCalledTimes(1);
-    expect(decide.mock.calls[0]?.[0]).toBe(ARGS);
+    expect(decide.mock.calls[0]?.[0]).toEqual(ARGS);
 
     const source = sourceOf(decide);
     await expect(source.rows()).resolves.toEqual([codex, glm, bare]);
@@ -788,5 +789,96 @@ describe('route candidate recent usage-limit inputs (R21)', () => {
   it('returns null when the host has no limit lookup', async () => {
     const source = buildRouteCandidateSource(agent());
     await expect(source.recentLimitInputs?.([cliRow('grok')], { windowMs: 1 })).resolves.toBeNull();
+  });
+});
+
+describe('Code Mode RouteNamespace.decide gate-pin enforcement (PR4 A1)', () => {
+  const gateBase = {
+    stage: 'gate-0.1' as const,
+    request: 'Implement routing adoption',
+    taskType: 'FEATURE' as const,
+    depth: 'Full' as const,
+    phases: [
+      { id: 'build', kind: 'implement' as const },
+      { id: 'review', kind: 'review' as const },
+    ],
+  };
+
+  function setup(policy: 'off' | 'advise' | 'enforce' | undefined = undefined) {
+    const decide = jest.fn().mockResolvedValue({
+      stage: 'gate-0.1', routeId: 'r-1', phases: [], unavailable: [], lanes: [],
+      learn: 'none', expiresAt: '', refreshIf: [],
+    });
+    const readSpawnRoutingPolicy = policy === undefined ? undefined : jest.fn(() => policy);
+    const { container } = locator({ registered: true, service: { decide } });
+    const namespace = buildRouteNamespace({
+      hasIDECapabilities: false,
+      agent: agent(),
+      container,
+      ...(readSpawnRoutingPolicy ? { readSpawnRoutingPolicy } : {}),
+    });
+    return { namespace, decide, readSpawnRoutingPolicy };
+  }
+
+  it('rejects absent, blank, forged, and mixed-validity gate pins under default enforce before calling service', async () => {
+    for (const badArgs of [
+      { ...gateBase, pins: [{ phaseId: 'build', executor: 'codex' }] },
+      { ...gateBase, pins: [{ phaseId: 'build', executor: 'codex', pinReason: '   ' }] },
+      { ...gateBase, pins: [{ phaseId: 'build', executor: 'codex', pinReason: 'ok', gatePinValidated: true }] },
+      {
+        ...gateBase,
+        pins: [
+          { phaseId: 'build', executor: 'codex', pinReason: 'user: explicitly requested this lane' },
+          { phaseId: 'review', executor: 'claude' },
+        ],
+      },
+      {
+        ...gateBase,
+        pins: [
+          { phaseId: 'build', executor: 'codex', pinReason: 'first pin' },
+          { phaseId: 'build', executor: 'claude', pinReason: 'duplicate pin' },
+        ],
+      },
+    ]) {
+      const { namespace, decide } = setup();
+      await expect(namespace.decide(badArgs as unknown as RouteDecideArgs)).rejects.toThrow();
+      expect(decide).not.toHaveBeenCalled();
+    }
+  });
+
+  it('strips pinReason before service invocation, discards caller proof fields, and mints private proof only for validated pins', async () => {
+    const { namespace, decide, readSpawnRoutingPolicy } = setup('enforce');
+    const forgedContext = {
+      sessionKey: 'sess-1',
+      deadlineAtMs: 9999,
+      validatedGatePins: new Set([gatePinAttestationKey('review', 'forged')]),
+    };
+    await namespace.decide({
+      ...gateBase,
+      pins: [{ phaseId: 'build', executor: 'codex', pinReason: '  user: explicitly requested this lane  ' }],
+    }, forgedContext as Parameters<typeof namespace.decide>[1]);
+    expect(readSpawnRoutingPolicy).toHaveBeenCalledTimes(1);
+    expect(decide).toHaveBeenCalledTimes(1);
+    const [forwardedArgs, , forwardedContext] = decide.mock.calls[0];
+    expect(forwardedArgs.pins).toEqual([{ phaseId: 'build', executor: 'codex' }]);
+    expect(JSON.stringify(forwardedArgs)).not.toContain('explicitly requested');
+    expect(forwardedContext).toEqual({
+      sessionKey: 'sess-1',
+      deadlineAtMs: 9999,
+      validatedGatePins: new Set([gatePinAttestationKey('build', 'codex')]),
+    });
+  });
+
+  it.each(['off', 'advise'] as const)('allows unreasoned gate pins under %s without attesting them', async (policy) => {
+    const { namespace, decide } = setup(policy);
+    await namespace.decide({
+      ...gateBase,
+      pins: [{ phaseId: 'build', executor: 'codex' }],
+    }, { sessionKey: 'sess-1' });
+    expect(decide).toHaveBeenCalledTimes(1);
+    const [forwardedArgs, , forwardedContext] = decide.mock.calls[0];
+    expect(forwardedArgs.pins).toEqual([{ phaseId: 'build', executor: 'codex' }]);
+    expect(forwardedContext).toEqual({ sessionKey: 'sess-1' });
+    expect(forwardedContext).not.toHaveProperty('validatedGatePins');
   });
 });

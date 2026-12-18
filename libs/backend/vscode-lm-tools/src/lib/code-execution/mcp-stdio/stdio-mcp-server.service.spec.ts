@@ -351,6 +351,7 @@ describe('StdioMcpServerService', () => {
             arguments: {
               task: 'echo hi',
               cli: 'codex',
+              pinReason: 'test explicit cli pin',
               workingDirectory: 'D:/test-workspace',
             },
           },
@@ -1080,7 +1081,7 @@ describe('StdioMcpServerService', () => {
         makeRequest({
           params: {
             name: 'agent_spawn',
-            arguments: { task: 't', ptahCliId: 'openrouter' },
+            arguments: { task: 't', ptahCliId: 'openrouter', pinReason: 'test provider pin' },
           },
         }),
       );
@@ -1122,7 +1123,7 @@ describe('StdioMcpServerService', () => {
         makeRequest({
           params: {
             name: 'agent_spawn',
-            arguments: { task: 'go', cli: 'codex' },
+            arguments: { task: 'go', cli: 'codex', pinReason: 'test explicit cli pin' },
           },
         }),
       );

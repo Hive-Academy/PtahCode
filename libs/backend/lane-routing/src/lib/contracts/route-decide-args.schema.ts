@@ -17,7 +17,7 @@ export const PHASE_SHAPES = [
 export const PhaseShapeSchema = z.enum(PHASE_SHAPES);
 export type PhaseShape = z.infer<typeof PhaseShapeSchema>;
 
-const PhaseSchema = z
+export const PhaseSchema = z
   .object({
     id: z.string().min(1).max(64),
     kind: z.enum(PHASE_KINDS),
@@ -30,11 +30,29 @@ const PhaseSchema = z
   })
   .strict();
 
+export type HostPhase = z.infer<typeof PhaseSchema>;
+
+export const PIN_REASON_MAX_LENGTH = 500;
+export const PinReasonSchema = z.string().trim().min(1).max(PIN_REASON_MAX_LENGTH);
+
+export const PhaseHintsSchema = z
+  .object({
+    taskType: z.enum(TASK_TYPES).optional(),
+    depth: z.enum(DEPTHS).optional(),
+    phaseId: z.string().min(1).max(64).optional(),
+    shape: PhaseShapeSchema.optional(),
+  })
+  .strict();
+export type PhaseHints = z.infer<typeof PhaseHintsSchema>;
+
 const PinSchema = z
   .object({
     phaseId: z.string().min(1),
     executor: z.string().min(1).max(200),
     model: z.string().min(1).max(200).optional(),
+    pinReason: PinReasonSchema.optional().describe(
+      'Why this phase is deliberately pinned (1-500 characters after trimming). Required under enforce policy.',
+    ),
   })
   .strict();
 

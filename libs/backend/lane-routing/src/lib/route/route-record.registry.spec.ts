@@ -1,6 +1,6 @@
 import type { ChosenEntry } from '../contracts/route-decide-result.schema';
 import { ROUTE_RECORD_CAP } from '../routing-constants';
-import { RouteRecordRegistry } from './route-record.registry';
+import { gatePinAttestationKey, RouteRecordRegistry } from './route-record.registry';
 
 const chosen: ChosenEntry = {
   phaseId: 'implement',
@@ -20,6 +20,51 @@ const chosen: ChosenEntry = {
 };
 
 describe('RouteRecordRegistry', () => {
+  it('shares gate and reminder routes only with the current SDK session of the tab', () => {
+    const registry = new RouteRecordRegistry();
+    registry.setHostRouteSession('tab', 'old-sdk');
+    for (const routeId of ['gate', 'reminder']) {
+      registry.store(routeId, [chosen], null, {
+        sessionId: 'tab',
+        calibration: null,
+        phaseContexts: new Map([['implement', { phaseKind: 'implement', earlierAuthors: [] }]]),
+        sessionPhaseContext: {
+          revision: 2,
+          taskType: 'REFACTORING',
+          depth: 'Full',
+          calibration: null,
+          phases: [],
+        },
+      });
+    }
+    expect(registry.routeOwnership('gate', 'implement', 'old-sdk')).toBe('active');
+    registry.setHostRouteSession('tab', 'sdk');
+    registry.clearSession('old-sdk');
+    for (const routeId of ['gate', 'reminder']) {
+      for (const owner of ['tab', 'sdk']) {
+        expect(registry.routeOwnership(routeId, 'implement', owner)).toBe('active');
+        expect(registry.spawnFacts(routeId, 'implement', owner)?.routeId).toBe(routeId);
+        expect(registry.spawnContext(routeId, 'implement', owner)?.phaseKind).toBe('implement');
+        expect(registry.sessionPhaseContext(owner, routeId)).toMatchObject({ sessionId: owner, routeId });
+        expect(registry.sessionPhaseContext(owner)?.routeId).toBe('reminder');
+      }
+      for (const foreign of ['old-sdk', 'other']) {
+        expect(registry.routeOwnership(routeId, 'implement', foreign)).toBe('foreign');
+        expect(registry.spawnFacts(routeId, 'implement', foreign)).toBeNull();
+        expect(registry.spawnContext(routeId, 'implement', foreign)).toBeNull();
+        expect(registry.sessionPhaseContext(foreign, routeId)).toBeNull();
+        expect(registry.sessionPhaseContext(foreign)).toBeNull();
+      }
+    }
+    registry.clearRoute('gate');
+    expect(registry.routeOwnership('gate', 'implement', 'sdk')).toBe('expired-own');
+    registry.clearRoute('reminder', { revoke: true });
+    for (const owner of ['tab', 'sdk']) {
+      expect(registry.sessionPhaseContext(owner)).toBeNull();
+      expect(registry.routeOwnership('reminder', 'implement', owner)).toBe('unknown');
+    }
+  });
+
   it('stores typed phase context and expires it with the session route', () => {
     const registry = new RouteRecordRegistry();
     const earlierAuthors = [{ phaseId: 'plan', kind: 'plan' as const, family: 'openai' }];
@@ -133,5 +178,114 @@ describe('RouteRecordRegistry', () => {
     expect(registry.spawnFacts('route-0', 'review')).toBeNull();
     expect(registry.spawnFacts('route-1', 'implement')).not.toBeNull();
     expect(registry.spawnFacts(`route-${ROUTE_RECORD_CAP}`, 'implement')).not.toBeNull();
+  });
+
+  it('scopes lookups by caller session, retains live phase context across clearRoute, and isolates foreign routes', () => {
+    const registry = new RouteRecordRegistry();
+    registry.store('route-a', [{ ...chosen, phaseId: 'arch', source: 'pin' }], null, {
+      sessionId: 'session-a',
+      calibration: null,
+      phaseContexts: new Map([['arch', { phaseKind: 'architecture', earlierAuthors: [] }]]),
+      validatedGatePins: new Set([gatePinAttestationKey('arch', 'codex')]),
+      sessionPhaseContext: {
+        revision: 2,
+        taskType: 'REFACTORING',
+        depth: 'Full',
+        calibration: null,
+        phases: [{
+          phase: { id: 'arch', kind: 'architecture', shape: 'contract' },
+          earlierAuthors: [],
+          executorKind: 'lane',
+          pin: { laneId: 'codex', selector: { cli: 'codex' }, model: 'gpt-5', gatePinValidated: true },
+        }],
+      },
+    });
+    expect(registry.spawnContext('route-a', 'arch', 'session-a')?.gatePinValidated).toBe(true);
+    expect(registry.spawnFacts('route-a', 'arch', 'session-b')).toBeNull();
+    expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('active');
+    expect(registry.routeOwnership('route-a', 'missing', 'session-a')).toBe('active-phase-missing');
+    expect(registry.routeOwnership('route-a', 'arch', 'session-b')).toBe('foreign');
+
+    registry.clearRoute('route-a');
+    expect(registry.spawnFacts('route-a', 'arch', 'session-a')).toBeNull();
+    expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('expired-own');
+    expect(registry.routeOwnership('route-a', 'arch', 'session-b')).toBe('foreign');
+    expect(registry.sessionPhaseContext('session-a')).toMatchObject({
+      sessionId: 'session-a',
+      revision: 2,
+      taskType: 'REFACTORING',
+      depth: 'Full',
+      phases: [{
+        phase: { id: 'arch', kind: 'architecture', shape: 'contract' },
+        earlierAuthors: [],
+        executorKind: 'lane',
+        pin: { laneId: 'codex', selector: { cli: 'codex' }, model: 'gpt-5', gatePinValidated: true },
+      }],
+    });
+    expect(registry.sessionPhaseContext('session-b')).toBeNull();
+
+    for (let index = 0; index < 64; index++) {
+      registry.store(`later-${index}`, [], null, { sessionId: 'session-a', calibration: null });
+    }
+    expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('unknown');
+    expect(registry.sessionPhaseContext('session-a', 'route-a')?.routeId).toBe('route-a');
+    expect(registry.sessionPhaseContext('session-a', 'typo')).toBeNull();
+    expect(registry.sessionPhaseContext('session-b', 'route-a')).toBeNull();
+
+    registry.clearSession('session-a');
+    expect(registry.sessionPhaseContext('session-a')).toBeNull();
+    expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('unknown');
+  });
+
+  it('does not attest gate pins when validatedGatePins omits the phase or names another executor (M6)', () => {
+    const registry = new RouteRecordRegistry();
+    registry.store('route-unattested', [{ ...chosen, phaseId: 'build', source: 'pin' }], null, {
+      sessionId: 'session-a',
+      calibration: null,
+      phaseContexts: new Map([['build', { phaseKind: 'implement', earlierAuthors: [] }]]),
+    });
+    expect(registry.spawnContext('route-unattested', 'build', 'session-a')?.gatePinValidated).toBeUndefined();
+
+    registry.store('route-wrong-executor', [{ ...chosen, phaseId: 'build', source: 'pin' }], null, {
+      sessionId: 'session-a',
+      calibration: null,
+      phaseContexts: new Map([['build', { phaseKind: 'implement', earlierAuthors: [] }]]),
+      validatedGatePins: new Set([gatePinAttestationKey('build', 'claude')]),
+    });
+    expect(registry.spawnContext('route-wrong-executor', 'build', 'session-a')?.gatePinValidated).toBeUndefined();
+  });
+
+  it('bounds active spawn records per session and keeps the live host route active', () => {
+    const registry = new RouteRecordRegistry();
+    const sessionId = 'tab';
+    registry.store('host', [chosen], null, {
+      sessionId, calibration: null,
+      sessionPhaseContext: { revision: 2, taskType: 'BUGFIX', depth: 'Partial', calibration: null, phases: [] },
+    });
+    registry.store('other', [chosen], null, { sessionId: 'other-tab', calibration: null });
+    for (let index = 0; index < ROUTE_RECORD_CAP; index++) {
+      registry.store(`spawn-${index}`, [chosen], null, { sessionId, calibration: null });
+    }
+    expect(registry.spawnFacts('spawn-0', chosen.phaseId, sessionId)).toBeNull();
+    expect(registry.spawnFacts('spawn-1', chosen.phaseId, sessionId)).not.toBeNull();
+    expect(registry.spawnFacts(`spawn-${ROUTE_RECORD_CAP - 1}`, chosen.phaseId, sessionId)).not.toBeNull();
+    expect(registry.spawnFacts('host', chosen.phaseId, sessionId)).not.toBeNull();
+    expect(registry.sessionPhaseContext(sessionId, 'host')?.revision).toBe(2);
+    expect(registry.spawnFacts('other', chosen.phaseId, 'other-tab')).not.toBeNull();
+    expect(registry.spawnFacts('host', chosen.phaseId, 'other-tab')).toBeNull();
+  });
+
+  it('revokes an obsolete gate without discarding another active route', () => {
+    const registry = new RouteRecordRegistry();
+    const sessionId = 'tab';
+    registry.store('old', [chosen], null, {
+      sessionId, calibration: null,
+      sessionPhaseContext: { revision: 2, taskType: 'BUGFIX', depth: 'Partial', calibration: null, phases: [] },
+    });
+    registry.store('other', [chosen], null, { sessionId, calibration: null });
+    registry.clearRoute('old', { revoke: true });
+    expect(registry.routeOwnership('old', chosen.phaseId, sessionId)).toBe('unknown');
+    expect(registry.sessionPhaseContext(sessionId, 'old')).toBeNull();
+    expect(registry.spawnFacts('other', chosen.phaseId, sessionId)).not.toBeNull();
   });
 });

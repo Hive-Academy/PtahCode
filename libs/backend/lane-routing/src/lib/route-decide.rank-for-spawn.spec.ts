@@ -14,7 +14,7 @@ import * as phasePlanning from './pipeline/phase-plan';
 import { rankingMatrixFixture } from './pipeline/ready-ranking-evidence.test-support';
 import { GATHER_BUDGET_MS } from './routing-constants';
 import { RouteDecideService, type RouteDecideDependencies } from './route-decide.service';
-import { RouteRecordRegistry } from './route/route-record.registry';
+import { gatePinAttestationKey, RouteRecordRegistry } from './route/route-record.registry';
 import { HostRoutingSetting } from './scope/host-routing-setting';
 import { PreflightReuseCache } from './scope/preflight-reuse-cache';
 
@@ -458,6 +458,38 @@ describe('rankForSpawn', () => {
     expect(auto).toMatchObject({ kind: 'chosen', facts: { laneId: 'c' }, alternative: { laneId: 'd' } });
   });
 
+  it.each([false, true])('reports browser eligibility independently of quota (browser available: %s)', async (browser) => {
+    const { service, source } = fixture(['a']);
+    const result = await service.rankForSpawn({
+      task: 'Check the browser',
+      pin: 'a',
+      hostPhase: { id: 'test-ui', kind: 'tests', requiredCapabilities: ['browser'] },
+    }, {
+      ...source,
+      tools: async () => browser ? ['ptah_browser_navigate'] : [],
+    });
+    expect(result).toMatchObject({
+      kind: 'pin-held', reason: 'at-limit', eligibleIgnoringQuota: browser,
+    });
+  });
+
+  it.each([
+    [[{ id: 'review', kind: 'review' }, { id: 'build', kind: 'implement' }], false],
+    [[{ id: 'review', kind: 'review', reviews: ['build'] }, { id: 'build', kind: 'implement' }], false],
+    [[{ id: 'build', kind: 'implement', requiredCapabilities: ['browser'] }, { id: 'review', kind: 'review' }], true],
+  ])('requires recovery authors only for eligible predecessor phases (%j)', async (phases, required) => {
+    const sessionId = 'tab';
+    const { service, source } = fixture();
+    const gate = await service.decideHostGate({
+      stage: 'gate-0.1', request: 'Build and review', taskType: 'FEATURE', depth: 'Partial', phases,
+    }, { ...source, tools: async () => [] }, { modelBudget: 0 });
+    gate.publish(sessionId);
+    service.clearRoute(gate.routeId);
+    const review = service.sessionPhaseContext(sessionId, gate.routeId)?.phases.find(({ phase }) => phase.id === 'review');
+    expect(review?.earlierAuthors).toEqual([]);
+    expect(review?.requiresAuthorContext ?? false).toBe(required);
+  });
+
   it('never offers an at-limit or unhealthy lane as the alternative of a held pin (O1, A2)', async () => {
     const { service, source } = fixture(['b']);
     const failures = Array.from({ length: 3 }, (_, index) => ({
@@ -617,5 +649,113 @@ describe('rankForSpawn', () => {
     expect(read).not.toHaveBeenCalled();
     await service.rankForSpawn({ task: 'Implement routing', callerSessionId: 'tab-b' }, source);
     expect(read).toHaveBeenCalledWith('tab-b', JSON.stringify(config.getSelection()));
+  });
+
+  it('passes validated routingContext hints into gate input for non-FEATURE Full and Minimal contexts (PR4 A4)', async () => {
+    const { service, source } = fixture();
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    await service.rankForSpawn({
+      task: 'Fix auth race',
+      phaseKind: 'architecture',
+      routingContext: { taskType: 'BUGFIX', depth: 'Full', phaseId: 'arch-fix', shape: 'contract' },
+    }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'arch-fix', kind: 'architecture', shape: 'contract' })],
+      expect.objectContaining({ taskType: 'BUGFIX', depth: 'Full' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), true, expect.anything(), undefined, true, undefined,
+    );
+
+    await service.rankForSpawn({
+      task: 'Update docs',
+      phaseKind: 'docs',
+      routingContext: { taskType: 'DOCUMENTATION', depth: 'Minimal', shape: 'docs' },
+    }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'spawn', kind: 'docs', shape: 'docs' })],
+      expect.objectContaining({ taskType: 'DOCUMENTATION', depth: 'Minimal' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), true, expect.anything(), undefined, true, undefined,
+    );
+  });
+
+  it('disables rotation/exploration for truly context-free legacy callers (PR4 A4)', async () => {
+    const { service, source } = fixture();
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    await service.rankForSpawn({ task: 'Legacy unpinned call' }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'spawn', kind: 'implement' })],
+      expect.objectContaining({ taskType: 'FEATURE', depth: 'Partial' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), false, expect.anything(), undefined, true, undefined,
+    );
+    await service.rankForSpawn({ task: 'Legacy unpinned call', callerSessionId: 'cache-miss' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[7]).toBe(false);
+
+    const preflight = await service.decide({ stage: 'pre-flight', request: 'Fix the broken login' }, source);
+    if (preflight.stage !== 'pre-flight') throw new Error('expected pre-flight');
+    const { reuse } = fixture();
+    const cachedService = fixture([], undefined, { reuse }).service;
+    jest.spyOn(reuse, 'get').mockReturnValue(preflight);
+    await cachedService.rankForSpawn({ task: 'Legacy unpinned call', callerSessionId: 'cache-hit' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[7]).toBe(true);
+  });
+
+  it('inherits earlier authors from verified session phase only when unambiguous or matched by phaseId', async () => {
+    const { service, source } = fixture();
+    service.setSessionPhaseContext('sess-1', {
+      revision: 1,
+      taskType: 'REFACTORING',
+      depth: 'Full',
+      calibration: null,
+      phases: [
+        { phase: { id: 'rev-1', kind: 'review', shape: 'review' }, earlierAuthors: [{ phaseId: 'b1', kind: 'implement', family: 'openai' }] },
+        { phase: { id: 'rev-2', kind: 'review', shape: 'review' }, earlierAuthors: [{ phaseId: 'b2', kind: 'implement', family: 'anthropic' }] },
+      ],
+    });
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    // Ambiguous kind match without phaseId must NOT inherit earlier authors.
+    await service.rankForSpawn({ task: 'Review work', phaseKind: 'review', callerSessionId: 'sess-1' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[5]).toEqual([]);
+    // Explicit phaseId inherits that phase's verified earlier authors.
+    await service.rankForSpawn({
+      task: 'Review work', phaseKind: 'review', callerSessionId: 'sess-1', routingContext: { phaseId: 'rev-2' },
+    }, source);
+    expect(planSpy.mock.calls.at(-1)?.[5]).toEqual([{ phaseId: 'b2', kind: 'implement', family: 'anthropic' }]);
+  });
+
+  it('persists pinned selector/model on sessionPhaseContext across route expiry without storing pinReason (S1, M6)', async () => {
+    const { service, source } = fixture();
+    const brief = await service.decide(
+      {
+        stage: 'gate-0.1',
+        request: 'Implement pinned phase',
+        taskType: 'FEATURE',
+        depth: 'Full',
+        phases: [{ id: 'build', kind: 'implement' }],
+        pins: [{ phaseId: 'build', executor: 'codex', pinReason: 'user: explicitly requested codex' }],
+      },
+      { ...source, rows: async () => [systemRow('codex')] },
+      {
+        sessionKey: 'sess-pin',
+        validatedGatePins: new Set([gatePinAttestationKey('build', 'codex')]),
+      },
+    );
+    if (brief.stage !== 'gate-0.1' || !brief.routeId) throw new Error('expected gate brief');
+    expect(service.spawnContext(brief.routeId, 'build', 'sess-pin')?.gatePinValidated).toBe(true);
+    service.clearRoute(brief.routeId);
+    expect(service.spawnFacts(brief.routeId, 'build', 'sess-pin')).toBeNull();
+    expect(service.sessionPhaseContext('sess-pin')).toBeNull();
+    const ctx = service.sessionPhaseContext('sess-pin', brief.routeId);
+    expect(ctx?.phases[0]).toMatchObject({
+      phase: { id: 'build', kind: 'implement' },
+      executorKind: 'lane',
+      pin: {
+        laneId: 'codex',
+        selector: { cli: 'codex' },
+        gatePinValidated: true,
+      },
+    });
+    expect(JSON.stringify(ctx)).not.toContain('explicitly requested');
   });
 });

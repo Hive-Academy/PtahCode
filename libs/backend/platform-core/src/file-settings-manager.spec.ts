@@ -483,7 +483,8 @@ describe('PtahFileSettingsManager', () => {
     it('persists spawn routing policy changes and advances the routing generation', async () => {
       const key = 'agentOrchestration.spawnRoutingPolicy';
       const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      for (const policy of ['off', 'enforce']) {
+      expect(writer.get(key)).toBe('enforce');
+      for (const policy of ['off', 'advise', 'enforce']) {
         const generation = writer.getRoutingConfigurationGeneration();
         await writer.set(key, policy);
         expect(writer.getRoutingConfigurationGeneration()).toBe(generation + 1);

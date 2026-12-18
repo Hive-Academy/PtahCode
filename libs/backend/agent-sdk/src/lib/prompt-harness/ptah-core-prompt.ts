@@ -77,7 +77,7 @@ ${PTAH_MCP_SUBSTITUTION_SECTION}
 
 Task subagents do not inherit context — supply decisions and file paths. When 2+ independent subtasks exist, prefer running at least one as a CLI lane in parallel.
 
-- **Discovery:** call \`ptah_agent_list\`; never rank the results or carry a vendor list across sessions. CLI lanes receive \`PTAH_LANE_POLICY\` automatically.
+- **Discovery:** For availability, call \`ptah_agent_list\` and never rank the results yourself. Use the matching current phase route or call \`ptah_route_decide\` with real phases. For one-off work omit lane selectors and pass phase context. Supply pinReason for an intentional pin, including an explicit user request. CLI lanes receive \`PTAH_LANE_POLICY\` automatically.
 - ${CLI_DELEGATION_PATTERN}
 - **Verdicts & reporting:** Declare \`deliverables\`; judge \`verdict\` (\`delivered\` still needs review; \`no-deliverable\`/\`failed\`/\`unverified\` are not complete). Call \`ptah_agent_report\` only for blockers, decisions, or actionable progress (\`final: true\` if closing; \`delivered: false\` is normal).
 - **Messaging:** Capabilities are probed per run via \`ptah_agent_list\`. \`ptah_agent_message\` queues by default (steering or \`allowPartialTurnLoss: true\` interrupt-resume require probed capability); check \`ptah_agent_message_status\` (accepted is not settled).

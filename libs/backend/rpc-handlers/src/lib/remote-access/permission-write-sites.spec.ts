@@ -623,6 +623,10 @@ const reviewed: Record<string, Review> = {
     { count: 4, nonRpcCaller: 'ChatFollowUpQueueService.onStateChange' },
   'chat/follow-up/chat-follow-up-queue.service.ts › ChatFollowUpQueueService.adoptTab › set:dynamic':
     { count: 2, nonRpcCaller: 'ChatFollowUpQueueService.adoptTab' },
+  'chat/host-routing/gate01-plan.ts › extractPhases › set:dynamic': {
+    count: 1,
+    nonRpcCaller: 'extractPhases',
+  },
   'chat/host-routing/gate01-plan.ts › planHash › update:dynamic': {
     count: 1,
     nonRpcCaller: 'planHash',

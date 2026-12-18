@@ -158,6 +158,14 @@ describe('buildRouteDecideTool', () => {
     expect(description).toContain('read and write sets, plus 10% framing');
   });
 
+  it('advertises pinReason on gate pins and documents enforce default', () => {
+    const tool = buildRouteDecideTool();
+    const pins = tool.inputSchema.properties['pins'];
+    expect(JSON.stringify(pins)).toContain('pinReason');
+    expect(tool.description).toContain('enforce');
+    expect(tool.description).toContain('pinReason');
+  });
+
   it('is deterministic', () => {
     expect(JSON.stringify(buildRouteDecideTool())).toBe(
       JSON.stringify(buildRouteDecideTool()),
