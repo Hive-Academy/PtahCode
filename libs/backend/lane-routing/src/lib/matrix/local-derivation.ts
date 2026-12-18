@@ -43,7 +43,7 @@ import {
 
 /** Model id that selects a model automatically (Requirement 11.3). */
 export const AUTOMATIC_MATRIX_MODEL = 'auto';
-export const CAPACITY_FAILURE_CLASSES = new Set(['usage-limit', 'auth', 'timeout']);
+export const CAPACITY_FAILURE_CLASSES = new Set(['usage-limit', 'auth', 'timeout', 'infrastructure']);
 export function isCapacityFailure(failureClass: LaneOutcomeSummary['failureClass']): boolean {
   return failureClass !== null && CAPACITY_FAILURE_CLASSES.has(failureClass);
 }
@@ -224,8 +224,8 @@ function countSummary(bucket: RateBucket, summary: LaneOutcomeSummary): void {
       throw new Error(`unexpected verdict ${String(unexpected)}`);
     }
   }
-  // A review of a run the caller stopped judges unfinished work: no review rate either.
-  if (summary.failureClass === LANE_USER_STOP_CLASS) return;
+  // A later review of an excluded run does not contribute to quality.
+  if (isExcludedFromRates(summary.failureClass)) return;
   switch (summary.finalReview) {
     case 'approved':
       bucket.approved += 1;

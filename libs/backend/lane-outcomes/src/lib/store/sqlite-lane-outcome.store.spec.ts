@@ -204,6 +204,28 @@ describe('SqliteLaneOutcomeStore', () => {
     }
   });
 
+  it('round-trips infrastructure with the verdict and limit window kind', async () => {
+    const { db, store } = fixture(':memory:', true);
+    try {
+      const row = {
+        ...outcomeRow('infrastructure'),
+        executorKind: 'cli',
+        verdict: 'no-deliverable',
+        failureClass: 'infrastructure',
+        limitWindowKind: 'weekly_model',
+      } as const;
+      await store.insertIfAbsent(row);
+      expect(await store.get(row.runId)).toMatchObject({
+        failureClass: row.failureClass,
+        verdict: row.verdict,
+        limitWindowKind: row.limitWindowKind,
+        endedAt: row.endedAt,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   it('reads a pre-0089 row as null and coerces corrupt limit values to null', async () => {
     const db = new DatabaseConstructor(':memory:');
     try {

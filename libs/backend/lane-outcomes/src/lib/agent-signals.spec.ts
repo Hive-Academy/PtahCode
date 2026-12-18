@@ -83,4 +83,31 @@ describe('computeAgentSignals', () => {
       topFailureClass: 'timeout',
     });
   });
+
+  it.each(['usage-limit', 'auth', 'timeout', 'infrastructure'] as const)(
+    'excludes %s from quality rates and keeps it in the failure tally',
+    (failureClass) => {
+      const result = computeAgentSignals(
+        [
+          base,
+          {
+            ...base,
+            runId: 'capacity',
+            verdict: 'no-deliverable',
+            failureClass,
+            finalReview: 'rejected',
+            reviseRounds: 2,
+          },
+        ],
+        30,
+      ).review;
+      expect(result).toMatchObject({
+        runCount: 2,
+        delivered: { numerator: 1, denominator: 1 },
+        reviewPass: { numerator: 1, denominator: 1 },
+        avgReviseRounds: 0,
+        topFailureClass: failureClass,
+      });
+    },
+  );
 });
