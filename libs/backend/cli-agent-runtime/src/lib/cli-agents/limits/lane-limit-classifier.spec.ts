@@ -145,7 +145,53 @@ describe('classifyLaneLimit', () => {
     });
   });
 
-  describe('Grok free-usage exhaustion (rolling 24 h, no reset instant)', () => {
+describe('Grok weekly usage limit', () => {
+  const observed =
+    '[Grok] Grok is rate limited: Weekly usage limit reached. It resets in 1 day.: Buy credits to keep going now, or upgrade your plan for more weekly usage.';
+
+  it.each(['1 day', '1 day, 4 hours', '1-day, 4-hour'])(
+    'recognizes the weekly window with an unparseable reset of %s',
+    (duration) => {
+      expect(classify('grok', observed.replace('1 day', duration))).toEqual({
+        failureKind: 'quota',
+        pattern: 'grok-weekly',
+        windowKey: 'weekly',
+        resetSource: 'error-derived',
+      });
+    },
+  );
+
+  it('parses a compact duration inside the existing reset bound', () => {
+    expect(classify('grok', observed.replace('1 day', '1d'))?.resetsAt).toBe(
+      NOON + 24 * 60 * 60_000,
+    );
+    expect(classify('grok', observed.replace('1 day', '9d'))?.resetsAt).toBeUndefined();
+  });
+
+  it.each([
+    `> ${observed}`,
+    `The provider prints "${observed}"`,
+    '[Grok] Grok is rate limited: Weekly usage limit reached yesterday.',
+    `${observed}\nMODEL_CAPACITY_EXHAUSTED`,
+  ])('ignores unrelated output %s', (text) => {
+    expect(classify('grok', text)).toBeNull();
+  });
+
+  it.each(['ptah-cli', 'codex'])('ignores the Grok wording on %s', (cli) => {
+    expect(classify(cli, observed)).toBeNull();
+  });
+
+  it('preserves the current provider quota error after a quoted Grok line', () => {
+    const output = `Example from another CLI:\n${observed}\n5-hour limit reached ∙ resets 2am`;
+    expect(classify('ptah-cli', output)).toMatchObject({
+      failureKind: 'quota',
+      pattern: 'claude-limit-reached',
+      windowKey: 'five_hour',
+    });
+  });
+});
+
+describe('Grok free-usage exhaustion (rolling 24 h, no reset instant)', () => {
     /** `-32003` data from `acp-batch0-fixtures/grok-p3-rate-limited-429.ndjson`. */
     const ACP_DATA =
       "API error (status 429 Too Many Requests): subscription:free-usage-exhausted: You've used all the included free usage for model grok-4.7 for now. Usage resets over a rolling 24-hour window — tokens (actual/limit): 611385/600000. Upgrade to a Grok subscription for higher limits: https://grok.com/supergrok";

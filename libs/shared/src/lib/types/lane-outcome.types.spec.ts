@@ -1,4 +1,16 @@
-import { OUTCOME_EFFORT_SOURCES, OUTCOME_MODEL_SOURCES } from './lane-outcome.types';
+import {
+  LANE_FAILURE_CLASSES,
+  OUTCOME_EFFORT_SOURCES,
+  OUTCOME_MODEL_SOURCES,
+  STORED_LANE_FAILURE_CLASSES,
+} from './lane-outcome.types';
+
+describe('lane outcome failure classes', () => {
+  it('offers infrastructure to classifiers and retains user-stop in storage', () => {
+    expect(LANE_FAILURE_CLASSES).toContain('infrastructure');
+    expect(STORED_LANE_FAILURE_CLASSES).toEqual([...LANE_FAILURE_CLASSES, 'user-stop']);
+  });
+});
 
 describe('lane outcome source values', () => {
   it('appends route without shifting existing model and effort indices', () => {

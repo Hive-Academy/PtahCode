@@ -83,6 +83,81 @@ function matrix(values: Readonly<Record<string, ValueMatrixCell>> = {}): ScoreMa
   };
 }
 
+describe('Antigravity effort encoded in the model ID', () => {
+  const id = 'gemini-4-hydrogen-high';
+  const input: ScoreInput = {
+    candidate: { ...CODEX, id: 'antigravity', cli: 'antigravity', family: 'antigravity' },
+    models: [{ ...model(id), efforts: { provenance: 'ptah-fallback', supported: [], default: null } }],
+  };
+  const priors: ScoreMatrix = {
+    ...matrix(),
+    resolvePair: (family, modelId, taskKind, effort) =>
+      family === 'antigravity' && modelId === id && taskKind === 'implement' && effort === 'high'
+        ? { ...matrixCell(id, value('seed', 80)), pairProfile: true }
+        : matrixCell(FAMILY_PROFILE_MODEL),
+  };
+
+  it.each([true, false])('uses the high seed without routing a separate effort (choice enabled: %s)', (enabled) => {
+    const result = score({ ...input, choice: choice([], enabled ? { effortFloor: 'high' } : {
+      evidence: undefined,
+    }) }, 'implement', priors);
+    expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80, priorSource: 'seed' } });
+    expect(result.routedEffort).toBeUndefined();
+  });
+
+  it('checks the floor against the encoded effort, including during prior-only promotion', () => {
+    const result = score({ ...input, choice: choice([], { effortFloor: 'xhigh' }) }, 'implement', priors);
+    expect(result.model).toBe(LANE_DEFAULT_MODEL);
+  });
+
+  it('promotes the best eligible prior when the legacy winner falls below the floor', () => {
+    const low = 'gemini-4-hydrogen-low';
+    const result = score({
+      ...input,
+      models: [low, 'gemini-4-other-high', id].map((modelId) => ({
+        ...model(modelId), efforts: { provenance: 'ptah-fallback', supported: [], default: null },
+      })),
+      configuredModel: { id: 'configured', provenance: 'configured' },
+      choice: choice([], { policyEffort: 'high', effortFloor: 'high' }),
+    }, 'implement', matrix({
+      configured: value('seed', 50),
+      [low]: value('seed', 90),
+      'gemini-4-other-high': value('seed', 70),
+      [id]: value('seed', 80),
+    }));
+    expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80 } });
+  });
+
+  describe.each([true, false])('fixed effort with choice evidence enabled: %s', (enabled) => {
+    const fixed = choice([], { policyEffort: 'low', effortFixed: true, ...(!enabled && { evidence: undefined }) });
+
+    it('skips promoting the strong high seed when effort is fixed to low', () => {
+      const result = score({ ...input, choice: fixed }, 'implement', priors);
+      expect(result.model).toBe(LANE_DEFAULT_MODEL);
+    });
+
+    it('promotes the strong high seed when it matches the fixed effort', () => {
+      const result = score({ ...input, choice: { ...fixed, policyEffort: 'high' } }, 'implement', priors);
+      expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80 } });
+      expect(result.routedEffort).toBeUndefined();
+    });
+
+    it('excludes a fixed model whose encoded effort conflicts with the rule', () => {
+      const result = score({ ...input, fixedModel: input.models?.[0], choice: fixed }, 'implement', priors);
+      expect(result.model).toBe(LANE_DEFAULT_MODEL);
+    });
+
+    it.each([true, false])('accepts a compatible fixed model (effort pinned: %s)', (effortFixed) => {
+      const result = score({
+        ...input, fixedModel: input.models?.[0],
+        choice: { ...fixed, effortFixed, policyEffort: effortFixed ? 'high' : 'low' },
+      }, 'implement', priors);
+      expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80 } });
+      expect(result.routedEffort).toBeUndefined();
+    });
+  });
+});
+
 describe('model and effort choices', () => {
   describe.each([false, true])('native effort routing with performance routing %s', (enabled) => {
     const policy = choice([], { policyEffort: 'high', ...(!enabled && { evidence: undefined }) });

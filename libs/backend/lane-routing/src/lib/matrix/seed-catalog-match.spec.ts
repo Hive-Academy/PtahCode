@@ -1,5 +1,5 @@
 import { CAPABILITY_SEED_ASSET } from './seed/capability-seed.asset';
-import { matchSeedToCatalog } from './seed-catalog-match';
+import { formatUnmatchedSeedCatalog, impliedSuffixEffort, matchSeedToCatalog } from './seed-catalog-match';
 import { parseSeedDocument } from './seed-document';
 
 const now = Date.UTC(2026, 10, 29);
@@ -31,6 +31,29 @@ describe('matchSeedToCatalog', () => {
     const result = matchSeedToCatalog(matrix, [withoutEfforts], now);
     expect(result.unmatchedProfiles).toEqual([]);
     expect(result.freshMatchedFamilies).toBe(1);
+  });
+
+  it.each([
+    ['antigravity', 'gemini-4-hydrogen-high', [], true],
+    ['antigravity', 'gemini-4-hydrogen-low', [], false],
+    ['z-ai', 'gemini-4-hydrogen-high', [], false],
+    ['antigravity', 'gemini-4-hydrogen-high', ['low'], false],
+    ['antigravity', 'gemini-4-hydrogen-low', ['high'], true],
+    ['antigravity', 'gemini-4-hydrogen-low', undefined, true],
+  ] as const)('matches the high seed for %s/%s with efforts %j: %s', (family, model, efforts, matches) => {
+    const hydrogen = parsed.matrix.profiles.find(profile => profile.model === 'gemini-4-hydrogen-high');
+    if (hydrogen === undefined) throw new Error('Missing packaged Hydrogen seed');
+    const seed = { ...parsed.matrix, profiles: [{ ...hydrogen, family, model }] };
+    const lanes = [{ family, modelIds: [model], effortsByModel: new Map(efforts ? [[model, efforts]] : []) }];
+    expect(matchSeedToCatalog(seed, lanes, now).matched).toEqual(matches
+      ? [{ family, model, taskKind: 'implement', stale: false }] : []);
+    expect(formatUnmatchedSeedCatalog(seed, lanes, now)?.identifiers).toEqual(matches
+      ? undefined : [`${family}/${model}/high`]);
+  });
+
+  it('requires a model stem and recognizes max as an Antigravity effort', () => {
+    expect(impliedSuffixEffort('antigravity', '-high')).toBeUndefined();
+    expect(impliedSuffixEffort('antigravity', 'gemini-4-hydrogen-max')).toBe('max');
   });
 
   it.each([

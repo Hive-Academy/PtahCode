@@ -41,6 +41,7 @@ import { ANY_EFFORT, type ChoiceEvidence, type ChoiceKey } from '../matrix/choic
 import { AUTOMATIC_MATRIX_MODEL } from '../matrix/local-derivation';
 import type { ScoreLayers } from '../matrix/capability-matrix.store';
 import { FAMILY_PROFILE_MODEL, type MatrixCell } from '../matrix/matrix.types';
+import { impliedSuffixEffort } from '../matrix/seed-catalog-match';
 import { isSystemCliLane, type RoutingCandidate } from './candidate.types';
 import type { ChoiceInput, EvidenceSource } from './choice.types';
 
@@ -127,7 +128,7 @@ interface ChosenModel {
   readonly model: string;
   readonly provenance: ModelProvenance;
   readonly resolved: ScoredCell;
-  readonly routedEffort?: ModelEffort;
+  readonly effort?: ModelEffort;
 }
 
 export function score(
@@ -136,6 +137,9 @@ export function score(
   matrix: ScoreMatrix,
 ): AdditiveCandidateScore {
   assertTaskKind(taskKind);
+  if (input.fixedModel && !matchesFixedEffort(input, input.fixedModel)) {
+    return score({ ...input, fixedModel: undefined }, taskKind, matrix);
+  }
   if (input.choice?.evidence !== undefined) {
     return scoreChoice(input, taskKind, matrix, input.choice, input.choice.evidence);
   }
@@ -155,17 +159,18 @@ export function score(
     let best: ChosenModel = { model: listed.id, provenance: listed.provenance, resolved: resolve(listed.id) };
     if (!isSystemCliLane(input.candidate)) return best;
     const policy = input.choice && effortFor(listed.id, input.choice);
-    for (const effort of orderedEfforts(policy)) {
-      if (input.choice?.effortFixed && effort !== policy) continue;
-      if (!supportsEffort(listed, effort)) continue;
+    const suffixEffort = modelSuffixEffort(input.candidate, listed);
+    for (const effort of suffixEffort === undefined ? orderedEfforts(policy) : [suffixEffort]) {
+      if (suffixEffort === undefined &&
+          ((input.choice?.effortFixed && effort !== policy) || !supportsEffort(listed, effort))) continue;
       const cell = matrix.resolvePair?.(family, listed.id, taskKind, effort);
       if (!cell?.pairProfile || cell.noProfile || cell.profileModel !== listed.id) continue;
       const resolved = scoreResolvedCell(input.candidate, cell, input.preferenceRank);
-      const winsTie = best.routedEffort === undefined && (policy === undefined || effort === policy);
+      const winsTie = best.effort === undefined && (policy === undefined || effort === policy);
       if (best.resolved.profileModel !== listed.id || best.resolved.noProfile ||
           resolved.total > best.resolved.total ||
           (resolved.total === best.resolved.total && winsTie)) {
-        best = { model: listed.id, provenance: listed.provenance, resolved, routedEffort: effort };
+        best = { model: listed.id, provenance: listed.provenance, resolved, effort };
       }
     }
     return best;
@@ -186,7 +191,7 @@ export function score(
     candidate: input.candidate,
     model: chosen.model,
     provenance: chosen.provenance,
-    ...legacyEfforts(chosen, listed, input.choice),
+    ...legacyEfforts(chosen, listed, input.candidate, input.choice),
     score: chosen.resolved.score,
     total: chosen.resolved.total,
     parts: chosen.resolved.parts,
@@ -212,10 +217,13 @@ interface ScoredPair {
 function legacyEfforts(
   chosen: ChosenModel,
   listed: ListedModel | undefined,
+  candidate: RoutingCandidate,
   choice?: ChoiceInput,
 ): Pick<CandidateScore, 'effort' | 'routedEffort'> {
-  if (chosen.routedEffort !== undefined) {
-    return { effort: chosen.routedEffort, routedEffort: chosen.routedEffort };
+  const suffixEffort = listed && modelSuffixEffort(candidate, listed);
+  if (suffixEffort !== undefined) return { effort: suffixEffort };
+  if (chosen.effort !== undefined) {
+    return { effort: chosen.effort, routedEffort: chosen.effort };
   }
   if (!choice) return {};
   const effort = effortFor(chosen.model, choice);
@@ -257,7 +265,7 @@ function scoreChoice(
   evidence: ChoiceEvidence,
 ): AdditiveCandidateScore {
   const { candidate, configuredModel } = input;
-  const policyFor = (model: ChoiceModel) => effortFor(model.id, choice);
+  const policyFor = (model: ChoiceModel) => modelSuffixEffort(candidate, model) ?? effortFor(model.id, choice);
   const listed = usableModels(input);
   const defaultModel = configuredModel !== undefined && isOwnModelId(configuredModel.id)
     ? configuredModel
@@ -329,11 +337,18 @@ function scoreChoice(
     // Preserve a prior-only promotion that already won in the old model ranking.
     const legacy = score({ ...input, choice: { ...choice, evidence: undefined } }, taskKind, matrix);
     if (legacy.model !== fallback.id || legacy.provenance !== fallback.provenance) {
-      exploit = resolve({
+      const legacyModel = {
         id: legacy.model,
         provenance: legacy.provenance,
         efforts: listed.find((model) => model.id === legacy.model)?.efforts,
-      }, effortFor(legacy.model, choice));
+      };
+      const suffixEffort = modelSuffixEffort(candidate, legacyModel);
+      if (suffixEffort === undefined || !belowFloor(legacyModel, suffixEffort)) {
+        exploit = resolve(legacyModel, suffixEffort ?? effortFor(legacyModel.id, choice));
+      } else if (concrete !== undefined) {
+        // The concrete ranking already excluded pairs below the floor.
+        exploit = concrete;
+      }
     }
   }
 
@@ -436,6 +451,12 @@ function supportsEffort(model: ChoiceModel, effort: ModelEffort): boolean {
   return model.efforts?.provenance === 'native' && model.efforts.supported.includes(effort);
 }
 
+function modelSuffixEffort(candidate: RoutingCandidate, model: ChoiceModel): ModelEffort | undefined {
+  if (!isSystemCliLane(candidate) || model.efforts?.provenance === 'unknown' ||
+      model.efforts?.supported.length !== 0) return undefined;
+  return impliedSuffixEffort(candidate.family, model.id);
+}
+
 function explorationPair(
   models: readonly ChoiceModel[],
   fallback: ChoiceModel,
@@ -506,10 +527,16 @@ function fallbackModel(
   };
 }
 
+function matchesFixedEffort(input: ScoreInput, model: ListedModel): boolean {
+  if (!input.choice?.effortFixed) return true;
+  const suffix = modelSuffixEffort(input.candidate, model);
+  return suffix === undefined || suffix === input.choice.policyEffort;
+}
+
 function usableModels(input: ScoreInput): readonly ListedModel[] {
-  return input.modelListStatus === undefined || input.modelListStatus === 'ok'
-    ? input.models ?? []
-    : [];
+  if (input.modelListStatus !== undefined && input.modelListStatus !== 'ok') return [];
+  const models = input.models ?? [];
+  return input.choice?.effortFixed ? models.filter((model) => matchesFixedEffort(input, model)) : models;
 }
 
 export function isPromotable(listed: ListedModel): boolean {

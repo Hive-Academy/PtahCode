@@ -5,7 +5,6 @@ import {
 } from '@ptah-extension/platform-core/testing';
 import {
   DECISION_MODEL_TIMEOUT_SETTING_KEY,
-  LANE_FAILURE_CLASSES,
   type LaneFailureClassificationInput,
 } from '@ptah-extension/shared';
 
@@ -52,7 +51,8 @@ const STATE_KEYS = [
   'verdict',
 ];
 
-const CLASS_KEYS = [...LANE_FAILURE_CLASSES].sort();
+const CLASS_ENUM = ['usage-limit', 'auth', 'crash', 'timeout', 'bad-output', 'infrastructure'];
+const CLASS_KEYS = [...CLASS_ENUM].sort();
 
 function testLogger(): jest.Mocked<LaneRoutingLogger> {
   return {
@@ -403,9 +403,11 @@ describe('DecisionModelFailureClassifier', () => {
     expect(question['type']).toBe('choice');
     const criteria = record(question['criteria']);
     expect(Object.keys(criteria).sort()).toEqual(CLASS_KEYS);
-    for (const failureClass of CLASS_KEYS) {
+    for (const failureClass of CLASS_KEYS.filter((key) => key !== 'infrastructure')) {
       expect(criteria[failureClass]).toBe(failureClass);
     }
+    expect(criteria['infrastructure']).toContain('Provider transport failure');
+    expect(question['instructions']).toContain('Prefer explicit failure evidence over inference.');
 
     const schema = record(request.jsonSchema);
     expect(Object.keys(schema).sort()).toEqual([
@@ -421,7 +423,7 @@ describe('DecisionModelFailureClassifier', () => {
     expect(Object.keys(properties)).toEqual(['failureClass']);
     const property = record(properties['failureClass']);
     expect(property['type']).toBe('string');
-    expect(property['enum']).toEqual([...LANE_FAILURE_CLASSES]);
+    expect(property['enum']).toEqual(CLASS_ENUM);
   });
 
   it.each(['http://localhost:11434', 'http://remote.example:11434'])(

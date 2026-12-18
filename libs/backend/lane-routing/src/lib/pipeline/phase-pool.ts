@@ -123,6 +123,7 @@ export function scoreSiblingPool(
     if (poolState !== 'confirmed-room' && poolState !== 'unknown') continue;
     const sibling = laneForModel(lane, listed.id);
     const scored = score({ candidate: sibling, fixedModel: listed, choice }, taskKind, gathered.matrix);
+    if (scored.model !== listed.id) continue;
     if (best === undefined || scored.total > best.total) best = { ...scored, poolSubstitution };
   }
   return best;

@@ -331,8 +331,9 @@ describe('model and effort outcome figures', () => {
     // An effort with no runs of its own falls back to the model's '*' bucket.
     expect(byChoice('glm', 'implement', KEY.model, 'max')).toEqual(anyEffort);
     expect(byChoice('glm', 'implement', 'unknown-model', 'high')).toBeNull();
+    // Lane level also skips the capacity no-deliverable row: it says nothing about quality.
     expect(outcomeFiguresFrom(rows, { byModelEffort: false })('glm', 'implement')).toEqual({
-      laneId: 'glm', taskKind: 'implement', delivered: 2, failed: 3,
+      laneId: 'glm', taskKind: 'implement', delivered: 2, failed: 2,
     });
   });
 });

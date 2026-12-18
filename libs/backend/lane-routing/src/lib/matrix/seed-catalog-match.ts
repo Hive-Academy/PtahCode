@@ -59,13 +59,27 @@ export function formatUnmatchedSeedCatalog(
   };
 }
 
+export function impliedSuffixEffort(family: string, modelId: string) {
+  if (family !== 'antigravity') return undefined;
+  const separator = modelId.lastIndexOf('-');
+  if (separator <= 0) return undefined;
+  const suffix = modelId.slice(separator + 1);
+  if (suffix === 'low' || suffix === 'medium' || suffix === 'high' || suffix === 'xhigh' || suffix === 'max') {
+    return suffix;
+  }
+  return undefined;
+}
+
 /**
  * A profile without an effort matches any effort. When the lane reports no
  * effort list for the model, its efforts are unknown, which is not a
- * mismatch. Only a known list that lacks the profile's effort is one.
+ * mismatch. A known empty Antigravity list can carry effort in the model ID.
  */
 function effortMatches(lane: SeedCatalogLane, model: string, effort: string | undefined): boolean {
   if (effort === undefined) return true;
   const efforts = lane.effortsByModel?.get(model);
-  return efforts === undefined || efforts.includes(effort);
+  if (efforts === undefined) return true;
+  return efforts.length === 0
+    ? impliedSuffixEffort(lane.family, model) === effort
+    : efforts.includes(effort);
 }
