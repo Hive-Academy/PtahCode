@@ -137,7 +137,7 @@ async function runRoute({
   });
   const { plans } = planRoutePhases(
     args.phases, args, gathered, gathered.rotation, false, [], () => undefined,
-    false, undefined, routingRules,
+    true, undefined, routingRules,
   );
   const chosen = new Map(plans.map((plan) => [
     plan.phaseId,
@@ -228,7 +228,7 @@ describe('route choice', () => {
       model: 'candidate',
       effort: 'high',
       provenance: 'reported',
-      score: 90,
+      score: 58,
       effortCheck: {
         requested: 'high', provenance: 'native', supported: ['high'],
         inList: true, expected: 'native-match',
@@ -323,6 +323,7 @@ describe('route choice', () => {
 
   it('explores on the fifth routed run unless a user rule matches the phase', async () => {
     const input = {
+      args: { ...ARGS, depth: 'Partial', phases: [{ ...ARGS.phases[0], shape: 'mechanical' }] } satisfies GateArgs,
       choice: true,
       entries: [BASELINE, CANDIDATE],
       rows: runs(4, { model: BASELINE.id, effort: 'medium', routingSource: 'ranking' }),

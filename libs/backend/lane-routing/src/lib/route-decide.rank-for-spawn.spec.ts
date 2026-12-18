@@ -52,6 +52,26 @@ function fixture(atLimit: string[] = [], disabled?: string, dependencies?: Parti
 }
 
 describe('rankForSpawn', () => {
+  it('counts a successful unpinned decision once and ignores pins, reuse and failures', async () => {
+    const saveChallengeClock = jest.fn(async () => ({ persisted: true }));
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => true },
+      rotation: {
+        load: () => ({ state: emptyRotationState(), reason: null }),
+        save: async () => ({ persisted: true }),
+        loadChallengeClock: () => ({ version: 1, sinceLastChallenge: {} }),
+        saveChallengeClock,
+      },
+    });
+    await service.rankForSpawn({ task: 'work', pin: 'b' }, source);
+    await service.rankForSpawn({ task: 'work' }, { ...source, rows: async () => [] });
+    expect(saveChallengeClock).not.toHaveBeenCalled();
+    const result = await service.rankForSpawn({ task: 'work' }, source);
+    if (result.kind !== 'chosen') throw new Error('expected automatic spawn');
+    service.spawnFacts(result.facts.routeId, 'spawn');
+    expect(saveChallengeClock).toHaveBeenCalledTimes(1);
+    expect(saveChallengeClock).toHaveBeenCalledWith({ version: 1, sinceLastChallenge: { implement: 1 } });
+  });
   function modelFixture(models: readonly string[] = ANTIGRAVITY_MODELS.map(({ id }) => id)) {
     return fixture([], undefined, {
       listing: { list: async () => models.map((id) => ({ id, provenance: 'reported' as const })) },

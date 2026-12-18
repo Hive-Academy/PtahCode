@@ -31,12 +31,21 @@ import type {
   LaneRoutingLogger,
 } from '../lane-routing-logger';
 import {
+  CHALLENGE_DUE,
   ROTATION_KEY_SEPARATOR,
   ROTATION_MAX_KEYS,
   ROTATION_STORAGE_KEY,
 } from '../routing-constants';
 
 /** Phrase `compile-reasons.ts` already puts on a missing rotation store. */
+export const CHALLENGE_CLOCK_KEY = 'laneRouting.challengeClock.v1';
+
+const ClockSchema = z.object({
+  version: z.literal(1),
+  sinceLastChallenge: z.partialRecord(z.enum(OUTCOME_TASK_KINDS), z.number().int().min(0).max(CHALLENGE_DUE)),
+}).strict();
+
+export type ChallengeClock = z.infer<typeof ClockSchema>;
 export const ROTATION_UNAVAILABLE_REASON = 'rotation store unavailable';
 
 export const ROTATION_DOCUMENT_VERSION = 1;
@@ -152,6 +161,13 @@ export function withPick(
 export class RotationStore {
   /** Serialises read-modify-write so concurrent saves cannot drop a key. */
   private writeChain: Promise<void> = Promise.resolve();
+  private pendingClock?: ChallengeClock;
+  private failedClock?: ChallengeClock;
+  private clockRevision = 0;
+
+  get challengeRevision(): number {
+    return this.clockRevision;
+  }
 
   constructor(
     /** `PLATFORM_TOKENS.STATE_STORAGE`, global scope. */
@@ -159,6 +175,43 @@ export class RotationStore {
     /** `LANE_ROUTING_TOKENS.LOGGER`. */
     private readonly logger: LaneRoutingLogger,
   ) {}
+
+  loadChallengeClock(): ChallengeClock | undefined {
+    // Retry the last failed write before trusting a potentially stale disk counter.
+    if (this.failedClock) {
+      if (!this.pendingClock) void this.saveChallengeClock(this.failedClock);
+      return undefined;
+    }
+    try {
+      if (this.pendingClock) return this.pendingClock;
+      const raw = this.storage.get<unknown>(CHALLENGE_CLOCK_KEY);
+      if (raw === undefined) return { version: 1, sinceLastChallenge: {} };
+      return ClockSchema.parse(raw);
+    } catch (error) {
+      this.logger.warn('[lane-routing] challenge clock unavailable', errorFacts(error));
+      return undefined;
+    }
+  }
+
+  saveChallengeClock(clock: ChallengeClock): Promise<RotationWrite> {
+    const next = ClockSchema.parse(clock);
+    this.clockRevision++;
+    this.pendingClock = next;
+    return this.enqueue(async () => {
+      try {
+        await this.storage.update(CHALLENGE_CLOCK_KEY, next);
+        this.failedClock = undefined;
+        return { persisted: true };
+      } catch (error) {
+        this.clockRevision++;
+        this.failedClock = next;
+        this.logger.warn('[lane-routing] challenge clock write failed', errorFacts(error));
+        return { persisted: false };
+      } finally {
+        if (this.pendingClock === next) this.pendingClock = undefined;
+      }
+    });
+  }
 
   load(): RotationLoad {
     let raw: unknown;
