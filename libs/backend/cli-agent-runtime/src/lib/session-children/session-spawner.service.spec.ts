@@ -19,24 +19,31 @@ jest.mock('node:fs/promises', () => {
   const accessHolder = jest.requireActual<
     typeof import('./__fixtures__/session-spawner-fs-access')
   >('./__fixtures__/session-spawner-fs-access');
+  const carrierKind = (path: Parameters<typeof actual.stat>[0]) =>
+    accessHolder.sessionSpawnerFsKind.current?.(path) ??
+    (/[\\/]specs[\\/]TASK_2026_(584|001)[\\/]task\.md$/.test(String(path)) ? 'file' : undefined);
   return {
     ...actual,
     readFile: jest.fn(actual.readFile),
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const kind = carrierKind(args[0]);
+      if (kind === 'missing') throw new Error('ENOENT');
+      if (!kind) return actual.open(...args);
+      return {
+        stat: async () => ({ isFile: () => kind === 'file' }),
+        readFile: async () => '---\ntitle: Existing task\nstatus: backlog\n---\n',
+        close: async (): Promise<void> => undefined,
+      };
+    },
     realpath: jest.fn(async (path: string) => path),
     access: (path: Parameters<typeof actual.access>[0]) => {
       const override = accessHolder.sessionSpawnerFsAccess.current;
       if (override) return override(path);
       return actual.access(path);
     },
-    stat: async (...args: Parameters<typeof actual.stat>) => {
-      const kind = accessHolder.sessionSpawnerFsKind.current?.(args[0]);
-      if (kind === 'missing') throw new Error('ENOENT');
-      if (kind) return { isFile: () => kind === 'file' };
-      return actual.stat(...args);
-    },
   };
 });
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import {
   sessionSpawnerFsAccess,
@@ -627,6 +634,79 @@ describe('registered same-task attach', () => {
     expect(h.provisioner.create).not.toHaveBeenCalled();
     h.spawner.dispose();
   });
+  it.each([
+    { taskId: 'TASK_SOURCE' },
+    { taskFolder: '.ptah/specs/TASK_SOURCE' },
+  ])('requires a valid source task before provisioning %o', async (reference) => {
+    const root = mkdtempSync(join(tmpdir(), 'ptah-task-source-'));
+    const folder = join(root, '.ptah', 'specs', 'TASK_SOURCE');
+    const carrier = join(folder, 'task.md');
+    const h = makeHarness({ root });
+    const start = () => h.spawner.start(h.request(reference));
+    const refusal = {
+      ok: false,
+      refusal: 'invalid-arguments',
+      detail: expect.stringMatching(/task\.md.*repair/),
+    };
+    try {
+      await expect(start()).resolves.toMatchObject({
+        ...refusal, detail: expect.stringMatching(/task\.md.*ptah_task_create/),
+      });
+      expect(existsSync(folder)).toBe(false);
+      const sibling = join(root, '.ptah', 'specs', 'SIBLING');
+      mkdirSync(sibling, { recursive: true });
+      writeFileSync(join(sibling, 'task.md'), '---\ntitle: Sibling\nstatus: backlog\n---\n');
+      jest.mocked(realpath).mockImplementation(async (path) =>
+        String(path) === folder ? sibling : String(path),
+      );
+      await expect(start()).resolves.toMatchObject(refusal);
+      jest.mocked(realpath).mockImplementation(async (path) => String(path));
+      mkdirSync(carrier, { recursive: true });
+      await expect(start()).resolves.toMatchObject(refusal);
+      rmSync(carrier, { recursive: true });
+      writeFileSync(carrier, '---\ntitle: Incomplete\nstatus: nonsense\n---\n');
+      await expect(start()).resolves.toMatchObject(refusal);
+      expect(h.provisioner.create).not.toHaveBeenCalled();
+      writeFileSync(carrier, '---\ntitle: Existing task\nstatus: backlog\n---\n');
+      await expect(start()).resolves.toMatchObject({ ok: true });
+      rmSync(carrier);
+      await expect(start()).resolves.toMatchObject(refusal);
+      expect(h.provisioner.create).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.mocked(realpath).mockImplementation(async (path) => String(path));
+      h.spawner.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('refuses conflicting task references before provisioning', async () => {
+    const h = makeHarness();
+    const result = await h.spawner.start(
+      h.request({ taskId: 'TASK_2026_001', taskFolder: '.ptah/specs/TASK_2026_584' }),
+    );
+    expect(result).toMatchObject({ ok: false, refusal: 'invalid-arguments' });
+    expect(h.provisioner.create).not.toHaveBeenCalled();
+    h.spawner.dispose();
+  });
+  it('checks the canonical carrier even for a recorded task id', async () => {
+    const h = makeHarness();
+    const taskId = 'TASK_2026_584';
+    const first = await h.startChild({ taskId });
+    jest.mocked(realpath).mockImplementation(async (path) =>
+      String(path).endsWith(join('specs', taskId))
+        ? join(WORKTREE, '.ptah', 'specs', 'OTHER')
+        : String(path),
+    );
+    try {
+      const result = await h.spawner.start(
+        h.request({ taskId, attachToSessionId: first.childSessionId }),
+      );
+      expect(result).toMatchObject({ ok: false, detail: expect.stringContaining('repair') });
+      expect(h.provisioner.attach).not.toHaveBeenCalled();
+    } finally {
+      jest.mocked(realpath).mockImplementation(async (path) => String(path));
+      h.spawner.dispose();
+    }
+  });
   it('starts two separate sessions on one branch and worktree', async () => {
     const h = makeHarness();
     const first = await h.spawner.start(h.request({ taskId: 'TASK_2026_584' }));
@@ -939,7 +1019,7 @@ describe('registered same-task attach', () => {
         expect(result).toMatchObject({
           ok: false,
           refusal: 'branch-exists',
-          detail: expect.stringContaining('outside the worktree'),
+          detail: expect.stringContaining('repair'),
         });
         expect(h.provisioner.attach).not.toHaveBeenCalled();
       } finally {

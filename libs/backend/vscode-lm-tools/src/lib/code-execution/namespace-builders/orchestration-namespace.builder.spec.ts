@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 /**
  * Specs for buildOrchestrationNamespace.
  *
@@ -44,6 +45,15 @@ function taskFolder(taskId: string): string {
   return path.join(tmpRoot, '.ptah', 'specs', taskId);
 }
 
+async function writeTask(taskId: string): Promise<void> {
+  const dir = taskFolder(taskId);
+  await fs.promises.mkdir(dir, { recursive: true });
+  await fs.promises.writeFile(
+    path.join(dir, 'task.md'),
+    '---\ntitle: Test task\nstatus: backlog\n---\n',
+  );
+}
+
 async function writeState(
   taskId: string,
   state: OrchestrationState,
@@ -87,8 +97,89 @@ describe('buildOrchestrationNamespace — state persistence', () => {
     await expect(ns.getState('TASK_2099_001')).resolves.toBeNull();
   });
 
-  it('setState creates the task folder and writes state to .orchestration-state.json', async () => {
+  it('rejects a missing task without creating its folder', async () => {
     const ns = buildOrchestrationNamespace(makeDeps());
+    await expect(ns.setState('TASK_A', {})).rejects.toThrow(/task.md.*ptah_task_create/);
+    expect(fs.existsSync(taskFolder('TASK_A'))).toBe(false);
+    await expect(ns.setState('../escape', {})).rejects.toThrow('Invalid taskId');
+  });
+
+  it('rejects malformed task.md without writing state', async () => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeDoc('TASK_A', 'task.md');
+    await expect(ns.setState('TASK_A', {})).rejects.toThrow('repair');
+    expect(await ns.getState('TASK_A')).toBeNull();
+  });
+
+  it.each(['carrier', 'outside'])('refuses a state link to the %s file', async (target) => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_A');
+    const dir = taskFolder('TASK_A');
+    const outside = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'orch-outside-'));
+    try {
+      const sentinel = path.join(outside, 'sentinel');
+      await fs.promises.writeFile(sentinel, 'unchanged');
+      const file = target === 'carrier' ? path.join(dir, 'task.md') : sentinel;
+      const original = await fs.promises.readFile(file);
+      await fs.promises.symlink(file, path.join(dir, '.orchestration-state.json'), 'file');
+      await expect(ns.getState('TASK_A')).rejects.toThrow('regular file');
+      await expect(ns.setState('TASK_A', {})).rejects.toThrow('regular file');
+      expect(await fs.promises.readFile(file)).toEqual(original);
+    } finally {
+      await fs.promises.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a directory at the state path', async () => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_A');
+    await fs.promises.mkdir(path.join(taskFolder('TASK_A'), '.orchestration-state.json'));
+    await expect(ns.setState('TASK_A', {})).rejects.toThrow('regular file');
+  });
+
+  it('refuses a sibling task directory alias', async () => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_B');
+    await fs.promises.symlink(taskFolder('TASK_B'), taskFolder('TASK_A'), 'junction');
+    await expect(ns.setState('TASK_A', {})).rejects.toThrow('repair');
+    expect(await ns.getState('TASK_B')).toBeNull();
+  });
+
+  it('replaces state without truncating another hard link to the previous file', async () => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_A');
+    const prior = path.join(tmpRoot, 'prior');
+    await fs.promises.writeFile(prior, '{}');
+    await fs.promises.link(prior, path.join(taskFolder('TASK_A'), '.orchestration-state.json'));
+    await ns.setState('TASK_A', { phase: 'design' });
+    expect(await fs.promises.readFile(prior, 'utf8')).toBe('{}');
+    expect((await ns.getState('TASK_A'))?.phase).toBe('design');
+  });
+
+  it('refuses a directory swap before publishing state', async () => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_A');
+    await writeTask('TASK_B');
+    const originalOpen = fs.promises.open;
+    const spy = jest.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await originalOpen(...args);
+      if (args[1] === 'wx') {
+        await fs.promises.rename(taskFolder('TASK_A'), taskFolder('moved'));
+        await fs.promises.symlink(taskFolder('TASK_B'), taskFolder('TASK_A'), 'junction');
+      }
+      return handle;
+    });
+    try {
+      await expect(ns.setState('TASK_A', {})).rejects.toThrow('directory changed');
+      expect(await fs.promises.readdir(taskFolder('TASK_B'))).toEqual(['task.md']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('setState writes state for an existing task', async () => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_2099_002');
     await ns.setState('TASK_2099_002', {
       phase: 'design',
       strategy: 'FEATURE',
@@ -104,6 +195,7 @@ describe('buildOrchestrationNamespace — state persistence', () => {
 
   it('setState merges with existing state instead of replacing it', async () => {
     const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_A');
     await ns.setState('TASK_A', {
       phase: 'planning',
       strategy: 'FEATURE',
@@ -241,6 +333,7 @@ describe('buildOrchestrationNamespace — getNextAction', () => {
 describe('buildOrchestrationNamespace — .ptah/specs resolution', () => {
   it('writes state under .ptah/specs/<taskId>/, not a legacy root', async () => {
     const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_2026_300');
     await ns.setState('TASK_2026_300', { phase: 'design' });
 
     const statePath = path.join(

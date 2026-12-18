@@ -2163,7 +2163,7 @@ export interface OrchestrationNamespace {
   getState: (taskId: string) => Promise<OrchestrationState | null>;
 
   /**
-   * Update the orchestration state for a task
+   * Update state for an existing task with a valid task.md. Run ptah_task_create first.
    * @param taskId - Task identifier
    * @param state - Partial state to merge with existing state
    */

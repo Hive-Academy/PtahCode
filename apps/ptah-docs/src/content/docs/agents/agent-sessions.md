@@ -26,6 +26,8 @@ The parent's agent calls these. Each child is addressed by the `sessionId` that 
 
 ### `ptah_session_start`
 
+`taskId` and `taskFolder` must agree when both are supplied and require a valid existing `task.md` in the caller’s workspace for fresh starts or in the target checkout for attach.
+
 | Argument       | Required | Description                                                                                           |
 | -------------- | -------- | ----------------------------------------------------------------------------------------------------- |
 | `task`         | Yes      | What the child should do. Up to 100 KiB.                                                              |
