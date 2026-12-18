@@ -46,7 +46,9 @@ describe('DecisionModelRowComponent', () => {
   let call: jest.Mock;
   let listModels: jest.Mock;
   let warn: jest.Mock;
-  const requestSettingsTab = jest.fn<AppStateManager['requestSettingsTab']>();
+  const requestSettingsTab: jest.MockedFunction<
+    AppStateManager['requestSettingsTab']
+  > = jest.fn();
   let feedback: SettingsSaveFeedbackService;
   let current: DecisionModelStatusDto;
   let setConfigResult: { success: boolean; error?: string };
@@ -993,6 +995,11 @@ describe('DecisionModelRowComponent', () => {
       expect(byTestId('decision-api-key')).toBeNull();
       expect(byTestId('decision-model')).toBeNull();
       expect(text('decision-fixed-model')).toBe(GEMINI_DECISION_MODEL);
+      const fixed = byTestId<HTMLOutputElement>('decision-fixed-model');
+      expect(fixed?.labels[0]?.htmlFor).toBe('decision-fixed-model');
+      expect(fixed?.getAttribute('aria-describedby')).toBe(
+        'decision-model-model-help',
+      );
       expect(text('decision-gemini-help')).toContain('off this machine');
       expect(byTestId<HTMLButtonElement>('decision-save')?.disabled).toBe(true);
       byTestId<HTMLButtonElement>('decision-gemini-setup')?.click();

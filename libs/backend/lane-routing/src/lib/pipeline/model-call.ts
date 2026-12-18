@@ -222,14 +222,15 @@ export async function callSystemOne(
     release();
   }
   if (!result.ok) {
+    const cause = result.cause === 'rate-limit' ? 'model-busy' : result.cause;
     if (result.skipped !== undefined) {
       // Not sent: nothing was offered (CE2-2 keeps the skip detail in the reason).
-      return emptyOutcome(result.cause, `guard:${result.skipped}`);
+      return emptyOutcome(cause, `guard:${result.skipped}`);
     }
     return {
       sent: true,
       succeeded: false,
-      requestCause: result.cause,
+      requestCause: cause,
       notFoundDetail: result.notFound ? result.detail : null,
       answers: new Map(),
       offered,

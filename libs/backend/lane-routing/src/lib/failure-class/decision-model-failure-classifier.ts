@@ -257,14 +257,12 @@ export class DecisionModelFailureClassifier implements LaneFailureClassifier {
         if (!result.ok) {
           this.deps.logger.warn(
             '[lane-routing] Gemini failure classification was rejected',
-            {
-              runId,
-              cause: result.cause,
-            },
+            { runId, cause: result.cause, detail: result.detail },
           );
           return null;
         }
         outcome = 'succeeded';
+        this.deps.config.recordLiveSuccess();
         return acceptedFailureClass(result.result);
       }
       const headers: Record<string, string> = {

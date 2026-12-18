@@ -43,6 +43,7 @@ export type SystemOneFetch = (
 ) => Promise<{
   ok: boolean;
   status: number;
+  body?: ReadableStream<Uint8Array> | null;
   text(): Promise<string>;
 }>;
 
@@ -51,6 +52,7 @@ export type SystemOneFailureCause =
   | 'timeout'
   | 'unreachable'
   | 'auth'
+  | 'rate-limit'
   | 'provider-error'
   | 'bad-output'
   | 'payload-too-large'

@@ -41,11 +41,7 @@ const answer = {
 
 function response(body: unknown, status = 200) {
   return jest.fn<ReturnType<SystemOneFetch>, Parameters<SystemOneFetch>>(
-    async () => ({
-      status,
-      ok: status === 200,
-      text: async () => JSON.stringify(body),
-    }),
+    async () => Response.json(body, { status }),
   );
 }
 
@@ -87,6 +83,49 @@ describe('Gemini Decision', () => {
       DecisionModelSelectionSchema.safeParse({ ...selection, ...override })
         .success,
     ).toBe(false);
+  });
+
+  it.each(['bad\rkey', 'bad\n', '\tkey', 'bad\u0000key', 'bad\u007fkey'])(
+    'treats control characters in the stored key as missing %#',
+    async (key) => {
+      const h = setup();
+      await h.config.setSelection(selection);
+      await h.secrets.store(slot, key);
+      expect(await h.config.getStatus()).toMatchObject({
+        state: 'no-credential',
+      });
+      expect(await h.caller.openCaller()).toMatchObject({
+        kind: 'blocked',
+        cause: 'auth',
+      });
+      expect(h.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('forgets failures on key rotation, removal or a subsequent success', async () => {
+    const h = setup();
+    await h.config.setSelection(selection);
+    await h.secrets.store(slot, 'first');
+    const fail = () =>
+      h.config.recheckAfterLiveNotFound({ selection, baseUrl }, 'http 401');
+    expect((await fail()).detail).toBe('last call failed: http 401');
+    expect((await h.config.getStatus()).detail).toBe(
+      'last call failed: http 401',
+    );
+    await h.secrets.store(slot, 'second');
+    expect((await h.config.getStatus()).detail).toBeNull();
+    await fail();
+    await h.secrets.delete(slot);
+    expect((await h.config.getStatus()).state).toBe('no-credential');
+    await h.secrets.store(slot, 'second');
+    expect((await h.config.getStatus()).detail).toBeNull();
+    await fail();
+    await h.caller.noteLive(await h.caller.openCaller(), {
+      sent: true,
+      succeeded: true,
+      notFoundDetail: null,
+    });
+    expect((await h.config.getStatus()).detail).toBeNull();
   });
 
   it('persists only the selection and reads the native key on each resolution without probing', async () => {
@@ -220,9 +259,6 @@ describe('Gemini Decision', () => {
     { answers: {} },
     { answers: { wrong: choice } },
     { answers: { phase_a: { ...choice, choice: 'unknown' } } },
-    { answers: { phase_a: { ...choice, confidence: 2 } } },
-    { answers: { phase_a: { ...choice, probabilities: { a: 0.3, b: 0.4 } } } },
-    { answers: { phase_a: { ...choice, probabilities: { a: 0.9, b: 0.1 } } } },
     { answers: { phase_a: choice }, usage: { input_tokens: 42 } },
   ])(
     'fails closed without retry on invalid or blocked responses %#',
@@ -239,7 +275,78 @@ describe('Gemini Decision', () => {
     },
   );
 
-  it.each([302, 400, 401, 403, 404, 429])(
+  it('accepts provider extensions without forwarding them into routing', async () => {
+    const fetch = response({
+      answers: { phase_a: { ...answer, legend: {}, future_field: true } },
+    });
+    expect(
+      await new SystemOneClient(target, { fetch }).decide(payload),
+    ).toEqual({
+      ok: true,
+      result: { model: target.model, answers: { phase_a: answer } },
+    });
+  });
+
+  it.each([
+    { choice: 'b' },
+    { ...choice, confidence: 2 },
+    { ...answer, confidence: 'invalid' },
+    { ...answer, confidence: 0.6 },
+    { ...answer, probabilities: { b: 0.8 } },
+    { ...answer, probabilities: { a: 0.3, b: 0.4 } },
+    { ...answer, probabilities: { a: 0.9, b: 0.1 } },
+    { ...answer, probabilities: { a: -1, b: 2 } },
+    { ...answer, probabilities: { c: 0.2, b: 0.8 } },
+  ])(
+    'retains an offered choice without unreliable evidence %#',
+    async (raw) => {
+      const fetch = response({ answers: { phase_a: raw } });
+      expect(
+        await new SystemOneClient(target, { fetch }).decide(payload),
+      ).toEqual({
+        ok: true,
+        result: { model: target.model, answers: { phase_a: choice } },
+      });
+    },
+  );
+
+  it('cancels an oversized success stream before parsing', async () => {
+    const cancel = jest.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024 + 1));
+      },
+      cancel,
+    });
+    const fetch = async () => new Response(body);
+    expect(
+      await new SystemOneClient(target, { fetch }).decide(payload),
+    ).toMatchObject({
+      cause: 'bad-output',
+      detail: 'Gemini response too large',
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a rate-limit failure without buffering the error or retrying', async () => {
+    const text = jest.fn();
+    const cancel = jest.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const fetch = jest.fn(async () => ({ status: 429, ok: false, body, text }));
+    expect(
+      await new SystemOneClient(target, { fetch }).decide(payload),
+    ).toEqual({
+      ok: false,
+      cause: 'rate-limit',
+      detail: 'http 429',
+      notFound: false,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(text).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([302, 400, 401, 403, 404, 500, 503])(
     'handles HTTP %i without probing or echoing provider text',
     async (status) => {
       const fetch = response({ error: { code: 'fixture' } }, status);
@@ -308,7 +415,11 @@ describe('Gemini Decision', () => {
           ...payload,
           questions: { [id]: payload.questions.phase_a },
         }),
-      ).toMatchObject({ ok: false, cause: 'provider-error' });
+      ).toMatchObject({
+        ok: false,
+        cause: 'bad-output',
+        detail: 'invalid Gemini questions',
+      });
       expect(fetch).not.toHaveBeenCalled();
     },
   );

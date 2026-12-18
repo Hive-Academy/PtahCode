@@ -156,6 +156,7 @@ export class DecisionModelConfig {
   private readonly fingerprintSalt = randomBytes(32);
   /** In memory only: cleared by a success, a selection change or a restart. */
   private lastCallFailure: LastCallFailure | null = null;
+  private lastGeminiCredential?: string;
   /** Last re-check per `ProbeIdentity.target`; a key change misses it. */
   private readonly recentRechecks = new Map<string, ProbeRecord>();
   private readonly inFlightRechecks = new Map<
@@ -232,6 +233,7 @@ export class DecisionModelConfig {
       selection,
     );
     this.lastCallFailure = null;
+    this.lastGeminiCredential = undefined;
     this.recentRechecks.clear();
     if (this.mark && !this.markMatches(await this.probeKeyOf(selection))) {
       await this.clearMark('selection changed');
@@ -258,7 +260,11 @@ export class DecisionModelConfig {
       selection,
       this.endpointDeps(),
     );
-    return isBlockedDecisionEndpoint(resolution) ? null : resolution;
+    if (!resolution || isBlockedDecisionEndpoint(resolution)) return null;
+    if (selection.kind === 'gemini-decision') {
+      this.observeGeminiCredential(resolution.apiKey);
+    }
+    return resolution;
   }
 
   /** Configured `agentOrchestration.decisionModelTimeoutMs`, clamped, or `null`. */
@@ -307,8 +313,7 @@ export class DecisionModelConfig {
    */
   async getStatus(): Promise<DecisionModelStatusDto> {
     const row = await this.statusForCurrent(true);
-    if (!this.guard || row.routingStatus || row.selection.kind === 'unset')
-      return row;
+    if (!this.guard || row.routingStatus || row.selection.kind === 'unset') return row;
     let kind: DecisionRoutingStatus['kind'] = 'unknown';
     let target: DecisionRoutingStatus['target'] = 'provider';
     switch (row.selection.kind) {
@@ -316,11 +321,8 @@ export class DecisionModelConfig {
       case 'jev':
       case 'structured':
         if (row.state === 'ready') kind = 'configured';
-        else if (
-          row.detail !== DECISION_MODEL_DETAIL.credentialStore &&
-          row.detail !== DECISION_MODEL_DETAIL.providerCheck
-        )
-          kind = 'unavailable';
+        else if (row.detail !== DECISION_MODEL_DETAIL.credentialStore &&
+                 row.detail !== DECISION_MODEL_DETAIL.providerCheck) kind = 'unavailable';
         break;
       case 'ollama-cloud':
         if (row.state === 'ready') kind = 'reachable';
@@ -328,15 +330,11 @@ export class DecisionModelConfig {
         break;
       case 'custom':
       case 'ollama':
-        target =
-          row.selection.kind === 'ollama' ? 'ollama-daemon' : 'unclassified';
+        target = row.selection.kind === 'ollama' ? 'ollama-daemon' : 'unclassified';
         if (row.state === 'unreachable') kind = 'unreachable';
         break;
     }
-    return {
-      ...row,
-      routingStatus: { kind, target, backoffRemainingMs: null },
-    };
+    return { ...row, routingStatus: { kind, target, backoffRemainingMs: null } };
   }
 
   /**
@@ -368,22 +366,12 @@ export class DecisionModelConfig {
         let routingStatus: DecisionRoutingStatus | undefined;
         if (this.guard && selection.kind !== 'ollama-cloud') {
           try {
-            routingStatus = await this.guard.probeStatus(
-              selection,
-              plan.target,
-            );
-            if (
-              routingStatus.target === 'ollama-daemon' &&
-              toRowState(probe.outcome) === 'unreachable'
-            ) {
+            routingStatus = await this.guard.probeStatus(selection, plan.target);
+            if (routingStatus.target === 'ollama-daemon' && toRowState(probe.outcome) === 'unreachable') {
               routingStatus = { ...routingStatus, kind: 'unreachable' };
             }
           } catch {
-            routingStatus = {
-              kind: 'unknown',
-              target: 'unclassified',
-              backoffRemainingMs: null,
-            };
+            routingStatus = { kind: 'unknown', target: 'unclassified', backoffRemainingMs: null };
           }
         }
         const row = await this.applyProbe(
@@ -537,6 +525,17 @@ export class DecisionModelConfig {
 
   // ---------------------------------------------------------- internals
 
+  private observeGeminiCredential(apiKey: string | undefined): void {
+    const fingerprint = this.credentialFingerprint(apiKey);
+    if (
+      this.lastGeminiCredential !== undefined &&
+      this.lastGeminiCredential !== fingerprint
+    ) {
+      this.lastCallFailure = null;
+    }
+    this.lastGeminiCredential = fingerprint;
+  }
+
   private async credentialStatus(
     selection: Extract<
       DecisionModelSelection,
@@ -545,10 +544,13 @@ export class DecisionModelConfig {
   ): Promise<DecisionModelStatusDto> {
     let hasKey: boolean;
     try {
-      hasKey =
-        selection.kind === 'gemini-decision'
-          ? (await this.keys.readGeminiKey()) !== null
-          : await this.keys.has('jev');
+      if (selection.kind === 'gemini-decision') {
+        const key = await this.keys.readGeminiKey();
+        this.observeGeminiCredential(key ?? undefined);
+        hasKey = key !== null;
+      } else {
+        hasKey = await this.keys.has('jev');
+      }
     } catch (error: unknown) {
       // The rejection text is untrusted (it can echo the key): only its name
       // is logged, and the row shows fixed text.

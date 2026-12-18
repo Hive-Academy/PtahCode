@@ -141,16 +141,18 @@ export class DecisionModelKeys {
     return trimmedOrNull(await this.secrets.get(OLLAMA_CLOUD_SECRET_KEY));
   }
 
+  /** The native Gemini API slot is read-only here. Validate before trimming. */
+  async readGeminiKey(): Promise<string | null> {
+    const slot = nativeApiKeySlotFor('gemini-api');
+    if (!slot) throw new Error('Gemini API key slot is unavailable');
+    const raw = await this.secrets.get(PROVIDER_KEY_SECRET_PREFIX + slot);
+    return raw && /\p{Cc}/u.test(raw) ? null : trimmedOrNull(raw);
+  }
+
   /**
    * The custom slot's record, or `null` when absent. An unreadable value
    * reads as "no key" and logs a warning that carries no part of the value.
    */
-  async readGeminiKey(): Promise<string | null> {
-    const slot = nativeApiKeySlotFor('gemini-api');
-    if (!slot) throw new Error('Gemini API key slot is unavailable');
-    return trimmedOrNull(await this.secrets.get(PROVIDER_KEY_SECRET_PREFIX + slot));
-  }
-
   private async readCustomRecord(): Promise<{
     readonly origin: string;
     readonly key: string;

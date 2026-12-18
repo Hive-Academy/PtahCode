@@ -167,13 +167,17 @@
                   Set up Google Gemini API
                 </button>
                 <div class="space-y-1">
-                  <span [class]="label">{{ modelLabel() }}</span>
-                  <p
-                    class="rounded border border-base-300 bg-base-200 px-2 py-1 font-mono text-xs text-base-content"
+                  <label [class]="label" for="decision-fixed-model">
+                    {{ modelLabel() }}
+                  </label>
+                  <output
+                    id="decision-fixed-model"
+                    aria-describedby="decision-model-model-help"
+                    class="block rounded border border-base-300 bg-base-200 px-2 py-1 font-mono text-xs text-base-content"
                     data-testid="decision-fixed-model"
                   >
                     {{ geminiModel }}
-                  </p>
+                  </output>
                   <p
                     id="decision-model-model-help"
                     class="text-xs text-base-content-muted"

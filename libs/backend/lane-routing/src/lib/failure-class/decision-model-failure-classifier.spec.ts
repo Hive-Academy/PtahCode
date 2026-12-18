@@ -119,25 +119,43 @@ function structuredCompleter(
 }
 
 describe('DecisionModelFailureClassifier', () => {
+  it('logs only typed Gemini quota details and makes one request', async () => {
+    const fetchImpl = jest.fn(async () => new Response('private body', { status: 429 }));
+    const { classifier, logger } = await harness({
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      fetchImpl,
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' },
+    });
+    expect(await classifier.classify(INPUT)).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[lane-routing] Gemini failure classification was rejected',
+      { runId: INPUT.runId, cause: 'rate-limit', detail: 'http 429' },
+    );
+  });
+
   it('uses the pinned Gemini adapter for classification only with a native key', async () => {
     const selection = { kind: 'gemini-decision', model: 'gemini-decision-2' };
-    const fetchImpl = jest.fn(async () => ({
-      status: 200,
-      ok: true,
-      text: async () => JSON.stringify({
+    const fetchImpl = jest.fn(async () =>
+      Response.json({
         answers: { failureClass: { type: 'choice', choice: 'crash', confidence: 0.91 } },
       }),
-    }));
+    );
     const missing = await harness({ selection, fetchImpl });
     expect(await missing.classifier.classify(INPUT)).toBeNull();
     expect(fetchImpl).not.toHaveBeenCalled();
 
-    const { classifier } = await harness({
+    const { classifier, config } = await harness({
       selection,
       fetchImpl,
       secrets: { 'ptah.auth.provider.antigravity': 'fixture' },
     });
+    await config.recheckAfterLiveNotFound(
+      { selection: config.getSelection(), baseUrl: 'https://generativelanguage.googleapis.com' },
+      'http 404',
+    );
     expect(await classifier.classify(INPUT)).toBe('crash');
+    expect((await config.getStatus()).detail).toBeNull();
     const payload = buildFailureClassificationPayload(INPUT);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl).toHaveBeenCalledWith(
