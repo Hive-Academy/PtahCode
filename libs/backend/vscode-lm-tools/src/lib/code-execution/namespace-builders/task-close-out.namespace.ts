@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { normalize } from 'node:path';
+import type { TaskDoctorService } from '@ptah-extension/task-specs';
 import type { TaskSpecIndexLike } from './tasks-namespace.builder';
 
 // Keep manual eligibility aligned with the automatic scan in task-pr-reconcile-scan.ts.
@@ -54,6 +55,7 @@ export interface TaskCloseOutServiceLike {
 }
 
 export interface TaskCloseOutDeps {
+  taskDoctor?: Pick<TaskDoctorService, 'proposeTaskRepair'>;
   getCloseOutService?: () => TaskCloseOutServiceLike | undefined;
   getIndex: () => TaskSpecIndexLike | undefined;
   getWorkspaceRoot: () => string;
@@ -127,6 +129,17 @@ export function buildTaskCloseOutNamespace(
     status: 'unavailable',
     reason: 'Task close-out is unavailable on this host.',
   };
+  const proposeRepair = async (root: string, taskId: string) => {
+    try {
+      return await deps.taskDoctor?.proposeTaskRepair(root, taskId);
+    } catch (error: unknown) {
+      deps.logger?.error(
+        '[task-close-out] could not propose a carrier repair',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return null;
+    }
+  };
   const failed = {
     status: 'retryable-failure',
     reason: 'Task close-out is temporarily unavailable.',
@@ -148,11 +161,16 @@ export function buildTaskCloseOutNamespace(
         if (!index) return unavailable;
         await index.ensureStarted(workspaceRoot);
         const task = await index.getDetail(workspaceRoot, taskId);
-        if (!task || !CLOSE_OUT_STATUSES.has(task.status) || !task.frontmatterValid)
+        if (!task || !CLOSE_OUT_STATUSES.has(task.status) || !task.frontmatterValid) {
+          const repairProposal = task?.frontmatterValid
+            ? null
+            : await proposeRepair(workspaceRoot, taskId);
           return {
             status: 'refused',
             reason: 'Task must be valid and in progress, in review or done.',
+            ...(repairProposal && { repairProposal }),
           };
+        }
         const repoId = deps.getRepoId?.();
         if (!repoId)
           return {

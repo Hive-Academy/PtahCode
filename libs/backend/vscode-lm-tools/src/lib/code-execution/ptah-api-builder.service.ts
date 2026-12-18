@@ -129,7 +129,11 @@ import type {
 } from './namespace-builders/git-namespace.builder';
 // Imported from the builder file, not the barrel, like the git types above.
 import { buildSessionOrganizationNamespace } from './namespace-builders/session-organization-namespace.builder';
-import { TASK_SPECS_TOKENS, type TaskStatusTransitionRegistry } from '@ptah-extension/task-specs';
+import {
+  TASK_SPECS_TOKENS,
+  type TaskDoctorService,
+  type TaskStatusTransitionRegistry,
+} from '@ptah-extension/task-specs';
 import { buildSessionAwareWorkspaceProvider } from './session-aware-workspace-provider';
 import { withAppsNamespaceProfile } from './mcp-core/mcp-tool-profile';
 import {
@@ -648,6 +652,8 @@ export class PtahAPIBuilder {
     private readonly sessionMetadata?: {
       get(sessionId: string): Promise<{ workspaceId?: string } | null>;
     },
+    @inject(TASK_SPECS_TOKENS.TASK_DOCTOR, { isOptional: true })
+    private readonly taskDoctor?: TaskDoctorService,
   ) {
     diagnosticsCacheInvalidator.start();
     this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
@@ -1069,6 +1075,7 @@ export class PtahAPIBuilder {
           getSessionWorktree: (callerSessionId) =>
             this.resolveCallerWorktreePath(callerSessionId),
           getCloseOutService: () => this.taskCloseOutService,
+          taskDoctor: this.taskDoctor,
           getRepoId: () =>
             this.taskEndDetector?.cachedRepoId(this.getWorkspaceRoot()) ?? null,
           getLinks: (root, taskId) =>
