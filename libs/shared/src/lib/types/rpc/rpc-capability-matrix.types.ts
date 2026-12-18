@@ -8,6 +8,15 @@
  */
 
 import type { OutcomeTaskKind } from '../lane-outcome.types';
+import type { SourceRegistry } from '../benchmark-source.types';
+
+export type {
+  Observation,
+  RoutingSettings,
+  SourceDocument,
+  SourceEntry,
+  SourceRegistry,
+} from '../benchmark-source.types';
 
 /** The three sources the matrix store merges, in the same names. */
 export const CAPABILITY_MATRIX_CELL_SOURCES = ['seed', 'user', 'local'] as const;
@@ -52,4 +61,7 @@ export interface AgentGetCapabilityMatrixResult {
   /** Most recent selected executor for each routing key, oldest first. */
   readonly lastPicks?: readonly { readonly key: string; readonly candidateId: string }[];
   readonly lastPicksUnavailable?: boolean;
+  /** Read-back for source controls. Never included in a settings export. */
+  readonly benchmarkSources?: SourceRegistry;
+  readonly unmatchedBySource?: Readonly<Record<string, number>>;
 }

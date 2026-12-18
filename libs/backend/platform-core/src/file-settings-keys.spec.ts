@@ -421,6 +421,16 @@ describe('isFileBasedSettingKey', () => {
     });
   });
 
+  it('stores benchmark sources whole with only Ptah enabled by default', () => {
+    const key = 'agentOrchestration.benchmarkSources';
+    expect(isFileBasedSettingKey(key)).toBe(true);
+    expect(FILE_BASED_OBJECT_SETTINGS_KEYS.has(key)).toBe(true);
+    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toEqual({
+      version: 1,
+      sources: [{ id: 'ptah', kind: 'packaged', enabled: true, weight: 1 }],
+    });
+  });
+
   it('registers the file-backed spawn routing policy with enforce as its default', () => {
     const key = 'agentOrchestration.spawnRoutingPolicy';
     expect(isFileBasedSettingKey(key)).toBe(true);

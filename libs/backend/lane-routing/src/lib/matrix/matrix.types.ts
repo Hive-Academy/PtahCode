@@ -1,4 +1,9 @@
-import type { OutcomeTaskKind } from '@ptah-extension/shared';
+import type {
+  Effort,
+  Observation,
+  OutcomeTaskKind,
+  StrengthTag,
+} from '@ptah-extension/shared';
 import type { ModelEffort } from '../contracts/route-decide-result.schema';
 
 /**
@@ -24,6 +29,26 @@ export type MatrixCellSource = (typeof MATRIX_CELL_SOURCES)[number];
 
 /** Version of the serialized matrix shape. */
 export const CAPABILITY_MATRIX_VERSION = 1;
+
+/** Derived offline. The packaged asset carries no underlying cohort ranks. */
+export type PackagedPrior = Omit<Observation, 'rank' | 'population'> & {
+  readonly score: number;
+};
+
+/** Resolution metadata only. Keep it out of the serialized v1 matrix. */
+export interface StrengthProfile {
+  readonly modelId: string;
+  readonly taskKind: OutcomeTaskKind;
+  readonly effort: Effort | 'unspecified';
+  readonly score: number;
+  readonly tags: readonly StrengthTag[];
+  readonly confidence: number;
+  readonly match: 'exact' | 'lineage' | 'series';
+  readonly estimatedEffort: boolean;
+  readonly contributions: readonly (Pick<Observation, 'board' | 'row' | 'asOf'> & {
+    readonly sourceId: string;
+  })[];
+}
 
 export interface UnknownMatrixCell {
   readonly kind: 'unknown';
