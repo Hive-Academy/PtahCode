@@ -19,6 +19,10 @@ import {
   loggableErrorName,
 } from '@ptah-extension/shared';
 
+import {
+  callGeminiDecision,
+  serializeGeminiDecision,
+} from '../decision-model/gemini-decision';
 import { systemOneUrl } from '../decision-model/decision-endpoint.url';
 import type { DecisionGuard, DecisionGuardSettlement } from '../decision-model/decision-guard';
 import type { DecisionModelConfig } from '../decision-model/decision-model.config';
@@ -209,18 +213,21 @@ export class DecisionModelFailureClassifier implements LaneFailureClassifier {
       );
       return null;
     }
-    if (selection.kind === 'jev' && target.apiKey === undefined) {
+    const gemini = selection.kind === 'gemini-decision';
+    if ((gemini || selection.kind === 'jev') && !target.apiKey) {
       this.deps.logger.warn(
-        '[lane-routing] failure classification has no jev credential',
+        '[lane-routing] failure classification has no provider credential',
         { runId },
       );
       return null;
     }
-    const body = JSON.stringify({
-      model: target.model,
-      state: payload.state,
-      questions: payload.questions,
-    });
+    const body = gemini
+      ? serializeGeminiDecision(payload)
+      : JSON.stringify({
+          model: target.model,
+          state: payload.state,
+          questions: payload.questions,
+        });
     const bodyBytes = encoder.encode(body).byteLength;
     if (bodyBytes > REQUEST_SIZE_LIMIT_BYTES) {
       this.deps.logger.warn(
@@ -239,6 +246,27 @@ export class DecisionModelFailureClassifier implements LaneFailureClassifier {
     let signal: AbortSignal | undefined;
     try {
       signal = AbortSignal.timeout(admission.budgetMs);
+      if (gemini) {
+        const result = await callGeminiDecision(
+          target,
+          payload.questions,
+          body,
+          signal,
+          this.transport(),
+        );
+        if (!result.ok) {
+          this.deps.logger.warn(
+            '[lane-routing] Gemini failure classification was rejected',
+            {
+              runId,
+              cause: result.cause,
+            },
+          );
+          return null;
+        }
+        outcome = 'succeeded';
+        return acceptedFailureClass(result.result);
+      }
       const headers: Record<string, string> = {
         'content-type': 'application/json',
       };

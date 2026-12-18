@@ -18,10 +18,11 @@
 export const DECISION_MODEL_CATALOG_SOURCES = [
   'ollama',
   'ollama-cloud',
+  'gemini-decision',
 ] as const;
 
 /**
- * Which host to list: the configured Ollama daemon, or Ollama Cloud
+ * The fixed Gemini Decision model, configured Ollama daemon, or Ollama Cloud
  * (`https://ollama.com`, ids returned in the `-cloud` form).
  */
 export type DecisionModelCatalogSource =

@@ -140,6 +140,7 @@ export const LANE_MODEL_ALTERNATES_CAP = 2;
 export const PROVIDER_OPTION_LIMIT = {
   ollama: 26,
   jev: 255,
+  'gemini-decision': 255,
   structuredOutput: 8,
 } as const;
 

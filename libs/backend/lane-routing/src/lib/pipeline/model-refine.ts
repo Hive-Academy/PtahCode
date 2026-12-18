@@ -116,7 +116,7 @@ export type ModelDispatch =
       readonly kind: 'system-one';
       readonly caller: SystemOneCaller;
       /** Dispatches constructed by DecisionCaller supply the resolved provider. */
-      readonly provider?: 'ollama' | 'jev';
+      readonly provider?: 'ollama' | 'jev' | 'gemini-decision';
       readonly admission?: SystemOneAdmission;
       readonly model: string;
       /**
@@ -150,6 +150,7 @@ export function systemOneClientOptions(
 ): SystemOneClientOptions {
   const localDaemon = target.locality === 'local' && target.probe === 'daemon';
   return {
+    ...(target.transport ? { transport: target.transport } : {}),
     baseUrl: target.baseUrl,
     model: target.model,
     timeoutMs: target.timeoutMs,
@@ -286,7 +287,12 @@ export async function runFixedRequest(
   const model = input.dispatch.model;
   const bytes =
     input.dispatch.kind === 'system-one'
-      ? bodyBytes(model, payload, input.dispatch.keepAlive)
+      ? bodyBytes(
+          model,
+          payload,
+          input.dispatch.keepAlive,
+          input.dispatch.provider,
+        )
       : textBytes(JSON.stringify({ prompt, jsonSchema: schema }));
   if (bytes > input.maxRequestBytes) {
     return { ...emptyOutcome('payload-too-large'), questionCap };
@@ -398,7 +404,12 @@ function fitLane(input: {
       const schema = choiceSchema(questions);
       const bytes =
         input.dispatch.kind === 'system-one'
-          ? bodyBytes(input.dispatch.model, payload, input.dispatch.keepAlive)
+          ? bodyBytes(
+              input.dispatch.model,
+              payload,
+              input.dispatch.keepAlive,
+              input.dispatch.provider,
+            )
           : textBytes(JSON.stringify({ prompt, jsonSchema: schema }));
       if (bytes <= input.maxRequestBytes) {
         return {
@@ -543,9 +554,11 @@ function bodyBytes(
   model: string,
   payload: DecisionPayload,
   keepAlive: string | undefined,
+  provider: DecisionOptionProvider | undefined,
 ): number {
   return textBytes(
     serializeSystemOneRequest({
+      provider,
       model,
       payload,
       ...(keepAlive !== undefined ? { keepAlive } : {}),

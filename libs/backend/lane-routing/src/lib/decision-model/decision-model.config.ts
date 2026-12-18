@@ -36,6 +36,7 @@ import {
   DECISION_MODEL_UNSUPPORTED_STORAGE_KEY,
   DecisionModelSelectionSchema,
   DecisionModelUnsupportedMarkSchema,
+  GEMINI_DECISION_BASE_URL,
   JEV_BASE_URL,
   OLLAMA_BASE_URL_CONFIG_KEY,
   type DecisionModelLocality,
@@ -306,15 +307,20 @@ export class DecisionModelConfig {
    */
   async getStatus(): Promise<DecisionModelStatusDto> {
     const row = await this.statusForCurrent(true);
-    if (!this.guard || row.routingStatus || row.selection.kind === 'unset') return row;
+    if (!this.guard || row.routingStatus || row.selection.kind === 'unset')
+      return row;
     let kind: DecisionRoutingStatus['kind'] = 'unknown';
     let target: DecisionRoutingStatus['target'] = 'provider';
     switch (row.selection.kind) {
+      case 'gemini-decision':
       case 'jev':
       case 'structured':
         if (row.state === 'ready') kind = 'configured';
-        else if (row.detail !== DECISION_MODEL_DETAIL.credentialStore &&
-                 row.detail !== DECISION_MODEL_DETAIL.providerCheck) kind = 'unavailable';
+        else if (
+          row.detail !== DECISION_MODEL_DETAIL.credentialStore &&
+          row.detail !== DECISION_MODEL_DETAIL.providerCheck
+        )
+          kind = 'unavailable';
         break;
       case 'ollama-cloud':
         if (row.state === 'ready') kind = 'reachable';
@@ -322,11 +328,15 @@ export class DecisionModelConfig {
         break;
       case 'custom':
       case 'ollama':
-        target = row.selection.kind === 'ollama' ? 'ollama-daemon' : 'unclassified';
+        target =
+          row.selection.kind === 'ollama' ? 'ollama-daemon' : 'unclassified';
         if (row.state === 'unreachable') kind = 'unreachable';
         break;
     }
-    return { ...row, routingStatus: { kind, target, backoffRemainingMs: null } };
+    return {
+      ...row,
+      routingStatus: { kind, target, backoffRemainingMs: null },
+    };
   }
 
   /**
@@ -341,8 +351,9 @@ export class DecisionModelConfig {
     switch (selection.kind) {
       case 'unset':
         return this.dto(selection, 'unset', null);
+      case 'gemini-decision':
       case 'jev':
-        return this.jevStatus(selection);
+        return this.credentialStatus(selection);
       case 'structured':
         return this.structuredStatus(selection);
       case 'ollama':
@@ -357,12 +368,22 @@ export class DecisionModelConfig {
         let routingStatus: DecisionRoutingStatus | undefined;
         if (this.guard && selection.kind !== 'ollama-cloud') {
           try {
-            routingStatus = await this.guard.probeStatus(selection, plan.target);
-            if (routingStatus.target === 'ollama-daemon' && toRowState(probe.outcome) === 'unreachable') {
+            routingStatus = await this.guard.probeStatus(
+              selection,
+              plan.target,
+            );
+            if (
+              routingStatus.target === 'ollama-daemon' &&
+              toRowState(probe.outcome) === 'unreachable'
+            ) {
               routingStatus = { ...routingStatus, kind: 'unreachable' };
             }
           } catch {
-            routingStatus = { kind: 'unknown', target: 'unclassified', backoffRemainingMs: null };
+            routingStatus = {
+              kind: 'unknown',
+              target: 'unclassified',
+              backoffRemainingMs: null,
+            };
           }
         }
         const row = await this.applyProbe(
@@ -373,7 +394,9 @@ export class DecisionModelConfig {
           started,
           allowRetry,
         );
-        return row.selection === selection && routingStatus ? { ...row, routingStatus } : row;
+        return row.selection === selection && routingStatus
+          ? { ...row, routingStatus }
+          : row;
       }
     }
   }
@@ -478,12 +501,13 @@ export class DecisionModelConfig {
       case 'structured':
         // These kinds do not call System One: nothing to re-check.
         return this.getStatus();
+      case 'gemini-decision':
       case 'jev':
         // TypeSafe Jev's route is a documented contract
         // (`research-decision-models.md:155`), so a live 404/405 there is a
         // model failure: no probe.
         this.lastCallFailure = {
-          key: keyOf(selection, JEV_BASE_URL),
+          key: keyOf(selection, credentialBaseUrl(selection)),
           detail: liveDetail,
         };
         return this.getStatus();
@@ -513,16 +537,24 @@ export class DecisionModelConfig {
 
   // ---------------------------------------------------------- internals
 
-  private async jevStatus(
-    selection: Extract<DecisionModelSelection, { kind: 'jev' }>,
+  private async credentialStatus(
+    selection: Extract<
+      DecisionModelSelection,
+      { kind: 'jev' | 'gemini-decision' }
+    >,
   ): Promise<DecisionModelStatusDto> {
     let hasKey: boolean;
     try {
-      hasKey = await this.keys.has('jev');
+      hasKey =
+        selection.kind === 'gemini-decision'
+          ? (await this.keys.readGeminiKey()) !== null
+          : await this.keys.has('jev');
     } catch (error: unknown) {
       // The rejection text is untrusted (it can echo the key): only its name
       // is logged, and the row shows fixed text.
-      this.logger.warn('[lane-routing] Jev credential lookup failed', {
+      // degradation-audit: reported - return a fixed unreadable status and log only the error category.
+      const provider = selection.kind === 'jev' ? 'Jev' : 'Gemini';
+      this.logger.warn(`[lane-routing] ${provider} credential lookup failed`, {
         errorName: loggableErrorName(error),
       });
       return this.dto(
@@ -535,14 +567,16 @@ export class DecisionModelConfig {
       return this.dto(
         selection,
         'no-credential',
-        'TypeSafe Jev API key is not set',
+        selection.kind === 'gemini-decision'
+          ? 'Gemini API key is not set'
+          : 'TypeSafe Jev API key is not set',
         false,
       );
     }
     return this.dto(
       selection,
       'ready',
-      this.lastFailureDetail(keyOf(selection, JEV_BASE_URL)),
+      this.lastFailureDetail(keyOf(selection, credentialBaseUrl(selection))),
       true,
     );
   }
@@ -813,8 +847,9 @@ export class DecisionModelConfig {
     switch (selection.kind) {
       case 'unset':
         return this.dto(selection, 'unset', null);
+      case 'gemini-decision':
       case 'jev':
-        return this.jevStatus(selection);
+        return this.credentialStatus(selection);
       case 'structured':
         return this.structuredStatus(selection);
       case 'ollama':
@@ -904,8 +939,12 @@ export class DecisionModelConfig {
       case 'unset':
       case 'structured':
         return { target: keyOf(selection, ''), credential: '' };
+      case 'gemini-decision':
       case 'jev':
-        return { target: keyOf(selection, JEV_BASE_URL), credential: '' };
+        return {
+          target: keyOf(selection, credentialBaseUrl(selection)),
+          credential: '',
+        };
       case 'ollama':
       case 'ollama-cloud':
       case 'custom': {
@@ -967,6 +1006,17 @@ function identityKey(identity: ProbeIdentity): string {
 }
 
 /** Every System One kind reports a confidence; `structured` and `unset` do not. */
+function credentialBaseUrl(
+  selection: Extract<
+    DecisionModelSelection,
+    { kind: 'jev' | 'gemini-decision' }
+  >,
+): string {
+  return selection.kind === 'gemini-decision'
+    ? GEMINI_DECISION_BASE_URL
+    : JEV_BASE_URL;
+}
+
 function reportsConfidence(selection: DecisionModelSelection): boolean {
   switch (selection.kind) {
     case 'unset':
@@ -974,6 +1024,7 @@ function reportsConfidence(selection: DecisionModelSelection): boolean {
       return false;
     case 'ollama':
     case 'ollama-cloud':
+    case 'gemini-decision':
     case 'jev':
     case 'custom':
       return true;

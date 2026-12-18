@@ -68,6 +68,13 @@
           (click)="toggle()"
           data-testid="consumer-edit-decision"
         >
+          @if (markProviderId(); as providerId) {
+            <ptah-provider-mark
+              [providerId]="providerId"
+              fallback="Bot"
+              size="sm"
+            />
+          }
           <span
             class="min-w-0 flex-1 truncate text-left"
             data-testid="consumer-summary-decision"
@@ -142,6 +149,40 @@
                   Set up Ollama Cloud
                 </button>
               }
+              @if (draft().kind === 'gemini-decision') {
+                <p
+                  class="text-xs text-base-content-muted"
+                  data-testid="decision-gemini-help"
+                >
+                  Uses your Gemini API key and sends routing input off this
+                  machine to Google Gemini API. Manage the key in the Gemini API
+                  connection.
+                </p>
+                <button
+                  type="button"
+                  [class]="action"
+                  (click)="setUpGeminiDecision()"
+                  data-testid="decision-gemini-setup"
+                >
+                  Set up Google Gemini API
+                </button>
+                <div class="space-y-1">
+                  <span [class]="label">{{ modelLabel() }}</span>
+                  <p
+                    class="rounded border border-base-300 bg-base-200 px-2 py-1 font-mono text-xs text-base-content"
+                    data-testid="decision-fixed-model"
+                  >
+                    {{ geminiModel }}
+                  </p>
+                  <p
+                    id="decision-model-model-help"
+                    class="text-xs text-base-content-muted"
+                    data-testid="decision-model-help"
+                  >
+                    {{ modelHelp() }}
+                  </p>
+                </div>
+              }
               @if (draft().kind === 'structured') {
                 <label for="decision-model-provider" [class]="label"
                   >Provider</label
@@ -187,7 +228,10 @@
                   (submitted)="save()"
                 />
               }
-              @if (draft().kind !== 'unset') {
+              @if (
+                draft().kind !== 'unset' &&
+                draft().kind !== 'gemini-decision'
+              ) {
                 <ptah-field
                   [label]="modelLabel()"
                   size="sm"

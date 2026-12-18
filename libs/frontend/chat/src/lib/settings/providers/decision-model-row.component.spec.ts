@@ -6,6 +6,7 @@ import { By } from '@angular/platform-browser';
 import {
   NativePopoverComponent,
   PROVIDER_MODELS_LOADER,
+  ProviderMarkComponent,
   PtahRichSelectComponent,
 } from '@ptah-extension/ui';
 import {
@@ -14,10 +15,12 @@ import {
   LoggingService,
   ProvidersSettingsStateService,
   VSCodeService,
+  type ProvidersConnection,
 } from '@ptah-extension/core';
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import {
   DECISION_MODEL_KEY_MAY_HAVE_CHANGED,
+  GEMINI_DECISION_MODEL,
   type AgentOrchestrationConfig,
   type DecisionModelStatusDto,
 } from '@ptah-extension/shared';
@@ -47,6 +50,9 @@ describe('DecisionModelRowComponent', () => {
   let feedback: SettingsSaveFeedbackService;
   let current: DecisionModelStatusDto;
   let setConfigResult: { success: boolean; error?: string };
+  let connectionsState: ReturnType<
+    typeof signal<{ status: 'loading' | 'ready'; data: readonly ProvidersConnection[] | null; error: null }>
+  >;
 
   const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
   const overlay = (): HTMLElement => TestBed.inject(OverlayContainer).getContainerElement();
@@ -140,6 +146,11 @@ describe('DecisionModelRowComponent', () => {
       totalCount: 2,
     }));
     warn = jest.fn();
+    connectionsState = signal<{
+      status: 'loading' | 'ready';
+      data: readonly ProvidersConnection[] | null;
+      error: null;
+    }>({ status: 'loading', data: null, error: null });
     TestBed.configureTestingModule({
       imports: [DecisionModelRowComponent],
       providers: [
@@ -149,7 +160,10 @@ describe('DecisionModelRowComponent', () => {
         { provide: LoggingService, useValue: { warn } },
         {
           provide: ProvidersSettingsStateService,
-          useValue: { commit: signal({ status: 'idle' }) },
+          useValue: {
+            commit: signal({ status: 'idle' }),
+            connections: connectionsState,
+          },
         },
         { provide: VSCodeService, useValue: { isElectron: true } },
         SettingsSaveFeedbackService,
@@ -340,6 +354,7 @@ describe('DecisionModelRowComponent', () => {
         'Unset',
         'Ollama decision model',
         'Ollama Cloud',
+        'Gemini Decision',
         'TypeSafe Jev',
         'Custom endpoint (/v1/systemone)',
         'Structured-output model',
@@ -930,6 +945,92 @@ describe('DecisionModelRowComponent', () => {
       await pickKind('custom');
       expect(model()?.placeholder).toBe('model id');
       expect(model()?.value).toBe('');
+    });
+
+    it('Gemini Decision: reuses the Gemini API mark, hides key editor, shows fixed model and refreshes after key changes', async () => {
+      const geminiConnection = (hasKey: boolean): ProvidersConnection =>
+        ({
+          id: 'gemini-api',
+          name: 'Antigravity (API)',
+          authMode: 'apiKey',
+          hasKey,
+          configured: hasKey,
+        }) as ProvidersConnection;
+
+      connectionsState.set({
+        status: 'ready',
+        data: [geminiConnection(false)],
+        error: null,
+      });
+      await create(
+        status({
+          selection: { kind: 'gemini-decision', model: GEMINI_DECISION_MODEL },
+          locality: 'remote',
+          reportsConfidence: true,
+          state: 'no-credential',
+        }),
+      );
+
+      const mark = fixture.debugElement.query(
+        By.directive(ProviderMarkComponent),
+      )?.componentInstance as ProviderMarkComponent | undefined;
+      expect(mark?.providerId()).toBe('antigravity-cli');
+      expect(text('consumer-summary-decision')).toBe(
+        `Google Gemini API · ${GEMINI_DECISION_MODEL}`,
+      );
+      expect(text('consumer-tier-decision')).toBe('no credential');
+      expect(text('decision-locality')).toContain('Google Gemini API');
+
+      const emitted: string[] = [];
+      fixture.componentInstance.setupProviderRequested.subscribe((id) =>
+        emitted.push(id),
+      );
+      byTestId<HTMLButtonElement>('decision-setup')?.click();
+      await flush();
+      expect(emitted).toEqual(['gemini-api']);
+
+      await open();
+      expect(byTestId('decision-api-key')).toBeNull();
+      expect(byTestId('decision-model')).toBeNull();
+      expect(text('decision-fixed-model')).toBe(GEMINI_DECISION_MODEL);
+      expect(text('decision-gemini-help')).toContain('off this machine');
+      expect(byTestId<HTMLButtonElement>('decision-save')?.disabled).toBe(true);
+      byTestId<HTMLButtonElement>('decision-gemini-setup')?.click();
+      await flush();
+      expect(emitted).toEqual(['gemini-api', 'gemini-api']);
+      expect(byTestId('consumer-editor-decision')).toBeNull();
+
+      // Saved key: connection refresh triggers status reload -> ready.
+      current = status({
+        selection: { kind: 'gemini-decision', model: GEMINI_DECISION_MODEL },
+        locality: 'remote',
+        reportsConfidence: true,
+        state: 'ready',
+      });
+      connectionsState.set({
+        status: 'ready',
+        data: [geminiConnection(true)],
+        error: null,
+      });
+      await flush();
+      expect(text('consumer-tier-decision')).toBe('ready');
+      expect(byTestId('decision-setup')).toBeNull();
+
+      // Removed key: connection refresh triggers status reload -> no credential.
+      current = status({
+        selection: { kind: 'gemini-decision', model: GEMINI_DECISION_MODEL },
+        locality: 'remote',
+        reportsConfidence: true,
+        state: 'no-credential',
+      });
+      connectionsState.set({
+        status: 'ready',
+        data: [geminiConnection(false)],
+        error: null,
+      });
+      await flush();
+      expect(text('consumer-tier-decision')).toBe('no credential');
+      expect(byTestId('decision-setup')).not.toBeNull();
     });
   });
 });

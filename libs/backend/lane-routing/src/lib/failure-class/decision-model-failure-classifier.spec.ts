@@ -79,6 +79,7 @@ const refuseFetch: SystemOneFetch = async (url) => {
 async function harness(options: {
   readonly guard?: DecisionGuard;
   readonly selection?: unknown;
+  readonly secrets?: Record<string, string>;
   readonly structured?: StructuredDecisionCompleter;
   readonly fetchImpl?: SystemOneFetch;
   readonly config?: Record<string, unknown>;
@@ -90,7 +91,7 @@ async function harness(options: {
   const logger = testLogger();
   const config = new DecisionModelConfig(
     createMockWorkspaceProvider({ config: options.config ?? {} }),
-    createMockSecretStorage(),
+    createMockSecretStorage({ seed: options.secrets ?? {} }),
     createMockStateStorage(),
     logger,
     undefined,
@@ -118,6 +119,43 @@ function structuredCompleter(
 }
 
 describe('DecisionModelFailureClassifier', () => {
+  it('uses the pinned Gemini adapter for classification only with a native key', async () => {
+    const selection = { kind: 'gemini-decision', model: 'gemini-decision-2' };
+    const fetchImpl = jest.fn(async () => ({
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({
+        answers: { failureClass: { type: 'choice', choice: 'crash', confidence: 0.91 } },
+      }),
+    }));
+    const missing = await harness({ selection, fetchImpl });
+    expect(await missing.classifier.classify(INPUT)).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const { classifier } = await harness({
+      selection,
+      fetchImpl,
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' },
+    });
+    expect(await classifier.classify(INPUT)).toBe('crash');
+    const payload = buildFailureClassificationPayload(INPUT);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://generativelanguage.googleapis.com/v1beta/decisions',
+      {
+        method: 'POST',
+        redirect: 'error',
+        signal: expect.any(AbortSignal),
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': 'fixture' },
+        body: JSON.stringify({
+          model: selection.model,
+          input: JSON.stringify(payload.state),
+          questions: payload.questions,
+        }),
+      },
+    );
+  });
+
   it('makes zero requests when the decision model is unset', async () => {
     const complete = jest.fn();
     const fetchImpl = jest.fn(refuseFetch);

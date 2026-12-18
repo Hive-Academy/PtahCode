@@ -653,3 +653,21 @@ describe('agent:setConfig key write that persists and then rejects', () => {
     expect(h.logged()).not.toContain(SENTINEL);
   });
 });
+
+it('round-trips the fixed Gemini selection without a decision key or URL override', async () => {
+  const h = makeHarness();
+  const decisionModel = { kind: 'gemini-decision', model: 'gemini-decision-2' };
+  expect(await h.setConfig({ decisionModel })).toEqual({ success: true });
+  expect((await h.getConfig()).decisionModel).toEqual({
+    selection: decisionModel,
+    state: 'ready',
+    reportsConfidence: true,
+    locality: 'remote',
+    detail: null,
+  });
+  expect(await h.setConfig({
+    decisionModel: { ...decisionModel, baseUrl: 'https://other.example' },
+  })).toMatchObject({ success: false });
+  expect(h.selection()).toEqual(decisionModel);
+  expect(h.secrets.__state.entries.size).toBe(0);
+});
