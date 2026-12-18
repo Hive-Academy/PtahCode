@@ -1,7 +1,10 @@
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
 import type { CloseOutRunRecord } from '../persistence/task-end-store.interface';
 import type { TaskCloseOutRequest } from './task-close-out.service';
-import type { TaskPrReconcileResult, TaskPrReconcileTask } from './task-pr-reconciler.service';
+import type {
+  TaskPrReconcileResult,
+  TaskPrReconcileTask,
+} from './task-pr-reconciler.service';
 
 export interface ReconcileScanDeps {
   listTasks(root: string): Promise<{
@@ -12,21 +15,37 @@ export interface ReconcileScanDeps {
     }[];
   }>;
   /** Links ordered by creation time, oldest first. */
-  listTaskLinks(root: string, taskId: string): readonly {
+  listTaskLinks(
+    root: string,
+    taskId: string,
+  ): readonly {
     readonly sessionId: string;
     readonly worktreePath?: string;
     readonly branch?: string;
   }[];
   resolveRepoId(root: string): Promise<string | null>;
   resolveMainRoot(root: string): Promise<string | null>;
-  getCloseOutForTask(repoId: string, taskId: string, prNumber: number): CloseOutRunRecord | null;
+  getCloseOutForTask(
+    repoId: string,
+    taskId: string,
+    prNumber: number,
+  ): CloseOutRunRecord | null;
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
   isOptedIn(): boolean;
   isAutoCloseSessionsEnabled?(): boolean;
   scheduleContinuation(delayMs: number): void;
-  reconcile(input: TaskPrReconcileTask, hasCloseOut: (prNumber: number) => boolean): Promise<TaskPrReconcileResult>;
-  resumeStored(run: CloseOutRunRecord, request: TaskCloseOutRequest): Promise<CloseOutRunRecord>;
-  warnLearningWait(record: CloseOutRunRecord, request: TaskCloseOutRequest): void;
+  reconcile(
+    input: TaskPrReconcileTask,
+    hasCloseOut: (prNumber: number) => boolean,
+  ): Promise<TaskPrReconcileResult>;
+  resumeStored(
+    run: CloseOutRunRecord,
+    request: TaskCloseOutRequest,
+  ): Promise<CloseOutRunRecord>;
+  warnLearningWait(
+    record: CloseOutRunRecord,
+    request: TaskCloseOutRequest,
+  ): void;
   logger: { warn(message: string, meta?: unknown): void };
 }
 
@@ -62,25 +81,43 @@ export async function reconcileScanPass(
   const { tasks } = await deps.listTasks(root);
   const carriers = new Map(tasks.map((row) => [row.id, row]));
   const taskIds = new Set([...incompleteTaskIds, ...carriers.keys()]);
-  const mainRoot = normalizeWorkspaceRoot(await deps.resolveMainRoot(root) ?? root);
+  const mainRoot = normalizeWorkspaceRoot(
+    (await deps.resolveMainRoot(root)) ?? root,
+  );
   const autoRemoveMergedWorktreeAndBranch = deps.isOptedIn();
 
   const failure = (taskId: string, errorClass: string): void => {
     const key = `${taskId}:${errorClass}`;
-    const pairCount = Object.keys(failed).length - Number(Object.hasOwn(failed, 'overflow'));
-    count(failed, Object.hasOwn(failed, key) || pairCount < MAX_FAILURE_PAIRS ? key : 'overflow');
+    const pairCount =
+      Object.keys(failed).length - Number(Object.hasOwn(failed, 'overflow'));
+    count(
+      failed,
+      Object.hasOwn(failed, key) || pairCount < MAX_FAILURE_PAIRS
+        ? key
+        : 'overflow',
+    );
   };
 
   for (const stored of incomplete) {
     const { taskId } = stored;
     try {
       const request = {
-        repoId: stored.repoId, taskId, mainRoot: stored.mainRoot,
-        worktreePath: stored.worktreePath, branch: stored.branch,
-        prNumber: stored.prNumber, prUrl: stored.prUrl, merged: true,
-        sessionIds: deps.listTaskLinks(root, taskId).map((link) => link.sessionId),
-        autoRemoveMergedWorktreeAndBranch: stored.linked && autoRemoveMergedWorktreeAndBranch,
-        ...(deps.isAutoCloseSessionsEnabled?.() === true ? { autoCloseSessions: true } : {}),
+        repoId: stored.repoId,
+        taskId,
+        mainRoot: stored.mainRoot,
+        worktreePath: stored.worktreePath,
+        branch: stored.branch,
+        prNumber: stored.prNumber,
+        prUrl: stored.prUrl,
+        merged: true,
+        sessionIds: deps
+          .listTaskLinks(root, taskId)
+          .map((link) => link.sessionId),
+        autoRemoveMergedWorktreeAndBranch:
+          stored.linked && autoRemoveMergedWorktreeAndBranch,
+        ...(deps.isAutoCloseSessionsEnabled?.() === true
+          ? { autoCloseSessions: true }
+          : {}),
         bypassBackoff: true,
         // Carry forward the stored run's own linked flag: a resumed run may
         // be either an automatic (linked) or evidence-only (unlinked) run.
@@ -101,23 +138,44 @@ export async function reconcileScanPass(
         continue;
       }
       const { status } = row;
-      if (status !== 'in_progress' && status !== 'in_review' && status !== 'done') {
+      if (
+        status !== 'in_progress' &&
+        status !== 'in_review' &&
+        status !== 'done'
+      ) {
         count(skipped, 'ineligible-status');
         continue;
       }
       const links = deps.listTaskLinks(root, taskId);
-      const candidate = [...links].reverse().find((link) => link.worktreePath && link.branch);
+      const candidate = [...links]
+        .reverse()
+        .find((link) => link.worktreePath && link.branch);
       if (!candidate?.worktreePath || !candidate.branch) {
-        count(skipped, links.some((link) => link.worktreePath) ? 'no-branch' : 'no-session-link');
+        count(
+          skipped,
+          links.some((link) => link.worktreePath)
+            ? 'no-branch'
+            : 'no-session-link',
+        );
         continue;
       }
-      const result = await deps.reconcile({
-        repoId, taskId, mainRoot, status,
-        worktreePath: candidate.worktreePath, branch: candidate.branch,
-        sessionIds: links.map((link) => link.sessionId), autoRemoveMergedWorktreeAndBranch,
-      }, (prNumber) => deps.getCloseOutForTask(repoId, taskId, prNumber) !== null);
+      const result = await deps.reconcile(
+        {
+          repoId,
+          taskId,
+          mainRoot,
+          status,
+          worktreePath: candidate.worktreePath,
+          branch: candidate.branch,
+          sessionIds: links.map((link) => link.sessionId),
+          autoRemoveMergedWorktreeAndBranch,
+        },
+        (prNumber) =>
+          deps.getCloseOutForTask(repoId, taskId, prNumber) !== null,
+      );
       if (result.kind === 'merged') merged++;
-      if (result.kind === 'already-recorded') count(skipped, 'close-out-recorded');
+      if (result.kind === 'already-recorded')
+        count(skipped, 'close-out-recorded');
       if (result.kind === 'unknown' && result.lookupFailed) {
         lookupFailed = true;
         failure(taskId, 'pr-lookup-failed');
@@ -129,6 +187,7 @@ export async function reconcileScanPass(
 
   if (lookupFailed) deps.scheduleContinuation(CONTINUATION_DELAY_MS);
   const summary = { scanned: taskIds.size, resumed, merged, skipped, failed };
-  if (Object.keys(failed).length) deps.logger.warn('[task-pr-reconciler] scan failures', summary);
+  if (Object.keys(failed).length)
+    deps.logger.warn('[task-pr-reconciler] scan failures', summary);
   return summary;
 }

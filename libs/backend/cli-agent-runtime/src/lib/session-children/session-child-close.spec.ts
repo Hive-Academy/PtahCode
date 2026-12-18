@@ -14,9 +14,11 @@ const flush = async () => {
 
 async function setup() {
   const h = makeHarness();
-  const closeTabs = jest.fn().mockImplementation(async (targets: readonly { tabId: string }[]) =>
-    targets.map((t) => ({ tabId: t.tabId, outcome: 'closed' as const })),
-  );
+  const closeTabs = jest
+    .fn()
+    .mockImplementation(async (targets: readonly { tabId: string }[]) =>
+      targets.map((t) => ({ tabId: t.tabId, outcome: 'closed' as const })),
+    );
   h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
     useValue: { closeTabs },
   });
@@ -58,7 +60,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
       callerSessionId: PARENT,
       childSessionId: child.childSessionId,
     });
-    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBe('stopped');
+    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBe(
+      'stopped',
+    );
 
     const result = await h.spawner.close({
       callerSessionId: PARENT,
@@ -81,11 +85,17 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     const child = await h.startChild({ branch: 'feat/ownership' });
 
     await expect(
-      h.spawner.close({ callerSessionId: undefined, childSessionId: child.childSessionId }),
+      h.spawner.close({
+        callerSessionId: undefined,
+        childSessionId: child.childSessionId,
+      }),
     ).resolves.toMatchObject({ ok: false, reason: 'unattributed-caller' });
 
     await expect(
-      h.spawner.close({ callerSessionId: PARENT, childSessionId: 'missing-id' }),
+      h.spawner.close({
+        callerSessionId: PARENT,
+        childSessionId: 'missing-id',
+      }),
     ).resolves.toMatchObject({ ok: false, reason: 'unknown-child' });
 
     await expect(
@@ -110,7 +120,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     });
 
     expect(result).toMatchObject({ ok: false, reason: 'live-turn' });
-    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+    expect(
+      h.registry.get(child.childSessionId)?.terminalStatus,
+    ).toBeUndefined();
     expect(h.closeTabs).not.toHaveBeenCalled();
   });
 
@@ -131,7 +143,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     });
 
     expect(result).toMatchObject({ ok: false, reason: 'queued-messages' });
-    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+    expect(
+      h.registry.get(child.childSessionId)?.terminalStatus,
+    ).toBeUndefined();
     expect(h.closeTabs).not.toHaveBeenCalled();
   });
 
@@ -139,7 +153,11 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     const h = await setup();
     const child = await h.startChild({ branch: 'feat/unsent' });
     h.closeTabs.mockResolvedValueOnce([
-      { tabId: child.childSessionId, outcome: 'skipped', reason: 'unsent-input' },
+      {
+        tabId: child.childSessionId,
+        outcome: 'skipped',
+        reason: 'unsent-input',
+      },
     ]);
 
     const result = await h.spawner.close({
@@ -148,7 +166,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     });
 
     expect(result).toMatchObject({ ok: false, reason: 'unsent-input' });
-    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+    expect(
+      h.registry.get(child.childSessionId)?.terminalStatus,
+    ).toBeUndefined();
   });
 
   it('refuses when the child has a pending permission request', async () => {
@@ -168,7 +188,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     });
 
     expect(result).toMatchObject({ ok: false, reason: 'pending-permission' });
-    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBeUndefined();
+    expect(
+      h.registry.get(child.childSessionId)?.terminalStatus,
+    ).toBeUndefined();
     expect(h.closeTabs).not.toHaveBeenCalled();
   });
 
@@ -220,7 +242,11 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
       childSessionId: child.childSessionId,
     });
     h.closeTabs.mockResolvedValueOnce([
-      { tabId: child.childSessionId, outcome: 'skipped', reason: 'unsent-input' },
+      {
+        tabId: child.childSessionId,
+        outcome: 'skipped',
+        reason: 'unsent-input',
+      },
     ]);
 
     const result = await h.spawner.close({
@@ -229,15 +255,22 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     });
 
     expect(result).toMatchObject({ ok: false, reason: 'unsent-input' });
-    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBe('stopped');
+    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBe(
+      'stopped',
+    );
   });
 
   it('retains the child if the renderer cannot check for unsent input', async () => {
     const h = await setup();
-    const { childSessionId } = await h.startChild({ branch: 'feat/no-renderer' });
-    h.closeTabs.mockResolvedValueOnce([{ tabId: childSessionId, outcome: 'unavailable' }]);
-    await expect(h.spawner.close({ callerSessionId: PARENT, childSessionId }))
-      .resolves.toMatchObject({ ok: false, reason: 'still-active' });
+    const { childSessionId } = await h.startChild({
+      branch: 'feat/no-renderer',
+    });
+    h.closeTabs.mockResolvedValueOnce([
+      { tabId: childSessionId, outcome: 'unavailable' },
+    ]);
+    await expect(
+      h.spawner.close({ callerSessionId: PARENT, childSessionId }),
+    ).resolves.toMatchObject({ ok: false, reason: 'still-active' });
     expect(h.registry.get(childSessionId)).toMatchObject({ childSessionId });
     expect(h.registry.get(childSessionId)?.terminalStatus).toBeUndefined();
   });
@@ -246,23 +279,39 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     const h = await setup();
     const parent = await h.startChild({ branch: 'feat/orchestrator' });
     const worker = await h.startChild({ branch: 'feat/worker' });
-    h.registry.reparent(worker.childSessionId, parent.childSessionId, undefined);
+    h.registry.reparent(
+      worker.childSessionId,
+      parent.childSessionId,
+      undefined,
+    );
     const result = await h.spawner.closeForTask({
-      taskId: 'TASK_2026_9001', branch: parent.branch, mainRoot: parent.workspaceRoot,
+      taskId: 'TASK_2026_9001',
+      branch: parent.branch,
+      mainRoot: parent.workspaceRoot,
     });
-    expect(result.skipped).toEqual([{ sessionId: parent.childSessionId, reason: 'still-active' }]);
+    expect(result.skipped).toEqual([
+      { sessionId: parent.childSessionId, reason: 'still-active' },
+    ]);
     expect(h.closeTabs).not.toHaveBeenCalled();
   });
 
   it('serializes close requests and detects a handoff during the renderer round trip', async () => {
     const h = await setup();
-    const { childSessionId } = await h.startChild({ branch: 'feat/close-race' });
+    const { childSessionId } = await h.startChild({
+      branch: 'feat/close-race',
+    });
     const query = { callerSessionId: PARENT, childSessionId };
     const first = h.spawner.close(query);
     const duplicate = h.spawner.close(query);
     h.spawner['retiring'].add(childSessionId);
-    await expect(first).resolves.toMatchObject({ ok: false, reason: 'pending-handoff' });
-    await expect(duplicate).resolves.toMatchObject({ ok: false, reason: 'still-active' });
+    await expect(first).resolves.toMatchObject({
+      ok: false,
+      reason: 'pending-handoff',
+    });
+    await expect(duplicate).resolves.toMatchObject({
+      ok: false,
+      reason: 'still-active',
+    });
     expect(h.closeTabs).toHaveBeenCalledTimes(1);
     expect(h.registry.get(childSessionId)).toMatchObject({ childSessionId });
     expect(h.registry.get(childSessionId)?.terminalStatus).toBeUndefined();
@@ -270,12 +319,21 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
 
   it('ignores another workspace and a branch reused by a different task', async () => {
     const h = await setup();
-    const child = await h.startChild({ taskId: 'TASK_2026_9002', branch: 'feat/reused' });
-    const query = { taskId: 'TASK_2026_9002', branch: child.branch, mainRoot: '/other' };
+    const child = await h.startChild({
+      taskId: 'TASK_2026_9002',
+      branch: 'feat/reused',
+    });
+    const query = {
+      taskId: 'TASK_2026_9002',
+      branch: child.branch,
+      mainRoot: '/other',
+    };
     await h.spawner.closeForTask(query);
     await h.spawner.closeForTask({ ...query, mainRoot: '' });
     await h.spawner.closeForTask({
-      ...query, mainRoot: child.workspaceRoot, taskId: 'TASK_2026_9001',
+      ...query,
+      mainRoot: child.workspaceRoot,
+      taskId: 'TASK_2026_9001',
     });
     expect(h.closeTabs).not.toHaveBeenCalled();
     expect(h.registry.get(child.childSessionId)).toBeDefined();
@@ -290,7 +348,11 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     });
     h.closeTabs
       .mockResolvedValueOnce([
-        { tabId: child.childSessionId, outcome: 'skipped', reason: 'live-turn' },
+        {
+          tabId: child.childSessionId,
+          outcome: 'skipped',
+          reason: 'live-turn',
+        },
       ])
       .mockResolvedValueOnce([
         { tabId: child.childSessionId, outcome: 'closed' },
@@ -315,7 +377,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     jest.advanceTimersByTime(DEFERRED_TAB_CLOSE_RETRY_MS);
     await flush();
     expect(h.closeTabs).toHaveBeenCalledTimes(2);
-    expect(h.spawner['sessionCloser']?.hasDeferredTab(child.childSessionId)).toBe(false);
+    expect(
+      h.spawner['sessionCloser']?.hasDeferredTab(child.childSessionId),
+    ).toBe(false);
   });
 
   it('retries a deferred tab close immediately when turnEnded arrives and stops cleanly after max attempts', async () => {
@@ -327,7 +391,11 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     });
     h.closeTabs
       .mockResolvedValueOnce([
-        { tabId: child.childSessionId, outcome: 'skipped', reason: 'live-turn' },
+        {
+          tabId: child.childSessionId,
+          outcome: 'skipped',
+          reason: 'live-turn',
+        },
       ])
       .mockResolvedValueOnce([
         { tabId: child.childSessionId, outcome: 'closed' },
@@ -342,7 +410,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     h.turnEnded(child.childSessionId);
     await flush();
     expect(h.closeTabs).toHaveBeenCalledTimes(2);
-    expect(h.spawner['sessionCloser']?.hasDeferredTab(child.childSessionId)).toBe(false);
+    expect(
+      h.spawner['sessionCloser']?.hasDeferredTab(child.childSessionId),
+    ).toBe(false);
 
     // Bounded retry stops after max attempts if the tab remains stuck.
     const stuck = await h.startChild({ branch: 'feat/deferred-stuck' });
@@ -361,7 +431,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
       jest.advanceTimersByTime(DEFERRED_TAB_CLOSE_RETRY_MS);
       await flush();
     }
-    expect(h.spawner['sessionCloser']?.hasDeferredTab(stuck.childSessionId)).toBe(false);
+    expect(
+      h.spawner['sessionCloser']?.hasDeferredTab(stuck.childSessionId),
+    ).toBe(false);
   });
 
   it('closeForTask closes only linked children (by taskId or branch), skips busy linked children, and leaves unlinked children untouched', async () => {
@@ -435,7 +507,9 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
       alreadyEnded: false,
       child: { childSessionId: child.childSessionId, status: 'stopped' },
     });
-    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBe('stopped');
+    expect(h.registry.get(child.childSessionId)?.terminalStatus).toBe(
+      'stopped',
+    );
     expect(h.closeTabs).not.toHaveBeenCalled();
   });
 });

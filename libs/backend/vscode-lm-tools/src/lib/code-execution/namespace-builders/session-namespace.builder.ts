@@ -60,7 +60,10 @@ export type SessionHandoffInput = Omit<
   SessionHandoffRequest,
   'callerSessionId'
 >;
-export type SessionHandoffAckInput = Omit<SessionHandoffAckRequest, 'callerSessionId'>;
+export type SessionHandoffAckInput = Omit<
+  SessionHandoffAckRequest,
+  'callerSessionId'
+>;
 
 export interface SessionSendInput {
   readonly childSessionId: string;
@@ -146,12 +149,24 @@ export function buildSessionNamespace(
         ...input,
         callerSessionId: caller(),
       });
-      if (result.ok && result.child.status === 'queued' && !result.alreadyExists) {
+      if (
+        result.ok &&
+        result.child.status === 'queued' &&
+        !result.alreadyExists
+      ) {
         spawner.onQueuedStart?.(result.child.childSessionId, (child) => {
-          deps.onWorktreeChanged?.({ action: 'created', worktreePath: child.worktreePath, branch: child.branch });
+          deps.onWorktreeChanged?.({
+            action: 'created',
+            worktreePath: child.worktreePath,
+            branch: child.branch,
+          });
         });
       }
-      if (result.ok && !result.alreadyExists && result.child.status !== 'queued') {
+      if (
+        result.ok &&
+        !result.alreadyExists &&
+        result.child.status !== 'queued'
+      ) {
         deps.onWorktreeChanged?.({
           action: 'created',
           worktreePath: result.child.worktreePath,

@@ -21,7 +21,12 @@ function fakeSpawner(): jest.Mocked<ISessionSpawner> {
     onQueuedStart: jest.fn(),
     canStart: jest.fn().mockReturnValue({ ok: true }),
     start: jest.fn().mockResolvedValue({ ok: true, child: CHILD }),
-    succeed: jest.fn().mockResolvedValue({ ok: true, successor: CHILD, adoptedLanes: [], tabOpened: true }),
+    succeed: jest.fn().mockResolvedValue({
+      ok: true,
+      successor: CHILD,
+      adoptedLanes: [],
+      tabOpened: true,
+    }),
     send: jest
       .fn()
       .mockResolvedValue({ delivered: true, effect: 'started-turn' }),
@@ -42,7 +47,9 @@ function fakeSpawner(): jest.Mocked<ISessionSpawner> {
       cleared: true,
       tab: { outcome: 'closed' },
     }),
-    clearFinishedAndCloseTabs: jest.fn().mockResolvedValue({ ok: true, cleared: [], skipped: [], tabs: [] }),
+    clearFinishedAndCloseTabs: jest
+      .fn()
+      .mockResolvedValue({ ok: true, cleared: [], skipped: [], tabs: [] }),
     clearFinished: jest
       .fn()
       .mockReturnValue({ ok: true, cleared: [], skipped: [] }),
@@ -67,7 +74,9 @@ function harness(overrides: Partial<SessionNamespaceDependencies> = {}) {
   const spawner = fakeSpawner();
   const handoff: jest.Mocked<ISessionHandoff> = {
     handoff: jest.fn().mockResolvedValue(HANDED_OFF),
-    acknowledge: jest.fn().mockResolvedValue({ status: 'closed', reason: 'Closed.' }),
+    acknowledge: jest
+      .fn()
+      .mockResolvedValue({ status: 'closed', reason: 'Closed.' }),
     status: jest.fn().mockResolvedValue({ state: 'absent' }),
   };
   let caller: string | undefined = 'tab-parent';
@@ -97,10 +106,16 @@ function harness(overrides: Partial<SessionNamespaceDependencies> = {}) {
 describe('buildSessionNamespace', () => {
   it('acknowledges with the transport caller and resolves the service for each call', async () => {
     const h = harness();
-    const input = { predecessorSessionId: 'old', handoffPath: '/repo/HANDOFF.md' };
+    const input = {
+      predecessorSessionId: 'old',
+      handoffPath: '/repo/HANDOFF.md',
+    };
     await h.session.acknowledge(input);
     await h.session.acknowledge(input);
-    expect(h.handoff.acknowledge).toHaveBeenCalledWith({ ...input, callerSessionId: 'tab-parent' });
+    expect(h.handoff.acknowledge).toHaveBeenCalledWith({
+      ...input,
+      callerSessionId: 'tab-parent',
+    });
     expect(h.getHandoff).toHaveBeenCalledTimes(2);
   });
   it('requests guarded closure only when opted in', async () => {
@@ -109,7 +124,9 @@ describe('buildSessionNamespace', () => {
     expect(h.spawner.clearFinishedAndCloseTabs).not.toHaveBeenCalled();
     await h.session.clearFinished(['c-1'], { closeTabs: true });
     expect(h.spawner.clearFinishedAndCloseTabs).toHaveBeenCalledWith({
-      callerSessionId: 'tab-parent', childSessionIds: ['c-1'], closeTabs: true,
+      callerSessionId: 'tab-parent',
+      childSessionIds: ['c-1'],
+      closeTabs: true,
     });
   });
 
@@ -194,15 +211,24 @@ describe('buildSessionNamespace', () => {
     await h.session.start({ task: 't', branch: 'b' });
     expect(h.onWorktreeChanged).not.toHaveBeenCalled();
 
-    h.spawner.start.mockResolvedValueOnce({ ok: true, child: { ...CHILD, status: 'queued' } });
+    h.spawner.start.mockResolvedValueOnce({
+      ok: true,
+      child: { ...CHILD, status: 'queued' },
+    });
     await h.session.start({ task: 't', branch: 'b' });
     expect(h.onWorktreeChanged).not.toHaveBeenCalled();
-    expect(h.spawner.onQueuedStart).toHaveBeenCalledWith('c-1', expect.any(Function));
-    if (!h.spawner.onQueuedStart) throw new Error('queued listener unavailable');
+    expect(h.spawner.onQueuedStart).toHaveBeenCalledWith(
+      'c-1',
+      expect.any(Function),
+    );
+    if (!h.spawner.onQueuedStart)
+      throw new Error('queued listener unavailable');
     const listener = jest.mocked(h.spawner.onQueuedStart).mock.calls[0][1];
     listener({ ...CHILD, status: 'working' });
     expect(h.onWorktreeChanged).toHaveBeenCalledWith({
-      action: 'created', worktreePath: CHILD.worktreePath, branch: CHILD.branch,
+      action: 'created',
+      worktreePath: CHILD.worktreePath,
+      branch: CHILD.branch,
     });
   });
 

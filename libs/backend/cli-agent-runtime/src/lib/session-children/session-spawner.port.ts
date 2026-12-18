@@ -239,8 +239,15 @@ export interface SessionChildReconciliation {
 }
 
 export type SessionChildStartupState =
-  | { readonly kind: 'queued'; readonly reason: 'memory' | 'slot'; readonly detail: string }
-  | { readonly kind: 'provisioning'; readonly stage: 'routing' | 'checkout' | 'provider' }
+  | {
+      readonly kind: 'queued';
+      readonly reason: 'memory' | 'slot';
+      readonly detail: string;
+    }
+  | {
+      readonly kind: 'provisioning';
+      readonly stage: 'routing' | 'checkout' | 'provider';
+    }
   | {
       readonly kind: 'failed';
       readonly detail: string;
@@ -445,7 +452,10 @@ export type SessionChildClearSkipReason =
   'live' | 'held-completion' | 'unknown-child' | 'not-a-child-of-caller';
 
 type ClearedChildTab =
-  | { readonly childSessionId: string; readonly outcome: 'closed' | 'not-open' | 'unavailable' }
+  | {
+      readonly childSessionId: string;
+      readonly outcome: 'closed' | 'not-open' | 'unavailable';
+    }
   | {
       readonly childSessionId: string;
       readonly outcome: 'skipped';
@@ -607,7 +617,9 @@ export interface SessionChildCompletionEnvelope {
   readonly verdict: LaneCompletionVerdict;
   readonly text: string;
   /** Present when this host built the envelope. Older held rows omit it. */
-  readonly completion?: ExecutorCompletionResultV1 & { readonly notice?: AgentActionNotice };
+  readonly completion?: ExecutorCompletionResultV1 & {
+    readonly notice?: AgentActionNotice;
+  };
   readonly notice?: AgentActionNotice;
   /** Why the turn ended, when known (e.g. `max-turns`). */
   readonly cause?: SessionEndCause;
@@ -637,7 +649,9 @@ export type SessionChildCompletionDelivery =
 
 export interface ISessionSpawner {
   listStartup?(workspaceRoot: string): SessionChildStartupSnapshot;
-  onStartupChanged?(listener: (update: SessionChildStartupUpdate) => void): () => void;
+  onStartupChanged?(
+    listener: (update: SessionChildStartupUpdate) => void,
+  ): () => void;
   cancelQueuedStart?(
     workspaceRoot: string,
     childSessionId: string,
@@ -704,7 +718,9 @@ export interface ISessionSpawner {
    */
   clearFinished(query: SessionChildClearQuery): SessionChildClearResult;
   /** Also request guarded tab closure for cleared ids when closeTabs is true. */
-  clearFinishedAndCloseTabs(query: SessionChildClearQuery): Promise<SessionChildClearResult>;
+  clearFinishedAndCloseTabs(
+    query: SessionChildClearQuery,
+  ): Promise<SessionChildClearResult>;
   /**
    * Close one child session in a single lifecycle step: ends the child if it is
    * quiet, removes it from the parent's child registry, and closes its renderer

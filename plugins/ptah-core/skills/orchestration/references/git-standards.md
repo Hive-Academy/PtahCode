@@ -14,14 +14,14 @@ Use the repository's commitlint configuration whenever it exists; it overrides e
 
 The generic form is `type(scope): subject`; omit `(scope)` when the repository does not require it and a scope adds no useful context. Neutral examples for repositories without stricter rules:
 
-| Message | Why |
-| --- | --- |
-| `feat(search): add query filters` | Describes a new capability. |
-| `fix(parser): handle empty input` | Describes a corrected behavior. |
-| `docs: clarify setup steps` | Describes a documentation change. |
+| Message                              | Why                                                              |
+| ------------------------------------ | ---------------------------------------------------------------- |
+| `feat(search): add query filters`    | Describes a new capability.                                      |
+| `fix(parser): handle empty input`    | Describes a corrected behavior.                                  |
+| `docs: clarify setup steps`          | Describes a documentation change.                                |
 | `feature(search): add query filters` | Invalid under the default types: `feature` is not a listed type. |
-| `fix(parser) handle empty input` | Invalid conventional format: missing the colon. |
-| `feat(search):` | Invalid conventional format: missing the subject. |
+| `fix(parser) handle empty input`     | Invalid conventional format: missing the colon.                  |
+| `feat(search):`                      | Invalid conventional format: missing the subject.                |
 
 These examples do not override a repository's configured types, scopes, or message rules.
 
@@ -69,11 +69,11 @@ Record the selected action and its evidence in the task's batch record. A failed
 
 ### Option actions
 
-| Choice | Action |
-| --- | --- |
-| Fix the issue | For a task-related failure, fix the cause, run the relevant scoped check, inspect changed and staged paths, and retry the commit. |
+| Choice          | Action                                                                                                                                                            |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fix the issue   | For a task-related failure, fix the cause, run the relevant scoped check, inspect changed and staged paths, and retry the commit.                                 |
 | Bypass the hook | Only after the user explicitly chooses bypass, use the repository's supported bypass mechanism for this one attempt. Keep the failed check visible in the report. |
-| Stop and report | Stop the commit attempt, record the exact error and affected check in the batch record, and report what blocks progress. |
+| Stop and report | Stop the commit attempt, record the exact error and affected check in the batch record, and report what blocks progress.                                          |
 
 ### Agent behavior rules
 
@@ -88,25 +88,25 @@ When the user chooses a bypass, record **who chose it**, **why**, and **which ho
 
 ### Example scenarios
 
-| Failure | Appropriate user choice and action |
-| --- | --- |
-| Lint error in a file changed by this task | **Fix the issue:** correct the file, run the relevant scoped lint check, inspect the staged diff, then retry. |
-| Type error in an unrelated project | **Bypass the hook**, if the user explicitly chooses it: record the failing type check, reason, and decision; then use the supported bypass mechanism for the commit attempt. The user may instead choose to stop. |
-| Complex build failure with multiple unresolved errors | **Stop and report:** capture the errors and affected check in the batch record, then ask for direction before further commit attempts. |
+| Failure                                               | Appropriate user choice and action                                                                                                                                                                                |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lint error in a file changed by this task             | **Fix the issue:** correct the file, run the relevant scoped lint check, inspect the staged diff, then retry.                                                                                                     |
+| Type error in an unrelated project                    | **Bypass the hook**, if the user explicitly chooses it: record the failing type check, reason, and decision; then use the supported bypass mechanism for the commit attempt. The user may instead choose to stop. |
+| Complex build failure with multiple unresolved errors | **Stop and report:** capture the errors and affected check in the batch record, then ask for direction before further commit attempts.                                                                            |
 
 ## Destructive operations
 
 Ask first before running these or equivalent commands: they can discard or rewrite work, so act only on explicit user authorization.
 
-| Command | What it can lose |
-| --- | --- |
-| `git reset --hard` | Uncommitted changes in tracked files and commits moved out of the current branch. |
-| `git clean -fd` | Untracked files and directories. |
-| `git checkout .` or `git restore .` | Uncommitted changes in tracked files. |
-| `git branch -D` | An unmerged branch and commits reachable only from it. |
-| `git push --force` (including `--force-with-lease`) | Remote commits replaced by the push. |
-| `git rebase` on a shared or already-pushed branch | Published commit history and other collaborators' work based on it. |
-| `git stash drop` or `git stash clear` | Saved changes in one stash entry or every stash entry. |
+| Command                                             | What it can lose                                                                  |
+| --------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `git reset --hard`                                  | Uncommitted changes in tracked files and commits moved out of the current branch. |
+| `git clean -fd`                                     | Untracked files and directories.                                                  |
+| `git checkout .` or `git restore .`                 | Uncommitted changes in tracked files.                                             |
+| `git branch -D`                                     | An unmerged branch and commits reachable only from it.                            |
+| `git push --force` (including `--force-with-lease`) | Remote commits replaced by the push.                                              |
+| `git rebase` on a shared or already-pushed branch   | Published commit history and other collaborators' work based on it.               |
+| `git stash drop` or `git stash clear`               | Saved changes in one stash entry or every stash entry.                            |
 
 Before asking, inspect state with `git status`, `git log`, and `git stash list`, inspect the exact paths or branch the command touches, and show the user what would be lost.
 

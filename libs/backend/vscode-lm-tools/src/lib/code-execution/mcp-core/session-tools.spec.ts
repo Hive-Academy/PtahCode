@@ -138,18 +138,30 @@ describe('session tool schemas', () => {
   it.each(['coordination', 'code', 'investigation', 'design', 'security'])(
     'advertises and accepts workKind %s',
     (workKind) => {
-      expect(SessionStartArgsSchema.parse({ task: 't', branch: 'b', workKind }).workKind).toBe(workKind);
-      expect(buildSessionStartTool().inputSchema.properties['workKind']).toEqual({
-        type: 'string', enum: ['coordination', 'code', 'investigation', 'design', 'security'],
+      expect(
+        SessionStartArgsSchema.parse({ task: 't', branch: 'b', workKind })
+          .workKind,
+      ).toBe(workKind);
+      expect(
+        buildSessionStartTool().inputSchema.properties['workKind'],
+      ).toEqual({
+        type: 'string',
+        enum: ['coordination', 'code', 'investigation', 'design', 'security'],
       });
     },
   );
-  it.each(['git-only', 'unknown', '', null, 1])('rejects invalid workKind %p', (workKind) => {
-    expect(SessionStartArgsSchema.safeParse({ task: 't', branch: 'b', workKind }).success).toBe(false);
-  });
+  it.each(['git-only', 'unknown', '', null, 1])(
+    'rejects invalid workKind %p',
+    (workKind) => {
+      expect(
+        SessionStartArgsSchema.safeParse({ task: 't', branch: 'b', workKind })
+          .success,
+      ).toBe(false);
+    },
+  );
   it('describes the phase and work kind floors and explicit coordination opt-in', () => {
     expect(buildSessionStartTool().description).toContain(
-      'Without model or effort the host ranks by phase.kind or workKind: code work gets a balanced model at high effort, investigation, security and design get the most capable model; set workKind \'coordination\' for Git, CI or status work only.',
+      "Without model or effort the host ranks by phase.kind or workKind: code work gets a balanced model at high effort, investigation, security and design get the most capable model; set workKind 'coordination' for Git, CI or status work only.",
     );
   });
   it('accepts chat effort values and rejects unsupported effort', () => {
@@ -389,9 +401,15 @@ describe('session tool schemas', () => {
     expect(SessionStatusArgsSchema.safeParse({ extra: true }).success).toBe(
       false,
     );
-    expect(SessionClearFinishedArgsSchema.safeParse({ closeTabs: true }).success).toBe(true);
-    expect(SessionClearFinishedArgsSchema.safeParse({ closeTabs: false }).success).toBe(true);
-    expect(SessionClearFinishedArgsSchema.safeParse({ closeTabs: 'true' }).success).toBe(false);
+    expect(
+      SessionClearFinishedArgsSchema.safeParse({ closeTabs: true }).success,
+    ).toBe(true);
+    expect(
+      SessionClearFinishedArgsSchema.safeParse({ closeTabs: false }).success,
+    ).toBe(true);
+    expect(
+      SessionClearFinishedArgsSchema.safeParse({ closeTabs: 'true' }).success,
+    ).toBe(false);
     expect(SessionClearFinishedArgsSchema.safeParse({}).success).toBe(true);
     expect(
       SessionClearFinishedArgsSchema.safeParse({ sessionIds: ['c-1', 'c-2'] })
@@ -433,56 +451,116 @@ const CHILD: SessionChildSnapshot = {
   reportsRefused: 0,
 };
 describe('queued child replies', () => {
-  const queued: SessionChildSnapshot = { ...CHILD, status: 'queued', waitingForMemory: true };
+  const queued: SessionChildSnapshot = {
+    ...CHILD,
+    status: 'queued',
+    waitingForMemory: true,
+  };
   it('reports admission without claiming a tab or worktree exists', () => {
-    expect(sessionStartReply({ ok: true, child: queued }).text).toContain('Queued child session');
-    expect(sessionStatusReply({ ok: true, children: [queued] }).text).toContain('queued for memory');
-    expect(sessionStartReply({ ok: true, child: queued }).text).toContain('no worktree or tab yet');
+    expect(sessionStartReply({ ok: true, child: queued }).text).toContain(
+      'Queued child session',
+    );
+    expect(sessionStatusReply({ ok: true, children: [queued] }).text).toContain(
+      'queued for memory',
+    );
+    expect(sessionStartReply({ ok: true, child: queued }).text).toContain(
+      'no worktree or tab yet',
+    );
   });
   it('reports queued cancellation and repeated stop', () => {
-    const child: SessionChildSnapshot = { ...queued, status: 'stopped',
-      endReason: 'cancelled before start' };
-    const result = { ok: true as const, child, requestedSessionId: child.childSessionId, followed: false };
-    expect(sessionStopReply({ ...result, alreadyEnded: false }).text).toContain('No worktree or tab was created');
-    expect(sessionStopReply({ ...result, alreadyEnded: true }).text).toContain('already cancelled');
+    const child: SessionChildSnapshot = {
+      ...queued,
+      status: 'stopped',
+      endReason: 'cancelled before start',
+    };
+    const result = {
+      ok: true as const,
+      child,
+      requestedSessionId: child.childSessionId,
+      followed: false,
+    };
+    expect(sessionStopReply({ ...result, alreadyEnded: false }).text).toContain(
+      'No worktree or tab was created',
+    );
+    expect(sessionStopReply({ ...result, alreadyEnded: true }).text).toContain(
+      'already cancelled',
+    );
   });
   it('reports slot and provisioning detail with the relevant next action', () => {
     const slot: SessionChildSnapshot = {
       ...queued,
-      startup: { kind: 'queued', reason: 'slot', detail: 'Waiting for the repository checkout lease.' },
+      startup: {
+        kind: 'queued',
+        reason: 'slot',
+        detail: 'Waiting for the repository checkout lease.',
+      },
     };
-    expect(sessionStartReply({ ok: true, child: slot }).text).toContain('queued for slot');
+    expect(sessionStartReply({ ok: true, child: slot }).text).toContain(
+      'queued for slot',
+    );
     const slotStatus = sessionStatusReply({ ok: true, children: [slot] }).text;
     expect(slotStatus).toContain('checkout lease');
     expect(slotStatus).toContain('ptah_session_stop');
     const provisioning: SessionChildSnapshot = {
-      ...CHILD, status: 'starting', startup: { kind: 'provisioning', stage: 'provider' },
+      ...CHILD,
+      status: 'starting',
+      startup: { kind: 'provisioning', stage: 'provider' },
     };
-    const provisionStatus = sessionStatusReply({ ok: true, children: [provisioning] }).text;
+    const provisionStatus = sessionStatusReply({
+      ok: true,
+      children: [provisioning],
+    }).text;
     expect(provisionStatus).toContain('provisioning (provider)');
     expect(provisionStatus).toContain('ptah_session_status');
   });
   it('shows retained failure and reconciliation details in targeted status', () => {
-    const rollback = [{
-      step: 'remove-worktree', ok: false, phase: 'index-lock', status: 'failed', resource: '/repo/index.lock',
-    }] as const;
+    const rollback = [
+      {
+        step: 'remove-worktree',
+        ok: false,
+        phase: 'index-lock',
+        status: 'failed',
+        resource: '/repo/index.lock',
+      },
+    ] as const;
     const failed: SessionChildSnapshot = {
-      ...CHILD, status: 'failed', endedAt: CHILD.startedAt,
-      startup: { kind: 'failed', detail: 'Disk full', refusal: 'worktree-failed', rollback },
+      ...CHILD,
+      status: 'failed',
+      endedAt: CHILD.startedAt,
+      startup: {
+        kind: 'failed',
+        detail: 'Disk full',
+        refusal: 'worktree-failed',
+        rollback,
+      },
     };
-    const fault = sessionStatusReply({ ok: true, children: [failed] }, { sessionId: CHILD.childSessionId }).text;
+    const fault = sessionStatusReply(
+      { ok: true, children: [failed] },
+      { sessionId: CHILD.childSessionId },
+    ).text;
     expect(fault).toContain('Disk full');
     expect(fault).toContain('| index-lock | FAILED | /repo/index.lock |');
     const unresolved: SessionChildSnapshot = {
-      ...CHILD, status: 'reconciliation-required',
+      ...CHILD,
+      status: 'reconciliation-required',
       startup: {
-        kind: 'reconciliation-required', detail: 'Checkout timed out',
-        worktree: { branch: CHILD.branch, worktreePath: CHILD.worktreePath, baseSha: CHILD.baseRef },
+        kind: 'reconciliation-required',
+        detail: 'Checkout timed out',
+        worktree: {
+          branch: CHILD.branch,
+          worktreePath: CHILD.worktreePath,
+          baseSha: CHILD.baseRef,
+        },
       },
     };
-    const reconciliation = sessionStatusReply({ ok: true, children: [unresolved] }).text;
+    const reconciliation = sessionStatusReply({
+      ok: true,
+      children: [unresolved],
+    }).text;
     expect(reconciliation).toContain('Checkout timed out');
-    expect(reconciliation).toContain('Verify the worktree and branch before retrying');
+    expect(reconciliation).toContain(
+      'Verify the worktree and branch before retrying',
+    );
   });
 });
 const HELD: SessionChildCompletionEnvelope = {
@@ -565,23 +643,40 @@ describe('handleSessionToolCall', () => {
   );
   it('rejects unsupported workKind before starting a session', async () => {
     const session = fakeSession();
-    const reply = await call('ptah_session_start', { task: 't', branch: 'b', workKind: 'git-only' }, session);
+    const reply = await call(
+      'ptah_session_start',
+      { task: 't', branch: 'b', workKind: 'git-only' },
+      session,
+    );
     expect(reply.isError).toBe(true);
     expect(session.start).not.toHaveBeenCalled();
   });
   it('prints the rule and input in start and status replies', () => {
     const child: SessionChildSnapshot = {
-      ...CHILD, model: 'claude-sonnet-5-5', effort: 'high',
-      modelSource: 'ranking', effortSource: 'ranking',
+      ...CHILD,
+      model: 'claude-sonnet-5-5',
+      effort: 'high',
+      modelSource: 'ranking',
+      effortSource: 'ranking',
       settingReason: { rule: 'code-work-kind', input: 'phase.kind implement' },
     };
-    for (const reply of [sessionStartReply({ ok: true, child }), sessionStatusReply({ ok: true, children: [child] })]) {
-      expect(reply.text).toContain('model claude-sonnet-5-5 (ranking); effort high (ranking); code-work-kind: phase.kind implement');
+    for (const reply of [
+      sessionStartReply({ ok: true, child }),
+      sessionStatusReply({ ok: true, children: [child] }),
+    ]) {
+      expect(reply.text).toContain(
+        'model claude-sonnet-5-5 (ranking); effort high (ranking); code-work-kind: phase.kind implement',
+      );
     }
   });
   it('labels legacy records with reason unavailable in start and status', () => {
-    for (const reply of [sessionStartReply({ ok: true, child: CHILD }), sessionStatusReply({ ok: true, children: [CHILD] })]) {
-      expect(reply.text).toContain('model default (default); effort default (default); reason unavailable');
+    for (const reply of [
+      sessionStartReply({ ok: true, child: CHILD }),
+      sessionStatusReply({ ok: true, children: [CHILD] }),
+    ]) {
+      expect(reply.text).toContain(
+        'model default (default); effort default (default); reason unavailable',
+      );
     }
   });
   it('start result text shows model and effort with both sources', async () => {
@@ -1153,7 +1248,9 @@ describe('handleSessionToolCall', () => {
   it('forwards closeTabs and reports each tab outcome', async () => {
     const session = fakeSession({
       clearFinished: jest.fn().mockResolvedValue({
-        ok: true, cleared: ['a', 'b', 'c', 'd'], skipped: [],
+        ok: true,
+        cleared: ['a', 'b', 'c', 'd'],
+        skipped: [],
         tabs: [
           { childSessionId: 'a', outcome: 'closed' },
           { childSessionId: 'b', outcome: 'skipped', reason: 'unsent-input' },
@@ -1162,12 +1259,22 @@ describe('handleSessionToolCall', () => {
         ],
       }),
     });
-    const reply = await call('ptah_session_clear_finished', { closeTabs: true }, session);
-    expect(session.clearFinished).toHaveBeenCalledWith(undefined, { closeTabs: true });
+    const reply = await call(
+      'ptah_session_clear_finished',
+      { closeTabs: true },
+      session,
+    );
+    expect(session.clearFinished).toHaveBeenCalledWith(undefined, {
+      closeTabs: true,
+    });
     expect(reply.text).toContain('Closed 1 tab(s): a.');
-    expect(reply.text).toContain('Kept 1 tab(s) open: b (unsent-input: unsent input in the tab).');
+    expect(reply.text).toContain(
+      'Kept 1 tab(s) open: b (unsent-input: unsent input in the tab).',
+    );
     expect(reply.text).toContain('1 tab(s) were not open: c.');
-    expect(reply.text).toContain('Could not confirm 1 tab(s) (they may still be open): d.');
+    expect(reply.text).toContain(
+      'Could not confirm 1 tab(s) (they may still be open): d.',
+    );
   });
 
   it('clear_finished reports cleared and skipped ids with reasons, and returns isError on unattributed-caller', async () => {
@@ -1222,7 +1329,11 @@ describe('handleSessionToolCall', () => {
 
   describe('ptah_session_close', () => {
     it('closes a child and formats closed, deferred, and skipped tab outcomes', async () => {
-      const closed = await call('ptah_session_close', { sessionId: 'c-1' }, fakeSession());
+      const closed = await call(
+        'ptah_session_close',
+        { sessionId: 'c-1' },
+        fakeSession(),
+      );
       expect(closed.isError).toBe(false);
       expect(closed.text).toContain(
         `Closed "${CHILD.label}" (c-1): ended and cleared from the session list.`,
@@ -1245,8 +1356,12 @@ describe('handleSessionToolCall', () => {
         }),
       );
       expect(deferred.isError).toBe(false);
-      expect(deferred.text).toContain('was already finished; cleared from the session list.');
-      expect(deferred.text).toContain('Tab close scheduled for when the ending turn finishes.');
+      expect(deferred.text).toContain(
+        'was already finished; cleared from the session list.',
+      );
+      expect(deferred.text).toContain(
+        'Tab close scheduled for when the ending turn finishes.',
+      );
     });
 
     it('formats refusals as plain text with their code and detail', async () => {
@@ -1257,7 +1372,8 @@ describe('handleSessionToolCall', () => {
           close: jest.fn().mockResolvedValue({
             ok: false,
             reason: 'unsent-input',
-            detail: 'session c-1 tab cannot close (unsent-input); nothing was closed.',
+            detail:
+              'session c-1 tab cannot close (unsent-input); nothing was closed.',
           }),
         }),
       );

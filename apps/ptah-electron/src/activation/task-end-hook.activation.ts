@@ -12,9 +12,20 @@ import {
   TASK_END_HOOK_KEYS,
   TASK_END_HOOK_DEFAULTS,
 } from '@ptah-extension/task-end-hook';
-import { TASK_SPECS_TOKENS, type TaskIndexService } from '@ptah-extension/task-specs';
-import { PLATFORM_TOKENS, normalizeWorkspaceRoot, type IWorkspaceProvider, type IDisposable } from '@ptah-extension/platform-core';
-import { SESSION_ORGANIZATION_TOKENS, type SessionOrganizationStore } from '@ptah-extension/session-organization';
+import {
+  TASK_SPECS_TOKENS,
+  type TaskIndexService,
+} from '@ptah-extension/task-specs';
+import {
+  PLATFORM_TOKENS,
+  normalizeWorkspaceRoot,
+  type IWorkspaceProvider,
+  type IDisposable,
+} from '@ptah-extension/platform-core';
+import {
+  SESSION_ORGANIZATION_TOKENS,
+  type SessionOrganizationStore,
+} from '@ptah-extension/session-organization';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { DependencyContainer } from 'tsyringe';
 
@@ -90,62 +101,95 @@ export async function startTaskEndHook(
     hook.worker.start();
     hook.detector.subscribe();
     try {
-      if (container.isRegistered(TASK_END_TOKENS.PR_RECONCILER) &&
-          container.isRegistered(TASK_END_TOKENS.CLOSE_OUT_SERVICE) &&
-          container.isRegistered(TASK_END_TOKENS.STORE) &&
-          container.isRegistered(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE) &&
-          container.isRegistered(PLATFORM_TOKENS.WORKSPACE_PROVIDER) &&
-          container.isRegistered(SESSION_ORGANIZATION_TOKENS.STORE)) {
-        const prReconciler = container.resolve<TaskPrReconcilerService>(TASK_END_TOKENS.PR_RECONCILER);
+      if (
+        container.isRegistered(TASK_END_TOKENS.PR_RECONCILER) &&
+        container.isRegistered(TASK_END_TOKENS.CLOSE_OUT_SERVICE) &&
+        container.isRegistered(TASK_END_TOKENS.STORE) &&
+        container.isRegistered(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE) &&
+        container.isRegistered(PLATFORM_TOKENS.WORKSPACE_PROVIDER) &&
+        container.isRegistered(SESSION_ORGANIZATION_TOKENS.STORE)
+      ) {
+        const prReconciler = container.resolve<TaskPrReconcilerService>(
+          TASK_END_TOKENS.PR_RECONCILER,
+        );
         reconciler = prReconciler;
-        const closeOut = container.resolve<TaskCloseOutService>(TASK_END_TOKENS.CLOSE_OUT_SERVICE);
-        const store = container.resolve<ITaskCloseOutStore>(TASK_END_TOKENS.STORE);
-        const index = container.resolve<TaskIndexService>(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE);
-        const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
-        const organization = container.resolve<SessionOrganizationStore>(SESSION_ORGANIZATION_TOKENS.STORE);
-        const isActive = (): boolean => !disposed && reconciler === prReconciler;
+        const closeOut = container.resolve<TaskCloseOutService>(
+          TASK_END_TOKENS.CLOSE_OUT_SERVICE,
+        );
+        const store = container.resolve<ITaskCloseOutStore>(
+          TASK_END_TOKENS.STORE,
+        );
+        const index = container.resolve<TaskIndexService>(
+          TASK_SPECS_TOKENS.TASK_INDEX_SERVICE,
+        );
+        const workspace = container.resolve<IWorkspaceProvider>(
+          PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+        );
+        const organization = container.resolve<SessionOrganizationStore>(
+          SESSION_ORGANIZATION_TOKENS.STORE,
+        );
+        const isActive = (): boolean =>
+          !disposed && reconciler === prReconciler;
         // Optional: the drawer's skip counters (0a.7) read this holder.
-        const scanStatus = container.isRegistered(TASK_END_TOKENS.PR_SCAN_STATUS)
-          ? container.resolve<PrReconcileScanStatusHolder>(TASK_END_TOKENS.PR_SCAN_STATUS)
+        const scanStatus = container.isRegistered(
+          TASK_END_TOKENS.PR_SCAN_STATUS,
+        )
+          ? container.resolve<PrReconcileScanStatusHolder>(
+              TASK_END_TOKENS.PR_SCAN_STATUS,
+            )
           : null;
 
         const scan = async (root: string): Promise<void> => {
           const deps: ReconcileScanDeps = {
             listTasks: (root) => index.list(root),
-            listTaskLinks: (root, taskId) => organization.listTaskLinks(root, [taskId]).map(({ sessionId }) => {
-              const entry = organization.getOrganization(root, sessionId);
-              return {
-                sessionId,
-                worktreePath: entry?.worktreePath ?? undefined,
-                branch: entry?.branch ?? undefined,
-              };
-            }),
+            listTaskLinks: (root, taskId) =>
+              organization
+                .listTaskLinks(root, [taskId])
+                .map(({ sessionId }) => {
+                  const entry = organization.getOrganization(root, sessionId);
+                  return {
+                    sessionId,
+                    worktreePath: entry?.worktreePath ?? undefined,
+                    branch: entry?.branch ?? undefined,
+                  };
+                }),
             resolveRepoId: async (root) => {
               const repoId = await hook.detector.resolveRepoId(root);
               return isActive() ? repoId : null;
             },
-            resolveMainRoot: (root) => isActive() ? hook.detector.resolveMainRoot(root) : Promise.resolve(null),
-            getCloseOutForTask: (repoId, taskId, prNumber) => store.getCloseOutForTask(repoId, taskId, prNumber),
+            resolveMainRoot: (root) =>
+              isActive()
+                ? hook.detector.resolveMainRoot(root)
+                : Promise.resolve(null),
+            getCloseOutForTask: (repoId, taskId, prNumber) =>
+              store.getCloseOutForTask(repoId, taskId, prNumber),
             listIncompleteRuns: (repoId) => store.listIncompleteRuns(repoId),
-            isOptedIn: () => workspace.getConfiguration<unknown>(
-              TASK_END_HOOK_SECTION,
-              TASK_END_HOOK_KEYS.autoRemoveMergedWorktreeAndBranch,
-              TASK_END_HOOK_DEFAULTS.autoRemoveMergedWorktreeAndBranch,
-            ) === true,
-            isAutoCloseSessionsEnabled: () => workspace.getConfiguration<unknown>(
-              TASK_END_HOOK_SECTION,
-              TASK_END_HOOK_KEYS.autoClearFinishedSessions,
-              TASK_END_HOOK_DEFAULTS.autoClearFinishedSessions,
-            ) === true,
+            isOptedIn: () =>
+              workspace.getConfiguration<unknown>(
+                TASK_END_HOOK_SECTION,
+                TASK_END_HOOK_KEYS.autoRemoveMergedWorktreeAndBranch,
+                TASK_END_HOOK_DEFAULTS.autoRemoveMergedWorktreeAndBranch,
+              ) === true,
+            isAutoCloseSessionsEnabled: () =>
+              workspace.getConfiguration<unknown>(
+                TASK_END_HOOK_SECTION,
+                TASK_END_HOOK_KEYS.autoClearFinishedSessions,
+                TASK_END_HOOK_DEFAULTS.autoClearFinishedSessions,
+              ) === true,
             scheduleContinuation: (delayMs) => schedule(root, delayMs),
-            reconcile: (input, hasCloseOut) => isActive() ? prReconciler.reconcile(input, hasCloseOut) : Promise.resolve({ kind: 'unknown' }),
-            resumeStored: (run, request) => isActive() ? closeOut.run(request) : Promise.resolve(run),
+            reconcile: (input, hasCloseOut) =>
+              isActive()
+                ? prReconciler.reconcile(input, hasCloseOut)
+                : Promise.resolve({ kind: 'unknown' }),
+            resumeStored: (run, request) =>
+              isActive() ? closeOut.run(request) : Promise.resolve(run),
             warnLearningWait: (record, request) => {
               if (isActive()) prReconciler.watchLearningWait(record, request);
             },
             logger: {
               warn: (message, summary) => {
-                if (isActive()) (logger.warn ?? logger.info)?.call(logger, message, summary);
+                if (isActive())
+                  (logger.warn ?? logger.info)?.call(logger, message, summary);
               },
             },
           };
@@ -163,10 +207,13 @@ export async function startTaskEndHook(
           const timer = continuationTimers.get(key);
           if (delayMs > 0) {
             if (timer === undefined) {
-              continuationTimers.set(key, setTimeout(() => {
-                continuationTimers.delete(key);
-                schedule(root);
-              }, delayMs));
+              continuationTimers.set(
+                key,
+                setTimeout(() => {
+                  continuationTimers.delete(key);
+                  schedule(root);
+                }, delayMs),
+              );
             }
             return;
           }
@@ -188,7 +235,10 @@ export async function startTaskEndHook(
                 await scan(root);
               } catch (error: unknown) {
                 if (isActive()) {
-                  logger.error('Task PR reconcile failed', error instanceof Error ? error : new Error(String(error)));
+                  logger.error(
+                    'Task PR reconcile failed',
+                    error instanceof Error ? error : new Error(String(error)),
+                  );
                 }
               }
             } while (state.queued && isActive());
@@ -199,11 +249,14 @@ export async function startTaskEndHook(
         // the effective status from `index.list()`, and git merged evidence can
         // move a `backlog`/`blocked` carrier into the eligible set after a pass
         // has already skipped it. Concurrent requests coalesce per root.
-        reconcileSubscription = index.onDidChangeIndex((event) => schedule(event.workspaceRoot));
+        reconcileSubscription = index.onDidChangeIndex((event) =>
+          schedule(event.workspaceRoot),
+        );
         for (const root of workspace.getWorkspaceFolders()) {
           schedule(root);
           const repoId = hook.detector.cachedRepoId(root);
-          if (repoId && store.mergedTaskIds(repoId).size > 0) index.notifyStatusOverlayChanged(root);
+          if (repoId && store.mergedTaskIds(repoId).size > 0)
+            index.notifyStatusOverlayChanged(root);
         }
       }
     } catch (error: unknown) {
@@ -212,7 +265,10 @@ export async function startTaskEndHook(
       reconciler?.dispose();
       reconcileSubscription = null;
       reconciler = null;
-      logger.error('Task PR reconciler wiring failed', error instanceof Error ? error : new Error(String(error)));
+      logger.error(
+        'Task PR reconciler wiring failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
   } catch (_error: unknown) {
     dispose();

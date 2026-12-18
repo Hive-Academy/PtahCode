@@ -145,7 +145,8 @@ export type TaskEndExpandableStep = Extract<
 >;
 
 export type CloseOutStep = 'memory' | 'learning' | 'worktree' | 'branch';
-export type CloseOutStepState = 'pending' | 'running' | 'ok' | 'failed' | 'refused' | 'skipped';
+export type CloseOutStepState =
+  'pending' | 'running' | 'ok' | 'failed' | 'refused' | 'skipped';
 
 export interface CloseOutIdentity {
   readonly repoId: string;
@@ -220,7 +221,11 @@ export interface ITaskCloseOutStore {
   clearIdentityConflict(runId: string): boolean;
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
   getCloseOut(runId: string): CloseOutRunRecord | null;
-  getCloseOutForTask(repoId: string, taskId: string, prNumber?: number): CloseOutRunRecord | null;
+  getCloseOutForTask(
+    repoId: string,
+    taskId: string,
+    prNumber?: number,
+  ): CloseOutRunRecord | null;
   /** A step is checkpointed before its side effect. */
   startCloseOutStep(runId: string, step: CloseOutStep): void;
   deferCloseOutStep(

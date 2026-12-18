@@ -2755,8 +2755,7 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       makeRequest({ id: 'sweep-agent-wait', method: 'tools/list' }),
       buildDeps({}),
     );
-    const tools =
-      (res.result as { tools: unknown[] } | undefined)?.tools ?? [];
+    const tools = (res.result as { tools: unknown[] } | undefined)?.tools ?? [];
     expect(tools.length).toBeGreaterThan(0);
     // 'agent_wait' also catches 'ptah_agent_wait' as a substring, so this
     // one check covers both transports' removed names at once.

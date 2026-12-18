@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import type { MCPToolDefinition, PtahAPI } from '../types';
 
-const taskId = z.string().min(1).refine(
-  (id) =>
-    !id.startsWith('.') &&
-    !/[\\/]/.test(id) &&
-    !id.includes('\0') &&
-    (process.platform !== 'win32' || !id.includes(':')),
-);
+const taskId = z
+  .string()
+  .min(1)
+  .refine(
+    (id) =>
+      !id.startsWith('.') &&
+      !/[\\/]/.test(id) &&
+      !id.includes('\0') &&
+      (process.platform !== 'win32' || !id.includes(':')),
+  );
 export const TaskCloseOutArgsSchema = z
   .object({
     taskId,

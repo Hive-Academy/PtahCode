@@ -47,7 +47,10 @@ export type {
   SessionSendMode,
   SessionSpawnRefusalCode,
 } from './session-spawner.port';
-export { childSettingSources, describeChildSetting } from './session-spawner.port';
+export {
+  childSettingSources,
+  describeChildSetting,
+} from './session-spawner.port';
 export type {
   ChildChatSessionStartInput,
   ChildChatSessionStartOutcome,

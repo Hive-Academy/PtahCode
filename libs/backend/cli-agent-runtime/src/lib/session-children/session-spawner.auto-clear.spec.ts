@@ -39,12 +39,18 @@ describe('delivery-time auto-clear disabled (replaced by task close-out in P6)',
 
     h.turnEnded(id);
     await flush();
-    expect(h.registry.get(id)?.lastCompletion).toMatchObject({ delivered: true });
+    expect(h.registry.get(id)?.lastCompletion).toMatchObject({
+      delivered: true,
+    });
     expect(clear).not.toHaveBeenCalled();
     expect(closeTabs).not.toHaveBeenCalled();
 
     h.active.delete(id);
-    h.sessionEnd.notifyAll({ sessionId: id, workspaceRoot, cause: 'user-stop' });
+    h.sessionEnd.notifyAll({
+      sessionId: id,
+      workspaceRoot,
+      cause: 'user-stop',
+    });
     jest.advanceTimersByTime(SESSION_CHILD_GRACE_MS);
     await flush();
 

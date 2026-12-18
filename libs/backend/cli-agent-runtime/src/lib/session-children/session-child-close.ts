@@ -43,7 +43,9 @@ export interface SessionChildCloseHost {
   ) =>
     | { readonly ok: true; readonly child: SessionChildRecord }
     | { readonly ok: false; readonly refusal: SessionChildLookupRefusal };
-  readonly getRecord: (childSessionId: string) => SessionChildRecord | undefined;
+  readonly getRecord: (
+    childSessionId: string,
+  ) => SessionChildRecord | undefined;
   readonly listAllRecords: () => readonly SessionChildRecord[];
   readonly isStartupInProgress: (childSessionId: string) => boolean;
   readonly hasPendingHandoff: (childSessionId: string) => boolean;
@@ -164,7 +166,10 @@ export class SessionChildCloseController {
       );
     }
     if (this.closing.has(id) || this.host.isDisposed()) {
-      return refuse('still-active', 'Session close is already running or the host is shutting down.');
+      return refuse(
+        'still-active',
+        'Session close is already running or the host is shutting down.',
+      );
     }
     this.closing.add(id);
     try {
@@ -194,8 +199,11 @@ export class SessionChildCloseController {
 
     for (const child of candidates) {
       // Earlier closes can yield to relinking or succession.
-      if (this.host.getRecord(child.childSessionId) !== child ||
-          !matchesTaskOrBranch(child, query, normalizedRoot, linkedIds)) continue;
+      if (
+        this.host.getRecord(child.childSessionId) !== child ||
+        !matchesTaskOrBranch(child, query, normalizedRoot, linkedIds)
+      )
+        continue;
       const result = await this.close({
         callerSessionId: child.parentSessionId,
         childSessionId: child.childSessionId,
@@ -242,9 +250,15 @@ export class SessionChildCloseController {
     child: SessionChildRecord,
   ): SessionChildCloseResult | null {
     const id = child.childSessionId;
-    if (this.host.listAllRecords().some((record) =>
-      record.parentSessionId === id || record.parentSessionId === child.sdkSessionId
-    )) {
+    if (
+      this.host
+        .listAllRecords()
+        .some(
+          (record) =>
+            record.parentSessionId === id ||
+            record.parentSessionId === child.sdkSessionId,
+        )
+    ) {
       return refuse('still-active', 'This session still owns child sessions.');
     }
     if (this.host.hasPendingHandoff(id)) {
@@ -254,7 +268,10 @@ export class SessionChildCloseController {
       );
     }
     if (child.heldCompletion) {
-      return refuse('held-completion', 'The child has an undelivered completion.');
+      return refuse(
+        'held-completion',
+        'The child has an undelivered completion.',
+      );
     }
     if (this.host.hasPendingPermission(child)) {
       return refuse(
@@ -262,7 +279,10 @@ export class SessionChildCloseController {
         `session ${id} has a pending permission request; resolve it before closing.`,
       );
     }
-    if (child.undeliveredHeldMessages?.length || this.host.hasQueuedMessages(child)) {
+    if (
+      child.undeliveredHeldMessages?.length ||
+      this.host.hasQueuedMessages(child)
+    ) {
       return refuse(
         'queued-messages',
         `session ${id} has queued messages waiting to run; nothing was closed.`,
@@ -293,11 +313,20 @@ export class SessionChildCloseController {
       sessionId: child.sdkSessionId ?? null,
     };
     const [tabReply] = await this.host.closeTabs([target]);
-    if (!tabReply || tabReply.tabId !== id || tabReply.outcome === 'unavailable') {
-      return refuse('still-active', 'The renderer could not confirm that the tab is safe to close.');
+    if (
+      !tabReply ||
+      tabReply.tabId !== id ||
+      tabReply.outcome === 'unavailable'
+    ) {
+      return refuse(
+        'still-active',
+        'The renderer could not confirm that the tab is safe to close.',
+      );
     }
-    const deferred = !!child.terminalStatus &&
-      tabReply?.outcome === 'skipped' && tabReply.reason === 'live-turn';
+    const deferred =
+      !!child.terminalStatus &&
+      tabReply?.outcome === 'skipped' &&
+      tabReply.reason === 'live-turn';
     if (tabReply?.outcome === 'skipped' && !deferred) {
       return refuse(
         LIVE_TAB_REFUSAL[tabReply.reason] ?? 'still-active',
@@ -306,11 +335,15 @@ export class SessionChildCloseController {
     }
 
     const current = this.host.getRecord(id);
-    if (!current || this.host.isDisposed() ||
-        current.parentSessionId !== child.parentSessionId ||
-        current.sdkSessionId !== child.sdkSessionId ||
-        current.taskId !== child.taskId || current.branch !== child.branch ||
-        current.succeededBy !== child.succeededBy) {
+    if (
+      !current ||
+      this.host.isDisposed() ||
+      current.parentSessionId !== child.parentSessionId ||
+      current.sdkSessionId !== child.sdkSessionId ||
+      current.taskId !== child.taskId ||
+      current.branch !== child.branch ||
+      current.succeededBy !== child.succeededBy
+    ) {
       return refuse('still-active', 'Session changed during tab close.');
     }
     const postBlocker = this.checkBlockers(current);
