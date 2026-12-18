@@ -287,8 +287,8 @@ export interface EffectiveLanePolicy {
 }
 
 export interface LaneSpawnPolicyRefusal {
-  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT';
-  readonly field: 'permission' | 'network' | 'combination';
+  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT' | 'MODEL_BELOW_EFFORT_FLOOR';
+  readonly field: 'permission' | 'network' | 'combination' | 'model';
   readonly cli: CliType | 'ptah-cli';
   readonly requested: EffectiveLanePolicy;
   readonly reason: string;
@@ -544,6 +544,8 @@ export interface RouteSpawnFacts {
   readonly model: string;
   readonly effort: string;
   readonly routedEffort?: string;
+  /** A lane-default route must not restore this model from workspace settings. */
+  readonly belowFloorModel?: string;
   readonly source: Exclude<OutcomeRoutingSource, 'not-routed'>;
   readonly decisionModel: string | null;
   readonly proposalConfidence: number | null;
@@ -963,6 +965,10 @@ export interface CliSessionReference {
   readonly workspaceKey?: string;
   /** Model selected for this lane, when known. */
   readonly model?: string;
+  /** Lane-default exclusion for cold resume. The workspace supplies the live policy. */
+  readonly floorExclusion?: Pick<RouteSpawnFacts, 'routeId' | 'phaseId' | 'source' | 'effort'> & {
+    readonly belowFloorModel: string;
+  };
   /** Ptah's branded AgentId that ran this session */
   readonly agentId: AgentId;
   /** Task description the agent was given */

@@ -162,7 +162,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
   store(
     routeId: string,
     roster: readonly (GateResult['roster'][number] | Pick<ChosenEntry,
-      'status' | 'phaseId' | 'executor' | 'model' | 'effort' | 'source' | 'modelProposal'>)[],
+      'status' | 'phaseId' | 'executor' | 'model' | 'belowFloorModel' | 'effort' | 'source' | 'modelProposal'>)[],
     decisionModel: string | null,
     options?: {
       readonly sessionId?: string;
@@ -186,6 +186,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
         phaseId: entry.phaseId,
         laneId: entry.executor.id,
         model: entry.model,
+        ...(entry.belowFloorModel && { belowFloorModel: entry.belowFloorModel }),
         effort: entry.effort,
         ...(routedEffort === undefined ? {} : { routedEffort }),
         source: entry.source,

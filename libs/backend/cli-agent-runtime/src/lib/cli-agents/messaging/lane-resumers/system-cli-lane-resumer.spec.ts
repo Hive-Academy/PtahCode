@@ -18,6 +18,20 @@ const info: AgentProcessInfo = {
 };
 
 describe('SystemCliLaneResumer', () => {
+  it('forwards the floor exclusion when a cold resume has no saved model', async () => {
+    const routeFacts = {
+      routeId: 'r', phaseId: 'review', laneId: 'antigravity', source: 'ranking',
+      model: 'lane-default', belowFloorModel: 'gemini-4-hydrogen-low', effort: 'high',
+      decisionModel: null, proposalConfidence: null,
+    } as const;
+    const spawn = jest.fn(async () => ({
+      agentId: NEW_AGENT_ID, cli: 'antigravity' as const, status: 'running' as const, startedAt: 'now',
+    }));
+    const resumer = new SystemCliLaneResumer({ spawn, releaseIdleForResume: jest.fn(async () => undefined) });
+    await resumer.resume({ ...info, cli: 'antigravity', routeFacts }, 'continue');
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ routeFacts, resumeSessionId: info.cliSessionId }));
+  });
+
   it('passes the turn images to the spawn as turnImages', async () => {
     const spawn = jest.fn(async () => ({ agentId: NEW_AGENT_ID, cli: 'claude' as const, status: 'running' as const, startedAt: 'now' }));
     const resumer = new SystemCliLaneResumer({ spawn, releaseIdleForResume: jest.fn(async () => undefined) });

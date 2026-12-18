@@ -329,6 +329,7 @@ export interface FilesNamespace {
 
 export interface ResumeLaneRecord {
   readonly cli: NonNullable<SpawnAgentRequest['cli']>;
+  readonly model?: string;
   readonly ptahCliId?: string;
   readonly routeFacts: import('@ptah-extension/shared').RouteSpawnFacts | null;
 }

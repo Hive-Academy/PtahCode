@@ -740,6 +740,7 @@ function chosenEntry(
     status: 'chosen',
     executor: executorOf(draft.resolution.candidate),
     model: selected.model,
+    ...(selected.belowFloorModel && { belowFloorModel: selected.belowFloorModel }),
     tier,
     effort,
     ...(effortCheck !== undefined ? { effortCheck } : {}),

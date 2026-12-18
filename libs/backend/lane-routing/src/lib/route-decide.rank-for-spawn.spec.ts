@@ -158,6 +158,40 @@ describe('rankForSpawn', () => {
     expect(store.mock.calls[0][1][0]).toMatchObject({ reason: expect.stringContaining(reason) });
   });
 
+  it('binds the rejected configured model only when review has no eligible alternative', async () => {
+    const low = 'gemini-4-hydrogen-low';
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => true },
+      listing: {
+        configuredModel: () => low,
+        list: async () => [{
+          id: low, provenance: 'reported',
+          efforts: { provenance: 'ptah-fallback', supported: [], default: null },
+        }],
+      },
+      matrix: { load: async () => ({
+        reasons: [], evidence: deriveChoiceEvidence([], 0, []), outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        resolve: (family, model, taskKind) => ({
+          family, model, taskKind, profileModel: model, score: 76, noProfile: false,
+          cell: { kind: 'value', score: 76, source: 'seed', asOf: '2026-10-04', stale: false },
+        }),
+      }) },
+    });
+    const candidates = { ...source, rows: async () => [systemRow('antigravity')], childSessionEligible: () => false };
+    const review = { task: 'Review routing', phaseKind: 'review' } as const;
+    expect(await service.rankForSpawn(review, candidates)).toMatchObject({
+      kind: 'chosen', facts: { model: 'lane-default', effort: 'high', belowFloorModel: low },
+    });
+    // R14.5 applies even when a lane pin does not specify a model.
+    const laneOnly = await service.rankForSpawn({ ...review, pin: 'antigravity' }, candidates);
+    expect(laneOnly).toMatchObject({ facts: { source: 'pin', model: low } });
+    expect(laneOnly).not.toHaveProperty('facts.belowFloorModel');
+
+    const pinned = await service.rankForSpawn({ ...review, pin: 'antigravity', requestModel: low }, candidates);
+    expect(pinned).toMatchObject({ facts: { model: low } });
+    expect(pinned).not.toHaveProperty('facts.belowFloorModel');
+  });
+
   it.each([false, true])('routes native model-wide seed effort with performance routing %s', async (enabled) => {
     const { service, source } = fixture([], undefined, {
       performanceRouting: { isEnabled: () => enabled },

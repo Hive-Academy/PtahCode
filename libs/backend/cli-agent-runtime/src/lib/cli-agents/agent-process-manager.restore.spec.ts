@@ -27,6 +27,7 @@ import { AgentProcessManager } from './agent-process-manager.service';
 import { SessionMetadataStore } from '@ptah-extension/agent-sdk';
 import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
 import { AgentMessageRouter } from './agent-message-router.service';
+import { SystemCliLaneResumer } from './messaging/lane-resumers/system-cli-lane-resumer';
 import { AgentSpawnEnvironment } from './agent-spawn-environment.service';
 import { AgentOutputBuffer } from './agent-output-buffer.service';
 import { manifestFixture } from './testing/manifest.fixture';
@@ -62,6 +63,7 @@ const ROOT_B = 'D:\\projects\\workspace-b';
 
 function makeManager(options: {
   providerRoot: string | undefined;
+  antigravityModel?: string;
   resolver?: ICallerWorkspaceResolver | null;
   rememberLaneOwner?: jest.Mock;
   evaluateResume?: jest.Mock;
@@ -81,7 +83,8 @@ function makeManager(options: {
       .fn()
       .mockReturnValue(options.providerRoot ? [options.providerRoot] : []),
     getConfiguration: jest.fn(
-      (_section: string, _key: string, dflt?: unknown) => dflt,
+      (_section: string, key: string, dflt?: unknown) =>
+        key === 'agentOrchestration.antigravityModel' ? options.antigravityModel : dflt,
     ),
     setConfiguration: jest.fn(),
     onDidChangeConfiguration: jest.fn(),
@@ -186,6 +189,27 @@ function agentsOf(manager: AgentProcessManager): Map<
 }
 
 describe('AgentProcessManager.restoreAgents', () => {
+  it('refuses a cold message when settings select the restored exclusion', async () => {
+    const belowFloorModel = 'gemini-4-hydrogen-low';
+    const manager = makeManager({ providerRoot: ROOT_A, antigravityModel: belowFloorModel });
+    manager.restoreAgents([makeRef({
+      cli: 'antigravity',
+      floorExclusion: { routeId: 'r', phaseId: 'review', source: 'ranking', effort: 'high', belowFloorModel },
+    })], ROOT_A);
+    const info = manager.findAgentInfo(RESTORED_ID);
+    if (!info) throw new Error('Expected a restored agent');
+    const resumer = new SystemCliLaneResumer({
+      releaseIdleForResume: jest.fn(),
+      spawn: async request => {
+        await manager.prepareSdkHandleSpawn({ ...request, cli: info.cli });
+        throw new Error('Expected preflight to refuse the excluded model');
+      },
+    });
+    await expect(resumer.resume(info, 'continue')).rejects.toMatchObject({
+      code: 'policy-refused', message: expect.stringContaining('below the effort floor for review'),
+    });
+  });
+
   it('preserves a persisted turn sequence', () => {
     const manager = makeManager({ providerRoot: ROOT_A });
     manager.restoreAgents([makeRef({ turnSeq: 3 })], ROOT_A);
