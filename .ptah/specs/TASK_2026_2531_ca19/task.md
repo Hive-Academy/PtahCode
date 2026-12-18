@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2531_ca19
-status: backlog
+status: in_review
 type: FEATURE
 title: "Start a PR review when a collaborator mentions @PtahCode in a PR comment"
 depends_on: []
