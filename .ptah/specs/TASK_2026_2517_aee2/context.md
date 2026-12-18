@@ -69,7 +69,7 @@ why it goes wrong, and fix it.
 
 | PR | Scope | Root causes | PR # | State |
 | --- | --- | --- | --- | --- |
-| PR1 | Failure classification + antigravity seed match | D1-D3, C5 | #1919 | open, CI pending |
+| PR1 | Failure classification + antigravity seed match | D1-D3, C5 | #1919 | open; CI pass at 6facc7521f (19 pass, rest skipped); 0 review comments; CodeRabbit rate-limited; awaits human review |
 | PR2 | Scoring: challenger slot, exploration, seed fixes | B1-B6 | - | planned |
 | PR3 | Base-knowledge layer + user sources + settings UI | C1-C4, C6 | - | planned |
 | PR4 | Adoption: enforce pins, prompt, real-phase roster | A1-A4 | - | planned |
