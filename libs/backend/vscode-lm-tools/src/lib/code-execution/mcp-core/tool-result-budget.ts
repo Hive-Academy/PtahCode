@@ -30,7 +30,10 @@ import {
   READ_SYMBOL_RESULT_BUDGET_TOKENS,
   READ_SYMBOL_TOOL_NAME,
 } from './nav/read-symbol.limits';
-import { INSPECT_MAX_RESULT_CHARS, INSPECT_TOOL_NAME } from './nav/inspect.limits';
+import {
+  INSPECT_MAX_RESULT_CHARS,
+  INSPECT_TOOL_NAME,
+} from './nav/inspect.limits';
 import { LANE_USAGE_TOOL_NAME } from './tools/lane-usage.tool';
 import {
   applyOutputBudget,
@@ -161,7 +164,7 @@ export const TOOL_CONTENT_HINTS: Readonly<Record<string, ContentKind>> =
     ptah_get_symbol_index: 'preformatted',
     [READ_SYMBOL_TOOL_NAME]: 'preformatted',
     [GREP_TOOL_NAME]: 'preformatted',
-  [INSPECT_TOOL_NAME]: 'preformatted',
+    [INSPECT_TOOL_NAME]: 'preformatted',
     ptah_agent_spawn: 'preformatted',
     ptah_agent_status: 'preformatted',
     ptah_agent_read: 'preformatted',
@@ -177,6 +180,7 @@ export const TOOL_CONTENT_HINTS: Readonly<Record<string, ContentKind>> =
     ptah_session_status: 'preformatted',
     ptah_session_read: 'preformatted',
     ptah_session_stop: 'preformatted',
+    ptah_session_close: 'preformatted',
     ptah_session_clear_finished: 'preformatted',
     // Session handoff (TASK_2026_655): a short reply naming the new tab.
     ptah_session_handoff: 'preformatted',

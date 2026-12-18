@@ -29,7 +29,10 @@ describe('readTaskEndHookSettings', () => {
       censusCooldownMs: 21_600_000,
       maxWorktreesPerRun: 8,
       archive: { maxBytes: 268_435_456, maxFiles: 5000 },
-      taskCloseOut: { autoRemoveMergedWorktreeAndBranch: false },
+      taskCloseOut: {
+        autoRemoveMergedWorktreeAndBranch: false,
+        autoClearFinishedSessions: false,
+      },
       memory: {
         enabled: true,
         sessionEndEnabled: true,
@@ -50,6 +53,7 @@ describe('readTaskEndHookSettings', () => {
         [TASK_END_HOOK_KEYS.archiveMaxBytes]: 1024,
         [TASK_END_HOOK_KEYS.archiveMaxFiles]: 10,
         [TASK_END_HOOK_KEYS.autoRemoveMergedWorktreeAndBranch]: true,
+        [TASK_END_HOOK_KEYS.autoClearFinishedSessions]: true,
         [TASK_END_HOOK_KEYS.memoryEnabled]: false,
         [TASK_END_HOOK_KEYS.memorySessionEndEnabled]: false,
         [TASK_END_HOOK_KEYS.memoryBootScanIdleBackoffMs]: 1000,
@@ -63,7 +67,10 @@ describe('readTaskEndHookSettings', () => {
       censusCooldownMs: 0,
       maxWorktreesPerRun: 3,
       archive: { maxBytes: 1024, maxFiles: 10 },
-      taskCloseOut: { autoRemoveMergedWorktreeAndBranch: true },
+      taskCloseOut: {
+        autoRemoveMergedWorktreeAndBranch: true,
+        autoClearFinishedSessions: true,
+      },
       memory: {
         enabled: false,
         sessionEndEnabled: false,

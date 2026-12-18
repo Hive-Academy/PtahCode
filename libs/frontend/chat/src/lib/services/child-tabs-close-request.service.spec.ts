@@ -71,6 +71,20 @@ describe('ChildTabsCloseRequestService', () => {
   });
   afterEach(() => TestBed.resetTestingModule());
 
+  it('checks safety without closing either tab', async () => {
+    await service.closeTabs({
+      requestId: 'probe',
+      tabs: ['a', 'draft'].map((tabId) => ({
+        tabId,
+        checkSessionId: 'sdk-' + tabId,
+      })),
+    });
+    expect(close).not.toHaveBeenCalled();
+    expect(call.mock.calls[0][1].results).toEqual([
+      { tabId: 'a', outcome: 'skipped', reason: 'safe-to-close' },
+      { tabId: 'draft', outcome: 'skipped', reason: 'unsent-input' },
+    ]);
+  });
   it('closes safe tabs, keeps the others and replies once', async () => {
     await service.closeTabs({
       requestId: 'r1',
@@ -105,6 +119,16 @@ describe('ChildTabsCloseRequestService', () => {
     files: [],
     images: [],
     ...changes,
+  });
+
+  it('does not defer a live tab with a draft', async () => {
+    TestBed.inject(ComposerDraftStore).save('live', draft({ text: 'unsent' }));
+    await service.closeTabs({
+      requestId: 'live-probe',
+      tabs: [{ tabId: 'live', checkSessionId: 'sdk-live' }],
+    });
+    expect(call.mock.calls[0][1].results[0].reason).toBe('unsent-input');
+    expect(close).not.toHaveBeenCalled();
   });
 
   it.each([

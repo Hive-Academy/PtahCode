@@ -16,6 +16,7 @@ import {
 import type { MCPToolDefinition } from '../types';
 import {
   SessionClearFinishedArgsSchema,
+  SessionCloseArgsSchema,
   SessionHandoffArgsSchema,
   SessionReadArgsSchema,
   SessionSendArgsSchema,
@@ -29,6 +30,7 @@ export const SESSION_SEND_TOOL_NAME = 'ptah_session_send';
 export const SESSION_STATUS_TOOL_NAME = 'ptah_session_status';
 export const SESSION_READ_TOOL_NAME = 'ptah_session_read';
 export const SESSION_STOP_TOOL_NAME = 'ptah_session_stop';
+export const SESSION_CLOSE_TOOL_NAME = 'ptah_session_close';
 export const SESSION_CLEAR_FINISHED_TOOL_NAME = 'ptah_session_clear_finished';
 export const SESSION_HANDOFF_TOOL_NAME = 'ptah_session_handoff';
 
@@ -38,6 +40,7 @@ export const SESSION_TOOL_NAMES = [
   SESSION_STATUS_TOOL_NAME,
   SESSION_READ_TOOL_NAME,
   SESSION_STOP_TOOL_NAME,
+  SESSION_CLOSE_TOOL_NAME,
   SESSION_CLEAR_FINISHED_TOOL_NAME,
   SESSION_HANDOFF_TOOL_NAME,
 ] as const;
@@ -150,11 +153,26 @@ export function buildSessionStopTool(): MCPToolDefinition {
   return {
     name: SESSION_STOP_TOOL_NAME,
     description:
-      'Stop a child when its turn is quiet, or cancel a queued start. ' +
+      'End the running child or cancel a queued start. ' +
+      'Keeps the finished record and tab. Use ptah_session_close after the PR merges. ' +
       'On a handed-off id it refuses and names the successor unless followHandoff: true. ' +
       'Tab, transcript, worktree and branch remain. ' +
       HELD_NOTE,
     inputSchema: inputSchemaOf(SessionStopArgsSchema),
+  };
+}
+
+/** Build the `ptah_session_close` tool definition. */
+export function buildSessionCloseTool(): MCPToolDefinition {
+  return {
+    name: SESSION_CLOSE_TOOL_NAME,
+    description:
+      'Close a child session in one step: ends it if quiet, clears it from the child list, ' +
+      'and closes its renderer tab (defers tab close if a turn is still ending). ' +
+      'Refuses with a code on a live turn, queued messages, unsent input, pending permission, ' +
+      'or pending handoff. Worktrees, branches and transcripts remain. ' +
+      HELD_NOTE,
+    inputSchema: inputSchemaOf(SessionCloseArgsSchema),
   };
 }
 
@@ -163,7 +181,7 @@ export function buildSessionClearFinishedTool(): MCPToolDefinition {
   return {
     name: SESSION_CLEAR_FINISHED_TOOL_NAME,
     description:
-      'Removes only finished children from the caller\'s session list and reports cleared and skipped ids. ' +
+      "Removes only finished children from the caller's session list and reports cleared and skipped ids. " +
       'Optional closeTabs: true also closes the renderer tabs of cleared sessions. ' +
       'Tabs with unsent input, a live turn, queued messages or background work stay open and are reported. ' +
       'Transcripts stay in Previous sessions. Worktrees and branches are never deleted. ' +

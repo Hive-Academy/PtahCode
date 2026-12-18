@@ -12,10 +12,16 @@ const closeTabsSchema = z.object({
   requestId: z.string().min(1),
   tabs: z
     .array(
-      z.object({
-        tabId: z.string().min(1),
-        sessionId: z.string().min(1).nullable(),
-      }),
+      z.union([
+        z.object({
+          tabId: z.string().min(1),
+          checkSessionId: z.string().min(1).nullable(),
+        }),
+        z.object({
+          tabId: z.string().min(1),
+          sessionId: z.string().min(1).nullable(),
+        }),
+      ]),
     )
     .max(MAX_TABS),
 });
@@ -56,9 +62,16 @@ export class ChildTabsCloseRequestService {
         // One at a time: each close changes the tab list the next one reads.
         for (const target of parsed.data.tabs) {
           results.push(
-            await this.closer.closeIfSafe(target.tabId, target.sessionId, {
-              extraBlocker: (tab) => this.blocker.blockerOf(tab.id),
-            }),
+            await this.closer.closeIfSafe(
+              target.tabId,
+              'checkSessionId' in target
+                ? target.checkSessionId
+                : target.sessionId,
+              {
+                checkOnly: 'checkSessionId' in target,
+                extraBlocker: (tab) => this.blocker.blockerOf(tab.id),
+              },
+            ),
           );
         }
       } else {
