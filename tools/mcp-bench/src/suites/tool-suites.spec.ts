@@ -38,44 +38,75 @@ const ROOT =
 const abs = (relative: string): string => join(ROOT, relative);
 
 describe('result parsers', () => {
-  it('reads symbol hits as the truth location their line range covers, else file:start+1', () => {
+  it('ranks symbol hits by covered truth or their 1-based start line', () => {
     const text = JSON.stringify({
       index: { symbolCount: 3 },
       coverage: { clean: true },
-      bm25Only: false,
       hits: [
         {
-          filePath: 'libs/a/x.ts',
-          symbolName: 'other',
-          text: 'function other in libs/a/x.ts:1-3',
+          file: 'libs/a/x.ts',
+          name: 'other',
+          kind: 'function',
+          startLine: 2,
+          endLine: 4,
+          signature: 'function other()',
           score: 2,
         },
         {
-          filePath: abs('libs/a/y.ts'),
-          symbolName: 'target',
-          text: 'function target in libs/a/y.ts:9-20',
+          file: abs('libs/a/y.ts'),
+          name: 'target',
+          kind: 'function',
+          startLine: 9,
+          endLine: 20,
+          signature: 'function target()',
           score: 1,
         },
       ],
     });
     expect(
-      parseSymbolHits(text, ROOT, ['libs/a/y.ts:10'], false).ranked,
-    ).toEqual(['libs/a/x.ts:2', 'libs/a/y.ts:10']);
+      parseSymbolHits(text, ROOT, ['libs/a/x.ts:5', 'libs/a/y.ts:20'], false)
+        .ranked,
+    ).toEqual(['libs/a/x.ts:2', 'libs/a/y.ts:20']);
     expect(parseSymbolHits(text, ROOT, [], true).ranked).toEqual([
       'libs/a/x.ts',
       'libs/a/y.ts',
     ]);
   });
 
+  it('uses a single line without an end and the file without a start', () => {
+    const hit = {
+      kind: 'function',
+      signature: 'function foo()',
+      score: 1,
+      name: 'foo',
+    };
+    const text = JSON.stringify({
+      index: { symbolCount: 2 },
+      coverage: { clean: true },
+      hits: [
+        { ...hit, file: 'a.ts', startLine: 3 },
+        { ...hit, file: 'b.ts' },
+      ],
+    });
+    expect(
+      parseSymbolHits(text, ROOT, ['a.ts:4', 'b.ts:3'], false).ranked,
+    ).toEqual(['a.ts:3', 'b.ts']);
+  });
+
   it('treats an empty hit list as an abstention and an error-only answer as a parse error', () => {
-    expect(parseSymbolHits('{"hits":[]}', ROOT, [], false)).toEqual({
+    const empty = {
+      index: { symbolCount: 0 },
+      coverage: { clean: true },
+      hits: [],
+    };
+    expect(parseSymbolHits(JSON.stringify(empty), ROOT, [], false)).toEqual({
       ranked: [],
       abstained: true,
       symbolHits: [],
     });
     expect(() =>
       parseSymbolHits(
-        '{"hits":[],"error":"Code symbol index not available"}',
+        JSON.stringify({ ...empty, error: 'Code symbol index not available' }),
         ROOT,
         [],
         false,
@@ -86,7 +117,7 @@ describe('result parsers', () => {
   it('counts a budget-cut JSON body as a parse error, not as zero hits', () => {
     expect(() =>
       parseJsonResult(
-        '{"hits":[{"filePath":"a.ts"\n[reduced: none — partial, cut mid-line — full output: x]',
+        '{"hits":[{"file":"a.ts"\n[reduced: none — partial, cut mid-line — full output: x]',
       ),
     ).toThrow(ToolResultParseError);
     expect(
@@ -593,10 +624,22 @@ describe('the committed question bank', () => {
         maxResults: 10,
         includeCoverage: true,
       });
-      const text = 'function target in a.ts:9-20';
+      const text = 'a.ts:9-20 function target\n  function target()';
       expect(() => suite.parse(text, question)).toThrow(ToolResultParseError);
       const json = JSON.stringify({
-        hits: [{ filePath: 'a.ts', symbolName: 'target', text }],
+        index: { symbolCount: 1 },
+        coverage: { clean: true },
+        hits: [
+          {
+            file: 'a.ts',
+            name: 'target',
+            kind: 'function',
+            startLine: 9,
+            endLine: 20,
+            signature: 'function target()',
+            score: 1,
+          },
+        ],
       });
       const answer = suite.parse(json, question);
       const truth = suite.truth(question);

@@ -77,10 +77,9 @@ export function filesOnly(answer: Answer): Answer {
 }
 
 /**
- * `ptah_code_search_symbols` hits. A hit carries `filePath` and a text that
- * ends `in <rel>:<start>-<end>` (the indexer's row text); it names the truth
- * location it covers when that location's line lies in the range (either line
- * base), else `<file>:<start + 1>`. `fileLevel` reduces every hit to its file.
+ * Read the JSON hits returned by `ptah_code_search_symbols` with coverage.
+ * Rank each hit by the truth location inside its inclusive 1-based range,
+ * falling back to its start line. Unlocated and file-level hits rank by file.
  */
 export function parseSymbolHits(
   text: string,
@@ -94,27 +93,23 @@ export function parseSymbolHits(
   if (result['hits'].length === 0 && typeof result['error'] === 'string')
     throw new ToolResultParseError(`symbol search error: ${result['error']}`);
   const relative = relativeTo(root);
-  const symbolHits = result['hits'].map((raw, index) => {
-    const hit = asRecord(raw, `hit ${index}`);
-    if (typeof hit['filePath'] !== 'string')
-      throw new ToolResultParseError(`hit ${index} has no filePath`);
-    if (typeof hit['symbolName'] !== 'string')
-      throw new ToolResultParseError(`hit ${index} has no symbolName`);
-    return { file: relative(hit['filePath']), symbolName: hit['symbolName'] };
-  });
+  const symbolHits: SymbolHit[] = [];
   const ranked = result['hits'].map((raw, index) => {
     const hit = asRecord(raw, `hit ${index}`);
-    const file = symbolHits[index].file;
-    if (fileLevel) return file;
-    const range = /:(\d+)-(\d+)\s*$/.exec(String(hit['text'] ?? ''));
-    if (!range) return file;
-    const start = Number(range[1]);
-    const end = Number(range[2]);
+    if (typeof hit['file'] !== 'string')
+      throw new ToolResultParseError(`hit ${index} has no file`);
+    if (typeof hit['name'] !== 'string')
+      throw new ToolResultParseError(`hit ${index} has no name`);
+    const file = relative(hit['file']);
+    symbolHits.push({ file, symbolName: hit['name'] });
+    const start = hit['startLine'];
+    if (fileLevel || typeof start !== 'number') return file;
+    const end = typeof hit['endLine'] === 'number' ? hit['endLine'] : start;
     const covered = truth.find((location) => {
       const line = Number(/:(\d+)$/.exec(location)?.[1] ?? Number.NaN);
-      return fileOf(location) === file && line >= start && line <= end + 1;
+      return fileOf(location) === file && line >= start && line <= end;
     });
-    return covered ?? `${file}:${start + 1}`;
+    return covered ?? `${file}:${start}`;
   });
   return { ...answerOf(ranked), symbolHits };
 }
