@@ -1265,6 +1265,16 @@ export class SessionSpawnerService implements ISessionSpawner {
       // degradation-audit: reported - a vanished worktree is rolled back and refused.
       return this.failAfterCheckout(worktree, `Could not resolve the child worktree: ${errorMessage(error)}`);
     }
+    const taskId = request.taskId ?? (paths.taskFolder && basename(paths.taskFolder));
+    if (!request.attachToSessionId && taskId) {
+      const error = await childTaskError(canonicalWorktreePath, request);
+      if (error) {
+        return this.failAfterCheckout(
+          worktree,
+          `The new worktree (from baseRef) has no valid task.md for ${taskId}; commit the task to the baseRef/branch you start from (or attach to the worktree that holds it) and retry.`,
+        );
+      }
+    }
 
     const parentSdkSessionId = this.sdkIdOf(guard.caller);
     const label = request.label?.trim() || branch;

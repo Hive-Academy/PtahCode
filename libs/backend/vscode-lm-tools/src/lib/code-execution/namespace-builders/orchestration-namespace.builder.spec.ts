@@ -176,6 +176,32 @@ describe('buildOrchestrationNamespace — state persistence', () => {
     expect((await ns.getState('TASK_A'))?.phase).toBe('design');
   });
 
+  it('rejects a different directory at the same path after carrier validation', async () => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeTask('TASK_A');
+    await writeTask('TASK_B');
+    const directory = taskFolder('TASK_A');
+    const originalOpen = fs.promises.open;
+    const spy = jest.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === path.join(directory, 'task.md')) {
+        const close = handle.close.bind(handle);
+        jest.spyOn(handle, 'close').mockImplementationOnce(async () => {
+          await close();
+          await fs.promises.rename(directory, taskFolder('moved'));
+          await fs.promises.rename(taskFolder('TASK_B'), directory);
+        });
+      }
+      return handle;
+    });
+    try {
+      await expect(ns.setState('TASK_A', {})).rejects.toThrow('directory changed');
+      expect(await fs.promises.readdir(directory)).toEqual(['task.md']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('refuses a directory swap before publishing state', async () => {
     const ns = buildOrchestrationNamespace(makeDeps());
     await writeTask('TASK_A');

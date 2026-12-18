@@ -666,7 +666,7 @@ describe('registered same-task attach', () => {
   it.each([
     { taskId: 'TASK_SOURCE' },
     { taskFolder: '.ptah/specs/TASK_SOURCE' },
-  ])('requires a valid source task before provisioning %o', async (reference) => {
+  ])('requires a valid task in the source and fresh checkout for %o', async (reference) => {
     const root = mkdtempSync(join(tmpdir(), 'ptah-task-source-'));
     const folder = join(root, '.ptah', 'specs', 'TASK_SOURCE');
     const carrier = join(folder, 'task.md');
@@ -697,13 +697,27 @@ describe('registered same-task attach', () => {
       await expect(start()).resolves.toMatchObject(refusal);
       expect(h.provisioner.create).not.toHaveBeenCalled();
       writeFileSync(carrier, '---\ntitle: Existing task\nstatus: backlog\n---\n');
+      await expect(start()).resolves.toMatchObject({
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: expect.stringContaining('no valid task.md for TASK_SOURCE'),
+      });
+      expect(h.provisioner.rollback).toHaveBeenCalledWith(
+        expect.objectContaining({ worktreePath: resolveWorktreePath(root, BRANCH) }),
+      );
+      expect(h.host.startChildSession).not.toHaveBeenCalled();
+
+      const target = join(resolveWorktreePath(root, BRANCH), '.ptah', 'specs', 'TASK_SOURCE', 'task.md');
+      sessionSpawnerFsKind.current = (path) => String(path) === target ? 'file' : undefined;
       await expect(start()).resolves.toMatchObject({ ok: true });
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
       rmSync(carrier);
       await expect(start()).resolves.toMatchObject({
         ...refusal, detail: expect.stringMatching(/task\.md.*ptah_task_create/),
       });
-      expect(h.provisioner.create).toHaveBeenCalledTimes(1);
+      expect(h.provisioner.create).toHaveBeenCalledTimes(2);
     } finally {
+      sessionSpawnerFsKind.current = null;
       jest.mocked(realpath).mockImplementation(async (path) => String(path));
       h.spawner.dispose();
       rmSync(root, { recursive: true, force: true });
