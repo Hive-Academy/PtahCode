@@ -23,6 +23,7 @@ import {
 import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import {
   DECISION_MODEL_KEY_NEEDS_HTTPS,
+  GEMINI_DECISION_MODEL,
   type AgentListDecisionModelsResult,
   type AgentOrchestrationConfig,
   type DecisionModelStatusDto,
@@ -653,6 +654,64 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
       expect(text('decision-locality')).toBe(
         'The request text and lane data are sent to decide.example.com.',
       );
+    });
+  });
+
+  describe('Gemini Decision (TASK_2026_2527_e8fa)', () => {
+    it('shows remote disclosure and fixed model, hides key input, and routes draft setup to gemini-api', async () => {
+      const emitted: string[] = [];
+      await create();
+      fixture.componentInstance.setupProviderRequested.subscribe((id) =>
+        emitted.push(id),
+      );
+      await open();
+      await pickKind('gemini-decision');
+
+      expect(call).toHaveBeenCalledWith(
+        'agent:listDecisionModels',
+        { source: 'gemini-decision' },
+        { timeout: 5000 },
+      );
+      expect(byTestId('decision-api-key')).toBeNull();
+      expect(byTestId('decision-model')).toBeNull();
+      expect(byTestId<HTMLInputElement>('decision-fixed-model')?.value).toBe(
+        GEMINI_DECISION_MODEL,
+      );
+      expect(text('decision-gemini-help')).toContain('Gemini API key');
+      expect(text('decision-gemini-help')).toContain('Google Gemini API');
+      expect(text('decision-model-help')).not.toContain('Ollama Cloud');
+      expect(saveButton()?.disabled).toBe(false);
+
+      byTestId<HTMLButtonElement>('decision-gemini-setup')?.click();
+      await flush();
+      expect(emitted).toEqual(['gemini-api']);
+      expect(byTestId('consumer-editor-decision')).toBeNull();
+    });
+
+    it('saves selection only with Undo and drops any key typed for another kind', async () => {
+      await create(
+        status({
+          selection: { kind: 'ollama', model: 'tev1' },
+          locality: 'local',
+          reportsConfidence: true,
+          state: 'ready',
+        }),
+      );
+      await open();
+      await pickKind('jev');
+      await type('decision-api-key', 'sk-jev-stale');
+      await pickKind('gemini-decision');
+      expect(byTestId('decision-api-key')).toBeNull();
+      await save();
+      expect(setConfigCalls()).toEqual([
+        {
+          decisionModel: {
+            kind: 'gemini-decision',
+            model: GEMINI_DECISION_MODEL,
+          },
+        },
+      ]);
+      expect(feedback.toast()?.canUndo).toBe(true);
     });
   });
 });

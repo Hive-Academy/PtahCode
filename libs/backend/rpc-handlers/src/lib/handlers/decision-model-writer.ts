@@ -59,6 +59,8 @@ export function sameDecisionModelSelection(
       return b.kind === 'unset';
     case 'ollama':
       return b.kind === 'ollama' && b.model === a.model;
+    case 'gemini-decision':
+      return b.kind === 'gemini-decision' && b.model === a.model;
     case 'jev':
       return b.kind === 'jev' && b.model === a.model;
     case 'ollama-cloud':

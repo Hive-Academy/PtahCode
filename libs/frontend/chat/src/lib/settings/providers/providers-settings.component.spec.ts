@@ -3646,6 +3646,10 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
     providerId: 'openai-codex',
     tab: 'credentials',
   };
+  const GEMINI_REQUEST: ProvidersSettingsDrawerRequest = {
+    providerId: 'gemini-api',
+    tab: 'credentials',
+  };
   const openDrawer = () =>
     fixture.debugElement
       .query(By.directive(ConnectionDetailDrawerComponent))
@@ -3762,6 +3766,57 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
     it('on the inert host, opens nothing', async () => {
       await setup(false);
       await requestDrawer(ACCOUNTS_REQUEST);
+      expect(openDrawer()).toBeNull();
+    });
+
+    it('in Electron, opens the Gemini API drawer on Credentials, consumes after opening, and hides Connect Codex', async () => {
+      await setup(true);
+      const gemini: ProvidersConnection = {
+        ...connection('gemini-api'),
+        name: 'Antigravity (API)',
+        authMode: 'apiKey',
+        hasKey: false,
+      };
+      const consumed = jest.fn(() => {
+        fixture.componentRef.setInput('requestedDrawer', null);
+      });
+      fixture.componentInstance.requestedDrawerConsumed.subscribe(consumed);
+      stateStub.connections.set({ status: 'loading', data: null, error: null });
+      await requestDrawer(GEMINI_REQUEST);
+      expect(openDrawer()).toBeNull();
+
+      stateStub.connections.set(ready([claudeCli, gemini]));
+      await render();
+      expect(openDrawer()?.connection()?.id).toBe('gemini-api');
+      expect(openDrawer()?.initialTab()).toBe('credentials');
+      expect(consumed).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('[data-testid="connect-codex"]')).toBeNull();
+
+      await closeDrawerFromFooter();
+      expect(consumed).toHaveBeenCalledTimes(1);
+      expect(openDrawer()).toBeNull();
+    });
+
+    it('in Electron, falls back to Connections and consumes when gemini-api is absent', async () => {
+      await setup(true);
+      const consumed = jest.fn(() => {
+        fixture.componentRef.setInput('requestedDrawer', null);
+      });
+      fixture.componentInstance.requestedDrawerConsumed.subscribe(consumed);
+      stateStub.connections.set(ready([claudeCli]));
+      await requestDrawer(GEMINI_REQUEST);
+      expect(openDrawer()).toBeNull();
+      expect(consumed).toHaveBeenCalledTimes(1);
+      expect(document.activeElement).toBe(
+        document.querySelector('[data-focus="connections"]'),
+      );
+      expect(document.querySelector('[data-testid="connect-codex"]')).toBeNull();
+    });
+
+    it('does not open the Gemini API drawer on a non-Electron host', async () => {
+      await setup(false);
+      stateStub.connections.set(ready([claudeCli, connection('gemini-api')]));
+      await requestDrawer(GEMINI_REQUEST);
       expect(openDrawer()).toBeNull();
     });
   });

@@ -92,7 +92,7 @@ export type OpenedCaller =
       /** The selection the target was resolved for (404 re-check identity). */
       readonly selection: DecisionModelSelection;
       readonly target: SystemOneTarget;
-      readonly provider: 'ollama' | 'jev';
+      readonly provider: 'ollama' | 'jev' | 'gemini-decision';
     }
   | {
       readonly kind: 'structured';
