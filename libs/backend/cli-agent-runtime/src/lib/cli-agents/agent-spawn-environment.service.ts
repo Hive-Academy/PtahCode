@@ -270,6 +270,7 @@ export class AgentSpawnEnvironment {
         'ptah', 'agentOrchestration.spawnRoutingPolicy',
       ) !== 'off';
     } catch {
+      // degradation-audit: optional-capability - an unreadable policy fails safe to enforcement
       this.logger.debug('Spawn routing policy read failed. Using enforce.');
       return true;
     }
