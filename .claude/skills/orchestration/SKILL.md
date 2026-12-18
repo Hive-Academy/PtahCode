@@ -91,8 +91,11 @@ batch / fix) during `visual-review`.
   contents ([task-tracking.md § Continuation](references/task-tracking.md#continuation)).
 - `/orchestrate TASK_A TASK_B ...` or an explicit fleet request → validate every task ID before
   spawning, then load [fleet.md](references/fleet.md). One ID keeps ordinary continuation.
-- Anything else → **new task**: 1. Create the worktree from `main` (`ptah_git_worktree_add`). 2. Create the task folder inside it (`ptah_task_create { worktreePath }`), then write `context.md`. Never create task files in the main checkout. Create `task.md` first inside the worktree
-  ([task-tracking.md § New task](references/task-tracking.md#new-task)).
+- Anything else → **new task**: 1. Create the worktree from `main` (`ptah_git_worktree_add`). 2. Create the task folder inside it (`ptah_task_create { worktreePath }`), then write `context.md`. Never create task files in the main checkout.
+  See [task tracking](references/task-tracking.md#new-task).
+  Use only `ptah_task_create` to create task folders. If it fails, report the failure and stop.
+  Never run `mkdir` or hand-write `task.md`. `ptah_session_start` with `taskFolder` or `taskId`
+  and `orchestration.setState` refuse missing or invalid `task.md`.
 - `parity-inventory.md` is **REQUIRED** when replacing, consolidating, rebuilding or redesigning
   an existing surface. The `plan` phase writes it from the **OLD code before design starts**. In flows without
   a `plan` phase (including BUGFIX and REFACTORING), the orchestrator first runs `architecture` in

@@ -9,6 +9,8 @@
  * agent-sdk, never frontend.
  */
 
+export { resolveTaskCarrier, taskCarrierError } from './lib/task-carrier';
+
 // Pure parser / writer (frontmatter).
 export {
   parseTaskFile,

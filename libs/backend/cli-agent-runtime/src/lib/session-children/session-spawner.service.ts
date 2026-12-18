@@ -28,8 +28,9 @@ import {
 import { SESSION_CHILD_START_LIMIT, SessionChildStartStore } from './session-child-start.store';
 import { waitForChildStart } from './session-start-stop-wait';
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
-import { isAbsolute, join, relative, resolve } from 'node:path';
-import { access, readFile, realpath, stat } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { taskCarrierError } from '@ptah-extension/task-specs';
+import { access, readFile, realpath } from 'node:fs/promises';
 import {
   SDK_TOKENS,
   ProviderTurnEndError,
@@ -73,7 +74,6 @@ import {
   type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import {
-  CARRIER_FILE,
   stripSpokenBlock,
   formatChildPauseNotice,
   formatProviderHang,
@@ -145,6 +145,7 @@ import {
 } from './handoff-watchdog-recovery';
 import { deliveryTarget } from './session-handoff-lineage';
 import type { SessionHandoffAckStore } from './session-handoff-ack.store';
+import { canAutoClearChild, hasAutoClearBlocker, hasDeliveredSuccess } from './session-child-auto-clear';
 import { childOutcomeOf } from './session-child-outcome';
 import { transferHeldPeerMessages } from './session-held-message-transfer';
 import type { ChildTabCloseOutcome, ChildTabCloser } from './child-tab-closer.port';
@@ -283,6 +284,9 @@ interface ChildRuntime {
   /** Set while the spawner itself ends the child; events are then ignored. */
   stopping: boolean;
   pendingRequestId?: string;
+  /** Preserve blockers that terminal cleanup removes from the registry. */
+  autoClearBlocked?: boolean;
+  deliveredParentId?: string;
 }
 
 interface ChildHandoffOwner {
@@ -674,7 +678,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     const { caller, callerSdkId, adapter, host } = eligibility;
     const root = this.resolveRoot();
     if (typeof root !== 'string') return root;
+    // Task-bearing retries must pass carrier validation before joining a
+    // same-branch start. provisionAndStart repeats the lookup after validation.
     const existing =
+      request.taskFolder === undefined &&
+      request.taskId === undefined &&
       !request.attachToSessionId &&
       this.existingStart([caller, callerSdkId], request.branch?.trim() ?? '', root);
     if (existing && existing.startup?.kind !== 'reconciliation-required') {
@@ -747,6 +755,39 @@ export class SessionSpawnerService implements ISessionSpawner {
     const paths = resolveChildPaths(plannedPath, request);
     if (!paths.ok) return this.refuseStart('invalid-arguments', paths.detail);
 
+    if (request.taskId !== undefined && !/^[A-Za-z0-9_-]+$/.test(request.taskId)) {
+      return this.refuseStart('invalid-arguments', 'taskId has an invalid form');
+    }
+    const joinExisting = () => {
+      const existing = !request.attachToSessionId &&
+        this.existingStart([guard.caller, this.sdkIdOf(guard.caller)], branch, root);
+      if (!existing || existing === reuse) return undefined;
+      const joined: Extract<SessionChildStartResult, { ok: true }> = {
+        ok: true,
+        child: this.snapshotOf(existing),
+        alreadyExists: true,
+      };
+      if (existing.startup?.kind !== 'reconciliation-required')
+        return this.joinPendingStart(joined);
+      const id = existing.childSessionId;
+      const pending = this.recoveringStarts.get(id);
+      if (pending) return pending;
+      const recovery = this.recoverStart(existing, request, guard, joined)
+        .finally(() => { this.recoveringStarts.delete(id); });
+      this.recoveringStarts.set(id, recovery);
+      return recovery;
+    };
+
+    // A fresh checkout comes from baseRef and may lack the caller's uncommitted
+    // task. Check the scoped source workspace before Git. Attach checks the
+    // existing canonical worktree instead, including tasks created there.
+    if (!request.attachToSessionId && (request.taskFolder || request.taskId)) {
+      const error = await childTaskError(root, request);
+      if (error) return this.refuseStart('invalid-arguments', error);
+      const existing = joinExisting();
+      if (existing) return existing;
+    }
+
     const skillPrompts: string[] = [];
     const resolvedSkills: { name: string; text: string }[] = [];
     for (const skill of request.skills ?? request.phase?.skills ?? []) {
@@ -790,24 +831,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       return this.refuseStart('chat-runtime-unavailable', 'the host is shutting down');
     if (!guard.adapter.isSessionActive(guard.caller))
       return this.refuseStart('unattributed-caller', 'The parent session ended before the child was admitted.');
-    const existing = !request.attachToSessionId &&
-      this.existingStart([guard.caller, this.sdkIdOf(guard.caller)], branch, root);
-    if (existing && existing !== reuse) {
-      const joined: Extract<SessionChildStartResult, { ok: true }> = {
-        ok: true,
-        child: this.snapshotOf(existing),
-        alreadyExists: true,
-      };
-      if (existing.startup?.kind !== 'reconciliation-required')
-        return this.joinPendingStart(joined);
-      const id = existing.childSessionId;
-      const pending = this.recoveringStarts.get(id);
-      if (pending) return pending;
-      const recovery = this.recoverStart(existing, request, guard, joined)
-        .finally(() => { this.recoveringStarts.delete(id); });
-      this.recoveringStarts.set(id, recovery);
-      return recovery;
-    }
+    // Another start may have registered while we were reading skills.
+    const existing = joinExisting();
+    if (existing) return existing;
     if (!reuse && this.startupRecords.size >= SESSION_CHILD_START_LIMIT)
       return this.refuseStart('cap-reached', 'The host startup history is full. Resolve pending reconciliation before starting another child.');
 
@@ -1141,10 +1167,9 @@ export class SessionSpawnerService implements ISessionSpawner {
           `attach requires a registered child with the same taskId, canonical worktree and branch (${ATTACH_REFUSAL_TEXT['worktree-differs']})`,
         );
       }
-      // A child often starts before its task exists and creates the task
-      // folder itself, so its record has no task id. The task folder in the
-      // worktree then proves the task. The new child records the task id.
-      //
+      const error = await childTaskError(canonical, request);
+      if (error) return this.refuseStart('branch-exists', error);
+
       // Only this fallback takes the per-worktree claim and refuses a live
       // occupant. An attach to a record with the same recorded task id is the
       // parent's explicit request for one more session of that task in the
@@ -1152,37 +1177,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       // serialize on the claim.
       if (check.taskUnrecorded) {
         const taskId = request.taskId ?? '';
-        // The caller's schema validates the id; this guard keeps the path
-        // join below inside `.ptah/specs` for any other caller.
-        if (!/^[A-Za-z0-9_-]+$/.test(taskId)) {
-          return this.refuseStart(
-            'invalid-arguments',
-            'taskId has an invalid form',
-          );
-        }
-        const taskFolder = join(canonical, '.ptah', 'specs', taskId);
-        // The task carrier `task.md` proves a real task folder (a plain file
-        // or an empty directory at the task path does not). It must resolve
-        // inside the worktree: a symlink in `.ptah` or `.ptah/specs` must not
-        // let an outside entry prove the task. It must be a regular file: a
-        // directory named `task.md` is not a task carrier.
-        const carrier = join(taskFolder, CARRIER_FILE);
-        // degradation-audit: reported - an unresolvable carrier is not
-        // present, so the start is refused with the reason below.
-        const provenCarrier = await realpath(carrier).catch(() => undefined);
-        const present =
-          provenCarrier !== undefined &&
-          isPathWithinRoots(provenCarrier, [canonical]) &&
-          (await stat(provenCarrier).then(
-            (entry) => entry.isFile(),
-            () => false,
-          ));
-        if (!present) {
-          return this.refuseStart(
-            'branch-exists',
-            `attach requires a registered child with the same taskId, canonical worktree and branch (the registered child has no task id and the task carrier ${carrier} is missing or outside the worktree)`,
-          );
-        }
         // The wait above let the registry change. Decide on the current
         // state, then claim the worktree in the same synchronous step, so
         // one worktree never gets two coordinators from this fallback.
@@ -1274,6 +1268,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     } catch (error: unknown) {
       // degradation-audit: reported - a vanished worktree is rolled back and refused.
       return this.failAfterCheckout(worktree, `Could not resolve the child worktree: ${errorMessage(error)}`);
+    }
+    const taskId = request.taskId ?? (paths.taskFolder && basename(paths.taskFolder));
+    if (!request.attachToSessionId && taskId) {
+      const error = await childTaskError(canonicalWorktreePath, request);
+      if (error) {
+        return this.failAfterCheckout(
+          worktree,
+          `The new worktree (from baseRef) has no valid task.md for ${taskId}; commit the task to the baseRef/branch you start from (or attach to the worktree that holds it) and retry.`,
+        );
+      }
     }
 
     const parentSdkSessionId = this.sdkIdOf(guard.caller);
@@ -1884,6 +1888,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.watchdogRecovery.cancel(this.firstInputKey(target, runtime));
     }
 
+    // Interrupting the provider can resolve a pending permission before stop returns.
+    const blockedAtStop = hasAutoClearBlocker(target) || runtime?.pendingRequestId;
     let reason = 'stopped-by-parent';
     let stop: Awaited<ReturnType<typeof this.verifyAndHardStop>>;
     try {
@@ -1913,6 +1919,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     if (admission && this.pendingStarts.has(id))
       this.cancelAdmission(admission, 'cancelled during start: stopped by parent');
+    if (blockedAtStop) this.registry.update(id, { autoClearBlocked: true });
     this.registry.markEnded(id, 'stopped', reason, undefined, 'parent-stop');
     this.releaseResources(id);
     // After the awaited interrupt: the run is over, so no late result can
@@ -2128,6 +2135,71 @@ export class SessionSpawnerService implements ISessionSpawner {
     return { ...result, tabs };
   }
 
+  private async maybeAutoClearDelivered(
+    snapshot: SessionChildRecord,
+    runtime?: ChildRuntime,
+    recipient?: string,
+  ): Promise<void> {
+    const { childSessionId, parentSessionId, turnsSettled: turn } = snapshot;
+    if (!hasDeliveredSuccess(snapshot)) return;
+    // Normalize the SDK alias while we still know which tab received this turn.
+    const deliveredParentId = recipient === undefined
+      ? runtime?.deliveredParentId
+      : recipient === snapshot.parentSdkSessionId ? parentSessionId : recipient;
+    if (runtime && recipient) runtime.deliveredParentId = deliveredParentId;
+    try {
+      // Let settlement and synchronous teardown finish. Removal in
+      // clearFinishedAndCloseTabs is synchronous before its first await.
+      await Promise.resolve();
+      if (this.disposed || !readSessionChildSettings(this.workspace).autoClearFinished) return;
+      const child = this.registry.get(childSessionId);
+      const settled = runtime?.settledTurns.get(turn);
+      if (
+        !child || !canAutoClearChild(snapshot, child, deliveredParentId) ||
+        runtime?.autoClearBlocked || runtime?.pendingRequestId ||
+        runtime?.succeeding || runtime?.handoffOwner ||
+        (settled && settled.status !== 'completed') ||
+        this.hasPendingAutoClearWork(child)
+      ) return;
+
+      // Registry updates replace the record, including reparenting and new turns.
+      if (this.registry.get(childSessionId) !== child) return;
+      await this.clearFinishedAndCloseTabs({
+        callerSessionId: parentSessionId,
+        childSessionIds: [childSessionId],
+        closeTabs: true,
+      });
+    } catch (error: unknown) {
+      // degradation-audit: reported - optional cleanup must never disrupt settlement.
+      try {
+        this.log(`Auto-clear of ${childSessionId} failed: ${errorMessage(error)}`);
+      } catch {
+        // degradation-audit: optional-capability - the output channel may already be disposed.
+      }
+    }
+  }
+
+  private hasPendingAutoClearWork(child: SessionChildRecord): boolean {
+    const id = child.childSessionId;
+    const startup = this.startupRows.get(id)?.state;
+    if (
+      this.runtimes.has(id) || this.retiring.has(id) ||
+      this.pendingStarts.has(id) || this.recoveringStarts.has(id) ||
+      (startup && startup.kind !== 'failed') ||
+      this.activeIdOf(child) || this.hasRunningLane(child)
+    ) return true;
+
+    const phase = this.phaseOf(child);
+    if (phase && phase !== 'idle') return true;
+    const root = this.findRoot(id, child.sdkSessionId);
+    if (root && (isRootBusy(root) || readHandoffSdkWork(root)?.length !== 0)) return true;
+    for (const raw of [id, child.sdkSessionId]) {
+      const target = SessionId.safeParse(raw);
+      if (target && this.adapter?.listQueuedFollowUps?.(target)?.length) return true;
+    }
+    return false;
+  }
+
   private async closeClearedTabs(
     targets: readonly AgentSessionCloseTabTarget[],
   ): Promise<readonly ChildTabCloseOutcome[]> {
@@ -2175,7 +2247,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       const held = child.heldCompletion;
       if (!held) continue;
       envelopes.push(held.envelope);
-      this.registry.update(child.childSessionId, {
+      const delivered = this.registry.update(child.childSessionId, {
+        autoClearBlocked: true,
         heldCompletion: undefined,
         lastCompletion: {
           turn: held.envelope.turn,
@@ -2184,6 +2257,9 @@ export class SessionSpawnerService implements ISessionSpawner {
           ...(held.envelope.cause ? { cause: held.envelope.cause } : {}),
         },
       });
+      if (delivered) {
+        void this.maybeAutoClearDelivered(delivered, this.runtimes.get(child.childSessionId), child.parentSessionId);
+      }
       this.log(
         `held completion of ${child.childSessionId} (turn ${held.envelope.turn}) handed to ${caller}`,
       );
@@ -2387,6 +2463,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
     if (!runtime || runtime.stopping) return;
+    if (hasAutoClearBlocker(child) || runtime.pendingRequestId) runtime.autoClearBlocked = true;
     this.clearChildPause(child);
     if (child.terminalStatus) {
       // A succession in flight marks the record handed-off before its start
@@ -2552,7 +2629,10 @@ export class SessionSpawnerService implements ISessionSpawner {
         runtime.watchdogFailure = undefined;
       }
       // The end was harmless: its cause must not route a later, different end.
-      if (runtime) runtime.endCause = undefined;
+      if (runtime) {
+        runtime.endCause = undefined;
+        runtime.autoClearBlocked = false;
+      }
       this.log(
         `${childSessionId} is live again after its session end; grace expired harmlessly`,
       );
@@ -2637,6 +2717,9 @@ export class SessionSpawnerService implements ISessionSpawner {
     const runtime = this.runtimes.get(childSessionId);
     if (runtime) runtime.stopping = true;
     const lanes = this.adoptToParent(child);
+    if (runtime?.autoClearBlocked || (wasWorking && turnUnsettled)) {
+      this.registry.update(childSessionId, { autoClearBlocked: true });
+    }
     this.registry.markEnded(
       childSessionId,
       'ended',
@@ -2928,6 +3011,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       ? this.registry.update(childSessionId, { lastRecap })
       : this.registry.get(childSessionId);
     if (!child) return;
+    const deliveryRuntime = this.runtimes.get(childSessionId);
     let delivery: SessionChildCompletionDelivery;
     try {
       delivery = await this.notifier.signalSessionChild(
@@ -3001,7 +3085,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         },
       };
     }
-    this.recordDelivery(childSessionId, turn, delivery, source, status);
+    this.recordDelivery(childSessionId, turn, delivery, source, status, deliveryRuntime);
   }
 
   /**
@@ -3047,6 +3131,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     delivery: SessionChildCompletionDelivery,
     source: SettleSource,
     status: SessionChildSettle['status'],
+    deliveryRuntime?: ChildRuntime,
   ): void {
     // Monotonic ownership (TASK_2026_2378 D11, review-codex-3.md finding 3):
     // a delivery for a turn OLDER than the turn already recorded on
@@ -3090,7 +3175,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       }
     }
     if (delivery.delivered) {
-      this.registry.update(childSessionId, {
+      const delivered = this.registry.update(childSessionId, {
         heldCompletion: undefined,
         lastCompletion: {
           turn,
@@ -3099,6 +3184,9 @@ export class SessionSpawnerService implements ISessionSpawner {
           ...(delivery.envelope.cause ? { cause: delivery.envelope.cause } : {}),
         },
       });
+      if (delivered && status === 'completed') {
+        void this.maybeAutoClearDelivered(delivered, deliveryRuntime, delivery.parentSessionId);
+      }
       this.log(
         `${childSessionId} turn ${turn} settled (${delivery.envelope.verdict}); delivered to ${delivery.parentSessionId}`,
       );
@@ -3110,6 +3198,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       : delivery.reason;
     // Latest wins: a newer settle replaces an older held completion.
     this.registry.update(childSessionId, {
+      autoClearBlocked: true,
       heldCompletion: {
         heldSince: new Date().toISOString(),
         envelope: delivery.envelope,
@@ -3502,6 +3591,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     delete snapshot['task'];
     delete snapshot['terminalStatus'];
     delete snapshot['paused'];
+    delete snapshot['autoClearBlocked'];
     delete snapshot['endCause'];
     delete snapshot['heldCompletion'];
     delete snapshot['sdkSessionIdInferred'];
@@ -3571,6 +3661,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.watchdogRecovery.forget(this.firstInputKey(child, runtime));
     }
     this.runtimes.delete(childSessionId);
+    // A delivered turn can stay idle until a later stop or grace expiry.
+    if (child) void this.maybeAutoClearDelivered(child, runtime);
     this.clearTimers(runtime);
     runtime.releasePolicy?.();
     runtime.releasePolicy = undefined;
@@ -4475,6 +4567,21 @@ type ChildPaths =
       readonly deliverables: readonly string[];
     }
   | { readonly ok: false; readonly detail: string };
+
+async function childTaskError(
+  root: string,
+  request: Pick<SessionChildStartRequest, 'taskFolder' | 'taskId'>,
+): Promise<string | undefined> {
+  const folder = request.taskFolder && resolve(root, request.taskFolder.trim());
+  const byId = request.taskId && join(root, '.ptah', 'specs', request.taskId);
+  if (folder && byId && folder !== byId) {
+    return 'taskFolder must identify the same task as taskId';
+  }
+  const target = folder || byId;
+  return target
+    ? taskCarrierError(root, target, request.taskId ?? basename(target))
+    : undefined;
+}
 
 /**
  * Resolve the task folder and every deliverable inside the child's future

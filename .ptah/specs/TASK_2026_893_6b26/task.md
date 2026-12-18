@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_893_6b26
-status: completed
+status: done
 type: FEATURE
 title: Adding Arabic Support in Chat Messages
 depends_on: []

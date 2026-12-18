@@ -9,6 +9,7 @@ import { ROTATION_MAX_KEYS, ROTATION_STORAGE_KEY } from '../routing-constants';
 import { type LaneCandidate, defaultLaneFacts } from './candidate.types';
 import { spread, type RankedCandidate } from './spread';
 import {
+  CHALLENGE_CLOCK_KEY,
   ROTATION_DOCUMENT_VERSION,
   ROTATION_UNAVAILABLE_REASON,
   RotationStore,
@@ -333,5 +334,48 @@ describe('rotation store', () => {
     const loaded = store.load().state;
     expect(lastCandidateId(loaded, other)).toBe('kept');
     expect(lastCandidateId(loaded, key)).toBe('second');
+  });
+});
+
+describe('challenge clock', () => {
+  const due = { version: 1, sinceLastChallenge: { tests: 9 } } as const;
+
+  it('exposes queued updates and recovers the latest counters after restart', async () => {
+    const storage = new MemoryStorage();
+    const store = new RotationStore(storage, recordingLogger());
+    expect(store.loadChallengeClock()).toEqual({ version: 1, sinceLastChallenge: {} });
+    const first = store.saveChallengeClock(due);
+    const reset = { version: 1, sinceLastChallenge: { tests: 0 } } as const;
+    const second = store.saveChallengeClock(reset);
+    expect(store.loadChallengeClock()).toEqual(reset);
+    await Promise.all([first, second]);
+    expect(new RotationStore(storage, recordingLogger()).loadChallengeClock()).toEqual(reset);
+    expect(storage.keys()).toEqual([CHALLENGE_CLOCK_KEY]);
+  });
+
+  it('repairs malformed state once and fails closed on storage errors', async () => {
+    const storage = new MemoryStorage();
+    const logger = recordingLogger();
+    const store = new RotationStore(storage, logger);
+    storage.values.set(CHALLENGE_CLOCK_KEY, { version: 1, sinceLastChallenge: { tests: 10 } });
+    const empty = { version: 1, sinceLastChallenge: {} } as const;
+    expect(store.loadChallengeClock()).toEqual(empty);
+    expect(store.loadChallengeClock()).toEqual(empty);
+    await store.save(emptyRotationState());
+    expect(storage.get(CHALLENGE_CLOCK_KEY)).toEqual(empty);
+    expect(logger.warns).toHaveLength(1);
+    storage.failRead = true;
+    expect(store.loadChallengeClock()).toBeUndefined();
+    storage.failRead = false;
+    storage.failWrite = true;
+    expect(await store.saveChallengeClock(due)).toEqual({ persisted: false });
+    expect(store.loadChallengeClock()).toBeUndefined();
+    const revision = store.challengeRevision;
+    expect(store.loadChallengeClock()).toBeUndefined();
+    expect(store.challengeRevision).toBe(revision);
+    expect(logger.warns.length).toBeGreaterThanOrEqual(3);
+    storage.failWrite = false;
+    await store.saveChallengeClock(due);
+    expect(store.loadChallengeClock()).toEqual(due);
   });
 });

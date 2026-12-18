@@ -47,7 +47,7 @@ import {
   runRow,
   subtotalTile,
 } from './lane-tiles';
-import { sessionPlan, type SessionPlan } from './plan-limit-tiles';
+import { sessionPlan, SPEND_TILE_PREFIX, type SessionPlan } from './plan-limit-tiles';
 import { activePoolKeyFor, providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 import type {
   StatsLimitContext,
@@ -111,14 +111,13 @@ export function buildStatsLimitViewModel(
     };
   });
   const providers = new Map<string, StatsLimitViewModelInput['laneRuns'][number][]>();
-  const represented = new Set([input.sessionOwnerKey]);
   for (const run of input.laneRuns) {
-    if (run.quotaOwner) represented.add(run.quotaOwner.key);
     const key = laneProviderKey(run);
     const group = providers.get(key) ?? [];
     group.push(run);
     providers.set(key, group);
   }
+  const represented = new Set([input.sessionOwnerKey]);
   const providerLimits: ProviderLaneLimitModel[] = [...providers].map(([providerKey, runs]) => {
     const ownerKeys = [...new Set(runs.map(run => run.quotaOwner?.key).filter((key): key is string => !!key))];
     const ownerDetails = ownerKeys.flatMap(key => {
@@ -161,18 +160,18 @@ export function buildStatsLimitViewModel(
     // account-wide windows render once.
     const ownerPlan = mergePlans(scopes.map(scope =>
       sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scope }, ctx)));
+    represented.add(ownerKey);
     return providerRow(`provider:${providerKey}`, laneGroupLabel(runs), ownerPlan, ownerSnapshot, ownerDetails, runs);
   });
-  // Include configured owners even without a lane. Empty cards have no
-  // window ids for the inspector's session tile comparison.
+  // Mixed groups show no account windows, so their configured owners still need cards.
   for (const snapshot of input.owners) {
     const { key, providerId } = snapshot.owner;
     if (providerId !== 'ollama-cloud' && providerId !== 'grok') continue;
     if (snapshot.configured === false) continue;
     if (represented.has(key)) continue;
     represented.add(key);
-    // A `local-cli` reading measures one CLI session on this machine, and no
-    // run of this chat binds this owner, so those totals can belong to another
+    // A `local-cli` reading measures one CLI session on this machine, and this
+    // card has no attributed runs, so those totals can belong to another
     // chat. A `provider-api` reading counts the account on every machine
     // (Ollama Cloud's request meter), so the card keeps it.
     const shown = unclaimedLocalUsage(snapshot);
@@ -209,6 +208,7 @@ export function buildStatsLimitViewModel(
         : null,
       now: input.now, time: input.time, accountId: accountId ?? undefined,
       usage,
+      hasSpendTile: windows.some(isSpendTile),
       notice: cardNotice(windows) ?? (ownerSnapshot ? null : 'Usage unknown'),
       ...planApplicable(ownerPlan),
     });
@@ -242,6 +242,7 @@ export function buildStatsLimitViewModel(
         ?? activePoolKeyFor(sessionSnapshot.owner.providerId, input.sessionModel, null)
       : null,
     now: input.now, time: input.time, accountId: sessionProviderAccountId ?? undefined,
+    hasSpendTile: sessionPlanTiles.some(isSpendTile),
     notice: sessionSnapshot
       ? cardNotice(sessionPlanTiles)
       : unreadableStatusNotice(sessionPlanTiles) ?? cardNotice(sessionPlanTiles),
@@ -275,6 +276,10 @@ function planApplicable(plan: SessionPlan) {
   };
 }
 
+function isSpendTile(tile: PlanLimitTileModel): boolean {
+  return tile.id.startsWith(SPEND_TILE_PREFIX);
+}
+
 /**
  * Every status line a dense card keeps visible: the read failure, a stale
  * "refresh failed" status, the retry cooldown and estimate-only limit hits.
@@ -286,7 +291,8 @@ function cardNotice(tiles: readonly PlanLimitTileModel[]): string | null {
   const failure = tiles.find(tile => tile.unavailableReason)?.unavailableReason;
   if (failure) lines.push(failure);
   for (const tile of tiles) {
-    if (tile.kind === 'status' && tile.id.startsWith('plan-status:') && !tile.unavailableReason) {
+    if (tile.kind === 'status' && tile.id.startsWith('plan-status:')
+      && !isSpendTile(tile) && !tile.unavailableReason) {
       lines.push(`${tile.value}: ${tile.resetLine}`);
     } else if (tile.kind === 'cooldown') {
       lines.push(`${tile.label}: ${tile.value}`);

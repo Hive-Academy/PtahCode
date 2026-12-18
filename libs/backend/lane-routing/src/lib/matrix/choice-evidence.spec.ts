@@ -1,4 +1,4 @@
-import { LANE_DEFAULT_MODEL, type LaneOutcomeSummary } from '@ptah-extension/shared';
+import { LANE_DEFAULT_MODEL, SUBAGENT_LANE_ID, type LaneOutcomeSummary } from '@ptah-extension/shared';
 import { OUTCOME_WINDOW_MS } from '../routing-constants';
 import { ANY_EFFORT, deriveChoiceEvidence, type ChoiceKey } from './choice-evidence';
 import { AUTOMATIC_MATRIX_MODEL, deriveLocalMatrix } from './local-derivation';
@@ -52,6 +52,21 @@ function row(runId: string, fields: Partial<LaneOutcomeSummary> = {}): LaneOutco
 }
 
 describe('deriveChoiceEvidence', () => {
+  it('counts automatic completions once before alias expansion, separately from lane quality', () => {
+    const native = row('a', { model: LANE_DEFAULT_MODEL, resolvedModel: 'actual',
+      resolvedModelProvenance: 'native', effort: 'high', finalReview: 'approved' });
+    const evidence = deriveChoiceEvidence([
+      native, native, row('b', { laneId: 'other', routingSource: 'model' }),
+      row('pin', { routingSource: 'pin' }), row('stop', { failureClass: 'user-stop' }),
+      row('sub', { laneId: SUBAGENT_LANE_ID }), row('old', { endedAt: NOW - OUTCOME_WINDOW_MS - 1 }),
+      row('blocked', { verdict: 'failed', failureClass: 'infrastructure' }),
+      row('different', { taskKind: 'docs' }),
+    ], NOW, []);
+    const history = evidence.history?.('implement');
+    expect(history?.automatic).toBe(3);
+    expect(history?.byLane).toEqual(new Map([['glm', 2], ['other', 1]]));
+    expect(history?.quality.get('glm')).toEqual({ sampleCount: 2, reviewCount: 1 });
+  });
   it('counts unclassified runs in lane funnels only when they pass the window and identity filters', () => {
     const evidence = deriveChoiceEvidence([
       row('unclassified', { taskKind: null }),

@@ -149,18 +149,110 @@ describe('SqliteTaskEndStore', () => {
     expect(store.getOrCreateCloseOut(closeOutIdentity).record.linked).toBe(true);
   });
 
-  it('keeps stored identity across canonical roots and worktree drift', () => {
+  it('replaces a concrete pending worktree across equivalent roots without repeating completed steps', () => {
     const store = h.store();
     const identity = process.platform === 'win32'
       ? { ...closeOutIdentity, mainRoot: 'C:/repo' } : closeOutIdentity;
     const variant = process.platform === 'win32' ? 'c:\\repo\\' : '/repo/';
     const first = store.getOrCreateCloseOut(identity);
+    const { runId } = first.record;
+    for (const step of ['memory', 'learning'] as const) {
+      store.startCloseOutStep(runId, step);
+      store.finishCloseOutStep(runId, step, 'ok', null);
+    }
+    const steps = store.getCloseOut(runId)?.steps;
     expect(store.getOrCreateCloseOut({
       ...identity, mainRoot: variant, worktreePath: '/other-worktree', branch: 'other',
-    })).toEqual(first);
+    })).toEqual({
+      kind: 'run', record: { ...first.record, steps, worktreePath: '/other-worktree', branch: 'other' },
+    });
     expect(store.getOrCreateCloseOut({
       ...identity, repoId: 'other',
     }).record.runId).not.toBe(first.record.runId);
+  });
+
+  it.each([
+    ['worktree', 'running'], ['branch', 'running'],
+    ['worktree', 'ok'], ['branch', 'skipped'],
+  ] as const)('keeps a concrete path when %s is %s', (step, state) => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
+    store.startCloseOutStep(runId, step);
+    if (state !== 'running') store.finishCloseOutStep(runId, step, state, null);
+    const before = store.getCloseOut(runId);
+    expect(store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/other-worktree', branch: 'other',
+    }).record).toEqual(before);
+  });
+
+  it.each(['no-task-worktree', 'git-refused', 'worktree-not-clean-and-merged', null])(
+    'resets stale cleanup refusals including %s while preserving attempts on replacement', (reason) => {
+      const store = h.store();
+      const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
+      store.startCloseOutStep(runId, 'worktree');
+      store.finishCloseOutStep(runId, 'worktree', 'refused', reason, 'old path');
+      store.startCloseOutStep(runId, 'branch');
+      store.finishCloseOutStep(runId, 'branch', 'refused', 'worktree-removal-pending', 'old branch');
+      const { record } = store.getOrCreateCloseOut({
+        ...closeOutIdentity, worktreePath: '/other-worktree', branch: 'other',
+      });
+      expect(record.worktreePath).toBe('/other-worktree');
+      for (const name of ['worktree', 'branch']) {
+        expect(record.steps.find(step => step.step === name)).toMatchObject({
+          state: 'pending', attempts: 1, reason: null, detail: null,
+        });
+      }
+    },
+  );
+
+  it('preserves policy refusals on replacement', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'pending-user-approval', 'approval');
+    store.startCloseOutStep(runId, 'branch');
+    store.finishCloseOutStep(runId, 'branch', 'refused', 'learning-pending', 'learning');
+    const before = store.getCloseOut(runId)?.steps;
+    const { record } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/other-worktree', branch: 'other',
+    });
+    expect(record.worktreePath).toBe('/other-worktree');
+    expect(record.steps).toEqual(before);
+  });
+
+  it('corrects a stale branch on the same concrete path and retries cleanup', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'git-refused', 'wrong branch');
+    const { record } = store.getOrCreateCloseOut({ ...closeOutIdentity, branch: 'corrected' });
+    expect(record).toMatchObject({ ...closeOutIdentity, runId, branch: 'corrected' });
+    expect(record.steps.find(step => step.step === 'worktree')).toMatchObject({
+      state: 'pending', attempts: 1, reason: null, detail: null,
+    });
+  });
+
+  it.each(['worktree', 'branch'] as const)('keeps a synthetic path while %s is running', (step) => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/repo/', branch: 'main',
+    });
+    store.startCloseOutStep(runId, step);
+    const before = store.getCloseOut(runId);
+    expect(store.getOrCreateCloseOut(closeOutIdentity).record).toEqual(before);
+  });
+
+  it('links an unlinked synthetic run without resetting a git refusal', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/repo/', branch: 'main', linked: false,
+    });
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'git-refused');
+    const steps = store.getCloseOut(runId)?.steps;
+    expect(store.getOrCreateCloseOut(closeOutIdentity).record).toMatchObject({
+      ...closeOutIdentity, runId, steps,
+    });
   });
 
   it.each([
@@ -169,10 +261,12 @@ describe('SqliteTaskEndStore', () => {
   ] as const)('persists a %s conflict and clears it on a matching observation', (field, incoming) => {
     const store = h.store();
     const { record: first } = store.getOrCreateCloseOut(closeOutIdentity);
-    const conflict = store.getOrCreateCloseOut({ ...closeOutIdentity, [field]: incoming });
+    const conflict = store.getOrCreateCloseOut({
+      ...closeOutIdentity, [field]: incoming, worktreePath: '/other-worktree', branch: 'other',
+    });
     expect(conflict).toMatchObject({
       kind: 'conflict', fields: [field],
-      record: { runId: first.runId, mainRoot: first.mainRoot, prUrl: first.prUrl },
+      record: { runId: first.runId, ...closeOutIdentity },
     });
     expect(store.getCloseOut(first.runId)?.identityConflict).toEqual({
       fields: [{ field, stored: closeOutIdentity[field], incoming }], observedAt: T0,

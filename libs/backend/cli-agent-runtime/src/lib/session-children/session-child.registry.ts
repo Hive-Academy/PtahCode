@@ -1,3 +1,4 @@
+import { hasAutoClearBlocker } from './session-child-auto-clear';
 import type { AgentActionNotice } from '@ptah-extension/shared';
 /**
  * In-memory link between parent chat sessions and the child sessions they
@@ -50,6 +51,8 @@ export interface SessionChildRecord extends Omit<
   readonly toolProfileApplied?: boolean;
   /** Set once by {@link SessionChildRegistry.markEnded}; never cleared. */
   readonly terminalStatus?: SessionChildTerminalStatus;
+  /** Internal retention flag for held results and blockers observed at teardown. */
+  readonly autoClearBlocked?: true;
   readonly paused?: true;
   readonly notice?: AgentActionNotice;
   /**
@@ -618,6 +621,7 @@ export class SessionChildRegistry {
     const next: SessionChildRecord = {
       ...record,
       terminalStatus: status,
+      ...(hasAutoClearBlocker(record) ? { autoClearBlocked: true } : {}),
       endedAt,
       endReason: reason,
       ...(endCause !== undefined ? { endCause } : {}),

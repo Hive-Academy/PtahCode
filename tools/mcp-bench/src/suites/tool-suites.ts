@@ -184,7 +184,7 @@ function symbolSuite(
         : {
             items: fileLevel ? [...new Set(q.truth.map(fileOf))] : [...q.truth],
           },
-    args: (q) => ({ query: q.query, maxResults: TOP_K }),
+    args: (q) => ({ query: q.query, maxResults: TOP_K, includeCoverage: true }),
     parse: (text, q) =>
       parseSymbolHits(text, context.corpusRoot, q.truth, fileLevel),
     natives: [

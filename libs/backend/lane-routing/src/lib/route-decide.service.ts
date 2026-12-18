@@ -97,11 +97,13 @@ import {
   type RouteDeadline,
 } from './pipeline/route-deadline';
 import type { RoutingCandidate } from './ranking/candidate.types';
+import { advanceClock } from './ranking/challenger';
 import {
   emptyRotationState,
   optionRotationKey,
   rotationKey,
   withPick,
+  type ChallengeClock,
   type RotationState,
 } from './ranking/rotation.store';
 import { overallConfidence } from './reasons/confidence';
@@ -121,6 +123,7 @@ import type { PreflightReuseCache } from './scope/preflight-reuse-cache';
 import type { RoutingRulesReadResult } from './scope/routing-rules-setting';
 import {
   DECISION_QUESTIONS_PER_CALL,
+  CHALLENGE_DUE,
   DECISION_REQUEST_TIMEOUT_MS,
   MODEL_LISTING_BUDGET_MS,
   QUESTIONS_PER_REQUEST,
@@ -347,8 +350,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       const gate = await this.computeGate(
         strippedGateArgs, source, started, deadline, ioDeadline, undefined, context?.validatedGatePins,
       );
+      const brief = gate.brief(parsed.data.detail ?? 'brief');
       gate.commit(context?.sessionKey, context?.sessionKey);
-      return gate.brief(parsed.data.detail ?? 'brief');
+      return brief;
     } catch (error: unknown) {
       this.logSummary(() => ({
         stage, outcome: 'error', name: errorFacts(error).name,
@@ -448,7 +452,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const resolvedHostPhase = hostPhaseParsed.data ?? matchedSessionPhase?.phase;
     const phaseId = resolvedHostPhase?.id ?? requestedPhaseId ?? 'spawn';
     const resolvedPhaseKind = resolvedHostPhase?.kind ?? input.phaseKind ?? 'implement';
-    const resolvedShape = resolvedHostPhase?.shape ?? input.shape ?? hints?.shape;
+    // Research needs a read-only scope and implementation needs an explicit mechanical shape.
+    const defaultShape = resolvedPhaseKind === 'docs' ? 'docs' : resolvedPhaseKind === 'tests' ? 'test' : undefined;
+    const resolvedShape = resolvedHostPhase?.shape ?? input.shape ?? hints?.shape ?? defaultShape;
     const resolvedTaskType =
       sessionCtx?.taskType ??
       input.calibration?.taskType ??
@@ -495,10 +501,12 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     if (args.stage !== 'gate-0.1') throw new Error('expected a gate for spawn ranking');
 
     // Rank independently of the pin so a held pin retains the best eligible alternative.
-    const { result, plans, gathered, routeId, routedEfforts, phaseContexts } = await this.runGate(
+    const automatic = input.pin === undefined && input.sourceOverride !== 'pin';
+    const { result, plans, gathered, routeId, routedEfforts, phaseContexts, prepareClock } = await this.runGate(
       args, source, started, ioDeadline, Promise.resolve({ kind: 'unset' }), true,
-      resolvedEarlierAuthors, undefined, disableExploration,
+      resolvedEarlierAuthors, undefined, disableExploration, automatic,
     );
+    const saveClock = prepareClock();
     const row = result.roster[0];
     const chosen = row?.status === 'chosen' ? row : undefined;
     const target = input.pin ?? chosen?.executor.id;
@@ -580,6 +588,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       const reason = pinnedLane.limitState === 'at-limit' ? 'at-limit' : ranked ? 'ranked-lower' : 'ineligible';
       return { kind: 'pin-held', reason, facts, executor, alternative };
     }
+    if (useChosenRecord && automatic) saveClock();
     return { kind: 'chosen', facts, executor, alternative };
   }
 
@@ -668,8 +677,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       : this.openCaller(ioDeadline);
     const {
       result, routeId, caller, gathered, optionPicks, routedEfforts, phaseContexts,
-      plans, resolutions, coverage, passes, usageUnreported,
-    } = await this.runGate(args, source, started, ioDeadline, opened, false, [], budget);
+      plans, resolutions, coverage, passes, usageUnreported, prepareClock,
+    } = await this.runGate(args, source, started, ioDeadline, opened, false, [], budget, false, true);
     const nowMs = this.nowMs;
     // A throw is treated the same as "named": the card then omits `model`
     // rather than risk a guaranteed `model-catalog-unavailable` refusal. The
@@ -681,7 +690,11 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     } catch {
       namedAccountParent = true;
     }
+    // The brief and commit run synchronously together. Host previews stay provisional until publish.
+    let saveClock: (() => void) | undefined;
+    let committed = false;
     const brief = (detail: GateFacts['detail']): DecisionBrief => {
+      saveClock = prepareClock();
       const assembled = assembleDecisionBrief(briefInputOf({
         detail, result, routeId, nowMs, plans, resolutions, coverage, gathered, passes,
         decisionModel: decisionModelIdOf(caller), usageUnreported, namedAccountParent,
@@ -691,6 +704,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       return validated.data;
     };
     const commit = (sessionKey?: string, sessionId?: string): void => {
+      if (committed) return;
+      saveClock ??= prepareClock();
       const preflight = sessionKey === undefined ? null
         : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
       const calibration = {
@@ -731,6 +746,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
             }
           : {}),
       });
+      committed = true;
+      saveClock();
       if (!gathered.rotationUnavailable) {
         let picks = optionPicks;
         for (const row of result.roster) {
@@ -744,6 +761,30 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     return { result, routeId, commit, brief };
   }
 
+  private readClock(): ChallengeClock | undefined {
+    const { rotation, logger } = this.deps;
+    if (!rotation.loadChallengeClock || !rotation.saveChallengeClock) {
+      logger.warn('[lane-routing] challenge clock port unavailable');
+      return undefined;
+    }
+    try {
+      return rotation.loadChallengeClock();
+    } catch (error) {
+      // degradation-audit: reported - a failed clock read is logged; forced challenger picks stay off for this decision.
+      logger.warn('[lane-routing] challenge clock read failed', errorFacts(error));
+      return undefined;
+    }
+  }
+
+  private async saveClock(clock: ChallengeClock): Promise<void> {
+    try {
+      const saved = await this.deps.rotation.saveChallengeClock?.(clock);
+      if (!saved?.persisted) this.deps.logger.warn('[lane-routing] challenge clock unavailable');
+    } catch (error) {
+      this.deps.logger.warn('[lane-routing] challenge clock save failed', errorFacts(error));
+    }
+  }
+
   private async runGate(
     args: GateArgs,
     source: RouteCandidateSource,
@@ -754,7 +795,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     verifiedEarlierAuthors: readonly KnownPhaseExecutor[] = [],
     budget?: { remaining: number },
     disableExploration = false,
+    countDecisions = false,
   ): Promise<{
+    prepareClock(): () => void;
     result: GateResult;
     routeId: string;
     caller: OpenedCaller;
@@ -819,6 +862,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
           }
         : gathered;
     const nonReview = phases.filter((phase) => !isReviewPhase(phase.kind));
+    const clock = countDecisions && choice && effectiveRotate && !gathered.rotationUnavailable
+      ? this.readClock() : undefined;
+    const revision = this.deps.rotation.challengeRevision;
     const pass1 = planRoutePhases(
       nonReview,
       effectiveArgs,
@@ -831,6 +877,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       toolNamesByPhase,
       routingRules,
       laneOnly,
+      clock,
     );
     const planOrder = phases.map((phase) => phase.id);
     const pass1Stakes = new Map(nonReview.map((phase) => [phase.id, stakesOf(phase)]));
@@ -878,13 +925,16 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors: [] });
     }
     const coverage = new Map<string, ReviewCoverage>();
-    for (const phase of reviews) {
-      const covered = coverageOf(phase);
-      const earlierAuthors = authorsFor(covered);
-      coverage.set(phase.id, covered);
-      phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors });
-      storePass([planReview(phase, earlierAuthors)], pass2Run.context, plans, resolutions);
-    }
+    const resolveReviews = () => {
+      for (const phase of reviews) {
+        const covered = coverageOf(phase);
+        const earlierAuthors = authorsFor(covered);
+        coverage.set(phase.id, covered);
+        phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors });
+        storePass([planReview(phase, earlierAuthors)], pass2Run.context, plans, resolutions);
+      }
+    };
+    resolveReviews();
     const passes = passFactsOf(planOrder, [pass1Run, pass2Run]);
 
     let optionPicks = emptyRotationState();
@@ -906,65 +956,101 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const tally = emptyTally();
     noteUsage(tally, pass1Run.outcome);
     noteUsage(tally, pass2Run.outcome);
-    const result = assembleGateResult(
-      args,
-      gathered,
-      plans,
-      resolutions,
-      inputRowIds,
-      tally,
-      [pass1Run.outcome, pass2Run.outcome],
-      routeId,
-    );
-    const costReasons = new Map<string, string>();
-    for (const [pass, run] of [[pass1.plans, pass1Run], [reviewQuestions, pass2Run]] as const) {
-      const reason = run.outcome?.requestReason;
-      if (reason === undefined) continue;
-      for (const plan of pass) costReasons.set(plan.phaseId, reason);
-    }
-    const deadlineReads = gathered.deadlineReads;
-    const pinById = new Map(args.pins?.map((pin) => [pin.phaseId, pin.executor]));
-    const validated = GateResultSchema.safeParse(costReasons.size > 0 || deadlineReads !== undefined ? {
-      ...result,
-      roster: result.roster.map((row) => {
-        const costReason = costReasons.get(row.phaseId);
-        if (row.fallbackCause === 'deadline' && costReason !== undefined) {
-          return { ...row, reason: `${row.reason}; ${costReason}` };
-        }
-        if (row.status === 'unavailable' && deadlineReads !== undefined && unavailableReadTimedOut(
-          row,
-          phaseById.get(row.phaseId)?.role,
-          pinById.get(row.phaseId),
-          plans.get(row.phaseId)?.inventory ?? [],
-          deadlineReads,
-        )) {
-          return {
-            ...row,
-            reason: `${row.reason}; route deadline reached`,
-            ...(row.explanation === undefined ? {} : {
-              explanation: `${row.explanation}; route deadline reached`,
-            }),
-          };
-        }
-        return row;
-      }),
-    } : result);
-    if (!validated.success) {
-      throw schemaError('route decide result failed schema', validated.error);
-    }
-    this.logSummary(() => gateSummary(validated.data, this.summaryFacts(
+    const assemble = () => {
+      const result = assembleGateResult(
+        args,
+        gathered,
+        plans,
+        resolutions,
+        inputRowIds,
+        tally,
+        [pass1Run.outcome, pass2Run.outcome],
+        routeId,
+      );
+      const costReasons = new Map<string, string>();
+      for (const [pass, run] of [[pass1.plans, pass1Run], [reviewQuestions, pass2Run]] as const) {
+        const reason = run.outcome?.requestReason;
+        if (reason === undefined) continue;
+        for (const plan of pass) costReasons.set(plan.phaseId, reason);
+      }
+      const deadlineReads = gathered.deadlineReads;
+      const pinById = new Map(args.pins?.map((pin) => [pin.phaseId, pin.executor]));
+      const validated = GateResultSchema.safeParse(costReasons.size > 0 || deadlineReads !== undefined ? {
+        ...result,
+        roster: result.roster.map((row) => {
+          const costReason = costReasons.get(row.phaseId);
+          if (row.fallbackCause === 'deadline' && costReason !== undefined) {
+            return { ...row, reason: `${row.reason}; ${costReason}` };
+          }
+          if (row.status === 'unavailable' && deadlineReads !== undefined && unavailableReadTimedOut(
+            row,
+            phaseById.get(row.phaseId)?.role,
+            pinById.get(row.phaseId),
+            plans.get(row.phaseId)?.inventory ?? [],
+            deadlineReads,
+          )) {
+            return {
+              ...row,
+              reason: `${row.reason}; route deadline reached`,
+              ...(row.explanation === undefined ? {} : {
+                explanation: `${row.explanation}; route deadline reached`,
+              }),
+            };
+          }
+          return row;
+        }),
+      } : result);
+      if (!validated.success) {
+        throw schemaError('route decide result failed schema', validated.error);
+      }
+      return validated.data;
+    };
+    const result = assemble();
+    this.logSummary(() => gateSummary(result, this.summaryFacts(
       caller, started,
       (pass1Run.outcome?.outcomeFigures ?? 0) + (pass2Run.outcome?.outcomeFigures ?? 0),
     )));
     const routedEfforts = new Map<string, string>();
-    for (const [phaseId, resolution] of resolutions) {
-      if (resolution.kind !== 'chosen') continue;
-      const selected = resolution.selectedScore ?? plans.get(phaseId)?.ranked
-        .find(({ candidate }) => candidate.id === resolution.candidate.id)?.scored;
-      if (selected?.routedEffort !== undefined) routedEfforts.set(phaseId, selected.routedEffort);
-    }
+    const collectEfforts = () => {
+      routedEfforts.clear();
+      for (const [phaseId, resolution] of resolutions) {
+        if (resolution.kind !== 'chosen') continue;
+        const selected = resolution.selectedScore ?? plans.get(phaseId)?.ranked
+          .find(({ candidate }) => candidate.id === resolution.candidate.id)?.scored;
+        if (selected?.routedEffort !== undefined) routedEfforts.set(phaseId, selected.routedEffort);
+      }
+    };
+    collectEfforts();
+
+    // Publication can follow an asynchronous preview. Replay only the final roster
+    // against the latest committed counters, including queued host writes.
+    const prepareClock = () => {
+      const unchanged = revision !== undefined && revision === this.deps.rotation.challengeRevision;
+      const current = unchanged ? clock : clock && this.readClock();
+      let next = current;
+      for (const phase of phases) {
+        const plan = plans.get(phase.id);
+        if (!plan?.countsForChallenge) continue;
+        const kind = plan.taskKind;
+        if (plan.challenge && plan.ordinary && (next?.sinceLastChallenge[kind] !== CHALLENGE_DUE ||
+            next.lastChallenger?.[kind] !== clock?.lastChallenger?.[kind])) {
+          storePass([plan.ordinary], pass1Run.context, plans, resolutions);
+          resolveReviews();
+          collectEfforts();
+          Object.assign(result, assemble());
+        }
+        const final = resolutions.get(phase.id);
+        if (next && final?.kind === 'chosen' && final.source !== 'pin' && final.candidate.kind === 'lane') {
+          const selected = plans.get(phase.id)?.challenge?.laneId;
+          next = advanceClock(next, kind, selected === final.candidate.id ? selected : undefined);
+        }
+      }
+      return () => {
+        if (next && next !== current) void this.saveClock(next);
+      };
+    };
     return {
-      result: validated.data, routeId, caller, plans, gathered, optionPicks, routedEfforts, phaseContexts,
+      result, prepareClock, routeId, caller, plans, gathered, optionPicks, routedEfforts, phaseContexts,
       resolutions, coverage, passes, usageUnreported: tally.requests > 0 && tally.unreported === true,
     };
   }
