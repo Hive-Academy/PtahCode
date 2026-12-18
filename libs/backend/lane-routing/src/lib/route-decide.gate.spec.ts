@@ -61,6 +61,7 @@ import {
   DECISION_REQUEST_TIMEOUT_MS,
   GATHER_BUDGET_MS,
   DECISION_QUESTIONS_PER_CALL,
+  ROUTE_DEADLINE_MS,
   ROUTE_RETURN_RESERVE_MS,
 } from './routing-constants';
 
@@ -388,7 +389,9 @@ it.each([0, 1] as const)('host Gate 0.1 shares budget %i across both passes and 
 });
 
 it('batches pre-flight with lane choices and falls back independently on weak depth', async () => {
+  const logger = testLogger();
   const run = harness({
+    logger,
     reply: (payload) => answersFor(payload, (key) => ({
       choice: 'o1', confidence: key === 'depth' ? 0.5 : 0.9,
     })),
@@ -396,7 +399,12 @@ it('batches pre-flight with lane choices and falls back independently on weak de
   const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
   expect(run.calls).toHaveLength(1);
   expect(Object.keys(run.calls[0].questions)).toEqual(['build', 'task_type', 'depth']);
-  expect(gate.result.usage.requests).toBe(1);
+  expect(gate.result.usage).toMatchObject({ requests: 1, inputTokens: 10, outputTokens: 4 });
+  expect(gate.preflight?.usage.requests).toBe(0);
+  expect(logger.info).toHaveBeenCalledTimes(1);
+  expect(logger.info).toHaveBeenCalledWith('[lane-routing] route decided', expect.objectContaining({
+    stage: 'gate-0.1',
+  }));
   expect(gate.result.roster[0].source).toBe('model');
   expect(gate.preflight).toMatchObject({
     taskType: { source: 'model', value: 'FEATURE' },
@@ -407,6 +415,96 @@ it('batches pre-flight with lane choices and falls back independently on weak de
   expect(run.service.spawnFacts(gate.routeId, 'build')?.calibration).toMatchObject({
     proposalDepth: 'o1', proposalConfidence: 0.25,
   });
+});
+
+it('logs only the gate summary with an unset caller', async () => {
+  const logger = testLogger();
+  const run = harness({ selection: { kind: 'unset' }, logger });
+  await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(logger.info).toHaveBeenCalledTimes(1);
+  expect(run.calls).toHaveLength(0);
+});
+
+it('preserves payload-too-large on both pre-flight answers without dispatch', async () => {
+  const run = harness({ seams: { maxRequestBytes: 1 } });
+  const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(0);
+  expect(gate.preflight).toMatchObject({
+    taskType: { fallbackCause: 'payload-too-large' }, depth: { fallbackCause: 'payload-too-large' },
+    usage: { requests: 0 },
+  });
+});
+
+it('preserves the outer deadline on batched pre-flight without retrying', async () => {
+  jest.useFakeTimers();
+  try {
+    const decide = jest.fn(() => new Promise<SystemOneCallResult>(() => undefined));
+    const run = harness({ seams: { systemOne: () => ({ decide }) } });
+    const pending = run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+    await jest.advanceTimersByTimeAsync(ROUTE_DEADLINE_MS['gate-0.1']);
+    const gate = await pending;
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(gate.result.usage.requests).toBe(1);
+    expect(gate.preflight).toMatchObject({
+      taskType: { fallbackCause: 'deadline' }, depth: { fallbackCause: 'deadline' },
+      usage: { requests: 0 },
+    });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+function sessionHarness(maxRequestBytes?: number) {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  reuse.confirmRevision('session', 1);
+  return { config, reuse, ...harness({ config, reuse, seams: { maxRequestBytes } }) };
+}
+
+it('splits oversized batches only when a second request is available', async () => {
+  const probe = harness({});
+  await probe.service.decideHostGate(implement(), probe.source, { modelBudget: 1 });
+  // The combined payload alone exceeds this budget even before envelope overhead.
+  const maxRequestBytes = new TextEncoder().encode(JSON.stringify(probe.calls[0])).length - 1;
+  const host = harness({ seams: { maxRequestBytes } });
+  const gate = await host.service.decideHostGate(implement(), host.source, { modelBudget: 1 });
+  expect(host.calls.map((call) => Object.keys(call.questions))).toEqual([['build']]);
+  expect(gate.preflight?.depth.source).toBe('skill-table');
+  const session = sessionHarness(maxRequestBytes);
+  const result = await decideTrace(session.service, implement(), session.source, { sessionKey: 'session' });
+  expect(session.calls.map((call) => Object.keys(call.questions))).toEqual([['build'], ['task_type', 'depth']]);
+  expect(result.usage.requests).toBe(2);
+});
+
+it('does not cache answers from a caller opened under a different selection', async () => {
+  const run = sessionHarness();
+  const original = run.config.getSelection();
+  const capture = run.reuse.captureMiss.bind(run.reuse);
+  jest.spyOn(run.reuse, 'captureMiss').mockImplementation((key, fingerprint) => {
+    const save = capture(key, fingerprint);
+    jest.spyOn(run.config, 'getSelection').mockReturnValueOnce({ ...OLLAMA, model: 'other' });
+    return save;
+  });
+  await run.service.decide(implement(), run.source, { sessionKey: 'session' });
+  expect(run.calls).toHaveLength(1);
+  expect(run.reuse.get('session', JSON.stringify(original))).toBeNull();
+});
+
+it('discards an in-flight classification when the selection changes before save', async () => {
+  const { config, reuse } = sessionHarness();
+  const original = config.getSelection();
+  const run = harness({
+    config, reuse,
+    reply: (payload) => {
+      jest.spyOn(config, 'getSelection').mockReturnValue({ ...OLLAMA, model: 'other' });
+      return answersFor(payload, () => ({ choice: 'o1', confidence: 0.9 }));
+    },
+  });
+  await run.service.decide(implement(), run.source, { sessionKey: 'session' });
+  expect(run.calls).toHaveLength(1);
+  expect(reuse.get('session', JSON.stringify(original))).toBeNull();
 });
 
 it('uses the standalone host pre-flight when every phase is pinned', async () => {

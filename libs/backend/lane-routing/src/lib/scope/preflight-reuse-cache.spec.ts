@@ -57,6 +57,17 @@ function harness() {
 }
 
 describe('PreflightReuseCache', () => {
+  it('rejects an in-flight miss after continuity loss even at the same revision', () => {
+    const { cache } = harness();
+    cache.confirmRevision('tab', 1);
+    const save = cache.captureMiss('tab', 'm');
+    expect(save).not.toBeNull();
+    cache.markUnknown('tab');
+    cache.confirmRevision('tab', 1);
+    save?.(RESULT);
+    expect(cache.get('tab', 'm')).toBeNull();
+  });
+
   it('discards a late batch after session replacement or a concurrent host result', () => {
     const { cache } = harness();
     cache.confirmRevision('tab', 1);

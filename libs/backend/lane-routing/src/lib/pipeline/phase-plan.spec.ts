@@ -12,7 +12,8 @@ import { antigravityLimits, ANTIGRAVITY_MODELS } from './model-pool.test-support
 import { candidatesFor, effectiveTotal, planRoutePhases, type GateArgs } from './phase-plan';
 import { reviewCoverageOf } from './review-coverage';
 import { deriveChoiceEvidence } from '../matrix/choice-evidence';
-import { validateChoiceAnswer } from './answer-validation';
+import { validateChoiceAnswer, validDistribution } from './answer-validation';
+import { spread } from '../ranking/spread';
 import { CONFIDENCE_THRESHOLD } from '../routing-constants';
 
 it('collects chosen earlier non-review authors in roster order, never previous reviews (R7.2, R7.3)', () => {
@@ -202,6 +203,100 @@ function plan(scores: readonly number[]): PhasePlan {
     })),
   };
 }
+
+function resolveDistribution(
+  phase: PhasePlan, probabilities: Record<string, number>, choice: string,
+  options = laneQuestion(phase).options,
+) {
+  const answer = validateChoiceAnswer({
+    choice, probabilities, confidence: null, offered: new Set(Object.keys(probabilities)),
+  });
+  expect(answer.cause).toBeNull();
+  return resolvePhase(phase, {
+    mode: 'model', blockedCause: null, limited: new Set(),
+    outcome: {
+      sent: true, succeeded: true, requestCause: null, notFoundDetail: null,
+      answers: new Map([[phase.phaseId, answer]]),
+      offered: new Map([[phase.phaseId, options]]),
+      inputTokens: null, outputTokens: null, outcomeFigures: 0,
+    },
+  });
+}
+
+it('retains the model-confirmed rotation pick and its reported probability', () => {
+  const phase = plan([75, 72]);
+  const input = {
+    phaseId: phase.phaseId, taskKind: phase.taskKind,
+    candidates: phase.ranked.map((row) => row.scored),
+  };
+  const first = spread({ ...input, rotation: { version: 1, entries: [] } });
+  const rotated = spread({ ...input, rotation: first.rotation });
+  expect(rotated.rotationChangedChoice).toBe(true);
+  const final = { ...phase, ranked: [...phase.ranked].reverse(), spread: rotated };
+  expect(resolveDistribution(final, { o1: 0.9, o2: 0.1 }, 'o1')).toMatchObject({
+    source: 'model', candidate: rotated.pick?.candidate, modelRefined: false, reported: 0.9,
+  });
+});
+
+it('attributes an indirect refinement only for positive lift over the pick and chance', () => {
+  const phase = plan([72, 75, 72, 72]);
+  for (const probabilities of [
+    { o1: 0.2, o2: 0.1, o3: 0.7, o4: 0 },
+    { o1: 0.05, o2: 0.2, o3: 0.7, o4: 0.05 },
+  ]) {
+    expect(resolveDistribution(phase, probabilities, 'o3')).toMatchObject({
+      source: 'ranking', candidate: phase.ranked[0].candidate, cause: null,
+    });
+  }
+  expect(resolveDistribution(phase, { o1: 0.03, o2: 0.3, o3: 0.65, o4: 0.02 }, 'o3'))
+    .toMatchObject({
+      source: 'model', candidate: phase.ranked[1].candidate, modelRefined: true, reported: null,
+    });
+});
+
+it('falls back cleanly when reviewer-family rules remove all offered options', () => {
+  // Keep two primaries so the alternates-only cause suppression cannot mask bad-output.
+  const phase = plan([80, 80, 80, 80]);
+  const offered = laneQuestion(phase).options.slice(0, 2);
+  const final: PhasePlan = {
+    ...phase, kind: 'review', ranked: phase.ranked.slice(2),
+    constraint: {
+      phaseId: phase.phaseId, status: 'eligible', pinAccepted: false,
+      eligible: phase.ranked.slice(2).map((row) => row.candidate),
+      excluded: offered.map(({ laneId }) => ({ candidate: laneId, rule: 'reviewer-family' })),
+    },
+  };
+  expect(resolveDistribution(final, { o1: 0.9, o2: 0.1 }, 'o1', offered)).toMatchObject({
+    source: 'ranking', candidate: phase.ranked[2].candidate, cause: null,
+  });
+});
+
+it('rejects empty offers, clamps below chance and gates three and four choices', () => {
+  const validate = (count: number, confidence: number) => validateChoiceAnswer({
+    offered: new Set(['a', 'b', 'c', 'd'].slice(0, count)), choice: 'a', confidence,
+  });
+  expect(validate(0, 1).cause).toBe('bad-output');
+  for (const [count, cutoff] of [[3, 2 / 3], [4, 0.625]]) {
+    expect(validate(count, 0.1).proposal?.confidence).toBe(0);
+    expect(validate(count, cutoff - 0.001).cause).toBe('low-confidence');
+    expect(validate(count, cutoff).cause).toBeNull();
+  }
+});
+
+it('discards invalid distributions without deriving confidence from them', () => {
+  const offered = new Set(['a', 'b']);
+  const invalid: Record<string, number>[] = [
+    { a: 1 }, { a: 0.9, c: 0.1 }, { a: 0.9, b: 0.2 }, { a: 0.1, b: 0.9 },
+    { a: 1.1, b: -0.1 }, { a: NaN, b: 0 },
+  ];
+  for (const probabilities of invalid) {
+    expect(validDistribution('a', probabilities, offered, null)).toBe(false);
+    const result = validateChoiceAnswer({ choice: 'a', probabilities, offered, confidence: null });
+    expect(result.probabilities).toBeUndefined();
+    expect(result.confidence).toBeNull();
+  }
+  expect(validDistribution('a', { a: 0.9, b: 0.1 }, offered, 0.8)).toBe(false);
+});
 
 it('returns no decision options for an empty ranked list', () => {
   expect(laneQuestion(plan([]))).toMatchObject({

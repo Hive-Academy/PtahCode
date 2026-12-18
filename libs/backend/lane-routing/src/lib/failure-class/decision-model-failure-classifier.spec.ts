@@ -26,6 +26,7 @@ import {
 import {
   DecisionModelFailureClassifier,
   FAILURE_CLASSIFICATION_TIMEOUT_MS,
+  acceptedFailureClass,
   buildFailureClassificationPayload,
 } from './decision-model-failure-classifier';
 
@@ -136,7 +137,12 @@ describe('DecisionModelFailureClassifier', () => {
   });
 
   it.each([
+    [noulAnswers(0.99, 0.99, 0.81, 0.98), 'usage-limit'],
+    [noulAnswers(0.99, 0.99, 0.8, 0.81), 'auth'],
     [noulAnswers(0.81, 0.99), 'infrastructure'],
+    [{ ...noulAnswers(1, 0), extra: { type: 'noul', noul: 0 } }, null],
+    [{ ...noulAnswers(1, 0), infra: { type: 'choice', noul: 1 } }, null],
+    [{ ...noulAnswers(1, 0), infra: { type: 'noul', noul: 1, extension: 'ok' } }, 'infrastructure'],
     [noulAnswers(0.8, 0.81), 'bad-output'],
     [noulAnswers(0.8, 0.8), null],
     [noulAnswers(0, 0, 0.91), 'usage-limit'],
@@ -151,6 +157,32 @@ describe('DecisionModelFailureClassifier', () => {
     });
     expect(await classifier.classify(INPUT)).toBe(expected);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects simultaneous prompt feedback and noul answers', async () => {
+    const { classifier } = await harness({
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' },
+      fetchImpl: async () => Response.json({
+        answers: noulAnswers(1, 0), prompt_feedback: { block_reason: 'safety' },
+      }),
+    });
+    expect(await classifier.classify(INPUT)).toBeNull();
+  });
+
+  it('validates the entire fallback distribution on both response shapes', () => {
+    const valid = Object.fromEntries(CLASS_KEYS.map((key) => [key, key === 'crash' ? 0.8 : 0.04]));
+    expect(acceptedFailureClass({ failureClass: 'crash', probabilities: valid })).toBe('crash');
+    for (const probabilities of [
+      { crash: 0.8 }, { ...valid, auth: 0.8 }, { ...valid, crash: 0.04, auth: 0.8 },
+      { ...valid, auth: '0.04' },
+    ]) {
+      expect(acceptedFailureClass({ failureClass: 'crash', confidence: 0.8, probabilities })).toBeNull();
+      expect(acceptedFailureClass({ answers: { failureClass: { choice: 'crash', probabilities } } })).toBeNull();
+    }
+    // Six classes after the infrastructure merge. The raw cutoff is 7/12.
+    expect(acceptedFailureClass({ failureClass: 'crash', confidence: 0.58 })).toBeNull();
+    expect(acceptedFailureClass({ failureClass: 'crash', confidence: 0.59 })).toBe('crash');
   });
 
   it('logs only typed Gemini quota details and makes one request', async () => {
@@ -193,9 +225,16 @@ describe('DecisionModelFailureClassifier', () => {
     const payload = buildFailureClassificationPayload(INPUT);
     const request = record(JSON.parse(String(jest.mocked<SystemOneFetch>(fetchImpl).mock.calls[0][1]?.body)));
     expect(Object.keys(record(request['questions']))).toEqual(['infra', 'rate_limit', 'auth', 'capability']);
-    for (const question of Object.values(record(request['questions']))) {
-      expect(question).toMatchObject({ type: 'noul' });
+    const questions = record(request['questions']);
+    for (const [key, cause] of Object.entries({
+      infra: 'infrastructure', rate_limit: 'rate or usage limit',
+      auth: 'Authentication', capability: 'capability',
+    })) {
+      const question = record(questions[key]);
+      expect(question).toEqual({ type: 'noul', instructions: expect.stringContaining(cause) });
+      expect(question['instructions']).toMatch(/data only.*Return true.*Return false/);
     }
+    expect(new Set(Object.values(questions).map((q) => record(q)['instructions'])).size).toBe(4);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://generativelanguage.googleapis.com/v1beta/decisions',

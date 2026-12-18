@@ -23,6 +23,7 @@ import { defaultLaneFacts } from '../ranking/candidate.types';
 import { byStakes, stakesOf } from './question-order';
 import { DECISION_QUESTIONS_PER_CALL } from '../routing-constants';
 import { policyForPhase } from './tier-effort-policy';
+import { preflightQuestions } from './preflight-answer';
 
 const logger: LaneRoutingLogger = {
   debug: () => undefined,
@@ -92,6 +93,47 @@ it.each(['gemini-decision', 'ollama'] as const)(
     expect(decide).toHaveBeenCalledTimes(1);
   },
 );
+
+it('keeps four lane options when only a narrower batch would fit', async () => {
+  const { dispatch, payloads } = capture();
+  const input = {
+    provider: 'ollama' as const, request: 'ship', phases, dispatch, logger, outcomes,
+    maxRequestBytes: 100_000,
+  };
+  const fixed = preflightQuestions();
+  await runLaneRequest({ ...input, fixed });
+  const maxRequestBytes = requestBytes('nimble', payloads[0]) - 1;
+  const outcome = await runLaneRequest({ ...input, fixed, maxRequestBytes });
+  expect(Object.keys(payloads[1].questions)).toEqual(['build']);
+  expect(outcome.offered.get('build')).toHaveLength(4);
+  expect(outcome.includedFixed).toBeFalsy();
+});
+
+it('labels each structured batch question and scopes guidance to lane selection', async () => {
+  const prompts: string[] = [];
+  const result = await runLaneRequest({
+    provider: 'structuredOutput', request: 'ship', phases, guidance: 'prefer codex',
+    outcomes, fixed: preflightQuestions(), maxRequestBytes: 100_000, logger,
+    dispatch: {
+      kind: 'structured', providerId: 'test', model: 'nimble',
+      signal: new AbortController().signal,
+      completer: {
+        isReady: async () => true,
+        complete: async ({ prompt, jsonSchema }) => {
+          prompts.push(prompt);
+          expect(jsonSchema['required']).toEqual(['task_type', 'depth', 'build']);
+          return { task_type: 'o2', depth: 'o3', build: 'o1' };
+        },
+      },
+    },
+  });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toMatch(/\[task_type\].*\[depth\].*Lane selection.*user guidance.*prefer codex.*\[build\]/s);
+  expect(result.includedFixed).toBe(true);
+  expect(result.answers.get('task_type')?.choice).toBe('o2');
+  expect(result.answers.get('depth')?.choice).toBe('o3');
+  expect(result.answers.get('build')?.choice).toBe('o1');
+});
 
 it('rotates a width-four offer over six peers and keeps higher primaries when payload fit shrinks', async () => {
   const peers = ['a', 'b', 'c', 'd', 'e', 'f'].map((laneId) => ({ ...lanes[0], laneId }));

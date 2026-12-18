@@ -8,6 +8,7 @@ interface CacheEntry {
 }
 
 interface SessionState {
+  epoch: number;
   continuity: 'known' | 'pending' | 'unknown';
   currentRevision: number | null;
   entry?: CacheEntry;
@@ -38,6 +39,7 @@ export class PreflightReuseCache {
 
   markUnknown(key: string): void {
     const state = this.session(key);
+    state.epoch++;
     state.continuity = 'unknown';
     delete state.entry;
   }
@@ -48,9 +50,9 @@ export class PreflightReuseCache {
     if (this.get(key, modelFingerprint)) return null;
     const state = this.sessions.get(key);
     if (state?.continuity !== 'known' || state.currentRevision === null) return null;
-    const revision = state.currentRevision;
+    const { currentRevision: revision, epoch } = state;
     return (result) => {
-      if (this.sessions.get(key) !== state || state.entry !== undefined) return;
+      if (this.sessions.get(key) !== state || state.epoch !== epoch || state.entry !== undefined) return;
       this.put(key, { revision, modelFingerprint, result });
     };
   }
@@ -100,6 +102,7 @@ export class PreflightReuseCache {
 
   private session(key: string): SessionState {
     const state = this.sessions.get(key) ?? {
+      epoch: 0,
       continuity: 'unknown' as const,
       currentRevision: null,
     };

@@ -95,19 +95,28 @@ export function resolvePhase(
   }
   const index = optionIndex(validation.choice);
   const selected = index === null ? undefined : options[index];
-  const option = validation.probabilities
-    ? weightedOption(plan, options, validation.probabilities)
+  if (!selected) return fallback('bad-output');
+  const pickModel = plan.ranked.find((row) => row.candidate.id === pick.id)?.scored.model;
+  const pickOption = options.find((entry) => entry.laneId === pick.id && entry.model === pickModel);
+  const probabilities = validation.probabilities;
+  // The raw totals predate rotation. Agreement with the final pick wins.
+  const option = probabilities && selected !== pickOption
+    ? weightedOption(plan, options, probabilities)
     : selected;
-  const row =
-    option === undefined
-      ? undefined
-      : plan.ranked.find((entry) => entry.candidate.id === option.laneId);
-  if (option === undefined) return fallback('bad-output');
-  if (row === undefined) {
+  const row = plan.ranked.find((entry) => entry.candidate.id === option?.laneId);
+  if (!option || !row) {
     const authorConflict = plan.constraint.excluded.some(
-      (entry) => entry.candidate === option.laneId && entry.rule === 'reviewer-family',
+      (entry) => entry.candidate === (option ?? selected).laneId && entry.rule === 'reviewer-family',
     );
     return fallback(authorConflict ? null : 'bad-output');
+  }
+  if (option !== selected && probabilities) {
+    const probability = (candidate: DecisionOption) =>
+      probabilities[`o${options.indexOf(candidate) + 1}`];
+    const baseline = 1 / options.length;
+    if (probability(option) <= Math.max(baseline, pickOption ? probability(pickOption) : 0)) {
+      return fallback(null);
+    }
   }
   const alternate = plan.alternates?.find(
     (entry) =>
@@ -116,8 +125,6 @@ export function resolvePhase(
   );
   if (option.model !== row.scored.model && alternate === undefined) return fallback('bad-output');
   const modelRefined = row.candidate.id !== pick.id || alternate !== undefined;
-  // Never attribute the top probability to a different executor.
-  if (option !== selected && !modelRefined) return fallback(null);
   return {
     kind: 'chosen',
     source: 'model',

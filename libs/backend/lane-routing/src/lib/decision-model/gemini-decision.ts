@@ -42,13 +42,13 @@ const noulResponseSchema = responseSchema.extend({
     type: z.literal('noul'),
     noul: probability,
     confidence: probability.optional(),
-  }).strict()),
+  }).passthrough()),
 });
 
 export interface NoulQuestion {
   type: 'noul';
   instructions: string;
-  criteria: { true_description: string; false_description: string };
+  criteria?: { true_description: string; false_description: string };
 }
 
 export function serializeGeminiDecision(payload: {
