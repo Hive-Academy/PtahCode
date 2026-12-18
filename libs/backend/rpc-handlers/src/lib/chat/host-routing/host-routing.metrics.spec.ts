@@ -2,7 +2,7 @@ import 'reflect-metadata';
 
 import { NextTurnReminderQueue } from '@ptah-extension/agent-sdk';
 import {
-  DecisionModelConfig, HostRoutingSetting, PreflightReuseCache, REMINDER_PHASES,
+  DecisionModelConfig, HostRoutingSetting, PreflightReuseCache,
   type PreflightResult, type ScopeAssessment,
 } from '@ptah-extension/lane-routing';
 import {
@@ -51,14 +51,17 @@ async function queuedReminder(scenario: Scenario): Promise<string | null> {
   };
   const coordinator = new HostRoutingCoordinator(logger, setting, { assess: async () => assessment }, {
     decide, clearRouteRecords: jest.fn(),
-    rankReminderRoster: async () => ({
+    rankReminderRoster: async (input) => ({
       routeId: 'rt_test', lanes: ['codex', 'grok'],
-      phases: REMINDER_PHASES.map(([phaseId, kind]) => ({ phaseId, kind, laneLabel: 'codex' })),
+      phases: input.phases.map(({ id: phaseId, kind }) => ({ phaseId, kind, laneLabel: 'codex' })),
     }),
   }, config, queue, { build: () => ({ agent }) }, new PreflightReuseCache(setting),
   { onTurnEnded: () => jest.fn() }, registry);
   try {
-    coordinator.admitUserTurn({ tabId: 'tab-1', sessionId: 'sdk-1', prompt: 'fix the bug' });
+    coordinator.admitUserTurn({
+      tabId: 'tab-1', sessionId: 'sdk-1', prompt: 'fix the bug',
+      phases: [{ id: 'fix-1', kind: 'implement' }, { id: 'verify-1', kind: 'tests' }],
+    });
     expect(queue.take('sdk-1')).toBeNull();
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(decide).toHaveBeenCalledTimes(scenario === 'model-cold' || scenario === 'low-confidence' ? 1 : 0);
@@ -71,7 +74,7 @@ async function queuedReminder(scenario: Scenario): Promise<string | null> {
 function hasRoster(text: string): boolean {
   const roster = text.match(/ Roster: ([^.]+)\. Lanes: ([^.]+)\./);
   return text.match(/routeId:"rt_test"/g)?.length === 1 &&
-    roster?.[1] === 'p1 plan=codex; p2 implement=codex; p3 review=codex; p4 research=codex; p5 tests=codex; p6 docs=codex' &&
+    roster?.[1] === 'fix-1 implement=codex; verify-1 tests=codex' &&
     roster[2] === 'codex, grok';
 }
 

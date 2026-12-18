@@ -397,7 +397,7 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   // no default entry: absent (`undefined`) means "measure".
   'agentOrchestration.windowsJobs': false,
   'agentOrchestration.hostRouting': true,
-  'agentOrchestration.spawnRoutingPolicy': 'advise',
+  'agentOrchestration.spawnRoutingPolicy': 'enforce',
   // Missing or non-boolean reads stay "on" in the routing reader (R1).
   'agentOrchestration.laneRotation': true,
   // Missing or non-boolean reads stay "on" in the performance routing reader.

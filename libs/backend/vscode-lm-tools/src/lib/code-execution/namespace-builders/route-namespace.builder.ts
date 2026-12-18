@@ -22,9 +22,12 @@ import {
   type LanePoolState,
   type LaneStateContext,
   type RoutingBypassEvent,
+  type SpawnRoutingPolicy,
 } from '@ptah-extension/shared';
 import {
+  DEFAULT_SPAWN_ROUTING_POLICY,
   LANE_ROUTING_TOKENS,
+  RouteDecideArgsSchema,
   selectLimitWindow,
   type RouteLimitEvidence,
   type RouteCandidateSource,
@@ -319,10 +322,56 @@ export function buildRouteNamespace(
       : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
   }, deps.childSession);
   return {
-    // Code Mode and the MCP tool share this boundary: pre-flight shows decoded
-    // proposals, never the option label (R18.1).
+    // Code Mode and the MCP tool share this boundary: validate strict args,
+    // enforce gate pin policy once, strip pinReason before storage/model calls,
+    // discard caller proof fields, and decode pre-flight proposals (R18.1, PR4 A1).
     decide: async (args, context) => {
-      const result = await service().decide(args, candidateSource(), context);
+      const parsed = RouteDecideArgsSchema.safeParse(args);
+      if (!parsed.success) {
+        const issues = parsed.error.issues
+          .map((issue) => `${issue.path.length > 0 ? issue.path.map(String).join('.') : '(root)'}: ${issue.message}`)
+          .join('; ');
+        throw new Error(`Invalid route decide arguments: ${issues}`);
+      }
+      const safeContext = context
+        ? {
+            ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+            ...(context.deadlineAtMs !== undefined ? { deadlineAtMs: context.deadlineAtMs } : {}),
+          }
+        : undefined;
+      let forwardedArgs: RouteDecideArgs = parsed.data;
+      let validatedGatePins: Map<string, string> | undefined;
+      if (parsed.data.stage === 'gate-0.1' && parsed.data.pins && parsed.data.pins.length > 0) {
+        let policy: SpawnRoutingPolicy = DEFAULT_SPAWN_ROUTING_POLICY;
+        try {
+          const read = deps.readSpawnRoutingPolicy?.();
+          if (read === 'off' || read === 'advise' || read === 'enforce') policy = read;
+        } catch {
+          policy = DEFAULT_SPAWN_ROUTING_POLICY;
+        }
+        for (const pin of parsed.data.pins) {
+          if (policy === 'enforce' && pin.pinReason === undefined) {
+            throw new Error(
+              `Gate pin for phase "${pin.phaseId}" (${pin.executor}) requires a pinReason under enforce policy.`,
+            );
+          }
+          if (pin.pinReason !== undefined) {
+            validatedGatePins ??= new Map<string, string>();
+            validatedGatePins.set(pin.phaseId, pin.executor);
+          }
+        }
+        forwardedArgs = {
+          ...parsed.data,
+          pins: parsed.data.pins.map(({ pinReason: _reason, ...pin }) => pin),
+        };
+      }
+      const result = await service().decide(
+        forwardedArgs,
+        candidateSource(),
+        validatedGatePins !== undefined
+          ? { ...safeContext, validatedGatePins }
+          : safeContext,
+      );
       return result.stage === 'pre-flight' ? toPreflightWire(result) : result;
     },
     readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
@@ -370,6 +419,14 @@ export function buildRouteNamespace(
     get spawnFacts(): SpawnRouteReader['spawnFacts'] | undefined {
       const resolved = resolveRouteDecideService(deps.container);
       return resolved?.spawnFacts?.bind(resolved);
+    },
+    get sessionPhaseContext(): SpawnRouteReader['sessionPhaseContext'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.sessionPhaseContext?.bind(resolved);
+    },
+    get routeOwnership(): SpawnRouteReader['routeOwnership'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.routeOwnership?.bind(resolved);
     },
   };
 }

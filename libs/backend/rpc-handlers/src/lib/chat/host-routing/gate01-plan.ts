@@ -1,24 +1,31 @@
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
-import { REMINDER_PHASES } from '@ptah-extension/lane-routing';
-import { SPEC_ROOT_SEGMENTS } from '@ptah-extension/shared';
+import { PHASE_KINDS, SPEC_ROOT_SEGMENTS, type PhaseKind } from '@ptah-extension/shared';
+import type { HostPhase } from '@ptah-extension/lane-routing';
 
-type PhaseKind = (typeof REMINDER_PHASES)[number][1];
-type Phase = { id: string; kind: PhaseKind };
+type Phase = HostPhase;
 type Form = 'table' | 'heading' | 'list';
 type Row = { anchor: string; token: string; title: string };
 
 const TASK_ID = /^TASK_\d{4}_\d{3,}(?:_[0-9a-z]{4})?$/;
 const PHASE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const REVIEW_KINDS = new Set<PhaseKind>(['review', 'document-review', 'visual-review']);
 const KINDS: ReadonlyArray<readonly [RegExp, PhaseKind]> = [
-  [/\b(plan|design|architect|spec)\b/i, 'plan'],
+  [/\b(document[- ]review|doc[- ]review|plan[- ]review)\b/i, 'document-review'],
+  [/\b(visual[- ]review|ui[- ]review|screenshot[- ]review)\b/i, 'visual-review'],
+  [/\b(architecture|architect)\b/i, 'architecture'],
+  [/\bdesign\b/i, 'design'],
+  [/\bbatch\b/i, 'batch'],
+  [/\b(plan|spec)\b/i, 'plan'],
   [/\b(review|audit)\b/i, 'review'],
   [/\b(research|investigate|spike)\b/i, 'research'],
-  [/\b(test|qa|verify)\b/i, 'tests'],
+  [/\b(test|tests|qa|verify)\b/i, 'tests'],
   [/\b(doc|docs|readme)\b/i, 'docs'],
   [/\b(implement|build|code|fix)\b/i, 'implement'],
+  [/\bcompletion\b/i, 'completion'],
 ];
+void PHASE_KINDS;
 
 export function normalizePlan(text: string): string {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trimEnd();
@@ -97,6 +104,7 @@ export function extractPhases(
   const forms = [['table', tableRows], ['heading', headingRows], ['list', listRows]] as const;
   for (const [form, parse] of forms) {
     const phases: Phase[] = [];
+    const rowTitles = new Map<string, string>();
     const seen = new Set<string>();
     for (const row of parse(lines)) {
       const token = row.token.replace(/\*\*|`/g, '');
@@ -106,19 +114,35 @@ export function extractPhases(
       const id = /^\d+$/.test(token) ? `${prefix}-${token}` : token;
       if (id.length > 64) continue;
       const kind = KINDS.find(([pattern]) => pattern.test(row.title))?.[1] ??
-        (anchor === 'batch' ? 'implement' : undefined);
+        (anchor === 'batch' ? 'batch' : undefined);
       if (!kind) continue;
       if (seen.has(id)) {
         onDuplicate();
         continue;
       }
       seen.add(id);
+      rowTitles.set(id, row.title);
       phases.push({ id, kind });
       if (phases.length === 100) break;
     }
-    if (phases.length) return { phases, source: 'plan', form };
+    if (phases.length) {
+      const allIds = new Set(phases.map((phase) => phase.id));
+      const linked = phases.map((phase) => {
+        if (!REVIEW_KINDS.has(phase.kind)) return phase;
+        const title = rowTitles.get(phase.id) ?? '';
+        const match = /\breviews?(?:\s+of)?[:\s]+([a-z0-9._-]+(?:(?:\s*,\s*|\s+and\s+|\s+)[a-z0-9._-]+)*)/i.exec(title);
+        if (!match) return phase;
+        const refs = match[1]
+          .split(/\s*,\s*|\s+and\s+|\s+/i)
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0 && item !== phase.id && allIds.has(item));
+        const uniqueRefs = [...new Set(refs)].slice(0, 64);
+        return uniqueRefs.length > 0 ? { ...phase, reviews: uniqueRefs } : phase;
+      });
+      return { phases: linked, source: 'plan', form };
+    }
   }
-  return { phases: REMINDER_PHASES.map(([id, kind]) => ({ id, kind })), source: 'fallback', form: null };
+  return { phases: [], source: 'fallback', form: null };
 }
 
 function relativeSegments(base: string, target: string): string[] | null {

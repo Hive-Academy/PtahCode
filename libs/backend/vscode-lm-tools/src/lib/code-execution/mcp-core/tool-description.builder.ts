@@ -1,4 +1,5 @@
 import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+import { DEPTHS, PHASE_SHAPES } from '@ptah-extension/lane-routing';
 /**
  * MCP Tool Description Builder
  *
@@ -828,7 +829,7 @@ export function buildAgentSpawnTool({
         cli: {
           type: 'string',
           enum: [...SYSTEM_CLI_TYPES],
-          description: 'Installed system CLI from ptah_agent_list; omit for the configured default.',
+          description: 'Installed system CLI from ptah_agent_list; omit to auto-route. Pins require pinReason.',
         },
         ptahCliId: {
           type: 'string',
@@ -945,6 +946,17 @@ export function buildAgentSpawnTool({
           required: ['routeId', 'phaseId'],
           additionalProperties: false,
         },
+        routingContext: {
+          type: 'object',
+          description: 'Phase hints for unpinned auto-routing.',
+          properties: {
+            taskType: { type: 'string', enum: [...TASK_TYPES] },
+            depth: { type: 'string', enum: [...DEPTHS] },
+            phaseId: { type: 'string', minLength: 1, maxLength: 64 },
+            shape: { type: 'string', enum: [...PHASE_SHAPES] },
+          },
+          additionalProperties: false,
+        },
         force: {
           type: 'boolean',
           description: 'Override a reported limit only when known to be wrong; always starts a new lane.',
@@ -953,7 +965,7 @@ export function buildAgentSpawnTool({
           type: 'string',
           minLength: 1,
           maxLength: 500,
-          description: 'For a named lane without a route, `pinReason` explains the deliberate pin (1–500 characters after trimming). `off` preserves legacy routing. `advise` (default) starts the pin and reports the ranking and any alternative. `enforce` requires a route from `ptah_route_decide` or a `pinReason` for a deliberate pin. Route-only and resume calls do not require a reason.',
+          description: 'Reason for a deliberate pin (1–500 chars trimmed), e.g. "user: explicitly requested this lane". Required by default (enforce) for pins or route overrides; not needed for matching route or resume.',
         },
         idempotencyKey: {
           type: 'string',

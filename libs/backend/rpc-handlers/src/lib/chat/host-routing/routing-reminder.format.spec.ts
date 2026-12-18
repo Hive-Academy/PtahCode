@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 
-import { REMINDER_PHASES, type RouteRef } from '@ptah-extension/lane-routing';
+import type { RouteRef } from '@ptah-extension/lane-routing';
 import {
   formatRoutingReminder,
   formatSurfaceRouteReminder,
@@ -30,10 +30,17 @@ it('clips lane labels and keeps the omitted row count within the reminder budget
   expect(reminder.length).toBeLessThanOrEqual(600);
 });
 
+const REAL_PHASES = [
+  ['arch-1', 'architecture'],
+  ['batch-1', 'batch'],
+  ['doc-rev', 'document-review'],
+  ['tests-1', 'tests'],
+] as const;
+
 function roster(routeId: string, labels: readonly (string | null)[], lanes: readonly string[]): RouteRef {
   return {
     routeId, lanes,
-    phases: REMINDER_PHASES.map(([phaseId, kind], i) => ({ phaseId, kind, laneLabel: labels[i] })),
+    phases: REAL_PHASES.map(([phaseId, kind], i) => ({ phaseId, kind, laneLabel: labels[i] ?? null })),
   };
 }
 
@@ -43,39 +50,61 @@ const rules: ReminderLabels = {
 };
 
 describe('formatRoutingReminder', () => {
-  it('formats the six-phase rules example', () => {
+  it('formats real phases directly without fabricating p1..p6 ids', () => {
     const lanes = ['codex', 'opencode', 'copilot', 'glm-local'];
-    const text = formatRoutingReminder(rules, roster('rt_7f3a9c', [...lanes, 'codex', null], lanes));
-    expect(text).toBe('Routing: taskType=FEATURE (rules); depth=Full (rules). Use this roster directly: pass route {routeId:"rt_7f3a9c", phaseId} to ptah_agent_spawn. Roster: p1 plan=codex; p2 implement=opencode; p3 review=copilot; p4 research=glm-local; p5 tests=codex; p6 docs=unavailable. Lanes: codex, opencode, copilot, glm-local.');
-    expect(text).toHaveLength(312);
-    expect(text).not.toMatch(/gate-0\.1|route_decide|ptah_artifact_publish|ptah-surface-authoring/);
+    const text = formatRoutingReminder(rules, roster('rt_7f3a9c', ['codex', 'opencode', 'copilot', null], lanes));
+    expect(text).toBe(
+      'Routing: taskType=FEATURE (rules); depth=Full (rules). Use this roster directly: pass route {routeId:"rt_7f3a9c", phaseId} to ptah_agent_spawn. Roster: arch-1 architecture=codex; batch-1 batch=opencode; doc-rev document-review=copilot; tests-1 tests=unavailable. Lanes: codex, opencode, copilot, glm-local.',
+    );
+    expect(text).not.toMatch(/p1 plan|p2 implement/);
     expect(ROUTING_NUDGE_TEXT).not.toContain('route_decide');
     expect(ROUTING_NUDGE_TEXT.startsWith('Routing:')).toBe(true);
   });
 
-  it('formats the mixed-source example', () => {
+  it('formats mixed-source labels with real phase entries and full selector names', () => {
     const labels: ReminderLabels = {
       taskType: { value: 'BUGFIX', source: 'model', confidence: 0.82 },
       depth: { value: 'Minimal', source: 'rules', confidence: null },
     };
-    const route = roster('rt_0c21e4', [
-      'subagent:software-architect', 'codex', 'subagent:code-logic-reviewer', null, 'opencode', null,
-    ], ['codex', 'opencode']);
+    const longSelector = 'provider-lane-with-very-long-selector-name-42';
+    const route: RouteRef = {
+      routeId: 'rt_0c21e4',
+      lanes: [longSelector, 'opencode'],
+      phases: [
+        { phaseId: 'arch', kind: 'architecture', laneLabel: 'subagent:software-architect' },
+        { phaseId: 'fix-1', kind: 'implement', laneLabel: longSelector },
+      ],
+    };
     const text = formatRoutingReminder(labels, route);
-    expect(text).toBe('Routing: taskType=BUGFIX (model, 0.82); depth=Minimal (rules). Use this roster directly: pass route {routeId:"rt_0c21e4", phaseId} to ptah_agent_spawn. Roster: p1 plan=subagent:software-architect; p2 implement=codex; p3 review=subagent:code-logic-reviewer; p4 research=unavailable; p5 tests=opencode; p6 docs=unavailable. Lanes: codex, opencode.');
-    expect(text).toHaveLength(345);
+    expect(text).toContain(`fix-1 implement=${longSelector}`);
+    expect(text).toContain(`Lanes: ${longSelector}, opencode.`);
   });
 
-  it('drops only the lane list tail at 600 characters', () => {
-    const lanes = Array.from({ length: 30 }, (_, i) => String(i).padStart(32, 'x'));
-    const text = formatRoutingReminder(rules, roster('rt_7f3a9c', lanes, lanes));
+  it('caps whole phase entries with omitted count and reroute guidance without truncating a selector', () => {
+    const longLane = 'pc-custom-provider-lane-identifier-0123456789';
+    const route: RouteRef = {
+      routeId: 'rt_7f3a9c',
+      lanes: [longLane],
+      phases: Array.from({ length: 12 }, (_, i) => ({
+        phaseId: `batch-${i + 1}`,
+        kind: 'batch',
+        laneLabel: longLane,
+      })),
+    };
+    const text = formatRoutingReminder(rules, route);
     expect(text.length).toBeLessThanOrEqual(600);
-    expect(text).toContain(`p6 docs=${lanes[5]}.`);
-    expect(text).toMatch(/ Lanes: .* \+\d+ more\.$/);
+    expect(text).toContain(`batch-1 batch=${longLane}`);
+    expect(text).toMatch(/\+\d+ more \(call ptah_route_decide for omitted phases\)\.$/);
+    // No selector is ever truncated mid-identifier.
+    const matches = [...text.matchAll(/batch-\d+ batch=([^\s;.]+)/g)];
+    expect(matches.length).toBeGreaterThan(0);
+    expect(matches.every(([, lane]) => lane === longLane)).toBe(true);
   });
 
-  it('keeps both labels when no roster is available', () => {
-    expect(formatRoutingReminder(rules, null)).toBe('Routing: taskType=FEATURE (rules); depth=Full (rules). No roster available.');
+  it('keeps both labels and asks for real phases via ptah_route_decide when no roster or phases exist', () => {
+    const expected = 'Routing: taskType=FEATURE (rules); depth=Full (rules). Call ptah_route_decide with real phases before spawning lanes.';
+    expect(formatRoutingReminder(rules, null)).toBe(expected);
+    expect(formatRoutingReminder(rules, { routeId: 'rt_empty', phases: [], lanes: ['codex'] })).toBe(expected);
   });
 });
 

@@ -215,6 +215,7 @@ function harness(outcome: SpawnAgentResult | Error): Harness {
   const agent: AgentStub = { spawn, list, limits };
   const route: PtahAPI['route'] = {
     decide: jest.fn(),
+    readSpawnRoutingPolicy: () => 'advise',
     rankForSpawn: async ({ pin }) => ({
       kind: 'chosen',
       executor: pin === GLM_ROW.ptahCliId ? { ptahCliId: pin } : { cli: pin ?? 'codex' },
@@ -293,10 +294,7 @@ async function overStdio(
   requestId = 'limits',
 ): Promise<ReturnType<typeof resultText>> {
   const dispatcher = new AgentToolDispatcher(
-    {
-      ...h.ptahAPI,
-      route: { readSpawnRoutingPolicy: () => 'off', ...h.ptahAPI.route },
-    },
+    h.ptahAPI,
     logger,
     callerSessionId ?? undefined,
   );
@@ -459,7 +457,14 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('enforce spaw
     const refused = await call(h, { ...args, force: true }, 'nested-session');
     expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('requires a route') });
     expect(h.ptahAPI.agent.beginSpawn).not.toHaveBeenCalled();
-    const started = await call(h, { ...args, route: { routeId: facts.routeId, phaseId: facts.phaseId } }, 'nested-session');
+    const refusedOverride = await call(h, { ...args, route: { routeId: facts.routeId, phaseId: facts.phaseId } }, 'nested-session');
+    expect(refusedOverride).toMatchObject({ isError: true, text: expect.stringContaining('requires a pinReason') });
+    expect(h.ptahAPI.agent.beginSpawn).not.toHaveBeenCalled();
+    const started = await call(h, {
+      ...args,
+      route: { routeId: facts.routeId, phaseId: facts.phaseId },
+      pinReason: 'explicit route override',
+    }, 'nested-session');
     expect(execute).toHaveBeenCalledTimes(1);
     expect(previewContext).toHaveBeenLastCalledWith(expect.objectContaining({
       pinOverride: true, laneId: 'codex',
@@ -469,6 +474,28 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('enforce spaw
     });
     expect(JSON.stringify(started.structuredContent)).not.toContain('pinOverride');
     expect(started.structuredContent).not.toHaveProperty('routingBypass');
+  });
+
+  it('defaults to enforce when policy reader is absent, allows user-pin reason, and rejects blank/501 reasons', async () => {
+    const h = harness(SPAWNED);
+    delete h.ptahAPI.route.readSpawnRoutingPolicy;
+    const denied = await call(h, { task: 'unjustified pin', cli: 'codex' }, 'caller-default');
+    expect(denied.isError).toBe(true);
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const blank = await call(h, { task: 'blank pin', cli: 'codex', pinReason: '   ' }, 'caller-default');
+    expect(blank.isError).toBe(true);
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const tooLong = await call(h, { task: 'long pin', cli: 'codex', pinReason: 'x'.repeat(501) }, 'caller-default');
+    expect(tooLong.isError).toBe(true);
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const allowed = await call(h, {
+      task: 'user pin', cli: 'codex', pinReason: 'user: explicitly requested this lane',
+    }, 'caller-default');
+    expect(allowed.isError).toBe(false);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -753,6 +780,7 @@ describe.each([
 
   it('checks the protocol-ranked lane before spawn and the stdio auto-detected lane after spawn', async () => {
     const h = harness(SPAWNED);
+    if (_name === 'stdio') h.ptahAPI.route.readSpawnRoutingPolicy = () => 'off';
     const { isError } = await call(h, { task: 'Review' });
 
     expect(isError).toBe(false);
@@ -778,6 +806,7 @@ describe.each([
 
   it('keeps the text byte-identical when agent.limits is absent', async () => {
     const h = harness(SPAWNED);
+    if (_name === 'stdio') h.ptahAPI.route.readSpawnRoutingPolicy = () => 'off';
     const agent = h.ptahAPI.agent as { limits?: unknown };
     delete agent.limits;
     const { text, isError } = await call(h, {
@@ -899,6 +928,7 @@ describe.each([
 
   it('F52: a failed lookup never blocks the spawn', async () => {
     const h = harness(SPAWNED);
+    if (_name === 'stdio') h.ptahAPI.route.readSpawnRoutingPolicy = () => 'off';
     h.limits.mockRejectedValue(new Error('lookup down'));
     const { text, isError } = await call(h, { task: 'Review', cli: 'codex' });
 
@@ -909,6 +939,7 @@ describe.each([
 
   it('keeps the success text unchanged when the lookup throws', async () => {
     const h = harness(SPAWNED);
+    if (_name === 'stdio') h.ptahAPI.route.readSpawnRoutingPolicy = () => 'off';
     h.list.mockRejectedValue(new Error('detection down'));
     const { text, isError } = await call(h, { task: 'Review', cli: 'codex' });
 

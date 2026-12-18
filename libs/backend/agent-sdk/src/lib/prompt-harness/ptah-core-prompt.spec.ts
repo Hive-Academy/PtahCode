@@ -65,7 +65,9 @@ describe('PTAH_CORE_SYSTEM_PROMPT', () => {
     expect(PTAH_CORE_SYSTEM_PROMPT).toContain(
       'When a `Routing:` system reminder is present, follow its taskType, depth and executor suggestions unless the user says otherwise.',
     );
-    expect(PTAH_CORE_SYSTEM_PROMPT).not.toContain('ptah_route_decide');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain(
+      'For availability, call `ptah_agent_list` and never rank the results yourself. Use the matching current phase route or call `ptah_route_decide` with real phases. For one-off work omit lane selectors and pass phase context. Supply pinReason for an intentional pin, including an explicit user request.',
+    );
   });
 
   it('states the token-economy rules', () => {

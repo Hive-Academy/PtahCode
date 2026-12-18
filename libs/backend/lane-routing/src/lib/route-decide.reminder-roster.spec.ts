@@ -40,14 +40,29 @@ function fixture(atLimit: string[] = []) {
   return { service, source, systemOne, save };
 }
 
-const input = { sessionId: 'session', request: 'Implement routing', taskType: 'FEATURE', depth: 'Partial', calibration } as const;
-const phaseIds = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
-const kinds = ['plan', 'implement', 'review', 'research', 'tests', 'docs'];
+const realPhases = [
+  { id: 'arch-1', kind: 'architecture' as const },
+  { id: 'batch-1', kind: 'batch' as const },
+  { id: 'doc-rev', kind: 'document-review' as const, reviews: ['arch-1'] },
+  { id: 'tests-1', kind: 'tests' as const },
+];
+
+const input = {
+  sessionId: 'session',
+  request: 'Implement routing',
+  taskType: 'FEATURE' as const,
+  depth: 'Full' as const,
+  revision: 3,
+  phases: realPhases,
+  calibration,
+};
+const phaseIds = realPhases.map((phase) => phase.id);
+const kinds = realPhases.map((phase) => phase.kind);
 
 describe('rankReminderRoster', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('assembles all phases once, without a decision caller or rotation write', async () => {
+  it('assembles real validated phases once, stores live session context, without a decision caller or rotation write', async () => {
     const { service, source, systemOne, save } = fixture(['a']);
     const open = jest.spyOn(DecisionCaller.prototype, 'openCaller');
     const ref = await service.rankReminderRoster(input, source);
@@ -61,10 +76,22 @@ describe('rankReminderRoster', () => {
         routeId: ref.routeId, laneId: phase.laneLabel, calibration,
       });
     }
+    expect(service.sessionPhaseContext(input.sessionId)).toMatchObject({
+      sessionId: input.sessionId,
+      revision: 3,
+      taskType: 'FEATURE',
+      depth: 'Full',
+    });
     expect(source.rows).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
     expect(systemOne).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it('returns null when no validated phases are supplied', async () => {
+    const { service, source } = fixture();
+    expect(await service.rankReminderRoster({ ...input, phases: [] }, source)).toBeNull();
+    expect(source.rows).not.toHaveBeenCalled();
   });
 
   it('labels phases unavailable when every lane is at limit', async () => {
@@ -80,10 +107,11 @@ describe('rankReminderRoster', () => {
     const b = await service.rankReminderRoster({ ...input, sessionId: 'second' }, source);
     if (!a || !b) throw new Error('expected reminder routes');
     service.clearRouteRecords(input.sessionId);
-    expect(service.spawnFacts(a.routeId, 'p1')).toBeNull();
-    expect(service.spawnFacts(b.routeId, 'p1')).toBeTruthy();
+    expect(service.spawnFacts(a.routeId, 'arch-1')).toBeNull();
+    expect(service.sessionPhaseContext(input.sessionId)).toBeNull();
+    expect(service.spawnFacts(b.routeId, 'arch-1')).toBeTruthy();
     service.clearRouteRecords();
-    expect(service.spawnFacts(b.routeId, 'p1')).toBeNull();
+    expect(service.spawnFacts(b.routeId, 'arch-1')).toBeNull();
   });
 
   it('returns null for an expired deadline or an empty pool', async () => {

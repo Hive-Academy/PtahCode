@@ -215,7 +215,7 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     spawn.mockRejectedValue(
       new AgentRoleError('role_read_failed', 'cannot read roles'),
     );
-    const args = { task: 'shared failure', cli: 'codex' };
+    const args = { task: 'shared failure', cli: 'codex', pinReason: 'test shared failure' };
     const [first, follower] = await Promise.all([
       dispatcher.dispatch('agent_spawn', request, args),
       dispatcher.dispatch('agent_spawn', request, args),
@@ -339,6 +339,7 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     const response = await dispatcher.dispatch('agent_spawn', request, {
       task: 'Do the thing',
       cli,
+      pinReason: 'test cli enum acceptance',
     });
 
     expect(toolResult(response).isError).toBeUndefined();
@@ -354,6 +355,7 @@ describe('AgentToolDispatcher — agent_spawn schema', () => {
     const response = await dispatcher.dispatch('agent_spawn', request, {
       task: 'Do the thing',
       cli: 'antigravity',
+      pinReason: 'test antigravity acceptance',
     });
 
     expect(toolResult(response).isError).toBeUndefined();
@@ -627,6 +629,7 @@ describe('AgentToolDispatcher — agent_list roles', () => {
       task: 'Review the diff',
       cli: 'antigravity',
       role: 'reviewer',
+      pinReason: 'test role forwarding',
     });
 
     expect(spawn).toHaveBeenCalledWith(

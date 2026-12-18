@@ -565,4 +565,67 @@ describe('rankForSpawn', () => {
     await service.rankForSpawn({ task: 'Implement routing', callerSessionId: 'tab-b' }, source);
     expect(read).toHaveBeenCalledWith('tab-b', JSON.stringify(config.getSelection()));
   });
+
+  it('passes validated routingContext hints into gate input for non-FEATURE Full and Minimal contexts (PR4 A4)', async () => {
+    const { service, source } = fixture();
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    await service.rankForSpawn({
+      task: 'Fix auth race',
+      phaseKind: 'architecture',
+      routingContext: { taskType: 'BUGFIX', depth: 'Full', phaseId: 'arch-fix', shape: 'contract' },
+    }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'arch-fix', kind: 'architecture', shape: 'contract' })],
+      expect.objectContaining({ taskType: 'BUGFIX', depth: 'Full' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), true, expect.anything(), undefined, true,
+    );
+
+    await service.rankForSpawn({
+      task: 'Update docs',
+      phaseKind: 'docs',
+      routingContext: { taskType: 'DOCUMENTATION', depth: 'Minimal', shape: 'docs' },
+    }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'spawn', kind: 'docs', shape: 'docs' })],
+      expect.objectContaining({ taskType: 'DOCUMENTATION', depth: 'Minimal' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), true, expect.anything(), undefined, true,
+    );
+  });
+
+  it('disables rotation/exploration for truly context-free legacy callers (PR4 A4)', async () => {
+    const { service, source } = fixture();
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    await service.rankForSpawn({ task: 'Legacy unpinned call' }, source);
+    expect(planSpy).toHaveBeenLastCalledWith(
+      [expect.objectContaining({ id: 'spawn', kind: 'implement' })],
+      expect.objectContaining({ taskType: 'FEATURE', depth: 'Partial' }),
+      expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+      expect.anything(), false, expect.anything(), undefined, true,
+    );
+  });
+
+  it('inherits earlier authors from verified session phase only when unambiguous or matched by phaseId', async () => {
+    const { service, source } = fixture();
+    service.setSessionPhaseContext('sess-1', {
+      revision: 1,
+      taskType: 'REFACTORING',
+      depth: 'Full',
+      calibration: null,
+      phases: [
+        { phase: { id: 'rev-1', kind: 'review', shape: 'review' }, earlierAuthors: [{ phaseId: 'b1', kind: 'implement', family: 'openai' }] },
+        { phase: { id: 'rev-2', kind: 'review', shape: 'review' }, earlierAuthors: [{ phaseId: 'b2', kind: 'implement', family: 'anthropic' }] },
+      ],
+    });
+    const planSpy = jest.spyOn(phasePlanning, 'planRoutePhases');
+    // Ambiguous kind match without phaseId must NOT inherit earlier authors.
+    await service.rankForSpawn({ task: 'Review work', phaseKind: 'review', callerSessionId: 'sess-1' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[5]).toEqual([]);
+    // Explicit phaseId inherits that phase's verified earlier authors.
+    await service.rankForSpawn({
+      task: 'Review work', phaseKind: 'review', callerSessionId: 'sess-1', routingContext: { phaseId: 'rev-2' },
+    }, source);
+    expect(planSpy.mock.calls.at(-1)?.[5]).toEqual([{ phaseId: 'b2', kind: 'implement', family: 'anthropic' }]);
+  });
 });

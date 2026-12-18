@@ -35,13 +35,19 @@ Keep agent-lanes §6 revision limits and independent review of your edits.
    | Minimal | Simple fixes, single file, clear scope       | Implement > Verify                                        |
 
    The host may already have run pre-flight routing. When a `Routing:` system reminder
-   is present, use its taskType and depth suggestions unless the user says otherwise;
-   do not call stage `pre-flight` again. Otherwise, if `ptah_route_decide` is listed,
-   call it once with `{stage:'pre-flight', request}`. Use non-null `taskType.value` and
-   `depth.value`; for null values, use the rules above. An explicit user choice wins.
-   Record the choice and any user override in `decisions.md`, along with each answer's
-   `source`, `confidence`, `fallbackCause` and the decoded `modelProposal.value` with its
-   threshold, plus `reasons` and `usage`. If the tool is not listed, use the rules above.
+   is present, reuse its `taskType`, `depth`, and any matching current phase route
+   (`route: { routeId, phaseId }`) unless the user says otherwise; do not call stage
+   `pre-flight` again. When the reminder shows only labels (no plan phases yet) or you
+   have real planned phases, call `ptah_route_decide` with real phases (`stage: 'gate-0.1'`)
+   instead of picking lanes manually. For one-off ad hoc work, omit lane selectors and pass
+   phase context (`phase`/`taskKind` and optional `routingContext`) so the router auto-ranks;
+   supply `pinReason` for any intentional pin, including an explicit user request. Otherwise,
+   call `ptah_route_decide` once with `{stage:'pre-flight', request}` and use non-null
+   `taskType.value` and `depth.value` (falling back to the rules above only for null values
+   or when routing is unavailable in this host). An explicit user choice wins. Record the
+   choice and any user override in `decisions.md`, along with each answer's `source`,
+   `confidence`, `fallbackCause` and the decoded `modelProposal.value` with its threshold,
+   plus `reasons` and `usage`.
 
 3. **Announce** type, depth and the planned phase-kind sequence. Then proceed.
 

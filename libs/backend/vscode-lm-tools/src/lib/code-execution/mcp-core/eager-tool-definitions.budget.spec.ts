@@ -19,7 +19,9 @@ import {
  * a measured reason in the same change.
  */
 const EAGER_TOOL_COUNT = 19;
-const EAGER_TOOL_CHAR_BUDGET = 21_225;
+// Measured 21,538 chars after PR4 A4 added `routingContext` to `ptah_agent_spawn`
+// (+317 chars net over main's 21,221; +317 added to the prior 21,225 cap).
+const EAGER_TOOL_CHAR_BUDGET = 21_542;
 
 const deps: ProtocolHandlerDependencies = {
   ptahAPI: {} as PtahAPI,

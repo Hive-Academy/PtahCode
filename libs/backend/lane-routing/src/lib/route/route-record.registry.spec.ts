@@ -134,4 +134,53 @@ describe('RouteRecordRegistry', () => {
     expect(registry.spawnFacts('route-1', 'implement')).not.toBeNull();
     expect(registry.spawnFacts(`route-${ROUTE_RECORD_CAP}`, 'implement')).not.toBeNull();
   });
+
+  it('scopes lookups by caller session, retains live phase context across clearRoute, and isolates foreign routes', () => {
+    const registry = new RouteRecordRegistry();
+    registry.store('route-a', [{ ...chosen, phaseId: 'arch', source: 'pin' }], null, {
+      sessionId: 'session-a',
+      calibration: null,
+      phaseContexts: new Map([['arch', { phaseKind: 'architecture', earlierAuthors: [] }]]),
+      validatedGatePins: new Map([['arch', 'codex']]),
+      sessionPhaseContext: {
+        revision: 2,
+        taskType: 'REFACTORING',
+        depth: 'Full',
+        calibration: null,
+        phases: [{ phase: { id: 'arch', kind: 'architecture', shape: 'contract' }, earlierAuthors: [] }],
+      },
+    });
+    expect(registry.spawnContext('route-a', 'arch', 'session-a')?.gatePinValidated).toBe(true);
+    expect(registry.spawnFacts('route-a', 'arch', 'session-b')).toBeNull();
+    expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('active');
+    expect(registry.routeOwnership('route-a', 'missing', 'session-a')).toBe('active-phase-missing');
+    expect(registry.routeOwnership('route-a', 'arch', 'session-b')).toBe('foreign');
+
+    registry.clearRoute('route-a');
+    expect(registry.spawnFacts('route-a', 'arch', 'session-a')).toBeNull();
+    expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('expired-own');
+    expect(registry.routeOwnership('route-a', 'arch', 'session-b')).toBe('foreign');
+    expect(registry.sessionPhaseContext('session-a')).toMatchObject({
+      sessionId: 'session-a',
+      revision: 2,
+      taskType: 'REFACTORING',
+      depth: 'Full',
+      phases: [{ phase: { id: 'arch', kind: 'architecture', shape: 'contract' }, earlierAuthors: [] }],
+    });
+    expect(registry.sessionPhaseContext('session-b')).toBeNull();
+
+    registry.clearSession('session-a');
+    expect(registry.sessionPhaseContext('session-a')).toBeNull();
+    expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('unknown');
+  });
+
+  it('does not attest gate pins when validatedGatePins omits the phase', () => {
+    const registry = new RouteRecordRegistry();
+    registry.store('route-unattested', [{ ...chosen, phaseId: 'build', source: 'pin' }], null, {
+      sessionId: 'session-a',
+      calibration: null,
+      phaseContexts: new Map([['build', { phaseKind: 'implement', earlierAuthors: [] }]]),
+    });
+    expect(registry.spawnContext('route-unattested', 'build', 'session-a')?.gatePinValidated).toBeUndefined();
+  });
 });

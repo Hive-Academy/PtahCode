@@ -1,13 +1,30 @@
-import { SYSTEM_CLI_TYPES, type RouteCalibration, type RouteSpawnFacts, type SystemCliType } from '@ptah-extension/shared';
+import {
+  SYSTEM_CLI_TYPES,
+  type RouteCalibration,
+  type RouteSpawnFacts,
+  type SystemCliType,
+  type TaskType,
+} from '@ptah-extension/shared';
+import type { HostPhase, PhaseHints } from '../contracts/route-decide-args.schema';
 import type { ChosenEntry, GateResult } from '../contracts/route-decide-result.schema';
 import type { KnownPhaseExecutor, PhaseKind } from '../ranking/hard-constraints';
 import { ROUTE_RECORD_CAP } from '../routing-constants';
 
 const MAX_DECISION_MODEL_ID_LENGTH = 128;
+const MAX_KNOWN_ROUTES_PER_SESSION = 64;
+
+export type RouteOwnershipStatus =
+  | 'active'
+  | 'active-phase-missing'
+  | 'expired-own'
+  | 'foreign'
+  | 'unknown';
 
 export interface RouteRecordReader {
-  spawnFacts(routeId: string, phaseId: string): RouteSpawnFacts | null;
-  spawnContext?(routeId: string, phaseId: string): RoutePhaseContext | null;
+  spawnFacts(routeId: string, phaseId: string, callerSessionId?: string): RouteSpawnFacts | null;
+  spawnContext?(routeId: string, phaseId: string, callerSessionId?: string): RoutePhaseContext | null;
+  sessionPhaseContext?(sessionId: string): SessionPhaseContext | null;
+  routeOwnership?(routeId: string, phaseId: string, callerSessionId?: string): RouteOwnershipStatus;
 }
 
 type RouteExecutor =
@@ -23,11 +40,55 @@ interface PhaseContext {
 export interface RoutePhaseContext extends PhaseContext {
   readonly executor: RouteExecutor;
   readonly calibration: RouteCalibration | null;
+  /** True only when Dispatch M attested a validated gate pinReason for this phase/selector pair. */
+  readonly gatePinValidated?: boolean;
+}
+
+export interface StoredSessionPhase {
+  readonly phase: HostPhase;
+  readonly earlierAuthors: readonly KnownPhaseExecutor[];
+  readonly executorKind?: RouteExecutor['kind'];
+  readonly requiresAuthorContext?: boolean;
+}
+
+/** Latest validated phase context for one caller session, kept separately from expiring route picks. */
+export interface SessionPhaseContext {
+  readonly sessionId: string;
+  readonly revision: number;
+  readonly taskType: TaskType;
+  readonly depth: NonNullable<PhaseHints['depth']>;
+  readonly calibration: RouteCalibration | null;
+  readonly phases: readonly StoredSessionPhase[];
 }
 
 interface RecordedPhase {
   readonly facts: RouteSpawnFacts;
   readonly context: RoutePhaseContext | null;
+}
+
+function cloneHostPhase(phase: HostPhase): HostPhase {
+  return {
+    ...phase,
+    ...(phase.requiredCapabilities !== undefined ? { requiredCapabilities: [...phase.requiredCapabilities] } : {}),
+    ...(phase.toolProfile !== undefined ? { toolProfile: { disallowedTools: [...phase.toolProfile.disallowedTools] } } : {}),
+    ...(phase.reviews !== undefined ? { reviews: [...phase.reviews] } : {}),
+  };
+}
+
+function cloneSessionPhaseContext(context: SessionPhaseContext): SessionPhaseContext {
+  return {
+    sessionId: context.sessionId,
+    revision: context.revision,
+    taskType: context.taskType,
+    depth: context.depth,
+    calibration: context.calibration === null ? null : { ...context.calibration },
+    phases: context.phases.map((entry) => ({
+      phase: cloneHostPhase(entry.phase),
+      earlierAuthors: entry.earlierAuthors.map((author) => ({ ...author })),
+      ...(entry.executorKind !== undefined ? { executorKind: entry.executorKind } : {}),
+      ...(entry.requiresAuthorContext !== undefined ? { requiresAuthorContext: entry.requiresAuthorContext } : {}),
+    })),
+  };
 }
 
 function routeExecutor(executor: ChosenEntry['executor']): RouteExecutor | null {
@@ -50,6 +111,10 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   private readonly sessionRoutes = new Map<string, Map<string, ReadonlyMap<string, RecordedPhase>>>();
 
+  private readonly sessionPhaseContexts = new Map<string, SessionPhaseContext>();
+
+  private readonly sessionKnownRoutes = new Map<string, Set<string>>();
+
   store(
     routeId: string,
     roster: readonly (GateResult['roster'][number] | Pick<ChosenEntry,
@@ -60,6 +125,8 @@ export class RouteRecordRegistry implements RouteRecordReader {
       readonly calibration: RouteCalibration | null;
       readonly routedEfforts?: ReadonlyMap<string, string>;
       readonly phaseContexts?: ReadonlyMap<string, PhaseContext>;
+      readonly validatedGatePins?: ReadonlyMap<string, string>;
+      readonly sessionPhaseContext?: Omit<SessionPhaseContext, 'sessionId'>;
     },
   ): void {
     const phases = new Map<string, RecordedPhase>();
@@ -82,11 +149,13 @@ export class RouteRecordRegistry implements RouteRecordReader {
       };
       const phase = options?.phaseContexts?.get(entry.phaseId);
       const executor = routeExecutor(entry.executor);
+      const gatePinValidated = entry.source === 'pin' && options?.validatedGatePins?.has(entry.phaseId) ? true : undefined;
       const context = phase && executor ? {
         phaseKind: phase.phaseKind,
         earlierAuthors: phase.earlierAuthors.map((author) => ({ ...author })),
         executor,
         calibration,
+        ...(gatePinValidated ? { gatePinValidated: true } : {}),
       } : null;
       phases.set(entry.phaseId, { facts, context });
     }
@@ -94,6 +163,10 @@ export class RouteRecordRegistry implements RouteRecordReader {
       const routes = this.sessionRoutes.get(options.sessionId) ?? new Map<string, ReadonlyMap<string, RecordedPhase>>();
       routes.set(routeId, phases);
       this.sessionRoutes.set(options.sessionId, routes);
+      this.rememberSessionRoute(options.sessionId, routeId);
+      if (options.sessionPhaseContext !== undefined) {
+        this.setSessionPhaseContext(options.sessionId, options.sessionPhaseContext);
+      }
       return;
     }
     this.routes.set(routeId, phases);
@@ -103,15 +176,73 @@ export class RouteRecordRegistry implements RouteRecordReader {
     }
   }
 
-  spawnFacts(routeId: string, phaseId: string): RouteSpawnFacts | null {
-    return this.lookup(routeId, phaseId)?.facts ?? null;
+  setSessionPhaseContext(sessionId: string, context: Omit<SessionPhaseContext, 'sessionId'>): void {
+    this.sessionPhaseContexts.set(sessionId, cloneSessionPhaseContext({ ...context, sessionId }));
   }
 
-  spawnContext(routeId: string, phaseId: string): RoutePhaseContext | null {
-    return this.lookup(routeId, phaseId)?.context ?? null;
+  sessionPhaseContext(sessionId: string): SessionPhaseContext | null {
+    const stored = this.sessionPhaseContexts.get(sessionId);
+    return stored ? cloneSessionPhaseContext(stored) : null;
   }
 
-  private lookup(routeId: string, phaseId: string): RecordedPhase | null {
+  spawnFacts(routeId: string, phaseId: string, callerSessionId?: string): RouteSpawnFacts | null {
+    return this.lookup(routeId, phaseId, callerSessionId)?.facts ?? null;
+  }
+
+  spawnContext(routeId: string, phaseId: string, callerSessionId?: string): RoutePhaseContext | null {
+    return this.lookup(routeId, phaseId, callerSessionId)?.context ?? null;
+  }
+
+  routeOwnership(routeId: string, phaseId: string, callerSessionId?: string): RouteOwnershipStatus {
+    if (callerSessionId !== undefined) {
+      const ownActive = this.sessionRoutes.get(callerSessionId)?.get(routeId);
+      if (ownActive) return ownActive.has(phaseId) ? 'active' : 'active-phase-missing';
+      if (this.isForeignRoute(routeId, callerSessionId)) return 'foreign';
+      const unscoped = this.routes.get(routeId);
+      if (unscoped) return unscoped.has(phaseId) ? 'active' : 'active-phase-missing';
+      if (this.sessionKnownRoutes.get(callerSessionId)?.has(routeId)) return 'expired-own';
+      return 'unknown';
+    }
+    const unscoped = this.routes.get(routeId);
+    if (unscoped) return unscoped.has(phaseId) ? 'active' : 'active-phase-missing';
+    for (const routes of this.sessionRoutes.values()) {
+      const phases = routes.get(routeId);
+      if (phases) return phases.has(phaseId) ? 'active' : 'active-phase-missing';
+    }
+    for (const known of this.sessionKnownRoutes.values()) {
+      if (known.has(routeId)) return 'foreign';
+    }
+    return 'unknown';
+  }
+
+  private rememberSessionRoute(sessionId: string, routeId: string): void {
+    const known = this.sessionKnownRoutes.get(sessionId) ?? new Set<string>();
+    known.delete(routeId);
+    known.add(routeId);
+    if (known.size > MAX_KNOWN_ROUTES_PER_SESSION) {
+      const oldest = known.values().next();
+      if (!oldest.done) known.delete(oldest.value);
+    }
+    this.sessionKnownRoutes.set(sessionId, known);
+  }
+
+  private isForeignRoute(routeId: string, callerSessionId: string): boolean {
+    for (const [sid, routes] of this.sessionRoutes) {
+      if (sid !== callerSessionId && routes.has(routeId)) return true;
+    }
+    for (const [sid, known] of this.sessionKnownRoutes) {
+      if (sid !== callerSessionId && known.has(routeId)) return true;
+    }
+    return false;
+  }
+
+  private lookup(routeId: string, phaseId: string, callerSessionId?: string): RecordedPhase | null {
+    if (callerSessionId !== undefined) {
+      const own = this.sessionRoutes.get(callerSessionId)?.get(routeId);
+      if (own) return own.get(phaseId) ?? null;
+      if (this.isForeignRoute(routeId, callerSessionId)) return null;
+      return this.routes.get(routeId)?.get(phaseId) ?? null;
+    }
     for (const routes of this.sessionRoutes.values()) {
       const phases = routes.get(routeId);
       if (phases) return phases.get(phaseId) ?? null;
@@ -121,6 +252,8 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   clearSession(sessionId: string): void {
     this.sessionRoutes.delete(sessionId);
+    this.sessionPhaseContexts.delete(sessionId);
+    this.sessionKnownRoutes.delete(sessionId);
   }
 
   clearRoute(routeId: string): void {
@@ -133,5 +266,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   clearAll(): void {
     this.sessionRoutes.clear();
+    this.sessionPhaseContexts.clear();
+    this.sessionKnownRoutes.clear();
   }
 }

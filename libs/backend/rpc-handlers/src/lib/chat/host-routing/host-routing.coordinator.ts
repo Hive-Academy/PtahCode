@@ -44,8 +44,10 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   LANE_ROUTING_TOKENS,
+  PhaseSchema,
   buildPreflightScopeSummary,
   classifyByRules,
+  type HostPhase,
   type RouteRef,
   type DecisionModelConfig,
   type HostRoutingSetting,
@@ -99,6 +101,7 @@ type GateJob = {
   readonly args: Extract<RouteDecideArgs, { stage: 'gate-0.1' }>;
   readonly taskId: string | null;
   readonly scopeRevision: number;
+  readonly planHash: string;
 };
 type GateTrigger =
   | { kind: 'approval'; plan: string }
@@ -110,6 +113,8 @@ export interface AdmitUserTurnInput {
   /** Real SDK session id on continue turns; `null` on a start turn. */
   readonly sessionId: string | null;
   readonly prompt: string;
+  /** Optional host-validated phases for a plan-free one-off or current host phase. */
+  readonly phases?: readonly HostPhase[];
 }
 
 type HostRoutingStage =
@@ -153,6 +158,16 @@ interface TabRoutingState {
   gateRoute?: ActiveGateRoute;
   gateSequence?: number;
   lastLabels?: ReminderLabels;
+  approvedPhases?: {
+    readonly revision: number;
+    readonly planHash: string;
+    readonly phases: readonly HostPhase[];
+  };
+  currentPhases?: {
+    readonly revision: number;
+    readonly phases: readonly HostPhase[];
+  };
+  pendingTurnPhases?: readonly HostPhase[];
 }
 
 type ScopeCheck = Pick<ScopeCheckService, 'assess'>;
@@ -316,7 +331,6 @@ export class HostRoutingCoordinator {
         this.discarded(tabId, 'gate-0.1', 'root-unknown');
         return;
       }
-      const revision = state.revision;
       const configGeneration = this.setting.getConfigurationGeneration();
       const runner = state.gate ??= new Gate01Runner({
         enabled: () => this.tabs.get(tabId) === state && this.setting.isEnabled() &&
@@ -325,9 +339,17 @@ export class HostRoutingCoordinator {
           if (state.gateTicket !== undefined) this.clearGateReminder(state);
           const decide = this.routeDecide.decideHostGate;
           if (!decide) throw new Error('Host Gate 0.1 is unavailable');
-          return decide.call(this.routeDecide, job.args, this.routeCandidateSource() ?? EMPTY_CANDIDATE_SOURCE, { modelBudget });
+          return decide.call(this.routeDecide, job.args, this.routeCandidateSource() ?? EMPTY_CANDIDATE_SOURCE, {
+            modelBudget,
+            revision: job.scopeRevision,
+          });
         },
         publish: (gate, job) => {
+          if (job.scopeRevision > 0 && job.scopeRevision !== state.revision) {
+            this.routeDecide.clearRoute?.(gate.routeId);
+            this.discarded(tabId, 'gate-0.1', 'superseded');
+            return;
+          }
           if (!gate.result.roster.length) {
             this.reportFailure(tabId, 'gate-0.1', new Error('Empty gate roster'));
             return;
@@ -342,8 +364,14 @@ export class HostRoutingCoordinator {
             this.routeDecide.clearRoute?.(gate.routeId);
             return;
           }
+          const effectiveRevision = state.revision;
           state.gateTicket = ticket;
-          state.gateRoute = { routeId: gate.routeId, taskId: job.taskId, scopeRevision: job.scopeRevision };
+          state.gateRoute = { routeId: gate.routeId, taskId: job.taskId, scopeRevision: effectiveRevision };
+          state.approvedPhases = {
+            revision: effectiveRevision,
+            planHash: job.planHash,
+            phases: job.args.phases,
+          };
           state.gateSequence = (state.gateSequence ?? 0) + 1;
         },
         report: (reason, error) => {
@@ -410,9 +438,23 @@ export class HostRoutingCoordinator {
         }
         if (configGeneration !== this.setting.getConfigurationGeneration()) return null;
         const { phases } = extractPhases(normalized, () => this.discarded(tabId, 'gate-0.1', 'duplicate-phase-id'));
+        if (phases.length === 0) {
+          this.discarded(tabId, 'gate-0.1', 'phases-missing');
+          return null;
+        }
+        const hash = planHash(normalized);
+        if (state.approvedPhases && state.approvedPhases.planHash !== hash) {
+          state.approvedPhases = undefined;
+          this.discardQueued(tabId, state);
+        }
         return {
-          hash: planHash(normalized),
-          job: { args: { stage: 'gate-0.1', request: normalized.slice(0, 8000), taskType, depth: labels.depth.value, phases }, taskId, scopeRevision: revision },
+          hash,
+          job: {
+            args: { stage: 'gate-0.1', request: normalized.slice(0, 8000), taskType, depth: labels.depth.value, phases },
+            taskId,
+            scopeRevision: state.revision,
+            planHash: hash,
+          },
         };
       }, this.outstandingPreflights.has(tabId));
     } catch (error) {
@@ -473,6 +515,7 @@ export class HostRoutingCoordinator {
       if (input.sessionId) this.setAlias(input.sessionId, input.tabId);
       const state = this.stateFor(input.tabId);
       state.latestSessionKey = input.sessionId ?? input.tabId;
+      state.pendingTurnPhases = validateTurnPhases(input.phases);
       this.cache?.beginTurn(input.tabId);
 
       const generation = ++state.generation;
@@ -570,6 +613,10 @@ export class HostRoutingCoordinator {
     // Rule 1: unavailable or unknown engineering answer.
     if (answer.kind === 'unavailable' || answer.engineering === null) {
       this.cache?.markUnknown(tabId);
+      if (state.pendingTurnPhases) {
+        state.currentPhases = { revision: state.revision, phases: state.pendingTurnPhases };
+        state.pendingTurnPhases = undefined;
+      }
       if (answer.kind === 'unavailable') {
         this.logger.warn('Host routing step failed', {
           tabId,
@@ -597,11 +644,17 @@ export class HostRoutingCoordinator {
       // old revision is stale and must not reach the next turn (Req 5).
       state.revision += 1;
       state.pendingScope = snapshot.turnText;
+      state.approvedPhases = undefined;
+      state.currentPhases = undefined;
       this.discardQueued(tabId, state);
     } else if (relation !== 'continuation' || material !== 'no') {
       // Rule 6: unknown relation or change; never increment on unknown.
       this.cache?.markUnknown(tabId);
       return;
+    }
+    if (state.pendingTurnPhases) {
+      state.currentPhases = { revision: state.revision, phases: state.pendingTurnPhases };
+      state.pendingTurnPhases = undefined;
     }
     // Rules 3-5 confirm the current revision.
     this.cache?.confirmRevision(tabId, state.revision);
@@ -689,6 +742,7 @@ export class HostRoutingCoordinator {
           request,
           fingerprint,
           gateSequence,
+          refresh,
         },
       );
     const outstanding = this.outstandingPreflights.get(tabId) ?? new Set<Promise<void>>();
@@ -757,7 +811,9 @@ export class HostRoutingCoordinator {
         });
         return;
       }
-      const delivered = await this.queueReminder(tabId, state, epoch, configGeneration, outcome.request, outcome.result, outcome.gateSequence);
+      const delivered = await this.queueReminder(
+        tabId, state, epoch, configGeneration, outcome.request, outcome.result, outcome.gateSequence, outcome.refresh,
+      );
       if (this.tabs.get(tabId) !== state || state.epoch !== epoch || state.revision !== revision) return;
       if (!delivered) {
         state.attemptedRevision = null;
@@ -784,6 +840,7 @@ export class HostRoutingCoordinator {
     request: string,
     result: PreflightResult | null,
     gateSequence = state.gateSequence ?? 0,
+    refresh = false,
   ): Promise<boolean> {
     const generation = state.generation;
     if (state.reminderGeneration === generation) return false;
@@ -791,7 +848,16 @@ export class HostRoutingCoordinator {
     if (!labels) return false;
     state.lastLabels = labels;
     state.reminderGeneration = generation;
-    if (this.gateSuppresses(tabId, state) || gateSequence !== (state.gateSequence ?? 0)) return true;
+    if (!refresh && (this.gateSuppresses(tabId, state) || gateSequence !== (state.gateSequence ?? 0))) return true;
+    const revisionAtStart = state.revision;
+    const approved = state.approvedPhases?.revision === revisionAtStart ? state.approvedPhases : undefined;
+    const current = state.currentPhases?.revision === revisionAtStart ? state.currentPhases : undefined;
+    const realPhases = approved?.phases ?? current?.phases ?? [];
+    if (realPhases.length === 0) {
+      this.putPreflightReminder(state.latestSessionKey, formatRoutingReminder(labels, null), configGeneration);
+      return true;
+    }
+    const planHashAtStart = approved?.planHash;
     const confidences = [result?.taskType.modelProposal?.confidence, result?.depth.modelProposal?.confidence]
       .filter((value): value is number => typeof value === 'number');
     const rank = (sessionId: string): Promise<RouteRef | null> => this.routeDecide.rankReminderRoster({
@@ -799,6 +865,8 @@ export class HostRoutingCoordinator {
       request,
       taskType: labels.taskType.value,
       depth: labels.depth.value,
+      phases: realPhases,
+      revision: revisionAtStart,
       calibration: {
         taskType: labels.taskType.value,
         depth: labels.depth.value,
@@ -822,11 +890,20 @@ export class HostRoutingCoordinator {
           else if (!this.routeDecide.clearRoute) this.routeDecide.clearRouteRecords(sessionId);
         }
         this.syncConfig();
-        if (this.tabs.get(tabId) !== state || state.epoch !== epoch ||
-            state.generation !== generation || !this.setting.isEnabled() ||
-            this.setting.getConfigurationGeneration() !== configGeneration) return false;
+        const invalidated =
+          this.tabs.get(tabId) !== state ||
+          state.epoch !== epoch ||
+          state.generation !== generation ||
+          state.revision !== revisionAtStart ||
+          (planHashAtStart !== undefined && state.approvedPhases?.planHash !== planHashAtStart) ||
+          !this.setting.isEnabled() ||
+          this.setting.getConfigurationGeneration() !== configGeneration;
+        if (invalidated) {
+          if (route && !displaced) this.routeDecide.clearRoute?.(route.routeId);
+          return false;
+        }
         if (displaced) continue;
-        if (this.gateSuppresses(tabId, state) || gateSequence !== (state.gateSequence ?? 0)) {
+        if (!refresh && (this.gateSuppresses(tabId, state) || gateSequence !== (state.gateSequence ?? 0))) {
           if (route) this.routeDecide.clearRoute?.(route.routeId);
           return true;
         }
@@ -880,6 +957,9 @@ export class HostRoutingCoordinator {
     state.routedAt = null;
     state.lastRefreshAttemptAt = null;
     state.nudgedRevision = null;
+    state.approvedPhases = undefined;
+    state.currentPhases = undefined;
+    state.pendingTurnPhases = undefined;
   }
 
   /** A late event only observes the write generation; it cannot cancel newer work. */
@@ -995,7 +1075,14 @@ type SettledPreflight = PreflightOutcome & {
   readonly request: string;
   readonly fingerprint: string;
   readonly gateSequence: number;
+  readonly refresh: boolean;
 };
+
+function validateTurnPhases(phases: readonly HostPhase[] | undefined): readonly HostPhase[] | undefined {
+  if (!phases || phases.length === 0) return undefined;
+  const parsed = PhaseSchema.array().min(1).max(100).safeParse(phases);
+  return parsed.success ? parsed.data : undefined;
+}
 
 /** Used only if the API cannot be built; pre-flight never reads candidates. */
 const EMPTY_CANDIDATE_SOURCE: RouteCandidateSource = {

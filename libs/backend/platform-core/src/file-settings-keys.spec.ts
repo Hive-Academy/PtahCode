@@ -421,10 +421,10 @@ describe('isFileBasedSettingKey', () => {
     });
   });
 
-  it('registers the file-backed spawn routing policy with advise as its default', () => {
+  it('registers the file-backed spawn routing policy with enforce as its default', () => {
     const key = 'agentOrchestration.spawnRoutingPolicy';
     expect(isFileBasedSettingKey(key)).toBe(true);
-    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('advise');
+    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('enforce');
   });
 
   describe('lane routing burn/health settings (TASK_2026_2430)', () => {

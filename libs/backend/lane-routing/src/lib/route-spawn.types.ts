@@ -1,26 +1,31 @@
 import type {
+  PhaseKind,
   RouteCalibration,
   RouteSpawnFacts,
   SpawnRoutingSummary,
   TaskType,
 } from '@ptah-extension/shared';
-import type { PHASE_KINDS } from './contracts/route-decide-args.schema';
+import type { HostPhase, PhaseHints, PhaseShape } from './contracts/route-decide-args.schema';
 import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 
 export interface RankForSpawnInput {
   readonly task: string;
   /** Real phase id when re-ranking a host-verified route. */
   readonly phaseId?: string;
-  readonly phaseKind?: (typeof PHASE_KINDS)[number];
+  readonly phaseKind?: PhaseKind;
+  readonly shape?: PhaseShape;
   readonly pin?: string;
   /** Effective model the pinned lane would run. */
   readonly requestModel?: string;
   readonly sourceOverride?: RouteSpawnFacts['source'];
   readonly callerSessionId?: string;
   readonly calibration?: RouteCalibration | null;
+  readonly routingContext?: PhaseHints;
   readonly deadlineAtMs?: number;
   /** Earlier authors from host-verified route history. */
   readonly earlierAuthors?: readonly KnownPhaseExecutor[];
+  /** Full host-verified phase definition for live-context re-ranking. */
+  readonly hostPhase?: HostPhase;
 }
 
 type SpawnPick = {
@@ -41,6 +46,10 @@ export type RankForSpawnResult =
       readonly reason: string;
     };
 
+/**
+ * @deprecated Kept only for source compatibility while downstream imports migrate
+ * to real validated phases (`HostPhase[]`). Do not use as a live roster.
+ */
 export const REMINDER_PHASES = [
   ['p1', 'plan'],
   ['p2', 'implement'],
@@ -50,11 +59,20 @@ export const REMINDER_PHASES = [
   ['p6', 'docs'],
 ] as const;
 
+export interface ReminderContext {
+  readonly phases: readonly HostPhase[];
+  readonly taskType: TaskType;
+  readonly depth: NonNullable<PhaseHints['depth']>;
+  readonly revision: number;
+}
+
 export interface RankReminderInput {
   readonly sessionId: string;
   readonly request: string;
   readonly taskType: TaskType;
   readonly depth: 'Full' | 'Partial' | 'Minimal';
+  readonly phases: readonly HostPhase[];
+  readonly revision?: number;
   readonly calibration: RouteCalibration | null;
   readonly deadlineAtMs?: number;
 }

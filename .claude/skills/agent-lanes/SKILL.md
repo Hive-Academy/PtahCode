@@ -13,7 +13,7 @@ Skill and workflow authors: write and trim prompts against the [prompt-authoring
 ## 1. Discover
 
 No `ptah_agent_*` tools in this session → do the work natively and say so. Otherwise call
-`ptah_agent_list` before choosing. Its rows are the only lanes that exist on this machine now.
+`ptah_agent_list` for live availability — its rows are the only lanes that exist on this machine now, and never rank the results yourself.
 Read each row's Limit state: never pick an AT LIMIT lane (spawn refuses it unless force: true); treat "unknown (…)" as unverified, not as room.
 The `cli` enum on the `ptah_agent_spawn` schema lists adapters this build ships, not what is installed.
 
@@ -39,7 +39,7 @@ That sample is one machine's output at one moment — yours will differ.
 | Param                 | Use                                                                                                                                                                                                                                                                   |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `task`                | Required. The self-contained prompt (§3).                                                                                                                                                                                                                             |
-| `cli`                 | A system CLI from an `installed` row. Omit for the user's default CLI.                                                                                                                                                                                                |
+| `cli`                 | A system CLI from an `installed` row. Omit to auto-route by phase context; supply `pinReason` for an intentional pin.                                                                                                                                                                                                |
 | `ptahCliId`           | A ptah-cli row's id. When set, `cli` is ignored.                                                                                                                                                                                                                      |
 | `model`               | Raw model ID from that lane's own model list; overrides tier mapping where available. Never invent one.                                                                                                                                                               |
 | `modelTier`           | `opus` / `sonnet` / `haiku`; mapped only for ptah-cli providers and `cli: "claude"`.                                                                                                                                                                                  |
@@ -54,14 +54,7 @@ That sample is one machine's output at one moment — yours will differ.
 | `accountSelection`    | Claude CLI only: omitted uses stored/login, `ambient` uses login, `named` + `profileId` requires a fresh `cli: "claude"` lane; named selection is refused with `ptahCliId`, other CLIs or resume. |
 | `effort`              | One of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; overrides the CLI effort setting.                                                                                                           |
 
-A user-pinned spawn args line (lane, model) is passed through unchanged. Before a lane spawn,
-the orchestrator may call `ptah_route_decide` as described at orchestration Gate 0.1. It returns
-a Decision Brief: copy the chosen card's `do.args` onto `ptah_agent_spawn` and add the phase
-`task`. Do not hand-assemble cli, model, modelTier, effort, taskKind or route; the card holds them
-(`route` is the identity the host uses to link the spawn to its decision). A card with `do.tool`
-`Agent` or `ptah_session_start` is not a lane spawn; use that tool. If `ptah_route_decide` is not
-listed, skip it silently. `ptah_agent_spawn` accepts only documented parameters; advanced
-controls are listed below.
+Reuse the matching current phase route or call `ptah_route_decide` with real phases (`stage: 'gate-0.1'`) as described at orchestration Gate 0.1. It returns a Decision Brief: copy the chosen card's `do.args` onto `ptah_agent_spawn` and add the phase `task`. Do not hand-assemble `cli`, `model`, `modelTier`, `effort`, `taskKind` or `route`; the card holds them (`route` is the identity the host uses to link the spawn to its decision). A card with `do.tool` `Agent` or `ptah_session_start` is not a lane spawn; use that tool. For one-off ad hoc work outside a gate plan, omit lane selectors (`cli` / `ptahCliId`) and pass phase context (`phase` / `taskKind` and optional `routingContext`) so `ptah_agent_spawn` auto-ranks using host facts. Supply `pinReason` for any intentional pin (including an explicit user request in chat, e.g. `pinReason: "user: explicitly requested this lane"`): under the default `enforce` policy, pins without `pinReason` are refused. Only fall back when the host reports routing is unavailable. `ptah_agent_spawn` accepts only documented parameters; advanced controls are listed below.
 On a failure, use the first `fallbacks[]` entry whose `on` has the observed trigger
 (`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`), and report with
 `routingSource:'pin'`. Act on `warnings[]` by code. A spawn to a lane that is at its limit
@@ -227,10 +220,12 @@ For a non-limit failure, resume once when `ptah_agent_status` supplies a `CLI Se
 there is useful work to continue: spawn on the same lane with `resume_session_id` and a specific
 continuation task. Otherwise respawn once with a narrower, self-contained task; an ephemeral
 adapter needs the context restated. Name missing deliverables and missed items explicitly. After
-two non-limit failures on that lane, choose the next eligible lane, then a subagent with a
-`Subagent reason` if no lane is eligible. Report the fallback, cause, and reset time or
-`reset unknown` when a limit was involved. Never silently replace a user pin: disclose that its
-lane is unavailable and get direction before using another executor.
+two non-limit failures on that lane, use the card's next eligible fallback or re-route via
+`ptah_route_decide` / unpinned auto-ranking with phase context (and supply `pinReason` if
+intentionally pinning a replacement lane), then a subagent with a `Subagent reason` if no lane is
+eligible. Report the fallback, cause, and reset time or `reset unknown` when a limit was involved.
+Never silently replace a user pin: disclose that its lane is unavailable and get direction before
+using another executor.
 
 ## 6. Verify and revise
 

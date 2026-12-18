@@ -4500,7 +4500,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     expect(outbox.pendingCount(authenticated)).toBe(0);
     const result = await handleMCPRequest(
       {
-        ...spawnRequest({ task: 'authenticated lane', cli: 'codex' }),
+        ...spawnRequest({ task: 'authenticated lane', cli: 'codex', pinReason: 'test authenticated owner' }),
         _externalOwner: authenticated,
       },
       deps,
@@ -4529,7 +4529,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
   it('replays simultaneous and later identical requests with one lane ID', async () => {
     const spawn = jest.fn().mockResolvedValue(spawned);
     const deps = spawnDeps(spawn);
-    const args = { task: 'unique retry task', cli: 'codex' };
+    const args = { task: 'unique retry task', cli: 'codex', pinReason: 'test replay' };
     const [first, second] = await Promise.all([
       handleMCPRequest(spawnRequest(args), deps),
       handleMCPRequest(spawnRequest(args), deps),
@@ -4551,7 +4551,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
       .mockResolvedValueOnce({ ...spawned, agentId: 'first-owner' })
       .mockResolvedValueOnce({ ...spawned, agentId: 'second-owner' });
     const deps = spawnDeps(spawn);
-    const args = { task: 'owner-isolated retry task', cli: 'codex' };
+    const args = { task: 'owner-isolated retry task', cli: 'codex', pinReason: 'test owner isolation' };
     const first = {
       ...spawnRequest(args),
       _externalOwner: {
@@ -4755,7 +4755,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
         agent: { spawn, list, limits } as unknown as PtahAPI['agent'],
       }),
     });
-    const request = spawnRequest({ task: 'blocked target', cli: 'codex' });
+    const request = spawnRequest({ task: 'blocked target', cli: 'codex', pinReason: 'test limit block' });
     const first = await handleMCPRequest(request, deps);
     const second = await handleMCPRequest(request, deps);
     expect(agentToolResult(first).isError).toBe(true);
@@ -4780,7 +4780,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
         }),
       });
       const response = handleMCPRequest(
-        spawnRequest({ task: 'pending target', cli: 'codex' }),
+        spawnRequest({ task: 'pending target', cli: 'codex', pinReason: 'test pending limit' }),
         deps,
       );
       await jest.advanceTimersByTimeAsync(1_001);
@@ -4868,7 +4868,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
       effectivePolicy: { permission: 'plan', permissionSource: 'parent-plan' },
     });
     const response = await handleMCPRequest(
-      spawnRequest({ task: 'Edit', cli: 'codex', permission: 'auto-edit' }),
+      spawnRequest({ task: 'Edit', cli: 'codex', permission: 'auto-edit', pinReason: 'test parent plan cap' }),
       spawnDeps(spawn),
     );
     const { text } = agentToolResult(response);
@@ -4978,7 +4978,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     });
 
     const res = await handleMCPRequest(
-      spawnRequest({ task: 'Review', cli: 'codex', role: 'reviewer' }),
+      spawnRequest({ task: 'Review', cli: 'codex', role: 'reviewer', pinReason: 'test role delivery' }),
       spawnDeps(spawn),
     );
 
