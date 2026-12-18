@@ -1,12 +1,14 @@
 ---
 id: TASK_2026_2534_06e7
-status: backlog
+status: in_review
 type: BUGFIX
 title: Stop lane-default spawns of below-floor configured models
 depends_on: []
-created: "2026-12-18T22:23:52.573Z"
-updated: "2026-12-18T22:23:52.573Z"
-description: "Finding 8 of PR #1926: cli-agent-runtime resolveModel/resolveLaneModel can start a configured model that scored below the floor on the lane-default path."
+created: '2026-12-18T22:23:52.573Z'
+updated: '2026-12-18T22:40:29.082Z'
+description: >-
+  Finding 8 of PR #1926: cli-agent-runtime resolveModel/resolveLaneModel can
+  start a configured model that scored below the floor on the lane-default path.
 estimate: S
 labels:
   - lane-routing

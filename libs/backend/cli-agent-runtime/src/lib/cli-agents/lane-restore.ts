@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  LANE_DEFAULT_MODEL,
   normalizeWorkspaceRoot,
   type AgentProcessInfo,
   type CliOutputSegment,
@@ -78,6 +79,15 @@ export function restoreLaneLifecycle(
   };
 }
 
+// Only restore the exclusion. Persisted data must not select a routed model or pin.
+const floorExclusionSchema = z.object({
+  routeId: z.string().min(1),
+  phaseId: z.string().min(1),
+  source: z.enum(['model', 'ranking', 'pin']),
+  effort: z.string(),
+  belowFloorModel: z.string().trim().min(1).max(256),
+});
+
 /** Identity restored beside, never instead of, the lifecycle projection. */
 export function restoreLaneIdentity(
   ref: CliSessionReference,
@@ -85,13 +95,24 @@ export function restoreLaneIdentity(
 ): Pick<
   AgentProcessInfo,
   | 'model'
+  | 'routeFacts'
   | 'parentSessionId'
   | 'potentialCapabilities'
   | 'ptahCliId'
   | 'ptahCliName'
   | 'workspaceKey'
 > {
+  const exclusion = ref.floorExclusion && floorExclusionSchema.safeParse(ref.floorExclusion);
   return {
+    ...(exclusion?.success && {
+      routeFacts: {
+        ...exclusion.data,
+        laneId: ref.ptahCliId ?? ref.cli,
+        model: LANE_DEFAULT_MODEL,
+        decisionModel: null,
+        proposalConfidence: null,
+      },
+    }),
     ...(parentSessionId ? { parentSessionId } : {}),
     ...(ref.potentialCapabilities !== undefined
       ? { potentialCapabilities: ref.potentialCapabilities }

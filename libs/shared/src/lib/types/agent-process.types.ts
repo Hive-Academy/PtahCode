@@ -965,6 +965,10 @@ export interface CliSessionReference {
   readonly workspaceKey?: string;
   /** Model selected for this lane, when known. */
   readonly model?: string;
+  /** Lane-default exclusion for cold resume. The workspace supplies the live policy. */
+  readonly floorExclusion?: Pick<RouteSpawnFacts, 'routeId' | 'phaseId' | 'source' | 'effort'> & {
+    readonly belowFloorModel: string;
+  };
   /** Ptah's branded AgentId that ran this session */
   readonly agentId: AgentId;
   /** Task description the agent was given */

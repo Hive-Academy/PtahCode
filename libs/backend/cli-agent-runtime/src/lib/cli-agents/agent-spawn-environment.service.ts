@@ -250,7 +250,7 @@ export class AgentSpawnEnvironment {
       ? resolveLaneModel(cli, undefined, AgentSpawnEnvironment.configuredModel(this.workspace, cli))
       : offered;
     const excluded = routeFacts?.belowFloorModel;
-    if (excluded && routeFacts.spawnRoutingPolicy !== 'off' && resolved.model === excluded) {
+    if (excluded && resolved.model === excluded && this.floorExclusionEnabled()) {
       throw new LaneSpawnPolicyError({
         code: 'MODEL_BELOW_EFFORT_FLOOR',
         field: 'model',
@@ -261,6 +261,18 @@ export class AgentSpawnEnvironment {
       });
     }
     return resolved;
+  }
+
+  // Message resumes can carry a policy snapshot from before a settings change.
+  private floorExclusionEnabled(): boolean {
+    try {
+      return this.workspace.getConfiguration<unknown>(
+        'ptah', 'agentOrchestration.spawnRoutingPolicy',
+      ) !== 'off';
+    } catch {
+      this.logger.debug('Spawn routing policy read failed. Using enforce.');
+      return true;
+    }
   }
 
   /** The live fallback shared by routing and spawn, before the CLI's own default. */

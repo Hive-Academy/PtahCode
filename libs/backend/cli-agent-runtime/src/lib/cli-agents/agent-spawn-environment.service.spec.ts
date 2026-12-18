@@ -347,14 +347,16 @@ describe('AgentSpawnEnvironment', () => {
       }));
     });
 
-    it('uses settings with routing off and enforces the exclusion under advise', () => {
-      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+    it('checks the live policy even when a resumed lane has a stale snapshot', () => {
+      const config = { antigravityModel: low, spawnRoutingPolicy: 'off' };
+      const { environment } = makeEnvironment({ config });
       const facts = { ...route, belowFloorModel: low, effort: 'xhigh' };
       expect(environment.resolveModel('antigravity', undefined, undefined, {
-        ...facts, spawnRoutingPolicy: 'off',
+        ...facts, spawnRoutingPolicy: 'enforce',
       })).toEqual({ model: low, source: 'setting' });
+      config.spawnRoutingPolicy = 'advise';
       expect(() => environment.resolveModel('antigravity', undefined, undefined, {
-        ...facts, spawnRoutingPolicy: 'advise',
+        ...facts, spawnRoutingPolicy: 'off',
       })).toThrow('is below the effort floor for review');
     });
 

@@ -242,6 +242,41 @@ it.each(['http', 'stdio'] as const)('replays the actual model on a %s resume wit
   expect(override.routing?.facts.belowFloorModel).toBe(routeFacts.belowFloorModel);
 });
 
+it.each(['http', 'stdio'] as const)('retains the model and exclusion after %s route eviction', async transport => {
+  const routeFacts = { ...recorded, model: 'lane-default', belowFloorModel: 'low' };
+  const deps = {
+    ...ports('enforce'), transport,
+    resumeRecord: async () => ({ cli: 'claude' as const, model: 'high', routeFacts }),
+  };
+  deps.route.spawnFacts.mockReturnValue(null);
+  const args = { task: 'continue', resume_session_id: 'previous' };
+  const replay = await resolveSpawnRoute(args, deps);
+  expect(replay.spawnArgs).toMatchObject({ cli: 'claude', model: 'high' });
+  expect(replay.routing?.facts).toMatchObject({ ...routeFacts, spawnRoutingPolicy: 'enforce' });
+  const override = await resolveSpawnRoute({ ...args, model: 'low' }, deps);
+  expect(override.spawnArgs.model).toBe('low');
+  expect(override.routing?.facts.belowFloorModel).toBe('low');
+  const noModel = await resolveSpawnRoute(args, {
+    ...deps, route: { ...deps.route, routeOwnership: () => 'expired-own' },
+    resumeRecord: async () => ({ cli: 'claude', routeFacts }),
+  });
+  expect(noModel.spawnArgs.model).toBeUndefined();
+  expect(noModel.routing?.facts.belowFloorModel).toBe('low');
+  expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
+});
+
+it.each(['foreign', 'active-phase-missing'] as const)('does not replay a %s resume route as evicted', async ownership => {
+  const deps = ports('enforce');
+  deps.route.spawnFacts.mockReturnValue(null);
+  const routeFacts = { ...recorded, model: 'lane-default', belowFloorModel: 'low' };
+  const result = await resolveSpawnRoute({ task: 'continue', resume_session_id: 'previous' }, {
+    ...deps, route: { ...deps.route, routeOwnership: () => ownership },
+    resumeRecord: async () => ({ cli: 'claude', model: 'high', routeFacts }),
+  });
+  expect(result.spawnArgs.model).toBeUndefined();
+  expect(result.routing?.facts.routeId).toBe('ranked');
+});
+
 it('passes through an unnamed HTTP resume when the host has no ranker', async () => {
   const input = { task: 'resume', resume_session_id: 'missing' };
   await expect(resolveSpawnRoute(input, {
