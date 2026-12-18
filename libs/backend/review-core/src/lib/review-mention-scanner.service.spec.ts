@@ -331,39 +331,106 @@ describe('ReviewMentionScanner', () => {
     },
   );
 
-  it('stops this repo on a bot permission 403 with one sanitized operator log', async () => {
-    const f = fixture();
-    f.mentions.getCollaboratorPermission.mockRejectedValueOnce(
-      new GitHubReviewError(
-        'permission',
-        '@bot[bot] review secret',
-        undefined,
-        403,
-      ),
-    );
-    await f.scanner.scan(
-      repo,
-      new Map([
-        [7, headSha],
-        [8, headSha],
-      ]),
-      new AbortController().signal,
-    );
-    expect(f.mentions.listIssueCommentsSince).toHaveBeenCalledTimes(1);
-    expect(f.decide).not.toHaveBeenCalled();
-    expect(f.warn.mock.calls).toEqual([
-      [
-        'Bot token must read collaborator permissions',
-        {
-          repo: 'hive-academy/ptahcode',
-          operation: 'getCollaboratorPermission',
-          status: 403,
-        },
-      ],
-    ]);
-    await f.scanner.scan(otherRepo, heads, new AbortController().signal);
-    expect(f.decide).toHaveBeenCalledTimes(1);
-  });
+  it.each([
+    'getCollaboratorPermission',
+    'listIssueCommentsSince',
+    'getBotLogin',
+    'getPull',
+    'addEyesReaction',
+  ] as const)(
+    'stops this repo on a %s 403 with one sanitized operator log',
+    async (operation) => {
+      const f = fixture();
+      const committed = operation === 'addEyesReaction';
+      if (committed) f.decide.mockResolvedValueOnce(accepted);
+      const request =
+        operation === 'getPull'
+          ? jest.spyOn(f.github, 'getPull')
+          : f.mentions[operation];
+      request.mockRejectedValueOnce(
+        new GitHubReviewError(
+          'permission',
+          '@bot[bot] review secret',
+          undefined,
+          403,
+        ),
+      );
+      await f.scanner.scan(
+        repo,
+        new Map([
+          [7, headSha],
+          [8, headSha],
+        ]),
+        new AbortController().signal,
+      );
+      expect(f.mentions.listIssueCommentsSince).toHaveBeenCalledTimes(
+        operation === 'getBotLogin' ? 0 : 1,
+      );
+      expect(f.decide).toHaveBeenCalledTimes(committed ? 1 : 0);
+      expect(f.warn.mock.calls).toEqual([
+        [
+          'Bot token lacks permission for mention reviews',
+          {
+            repo: 'hive-academy/ptahcode',
+            operation,
+            status: 403,
+          },
+        ],
+      ]);
+      await f.scanner.scan(otherRepo, heads, new AbortController().signal);
+      expect(f.decide).toHaveBeenCalledTimes(committed ? 2 : 1);
+      expect(f.warn).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['allowed', 'denied'] as const)(
+    'reuses %s for a case-insensitive login only within the scan',
+    async (permission) => {
+      const f = fixture();
+      f.mentions.listIssueCommentsSince.mockResolvedValue(
+        page([comment(1), comment(2, { authorLogin: 'WRITER' })]),
+      );
+      f.mentions.getCollaboratorPermission.mockResolvedValueOnce(permission);
+      await f.scan();
+      expect(f.mentions.getCollaboratorPermission).toHaveBeenCalledTimes(1);
+      const disposition = permission === 'allowed' ? 'authorized' : 'denied';
+      expect(f.decide).toHaveBeenCalledWith(
+        expect.objectContaining({
+          candidates: [1, 2].map((commentId) => ({
+            commentId,
+            createdAtMs: floor,
+            disposition,
+          })),
+        }),
+      );
+      await f.scan();
+      expect(f.mentions.getCollaboratorPermission).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(['mention opt-in', 'repository'])(
+    'skips the decision when %s is disabled while loading base config',
+    async (gate) => {
+      const f = fixture();
+      f.decide.mockResolvedValue(accepted);
+      f.baseConfig.mockImplementationOnce(async () => {
+        f.getSettings.mockResolvedValue({
+          ...settings,
+          mentionReviewsEnabled: gate !== 'mention opt-in',
+          repositories: settings.repositories.map((entry) => ({
+            ...entry,
+            enabled: gate !== 'repository' || entry.name !== repo.name,
+          })),
+        });
+        return null;
+      });
+      await f.scan();
+      expect(f.baseConfig).toHaveBeenCalledTimes(1);
+      expect(f.decide).not.toHaveBeenCalled();
+      expect(f.mentions.addEyesReaction).not.toHaveBeenCalled();
+      expect(f.warn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     new GitHubReviewError('missing-token', 'secret'),
@@ -383,7 +450,11 @@ describe('ReviewMentionScanner', () => {
     async (error) => {
       const f = fixture();
       f.mentions.listIssueCommentsSince.mockResolvedValue(
-        page([comment(1), comment(), comment(3)]),
+        page([
+          comment(1, { authorLogin: 'reader' }),
+          comment(),
+          comment(3, { authorLogin: 'unresolved' }),
+        ]),
       );
       f.mentions.getCollaboratorPermission
         .mockResolvedValueOnce('denied')

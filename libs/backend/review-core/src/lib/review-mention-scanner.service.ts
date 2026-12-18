@@ -28,7 +28,37 @@ const RATE_LIMIT_FALLBACK_MS = 60_000;
 
 type DeniedCandidate = ReviewMentionCandidate & { disposition: 'denied' };
 
-class CollaboratorPermissionUnavailable extends Error {}
+type MentionOperation = keyof IGitHubMentionPort | 'getPull';
+
+class MentionPermissionUnavailable extends Error {
+  constructor(readonly operation: MentionOperation) {
+    super();
+  }
+}
+
+async function mentionRequest<T>(
+  operation: MentionOperation,
+  request: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await request();
+  } catch (error: unknown) {
+    if (
+      error instanceof GitHubReviewError &&
+      error.status === 403 &&
+      error.code !== 'rate-limit'
+    )
+      throw new MentionPermissionUnavailable(operation);
+    throw error;
+  }
+}
+
+function stopsRepository(error: unknown): boolean {
+  return (
+    error instanceof MentionPermissionUnavailable ||
+    (error instanceof GitHubReviewError && error.code === 'rate-limit')
+  );
+}
 
 function matchesCommand(
   comment: GitHubMentionComment,
@@ -90,10 +120,10 @@ export class ReviewMentionScanner {
       // parent tick or the scan deadline owns that outcome, and the PR keeps
       // its watermark, so the next due tick scans the same comments again.
       if (signal.aborted) return;
-      if (error instanceof CollaboratorPermissionUnavailable) {
-        this.logger.warn('Bot token must read collaborator permissions', {
+      if (error instanceof MentionPermissionUnavailable) {
+        this.logger.warn('Bot token lacks permission for mention reviews', {
           repo: repoKey,
-          operation: 'getCollaboratorPermission',
+          operation: error.operation,
           status: 403,
         });
       } else if (
@@ -120,18 +150,7 @@ export class ReviewMentionScanner {
     heads: ReadonlyMap<number, string>,
     signal: AbortSignal,
   ): Promise<void> {
-    const settings = await this.settings.getSettings();
-    signal.throwIfAborted();
-    if (
-      settings?.mentionReviewsEnabled !== true ||
-      !settings.repositories.some(
-        (entry) =>
-          entry.enabled &&
-          entry.owner.toLowerCase() === repo.owner.toLowerCase() &&
-          entry.name.toLowerCase() === repo.name.toLowerCase(),
-      )
-    )
-      return;
+    if (!(await this.enabledSettings(repo, signal))) return;
     const mentions = this.github.mentions;
     if (!mentions || !this.queue.supportsMentionReviews()) {
       if (!this.warnedUnavailable) {
@@ -141,7 +160,9 @@ export class ReviewMentionScanner {
       return;
     }
     if (heads.size === 0) return;
-    const botLogin = (await mentions.getBotLogin(signal)).toLowerCase();
+    const botLogin = (
+      await mentionRequest('getBotLogin', () => mentions.getBotLogin(signal))
+    ).toLowerCase();
     signal.throwIfAborted();
     if (!botLogin.trim()) return;
     for (const [prNumber, headSha] of [...heads].sort(
@@ -156,12 +177,7 @@ export class ReviewMentionScanner {
           signal,
         );
       } catch (error: unknown) {
-        if (
-          signal.aborted ||
-          error instanceof CollaboratorPermissionUnavailable ||
-          (error instanceof GitHubReviewError && error.code === 'rate-limit')
-        )
-          throw error;
+        if (signal.aborted || stopsRepository(error)) throw error;
         this.logger.warn('Review mention scan failed for a pull request', {
           prNumber,
         });
@@ -201,6 +217,7 @@ export class ReviewMentionScanner {
       comments.map(({ id }) => id),
     );
     signal.throwIfAborted();
+    const permissions = new Map<string, 'allowed' | 'denied'>();
     const denied: DeniedCandidate[] = [];
     const authorized: ReviewMentionCandidate[] = [];
     let baseConfig: unknown = null;
@@ -208,13 +225,15 @@ export class ReviewMentionScanner {
       for (const { id: commentId, createdAtMs, authorLogin } of comments) {
         signal.throwIfAborted();
         if (received.has(commentId)) continue;
-        const permission = await this.permission(
-          mentions,
-          head.repo,
-          authorLogin,
-          signal,
-        );
-        signal.throwIfAborted();
+        const login = authorLogin.toLowerCase();
+        let permission = permissions.get(login);
+        if (!permission) {
+          permission = await mentionRequest('getCollaboratorPermission', () =>
+            mentions.getCollaboratorPermission(head.repo, authorLogin, signal),
+          );
+          signal.throwIfAborted();
+          permissions.set(login, permission);
+        }
         if (permission === 'denied')
           denied.push({ commentId, createdAtMs, disposition: 'denied' });
         else
@@ -227,21 +246,18 @@ export class ReviewMentionScanner {
 
       if (authorized.length > 0) {
         signal.throwIfAborted();
-        const pull = await this.github.getPull(
-          head.repo,
-          head.prNumber,
-          signal,
+        const pull = await mentionRequest('getPull', () =>
+          this.github.getPull(head.repo, head.prNumber, signal),
         );
         signal.throwIfAborted();
-        const settings = await this.settings.getSettings();
-        signal.throwIfAborted();
-        if (settings?.mentionReviewsEnabled !== true) return;
         if (pull.headSha !== head.headSha) {
           await this.recordDenials(head, expected, denied, signal);
           return;
         }
         baseConfig = await this.environment.baseConfig(head.repo, pull.baseSha);
         signal.throwIfAborted();
+        const settings = await this.enabledSettings(head.repo, signal);
+        if (!settings) return;
         const { eligible } = this.policy.eligibility({
           owner: head.repo.owner,
           name: head.repo.name,
@@ -294,11 +310,12 @@ export class ReviewMentionScanner {
         settings?.mentionReviewsEnabled === true &&
         this.policy.publication(settings, baseConfig, head.repo).allowed
       )
-        await mentions.addEyesReaction(head.repo, result.commentId, signal);
+        await mentionRequest('addEyesReaction', () =>
+          mentions.addEyesReaction(head.repo, result.commentId, signal),
+        );
     } catch (error: unknown) {
       // The receipt and attempt are committed even when the reaction fails.
-      if (error instanceof GitHubReviewError && error.code === 'rate-limit')
-        throw error;
+      if (stopsRepository(error)) throw error;
       if (!signal.aborted) this.logger.warn('Review mention reaction failed');
     }
   }
@@ -323,12 +340,15 @@ export class ReviewMentionScanner {
     let page: number | null = 1;
     while (page !== null) {
       signal.throwIfAborted();
-      const result = await mentions.listIssueCommentsSince(
-        head.repo,
-        head.prNumber,
-        since,
-        page,
-        signal,
+      const currentPage: number = page;
+      const result = await mentionRequest('listIssueCommentsSince', () =>
+        mentions.listIssueCommentsSince(
+          head.repo,
+          head.prNumber,
+          since,
+          currentPage,
+          signal,
+        ),
       );
       signal.throwIfAborted();
       if (
@@ -364,23 +384,20 @@ export class ReviewMentionScanner {
       );
   }
 
-  private async permission(
-    mentions: IGitHubMentionPort,
-    repo: RepoIdentity,
-    login: string,
-    signal: AbortSignal,
-  ) {
-    try {
-      return await mentions.getCollaboratorPermission(repo, login, signal);
-    } catch (error: unknown) {
-      if (
-        error instanceof GitHubReviewError &&
-        error.code === 'permission' &&
-        error.status === 403
+  private async enabledSettings(repo: RepoIdentity, signal: AbortSignal) {
+    const settings = await this.settings.getSettings();
+    signal.throwIfAborted();
+    if (
+      settings?.mentionReviewsEnabled !== true ||
+      !settings.repositories.some(
+        (entry) =>
+          entry.enabled &&
+          entry.owner.toLowerCase() === repo.owner.toLowerCase() &&
+          entry.name.toLowerCase() === repo.name.toLowerCase(),
       )
-        throw new CollaboratorPermissionUnavailable();
-      throw error;
-    }
+    )
+      return null;
+    return settings;
   }
 
   private async recordDenials(
@@ -399,7 +416,9 @@ export class ReviewMentionScanner {
       });
     } catch {
       if (!signal.aborted)
-        this.logger.warn('Review mention denial receipts could not be recorded');
+        this.logger.warn(
+          'Review mention denial receipts could not be recorded',
+        );
     }
   }
 }
