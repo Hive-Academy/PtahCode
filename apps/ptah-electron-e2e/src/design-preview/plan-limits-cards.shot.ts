@@ -28,6 +28,7 @@ const OUT = resolve(
 const PREFIX = process.env['PTAH_SHOT_PREFIX'] ?? 'after';
 const WIDTH = 1440;
 const HEIGHT = 2200;
+const CHIP_PROVIDERS = new Set(['grok']);
 
 async function settled(page: Page): Promise<void> {
   // Scoped to the plan-limits panel, not the whole page: the Usage dashboard
@@ -94,13 +95,14 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
   for (const theme of ['dark', 'light'] as const) {
     await setTheme(page, theme);
     await settled(page);
-    await expect(panel.getByTestId('provider-limit-card').first()).toBeVisible();
-    // Each fixture owner has a distinct provider. A compact chip is not a card.
     for (const { owner } of snapshot.owners) {
-      const card = panel.locator(
-        `[data-testid="provider-limit-card"][data-provider="${owner.providerId}"]`,
-      );
-      await expect(card.getByTestId('plan-limit-card'), owner.key).toBeVisible();
+      const provider = `[data-provider="${owner.providerId}"]`;
+      if (CHIP_PROVIDERS.has(owner.providerId)) {
+        await expect(panel.locator(`[data-testid="provider-limit-chip"]${provider}`), owner.key).toBeVisible();
+      } else {
+        const card = panel.locator(`[data-testid="provider-limit-card"]${provider}`);
+        await expect(card.getByTestId('plan-limit-card'), owner.key).toBeVisible();
+      }
     }
     const box = await panel.boundingBox();
     console.log(`plan-limits-cards ${theme} width=${WIDTH} content=${Math.round(box?.width ?? 0)}`);
