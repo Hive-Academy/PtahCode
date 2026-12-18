@@ -98,7 +98,7 @@ export const ReviewRunSchema = z
     prBodyExcerpt: z.string().trim().max(1000).nullable().optional(),
     headSha: ShaSchema,
     attemptId: z.string().trim().min(1).max(64),
-    trigger: z.enum(['poll', 'manual']),
+    trigger: z.enum(['poll', 'manual', 'mention']),
     configHash: ShaSchema.nullable(),
     status: ReviewStateSchema,
     failure: ReviewFailureSchema.nullable().optional(),

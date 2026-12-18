@@ -1,4 +1,5 @@
-import { ReviewQueueService, type IReviewQueueRepository, type ReviewQueueAttempt, type ReviewQueueClaim, type ReviewQueueHead, type ReviewRequeueResult } from './review-queue.service';
+import { ReviewQueueService, type IReviewQueueRepository, type IReviewMentionQueueRepository, type ReviewMentionDecision, type ReviewMentionDecisionResult, type ReviewQueueAttempt, type ReviewQueueClaim, type ReviewQueueHead, type ReviewRequeueResult } from './review-queue.service';
+import type { ReviewStatusCoordinatorService } from './status/review-status-coordinator.service';
 
 const head = (sha: string): ReviewQueueHead => ({ repo: { owner: 'Hive-Academy', name: 'PtahCode' }, prNumber: 42, headSha: sha });
 const first = head('a'.repeat(40));
@@ -41,6 +42,41 @@ class FakeRepository implements IReviewQueueRepository {
 }
 
 describe('ReviewQueueService', () => {
+  it('forwards the scan snapshot and clock and notifies status once for an accepted mention', async () => {
+    const queuedAt = '2026-01-01T00:00:03.000Z';
+    const expected = { enabledAtMs: Date.parse(queuedAt) - 2000, watermarkMs: null, dryRun: true };
+    const decision: ReviewMentionDecision = {
+      head: first, expected, kind: 'complete', scanStartedAtMs: Date.parse(queuedAt) - 1000,
+      candidates: [{ commentId: 1, createdAtMs: expected.enabledAtMs, disposition: 'authorized' }],
+    };
+    const attempt: ReviewQueueAttempt = { ...first, attemptId: 'mention-1', trigger: 'mention', queuedAt, dryRun: true };
+    const decideMention = jest.fn<Promise<ReviewMentionDecisionResult>, Parameters<IReviewMentionQueueRepository['decideMention']>>()
+      .mockResolvedValueOnce({ kind: 'accepted', commentId: 1, attempt })
+      .mockResolvedValueOnce({ kind: 'consumed' })
+      .mockResolvedValueOnce({ kind: 'stale' });
+    const repository = Object.assign(new FakeRepository(), {
+      decideMention,
+      getMentionScanState: jest.fn().mockResolvedValue(expected),
+      getMentionReceiptIds: jest.fn().mockResolvedValue(new Set([1])),
+    } satisfies IReviewMentionQueueRepository);
+    const enqueued = jest.fn().mockRejectedValue(new Error('status unavailable'));
+    const status = { enqueued } as unknown as ReviewStatusCoordinatorService;
+    const clock = { now: () => new Date(queuedAt) };
+    const queue = new ReviewQueueService(repository, clock, logger, status);
+
+    expect(new ReviewQueueService(new FakeRepository(), clock, logger).supportsMentionReviews()).toBe(false);
+    expect(queue.supportsMentionReviews()).toBe(true);
+    expect(await queue.getMentionScanState(first)).toEqual(expected);
+    expect(await queue.getMentionReceiptIds(first, [1, 2])).toEqual(new Set([1]));
+    await expect(queue.decideMention({ ...decision, head: { ...first, headSha: 'bad' } })).rejects.toThrow('Invalid review queue head');
+    expect(await queue.decideMention(decision)).toEqual({ kind: 'accepted', commentId: 1, attempt });
+    expect(await queue.decideMention(decision)).toEqual({ kind: 'consumed' });
+    expect(await queue.decideMention(decision)).toEqual({ kind: 'stale' });
+    expect(decideMention.mock.calls).toEqual([[decision, queuedAt], [decision, queuedAt], [decision, queuedAt]]);
+    expect(enqueued).toHaveBeenCalledTimes(1);
+    expect(enqueued).toHaveBeenCalledWith(attempt);
+  });
+
   it('returns the same queued intent after discovery retargets it', async () => {
     const repo = new FakeRepository();
     const queue = new ReviewQueueService(repo, { now: () => new Date('2026-01-01T00:00:00Z') }, logger);

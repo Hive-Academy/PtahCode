@@ -16,7 +16,7 @@ export class DiscoveryStageRunner {
     @inject(REVIEW_CORE_TOKENS.ENVIRONMENT) private readonly environment: ReviewStageEnvironment,
   ) {}
 
-  async run(repo: RepoIdentity, signal?: AbortSignal): Promise<number> {
+  async run(repo: RepoIdentity, signal?: AbortSignal, eligibleHeads?: Map<number, string>): Promise<number> {
     let page = 1;
     let count = 0;
     do {
@@ -38,6 +38,7 @@ export class DiscoveryStageRunner {
         if (decision.reason === 'draft') await this.queue.recordDraft({ repo, prNumber: pull.number, headSha: pull.headSha });
         if (!decision.eligible) continue;
         const attempt = await this.queue.discover({ repo, prNumber: pull.number, headSha: pull.headSha }, dryRun);
+        eligibleHeads?.set(pull.number, pull.headSha);
         if (!attempt.skipped) count++;
       }
       if (result.nextPage === null) break;

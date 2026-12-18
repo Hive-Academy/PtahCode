@@ -105,6 +105,7 @@ export const OperatorSettingsSchema = z
         'Duplicate maintainer login',
       ),
     maxConcurrentPrs: MaxConcurrentPrsSchema.optional(),
+    mentionReviewsEnabled: z.boolean().optional(),
     pollMinutes: z.number().int().min(1).max(1440),
     globalPublicationPaused: z.boolean(),
     laneCapPerPr: z.number().int().min(1).max(6).default(6),

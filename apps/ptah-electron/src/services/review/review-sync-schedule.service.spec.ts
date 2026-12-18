@@ -10,9 +10,9 @@ import {
 
 type Settings = Awaited<ReturnType<ReviewSyncScheduleDeps['settings']['getSettings']>>;
 
-function settingsWith(repos: Array<{ owner: string; name: string; enabled: boolean }>, pollMinutes = 10): Settings {
+function settingsWith(repos: Array<{ owner: string; name: string; enabled: boolean }>, pollMinutes = 10, mentionReviewsEnabled?: boolean): Settings {
   // Only the fields the schedule reads; the strict store schema is covered in review-core.
-  return { repositories: repos, pollMinutes } as Settings;
+  return { repositories: repos, pollMinutes, mentionReviewsEnabled } as Settings;
 }
 
 function fixture(overrides: { settings?: Settings; hooks?: ReviewSyncHooks; withCron?: boolean; lastPollAt?: number | null } = {}) {
@@ -20,7 +20,8 @@ function fixture(overrides: { settings?: Settings; hooks?: ReviewSyncHooks; with
   const jobs = new Map<string, unknown>([[LEGACY_REVIEW_DISCOVERY_JOB_ID, { id: LEGACY_REVIEW_DISCOVERY_JOB_ID }]]);
   const orchestrator = {
     lastPollAt: jest.fn(async () => overrides.lastPollAt ?? null),
-    pollAndRecord: jest.fn(async () => 1),
+    pollAndRecord: jest.fn<ReturnType<ReviewSyncScheduleDeps['orchestrator']['pollAndRecord']>,
+      Parameters<ReviewSyncScheduleDeps['orchestrator']['pollAndRecord']>>().mockResolvedValue(1),
     reconcileStartup: jest.fn(async () => 0),
     startupPoll: jest.fn(async () => 0),
   };
@@ -120,13 +121,51 @@ describe('ReviewSyncScheduleService', () => {
   it('does not poll a repository before its poll interval and still syncs threads', async () => {
     const syncThreads = jest.fn(async () => 0);
     const { service, orchestrator } = fixture({
-      settings: settingsWith([{ owner: 'One', name: 'Alpha', enabled: true }], 10),
+      settings: settingsWith([{ owner: 'One', name: 'Alpha', enabled: true }], 10, true),
       hooks: { syncThreads }, lastPollAt: 1_000_000_000 - 60_000,
     });
     await service.handle({ signal: live() });
     await new Promise((resolve) => setImmediate(resolve));
     expect(orchestrator.pollAndRecord).not.toHaveBeenCalled();
     expect(syncThreads).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes a live signal on opted-in due ticks and continues sync after poll failure', async () => {
+    const repos = [{ owner: 'One', name: 'Alpha', enabled: true }, { owner: 'Two', name: 'Beta', enabled: true }];
+    const syncThreads = jest.fn(async () => 0);
+    const recoverStatuses = jest.fn(async () => 0);
+    const { service, orchestrator } = fixture({
+      settings: settingsWith(repos, 10, true), hooks: { syncThreads, recoverStatuses },
+    });
+    orchestrator.pollAndRecord.mockRejectedValueOnce(new Error('scan failure'));
+    await service.handle({ signal: live() });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(orchestrator.pollAndRecord.mock.calls).toEqual([
+      [{ owner: 'One', name: 'Alpha' }, expect.any(AbortSignal)],
+      [{ owner: 'Two', name: 'Beta' }, expect.any(AbortSignal)],
+    ]);
+    expect(syncThreads).toHaveBeenCalledTimes(2);
+    expect(recoverStatuses).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates cancellation to an active scheduled scan', async () => {
+    const syncThreads = jest.fn(async () => 0);
+    const { service, orchestrator } = fixture({
+      settings: settingsWith([{ owner: 'One', name: 'Alpha', enabled: true }], 10, true), hooks: { syncThreads },
+    });
+    const controller = new AbortController();
+    orchestrator.pollAndRecord.mockImplementationOnce(async (_repo, signal) => {
+      await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }));
+      return 0;
+    });
+    await service.handle({ signal: controller.signal });
+    await new Promise((resolve) => setImmediate(resolve));
+    const signal = orchestrator.pollAndRecord.mock.calls[0][1];
+    expect(signal?.aborted).toBe(false);
+    controller.abort();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(signal?.aborted).toBe(true);
+    expect(syncThreads).not.toHaveBeenCalled();
   });
 
   it('skips an overlapped tick while one is still running', async () => {

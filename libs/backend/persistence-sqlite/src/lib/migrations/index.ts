@@ -128,6 +128,7 @@ import { sql as sql0098EmbeddingIndexMeta } from './0098_embedding_index_meta';
 import { sql as sql0099EmbeddingWorkspace } from './0099_embedding_workspace';
 import { sql as sql0100EmbeddingWorkspaceConsentMarker } from './0100_embedding_workspace_consent_marker';
 import { sql as sql0101TaskCloseOutSessionSnapshot } from './0101_task_close_out_session_snapshot';
+import { sql as sql0102ReviewMentions } from './0102_review_mentions';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -652,5 +653,10 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 101,
     name: '0101_task_close_out_session_snapshot',
     sql: sql0101TaskCloseOutSessionSnapshot,
+  },
+  {
+    version: 102,
+    name: '0102_review_mentions',
+    sql: sql0102ReviewMentions,
   },
 ];

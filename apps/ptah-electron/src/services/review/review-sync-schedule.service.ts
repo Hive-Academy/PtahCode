@@ -112,6 +112,10 @@ export class ReviewSyncScheduleService {
     this.tickActive = true;
     try {
       const settings = await this.deps.settings.getSettings();
+      if (signal.aborted) {
+        this.tickActive = false;
+        return { outcome: 'skipped', reason: 'aborted' };
+      }
       const repos = this.enabledRepos(settings);
       if (!settings || repos.length === 0) {
         this.tickActive = false;
@@ -119,7 +123,8 @@ export class ReviewSyncScheduleService {
       }
       const controller = new AbortController();
       this.tickController = controller;
-      void this.runTick(repos, settings.pollMinutes, controller.signal).catch((_error: unknown) => {
+      void this.runTick(repos, settings.pollMinutes, settings.mentionReviewsEnabled === true,
+        AbortSignal.any([signal, controller.signal])).catch((_error: unknown) => {
         this.deps.logger.error('Review sync tick failed', new Error('Review sync tick failed'));
       }).finally(() => { this.tickController = null; this.tickActive = false; });
       return { summary: 'Review sync started' };
@@ -129,13 +134,16 @@ export class ReviewSyncScheduleService {
     }
   }
 
-  private async runTick(repos: RepoIdentity[], pollMinutes: number, signal: AbortSignal): Promise<void> {
+  private async runTick(repos: RepoIdentity[], pollMinutes: number, scanMentions: boolean, signal: AbortSignal): Promise<void> {
       for (const repo of repos) {
         if (signal.aborted) break;
         try {
           const last = await this.deps.orchestrator.lastPollAt(repo);
-          if (last === null || this.now() - last >= pollMinutes * 60_000)
-            await this.deps.orchestrator.pollAndRecord(repo);
+          if (signal.aborted) break;
+          if (last === null || this.now() - last >= pollMinutes * 60_000) {
+            if (scanMentions) await this.deps.orchestrator.pollAndRecord(repo, signal);
+            else await this.deps.orchestrator.pollAndRecord(repo);
+          }
         } catch (_error: unknown) { this.deps.logger.error('Review poll failed', new Error('Review poll failed')); }
         if (signal.aborted || !this.deps.hooks.syncThreads) continue;
         try { await this.deps.hooks.syncThreads(repo, signal); }
