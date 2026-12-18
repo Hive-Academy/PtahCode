@@ -179,6 +179,14 @@ describe('RouteRecordRegistry', () => {
     });
     expect(registry.sessionPhaseContext('session-b')).toBeNull();
 
+    for (let index = 0; index < 64; index++) {
+      registry.store(`later-${index}`, [], null, { sessionId: 'session-a', calibration: null });
+    }
+    expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('unknown');
+    expect(registry.sessionPhaseContext('session-a', 'route-a')?.routeId).toBe('route-a');
+    expect(registry.sessionPhaseContext('session-a', 'typo')).toBeNull();
+    expect(registry.sessionPhaseContext('session-b', 'route-a')).toBeNull();
+
     registry.clearSession('session-a');
     expect(registry.sessionPhaseContext('session-a')).toBeNull();
     expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('unknown');

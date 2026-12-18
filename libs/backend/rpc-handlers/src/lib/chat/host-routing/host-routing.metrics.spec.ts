@@ -50,9 +50,9 @@ async function queuedReminder(scenario: Scenario): Promise<string | null> {
     listRoles: async () => [],
   };
   const coordinator = new HostRoutingCoordinator(logger, setting, { assess: async () => assessment }, {
-    decide, clearRouteRecords: jest.fn(),
+    decide, clearRouteRecords: jest.fn(), clearSessionPhaseContext: jest.fn(),
     rankReminderRoster: async (input) => ({
-      routeId: 'rt_test', lanes: ['codex', 'grok'],
+      routeId: 'rt_test', publish: jest.fn(), lanes: ['codex', 'grok'],
       phases: input.phases.map(({ id: phaseId, kind }) => ({ phaseId, kind, laneLabel: 'codex' })),
     }),
   }, config, queue, { build: () => ({ agent }) }, new PreflightReuseCache(setting),

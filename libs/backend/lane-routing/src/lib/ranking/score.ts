@@ -276,20 +276,30 @@ function scoreChoice(
   const defaultModel = configuredModel !== undefined && isOwnModelId(configuredModel.id)
     ? configuredModel
     : { id: LANE_DEFAULT_MODEL, provenance: 'lane-default' } as const;
-  const fallback: ChoiceModel = input.fixedModel ?? {
+  const configured: ChoiceModel = input.fixedModel ?? {
     ...defaultModel,
     efforts: listed.find((model) => model.id === defaultModel.id)?.efforts,
   };
-  const models = (input.fixedModel ? [] : listed).filter(isPromotable)
-    .map((model) => model.id === fallback.id ? fallback : model);
-  if (!models.includes(fallback)) models.push(fallback);
-
   const keyFor = (model: ChoiceModel, effort: ChoiceKey['effort']): ChoiceKey => ({
     family: candidate.family,
     model: model.id === LANE_DEFAULT_MODEL ? FAMILY_PROFILE_MODEL : model.id,
     effort,
     taskKind,
   });
+  // Model- or family-wide evidence says nothing about the lower effort itself.
+  const belowFloor = (model: ChoiceModel, effort: ModelEffort): boolean =>
+    !choice.effortFixed && choice.effortFloor !== undefined &&
+    MODEL_EFFORTS.indexOf(effort) < MODEL_EFFORTS.indexOf(policyEffortForModel(model.id, choice.effortFloor)) &&
+    (evidence.cell(keyFor(model, effort))?.local?.sampleCount ?? 0) < EFFORT_FLOOR_SAMPLES;
+  const configuredEffort = policyFor(configured);
+  const fallback: ChoiceModel = configured.id !== LANE_DEFAULT_MODEL && belowFloor(configured, configuredEffort)
+    ? { id: LANE_DEFAULT_MODEL, provenance: 'lane-default' }
+    : configured;
+  const fallbackEffort = fallback === configured ? configuredEffort : choice.effortFloor ?? policyFor(fallback);
+  const models = (input.fixedModel ? [] : listed).filter(isPromotable)
+    .map((model) => model.id === fallback.id ? fallback : model);
+  if (!models.includes(fallback)) models.push(fallback);
+
   const resolve = (model: ChoiceModel, effort: ModelEffort): ScoredPair => {
     const key = keyFor(model, effort);
     const base = matrix.resolvePair?.(key.family, model.id, taskKind, effort)
@@ -309,21 +319,14 @@ function scoreChoice(
       resolved: { ...resolved, parts: { ...resolved.parts, effort, evidence: pair.evidence } },
     };
   };
-  // Requirement 14: below the floor only with enough runs of that exact pair.
-  // Model- or family-wide evidence says nothing about the lower effort itself.
-  const belowFloor = (model: ChoiceModel, effort: ModelEffort): boolean =>
-    !choice.effortFixed && choice.effortFloor !== undefined &&
-    MODEL_EFFORTS.indexOf(effort) < MODEL_EFFORTS.indexOf(policyEffortForModel(model.id, choice.effortFloor)) &&
-    (evidence.cell(keyFor(model, effort))?.local?.sampleCount ?? 0) < EFFORT_FLOOR_SAMPLES;
-
-  const baseline = resolve(fallback, policyFor(fallback));
+  const baseline = resolve(fallback, fallbackEffort);
   let exploit = baseline;
   let concrete: ScoredPair | undefined;
   let hasEvidence = baseline.resolved.parts.evidence !== 'prior';
   for (const model of models) {
     const policyEffort = policyFor(model);
     for (const effort of orderedEfforts(policyEffort)) {
-      if (model === fallback && effort === policyEffort) continue;
+      if (model === fallback && effort === fallbackEffort) continue;
       if (effort !== policyEffort && (choice.effortFixed || !supportsEffort(model, effort))) continue;
       if (belowFloor(model, effort)) continue;
       const pair = resolve(model, effort);

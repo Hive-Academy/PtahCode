@@ -45,7 +45,7 @@ import type { LaneModelListing } from './lane-model-listing.port';
 import type { LaneRoutingLogger } from './lane-routing-logger';
 import type { OutcomeFigureLookup } from './matrix/outcome-figures';
 import type { RouteCandidateSource } from './route-candidate-source.port';
-import type { RankForSpawnInput, RankForSpawnResult, RankReminderInput, RouteRef } from './route-spawn.types';
+import type { RankForSpawnInput, RankForSpawnResult, RankedReminderRoster, RankReminderInput } from './route-spawn.types';
 import type { PhaseDefinitionReader } from './phase-definition-reader.port';
 import type { RotationPick } from './ranking/rotation.store';
 import { assembleGateResult } from './pipeline/assemble-gate';
@@ -272,8 +272,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     return this.routeRecords.spawnContext(routeId, phaseId, callerSessionId);
   }
 
-  sessionPhaseContext(sessionId: string): SessionPhaseContext | null {
-    return this.routeRecords.sessionPhaseContext(sessionId);
+  sessionPhaseContext(sessionId: string, routeId?: string): SessionPhaseContext | null {
+    return this.routeRecords.sessionPhaseContext(sessionId, routeId);
   }
 
   routeOwnership(routeId: string, phaseId: string, callerSessionId?: string): RouteOwnershipStatus {
@@ -282,6 +282,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
 
   setSessionPhaseContext(sessionId: string, context: Omit<SessionPhaseContext, 'sessionId'>): void {
     this.routeRecords.setSessionPhaseContext(sessionId, context);
+  }
+
+  clearSessionPhaseContext(sessionId: string): void {
+    this.routeRecords.clearSessionPhaseContext(sessionId);
   }
 
   async decide(
@@ -347,8 +351,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       const strippedGateArgs: GateArgs = parsed.data.pins
         ? { ...parsed.data, pins: parsed.data.pins.map(({ pinReason: _reason, ...pin }) => pin) }
         : parsed.data;
+      const revision = context?.sessionKey === undefined ? 0 : this.sessionPhaseContext(context.sessionKey)?.revision ?? 0;
       const gate = await this.computeGate(
-        strippedGateArgs, source, started, deadline, ioDeadline, undefined, context?.validatedGatePins,
+        strippedGateArgs, source, started, deadline, ioDeadline, undefined, context?.validatedGatePins, revision,
       );
       const brief = gate.brief(parsed.data.detail ?? 'brief');
       gate.commit(context?.sessionKey, context?.sessionKey);
@@ -371,7 +376,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     this.routeRecords.clearRoute(routeId);
   }
 
-  async rankReminderRoster(input: RankReminderInput, source: RouteCandidateSource): Promise<RouteRef | null> {
+  async rankReminderRoster(input: RankReminderInput, source: RouteCandidateSource): Promise<RankedReminderRoster | null> {
     if (!input.phases.length) return null;
     const started = this.nowMs;
     const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
@@ -384,8 +389,16 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     });
     if (!parsed.success || parsed.data.stage !== 'gate-0.1') return null;
     try {
+      const revision = input.revision ?? 0;
+      const storedPins = this.routeRecords.reminderPins(input.sessionId, revision, parsed.data.phases);
+      const args: GateArgs = {
+        ...parsed.data,
+        pins: Array.from(storedPins, ([phaseId, pin]) => ({
+          phaseId, executor: pin.laneId, ...(pin.model === undefined ? {} : { model: pin.model }),
+        })),
+      };
       const { result, plans, routeId, routedEfforts, phaseContexts } = await this.runGate(
-        parsed.data, source, started, createRouteDeadline(ioEnd, now), Promise.resolve({ kind: 'unset' }), true,
+        args, source, started, createRouteDeadline(ioEnd, now), Promise.resolve({ kind: 'unset' }), true,
       );
       if (now() >= ioEnd || !Array.from(plans.values()).some((plan) => plan.inventory?.length)) return null;
       const lanes = new Set<string>();
@@ -397,16 +410,28 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         const row = result.roster.find((entry) => entry.phaseId === phaseId);
         return { phaseId, kind, laneLabel: row?.status === 'chosen' ? row.executor.id : null };
       });
-      this.routeRecords.store(routeId, result.roster, null, {
-        sessionId: input.sessionId,
-        calibration: input.calibration,
-        routedEfforts,
-        phaseContexts,
-        sessionPhaseContext: buildSessionPhaseContext(
-          parsed.data, result.roster, phaseContexts, input.calibration, input.revision ?? 0,
-        ),
-      });
-      return { routeId, phases, lanes: [...lanes] };
+      const validatedGatePins = new Set<string>();
+      for (const row of result.roster) {
+        const pin = storedPins.get(row.phaseId);
+        const rankedPin = storedLanePinOf(row, pin?.model);
+        if (pin?.selector && rankedPin?.selector && rankedPin.laneId === pin.laneId &&
+          JSON.stringify(rankedPin.selector) === JSON.stringify(pin.selector)) {
+          validatedGatePins.add(gatePinAttestationKey(row.phaseId, pin.laneId));
+        }
+      }
+      return {
+        routeId, phases, lanes: [...lanes],
+        publish: () => this.routeRecords.store(routeId, result.roster, null, {
+          sessionId: input.sessionId,
+          calibration: input.calibration,
+          routedEfforts,
+          phaseContexts,
+          validatedGatePins,
+          sessionPhaseContext: buildSessionPhaseContext(
+            args, result.roster, phaseContexts, input.calibration, revision, validatedGatePins,
+          ),
+        }),
+      };
     } catch (error: unknown) {
       // degradation-audit: reported - a failed roster ranking is logged; the reminder then states that no roster is available.
       this.logSummary(() => ({ stage: 'gate-0.1', outcome: 'error', name: errorFacts(error).name }));
@@ -456,13 +481,13 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const defaultShape = resolvedPhaseKind === 'docs' ? 'docs' : resolvedPhaseKind === 'tests' ? 'test' : undefined;
     const resolvedShape = resolvedHostPhase?.shape ?? input.shape ?? hints?.shape ?? defaultShape;
     const resolvedTaskType =
-      sessionCtx?.taskType ??
+      (hostPhaseParsed.data === undefined ? sessionCtx?.taskType : undefined) ??
       input.calibration?.taskType ??
       preflight?.taskType.value ??
       hints?.taskType ??
       'FEATURE';
     const resolvedDepth =
-      sessionCtx?.depth ??
+      (hostPhaseParsed.data === undefined ? sessionCtx?.depth : undefined) ??
       input.calibration?.depth ??
       preflight?.depth.value ??
       hints?.depth ??
@@ -472,7 +497,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       sessionCtx !== null ||
       input.calibration?.taskType != null ||
       input.calibration?.depth != null ||
-      preflight !== undefined ||
+      preflight != null ||
       hints?.taskType !== undefined ||
       hints?.depth !== undefined ||
       hints?.phaseId !== undefined ||
@@ -644,7 +669,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     args: unknown,
     source: RouteCandidateSource,
     { modelBudget, revision = 0 }: { readonly modelBudget: 0 | 1; readonly revision?: number },
-  ): Promise<{ result: GateResult; routeId: string; publish(sessionKey: string): void }> {
+  ): Promise<{ result: GateResult; routeId: string; publish(sessionKey: string, publishedRevision?: number): void }> {
     const parsed = RouteDecideArgsSchema.safeParse(args);
     if (!parsed.success) throw schemaError('invalid route decide args', parsed.error);
     if (parsed.data.stage !== 'gate-0.1') throw new Error('Expected Gate 0.1 arguments');
@@ -654,7 +679,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const { result, routeId, commit } = await this.computeGate(
       parsed.data, source, this.nowMs, deadline, ioDeadline, { remaining: modelBudget }, undefined, revision,
     );
-    return { result, routeId, publish: (sessionKey) => commit(sessionKey, sessionKey) };
+    return { result, routeId, publish: (sessionKey, publishedRevision = revision) => commit(sessionKey, sessionKey, publishedRevision) };
   }
 
   private async computeGate(
@@ -669,7 +694,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
   ): Promise<{
     result: GateResult;
     routeId: string;
-    commit(sessionKey?: string, sessionId?: string): void;
+    commit(sessionKey?: string, sessionId?: string, publishRevision?: number): void;
     brief(detail: GateFacts['detail']): DecisionBrief;
   }> {
     const opened: Promise<OpenedCaller> = budget?.remaining === 0
@@ -703,7 +728,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       if (!validated.success) throw schemaError('route decide brief failed schema', validated.error);
       return validated.data;
     };
-    const commit = (sessionKey?: string, sessionId?: string): void => {
+    const commit = (sessionKey?: string, sessionId?: string, publishRevision?: number): void => {
       if (committed) return;
       saveClock ??= prepareClock();
       const preflight = sessionKey === undefined ? null
@@ -741,8 +766,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         ...(sessionId !== undefined
           ? {
               sessionPhaseContext: buildSessionPhaseContext(
-                args, result.roster, phaseContexts, calibration, revision, attestedGatePins,
+                 args, result.roster, phaseContexts, calibration, publishRevision ?? revision, attestedGatePins,
               ),
+               publishSessionPhaseContext: publishRevision !== undefined,
             }
           : {}),
       });

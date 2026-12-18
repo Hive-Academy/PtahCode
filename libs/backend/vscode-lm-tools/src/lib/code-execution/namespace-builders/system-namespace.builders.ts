@@ -557,8 +557,11 @@ exist is per-machine — call list() first rather than assuming a vendor.
 
 LIFECYCLE:
 - spawn(request) - Launch a CLI agent with a task
-  request: { task: string, cli?: ${SYSTEM_CLI_TYPES.map((cli) => `'${cli}'`).join('|')}, ptahCliId?: string, nativeConnectionId?: string, workingDirectory?: string, timeout?: number, files?: string[], taskFolder?: string, model?: string, modelTier?: 'opus'|'sonnet'|'haiku', resumeSessionId?: string, accountSelection?: { kind: 'omitted'|'ambient'|'named', profileId?: string } }
+  request: { task: string, cli?: ${SYSTEM_CLI_TYPES.map((cli) => `'${cli}'`).join('|')}, ptahCliId?: string, nativeConnectionId?: string, workingDirectory?: string, timeout?: number, files?: string[], taskFolder?: string, model?: string, modelTier?: 'opus'|'sonnet'|'haiku', resumeSessionId?: string, accountSelection?: { kind: 'omitted'|'ambient'|'named', profileId?: string }, pinReason?: string, route?: { routeId: string, phaseId: string }, routingContext?: { taskType?: string, depth?: 'Full'|'Partial'|'Minimal', phaseId?: string, shape?: string } }
   returns: { agentId, cli, status, startedAt }
+  Under the default enforce policy, include a pinReason for an intentional lane pin,
+  including a fallback that changes the lane on a route. Reuse the matching route
+  for a planned phase or omit lane selectors and give routingContext for auto-routing.
   nativeConnectionId: cli antigravity only: 'antigravity-cli' (default, ${CONNECTION_DISPLAY_NAMES['antigravity-cli']}, agy CLI sign-in) or 'gemini-api' (${CONNECTION_DISPLAY_NAMES['gemini-api']}, saved Gemini API key).
   cli 'claude' is the system Claude lane (Claude Agent SDK session, Ptah tools
   over MCP; resumeSessionId continues its SDK session). modelTier applies only
@@ -602,8 +605,7 @@ WAITING (event-driven, no polling; a wait cannot outlast execute_code's own time
   result, not an error. Outside execute_code, use ptah_agent_status / ptah_agent_read with a bounded re-check instead.
 
 EXAMPLE:
-  const [agent] = (await ptah.agent.list()).filter((a) => a.installed);
-  const result = await ptah.agent.spawn({ task: 'Review auth code for security issues', cli: agent.cli });
+  const result = await ptah.agent.spawn({ task: 'Review the release notes for accuracy' });
   const status = await ptah.agent.status(result.agentId);
   if (status.status === 'completed') {
     const output = await ptah.agent.read(result.agentId);

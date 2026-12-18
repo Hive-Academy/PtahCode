@@ -56,7 +56,9 @@ That sample is one machine's output at one moment — yours will differ.
 
 Reuse the matching current phase route or call `ptah_route_decide` with real phases (`stage: 'gate-0.1'`) as described at orchestration Gate 0.1. It returns a Decision Brief: copy the chosen card's `do.args` onto `ptah_agent_spawn` and add the phase `task`. Do not hand-assemble `cli`, `model`, `modelTier`, `effort`, `taskKind` or `route`; the card holds them (`route` is the identity the host uses to link the spawn to its decision). A card with `do.tool` `Agent` or `ptah_session_start` is not a lane spawn; use that tool. For one-off ad hoc work outside a gate plan, omit lane selectors (`cli` / `ptahCliId`) and pass phase context (`phase` / `taskKind` and optional `routingContext`) so `ptah_agent_spawn` auto-ranks using host facts. Supply `pinReason` for any intentional pin (including an explicit user request in chat, e.g. `pinReason: "user: explicitly requested this lane"`): under the default `enforce` policy, pins without `pinReason` are refused. Only fall back when the host reports routing is unavailable. `ptah_agent_spawn` accepts only documented parameters; advanced controls are listed below.
 On a failure, use the first `fallbacks[]` entry whose `on` has the observed trigger
-(`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`), and report with
+(`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`). When copying a
+fallback card that changes the route's lane, add a `pinReason` describing why you selected it.
+Copying the matching primary route requires no additional reason. Report a fallback pin with
 `routingSource:'pin'`. Act on `warnings[]` by code. A spawn to a lane that is at its limit
 returns a `pinned-at-limit` warning. If that spawn is `running` or `starting`, start no fallback
 until the user confirms or you stop it (`ptah_agent_stop`), so the task never runs in two lanes;
@@ -220,9 +222,9 @@ For a non-limit failure, resume once when `ptah_agent_status` supplies a `CLI Se
 there is useful work to continue: spawn on the same lane with `resume_session_id` and a specific
 continuation task. Otherwise respawn once with a narrower, self-contained task; an ephemeral
 adapter needs the context restated. Name missing deliverables and missed items explicitly. After
-two non-limit failures on that lane, use the card's next eligible fallback or re-route via
-`ptah_route_decide` / unpinned auto-ranking with phase context (and supply `pinReason` if
-intentionally pinning a replacement lane), then a subagent with a `Subagent reason` if no lane is
+two non-limit failures on that lane, use the card's next eligible fallback with a `pinReason`
+if it changes the route's lane, or re-route via `ptah_route_decide` / unpinned auto-ranking with
+phase context, then a subagent with a `Subagent reason` if no lane is
 eligible. Report the fallback, cause, and reset time or `reset unknown` when a limit was involved.
 Never silently replace a user pin: disclose that its lane is unavailable and get direction before
 using another executor.

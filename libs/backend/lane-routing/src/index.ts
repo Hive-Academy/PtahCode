@@ -65,6 +65,7 @@ export {
   REMINDER_PHASES,
   type RankForSpawnInput,
   type RankForSpawnResult,
+  type RankedReminderRoster,
   type RankReminderInput,
   type ReminderContext,
   type RouteRef,

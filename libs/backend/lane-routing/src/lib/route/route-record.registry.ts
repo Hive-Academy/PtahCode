@@ -23,7 +23,7 @@ export type RouteOwnershipStatus =
 export interface RouteRecordReader {
   spawnFacts(routeId: string, phaseId: string, callerSessionId?: string): RouteSpawnFacts | null;
   spawnContext?(routeId: string, phaseId: string, callerSessionId?: string): RoutePhaseContext | null;
-  sessionPhaseContext?(sessionId: string): SessionPhaseContext | null;
+  sessionPhaseContext?(sessionId: string, routeId?: string): SessionPhaseContext | null;
   routeOwnership?(routeId: string, phaseId: string, callerSessionId?: string): RouteOwnershipStatus;
 }
 
@@ -67,6 +67,7 @@ export interface StoredSessionPhase {
 /** Latest validated phase context for one caller session, kept separately from expiring route picks. */
 export interface SessionPhaseContext {
   readonly sessionId: string;
+  readonly routeId?: string;
   readonly revision: number;
   readonly taskType: TaskType;
   readonly depth: NonNullable<PhaseHints['depth']>;
@@ -91,6 +92,7 @@ function cloneHostPhase(phase: HostPhase): HostPhase {
 function cloneSessionPhaseContext(context: SessionPhaseContext): SessionPhaseContext {
   return {
     sessionId: context.sessionId,
+    ...(context.routeId !== undefined ? { routeId: context.routeId } : {}),
     revision: context.revision,
     taskType: context.taskType,
     depth: context.depth,
@@ -136,7 +138,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   private readonly sessionPhaseContexts = new Map<string, SessionPhaseContext>();
 
-  private readonly sessionKnownRoutes = new Map<string, Set<string>>();
+  private readonly sessionKnownRoutes = new Map<string, Map<string, SessionPhaseContext | undefined>>();
 
   store(
     routeId: string,
@@ -150,6 +152,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
       readonly phaseContexts?: ReadonlyMap<string, PhaseContext>;
       readonly validatedGatePins?: ReadonlySet<string>;
       readonly sessionPhaseContext?: Omit<SessionPhaseContext, 'sessionId'>;
+      readonly publishSessionPhaseContext?: boolean;
     },
   ): void {
     const phases = new Map<string, RecordedPhase>();
@@ -190,9 +193,12 @@ export class RouteRecordRegistry implements RouteRecordReader {
       const routes = this.sessionRoutes.get(options.sessionId) ?? new Map<string, ReadonlyMap<string, RecordedPhase>>();
       routes.set(routeId, phases);
       this.sessionRoutes.set(options.sessionId, routes);
-      this.rememberSessionRoute(options.sessionId, routeId);
-      if (options.sessionPhaseContext !== undefined) {
-        this.setSessionPhaseContext(options.sessionId, options.sessionPhaseContext);
+      const context = options.sessionPhaseContext === undefined ? undefined : cloneSessionPhaseContext({
+        ...options.sessionPhaseContext, sessionId: options.sessionId, routeId,
+      });
+      this.rememberSessionRoute(options.sessionId, routeId, context);
+      if (context && options.publishSessionPhaseContext !== false) {
+        this.sessionPhaseContexts.set(options.sessionId, context);
       }
       return;
     }
@@ -207,9 +213,31 @@ export class RouteRecordRegistry implements RouteRecordReader {
     this.sessionPhaseContexts.set(sessionId, cloneSessionPhaseContext({ ...context, sessionId }));
   }
 
-  sessionPhaseContext(sessionId: string): SessionPhaseContext | null {
-    const stored = this.sessionPhaseContexts.get(sessionId);
+  sessionPhaseContext(sessionId: string, routeId?: string): SessionPhaseContext | null {
+    const live = this.sessionPhaseContexts.get(sessionId);
+    const stored = routeId === undefined || live?.routeId === routeId
+      ? live
+      : this.sessionKnownRoutes.get(sessionId)?.get(routeId);
     return stored ? cloneSessionPhaseContext(stored) : null;
+  }
+
+  clearSessionPhaseContext(sessionId: string): void {
+    this.sessionPhaseContexts.delete(sessionId);
+  }
+
+  reminderPins(sessionId: string, revision: number, phases: readonly HostPhase[]): ReadonlyMap<string, StoredSessionPhasePin> {
+    const known = this.sessionKnownRoutes.get(sessionId);
+    const live = this.sessionPhaseContexts.get(sessionId);
+    const contexts = [live, ...(known?.values() ?? [])];
+    const phaseKeys = new Set(phases.map((phase) => JSON.stringify(phase)));
+    const pins = new Map<string, StoredSessionPhasePin>();
+    for (const context of contexts) {
+      if (context?.revision !== revision) continue;
+      for (const { phase, pin } of context.phases) {
+        if (pin?.gatePinValidated === true && phaseKeys.has(JSON.stringify(phase))) pins.set(phase.id, pin);
+      }
+    }
+    return pins;
   }
 
   spawnFacts(routeId: string, phaseId: string, callerSessionId?: string): RouteSpawnFacts | null {
@@ -242,12 +270,12 @@ export class RouteRecordRegistry implements RouteRecordReader {
     return 'unknown';
   }
 
-  private rememberSessionRoute(sessionId: string, routeId: string): void {
-    const known = this.sessionKnownRoutes.get(sessionId) ?? new Set<string>();
+  private rememberSessionRoute(sessionId: string, routeId: string, context: SessionPhaseContext | undefined): void {
+    const known = this.sessionKnownRoutes.get(sessionId) ?? new Map<string, SessionPhaseContext | undefined>();
     known.delete(routeId);
-    known.add(routeId);
+    known.set(routeId, context);
     if (known.size > MAX_KNOWN_ROUTES_PER_SESSION) {
-      const oldest = known.values().next();
+      const oldest = known.keys().next();
       if (!oldest.done) known.delete(oldest.value);
     }
     this.sessionKnownRoutes.set(sessionId, known);

@@ -657,6 +657,16 @@ describe('rankForSpawn', () => {
       expect.anything(), expect.anything(), expect.anything(), expect.anything(),
       expect.anything(), false, expect.anything(), undefined, true, undefined,
     );
+    await service.rankForSpawn({ task: 'Legacy unpinned call', callerSessionId: 'cache-miss' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[7]).toBe(false);
+
+    const preflight = await service.decide({ stage: 'pre-flight', request: 'Fix the broken login' }, source);
+    if (preflight.stage !== 'pre-flight') throw new Error('expected pre-flight');
+    const { reuse } = fixture();
+    const cachedService = fixture([], undefined, { reuse }).service;
+    jest.spyOn(reuse, 'get').mockReturnValue(preflight);
+    await cachedService.rankForSpawn({ task: 'Legacy unpinned call', callerSessionId: 'cache-hit' }, source);
+    expect(planSpy.mock.calls.at(-1)?.[7]).toBe(true);
   });
 
   it('inherits earlier authors from verified session phase only when unambiguous or matched by phaseId', async () => {
@@ -703,7 +713,8 @@ describe('rankForSpawn', () => {
     expect(service.spawnContext(brief.routeId, 'build', 'sess-pin')?.gatePinValidated).toBe(true);
     service.clearRoute(brief.routeId);
     expect(service.spawnFacts(brief.routeId, 'build', 'sess-pin')).toBeNull();
-    const ctx = service.sessionPhaseContext('sess-pin');
+    expect(service.sessionPhaseContext('sess-pin')).toBeNull();
+    const ctx = service.sessionPhaseContext('sess-pin', brief.routeId);
     expect(ctx?.phases[0]).toMatchObject({
       phase: { id: 'build', kind: 'implement' },
       executorKind: 'lane',

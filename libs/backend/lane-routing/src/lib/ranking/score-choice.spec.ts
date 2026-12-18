@@ -110,6 +110,21 @@ describe('Antigravity effort encoded in the model ID', () => {
     expect(result.model).toBe(LANE_DEFAULT_MODEL);
   });
 
+  it.each([
+    ['high', [], LANE_DEFAULT_MODEL, 'high'],
+    ['low', [], 'gemini-4-hydrogen-low', 'low'],
+    ['high', runs(30, { family: 'antigravity', laneId: 'antigravity', model: 'gemini-4-hydrogen-low', effort: 'low' }), 'gemini-4-hydrogen-low', 'low'],
+  ] as const)('applies a %s floor to the configured encoded pair', (effortFloor, evidenceRuns, expectedModel, effort) => {
+    const low = 'gemini-4-hydrogen-low';
+    const result = score({
+      ...input,
+      configuredModel: { id: low, provenance: 'configured' },
+      models: [{ ...model(low), efforts: { provenance: 'ptah-fallback', supported: [], default: null } }],
+      choice: choice([...evidenceRuns], { policyEffort: effortFloor, effortFloor }),
+    }, 'implement', matrix({ [low]: value('seed', 90) }));
+    expect(result).toMatchObject({ model: expectedModel, effort });
+  });
+
   it('promotes the best eligible prior when the legacy winner falls below the floor', () => {
     const low = 'gemini-4-hydrogen-low';
     const result = score({

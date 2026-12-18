@@ -422,6 +422,7 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
     deps.route.spawnFacts.mockReturnValue(null);
     const liveContext = {
       sessionId: 'caller',
+      routeId: route.routeId,
       revision: 2,
       taskType: 'FEATURE' as const,
       depth: 'Full' as const,
@@ -452,6 +453,24 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
     expect(result.routingWarnings).toEqual([{ code: 'route-reranked', lane: 'codex', alternative: null }]);
   });
 
+  it('refuses an unknown route ID even when its phase matches live session context', async () => {
+    const deps = ports('enforce');
+    deps.route.spawnFacts.mockReturnValue(null);
+    const result = await resolveSpawnRoute({ task: 'work', route: { ...route, routeId: 'typo' } }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'unknown',
+        sessionPhaseContext: () => ({
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full',
+          calibration: null, phases: [{ phase: { id: route.phaseId, kind: 'review' }, earlierAuthors: [] }],
+        }),
+      },
+    });
+    expect(result.refusal?.code).toBe('expired-route');
+    expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
+  });
+
   it('returns coded refusals for foreign routes, mismatched live phase, non-lane executor, missing author context, and enforces pin policy on stale route+pin (M5)', async () => {
     const deps = ports('enforce');
     deps.route.spawnFacts.mockReturnValue(null);
@@ -470,7 +489,7 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
         ...deps.route,
         routeOwnership: () => 'expired-own',
         sessionPhaseContext: () => ({
-          sessionId: 'caller', revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
           phases: [{ phase: { id: 'other', kind: 'implement' }, earlierAuthors: [] }],
         }),
       },
@@ -486,7 +505,7 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
         ...deps.route,
         routeOwnership: () => 'expired-own',
         sessionPhaseContext: () => ({
-          sessionId: 'caller', revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
           phases: [{ phase: { id: 'review', kind: 'review' }, earlierAuthors: [], executorKind: 'subagent' }],
         }),
       },
@@ -499,7 +518,7 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
         ...deps.route,
         routeOwnership: () => 'expired-own',
         sessionPhaseContext: () => ({
-          sessionId: 'caller', revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
           phases: [{ phase: { id: 'review', kind: 'review' }, earlierAuthors: [], requiresAuthorContext: true }],
         }),
       },
@@ -515,7 +534,7 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
         ...deps.route,
         routeOwnership: () => 'expired-own',
         sessionPhaseContext: () => ({
-          sessionId: 'caller', revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
           phases: [{ phase: { id: 'review', kind: 'implement' }, earlierAuthors: [] }],
         }),
       },
@@ -523,9 +542,39 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
     expect(stalePin.refusal?.code).toBe('policy-unjustified-pin');
   });
 
-  it('never silently re-ranks away from an expired gate-pinned phase; re-resolves through pin path with pinReason or refuses under enforce (S1)', async () => {
+  it.each([{}, { cli: 'codex' as const }])('refuses an ineligible pin on an expired phase requiring browser access (%j)', async (selector) => {
+    const deps = ports('enforce');
+    deps.route.spawnFacts.mockReturnValue(null);
+    deps.route.rankForSpawn.mockResolvedValue({
+      kind: 'pin-held',
+      reason: 'ineligible',
+      facts: { ...recorded, laneId: 'codex', source: 'pin' },
+      executor: { cli: 'codex' },
+      alternative: null,
+    });
+    const result = await resolveSpawnRoute({ task: 'work', route, pinReason: 'user requested Codex', ...selector }, {
+      ...deps,
+      route: {
+        ...deps.route,
+        routeOwnership: () => 'expired-own',
+        sessionPhaseContext: () => ({
+          sessionId: 'caller', routeId: route.routeId, revision: 1, taskType: 'FEATURE', depth: 'Full', calibration: null,
+          phases: [{
+            phase: { id: 'review', kind: 'implement', requiredCapabilities: ['browser'] },
+            earlierAuthors: [],
+            pin: { laneId: 'codex', selector: { cli: 'codex' }, gatePinValidated: true },
+          }],
+        }),
+      },
+    });
+    expect(result.refusal?.code).toBe('ranking-unavailable');
+    expect(result.routing).toBeUndefined();
+  });
+
+  it('honors a matching attestation from the expired route and preserves its requested model (S1)', async () => {
     const pinnedContext = {
       sessionId: 'caller',
+      routeId: route.routeId,
       revision: 3,
       taskType: 'FEATURE' as const,
       depth: 'Full' as const,
@@ -571,10 +620,30 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
       },
     };
 
-    // Under enforce without pinReason: refused, NEVER re-ranked onto claude!
-    const refused = await resolveSpawnRoute({ task: 'work', route }, scopedDeps);
+    const implicit = await resolveSpawnRoute({ task: 'work', route }, scopedDeps);
+    expect(implicit.refusal).toBeUndefined();
+    expect(implicit.spawnArgs).toMatchObject({ cli: 'codex', model: 'gpt-5.4' });
+    const explicit = await resolveSpawnRoute({ task: 'work', route, cli: 'codex' }, scopedDeps);
+    expect(explicit.refusal).toBeUndefined();
+    expect(explicit.spawnArgs).toMatchObject({ cli: 'codex', model: 'gpt-5.4' });
+    expect(deps.route.rankForSpawn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pin: 'codex', requestModel: 'gpt-5.4' }),
+      expect.any(Function),
+    );
+
+    const changedLane = await resolveSpawnRoute({ task: 'work', route, cli: 'claude' }, scopedDeps);
+    expect(changedLane.refusal?.code).toBe('policy-unjustified-pin');
+    expect(deps.route.rankForSpawn.mock.calls.at(-1)?.[0].requestModel).toBeUndefined();
+
+    const unverified = {
+      ...pinnedContext,
+      phases: pinnedContext.phases.map((entry) => ({ ...entry, pin: { ...entry.pin, gatePinValidated: false } })),
+    };
+    const refused = await resolveSpawnRoute({ task: 'work', route }, {
+      ...scopedDeps,
+      route: { ...scopedDeps.route, sessionPhaseContext: () => unverified },
+    });
     expect(refused.refusal?.code).toBe('policy-unjustified-pin');
-    expect(refused.refusal?.message).toContain('codex');
     expect(deps.route.rankForSpawn).toHaveBeenCalledWith(
       expect.objectContaining({ pin: 'codex', requestModel: 'gpt-5.4' }),
       expect.any(Function),

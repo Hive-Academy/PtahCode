@@ -48,7 +48,6 @@ import {
   buildPreflightScopeSummary,
   classifyByRules,
   type HostPhase,
-  type RouteRef,
   type DecisionModelConfig,
   type HostRoutingSetting,
   type PreflightResult,
@@ -171,7 +170,7 @@ interface TabRoutingState {
 }
 
 type ScopeCheck = Pick<ScopeCheckService, 'assess'>;
-type RouteDecide = Pick<RouteDecideService, 'decide' | 'rankReminderRoster' | 'clearRouteRecords'> &
+type RouteDecide = Pick<RouteDecideService, 'decide' | 'rankReminderRoster' | 'clearRouteRecords' | 'clearSessionPhaseContext'> &
   Partial<Pick<RouteDecideService, 'decideHostGate' | 'clearRoute'>>;
 type ReuseCache = Pick<
   PreflightReuseCache,
@@ -358,13 +357,10 @@ export class HostRoutingCoordinator {
           const text = formatGateReminder(gate.routeId, gate.result.roster.map((row) => ({
             ...row, kind: kinds.get(row.phaseId) ?? 'unknown',
           })));
-          gate.publish(state.latestSessionKey);
           const ticket = this.queue.put(state.latestSessionKey, text, GATE_OWNER, this.setting.getConfigurationGeneration());
-          if (typeof ticket !== 'number') {
-            this.routeDecide.clearRoute?.(gate.routeId);
-            return;
-          }
+          if (typeof ticket !== 'number') return;
           const effectiveRevision = state.revision;
+          gate.publish(state.latestSessionKey, effectiveRevision);
           state.gateTicket = ticket;
           state.gateRoute = { routeId: gate.routeId, taskId: job.taskId, scopeRevision: effectiveRevision };
           state.approvedPhases = {
@@ -380,6 +376,7 @@ export class HostRoutingCoordinator {
         },
       });
       runner.admit(async () => {
+        const scopeRevision = state.revision;
         const taskId = trigger.kind === 'task' ? trigger.taskId : this.linkedTask(tabId, state, sessionId) ?? null;
         const load = async (candidate: string) => {
           if (!root) return null;
@@ -437,6 +434,10 @@ export class HostRoutingCoordinator {
           return null;
         }
         if (configGeneration !== this.setting.getConfigurationGeneration()) return null;
+        if (scopeRevision > 0 && scopeRevision !== state.revision) {
+          this.discarded(tabId, 'gate-0.1', 'superseded');
+          return null;
+        }
         const { phases } = extractPhases(normalized, () => this.discarded(tabId, 'gate-0.1', 'duplicate-phase-id'));
         if (phases.length === 0) {
           this.discarded(tabId, 'gate-0.1', 'phases-missing');
@@ -452,7 +453,7 @@ export class HostRoutingCoordinator {
           job: {
             args: { stage: 'gate-0.1', request: normalized.slice(0, 8000), taskType, depth: labels.depth.value, phases },
             taskId,
-            scopeRevision: state.revision,
+            scopeRevision,
             planHash: hash,
           },
         };
@@ -646,6 +647,10 @@ export class HostRoutingCoordinator {
       state.pendingScope = snapshot.turnText;
       state.approvedPhases = undefined;
       state.currentPhases = undefined;
+      this.routeDecide.clearSessionPhaseContext(tabId);
+      for (const [alias, owner] of this.aliases) {
+        if (owner === tabId) this.routeDecide.clearSessionPhaseContext(alias);
+      }
       this.discardQueued(tabId, state);
     } else if (relation !== 'continuation' || material !== 'no') {
       // Rule 6: unknown relation or change; never increment on unknown.
@@ -860,7 +865,7 @@ export class HostRoutingCoordinator {
     const planHashAtStart = approved?.planHash;
     const confidences = [result?.taskType.modelProposal?.confidence, result?.depth.modelProposal?.confidence]
       .filter((value): value is number => typeof value === 'number');
-    const rank = (sessionId: string): Promise<RouteRef | null> => this.routeDecide.rankReminderRoster({
+    const rank = (sessionId: string) => this.routeDecide.rankReminderRoster({
       sessionId,
       request,
       taskType: labels.taskType.value,
@@ -878,16 +883,11 @@ export class HostRoutingCoordinator {
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         const sessionId = state.latestSessionKey;
-        let route: RouteRef | null = null;
+        let route: Awaited<ReturnType<typeof rank>> = null;
         try {
           route = await rank(sessionId);
         } catch (error: unknown) {
           this.reportFailure(tabId, 'candidates', error);
-        }
-        const displaced = state.latestSessionKey !== sessionId;
-        if (displaced) {
-          if (route && this.routeDecide.clearRoute) this.routeDecide.clearRoute(route.routeId);
-          else if (!this.routeDecide.clearRoute) this.routeDecide.clearRouteRecords(sessionId);
         }
         this.syncConfig();
         const invalidated =
@@ -898,15 +898,10 @@ export class HostRoutingCoordinator {
           (planHashAtStart !== undefined && state.approvedPhases?.planHash !== planHashAtStart) ||
           !this.setting.isEnabled() ||
           this.setting.getConfigurationGeneration() !== configGeneration;
-        if (invalidated) {
-          if (route && !displaced) this.routeDecide.clearRoute?.(route.routeId);
-          return false;
-        }
-        if (displaced) continue;
-        if (!refresh && (this.gateSuppresses(tabId, state) || gateSequence !== (state.gateSequence ?? 0))) {
-          if (route) this.routeDecide.clearRoute?.(route.routeId);
-          return true;
-        }
+        if (invalidated) return false;
+        if (state.latestSessionKey !== sessionId) continue;
+        if (gateSequence !== (state.gateSequence ?? 0) || (!refresh && this.gateSuppresses(tabId, state))) return true;
+        route?.publish();
         this.putPreflightReminder(sessionId, formatRoutingReminder(labels, route), configGeneration);
         return true;
       }

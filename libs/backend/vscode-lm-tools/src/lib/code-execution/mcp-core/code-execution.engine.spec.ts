@@ -19,6 +19,7 @@ import {
   type CodeExecutionDependencies,
 } from './code-execution.engine';
 import type { PtahAPI } from '../types';
+import { SpawnRouteRefusal } from './spawn-route-resolver';
 import type { ICodeSymbolReader } from '@ptah-extension/memory-contracts';
 import type { CodeSymbolIndexer } from '@ptah-extension/workspace-intelligence';
 import {
@@ -188,6 +189,22 @@ describe('executeCode', () => {
       deps,
     );
     expect(result).toBe('test');
+  });
+
+  it('restores a spawn refusal message and code on a sandbox Error', async () => {
+    jest.spyOn(deps.ptahAPI.workspace, 'getProjectType').mockRejectedValue(new SpawnRouteRefusal(
+      { code: 'policy-unjustified-pin', message: 'A pinReason is required.' },
+      { policy: 'enforce', intent: 'pinned', laneSelectedBy: 'pin', hasPinReason: false },
+    ));
+    await expect(executeCode(`(async function() {
+      try {
+        await ptah.workspace.getProjectType();
+      } catch (error) {
+        return { localError: error instanceof Error, message: error.message, code: error.code };
+      }
+    })()`, 5000, deps)).resolves.toEqual({
+      localError: true, message: 'A pinReason is required.', code: 'policy-unjustified-pin',
+    });
   });
 
   it('throws TypeError when accessing unknown ptah namespace', async () => {

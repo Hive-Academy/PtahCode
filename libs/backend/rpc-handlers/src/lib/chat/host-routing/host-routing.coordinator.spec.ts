@@ -46,7 +46,7 @@ import {
   type GateResult,
   type ScopeAssessment,
   type ScopeConversation,
-  type RouteRef,
+  type RankedReminderRoster,
   type HostPhase,
 } from '@ptah-extension/lane-routing';
 import {
@@ -306,9 +306,10 @@ function harness(options: {
     if (sessionId === undefined) records.clear();
     else records.delete(sessionId);
   });
-  const rankReminderRoster = jest.fn(async (input: RankReminderInput): Promise<RouteRef | null> => {
-    records.set(input.sessionId, input.calibration);
+  const clearSessionPhaseContext = jest.fn((sessionId: string) => { records.delete(sessionId); });
+  const rankReminderRoster = jest.fn(async (input: RankReminderInput): Promise<RankedReminderRoster | null> => {
     return {
+      publish: () => { records.set(input.sessionId, input.calibration); },
       routeId: 'rt_test',
       phases: input.phases.map(({ id: phaseId, kind }) => ({ phaseId, kind, laneLabel: 'codex' })),
       lanes: ['codex', 'grok'],
@@ -330,7 +331,7 @@ function harness(options: {
     logger,
     setting,
     { assess },
-    { decide, clearRouteRecords, rankReminderRoster, ...(options.gate ? { decideHostGate, clearRoute } : {}) },
+    { decide, clearRouteRecords, clearSessionPhaseContext, rankReminderRoster, ...(options.gate ? { decideHostGate, clearRoute } : {}) },
     config,
     queue,
     { build: () => ({ agent }) },
@@ -390,6 +391,7 @@ function harness(options: {
     taskTransitions,
     agent,
     clearRouteRecords,
+    clearSessionPhaseContext,
     clearRoute,
     records,
     endSession(sessionId: string) {
@@ -490,7 +492,7 @@ describe('HostRoutingCoordinator', () => {
       expect(h.decideHostGate).toHaveBeenCalledWith(expect.objectContaining({
         taskType: 'FEATURE', depth: 'Minimal', phases: [{ id: 'B6', kind: 'review' }],
       }), expect.any(Object), expect.objectContaining({ modelBudget: 1 }));
-      expect(publish).toHaveBeenCalledWith(SDK);
+      expect(publish).toHaveBeenCalledWith(SDK, 0);
       h.taskTransitions.notify({ workspaceRoot: root, sessionId: SDK, taskId, from: 'backlog', to: 'in_progress' });
       h.postTool(root, join(relative, LEGACY_BATCHES_FILE), { toolName: 'Edit' });
       await waitFor(() => h.logger.debug.mock.calls.filter(([, event]) => event.reason === 'duplicate').length === 2);
@@ -570,7 +572,7 @@ describe('HostRoutingCoordinator', () => {
     h.registry.fire({ tabId: TAB, realSessionId: 'sdk-rekeyed', previousSessionId: SDK, timestamp: Date.now() });
     gate.resolve({ result: gateResult('route-1'), routeId: 'route-1', publish });
     await flush();
-    expect(publish).toHaveBeenCalledWith('sdk-rekeyed');
+    expect(publish).toHaveBeenCalledWith('sdk-rekeyed', 0);
     expect(h.queue.take('sdk-rekeyed')).toContain('routeId:"route-1"');
     h.turn('fix another bug', 'sdk-rekeyed');
     await flush();
@@ -653,7 +655,7 @@ describe('HostRoutingCoordinator', () => {
 
   it('discards a ranked roster that resolves after a gate route becomes active', async () => {
     const h = harness({ gate: true });
-    const roster = deferred<RouteRef | null>();
+    const roster = deferred<RankedReminderRoster | null>();
     h.rankReminderRoster.mockReturnValueOnce(roster.promise);
     h.turn('fix the bug', SDK, [{ id: 'fix-1', kind: 'implement' }]);
     await flush();
@@ -662,9 +664,10 @@ describe('HostRoutingCoordinator', () => {
     h.approve('## Batch B6: fix the issue');
     await flush();
     expect(h.queue.take(SDK)).toContain('routeId:"route-1"');
-    roster.resolve({ routeId: 'late-roster', phases: [], lanes: [] });
+    const publishRoster = jest.fn();
+    roster.resolve({ routeId: 'late-roster', phases: [], lanes: [], publish: publishRoster });
     await flush();
-    expect(h.clearRoute).toHaveBeenCalledWith('late-roster');
+    expect(publishRoster).not.toHaveBeenCalled();
     expect(h.queue.take(SDK)).toBeNull();
   });
 
@@ -708,6 +711,41 @@ describe('HostRoutingCoordinator', () => {
     expect(publish).not.toHaveBeenCalled();
     expect(h.clearRouteRecords).toHaveBeenCalledWith(SDK);
     expect(h.queue.take(SDK)).toBeNull();
+  });
+
+  it('discards a gate admitted before the scope changes during the plan read', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'gate-scope-'));
+    const taskId = 'TASK_2026_2379_60cb';
+    const taskDir = join(root, '.ptah', 'specs', taskId);
+    const planPath = join(taskDir, IMPLEMENTATION_PLAN_FILE);
+    const originalResolve = gatePlan.resolveSpecFile;
+    const allowRead = deferred<void>();
+    const containment = jest.spyOn(gatePlan, 'resolveSpecFile').mockImplementation(async (workspace, file) => {
+      if (file === planPath) await allowRead.promise;
+      return originalResolve(workspace, file);
+    });
+    const h = harness({ gate: true });
+    try {
+      await mkdir(taskDir, { recursive: true });
+      await writeFile(planPath, '## Batch B6: old scope');
+      await writeFile(join(taskDir, CARRIER_FILE), renderTaskMd({ id: taskId, type: 'FEATURE', title: 'Old scope' }));
+      h.nextAnswer({ e: 'yes', s: 'yes' });
+      h.turn('fix the bug');
+      await flush();
+      h.events.emit(SDK, null, root);
+      h.taskTransitions.notify({ workspaceRoot: root, sessionId: SDK, taskId, from: 'backlog', to: 'in_progress' });
+      await waitFor(() => containment.mock.calls.some(([, file]) => file === planPath));
+      h.nextAnswer({ e: 'yes', s: 'yes', r: 'new-task', m: 'yes' });
+      h.turn('start another task');
+      await flush();
+      allowRead.resolve();
+      await waitFor(() => h.logger.debug.mock.calls.some(([, event]) => event.stage === 'gate-0.1' && event.reason === 'superseded'));
+      expect(h.decideHostGate).not.toHaveBeenCalled();
+    } finally {
+      allowRead.resolve();
+      containment.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it.each([true, false])('holds pre-flight during a deferred T2 plan read (already in flight: %s)', async (alreadyInFlight) => {
@@ -899,7 +937,7 @@ describe('HostRoutingCoordinator', () => {
 
   it('clears only the ended session and discards its pending reminder', async () => {
     const h = harness();
-    const rank = deferred<RouteRef | null>();
+    const rank = deferred<RankedReminderRoster | null>();
     h.rankReminderRoster.mockReturnValueOnce(rank.promise);
     h.turn('fix the bug');
     await flush();
@@ -915,8 +953,10 @@ describe('HostRoutingCoordinator', () => {
     const finish = deferred<void>();
     h.rankReminderRoster.mockImplementationOnce(async (input) => {
       await finish.promise;
-      h.records.set(input.sessionId, input.calibration);
-      return { routeId: 'rt_old', phases: [], lanes: [] };
+      return {
+        routeId: 'rt_old', phases: [], lanes: [],
+        publish: () => { h.records.set(input.sessionId, input.calibration); },
+      };
     });
     h.nextAnswer({ e: 'yes', s: 'yes' });
     h.turn('fix the bug', null, [{ id: 'fix-1', kind: 'implement' }]);
@@ -938,8 +978,8 @@ describe('HostRoutingCoordinator', () => {
 
   it('leaves the revision available for the next turn after a second key change', async () => {
     const h = harness();
-    const first = deferred<RouteRef | null>();
-    const second = deferred<RouteRef | null>();
+    const first = deferred<RankedReminderRoster | null>();
+    const second = deferred<RankedReminderRoster | null>();
     h.rankReminderRoster.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     h.nextAnswer({ e: 'yes', s: 'yes' });
     h.turn('fix the bug', null, [{ id: 'fix-1', kind: 'implement' }]);
@@ -952,7 +992,7 @@ describe('HostRoutingCoordinator', () => {
     await flush();
     expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, SDK]);
     for (const key of [TAB, SDK, 'final']) expect(h.queue.take(key)).toBeNull();
-    expect(h.clearRouteRecords).toHaveBeenCalledWith(SDK);
+    expect(h.clearRouteRecords).not.toHaveBeenCalled();
     h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
     h.turn('continue', 'final', [{ id: 'fix-1', kind: 'implement' }]);
     await flush();
@@ -980,7 +1020,7 @@ describe('HostRoutingCoordinator', () => {
 
   it.each(['Disable', 'epoch change', 'model change'])('clears route records and discards pending ranking on %s', async (reset) => {
     const h = harness();
-    const rank = deferred<RouteRef | null>();
+    const rank = deferred<RankedReminderRoster | null>();
     h.rankReminderRoster.mockReturnValueOnce(rank.promise);
     h.turn('fix the bug', SDK, [{ id: 'fix-1', kind: 'implement' }]);
     await flush();
@@ -1786,9 +1826,10 @@ describe('HostRoutingCoordinator', () => {
       expect(refreshed).toContain('arch-1 architecture=codex');
       expect(refreshed).toContain('tests-1 tests=codex');
       expect(refreshed).toContain('rev-1 review=codex');
+      expect(h.clearSessionPhaseContext).not.toHaveBeenCalled();
 
       // Revision replacement (new task) drops old approved phases and rejects late results.
-      const late = deferred<RouteRef | null>();
+      const late = deferred<RankedReminderRoster | null>();
       h.rankReminderRoster.mockReturnValueOnce(late.promise);
       jest.spyOn(Date, 'now').mockReturnValue(base + 122_000);
       h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
@@ -1797,9 +1838,11 @@ describe('HostRoutingCoordinator', () => {
       h.nextAnswer({ e: 'yes', s: 'yes', r: 'new-task', m: 'yes' });
       h.turn('start a completely separate docs task');
       await flush();
-      late.resolve({ routeId: 'stale-late', phases: [{ phaseId: 'arch-1', kind: 'architecture', laneLabel: 'codex' }], lanes: ['codex'] });
+      const publishLate = jest.fn();
+      late.resolve({ routeId: 'stale-late', publish: publishLate, phases: [{ phaseId: 'arch-1', kind: 'architecture', laneLabel: 'codex' }], lanes: ['codex'] });
       await flush();
-      expect(h.clearRoute).toHaveBeenCalledWith('stale-late');
+      expect(publishLate).not.toHaveBeenCalled();
+      expect(h.clearSessionPhaseContext).toHaveBeenCalledWith(SDK);
       const afterNewTask = h.queue.take(SDK);
       expect(afterNewTask).toContain('Call ptah_route_decide with real phases before spawning lanes.');
       expect(afterNewTask).not.toContain('arch-1');

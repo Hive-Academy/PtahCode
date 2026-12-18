@@ -86,3 +86,7 @@ export interface RouteRef {
   }>;
   readonly lanes: readonly string[];
 }
+
+export interface RankedReminderRoster extends RouteRef {
+  publish(): void;
+}

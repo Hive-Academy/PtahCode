@@ -373,4 +373,10 @@ describe('agent-readable assets assert no roster', () => {
       }
     }
   });
+
+  it('requires a reason when copying a lane-changing fallback card in the workspace skill', () => {
+    const skill = fs.readFileSync(path.join(REPO_ROOT, '.claude/skills/agent-lanes/SKILL.md'), 'utf8');
+    expect(skill).toMatch(/copying a\s+fallback card that changes the route's lane, add a `pinReason`/);
+    expect(skill).toContain('Copying the matching primary route requires no additional reason.');
+  });
 });

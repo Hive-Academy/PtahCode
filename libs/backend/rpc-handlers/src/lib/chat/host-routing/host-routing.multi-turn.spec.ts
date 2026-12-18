@@ -169,11 +169,11 @@ function harness() {
     {
       decide,
       rankReminderRoster: jest.fn(async (input) => ({
-        routeId: 'rt_test',
+        routeId: 'rt_test', publish: jest.fn(),
         phases: input.phases.map(({ id: phaseId, kind }) => ({ phaseId, kind, laneLabel: 'codex' })),
         lanes: ['codex'],
       })),
-      clearRouteRecords: jest.fn(),
+      clearRouteRecords: jest.fn(), clearSessionPhaseContext: jest.fn(),
     },
     config,
     queue,
