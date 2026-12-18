@@ -95,19 +95,19 @@ const byScenario = (
 
 /** A search answer as `ptah_code_search_symbols` writes it. */
 function searchAnswer(
-  hits: { filePath: string; name: string }[],
+  hits: { file: string; name: string }[],
   index = '"symbolCount":10,"indexAgeMs":1000,"reindexStarted":false,"reindexInFlight":false',
 ): string {
   return JSON.stringify({
     index: JSON.parse(`{${index}}`),
     coverage: { clean: true },
-    bm25Only: false,
-    hits: hits.map((hit) => ({
-      subject: null,
-      filePath: hit.filePath,
-      symbolName: hit.name,
+    hits: hits.map(({ file, name }) => ({
+      file,
+      name,
       kind: 'function',
-      text: `function ${hit.name} in ${hit.filePath}:0-2`,
+      startLine: 1,
+      endLine: 3,
+      signature: `function ${name}()`,
       score: 1,
     })),
   });
@@ -117,15 +117,15 @@ function searchAnswer(
 async function liveIndexSearch(
   root: string,
   query: string,
-): Promise<{ filePath: string; name: string }[]> {
-  const hits: { filePath: string; name: string }[] = [];
+): Promise<{ file: string; name: string }[]> {
+  const hits: { file: string; name: string }[] = [];
   const walk = async (dir: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) await walk(path);
       else if ((await readFile(path, 'utf8')).includes(`function ${query}(`))
         hits.push({
-          filePath: path.slice(root.length + 1).replaceAll('\\', '/'),
+          file: path.slice(root.length + 1).replaceAll('\\', '/'),
           name: query,
         });
     }
@@ -336,7 +336,7 @@ describe('runCopyScenarios', () => {
       if (tool === 'ptah_code_search_symbols') {
         const query = String(args['query']);
         const hits = query.startsWith('benchEdited_')
-          ? [{ filePath: 'libs/a/probe.ts', name: 'probeSymbol' }]
+          ? [{ file: 'libs/a/probe.ts', name: 'probeSymbol' }]
           : await liveIndexSearch(callRoot, query);
         return result(searchAnswer(hits));
       }
@@ -453,7 +453,7 @@ describe('runSessionScenarios', () => {
       }
       if (tool === 'ptah_code_search_symbols')
         return result(
-          searchAnswer([{ filePath: 'libs/a/probe.ts', name: 'probeSymbol' }]),
+          searchAnswer([{ file: 'libs/a/probe.ts', name: 'probeSymbol' }]),
         );
       if (tool === 'ptah_task_create') {
         // Today: the argument is stripped and the task lands in the URL root.
@@ -585,7 +585,7 @@ describe('unscoredScenarios', () => {
       if (tool === 'ptah_memory_search') memoryCalls.push(root);
       if (tool === 'ptah_search_files') return result('{"files":[]}');
       if (tool === 'ptah_code_search_symbols')
-        return result('{"hits":[],"index":{"symbolCount":5}}');
+        return result(searchAnswer([], '"symbolCount":5'));
       return result('{"ok":true}');
     };
     const results = byScenario(

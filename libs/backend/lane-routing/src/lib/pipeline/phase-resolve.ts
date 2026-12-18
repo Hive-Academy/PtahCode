@@ -29,6 +29,7 @@ const SKIP_CAUSES: ReadonlySet<FallbackCause> = new Set<FallbackCause>([
 
 export function isSendable(plan: PhasePlan): boolean {
   return (
+    !plan.challenge &&
     plan.constraint.status === 'eligible' &&
     !plan.constraint.pinAccepted &&
     laneQuestion(plan).options.length >= MIN_OPTIONS_PER_PHASE
@@ -47,6 +48,7 @@ export function resolvePhase(
     }
     return rankingResolution(pinned, 'pin', null, null);
   }
+  if (plan.challenge) return rankingResolution(plan.ranked[0].candidate, 'ranking', null, null);
   const pick = rankingPick(plan);
   // Review finalization can leave one eligible executor after the model saw several.
   if (!isSendable(plan) && context.outcome?.offered.has(plan.phaseId) !== true) {
