@@ -315,6 +315,7 @@ function harness(options: {
       lanes: ['codex', 'grok'],
     };
   });
+  const setHostRouteSession = jest.fn();
   const clearRoute = jest.fn();
   const endCallbacks = new Set<SessionEndCallback>();
   const approvals = new Set<(event: PlanApprovedPayload) => void>();
@@ -331,7 +332,7 @@ function harness(options: {
     logger,
     setting,
     { assess },
-    { decide, clearRouteRecords, clearSessionPhaseContext, rankReminderRoster, ...(options.gate ? { decideHostGate, clearRoute } : {}) },
+    { decide, setHostRouteSession, clearRouteRecords, clearSessionPhaseContext, rankReminderRoster, ...(options.gate ? { decideHostGate, clearRoute } : {}) },
     config,
     queue,
     { build: () => ({ agent }) },
@@ -390,6 +391,7 @@ function harness(options: {
     },
     taskTransitions,
     agent,
+    setHostRouteSession,
     clearRouteRecords,
     clearSessionPhaseContext,
     clearRoute,
@@ -573,6 +575,7 @@ describe('HostRoutingCoordinator', () => {
     gate.resolve({ result: gateResult('route-1'), routeId: 'route-1', publish });
     await flush();
     expect(publish).toHaveBeenCalledWith(TAB, 0);
+    expect(h.setHostRouteSession).toHaveBeenLastCalledWith(TAB, 'sdk-rekeyed');
     expect(h.queue.take('sdk-rekeyed')).toContain('routeId:"route-1"');
     h.turn('fix another bug', 'sdk-rekeyed');
     await flush();

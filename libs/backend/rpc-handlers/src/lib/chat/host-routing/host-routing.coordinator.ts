@@ -171,7 +171,7 @@ interface TabRoutingState {
 
 type ScopeCheck = Pick<ScopeCheckService, 'assess'>;
 type RouteDecide = Pick<RouteDecideService, 'decide' | 'rankReminderRoster' | 'clearRouteRecords' | 'clearSessionPhaseContext'> &
-  Partial<Pick<RouteDecideService, 'decideHostGate' | 'clearRoute'>>;
+  Partial<Pick<RouteDecideService, 'decideHostGate' | 'clearRoute' | 'setHostRouteSession'>>;
 type ReuseCache = Pick<
   PreflightReuseCache,
   'beginTurn' | 'confirmRevision' | 'markUnknown' | 'put' | 'clear'
@@ -360,7 +360,7 @@ export class HostRoutingCoordinator {
           const ticket = this.queue.put(state.latestSessionKey, text, GATE_OWNER, this.setting.getConfigurationGeneration());
           if (typeof ticket !== 'number') return;
           const effectiveRevision = state.revision;
-          // MCP calls from a main chat are bound to the tab, even after SDK session init.
+          this.routeDecide.setHostRouteSession?.(tabId, state.latestSessionKey);
           gate.publish(tabId, effectiveRevision);
           state.gateTicket = ticket;
           state.gateRoute = { routeId: gate.routeId, taskId: job.taskId, scopeRevision: effectiveRevision };
@@ -521,7 +521,11 @@ export class HostRoutingCoordinator {
       }
       if (input.sessionId) this.setAlias(input.sessionId, input.tabId);
       const state = this.stateFor(input.tabId);
-      state.latestSessionKey = input.sessionId ?? input.tabId;
+      const sessionKey = input.sessionId ?? input.tabId;
+      if (state.latestSessionKey !== sessionKey) {
+        state.latestSessionKey = sessionKey;
+        this.routeDecide.setHostRouteSession?.(input.tabId, sessionKey);
+      }
       state.pendingTurnPhases = validateTurnPhases(input.phases);
       this.cache?.beginTurn(input.tabId);
 
@@ -909,7 +913,10 @@ export class HostRoutingCoordinator {
         if (invalidated) return false;
         if (state.latestSessionKey !== sessionId) continue;
         if (gateSequence !== (state.gateSequence ?? 0) || (!refresh && this.gateSuppresses(tabId, state))) return true;
-        route?.publish();
+        if (route) {
+          this.routeDecide.setHostRouteSession?.(tabId, sessionId);
+          route.publish();
+        }
         this.putPreflightReminder(sessionId, formatRoutingReminder(labels, route), configGeneration);
         return true;
       }
@@ -1009,6 +1016,7 @@ export class HostRoutingCoordinator {
         const state = this.tabs.get(tabId);
         if (state && (state.latestSessionKey === tabId || state.latestSessionKey === payload.previousSessionId)) {
           state.latestSessionKey = payload.realSessionId;
+          this.routeDecide.setHostRouteSession?.(tabId, payload.realSessionId);
         }
       }
     } catch (error: unknown) {

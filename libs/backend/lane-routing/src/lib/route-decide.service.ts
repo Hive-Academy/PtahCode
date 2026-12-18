@@ -285,6 +285,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     this.routeRecords.setSessionPhaseContext(sessionId, context);
   }
 
+  setHostRouteSession(tabId: string, sessionId: string): void {
+    this.routeRecords.setHostRouteSession(tabId, sessionId);
+  }
+
   clearSessionPhaseContext(sessionId: string): void {
     this.routeRecords.clearSessionPhaseContext(sessionId);
   }

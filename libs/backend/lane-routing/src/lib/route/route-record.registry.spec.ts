@@ -20,6 +20,51 @@ const chosen: ChosenEntry = {
 };
 
 describe('RouteRecordRegistry', () => {
+  it('shares gate and reminder routes only with the current SDK session of the tab', () => {
+    const registry = new RouteRecordRegistry();
+    registry.setHostRouteSession('tab', 'old-sdk');
+    for (const routeId of ['gate', 'reminder']) {
+      registry.store(routeId, [chosen], null, {
+        sessionId: 'tab',
+        calibration: null,
+        phaseContexts: new Map([['implement', { phaseKind: 'implement', earlierAuthors: [] }]]),
+        sessionPhaseContext: {
+          revision: 2,
+          taskType: 'REFACTORING',
+          depth: 'Full',
+          calibration: null,
+          phases: [],
+        },
+      });
+    }
+    expect(registry.routeOwnership('gate', 'implement', 'old-sdk')).toBe('active');
+    registry.setHostRouteSession('tab', 'sdk');
+    registry.clearSession('old-sdk');
+    for (const routeId of ['gate', 'reminder']) {
+      for (const owner of ['tab', 'sdk']) {
+        expect(registry.routeOwnership(routeId, 'implement', owner)).toBe('active');
+        expect(registry.spawnFacts(routeId, 'implement', owner)?.routeId).toBe(routeId);
+        expect(registry.spawnContext(routeId, 'implement', owner)?.phaseKind).toBe('implement');
+        expect(registry.sessionPhaseContext(owner, routeId)).toMatchObject({ sessionId: owner, routeId });
+        expect(registry.sessionPhaseContext(owner)?.routeId).toBe('reminder');
+      }
+      for (const foreign of ['old-sdk', 'other']) {
+        expect(registry.routeOwnership(routeId, 'implement', foreign)).toBe('foreign');
+        expect(registry.spawnFacts(routeId, 'implement', foreign)).toBeNull();
+        expect(registry.spawnContext(routeId, 'implement', foreign)).toBeNull();
+        expect(registry.sessionPhaseContext(foreign, routeId)).toBeNull();
+        expect(registry.sessionPhaseContext(foreign)).toBeNull();
+      }
+    }
+    registry.clearRoute('gate');
+    expect(registry.routeOwnership('gate', 'implement', 'sdk')).toBe('expired-own');
+    registry.clearRoute('reminder', { revoke: true });
+    for (const owner of ['tab', 'sdk']) {
+      expect(registry.sessionPhaseContext(owner)).toBeNull();
+      expect(registry.routeOwnership('reminder', 'implement', owner)).toBe('unknown');
+    }
+  });
+
   it('stores typed phase context and expires it with the session route', () => {
     const registry = new RouteRecordRegistry();
     const earlierAuthors = [{ phaseId: 'plan', kind: 'plan' as const, family: 'openai' }];

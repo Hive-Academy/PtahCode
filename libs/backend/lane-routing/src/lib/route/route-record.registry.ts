@@ -140,6 +140,25 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   private readonly sessionKnownRoutes = new Map<string, Map<string, SessionPhaseContext | undefined>>();
 
+  // HTTP uses the tab ID, while the dispatcher uses its current SDK session.
+  private readonly tabBySession = new Map<string, string>();
+
+  setHostRouteSession(tabId: string, sessionId: string): void {
+    for (const [alias, owner] of this.tabBySession) {
+      if (owner === tabId) this.tabBySession.delete(alias);
+    }
+    if (sessionId !== tabId) this.tabBySession.set(sessionId, tabId);
+  }
+
+  private routeOwner(sessionId: string, routeId?: string): string {
+    const tabId = this.tabBySession.get(sessionId);
+    if (tabId === undefined) return sessionId;
+    const live = this.sessionPhaseContexts.get(tabId);
+    if (routeId === undefined) return live ? tabId : sessionId;
+    return live?.routeId === routeId || this.sessionRoutes.get(tabId)?.has(routeId) ||
+      this.sessionKnownRoutes.get(tabId)?.has(routeId) ? tabId : sessionId;
+  }
+
   store(
     routeId: string,
     roster: readonly (GateResult['roster'][number] | Pick<ChosenEntry,
@@ -223,21 +242,27 @@ export class RouteRecordRegistry implements RouteRecordReader {
   }
 
   sessionPhaseContext(sessionId: string, routeId?: string): SessionPhaseContext | null {
-    const live = this.sessionPhaseContexts.get(sessionId);
+    const owner = this.routeOwner(sessionId, routeId);
+    const live = this.sessionPhaseContexts.get(owner);
     const stored = routeId === undefined || live?.routeId === routeId
       ? live
-      : this.sessionKnownRoutes.get(sessionId)?.get(routeId);
-    return stored ? cloneSessionPhaseContext(stored) : null;
+      : this.sessionKnownRoutes.get(owner)?.get(routeId);
+    return stored ? cloneSessionPhaseContext({ ...stored, sessionId }) : null;
   }
 
   clearSessionPhaseContext(sessionId: string): void {
+    this.sessionPhaseContexts.delete(this.routeOwner(sessionId));
     this.sessionPhaseContexts.delete(sessionId);
   }
 
   reminderPins(sessionId: string, revision: number, phases: readonly HostPhase[]): ReadonlyMap<string, StoredSessionPhasePin> {
     const known = this.sessionKnownRoutes.get(sessionId);
     const live = this.sessionPhaseContexts.get(sessionId);
+    const tabId = this.tabBySession.get(sessionId);
     const contexts = [live, ...(known?.values() ?? [])];
+    if (tabId !== undefined) {
+      contexts.push(this.sessionPhaseContexts.get(tabId), ...(this.sessionKnownRoutes.get(tabId)?.values() ?? []));
+    }
     const phaseKeys = new Set(phases.map((phase) => JSON.stringify(phase)));
     const pins = new Map<string, StoredSessionPhasePin>();
     for (const context of contexts) {
@@ -259,12 +284,13 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   routeOwnership(routeId: string, phaseId: string, callerSessionId?: string): RouteOwnershipStatus {
     if (callerSessionId !== undefined) {
-      const ownActive = this.sessionRoutes.get(callerSessionId)?.get(routeId);
+      const owner = this.routeOwner(callerSessionId, routeId);
+      const ownActive = this.sessionRoutes.get(owner)?.get(routeId);
       if (ownActive) return ownActive.has(phaseId) ? 'active' : 'active-phase-missing';
-      if (this.isForeignRoute(routeId, callerSessionId)) return 'foreign';
+      if (this.isForeignRoute(routeId, owner)) return 'foreign';
       const unscoped = this.routes.get(routeId);
       if (unscoped) return unscoped.has(phaseId) ? 'active' : 'active-phase-missing';
-      if (this.sessionKnownRoutes.get(callerSessionId)?.has(routeId)) return 'expired-own';
+      if (this.sessionKnownRoutes.get(owner)?.has(routeId)) return 'expired-own';
       return 'unknown';
     }
     const unscoped = this.routes.get(routeId);
@@ -302,9 +328,10 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   private lookup(routeId: string, phaseId: string, callerSessionId?: string): RecordedPhase | null {
     if (callerSessionId !== undefined) {
-      const own = this.sessionRoutes.get(callerSessionId)?.get(routeId);
+      const owner = this.routeOwner(callerSessionId, routeId);
+      const own = this.sessionRoutes.get(owner)?.get(routeId);
       if (own) return own.get(phaseId) ?? null;
-      if (this.isForeignRoute(routeId, callerSessionId)) return null;
+      if (this.isForeignRoute(routeId, owner)) return null;
       return this.routes.get(routeId)?.get(phaseId) ?? null;
     }
     for (const routes of this.sessionRoutes.values()) {
@@ -315,6 +342,13 @@ export class RouteRecordRegistry implements RouteRecordReader {
   }
 
   clearSession(sessionId: string): void {
+    const tabId = this.tabBySession.get(sessionId) ?? sessionId;
+    this.setHostRouteSession(tabId, tabId);
+    this.clearSessionRecords(tabId);
+    if (sessionId !== tabId) this.clearSessionRecords(sessionId);
+  }
+
+  private clearSessionRecords(sessionId: string): void {
     this.sessionRoutes.delete(sessionId);
     this.sessionPhaseContexts.delete(sessionId);
     this.sessionKnownRoutes.delete(sessionId);
@@ -335,6 +369,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
   }
 
   clearAll(): void {
+    this.tabBySession.clear();
     this.sessionRoutes.clear();
     this.sessionPhaseContexts.clear();
     this.sessionKnownRoutes.clear();
