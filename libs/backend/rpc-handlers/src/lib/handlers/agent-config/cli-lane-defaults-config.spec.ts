@@ -46,3 +46,13 @@ describe('CLI lane defaults settings precedence', () => {
     expect(setConfiguration).not.toHaveBeenCalledWith('ptah', 'agentOrchestration.codexSandboxMode', expect.anything());
   });
 });
+
+it('removes the last API setting without clearing the subscription row or legacy sandbox', async () => {
+  const { settings, workspace } = makeWorkspace();
+  const codex = { permission: 'auto-edit', network: 'allow' };
+  settings.set(defaultsKey, { codex, 'codex-api': { network: 'deny' } });
+  settings.set(legacyKey, 'read-only');
+  await saveCliLaneDefaults(workspace, { 'codex-api': { network: null } }, undefined, capabilities);
+  expect(settings.get(defaultsKey)).toEqual({ codex });
+  expect(settings.get(legacyKey)).toBe('read-only');
+});

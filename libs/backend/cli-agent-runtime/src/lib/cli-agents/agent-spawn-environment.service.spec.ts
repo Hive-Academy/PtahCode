@@ -138,6 +138,35 @@ function makeEnvironment(
 }
 
 describe('AgentSpawnEnvironment', () => {
+  it('shares Codex model, effort and legacy sandbox configuration with the API lane', () => {
+    const { environment } = makeEnvironment({ config: {
+      codexModel: 'gpt-configured', codexReasoningEffort: 'max', codexSandboxMode: 'read-only',
+    } });
+    expect(environment.resolveModel('codex-api', undefined).model).toBe('gpt-configured');
+    expect(environment.resolveReasoningEffort('codex-api').effort).toBe('xhigh');
+    const adapter = {
+      name: 'codex-api',
+      capabilities: () => ({
+        permissionModes: { plan: { state: 'supported', nativeMode: 'read-only', networkModes: ['deny'] } },
+        networkModes: { deny: { state: 'supported' } },
+      }),
+    } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
+    expect(environment.resolveLanePolicy(adapter, {})).toMatchObject({
+      cli: 'codex-api', sandboxMode: 'read-only', networkAccess: false,
+      requested: { permissionSource: 'saved', networkSource: 'saved' },
+    });
+
+    expect(() => environment.resolveLanePolicy(adapter, { permission: 'ask', parentLevel: 'yolo' }))
+      .toThrow(expect.objectContaining({ refusal: expect.objectContaining({ cli: 'codex-api' }) }));
+
+    const configured = makeEnvironment({ config: {
+      cliLaneDefaults: { codex: { permission: 'yolo' }, 'codex-api': { permission: 'plan', network: 'deny' } },
+    } });
+    expect(configured.environment.resolveLanePolicy(adapter, {})).toMatchObject({
+      cli: 'codex-api', sandboxMode: 'read-only', networkAccess: false,
+    });
+  });
+
   it('spawns with yolo permission and network allowed when no lane policy row or permission was requested', () => {
     const { environment } = makeEnvironment();
     const manifest = PTAH_CLI_PERMISSION_CAPABILITIES as CliAdapterManifest;

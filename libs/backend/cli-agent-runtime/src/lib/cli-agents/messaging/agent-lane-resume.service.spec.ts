@@ -7,6 +7,52 @@ describe('AgentLaneResumeService', () => {
   const info = { agentId: AgentId.create(), cli: 'codex', status: 'completed', task: 'original',
     workingDirectory: '.', cliSessionId: 'session', parentSessionId: 'parent' } as AgentProcessInfo;
 
+  it.each([
+    ['codex', 'codex-api', 'codex-api'],
+    ['codex-api', 'codex', 'openai-codex'],
+    ['codex', 'codex', 'codex-api'],
+    ['codex-api', 'codex-api', 'openai-codex'],
+  ] as const)('refuses %s resume of %s with %s before release or spawn', async (cli, original, providerId) => {
+    const previous = { ...info, cli: original, providerId };
+    const spawn = jest.fn();
+    const releaseIdleForResume = jest.fn();
+    const service = new AgentLaneResumeService({
+      spawn, releaseIdleForResume, findAgentInfo: () => previous, prepareSdkHandleSpawn: jest.fn(),
+    }, ptahCli());
+    await expect(service.resumeRequest({
+      cli, task: 'next', resumeSessionId: 'session', resumedFromAgentId: info.agentId,
+    })).rejects.toThrow('different Codex provider or legacy login');
+    await expect(service.resume({ ...previous, cli }, 'next')).rejects.toThrow('different Codex provider or legacy login');
+    expect(spawn).not.toHaveBeenCalled();
+    expect(releaseIdleForResume).not.toHaveBeenCalled();
+  });
+
+  it('checks the durable API identity before releasing a cold lane', async () => {
+    const previous = { ...info, cli: 'codex-api', providerId: 'codex-api' } as const;
+    const assertCodexResume = jest.fn().mockRejectedValueOnce(new Error('legacy login')).mockResolvedValue(undefined);
+    const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
+    const releaseIdleForResume = jest.fn();
+    const service = new AgentLaneResumeService({
+      spawn, releaseIdleForResume, findAgentInfo: () => previous, prepareSdkHandleSpawn: jest.fn(), assertCodexResume,
+    }, ptahCli());
+    await expect(service.resume(previous, 'next')).rejects.toThrow('legacy login');
+    expect(releaseIdleForResume).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    await service.resume(previous, 'next');
+    expect(assertCodexResume).toHaveBeenCalledWith('codex-api', 'session');
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'codex-api', resumeSessionId: 'session' }));
+  });
+
+  it('does not trust an API resume without a manager identity check', async () => {
+    const spawn = jest.fn();
+    const service = new AgentLaneResumeService({
+      spawn, releaseIdleForResume: jest.fn(), findAgentInfo: jest.fn(), prepareSdkHandleSpawn: jest.fn(),
+    }, ptahCli());
+    await expect(service.resumeRequest({ cli: 'codex-api', task: 'next', resumeSessionId: 'session' }))
+      .rejects.toThrow('Start a new thread to continue.');
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
   it.each(['gemini-api', undefined] as const)('preserves %s on cold and explicit resume', async nativeConnectionId => {
     const original = { ...info, cli: 'antigravity', nativeConnectionId } as const;
     const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });

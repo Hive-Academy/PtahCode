@@ -167,6 +167,7 @@ const codexThreadRecordSchema = z
     profileFingerprint: z.string().min(1),
     state: z.enum(['active', 'inactive']),
     consumer: z.literal('lane').optional(),
+    apiTransport: z.literal('env-key').optional(),
   })
   .strict();
 
@@ -1212,7 +1213,7 @@ const restoredPtahCliNameSchema = z
 function failClosedLanePolicy(
   cli: unknown,
 ): NonNullable<CliSessionReference['effectivePolicy']> {
-  return cli === 'codex'
+  return cli === 'codex' || cli === 'codex-api'
     ? { permission: 'plan', network: 'deny' }
     : { permission: 'plan' };
 }

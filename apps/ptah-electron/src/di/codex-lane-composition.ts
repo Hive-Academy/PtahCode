@@ -1,4 +1,4 @@
-import { isCodexConnectionId, type CodexConnectionId } from '@ptah-extension/shared';
+import type { CodexConnectionId } from '@ptah-extension/shared';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -14,6 +14,7 @@ import {
   CodexAppServerLaneAdapter,
   CodexLaneWriteDacPreflight,
   codexLaneSandboxMode,
+  readCodexUserMcpServerNames,
   type CodexAdapterFactory,
   type CodexLaneBinaryProbe,
   type CodexLaneIdentityStore,
@@ -23,11 +24,12 @@ import {
 import {
   CODEX_RUNTIME_TOKENS,
   CodexRuntime,
+  assertCodexApiExecutableSupported,
   buildCodexExecutionProfile,
   ownCodexContext,
   type ApprovalSink,
   type CodexContext,
-  type CodexExecutionProfile,
+  type CodexOpenOptions,
   type CodexExecutionProfileInput,
   type CodexMcpSecrets,
   type CodexSelection,
@@ -148,39 +150,19 @@ export function registerElectronCodexLaneFactory(
     },
   };
   const billingAuth = createElectronCodexHomeAuth(container);
-  async function confirmedConnection(
-    accountHome: string,
-    binaryPath?: string,
-    selection?: CodexSelection,
-  ): Promise<CodexConnectionId> {
-    try {
-      const current = selection ?? await selectionSnapshot().selectForOpen();
-      const result = await runtime.probeAccount?.(
-        binaryPath ?? current.selected.path, accountHome, current,
-      );
-      if (result?.status === 'signed-in') {
-        if (result.account?.type === 'chatgpt') return 'openai-codex';
-        if (result.account?.type === 'apiKey') return 'codex-api';
-      }
-    } catch {
-      // degradation-audit: reported - native probe diagnostics stay private.
-    }
-    throw new Error('Codex lane account unavailable.');
-  }
-  const profiles: CodexLaneProfileResolver = {
+  const profilesFor = (providerId: CodexConnectionId): CodexLaneProfileResolver => ({
     // The adapter passes the lane's selected physical home (`identity.normalizedHome` from `home()`),
     // so admission and usage use one home. A home that discovery did not list still resolves, and
     // the host then lists it for import (design note 2.3, Discoverability).
-    usageRefForHome: (home) => resolveElectronCodexUsageRef(container, logger, home),
+    usageRefForHome: providerId === 'openai-codex'
+      ? (home) => resolveElectronCodexUsageRef(container, logger, home) : undefined,
     resolve: async (options, variant) => {
       const selectedHome = await home();
       const cwd = canonical(options.workingDirectory);
       const prior = options.resumeSessionId
         ? await identities.readByThreadId(options.resumeSessionId)
         : undefined;
-      const providerId = await confirmedConnection(selectedHome);
-      if (prior && prior.providerId !== providerId)
-        throw new Error('Codex lane account unavailable.');
+      // The adapter validates the stored identity against this lane's provider before launch.
       const budgets = options.laneBudgets ?? {
         // Codex-internal auto-compact safe ceiling, kept independent of
         // agentBudget.handoffContextTokens (see CODEX_AUTO_COMPACT_SAFE_CEILING
@@ -212,7 +194,7 @@ export function registerElectronCodexLaneFactory(
         paths: paths(selectedHome, cwd),
       };
     },
-  };
+  });
   const binary: CodexLaneBinaryProbe = {
     resolve: async (explicitPath) => {
       const selection = await selectionSnapshot().selectForOpen();
@@ -224,7 +206,7 @@ export function registerElectronCodexLaneFactory(
       return { ...selected, selection };
     },
   };
-  const runtime: CodexLaneRuntimeProvider = {
+  const runtimeFor = (providerId: CodexConnectionId): CodexLaneRuntimeProvider => ({
     open: async (
       profile,
       resume,
@@ -232,33 +214,53 @@ export function registerElectronCodexLaneFactory(
       binaryPath,
       selection,
       secrets,
+      options,
     ) => {
-      if (profile.consumer !== 'lane')
-        throw new Error('Codex lane consumer required');
-      return open(profile, resume, approvals, binaryPath, selection, secrets);
+      if (profile.consumer !== 'lane' || profile.providerId !== providerId)
+        throw new Error('Codex lane identity mismatch');
+      return open(profile, resume, approvals, binaryPath, selection, secrets, options);
     },
     openCatalog: async (binaryPath, selectedHome, selection) => {
       const accountHome = selectedHome ? canonical(selectedHome) : await home();
       const catalogCwd = canonical(tmpdir());
+      const current = selection ?? await selectionSnapshot().selectForOpen();
+      if (current.selected.path !== binaryPath)
+        throw new Error('Codex executable does not match the selected executable');
+      let disabledUserMcpServers: string[] = [];
+      if (providerId === 'codex-api') {
+        const discovery = await readCodexUserMcpServerNames(catalogCwd, {
+          codexHome: accountHome, includePtah: true,
+        });
+        // The lane builder reserves ptah for its own HTTP endpoint. A catalog
+        // has no such endpoint and cannot disable a user server with that name.
+        if (!discovery.complete || discovery.names.includes('ptah'))
+          throw new Error('codexApiConfigRejected');
+        disabledUserMcpServers = discovery.names;
+      }
       const profile = buildCodexExecutionProfile({
         session: {
           codexSandboxMode: codexLaneSandboxMode(getWorkspace()),
           contextId: randomUUID(),
           consumer: 'lane',
           normalizedHome: accountHome,
-          providerId: await confirmedConnection(accountHome, binaryPath, selection),
+          providerId,
           workspaceId: catalogCwd,
           cwd: catalogCwd,
           model: undefined,
           permissionLevel: 'ask',
-          lane: { suppressedTools: [], explicitFullAccess: false },
+          lane: { suppressedTools: [], explicitFullAccess: false, disabledUserMcpServers },
         },
         paths: paths(accountHome, catalogCwd),
       });
       const decline: ApprovalSink = { request: async () => 'decline' };
-      return open(profile, undefined, decline, binaryPath, selection);
+      if (providerId === 'openai-codex')
+        return open(profile, undefined, decline, binaryPath, current);
+      const api = await billingAuth.prepareApi(accountHome, current);
+      if (!api) throw new Error('codexApiKeyUnavailable');
+      return open(Object.freeze({ ...profile, admitChatDispatch: api.admitChatDispatch }),
+        undefined, decline, binaryPath, current, undefined, { apiCredential: api.apiCredential });
     },
-    probeAccount: async (binaryPath, accountHome, selection) => {
+    probeAccount: providerId === 'codex-api' ? undefined : async (binaryPath, accountHome, selection) => {
       const executable = (
         selection ?? (await selectionSnapshot().selectForOpen())
       ).selected;
@@ -280,7 +282,10 @@ export function registerElectronCodexLaneFactory(
       method,
       selection,
       secrets,
+      options,
     ) => {
+      if (profile.consumer !== 'lane' || profile.providerId !== providerId)
+        throw new Error('Codex lane identity mismatch');
       const snapshot = selectionSnapshot();
       const failed = selection?.selected;
       if (
@@ -305,17 +310,19 @@ export function registerElectronCodexLaneFactory(
         fallback.path,
         { selected: fallback },
         secrets,
+        options,
         selectedFallback,
       );
     },
-  };
+  });
   async function open(
-    profile: CodexExecutionProfile,
+    profile: Parameters<CodexLaneRuntimeProvider['open']>[0],
     resume: CodexThreadIdentity | undefined,
     approvals: ApprovalSink,
     binaryPath: string,
     selection: CodexSelection | undefined,
     secrets: CodexMcpSecrets = new Map(),
+    options?: CodexOpenOptions,
     runtimeSnapshot: CodexSelectionSnapshotPort = selectionSnapshot(),
   ): Promise<CodexContext> {
     const openedSelection =
@@ -325,15 +332,19 @@ export function registerElectronCodexLaneFactory(
         'Codex executable does not match the selected executable',
       );
     const { normalizedHome, providerId } = profile;
-    // RuntimeContext reads the live child's account before calling this hook
-    // for thread open, turns, steering and compaction. admit re-probes the home.
-    const admitChatDispatch = async (accountHome: string, connection: string) =>
-      accountHome === normalizedHome && connection === providerId &&
-      isCodexConnectionId(connection) && billingAuth.admit(accountHome, connection);
-    // degradation-audit: reported - Lane admission rejects with a fixed account error to keep home paths private.
-    if (!await admitChatDispatch(normalizedHome, providerId).catch(() => false))
-      throw new Error('Codex lane account unavailable.');
-    const guardedProfile = Object.freeze({ ...profile, admitChatDispatch });
+    let guardedProfile = profile;
+    if (providerId === 'codex-api') {
+      await assertCodexApiExecutableSupported(openedSelection.selected, openedSelection.bundledFallback);
+      if (!options?.apiCredential || !profile.admitChatDispatch ||
+          !await billingAuth.apiCredentials.isCurrent(options.apiCredential))
+        throw new Error('codexApiKeyUnavailable');
+    } else {
+      const admitChatDispatch = async (accountHome: string, connection: string) =>
+        accountHome === normalizedHome && connection === providerId && billingAuth.admit(accountHome, connection);
+      if (options?.apiCredential || !await admitChatDispatch(normalizedHome, providerId).catch(() => false))
+        throw new Error('Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.');
+      guardedProfile = Object.freeze({ ...profile, admitChatDispatch });
+    }
     const boundSnapshot: CodexSelectionSnapshotPort = {
       selectForOpen: async () => openedSelection,
       current: () => openedSelection.selected,
@@ -379,7 +390,7 @@ export function registerElectronCodexLaneFactory(
       const context = await resolveElectronCodexLaneRuntime(
         scope.container,
         input,
-      ).open(guardedProfile, resume, secrets);
+      ).open(guardedProfile, resume, secrets, openedSelection, options);
       // The scope owner forwards lifecycle operations but omits the live billing read.
       return Object.assign(ownCodexContext(context, scope.dispose), {
         readBillingMode: context.readBillingMode?.bind(context),
@@ -392,22 +403,22 @@ export function registerElectronCodexLaneFactory(
   const writers = CodexAppServerLaneAdapter.createWriterRegistry();
   // One preflight per host, so its WRITE_DAC cache outlives each per-spawn adapter.
   const writeDac = new CodexLaneWriteDacPreflight(logger);
-  const factory: CodexAdapterFactory = {
-    create: () =>
+  const create = (providerId: CodexConnectionId) =>
       new CodexAppServerLaneAdapter(
-        runtime,
-        profiles,
+        runtimeFor(providerId),
+        profilesFor(providerId),
         identities,
         logger,
         binary,
-        {
+        providerId === 'codex-api' ? undefined : {
           check: async (selectedHome) => {
             try {
               const result = await electronCodexAccountProbe(
                 container,
                 logger,
               ).probe(canonical(selectedHome ?? electronCodexAccountHome()));
-              if (result.status === 'signed-in') return 'fresh';
+              if (result.status === 'signed-in')
+                return result.account?.type === 'chatgpt' ? 'fresh' : 'missing';
               if (result.status === 'signed-out') return 'missing';
               return 'unreadable';
             } catch (error: unknown) {
@@ -425,7 +436,12 @@ export function registerElectronCodexLaneFactory(
         home,
         writers,
         writeDac,
-      ),
+        providerId,
+        providerId === 'codex-api' ? billingAuth.apiCredentials : undefined,
+      );
+  const factory: CodexAdapterFactory = {
+    create: () => create('openai-codex'),
+    createApi: () => create('codex-api'),
   };
   container.register(CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY, {
     useValue: factory,

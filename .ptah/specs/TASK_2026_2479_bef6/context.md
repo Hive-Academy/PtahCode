@@ -107,3 +107,11 @@ of the test: a Ptah-managed home under the storage root.
 | --- | --- | --- | --- | --- |
 | kimi | kimi | monthly limit reached | 2026-12-25T00:00Z | Gate 0.1 |
 | antigravity (Claude and GPT models) | antigravity | weekly limit reached | 2026-12-14T16:29Z | Gate 0.1 |
+
+## Gate 2 decisions (2026-12-18)
+
+- **D38 (Q4):** ALLOW the two guard-only `-c` flags on `codex-api` children only. Provider config never uses `-c`. Fail closed before key injection if Codex < 0.177.3 or the guard probe fails.
+- **D39 (Q1):** Retire the `activeAccountConfirmed` consent. Obsolete RPCs return a safe refusal.
+- **D40 (Q2):** No Ptah logout button.
+- **D41 (Q3):** Cut over chat, background and lane together.
+- **D42:** Gate 2 passed. Implementer lane family `codex`. Reviewer lane family `antigravity`.

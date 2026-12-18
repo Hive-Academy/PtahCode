@@ -1,10 +1,16 @@
+import { isDeepStrictEqual } from 'node:util';
 import type {
+  CodexApiProvider,
   CodexExecutionProfile,
   CodexJsonValue,
   CodexMcpSecrets,
   CodexMcpServer,
 } from './codex-runtime.types';
-import { buildCodexLaneThreadConfig } from './codex-lane-thread-config';
+import {
+  buildCodexDisabledMcpServerEntries,
+  buildCodexLaneThreadConfig,
+  codexThreadMcpServerNameSchema,
+} from './codex-lane-thread-config';
 import { buildCodexBackgroundThreadConfig } from './codex-background-thread-config';
 import type { CodexBackgroundExecutionProfile } from './codex-execution-profile';
 
@@ -161,22 +167,29 @@ export function buildCodexMcpConfigOverrides(
   servers: readonly CodexMcpServer[],
   secrets: CodexMcpSecrets = new Map(),
 ): Record<string, CodexJsonValue> {
-  const overrides: Record<string, CodexJsonValue> = {};
-  for (const server of servers) {
+  return Object.fromEntries(
+    mcpServerEntries(servers, secrets).map(([name, table]) => [`mcp_servers.${name}`, table]),
+  );
+}
+
+function mcpServerEntries(
+  servers: readonly CodexMcpServer[],
+  secrets: CodexMcpSecrets = new Map(),
+): [string, CodexJsonValue][] {
+  return servers.map((server) => {
     if (!safeServerName.test(server.name)) {
       throw new CodexMcpConfigError('invalid-server-name', server.name);
     }
-    overrides[`mcp_servers.${server.name}`] =
-      server.transport === 'stdio'
-        ? stdioTable(server, secrets)
-        : httpTable(server, secrets);
-  }
-  return overrides;
+    const table = server.transport === 'stdio'
+      ? stdioTable(server, secrets)
+      : httpTable(server, secrets);
+    return [server.name, table];
+  });
 }
 
 /** Select the one config source for each consumer before opening a process. */
 export function buildCodexThreadConfig(
-  profile: CodexExecutionProfile,
+  profile: CodexExecutionProfile & { readonly disabledUserMcpServers?: readonly string[] },
   secrets?: CodexMcpSecrets,
 ): Record<string, CodexJsonValue> {
   if (profile.consumer === 'background') {
@@ -188,9 +201,30 @@ export function buildCodexThreadConfig(
     ).config;
   }
   if (profile.consumer !== 'lane') {
+    if (
+      profile.providerId === 'codex-api' &&
+      profile.consumer !== 'chat' &&
+      profile.consumer !== 'gateway'
+    )
+      throw new Error('codexApiConfigRejected');
     if (profile.lane !== undefined)
       throw new Error('Codex lane configuration requires a lane consumer');
-    return buildCodexMcpConfigOverrides(profile.mcpServers, secrets);
+    if (profile.providerId !== 'codex-api')
+      return buildCodexMcpConfigOverrides(profile.mcpServers, secrets);
+    const { disabledUserMcpServers: names = [] } = profile;
+    if (!Array.isArray(names) || names.some(name =>
+      name === 'ptah' || !codexThreadMcpServerNameSchema.safeParse(name).success
+    ) || profile.mcpServers.some(server => server.transport === 'stdio'))
+      throw new Error('codexApiConfigRejected');
+    if (!names.length) return buildCodexMcpConfigOverrides(profile.mcpServers, secrets);
+    // Codex can apply a parent key after dotted keys, dropping the HTTP overrides.
+    // Keep literal names and explicit HTTP tables together in one lane-style table.
+    return {
+      mcp_servers: Object.fromEntries([
+        ...buildCodexDisabledMcpServerEntries(names),
+        ...mcpServerEntries(profile.mcpServers, secrets),
+      ]),
+    };
   }
   const lane = profile.lane;
   if (lane === undefined) throw new Error('Codex lane profile is required');
@@ -209,4 +243,43 @@ export function buildCodexThreadConfig(
     throw new Error('Codex profile requires unsupported runtime configuration');
   }
   return { ...buildCodexLaneThreadConfig(profile, secrets) };
+}
+
+export interface CodexApiThreadConfig {
+  readonly modelProvider: 'ptah-api';
+  readonly config: Record<string, CodexJsonValue>;
+}
+
+/** Apply only after the consumer's strict schema has validated its own config. */
+export function mergeCodexApiProviderConfig(
+  consumerConfig: Readonly<Record<string, CodexJsonValue>>,
+  apiProvider: CodexApiProvider | undefined,
+): CodexApiThreadConfig {
+  const providers = consumerConfig['model_providers'];
+  const provider = {
+    name: 'Ptah API',
+    base_url: 'https://api.openai.com/v1',
+    env_key: 'PTAH_CODEX_API_KEY',
+    wire_api: 'responses',
+  };
+  if (
+    apiProvider?.id !== 'ptah-api' ||
+    apiProvider.envKey !== provider.env_key ||
+    apiProvider.baseUrl !== provider.base_url ||
+    (providers !== undefined &&
+      (!providers || typeof providers !== 'object' || Array.isArray(providers) ||
+        ('ptah-api' in providers && !isDeepStrictEqual(providers['ptah-api'], provider)))) ||
+    Object.keys(consumerConfig).some((key) =>
+      key === 'model_provider' || key === 'model_providers.ptah-api' ||
+      key.startsWith('model_providers.ptah-api.'))
+  ) {
+    throw Object.assign(new Error('codexApiConfigRejected'), { code: 'codexApiConfigRejected' });
+  }
+  return {
+    modelProvider: 'ptah-api',
+    config: {
+      ...consumerConfig,
+      model_providers: { ...providers, 'ptah-api': provider },
+    },
+  };
 }

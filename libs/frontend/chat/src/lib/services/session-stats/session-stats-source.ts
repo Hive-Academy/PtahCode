@@ -66,6 +66,7 @@ type CliLabelKey = CliType | 'claude';
 const CLI_LABELS: Readonly<Record<CliLabelKey, string>> = {
   claude: 'Claude',
   codex: 'Codex',
+  'codex-api': 'Codex',
   copilot: 'Copilot',
   cursor: 'Cursor',
   antigravity: 'Antigravity',

@@ -247,6 +247,23 @@ describe('recordLaneUsageOutcome model attribution', () => {
   jest.spyOn(logger, 'warn').mockImplementation();
   jest.spyOn(logger, 'error').mockImplementation();
 
+  it('counts missing API usage while preserving the API provider without a subscription reference', async () => {
+    const count = jest.spyOn(LaneOutcomeRecorder, 'countCodexUsageReason').mockImplementation();
+    try {
+      const recordUsage = jest.fn();
+      const completedAt = '2026-11-08T00:01:00.000Z';
+      recordLaneUsageOutcome({ recordUsage }, logger, {
+        ...info, cli: 'codex-api', providerId: 'codex-api',
+      }, completedAt, undefined);
+      await Promise.resolve();
+      expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'codex-api' }));
+      expect(recordUsage.mock.calls[0][0]).not.toHaveProperty('accountRef');
+      expect(count).toHaveBeenCalledWith(`${info.agentId}:${completedAt}`, 'no-usage-event');
+    } finally {
+      count.mockRestore();
+    }
+  });
+
   it.each(['ambient', `ambient:${'b'.repeat(64)}`, 'profile-1'])('uses the admitted Codex reference %s', (usageRef) => {
     const recordUsage = jest.fn();
     recordLaneUsageOutcome({ recordUsage }, logger, {

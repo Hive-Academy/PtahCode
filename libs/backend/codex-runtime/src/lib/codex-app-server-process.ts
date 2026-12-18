@@ -20,7 +20,8 @@ import type {
   CodexExecutableSource,
   IProcessSpawner,
 } from './codex-runtime-ports';
-import type { CodexExecutionProfile } from './codex-runtime.types';
+import type { CodexApiLaunchCredentialPort, CodexExecutionProfile } from './codex-runtime.types';
+import { CODEX_API_APP_SERVER_ARGS } from './select-codex-executable';
 import {
   CodexProtocolError,
   codexRequestSchemas,
@@ -116,6 +117,13 @@ export class CodexHomeMismatchError extends Error {
   }
 }
 
+export class CodexApiOpenError extends Error {
+  constructor(readonly code: 'codexApiKeyUnavailable' | 'codexApiConfigRejected' | 'codexApiProviderUnsupported') {
+    super(code);
+    this.name = 'CodexApiOpenError';
+  }
+}
+
 export class CodexProcessFailureError extends Error {
   constructor(
     readonly reason: string,
@@ -143,6 +151,7 @@ class CodexInboundFrameLimitError extends Error {
 }
 
 export class CodexAppServerProcess {
+  #activeSecret?: string;
   private finishExit!: () => void;
   private readonly rootExit = new Promise<void>((resolve) => {
     this.finishExit = resolve;
@@ -209,6 +218,7 @@ export class CodexAppServerProcess {
       request: ProcessSpawnRequest,
     ) => ProcessSpawnRequest,
     private readonly orphanCleanup: OrphanCleanupOptions = {},
+    private readonly apiCredential?: CodexApiLaunchCredentialPort | 'history',
   ) {
     // Consumers of the legacy close contract may never await the exit receipt.
     // degradation-audit: reported - the rejection reaches every awaiter of `exited`;
@@ -248,7 +258,7 @@ export class CodexAppServerProcess {
       this.spawnStartedAt = spawnStartedAt;
       const spawnRequest: ProcessSpawnRequest = {
         command: this.executable.path,
-        args: ['app-server'],
+        args: this.profile.providerId === 'codex-api' ? [...CODEX_API_APP_SERVER_ARGS] : ['app-server'],
         windowsJobPolicy: 'job',
         ...(this.profile.consumer === 'background' && process.platform !== 'win32' && { detached: true }),
         cwd: this.profile.cwd,
@@ -276,7 +286,7 @@ export class CodexAppServerProcess {
       const request = this.wrapSpawnRequest?.(spawnRequest) ?? spawnRequest;
       this.assertOpen();
       if (signal?.aborted) throw new Error('Codex process aborted');
-      this.child = this.spawner.spawnProcess(request);
+      this.child = this.spawn(request, signal);
       this.child.on('close', this.onClose);
       this.child.on('exit', this.onExit);
       this.child.on('close', this.observeExit);
@@ -338,13 +348,47 @@ export class CodexAppServerProcess {
       this.bufferedNotifications.length = 0;
       this.logger?.info('Codex process started', {
         source: this.executable.source,
-        version: this.executable.version,
+        version: redactCodexDiagnostics(this.executable.version, this.#activeSecret),
         startupDurationMs,
       });
     } catch (error) {
       if (!this.child) this.finishExit();
       this.fail('Codex initialization failed', error, 'initialize');
       throw this.failure;
+    }
+  }
+
+  private spawn(request: ProcessSpawnRequest, signal?: AbortSignal): SpawnedProcessHandle {
+    if (this.profile.providerId !== 'codex-api' || this.apiCredential === 'history')
+      return this.spawner.spawnProcess(request);
+
+    // Only the probed local executable may receive the credential. A wrapper
+    // cannot redirect it or replace the startup guards.
+    if (
+      request.command !== this.selectedExecutable.path ||
+      request.args.length !== CODEX_API_APP_SERVER_ARGS.length ||
+      CODEX_API_APP_SERVER_ARGS.some((arg, index) => request.args[index] !== arg)
+    ) throw new CodexApiOpenError('codexApiProviderUnsupported');
+
+    let key: string | undefined;
+    try {
+      key = this.apiCredential?.materializeEnv().PTAH_CODEX_API_KEY;
+    } catch {
+      throw new CodexApiOpenError('codexApiKeyUnavailable');
+    }
+    if (!key) throw new CodexApiOpenError('codexApiKeyUnavailable');
+    this.assertOpen();
+    if (signal?.aborted) throw new Error('Codex process aborted');
+    this.#activeSecret = key;
+    this.stderr.setActiveSecret(key);
+    const env = { ...request.env, PTAH_CODEX_API_KEY: key };
+    try {
+      const child = this.spawner.spawnProcess({ ...request, env });
+      if (signal?.aborted || this.closing) Reflect.deleteProperty(env, 'PTAH_CODEX_API_KEY');
+      return child;
+    } catch {
+      Reflect.deleteProperty(env, 'PTAH_CODEX_API_KEY');
+      throw new CodexApiOpenError('codexApiProviderUnsupported');
     }
   }
 
@@ -449,9 +493,10 @@ export class CodexAppServerProcess {
         if (newline < 0) break;
         const bytes = this.frameBuffer.subarray(0, this.frameBytes);
         this.frameBytes = 0;
-        const value: unknown = JSON.parse(
-          new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-        );
+        const line = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        if (this.#activeSecret && line.includes(this.#activeSecret))
+          throw new Error('codexApiConfigRejected');
+        const value: unknown = JSON.parse(line);
         // The frame is consumed; return a grown buffer to the cheap initial
         // size so one large response does not stay allocated for the process
         // lifetime. frameBytes is 0 here, so no partial frame is lost.
@@ -546,7 +591,7 @@ export class CodexAppServerProcess {
         ) {
           this.unknownNotificationMethods.add(value.method);
           this.logger?.debug('Codex unknown notification ignored', {
-            method: redactCodexDiagnostics(value.method),
+            method: redactCodexDiagnostics(value.method, this.#activeSecret),
           });
         }
         return;
@@ -666,6 +711,8 @@ export class CodexAppServerProcess {
     this.assertOpen();
     validateCodexFrame(frame, responseMethod);
     const bytes = Buffer.from(JSON.stringify(frame) + '\n');
+    if (this.#activeSecret && bytes.includes(this.#activeSecret))
+      throw new Error('codexApiConfigRejected');
     if (
       bytes.length - 1 > OUTBOUND_FRAME_BYTES ||
       this.queuedBytes + bytes.length > QUEUED_BYTES
@@ -725,6 +772,12 @@ export class CodexAppServerProcess {
     this.finishExit();
   };
 
+  private logCleanupError(message: string, error: Error): void {
+    this.logger?.error(message, this.profile.providerId === 'codex-api'
+      ? new Error(message)
+      : error);
+  }
+
   private fail(message: string, cause?: unknown, method?: string): void {
     const first = !this.failure;
     const failedMethod =
@@ -737,10 +790,12 @@ export class CodexAppServerProcess {
         ? this.pending.values().next().value?.method
         : undefined);
     this.failure ??=
+      cause instanceof CodexApiOpenError ||
       cause instanceof CodexHomeMismatchError ||
       cause instanceof CodexUnsupportedMethodError
         ? cause
-        : new CodexProcessFailureError(message, failedMethod, { cause });
+        : new CodexProcessFailureError(message, failedMethod,
+            this.profile.providerId === 'codex-api' ? undefined : { cause });
     if (first) {
       const spawnStartedAt = this.spawnStartedAt;
       const initializeTimeout =
@@ -750,7 +805,7 @@ export class CodexAppServerProcess {
       const metadata = {
         reason: message,
         ...(failedMethod
-          ? { method: redactCodexDiagnostics(failedMethod) }
+          ? { method: redactCodexDiagnostics(failedMethod, this.#activeSecret) }
           : {}),
         ...(cause instanceof CodexRequestRejectedError
           ? { rpcCode: cause.rpcCode }
@@ -837,8 +892,8 @@ export class CodexAppServerProcess {
               } catch (failure: unknown) {
                 const error =
                   failure instanceof Error ? failure : new Error(String(failure));
-                this.failure ??= error;
-                this.logger?.error('Codex process kill failed', error);
+                this.failure ??= this.profile.providerId === 'codex-api' ? new Error('Codex process kill failed') : error;
+                this.logCleanupError('Codex process kill failed', error);
               }
             }
           }
@@ -910,9 +965,9 @@ export class CodexAppServerProcess {
     return killProcessTree(pid, 'SIGKILL', (failure: unknown) => {
       const error =
         failure instanceof Error ? failure : new Error(String(failure));
-      this.failure ??= error;
+      this.failure ??= this.profile.providerId === 'codex-api' ? new Error('Codex process tree kill failed') : error;
       this.settlementFailure ??= new Error('Codex process tree settlement failed');
-      this.logger?.error('Codex process tree kill failed', error);
+      this.logCleanupError('Codex process tree kill failed', error);
       const child = this.child;
       if (!child) return;
       const cleanup = () => this.cleanupOrphans(child, rootExit.at);
@@ -928,7 +983,7 @@ export class CodexAppServerProcess {
           killFailure instanceof Error
             ? killFailure
             : new Error(String(killFailure));
-        this.logger?.error('Codex process fallback kill failed', killError);
+        this.logCleanupError('Codex process fallback kill failed', killError);
       }
     });
   }
@@ -944,7 +999,7 @@ export class CodexAppServerProcess {
         pid <= 0 || startedAt === undefined) return;
     const report = (error: Error) => {
       this.settlementFailure ??= new Error('Codex orphan descendant settlement failed');
-      this.logger?.error('Codex orphan descendant cleanup failed', error);
+      this.logCleanupError('Codex orphan descendant cleanup failed', error);
     };
     const orphans = new WindowsOrphanDescendants(
       pid, startedAt, exitedAt ?? (this.orphanCleanup.now ?? Date.now)(),
@@ -966,6 +1021,10 @@ export class CodexAppServerProcess {
     this.child?.stdin?.off('error', this.onError);
     this.child?.stderr?.off('error', this.onError);
     this.child?.stderr?.off('data', this.onStderr);
+    if (this.#activeSecret) {
+      this.#activeSecret = undefined;
+      this.stderr.setActiveSecret('');
+    }
     this.queuedBytes = 0;
   }
 }

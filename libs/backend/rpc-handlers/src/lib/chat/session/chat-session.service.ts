@@ -1178,6 +1178,14 @@ export class ChatSessionService {
     const resumeProfileChanged =
       adapterError?.code === 'resume-profile-changed' ||
       isCodexResumeProfileChangedError(adapterError?.cause);
+    const providerRefusal =
+      'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.';
+    if (
+      adapterError?.code === 'identity-mismatch' &&
+      adapterError.message === providerRefusal
+    ) {
+      return { success: false, error: providerRefusal };
+    }
     // Show the fixed refusal text. The chat UI prints an uncoded `error`
     // and replaces `CODEX_RUNTIME_FAILED` with a generic sentence, so this
     // narrow case omits that code. Real runtime failures keep it below.

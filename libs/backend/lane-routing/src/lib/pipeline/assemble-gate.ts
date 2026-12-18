@@ -652,6 +652,7 @@ export function fallbackEffortDisposition(
 ): EffortDisposition {
   switch (cli) {
     case 'codex':
+    case 'codex-api':
     case 'copilot':
     case 'grok':
       return effort === 'max' ? 'fallback-mapped' : 'fallback-allowlist';

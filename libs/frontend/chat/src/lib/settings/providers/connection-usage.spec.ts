@@ -34,14 +34,38 @@ describe('connection usage', () => {
     expect(result.byProvider['openai-codex'].map((entry) => entry.label)).toEqual(['Codex CLI']);
   });
 
-  it('moves only the system lane, including an API home needing repair', () => {
+  it('never assigns a legacy CLI login to the API connection', () => {
     const result = connectionUsage({
       ...loaded, mainProviderId: 'openai-codex', enhancementProvider: 'codex-api',
       codexHome: { ...home, homeAccount: 'apiKey' },
     });
     expect(result.complete).toBe(true);
     expect(result.byProvider['openai-codex'].map(user => user.id)).toEqual(['main-agent', 'memory-curator']);
-    expect(result.byProvider['codex-api'].map(user => user.id)).toEqual(['enhancement', 'codex-cli']);
+    expect(result.byProvider['codex-api'].map(user => user.id)).toEqual(['enhancement']);
+  });
+
+  it.each([true, false])('counts the independent API CLI only with a saved key (%s)', codexApiSaved => {
+    const result = connectionUsage({
+      ...loaded, codexApiSaved,
+      systemClis: { disabledClis: [], detectedClis: [
+        { cli: 'codex', installed: true }, { cli: 'codex-api', installed: true },
+      ] },
+    });
+    expect(result.byProvider['openai-codex'].map(user => user.id)).toEqual(['codex-cli']);
+    expect(result.byProvider['codex-api']?.map(user => user.id)).toEqual(codexApiSaved ? ['codex-cli'] : undefined);
+  });
+
+  it('keeps API usage complete while subscription sign-in is busy', () => {
+    const result = connectionUsage({
+      ...loaded, codexHome: { ...home, busy: true }, codexApiSaved: true,
+      systemClis: { disabledClis: [], detectedClis: [
+        { cli: 'codex', installed: true }, { cli: 'codex-api', installed: true },
+      ] },
+    });
+    expect(result.complete).toBe(false);
+    expect(result.codexApiComplete).toBe(true);
+    expect(result.byProvider['codex-api'][0].label).toBe('Codex (API) CLI');
+    expect(result.byProvider['codex-api'].map(user => user.id)).toEqual(['codex-cli']);
   });
 
   it.each([undefined, { homeAccount: 'unknown' }, { reason: 'unknown' },

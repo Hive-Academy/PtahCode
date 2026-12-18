@@ -19,6 +19,8 @@ import {
  */
 
 export interface NativeSessionRestoreInput {
+  /** Original Codex lane, when restoring a CLI record. Never infer it from the payer. */
+  readonly cli?: 'codex' | 'codex-api';
   /** The stored binding. Never mutated. */
   readonly identity: SessionRuntimeIdentity;
   /** The credential kind persisted when the session was created. */
@@ -53,6 +55,9 @@ export type NativeSessionRestoreOutcome =
       readonly identity: SessionRuntimeIdentity;
       /** The stored binding that metadata updates must still match. */
       readonly writeBinding: SessionRuntimeIdentity;
+      /** A legacy codex lane can have an API payer. This is not resume authorization. */
+      readonly cli?: 'codex' | 'codex-api';
+      readonly billingMode?: 'api-key' | 'subscription';
       /** Absent for a provider this projection does not own. */
       readonly credentialKind?: SessionCredentialKind;
     }
@@ -82,6 +87,7 @@ export function resolveNativeSessionProvider(
   const { identity, originalSeed: seed } = input;
   const storedId = identity.providerId;
   const codex = isCodexConnectionId(storedId) || storedId === 'codex';
+  if (input.cli && !codex) return { ok: false, reason: 'runtime-mismatch' };
   if (!codex && !isGeminiConnectionId(storedId)) {
     return { ok: true, identity, writeBinding: identity };
   }
@@ -108,7 +114,7 @@ export function resolveNativeSessionProvider(
 
   // The family label alone never identifies a payer.
   const kinds = new Set<SessionCredentialKind>();
-  if (storedId === 'gemini-api' || seed?.providerId === 'gemini-api' ||
+  if (input.cli === 'codex-api' || storedId === 'gemini-api' || seed?.providerId === 'gemini-api' ||
       storedId === 'codex-api' || seed?.providerId === 'codex-api') {
     kinds.add('api-key');
   }
@@ -142,5 +148,9 @@ export function resolveNativeSessionProvider(
     },
     writeBinding: identity,
     credentialKind: kind,
+    ...(input.cli && {
+      cli: input.cli,
+      billingMode: kind === 'api-key' ? 'api-key' : 'subscription',
+    }),
   };
 }

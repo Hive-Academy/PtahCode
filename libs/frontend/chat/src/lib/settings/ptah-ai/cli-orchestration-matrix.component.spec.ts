@@ -3,6 +3,7 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
   ClaudeAmbientStatusService,
+  ClaudeRpcService,
   ProviderAccountsStateService,
   ProvidersSettingsStateService,
   VSCodeService,
@@ -81,6 +82,7 @@ const ORCHESTRATION: ProvidersOrchestration = {
   disabledClis: ['copilot'],
   preferredAgentOrder: ['codex', 'antigravity', 'glm-1', 'copilot'],
   maxConcurrentAgents: 3,
+  cliLaneDefaults: {},
   codexModel: 'gpt-5.5-codex',
   copilotModel: '',
   cursorModel: '',
@@ -140,7 +142,7 @@ class StateStub {
   );
   readonly refreshDelegatedModelOptions = jest.fn(async () => undefined);
   // Read by the Batch 32 modals (always mounted, closed).
-  readonly connections = signal(ready([]));
+  readonly connections = signal(ready([{ id: 'codex-api', keyRevision: 0, hasKey: false }]));
   readonly externalAuth = signal({
     status: 'unloaded',
     data: null,
@@ -223,6 +225,7 @@ class AmbientStub {
     status: 'idle',
     result: null,
     localFailure: false,
+    transportTimeout: false,
   });
   readonly read = jest.fn(async (_refresh: boolean) => undefined);
 }
@@ -330,6 +333,7 @@ describe('CliOrchestrationMatrixComponent', () => {
       imports: [CliOrchestrationMatrixComponent],
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
+        { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
         {
           provide: VSCodeService,
           useValue: {
@@ -577,6 +581,7 @@ describe('CliOrchestrationMatrixComponent', () => {
     state.orchestration.set({
       status: 'error',
       data: ORCHESTRATION,
+      // @ts-expect-error Simulate an invalid host response containing private detail.
       error: 'secret server trace',
     });
     fixture.detectChanges();
@@ -625,6 +630,21 @@ describe('CliOrchestrationMatrixComponent', () => {
     ).not.toBeNull();
     expect(projected?.closest('[aria-busy="true"]')).toBeNull();
     host.destroy();
+  });
+
+  it('shows the CLI version and saved key requirements for Codex (API)', async () => {
+    state.orchestration.set(ready({
+      ...ORCHESTRATION,
+      detectedClis: [detected('codex-api', false)],
+    }));
+    fixture.detectChanges();
+    q<HTMLButtonElement>('[data-testid="lanes-strip-install-codex-api"]')?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const guide = portaled('ptah-cli-provider-card-popovers')?.textContent;
+    expect(guide).toContain('Codex CLI 0.177.3 or newer');
+    expect(guide).toContain('Save an OpenAI API key in Settings > Providers > Codex (API)');
+    expect(guide).not.toContain('codex login');
   });
 
   it('opens the install guide from the strip card and invokes Re-detect; the new row takes focus (U-7)', async () => {
@@ -900,6 +920,20 @@ describe('CliOrchestrationMatrixComponent', () => {
     expect(q('[data-testid="cli-provider-grid"]')?.textContent).toContain(
       'Could not load lanes.',
     );
+  });
+
+  it('opens Codex API credentials from its recovery row without exposing the Cursor editor', async () => {
+    state.orchestration.set(ready({
+      ...ORCHESTRATION,
+      detectedClis: [detected('codex-api', false, { codexReason: 'needs-key' })],
+    }));
+    fixture.detectChanges();
+    expect(card('codex-api')?.textContent).toContain('Needs API key');
+    button(card('codex-api'), 'Sign in')?.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(portaled('[data-testid="codex-api-key-input"]')).not.toBeNull();
+    expect(portaled('[data-testid="cursor-credential-key"]')).toBeNull();
   });
 
   it('opens the keyless Cursor detail from Sign in with Credentials and the Install guide in the footer', () => {

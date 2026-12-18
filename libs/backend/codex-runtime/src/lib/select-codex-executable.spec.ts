@@ -1,7 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  assertCodexApiExecutableSupported,
+  CODEX_API_MIN_SUPPORTED_VERSION,
   CODEX_MIN_SUPPORTED_VERSION,
   CodexExecutableUnavailableError,
   CodexSelectionSnapshot,
@@ -205,6 +207,103 @@ describe('Codex executable selection', () => {
       expect(await probe.canonicalNativePath(join(dir, 'missing.cmd'))).toBeUndefined();
     } finally {
       if (original) Object.defineProperty(process, 'platform', original);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Codex API executable gate', () => {
+  const candidate = { source: 'installed', reason: '', version: '0.177.3', path: '/missing' } as const;
+  const refusal = ' does not support Codex (API) (requires 0.177.3 or newer with shell isolation guards). Update Codex CLI to use Codex (API).';
+
+  it.each(['0.165.0', '0.177.2', '0.177.3-beta', 'unknown'])('rejects %s without echoing diagnostics', async (version) => {
+    expect(CODEX_API_MIN_SUPPORTED_VERSION).toBe('0.177.3');
+    const reportedVersion = 'SENTINEL_KEY_9f8a7b ' + version;
+    await expect(assertCodexApiExecutableSupported({ ...candidate, reportedVersion }))
+      .rejects.toEqual(new Error('Installed Codex ' + (parseCodexVersion(version) ?? 'unknown') + refusal));
+  });
+
+  it('fails closed on stat errors', async () => {
+    await expect(assertCodexApiExecutableSupported(candidate))
+      .rejects.toEqual(new Error('Installed Codex 0.177.3' + refusal));
+  });
+
+  it('retries rejected and timed-out probes and retains only successful checks', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codex-retry-'));
+    const binary = { ...candidate, path: join(dir, 'fixture') };
+    const child = jest.requireActual<{
+      execFile(path: string, args: readonly string[], options: { env: NodeJS.ProcessEnv },
+        done: (error: Error | null, stdout: string, stderr: string) => void): object;
+    }>('node:child_process');
+    const exec = jest.spyOn(child, 'execFile')
+      .mockImplementationOnce(() => { throw new Error('temporary spawn failure'); })
+      .mockImplementationOnce((_path, _args, _options, done) => {
+        done(new Error('timeout'), '', '');
+        return {};
+      })
+      .mockImplementation((_path, _args, _options, done) => {
+        done(null, JSON.stringify({ id: 1, result: { userAgent: 'fixture' } }), '');
+        return {};
+      });
+    const required = { SYSTEMROOT: dir, WINDIR: dir, TMP: dir, TEMP: dir, TMPDIR: dir };
+    const env = jest.replaceProperty(process, 'env', {
+      ...required, PTAH_CODEX_API_KEY: 'fake', OTHER_SECRET: 'fake', CODEX_HOME: dir,
+    });
+    try {
+      await writeFile(binary.path, '');
+      const check = () => assertCodexApiExecutableSupported(binary);
+      await expect(check()).rejects.toThrow(refusal);
+      await expect(check()).rejects.toThrow(refusal);
+      await check();
+      await check();
+      expect(exec).toHaveBeenCalledTimes(3);
+      for (const [, , options] of exec.mock.calls) {
+        expect(options.env).toMatchObject(required);
+        expect(options.env).not.toHaveProperty('PTAH_CODEX_API_KEY');
+        expect(options.env).not.toHaveProperty('OTHER_SECRET');
+        expect(options.env.CODEX_HOME).not.toBe(dir);
+        expect(options.env.HOME).toBe(options.env.CODEX_HOME);
+      }
+    } finally {
+      env.restore();
+      exec.mockRestore();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('probes primary and fallback in isolated homes and invalidates by mtime', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'codex-guards-'));
+    try {
+      const primary = { ...candidate, path: join(dir, 'primary') };
+      const fallback = { ...candidate, path: join(dir, 'fallback'), source: 'bundled' as const };
+      const script = [
+        '#!' + process.execPath,
+        "const fs = require('node:fs');",
+        "fs.appendFileSync(__filename + '.calls', process.env.CODEX_HOME + '\\n');",
+        "if (process.env.CODEX_HOME !== process.cwd() || process.env.HOME !== process.cwd()) process.exit(2);",
+        "if (Object.keys(process.env).some(k => /KEY|TOKEN|SECRET/.test(k))) process.exit(3);",
+        "if (process.argv.slice(2).join(' ') !== 'app-server -c shell_environment_policy.ignore_default_excludes=false -c features.shell_snapshot=false') process.exit(4);",
+        "process.stdin.once('data', data => {",
+        "  if (JSON.parse(data).method !== 'initialize') process.exit(5);",
+        "  if (__filename.endsWith('fallback')) console.error('config rejected SENTINEL_KEY_9f8a7b');",
+        "  console.log(JSON.stringify({id:1,result:{userAgent:'fixture'}}));",
+        "});",
+      ].join('\n');
+      for (const { path } of [primary, fallback]) await writeFile(path, script, { mode: 0o700 });
+      await Promise.all([assertCodexApiExecutableSupported(primary), assertCodexApiExecutableSupported(primary)]);
+      await expect(assertCodexApiExecutableSupported(primary, fallback))
+        .rejects.toEqual(new Error('Installed Codex 0.177.3' + refusal));
+      await expect(assertCodexApiExecutableSupported(primary, { ...fallback, version: '0.177.2' }))
+        .rejects.toEqual(new Error('Installed Codex 0.177.2' + refusal));
+      await utimes(primary.path, 1, 1);
+      await assertCodexApiExecutableSupported(primary);
+      const homes = async (path: string) => (await readFile(path + '.calls', 'utf8')).trim().split('\n');
+      expect(await homes(primary.path)).toHaveLength(2);
+      expect(await homes(fallback.path)).toHaveLength(1);
+      for (const home of await homes(primary.path)) {
+        await expect(readFile(home)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });

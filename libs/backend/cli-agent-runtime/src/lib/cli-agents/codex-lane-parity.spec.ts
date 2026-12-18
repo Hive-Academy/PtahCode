@@ -34,6 +34,11 @@ import type {
 import type { CodexLaneProfileInput } from './cli-adapters/codex/codex-lane-profile';
 import { renderLaneCompletionContract } from './lane-reporting-contract';
 
+jest.mock('@ptah-extension/codex-runtime', () => ({
+  ...jest.requireActual('@ptah-extension/codex-runtime'),
+  assertCodexApiExecutableSupported: jest.fn(async () => undefined),
+}));
+
 const platform = process.platform === 'win32' ? 'win32' : 'posix';
 let fixtureRoot: string;
 let home: string;
@@ -83,13 +88,17 @@ interface LaneFixture {
   readonly userMcpServerNames: readonly string[];
 }
 
-function lane(variant: 'first-turn' | 'resume', fixture?: LaneFixture): CodexLaneProfileInput {
+function lane(
+  variant: 'first-turn' | 'resume',
+  providerId: 'codex-api' | 'openai-codex',
+  fixture?: LaneFixture,
+): CodexLaneProfileInput {
   const workDirectory = fixture?.workingDirectory ?? cwd;
   return {
     permissionLevel: fixture?.permissionLevel ?? 'ask',
     identity: {
       contextId: fixture?.contextId ?? 'lane-context', normalizedHome,
-      providerId: 'codex-api', workspaceId: normalizeCodexWorkspaceKey(workDirectory, platform),
+      providerId, workspaceId: normalizeCodexWorkspaceKey(workDirectory, platform),
       model: 'gpt-test',
     },
     config: {
@@ -119,6 +128,7 @@ class FakeContext implements CodexContext {
       processGeneration: 1, normalizedHome: profile.normalizedHome,
       workspaceId: profile.workspaceId, providerId: profile.providerId,
       profileFingerprint: profile.profileFingerprint,
+      ...(profile.providerId === 'codex-api' && { apiTransport: 'env-key' as const }),
     };
   }
 
@@ -167,7 +177,11 @@ class FakeContext implements CodexContext {
   }
 }
 
-function harness(fixture?: LaneFixture, laneFixtures?: Readonly<Record<string, LaneFixture>>) {
+function harness(
+  fixture?: LaneFixture,
+  laneFixtures?: Readonly<Record<string, LaneFixture>>,
+  providerId: 'codex-api' | 'openai-codex' = 'codex-api',
+) {
   const stored = new Map<string, CodexThreadIdentity>();
   let context: FakeContext | undefined;
   let openedProfile: CodexExecutionProfile | undefined;
@@ -178,7 +192,7 @@ function harness(fixture?: LaneFixture, laneFixtures?: Readonly<Record<string, L
     resolve: jest.fn(async (request, variant) => {
       const selected = laneFixtures?.[request.agentId ?? ''] ?? fixture;
       return {
-        lane: lane(variant, selected),
+        lane: lane(variant, providerId, selected),
         paths: selected ? pathSnapshot(selected.workingDirectory) : paths,
       };
     }),
@@ -188,8 +202,8 @@ function harness(fixture?: LaneFixture, laneFixtures?: Readonly<Record<string, L
     persist: jest.fn(async (identity) => { stored.set(identity.threadId, identity); }),
   };
   const runtime: CodexLaneRuntimeProvider = {
-    probeAccount: async () => ({
-      source: 'provider-cli', checkedAt: 1, status: 'signed-in', account: { type: 'apiKey' },
+    probeAccount: jest.fn(async () => {
+      throw new Error('API lanes must skip account probing');
     }),
     open: jest.fn(async (profile, resume, sink) => {
       openedProfile = profile;
@@ -204,7 +218,7 @@ function harness(fixture?: LaneFixture, laneFixtures?: Readonly<Record<string, L
     }),
   };
   const binary: CodexLaneBinaryProbe = {
-    resolve: jest.fn(async () => ({ path: resolve(tmpdir(), 'codex-test-binary'), version: '0.165.0',
+    resolve: jest.fn(async () => ({ path: resolve(tmpdir(), 'codex-test-binary'), version: '0.177.3',
       source: 'bundled' as const, reason: 'Test fixture' })),
   };
   const credentials: CodexLaneCredentialProbe = {
@@ -212,8 +226,19 @@ function harness(fixture?: LaneFixture, laneFixtures?: Readonly<Record<string, L
   };
   const logger = Object.create(Logger.prototype) as Logger;
   jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+  const credential = {
+    revision: 1,
+    materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: 'FAKE_LANE_KEY' })),
+  };
   const adapter = new CodexAppServerLaneAdapter(
     runtime, profiles, identities, logger, binary, credentials, async () => home,
+    undefined, undefined, providerId,
+    providerId === 'codex-api' ? {
+      revision: () => credential.revision,
+      status: async () => 'saved',
+      launch: async revision => revision === credential.revision ? credential : undefined,
+      isCurrent: async handle => handle === credential,
+    } : undefined,
   );
   return {
     adapter, runtime, identities, contexts,
@@ -225,8 +250,8 @@ function harness(fixture?: LaneFixture, laneFixtures?: Readonly<Record<string, L
 }
 
 describe('native Codex lane parity at the CliAdapter boundary', () => {
-  it('refuses a lane without an account probe even when credentials report fresh', async () => {
-    const h = harness();
+  it('refuses a subscription lane without an account probe even when credentials report fresh', async () => {
+    const h = harness(undefined, undefined, 'openai-codex');
     delete h.runtime.probeAccount;
     await expect(h.adapter.runSdk(options({ model: 'gpt-test' }))).rejects.toThrow(
       'Codex lane account unavailable.',
@@ -244,6 +269,8 @@ describe('native Codex lane parity at the CliAdapter boundary', () => {
     handle.onSegment?.((segment) => segments.push(segment));
     expect(handle.getSessionId?.()).toBe('thread-parity');
     expect(handle.providerId).toBe('codex-api');
+    expect(h.runtime.probeAccount).not.toHaveBeenCalled();
+    expect(h.context.identity.apiTransport).toBe('env-key');
     expect(handle.getLanePolicyDelivery?.()).toBe('developer-instructions');
     expect(handle.getRoleDelivery?.()).toBe('developer-instructions');
     expect(handle.supportsContinuation?.()).toBe(true);
@@ -429,7 +456,7 @@ describe('native Codex lane parity at the CliAdapter boundary', () => {
   it('keeps the report and deliverable contract in the task and Ptah MCP in the profile', async () => {
     const h = harness({
       contextId: 'lane-context', workingDirectory: cwd,
-      permissionLevel: 'ask', userMcpServerNames: ['user-server', 'ptah'],
+      permissionLevel: 'ask', userMcpServerNames: ['user-server'],
     });
     const deliverable = resolve(tmpdir(), 'ptah-codex-parity-proof.md');
     const request = options({ taskFolder: cwd, deliverables: [deliverable] });
@@ -446,6 +473,17 @@ describe('native Codex lane parity at the CliAdapter boundary', () => {
     h.context.terminal('turn-1', 'completed');
     expect(await handle.done).toBe(0);
     handle.abort.abort();
+  });
+
+  it('refuses an API lane whose home config inherits a server named ptah', async () => {
+    const h = harness({
+      contextId: 'lane-context', workingDirectory: cwd,
+      permissionLevel: 'ask', userMcpServerNames: ['user-server', 'ptah'],
+    });
+    await expect(h.adapter.runSdk(options({ taskFolder: cwd }))).rejects.toThrow(
+      'codexApiConfigRejected',
+    );
+    expect(h.runtime.open).not.toHaveBeenCalled();
   });
 
   it('has no Codex SDK import in the native adapter or host lane compositions', () => {
