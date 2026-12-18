@@ -444,16 +444,32 @@ export class DecisionModelRowComponent implements OnInit {
     this.draft.update((draft) => ({ ...draft, baseUrl }));
   }
 
-  /** Ollama Cloud's key is the provider key (D1): the provider wizard sets it up, not this row. */
-  protected setUpOllamaCloud(): void {
-    this.close();
-    this.setupProviderRequested.emit('ollama-cloud');
-  }
+  /**
+   * The provider set-up action for a kind whose key lives in a provider connection. Ollama Cloud's key is the
+   * provider key (D1); Gemini Decision reuses the native Gemini API key managed in the connection drawer.
+   */
+  protected readonly providerSetup = computed(() => {
+    switch (this.draft().kind) {
+      case 'ollama-cloud':
+        return {
+          providerId: 'ollama-cloud',
+          label: 'Set up Ollama Cloud',
+          testId: 'decision-cloud-setup',
+        } as const;
+      case 'gemini-decision':
+        return {
+          providerId: 'gemini-api',
+          label: 'Set up Google Gemini API',
+          testId: 'decision-gemini-setup',
+        } as const;
+      default:
+        return null;
+    }
+  });
 
-  /** Gemini Decision reuses the native Gemini API key managed in the connection drawer. */
-  protected setUpGeminiDecision(): void {
+  protected setUpProvider(providerId: 'ollama-cloud' | 'gemini-api'): void {
     this.close();
-    this.setupProviderRequested.emit('gemini-api');
+    this.setupProviderRequested.emit(providerId);
   }
 
   protected connectProvider(): void {

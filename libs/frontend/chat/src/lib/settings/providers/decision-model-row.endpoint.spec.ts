@@ -674,7 +674,9 @@ describe('DecisionModelRowComponent: Ollama Cloud and custom endpoint (TASK_2026
       );
       expect(byTestId('decision-api-key')).toBeNull();
       expect(byTestId('decision-model')).toBeNull();
-      expect(text('decision-fixed-model')).toBe(GEMINI_DECISION_MODEL);
+      expect(byTestId<HTMLInputElement>('decision-fixed-model')?.value).toBe(
+        GEMINI_DECISION_MODEL,
+      );
       expect(text('decision-gemini-help')).toContain('Gemini API key');
       expect(text('decision-gemini-help')).toContain('Google Gemini API');
       expect(text('decision-model-help')).not.toContain('Ollama Cloud');

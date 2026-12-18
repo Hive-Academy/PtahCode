@@ -140,14 +140,6 @@
                   directly. Without a key, requests go through your signed-in
                   local Ollama. Chat and routing share one Ollama Cloud plan.
                 </p>
-                <button
-                  type="button"
-                  [class]="action"
-                  (click)="setUpOllamaCloud()"
-                  data-testid="decision-cloud-setup"
-                >
-                  Set up Ollama Cloud
-                </button>
               }
               @if (draft().kind === 'gemini-decision') {
                 <p
@@ -158,34 +150,39 @@
                   machine to Google Gemini API. Manage the key in the Gemini API
                   connection.
                 </p>
+              }
+              @if (providerSetup(); as setup) {
                 <button
                   type="button"
                   [class]="action"
-                  (click)="setUpGeminiDecision()"
-                  data-testid="decision-gemini-setup"
+                  (click)="setUpProvider(setup.providerId)"
+                  [attr.data-testid]="setup.testId"
                 >
-                  Set up Google Gemini API
+                  {{ setup.label }}
                 </button>
-                <div class="space-y-1">
-                  <label [class]="label" for="decision-fixed-model">
-                    {{ modelLabel() }}
-                  </label>
-                  <output
+              }
+              @if (draft().kind === 'gemini-decision') {
+                <ptah-field
+                  [label]="modelLabel()"
+                  size="sm"
+                  class="min-w-0 flex-1"
+                  ><input
+                    ptahInput
                     id="decision-fixed-model"
+                    type="text"
+                    tone="mono"
+                    readonly
                     aria-describedby="decision-model-model-help"
-                    class="block rounded border border-base-300 bg-base-200 px-2 py-1 font-mono text-xs text-base-content"
+                    [value]="geminiModel"
                     data-testid="decision-fixed-model"
-                  >
-                    {{ geminiModel }}
-                  </output>
-                  <p
-                    id="decision-model-model-help"
-                    class="text-xs text-base-content-muted"
-                    data-testid="decision-model-help"
-                  >
-                    {{ modelHelp() }}
-                  </p>
-                </div>
+                /></ptah-field>
+                <p
+                  id="decision-model-model-help"
+                  class="text-xs text-base-content-muted"
+                  data-testid="decision-model-help"
+                >
+                  {{ modelHelp() }}
+                </p>
               }
               @if (draft().kind === 'structured') {
                 <label for="decision-model-provider" [class]="label"
@@ -233,8 +230,7 @@
                 />
               }
               @if (
-                draft().kind !== 'unset' &&
-                draft().kind !== 'gemini-decision'
+                draft().kind !== 'unset' && draft().kind !== 'gemini-decision'
               ) {
                 <ptah-field
                   [label]="modelLabel()"

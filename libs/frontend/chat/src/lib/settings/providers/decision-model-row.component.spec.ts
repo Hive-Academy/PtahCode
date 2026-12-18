@@ -53,16 +53,23 @@ describe('DecisionModelRowComponent', () => {
   let current: DecisionModelStatusDto;
   let setConfigResult: { success: boolean; error?: string };
   let connectionsState: ReturnType<
-    typeof signal<{ status: 'loading' | 'ready'; data: readonly ProvidersConnection[] | null; error: null }>
+    typeof signal<{
+      status: 'loading' | 'ready';
+      data: readonly ProvidersConnection[] | null;
+      error: null;
+    }>
   >;
 
   const host = (): HTMLElement => fixture.nativeElement as HTMLElement;
-  const overlay = (): HTMLElement => TestBed.inject(OverlayContainer).getContainerElement();
+  const overlay = (): HTMLElement =>
+    TestBed.inject(OverlayContainer).getContainerElement();
   const byTestId = <T extends HTMLElement = HTMLElement>(
     id: string,
   ): T | null => {
     const selector = `[data-testid="${id}"]`;
-    return host().querySelector<T>(selector) ?? overlay().querySelector<T>(selector);
+    return (
+      host().querySelector<T>(selector) ?? overlay().querySelector<T>(selector)
+    );
   };
   const text = (id: string): string =>
     byTestId(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
@@ -190,11 +197,17 @@ describe('DecisionModelRowComponent', () => {
   });
 
   it('keeps a disconnected saved provider selected with its saved model', async () => {
-    await create(status({
-      selection: { kind: 'structured', providerId: 'openrouter', model: 'saved-model' },
-      locality: 'remote',
-      state: 'no-credential',
-    }));
+    await create(
+      status({
+        selection: {
+          kind: 'structured',
+          providerId: 'openrouter',
+          model: 'saved-model',
+        },
+        locality: 'remote',
+        state: 'no-credential',
+      }),
+    );
     await open();
 
     const provider = selectControl('decision-provider');
@@ -204,7 +217,9 @@ describe('DecisionModelRowComponent', () => {
       { value: 'openrouter', label: 'OpenRouter (unavailable)' },
     ]);
     expect(provider.value()).toBe('openrouter');
-    expect(byTestId<HTMLInputElement>('decision-model')?.value).toBe('saved-model');
+    expect(byTestId<HTMLInputElement>('decision-model')?.value).toBe(
+      'saved-model',
+    );
     expect(byTestId('decision-connect-provider')).toBeNull();
     expect(setConfigCalls()).toEqual([]);
   });
@@ -219,8 +234,13 @@ describe('DecisionModelRowComponent', () => {
     expect(connect?.textContent?.trim()).toBe('Connect a provider');
     connect?.click();
     await flush();
-    expect(requestSettingsTab).toHaveBeenCalledWith({ tab: 'providers', section: 'more-providers' });
-    expect(byTestId('consumer-edit-decision')?.getAttribute('aria-expanded')).toBe('false');
+    expect(requestSettingsTab).toHaveBeenCalledWith({
+      tab: 'providers',
+      section: 'more-providers',
+    });
+    expect(
+      byTestId('consumer-edit-decision')?.getAttribute('aria-expanded'),
+    ).toBe('false');
     expect(setConfigCalls()).toEqual([]);
   });
 
@@ -789,12 +809,18 @@ describe('DecisionModelRowComponent', () => {
         direction === 'before'
           ? panel?.previousElementSibling
           : panel?.nextElementSibling;
-      if (!(anchor instanceof HTMLElement)) throw new Error('focus trap anchor missing');
+      if (!(anchor instanceof HTMLElement))
+        throw new Error('focus trap anchor missing');
       expect(anchor.classList.contains('cdk-focus-trap-anchor')).toBe(true);
       expect(anchor.tabIndex).toBe(0);
       // jsdom supplies no layout, which CDK uses to detect focusable controls.
-      for (const control of panel?.querySelectorAll<HTMLElement>('button, input') ?? []) {
-        Object.defineProperty(control, 'offsetWidth', { value: 1, configurable: true });
+      for (const control of panel?.querySelectorAll<HTMLElement>(
+        'button, input',
+      ) ?? []) {
+        Object.defineProperty(control, 'offsetWidth', {
+          value: 1,
+          configurable: true,
+        });
       }
       // The browser reaches these anchors when Tab leaves the panel.
       anchor.focus();
@@ -994,8 +1020,10 @@ describe('DecisionModelRowComponent', () => {
       await open();
       expect(byTestId('decision-api-key')).toBeNull();
       expect(byTestId('decision-model')).toBeNull();
-      expect(text('decision-fixed-model')).toBe(GEMINI_DECISION_MODEL);
-      const fixed = byTestId<HTMLOutputElement>('decision-fixed-model');
+      expect(byTestId<HTMLInputElement>('decision-fixed-model')?.value).toBe(
+        GEMINI_DECISION_MODEL,
+      );
+      const fixed = byTestId<HTMLInputElement>('decision-fixed-model');
       expect(fixed?.labels[0]?.htmlFor).toBe('decision-fixed-model');
       expect(fixed?.getAttribute('aria-describedby')).toBe(
         'decision-model-model-help',
