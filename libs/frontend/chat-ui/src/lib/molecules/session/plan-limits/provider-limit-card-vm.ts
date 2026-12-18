@@ -21,6 +21,7 @@ import {
   formatUpdatedAgo,
   isActiveLimitEvidence,
   limitsHeadline,
+  MISSING_API_KEY_LABEL,
   modelPoolKeyForModel,
   modelPoolKeyForScope,
   modelPoolKeys,
@@ -212,8 +213,14 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
   // A usage-only card keeps its body but still shows an active hit (pools is empty).
   const hitNotice = evidenceNotice(input.evidence, now, time);
   const hit = ownerLimitHitBadge(input.evidence, { providerId, pools, now, time });
-  const notice = [hitNotice, input.notice || reasonNotice
-    || (!usageOnly && !hit && windows.length === 0 ? 'Limits not tracked' : null)]
+  const supplied = input.notice?.trim();
+  const cause = reasonNotice?.trim();
+  // The missing-key sentence already is the whole cause; a route reason would contradict it.
+  const appendCause = cause && !supplied?.includes(MISSING_API_KEY_LABEL)
+    && !supplied?.toLowerCase().includes(cause.toLowerCase());
+  const fallback = !supplied && !cause && !usageOnly && !hit && windows.length === 0
+    ? 'Limits not tracked' : null;
+  const notice = [hitNotice, supplied, appendCause ? cause : null, fallback]
     .filter((line): line is string => !!line).join('. ') || null;
   const headline = limitsHeadline(pools);
   return {

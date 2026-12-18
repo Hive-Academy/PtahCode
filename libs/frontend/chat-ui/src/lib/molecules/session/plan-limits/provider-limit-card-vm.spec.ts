@@ -125,7 +125,26 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
   });
 
   // Review fix: a usage-only card still shows an active owner-level limit hit.
-  describe('usage-only owners with owner-level limit evidence', () => {
+describe('stale card notices', () => {
+  const stale: PlanLimitOwnerSnapshot = { ...ANTIGRAVITY, status: 'stale', statusReason: 'cli-exit-error' };
+  const timing = 'Stale: cached data · refresh failed today 11:13 UTC';
+  const cause = 'Antigravity CLI exited with an error';
+
+  it('keeps the failure cause beside the stale timing', () => {
+    expect(card(null, stale, { notice: timing }).notice).toBe(`${timing}. ${cause}`);
+  });
+
+  it('keeps a cause already embedded in the notice only once', () => {
+    const notice = `${cause.toUpperCase()}. ${timing}`;
+    expect(card(null, stale, { notice }).notice).toBe(notice);
+  });
+
+  it('shows just the cause without a supplied notice', () => {
+    expect(card(null, stale).notice).toBe(cause);
+  });
+});
+
+describe('usage-only owners with owner-level limit evidence', () => {
     const active = [{ source: 'stream-event' as const, observedAt: NOW - MIN, resetsAt: NOW + 60 * MIN }];
     const usage = { costValue: '$0.04', tokensValue: '20.9k' };
 

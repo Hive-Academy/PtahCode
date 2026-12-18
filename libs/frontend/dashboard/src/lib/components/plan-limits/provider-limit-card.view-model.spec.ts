@@ -503,6 +503,18 @@ describe('provider-limit-card.view-model', () => {
       expect(api.action).toMatchObject({ kind: 'retry', providerId: 'codex-api' });
     });
 
+    it.each(['gemini-api', 'codex-api'])('offers Settings instead of Retry for a missing %s key', providerId => {
+      const vm = card(owner([], {
+        owner: { ...apiOwner, providerId },
+        status: 'service-unavailable',
+        unavailableReason: 'no-open-session',
+        unknownReason: 'missing-api-key',
+      })).vm;
+      expect(vm.usageOnly?.reason).toBe('API key missing. Add it in Settings.');
+      expect(vm.primary).toBeNull();
+      expect(vm.action).toMatchObject({ kind: 'add-key', label: 'Settings' });
+    });
+
     it('distinguishes empty, unpriced, partial and unreadable Gemini records', () => {
       const gemini = (apiKeyUsage?: ApiLaneSpend) => card(owner([], {
         owner: { ...apiOwner, providerId: 'gemini-api' }, apiKeyUsage,

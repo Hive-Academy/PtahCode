@@ -111,14 +111,13 @@ export function buildStatsLimitViewModel(
     };
   });
   const providers = new Map<string, StatsLimitViewModelInput['laneRuns'][number][]>();
-  const represented = new Set([input.sessionOwnerKey]);
   for (const run of input.laneRuns) {
-    if (run.quotaOwner) represented.add(run.quotaOwner.key);
     const key = laneProviderKey(run);
     const group = providers.get(key) ?? [];
     group.push(run);
     providers.set(key, group);
   }
+  const represented = new Set([input.sessionOwnerKey]);
   const providerLimits: ProviderLaneLimitModel[] = [...providers].map(([providerKey, runs]) => {
     const ownerKeys = [...new Set(runs.map(run => run.quotaOwner?.key).filter((key): key is string => !!key))];
     const ownerDetails = ownerKeys.flatMap(key => {
@@ -161,18 +160,18 @@ export function buildStatsLimitViewModel(
     // account-wide windows render once.
     const ownerPlan = mergePlans(scopes.map(scope =>
       sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scope }, ctx)));
+    represented.add(ownerKey);
     return providerRow(`provider:${providerKey}`, laneGroupLabel(runs), ownerPlan, ownerSnapshot, ownerDetails, runs);
   });
-  // Include configured owners even without a lane. Empty cards have no
-  // window ids for the inspector's session tile comparison.
+  // Mixed groups show no account windows, so their configured owners still need cards.
   for (const snapshot of input.owners) {
     const { key, providerId } = snapshot.owner;
     if (providerId !== 'ollama-cloud' && providerId !== 'grok') continue;
     if (snapshot.configured === false) continue;
     if (represented.has(key)) continue;
     represented.add(key);
-    // A `local-cli` reading measures one CLI session on this machine, and no
-    // run of this chat binds this owner, so those totals can belong to another
+    // A `local-cli` reading measures one CLI session on this machine, and this
+    // card has no attributed runs, so those totals can belong to another
     // chat. A `provider-api` reading counts the account on every machine
     // (Ollama Cloud's request meter), so the card keeps it.
     const shown = unclaimedLocalUsage(snapshot);

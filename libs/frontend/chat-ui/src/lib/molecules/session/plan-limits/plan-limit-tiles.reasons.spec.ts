@@ -4,6 +4,7 @@ import {
   type PlanLimitOwnerSnapshot,
 } from '@ptah-extension/shared';
 import { buildStatsLimitViewModel } from './stats-limit-view-model';
+import { inspectorLimitProvider } from './inspector-limit-presentation';
 
 const NOW = Date.UTC(2026, 9, 5, 12);
 const MIN = 60_000;
@@ -38,6 +39,63 @@ function model(failure: Partial<PlanLimitOwnerSnapshot>) {
   });
 }
 
+describe('API session Dials', () => {
+  function dial(overrides: Partial<PlanLimitOwnerSnapshot>) {
+    const snapshot: PlanLimitOwnerSnapshot = {
+      ...account('api', false),
+      owner: { key: 'api', providerId: 'codex-api', identityKind: 'credential', label: 'API' },
+      windows: [],
+      ...overrides,
+    };
+    const vm = buildStatsLimitViewModel({
+      sessionId: 'test', sessionOwnerKey: snapshot.owner.key, sessionModelScope: null,
+      owners: [snapshot], now: NOW, time: { timeZone: 'UTC', zoneNameLocale: 'en-GB' },
+      laneRuns: [],
+    });
+    if (!vm.sessionProviderCard) throw new Error('Expected session card');
+    return inspectorLimitProvider({
+      id: 'session-provider', label: 'API', ownerState: 'single', message: '',
+      windows: vm.planTiles, ownerDetails: [], card: vm.sessionProviderCard,
+    });
+  }
+
+  function spend(pricedEvents: number, unpricedEvents = 0): NonNullable<PlanLimitOwnerSnapshot['apiKeyUsage']> {
+    const period = {
+      startAt: NOW - MIN, endAt: NOW, pricedEvents, unpricedEvents,
+      knownCostMicroUsd: pricedEvents * 1_234_000, inputTokens: 1, outputTokens: 1,
+      cacheReadTokens: 0, cacheCreationTokens: 0,
+    };
+    return {
+      kind: 'api-spend', availability: 'available', revision: 1, asOf: NOW,
+      periods: { today: period, '7d': period, '30d': period }, cumulative: period,
+      coverage: 'complete', budget: null, creditEvidence: [],
+    };
+  }
+
+  it.each([[1, 0, '$1.23'], [1, 1, '≥ $1.23'], [0, 1, 'Not priced']] as const)(
+    'shows recorded spend for %i priced and %i unpriced requests', (priced, unpriced, value) => {
+      const model = dial({ apiKeyUsage: spend(priced, unpriced) });
+      expect(model.extraTiles).toMatchObject([{ label: 'Spend', value }]);
+      expect(model.extraTiles[0].detailLines).toHaveLength(3);
+      expect(model.cells).toEqual([]);
+      expect(model.reason).toBeNull();
+    },
+  );
+
+  it('requires real spend evidence and no plan windows', () => {
+    expect(dial({ apiKeyUsage: spend(0) }).extraTiles).toEqual([]);
+    expect(dial({ apiKeyUsage: spend(1), windows: account('api', true).windows }).extraTiles).toEqual([]);
+    expect(dial({ apiKeyUsage: spend(1), status: 'stale' }).extraTiles).toEqual([]);
+  });
+
+  it('uses the missing key reason alone, ahead of the route failure', () => {
+    const failure = { status: 'service-unavailable', unavailableReason: 'no-open-session' } as const;
+    expect(dial({ ...failure, unknownReason: 'missing-api-key' }).reason)
+      .toBe('API key missing. Add it in Settings.');
+    expect(dial(failure).reason).toBe(NO_OPEN_SESSION_LABEL);
+  });
+});
+
 describe('historical Claude readings', () => {
   it.each(['cli-timeout', 'account-unverified', 'usage-budget-exhausted'] as const)(
     'shows %s with the previous observation after reset', statusReason => {
@@ -46,9 +104,8 @@ describe('historical Claude readings', () => {
       const card = row.card;
       const label = PLAN_LIMIT_REASON_LABELS[statusReason];
       if (status === 'stale') {
-        // Cached data keeps its own stale notice, which carries the status and
-        // the refresh-failure time. The cause stays on the tile beside it.
-        expect(card?.notice).toBe('Stale: cached data · refresh failed');
+        // The dense card keeps both the stale timing and its cause.
+        expect(card?.notice).toBe(`Stale: cached data · refresh failed. ${label}`);
         expect(row.windows.flatMap(tile => tile.detailLines)).toContain(`Cause: ${label}.`);
       } else {
         expect(card?.notice).toBe(label);
