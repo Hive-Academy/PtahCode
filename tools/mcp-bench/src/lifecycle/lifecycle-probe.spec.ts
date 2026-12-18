@@ -48,6 +48,18 @@ describe('searchSymbol', () => {
   const callerFor = (outcome: ToolCallOutcome) =>
     searchSymbol(caller(outcome), ROOT, 'foo', FILE);
 
+  it('requests JSON with index and coverage for the settle poll', async () => {
+    const callTool = jest.fn(async () =>
+      result(symbolText(FILE, UNKNOWN_COVERAGE)),
+    );
+    await searchSymbol({ callTool }, ROOT, 'foo', FILE);
+    expect(callTool).toHaveBeenCalledWith('ptah_code_search_symbols', {
+      query: 'foo',
+      maxResults: 10,
+      includeCoverage: true,
+    });
+  });
+
   it('counts the expected file under unknown coverage and stays errored', async () => {
     const probe = await callerFor(
       result(symbolText(`${ROOT}/${FILE}`, UNKNOWN_COVERAGE)),

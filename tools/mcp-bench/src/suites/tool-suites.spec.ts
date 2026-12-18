@@ -583,8 +583,25 @@ describe('the committed question bank', () => {
       'search-files',
       'search-text',
     ]);
-    for (const suite of suites)
+    for (const suite of suites) {
       expect(suite.questions.length).toBeLessThanOrEqual(SMOKE_QUESTIONS);
+      if (suite.id !== 'symbols-exact' && suite.id !== 'symbols-concept')
+        continue;
+      const question = { id: 'target', query: 'target', truth: ['a.ts:10'] };
+      expect(suite.args(question)).toEqual({
+        query: 'target',
+        maxResults: 10,
+        includeCoverage: true,
+      });
+      const text = 'function target in a.ts:9-20';
+      expect(() => suite.parse(text, question)).toThrow(ToolResultParseError);
+      const json = JSON.stringify({
+        hits: [{ filePath: 'a.ts', symbolName: 'target', text }],
+      });
+      const answer = suite.parse(json, question);
+      const truth = suite.truth(question);
+      expect(qualityMetrics([{ answer, truth }])['hit@5']).toBe(1);
+    }
     expect(
       suites.find((suite) => suite.id === 'search-text')?.naReason,
     ).toContain('Batch 33');
