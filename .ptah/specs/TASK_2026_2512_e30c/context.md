@@ -3,7 +3,7 @@
 | Phase | Task ID | Pull request | State |
 |---|---|---|---|
 | P1 PR gate + guidance + pre-commit | TASK_2026_2513_69a0 | #1911 | done (merged) |
-| P2 audit/repair + backfill of the 111 folders (incl. TASK_2026_2498_tok) | TASK_2026_2523_d983 | (this PR) | in_review |
+| P2 audit/repair + backfill of the 111 folders (incl. TASK_2026_2498_tok) | TASK_2026_2523_d983 | #1922 | in_review |
 | P3 writer as only publisher + session_start/setState require a valid task | (not created yet) | — | backlog |
 | P4 close-out repair offer | (not created yet) | — | backlog |
 | P5 host auto-clear of terminal child sessions after result delivery | (not created yet) | — | backlog |
