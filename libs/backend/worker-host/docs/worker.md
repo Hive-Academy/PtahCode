@@ -99,6 +99,7 @@ The rows below are generated from `WORKER_CAPABILITIES` in `worker-capabilities.
 | providerAccounts   | unsupported-remotely | Phase 1 exposes only the core chat and session methods.           | —                                                                                                                                                                 |
 | gitRootWatch       | unsupported-remotely | Phase 1 exposes only the core chat and session methods.           | —                                                                                                                                                                 |
 | remoteMachines     | not-applicable       | The worker is the remote endpoint; Electron owns SSH connections. | —                                                                                                                                                                 |
+| remoteAccess       | unsupported-remotely | Phase 1 exposes only the core chat and session methods.           | —                                                                                                                                                                 |
 | cliSetup           | unsupported-remotely | Phase 1 exposes only the core chat and session methods.           | —                                                                                                                                                                 |
 
 <!-- capability-table:end -->

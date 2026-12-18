@@ -238,6 +238,7 @@ function createMockSessionLifecycle(): jest.Mocked<
     | 'getSessionToken'
     | 'endSessionIfTokenMatches'
     | 'onSessionEvicted'
+    | 'hasLiveClientMessage'
   >
 > {
   return {
@@ -266,6 +267,7 @@ function createMockSessionLifecycle(): jest.Mocked<
     setSessionModel: jest.fn().mockResolvedValue(undefined),
     getSessionToken: jest.fn().mockReturnValue(null),
     endSessionIfTokenMatches: jest.fn().mockResolvedValue(true),
+    hasLiveClientMessage: jest.fn().mockReturnValue(false),
   };
 }
 
@@ -1617,9 +1619,11 @@ describe('SdkAgentAdapter', () => {
       const cfg = {
         ...makeSessionConfig(),
         prompt: 'Write a spec',
+        clientMessageId: 'start-1',
       } as AISessionConfig & {
         tabId: string;
         prompt: string;
+        clientMessageId: string;
       };
       await h.adapter.startChatSession(cfg);
 
@@ -1631,7 +1635,20 @@ describe('SdkAgentAdapter', () => {
       });
       expect(callArg.initialPrompt).toMatchObject({
         content: 'Write a spec',
+        clientMessageId: 'start-1',
       });
+    });
+
+    it('delegates the client-message liveness probe to the lifecycle', () => {
+      const h = makeAdapter();
+      h.sessionLifecycle.hasLiveClientMessage.mockReturnValueOnce(true);
+      expect(
+        h.adapter.hasLiveClientMessage('sess-1' as SessionId, 'start-1'),
+      ).toBe(true);
+      expect(h.sessionLifecycle.hasLiveClientMessage).toHaveBeenCalledWith(
+        'sess-1',
+        'start-1',
+      );
     });
 
     it.each([undefined, '', '   '])(

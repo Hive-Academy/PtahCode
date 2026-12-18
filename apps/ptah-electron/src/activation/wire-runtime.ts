@@ -14,7 +14,11 @@ import type {
   Logger,
 } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS, setPtahMcpPort } from '@ptah-extension/agent-sdk';
-import type { SessionLifecycleManager } from '@ptah-extension/agent-sdk';
+import type {
+  SdkAdapterEvents,
+  SessionLifecycleManager,
+} from '@ptah-extension/agent-sdk';
+import type { IAgentAdapter } from '@ptah-extension/shared';
 import {
   LANE_OUTCOME_TOKENS,
   type LaneOutcomesDisposer,
@@ -41,13 +45,22 @@ import type { DependencyGraphService } from '@ptah-extension/workspace-intellige
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
+  type AgentMessageEnvelopeStore,
   type ISessionSpawner,
 } from '@ptah-extension/cli-agent-runtime';
 
 import type { BootCoordinator, BootRefs } from './boot-coordinator';
+import {
+  REMOTE_ACCESS_SERVICE,
+  type RemoteAccessService,
+} from '@ptah-extension/remote-access';
 import { MachinesService } from '@ptah-extension/remote-machines';
 import { createHeavyServicesBooter } from './boot-heavy-services';
 import { bootStep } from './boot-trace';
+import {
+  RemoteUploadRetention,
+  type RetentionSources,
+} from '../remote-access/remote-upload-retention';
 import { issueBenchMcpCredentials } from './bench-mcp-credentials';
 
 /**
@@ -395,6 +408,37 @@ export async function wireRuntimePreWindow(
     container,
     createElectronRpcHostProfile(container, rpcLogger),
   );
+  const remoteAccess = container.resolve<RemoteAccessService>(
+    REMOTE_ACCESS_SERVICE,
+  );
+  refs.remoteAccess = remoteAccess;
+  // Built here, not inside the REMOTE_ACCESS_SERVICE factory: at factory time
+  // (bootstrap's `wireRemoteAccess`) WEBVIEW_MANAGER is not registered yet and
+  // the native chat core has not finished, so resolving the broadcaster or the
+  // agent adapter there would throw / block later registration. By here both
+  // are ready.
+  const retentionSources: RetentionSources = {
+    broadcaster: container.resolve<RetentionSources['broadcaster']>(
+      CHAT_TOKENS.STREAM_BROADCASTER,
+    ),
+    adapter: container.resolve<IAgentAdapter>(TOKENS.AGENT_ADAPTER),
+    sdkAdapterEvents: container.resolve<SdkAdapterEvents>(
+      SDK_TOKENS.SDK_ADAPTER_EVENTS,
+    ),
+    envelopes: container.resolve<AgentMessageEnvelopeStore>(
+      CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_ENVELOPE_STORE,
+    ),
+    lanes: container.resolve<RetentionSources['lanes']>(
+      CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_COORDINATOR,
+    ),
+    ptahCliSessions: container.resolve<RetentionSources['ptahCliSessions']>(
+      CHAT_TOKENS.PTAH_CLI,
+    ),
+  };
+  refs.remoteUploadRetention = new RemoteUploadRetention(
+    retentionSources,
+    remoteAccess.uploadClaims,
+  );
   void reconnectRemoteMachines(container, coordinator, rpcLogger);
   bootStep('RPC surface registered');
 
@@ -584,6 +628,11 @@ export async function wireRuntimePreWindow(
   });
 
   const postWindow = async (): Promise<void> => {
+    if (!coordinator.abortSignal.aborted) {
+      void remoteAccess
+        .start()
+        .catch(() => rpcLogger.warn('[remote-access] startup failed'));
+    }
     // Started, NOT awaited, and beside the heavy boot rather than ahead of it.
     // It waits on `CliDetectionService`, which probes every installed CLI in
     // turn — 13 s measured on Windows `.CMD` shims — and awaiting it held the

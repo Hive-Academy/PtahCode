@@ -221,6 +221,19 @@ export class RoutingAgentAdapter implements IAgentAdapter {
   ): ReturnType<NonNullable<IAgentAdapter['listQueuedFollowUps']>> {
     return this.adapter(sessionId).listQueuedFollowUps?.(sessionId) ?? [];
   }
+  /**
+   * An adapter without the probe gives no answer. That is "could still be
+   * live", never "gone": the upload store's 7-day ceiling, not an early
+   * release, is what collects a claim whose liveness stays unknown.
+   */
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean {
+    return (
+      this.adapter(sessionId).hasLiveClientMessage?.(
+        sessionId,
+        clientMessageId,
+      ) ?? true
+    );
+  }
   steerQueuedFollowUp(
     sessionId: SessionId,
     clientMessageId: string,

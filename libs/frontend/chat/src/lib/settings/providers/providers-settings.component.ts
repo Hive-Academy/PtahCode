@@ -740,7 +740,7 @@ function apiUsageRows(
             </section>
           }
         </div>
-        @if (accountsAvailable) {
+        @if (accountsAvailable && !isRemoteClient) {
           @defer (on immediate) {
             <ptah-embedding-key class="block" data-glass-surface="content" />
           }
@@ -906,6 +906,8 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   protected readonly codexCheck = signal<CodexApiCardInput['check']>(undefined);
   /** Accounts is Electron only (D34): elsewhere the drawer tab is absent and the account reads never run. */
   protected readonly accountsAvailable = inject(VSCodeService).isElectron;
+  /** embedder:settings is host-only: a paired browser never mounts the key card. */
+  protected readonly isRemoteClient = inject(VSCodeService).isRemoteClient;
   private readonly accounts = this.accountsAvailable
     ? inject(ProviderAccountsStateService)
     : null;

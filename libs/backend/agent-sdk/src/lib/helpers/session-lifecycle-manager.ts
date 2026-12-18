@@ -94,6 +94,7 @@ import type { SessionEndCause } from './session-end-callback-registry';
 import type { SdkAdapterEvents } from './sdk-adapter-events.service';
 import type { SdkQueryRunner } from './sdk-query-runner.service';
 import type { NoActivityWatchdog } from './no-activity-watchdog';
+import { SESSION_USAGE_SINK, type SessionUsageSink } from '../session-stats/session-usage-sink';
 import type { UsageCostSource } from '../session-stats/session-stats-owner.service';
 import type { HarnessPolicySync } from '../harness/harness-policy-sync';
 import type { CompactionConfigProvider } from './compaction-config-provider';
@@ -213,6 +214,8 @@ export interface ExecuteQueryConfig {
     content: string;
     files?: string[];
     images?: InlineImageAttachment[];
+    /** Reported as `consumedClientMessageId` when its turn ends. */
+    clientMessageId?: string;
   };
   /**
    * Callback for compaction start events.
@@ -415,6 +418,13 @@ export class SessionLifecycleManager {
   private readonly _control: SessionControl;
   /** The `compaction.threshold` subscription; released in `dispose()`. */
   private compactionThresholdWatch: { dispose(): void } | null = null;
+  /**
+   * One `${sessionId}\n${clientMessageId}` entry per open pending-admission
+   * hold (a multiset): user turns a caller has committed to sending that have
+   * not yet reached the record (P2-D63, recheck B). Kept outside the record,
+   * which may not exist yet.
+   */
+  private readonly pendingAdmissions: string[] = [];
 
   constructor(
     @inject(TOKENS.LOGGER) private logger: Logger,
@@ -483,6 +493,8 @@ export class SessionLifecycleManager {
     private readonly subagentStarts: SubagentToolStartCallbackRegistry | null = null,
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly noticeWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
+    @inject(SESSION_USAGE_SINK, { isOptional: true })
+    usageSink: SessionUsageSink | null = null,
   ) {
     this._registry = new SessionRegistry(this.logger, (id) => this.adapterEvents?.clearStopCause(id));
     this._streamPump = new SessionStreamPump(
@@ -514,6 +526,7 @@ export class SessionLifecycleManager {
       (tabId, sessionId, text) => {
         void this.publishCancellationBackstop(tabId, sessionId, text);
       },
+      usageSink,
     );
     const compactionProvider = this.compactionConfigProvider;
     this._control = new SessionControl(
@@ -593,6 +606,43 @@ export class SessionLifecycleManager {
     return id;
   }
 
+  /**
+   * True while the live record still holds `clientMessageId` anywhere a turn
+   * can consume or retire it, or while it is a pending admission
+   * ({@link holdPendingAdmission}). `currentTurnUserMessageUuid` holds the SDK
+   * message uuid, not a client id: the same turn's client id is read from
+   * `currentTurnClientMessageId` and `awaitingEcho`.
+   */
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean {
+    const rec = this._registry.find(sessionId as string);
+    return (
+      this.pendingAdmissions.includes(`${sessionId}\n${clientMessageId}`) ||
+      rec?.currentTurnClientMessageId === clientMessageId ||
+      rec?.awaitingEcho?.clientMessageId === clientMessageId ||
+      rec?.interruptRetirement === clientMessageId ||
+      rec?.displacedRetirements?.includes(clientMessageId) === true ||
+      rec?.messageQueue.some((turn) => turn.clientMessageId === clientMessageId) === true
+    );
+  }
+
+  /**
+   * The sixth live state of {@link hasLiveClientMessage}: `clientMessageId`
+   * is accepted for `sessionId` but still being built or dispatched, so none
+   * of the record's five slots holds it yet. Each hold must be released once,
+   * by {@link releasePendingAdmission}, when the send has resolved (the turn
+   * then sits in one of those slots) or has failed. Holds count, so
+   * concurrent retries of one id each keep it live until their own release.
+   */
+  holdPendingAdmission(sessionId: SessionId, clientMessageId: string): void {
+    this.pendingAdmissions.push(`${sessionId}\n${clientMessageId}`);
+  }
+
+  /** Ends one {@link holdPendingAdmission} hold; a hold never taken is a no-op. */
+  releasePendingAdmission(sessionId: SessionId, clientMessageId: string): void {
+    const at = this.pendingAdmissions.indexOf(`${sessionId}\n${clientMessageId}`);
+    if (at >= 0) this.pendingAdmissions.splice(at, 1);
+  }
+
   wasLastResultInterruptedLate(sessionId: SessionId): boolean {
     return (
       this._registry.find(sessionId as string)?.lastResultWasInterruptedLate ===
@@ -670,6 +720,7 @@ export class SessionLifecycleManager {
     this._registry.stopEvictionSweep();
     this.compactionThresholdWatch?.dispose();
     this.compactionThresholdWatch = null;
+    this.pendingAdmissions.length = 0;
   }
 
   /**

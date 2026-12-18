@@ -203,7 +203,8 @@ describe('AgentLaneResumeService', () => {
 
     it('spawns a normal body and carries model, effort and files (A11)', async () => {
       const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
-      const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn() }, ptahCli());
+      const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn() }, ptahCli(),
+        undefined, undefined, () => true);
       await resume.resume({ ...info, model: 'gpt-5', reasoningEffort: 'high' }, 'follow up',
         { rawBody: 'follow up', blocked: ['always-approve'] }, ['src/a.ts']);
       expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
@@ -214,10 +215,36 @@ describe('AgentLaneResumeService', () => {
     it('passes files to the Ptah CLI resumer only when present', async () => {
       const ptah = ptahCli();
       ptah.resume.mockResolvedValue({ agentId: AgentId.create() });
-      const resume = new AgentLaneResumeService({ spawn: jest.fn(), prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn() }, ptah);
+      const resume = new AgentLaneResumeService({ spawn: jest.fn(), prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn() }, ptah,
+        undefined, undefined, () => true);
       const ptahInfo = { ...info, cli: 'ptah-cli', ptahCliId: 'config' } as AgentProcessInfo;
       await resume.resume(ptahInfo, 'follow up', undefined, ['a.ts']);
       expect(ptah.resume).toHaveBeenCalledWith(ptahInfo, 'follow up', ['a.ts']);
+    });
+
+    it('refuses with attachment-unavailable when a file no longer exists, before any spawn', async () => {
+      const spawn = jest.fn();
+      const ptah = ptahCli();
+      const fileExists = jest.fn((path: string) => path !== 'gone.ts');
+      const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn() }, ptah,
+        undefined, undefined, fileExists);
+      await expect(resume.resume(info, 'follow up', undefined, ['kept.ts', 'gone.ts'])).rejects.toMatchObject({
+        name: 'LaneResumeError', code: 'attachment-unavailable',
+        message: 'An attached file is no longer available on this device. Attach it again and resend.',
+      });
+      expect(spawn).not.toHaveBeenCalled();
+      expect(ptah.resume).not.toHaveBeenCalled();
+      expect(fileExists).toHaveBeenCalledWith('kept.ts');
+      expect(fileExists).toHaveBeenCalledWith('gone.ts');
+    });
+
+    it('counts every missing file in the attachment-unavailable message', async () => {
+      const resume = new AgentLaneResumeService({ spawn: jest.fn(), prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn() }, ptahCli(),
+        undefined, undefined, () => false);
+      await expect(resume.resume(info, 'follow up', undefined, ['a.ts', 'b.ts'])).rejects.toMatchObject({
+        code: 'attachment-unavailable',
+        message: '2 attached files are no longer available on this device. Attach them again and resend.',
+      });
     });
   });
 });

@@ -103,6 +103,12 @@ export const RPC_USER_ERROR_CODES = [
    * the lock endpoint; turns are refused until it is fixed (readiness check).
    */
   'SESSION_DRIVER_LOCK_UNAVAILABLE',
+  /** The method requires the desktop host. */
+  'HOST_ONLY',
+  /** Remote callers cannot perform this operation. */
+  'REMOTE_FORBIDDEN',
+  /** Remote callers cannot raise the permission level to YOLO. */
+  'REMOTE_YOLO_FORBIDDEN',
   /** A `machines:*` call needs a connection the remote machine does not have now. */
   'MACHINE_UNREACHABLE',
   'MACHINE_RE_PAIR_REQUIRED',

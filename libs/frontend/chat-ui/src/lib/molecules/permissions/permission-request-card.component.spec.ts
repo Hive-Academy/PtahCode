@@ -11,6 +11,13 @@ describe(PermissionRequestCardComponent.name, () => {
   let clockIntervals: Array<ReturnType<typeof setInterval>>;
   let clearIntervalSpy: jest.SpyInstance;
   const postMessage = jest.fn();
+  const vscode = {
+    postMessage,
+    isRemoteClient: false,
+    get alwaysAllowAvailable() {
+      return !this.isRemoteClient;
+    },
+  };
 
   const request = (timeoutAt: number, id = 'permission-1'): PermissionRequest => ({
     id,
@@ -44,9 +51,10 @@ describe(PermissionRequestCardComponent.name, () => {
       doNotFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
     }).setSystemTime(1_000);
     postMessage.mockClear();
+    vscode.isRemoteClient = false;
     await TestBed.configureTestingModule({
       imports: [PermissionRequestCardComponent],
-      providers: [{ provide: VSCodeService, useValue: { postMessage } }],
+      providers: [{ provide: VSCodeService, useValue: vscode }],
     }).compileComponents();
     clock = TestBed.inject(WallClockService);
     releases = [];
@@ -70,6 +78,18 @@ describe(PermissionRequestCardComponent.name, () => {
     TestBed.resetTestingModule();
     jest.restoreAllMocks();
     jest.useRealTimers();
+  });
+
+  it('hides Always on a remote client even for an eligible session', () => {
+    vscode.isRemoteClient = true;
+    render({
+      ...request(0),
+      sessionId: '11111111-1111-4111-8111-111111111111' as PermissionRequest['sessionId'],
+      canAlwaysAllow: true,
+    });
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('[aria-label="Always allow this tool in this session"]')).toBeNull();
+    expect(root.querySelector('[aria-label="Allow this request once"]')).not.toBeNull();
   });
 
   it('offers Always only when a session owns the request', () => {

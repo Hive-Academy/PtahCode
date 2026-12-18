@@ -295,6 +295,22 @@ describe('AgentMessageCoordinator', () => {
       expect(anonymous.receipt).toMatchObject({ state: 'failed', hasRecoverableBody: false });
       expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     });
+
+    it('findDuplicate recovers a committed receipt without sending or touching the router again', async () => {
+      const h = harness();
+      const first = await h.coordinator.send({ agentId: h.agentId, message: 'x', idempotencyKey: 'k' }, user);
+      const found = await h.coordinator.findDuplicate(h.agentId, 'k', user);
+      expect(found).toMatchObject({ deduplicated: true, messageId: idOf(first) });
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it('findDuplicate finds nothing for an unknown key, a different sender, or before any send', async () => {
+      const h = harness();
+      expect(await h.coordinator.findDuplicate(h.agentId, 'k', user)).toBeUndefined();
+      await h.coordinator.send({ agentId: h.agentId, message: 'x', idempotencyKey: 'k' }, user);
+      expect(await h.coordinator.findDuplicate(h.agentId, 'other-key', user)).toBeUndefined();
+      expect(await h.coordinator.findDuplicate(h.agentId, 'k', parentA)).toBeUndefined();
+    });
   });
 
   describe('retry and cancel', () => {
@@ -330,6 +346,33 @@ describe('AgentMessageCoordinator', () => {
       const retried = await h.coordinator.retry(h.agentId, idOf(failed), user);
       expect(retried).toMatchObject({ mode: 'queue-next-turn', messageId: idOf(failed) });
       expect(retried.receipt).toMatchObject({ state: 'accepted', attemptCount: 1 });
+    });
+
+    it('fails a Retry attachments-unavailable, body kept, when the reopen listener withdraws its files', async () => {
+      const h = harness();
+      h.sendToAgent.mockResolvedValueOnce({ mode: 'unsupported', reasonCode: 'start-turn-failed' });
+      const failed = await h.coordinator.send({ agentId: h.agentId, message: 'x' }, anonymousParent);
+      h.store.subscribe({ reopened: (envelope) => h.coordinator.withdrawHeldFiles(envelope.id) });
+      h.sendToAgent.mockClear();
+
+      const retried = await h.coordinator.retry(h.agentId, idOf(failed), user);
+
+      expect(retried).toMatchObject({ mode: 'unsupported', reasonCode: 'attachments-unavailable', messageId: idOf(failed) });
+      expect(retried.receipt).toMatchObject({ state: 'failed', reason: 'attachments-unavailable', hasRecoverableBody: true });
+      expect(h.sendToAgent).not.toHaveBeenCalled();
+      await expect(h.coordinator.getBody(h.agentId, idOf(failed), user)).resolves.toBe('x');
+    });
+
+    it('ignores a files withdrawal made outside a Retry of that message', async () => {
+      const h = harness();
+      h.sendToAgent.mockResolvedValueOnce({ mode: 'unsupported', reasonCode: 'start-turn-failed' });
+      const failed = await h.coordinator.send({ agentId: h.agentId, message: 'x' }, anonymousParent);
+      h.coordinator.withdrawHeldFiles(idOf(failed));
+
+      const retried = await h.coordinator.retry(h.agentId, idOf(failed), user);
+
+      expect(retried).toMatchObject({ mode: 'queue-next-turn', messageId: idOf(failed) });
+      expect(retried.receipt).toMatchObject({ state: 'accepted' });
     });
   });
 
@@ -627,6 +670,32 @@ describe('AgentMessageCoordinator', () => {
       release?.();
       await Promise.all([first, second]);
       expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    });
+
+    it('findDuplicate waits for a send already in flight on the same lane, instead of missing its not-yet-committed envelope', async () => {
+      const h = harness();
+      stopLane(h);
+      h.resume.resume.mockClear();
+      let release: (() => void) | undefined;
+      const limitGate: Pick<LaneDeliveryLimitGate, 'check'> = {
+        check: jest.fn(() => new Promise<LimitGateDecision>((resolve) => {
+          release = () => resolve({ kind: 'proceed' });
+        })),
+      };
+      h.coordinator.dispose();
+      const coordinator = new AgentMessageCoordinator({
+        manager: h.manager, detection: h.detection, store: h.store, aliases: h.aliases,
+        resume: h.resume, scheduler: h.scheduler, ack: h.ack, limitGate, logger: h.logger,
+      });
+      const sent = coordinator.send({ agentId: h.agentId, message: 'cold', idempotencyKey: 'k' }, user);
+      await settleEvents();
+      // Nothing is committed yet: `send` is still blocked on the limit gate.
+      expect(await h.store.list({})).toHaveLength(0);
+      const found = coordinator.findDuplicate(h.agentId, 'k', user);
+      release?.();
+      const [first, duplicate] = await Promise.all([sent, found]);
+      expect(duplicate).toMatchObject({ deduplicated: true, messageId: idOf(first) });
+      coordinator.dispose();
     });
 
     it('keeps no memory-only id map: a second instance reconciles envelopes the first created', async () => {

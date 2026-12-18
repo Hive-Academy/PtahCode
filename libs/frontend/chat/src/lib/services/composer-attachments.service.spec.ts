@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import { FilePickerService } from './file-picker.service';
 import { ComposerAttachmentsService } from './composer-attachments.service';
 
@@ -181,5 +181,207 @@ describe('ComposerAttachmentsService', () => {
       expect(service.files().map((file) => file.path)).toEqual(['/ws/retry.md']);
       now.mockRestore();
     });
+  });
+});
+
+describe('ComposerAttachmentsService on a remote client (RT-06)', () => {
+  const FILE_ID = '11111111-2222-4333-8444-555555555555';
+  const IMAGE_ID = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+  let service: ComposerAttachmentsService;
+  let call: jest.Mock;
+  let upload: jest.Mock;
+  let readAsDataURL: jest.Mock;
+
+  /** A browser `File` whose `path` must never be read: a remote file has no host path. */
+  function remoteFile(name: string, type: string, size = 3): File {
+    const file = new File([new Uint8Array(size)], name, { type });
+    Object.defineProperty(file, 'path', { get: () => { throw new Error('File.path was read'); } });
+    return file;
+  }
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  const hiddenInputs = () => Array.from(document.body.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+  function choose(input: HTMLInputElement, files: File[]): void {
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    input.dispatchEvent(new Event('change'));
+  }
+
+  beforeEach(() => {
+    call = jest.fn();
+    readAsDataURL = jest.fn();
+    globalThis.FileReader = class { readAsDataURL = readAsDataURL; } as unknown as typeof FileReader;
+    upload = jest.fn((file: File, kind: 'image' | 'file') => Promise.resolve(kind === 'image'
+      ? { uploadId: IMAGE_ID, kind, size: file.size, mediaType: 'image/jpeg' }
+      : { uploadId: FILE_ID, kind, size: file.size }));
+    (window as unknown as { ptahUpload?: unknown }).ptahUpload = { upload };
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({ providers: [
+      ComposerAttachmentsService,
+      { provide: ClaudeRpcService, useValue: { call } },
+      { provide: FilePickerService, useValue: { isFileSupported: (path: string) => path.endsWith('.md') } },
+      { provide: VSCodeService, useValue: { isRemoteClient: true } },
+    ] });
+    service = TestBed.inject(ComposerAttachmentsService);
+  });
+  afterEach(() => {
+    service.ngOnDestroy();
+    delete (window as unknown as { ptahUpload?: unknown }).ptahUpload;
+    globalThis.FileReader = browserFileReader;
+  });
+
+  it('picks files through one hidden input, uploads them, and sends file refs, never the host dialog', async () => {
+    const click = jest.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined);
+    await service.pickFiles();
+    await service.pickFiles();
+    expect(call).not.toHaveBeenCalled();
+    const inputs = hiddenInputs();
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0].multiple).toBe(true);
+    expect(inputs[0].accept).toBe('');
+    expect(inputs[0].style.display).toBe('none');
+    expect(click).toHaveBeenCalledTimes(2);
+    const notes = remoteFile('notes.md', 'text/markdown', 8);
+    choose(inputs[0], [notes]);
+    expect(service.pendingReads()).toBe(1);
+    await flush();
+    expect(upload).toHaveBeenCalledWith(notes, 'file', expect.any(AbortSignal));
+    expect(service.pendingReads()).toBe(0);
+    expect(service.files()).toEqual([expect.objectContaining({
+      name: 'notes.md', size: 8, type: 'text', uploadId: FILE_ID, path: `ptah-upload:${FILE_ID}`,
+    })]);
+    expect(service.toSendOptions()).toEqual({ files: [`ptah-upload:${FILE_ID}`], images: undefined });
+    service.ngOnDestroy();
+    expect(hiddenInputs()).toHaveLength(0);
+    click.mockRestore();
+  });
+
+  it('picks images through an image-only input and sends exactly { uploadId }', async () => {
+    const click = jest.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined);
+    await service.pickImages();
+    const [input] = hiddenInputs();
+    expect(input.accept).toBe('image/*');
+    expect(input.multiple).toBe(true);
+    choose(input, [remoteFile('photo.jpg', 'image/jpeg')]);
+    await flush();
+    expect(call).not.toHaveBeenCalled();
+    expect(readAsDataURL).not.toHaveBeenCalled();
+    expect(service.images()).toEqual([expect.objectContaining({
+      data: '', dataUrl: '', mediaType: 'image/jpeg', name: 'photo.jpg', uploadId: IMAGE_ID,
+    })]);
+    const images = service.toSendOptions().images ?? [];
+    expect(images).toEqual([{ uploadId: IMAGE_ID }]);
+    expect(Object.keys(images[0])).toEqual(['uploadId']);
+    click.mockRestore();
+  });
+
+  it('uploads every dropped file, image or not, by its kind', async () => {
+    const preventDefault = jest.fn();
+    const photo = remoteFile('photo.png', 'image/png');
+    const pdf = remoteFile('spec.pdf', 'application/pdf');
+    service.onDrop({ dataTransfer: { files: [photo, pdf] }, preventDefault, stopPropagation: jest.fn() } as unknown as DragEvent);
+    await flush();
+    expect(preventDefault).toHaveBeenCalled();
+    expect(upload.mock.calls).toEqual([[photo, 'image', expect.any(AbortSignal)], [pdf, 'file', expect.any(AbortSignal)]]);
+    expect(readAsDataURL).not.toHaveBeenCalled();
+    expect(service.error()).toBeNull();
+    expect(service.toSendOptions()).toEqual({ files: [`ptah-upload:${FILE_ID}`], images: [{ uploadId: IMAGE_ID }] });
+  });
+
+  it('reports a missing bridge, a failed upload, a bad reply and an oversized image without adding anything', async () => {
+    service.onDrop({ dataTransfer: { files: [remoteFile('huge.png', 'image/png', 5 * 1024 * 1024 + 1)] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+    expect(service.error()).toContain('5MB');
+    expect(upload).not.toHaveBeenCalled();
+
+    delete (window as unknown as { ptahUpload?: unknown }).ptahUpload;
+    service.onDrop({ dataTransfer: { files: [remoteFile('a.pdf', 'application/pdf')] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+    expect(service.error()).toBe('Could not upload a.pdf. Reload the page and try again.');
+
+    (window as unknown as { ptahUpload?: unknown }).ptahUpload = { upload };
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    upload.mockRejectedValueOnce(new Error('Upload failed (HTTP 413)'));
+    service.onDrop({ dataTransfer: { files: [remoteFile('b.pdf', 'application/pdf')] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+    await flush();
+    expect(service.error()).toBe('Could not upload b.pdf. Upload failed (HTTP 413).');
+
+    upload.mockResolvedValueOnce({ uploadId: '../../etc/passwd', kind: 'file', size: 1 });
+    service.onDrop({ dataTransfer: { files: [remoteFile('c.pdf', 'application/pdf')] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+    await flush();
+    expect(service.error()).toBe('Could not upload c.pdf. Try again.');
+    expect(service.files()).toEqual([]);
+    expect(service.pendingReads()).toBe(0);
+    warn.mockRestore();
+  });
+
+  it('drops an upload that finishes after the draft changed owner', async () => {
+    let finish: (reply: unknown) => void = () => undefined;
+    upload.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    service.onDrop({ dataTransfer: { files: [remoteFile('late.pdf', 'application/pdf')] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+    service.restore([], []);
+    finish({ uploadId: FILE_ID, kind: 'file', size: 3 });
+    await flush();
+    expect(service.files()).toEqual([]);
+    expect(service.pendingReads()).toBe(0);
+  });
+
+  describe('a draft change during an upload', () => {
+    /** An upload that settles only when its signal aborts, as `fetch` does. */
+    function hangUntilAborted(): void {
+      upload.mockImplementationOnce((_file: File, _kind: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+      }));
+    }
+    const drop = (file: File) => service.onDrop({ dataTransfer: { files: [file] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+
+    it('aborts the in-flight bridge upload and frees Send at once', () => {
+      hangUntilAborted();
+      drop(remoteFile('old.pdf', 'application/pdf'));
+      const signal = upload.mock.calls[0][2] as AbortSignal;
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      expect(service.pendingReads()).toBe(1);
+      service.restore([], []);
+      expect(signal.aborted).toBe(true);
+      expect(service.pendingReads()).toBe(0);
+    });
+
+    it('adds nothing and shows no error for the aborted upload, and counts it only once', async () => {
+      hangUntilAborted();
+      drop(remoteFile('old.png', 'image/png'));
+      hangUntilAborted();
+      drop(remoteFile('old.pdf', 'application/pdf'));
+      expect(service.pendingReads()).toBe(2);
+      service.restore([], []);
+      await flush();
+      expect(service.pendingReads()).toBe(0);
+      expect(service.files()).toEqual([]);
+      expect(service.images()).toEqual([]);
+      expect(service.error()).toBeNull();
+    });
+
+    it('keeps counting and completes an upload of the new draft', async () => {
+      hangUntilAborted();
+      drop(remoteFile('old.pdf', 'application/pdf'));
+      service.restore([], []);
+      const fresh = remoteFile('new.pdf', 'application/pdf');
+      drop(fresh);
+      expect(service.pendingReads()).toBe(1);
+      await flush();
+      const signal = upload.mock.calls[1][2] as AbortSignal;
+      expect(signal.aborted).toBe(false);
+      expect(service.pendingReads()).toBe(0);
+      expect(service.files()).toEqual([expect.objectContaining({ name: 'new.pdf', uploadId: FILE_ID })]);
+      expect(service.error()).toBeNull();
+    });
+  });
+
+  it('completes an upload that no draft change supersedes, passing an unaborted signal', async () => {
+    const photo = remoteFile('photo.png', 'image/png');
+    service.onDrop({ dataTransfer: { files: [photo] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+    expect(service.pendingReads()).toBe(1);
+    await flush();
+    expect(upload).toHaveBeenCalledWith(photo, 'image', expect.any(AbortSignal));
+    expect((upload.mock.calls[0][2] as AbortSignal).aborted).toBe(false);
+    expect(service.pendingReads()).toBe(0);
+    expect(service.images()).toEqual([expect.objectContaining({ name: 'photo.png', uploadId: IMAGE_ID })]);
+    expect(service.error()).toBeNull();
   });
 });

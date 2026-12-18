@@ -63,4 +63,32 @@ describe('AttachmentTrayComponent', () => {
     expect(element.querySelector('button[aria-label="Remove shot.png"]')?.classList).toContain('opacity-100');
     fixture.destroy();
   });
+
+  it('shows a placeholder, never an empty data: URL, for an image without bytes', () => {
+    TestBed.configureTestingModule({
+      imports: [TrayHost],
+      providers: [
+        { provide: ClaudeRpcService, useValue: { call: jest.fn() } },
+        { provide: FilePickerService, useValue: { isFileSupported: () => true } },
+      ],
+    });
+    const fixture = TestBed.createComponent(TrayHost);
+    fixture.componentInstance.attachments.images.set([
+      { id: 'img-1', data: 'aGk=', mediaType: 'image/png', dataUrl: 'data:image/png;base64,aGk=', name: 'shot.png' },
+      // A remote upload keeps no bytes; another device's queued image arrives with `data: ''`.
+      { id: 'img-2', data: '', mediaType: 'image/jpeg', dataUrl: 'data:image/jpeg;base64,', name: 'phone.jpg' },
+    ]);
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    const shot = element.querySelector('[role="img"][aria-label="shot.png"]') as HTMLElement;
+    expect(shot.style.backgroundImage).toContain('data:image/png;base64,aGk=');
+    const placeholders = element.querySelectorAll('[data-testid="attachment-image-placeholder"]');
+    expect(placeholders).toHaveLength(1);
+    expect(placeholders[0].getAttribute('aria-label')).toBe('phone.jpg');
+    expect(placeholders[0].getAttribute('role')).toBe('img');
+    expect((placeholders[0] as HTMLElement).style.backgroundImage).toBe('');
+    expect(element.innerHTML).not.toContain('base64,)');
+    expect(element.querySelector('button[aria-label="Remove phone.jpg"]')).not.toBeNull();
+    fixture.destroy();
+  });
 });

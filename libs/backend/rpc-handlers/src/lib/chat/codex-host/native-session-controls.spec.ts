@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { CodexChatAdapterError } from '@ptah-extension/agent-sdk';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { SessionId, type FlatStreamEventUnion } from '@ptah-extension/shared';
 import type { ISettingsStore } from '@ptah-extension/settings-core';
@@ -90,11 +91,100 @@ describe('native session controls', () => {
     expect(h.adapter.setSessionPermissionLevel.mock.calls).toEqual([
       [id, 'plan'],
     ]);
+    // savePermission writes the level before the flag on enable, so a reader
+    // never sees `enabled: true` paired with a stale level.
     expect(h.writeGlobal.mock.calls).toEqual([
-      ['app.electron.autopilot.enabled', true],
       ['app.electron.autopilot.permissionLevel', 'plan'],
+      ['app.electron.autopilot.enabled', true],
     ]);
     expect(h.data.get('app.electron.autopilot.permissionLevel')).toBe('plan');
+    expect(h.data.get('app.electron.autopilot.enabled')).toBe(true);
+  });
+  it('never lets a reader observe enabled paired with a stale level when the second write fails', async () => {
+    const h = harness();
+    const observedAtSecondWrite: Array<{ enabled: unknown; level: unknown }> = [];
+    h.writeGlobal.mockImplementation(async (key: string, value: unknown) => {
+      if (key === 'app.electron.autopilot.enabled') {
+        observedAtSecondWrite.push({
+          enabled: h.data.get('app.electron.autopilot.enabled'),
+          level: h.data.get('app.electron.autopilot.permissionLevel'),
+        });
+        throw new Error('disk');
+      }
+      if (value === undefined) h.data.delete(key);
+      else h.data.set(key, value);
+    });
+    await expect(h.controls.setPermission(id, 'plan')).rejects.toThrow('disk');
+    // The level write landed before the flag write was attempted, so at the
+    // moment a reader could see the new level, the flag was still absent
+    // (not stale-true), never the unsafe `enabled: true` + old-level pair.
+    expect(observedAtSecondWrite).toEqual([{ enabled: undefined, level: 'plan' }]);
+    // The failed save rolls the already-written level back, so no partial
+    // state survives the rejection either.
+    expect(h.data.has('app.electron.autopilot.enabled')).toBe(false);
+    expect(h.data.has('app.electron.autopilot.permissionLevel')).toBe(false);
+  });
+  it('unwinds a rollback where both keys already changed in the safe reverse order', async () => {
+    // Forces resolver.clearMoreSpecific to actually call writeGlobal for the
+    // SECOND key (autopilot.enabled) only, so by the time the save fails
+    // both the level and the flag have already changed — the scenario
+    // where restore ORDER, not just forward-write order, matters. A
+    // forward-order restore (the pre-fix behavior) would undo the level
+    // first, leaving `enabled: true` paired with the stale level for a step.
+    const h = harness();
+    const norm = resolve('/projects/session');
+    const hash = createHash('sha256').update(norm).digest('hex').slice(0, 16);
+    const moreSpecificEnabledKey = 'workspace.' + hash + '.autopilot.enabled';
+    h.data.set(moreSpecificEnabledKey, true);
+    h.writeGlobal.mockImplementation(async (key: string, value: unknown) => {
+      if (key === moreSpecificEnabledKey) throw new Error('clear failed');
+      if (value === undefined) h.data.delete(key);
+      else h.data.set(key, value);
+    });
+    await expect(h.controls.setPermission(id, 'plan')).rejects.toThrow(
+      'clear failed',
+    );
+    expect(h.writeGlobal.mock.calls).toEqual([
+      ['app.electron.autopilot.permissionLevel', 'plan'],
+      ['app.electron.autopilot.enabled', true],
+      [moreSpecificEnabledKey, undefined],
+      ['app.electron.autopilot.enabled', undefined],
+      ['app.electron.autopilot.permissionLevel', undefined],
+    ]);
+    expect(h.data.has('app.electron.autopilot.enabled')).toBe(false);
+    expect(h.data.has('app.electron.autopilot.permissionLevel')).toBe(false);
+  });
+  it('unwinds a disable-direction rollback in the safe reverse order too', async () => {
+    // A caller can disable while explicitly remembering a non-'ask' level
+    // for next time (autopilot.enabled: false, permissionLevel: 'yolo'), so
+    // the disable branch's forward order is [enabled, level]. Force the
+    // LAST clear step (for the level) to fail once both have already
+    // landed, and confirm the flag is restored before the dangerous level.
+    const h = harness();
+    await h.controls.setPermission(id, 'auto-edit');
+    h.writeGlobal.mockClear();
+    const norm = resolve('/projects/session');
+    const hash = createHash('sha256').update(norm).digest('hex').slice(0, 16);
+    const moreSpecificLevelKey = 'workspace.' + hash + '.autopilot.permissionLevel';
+    h.data.set(moreSpecificLevelKey, true);
+    h.writeGlobal.mockImplementation(async (key: string, value: unknown) => {
+      if (key === moreSpecificLevelKey) throw new Error('clear failed');
+      if (value === undefined) h.data.delete(key);
+      else h.data.set(key, value);
+    });
+    await expect(
+      h.controls.setPermission(id, 'ask', {
+        autopilot: { enabled: false, permissionLevel: 'yolo' },
+      }),
+    ).rejects.toThrow('clear failed');
+    expect(h.writeGlobal.mock.calls).toEqual([
+      ['app.electron.autopilot.enabled', false],
+      ['app.electron.autopilot.permissionLevel', 'yolo'],
+      [moreSpecificLevelKey, undefined],
+      ['app.electron.autopilot.permissionLevel', 'auto-edit'],
+      ['app.electron.autopilot.enabled', true],
+    ]);
+    expect(h.data.get('app.electron.autopilot.permissionLevel')).toBe('auto-edit');
     expect(h.data.get('app.electron.autopilot.enabled')).toBe(true);
   });
   it('rolls a failed permission save back to the previous open-thread level', async () => {

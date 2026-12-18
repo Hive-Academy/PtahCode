@@ -30,6 +30,8 @@ import { ClaudeBuiltinsConfigComponent } from './pro-features/claude-builtins-co
 import { AgentBehaviourSectionComponent } from './pro-features/agent-behaviour-section.component';
 import { OutputStyleConfigComponent } from './output-style/output-style-config.component';
 import { SettingsSaveFeedbackService } from './feedback/settings-save-feedback.service';
+import { RemoteAccessSectionComponent } from './advanced/remote-access/remote-access-section.component';
+import { RemoteAccessRemoteHintComponent } from './advanced/remote-access/remote-access-remote-hint.component';
 import {
   DatabaseBackup,
   Download,
@@ -91,6 +93,8 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
     ClaudeBuiltinsConfigComponent,
     VscodeLmConfigComponent,
     AdvancedSettingsGroupComponent,
+    RemoteAccessSectionComponent,
+    RemoteAccessRemoteHintComponent,
     EmbeddingProviderComponent,
     PtahButtonDirective,
     PtahInlineConfirmComponent,
@@ -192,6 +196,19 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
       <ptah-claude-builtins-config />
       <ptah-vscode-lm-config (modelChanged)="modelChanged.emit()" />
 
+      <!-- Remote access (TASK_2026_2458 P1, design 3.0): one section, outside the Fine-tuning groups. The guard runs
+           before the component exists: a remote client gets the static hint and never sends a status request; the
+           VS Code webview shows neither. -->
+      @if (isRemoteClient) {
+        <section data-glass-surface="content" data-testid="remote-access-section">
+          <ptah-remote-access-remote-hint />
+        </section>
+      } @else if (isElectron) {
+        <section data-glass-surface="content" data-testid="remote-access-section">
+          <ptah-remote-access-setting />
+        </section>
+      }
+
       <!-- Fine-tuning (TASK_2026_658): one closed row per upkeep group. A group loads in its own chunk only when
            its row is opened (the closed body is hidden, so its viewport trigger cannot fire before). -->
       <section data-glass-surface="content" data-testid="fine-tuning-section">
@@ -222,7 +239,7 @@ const KEYED_IMPORT_ERROR = /^(ptah\.|config:)/;
                 >
                 <div class="pt-[var(--ptah-gap-controls)]">
                   @defer (on viewport) {
-                    @if (group.id === 'memory-upkeep' && isElectron) {
+                    @if (group.id === 'memory-upkeep' && isElectron && !isRemoteClient) {
                       <ptah-embedding-provider />
                     }
                     <ptah-advanced-settings-group
@@ -260,6 +277,9 @@ export class AdvancedSettingsComponent {
   protected readonly UploadIcon = Upload;
   protected readonly SlidersIcon = SlidersHorizontal;
   protected readonly DataIcon = DatabaseBackup;
+
+  /** Remote access guard (design 3.0): a paired browser also reports Electron, so it is checked first. */
+  protected readonly isRemoteClient = this.vscodeService.isRemoteClient;
 
   /** VS Code LM model changes can change which CLIs are usable (#84). */
   readonly modelChanged = output<void>();
