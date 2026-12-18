@@ -60,7 +60,7 @@ export const ROUTE_DEADLINE_MS = { 'gate-0.1': 8000, 'pre-flight': 4000 } as con
 /** Milliseconds reserved for assembling and returning the routing result. */
 export const ROUTE_RETURN_RESERVE_MS = 250;
 
-/** Maximum number of questions sent in a single decision-model call. */
+/** Maximum lane questions per call. Fixed criteria do not consume lane slots. */
 export const DECISION_QUESTIONS_PER_CALL = 2;
 
 /** Seed label map. Gaps are 15 and 30, both larger than `CLOSENESS_BAND`. */
@@ -216,7 +216,10 @@ export const OVERALL_CALL_BUDGET_MS =
     (Math.max(DECISION_REQUEST_TIMEOUT_MS, DECISION_REQUEST_TIMEOUT_REMOTE_MS) +
       DECISION_RETURN_MARGIN_MS);
 
-/** Falls back when `confidence < CONFIDENCE_THRESHOLD`. */
+export const PROBABILITY_SHIFT_WEIGHT = CLOSENESS_BAND / 2;
+
+/** Require half the lift from uniform to certainty (75% for two, 62.5% for four).
+ * A conservative starting point pending labelled routing outcomes. */
 export const CONFIDENCE_THRESHOLD = 0.5;
 
 /** Request body cap for every decision-model kind. */

@@ -418,7 +418,8 @@ function answersFromSystemOne(
       question.phaseId,
       validateChoiceAnswer({
         choice: answer?.choice,
-        confidence: answer === undefined ? null : reportedConfidence(answer),
+        confidence: answer?.confidence ?? null,
+        probabilities: answer?.probabilities,
         offered: labels,
       }),
     );
@@ -442,18 +443,6 @@ function answersFromRecord(
     );
   }
   return answers;
-}
-
-function reportedConfidence(answer: {
-  readonly choice: string;
-  readonly confidence?: number;
-  readonly probabilities?: Readonly<Record<string, number>>;
-}): number | null {
-  if (typeof answer.confidence === 'number') return answer.confidence;
-  const probabilities = answer.probabilities;
-  if (probabilities === undefined) return null;
-  const value = probabilities[answer.choice];
-  return typeof value === 'number' ? value : null;
 }
 
 function tokenCount(value: number | undefined): number | null {

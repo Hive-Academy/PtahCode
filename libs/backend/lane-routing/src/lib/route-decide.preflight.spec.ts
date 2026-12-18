@@ -445,21 +445,21 @@ describe('route decide preflight', () => {
       value: null,
       source: 'skill-table',
       fallbackCause: 'low-confidence',
-      modelProposal: { option: 'o1', confidence: 0.2 },
+      modelProposal: { option: 'o1', confidence: expect.closeTo(0.6 / 7) },
     });
     expect(result.depth.fallbackCause).toBe('low-confidence');
     // R18.1: the proposal carries its decoded value and the threshold it missed.
     expect(result.depth.modelProposal).toEqual({
       option: 'o2',
       value: expect.any(String),
-      confidence: 0.4,
+      confidence: expect.closeTo(0.1),
       threshold: CONFIDENCE_THRESHOLD,
     });
     expect(DEPTHS).toContain(result.depth.modelProposal?.value);
     // The wire projection shows the decoded value only, never the label.
     const wire = toPreflightWire(result);
     expect(wire.depth.modelProposal).toEqual({
-      value: result.depth.modelProposal?.value, confidence: 0.4, threshold: CONFIDENCE_THRESHOLD,
+      value: result.depth.modelProposal?.value, confidence: expect.closeTo(0.1), threshold: CONFIDENCE_THRESHOLD,
     });
     expect(JSON.stringify(wire)).not.toContain('"option"');
   });
