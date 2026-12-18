@@ -36,7 +36,7 @@ To open it:
 
 **Codex web search** (`agentOrchestration.codexWebSearch`, default on) lets Codex agents search the web. A change applies when the next Codex lane starts.
 
-Codex CLI lanes use the global **Tool output size** for each tool result and compact at floor(**Budget warning ratio** × **Agent handoff context**). See [Context budgets](/settings/context-management/#context-budgets).
+Codex CLI lanes use the global **Tool output size** for each tool result and compact at floor(**Budget warning ratio** × **Agent handoff context**), capped at 127,500 tokens. A larger **Agent handoff context** does not raise this cap: Codex has no per-model context-window table in Ptah today, so its own compaction stays at the size that was always safe. When **Agent handoff context** is unset, the ratio instead scales from Codex's own 150,000-token baseline. See [Context budgets](/settings/context-management/#context-budgets).
 
 ### Codex sandbox
 
@@ -63,7 +63,7 @@ Approval prompts in Codex chat still follow your permission level. Codex CLI lan
 
 When Codex runs as a sub-agent lane, its model and reasoning effort come from the **CLI agents** matrix on the Providers tab. Click the model or effort cell of the Codex row to change it. These settings are stored in `~/.ptah/settings.json` as `agentOrchestration.codexModel` and `agentOrchestration.codexReasoningEffort`. An empty value uses the default.
 
-`agentOrchestration.codexAutoApprove` (default `true`) lets the Codex CLI approve its sandbox operations without a prompt. Set it to `false` to approve them yourself.
+Codex CLI lanes always run headless with the approval policy `never`. The old `agentOrchestration.codexAutoApprove` setting has no effect. PtahCode keeps it only for compatibility.
 
 ## Verify that it works
 

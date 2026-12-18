@@ -109,14 +109,49 @@ export function extractAuthToken(text: string): string | undefined {
   return only;
 }
 
+/** The `error` channel of the host logger, narrowed to what the gate needs. */
+export interface McpGateLogger {
+  error(message: string, context?: Record<string, unknown>): void;
+}
+
+const NO_REGISTRY_MESSAGE =
+  '[McpHttpGate] The MCP server has no caller token registry, so every ' +
+  'request is refused. No token can be verified and untokened access is ' +
+  'closed. This is a dependency-injection failure: the server was started ' +
+  'without an `authenticate` function. Ptah tools stay unavailable to every ' +
+  'session and lane until the app restarts.';
+
 /**
- * Used when the server was started without a registry. A presented token
- * fails closed. A missing token follows the grace switch.
+ * Logged once per process. Without a registry the condition holds for every
+ * request, and a caller that retries must not flood the log.
+ */
+let noRegistryLogged = false;
+
+/** Tests only: forget that the no-registry refusal was logged. */
+export function resetMcpGateRegistryLog(): void {
+  noRegistryLogged = false;
+}
+
+/**
+ * Used when the server was started without a registry. Every request fails
+ * closed: a presented token has nothing to verify it against, and an untokened
+ * request is refused by {@link MCP_LEGACY_UNTOKENED_READ_ONLY}. The refusal is
+ * the one availability risk of requiring a token, so it is logged as an error
+ * and names the cause (TASK_2026_2498).
  */
 export function authenticateWithoutRegistry(
   input: McpHttpAuthInput,
+  logger?: McpGateLogger,
 ): McpRequestAuth {
   if (input.token !== undefined || !MCP_LEGACY_UNTOKENED_READ_ONLY) {
+    // The flag is set only once a logger actually received the message, so a
+    // first refusal without a logger does not silence every later one.
+    if (logger !== undefined && !noRegistryLogged) {
+      logger.error(NO_REGISTRY_MESSAGE, {
+        tokenPresented: input.token !== undefined,
+      });
+      noRegistryLogged = true;
+    }
     return { ok: false, failure: authRequiredFailure() };
   }
   return { ok: true, legacy: true, binding: legacyReadOnlyBinding(input) };

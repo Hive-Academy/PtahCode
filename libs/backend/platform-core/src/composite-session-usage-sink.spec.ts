@@ -13,6 +13,7 @@ const event = {
 
 function sink(overrides: Partial<SessionUsageSink> = {}): jest.Mocked<Required<SessionUsageSink>> {
   return {
+    recordFirstCall: jest.fn(),
     recordUsage: jest.fn().mockResolvedValue(undefined),
     readSessionUsage: jest.fn().mockResolvedValue(null),
     requestFinalization: jest.fn(),
@@ -26,6 +27,23 @@ function sink(overrides: Partial<SessionUsageSink> = {}): jest.Mocked<Required<S
 describe('CompositeSessionUsageSink', () => {
   const logger = { warn: jest.fn() };
   beforeEach(() => logger.warn.mockClear());
+
+  it('keeps first calls primary-only and silently tolerates missing or failing writers', async () => {
+    const primary = sink();
+    const ledger = sink();
+    const composite = new CompositeSessionUsageSink(primary, [ledger], logger);
+    const sample = {} as Parameters<typeof composite.recordFirstCall>[0];
+    primary.recordFirstCall.mockImplementationOnce(() => { throw new Error('private'); })
+      .mockRejectedValueOnce(new Error('private'));
+    await composite.recordFirstCall(sample);
+    await composite.recordFirstCall(sample);
+    await composite.recordFirstCall(sample);
+    await new CompositeSessionUsageSink(sink({ recordFirstCall: undefined }), [ledger], logger).recordFirstCall(sample);
+    expect(primary.recordFirstCall).toHaveBeenCalledTimes(3);
+    expect(primary.recordFirstCall).toHaveBeenCalledWith(sample);
+    expect(ledger.recordFirstCall).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
 
   it('fans recordUsage out to every wrapped sink', async () => {
     const primary = sink();

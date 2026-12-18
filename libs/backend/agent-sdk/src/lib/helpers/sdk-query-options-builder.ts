@@ -27,6 +27,7 @@ import {
   PLATFORM_TOKENS,
   INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
   resolveWorkspaceSkillPath,
+  type FirstCallSections,
   type HostKind,
   type IWorkspaceProvider,
   type IMcpCallerCredentials,
@@ -176,6 +177,8 @@ import {
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
 } from '@ptah-extension/shared';
+import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness/ptah-core-prompt';
+import { emptySections, type SectionLengths } from './session-lifecycle/first-call-metrics';
 import { PTAH_UI_HINT } from '../prompt-harness';
 import { buildPtahInstructionBundle } from '../prompt-harness/ptah-instruction-bundle';
 import {
@@ -401,6 +404,7 @@ export interface SystemPromptAssemblyResult {
  */
 export function assembleSystemPrompt(
   input: AssembleSystemPromptInput,
+  lengths?: SectionLengths,
 ): SystemPromptAssemblyResult {
   const {
     identityPrompt,
@@ -419,6 +423,14 @@ export function assembleSystemPrompt(
     outputStyleBody: input.outputStyleBody,
     enhancedPromptsContent: input.enhancedPromptsContent,
   });
+  if (lengths) {
+    lengths.identity_chars = identityPrompt?.length ?? 0;
+    lengths.ui_chars = uiHint?.length ?? 0;
+    lengths.core_chars = corePrompt.length;
+    lengths.user_system_chars = userSystemPrompt?.length ?? 0;
+    lengths.style_chars = outputStyleBody?.trim() ? outputStyleBody.length : 0;
+    lengths.guidance_chars = enhancedPromptsContent?.trim() ? enhancedPromptsContent.length : 0;
+  }
   const appendParts: string[] = [];
   if (identityPrompt) {
     appendParts.push(identityPrompt);
@@ -1198,6 +1210,7 @@ export function withPhaseDelivery(
   cwd: string,
   phase?: PhaseDispatchV1,
   skills?: readonly PhaseSkillV1[],
+  lengths?: SectionLengths,
 ): Options['systemPrompt'] {
   if (!phase && !skills?.length) return systemPrompt;
   if (
@@ -1208,26 +1221,30 @@ export function withPhaseDelivery(
   ) {
     throw new SdkError('Phase delivery requires a preset system prompt.');
   }
-  const preset = systemPrompt;
-  return {
-    ...preset,
-    append: [
-      preset.append,
-      phase?.text,
-      ...(skills ?? phase?.skills ?? []).map((skill) => {
-        if (skill.text) return `Skill ${skill.name}: ${skill.text}`;
-        if (!skill.path?.trim()) return undefined;
+  const skillBlocks = (skills ?? phase?.skills ?? []).map((skill) => {
+    if (skill.text) return `Skill ${skill.name}: ${skill.text}`;
+    if (!skill.path?.trim()) return undefined;
 
-        const realCandidate = resolveWorkspaceSkillPath(cwd, skill.path);
-        if (!realCandidate) return undefined;
-        try {
-          return `Skill ${skill.name}: ${readFileSync(realCandidate, 'utf8')}`;
-        } catch {
-          // degradation-audit: optional-capability - an unreadable skill file is
-          // skipped like a missing one (decision O-6); the phase text still applies.
-          return undefined;
-        }
-      }),
+    const realCandidate = resolveWorkspaceSkillPath(cwd, skill.path);
+    if (!realCandidate) return undefined;
+    try {
+      return `Skill ${skill.name}: ${readFileSync(realCandidate, 'utf8')}`;
+    } catch {
+      // degradation-audit: optional-capability - an unreadable skill file is
+      // skipped like a missing one (decision O-6); the phase text still applies.
+      return undefined;
+    }
+  });
+  if (lengths) {
+    lengths.phase_chars = phase?.text?.length ?? 0;
+    lengths.skills_chars = skillBlocks.reduce((sum, block) => sum + (block?.length ?? 0), 0);
+  }
+  return {
+    ...systemPrompt,
+    append: [
+      systemPrompt.append,
+      phase?.text,
+      ...skillBlocks,
     ]
       .filter(Boolean)
       .join('\n\n'),
@@ -1238,6 +1255,8 @@ export function withPhaseDelivery(
  * Complete query configuration returned by builder
  */
 export interface QueryConfig {
+  /** Local only. Never part of the SDK options. */
+  readonly firstCallSections?: FirstCallSections;
   /** Phase denials merged into the built options (builder evidence). */
   readonly toolProfileApplied?: true;
   /** Prompt for SDK: async iterable of user messages */
@@ -1597,6 +1616,7 @@ export class SdkQueryOptionsBuilder {
     if (fullPrompt && fullPromptStyleBody) {
       flagStyleConfig = undefined;
     }
+    const lengths = emptySections();
     const systemPrompt = await this.buildSystemPrompt(
       sessionConfig,
       enhancedPromptsContent,
@@ -1607,8 +1627,9 @@ export class SdkQueryOptionsBuilder {
       fullPrompt
         ? { outputStyleBody: fullPromptStyleBody }
         : undefined,
+      lengths,
     );
-    const queryContext = await this.buildInitialQueryContext(initialUserQuery, cwd);
+    const queryContext = await this.buildInitialQueryContext(initialUserQuery, cwd, lengths);
     const routingId = sessionConfig?.tabId ?? sessionId;
     const routingSessionId = SessionId.safeParse(routingId);
     const routingTabId = sessionConfig?.tabId
@@ -2043,7 +2064,13 @@ export class SdkQueryOptionsBuilder {
       }),
     );
 
+    const delivered = withPhaseDelivery(systemPrompt, cwd, phase, skills, lengths);
+    if (normalizeOutputStyleSelection(flagStyleConfig?.outputStyleName)) lengths.style_chars = null;
+    lengths.host_system_chars = Array.isArray(delivered)
+      ? delivered.reduce((sum, block) => sum + block.length, 0)
+      : typeof delivered === 'object' && delivered?.type === 'preset' ? delivered.append?.length ?? 0 : 0;
     return {
+      firstCallSections: Object.freeze(lengths),
       prompt: queryContext
         ? withInitialQueryContext(userMessageStream, queryContext)
         : userMessageStream,
@@ -2059,7 +2086,7 @@ export class SdkQueryOptionsBuilder {
         model,
         resume: resumeSessionId,
         maxTurns: this.calculateMaxTurns(sessionConfig),
-        systemPrompt: withPhaseDelivery(systemPrompt, cwd, phase, skills),
+        systemPrompt: delivered,
         // Flag tier. Fresh per session when a style is active; the shared
         // PTAH_DISABLE_SDK_AUTO_MEMORY constant itself is never mutated (G4),
         // and the `outputStyle` key is absent entirely when no style is
@@ -2602,6 +2629,7 @@ export class SdkQueryOptionsBuilder {
     effectiveAuthEnv: AuthEnv,
     resolvedModel?: string,
     fullPrompt?: { outputStyleBody?: string },
+    lengths: SectionLengths = emptySections(),
   ): Promise<SdkQueryOptions['systemPrompt']> {
     const activeProviderId = getActiveProviderId(effectiveAuthEnv);
 
@@ -2623,9 +2651,22 @@ export class SdkQueryOptionsBuilder {
         await this.memoryPromptInjector.buildCorpusBlock(corpusName);
     }
     const ptahUiHint = this.ptahUiHintEnabled(sessionConfig);
+    lengths.memory_snapshot_chars = sessionStartBlock.length;
+    lengths.named_corpus_chars = corpusPrimeBlock.length;
     if (fullPrompt) {
+      const full = buildPtahFullPrompt();
+      const emitted = (block?: string) => block?.trim() ? block.length : 0;
+      lengths.sdk_preset_chars = 0;
+      lengths.core_chars = PTAH_CORE_SYSTEM_PROMPT.length;
+      lengths.full_preamble_chars = full.length - PTAH_CORE_SYSTEM_PROMPT.length;
+      lengths.ui_chars = ptahUiHint ? PTAH_UI_HINT.length : 0;
+      lengths.user_system_chars = emitted(sessionConfig?.systemPrompt);
+      lengths.style_chars = emitted(fullPrompt.outputStyleBody);
+      lengths.guidance_chars = emitted(enhancedPromptsContent);
+      lengths.memory_snapshot_chars = emitted(sessionStartBlock);
+      lengths.named_corpus_chars = emitted(corpusPrimeBlock);
       const blocks = [
-        buildPtahFullPrompt(),
+        full,
         ptahUiHint ? PTAH_UI_HINT : undefined,
         sessionConfig?.systemPrompt,
         fullPrompt.outputStyleBody,
@@ -2635,11 +2676,6 @@ export class SdkQueryOptionsBuilder {
         sessionStartBlock,
         corpusPrimeBlock,
       ].filter((block): block is string => !!block?.trim());
-      this.logger.info('[SdkQueryOptionsBuilder] System prompt assembled', {
-        mode: 'ptah-full',
-        staticBlockCount: blocks.indexOf(SYSTEM_PROMPT_DYNAMIC_BOUNDARY),
-        blockCount: blocks.length,
-      });
       return blocks;
     }
     const result = assembleSystemPrompt({
@@ -2651,24 +2687,11 @@ export class SdkQueryOptionsBuilder {
       preset: sessionConfig?.preset,
       outputStyleBody: sessionConfig?.outputStyleBody,
       ptahUiHint,
-    });
+    }, lengths);
     const append = [result.content, sessionStartBlock, corpusPrimeBlock]
       .filter(Boolean)
       .join('\n\n') || undefined;
 
-    this.logger.info('[SdkQueryOptionsBuilder] System prompt assembled', {
-      mcpServerRunning,
-      mode: 'preset-append',
-      hasEnhancedPrompts: !!enhancedPromptsContent,
-      enhancedPromptsLength: enhancedPromptsContent?.length ?? 0,
-      hasIdentityPrompt: !!activeProviderId,
-      hasUserSystemPrompt: !!sessionConfig?.systemPrompt,
-      hasSessionStartBlock: !!sessionStartBlock,
-      sessionStartBlockLength: sessionStartBlock.length,
-      hasCorpusPrimeBlock: !!corpusPrimeBlock,
-      corpusPrimeBlockLength: corpusPrimeBlock.length,
-      totalAppendLength: append?.length ?? 0,
-    });
     return {
       type: 'preset' as const,
       preset: 'claude_code' as const,
@@ -2679,11 +2702,14 @@ export class SdkQueryOptionsBuilder {
   private async buildInitialQueryContext(
     query?: string,
     cwd?: string,
+    lengths: SectionLengths = emptySections(),
   ): Promise<string | undefined> {
     if (!query?.trim()) return undefined;
     if (query.trimStart().startsWith('/')) return undefined;
     const memoryBlock = await this.memoryPromptInjector.buildBlock(query, cwd);
     const codeSymbolBlock = await this.codeSymbolPromptInjector?.buildBlock(query, cwd);
+    lengths.recall_chars = memoryBlock?.length ?? 0;
+    lengths.symbols_chars = codeSymbolBlock?.length ?? 0;
     const context = [memoryBlock, codeSymbolBlock].filter(Boolean).join('\n\n');
     if (!context) return undefined;
     return `<system-reminder>\n${context}\n</system-reminder>`;

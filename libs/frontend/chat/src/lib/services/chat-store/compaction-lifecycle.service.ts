@@ -597,7 +597,7 @@ export class CompactionLifecycleService {
    * `ConversationRegistry` so SESSION_STATS no longer needs a wall-clock
    * grace window to detect the post-compaction tail. Fans out to every tab
    * bound to the payload's session id and stamps each conversation once.
-   * An id unknown to every tab AND conversation warns and no-ops (does NOT
+   * An id unknown to every tab AND conversation logs at debug and no-ops (does NOT
    * throw) so a stale RPC delivery after tab close does not crash the webview.
    *
    * A tab that exists but has no conversation binding is NOT the no-op case.
@@ -623,7 +623,7 @@ export class CompactionLifecycleService {
       incoming: compactionSid,
     });
     if (tabs.length === 0) {
-      console.warn(
+      console.debug(
         '[ChatStore] handleCompactionCompleteNotification: no tab bound to sessionId',
         { sessionId: payload.sessionId },
       );

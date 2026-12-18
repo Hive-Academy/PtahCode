@@ -2,7 +2,8 @@ import type { ModelEffort } from '../contracts/route-decide-result.schema';
 import type { ChoiceEvidence } from '../matrix/choice-evidence';
 
 export interface ChoiceInput {
-  readonly evidence: ChoiceEvidence;
+  /** Absent when only the phase policy applies, without performance routing. */
+  readonly evidence?: ChoiceEvidence;
   readonly policyEffort: ModelEffort;
   /** The rule sets effort or the phase is pinned. */
   readonly effortFixed: boolean;

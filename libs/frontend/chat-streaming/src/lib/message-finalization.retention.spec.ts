@@ -139,6 +139,16 @@ describe('MessageFinalizationService — payload retention', () => {
   }
 
   describe('finalizeCurrentMessage', () => {
+    it('releases the live memo even for an empty tree', () => {
+      tabsSignal.set([
+        makeTab({
+          streamingState: makeStreamingState({ currentMessageId: 'empty' }),
+        }),
+      ]);
+      expect(service.finalizeCurrentMessage('tab-1')).toBeNull();
+      expect(treeBuilder.clearForTab).toHaveBeenCalledWith('tab-1');
+    });
+
     it('finalizes an oversized tool output as a capped, MARKED tree', () => {
       const tree = finalizedTreeFor(
         makeNode({
@@ -313,6 +323,24 @@ describe('MessageFinalizationService — payload retention', () => {
       return service.finalizeSessionHistory('tab-1');
     }
 
+    it('keeps the complete summary and under-budget result after releasing the memo', () => {
+      const summary = 'summary'.repeat(15000);
+      const output = 'review'.repeat(3000);
+      const msgs = historyTabWith(
+        makeNode({
+          id: 'root',
+          type: 'message',
+          children: [
+            makeNode({ id: 'text', type: 'text', content: summary }),
+            makeNode({ id: 'tool', type: 'tool', toolOutput: output }),
+          ],
+        }),
+      );
+      expect(treeBuilder.clearForTab).toHaveBeenCalledWith('tab-1');
+      expect(msgs[0].streamingState?.children[0].content).toBe(summary);
+      expect(msgs[0].streamingState?.children[1].toolOutput).toBe(output);
+    });
+
     it('caps a replayed history tree and marks it', () => {
       const msgs = historyTabWith(
         makeNode({
@@ -328,6 +356,11 @@ describe('MessageFinalizationService — payload retention', () => {
         }),
       );
 
+      expect(treeBuilder.clearForTab).toHaveBeenCalledWith('tab-1');
+      expect(tabManager.applyFinalizedHistory).toHaveBeenCalledWith(
+        'tab-1',
+        msgs,
+      );
       const tool = (msgs[0].streamingState as ExecutionNode).children[0];
       expect(tool.retention?.capped).toEqual(['toolOutput']);
       expect((tool.toolOutput as string).length).toBeLessThan(

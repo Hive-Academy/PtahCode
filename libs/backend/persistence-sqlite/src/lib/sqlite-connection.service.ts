@@ -104,6 +104,7 @@ export type SqliteVecPathResolver = () => string;
  */
 const PRAGMAS_ON_OPEN = [
   'journal_mode = WAL',
+  'journal_size_limit = 67108864', // 64 MiB after WAL reset
   'foreign_keys = ON',
   'synchronous = NORMAL',
   'temp_store = MEMORY',
@@ -462,6 +463,32 @@ export class SqliteConnectionService {
       return this.vecDiagnostic;
     }
     this.loadVecExtension(this.database as SqliteDatabase);
+    if (this.vecLoaded && this.migrationRunner) {
+      try {
+        this.migrationRunner.catchUpAfterReload(MIGRATIONS);
+      } catch (error) {
+        this.logger.warn('[persistence-sqlite] Deferred vec migration failed', {
+          error,
+        });
+        this.vecLoaded = false;
+        const cause =
+          error instanceof Error && error.cause ? error.cause : error;
+        const code =
+          cause && typeof cause === 'object' && 'code' in cause
+            ? String(cause.code)
+            : undefined;
+        this.vecDiagnostic = {
+          ...this.vecDiagnostic,
+          ok: false,
+          reason: 'load-failed',
+          error: {
+            code: code ?? 'MIGRATION_FAILED',
+            message:
+              'Deferred vector migration failed: ' + stringifyError(error),
+          },
+        };
+      }
+    }
     return this.vecDiagnostic;
   }
 

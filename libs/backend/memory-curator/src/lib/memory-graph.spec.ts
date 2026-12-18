@@ -1,5 +1,10 @@
 import 'reflect-metadata';
 import {
+  VectorIndexReader,
+  VectorIndexSchemaService,
+} from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
+import {
   adaptSqliteDatabase,
   requireSqliteOpener,
 } from './retention/retention-sqlite.test-support';
@@ -71,6 +76,38 @@ const graph = (
   });
 
 describe('memory graph', () => {
+  function mockRegisteredSpaces(): void {
+    jest
+      .spyOn(VectorIndexReader.prototype, 'lookup')
+      .mockImplementation((space, kind) => ({
+        dim: space.dim,
+        namespaceId: kind === 'code' ? 2 : 1,
+        generation: 1,
+        selectionRevision: 0,
+      }));
+    jest
+      .spyOn(VectorIndexReader.prototype, 'withResolved')
+      .mockImplementation((route, read) =>
+        read({
+          ...route,
+          kind: route.namespaceId === 2 ? 'code' : 'memory',
+          space: localSpace(),
+          table:
+            route.namespaceId === 2 ? 'code_symbols_vec' : 'memory_chunks_vec',
+        }),
+      );
+  }
+  beforeEach(mockRegisteredSpaces);
+  afterEach(() => jest.restoreAllMocks());
+  it('reports unavailable semantics for an empty replacement index', () => {
+    expect(graph({}, true).semanticAvailable).toBe(false);
+  });
+  it('omits semantic edges when the pinned generation expires', () => {
+    jest
+      .spyOn(VectorIndexReader.prototype, 'withResolved')
+      .mockReturnValueOnce(null);
+    expect(graph({}, true).semanticAvailable).toBe(false);
+  });
   afterAll(() => db.close());
   it('handles tri-state workspace scope, ordering, quarantine, and caps', () => {
     expect(graph().nodes.map((n) => n.id)).toEqual(['b', 'c', 'a']);
@@ -112,9 +149,9 @@ describe('memory graph', () => {
     ).toBe(result.edges.length);
     expect(result.semanticAvailable).toBe(false);
   });
-  it('computes cosine from 384-dimensional BLOBs and ranks semantic edges first', () => {
+  it('computes cosine from 768-dimensional BLOBs and ranks semantic edges first', () => {
     const embedding = (x: number, y: number): Buffer => {
-      const buffer = Buffer.alloc(384 * 4);
+      const buffer = Buffer.alloc(768 * 4);
       buffer.writeFloatLE(x, 0);
       buffer.writeFloatLE(y, 4);
       return buffer;
@@ -141,7 +178,7 @@ describe('memory graph', () => {
     expect(result.edges.filter((e) => e.kind === 'semantic')).toHaveLength(1);
   });
   it('keeps the chain edges when semantic edges fill the cap', () => {
-    const embedding = Buffer.alloc(384 * 4);
+    const embedding = Buffer.alloc(768 * 4);
     embedding.writeFloatLE(1, 0);
     for (let i = 0; i < 13; i++) {
       const id = `extra-${i}`;
@@ -172,7 +209,7 @@ describe('memory graph', () => {
 CREATE TABLE memory_chunks (rowid INTEGER PRIMARY KEY, memory_id TEXT);
 CREATE TABLE memory_chunks_vec (rowid INTEGER PRIMARY KEY, embedding BLOB);`);
     const vec = (x: number, y: number): Buffer => {
-      const buffer = Buffer.alloc(384 * 4);
+      const buffer = Buffer.alloc(768 * 4);
       buffer.writeFloatLE(x, 0);
       buffer.writeFloatLE(y, 4);
       return buffer;
@@ -412,7 +449,8 @@ describe('memory graph partitions on the ownership fixture', () => {
       // read cannot run, so there is nothing to observe.
       return;
     }
-    const vector = Buffer.alloc(384 * 4);
+    new VectorIndexSchemaService(fixture.db).ensure(localSpace(), 'memory');
+    const vector = Buffer.alloc(768 * 4);
     vector.writeFloatLE(1, 0);
     for (const chunkId of Object.values(corpus.chunks)) {
       const row = fixture.db
@@ -420,7 +458,7 @@ describe('memory graph partitions on the ownership fixture', () => {
         .get(chunkId) as { rowid: number | bigint };
       fixture.db
         .prepare(
-          'INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)',
+          'INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)',
         )
         .run(BigInt(row.rowid), vector);
     }

@@ -194,6 +194,7 @@ export * from './rpc/rpc-decision-model-catalog.types';
 // Remote machines (`machines:*`, TASK_2026_858 W11). Merged into
 // RpcMethodRegistry through `extends`.
 export * from './rpc/rpc-machines.types';
+export * from './rpc/rpc-remote-access.types';
 
 import type {
   AgentGetLanePlanLimitsParams,
@@ -202,6 +203,7 @@ import type {
 import type { ProviderAccountRpcMethodRegistry } from './rpc/rpc-provider-accounts.types';
 import type { BotsRpcMethods } from './rpc-bots.types';
 import type { MachinesRpcMethodRegistry } from './rpc/rpc-machines.types';
+import type { RemoteAccessRpcMethodRegistry } from './rpc/rpc-remote-access.types';
 export type {
   ReviewRpcMethodRegistry,
   ReviewP2RpcMethodRegistry,
@@ -297,6 +299,8 @@ import type {
   ChatAgentSessionsResult,
   ChatCancelQueuedStartParams,
   ChatCancelQueuedStartResult,
+  ChatDismissFailedStartParams,
+  ChatDismissFailedStartResult,
 } from './rpc/rpc-chat.types';
 // Carry-over (TASK_2026_865)
 import type {
@@ -883,6 +887,12 @@ import type {
   DbOpenBindingFolderResult,
   EmbedderStatusParams,
   EmbedderStatusResult,
+  EmbedderSettingsParams,
+  EmbedderSettingsResult,
+  EmbedderConfigureParams,
+  EmbedderConfigureResult,
+  EmbedderKeyParams,
+  EmbedderKeyResult,
   EmbedderRetryParams,
   EmbedderRetryResult,
 } from './rpc/rpc-persistence.types';
@@ -1209,6 +1219,7 @@ export interface RpcMethodRegistry
   extends
     ProviderAccountRpcMethodRegistry,
     MachinesRpcMethodRegistry,
+    RemoteAccessRpcMethodRegistry,
     BotsRpcMethods,
     ReviewRpcMethodRegistry,
     ReviewP2RpcMethodRegistry,
@@ -1342,6 +1353,10 @@ export interface RpcMethodRegistry
   'chat:cancel-queued-start': {
     params: ChatCancelQueuedStartParams;
     result: ChatCancelQueuedStartResult;
+  };
+  'chat:dismiss-failed-start': {
+    params: ChatDismissFailedStartParams;
+    result: ChatDismissFailedStartResult;
   };
   'session:list': { params: SessionListParams; result: SessionListResult };
   'session:load': { params: SessionLoadParams; result: SessionLoadResult };
@@ -2972,6 +2987,18 @@ export interface RpcMethodRegistry
     params: EmbedderRetryParams;
     result: EmbedderRetryResult;
   };
+  'embedder:settings': {
+    params: EmbedderSettingsParams;
+    result: EmbedderSettingsResult;
+  };
+  'embedder:configure': {
+    params: EmbedderConfigureParams;
+    result: EmbedderConfigureResult;
+  };
+  'embedder:key': {
+    params: EmbedderKeyParams;
+    result: EmbedderKeyResult;
+  };
   'indexing:getStatus': {
     params: IndexingGetStatusParams;
     result: IndexingGetStatusResult;
@@ -3916,6 +3943,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'chat:running-agents': true,
   'chat:agent-sessions': true,
   'chat:cancel-queued-start': true,
+  'chat:dismiss-failed-start': true,
   'chat:resume': true,
   'chat:history-page': true,
   'session:list': true,
@@ -4347,6 +4375,9 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
 
   'embedder:status': true,
   'embedder:retry': true,
+  'embedder:settings': true,
+  'embedder:configure': true,
+  'embedder:key': true,
 
   'indexing:getStatus': true,
   'indexing:start': true,
@@ -4439,6 +4470,17 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'machines:inventory': true,
   'machines:storage.preflight': true,
   'machines:profile.apply': true,
+  // Desktop administration in REMOTE_ACCESS_RPC_METHOD_NAMES order.
+  'remoteAccess:getStatus': true,
+  'remoteAccess:enable': true,
+  'remoteAccess:disable': true,
+  'remoteAccess:createPairingCode': true,
+  'remoteAccess:cancelPairingCode': true,
+  'remoteAccess:resumePairing': true,
+  'remoteAccess:signOutAllDevices': true,
+  'remoteAccess:setManualOrigin': true,
+  'remoteAccess:recheckManualMapping': true,
+  'remoteAccess:confirmManualMappingTarget': true,
 };
 
 /**

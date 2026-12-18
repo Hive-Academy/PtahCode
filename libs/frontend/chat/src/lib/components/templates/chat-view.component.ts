@@ -357,6 +357,7 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly authBannerMessage = computed(() => {
     const banner = this.authRequiredBanner();
     if (!banner) return undefined;
+    if (banner.errorCode === 'PROVIDER_MISMATCH') return banner.message;
     // A native API-key id shares its CLI's profile, never its sign-in (D-12).
     const row = isNativeApiProviderId(banner.providerId)
       ? null
@@ -479,6 +480,11 @@ export class ChatViewComponent implements OnDestroy {
    */
   protected async onAuthReauth(): Promise<void> {
     const banner = this.authRequiredBanner();
+    if (banner?.errorCode === 'PROVIDER_MISMATCH') {
+      this._appState.setCurrentView('settings');
+      this._authState.clearAuthRequiredBanner();
+      return;
+    }
     if (
       banner?.providerId &&
       isProviderSessionProviderId(banner.providerId) &&

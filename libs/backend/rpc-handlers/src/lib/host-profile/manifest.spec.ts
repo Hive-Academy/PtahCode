@@ -10,6 +10,8 @@ jest.mock('@ptah-extension/memory-curator', () => ({
 import 'reflect-metadata';
 import {
   MACHINES_RPC_METHOD_NAMES,
+  REMOTE_ACCESS_RPC_METHOD_NAMES,
+  REMOTE_ACCESS_RPC_PREFIX,
   PROVIDER_ACCOUNT_RPC_METHOD_NAMES,
   RPC_METHOD_NAMES,
 } from '@ptah-extension/shared';
@@ -21,11 +23,11 @@ import { ProviderAccountRpcHandlers } from '../handlers/provider-account-rpc.han
 
 function surfaceFor(
   caps: HostCapabilities,
-  host: 'electron' | 'cli' | 'tui' = 'electron',
+  host: HostProfile['host'] = 'electron',
 ) {
   return deriveRpcSurface({
     host,
-    platform: host === 'electron' ? 'electron' : 'cli',
+    platform: host === 'electron' || host === 'vscode' ? host : 'cli',
     capabilities: caps,
     hostHandlers: {},
     wiring: {
@@ -110,6 +112,34 @@ describe('remote machines RPC manifest', () => {
       expect(
         excluded.filter((method) => method.startsWith('machines:')),
       ).toEqual(methods);
+    },
+  );
+});
+
+describe('remote browser administration RPC manifest', () => {
+  const methods = [...REMOTE_ACCESS_RPC_METHOD_NAMES].sort();
+  const isAdmin = (method: string) =>
+    method.startsWith(REMOTE_ACCESS_RPC_PREFIX);
+
+  it('gates the entire admin namespace behind the host capability', () => {
+    expect(
+      RPC_HANDLER_MANIFEST.find((entry) => entry.key === 'host.remoteAccess'),
+    ).toEqual({
+      key: 'host.remoteAccess',
+      methods: REMOTE_ACCESS_RPC_METHOD_NAMES,
+      requires: ['remoteAccess'],
+    });
+    expect(RPC_METHOD_NAMES.filter(isAdmin).sort()).toEqual(methods);
+    const surface = surfaceFor(capabilities({ remoteAccess: true }));
+    expect(surface.registered.filter(isAdmin)).toEqual(methods);
+  });
+
+  it.each(['electron', 'vscode', 'cli', 'tui', 'worker'] as const)(
+    'leaves all admin methods unregistered by default on %s',
+    (host) => {
+      const surface = surfaceFor(capabilities({}), host);
+      expect(surface.registered.filter(isAdmin)).toEqual([]);
+      expect(surface.excluded.filter(isAdmin)).toEqual(methods);
     },
   );
 });

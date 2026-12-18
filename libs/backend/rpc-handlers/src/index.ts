@@ -27,6 +27,8 @@ export {
 export {
   AgentRpcHandlers,
   AgentMessageRpcHandlers,
+  isValidSendMessageParams,
+  SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS,
   AgentOutcomeRpcHandlers,
   CapabilityMatrixRpcHandlers,
   RoutingEvidenceRpcHandlers,
@@ -273,3 +275,5 @@ export {
   BotsRpcHandlers,
   type BotApplicationResolver,
 } from './lib/handlers/bots-rpc.handlers';
+
+export * from './lib/remote-access';

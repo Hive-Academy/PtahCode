@@ -197,7 +197,8 @@ export class ChatAttentionSourceService {
       ? [{ id: 'answer', label: 'Answer', ...(!open && { disabledReason: 'Session unavailable' }) }]
       : [{ id: 'allow', label: 'Allow', ...(kind !== 'permission' && (!tabId || !canAllow) && { disabledReason: !tabId ? 'Session unavailable' : 'Unknown tool' }) },
           ...(kind === 'permission' && target.kind === 'permission' &&
-            target.request.sessionId && target.request.canAlwaysAllow !== false
+            target.request.sessionId && target.request.canAlwaysAllow !== false &&
+            this.vscode.alwaysAllowAvailable
             ? [{ id: 'always_allow', label: 'Always allow in session' }] : []),
           { id: 'deny', label: 'Deny', ...(kind !== 'permission' && !tabId && { disabledReason: 'Session unavailable' }) }];
     if (kind === 'permission') actions.push({ id: 'deny_with_message', label: 'Deny with message' });

@@ -165,6 +165,7 @@
             <ptah-auth-required-banner
               [message]="authBannerMessage()"
               [providerId]="authBanner.providerId"
+              [providerMismatch]="authRequiredBanner()?.errorCode === 'PROVIDER_MISMATCH'"
               [reauthBusy]="providerSessionChecking()"
               [carryOverProvider]="carryOverOffer()?.providerName ?? null"
               [carryOverBusy]="carryOverBusy()"

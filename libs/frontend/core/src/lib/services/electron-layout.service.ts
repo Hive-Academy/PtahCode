@@ -337,6 +337,13 @@ export class ElectronLayoutService implements MessageHandler {
 
   async addFolder(mode?: 'open' | 'create'): Promise<FolderPickerOutcome> {
     try {
+      if (
+        this.vscodeService.isRemoteClient &&
+        !this.vscodeService.isAvailableRemotely('workspace:addFolder')
+      ) {
+        return await this.addFolderFromRecent();
+      }
+
       const result = await this.rpcService.call(
         'workspace:addFolder',
         mode ? { mode } : {},
@@ -378,6 +385,23 @@ export class ElectronLayoutService implements MessageHandler {
       console.error('[ElectronLayout] Failed to add folder:', error);
       return 'failed';
     }
+  }
+
+  private async addFolderFromRecent(): Promise<FolderPickerOutcome> {
+    const result = await this.rpcService.call('workspace:listRecent', {});
+    if (!result.isSuccess() || !result.data) return 'failed';
+    const existing = this._workspaceFolders();
+    const candidate = result.data.workspaces.find(
+      (w) => !existing.some((f) => f.path === w.path),
+    );
+    if (!candidate) return 'cancelled';
+    this._workspaceFolders.update((folders) => [
+      ...folders,
+      { path: candidate.path, name: candidate.name },
+    ]);
+    const newIndex = this._workspaceFolders().length - 1;
+    this.switchWorkspace(newIndex);
+    return 'added';
   }
 
   /**

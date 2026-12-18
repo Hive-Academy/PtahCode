@@ -66,9 +66,9 @@ function withAttachmentRelease(
   const attachments = c.resolve<AgentMessageAttachmentStore>(
     CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_ATTACHMENT_STORE,
   );
-  store.setTerminalListener((envelope) =>
-    attachments.releaseForTerminal(envelope),
-  );
+  store.subscribe({
+    terminal: (envelope) => attachments.releaseForTerminal(envelope),
+  });
   return store;
 }
 

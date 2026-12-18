@@ -15,7 +15,10 @@ import type {
   HeldPeerMessage,
 } from './ai-provider.types';
 import type { SessionId } from './branded.types';
-import type { FollowUpQueueOperations } from './follow-up-queue.types';
+import type {
+  ClientMessageLivenessProbe,
+  FollowUpQueueOperations,
+} from './follow-up-queue.types';
 import type { FlatStreamEventUnion } from './execution';
 import type { McpHttpServerOverride } from './rpc/rpc-chat.types';
 import type {
@@ -240,6 +243,11 @@ export interface AgentSessionStartConfig extends AISessionConfig {
   tabId: string;
   name?: string;
   prompt?: string;
+  /**
+   * Id of the first prompt. Each runtime reports it as
+   * `consumedClientMessageId` when the turn that consumes `prompt` ends.
+   */
+  clientMessageId?: string;
   files?: string[];
   images?: { data: string; mediaType: string }[];
   mcpServerRunning?: boolean;
@@ -362,7 +370,10 @@ export interface AgentModelInfo {
  * Defines the public methods of SdkAgentAdapter. Methods that fail at
  * runtime MUST throw an Error rather than silently no-op.
  */
-export interface IAgentAdapter extends IAIProvider, FollowUpQueueOperations {
+export interface IAgentAdapter
+  extends IAIProvider,
+    FollowUpQueueOperations,
+    ClientMessageLivenessProbe {
   /** Atomically remove undelivered peer turns from this session's queue. */
   claimHeldPeerMessages(sessionId: SessionId): readonly HeldPeerMessage[];
   /** Pre-warm any heavy SDK modules (no-op if nothing to pre-load). */

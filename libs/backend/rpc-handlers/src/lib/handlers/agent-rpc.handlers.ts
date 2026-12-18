@@ -15,6 +15,13 @@
  * Model API, the other hosts return nothing and the curated CLI list is used.
  */
 
+import {
+  clientIdReference,
+  currentRpcSource,
+  type GuardTransaction,
+  PermissionTransitionGuard,
+  RemotePermissionRefusal,
+} from '../remote-access';
 import { injectable, inject, type DependencyContainer } from 'tsyringe';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
 import type {
@@ -111,7 +118,7 @@ import {
   type CodexSandboxMode,
 } from '@ptah-extension/shared';
 import { readCliLaneDefaults, readCodexSandboxMode, saveCliLaneDefaults,
-  UnsupportedCliLaneDefaultError, validateCliLaneDefaultsPatch } from './agent-config/cli-lane-defaults-config';
+  UnsupportedCliLaneDefaultError, nextCliLaneDefaultsWrite, validateCliLaneDefaultsPatch } from './agent-config/cli-lane-defaults-config';
 import { classifyProviderAccountBinding } from '@ptah-extension/shared/schemas';
 import { ProviderAccountService } from '@ptah-extension/auth-providers';
 import {
@@ -366,6 +373,10 @@ export class AgentRpcHandlers {
       DecisionModelConfig,
       'getStatus' | 'getSelection' | 'localityOf' | 'setSelection' | 'keys'
     >,
+    @inject(PermissionTransitionGuard)
+    private readonly permissionGuard: PermissionTransitionGuard = new PermissionTransitionGuard(
+      logger,
+    ),
   ) {
     this.decisionModelWriter = new DecisionModelWriter(
       decisionModelConfig,
@@ -547,7 +558,10 @@ export class AgentRpcHandlers {
           approxTokens: row.approxTokens,
           skillsNeedingIt: [...row.skillsNeedingIt],
         })),
-        terminalSkills: [...CLAUDE_BUILTIN_TERMINAL_SKILLS, ...CLAUDE_BUNDLED_SKILLS].map((row) => ({
+        terminalSkills: [
+          ...CLAUDE_BUILTIN_TERMINAL_SKILLS,
+          ...CLAUDE_BUNDLED_SKILLS,
+        ].map((row) => ({
           id: row.id,
           description: row.description,
           approxTokens: row.approxTokens,
@@ -812,12 +826,22 @@ export class AgentRpcHandlers {
   private registerSetConfig(): void {
     this.rpcHandler.registerMethod<
       AgentSetConfigParams,
-      { success: boolean; error?: string; cliLaneDefaults?: CliLaneDefaults; codexSandboxMode?: CodexSandboxMode }
+      {
+        success: boolean;
+        error?: string;
+        cliLaneDefaults?: CliLaneDefaults;
+        codexSandboxMode?: CodexSandboxMode;
+      }
     >('agent:setConfig', (params) => {
       // One call at a time: the writes await one key after another, so two
       // overlapping calls would interleave their keys. Each call waits for the
       // previous one to settle.
-      const run = this.setConfigQueue.then(() => this.applySetConfig(params));
+      const source = currentRpcSource();
+      const run = this.setConfigQueue.then(() =>
+        this.permissionGuard.serialize(source, 'agent:setConfig', (tx) =>
+          this.applySetConfig(params, tx),
+        ),
+      );
       this.setConfigQueue = run.then(
         () => undefined,
         () => undefined,
@@ -826,15 +850,36 @@ export class AgentRpcHandlers {
     });
   }
 
-  /**
-   * Validate and write one `agent:setConfig` request. Never rejects: every
-   * failure becomes `{ success: false, error }`. Run only through
-   * {@link setConfigQueue}.
-   */
+  /** Called under setConfigQueue, then the shared permission guard. */
   private async applySetConfig(
     params: AgentSetConfigParams,
-  ): Promise<{ success: boolean; error?: string; cliLaneDefaults?: CliLaneDefaults; codexSandboxMode?: CodexSandboxMode }> {
+    tx: GuardTransaction,
+  ): Promise<{
+    success: boolean;
+    error?: string;
+    cliLaneDefaults?: CliLaneDefaults;
+    codexSandboxMode?: CodexSandboxMode;
+  }> {
     try {
+      let prepared: ReturnType<typeof nextCliLaneDefaultsWrite> | undefined;
+      this.permissionGuard.evaluate(tx, 'agent:setConfig', () => {
+        const capabilities = (cli: CliType) =>
+          this.cliDetection.getAdapter(cli)?.capabilities();
+        if (
+          params?.cliLaneDefaults !== undefined ||
+          params?.codexSandboxMode !== undefined
+        ) {
+          prepared = nextCliLaneDefaultsWrite(
+            this.workspace,
+            CLI_LANE_DEFAULTS_PATCH_SCHEMA.optional().parse(
+              params.cliLaneDefaults,
+            ),
+            codexSandboxModeSchema.optional().parse(params.codexSandboxMode),
+            capabilities,
+          );
+        }
+        return { params, prepared, capabilities };
+      });
       // Field names only: params can carry credentials such as cursorApiKey.
       this.logger.debug('RPC: agent:setConfig called', {
         fields: Object.keys(params ?? {}),
@@ -911,15 +956,23 @@ export class AgentRpcHandlers {
         };
       }
       const invalidBudget = invalidCodexBudget(params);
-      if (params.codexSandboxMode !== undefined && !codexSandboxModeSchema.safeParse(params.codexSandboxMode).success) {
+      if (
+        params.codexSandboxMode !== undefined &&
+        !codexSandboxModeSchema.safeParse(params.codexSandboxMode).success
+      ) {
         return { success: false, error: 'Unsupported codexSandboxMode value' };
       }
-      const parsedLaneDefaults = params.cliLaneDefaults === undefined
-        ? undefined : CLI_LANE_DEFAULTS_PATCH_SCHEMA.safeParse(params.cliLaneDefaults);
+      const parsedLaneDefaults =
+        params.cliLaneDefaults === undefined
+          ? undefined
+          : CLI_LANE_DEFAULTS_PATCH_SCHEMA.safeParse(params.cliLaneDefaults);
       if (parsedLaneDefaults && !parsedLaneDefaults.success) {
         return { success: false, error: 'Unsupported cliLaneDefaults value' };
       }
-      if (parsedLaneDefaults?.success || params.codexSandboxMode !== undefined) {
+      if (
+        !prepared &&
+        (parsedLaneDefaults?.success || params.codexSandboxMode !== undefined)
+      ) {
         try {
           validateCliLaneDefaultsPatch(
             this.workspace,
@@ -1010,13 +1063,19 @@ export class AgentRpcHandlers {
       if (params.codexWebSearch !== undefined) {
         await this.setAgentCfg('codexWebSearch', params.codexWebSearch);
       }
-      let laneReadBack: { defaults: CliLaneDefaults; codexSandboxMode: CodexSandboxMode } | undefined;
-      if (parsedLaneDefaults?.success || params.codexSandboxMode !== undefined) {
+      let laneReadBack:
+        | { defaults: CliLaneDefaults; codexSandboxMode: CodexSandboxMode }
+        | undefined;
+      if (
+        parsedLaneDefaults?.success ||
+        params.codexSandboxMode !== undefined
+      ) {
         laneReadBack = await saveCliLaneDefaults(
           this.workspace,
           parsedLaneDefaults?.success ? parsedLaneDefaults.data : undefined,
           params.codexSandboxMode,
           (cli) => this.cliDetection.getAdapter(cli)?.capabilities(),
+          prepared,
         );
       }
       if (params.subagentPromptCacheTtl !== undefined) {
@@ -1065,9 +1124,10 @@ export class AgentRpcHandlers {
           params.mcpExternalCallerAccess,
         );
         if (this.runtimeContainer.isRegistered(TOKENS.CODE_EXECUTION_MCP)) {
-          const mcp = this.runtimeContainer.resolve<IMcpExternalCallerAccessUpdater>(
-            TOKENS.CODE_EXECUTION_MCP,
-          );
+          const mcp =
+            this.runtimeContainer.resolve<IMcpExternalCallerAccessUpdater>(
+              TOKENS.CODE_EXECUTION_MCP,
+            );
           await mcp.applyExternalCallerAccess(params.mcpExternalCallerAccess);
         }
       }
@@ -1124,15 +1184,30 @@ export class AgentRpcHandlers {
       }
       this.logger.debug('RPC: agent:setConfig success');
       return laneReadBack
-        ? { success: true, cliLaneDefaults: laneReadBack.defaults, codexSandboxMode: laneReadBack.codexSandboxMode }
+        ? {
+            success: true,
+            cliLaneDefaults: laneReadBack.defaults,
+            codexSandboxMode: laneReadBack.codexSandboxMode,
+          }
         : { success: true };
     } catch (error: unknown) {
+      if (error instanceof RemotePermissionRefusal) throw error;
       if (error instanceof UnsupportedCliLaneDefaultError) {
         return { success: false, error: error.message };
       }
-      if (error instanceof AggregateError && error.message === 'CLI defaults write and recovery failed') {
-        this.logger.error('RPC: CLI defaults recovery could not be established', error);
-        return { success: false, error: 'CLI defaults write failed and recovery could not be verified.' };
+      if (
+        error instanceof AggregateError &&
+        error.message === 'CLI defaults write and recovery failed'
+      ) {
+        this.logger.error(
+          'RPC: CLI defaults recovery could not be established',
+          error,
+        );
+        return {
+          success: false,
+          error:
+            'CLI defaults write failed and recovery could not be verified.',
+        };
       }
       // Raw errors can carry paths or credentials (params may hold
       // cursorApiKey), so the log gets the error type and the client gets
@@ -1305,12 +1380,14 @@ export class AgentRpcHandlers {
       { success: boolean; error?: string }
     >('agent:permissionResponse', async (input) => {
       const parsed = LanePermissionResponseSchema.safeParse(input ?? {});
-      if (!parsed.success) return { success: false, error: 'Invalid permission response.' };
+      if (!parsed.success)
+        return { success: false, error: 'Invalid permission response.' };
       const params: LanePermissionResponse = parsed.data;
       try {
+        const source = currentRpcSource();
         this.logger.debug('RPC: agent:permissionResponse called', {
-          requestId: params.requestId,
-          decision: params.decision,
+          requestId: clientIdReference(params.requestId),
+          source: source.kind === 'remote' ? source.deviceId : source.kind,
         });
 
         let handled = false;
@@ -1325,7 +1402,9 @@ export class AgentRpcHandlers {
             id: params.requestId,
             decision: params.decision,
             reason: params.reason,
-            ...(params.modifiedInput !== undefined ? { modifiedInput: params.modifiedInput } : {}),
+            ...(params.modifiedInput !== undefined
+              ? { modifiedInput: params.modifiedInput }
+              : {}),
           };
           handled = permissionHandler.handleResponse(
             params.requestId,
@@ -1346,7 +1425,7 @@ export class AgentRpcHandlers {
           error instanceof Error ? error.message : String(error);
         this.logger.error(
           'RPC: agent:permissionResponse failed',
-          error instanceof Error ? error : new Error(errorMessage),
+          new Error('Permission response failed'),
         );
         return { success: false, error: errorMessage };
       }
@@ -1357,14 +1436,23 @@ export class AgentRpcHandlers {
     this.rpcHandler.registerMethod<void, AgentPermissionRequest[]>(
       'agent:pendingPermissions',
       async () => {
-        const sdkPending = this.runtimeContainer.isRegistered(SDK_TOKENS.SDK_PERMISSION_HANDLER)
-          ? this.runtimeContainer.resolve<ISdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
+        const sdkPending = this.runtimeContainer.isRegistered(
+          SDK_TOKENS.SDK_PERMISSION_HANDLER,
+        )
+          ? this.runtimeContainer
+              .resolve<ISdkPermissionHandler>(SDK_TOKENS.SDK_PERMISSION_HANDLER)
               .getPendingCliAgentPermissions()
           : [];
         return sdkPending.flatMap((request) => {
           const lane = this.agentProcessManager.findAgentInfo(request.agentId);
-          if (!lane || lane.status !== 'running' || !lane.parentSessionId ||
-            Date.parse(request.laneGeneration ?? '') !== Date.parse(lane.startedAt)) return [];
+          if (
+            !lane ||
+            lane.status !== 'running' ||
+            !lane.parentSessionId ||
+            Date.parse(request.laneGeneration ?? '') !==
+              Date.parse(lane.startedAt)
+          )
+            return [];
           return [{ ...request, parentSessionId: lane.parentSessionId }];
         });
       },
@@ -1577,9 +1665,11 @@ export class AgentRpcHandlers {
         }
 
         if (params.cli === 'ptah-cli' && ptahCliId) {
-          result = await this.runtimeContainer.resolve<AgentLaneResumeService>(
-            CLI_AGENT_RUNTIME_TOKENS.AGENT_LANE_RESUME,
-          ).resumePtahCli({ ...params, ptahCliId }, workspaceRoot);
+          result = await this.runtimeContainer
+            .resolve<AgentLaneResumeService>(
+              CLI_AGENT_RUNTIME_TOKENS.AGENT_LANE_RESUME,
+            )
+            .resumePtahCli({ ...params, ptahCliId }, workspaceRoot);
         } else if (params.cli === 'ptah-cli') {
           throw new Error(
             'No Ptah CLI agents configured. Add one in Settings > Providers > CLI Agents.',
@@ -1589,18 +1679,20 @@ export class AgentRpcHandlers {
             parsed.data.cli,
             parsed.data.accountSelection,
           );
-          result = await this.runtimeContainer.resolve<AgentLaneResumeService>(
-            CLI_AGENT_RUNTIME_TOKENS.AGENT_LANE_RESUME,
-          ).resumeRequest({
-            cli: params.cli,
-            task: params.task,
-            workingDirectory: workspaceRoot,
-            resumeSessionId: params.cliSessionId,
-            parentSessionId: params.parentSessionId,
-            ptahCliId: params.ptahCliId,
-            resumedFromAgentId: params.previousAgentId,
-            ...(accountSelection ? { accountSelection } : {}),
-          });
+          result = await this.runtimeContainer
+            .resolve<AgentLaneResumeService>(
+              CLI_AGENT_RUNTIME_TOKENS.AGENT_LANE_RESUME,
+            )
+            .resumeRequest({
+              cli: params.cli,
+              task: params.task,
+              workingDirectory: workspaceRoot,
+              resumeSessionId: params.cliSessionId,
+              parentSessionId: params.parentSessionId,
+              ptahCliId: params.ptahCliId,
+              resumedFromAgentId: params.previousAgentId,
+              ...(accountSelection ? { accountSelection } : {}),
+            });
         }
 
         // G.6: the resume gate's decision goes to the caller and the log, so

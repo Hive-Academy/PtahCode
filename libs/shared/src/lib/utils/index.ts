@@ -19,6 +19,7 @@ export {
 export { parseWorktreeList } from './git.utils';
 export { NestedRepoRoots, nestedRepoRootOf } from './nested-repo-roots';
 export * from './image-media-type';
+export { isSafeExternalUrl } from './safe-external-url';
 export { pickPrimaryModel, type ModelUsageEntry } from './pick-primary-model';
 export { classifyTestCommand } from './test-command-matcher';
 export {
@@ -218,6 +219,7 @@ export {
   type PlanWindowResetPassage,
   type PlanWindowState,
   // Plan-limit view model (TASK_2026_2402)
+  atLimitBadge,
   buildLimitPools,
   buildLimitPrimary,
   computePace,
@@ -227,17 +229,20 @@ export {
   formatResetAbsolute,
   formatResetRelative,
   formatUpdatedAgo,
+  healthyBadge,
   IN_USE_BADGE,
   isDisabledWindow,
   isProviderInstant,
   limitRowId,
   limitRowLabel,
   limitsHeadline,
+  nearLimitBadge,
   newestObservedAt,
   ownerLimitHitBadge,
   pickPrimaryRow,
   scopedLimitRowId,
   SELECTED_BADGE,
+  staleBadge,
   sourceBadge,
   USAGE_ONLY_BADGE,
   type BuildLimitPoolsInput,

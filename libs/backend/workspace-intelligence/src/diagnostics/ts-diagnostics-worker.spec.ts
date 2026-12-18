@@ -18,6 +18,7 @@
  * minutes.
  */
 
+import { EventEmitter } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import {
   TsDiagnosticsWorker,
@@ -151,6 +152,43 @@ describe('TsDiagnosticsWorker', () => {
     }
     await sut.dispose();
     jest.useRealTimers();
+  });
+
+  it('retires a transport without ref methods when posting throws', async () => {
+    const terminate = jest.fn().mockResolvedValue(undefined);
+    sut.setSpawner(() =>
+      Object.assign(new EventEmitter(), {
+        postMessage() {
+          throw new Error('port closed');
+        },
+        terminate,
+      }),
+    );
+    await expect(sut.run(request('/ts.js'))).rejects.toThrow('port closed');
+    await sut.dispose();
+    expect(terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the installed host for both caps and retires idle workers', async () => {
+    jest.useFakeTimers();
+    const spawn = jest.fn(
+      () =>
+        new Worker('mock', {
+          resourceLimits: { maxOldGenerationSizeMb: 1024 },
+        }),
+    );
+    sut.setSpawner(spawn);
+    const scoped = sut.run(request('/ts.js', '/ws', 'scoped'));
+    const unscoped = sut.run(request('/ts.js'));
+    expect(spawn).toHaveBeenCalledWith('/ts.js', 1024);
+    expect(spawn).toHaveBeenCalledWith('/ts.js', 1792);
+    const [first, second] = WorkerMock.instances;
+    reply(first);
+    reply(second);
+    await Promise.all([scoped, unscoped]);
+    jest.advanceTimersByTime(60_000);
+    expect(first.terminateCalls).toBe(1);
+    expect(second.terminateCalls).toBe(1);
   });
 
   it('spawns one worker bound to the requested compiler and resolves its reply', async () => {

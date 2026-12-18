@@ -9,7 +9,6 @@ import { FollowUpQueueService, rememberPendingManualWrapUp } from './chat-store/
 import { SessionAutoHandoffService } from './session-auto-handoff.service';
 import { SessionBudgetActionsService } from './session-budget-actions.service';
 import { SessionHandoffSkillService } from './session-handoff-skill.service';
-import { buildHandoffAdvisory } from './session-handoff-prompts';
 
 const TAB = 'tab-1';
 const SESSION = '11111111-1111-4111-8111-111111111111';
@@ -83,7 +82,13 @@ describe('SessionBudgetActionsService manual wrap-up', () => {
     store.add({ clientMessageId: 'text-1', tabId: TAB, sessionId: SESSION,
       content: 'Please check tests', isCommand: false, phase: 'queued' });
     await service.sendWrapUp();
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ tabId: TAB, content: buildHandoffAdvisory(BUDGET), automatic: false }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      tabId: TAB,
+      content: expect.stringContaining(
+        'Ptah budget monitor requested a handoff when this session reached 41.2M tokens (82.4% of its 50.0M-token budget).',
+      ),
+      automatic: false,
+    }));
     expect(store.forView(TAB, SESSION).map((entry) => entry.content)).toEqual([
       'Please check tests',
     ]);

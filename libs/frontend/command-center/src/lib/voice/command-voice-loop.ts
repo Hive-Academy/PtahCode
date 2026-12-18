@@ -21,7 +21,6 @@ import {
 } from './pcm-capture';
 import { SentenceChunker } from './sentence-chunker';
 import { toSpokenText } from './spoken-text';
-import { StatusNarrator } from './status-narrator';
 import { SubmitWindow } from './submit-window';
 import {
   filterTranscriptNoise,
@@ -49,8 +48,13 @@ export interface VoiceLoopOptions {
   readonly audioFactory?: AudioElementFactory;
   /** Identifies an armed turn so the service can correlate its terminal event. */
   readonly onVoiceSend?: (turnToken: number, minPulseSeq?: number) => void;
-  /** Publish the first presence synchronously, including push-to-talk starts. */
-  readonly onCaptureOpened?: () => void;
+  /**
+   * Publish the first presence synchronously, including push-to-talk starts.
+   * `justActivated` is true only on the inactive-to-active transition, so a
+   * later reopen in the same voice session (e.g. the next tap/ptt utterance)
+   * does not re-baseline over a pulse an already-armed turn is waiting for.
+   */
+  readonly onCaptureOpened?: (justActivated: boolean) => void;
   readonly onTurnsAbandoned?: () => void;
   /** Optional echo rejection override; browser AEC plus playback-mode VAD handles the default. */
   readonly isIndependentSpeech?: (samples: Float32Array) => boolean;
@@ -94,7 +98,6 @@ function slotKey(id: ClipSlotId): string {
 /** Voice transport for the marked Command Center session across page visits. */
 export class CommandVoiceLoop {
   private readonly vad = new EnergyVad();
-  private readonly narrator = new StatusNarrator();
   private readonly playback: TtsPlaybackQueue;
   private readonly draft = new NarrationDraft();
   /** Voice session eligibility for output and turns, independent of the mic device. */
@@ -312,13 +315,15 @@ export class CommandVoiceLoop {
   }
 
   /**
-   * True from the moment a finish actually calls `submitDraft` until that call
-   * settles. Unlike `micState() === 'sending'`, which a finish sets well before
-   * it reaches `submitDraft`, this is false while a finish is still waiting on a
-   * trailing clip or transcription and may yet abort without ever submitting.
+   * Resolves once a finish that is currently calling `submitDraft` knows its
+   * outcome — the draft is already cleared on a send, or kept with
+   * `sendError` set on a failure — and resolves immediately when no send is
+   * in flight. Unlike `micState() === 'sending'`, which a finish sets well
+   * before it reaches `submitDraft`, awaiting this tells a caller the real
+   * outcome of `submitDraft` instead of guessing it from mic state.
    */
-  public get sendInFlight(): boolean {
-    return this.submitWindow.isOpen;
+  public sendSettled(): Promise<void> {
+    return this.submitWindow.settled();
   }
 
   /**
@@ -369,21 +374,6 @@ export class CommandVoiceLoop {
     this.enqueueSpoken(this.lastReply, this.nextGroup('reply:retry'));
   }
 
-  public resetNarration(): void {
-    this.narrator.clear();
-  }
-
-  public onProjection(root: string): void {
-    this.narrator.observe(root, this.store.nodes());
-    const updates = this.narrator.drain();
-    if (!this.active) return;
-    for (const update of updates)
-      this.enqueueSpoken(
-        update.text,
-        this.nextGroup(`status:${update.workId}`),
-      );
-  }
-
   public onPendingPrompt(summary: string): void {
     this.speakStatus(summary, 'prompt');
   }
@@ -409,8 +399,17 @@ export class CommandVoiceLoop {
     this.options.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
   }
 
-  /** Called after the assistant stream and its tool calls settle. */
-  public onTurnBoundary(assistantText: string, turnToken: number): void {
+  /**
+   * Called after the assistant stream and its tool calls settle. Pass
+   * `speak: false` when the caller already showed the reply as a caption and
+   * the text itself must not be spoken (e.g. a recap cut to its character
+   * cap, unreadable aloud mid-sentence or mid-word).
+   */
+  public onTurnBoundary(
+    assistantText: string,
+    turnToken: number,
+    speak = true,
+  ): void {
     if (
       !this.active ||
       turnToken !== this.awaitingTurnToken ||
@@ -419,12 +418,15 @@ export class CommandVoiceLoop {
       return;
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
-    this.lastReply = toSpokenText(assistantText, 'reply');
-    this.enqueueSpoken(
-      this.lastReply || 'The turn finished without a spoken reply.',
-      this.nextGroup(`reply:${turnToken}`),
-      this.lastReply ? this.currentReplyOrigin : null,
-    );
+    if (this.store.voiceError()?.kind === 'chat') this.store.setVoiceError(null);
+    if (speak) {
+      this.lastReply = toSpokenText(assistantText, 'reply');
+      this.enqueueSpoken(
+        this.lastReply || 'The turn finished without a spoken reply.',
+        this.nextGroup(`reply:${turnToken}`),
+        this.lastReply ? this.currentReplyOrigin : null,
+      );
+    }
     this.finishTurn();
   }
 
@@ -543,7 +545,8 @@ export class CommandVoiceLoop {
     this.store.setCaptureOpen(true);
     this.store.setVoiceError(null);
     this.store.setSendError(null);
-    if (!this.active) {
+    const justActivated = !this.active;
+    if (justActivated) {
       this.active = true;
       this.store.setVoiceActive(true);
       this.firstReplyAfterStart = true;
@@ -561,7 +564,7 @@ export class CommandVoiceLoop {
           : 'hands-free-listening',
     );
     this.updateCaptureHold();
-    this.options.onCaptureOpened?.();
+    this.options.onCaptureOpened?.(justActivated);
     return true;
   }
 
@@ -1052,7 +1055,6 @@ export class CommandVoiceLoop {
     if (this.store.toast()?.action === 'undo') this.store.setToast(null);
     this.playback.clear();
     if (this.outputMuted) this.toggleOutputMute();
-    this.narrator.clear();
     this.cutCaption();
     const released = this.releaseDevice();
     this.settleMic('idle');

@@ -521,6 +521,32 @@ describe('PersistedContentFilter', () => {
     expect(reconcile).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['compaction_complete', 'turn_state'])('releases replay payloads on %s', (type) => {
+    const output = 'inspect'.repeat(8000);
+    const history = h(block('text', 'summary'.repeat(16000)));
+    const historyToolResults = new Map([['t', { output, isError: false, synthetic: false }]]);
+    const { filter, reconcile } = fixture({ history, historyToolResults, historyToolIds: new Set(['t']) });
+    filter.decide(start());
+    filter.decide(e(type, { phase: 'idle' }));
+    expect(filter['states'].size).toBe(0);
+    expect(filter['options'].history.size).toBe(0);
+    expect(filter['options']).not.toHaveProperty('historyToolResults');
+    expect(history.size).toBe(1);
+    expect(historyToolResults.size).toBe(1);
+    const result = (value: string) => e('tool_result', { toolCallId: 't', output: value, isError: false });
+    expect(filter.decide(result(output))).toBe('keep');
+    expect(reconcile).not.toHaveBeenCalled();
+    const changed = output.slice(0, 27000) + '!' + output.slice(27001);
+    filter.decide(result(changed));
+    filter.decide(result(changed));
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(filter['toolResults'].size).toBe(0);
+    expect(filter['retiredResults'].get('t')?.length).toBeLessThan(80);
+    filter.retire(true);
+    filter.decide(result(output));
+    expect(reconcile).toHaveBeenCalledTimes(1);
+  });
+
   it('T reconciles changed history tool results after retirement and always keeps them', () => {
     const { filter, reconcile } = fixture({ historyToolIds: new Set(['t']) });
     filter.retire();

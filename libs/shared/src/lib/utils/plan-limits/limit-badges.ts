@@ -9,6 +9,7 @@ import { NEAR_LIMIT_PERCENT } from './evidence-precedence';
 export type LimitBadgeId =
   | 'at-limit'
   | 'near-limit'
+  | 'healthy'
   | 'stale'
   | 'reset-passed'
   | 'usage-unknown'
@@ -25,6 +26,7 @@ export type LimitBadgeId =
 export type LimitBadgeIcon =
   | 'octagon-alert'
   | 'triangle-alert'
+  | 'circle-check'
   | 'clock'
   | 'shield-check'
   | 'shield-question'
@@ -126,7 +128,17 @@ export function sourceBadge(source: PlanLimitSource): LimitBadgeVm {
   return SOURCE_BADGES[source];
 }
 
-export function atLimitBadge(relative: string | null, absolute: string | null): LimitBadgeVm {
+/**
+ * `estimated` keeps the short badge word unchanged (an estimate still means
+ * "stop now"), but names the uncertainty in `title` — the badge's accessible
+ * name and tooltip — so a full estimate never reads as a confirmed hit
+ * (PtahCode review: a full estimate reported as a confirmed quota hit).
+ */
+export function atLimitBadge(
+  relative: string | null,
+  absolute: string | null,
+  estimated = false,
+): LimitBadgeVm {
   const when =
     relative === null
       ? 'Reset time unknown.'
@@ -136,7 +148,7 @@ export function atLimitBadge(relative: string | null, absolute: string | null): 
     text: 'At limit',
     tone: 'err',
     icon: 'octagon-alert',
-    title: `Limit reached. ${when}`,
+    title: `Limit reached${estimated ? ' (estimated)' : ''}. ${when}`,
   };
 }
 
@@ -157,5 +169,20 @@ export function staleBadge(updatedTitle: string | null): LimitBadgeVm {
     tone: 'neutral',
     icon: 'clock',
     title: `Last reading ${updatedTitle ?? 'time unknown'}; older than 15 minutes.`,
+  };
+}
+
+/**
+ * A current, non-stale reading below the near-limit threshold (design-spec
+ * §1 "New, flagged"). Status is never color alone, so a healthy ring or row
+ * needs its own icon+word, the same as `nearLimitBadge`/`atLimitBadge`.
+ */
+export function healthyBadge(): LimitBadgeVm {
+  return {
+    id: 'healthy',
+    text: 'OK',
+    tone: 'ok',
+    icon: 'circle-check',
+    title: 'Usage is below the near-limit threshold.',
   };
 }

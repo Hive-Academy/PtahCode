@@ -156,18 +156,21 @@ export class CommandCenterPageController {
   /**
    * Ends the voice session on its own; chat history and running agents are
    * untouched. Exit clears the composer draft along with capture state, so an
-   * unsent typed draft is restored once voice has fully stopped. Whether the
-   * send was accepted comes from `voice.sendInFlight`, not mic state: a
-   * finish sets `micState()` to "sending" well before it actually calls
-   * `submitDraft`, and can still abort without ever submitting once exit()
-   * moves the draft generation on. `sendInFlight` is true only once
-   * `submitDraft` has actually been called and has not yet settled, so a
-   * draft is snapshotted here unless a send already claimed it. The snapshot
-   * is restored only if the composer is still empty afterward, so text typed
-   * during teardown is never overwritten by the older snapshot.
+   * unsent typed draft is restored once voice has fully stopped. Whether a
+   * draft was actually sent comes from `voice.sendSettled()`, not mic state:
+   * a finish sets `micState()` to "sending" well before it actually calls
+   * `submitDraft`, so mic state alone cannot tell a send that never started
+   * from one that already succeeded or failed. Awaiting `sendSettled()`
+   * first means the snapshot below is read only once any in-flight
+   * `submitDraft` call has already cleared the draft on success or kept it
+   * on failure, so a send that is accepted is not re-offered and a send that
+   * fails is not lost. The snapshot is restored only if the composer is
+   * still empty once `service.endVoice()` resolves, so text typed during
+   * teardown is never overwritten by the older snapshot.
    */
   public async endVoice(): Promise<void> {
-    const text = this.voice.sendInFlight ? '' : this.store.draft().text;
+    await this.voice.sendSettled();
+    const text = this.store.draft().text;
     await this.service.endVoice();
     if (text && !this.store.draft().text) this.voice.editDraft(text);
   }

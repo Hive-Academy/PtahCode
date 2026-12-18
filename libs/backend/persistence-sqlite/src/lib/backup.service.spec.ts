@@ -1142,8 +1142,8 @@ describe('SqliteBackupService.backup — background-work governor', () => {
 // ── rotation ────────────────────────────────────────────────────────────────
 
 describe('KEEP_BY_KIND', () => {
-  it('is the one keep policy: pre-migration 1, daily 3, reset bounded', () => {
-    expect(KEEP_BY_KIND['pre-migration']).toBe(1);
+  it('is the one keep policy: pre-migration 2, daily 3, reset bounded', () => {
+    expect(KEEP_BY_KIND['pre-migration']).toBe(2);
     expect(KEEP_BY_KIND.daily).toBe(3);
     expect(KEEP_BY_KIND.reset).toBe(2);
     // No kind is unbounded.
@@ -1160,7 +1160,7 @@ describe('SqliteBackupService.rotate', () => {
     }
   }
 
-  it('keeps the 3 newest pre-migration files and deletes the rest', async () => {
+  it('keeps the 2 newest pre-migration files and deletes the rest', async () => {
     const h = makeHarness();
     const names = [
       'ptah.pre-migration-20250101T120000Z.sqlite',
@@ -1171,12 +1171,12 @@ describe('SqliteBackupService.rotate', () => {
     ];
     seed(h.tmpDir, names);
 
-    await h.service.rotate('pre-migration', 3);
+    await h.service.rotate('pre-migration', KEEP_BY_KIND['pre-migration']);
 
     const remaining = fs
       .readdirSync(h.tmpDir)
       .filter((f) => f.startsWith('ptah.pre-migration-'));
-    expect(remaining.sort()).toEqual(names.slice(2).sort());
+    expect(remaining.sort()).toEqual(names.slice(3).sort());
   });
 
   it('never counts a -wal or -shm sidecar as a backup', async () => {

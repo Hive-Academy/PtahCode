@@ -18,6 +18,14 @@ import {
 import { PtahFileSettingsManager } from './file-settings-manager';
 
 describe('isFileBasedSettingKey', () => {
+  it('accepts the local ModernBERT repository ID as the embedding default', () => {
+    const key = 'memory.embeddingModel';
+    expect(isFileBasedSettingKey(key)).toBe(true);
+    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(
+      'Alibaba-NLP/gte-modernbert-base',
+    );
+  });
+
   it('routes compaction.threshold from Electron settings.json', () => {
     expect(isFileBasedSettingKey('compaction.threshold')).toBe(true);
     expect(FILE_BASED_SETTINGS_KEYS.has('compaction.threshold')).toBe(true);
@@ -813,7 +821,7 @@ describe('isFileBasedSettingKey', () => {
      *
      * `memory.embeddingModel` is the one legitimate slash-bearing default and
      * is allow-listed by name rather than by a loose pattern: its value
-     * (`Xenova/bge-small-en-v1.5`, line 441) is a HuggingFace REPO id for a
+     * (`Alibaba-NLP/gte-modernbert-base`) is a HuggingFace REPO id for a
      * locally-executed embedding model, not a provider-routed chat selector.
      * Different namespace, different consumer, no endpoint to mismatch.
      */
@@ -852,7 +860,7 @@ describe('isFileBasedSettingKey', () => {
       'sessionBudget.tightenPercent': 50,
       'sessionBudget.handoffPercent': 80,
       'sessionBudget.handoffAfterCompactions': 3,
-      'sessionBudget.tightenWindowTokens': null,
+      'sessionBudget.tightenWindowTokens': 200_000,
     };
 
     it.each(Object.entries(budgetDefaults))(
@@ -882,14 +890,14 @@ describe('isFileBasedSettingKey', () => {
       ).toEqual(Object.keys(budgetDefaults).sort());
     });
 
-    it('serves the null tightenWindowTokens default as null through the file store', () => {
+    it('serves the tightenWindowTokens default through the file store', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-budget-keys-'));
       try {
         const store = new PtahFileSettingsManager(
           FILE_BASED_SETTINGS_DEFAULTS,
           dir,
         );
-        expect(store.get('sessionBudget.tightenWindowTokens')).toBeNull();
+        expect(store.get('sessionBudget.tightenWindowTokens')).toBe(200_000);
         expect(store.get('sessionBudget.tokens')).toBe(50_000_000);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -910,7 +918,7 @@ describe('isFileBasedSettingKey', () => {
       'compaction.rotationSuggestTokens': 300000,
       'agentBudget.warnRatio': 0.85,
       'agentBudget.stopWeightedTokens': 3000000,
-      'agentBudget.handoffContextTokens': 150000,
+      'agentBudget.handoffContextTokens': 600000,
       'agentBudget.maxDurationMin': 90,
       'compaction.idleCompactionEnabled': true,
       'compaction.idleCompactionMinTokens': 750000,

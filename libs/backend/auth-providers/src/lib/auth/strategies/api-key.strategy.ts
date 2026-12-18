@@ -46,6 +46,7 @@ import {
   getAnthropicProvider,
   getProviderBaseUrl,
   getProviderAuthEnvVar,
+  stripAnthropicApiVersionSuffix,
   ANTHROPIC_DIRECT_PROVIDER_ID,
   CLAUDE_CLI_PROVIDER_ID,
 } from '@ptah-extension/shared';
@@ -588,7 +589,14 @@ export class ApiKeyStrategy implements IAuthStrategy {
       };
     }
     const providerName = provider.name;
-    const baseUrl = this.resolveProviderBaseUrl(providerId);
+    // The Claude Agent SDK always appends `/v1/messages` to ANTHROPIC_BASE_URL
+    // itself. Only a user-defined entry's base URL is free text the user may
+    // have typed WITH a trailing `/v1` (copied from a local server's
+    // OpenAI-style docs); a built-in provider's registry base URL never
+    // carries one, so this must not run for Z.AI, Requesty, and the like.
+    const baseUrl = isCustomProviderId(providerId)
+      ? stripAnthropicApiVersionSuffix(this.resolveProviderBaseUrl(providerId))
+      : this.resolveProviderBaseUrl(providerId);
     const authEnvVar = getProviderAuthEnvVar(providerId);
 
     const providerKey = await this.authSecrets.getProviderKey(providerId);

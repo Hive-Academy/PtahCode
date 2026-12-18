@@ -232,6 +232,16 @@ describe('IpcBridge — detached Display window sender role', () => {
     expect(storageUpdate).toHaveBeenCalledWith('webview-state', { ok: true });
   });
 
+  it('logs and rejects heap snapshots from the child', async () => {
+    trustDisplay();
+    await expect(
+      handlers.get('diag:heap-snapshot')?.(eventFrom(display)),
+    ).rejects.toThrow('main window only');
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Refused 'diag:heap-snapshot' from the display window"),
+    );
+  });
+
   it('refuses diag:cpu-profile from the child', async () => {
     trustDisplay();
     await expect(

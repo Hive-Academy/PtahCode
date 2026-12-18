@@ -1,0 +1,168 @@
+/*
+ * U4 connection overlay (TASK_2026_2458 P1, design-spec.md 6.1).
+ * Loaded only by the browser variant of the renderer, next to bridge.js.
+ * Every rule is scoped to #ptah-remote-overlay so the renderer styles do not
+ * change. Anubis (dark) and Anubis Light values, chosen by
+ * prefers-color-scheme (DS-4). Bottom sheet at 600 px or narrower, centered
+ * card (max 420 px) when wider. Buttons full width, 48 px.
+ */
+#ptah-remote-overlay {
+  --ptah-ro-b1: #131317;
+  --ptah-ro-b2: #1a1a20;
+  --ptah-ro-bc: #e8e6e1;
+  --ptah-ro-bcm: #989291;
+  --ptah-ro-p: #2563eb;
+  --ptah-ro-pc: #f8f7f4;
+  --ptah-ro-border: rgba(232, 230, 225, 0.22);
+  --ptah-ro-focus: #e8e6e1;
+
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--ptah-ro-b1) 82%, transparent);
+  color: var(--ptah-ro-bc);
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  font-size: 16px;
+  line-height: 24px;
+  text-align: left;
+}
+
+@media (prefers-color-scheme: light) {
+  #ptah-remote-overlay {
+    --ptah-ro-b1: #faf7f5;
+    --ptah-ro-b2: #efeae6;
+    --ptah-ro-bc: #291334;
+    --ptah-ro-bcm: #745665;
+    --ptah-ro-p: #44ebd3;
+    --ptah-ro-pc: #004a45;
+    --ptah-ro-border: rgba(41, 19, 52, 0.22);
+    --ptah-ro-focus: #291334;
+  }
+}
+
+#ptah-remote-overlay[hidden],
+#ptah-remote-overlay [hidden] {
+  display: none !important;
+}
+
+#ptah-remote-overlay *,
+#ptah-remote-overlay *::before,
+#ptah-remote-overlay *::after {
+  box-sizing: border-box;
+}
+
+#ptah-remote-overlay .ptah-ro-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  padding: 20px;
+  border: 1px solid var(--ptah-ro-border);
+  border-radius: 16px;
+  background: var(--ptah-ro-b2);
+}
+
+@media (min-width: 601px) {
+  #ptah-remote-overlay {
+    align-items: center;
+  }
+
+  #ptah-remote-overlay .ptah-ro-sheet {
+    max-width: 420px;
+  }
+}
+
+#ptah-remote-overlay .ptah-ro-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+#ptah-remote-overlay .ptah-ro-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--ptah-ro-bc);
+  overflow-wrap: anywhere;
+}
+
+#ptah-remote-overlay .ptah-ro-body {
+  margin: 0;
+  color: var(--ptah-ro-bc);
+}
+
+#ptah-remote-overlay .ptah-ro-meta {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ptah-ro-bcm);
+}
+
+#ptah-remote-overlay .ptah-ro-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 20px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--ptah-ro-p);
+  color: var(--ptah-ro-pc);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+#ptah-remote-overlay .ptah-ro-title:focus-visible,
+#ptah-remote-overlay .ptah-ro-btn:focus-visible {
+  outline: 2px solid var(--ptah-ro-focus);
+  outline-offset: 2px;
+}
+
+#ptah-remote-overlay .ptah-ro-spin {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: 3px solid var(--ptah-ro-border);
+  border-top-color: var(--ptah-ro-p);
+  border-radius: 50%;
+  animation: ptah-ro-spin 0.9s linear infinite;
+}
+
+@keyframes ptah-ro-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #ptah-remote-overlay .ptah-ro-spin {
+    animation: none;
+  }
+}
+
+#ptah-remote-overlay .ptah-ro-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}

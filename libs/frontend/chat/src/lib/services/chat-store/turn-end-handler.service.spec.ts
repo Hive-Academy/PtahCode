@@ -12,9 +12,9 @@
  *   - handleTurnEnded stamps the Stop snapshot (tasks, crons, terminal reason)
  *   - handleTurnEnded keeps a frontend-stamped abort reason when Stop has none
  *   - handleTurnEnded multi-tab fan-out (siblings sharing sessionId both stamped)
- *   - handleTurnEnded no-tab-bound → warn + no side effects; surface → silent
+ *   - handleTurnEnded no-tab-bound → debug + no side effects; surface → silent
  *   - handleTurnFailed stamps the terminal reason and routes the friendly error
- *   - handleTurnFailed no-tab-bound → warn + no side effects
+ *   - handleTurnFailed no-tab-bound → debug + no side effects
  *   - handleSubagentEnded stops a KNOWN background agent only, stamps the
  *     remaining-tasks snapshot, never flips status
  *   - formatTurnFailedError mapping table coverage
@@ -135,6 +135,7 @@ describe('TurnEndHandlerService', () => {
   let findKeyByAgentIdMock: jest.Mock;
   let getSubagentMock: jest.Mock;
   let warn: jest.SpyInstance;
+  let debug: jest.SpyInstance;
 
   beforeEach(() => {
     tabs = [makeTab()];
@@ -183,6 +184,7 @@ describe('TurnEndHandlerService', () => {
     } as unknown as AgentMonitorStore;
 
     warn = jest.spyOn(console, 'warn').mockImplementation();
+    debug = jest.spyOn(console, 'debug').mockImplementation();
 
     TestBed.configureTestingModule({
       providers: [
@@ -211,6 +213,7 @@ describe('TurnEndHandlerService', () => {
 
   afterEach(() => {
     warn.mockRestore();
+    debug.mockRestore();
     TestBed.resetTestingModule();
   });
 
@@ -308,14 +311,15 @@ describe('TurnEndHandlerService', () => {
       expect(setTurnEndedFieldsMock).toHaveBeenCalledTimes(2);
     });
 
-    it('warns and no-ops when no tab is bound to the sessionId', () => {
+    it('logs at debug and no-ops when no tab is bound to the sessionId', () => {
       tabs = [];
       service.handleTurnEnded(
         makeTurnEndedPayload({ sessionId: SESS_UNKNOWN }),
       );
 
       expect(setTurnEndedFieldsMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleTurnEnded: no tab bound to sessionId',
         expect.objectContaining({
           sessionId: SESS_UNKNOWN,
@@ -382,7 +386,7 @@ describe('TurnEndHandlerService', () => {
       });
     });
 
-    it('warns and no-ops when no tab is bound to the sessionId', () => {
+    it('logs at debug and no-ops when no tab is bound to the sessionId', () => {
       tabs = [];
       service.handleTurnFailed(
         makeTurnFailedPayload({ sessionId: SESS_UNKNOWN }),
@@ -390,7 +394,8 @@ describe('TurnEndHandlerService', () => {
 
       expect(setLastTerminalReasonMock).not.toHaveBeenCalled();
       expect(handleChatErrorMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleTurnFailed: no tab bound to sessionId',
         expect.objectContaining({
           sessionId: SESS_UNKNOWN,
@@ -530,7 +535,7 @@ describe('TurnEndHandlerService', () => {
       expect(setPendingBackgroundTasksMock).toHaveBeenCalledWith('tab-1', []);
     });
 
-    it('warns and still completes a known agent when no tab is bound to the sessionId', () => {
+    it('logs at debug and still completes a known agent when no tab is bound to the sessionId', () => {
       tabs = [];
       findByAgentIdMock.mockReturnValue(knownEntry);
 
@@ -540,7 +545,8 @@ describe('TurnEndHandlerService', () => {
 
       expect(onCompletedMock).toHaveBeenCalledTimes(1);
       expect(setPendingBackgroundTasksMock).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
+      expect(warn).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
         '[ChatStore] handleSubagentEnded: no tab bound to sessionId',
         expect.objectContaining({
           sessionId: SESS_UNKNOWN,

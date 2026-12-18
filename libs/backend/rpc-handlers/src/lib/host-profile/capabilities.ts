@@ -103,6 +103,8 @@ export const RPC_CAPABILITIES = [
    * SSH transport and the pairing tokens.
    */
   'remoteMachines',
+  /** Desktop administration of the remote browser host. */
+  'remoteAccess',
   /**
    * Host can run a provider CLI's native installer and open a terminal for
    * its sign-in (`agent:installCli`, `agent:openCliSignIn`, TASK_2026_2421).

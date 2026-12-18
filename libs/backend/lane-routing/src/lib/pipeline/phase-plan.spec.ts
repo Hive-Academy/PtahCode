@@ -218,7 +218,7 @@ it('offers only the five-point band to the decision model', () => {
   expect(isSendable(phase)).toBe(true);
 });
 
-it('ranks reported alternates before capping and keeps the system CLI default row', () => {
+it('ranks reported and configured alternates before capping and keeps the system CLI default row', () => {
   const lane = {
     kind: 'lane' as const,
     id: 'codex',
@@ -242,7 +242,7 @@ it('ranks reported alternates before capping and keeps the system CLI default ro
         {
           models: [
             { id: 'fallback-id', provenance: 'fallback' as const },
-            { id: 'live-one', provenance: 'reported' as const },
+            { id: 'live-one', provenance: 'configured' as const },
             { id: 'live-two', provenance: 'reported' as const },
             { id: 'live-three', provenance: 'reported' as const },
           ],

@@ -116,6 +116,7 @@ describe('CanvasDetailTranscriptComponent visibility', () => {
     const open = jest.fn(() => false);
     const visibleTabIds = signal<ReadonlySet<string>>(new Set());
     const tabManager = {
+      backgroundTabsRevision: signal(0).asReadonly(),
       activeTabId: signal<string | null>('parent'),
       activeTab: jest.fn(() => null),
       activeTabSessionId: signal<string | null>('owner'),

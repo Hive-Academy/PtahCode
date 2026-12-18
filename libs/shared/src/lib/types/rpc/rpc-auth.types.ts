@@ -642,6 +642,10 @@ export const SCOPED_SETTING_KEYS: Record<
     appScopable: false,
     supportedTargets: ['global'],
   },
+  'training.intern.provider': { appScopable: false, supportedTargets: ['global'] },
+  'training.intern.model': { appScopable: false, supportedTargets: ['global'] },
+  'voice.refiner.provider': { appScopable: false, supportedTargets: ['global'] },
+  'voice.refiner.model': { appScopable: false, supportedTargets: ['global'] },
 };
 
 /**

@@ -281,17 +281,21 @@ export class AskUserQuestionService {
     });
   }
 
-  handleQuestionResponse(response: AskUserQuestionResponse): void {
+  handleQuestionResponse(
+    response: AskUserQuestionResponse,
+    logId = response.id,
+  ): boolean {
     const resolved = this.registry.resolve(response.id, response);
     if (!resolved) {
       this.logger.warn(
-        `[SdkPermissionHandler] Received question response for unknown request: ${response.id}`,
+        `[SdkPermissionHandler] Received question response for unknown request: ${logId}`,
       );
-      return;
+      return false;
     }
     this.logger.debug(
-      `[SdkPermissionHandler] Handled question response for request ${response.id}`,
+      `[SdkPermissionHandler] Handled question response for request ${logId}`,
     );
+    return true;
   }
 
   /**

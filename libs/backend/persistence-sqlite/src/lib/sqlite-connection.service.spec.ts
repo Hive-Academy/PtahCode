@@ -265,6 +265,7 @@ describe('SqliteConnectionService', () => {
 
     await service.openAndMigrate();
 
+    expect(fake.pragmas).toContain('journal_size_limit = 67108864');
     expect(fake.pragmas).toContain('busy_timeout = 5000');
   });
 

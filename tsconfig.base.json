@@ -131,6 +131,9 @@
       "@ptah-extension/remote-machines": [
         "./libs/backend/remote-machines/src/index.ts"
       ],
+      "@ptah-extension/remote-access": [
+        "./libs/backend/remote-access/src/index.ts"
+      ],
       "@ptah-extension/machines-ui": [
         "./libs/frontend/machines-ui/src/index.ts"
       ],
@@ -207,6 +210,9 @@
       ],
       "@ptah-extension/lane-routing/testing": [
         "./libs/backend/lane-routing/src/testing/index.ts"
+      ],
+      "@ptah-extension/local-model-roles": [
+        "./libs/backend/local-model-roles/src/index.ts"
       ],
       "@ptah-extension/output-styles": [
         "./libs/backend/output-styles/src/index.ts"

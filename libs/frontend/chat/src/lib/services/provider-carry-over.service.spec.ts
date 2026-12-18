@@ -132,8 +132,11 @@ describe('ProviderCarryOverService', () => {
   });
 
   /** Flag a refusal for TAB/OLD and resolve its eligibility check. */
-  async function offerReady(message = 'Sign in to Claude'): Promise<CarryOverOffer> {
-    const generation = auth.flagAuthRequired('anthropic', message, ORIGIN);
+  async function offerReady(
+    message = 'Sign in to Claude',
+    errorCode: 'AUTH_REQUIRED' | 'PROVIDER_MISMATCH' = 'AUTH_REQUIRED',
+  ): Promise<CarryOverOffer> {
+    const generation = auth.flagAuthRequired('anthropic', message, ORIGIN, errorCode);
     const check = expectCall<ChatCarryOverCheckResult>('chat:carry-over-check');
     const pending = service.offerFor(generation);
     check.resolve(rpcSuccess(ELIGIBLE));
@@ -500,6 +503,30 @@ describe('ProviderCarryOverService', () => {
       expect(tabs.get(TAB)?.claudeSessionId).toBe(OLD);
     });
 
+    it('HISTORY_UNREADABLE keeps a PROVIDER_MISMATCH banner from reverting to AUTH_REQUIRED', async () => {
+      const offer = await offerReady('Sign in to Claude', 'PROVIDER_MISMATCH');
+      const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
+      const started = service.start(offer);
+      launch.resolve(failure('HISTORY_UNREADABLE'));
+      await started;
+      expect(auth.authRequiredBanner()?.errorCode).toBe('PROVIDER_MISMATCH');
+    });
+
+    it('START_FAILED (owned banner) keeps a PROVIDER_MISMATCH banner from reverting to AUTH_REQUIRED', async () => {
+      const offer = await offerReady('Sign in to Claude', 'PROVIDER_MISMATCH');
+      const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
+      const started = service.start(offer);
+      launch.resolve(
+        failure('START_FAILED', {
+          errorCode: 'AUTH_REQUIRED',
+          providerId: 'openai-codex',
+          error: 'Codex needs sign-in.',
+        }),
+      );
+      await started;
+      expect(auth.authRequiredBanner()?.errorCode).toBe('PROVIDER_MISMATCH');
+    });
+
     it('NOT_ELIGIBLE drops the offer and keeps the banner', async () => {
       const offer = await failWith(failure('NOT_ELIGIBLE'));
       expect(service.offer()).toBeNull();
@@ -667,9 +694,23 @@ describe('ProviderCarryOverService', () => {
         failure('START_FAILED', { errorCode: 'AUTH_REQUIRED', error: 'Sign in.' }),
       );
       expect(await started).toEqual({ success: false, errorAlreadyShown: true });
-      expect(flag).toHaveBeenCalledWith(null, 'Sign in.');
+      expect(flag).toHaveBeenCalledWith(null, 'Sign in.', undefined, 'AUTH_REQUIRED');
       expect(auth.authRequiredBanner()?.origin).toBeNull();
       expect(service.offer()).toBeNull();
+    });
+
+    it('START_FAILED PROVIDER_MISMATCH without a banner flags with no origin', async () => {
+      const flag = jest.spyOn(auth, 'flagAuthRequired');
+      const launch = expectCall<ChatCarryOverResult>('chat:carry-over');
+      const started = service.startFromCompact(COMPACT);
+      launch.resolve(
+        failure('START_FAILED', {
+          errorCode: 'PROVIDER_MISMATCH',
+          error: 'Provider changed.',
+        }),
+      );
+      expect(await started).toEqual({ success: false, errorAlreadyShown: true });
+      expect(flag).toHaveBeenCalledWith(null, 'Provider changed.', undefined, 'PROVIDER_MISMATCH');
     });
 
     it('START_FAILED without AUTH_REQUIRED and without a banner is the send failure', async () => {

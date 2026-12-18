@@ -18,6 +18,7 @@
 // `ngx-markdown` (an ESM-only bundle that Jest cannot parse out of the box).
 import {
   Component,
+  CUSTOM_ELEMENTS_SCHEMA,
   Input,
   NgModule,
   ChangeDetectionStrategy,
@@ -69,11 +70,17 @@ import { ComposerCompactStore } from '../../../services/composer-compact.store';
 import { ComposerAttachmentsService } from '../../../services/composer-attachments.service';
 import { COMPOSER_TRIGGER_CACHE_ENABLED } from '../../../services/composer-trigger-scheduler';
 import { ChatStore } from '../../../services/chat.store';
-import type { SendOutcome } from '../../../services/message-sender.service';
+import {
+  SESSION_FOLDER_UNAVAILABLE_CODE,
+  SESSION_FOLDER_UNAVAILABLE_TEXT,
+  SessionFolderUnavailableStore,
+  type SendOutcome,
+} from '../../../services/message-sender.service';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { PROMPT_CATALOGUE } from '@ptah-extension/chat-ui';
 import { FilePickerService } from '../../../services/file-picker.service';
 import {
+  AuthStateService,
   AutopilotStateService,
   AppStateManager,
   CommandDiscoveryFacade,
@@ -92,9 +99,11 @@ import {
 import { CompactionLifecycleService } from '../../../services/chat-store/compaction-lifecycle.service';
 import { SessionLoaderService } from '../../../services/chat-store/session-loader.service';
 import {
+  CommandCenterSendLockService,
   ConversationRegistry,
   TabSessionBinding,
 } from '@ptah-extension/chat-state';
+import { ComposerTypeToExpandDirective } from './composer-type-to-expand.directive';
 import {
   ExecutionTreeBuilderService,
   SessionManager,
@@ -546,8 +555,16 @@ describe('ChatInputComponent', () => {
   it('restores attachments and clears the draft when its tab closes', () => {
     createComponent({ sessionContextTabId: 'tile-A' });
     tabsSignal.set([{ id: 'tile-A', status: 'loaded' }]);
-    (component as any)._selectedFiles.set([{ path: '/project/a.ts' }]);
-    (component as any)._pastedImages.set([
+    const attachments = TestBed.inject(ComposerAttachmentsService);
+    attachments.files.set([{
+      path: '/project/a.ts',
+      name: 'a.ts',
+      size: 0,
+      type: 'text',
+      isLarge: false,
+      tokenEstimate: 0,
+    }]);
+    attachments.images.set([
       {
         id: 'image-1',
         data: 'abc',
@@ -877,7 +894,11 @@ describe('ChatInputComponent', () => {
         expect(switchSession).toHaveBeenCalledTimes(1);
         expect(component.resolvedIsCompacting()).toBe(false);
         expect(banner()).toBe(false);
-        expect(debug).toHaveBeenCalledTimes(1);
+        expect(debug).toHaveBeenCalledTimes(2);
+        expect(debug).toHaveBeenCalledWith(
+          expect.stringContaining('PostCompact advisory fallback applying one targeted reload'),
+          expect.objectContaining({ sessionId: SESS }),
+        );
         expect(debug).toHaveBeenCalledWith(
           expect.stringContaining('[ChatStore] PostCompact advisory received; waiting briefly for real compact_boundary'),
           { sessionId: SESS },
@@ -1053,7 +1074,10 @@ describe('ChatInputComponent', () => {
       mockFilePicker.searchFiles.mockClear();
       mockFilePicker.searchFilesRemote.mockClear();
 
-      component.handleInput({ target: { value: 'keep typing' } } as Event);
+      const input = document.createElement('textarea');
+      input.value = 'keep typing';
+      input.addEventListener('input', (event) => component.handleInput(event), { once: true });
+      input.dispatchEvent(new Event('input'));
 
       expect(component.currentMessage()).toBe('keep typing');
       expect(mockFilePicker.searchFiles).not.toHaveBeenCalled();
@@ -1701,6 +1725,104 @@ describe('ChatInputComponent', () => {
       expect(component.currentMessage()).toBe('a');
       component.handleInput({ target: { value: 'ab' } } as unknown as Event);
       expect(component.currentMessage()).toBe('ab');
+    });
+  });
+
+  describe('session folder unavailable inline state', () => {
+    it('renders the alert, blocks sends and preserves the draft for retry', async () => {
+      const sendOrQueueMessage = jest.fn().mockResolvedValue({ success: true });
+      activeTabIdSignal.set('tab-1');
+      tabsSignal.set([{ id: 'tab-1', status: 'loaded' }]);
+
+      TestBed.resetTestingModule();
+      await TestBed.configureTestingModule({
+        imports: [ChatInputComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          {
+            provide: ChatStore,
+            useValue: { ...mockChatStore, currentSessionId: signal('sess-1'), sendOrQueueMessage },
+          },
+          { provide: TabManagerService, useValue: mockTabManager },
+          { provide: AutopilotStateService, useValue: mockAutopilotState },
+          { provide: AppStateManager, useValue: { setCurrentView: jest.fn() } },
+          { provide: FilePickerService, useValue: { ...mockFilePicker, fetchError: signal(null) } },
+          { provide: CommandDiscoveryFacade, useValue: mockCommandDiscovery },
+          { provide: ClaudeRpcService, useValue: mockRpcService },
+          {
+            provide: VSCodeService,
+            useValue: { ...mockVSCodeService, config: () => ({ workspaceRoot: '/ws' }) },
+          },
+          { provide: VoiceInputService, useValue: mockVoiceInput },
+          {
+            provide: CommandCenterSendLockService,
+            useValue: { state: signal(null), isHeld: () => false },
+          },
+          {
+            provide: AuthStateService,
+            useValue: { authMethodLabel: signal(null), loadAuthStatus: jest.fn() },
+          },
+          { provide: COMPOSER_TRIGGER_CACHE_ENABLED, useValue: false },
+          ComposerCompactStore,
+        ],
+      })
+        .overrideComponent(ChatInputComponent, {
+          set: {
+            imports: [ComposerTypeToExpandDirective],
+            providers: [ComposerAttachmentsService, ComposerInputController],
+            schemas: [CUSTOM_ELEMENTS_SCHEMA],
+          },
+        })
+        .compileComponents();
+
+      const fixture = TestBed.createComponent(ChatInputComponent);
+      const store = TestBed.inject(SessionFolderUnavailableStore);
+      store.mark('tab-1', store.key('tab-1'), SESSION_FOLDER_UNAVAILABLE_TEXT);
+      fixture.detectChanges();
+      const root = fixture.nativeElement as HTMLElement;
+      const alert = root.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain(SESSION_FOLDER_UNAVAILABLE_TEXT);
+
+      const textarea = root.querySelector('textarea') as HTMLTextAreaElement;
+      textarea.value = 'Draft while folder missing';
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      fixture.detectChanges();
+
+      const sendBtn = root.querySelector<HTMLButtonElement>(
+        '[data-testid="chat-send-btn"]',
+      );
+      expect(sendBtn?.disabled).toBe(true);
+      await fixture.componentInstance.handleSend();
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+      expect(sendOrQueueMessage).not.toHaveBeenCalled();
+
+      const retryBtn = root.querySelector<HTMLButtonElement>(
+        '[data-testid="chat-folder-retry-btn"]',
+      );
+      expect(retryBtn).not.toBeNull();
+      retryBtn?.click();
+      fixture.detectChanges();
+
+      expect(store.forTab('tab-1')).toBeNull();
+      expect(root.querySelector('[data-testid="chat-folder-unavailable-notice"]')).toBeNull();
+      expect(sendBtn?.disabled).toBe(false);
+
+      // If a retry hits SESSION_FOLDER_UNAVAILABLE, keep the draft text intact.
+      sendOrQueueMessage.mockResolvedValueOnce({
+        success: false,
+        errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+        error: SESSION_FOLDER_UNAVAILABLE_TEXT,
+        errorAlreadyShown: true,
+      });
+      await fixture.componentInstance.handleSend();
+      expect(sendOrQueueMessage).toHaveBeenCalledTimes(1);
+      expect(fixture.componentInstance.currentMessage()).toBe(
+        'Draft while folder missing',
+      );
+
+      fixture.destroy();
     });
   });
 });

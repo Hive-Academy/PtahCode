@@ -623,6 +623,44 @@ describe('MemoryPromptInjector.buildSessionStartBlock — populated case', () =>
     );
   });
 
+  it('defaults to the first three observations and two corpora', async () => {
+    const memories = Array.from({ length: 10 }, (_, index) =>
+      makeRecord({
+        id: `m-${index + 1}`,
+        subject: `Workspace observation ${index + 1}`,
+      }),
+    );
+    const corpora = Array.from({ length: 5 }, (_, index) => ({
+      name: `corpus-${index + 1}`,
+      count: index + 1,
+    }));
+    const lister: IMemoryLister = {
+      listAll: jest.fn((_root?: string, _tier?: string, limit?: number) => ({
+        memories: memories.slice(0, limit),
+        total: memories.length,
+      })),
+    };
+    const injector = makeInjector(
+      makeReader({ hits: [], bm25Only: true }),
+      lister,
+    );
+
+    const result = await injector.buildSessionStartBlock(
+      'D:/ws',
+      undefined,
+      undefined,
+      corpora,
+    );
+
+    expect(lister.listAll).toHaveBeenCalledWith('D:/ws', undefined, 3, 0);
+    expect(result).toContain(
+      '1. Workspace observation 1\n2. Workspace observation 2\n3. Workspace observation 3',
+    );
+    expect(result).not.toContain('Workspace observation 4');
+    expect(result).toContain('1. corpus-1 (1)\n2. corpus-2 (2)');
+    expect(result).not.toContain('corpus-3');
+  });
+
   it('uses observationCount param to bound listAll limit', async () => {
     const lister = makeLister({
       memories: [makeRecord()],

@@ -98,9 +98,12 @@ function persistence(
         deps.appScope,
       );
       const previous = new Map<string, unknown>();
+      const previousOrder: string[] = [];
       for (const [key] of changes) {
         for (const physical of resolver.scopedKeys(key, true)) {
+          if (previous.has(physical)) continue;
           previous.set(physical, deps.store.readGlobal(physical));
+          previousOrder.push(physical);
         }
       }
       try {
@@ -110,14 +113,24 @@ function persistence(
         }
       } catch (saveError) {
         // Restore physical values, including undefined (absence). Never materialize
-        // inherited defaults at the failed target scope.
+        // inherited defaults at the failed target scope. Unwind in the
+        // REVERSE of the forward write order: each forward write's safety
+        // depended on the ones before it already having landed, so undoing
+        // the last write first, then the one before it, never re-exposes an
+        // unsafe pairing the forward order was built to avoid (e.g. a
+        // caller-ordered [permissionLevel, enabled] pair restores
+        // [enabled, permissionLevel]). Stop at the first failed restore:
+        // continuing past it could write a later key while an earlier one
+        // is still unrestored.
         const failures: unknown[] = [saveError];
-        for (const [key, value] of previous) {
+        for (const key of [...previousOrder].reverse()) {
+          const value = previous.get(key);
           if (Object.is(deps.store.readGlobal(key), value)) continue;
           try {
             await deps.store.writeGlobal(key, value);
           } catch (error) {
             failures.push(error);
+            break;
           }
         }
         if (failures.length > 1)
@@ -141,14 +154,19 @@ function persistence(
         enabled: level !== 'ask',
         permissionLevel: level,
       };
-      return save(
-        id,
-        [
-          ['autopilot.enabled', autopilot.enabled],
-          ['autopilot.permissionLevel', autopilot.permissionLevel],
-        ],
-        options,
-      );
+      // Order matters: a reader must never see `enabled: true` paired with a
+      // stale level (e.g. a dormant 'yolo'), so the level lands before the
+      // flag on enable and the flag lands before the level on disable.
+      const changes: ReadonlyArray<readonly [string, unknown]> = autopilot.enabled
+        ? [
+            ['autopilot.permissionLevel', autopilot.permissionLevel],
+            ['autopilot.enabled', autopilot.enabled],
+          ]
+        : [
+            ['autopilot.enabled', autopilot.enabled],
+            ['autopilot.permissionLevel', autopilot.permissionLevel],
+          ];
+      return save(id, changes, options);
     },
   };
 }

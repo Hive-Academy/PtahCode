@@ -191,14 +191,35 @@ function recordField(value: unknown, key: string): unknown {
     : undefined;
 }
 
+function isLaneServer(toolCall: unknown): boolean {
+  const input = recordField(toolCall, 'rawInput') ?? recordField(toolCall, 'input');
+  const server = recordField(input, 'ServerName');
+  return (
+    server === ANTIGRAVITY_ACP_PTAH_MCP_NAME ||
+    server === JSON.stringify(ANTIGRAVITY_ACP_PTAH_MCP_NAME)
+  );
+}
+
+function isGenericMcpCall(toolCall: unknown): boolean {
+  // Match the classifier's shapes (tool-call-classify.ts) so a case or
+  // punctuation variant cannot skip the lane-server check.
+  const name = recordField(toolCall, 'name');
+  const title = recordField(toolCall, 'title');
+  return (
+    (typeof name === 'string' && /^call_mcp_tool$/i.test(name)) ||
+    (typeof title === 'string' && /^MCP Tool \S+$/i.test(title))
+  );
+}
+
 /**
- * Whether the request is a call to the lane's own Ptah MCP server. agy sends
- * MCP calls with kind `other`, its own `name` field (`mcp_ptah_lane_<tool>`)
- * and the title `Run <name>`. A request of any mutating kind never counts.
+ * agy identifies the lane either by its qualified name / Run title or by
+ * ServerName on a generic MCP Tool title or call_mcp_tool request. A generic
+ * title alone never proves lane ownership. Mutating kinds never count.
  */
 function isPtahLaneTool(toolCall: unknown): boolean {
   const kind = recordField(toolCall, 'kind');
   if (kind !== undefined && kind !== 'other') return false;
+  if (isGenericMcpCall(toolCall)) return isLaneServer(toolCall);
   const name = recordField(toolCall, 'name');
   if (typeof name === 'string') return PTAH_LANE_TOOL.test(name);
   const title = recordField(toolCall, 'title');
@@ -219,8 +240,11 @@ export function antigravityGrantsWithoutAutoApprove(
   if (!extra) return false;
   const toolCall = recordField(request, 'toolCall');
   const kind = recordField(toolCall, 'kind');
-  if (typeof kind === 'string' && (READ_ONLY_KINDS.has(kind) || extra.has(kind))) {
-    return true;
+  if (typeof kind === 'string' && READ_ONLY_KINDS.has(kind)) {
+    return !isGenericMcpCall(toolCall) || isLaneServer(toolCall);
+  }
+  if (typeof kind === 'string' && extra.has(kind)) {
+    return !isGenericMcpCall(toolCall);
   }
   return isPtahLaneTool(toolCall);
 }

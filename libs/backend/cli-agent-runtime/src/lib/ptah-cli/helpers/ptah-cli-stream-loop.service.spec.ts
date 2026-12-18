@@ -1308,3 +1308,155 @@ describe('PtahCliStreamLoop tool-in-flight signal (B6)', () => {
     expect(onToolInFlightChange.mock.calls).toEqual([[true], [false]]);
   });
 });
+
+describe('PtahCliStreamLoop stall guard', () => {
+  /**
+   * An SDK stream that yields `first` messages, then does not answer until
+   * `end()` is called (tests call it so no guard poll outlives the test).
+   */
+  function stalledStream(first: SDKMessage[] = []): {
+    iterable: AsyncIterable<SDKMessage>;
+    returned: jest.Mock;
+    end: () => void;
+  } {
+    const returned = jest.fn(() => new Promise<IteratorResult<SDKMessage>>(() => undefined));
+    const pending: Array<(r: IteratorResult<SDKMessage>) => void> = [];
+    let i = 0;
+    const iterable: AsyncIterable<SDKMessage> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () =>
+          i < first.length
+            ? Promise.resolve({ done: false, value: first[i++] })
+            : new Promise<IteratorResult<SDKMessage>>((resolve) => {
+                pending.push(resolve);
+              }),
+        return: returned,
+      }),
+    };
+    const end = () => {
+      for (const resolve of pending.splice(0)) {
+        resolve({ done: true, value: undefined });
+      }
+    };
+    return { iterable, returned, end };
+  }
+
+  function makeGuardedLoop(config: {
+    stallTimeoutMs?: number;
+    isStallGuardActive?: () => boolean;
+  }) {
+    const emitSegment = jest.fn();
+    const emitOutput = jest.fn();
+    const loop = new PtahCliStreamLoop({
+      logger: createLogger(),
+      messageTransformer: createTransformerStub(),
+      emitOutput,
+      emitSegment,
+      emitStreamEvent: jest.fn(),
+      agentName: 'test-agent',
+      ...config,
+    });
+    return { loop, emitSegment, emitOutput };
+  }
+
+  const NOT_SETTLED = Symbol('not-settled');
+  const settleWithin = <T>(p: Promise<T>, ms: number) =>
+    Promise.race([
+      p,
+      new Promise<typeof NOT_SETTLED>((resolve) =>
+        setTimeout(() => resolve(NOT_SETTLED), ms),
+      ),
+    ]);
+
+  it('stays inert when stallTimeoutMs is unset', async () => {
+    const { loop, emitSegment } = makeGuardedLoop({
+      isStallGuardActive: () => true,
+    });
+    const { iterable, end } = stalledStream();
+
+    const running = loop.run(iterable);
+    await expect(settleWithin(running, 150)).resolves.toBe(NOT_SETTLED);
+    expect(emitSegment).not.toHaveBeenCalled();
+    end();
+    await expect(running).resolves.toBe(0);
+  });
+
+  it('ends a silent stream with exit code 1 and an error segment when active', async () => {
+    const { loop, emitSegment, emitOutput } = makeGuardedLoop({
+      stallTimeoutMs: 50,
+      isStallGuardActive: () => true,
+    });
+    const initMsg = {
+      type: 'system',
+      subtype: 'init',
+      session_id: VALID_UUID,
+    } as unknown as SDKMessage;
+    const { iterable, returned } = stalledStream([initMsg]);
+
+    await expect(settleWithin(loop.run(iterable), 1_000)).resolves.toBe(1);
+    expect(emitSegment).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error' }),
+    );
+    expect(emitOutput).toHaveBeenCalledWith(
+      expect.stringContaining('[Error:'),
+    );
+    // Close was requested but not awaited (it never settles here).
+    expect(returned).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not trip while the guard reports inactive (idle lane or pending approval)', async () => {
+    const { loop, emitSegment } = makeGuardedLoop({
+      stallTimeoutMs: 20,
+      isStallGuardActive: () => false,
+    });
+    const { iterable, end } = stalledStream();
+
+    const running = loop.run(iterable);
+    await expect(settleWithin(running, 150)).resolves.toBe(NOT_SETTLED);
+    expect(emitSegment).not.toHaveBeenCalled();
+    end();
+    await expect(running).resolves.toBe(0);
+  });
+
+  it('pauses the clock while an approval becomes pending mid-wait', async () => {
+    // Active for the first 30 ms, then an approval is pending until 200 ms,
+    // well past where a one-shot 50 ms timer started at 0 would have fired.
+    const startedAt = Date.now();
+    const { loop, emitSegment } = makeGuardedLoop({
+      stallTimeoutMs: 50,
+      isStallGuardActive: () => {
+        const elapsed = Date.now() - startedAt;
+        return elapsed < 30 || elapsed >= 200;
+      },
+    });
+    let delivered = false;
+    const iterable: AsyncIterable<SDKMessage> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => {
+          if (delivered) {
+            return Promise.resolve({ done: true, value: undefined });
+          }
+          delivered = true;
+          // The approval resolves and the SDK answers at 180 ms.
+          return new Promise<IteratorResult<SDKMessage>>((resolve) =>
+            setTimeout(() => resolve({ done: false, value: successResult }), 180),
+          );
+        },
+      }),
+    };
+
+    await expect(settleWithin(loop.run(iterable), 1_000)).resolves.toBe(0);
+    expect(emitSegment).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error' }),
+    );
+  });
+
+  it('passes messages through and exits 0 when the stream ends normally', async () => {
+    const { loop } = makeGuardedLoop({
+      stallTimeoutMs: 50,
+      isStallGuardActive: () => true,
+    });
+
+    await expect(loop.run(manyMessages([successResult]))).resolves.toBe(0);
+  });
+});

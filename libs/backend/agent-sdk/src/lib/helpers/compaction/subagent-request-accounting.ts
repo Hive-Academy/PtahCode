@@ -25,7 +25,7 @@ export function trackSubagentRequest(state: Pick<UsageState, 'requestOrder'>, in
  */
 export function countSubagentUsage(state: UsageState, message: Record<string, unknown> | undefined,
   usage: SubagentRequestUsage, settings: AgentBudgetSettings, policy: AgentBudgetPolicy,
-  invocationId: string, sessionId: string, taskId: string, logger: Pick<Logger, 'info' | 'warn'>): void {
+  invocationId: string, sessionId: string, taskId: string, logger: Pick<Logger, 'debug' | 'warn'>): void {
     const messageId = message?.['id'];
     const turnId = trackSubagentRequest(state, invocationId, messageId);
     // Only the newest sample may be replaced. Replays of earlier requests leave
@@ -70,7 +70,7 @@ export function countSubagentUsage(state: UsageState, message: Record<string, un
     state.contextTokens = (usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens);
     if (!sameRequest) {
       const costAuthority = transition.cost.status === 'reported' ? transition.cost.source : 'unavailable';
-      logger.info('[SubagentBudgetMonitor] Accepted subagent turn', {
+      logger.debug('[SubagentBudgetMonitor] Accepted subagent turn', {
         sessionId: sessionId, taskId, model: modelId ?? 'unavailable',
         inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
         weightedTotal: transition.snapshot.weightedTokens,

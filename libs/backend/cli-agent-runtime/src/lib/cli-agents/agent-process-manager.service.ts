@@ -1451,7 +1451,9 @@ export class AgentProcessManager {
     const routeFacts: TrustedSpawnRouteFacts | undefined = request.routeFacts;
     const laneEffort = this.spawnEnvironment.resolveReasoningEffort(cli, {
       effort: request.effort,
-      routedEffort: routeFacts?.spawnRoutingPolicy === 'off'
+      // A routed effort belongs to the routed model, not to a replacement.
+      routedEffort: routeFacts?.spawnRoutingPolicy === 'off' ||
+        (request.model !== undefined && request.model !== routeFacts?.model)
         ? undefined
         : routeFacts?.routedEffort,
       roleName: roleDefinition?.name,
