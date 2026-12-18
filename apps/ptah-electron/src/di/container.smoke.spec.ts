@@ -1875,7 +1875,8 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     const request = { jsonrpc: '2.0', id: 1, method: 'tools/call' } as const;
     await dispatcher.dispatch('agent_spawn', request, { task: 'named', cli: 'codex', pinReason: 'lane required' });
     await dispatcher.dispatch('agent_spawn', request, {
-      task: 'override', cli: 'codex', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+      task: 'override', cli: 'codex', pinReason: 'override lane required',
+      route: { routeId: facts.routeId, phaseId: facts.phaseId },
     });
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(spawn.mock.calls[1]?.[1]).toMatchObject({

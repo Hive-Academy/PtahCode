@@ -45,7 +45,7 @@ it('spawns from the gate route delivered by the Electron prompt hook and audits 
       save: async () => ({ persisted: true }),
     },
     listing: { list: async () => [{ id: 'default', provenance: 'reported' }] },
-    newRouteId: () => routeSequence++ === 0 ? 'preflight-route' : 'gate-route',
+    newRouteId: () => `gate-route${routeSequence++ === 0 ? '' : `-${routeSequence}`}`,
   });
   const list = async (): Promise<CliDetectionResult[]> => [
     { cli: 'codex', installed: true, messagingMode: 'none' },
