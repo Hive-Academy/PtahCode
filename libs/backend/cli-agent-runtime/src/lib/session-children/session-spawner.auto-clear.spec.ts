@@ -22,7 +22,7 @@ describe('delivery-time auto-clear disabled (replaced by task close-out in P6)',
     });
     const clear = jest.spyOn(h.spawner, 'clearFinishedAndCloseTabs');
     const { childSessionId: id, workspaceRoot } = await h.startChild({
-      taskId: 'TASK_2026_1234',
+      taskId: 'TASK_2026_584',
       branch: 'feat/pr-in-review',
     });
     const envelope = {

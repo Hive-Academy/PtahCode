@@ -29,7 +29,7 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
   it('closes a quiet live child in one step: ends it, clears registry, closes tab, keeps worktree/branch', async () => {
     const h = await setup();
     const child = await h.startChild({
-      taskId: 'TASK_2026_1001',
+      taskId: 'TASK_2026_584',
       branch: 'feat/close-quiet',
     });
 
@@ -285,7 +285,7 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
       undefined,
     );
     const result = await h.spawner.closeForTask({
-      taskId: 'TASK_2026_9001',
+      taskId: 'TASK_2026_584',
       branch: parent.branch,
       mainRoot: parent.workspaceRoot,
     });
@@ -320,11 +320,11 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
   it('ignores another workspace and a branch reused by a different task', async () => {
     const h = await setup();
     const child = await h.startChild({
-      taskId: 'TASK_2026_9002',
+      taskId: 'TASK_2026_001',
       branch: 'feat/reused',
     });
     const query = {
-      taskId: 'TASK_2026_9002',
+      taskId: 'TASK_2026_001',
       branch: child.branch,
       mainRoot: '/other',
     };
@@ -333,7 +333,7 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     await h.spawner.closeForTask({
       ...query,
       mainRoot: child.workspaceRoot,
-      taskId: 'TASK_2026_9001',
+      taskId: 'TASK_2026_584',
     });
     expect(h.closeTabs).not.toHaveBeenCalled();
     expect(h.registry.get(child.childSessionId)).toBeDefined();
@@ -439,7 +439,7 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
   it('closeForTask closes only linked children (by taskId or branch), skips busy linked children, and leaves unlinked children untouched', async () => {
     const h = await setup();
     const linkedFinished = await h.startChild({
-      taskId: 'TASK_2026_9001',
+      taskId: 'TASK_2026_584',
       branch: 'feat/linked-finished',
     });
     await h.spawner.stop({
@@ -459,13 +459,13 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     jest.advanceTimersByTime(SESSION_CHILD_GRACE_MS);
 
     const linkedBusy = await h.startChild({
-      taskId: 'TASK_2026_9001',
+      taskId: 'TASK_2026_584',
       branch: 'feat/linked-busy',
     });
     h.phases.set(linkedBusy.childSessionId, 'generating');
 
     const unlinkedFinished = await h.startChild({
-      taskId: 'TASK_2026_9999',
+      taskId: 'TASK_2026_001',
       branch: 'feat/other-task',
     });
     await h.spawner.stop({
@@ -474,7 +474,7 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     });
 
     const result = await h.spawner.closeForTask({
-      taskId: 'TASK_2026_9001',
+      taskId: 'TASK_2026_584',
       branch: 'feat/linked-merged',
       mainRoot: linkedFinished.workspaceRoot,
     });
