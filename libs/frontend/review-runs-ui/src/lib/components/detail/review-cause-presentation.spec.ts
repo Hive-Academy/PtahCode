@@ -13,6 +13,12 @@ describe('cause presentation', () => {
     expect(causeLensCount(run(...stages.slice(0, 16)))).toBeNull();
     expect(causeLensCount(run(...stages))).toBeNull();
   });
+  it('names each admission gate and presents legacy rows neutrally', () => {
+    expect(causePresentation('no-room').label).toBe('No selectable lane');
+    expect(causePresentation('budget').label).toBe('PR lane cap reached');
+    expect(causePresentation('operator-reserve').label).toBe('Operator slot reserved');
+    expect(causePresentation('review-capacity').label).toBe('Review capacity full');
+  });
   it('presents every cause', () => {
     for (const cause of ['usage-limit', 'auth', 'timeout', 'deadline', 'no-room', 'output-missing', 'output-invalid', 'source-mutated', 'lane-failed', 'other'] as const) expect(causePresentation(cause).label).toBeTruthy();
   });

@@ -15,7 +15,7 @@ export interface IReviewLaneClock {
 }
 
 export type AdmissionResult =
-  | { status: 'admitted'; release: () => void }
+  | { status: 'admitted'; settle: (charge: boolean) => void; release: () => void }
   | { status: 'partial'; reason: 'deadline' | 'budget' | 'review-capacity' | 'operator-reserve' };
 
 /** Singleton shared by all PR workers. No queue: D12 requires immediate partial coverage. */
@@ -39,7 +39,16 @@ export class ReviewLaneAdmissionService {
     this.active++;
     this.launchedByPr.set(prKey, (this.launchedByPr.get(prKey) ?? 0) + 1);
     let released = false;
-    return { status: 'admitted', release: () => {
+    let settled = false;
+    return { status: 'admitted', settle: (charge) => {
+      if (settled) return;
+      settled = true;
+      if (!charge) {
+        const reserved = this.launchedByPr.get(prKey) ?? 0;
+        if (reserved <= 1) this.launchedByPr.delete(prKey);
+        else this.launchedByPr.set(prKey, reserved - 1);
+      }
+    }, release: () => {
       if (!released) { this.active--; released = true; }
     } };
   }
