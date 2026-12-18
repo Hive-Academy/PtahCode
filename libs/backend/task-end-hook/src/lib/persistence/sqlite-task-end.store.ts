@@ -198,6 +198,8 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
         .get(value.repoId, value.taskId, value.prNumber));
       const storedRoot = normalizeWorkspaceRoot(row.mainRoot);
       const incomingRoot = normalizeWorkspaceRoot(value.mainRoot);
+      const storedPath = normalizeWorkspaceRoot(row.worktreePath);
+      const incomingPath = normalizeWorkspaceRoot(value.worktreePath);
       const fields: CloseOutIdentityConflict['fields'][number][] = [];
       if (row.prUrl !== value.prUrl) {
         fields.push({ field: 'prUrl', stored: row.prUrl, incoming: value.prUrl });
@@ -211,9 +213,11 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
           WHERE run_id = ?`).run(JSON.stringify(conflict), now, row.runId);
       } else if (
         value.linked &&
-        normalizeWorkspaceRoot(row.worktreePath) === storedRoot &&
-        normalizeWorkspaceRoot(value.worktreePath) !== incomingRoot &&
-        value.branch.trim() !== ''
+        value.worktreePath.trim() !== '' &&
+        incomingPath !== incomingRoot &&
+        incomingPath !== storedPath &&
+        value.branch.trim() !== '' &&
+        (storedPath === storedRoot || (row.linked && this.canReplaceCloseOutWorktree(row.runId)))
       ) {
         this.db.prepare(`UPDATE task_close_out_runs
           SET worktree_path = ?, branch = ?, identity_conflict = NULL, updated_at = ?
@@ -237,6 +241,12 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
         ? { kind: 'run', record }
         : { kind: 'conflict', record, fields: fields.map(({ field }) => field) };
     })();
+  }
+
+  private canReplaceCloseOutWorktree(runId: string): boolean {
+    return this.db.prepare(`SELECT step FROM task_close_out_steps
+      WHERE run_id = ? AND step IN ('worktree', 'branch')
+        AND state IN ('pending', 'refused')`).all(runId).length === 2;
   }
 
   getCloseOut(runId: string): CloseOutRunRecord | null {
