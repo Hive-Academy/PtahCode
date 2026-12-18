@@ -88,7 +88,7 @@ function harness(options: HarnessOptions = {}) {
   const attempt = selection.beginAttempt();
   const memory = memoryRepository();
   const lenses = new LensStageRunner(runner, options.repository ?? memory.repository);
-  return { ...memory, gateway, spawned, attempt, selection, store, logger,
+  return { ...memory, runner, files, gateway, spawned, attempt, selection, store, logger,
     run: (target: ReviewQueueClaim = claim, signal?: AbortSignal, deadline = 10_000_000) =>
       lenses.run(target, context, deadline, attempt, signal) };
 }
@@ -121,6 +121,46 @@ describe('LensStageRunner checkpoints', () => {
 });
 
 describe('LensStageRunner lane diversity through the real lane runner (#1481)', () => {
+  it('completes triage, four balanced lenses and verification despite a broken profile', async () => {
+    const broken = 'ptah-cli:pc-broken';
+    const lanes = [lane('full', 'full', 'at-limit'), lane('codex'), lane('antigravity', 'antigravity', 'unknown'), lane(broken, 'ollama')];
+    const h = harness({ lists: [lanes], settings: { pool: lanes.map(({ id }) => ({ lane: id, model: null })),
+      pins: { verifier: { lane: broken, model: null } } },
+      spawn: async ({ laneId }) => {
+        if (laneId === broken) throw new ReviewLaneSpawnError(new Error('ptah-cli CLI is not installed.'), false, null);
+        return { usage: UNKNOWN_LANE_RUN_USAGE(false) };
+      } });
+    const request = { repo: claim.repo, prKey: 'Hive-Academy/PtahCode#1', attemptId: claim.attemptId,
+      attemptRoot: context.attemptRoot, headSha: sha, prompt: 'review', runDeadlineMs: 10_000_000, attempt: h.attempt };
+    expect((await h.runner.run({ ...request, kind: 'triage' })).status).toBe('completed');
+    const results = await h.run();
+    expect(results.map(({ result }) => result.status)).toEqual(Array(4).fill('completed'));
+    expect(families(results)).toEqual(['codex', 'antigravity', 'codex', 'antigravity']);
+    expect(results[1].result.limitCheck).toBe('unavailable');
+    jest.spyOn(h.files, 'readOutput').mockResolvedValue(JSON.stringify([{ schemaVersion: 1, candidateId: 'candidate',
+      headSha: sha, verdict: 'inconclusive', checkedEvidence: [{ path: 'a.ts', line: 1, observation: 'checked' }],
+      reason: 'no disproof', confidence: 0.5, verifierFamily: 'codex' }]));
+    expect((await h.runner.run({ ...request, kind: 'verifier', verifierBatch: true })).status).toBe('completed');
+    expect(h.spawned.map(({ laneId }) => laneId)).toEqual(['codex', 'codex', 'antigravity', broken, 'codex', 'antigravity', 'codex']);
+    const fresh = await h.selection.beginAttempt().choose({ kind: 'verifier' });
+    expect(fresh.choice?.lane.id).toBe(broken);
+  });
+
+  it('keeps manager-wide capacity refusals out of lens failover', async () => {
+    const h = harness({ spawn: async () => {
+      throw new ReviewLaneSpawnError(new Error('Maximum concurrent agent limit reached (4). Stop a running agent.'), false, null);
+    } });
+    const results = await h.run();
+    expect(results.map(({ result }) => result)).toEqual(Array(4).fill(expect.objectContaining({ reason: 'review-capacity' })));
+    expect(h.spawned).toHaveLength(4);
+  });
+
+  it('balances lanes within a shared family', async () => {
+    const h = harness({ lists: [[lane('first', 'codex'), lane('second', 'codex')]] });
+    await h.run();
+    expect(h.spawned.map(({ laneId }) => laneId)).toEqual(['first', 'second', 'first', 'second']);
+  });
+
   it('spreads lenses over the listed families with empty settings and sends no model (Req 2.1, 2.2)', async () => {
     const h = harness();
     const results = await h.run();
@@ -155,13 +195,14 @@ describe('LensStageRunner lane diversity through the real lane runner (#1481)', 
     h.checkpoints.set(prior, { status: 'completed', family: 'claude', output: { schemaVersion: 1, headSha: sha, findings: [], coverage: [] } });
     const results = await h.run();
     expect(results[0].result).toMatchObject({ status: 'completed', family: 'claude' });
-    expect(h.spawned.map(({ laneId }) => laneId)).toEqual(['codex', 'gemini', 'codex']);
+    // The legacy checkpoint names no lane. Only codex and gemini have known lane uses.
+    expect(h.spawned.map(({ laneId }) => laneId)).toEqual(['codex', 'gemini', 'claude']);
   });
 
   it('does not choose a lane that turned at-limit between lenses (Req 2.8)', async () => {
     const h = harness({ lists: [THREE, [lane('codex'), lane('claude', 'claude', 'at-limit'), lane('gemini')]] });
     await h.run();
-    expect(h.spawned.map(({ laneId }) => laneId)).toEqual(['codex', 'gemini', 'codex', 'codex']);
+    expect(h.spawned.map(({ laneId }) => laneId)).toEqual(['codex', 'gemini', 'codex', 'gemini']);
   });
 
   it('honours a lens pin and counts it for earlier and later lenses (Req 3.1, 3.2)', async () => {

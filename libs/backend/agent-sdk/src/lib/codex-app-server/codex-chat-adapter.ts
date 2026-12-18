@@ -18,6 +18,8 @@ import {
   type CodexExecutionProfile,
   type CodexModelInfo,
   type CodexMcpSecrets,
+  type CodexApiLaunchCredentialPort,
+  type CodexSelection,
   type CodexRuntime,
   type CodexThreadIdentity,
   type CodexTurnInput,
@@ -133,7 +135,15 @@ export interface CodexChatAdapterPorts {
     config: AgentSessionStartConfig | AgentSessionResumeConfig,
     sessionId?: SessionId,
   ): Promise<{
-    readonly profile: CodexExecutionProfile;
+    readonly profile: CodexExecutionProfile & {
+      readonly disabledUserMcpServers?: readonly string[];
+      readonly admitChatDispatch?: (home: string, connection: string) => Promise<boolean>;
+    };
+    /** Host-local only. Never persist or send these through MCP or chat RPC. */
+    readonly apiLaunch?: {
+      readonly selection: CodexSelection;
+      readonly apiCredential: CodexApiLaunchCredentialPort;
+    };
     /** Admitted once for this open, independent of live billing checks. */
     readonly usageRef?: string;
     readonly billingMode?: 'subscription' | 'api-key' | 'unknown';
@@ -484,6 +494,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       if (
         (resumeId && id !== resumeId) ||
         identity.providerId !== prepared.profile.providerId ||
+        identity.apiTransport !== (identity.providerId === 'codex-api' ? 'env-key' : undefined) ||
         identity.normalizedHome !== prepared.profile.normalizedHome
       )
         throw new CodexChatAdapterError('identity-mismatch', 'identity');
@@ -647,12 +658,22 @@ export class CodexChatAdapter implements NativeChatAdapter {
     resumeId?: SessionId,
   ): ReturnType<CodexChatAdapterPorts['profile']> {
     const prepared = await this.ports.profile(config, resumeId);
+    const { profile, resume, apiLaunch } = prepared;
+    const api = profile.providerId === 'codex-api';
+    const wrongProvider = resume && (
+      !isCodexConnectionId(resume.providerId) ||
+      resume.providerId !== profile.providerId ||
+      resume.apiTransport !== (api ? 'env-key' : undefined)
+    );
+    const invalidLaunch = api
+      ? !apiLaunch?.apiCredential || !apiLaunch.selection ||
+        !profile.admitChatDispatch || !Array.isArray(profile.disabledUserMcpServers) ||
+        profile.disabledUserMcpServers.includes('ptah') ||
+        profile.mcpServers.some(server => server.transport === 'stdio')
+      : !!apiLaunch;
     if (
-      !isCodexConnectionId(prepared.profile.providerId) ||
-      (prepared.resume && (
-        prepared.resume.providerId !== prepared.profile.providerId ||
-        prepared.resume.normalizedHome !== prepared.profile.normalizedHome
-      )) ||
+      wrongProvider || invalidLaunch || !isCodexConnectionId(profile.providerId) ||
+      (resume && resume.normalizedHome !== profile.normalizedHome) ||
       prepared.profile.consumer !== (config.consumer ?? 'chat') ||
       !!resumeId !== !!prepared.resume ||
       (resumeId && prepared.resume?.threadId !== resumeId)
@@ -662,6 +683,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
       } catch (cleanupError) {
         this.failure(cleanupError, 'credential cleanup');
       }
+      if (wrongProvider)
+        throw Object.assign(new CodexChatAdapterError('identity-mismatch', 'identity'), {
+          message: 'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+        });
+      if (invalidLaunch) throw new CodexChatAdapterError('unavailable', 'billing');
       throw new CodexChatAdapterError('identity-mismatch', 'identity');
     }
     return prepared;
@@ -675,6 +701,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     const matches = () => {
       const live = context.identity;
       return live.providerId === expected.providerId &&
+        live.apiTransport === expected.apiTransport &&
         live.normalizedHome === expected.normalizedHome &&
         live.processGeneration === expected.processGeneration &&
         live.contextId === expected.contextId &&
@@ -744,6 +771,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
     preserveTurnSettings: boolean,
   ): Promise<CodexContext> {
     const runtime = this.runtimeForScope(scope, consumer);
+    if (prepared.apiLaunch) {
+      const { selection, apiCredential } = prepared.apiLaunch;
+      return runtime.open(prepared.profile, prepared.resume, prepared.secrets, selection, {
+        apiCredential, preserveTurnSettings,
+      });
+    }
     return preserveTurnSettings
       ? runtime.open(
           prepared.profile,

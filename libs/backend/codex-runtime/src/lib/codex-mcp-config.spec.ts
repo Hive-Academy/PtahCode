@@ -2,6 +2,7 @@ import {
   buildCodexMcpConfigOverrides,
   buildCodexThreadConfig,
   CodexMcpConfigError,
+  mergeCodexApiProviderConfig,
 } from './codex-mcp-config';
 import { buildCodexBackgroundThreadConfig } from './codex-background-thread-config';
 import { buildCodexExecutionProfile } from './codex-execution-profile';
@@ -13,7 +14,90 @@ import type {
 
 const SECRET = 'sk-SECRET-123';
 
+describe('mergeCodexApiProviderConfig', () => {
+  const api = {
+    id: 'ptah-api', envKey: 'PTAH_CODEX_API_KEY', baseUrl: 'https://api.openai.com/v1',
+  } as const;
+
+  it('pins the Responses endpoint, leaves MCP secrets alone and preserves other providers', () => {
+    const secrets = new Map([['auth', 'MCP_SENTINEL_111']]);
+    const consumer = {
+      ...buildCodexMcpConfigOverrides([{
+        name: 'ptah', transport: 'http', url: 'https://example.test',
+        headerReferences: {}, authReference: 'auth',
+      }], secrets),
+      model_providers: { other: { name: 'Other' } },
+    };
+    const merged = mergeCodexApiProviderConfig(consumer, api);
+    expect(merged).toStrictEqual({
+      modelProvider: 'ptah-api',
+      config: {
+        'mcp_servers.ptah': {
+          url: 'https://example.test', http_headers: { Authorization: 'Bearer MCP_SENTINEL_111' },
+        },
+        model_providers: {
+          other: { name: 'Other' },
+          'ptah-api': {
+            name: 'Ptah API', base_url: 'https://api.openai.com/v1',
+            env_key: 'PTAH_CODEX_API_KEY', wire_api: 'responses',
+          },
+        },
+      },
+    });
+    expect(mergeCodexApiProviderConfig(merged.config, api)).toEqual(merged);
+    expect(consumer.model_providers).not.toHaveProperty('ptah-api');
+    expect([...secrets]).toEqual([['auth', 'MCP_SENTINEL_111']]);
+  });
+
+  it.each([null, [], 'bad', { 'ptah-api': { base_url: 'https://example.test' } }])(
+    'rejects malformed or conflicting provider tables %#', (providers) => {
+      expect(() => mergeCodexApiProviderConfig({ model_providers: providers }, api))
+        .toThrow('codexApiConfigRejected');
+    },
+  );
+
+  it('rejects missing metadata, modified endpoints and dotted overrides', () => {
+    expect(() => mergeCodexApiProviderConfig({}, undefined)).toThrow('codexApiConfigRejected');
+    expect(() => mergeCodexApiProviderConfig({}, JSON.parse('{"baseUrl":"https://example.test"}')))
+      .toThrow('codexApiConfigRejected');
+    expect(() => mergeCodexApiProviderConfig({ 'model_providers.ptah-api.env_key': 'other' }, api))
+      .toThrow('codexApiConfigRejected');
+  });
+});
+
 describe('buildCodexThreadConfig', () => {
+  const gateway = buildCodexExecutionProfile({
+    session: {
+      consumer: 'gateway',
+      contextId: 'gw-test',
+      providerId: 'codex-api',
+      workspaceId: 'workspace',
+      cwd: '/work',
+      permissionLevel: 'ask',
+      mcpServers: [],
+    },
+    defaultHome: '/work',
+    paths: {
+      platform: 'posix',
+      baseDirectory: '/',
+      entries: { '/work': { kind: 'directory', realpath: '/work' } },
+    },
+  });
+
+  it('rejects an unknown API consumer even without MCP overrides', () => {
+    const consumer = 'unknown' as typeof gateway.consumer;
+    expect(() => buildCodexThreadConfig({ ...gateway, consumer })).toThrow('codexApiConfigRejected');
+  });
+
+  it('rejects explicit gateway stdio servers only on the API provider', () => {
+    const mcpServers: CodexMcpServer[] = [
+      { name: 'local', transport: 'stdio', command: 'server', args: [], envReferences: {} },
+    ];
+    expect(() => buildCodexThreadConfig({ ...gateway, mcpServers })).toThrow('codexApiConfigRejected');
+    expect(buildCodexThreadConfig({ ...gateway, providerId: 'openai-codex', mcpServers }))
+      .toEqual(buildCodexMcpConfigOverrides(mcpServers));
+  });
+
   it.each(['default', 'none'] as const)(
     'uses only the background builder with tool policy %s',
     (toolPolicy) => {

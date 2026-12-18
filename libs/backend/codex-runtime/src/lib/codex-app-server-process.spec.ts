@@ -1,4 +1,5 @@
-import { CodexProtocolError } from './codex-protocol-validator';
+import { mergeCodexApiProviderConfig } from './codex-mcp-config';
+import { CodexProtocolError, codexRequestSchemas } from './codex-protocol-validator';
 import { EventEmitter } from 'node:events';
 import {
   chmodSync,
@@ -12,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import type {
+  ProcessSpawnRequest,
   ProcessQuery,
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
@@ -343,6 +345,121 @@ describe('CodexAppServerProcess', () => {
       if (original) Object.defineProperty(process, 'platform', original);
     }
   });
+  describe('API launch isolation', () => {
+    const key = 'SENTINEL_KEY_9f8a7b';
+    const api = { ...profile, providerId: 'codex-api' };
+    const guards = [
+      'app-server', '-c', 'shell_environment_policy.ignore_default_excludes=false',
+      '-c', 'features.shell_snapshot=false',
+    ];
+    const materializeEnv = jest.fn(() => ({ PTAH_CODEX_API_KEY: key }));
+    const credential = { revision: 1, materializeEnv };
+
+    beforeEach(() => {
+      materializeEnv.mockClear();
+    });
+
+    it.each(['installed', 'bundled'] as const)('isolates the %s child after wrapping', async (source) => {
+      const wrap = jest.fn((request: ProcessSpawnRequest) => ({ ...request, detached: true }));
+      runtime = new CodexAppServerProcess(
+        spawner, { ...executable, source, version: '0.177.3' }, api, { onNotification, onRequest },
+        logger, wrap, undefined, credential,
+      );
+      await start();
+      const spawn = jest.mocked(spawner.spawnProcess);
+      expect(wrap.mock.invocationCallOrder[0]).toBeLessThan(materializeEnv.mock.invocationCallOrder[0]);
+      expect(materializeEnv.mock.invocationCallOrder[0]).toBeLessThan(spawn.mock.invocationCallOrder[0]);
+      expect(materializeEnv).toHaveBeenCalledTimes(1);
+      expect(wrap.mock.calls[0][0].env).not.toHaveProperty('PTAH_CODEX_API_KEY');
+      expect(JSON.stringify(wrap.mock.calls)).not.toContain(key);
+      expect(spawn.mock.calls[0][0]).toMatchObject({
+        args: guards, detached: true, env: { PTAH_CODEX_API_KEY: key },
+      });
+      expect(spawn.mock.calls[0][0].env).not.toBe(wrap.mock.calls[0][0].env);
+      child.stderr.write('failure ' + key.slice(0, 6));
+      child.stderr.write(key.slice(6) + '\n');
+      expect(runtime.stderrTail()).toContain('failure [REDACTED]');
+      expect(JSON.stringify([child.frames, runtime.stderrTail(), ...Object.values(logger).map(
+        (entry) => entry.mock.calls,
+      )])).not.toContain(key);
+    });
+
+    it('sends only provider metadata in thread frames and no credential in turn frames', async () => {
+      runtime = new CodexAppServerProcess(
+        spawner, executable, api, { onNotification, onRequest }, logger, undefined, undefined, credential,
+      );
+      await start();
+      const merged = mergeCodexApiProviderConfig({}, {
+        id: 'ptah-api', envKey: 'PTAH_CODEX_API_KEY', baseUrl: 'https://api.openai.com/v1',
+      });
+      const params = codexRequestSchemas['thread/start'].params.parse(merged);
+      expect(params).toEqual(merged);
+      const requests = [
+        runtime.request('thread/start', params),
+        runtime.request('thread/resume', { ...params, threadId: 'thread' }),
+        runtime.request('turn/start', { threadId: 'thread', input: [{ type: 'text', text: 'hello' }] }),
+      ];
+      for (const [index, request] of requests.entries()) {
+        child.send({ id: index + 2, error: { code: -32602, message: 'fixture refusal' } });
+        await expect(request).rejects.toMatchObject({ rpcCode: -32602 });
+      }
+      expect(child.frames.slice(-3)).toMatchObject([
+        { method: 'thread/start', params },
+        { method: 'thread/resume', params: { ...params, threadId: 'thread' } },
+        { method: 'turn/start', params: { threadId: 'thread' } },
+      ]);
+      expect(JSON.stringify(child.frames)).not.toContain(key);
+    });
+
+    it('blocks a wrapper that removes isolation guards before materialization', async () => {
+      runtime = new CodexAppServerProcess(
+        spawner, executable, api, { onNotification, onRequest }, logger,
+        (request) => ({ ...request, args: ['app-server'] }), undefined, credential,
+      );
+      await expect(runtime.start()).rejects.toMatchObject({ code: 'codexApiProviderUnsupported' });
+      expect(materializeEnv).not.toHaveBeenCalled();
+      expect(spawner.spawnProcess).not.toHaveBeenCalled();
+    });
+
+    it('excludes host and supplied API credentials from ChatGPT', async () => {
+      jest.replaceProperty(process, 'env', { PTAH_CODEX_API_KEY: key, LANG: 'en' });
+      runtime = new CodexAppServerProcess(
+        spawner, executable, { ...profile, providerId: 'openai-codex' }, { onNotification, onRequest },
+        logger, undefined, undefined, credential,
+      );
+      await start();
+      const request = jest.mocked(spawner.spawnProcess).mock.calls[0][0];
+      expect(request.args).toEqual(['app-server']);
+      expect(request.env).toEqual({ LANG: 'en', CODEX_HOME: profile.normalizedHome });
+      expect(materializeEnv).not.toHaveBeenCalled();
+    });
+
+    it('drops the failed spawn environment and nested causes', async () => {
+      jest.mocked(spawner.spawnProcess).mockImplementation(() => {
+        throw new Error(key, { cause: new Error(key) });
+      });
+      runtime = new CodexAppServerProcess(
+        spawner, executable, api, { onNotification, onRequest }, logger, undefined, undefined, credential,
+      );
+      const starting = runtime.start();
+      await expect(starting).rejects.toMatchObject({ code: 'codexApiProviderUnsupported' });
+      await expect(starting).rejects.not.toHaveProperty('cause');
+      expect(JSON.stringify(jest.mocked(spawner.spawnProcess).mock.calls)).not.toContain(key);
+      expect(JSON.stringify(Object.values(logger).map((entry) => entry.mock.calls))).not.toContain(key);
+    });
+
+    it('does not resolve a credential after abort in the wrapper', async () => {
+      const controller = new AbortController();
+      runtime = new CodexAppServerProcess(
+        spawner, executable, api, { onNotification, onRequest }, logger,
+        (request) => { controller.abort(); return request; }, undefined, credential,
+      );
+      await expect(runtime.start(controller.signal)).rejects.toThrow('Codex initialization failed');
+      expect(materializeEnv).not.toHaveBeenCalled();
+      expect(spawner.spawnProcess).not.toHaveBeenCalled();
+    });
+  });
+
   it('passes the original request through an optional spawn wrapper', async () => {
     const wrapper = jest.fn((request) => ({ ...request, detached: true }));
     runtime = new CodexAppServerProcess(

@@ -11,6 +11,16 @@
  */
 
 import 'reflect-metadata';
+import {
+  assertCodexApiExecutableSupported,
+  selectCodexExecutable,
+} from '@ptah-extension/codex-runtime';
+
+jest.mock('@ptah-extension/codex-runtime', () => ({
+  ...jest.requireActual('@ptah-extension/codex-runtime'),
+  selectCodexExecutable: jest.fn(),
+  assertCodexApiExecutableSupported: jest.fn(),
+}));
 
 import type {
   ConfigManager,
@@ -61,6 +71,7 @@ interface Harness {
   rpcHandler: MockRpcHandler;
   verify: jest.Mock;
   recorder: ConnectionCheckRecorder;
+  keys: NativeApiKeyAccess;
 }
 
 function makeHarness(
@@ -104,6 +115,7 @@ function makeHarness(
   const authSecrets = createMockAuthSecretsService({
     providerKeys: { 'z-ai': KEY },
   }) as unknown as IAuthSecretsService;
+  const keys = new NativeApiKeyAccess(authSecrets);
   const handlers = new AuthRpcHandlers(
     createMockLogger() as unknown as Logger,
     rpcHandler as unknown as RpcHandler,
@@ -133,7 +145,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     { verify, cancel: jest.fn() } as unknown as DraftVerificationService,
     recorder,
-    new NativeApiKeyAccess(authSecrets),
+    keys,
     { forgetAmbientCredential: jest.fn() },
     undefined,
     undefined,
@@ -171,7 +183,7 @@ function makeHarness(
       },
     ],
   }));
-  return { rpcHandler, verify, recorder };
+  return { rpcHandler, verify, recorder, keys };
 }
 
 async function rpc(h: Harness, method: string, params: unknown) {
@@ -249,7 +261,7 @@ describe('auth:checkConnection Codex home', () => {
     activeAccountConfirmed: false,
   } as const;
 
-  it.each(['openai-codex', 'codex-api'])(
+  it.each(['openai-codex'])(
     'only attaches fresh public facts to the %s reply',
     async (providerId) => {
       const snapshot = jest
@@ -260,7 +272,7 @@ describe('auth:checkConnection Codex home', () => {
       const response = await check();
       expect(response.data).toMatchObject({
         codexHome: home,
-        status: providerId === 'openai-codex' ? 'verified' : 'failed',
+        status: 'verified',
       });
       expect(JSON.stringify(response)).not.toContain(KEY);
       expect(h.recorder.get(providerId)).toBeDefined();
@@ -274,7 +286,7 @@ describe('auth:checkConnection Codex home', () => {
       snapshot.mockResolvedValueOnce(api);
       expect((await check()).data).toMatchObject({
         codexHome: api,
-        status: providerId === 'codex-api' ? 'verified' : 'failed',
+        status: 'failed',
       });
       const busy = {
         ...home,
@@ -293,7 +305,7 @@ describe('auth:checkConnection Codex home', () => {
     },
   );
 
-  it.each(['openai-codex', 'codex-api'])(
+  it.each(['openai-codex'])(
     'omits the snapshot without a host for %s',
     async (providerId) => {
       const response = await rpc(makeHarness(), 'auth:checkConnection', {
@@ -304,15 +316,38 @@ describe('auth:checkConnection Codex home', () => {
     },
   );
 
-  it('preserves a rejected key across a busy check and a fresh activation snapshot', async () => {
-    const snapshot = jest
-      .fn()
-      .mockResolvedValueOnce({ ...home, busy: true })
-      .mockResolvedValueOnce({
-        ...home,
-        homeAccount: 'apiKey',
-        ptahActivated: true,
-      });
+  const selected = { path: 'test-cli', version: '0.177.3', source: 'installed', reason: 'test' } as const;
+  const bundledFallback = { ...selected, path: 'fallback', source: 'bundled' } as const;
+  beforeEach(() => {
+    jest.mocked(selectCodexExecutable).mockResolvedValue({ selected, bundledFallback });
+    jest.mocked(assertCodexApiExecutableSupported).mockResolvedValue(undefined);
+  });
+
+  it('checks binary support before the slot and never reads the home', async () => {
+    const snapshot = jest.fn();
+    const h = makeHarness({}, undefined, undefined, snapshot);
+    const status = jest.spyOn(h.keys, 'status');
+    const check = () => rpc(h, 'auth:checkConnection', { providerId: 'codex-api' });
+    jest.mocked(assertCodexApiExecutableSupported).mockRejectedValueOnce(new Error(KEY));
+    const unsupported = await check();
+    expect(unsupported.data).toMatchObject({ status: 'failed', reason: 'not-installed' });
+    expect(JSON.stringify(unsupported)).not.toContain(KEY);
+    expect(status).not.toHaveBeenCalled();
+    expect(assertCodexApiExecutableSupported).toHaveBeenCalledWith(selected, bundledFallback);
+    expect((await check()).data).toMatchObject({ reason: 'no-stored-credential' });
+    status.mockResolvedValueOnce({ status: 'unreadable' });
+    expect((await check()).data).toMatchObject({ reason: 'unclassified' });
+    await h.keys.save('codex', KEY);
+    const saved = await check();
+    expect(saved.data).toMatchObject({ status: 'verified' });
+    expect(saved.data).not.toHaveProperty('codexHome');
+    expect(JSON.stringify(saved)).not.toContain(KEY);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(h.verify).not.toHaveBeenCalled();
+  });
+
+  it('preserves a rejected key across a local check', async () => {
+    const snapshot = jest.fn();
     const h = makeHarness({}, undefined, undefined, snapshot);
     const providerId = 'codex-api';
     const rejected = {
@@ -322,11 +357,11 @@ describe('auth:checkConnection Codex home', () => {
       checkedAt: new Date().toISOString(),
     } as const;
     h.recorder.complete(h.recorder.begin(providerId), rejected);
-    for (const busy of [true, false]) {
-      const result = await rpc(h, 'auth:checkConnection', { providerId });
-      expect(result.data).toMatchObject({ ...rejected, codexHome: { busy } });
-      expect(h.recorder.get(providerId)).toEqual(rejected);
-    }
+    await h.keys.save('codex', KEY);
+    const result = await rpc(h, 'auth:checkConnection', { providerId });
+    expect(result.data).toEqual(rejected);
+    expect(h.recorder.get(providerId)).toEqual(rejected);
+    expect(snapshot).not.toHaveBeenCalled();
   });
 
   it.each([

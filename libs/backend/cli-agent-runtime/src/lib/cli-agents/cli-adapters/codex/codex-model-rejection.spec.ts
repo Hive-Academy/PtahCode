@@ -1,9 +1,18 @@
+import { terminalModelAdvice } from './codex-app-server-lane-rejection';
 import {
   codexModelRejectionMessage,
   codexTextExcerpt,
 } from './codex-model-rejection';
 
 describe('codexModelRejectionMessage', () => {
+  it('never quotes API diagnostics or the rejected model in lane advice', () => {
+    const secret = 'SENTINEL_KEY_9f8a7b';
+    const advice = terminalModelAdvice(`model_not_found ${secret}`, { model: secret }, 'codex-api');
+    expect(advice).toContain('Choose a model');
+    expect(advice).not.toContain(secret);
+    expect(terminalModelAdvice(secret, {}, 'codex-api')).toBeUndefined();
+  });
+
   it.each([
     "The 'gpt-6-sol' model is not supported when using Codex with a ChatGPT account.",
     'model_not_found: The requested model does not exist',

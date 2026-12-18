@@ -812,7 +812,7 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   });
 
   it.each<[Partial<CodexHomeSnapshot>, string]>([
-    [{ homeAccount: 'signedOut' }, 'home-signed-out'],
+    [{ homeAccount: 'signedOut' }, 'needs-key'],
     [{ homeAccount: 'homeMissing', reason: 'home-missing' }, 'needs-key'],
   ])('omits the Codex credential row for %p when the status says Needs key', (home, expectedState) => {
     const state = codexMissingKey(home);
@@ -823,11 +823,12 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
     expect(element.textContent).not.toContain('No key saved');
   });
 
-  it('states the missing key once when the native status only says Codex is not installed', () => {
+  it('states the missing key once even when the home reports a missing executable', () => {
     render({ nativeState: codexMissingKey({ homeAccount: 'unknown', installed: false, reason: 'missing-executable' }) });
-    expect(text('connection-status')).toBe('Not installed');
-    expect(text('connection-credential')).toBe('No key saved');
-    expect(element.textContent?.match(/No key saved/g)).toHaveLength(1);
+    expect(text('connection-status')).toBe('Needs key');
+    expect(query('connection-credential')).toBeNull();
+    expect(element.textContent?.match(/Needs key/g)).toHaveLength(1);
+    expect(element.textContent).not.toContain('No key saved');
   });
 
   it('a failed check request still reads "Check failed"', () => {

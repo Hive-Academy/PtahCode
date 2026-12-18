@@ -2,6 +2,7 @@ import type { SpawnedProcessHandle } from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import { CodexContextStateError } from './codex-context-state-error';
 import {
+  CodexApiOpenError,
   CodexAppServerProcess,
   CodexHomeMismatchError,
   CodexRequestRejectedError,
@@ -39,6 +40,7 @@ import type {
 import type {
   AppliedSettings,
   CodexContext,
+  CodexApiLaunchCredentialPort,
   CodexApprovalRequest,
   CodexModelInfo,
   CodexExecutionProfile,
@@ -68,6 +70,8 @@ export interface CodexRuntimeOptions {
 
 export interface CodexContextProcessOptions extends CodexRuntimeOptions {
   readonly executable: CodexExecutableSource;
+  readonly apiCredential?: CodexApiLaunchCredentialPort;
+  readonly modelProvider?: 'ptah-api';
 }
 
 interface Subscriber {
@@ -134,6 +138,7 @@ interface NativeChildState {
 class RuntimeContext implements CodexContext {
   /** The live thread identity, also kept in memory for ephemeral threads. */
   private committedIdentity?: CodexThreadIdentity;
+  private verifiedModelProvider?: string;
   private readonly process: CodexAppServerProcess;
   private readonly translator: CodexEventTranslator;
   private bridge?: CodexApprovalBridge;
@@ -198,7 +203,7 @@ class RuntimeContext implements CodexContext {
     private readonly options: CodexContextProcessOptions,
     private readonly rules: CodexPermissionRuleStore,
     private readonly profile: CodexExecutionProfile & {
-      /** Bound by the chat host. Other runtime consumers own their admission. */
+      /** Required for every API consumer and for subscription chat. */
       readonly admitChatDispatch?: (home: string, providerId: string) => Promise<boolean>;
     },
     private readonly generation: number,
@@ -294,6 +299,9 @@ class RuntimeContext implements CodexContext {
         },
       },
       options.logger,
+      undefined,
+      undefined,
+      options.apiCredential,
     );
     if (this.ephemeral) {
       const observer = profile as CodexExecutionProfile & BackgroundProcessObserver;
@@ -391,13 +399,21 @@ class RuntimeContext implements CodexContext {
     resume?: CodexThreadIdentity,
     preserveTurnSettings = false,
   ): Promise<void> {
+    const api = this.profile.providerId === 'codex-api';
+    if (resume && (resume.providerId !== this.profile.providerId ||
+        resume.apiTransport !== (api ? 'env-key' : undefined)))
+      throw new Error('This thread was created under a different Codex provider or legacy login. Start a new thread to continue.');
+    if (this.options.modelProvider !== (api ? 'ptah-api' : undefined))
+      throw new CodexApiOpenError('codexApiProviderUnsupported');
     if (resume && this.ephemeral)
       throw new Error('Codex background threads require a fresh open');
     this.turnHistory = resume !== undefined;
     this.preserveTurnSettings = this.turnHistory && preserveTurnSettings;
     await this.process.start();
-    if (this.process.verifiedCodexHome !== this.profile.normalizedHome)
+    if (this.process.verifiedCodexHome !== this.profile.normalizedHome) {
+      if (api) this.onFailure();
       throw new CodexHomeMismatchError();
+    }
     const instructions = [
       this.profile.developerPrompt,
       this.profile.outputStyle,
@@ -412,6 +428,7 @@ class RuntimeContext implements CodexContext {
     const params = codexRequestSchemas['thread/start'].params.parse({
       cwd: this.profile.cwd,
       ...(this.profile.model === undefined ? {} : { model: this.profile.model }),
+      ...(this.options.modelProvider ? { modelProvider: this.options.modelProvider } : {}),
       approvalPolicy: threadPolicy.approvalPolicy,
       approvalsReviewer: 'user',
       sandbox: threadPolicy.sandboxPolicy.mode,
@@ -424,15 +441,23 @@ class RuntimeContext implements CodexContext {
         : {}),
       ...(this.ephemeral ? { ephemeral: true } : {}),
     });
-    if (this.profile.admitChatDispatch) await this.requireChatPayer();
+    this.threadConfig = undefined;
+    if (this.requiresAdmission) await this.requireChatPayer();
     const result = resume
       ? await this.process.request('thread/resume', {
           ...params,
           threadId: resume.threadId,
         })
       : await this.process.request('thread/start', params);
-    // The sent frame was the secrets' only destination; the context drops them.
-    this.threadConfig = undefined;
+    // The protocol requires modelProvider. API admission additionally needs
+    // positive confirmation even if a transport omits that field.
+    if ((api && result.modelProvider !== 'ptah-api') ||
+        (this.profile.providerId === 'openai-codex' &&
+          result.modelProvider !== undefined && result.modelProvider !== 'openai')) {
+      this.onFailure();
+      throw new CodexApiOpenError('codexApiProviderUnsupported');
+    }
+    this.verifiedModelProvider = result.modelProvider;
     if (resume && result.thread.id !== resume.threadId)
       throw new Error('Codex resumed a different thread');
     if (this.isClosed()) throw new Error('Codex context closed');
@@ -446,6 +471,7 @@ class RuntimeContext implements CodexContext {
       normalizedHome: this.profile.normalizedHome,
       workspaceId: this.profile.workspaceId,
       providerId: this.profile.providerId,
+      ...(api ? { apiTransport: 'env-key' as const } : {}),
       profileFingerprint: this.profile.profileFingerprint,
     });
     if (this.ephemeral) {
@@ -1182,7 +1208,7 @@ class RuntimeContext implements CodexContext {
             ? { type: 'dangerFullAccess' }
             : { type: 'readOnly', networkAccess: false },
     });
-    if (this.profile.admitChatDispatch) {
+    if (this.requiresAdmission) {
       await this.requireChatPayer();
       this.assertOpen();
       if (input.signal?.aborted) throw new Error('Codex turn aborted');
@@ -1273,7 +1299,7 @@ class RuntimeContext implements CodexContext {
         return false;
       }
       try {
-        if (this.profile.admitChatDispatch) {
+        if (this.requiresAdmission) {
           await this.requireChatPayer();
           if (this.activeTurn !== turnId) return false;
         }
@@ -1462,7 +1488,7 @@ class RuntimeContext implements CodexContext {
         throw new Error('Codex turn cannot be steered');
       const activeTurnId = this.activeTurn;
       const wireInput = this.wireInput(input);
-      if (this.profile.admitChatDispatch) {
+      if (this.requiresAdmission) {
         await this.requireChatPayer();
         if (input.signal?.aborted) throw new Error('Codex turn aborted');
         if (this.activeTurn !== activeTurnId)
@@ -1562,6 +1588,7 @@ class RuntimeContext implements CodexContext {
         const nextIdentity: CodexThreadIdentity = Object.freeze({
           ...this.identity,
           profileFingerprint: codexProfileFingerprint({
+            providerId: this.profile.providerId,
             permissionLevel: level,
             codexSandboxMode: this.profile.codexSandboxMode,
             ...nextPolicy,
@@ -1613,15 +1640,27 @@ class RuntimeContext implements CodexContext {
     });
   }
 
+  private get requiresAdmission(): boolean {
+    return this.profile.providerId === 'codex-api' || !!this.profile.admitChatDispatch;
+  }
+
   private async requireChatPayer(): Promise<void> {
     const { normalizedHome, providerId, admitChatDispatch } = this.profile;
+    if (providerId === 'codex-api') {
+      // Before start/resume only the host and initialized child can be checked.
+      const admitted = this.state === 'opening'
+        ? await this.admitApiDispatch(true)
+        : await this.readBillingMode() === 'api-key';
+      if (admitted && !this.isClosed()) return;
+      this.onFailure();
+      throw new CodexApiOpenError('codexApiKeyUnavailable');
+    }
     let admitted = false;
     try {
       // Probe the actual child first. A transition during the probe must
       // still be refused by the host immediately before submitting.
       const mode = await this.readBillingMode();
-      const matches = (providerId === 'codex-api' && mode === 'api-key') ||
-        (providerId === 'openai-codex' && mode === 'subscription');
+      const matches = providerId === 'openai-codex' && mode === 'subscription';
       if (matches && admitChatDispatch && !this.isClosed())
         admitted = await admitChatDispatch(normalizedHome, providerId);
     } catch {
@@ -1636,7 +1675,32 @@ class RuntimeContext implements CodexContext {
     throw new Error('Codex account unavailable for the selected connection.');
   }
 
+  private async admitApiDispatch(opening: boolean): Promise<boolean> {
+    const { normalizedHome, providerId, admitChatDispatch } = this.profile;
+    const current = () => {
+      if (this.isClosed() || this.process.verifiedCodexHome !== normalizedHome) return false;
+      if (opening) return this.state === 'opening' && !this.committedIdentity;
+      const identity = this.committedIdentity;
+      return this.state !== 'opening' && this.verifiedModelProvider === 'ptah-api' &&
+        identity?.processGeneration === this.generation && identity.normalizedHome === normalizedHome &&
+        identity.providerId === providerId && identity.apiTransport === 'env-key';
+    };
+    try {
+      return !!admitChatDispatch && current() &&
+        await admitChatDispatch(normalizedHome, providerId) && current();
+    } catch {
+      // degradation-audit: reported - host errors may include private data; they are treated as revocation.
+      // Host errors may include sensitive details. Treat them as revocation.
+      return false;
+    }
+  }
+
   async readBillingMode(): Promise<'api-key' | 'subscription' | 'unknown'> {
+    if (this.profile?.providerId === 'codex-api') {
+      if (await this.admitApiDispatch(false)) return 'api-key';
+      if (this.state !== 'opening') this.onFailure();
+      return 'unknown';
+    }
     const { account } = await this.process.request(
       'account/read', { refreshToken: false }, 10_000, { timeoutScope: 'request' },
     );
@@ -1699,7 +1763,7 @@ class RuntimeContext implements CodexContext {
     this.compacting = this.serialize(async () => {
       if (this.state !== 'idle')
         throw new Error('Codex compaction requires an idle context');
-      if (this.profile.admitChatDispatch) await this.requireChatPayer();
+      if (this.requiresAdmission) await this.requireChatPayer();
       const completed = new Promise<void>((resolve) => {
         this.finishCompact = resolve;
       });

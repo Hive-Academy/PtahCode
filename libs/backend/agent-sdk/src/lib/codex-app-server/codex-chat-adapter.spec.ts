@@ -53,6 +53,16 @@ const profile: CodexExecutionProfile = {
   mcpServers: [],
   attachments: [],
 };
+const apiLaunch = {
+  selection: {
+    selected: { source: 'installed' as const, path: '/tmp/codex', version: '0.177.3', reason: 'Using installed Codex 0.177.3.' },
+  },
+  apiCredential: { revision: 1, materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: 'FAKE_CHAT_SENTINEL' })) },
+};
+const apiProfile = {
+  ...profile, providerId: 'codex-api', disabledUserMcpServers: ['user-child'],
+  admitChatDispatch: async () => true,
+};
 const terminal: CodexRuntimeEvent = {
   ...identity,
   turnId: 'turn',
@@ -729,8 +739,9 @@ describe('CodexChatAdapter', () => {
     ['codex-api', 'unknown'],
   ] as const)('refuses %s on live %s before publishing', async (providerId, billingMode) => {
     const h = setup();
-    Object.assign(h.context, { identity: { ...identity, providerId } });
-    h.ports.profile = jest.fn(async () => ({ profile: { ...profile, providerId } }));
+    const api = providerId === 'codex-api';
+    Object.assign(h.context, { identity: { ...identity, providerId, ...(api && { apiTransport: 'env-key' }) } });
+    h.ports.profile = jest.fn(async () => api ? { profile: apiProfile, apiLaunch } : { profile });
     h.ports.resolveBilling = jest.fn(async () => ({ billingMode }));
     await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({ code: 'unavailable' });
     expect(h.context.close).toHaveBeenCalled();
@@ -738,12 +749,33 @@ describe('CodexChatAdapter', () => {
     expect(h.context.startTurn).not.toHaveBeenCalled();
   });
 
-  it('rejects a displaced resume before opening a context', async () => {
+  it.each([
+    [profile, 'codex-api', 'env-key'],
+    [apiProfile, 'openai-codex', undefined],
+    [apiProfile, 'codex-api', undefined],
+    [profile, 'openai-codex', 'env-key'],
+  ] as const)('refuses a displaced or legacy resume before spawn %#', async (selected, providerId, apiTransport) => {
+    const h = setup();
+    const releasePtahCredential = jest.fn();
+    h.ports.profile = jest.fn(async () => ({
+      profile: selected, resume: { ...identity, providerId, apiTransport },
+      releasePtahCredential, ...(selected === apiProfile && { apiLaunch }),
+    }));
+    await expect(h.adapter.resumeSession(id, { tabId })).rejects.toMatchObject({
+      code: 'identity-mismatch',
+      message: 'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+    });
+    expect(releasePtahCredential).toHaveBeenCalledTimes(1);
+    expect(h.open).not.toHaveBeenCalled();
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+  });
+
+  it('refuses API chat without host MCP isolation before opening a process', async () => {
     const h = setup();
     h.ports.profile = jest.fn(async () => ({
-      profile, resume: { ...identity, providerId: 'codex-api' },
+      profile: { ...apiProfile, disabledUserMcpServers: undefined }, apiLaunch,
     }));
-    await expect(h.adapter.resumeSession(id, { tabId })).rejects.toMatchObject({ code: 'identity-mismatch' });
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({ code: 'unavailable' });
     expect(h.open).not.toHaveBeenCalled();
   });
 
@@ -768,10 +800,10 @@ describe('CodexChatAdapter', () => {
     const h = setup();
     const persistUsage = jest.fn(async () => undefined);
     const ownerKey = 'openai-codex#unknown:0123456789abcdef';
-    const apiIdentity = { ...identity, providerId: 'codex-api' };
+    const apiIdentity = { ...identity, providerId: 'codex-api', apiTransport: 'env-key' as const };
     Object.assign(h.context, { identity: apiIdentity });
     h.ports.profile = jest.fn(async () => ({
-      profile: { ...profile, providerId: 'codex-api' },
+      profile: apiProfile, apiLaunch,
       resume: apiIdentity,
     }));
     h.ports.resolveBilling = jest.fn(async () => ({
@@ -787,6 +819,9 @@ describe('CodexChatAdapter', () => {
     const stream = await h.adapter.resumeSession(id, { tabId });
     for await (const event of stream) void event;
 
+    expect(h.open).toHaveBeenCalledWith(apiProfile, apiIdentity, undefined, apiLaunch.selection,
+      expect.objectContaining({ apiCredential: apiLaunch.apiCredential }));
+    expect(apiLaunch.apiCredential.materializeEnv).not.toHaveBeenCalled();
     expect(persistUsage).toHaveBeenCalledWith(
       id,
       expect.objectContaining({ sessionId: id }),

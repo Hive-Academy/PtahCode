@@ -7,6 +7,7 @@ import {
   CodexHomeMismatchError,
   CodexProcessFailureError,
   CodexRequestRejectedError,
+  CodexUnsupportedMethodError,
 } from './codex-app-server-process';
 import { CodexProtocolError } from './codex-protocol-validator';
 import { CodexMcpConfigError } from './codex-mcp-config';
@@ -21,7 +22,8 @@ import {
   codexProfileFingerprint,
   resolveCodexLevelPolicy,
 } from './codex-execution-profile';
-import type { CodexRuntimeOptions } from './codex-context';
+import { RuntimeContext, type CodexRuntimeOptions } from './codex-context';
+import * as selection from './select-codex-executable';
 import {
   CodexResumeProfileChangedError,
   CODEX_RESUME_PROFILE_CHANGED_CODE,
@@ -383,6 +385,122 @@ describe('CodexRuntime', () => {
       expect(child.stdout.listenerCount('data')).toBe(0);
       expect(child.stdin.listenerCount('finish')).toBe(0);
     }
+  });
+
+  describe('API runtime boundary', () => {
+    const key = 'SENTINEL_KEY_9f8a7b';
+    const api = {
+      ...profile, providerId: 'codex-api',
+      apiProvider: {
+        id: 'ptah-api', baseUrl: 'https://api.openai.com/v1', envKey: 'PTAH_CODEX_API_KEY',
+      },
+    } as const;
+    const selected = {
+      path: realpathSync(process.execPath), version: '0.177.3',
+      source: 'installed', reason: 'fixture',
+    } as const;
+    const bundledFallback = { ...selected, source: 'bundled' as const };
+    const apiCredential = { revision: 1, materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: key })) };
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('refuses an old executable before accessing the credential', async () => {
+      const read = jest.fn(() => apiCredential);
+      await expect(runtime.open(api, undefined, undefined, undefined, {
+        get apiCredential() { return read(); },
+      })).rejects.toThrow('Installed Codex 0.165.0 does not support Codex (API)');
+      expect(read).not.toHaveBeenCalled();
+      expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+    });
+
+    it('checks the advertised fallback before reading the handle and refuses missing credentials', async () => {
+      const gate = jest.spyOn(selection, 'assertCodexApiExecutableSupported')
+        .mockRejectedValueOnce(new Error('unsupported fallback')).mockResolvedValue(undefined);
+      const read = jest.fn(() => apiCredential);
+      await expect(runtime.open(api, undefined, undefined, { selected, bundledFallback }, {
+        get apiCredential() { return read(); },
+      })).rejects.toThrow('unsupported fallback');
+      expect(gate).toHaveBeenCalledWith(selected, bundledFallback);
+      expect(read).not.toHaveBeenCalled();
+      await expect(runtime.open(api, undefined, undefined, { selected }))
+        .rejects.toMatchObject({ code: 'codexApiKeyUnavailable' });
+      const failed = runtime.open(api, undefined, undefined, { selected }, {
+        get apiCredential(): never { throw new Error(key, { cause: new Error(key) }); },
+      });
+      await expect(failed).rejects.toMatchObject({ message: 'codexApiKeyUnavailable' });
+      await expect(failed).rejects.not.toHaveProperty('cause');
+      expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [api, 'openai-codex', undefined],
+      [api, 'codex-api', undefined],
+      [profile, 'codex-api', 'env-key'],
+      [profile, profile.providerId, 'env-key'],
+    ] as const)('rejects an incompatible provider or transport before selection %#',
+      async (target, providerId, apiTransport) => {
+        await expect(runtime.open(target, {
+          ...profile, providerId, apiTransport, threadId: 'thread', processGeneration: 1,
+        })).rejects.toThrow('different Codex provider or legacy login. Start a new thread');
+        expect(options.selectionSnapshot.selectForOpen).not.toHaveBeenCalled();
+        expect(options.spawner.spawnProcess).not.toHaveBeenCalled();
+      });
+
+    it('passes the same API selection and isolated config on retry and skips usage hooks', async () => {
+      const gate = jest.spyOn(selection, 'assertCodexApiExecutableSupported').mockResolvedValue(undefined);
+      const actual = { ...bundledFallback, path: '/fixture/bundle' };
+      jest.mocked(options.selectionSnapshot.activateFallback).mockResolvedValue(actual);
+      const opening = jest.spyOn(RuntimeContext.prototype, 'open')
+        .mockRejectedValueOnce(new CodexUnsupportedMethodError('thread/start', selected.version, 'installed'))
+        .mockResolvedValue(undefined);
+      jest.spyOn(RuntimeContext.prototype, 'listModels').mockResolvedValue([]);
+      const usage = {
+        onContextOpened: jest.fn(), onContextClosed: jest.fn(), onRateLimitsUpdated: jest.fn(),
+      };
+      runtime = new CodexRuntime({ ...options, usage });
+      const context = await runtime.open(api, undefined, undefined, { selected, bundledFallback }, { apiCredential });
+      expect(gate.mock.calls).toEqual([[selected, bundledFallback], [actual]]);
+      expect(opening).toHaveBeenCalledTimes(2);
+      for (const instance of opening.mock.contexts) {
+        expect(instance).toMatchObject({
+          options: { apiCredential, modelProvider: 'ptah-api' },
+          threadConfig: { model_providers: { 'ptah-api': { env_key: 'PTAH_CODEX_API_KEY' } } },
+        });
+      }
+      await context.close();
+      expect(usage.onContextOpened).not.toHaveBeenCalled();
+      expect(usage.onContextClosed).not.toHaveBeenCalled();
+      expect(usage.onRateLimitsUpdated).not.toHaveBeenCalled();
+    });
+
+    it('gates the first-turn bundle retry and hands off the original credential separately', async () => {
+      const gate = jest.spyOn(selection, 'assertCodexApiExecutableSupported').mockResolvedValue(undefined);
+      jest.mocked(options.selectionSnapshot.activateFallback).mockResolvedValue(bundledFallback);
+      const opening = jest.spyOn(RuntimeContext.prototype, 'open').mockResolvedValue(undefined);
+      jest.spyOn(RuntimeContext.prototype, 'listModels').mockResolvedValue([]);
+      const context = await runtime.open(api, undefined, undefined, { selected, bundledFallback }, { apiCredential });
+      const retry = await runtime.retryFirstTurnOnBundle(context, api, undefined, 'turn/start');
+      expect(gate.mock.calls).toEqual([[selected, bundledFallback], [bundledFallback, undefined]]);
+      expect(opening.mock.contexts[1]).toMatchObject({
+        options: { executable: bundledFallback, apiCredential, modelProvider: 'ptah-api' },
+      });
+      await retry.close();
+    });
+
+    it('omits rejected keys and nested causes from API diagnostics', async () => {
+      jest.spyOn(selection, 'assertCodexApiExecutableSupported').mockResolvedValue(undefined);
+      jest.spyOn(RuntimeContext.prototype, 'open').mockRejectedValue(
+        new CodexProcessFailureError(key, 'thread/start', { cause: new Error(key) }),
+      );
+      jest.spyOn(RuntimeContext.prototype, 'stderrTail').mockReturnValue('invalid configuration in `' + key + '`');
+      const opening = runtime.open(api, undefined, undefined, { selected }, { apiCredential });
+      await expect(opening).rejects.toMatchObject({ code: 'codexApiConfigRejected', message: 'codexApiConfigRejected' });
+      await expect(opening).rejects.not.toHaveProperty('cause');
+      await expect(opening).rejects.not.toHaveProperty('rejectedKey');
+      expect(JSON.stringify(jest.mocked(options.logger.error).mock.calls)).not.toContain(key);
+    });
   });
 
   it('drains a pending executable lookup and fences late opens during shutdown', async () => {
@@ -1517,7 +1635,7 @@ describe('CodexRuntime', () => {
     expect(inactive).toHaveBeenCalledWith(identity);
     await expect(
       runtime.open({ ...profile, providerId: 'other' }, identity),
-    ).rejects.toThrow('identity mismatch');
+    ).rejects.toThrow('different Codex provider or legacy login. Start a new thread');
     const resumedRuntime = new CodexRuntime({
       ...options,
       spawner: {

@@ -20,8 +20,17 @@ describe('lane MCP token rule', () => {
         {} as ConstructorParameters<typeof CodexAppServerLaneAdapter>[2],
         logger,
       ),
+      // Both registrations use the Codex MCP implementation.
+      createApi() {
+        return Object.assign(this.create(), { name: 'codex-api' as const });
+      },
     },
   );
+
+  it('issues the same privileged capability to both Codex lanes', () => {
+    expect(laneMcpTokenCapability('codex-api')).toBe('privileged');
+    expect(laneMcpTokenCapability('codex-api')).toBe(laneMcpTokenCapability('codex'));
+  });
 
   const sdkOwned = ['claude', 'ptah-cli'] as const;
   it.each(sdkOwned)('leaves %s credential issuance to SDK assembly', (cli) => {

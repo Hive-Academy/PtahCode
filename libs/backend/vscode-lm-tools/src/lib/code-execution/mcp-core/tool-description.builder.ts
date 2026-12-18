@@ -963,8 +963,6 @@ export function buildAgentSpawnTool({
         },
         pinReason: {
           type: 'string',
-          minLength: 1,
-          maxLength: 500,
           description: 'Reason for a deliberate pin (1–500 chars trimmed), e.g. "user: explicitly requested this lane". Required by default (enforce) for pins or route overrides; not needed for matching route or resume.',
         },
         idempotencyKey: {

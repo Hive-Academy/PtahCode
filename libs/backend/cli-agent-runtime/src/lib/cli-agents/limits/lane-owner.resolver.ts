@@ -142,6 +142,8 @@ export class LaneOwnerResolver {
   ): QuotaOwnerRef | undefined {
     try {
       switch (cli) {
+        case 'codex-api':
+          return this.owners.ownerForCodexApiHome();
         case 'codex':
           return nativeConnectionId === 'codex-api'
             ? this.owners.ownerForCodexApiHome()
@@ -169,6 +171,11 @@ export class LaneOwnerResolver {
       this.warnLookupFailed(cli, error);
       return undefined;
     }
+  }
+
+  /** The historical ledger address is distinct from the API display owner. */
+  codexApiSpendOwnerKey(): string {
+    return this.owners.codexApiSpendOwnerKey();
   }
 
   /**

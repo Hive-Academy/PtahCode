@@ -32,15 +32,40 @@ const identity: CodexThreadIdentity = {
   profileFingerprint: 'fingerprint-1',
 };
 
-async function fixture() {
+async function fixture(storage = createMockStateStorage()) {
   const logger = mockLogger();
-  const metadata = new SessionMetadataStore(createMockStateStorage(), logger);
+  const metadata = new SessionMetadataStore(storage, logger);
   const lookup = await initializeSessionRuntimeIdentityLookup(metadata, logger);
   const store = createCodexThreadIdentityStore(lookup, metadata);
   return { metadata, lookup, store };
 }
 
 describe('createCodexThreadIdentityStore', () => {
+  it.each([
+    { providerId: 'openai-codex' },
+    { providerId: 'codex-api', apiTransport: 'env-key' },
+    { providerId: 'codex-api' },
+    { providerId: 'openai-codex', apiTransport: 'env-key' },
+  ] as const)('restores the exact provider and transport after restart for %j', async (binding) => {
+    const storage = createMockStateStorage();
+    const { store } = await fixture(storage);
+    const saved = { ...identity, ...binding };
+    await store.persist(saved);
+
+    const restarted = await fixture(storage);
+    await expect(restarted.store.read(saved.contextId)).resolves.toStrictEqual(saved);
+  });
+
+  it('refuses to upgrade a legacy API binding on a later generation', async () => {
+    const { store } = await fixture();
+    const legacy = { ...identity, providerId: 'codex-api' };
+    await store.persist(legacy);
+    await expect(
+      store.persist({ ...legacy, processGeneration: 2, apiTransport: 'env-key' }),
+    ).rejects.toMatchObject({ code: 'context-mismatch' });
+    await expect(store.read(legacy.contextId)).resolves.toStrictEqual(legacy);
+  });
+
   it('persists only the identity mapping beside codexExecution and reads it back', async () => {
     const { metadata, store } = await fixture();
     await store.persist(identity);

@@ -1208,6 +1208,30 @@ describe('typed Codex RPC failures', () => {
     });
   }
 
+  it('shows the fixed provider refusal when resuming a legacy Codex thread', async () => {
+    const message =
+      'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.';
+    const error = new mockCodexChatAdapterError('identity-mismatch', 'identity');
+    error.message = message;
+    const result = await profileRefusal(error, 'resume');
+    expect(result).toMatchObject({
+      success: true,
+      activated: false,
+      activationError: message,
+    });
+    expect(result).not.toHaveProperty('activationErrorCode');
+  });
+
+  it('keeps other identity mismatches generic', async () => {
+    const error = new mockCodexChatAdapterError('identity-mismatch', 'identity');
+    error.message = 'private details';
+    await expect(profileRefusal(error, 'start')).resolves.toMatchObject({
+      success: false,
+      error: 'Codex chat could not complete the operation.',
+      errorCode: 'CODEX_RUNTIME_FAILED',
+    });
+  });
+
   function expectUncodedProfileRefusal(
     method: 'start' | 'resume' | 'continue',
     result: ChatStartResult | ChatResumeResult | ChatContinueResult,

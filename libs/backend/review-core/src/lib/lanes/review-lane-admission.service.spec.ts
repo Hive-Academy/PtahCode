@@ -12,6 +12,26 @@ describe('ReviewLaneAdmissionService', () => {
     leases.forEach((lease) => { if (lease.status === 'admitted') lease.release(); });
   });
 
+  it('refunds once without freeing another PR to use an occupied slot', () => {
+    const admission = new ReviewLaneAdmissionService(clock);
+    const reserve = (key: string) => admission.acquire(key, 100, 2, 1);
+    const first = reserve('a');
+    if (first.status !== 'admitted') throw new Error('expected admission');
+    first.settle(false);
+    first.settle(false);
+    expect(reserve('b')).toMatchObject({ reason: 'review-capacity' });
+    first.release();
+    const retry = reserve('a');
+    if (retry.status !== 'admitted') throw new Error('expected refunded budget');
+    first.release();
+    expect(reserve('b')).toMatchObject({ reason: 'review-capacity' });
+    retry.settle(true);
+    retry.settle(false);
+    retry.release();
+    expect(reserve('a')).toMatchObject({ reason: 'budget' });
+    expect(reserve('b').status).toBe('admitted');
+  });
+
   it('caps each PR at six launches and rejects expired deadlines', () => {
     const admission = new ReviewLaneAdmissionService(clock);
     for (let i = 0; i < 6; i++) {
