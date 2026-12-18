@@ -267,6 +267,8 @@ interface SdkSessionLaunch {
   readonly projectPath: string;
   readonly pluginConfigAncestorRoots?: readonly string[];
   readonly prompt?: string;
+  /** Id of `prompt`, reported back on the terminal of the turn consuming it. */
+  readonly clientMessageId?: ChatStartParams['clientMessageId'];
   readonly name?: string;
   readonly options?: NonNullable<ChatStartParams['options']>;
   readonly mcpServerRunning: boolean;
@@ -355,6 +357,7 @@ type ChatFollowUpQueue = Pick<
   | 'clearTabBinding'
   | 'beginAdmission'
   | 'acceptedRetry'
+  | 'receipt'
   | 'endAdmission'
   | 'liveIdentity'
   | 'ownerIdentity'
@@ -1326,6 +1329,10 @@ export class ChatSessionService {
     const admissionDeadline = namedAdmissionDeadline();
     const timing = new ChatAdmissionTiming(this.logger, 'chat:start');
     let timingResult: 'ok' | 'error' = 'ok';
+    // Set only once `launchSdkSession` resolves: the one point this method
+    // hands any attachment this call carried to the SDK. A throw caught
+    // below while this is still false never reached the SDK at all.
+    let launched = false;
     this.driverLock.beginRecordAdmission(params.tabId);
     try {
       const { prompt, tabId, options, name } = params;
@@ -1400,12 +1407,13 @@ export class ChatSessionService {
               message: 'Starting fresh conversation.',
             },
           );
-          return { success: true };
+          // No turn was started, so no terminal will ever name this request.
+          return { success: true, settled: true };
         }
         this.logger.warn('[RPC] chat:start - unrecognized native command', {
           command: interceptResult.commandName,
         });
-        return { success: true };
+        return { success: true, settled: true };
       }
       const accountSelection = await timing.measure('accountGate', () => this.gateAccount({
         workspacePath,
@@ -1443,6 +1451,9 @@ export class ChatSessionService {
         workspaceId: workspacePath,
         projectPath: workspacePath,
         prompt,
+        ...(params.clientMessageId
+          ? { clientMessageId: params.clientMessageId }
+          : {}),
         name,
         options,
         mcpServerRunning,
@@ -1463,6 +1474,7 @@ export class ChatSessionService {
             }
           : {}),
       });
+      launched = true;
       await this.driverLock.assertRecordAdmission(tabId);
       // Only a plain prompt: a slash command that starts a new query is not
       // an interactive turn to route. A carry-over turn holds the old
@@ -1477,17 +1489,22 @@ export class ChatSessionService {
       };
     } catch (error) {
       timingResult = 'error';
-      if (launch) return this.carryOverStartFailure(error, params.tabId);
+      const neverAdmitted = !launched
+        ? ({ attachmentsNeverAdmitted: true as const })
+        : {};
+      if (launch)
+        return { ...this.carryOverStartFailure(error, params.tabId), ...neverAdmitted };
       if (error instanceof RpcUserError)
         return {
           success: false,
           error: error.message,
           errorCode: error.errorCode,
+          ...neverAdmitted,
         };
       const nativeFailure = this.nativeFailure(error);
-      if (nativeFailure) return nativeFailure;
+      if (nativeFailure) return { ...nativeFailure, ...neverAdmitted };
       const refusal = mainSessionAccountFailure(error);
-      if (refusal) return refusal;
+      if (refusal) return { ...refusal, ...neverAdmitted };
       this.logger.error(
         'RPC: chat:start failed',
         error instanceof Error ? error : new Error(String(error)),
@@ -1497,6 +1514,7 @@ export class ChatSessionService {
         success: false,
         error: error instanceof Error ? error.message : String(error),
         ...this.authErrorFields(error),
+        ...neverAdmitted,
       };
     } finally {
       timing.emit(timingResult);
@@ -1997,10 +2015,12 @@ export class ChatSessionService {
         });
 
         if (files.length > 0) {
+          // No `files` payload here: a remote turn's entries are the host's
+          // absolute upload paths, salted device directory included
+          // (`rewriteRemoteAttachments`), which must not land in a log file.
           this.logger.debug(`RPC: ${logLabel} received files`, {
             tabId,
             fileCount: files.length,
-            files,
           });
         }
         const mcpServersOverride = await this.buildMcpServersOverride(
@@ -2090,6 +2110,9 @@ export class ChatSessionService {
       const startConfig: AgentSessionStartConfig = {
         ...config,
         ...(input.phase ? { phase: input.phase } : {}),
+        ...(input.clientMessageId
+          ? { clientMessageId: input.clientMessageId }
+          : {}),
         ...(input.phase && execution.runtime !== 'claude-sdk'
           ? { prompt: [config.prompt, input.phase.text,
               ...(input.phase.skills ?? []).map(skill => skill.text
@@ -2212,6 +2235,46 @@ export class ChatSessionService {
     }
   }
 
+  /**
+   * Recheck A (P2-D63): a `chat:continue` may reuse an id a live message of
+   * this session already holds only as a deduplicable follow-up repeat. The
+   * remote upload store lets a `queueIntent` repeat share a live claim on the
+   * caller's word; this is where that word is checked against the follow-up
+   * queue's own receipt. A next-turn send whose id is live but has no
+   * follow-up admission behind it (a plain send holds it) is refused, so its
+   * claim is released alone and the plain send's claim stays bound. A plain
+   * send never repeats a live id.
+   */
+  private reusesLiveClientMessage(
+    params: ChatContinueParams,
+    clientMessageId: string,
+  ): boolean {
+    const sessionId = params.sessionId as SessionId;
+    if (this.handoffLifecycle?.hasLiveClientMessage(sessionId, clientMessageId) !== true)
+      return false;
+    if (params.queueIntent !== 'next-turn') return true;
+    // `acceptedRetry` already deduplicated queued, delivered and steered
+    // receipts; only a concurrent follow-up admission of this id remains.
+    return (
+      this.followUpQueue?.receipt(
+        params.sessionId,
+        params.tabId,
+        clientMessageId,
+      ) !== 'pending'
+    );
+  }
+
+  /** Recheck B: one pending-admission hold and its single release. */
+  private holdPendingAdmission(
+    sessionId: SessionId,
+    clientMessageId: string,
+  ): (() => void) | undefined {
+    const lifecycle = this.handoffLifecycle;
+    if (!lifecycle) return undefined;
+    lifecycle.holdPendingAdmission(sessionId, clientMessageId);
+    return () => lifecycle.releasePendingAdmission(sessionId, clientMessageId);
+  }
+
   private async continueSessionUnderIntent(
     params: ChatContinueParams & MainSessionAccountSelection,
     intent: UserIntent,
@@ -2225,6 +2288,12 @@ export class ChatSessionService {
     let followUpAdmissionStarted = false;
     let followUpAccepted = false;
     let followUpRefusalCode: RpcUserErrorCode | undefined;
+    let releasePendingAdmission: (() => void) | undefined;
+    // Hoisted above the try so the catch below can still read them: true once
+    // this call's files/images actually reached the CLI, by a native resume
+    // or by the explicit send further down.
+    let promptDelivered = false;
+    let sent = false;
     try {
       if (params.queueIntent === 'next-turn' && params.clientMessageId) {
         const previous = this.followUpQueue?.acceptedRetry(
@@ -2233,12 +2302,32 @@ export class ChatSessionService {
           params.clientMessageId,
           params.prompt,
         );
+        // A deduplicated retry dispatches nothing of its own.
         if (previous)
           return {
             success: true,
             sessionId: params.sessionId,
             queueState: previous,
+            deduplicated: true,
           };
+      }
+      if (params.clientMessageId) {
+        if (this.reusesLiveClientMessage(params, params.clientMessageId))
+          return {
+            success: false,
+            sessionId: params.sessionId,
+            error: 'clientMessageId is already used by a live message.',
+            errorCode: 'FOLLOW_UP_ID_CONFLICT',
+            attachmentsNeverAdmitted: true,
+          };
+        // Recheck B: live from here until the send resolves or fails, so a
+        // concurrent failure's liveness probe never reads it as gone.
+        releasePendingAdmission = this.holdPendingAdmission(
+          params.sessionId as SessionId,
+          params.clientMessageId,
+        );
+      }
+      if (params.queueIntent === 'next-turn' && params.clientMessageId) {
         this.followUpQueue?.beginAdmission(
           params.sessionId,
           params.tabId,
@@ -2301,6 +2390,7 @@ export class ChatSessionService {
             sessionId,
             error: 'A slash command cannot be queued. Send it after this turn.',
             errorCode: 'INVALID_PARAMS',
+            attachmentsNeverAdmitted: true,
           };
         }
         followUp.queue.assertTabOwnsSession(sessionId, tabId);
@@ -2364,7 +2454,6 @@ export class ChatSessionService {
         : undefined;
 
       let justResumed = false;
-      let promptDelivered = false;
       let slashLineage:
         { roots: readonly string[]; legacy: boolean } | undefined;
       if (isSlashCommand) {
@@ -2377,6 +2466,7 @@ export class ChatSessionService {
             sessionId,
             error: error.message,
             errorCode: error.errorCode,
+            attachmentsNeverAdmitted: true,
           };
         }
         // The SDK slash relaunch checks handoff work at teardown, even if
@@ -2414,11 +2504,13 @@ export class ChatSessionService {
 
       const files = params.files ?? [];
       if (files.length > 0) {
+        // No `files` payload here: a remote turn's entries are the host's
+        // absolute upload paths, salted device directory included
+        // (`rewriteRemoteAttachments`), which must not land in a log file.
         this.logger.debug('RPC: chat:continue received files', {
           sessionId,
           tabId,
           fileCount: files.length,
-          files,
         });
       }
       const handoffBlocker = readHandoffBlocker?.();
@@ -2428,6 +2520,9 @@ export class ChatSessionService {
           sessionId,
           error: handoffBlocker.text,
           ...(handoffBlocker.busy && { errorCode: 'HANDOFF_WORK_RUNNING' }),
+          // A native resume above may have already delivered this call's
+          // files/images (`promptDelivered`); only flag the ones that did not.
+          ...(!promptDelivered ? { attachmentsNeverAdmitted: true as const } : {}),
         };
       }
       const slashResult =
@@ -2516,7 +2611,6 @@ export class ChatSessionService {
       const enhancedPrompt = injection.prompt;
       // Injected agents are retired only once the prompt was accepted. Any
       // early return or throw below hands them back, still resumable.
-      let sent = false;
       let nativeFollowUp = false;
       let queueState: 'queued' | 'admitted' | undefined;
       try {
@@ -2538,6 +2632,7 @@ export class ChatSessionService {
             sessionId,
             cancelled: true,
             error: 'Follow-up withdrawn by Stop.',
+            attachmentsNeverAdmitted: true,
           };
         }
         if (followUp) {
@@ -2548,6 +2643,7 @@ export class ChatSessionService {
               sessionId,
               errorCode: 'SESSION_CHANGED',
               error: 'The session changed during follow-up admission.',
+              attachmentsNeverAdmitted: true,
             };
           }
           // Another tab may take the stream during admission. The follow-up
@@ -2561,6 +2657,7 @@ export class ChatSessionService {
             sessionId,
             errorCode: 'SESSION_CHANGED',
             error: 'The follow-up could not be confirmed.',
+            attachmentsNeverAdmitted: true,
           };
         }
         followUp?.queue.bind(sessionId, tabId, followUp.clientMessageId);
@@ -2641,6 +2738,11 @@ export class ChatSessionService {
     } catch (error) {
       await this.driverLock.abandonDrive(params.sessionId, driveAttempt);
       if (error instanceof RpcUserError) followUpRefusalCode = error.errorCode;
+      // True once this call's files/images actually reached the CLI, by a
+      // native resume (`promptDelivered`) or the explicit send (`sent`).
+      const neverAdmitted = !(promptDelivered || sent)
+        ? ({ attachmentsNeverAdmitted: true as const })
+        : {};
       if (
         error instanceof SessionAdmissionRefusedError &&
         error.reason === 'session-ended' &&
@@ -2651,6 +2753,7 @@ export class ChatSessionService {
           sessionId: params.sessionId,
           errorCode: 'SESSION_ENDED',
           error: 'The session ended before the message was sent.',
+          ...neverAdmitted,
         };
       }
       if (
@@ -2667,6 +2770,7 @@ export class ChatSessionService {
           sessionId: params.sessionId,
           errorCode: 'TURN_IN_FLIGHT',
           error: 'A turn is running. The message was not sent.',
+          ...neverAdmitted,
         };
       }
       if (
@@ -2678,17 +2782,18 @@ export class ChatSessionService {
           success: false,
           error: 'clientMessageId conflicts with an earlier follow-up.',
           errorCode: 'FOLLOW_UP_ID_CONFLICT',
+          ...neverAdmitted,
         };
       }
       const nativeFailure = this.nativeFailure(error);
       if (nativeFailure) {
         followUpRefusalCode = nativeFailure.errorCode;
-        return nativeFailure;
+        return { ...nativeFailure, ...neverAdmitted };
       }
       const refusal = mainSessionAccountFailure(error);
       if (refusal) {
         followUpRefusalCode = 'AUTH_REQUIRED';
-        return refusal;
+        return { ...refusal, ...neverAdmitted };
       }
       if (error instanceof RpcUserError) {
         this.logger.warn(
@@ -2700,6 +2805,7 @@ export class ChatSessionService {
           ...(error.errorCode === 'HANDOFF_WORK_RUNNING' && { sessionId: params.sessionId }),
           error: error.message,
           errorCode: error.errorCode,
+          ...neverAdmitted,
         };
       }
       this.logger.error(
@@ -2713,8 +2819,12 @@ export class ChatSessionService {
         success: false,
         error: error instanceof Error ? error.message : String(error),
         ...authFields,
+        ...neverAdmitted,
       };
     } finally {
+      // The send has resolved (the turn now sits in a live record slot) or
+      // failed; either way the pending hold has done its job.
+      releasePendingAdmission?.();
       if (followUpAdmissionStarted && params.clientMessageId) {
         if (!followUpAccepted)
           this.followUpQueue?.rejectAdmission(
@@ -3945,7 +4055,7 @@ export class ChatSessionService {
     } catch (error: unknown) {
       const refusal = mainSessionAccountFailure(error);
       if (!refusal) throw error;
-      return { error: { ...refusal, sessionId } };
+      return { error: { ...refusal, sessionId, attachmentsNeverAdmitted: true } };
     }
     const live = this.hasLiveSessionStream(sessionId, tabId);
     const role = this.appliedRole(sessionId, tabId);
@@ -4013,6 +4123,7 @@ export class ChatSessionService {
           sessionId,
           error: error.message,
           errorCode: error.errorCode,
+          attachmentsNeverAdmitted: true,
         },
       };
     }
@@ -4031,6 +4142,7 @@ export class ChatSessionService {
           sessionId,
           error: error.message,
           errorCode: error.errorCode,
+          attachmentsNeverAdmitted: true,
         },
       };
     }
@@ -4053,6 +4165,12 @@ export class ChatSessionService {
       hasEnhancedPrompts: !!enhancedPromptsContent,
     });
 
+    // Hoisted above the try so the catch below can still read it: true only
+    // once a native resume's `resumeSession` call actually carried this
+    // call's files/images to the CLI (the `promptDelivered` condition below).
+    // A Claude SDK resume never delivers them here (comment at `resumeConfig`);
+    // its files are sent later, by the caller's own explicit send.
+    let filesDelivered = false;
     try {
       // Same per-workspace isolation as chat:start — the resumed turn must run
       // against the session's own workspace provider, not whichever provider
@@ -4123,7 +4241,7 @@ export class ChatSessionService {
         },
       );
       if (options.parentDeliveryCancelled && execution.runtime !== 'claude-sdk') {
-        return { error: { success: false, sessionId, error: PARENT_RUNTIME_MISMATCH } };
+        return { error: { success: false, sessionId, error: PARENT_RUNTIME_MISMATCH, attachmentsNeverAdmitted: true } };
       }
       const mainChat = !knownSessionChild && !params.surfaceMode &&
         params.mcpToolProfile !== 'apps';
@@ -4167,6 +4285,7 @@ export class ChatSessionService {
             sessionId,
             errorCode: 'SESSION_CHANGED',
             error: 'The follow-up could not be confirmed.',
+            attachmentsNeverAdmitted: true,
           },
         };
       }
@@ -4179,7 +4298,7 @@ export class ChatSessionService {
       let stream: Awaited<ReturnType<IAgentAdapter['resumeSession']>>;
       const wasActive = this.sdkAdapter.isSessionActive(sessionId);
       if (options.parentDeliveryCancelled?.()) {
-        return { error: { success: false, sessionId, cancelled: true } };
+        return { error: { success: false, sessionId, cancelled: true, attachmentsNeverAdmitted: true } };
       }
       try {
         stream = await this.sdkAdapter.resumeSession(
@@ -4192,6 +4311,9 @@ export class ChatSessionService {
           params.sessionRole && execution.runtime !== 'claude-sdk' ? 'unsupported' : params.sessionRole,
         );
         nativeSucceeded = true;
+        // The exact `promptDelivered` condition below, captured the moment
+        // `resumeSession` actually carried this call's files/images.
+        filesDelivered = options.deliversFollowUp && execution.runtime !== 'claude-sdk';
         const child = this.sessionChildren?.get(sessionId as string);
         if (child && !wasActive) {
           this.sessionChildren?.update(child.childSessionId, {
@@ -4235,12 +4357,13 @@ export class ChatSessionService {
         await this.upgradeLegacyLineage(sessionId, lineage.roots);
       this.logger.info(`[RPC] Session ${sessionId} resumed successfully`);
       // A native resume starts the follow-up turn even for an empty prompt.
-      const promptDelivered =
-        options.deliversFollowUp && execution.runtime !== 'claude-sdk';
-      return { justResumed: true, promptDelivered };
+      return { justResumed: true, promptDelivered: filesDelivered };
     } catch (resumeError) {
+      const neverAdmitted = !filesDelivered
+        ? ({ attachmentsNeverAdmitted: true as const })
+        : {};
       const nativeFailure = this.nativeFailure(resumeError);
-      if (nativeFailure) return { error: nativeFailure };
+      if (nativeFailure) return { error: { ...nativeFailure, ...neverAdmitted } };
       // A named run's refusal keeps its typed code; the conversation is kept.
       const refusal = mainSessionAccountFailure(resumeError);
       if (refusal) {
@@ -4248,7 +4371,7 @@ export class ChatSessionService {
           sessionId,
           code: refusal.accountRefusal.code,
         });
-        return { error: { ...refusal, sessionId } };
+        return { error: { ...refusal, sessionId, ...neverAdmitted } };
       }
       const message =
         resumeError instanceof Error
@@ -4264,6 +4387,7 @@ export class ChatSessionService {
           sessionId: sessionId as SessionId,
           error: message,
           ...this.authErrorFields(resumeError),
+          ...neverAdmitted,
         },
       };
     }

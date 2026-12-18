@@ -8,6 +8,8 @@ export interface ComposerDraftImage {
   mediaType: string;
   dataUrl: string;
   name: string;
+  /** Set for an image a remote client uploaded (RT-06); `data` and `dataUrl` are then empty. */
+  uploadId?: string;
 }
 
 export interface ComposerDraft {

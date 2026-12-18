@@ -1,0 +1,121 @@
+import 'reflect-metadata';
+
+// The RPC barrel loads VS Code and an import.meta-based AST loader outside this test.
+jest.mock('vscode', () => jest.requireActual('../../../../../../__mocks__/vscode'));
+jest.mock('../../../../workspace-intelligence/src/ast/wasm-bundle-dir', () => ({}));
+
+import { PERMISSION_BEARING_METHODS } from '@ptah-extension/rpc-handlers';
+import {
+  BROWSER_FALLBACK_METHOD_NAMES,
+  REMOTE_ACCESS_RPC_METHOD_NAMES,
+  REMOTE_ACCESS_RPC_PREFIX,
+  RPC_METHOD_NAMES,
+  type RpcMethodName,
+} from '@ptah-extension/shared';
+import {
+  REMOTE_METHOD_POLICIES,
+  REMOTE_PERMISSION_CEILING,
+  remotePolicyOf,
+} from './remote-capability-registry';
+import { agentSetConfigRule, permissionResponseRule } from './remote-param-rules';
+import {
+  redactApiKeyStatus,
+  redactAuthStatus,
+  redactGitRemotes,
+  redactQueuedList,
+  redactQueuedMessageBody,
+} from './remote-redactions';
+
+describe('remote capability registry', () => {
+  it('contains exactly the shared RPC catalog and is frozen', () => {
+    expect(Object.keys(REMOTE_METHOD_POLICIES).sort()).toEqual(
+      [...RPC_METHOD_NAMES].sort(),
+    );
+    expect(Object.isFrozen(REMOTE_METHOD_POLICIES)).toBe(true);
+    expect(Object.values(REMOTE_METHOD_POLICIES).every(Object.isFrozen)).toBe(true);
+    expect(REMOTE_PERMISSION_CEILING).toBe('auto-edit');
+  });
+
+  it('reserves desktop-admin for exactly the remote administration RPCs', () => {
+    const admin = RPC_METHOD_NAMES.filter(
+      (method) => remotePolicyOf(method).policy === 'desktop-admin',
+    );
+    expect(admin.sort()).toEqual([...REMOTE_ACCESS_RPC_METHOD_NAMES].sort());
+    expect(admin.every((method) => method.startsWith(REMOTE_ACCESS_RPC_PREFIX))).toBe(true);
+    expect(remotePolicyOf('agent:e2eSeedPermission')).toEqual({ policy: 'host-only' });
+  });
+
+  it('declares exactly the five browser alternatives', () => {
+    const alternatives = {
+      'file:pick': 'upload',
+      'file:pick-images': 'upload',
+      'file:save-dialog': 'download',
+      'artifacts:openLink': 'new-tab',
+      'workspace:addFolder': 'known-workspaces',
+    };
+    const browserMethods = RPC_METHOD_NAMES.filter((method) => {
+      const row = remotePolicyOf(method);
+      return row.policy === 'remote-fallback' && row.via === 'browser';
+    });
+    expect(browserMethods.sort()).toEqual(Object.keys(alternatives).sort());
+    // Guards the frontend's degraded-snapshot fallback set against drifting
+    // from the registry: both import BROWSER_FALLBACK_METHOD_NAMES.
+    expect(browserMethods.sort()).toEqual([...BROWSER_FALLBACK_METHOD_NAMES].sort());
+    for (const [method, fallback] of Object.entries(alternatives)) {
+      expect(remotePolicyOf(method as RpcMethodName)).toEqual({
+        policy: 'remote-fallback',
+        via: 'browser',
+        fallback,
+      });
+    }
+  });
+
+  it.each([
+    ['auth:getAuthStatus', redactAuthStatus],
+    ['auth:getApiKeyStatus', redactApiKeyStatus],
+    ['agent:getQueuedMessageBody', redactQueuedMessageBody],
+    ['chat:queued-list', redactQueuedList],
+    ['git:remotes', redactGitRemotes],
+  ] as const)('redacts remote responses for %s', (method, redact) => {
+    expect(remotePolicyOf(method)).toEqual({
+      policy: 'remote-fallback',
+      via: 'redacted',
+      redact,
+    });
+  });
+
+  it('keeps all but three permission-bearing methods host-only', () => {
+    const reachable = RPC_METHOD_NAMES.filter((method) => {
+      const row = remotePolicyOf(method);
+      return row.policy === 'shared' ||
+        (row.policy === 'remote-fallback' && row.via === 'redacted');
+    });
+    const permitted = PERMISSION_BEARING_METHODS.filter((method) => reachable.includes(method));
+    expect(permitted.sort()).toEqual(
+      ['agent:setConfig', 'config:autopilot-toggle', 'config:model-set'].sort(),
+    );
+    for (const method of PERMISSION_BEARING_METHODS) {
+      if (!reachable.includes(method)) {
+        expect(remotePolicyOf(method)).toEqual({ policy: 'host-only' });
+      }
+    }
+  });
+
+  it('attaches the parameter rules to their shared methods', () => {
+    expect(remotePolicyOf('agent:setConfig')).toEqual({
+      policy: 'shared',
+      params: agentSetConfigRule,
+    });
+    expect(remotePolicyOf('agent:permissionResponse')).toEqual({
+      policy: 'shared',
+      params: permissionResponseRule,
+    });
+  });
+
+  it.each(['missing:method', 'constructor', '__proto__', 'toString'])(
+    'fails closed for %s even if inherited',
+    (name) => {
+      expect(remotePolicyOf(name as RpcMethodName)).toEqual({ policy: 'host-only' });
+    },
+  );
+});

@@ -80,7 +80,7 @@ describe('IpcBridge — CLI-agent permission answers', () => {
     expect(handleMessage).toHaveBeenCalledWith({
       method: 'agent:permissionResponse',
       params: payload,
-      correlationId: 'req-1',
+      correlationId: expect.stringMatching(/^m-\d+$/),
     });
     bridge.dispose();
   });
@@ -119,6 +119,7 @@ describe('IpcBridge — CLI-agent permission answers', () => {
     const warn = jest
       .spyOn(console, 'warn')
       .mockImplementation(() => undefined);
+    const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
     const { bridge, send } = setup({
       success: false,
       error: 'No permission handler',
@@ -129,8 +130,12 @@ describe('IpcBridge — CLI-agent permission answers', () => {
     });
     expect(warn).toHaveBeenCalledWith(
       '[IpcBridge] Agent permission response failed',
-      { requestId: 'req-2', error: 'No permission handler' },
+      { requestId: expect.stringMatching(/^cid#[0-9a-f]{8}$/) },
     );
+    const logs = JSON.stringify([warn.mock.calls, info.mock.calls]);
+    expect(logs).not.toContain('req-2');
+    expect(logs).not.toContain('No permission handler');
+    info.mockRestore();
     warn.mockRestore();
     bridge.dispose();
   });

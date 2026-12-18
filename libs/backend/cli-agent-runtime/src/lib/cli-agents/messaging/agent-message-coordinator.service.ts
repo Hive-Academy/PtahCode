@@ -114,6 +114,12 @@ const TURN_OPTIONS_ERROR = 'Lane options could not be read.';
 export const ATTACHMENTS_CAPACITY_TEXT =
   'Held attachments are using all attachment storage. Remove an image or wait for earlier messages to finish.';
 
+/**
+ * Resolves true when every file a held turn names that the host vouches for
+ * is still on disk. A path the host does not own is not its concern and passes.
+ */
+export type HeldFilesCheck = (files: readonly string[]) => Promise<boolean>;
+
 type ReasonCode = NonNullable<AgentMessageOutcome['reasonCode']>;
 type RouterDelivery = 'queue' | 'now' | 'steer';
 
@@ -172,6 +178,12 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
   private startup?: Promise<void>;
   /** Per-lineage last served catalog, so a stopped lane still has its command list. */
   private readonly catalogs = new Map<AgentId, LaneTurnOptionsView>();
+  /** Envelope ids whose Retry is writing its reopen right now. */
+  private readonly reopening = new Set<string>();
+  /** Reopening envelopes whose files the host no longer holds (`withdrawHeldFiles`). */
+  private readonly withdrawnFiles = new Set<string>();
+  /** Installed by the host (remote uploads); absent: files are not checked. */
+  private heldFilesCheck?: HeldFilesCheck;
 
   constructor(private readonly deps: AgentMessageCoordinatorDeps) {
     this.clock = deps.clock ?? Date.now;
@@ -204,6 +216,30 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
 
   preview(request: AgentMessagePreviewRequest): AgentMessagePreview {
     return previewAgentMessage(this.deps.manager, this.deps.detection, request);
+  }
+
+  /**
+   * The committed receipt already stored for this exact sender, lineage and
+   * idempotency key, if one exists. Makes no envelope and claims no
+   * attachment (`rootOf` still touches the alias registry's own
+   * last-used bookkeeping). Lets a caller recognize an `agent:sendMessage`
+   * retry before reserving uploads for it, exactly as `send`'s own
+   * duplicate check would (P2 round 7, idempotent lane retries after a lost
+   * response). Queued on the same per-lineage lane as `send` (round 9): a
+   * retry's lookup must wait for a `send` already in flight for that lane,
+   * or it can run before that send's envelope is persisted and miss it.
+   */
+  async findDuplicate(
+    agentId: AgentId,
+    idempotencyKey: string,
+    sender: AgentMessageSender,
+  ): Promise<AgentMessageOutcome | undefined> {
+    const lineage = await this.deps.aliases.rootOf(agentId);
+    return this.serial.run(lineage, async () => {
+      const senderKey = agentMessageSenderKey(sender);
+      const existing = await this.findByKey(senderKey, lineage, idempotencyKey);
+      return existing ? this.duplicate(existing, agentId) : undefined;
+    });
   }
 
   /**
@@ -362,7 +398,9 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
       if (body === undefined) return this.unsupportedFor(await this.failWithoutBody(current), 'body-unavailable');
       this.deps.scheduler.unschedule?.(messageId);
       let committed = false;
+      let filesWithdrawn: boolean;
       let reopened: AgentMessageEnvelope | undefined;
+      this.reopening.add(messageId);
       try {
         // Persist first: a failed write leaves the parked router entry untouched.
         reopened = await this.deps.store.transition(messageId, {
@@ -375,14 +413,61 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
         }
         committed = true;
       } finally {
+        // The reopen listeners ran inside that write; no mark outlives this Retry.
+        this.reopening.delete(messageId);
+        filesWithdrawn = this.withdrawnFiles.delete(messageId);
         if (!committed) await this.rearmHeld(messageId);
       }
-      // A failed message kept its images for Retry; they are held again until it ends.
-      this.deps.attachments?.keep(messageId);
       // A flush that took the entry meanwhile is gated by `markDispatching`'s from-states.
       removeParkedEntry(this.deps.manager, envelopeLane(current), messageId);
+      if (filesWithdrawn) return this.failWithdrawnFiles(reopened);
+      // A failed message kept its images for Retry; they are held again until it ends.
+      this.deps.attachments?.keep(messageId);
       return this.routeHeld(reopened, body, reopened.delivery, false);
     });
+  }
+
+  /**
+   * Called by the host from an envelope store `reopened` listener, which runs
+   * inside Retry's own reopen write: the files that envelope's turn names are
+   * no longer held (a remote upload evicted while the message sat failed).
+   * That Retry then fails `attachments-unavailable` with its text kept,
+   * instead of forwarding paths that are gone or may be deleted mid-turn.
+   * Outside a Retry of `messageId` this does nothing.
+   */
+  withdrawHeldFiles(messageId: string): void {
+    if (this.reopening.has(messageId)) this.withdrawnFiles.add(messageId);
+  }
+
+  /** Install the check every Retry and scheduled delivery runs before dispatch. */
+  useHeldFilesCheck(check: HeldFilesCheck): () => void {
+    this.heldFilesCheck = check;
+    return () => {
+      if (this.heldFilesCheck === check) this.heldFilesCheck = undefined;
+    };
+  }
+
+  /** A rejected check is unavailability: never forward a path it could not vouch for. */
+  private async heldFilesMissing(envelope: AgentMessageEnvelope): Promise<boolean> {
+    const files = envelope.turn?.files;
+    if (!files?.length || !this.heldFilesCheck) return false;
+    try {
+      return !(await this.heldFilesCheck(files));
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at warn; the delivery fails attachments-unavailable with its body kept.
+      this.deps.logger.warn('[AgentMessageCoordinator] Held-file check failed; failing the delivery', {
+        envelopeId: envelope.id, error: error instanceof Error ? error.name : 'unknown',
+      });
+      return true;
+    }
+  }
+
+  /** Option A: a reopened message whose files are gone fails with its body kept. */
+  private async failWithdrawnFiles(envelope: AgentMessageEnvelope): Promise<AgentMessageOutcome> {
+    const failed = await this.deps.store.transition(envelope.id, {
+      state: 'failed', reason: 'attachments-unavailable', nextRetryAt: undefined,
+    }, [envelope.state]);
+    return this.unsupportedFor(failed ?? envelope, 'attachments-unavailable');
   }
 
   /**
@@ -756,6 +841,9 @@ export class AgentMessageCoordinator implements AgentMessageDeliveryTarget {
       }
       dispatchable = latest;
     }
+    // Every Retry and scheduled delivery: a remote upload can be gone after a
+    // restart wipe or a sweep while the envelope sat non-terminal (recheck E).
+    if (await this.heldFilesMissing(dispatchable)) return this.failWithdrawnFiles(dispatchable);
     return this.dispatcher.attempt({
       envelope: dispatchable, body, plan, info, laneId, requestedAgentId: envelope.targetAgentId, routerDelivery,
     });

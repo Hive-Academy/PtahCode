@@ -48,6 +48,9 @@
       "@ptah-extension/remote-machines": [
         "../../libs/backend/remote-machines/src/index.ts"
       ],
+      "@ptah-extension/remote-access": [
+        "../../libs/backend/remote-access/src/index.ts"
+      ],
       "@ptah-extension/worker-protocol": [
         "../../libs/worker-protocol/src/index.ts"
       ],

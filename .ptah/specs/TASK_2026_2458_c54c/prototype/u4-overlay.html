@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U4 Connection overlay - states</title>
+<link rel="stylesheet" href="proto.css">
+<script src="proto.js" defer></script>
+</head>
+<body>
+<div class="proto-bar">
+  <h1>U4 Connection overlay (bottom sheet at 360 px). Always role="dialog" with a focusable title and one polite live region; no alertdialog, no nested alert. Open #O3 (any state ID) for the isolated view.</h1>
+  <button id="theme-toggle" type="button">Toggle dark / light</button>
+</div>
+<div class="proto-wrap">
+<div class="proto-cell" id="U4-flow">
+<h2><b>Flow</b> - O5 Retry to O1 (local transition; focus moves to the title or the primary button)</h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim flow">
+    <div class="sheet" data-step="o5" role="dialog" aria-modal="true" aria-labelledby="fl5-t" aria-describedby="fl5-d">
+      <div class="row-h"><h2 id="fl5-t" tabindex="-1">Remote access is off on the desktop</h2></div>
+      <p id="fl5-d">Turn it on again in Ptah on your computer, then retry.</p>
+      <button class="btn lg primary" type="button" data-goto="o1" data-focus>Retry</button>
+    </div>
+    <div class="sheet" data-step="o1" hidden role="dialog" aria-modal="true" aria-labelledby="fl1-t" aria-describedby="fl1-d">
+      <div class="row-h"><span class="spin" aria-hidden="true"></span><h2 id="fl1-t" tabindex="-1">Connecting to Ptah</h2></div>
+      <p id="fl1-d">Opening a secure connection to your computer.</p>
+      <p class="sr-only" role="status" aria-live="polite">Connecting to Ptah. Opening a secure connection to your computer.</p>
+      <button class="btn ghost" type="button" data-goto="o5">(Review: back to O5)</button>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O1">
+<h2><b>O1 Connecting - first connect, before auth:ok</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o1-t" aria-describedby="o1-d">
+      <div class="row-h"><span class="spin" aria-hidden="true"></span><h2 id="o1-t" tabindex="-1">Connecting to Ptah</h2></div>
+      <p id="o1-d">Opening a secure connection to your computer.</p>
+      <p class="sr-only" role="status" aria-live="polite" id="o1-live"></p>
+    </div>
+  </div>
+</div>
+<p class="proto-note">Focus on the title. The live region stays empty on the first open.</p>
+</div>
+<div class="proto-cell" id="O2">
+<h2><b>O2 Reconnecting - 4408, or ambiguous failure with session 200 / network / 5xx</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o2-t" aria-describedby="o2-d">
+      <div class="row-h"><span class="spin" aria-hidden="true"></span><h2 id="o2-t" tabindex="-1">Reconnecting</h2></div>
+      <p id="o2-d">The connection dropped. Ptah tries again automatically. Actions that were in progress may have failed.</p>
+      <p class="meta" aria-hidden="true">Next try in 8 s</p>
+      <p class="sr-only" role="status" aria-live="polite" id="o2-live"></p>
+    </div>
+  </div>
+</div>
+<p class="proto-note">The seconds line is aria-hidden and outside the live region.</p>
+</div>
+<div class="proto-cell" id="O3">
+<h2><b>O3 Live connection refused - 5 failed upgrades with a 200 check</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o3-t" aria-describedby="o3-d">
+      <div class="row-h"><h2 id="o3-t" tabindex="-1">Cannot open the live connection to Ptah</h2></div>
+      <p id="o3-d">Ptah answers, but the live connection was refused. Check that you opened the same address you paired with.</p>
+      <button class="btn lg primary" type="button">Retry</button>
+      <p class="sr-only" role="status" aria-live="polite" id="o3-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O4">
+<h2><b>O4 Cannot reach the desktop - 10 minutes without a reconnect</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o4-t" aria-describedby="o4-d">
+      <div class="row-h"><h2 id="o4-t" tabindex="-1">Cannot reach Ptah on the desktop</h2></div>
+      <p id="o4-d">Ptah did not answer for 10 minutes. Check that your computer is on, Ptah is open, and Tailscale is connected on both devices.</p>
+      <button class="btn lg primary" type="button">Retry</button>
+      <p class="sr-only" role="status" aria-live="polite" id="o4-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O5">
+<h2><b>O5 Remote access off - 4410, also before auth, no automatic retry</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o5-t" aria-describedby="o5-d">
+      <div class="row-h"><h2 id="o5-t" tabindex="-1">Remote access is off on the desktop</h2></div>
+      <p id="o5-d">Turn it on again in Ptah on your computer, then retry.</p>
+      <button class="btn lg primary" type="button">Retry</button>
+      <p class="sr-only" role="status" aria-live="polite" id="o5-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O6">
+<h2><b>O6 Too many tabs - 4429, also before auth, no automatic retry</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o6-t" aria-describedby="o6-d">
+      <div class="row-h"><h2 id="o6-t" tabindex="-1">Too many open Ptah tabs for this device</h2></div>
+      <p id="o6-d">Close other Ptah tabs on this device, then retry.</p>
+      <button class="btn lg primary" type="button">Retry</button>
+      <p class="sr-only" role="status" aria-live="polite" id="o6-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O7">
+<h2><b>O7 Address not allowed - session check 403, no retry</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o7-t" aria-describedby="o7-d">
+      <div class="row-h"><h2 id="o7-t" tabindex="-1">This address is not allowed by the desktop</h2></div>
+      <p id="o7-d">Open Ptah with the address shown in Settings on your computer.</p>
+      <button class="btn lg primary" type="button">Reload</button>
+      <p class="sr-only" role="status" aria-live="polite" id="o7-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O8">
+<h2><b>O8 Message too large - 1009, first time: shows, then reloads once</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o8-t" aria-describedby="o8-d">
+      <div class="row-h"><h2 id="o8-t" tabindex="-1">Message too large</h2></div>
+      <p id="o8-d">That message was too large to send. Shorten it or attach less.</p>
+      <p class="meta" aria-hidden="true">Reloading...</p>
+      <p class="sr-only" role="status" aria-live="polite" id="o8-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O8-again">
+<h2><b>O8-again Message too large - second 1009 after that reload: no automatic reload</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o8b-t" aria-describedby="o8b-d">
+      <div class="row-h"><h2 id="o8b-t" tabindex="-1">Message too large</h2></div>
+      <p id="o8b-d">That message was too large to send. Shorten it or attach less.</p>
+      <button class="btn lg primary" type="button">Reload</button>
+      <p class="sr-only" role="status" aria-live="polite" id="o8b-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O9">
+<h2><b>O9 Protocol error - second 4400 (the first 4400 reloads once)</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o9-t" aria-describedby="o9-d">
+      <div class="row-h"><h2 id="o9-t" tabindex="-1">Something went wrong</h2></div>
+      <p id="o9-d">Ptah and this browser disagree on the connection. Reload the page. If it keeps happening, update Ptah on the desktop.</p>
+      <button class="btn lg primary" type="button">Reload</button>
+      <p class="sr-only" role="status" aria-live="polite" id="o9-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O10">
+<h2><b>O10 Signed out - 4401 / 401 revoked (token deleted, navigation to /pair?reason=revoked)</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o10-t" aria-describedby="o10-d">
+      <div class="row-h"><h2 id="o10-t" tabindex="-1">Signed out from the desktop</h2></div>
+      <p id="o10-d">Pair this device again to keep using Ptah.</p>
+      <a class="btn lg primary" href="#O10">Pair again</a>
+      <p class="sr-only" role="status" aria-live="polite" id="o10-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O11">
+<h2><b>O11 Session expired - 4401 / 401 expired</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o11-t" aria-describedby="o11-d">
+      <div class="row-h"><h2 id="o11-t" tabindex="-1">Session expired</h2></div>
+      <p id="o11-d">Pair this device again to keep using Ptah.</p>
+      <a class="btn lg primary" href="#O11">Pair again</a>
+      <p class="sr-only" role="status" aria-live="polite" id="o11-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O14">
+<h2><b>O14 Not paired - 4401 / 401 invalid or auth-required (exact reason kept in the URL)</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o14-t" aria-describedby="o14-d">
+      <div class="row-h"><h2 id="o14-t" tabindex="-1">This device is not paired</h2></div>
+      <p id="o14-d">Pair this device again to keep using Ptah.</p>
+      <a class="btn lg primary" href="#O14">Pair again</a>
+      <p class="sr-only" role="status" aria-live="polite" id="o14-live"></p>
+    </div>
+  </div>
+</div>
+<p class="proto-note">4401 auth-timeout shows no overlay: the token stays and /pair?reason=auth-timeout opens (U3 F16).</p>
+</div>
+<div class="proto-cell" id="O12">
+<h2><b>O12 Connected - first successful reconnect reloads the page</b></h2>
+<div class="phone">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o12-t" aria-describedby="o12-d">
+      <div class="row-h"><span class="spin" aria-hidden="true"></span><h2 id="o12-t" tabindex="-1">Connected</h2></div>
+      <p id="o12-d">Loading the latest state from your computer.</p>
+      <p class="sr-only" role="status" aria-live="polite" id="o12-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="O2-wide">
+<h2><b>O2-wide O2 @wide - responsive example of O2 (1200 px, centered, max 420 px)</b></h2>
+<div class="panel-frame wide-frame">
+  <div class="app-behind" aria-hidden="true"><div class="bubble me">Summarize the failing tests</div><div class="bubble">Three specs fail in the settings lib. The first one expects the old label...</div><div class="bubble me">Fix the first one</div></div>
+  <div class="scrim center">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="o2w-t" aria-describedby="o2w-d">
+      <div class="row-h"><span class="spin" aria-hidden="true"></span><h2 id="o2w-t" tabindex="-1">Reconnecting</h2></div>
+      <p id="o2w-d">The connection dropped. Ptah tries again automatically. Actions that were in progress may have failed.</p>
+      <p class="meta" aria-hidden="true">Next try in 8 s</p>
+      <p class="sr-only" role="status" aria-live="polite" id="o2w-live"></p>
+    </div>
+  </div>
+</div>
+</div>
+<div class="proto-cell" id="X1">
+<h2><b>X1 Remote placeholder in Settings &gt; Advanced</b> - R-P1-31 (static text only, no RPC; rendered by the remote guard instead of U1)</h2>
+<section class="panel-frame" aria-labelledby="x1-h">
+  <h3 class="sec-title" id="x1-h">Remote access</h3>
+  <p class="h muted mt6">Manage remote access on the desktop</p>
+</section>
+</div>
+</div>
+</body>
+</html>

@@ -1723,7 +1723,13 @@ export class SessionQueryExecutor {
         }
         throw error;
       }
-      rec.messageQueue.push({ message: sdkUserMessage });
+      const initialClientMessageId = initialPrompt?.clientMessageId;
+      rec.messageQueue.push({
+        message: sdkUserMessage,
+        ...(initialClientMessageId
+          ? { clientMessageId: initialClientMessageId }
+          : {}),
+      });
       this.logger.info(
         `[SessionLifecycle] Queued initial prompt for session ${sessionId}`,
       );

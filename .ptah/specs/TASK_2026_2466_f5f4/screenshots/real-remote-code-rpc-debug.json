@@ -1,0 +1,4 @@
+{
+  "domCode": "N40B-MY7T",
+  "rawCodeMessage": "Error: electronApplication.evaluate: Error: [RpcBridge] waitForRendererMessage timed out after 20000ms\n    at Timeout.eval (eval at evaluate (:311:30), <anonymous>:25:18)\n    at listOnTimeout (node:internal/timers:685:17)\n    at process.processTimers (node:internal/timers:618:7)"
+}

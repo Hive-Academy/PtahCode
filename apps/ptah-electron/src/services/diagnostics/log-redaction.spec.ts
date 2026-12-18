@@ -73,3 +73,10 @@ describe('redactSecrets provider env names', () => {
     expect(isSecretFieldName('inputTokens')).toBe(false);
   });
 });
+
+it('removes remote credentials and partial prefixes without matching numeric UUIDs', () => {
+  const uuid = 'abcdefab-1234-4567-8abc-abcdefabcdef';
+  expect(redactSecrets(`ptr1.ABCDEFGHJKMN.${TOKEN} ptr1. ${uuid}`)).toBe(
+    `${REDACTED} ${REDACTED} ${uuid}`,
+  );
+});

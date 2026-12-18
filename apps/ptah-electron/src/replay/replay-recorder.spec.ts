@@ -37,6 +37,7 @@ import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { IpcBridge } from '../ipc/ipc-bridge';
 import {
   atomicWriteFileSync,
+  isReplayExcludedRpc,
   createReplayRecorderIfEnabled,
   DEFAULT_FLUSH_DEBOUNCE_MS,
   isValidReplayOutputPath,
@@ -342,6 +343,56 @@ describe('ReplayRecorder and gate (B4)', () => {
   });
 
   describe('raw capture format, rpcCases creation, and rpc:response exclusion', () => {
+    it('excludes admin pushes, calls and stale answers even with a method fallback', () => {
+      let written = '';
+      const recorder = new ReplayRecorder({
+        outputPath: path.join(__dirname, 'unused.json'),
+        writeFile: (_, data) => {
+          written = data;
+        },
+      });
+      for (const method of [
+        'remoteAccess:createPairingCode',
+        'agent:permissionResponse',
+        'embedder:key',
+      ]) {
+        expect(isReplayExcludedRpc(method)).toBe(true);
+        for (const success of [true, false]) {
+          recorder.recordRpcCall('settings:get', {}, 'reused');
+          recorder.recordRpcCall(
+            method,
+            { reason: 'private', success },
+            'reused',
+          );
+          recorder.recordRpcResult(
+            'reused',
+            { success: true, data: { success, code: 'private' } },
+            method,
+          );
+          recorder.recordRpcResult('reused', {
+            success: false,
+            error: 'private',
+          });
+        }
+      }
+      expect(isReplayExcludedRpc('settings:get')).toBe(false);
+      const admin = { type: 'remoteAccess:statusChanged', payload: 'private' };
+      recorder.recordPush(admin);
+      recorder.recordPush({
+        type: MESSAGE_TYPES.BATCH,
+        payload: { events: [admin] },
+      });
+      recorder.recordPush({
+        type: MESSAGE_TYPES.BATCH,
+        payload: { events: [admin, { type: 'public' }] },
+      });
+      recorder.flush();
+      expect(written).toContain('public');
+      expect(written).not.toMatch(
+        /private|remoteAccess:|agent:permissionResponse|settings:get/,
+      );
+    });
+
     it('excludes embedder:key before reading either the request or fallback params', () => {
       const recorder = new ReplayRecorder({
         outputPath: '/tmp/capture.json',

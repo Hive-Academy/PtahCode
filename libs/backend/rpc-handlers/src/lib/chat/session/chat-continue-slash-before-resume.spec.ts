@@ -612,6 +612,7 @@ describe('chat:continue — inactive session + plain text (unchanged)', () => {
       success: false,
       sessionId: SESSION_ID,
       error: 'boom: resume rejected',
+      attachmentsNeverAdmitted: true,
     });
     expect(h.routeFollowUpSlashCommand).not.toHaveBeenCalled();
   });
@@ -839,6 +840,7 @@ it('returns the typed Codex refusal for an unsupported first-message command', a
       success: false,
       errorCode: 'CODEX_UNSUPPORTED_OPTION',
       error: 'Codex app-server does not support /review in Ptah chat.',
+      attachmentsNeverAdmitted: true,
     });
 });
 

@@ -77,6 +77,7 @@ export const ChatStartParamsSchema = z
     sessionRole: z.literal('command-center').optional(),
     ptahUiFence: z.boolean().optional(),
     accountSelection: ProviderAccountSelectionSchema.optional(),
+    clientMessageId: uuidString('clientMessageId').optional(),
   })
   .passthrough();
 

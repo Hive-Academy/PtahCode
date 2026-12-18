@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U1 Remote access (preview) - Settings &gt; Advanced - states</title>
+<link rel="stylesheet" href="proto.css">
+<script src="proto.js" defer></script>
+</head>
+<body>
+<div class="proto-bar">
+  <h1>U1 Settings &gt; Advanced &gt; Remote access (preview). Sample values: host my-laptop.tail1234.ts.net, tailnet port 8443, local port 51901. Danger buttons use the DS-9 scoped pair. Open #S10 (any state ID) for the isolated view.</h1>
+  <button id="theme-toggle" type="button">Toggle dark / light</button>
+</div>
+<div class="proto-wrap wide desk">
+<div class="proto-cell" id="L0">
+<h2><b>L0</b> - Loading (UI-local)</h2>
+<section class="panel-frame" aria-labelledby="l0-h">
+  <h3 class="sec-title" id="l0-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="l0-t">Allow remote access</label></div><p class="h" id="l0-s" role="status">Loading remote access status...</p></div>
+    <input id="l0-t" class="toggle" type="checkbox" role="switch" aria-describedby="l0-s" disabled>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="L1">
+<h2><b>L1</b> - Read failed (UI-local), Retry</h2>
+<section class="panel-frame" aria-labelledby="l1-h">
+  <h3 class="sec-title" id="l1-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="l1-t">Allow remote access</label></div><p class="h" id="l1-s" role="status">Status unknown.</p></div>
+    <input id="l1-t" class="toggle" type="checkbox" role="switch" aria-describedby="l1-s" disabled>
+  </div>
+  <div class="stack pad12">
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>Could not read the remote access status.</b><p></p><div class="inline mt8"><button class="btn secondary" type="button">Try again</button></div></div></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S0">
+<h2><b>S0</b> - stopped: Off - R-P1-01, R-P1-02</h2>
+<section class="panel-frame" aria-labelledby="s0-h">
+  <h3 class="sec-title" id="s0-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s0-t">Allow remote access</label></div><p class="h" id="s0-s" role="status">Off. Nothing is listening for remote devices.</p></div>
+    <input id="s0-t" class="toggle" type="checkbox" role="switch" aria-describedby="s0-s">
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S1">
+<h2><b>S1</b> - checking: Starting - R-P1-28</h2>
+<section class="panel-frame" aria-labelledby="s1-h">
+  <h3 class="sec-title" id="s1-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s1-t">Allow remote access</label></div><p class="h" id="s1-s" role="status">Starting. Checking Tailscale and your tailnet address...</p></div>
+    <input id="s1-t" class="toggle" type="checkbox" role="switch" aria-describedby="s1-s" checked disabled aria-busy="true">
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S2">
+<h2><b>S2</b> - local-only, setup in progress - R-P1-02</h2>
+<section class="panel-frame" aria-labelledby="s2-h">
+  <h3 class="sec-title" id="s2-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s2-t">Allow remote access</label></div><p class="h" id="s2-s" role="status"><span class="badge"><span class="dot k-idle" aria-hidden="true"></span>Running on this computer only</span> Setting up your tailnet address...</p></div>
+    <input id="s2-t" class="toggle" type="checkbox" role="switch" aria-describedby="s2-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s2-l">This computer only</span><div class="url"><code aria-labelledby="s2-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s2-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn primary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S2F">
+<h2><b>S2F</b> - local-only, apply or verify failed - R-P1-07, R-P1-28</h2>
+<section class="panel-frame" aria-labelledby="s2f-h">
+  <h3 class="sec-title" id="s2f-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s2f-t">Allow remote access</label></div><p class="h" id="s2f-s" role="status"><span class="badge"><span class="dot k-idle" aria-hidden="true"></span>Running on this computer only</span> Tailnet address not set up.</p></div>
+    <input id="s2f-t" class="toggle" type="checkbox" role="switch" aria-describedby="s2f-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s2f-l">This computer only</span><div class="url"><code aria-labelledby="s2f-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="stack pad12">
+    <div class="alert warning"><span class="ic" aria-hidden="true">!</span><div><b>Ptah could not set up the tailnet address</b><p>Ptah ran its Tailscale command but could not confirm the result. Remote devices cannot connect. This computer still can.</p></div></div>
+    <ol class="steps">
+      <li><b>Check Tailscale, or set it up by hand with the steps below.</b><p class="h muted small mt6">After you fix this, quit and reopen Ptah, and Ptah sets up the address itself. Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again.</p></li>
+      <li><b>Run this command in a terminal:</b><div class="cmd mt6"><code>tailscale serve --bg --https=8443 http://127.0.0.1:51901</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div><p class="h muted small mt6">The matching remove command shows only after Ptah checks the mapping.</p></li>
+      <li><b>Confirm the tailnet address.</b>
+        <div class="mt6" data-origin-group>
+          <label class="label" for="s2f-a">Tailnet address</label>
+          <input class="input" id="s2f-a" data-origin type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://my-laptop.tail1234.ts.net:8443" aria-describedby="s2f-ah s2f-ae">
+          <p class="h muted small mt6" id="s2f-ah">Use https, the Tailscale name of this computer, and the port. No path or IP address.</p>
+          <p class="field-error" id="s2f-ae" data-origin-error hidden></p>
+          <p class="h small mt6" data-origin-canon hidden>Ptah will use: https://my-laptop.tail1234.ts.net:8443</p>
+          <label class="check mt8"><input type="checkbox" data-origin-box disabled> <span data-origin-box-text>Port 8443 on my-laptop.tail1234.ts.net serves only Ptah. I will not serve other content there while devices are paired.</span></label>
+          <div class="inline mt8"><button class="btn primary" type="button" data-origin-confirm disabled>Confirm address</button></div>
+          <p class="h muted small mt6" role="status">Enter the tailnet address to allow remote browsers.</p>
+        </div></li>
+    </ol>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s2f-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn secondary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+<p class="proto-note">If cleanup was skipped, S8 and S16 replace the alert.</p>
+</div>
+<div class="proto-cell" id="S3">
+<h2><b>S3</b> - tailnet-available, managed - R-P1-02, R-P1-07 (click the switch for S13; click "Sign out all devices" for S14)</h2>
+<section class="panel-frame" aria-labelledby="s3-h">
+  <h3 class="sec-title" id="s3-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+<div class="flow">
+<div data-step="on">
+  <div class="row">
+    <div><div class="t"><label for="s3-t">Allow remote access</label></div><p class="h" id="s3-s" role="status"><span class="badge"><span class="dot k-ok" aria-hidden="true"></span>Available on your tailnet</span> Tailscale is ready.</p></div>
+    <input id="s3-t" class="toggle" type="checkbox" role="switch" aria-describedby="s3-s" checked data-goto="off-confirm">
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s3-u">Open this address on your other device</span><div class="url"><code aria-labelledby="s3-u">https://my-laptop.tail1234.ts.net:8443/</code><button class="btn secondary" type="button" data-copy aria-label="Copy tailnet address">Copy</button></div></div>
+    <div><span class="label" id="s3-l">This computer only</span><div class="url"><code aria-labelledby="s3-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s3-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn primary" type="button">Pair a device</button><button class="btn secondary" type="button" data-goto="so-confirm">Sign out all devices</button></div>
+  </div>
+</div>
+<div data-step="off-confirm" hidden>
+  <div class="row">
+    <div><div class="t"><label for="s3c-t">Allow remote access</label></div><p class="h" id="s3c-s" role="status"><span class="badge"><span class="dot k-ok" aria-hidden="true"></span>Available on your tailnet</span> Tailscale is ready.</p></div>
+    <input id="s3c-t" class="toggle" type="checkbox" role="switch" aria-describedby="s3c-s" checked>
+  </div>
+  <div class="pad12">
+    <span class="confirm danger" role="group" aria-labelledby="s3off-cm" id="s3off-c">
+      <span id="s3off-cm">Turning off remote access signs out all paired devices.</span>
+      <button class="btn danger" type="button" data-goto="off">Turn off and sign out</button>
+      <button class="btn ghost" type="button" data-focus data-goto="on">Cancel</button>
+    </span><p class="h muted small mt6">Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again.</p>
+  </div>
+</div>
+<div data-step="off" hidden>
+  <div class="row">
+    <div><div class="t"><label for="s3o-t">Allow remote access</label></div><p class="h" id="s3o-s" role="status">Off. Nothing is listening for remote devices.</p></div>
+    <input id="s3o-t" class="toggle" type="checkbox" role="switch" aria-describedby="s3o-s" data-goto="on">
+  </div>
+  <div class="stack">
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Devices were signed out: remote access was turned off</b><p>Every device must pair again.</p></div></div>
+  </div>
+</div>
+<div data-step="so-confirm" hidden>
+  <div class="row">
+    <div><div class="t" id="s3d-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn primary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+  <div class="pad12">
+    <span class="confirm danger" role="group" aria-labelledby="s3so-cm" id="s3so-c">
+      <span id="s3so-cm">Sign out all devices?</span>
+      <button class="btn danger" type="button" data-goto="so-busy">Sign out all devices</button>
+      <button class="btn ghost" type="button" data-focus data-goto="on">Cancel</button>
+    </span><p class="h muted small mt6">Each device shows the pairing page and needs a new code. A pairing code that is still active stays valid.</p>
+  </div>
+</div>
+<div data-step="so-busy" hidden>
+  <div class="pad12"><button class="btn danger" type="button" aria-busy="true" disabled><span class="spin" aria-hidden="true"></span> Signing out...</button> <button class="btn ghost small" type="button" data-goto="so-done" data-focus>(Review: host saved)</button></div>
+</div>
+<div data-step="so-done" hidden>
+  <div class="row">
+    <div><div class="t" id="s3e-dv">Devices</div><p class="h">0 paired, 0 connected now.</p></div>
+    <div class="inline"><button class="btn primary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+  <div class="stack">
+    <div class="alert success" role="status"><span class="ic" aria-hidden="true">&#10003;</span><div><b>All devices were signed out.</b><p></p></div></div>
+  </div>
+  <button class="btn ghost small" type="button" data-goto="on">(Review: reset)</button>
+</div>
+</div>
+</section>
+</div>
+<div class="proto-cell" id="S4">
+<h2><b>S4</b> - local-only, manual setup, reason not-installed - R-P1-06, R-P1-08, R-P1-29, SEC-20 (type in the field: validation, canonical origin, checkbox bind and reset)</h2>
+<section class="panel-frame" aria-labelledby="s4-h">
+  <h3 class="sec-title" id="s4-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s4-t">Allow remote access</label></div><p class="h" id="s4-s" role="status"><span class="badge"><span class="dot k-idle" aria-hidden="true"></span>Running on this computer only</span> Tailscale is not installed.</p></div>
+    <input id="s4-t" class="toggle" type="checkbox" role="switch" aria-describedby="s4-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s4-l">This computer only</span><div class="url"><code aria-labelledby="s4-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="stack pad12">
+    <div class="alert info"><span class="ic" aria-hidden="true">i</span><div><b>Set up Tailscale by hand</b><p>Ptah cannot control Tailscale here. Do the steps below, then confirm the address.</p></div></div>
+    <ol class="steps">
+      <li><b>Install or update Tailscale to 1.52 or later.</b> <a class="btn link" href="#S4" aria-describedby="s4-dl">Download Tailscale</a><span id="s4-dl" class="sr-only">Opens tailscale.com in your browser</span><p class="h muted small mt6">After you fix this, quit and reopen Ptah, and Ptah sets up the address itself. Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again.</p></li>
+      <li><b>Run this command in a terminal:</b><div class="cmd mt6"><code>tailscale serve --bg --https=8443 http://127.0.0.1:51901</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div><p class="h muted small mt6">The matching remove command shows only after Ptah checks the mapping.</p></li>
+      <li><b>Confirm the tailnet address.</b>
+        <div class="mt6" data-origin-group>
+          <label class="label" for="s4-a">Tailnet address</label>
+          <input class="input" id="s4-a" data-origin type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://my-laptop.tail1234.ts.net:8443" aria-describedby="s4-ah s4-ae">
+          <p class="h muted small mt6" id="s4-ah">Use https, the Tailscale name of this computer, and the port. No path or IP address.</p>
+          <p class="field-error" id="s4-ae" data-origin-error hidden></p>
+          <p class="h small mt6" data-origin-canon hidden>Ptah will use: https://my-laptop.tail1234.ts.net:8443</p>
+          <label class="check mt8"><input type="checkbox" data-origin-box disabled> <span data-origin-box-text>Port 8443 on my-laptop.tail1234.ts.net serves only Ptah. I will not serve other content there while devices are paired.</span></label>
+          <div class="inline mt8"><button class="btn primary" type="button" data-origin-confirm disabled>Confirm address</button></div>
+          <p class="h muted small mt6" role="status">Enter the tailnet address to allow remote browsers.</p>
+        </div></li>
+    </ol>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s4-dv">Devices</div><p class="h">0 paired, 0 connected now.</p></div>
+    <div class="inline"><button class="btn secondary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+<p class="proto-note">"Pair a device" here makes a this-computer-only code (U2 P1L). No tailnet code before confirmation.</p>
+</div>
+<div class="proto-cell" id="S4M">
+<h2><b>S4M</b> - local-only, manual mapping found in preflight - R-P1-28 step 3, R-P1-29</h2>
+<section class="panel-frame" aria-labelledby="s4m-h">
+  <h3 class="sec-title" id="s4m-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s4m-t">Allow remote access</label></div><p class="h" id="s4m-s" role="status"><span class="badge"><span class="dot k-idle" aria-hidden="true"></span>Running on this computer only</span> Ptah found a mapping that you added.</p></div>
+    <input id="s4m-t" class="toggle" type="checkbox" role="switch" aria-describedby="s4m-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s4m-l">This computer only</span><div class="url"><code aria-labelledby="s4m-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="stack pad12">
+    <div class="alert info"><span class="ic" aria-hidden="true">i</span><div><b>Port 8443 already forwards to this computer</b><p>You or another tool added this mapping. Ptah does not own it and will never remove it. To use it, confirm the address below.</p></div></div>
+    <ol class="steps">
+      <li><b>Confirm the tailnet address.</b>
+        <div class="mt6" data-origin-group>
+          <label class="label" for="s4m-a">Tailnet address</label>
+          <input class="input" id="s4m-a" data-origin type="text" inputmode="url" autocomplete="off" spellcheck="false" value="https://my-laptop.tail1234.ts.net:8443" aria-describedby="s4m-ah s4m-ae">
+          <p class="h muted small mt6" id="s4m-ah">Filled in from Tailscale. Check it before you confirm.</p>
+          <p class="field-error" id="s4m-ae" data-origin-error hidden></p>
+          <p class="h small mt6" data-origin-canon>Ptah will use: https://my-laptop.tail1234.ts.net:8443</p>
+          <label class="check mt8"><input type="checkbox" data-origin-box> <span data-origin-box-text>Port 8443 on my-laptop.tail1234.ts.net serves only Ptah. I will not serve other content there while devices are paired.</span></label>
+          <div class="inline mt8"><button class="btn primary" type="button" data-origin-confirm disabled>Confirm address</button></div>
+        </div></li>
+    </ol>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s4m-dv">Devices</div><p class="h">0 paired, 0 connected now.</p></div>
+    <div class="inline"><button class="btn secondary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S4V">
+<h2><b>S4V</b> - address validation errors (one at a time, in this order) - R-P1-29</h2>
+<section class="panel-frame" aria-labelledby="s4v-h">
+  <h3 class="sec-title" id="s4v-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <table class="reasons"><thead><tr><th>Input</th><th>Error text</th></tr></thead><tbody>
+    <tr><td class="mono">http://my-laptop.tail1234.ts.net:8443</td><td>Use an address that starts with https://.</td></tr>
+    <tr><td class="mono">https://me@my-laptop.tail1234.ts.net</td><td>Remove the part before @.</td></tr>
+    <tr><td class="mono">https://100.64.0.7:8443</td><td>Use the Tailscale name, not an IP address.</td></tr>
+    <tr><td class="mono">https://My-Laptop.tail1234.ts.net</td><td>Use lowercase letters only.</td></tr>
+    <tr><td class="mono">https://my-laptop.tail1234.ts.net.:8443</td><td>Remove the dot at the end of the name.</td></tr>
+    <tr><td class="mono">https://my-laptop:8443</td><td>Use a name with at least two parts, like my-laptop.tail1234.ts.net.</td></tr>
+    <tr><td class="mono">https://my-laptop.tail1234.ts.net:8443/app?x=1</td><td>Remove everything after the port.</td></tr>
+    <tr><td class="mono">https://my-laptop.tail1234.ts.net:70000</td><td>Use a port from 1 to 65535.</td></tr>
+    <tr><td class="mono">https://my-laptop.tail1234.ts.net:443</td><td>(valid) Ptah will use: https://my-laptop.tail1234.ts.net. Checkbox: "Port 443 on my-laptop.tail1234.ts.net serves only Ptah..."</td></tr>
+  </tbody></table>
+</section>
+</div>
+<div class="proto-cell" id="S5">
+<h2><b>S5</b> - tailnet-available, manual address confirmed - R-P1-07, R-P1-08, R-P1-29 (S5C confirms and S5R recheck results are local transitions)</h2>
+<section class="panel-frame" aria-labelledby="s5-h">
+  <h3 class="sec-title" id="s5-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+<div class="flow">
+<div data-step="main">
+  <div class="row">
+    <div><div class="t"><label for="s5-t">Allow remote access</label></div><p class="h" id="s5-s" role="status"><span class="badge"><span class="dot k-ok" aria-hidden="true"></span>Available on your tailnet</span> Using the address you confirmed.</p></div>
+    <input id="s5-t" class="toggle" type="checkbox" role="switch" aria-describedby="s5-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s5-u">Open this address on your other device</span><div class="url"><code aria-labelledby="s5-u">https://my-laptop.tail1234.ts.net:8443/</code><button class="btn secondary" type="button" data-copy aria-label="Copy tailnet address">Copy</button></div></div>
+    <div><span class="label" id="s5-l">This computer only</span><div class="url"><code aria-labelledby="s5-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="stack">
+    <div class="inline"><button class="btn ghost" type="button" data-goto="change">Change address</button><button class="btn ghost" type="button" data-goto="withdraw">Withdraw confirmation</button><button class="btn ghost" type="button" data-goto="clear">Clear address</button></div>
+    <div class="inline"><button class="btn ghost" type="button" data-goto="r1">Remove the mapping you added</button></div>
+    <p class="h muted small m0">To remove the mapping you added, check it first. Ptah never removes a mapping you made yourself.</p>
+    <p class="h muted small m0">Review: <button class="btn link" type="button" data-goto="r2">show R2 (status unreadable)</button> <button class="btn link" type="button" data-goto="r3">show R3 (target changed)</button></p>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s5-dv">Devices</div><p class="h">1 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn primary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</div>
+<div data-step="change" hidden>  <div class="pad12">
+    <span class="confirm danger" role="group" aria-labelledby="s5ch-cm" id="s5ch-c">
+      <span id="s5ch-cm">Changing the address signs out all paired devices.</span>
+      <button class="btn danger" type="button">Change and sign out</button>
+      <button class="btn ghost" type="button" data-focus data-goto="main">Cancel</button>
+    </span>
+  </div>
+</div>
+<div data-step="withdraw" hidden>  <div class="pad12">
+    <span class="confirm danger" role="group" aria-labelledby="s5wd-cm" id="s5wd-c">
+      <span id="s5wd-cm">Withdrawing this confirmation signs out all paired devices and stops tailnet access.</span>
+      <button class="btn danger" type="button">Withdraw and sign out</button>
+      <button class="btn ghost" type="button" data-focus data-goto="main">Cancel</button>
+    </span>
+  </div>
+</div>
+<div data-step="clear" hidden>  <div class="pad12">
+    <span class="confirm danger" role="group" aria-labelledby="s5cl-cm" id="s5cl-c">
+      <span id="s5cl-cm">Clearing the address signs out all paired devices and stops tailnet access.</span>
+      <button class="btn danger" type="button">Clear and sign out</button>
+      <button class="btn ghost" type="button" data-focus data-goto="main">Cancel</button>
+    </span>
+  </div>
+</div>
+<div data-step="r1" hidden><div class="stack pad12">
+    <div class="alert info" role="status"><span class="ic" aria-hidden="true">i</span><div><b>Check before removing</b><p>Ptah read your Tailscale settings: port 8443 forwards only to http://127.0.0.1:51901. You can run this command yourself:</p><div class="cmd mt6"><code>tailscale serve --bg --https=8443 http://127.0.0.1:51901 off</code><button class="btn secondary" type="button" data-copy aria-label="Copy remove command">Copy</button></div></div></div>
+  <button class="btn ghost small" type="button" data-goto="main" data-focus>Back</button></div></div>
+<div data-step="r2" hidden><div class="stack pad12">
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Ptah cannot read Tailscale's status</b><p>Check the mapping yourself first.</p></div></div>
+    <div class="flow">
+      <div data-step="unchecked">
+        <ol class="steps"><li><b>Look at the mapping.</b><div class="cmd mt6"><code>tailscale serve status</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div></li>
+        <li><label class="check"><input type="checkbox" data-goto="checked" data-focus> <span>I checked: port 8443 forwards only to http://127.0.0.1:51901.</span></label></li></ol>
+      </div>
+      <div data-step="checked" hidden>
+        <ol class="steps"><li><b>Look at the mapping.</b><div class="cmd mt6"><code>tailscale serve status</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div></li>
+        <li><label class="check"><input type="checkbox" checked data-goto="unchecked" data-focus> <span>I checked: port 8443 forwards only to http://127.0.0.1:51901.</span></label></li>
+        <li><b>Run this command yourself:</b><div class="cmd mt6"><code>tailscale serve --bg --https=8443 http://127.0.0.1:51901 off</code><button class="btn secondary" type="button" data-copy aria-label="Copy remove command">Copy</button></div></li></ol>
+      </div>
+    </div>
+  <button class="btn ghost small" type="button" data-goto="main">Back</button></div></div>
+<div data-step="r3" hidden><div class="stack pad12">
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>The mapping changed. Check it in Tailscale.</b><p>Port 8443 no longer forwards only to http://127.0.0.1:51901. Ptah shows no removal command.</p><div class="cmd mt6"><code>tailscale serve status</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div></div></div>
+  <button class="btn ghost small" type="button" data-goto="main" data-focus>Back</button></div></div>
+</div>
+</section>
+<p class="proto-note">Any status push clears an open recheck offer.</p>
+</div>
+<div class="proto-cell" id="S6">
+<h2><b>S6</b> - local-only, manual setup, reason permission-denied - R-P1-06 (Ptah never runs sudo)</h2>
+<section class="panel-frame" aria-labelledby="s6-h">
+  <h3 class="sec-title" id="s6-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s6-t">Allow remote access</label></div><p class="h" id="s6-s" role="status"><span class="badge"><span class="dot k-idle" aria-hidden="true"></span>Running on this computer only</span> Ptah is not allowed to control Tailscale.</p></div>
+    <input id="s6-t" class="toggle" type="checkbox" role="switch" aria-describedby="s6-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s6-l">This computer only</span><div class="url"><code aria-labelledby="s6-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="stack pad12">
+    <div class="alert info"><span class="ic" aria-hidden="true">i</span><div><b>Set up Tailscale by hand</b><p>Ptah cannot control Tailscale here. Do the steps below, then confirm the address.</p></div></div>
+    <ol class="steps">
+      <li><b>Allow your account to control Tailscale.</b> Run this in a terminal:<div class="cmd mt6"><code>sudo tailscale set --operator=$USER</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div><p class="h muted small mt6">macOS and Windows: run Tailscale commands in a terminal opened as administrator.</p><p class="h muted small mt6">After you fix this, quit and reopen Ptah, and Ptah sets up the address itself. Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again.</p></li>
+      <li><b>Run this command in a terminal:</b><div class="cmd mt6"><code>tailscale serve --bg --https=8443 http://127.0.0.1:51901</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div><p class="h muted small mt6">The matching remove command shows only after Ptah checks the mapping.</p></li>
+      <li><b>Confirm the tailnet address.</b>
+        <div class="mt6" data-origin-group>
+          <label class="label" for="s6-a">Tailnet address</label>
+          <input class="input" id="s6-a" data-origin type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://my-laptop.tail1234.ts.net:8443" aria-describedby="s6-ah s6-ae">
+          <p class="h muted small mt6" id="s6-ah">Use https, the Tailscale name of this computer, and the port. No path or IP address.</p>
+          <p class="field-error" id="s6-ae" data-origin-error hidden></p>
+          <p class="h small mt6" data-origin-canon hidden>Ptah will use: https://my-laptop.tail1234.ts.net:8443</p>
+          <label class="check mt8"><input type="checkbox" data-origin-box disabled> <span data-origin-box-text>Port 8443 on my-laptop.tail1234.ts.net serves only Ptah. I will not serve other content there while devices are paired.</span></label>
+          <div class="inline mt8"><button class="btn primary" type="button" data-origin-confirm disabled>Confirm address</button></div>
+          <p class="h muted small mt6" role="status">Enter the tailnet address to allow remote browsers.</p>
+        </div></li>
+    </ol>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s6-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn secondary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S7">
+<h2><b>S7</b> - all eight non-ready reasons - R-P1-06, R-P1-08 (same three steps; only the status line and step 1 change; the serve command shows after step 1 in all eight)</h2>
+<section class="panel-frame" aria-labelledby="s7-h">
+  <h3 class="sec-title" id="s7-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <table class="reasons"><thead><tr><th>Reason</th><th>Status line</th><th>Step 1 (fix)</th></tr></thead><tbody>
+    <tr><td class="mono">not-installed</td><td>Tailscale is not installed.</td><td>Install or update Tailscale to 1.52 or later. + Download Tailscale</td></tr>
+    <tr><td class="mono">version-too-old</td><td>Tailscale is too old.</td><td>Install or update Tailscale to 1.52 or later. + Download Tailscale</td></tr>
+    <tr><td class="mono">not-running</td><td>Tailscale is not running.</td><td>Start Tailscale on this computer.</td></tr>
+    <tr><td class="mono">logged-out</td><td>Tailscale is signed out.</td><td>Sign in to Tailscale on this computer.</td></tr>
+    <tr><td class="mono">needs-machine-auth</td><td>This computer needs approval in your tailnet.</td><td>Approve this computer in the Tailscale admin console.</td></tr>
+    <tr><td class="mono">permission-denied</td><td>Ptah is not allowed to control Tailscale.</td><td>Linux: sudo tailscale set --operator=$USER + Copy. macOS, Windows: terminal opened as administrator.</td></tr>
+    <tr><td class="mono">https-disabled</td><td>HTTPS is off for your tailnet.</td><td>Turn on HTTPS certificates in the Tailscale admin console.</td></tr>
+    <tr><td class="mono">unknown</td><td>Ptah could not read Tailscale's status.</td><td>Check that Tailscale works, or set it up by hand with the steps below.</td></tr>
+  </tbody></table>
+  <p class="h muted small mt8">Under step 1 of every reason: "After you fix this, quit and reopen Ptah, and Ptah sets up the address itself. Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again."</p>
+</section>
+</div>
+<div class="proto-cell" id="S8">
+<h2><b>S8</b> - exposure-unresolved: Needs attention - R-P1-07, R-P1-28, D-46 (inspection only)</h2>
+<section class="panel-frame" aria-labelledby="s8-h">
+  <h3 class="sec-title" id="s8-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s8-t">Allow remote access</label></div><p class="h" id="s8-s" role="status"><span class="badge"><span class="g k-warn" aria-hidden="true">!</span>Needs attention</span> Tailnet access is stopped.</p></div>
+    <input id="s8-t" class="toggle" type="checkbox" role="switch" aria-describedby="s8-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s8-l">This computer only</span><div class="url"><code aria-labelledby="s8-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="stack pad12">
+    <div class="alert warning"><span class="ic" aria-hidden="true">!</span><div><b>Unresolved exposure: tailnet port 8443 may still forward to this computer</b><p>Ptah did not change it, because it could not confirm that the mapping is still its own.</p></div></div>
+    <ol class="steps">
+      <li><b>Look at what port 8443 does now.</b><div class="cmd mt6"><code>tailscale serve status</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div></li>
+      <li><b>Compare it with Ptah's target.</b> Port 8443 should forward only to <code>http://127.0.0.1:51901</code>. If it forwards somewhere else or has other paths, leave it or fix it in Tailscale yourself.</li>
+    </ol>
+    <p class="h muted small m0">Ptah shows no removal command here, because it cannot be sure the mapping is the one it made.</p>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s8-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn secondary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S8-off">
+<h2><b>S8-off</b> - stopped with unresolved exposure (off-state cleanup found no match) - R-P1-07</h2>
+<section class="panel-frame" aria-labelledby="s8off-h">
+  <h3 class="sec-title" id="s8off-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s8off-t">Allow remote access</label></div><p class="h" id="s8off-s" role="status">Off. <span class="badge"><span class="g k-warn" aria-hidden="true">!</span>Needs attention</span></p></div>
+    <input id="s8off-t" class="toggle" type="checkbox" role="switch" aria-describedby="s8off-s">
+  </div>
+  <div class="stack pad12">
+    <div class="alert warning"><span class="ic" aria-hidden="true">!</span><div><b>Remote access is off. Tailnet port 8443 may still forward to this computer</b><p>Ptah did not change it, because it could not confirm that the mapping is still its own.</p></div></div>
+    <ol class="steps">
+      <li><b>Look at what port 8443 does now.</b><div class="cmd mt6"><code>tailscale serve status</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div></li>
+      <li><b>Compare it with Ptah's target.</b> Port 8443 should forward only to <code>http://127.0.0.1:51901</code>. If it forwards somewhere else or has other paths, leave it or fix it in Tailscale yourself.</li>
+    </ol>
+    <p class="h muted small m0">Ptah shows no removal command here, because it cannot be sure the mapping is the one it made.</p>
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Removal skipped: mapping changed</b><p>Ptah did not remove port 8443, because it no longer matches what Ptah created.</p></div></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S9A">
+<h2><b>S9A</b> - blocked: Funnel on Ptah's port - R-P1-28, SEC-14</h2>
+<section class="panel-frame" aria-labelledby="s9a-h">
+  <h3 class="sec-title" id="s9a-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s9a-t">Allow remote access</label></div><p class="h" id="s9a-s" role="status"><span class="badge"><span class="g k-err" aria-hidden="true">!</span>Blocked</span> Remote access is stopped.</p></div>
+    <input id="s9a-t" class="toggle" type="checkbox" role="switch" aria-describedby="s9a-s">
+  </div>
+  <div class="stack pad12">
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>Tailscale Funnel is on for port 8443</b><p>Funnel makes this port reachable from the public internet. Ptah does not run while Funnel is on.</p></div></div>
+    <ol class="steps">
+      <li><b>Look at your Funnel settings.</b><div class="cmd mt6"><code>tailscale serve status</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div></li>
+      <li>Turn Funnel off for port 8443 in Tailscale. Then turn remote access on again.</li>
+    </ol>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S9B">
+<h2><b>S9B</b> - blocked: Funnel elsewhere that targets Ptah's local port - R-P1-28, SEC-14</h2>
+<section class="panel-frame" aria-labelledby="s9b-h">
+  <h3 class="sec-title" id="s9b-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s9b-t">Allow remote access</label></div><p class="h" id="s9b-s" role="status"><span class="badge"><span class="g k-err" aria-hidden="true">!</span>Blocked</span> Remote access is stopped.</p></div>
+    <input id="s9b-t" class="toggle" type="checkbox" role="switch" aria-describedby="s9b-s">
+  </div>
+  <div class="stack pad12">
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>Tailscale Funnel forwards to Ptah</b><p>A Funnel on port 443 forwards to Ptah's local port 51901. That makes Ptah reachable from the public internet.</p></div></div>
+    <ol class="steps">
+      <li><b>Look at your Funnel settings.</b><div class="cmd mt6"><code>tailscale serve status</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div></li>
+      <li>Turn off the Funnel that forwards to http://127.0.0.1:51901. Then turn remote access on again.</li>
+    </ol>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S9C">
+<h2><b>S9C</b> - blocked: running as root - SEC-21, D-18 (switch off, no URL)</h2>
+<section class="panel-frame" aria-labelledby="s9c-h">
+  <h3 class="sec-title" id="s9c-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s9c-t">Allow remote access</label></div><p class="h" id="s9c-s" role="status"><span class="badge"><span class="g k-err" aria-hidden="true">!</span>Blocked</span> Remote access cannot start.</p></div>
+    <input id="s9c-t" class="toggle" type="checkbox" role="switch" aria-describedby="s9c-s">
+  </div>
+  <div class="stack pad12">
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>Remote access cannot start as root</b><p>Remote access cannot start as root. Run Ptah as a regular user.</p></div></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S10">
+<h2><b>S10</b> - tailnet-available + newConnectionsPaused (proposed): display label "Suspended" - R-P1-34 (stale managed check; no sign-out)</h2>
+<section class="panel-frame" aria-labelledby="s10-h">
+  <h3 class="sec-title" id="s10-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s10-t">Allow remote access</label></div><p class="h" id="s10-s" role="status"><span class="badge"><span class="g k-warn" aria-hidden="true">!</span>Suspended</span> New connections are paused. Existing connections stay open.</p></div>
+    <input id="s10-t" class="toggle" type="checkbox" role="switch" aria-describedby="s10-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s10-u">Open this address on your other device</span><div class="url"><code aria-labelledby="s10-u">https://my-laptop.tail1234.ts.net:8443/</code><button class="btn secondary" type="button" data-copy aria-label="Copy tailnet address">Copy</button></div><p class="h muted small mt6">New connections are paused.</p></div>
+    <div><span class="label" id="s10-l">This computer only</span><div class="url"><code aria-labelledby="s10-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="stack">
+    <div class="alert warning"><span class="ic" aria-hidden="true">!</span><div><b>Ptah could not check port 8443 recently</b><p>New devices and new tabs cannot connect until a check passes. Ptah checks again every minute. Paired devices stay signed in.</p></div></div>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s10-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn primary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+<p class="proto-note">If the host does not send newConnectionsPaused, this state does not render and S3 shows. "Pair a device" runs a fresh check (P1 or P7).</p>
+</div>
+<div class="proto-cell" id="S10C">
+<h2><b>S10C</b> - local-only with a proven conflict - R-P1-28, R-P1-34, SEC-24 (sign-out; no tailnet URL)</h2>
+<section class="panel-frame" aria-labelledby="s10c-h">
+  <h3 class="sec-title" id="s10c-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s10c-t">Allow remote access</label></div><p class="h" id="s10c-s" role="status"><span class="badge"><span class="dot k-idle" aria-hidden="true"></span>Running on this computer only</span> Tailnet access is stopped.</p></div>
+    <input id="s10c-t" class="toggle" type="checkbox" role="switch" aria-describedby="s10c-s" checked>
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s10c-l">This computer only</span><div class="url"><code aria-labelledby="s10c-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="stack pad12">
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>Something else is serving on port 8443</b><p>Ptah signed out all devices and stopped tailnet access, because another handler can read their sign-in. Remove it in Tailscale. Ptah checks again every minute.</p><div class="cmd mt6"><code>tailscale serve status</code><button class="btn secondary" type="button" data-copy aria-label="Copy command">Copy</button></div></div></div>
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Devices were signed out: something else is serving on port 8443</b><p>Every device must pair again.</p></div></div>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s10c-dv">Devices</div><p class="h">0 paired, 0 connected now.</p></div>
+    <div class="inline"><button class="btn secondary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+<p class="proto-note">S12 appears only after the sign-out is saved. On a save failure S15B replaces this state. An open U2 code clears (P10). A replaced Ptah mapping shows S8 instead.</p>
+</div>
+<div class="proto-cell" id="S11">
+<h2><b>S11</b> - stopped: port in use - R-P1-04</h2>
+<section class="panel-frame" aria-labelledby="s11-h">
+  <h3 class="sec-title" id="s11-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s11-t">Allow remote access</label></div><p class="h" id="s11-s" role="alert">Off. Port 51901 is in use. Remote access did not start.</p></div>
+    <input id="s11-t" class="toggle" type="checkbox" role="switch" aria-describedby="s11-s">
+  </div>
+  <p class="h muted small">Close the program that uses port 51901, then turn remote access on again.</p>
+</section>
+</div>
+<div class="proto-cell" id="S12">
+<h2><b>S12</b> - Devices were signed out notice - R-P1-34</h2>
+<section class="panel-frame" aria-labelledby="s12-h">
+  <h3 class="sec-title" id="s12-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="stack">
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Devices were signed out: the tailnet address changed</b><p>Every device must pair again.</p><div class="inline mt8"><button class="btn ghost" type="button">Dismiss</button></div></div></div>
+    <p class="h muted small m0">Other reasons: "something else is serving on port 8443", "remote access was turned off", "port 51901 is in use by another program".</p>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S13">
+<h2><b>S13</b> - Turn off confirm, always (also with zero devices) - R-P1-02, D-06</h2>
+<section class="panel-frame" aria-labelledby="s13-h">
+  <h3 class="sec-title" id="s13-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s13-t">Allow remote access</label></div><p class="h" id="s13-s" role="status"><span class="badge"><span class="dot k-ok" aria-hidden="true"></span>Available on your tailnet</span></p></div>
+    <input id="s13-t" class="toggle" type="checkbox" role="switch" aria-describedby="s13-s" checked>
+  </div>
+  <div class="pad12">
+    <span class="confirm danger" role="group" aria-labelledby="s13-cm" id="s13-c">
+      <span id="s13-cm">Turning off remote access signs out all paired devices.</span>
+      <button class="btn danger" type="button">Turn off and sign out</button>
+      <button class="btn ghost" type="button" data-focus>Cancel</button>
+    </span><p class="h muted small mt6">Quitting keeps tailnet devices paired. Browsers paired through ‘This computer only’ must pair again.</p>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S14">
+<h2><b>S14</b> - Sign out all confirm - R-P1-19 (success only after the save)</h2>
+<section class="panel-frame" aria-labelledby="s14-h">
+  <h3 class="sec-title" id="s14-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t" id="s14-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn primary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+  <div class="pad12">
+    <span class="confirm danger" role="group" aria-labelledby="s14-cm" id="s14-c">
+      <span id="s14-cm">Sign out all devices?</span>
+      <button class="btn danger" type="button">Sign out all devices</button>
+      <button class="btn ghost" type="button" data-focus>Cancel</button>
+    </span><p class="h muted small mt6">Each device shows the pairing page and needs a new code. A pairing code that is still active stays valid.</p>
+  </div>
+  <div class="stack">
+    <div class="alert success" role="status"><span class="ic" aria-hidden="true">&#10003;</span><div><b>All devices were signed out.</b><p></p></div></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S14R">
+<h2><b>S14R</b> - Replace unreadable store confirm - R-P1-30</h2>
+<section class="panel-frame" aria-labelledby="s14r-h">
+  <h3 class="sec-title" id="s14r-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="pad12">
+    <span class="confirm danger" role="group" aria-labelledby="s14r-cm" id="s14r-c">
+      <span id="s14r-cm">Replace the unreadable device file with an empty one? Its contents are lost, and all devices are signed out.</span>
+      <button class="btn danger" type="button">Replace and sign out</button>
+      <button class="btn ghost" type="button" data-focus>Cancel</button>
+    </span>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S15A">
+<h2><b>S15A</b> - blocked: store unreadable - R-P1-30</h2>
+<section class="panel-frame" aria-labelledby="s15a-h">
+  <h3 class="sec-title" id="s15a-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s15a-t">Allow remote access</label></div><p class="h" id="s15a-s" role="status"><span class="badge"><span class="g k-err" aria-hidden="true">!</span>Blocked</span> Remote access cannot start.</p></div>
+    <input id="s15a-t" class="toggle" type="checkbox" role="switch" aria-describedby="s15a-s">
+  </div>
+  <div class="stack pad12">
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>Paired device data cannot be read</b><p class="mono">/home/user/.ptah/remote-devices.json</p><p>Remote access is blocked, and every device is refused. The file stays unchanged until you replace it.</p><div class="inline mt8"><button class="btn secondary" type="button">Sign out all devices</button></div></div></div>
+  </div>
+</section>
+<p class="proto-note">"Sign out all devices" opens S14R.</p>
+</div>
+<div class="proto-cell" id="S15B">
+<h2><b>S15B</b> - stopped: sign-out not saved - R-P1-03, R-P1-30</h2>
+<section class="panel-frame" aria-labelledby="s15b-h">
+  <h3 class="sec-title" id="s15b-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s15b-t">Allow remote access</label></div><p class="h" id="s15b-s" role="status">Off.</p></div>
+    <input id="s15b-t" class="toggle" type="checkbox" role="switch" aria-describedby="s15b-s">
+  </div>
+  <div class="stack pad12">
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>Sign-out was not saved</b><p>Remote access is off, and all devices are refused. Ptah repeats the sign-out the next time remote access starts.</p></div></div>
+  </div>
+</section>
+</div>
+<div class="proto-cell" id="S15C">
+<h2><b>S15C</b> - stopped: both saves failed (blocking) - R-P1-30</h2>
+<section class="panel-frame" aria-labelledby="s15c-h">
+  <h3 class="sec-title" id="s15c-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row">
+    <div><div class="t"><label for="s15c-t">Allow remote access</label></div><p class="h" id="s15c-s" role="status">Off.</p></div>
+    <input id="s15c-t" class="toggle" type="checkbox" role="switch" aria-describedby="s15c-s" disabled>
+  </div>
+  <div class="stack pad12">
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>Sign-out and settings could not be saved</b><p class="mono">/home/user/.ptah/remote-devices.json</p><p>All devices are refused until Ptah quits. After a restart, devices can work again, because Ptah could not save the sign-out. Fix the permissions of the file above before you restart Ptah.</p></div></div>
+  </div>
+</section>
+<p class="proto-note">Not dismissible. The switch stays disabled.</p>
+</div>
+<div class="proto-cell" id="S16">
+<h2><b>S16</b> - Removal results, four variants - R-P1-07</h2>
+<section class="panel-frame" aria-labelledby="s16-h">
+  <h3 class="sec-title" id="s16-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="stack">
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Removal failed: the command failed</b><p>Ptah ran the command to remove its tailnet address, and the command failed. Check port 8443 with <code>tailscale serve status</code>.</p></div></div>
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Removal failed: port 8443 still has a handler</b><p>Ptah ran the command, and port 8443 still forwards somewhere. Check it with <code>tailscale serve status</code>.</p></div></div>
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Removal skipped: mapping changed</b><p>Ptah did not remove port 8443, because it no longer matches what Ptah created.</p></div></div>
+    <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>Removal skipped: status unknown</b><p>Ptah did not remove port 8443, because it could not read Tailscale's status.</p></div></div>
+  </div>
+</section>
+<p class="proto-note">"Removal skipped" always comes with S8 or S8-off.</p>
+</div>
+<div class="proto-cell" id="S3@320">
+<h2><b>S3@320</b> - responsive example of S3 (same IDs and copy in the real UI)</h2>
+<section class="panel-frame narrow" aria-labelledby="s3320-h">
+  <h3 class="sec-title" id="s3320-h">Remote access <span class="badge"><span class="g k-info" aria-hidden="true">i</span>Preview</span></h3>
+  <div class="row" style="grid-template-columns:1fr">
+    <div><div class="t"><label for="s3n-t">Allow remote access</label></div><p class="h" id="s3n-s" role="status"><span class="badge"><span class="dot k-ok" aria-hidden="true"></span>Available on your tailnet</span> Tailscale is ready.</p></div>
+    <input id="s3n-t" class="toggle" type="checkbox" role="switch" checked aria-describedby="s3n-s">
+  </div>
+  <div class="stack pad12">
+    <div><span class="label" id="s3n-u">Open this address on your other device</span><div class="url"><code aria-labelledby="s3n-u">https://my-laptop.tail1234.ts.net:8443/</code><button class="btn secondary" type="button" data-copy aria-label="Copy tailnet address">Copy</button></div></div>
+    <div><span class="label" id="s3n-l">This computer only</span><div class="url"><code aria-labelledby="s3n-l">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div></div>
+  </div>
+  <div class="row">
+    <div><div class="t" id="s3n-dv">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+    <div class="inline"><button class="btn primary" type="button">Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div>
+  </div>
+</section>
+</div>
+</div>
+</body>
+</html>

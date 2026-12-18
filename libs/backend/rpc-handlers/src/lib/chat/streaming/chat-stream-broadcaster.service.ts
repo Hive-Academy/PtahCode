@@ -64,6 +64,7 @@ import type {
   SessionId,
   FlatStreamEventUnion,
   BackgroundAgentStartedEvent,
+  TurnStateEvent,
 } from '@ptah-extension/shared';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 
@@ -96,6 +97,15 @@ export interface WebviewManager {
  * this is sampling rather than a level guard.
  */
 export const DEBUG_LOG_EVERY_N_EVENTS = 100;
+
+/** One `turn_state` event as a stream loop published it, before visibility routing. */
+export interface TurnStateObservation {
+  readonly tabId: string;
+  readonly sessionId: string | undefined;
+  readonly event: TurnStateEvent;
+}
+
+export type TurnStateListener = (observation: TurnStateObservation) => void;
 
 @injectable()
 export class ChatStreamBroadcaster {
@@ -130,6 +140,47 @@ export class ChatStreamBroadcaster {
     stopped: boolean;
     tabRebound?: boolean;
   }>();
+  // One wrapper object per registration, so registering the same function
+  // twice yields two independent disposers.
+  private readonly turnStateListeners = new Set<{
+    readonly listener: TurnStateListener;
+  }>();
+
+  /**
+   * Observe every `turn_state` event any stream loop publishes, including the
+   * synthetic idle this loop forces at its end (P2-D28). Listeners run before
+   * the delivery coordinator's visibility routing, so they also see the
+   * non-terminal and `retirementOnly` events it drops for hidden tabs. A
+   * throwing listener is logged and never interrupts the stream. The returned
+   * disposer removes this one registration; calling it again does nothing.
+   */
+  onTurnState(listener: TurnStateListener): () => void {
+    const entry = { listener };
+    this.turnStateListeners.add(entry);
+    return () => {
+      this.turnStateListeners.delete(entry);
+    };
+  }
+
+  private notifyTurnState(
+    tabId: string,
+    sessionId: string | undefined,
+    event: TurnStateEvent,
+  ): void {
+    if (this.turnStateListeners.size === 0) return;
+    const observation: TurnStateObservation = { tabId, sessionId, event };
+    // Snapshot: a listener may dispose itself or register another mid-call.
+    for (const { listener } of [...this.turnStateListeners]) {
+      try {
+        listener(observation);
+      } catch (error: unknown) {
+        this.logger.error(
+          '[RPC] Turn state listener failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+    }
+  }
 
   getStreamEnd(sessionId: string) {
     return this.streamEnds.get(sessionId);
@@ -237,8 +288,13 @@ export class ChatStreamBroadcaster {
     const publish = (
       event: FlatStreamEventUnion,
       eventSessionId: string | undefined,
-    ): void | Promise<void> =>
-      this.deliveryCoordinator
+    ): void | Promise<void> => {
+      // Ahead of the coordinator: its visibility routing drops non-terminal
+      // and retirement-only turn states of hidden tabs.
+      if (event.eventType === 'turn_state') {
+        this.notifyTurnState(tabId, eventSessionId, event);
+      }
+      return this.deliveryCoordinator
         ? this.deliveryCoordinator.publish(
             tabId,
             eventSessionId,
@@ -254,6 +310,7 @@ export class ChatStreamBroadcaster {
               ...(surfaceMode ? { surfaceMode: true } : {}),
             },
           });
+    };
     const flush = (): Promise<void> =>
       this.deliveryCoordinator
         ? this.deliveryCoordinator.flushBeforeTerminal(tabId)
@@ -317,6 +374,13 @@ export class ChatStreamBroadcaster {
           const workspacePath = this.ptahCli.getWorkspacePath(tabId);
           const ptahCliAgentId = this.ptahCli.getAgentId(tabId);
           const sessionName = this.ptahCli.getSessionName(tabId);
+          // Record the resolved SDK id before the metadata write: a failed
+          // write must not leave the tab without its session, or every
+          // continue on it would be refused (recheck C).
+          this.ptahCli.setSdkSessionId(tabId, event.sessionId);
+          if (ptahCliAgentId) {
+            this.ptahCli.setSdkSessionId(ptahCliAgentId, event.sessionId);
+          }
           try {
             if (!workspacePath) {
               this.logger.warn(
@@ -334,10 +398,6 @@ export class ChatStreamBroadcaster {
                 '[RPC] Ptah CLI session name unavailable — child metadata was not replaced',
                 { tabId, sessionId: event.sessionId },
               );
-            }
-            this.ptahCli.setSdkSessionId(tabId, event.sessionId);
-            if (ptahCliAgentId) {
-              this.ptahCli.setSdkSessionId(ptahCliAgentId, event.sessionId);
             }
           } catch (err: unknown) {
             this.logger.warn(
