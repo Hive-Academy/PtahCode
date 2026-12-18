@@ -28,6 +28,7 @@ const OUT = resolve(
 const PREFIX = process.env['PTAH_SHOT_PREFIX'] ?? 'after';
 const WIDTH = 1440;
 const HEIGHT = 2200;
+const CHIP_PROVIDERS = new Set(['grok']);
 
 async function settled(page: Page): Promise<void> {
   // Scoped to the plan-limits panel, not the whole page: the Usage dashboard
@@ -67,7 +68,7 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
 }) => {
   test.setTimeout(300_000);
   mkdirSync(OUT, { recursive: true });
-  const now = Date.now();
+  const snapshot = fiveStateSnapshot(Date.now());
   await ui.mockRpc({
     'workspace:getInfo': {
       folders: ['C:\\demo-workspace'],
@@ -75,7 +76,7 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
       activeFolder: 'C:\\demo-workspace',
       name: 'demo-workspace',
     },
-    'provider:getPlanLimits': fiveStateSnapshot(now),
+    'provider:getPlanLimits': snapshot,
   });
   await ui.prepare();
   await ui.goto('dashboard');
@@ -94,6 +95,15 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
   for (const theme of ['dark', 'light'] as const) {
     await setTheme(page, theme);
     await settled(page);
+    for (const { owner } of snapshot.owners) {
+      const provider = `[data-provider="${owner.providerId}"]`;
+      if (CHIP_PROVIDERS.has(owner.providerId)) {
+        await expect(panel.locator(`[data-testid="provider-limit-chip"]${provider}`), owner.key).toBeVisible();
+      } else {
+        const card = panel.locator(`[data-testid="provider-limit-card"]${provider}`);
+        await expect(card.getByTestId('plan-limit-card'), owner.key).toBeVisible();
+      }
+    }
     const box = await panel.boundingBox();
     console.log(`plan-limits-cards ${theme} width=${WIDTH} content=${Math.round(box?.width ?? 0)}`);
     await panel.screenshot({

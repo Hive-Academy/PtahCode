@@ -11,7 +11,6 @@ executor: "backend-developer,code-logic-reviewer,code-style-reviewer"
 estimate: M
 relates_to:
   - TASK_2026_2269_0334
-  - TASK_2026_977_0876
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

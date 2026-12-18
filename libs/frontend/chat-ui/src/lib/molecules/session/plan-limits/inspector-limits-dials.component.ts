@@ -10,6 +10,7 @@ import {
 } from './inspector-limit-presentation';
 import { StatsTileExpansionState } from './stats-tile-expansion.state';
 import { newPanelId } from './stats-tile.styles';
+import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
 
 /** Each family partitions a provider's windows, including the unnamed default group. */
 @Component({
@@ -162,7 +163,11 @@ import { newPanelId } from './stats-tile.styles';
               }
               @for (tile of provider.extraTiles; track tile.id) {
                 <p class="det-item" [attr.data-tile-id]="tile.id" data-testid="plan-extra-tile">
-                  {{ tile.label }}: {{ tile.value }}
+                  @if (tile.id.startsWith(spendPrefix)) {
+                    {{ tile.detailLines.join(' · ') }}
+                  } @else {
+                    {{ tile.label }}: {{ tile.value }}
+                  }
                 </p>
               }
             </div>
@@ -420,6 +425,7 @@ import { newPanelId } from './stats-tile.styles';
   `,
 })
 export class InspectorLimitsDialsComponent {
+  protected readonly spendPrefix = SPEND_TILE_PREFIX;
   readonly providers = input.required<readonly InspectorLimitProvider[]>();
   readonly sessionId = input<string | null>(null);
 

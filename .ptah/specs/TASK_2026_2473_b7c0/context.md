@@ -36,3 +36,7 @@ own tests. Neither loses data.
   cleanup. Test the retry through the store with a concrete old path.
 - Every removal stays guarded: inspection must match path, branch, clean and merged
   (`task-close-out.service.ts:339-355`).
+
+## Covered
+
+Both findings are fixed by TASK_2026_2524_f5ce (finding 1: `GitInvalidRefError` is no longer reported as a retryable lookup failure; finding 2: an existing close-out run accepts a replacement worktree while its worktree and branch steps are still pending).

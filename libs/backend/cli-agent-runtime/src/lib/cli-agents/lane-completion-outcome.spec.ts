@@ -38,7 +38,7 @@ describe('enqueueLaneCompletionOutcome', () => {
     const pipeline = new OutcomeWritePipeline(store, logger);
     const recorder = new LaneOutcomeRecorder(pipeline, store, logger);
     try {
-      enqueueLaneCompletionOutcome(() => recorder, logger, { ...info, ...overrides }, 'run-1', signal, false, false, null);
+    enqueueLaneCompletionOutcome(() => recorder, logger, { ...info, ...overrides }, 'run-1', signal, { authMatched: false }, null);
       await pipeline.flush();
       return await store.get('run-1');
     } finally {
@@ -396,7 +396,7 @@ describe('enqueueLaneCompletionOutcome verdict', () => {
       startedAt: '2026-11-08T00:00:00.000Z',
     };
     const signal = { verdict: 'stopped', completedAt: '2026-11-08T00:01:00.000Z', durationMs: 60_000 } as LaneCompletionSignal;
-    enqueueLaneCompletionOutcome(() => ({ recordLaneCompletion }), logger, info, 'run-1', signal, false, false, null);
+    enqueueLaneCompletionOutcome(() => ({ recordLaneCompletion }), logger, info, 'run-1', signal, { authMatched: false }, null);
     expect(recordLaneCompletion).toHaveBeenCalledWith(
       expect.objectContaining({ verdict: 'failed', status: 'stopped', failureClass: 'user-stop' }),
       expect.anything(),
@@ -410,7 +410,11 @@ describe('enqueueLaneCompletionOutcome limit window and reset', () => {
     verdict: 'failed', completedAt: '2026-11-08T00:01:00.000Z', durationMs: 60_000,
   } as LaneCompletionSignal;
 
-  function recordedRow(overrides: Partial<AgentProcessInfo>, signal = failedSignal) {
+  function recordedRow(
+    overrides: Partial<AgentProcessInfo>,
+    signal = failedSignal,
+    infrastructureMatched?: boolean,
+  ) {
     const logger = Object.create(Logger.prototype) as Logger;
     jest.spyOn(logger, 'warn').mockImplementation();
     const recordLaneCompletion = jest.fn();
@@ -420,7 +424,15 @@ describe('enqueueLaneCompletionOutcome limit window and reset', () => {
       startedAt: '2026-11-08T00:00:00.000Z',
       ...overrides,
     };
-    enqueueLaneCompletionOutcome(() => ({ recordLaneCompletion }), logger, info, 'run-1', signal, false, false, null);
+    enqueueLaneCompletionOutcome(
+      () => ({ recordLaneCompletion }),
+      logger,
+      info,
+      'run-1',
+      signal,
+      { authMatched: false, infrastructureMatched },
+      null,
+    );
     expect(recordLaneCompletion).toHaveBeenCalledTimes(1);
     return recordLaneCompletion.mock.calls[0][0];
   }
@@ -431,6 +443,23 @@ describe('enqueueLaneCompletionOutcome limit window and reset', () => {
       stopWindowKind: 'weekly', stopResetSource: 'error-derived',
     })).toMatchObject({
       failureClass: 'usage-limit', limitWindowKind: 'weekly', limitResetAt: reset,
+    });
+  });
+
+  it.each([0, 1])('persists the Grok weekly window without a reset for exit %i', (exitCode) => {
+    expect(recordedRow({
+      cli: 'grok', exitCode, failureKind: 'quota', stopReason: 'usage-limit',
+      stopWindowKind: 'weekly',
+    })).toMatchObject({
+      failureClass: 'usage-limit', limitWindowKind: 'weekly', limitResetAt: null,
+    });
+  });
+
+  it('retains a delivered verdict when transport evidence is also present', () => {
+    expect(recordedRow(
+      { status: 'completed' }, { ...failedSignal, verdict: 'delivered' }, true,
+    )).toMatchObject({
+      verdict: 'delivered', failureClass: null, limitWindowKind: null, limitResetAt: null,
     });
   });
 

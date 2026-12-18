@@ -15,7 +15,8 @@
  *   replaces the inner text and would otherwise hide every number.
  */
 import type { PlanLimitUsageOnlyVm } from '@ptah-extension/ui';
-import type { PlanWindowKey, PlanWindowState } from '@ptah-extension/shared';
+import { MISSING_API_KEY_LABEL, type PlanWindowKey, type PlanWindowState } from '@ptah-extension/shared';
+import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
 import type {
   PlanLimitTileModel,
   PlanWindowDetailModel,
@@ -260,6 +261,8 @@ function reasonOf(provider: ProviderLaneLimitModel): string | null {
     .filter((tile) => tile.kind !== 'window')
     .map((tile) => tile.unavailableReason?.trim() ?? '')
     .find((text) => text.length > 0);
+  // A route failure can be appended to the card's more specific key reason.
+  if (fromTile === MISSING_API_KEY_LABEL) return fromTile;
   const candidates = [
     provider.card.notice?.trim(),
     provider.card.usageOnly?.reason?.trim(),
@@ -378,7 +381,8 @@ export function inspectorLimitProvider(
     (tile) =>
       tile.kind !== 'window' &&
       !tile.unavailableReason &&
-      (tile.kind === 'local-usage' || tile.id.startsWith('plan-allowance:')),
+      (tile.kind === 'local-usage' || tile.id.startsWith('plan-allowance:') ||
+        tile.id.startsWith(SPEND_TILE_PREFIX)),
   );
   // A provider that reports usage instead of windows is not sourceless: that
   // usage IS its reading. Claiming "no source" there contradicts the value

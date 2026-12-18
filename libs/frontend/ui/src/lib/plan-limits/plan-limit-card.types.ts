@@ -49,6 +49,8 @@ export interface PlanLimitSpendRow {
 
 /** Body of a provider that reports usage but no plan limits (design-spec §5.4). */
 export interface PlanLimitUsageOnlyVm {
+  /** Confirmed absence of usage. Omit when the record is unavailable. */
+  readonly emptyState?: 'no-usage';
   /** "Grok does not report plan limits. Showing usage from this machine." */
   readonly reason: string;
   readonly cells: readonly PlanLimitUsageCell[];

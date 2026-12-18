@@ -13,8 +13,6 @@ estimate: S
 labels:
   - follow-up
   - privacy
-relates_to:
-  - TASK_2026_655_handoff
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

@@ -54,6 +54,10 @@ import {
   PTAH_API_RATE_LIMIT_SEGMENT,
   matchesApiRateLimit,
 } from '../../cli-agents/limits/lane-rate-limit-classifier';
+import {
+  PROVIDER_CONNECTION_REFUSED_ERROR,
+  PROVIDER_CONNECTION_REFUSED_SEGMENT,
+} from '../../cli-agents/limits/lane-failure-class';
 
 /**
  * Label shown for a peer that sent no usable name of its own.
@@ -438,6 +442,7 @@ export class PtahCliStreamLoop {
     const { logger, emitOutput, emitSegment, emitStreamEvent } = this.config;
     const { stallTimeoutMs } = this.config;
     const stall: StallState = { stalled: false };
+    let assistantConnectionRefused: 'error' | 'text' | undefined;
     const source =
       stallTimeoutMs !== undefined &&
       Number.isFinite(stallTimeoutMs) &&
@@ -636,6 +641,19 @@ export class PtahCliStreamLoop {
             this.flushPendingToolCalls(msg.parent_tool_use_id ?? null);
             this.emitMessageUsage(msg);
             const blocks = msg.message?.content;
+            if (!msg.parent_tool_use_id) {
+              const assistantText = Array.isArray(blocks)
+                ? blocks
+                    .filter((block) => block.type === 'text')
+                    .map((block) => block.text)
+                    .join('')
+                    .trim()
+                : '';
+              assistantConnectionRefused =
+                PROVIDER_CONNECTION_REFUSED_ERROR.test(assistantText)
+                  ? (msg.error ? 'error' : 'text')
+                  : undefined;
+            }
             if (Array.isArray(blocks)) {
               for (const block of blocks) {
                 if (isTextBlock(block)) {
@@ -724,6 +742,10 @@ export class PtahCliStreamLoop {
           if (isResultMessage(msg)) {
             this.flushPendingToolCalls();
             this.clearToolsInFlight();
+            const connectionRefused =
+              assistantConnectionRefused === 'error' ||
+              (msg.is_error === true && assistantConnectionRefused === 'text');
+            assistantConnectionRefused = undefined;
             let turnExitCode = 0;
             const interrupted = this.config.onTurnResult?.({
               subtype: msg.subtype,
@@ -770,8 +792,7 @@ export class PtahCliStreamLoop {
               });
               if (!attachTelemetry)
                 emitSegment({ type: 'info', content: 'Ptah CLI turn telemetry.', turnTelemetry });
-              if (!msg.is_error) this.reportTurnSuccess();
-              else if (isApiRateLimitResult(msg)) {
+              if (msg.is_error && isApiRateLimitResult(msg)) {
                 // The turn still exits 0, so the process manager reads this
                 // fixed marker from the turn's error segments to tell a 429 from
                 // a delivered turn. The provider's text is never copied in.
@@ -779,6 +800,18 @@ export class PtahCliStreamLoop {
                   type: 'error',
                   content: PTAH_API_RATE_LIMIT_SEGMENT,
                 });
+              } else if (
+                connectionRefused ||
+                (msg.is_error &&
+                  typeof msg.result === 'string' &&
+                  PROVIDER_CONNECTION_REFUSED_ERROR.test(msg.result.trim()))
+              ) {
+                emitSegment({
+                  type: 'error',
+                  content: PROVIDER_CONNECTION_REFUSED_SEGMENT,
+                });
+              } else if (!msg.is_error) {
+                this.reportTurnSuccess();
               }
             } else if (isErrorResult(msg) && interrupted) {
               emitOutput('\n[Turn interrupted]\n');
@@ -787,8 +820,26 @@ export class PtahCliStreamLoop {
               turnExitCode = 1;
               const errorMsg =
                 msg.errors?.join('; ') ?? `Error: ${msg.subtype}`;
+              const standaloneConnectionRefused =
+                PROVIDER_CONNECTION_REFUSED_ERROR.test(errorMsg.trim());
               emitOutput(`\n[Error: ${errorMsg}]\n`);
-              emitSegment({ type: 'error', content: errorMsg });
+              emitSegment({
+                type: 'error',
+                content: standaloneConnectionRefused
+                  ? PROVIDER_CONNECTION_REFUSED_SEGMENT
+                  : errorMsg,
+              });
+              if (
+                !standaloneConnectionRefused &&
+                (connectionRefused || msg.errors?.some((error) =>
+                  PROVIDER_CONNECTION_REFUSED_ERROR.test(error.trim()),
+                ))
+              ) {
+                emitSegment({
+                  type: 'error',
+                  content: PROVIDER_CONNECTION_REFUSED_SEGMENT,
+                });
+              }
             }
             logger.info(`[PtahCliStreamLoop] turn ${this.turnIndex} complete`, {
               exitCode: turnExitCode,

@@ -388,6 +388,7 @@ export interface LaneCompletionContext {
   readonly authMatched?: boolean;
   /** API rate-limit wording seen in this turn's bounded output; in memory only. */
   readonly rateLimited?: boolean;
+  readonly infrastructureMatched?: boolean;
   /** Tool calls the lane counter counted for the lane's last task. */
   readonly toolCalls?: number;
   /** Caller messages a host stop discarded from the queue. */
@@ -629,8 +630,11 @@ export class LaneCompletionNotifier {
         info,
         key,
         signal,
-        context.authMatched ?? false,
-        context.rateLimited ?? false,
+        {
+          authMatched: context.authMatched ?? false,
+          rateLimited: context.rateLimited,
+          infrastructureMatched: context.infrastructureMatched,
+        },
         activeParentSessionId,
         context.usage,
       );

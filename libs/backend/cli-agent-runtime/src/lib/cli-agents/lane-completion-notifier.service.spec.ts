@@ -463,6 +463,27 @@ describe('LaneCompletionNotifier.signal', () => {
       { brief: info.task },
     );
   });
+  it('records infrastructure for a zero-call Ptah CLI completion without a deliverable', async () => {
+    const h = createHarness();
+    const result = await h.notifier.signal(
+      createInfo({ cli: 'ptah-cli', deliverables: ['out/lane-output.json'] }),
+      { reportsDelivered: 0, toolCalls: 0, infrastructureMatched: true },
+    );
+
+    expect(result.signal?.verdict).toBe('no-deliverable');
+    expect(h.recordLaneCompletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verdict: 'no-deliverable',
+        status: 'completed',
+        exitCode: 0,
+        failureClass: 'infrastructure',
+        limitWindowKind: null,
+        limitResetAt: null,
+      }),
+      expect.any(Object),
+    );
+  });
+
   it('uses the Ptah CLI spawn provider when no quota owner was discovered', async () => {
     const h = createHarness();
     await h.notifier.signal(

@@ -137,7 +137,7 @@ async function runRoute({
   });
   const { plans } = planRoutePhases(
     args.phases, args, gathered, gathered.rotation, false, [], () => undefined,
-    false, undefined, routingRules,
+    true, undefined, routingRules,
   );
   const chosen = new Map(plans.map((plan) => [
     plan.phaseId,
@@ -214,7 +214,10 @@ describe('route choice', () => {
       lastOkAt: NOW - 2_500, status: 'error',
     }));
     const rows = [...runs(40), ...runs(10, { effort: 'medium', verdict: 'failed' })];
-    const { result, list, load, plans } = await runRoute({ choice: true, catalog, rows });
+    const { result, list, load, plans } = await runRoute({
+      choice: true, catalog, rows,
+      args: { ...ARGS, phases: [{ ...ARGS.phases[0], shape: 'logic' }] },
+    });
     expect(catalog.get).toHaveBeenCalledWith('codex');
     expect(catalog.refreshIfDue).toHaveBeenCalledWith(CODEX, NOW);
     expect(catalog.refresh).not.toHaveBeenCalled();
@@ -228,7 +231,7 @@ describe('route choice', () => {
       model: 'candidate',
       effort: 'high',
       provenance: 'reported',
-      score: 90,
+      score: 58,
       effortCheck: {
         requested: 'high', provenance: 'native', supported: ['high'],
         inList: true, expected: 'native-match',
@@ -323,13 +326,15 @@ describe('route choice', () => {
 
   it('explores on the fifth routed run unless a user rule matches the phase', async () => {
     const input = {
+      args: { ...ARGS, depth: 'Partial', phases: [{ ...ARGS.phases[0], shape: 'mechanical' }] } satisfies GateArgs,
       choice: true,
       entries: [BASELINE, CANDIDATE],
       rows: runs(4, { model: BASELINE.id, effort: 'medium', routingSource: 'ranking' }),
     };
     const exploring = await runRoute(input);
     expect(chosenEntry(exploring.result).reason).toContain('explore candidate/medium: 0/3 samples');
-
+    const shapeless = await runRoute({ ...input, args: ARGS });
+    expect(chosenEntry(shapeless.result).reason).toContain('explore candidate/medium: 0/3 samples');
     const withRule = await runRoute({
       ...input,
       routingRules: { rules: [{

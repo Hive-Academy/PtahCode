@@ -22,6 +22,8 @@ export const NEUTRAL_SCORE = 50;
 
 /** Maximum magnitude of the learned adjustment before exploration. */
 export const LEARNED_DELTA_CAP = 15;
+export const DELIVERY_DELTA_CAP = 8;
+export const FALLBACK_DELTA_CAP = 4;
 
 /** Extra points for a cell with too few local runs. */
 export const EXPLORATION_BONUS = 5;
@@ -189,6 +191,7 @@ export const CATALOG_STORAGE_KEY = 'laneRouting.catalog.v1';
 
 /** One routed run in this many explores an under-sampled pair. */
 export const EXPLORATION_PERIOD = 5;
+export const CHALLENGE_DUE = 9;
 /** Number of recent route records retained for spawn lookup. */
 export const ROUTE_RECORD_CAP = 200;
 

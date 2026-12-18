@@ -463,7 +463,7 @@ WORKFLOW DEPTH:
 
 STATE MANAGEMENT:
 - getState(taskId) - Get current orchestration state for a task
-- setState(taskId, partialState) - Update orchestration state
+- setState(taskId, partialState) - Requires an existing task with a valid task.md (ptah_task_create)
 - getNextAction(taskId) - Get recommended next action: invoke-agent names a real agent; invoke-phase provides a phaseKind (for example \`plan\`)
 
 CLI AGENT DELEGATION (3-tier hierarchy):
