@@ -353,19 +353,26 @@ describe('challenge clock', () => {
     expect(storage.keys()).toEqual([CHALLENGE_CLOCK_KEY]);
   });
 
-  it('fails closed on malformed state, read and write failure', async () => {
+  it('repairs malformed state once and fails closed on storage errors', async () => {
     const storage = new MemoryStorage();
     const logger = recordingLogger();
     const store = new RotationStore(storage, logger);
     storage.values.set(CHALLENGE_CLOCK_KEY, { version: 1, sinceLastChallenge: { tests: 10 } });
-    expect(store.loadChallengeClock()).toBeUndefined();
+    const empty = { version: 1, sinceLastChallenge: {} } as const;
+    expect(store.loadChallengeClock()).toEqual(empty);
+    expect(store.loadChallengeClock()).toEqual(empty);
+    await store.save(emptyRotationState());
+    expect(storage.get(CHALLENGE_CLOCK_KEY)).toEqual(empty);
+    expect(logger.warns).toHaveLength(1);
     storage.failRead = true;
     expect(store.loadChallengeClock()).toBeUndefined();
     storage.failRead = false;
     storage.failWrite = true;
     expect(await store.saveChallengeClock(due)).toEqual({ persisted: false });
     expect(store.loadChallengeClock()).toBeUndefined();
-    expect(store.loadChallengeClock()).toBeUndefined(); // Retry still queued.
+    const revision = store.challengeRevision;
+    expect(store.loadChallengeClock()).toBeUndefined();
+    expect(store.challengeRevision).toBe(revision);
     expect(logger.warns.length).toBeGreaterThanOrEqual(3);
     storage.failWrite = false;
     await store.saveChallengeClock(due);

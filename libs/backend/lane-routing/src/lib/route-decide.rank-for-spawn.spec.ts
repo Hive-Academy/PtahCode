@@ -7,7 +7,7 @@ import { DecisionModelConfig } from './decision-model/decision-model.config';
 import { deriveChoiceEvidence } from './matrix/choice-evidence';
 import { FAMILY_PROFILE_MODEL } from './matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from './matrix/outcome-figures';
-import { emptyRotationState } from './ranking/rotation.store';
+import { emptyRotationState, RotationStore } from './ranking/rotation.store';
 import type { RouteCandidateSource } from './route-candidate-source.port';
 import { antigravityLimits, ANTIGRAVITY_MODELS } from './pipeline/model-pool.test-support';
 import * as phasePlanning from './pipeline/phase-plan';
@@ -52,25 +52,58 @@ function fixture(atLimit: string[] = [], disabled?: string, dependencies?: Parti
 }
 
 describe('rankForSpawn', () => {
-  it('counts a successful unpinned decision once and ignores pins, reuse and failures', async () => {
-    const saveChallengeClock = jest.fn(async () => ({ persisted: true }));
+  function challengeFixture() {
+    const rotation = new RotationStore(createMockStateStorage(), {
+      info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn(),
+    });
     const { service, source } = fixture([], undefined, {
       performanceRouting: { isEnabled: () => true },
-      rotation: {
-        load: () => ({ state: emptyRotationState(), reason: null }),
-        save: async () => ({ persisted: true }),
-        loadChallengeClock: () => ({ version: 1, sinceLastChallenge: {} }),
-        saveChallengeClock,
-      },
+      rotation,
+      listing: { list: async () => [{ id: 'listed', provenance: 'reported' }] },
+      matrix: { load: async () => ({
+        reasons: [], evidence: deriveChoiceEvidence([], 0, []), outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        resolve: (family, model, taskKind) => {
+          const score = family === 'codex' ? 80 : 50;
+          return { family, model, taskKind, score, profileModel: model, noProfile: false,
+            cell: { kind: 'value', score, source: 'seed', asOf: '2026-10-04', stale: false } };
+        },
+      }) },
     });
-    await service.rankForSpawn({ task: 'work', pin: 'b' }, source);
-    await service.rankForSpawn({ task: 'work' }, { ...source, rows: async () => [] });
-    expect(saveChallengeClock).not.toHaveBeenCalled();
-    const result = await service.rankForSpawn({ task: 'work' }, source);
-    if (result.kind !== 'chosen') throw new Error('expected automatic spawn');
-    service.spawnFacts(result.facts.routeId, 'spawn');
-    expect(saveChallengeClock).toHaveBeenCalledTimes(1);
-    expect(saveChallengeClock).toHaveBeenCalledWith({ version: 1, sinceLastChallenge: { implement: 1 } });
+    source.rows = async () => [systemRow('codex'), systemRow('grok')];
+    source.limits = async () => new Map([['codex', 'confirmed-room'], ['grok', 'confirmed-room']]);
+    return { service, source, rotation };
+  }
+
+  it.each(['docs', 'tests'] as const)('counts only committed automatic %s spawns and challenges every tenth', async phaseKind => {
+    const { service, source, rotation } = challengeFixture();
+    const input = { task: 'work', phaseKind };
+    await service.rankForSpawn({ ...input, pin: 'grok' }, source);
+    await service.rankForSpawn(input, { ...source, rows: async () => [] });
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge).toEqual({});
+    const forced: number[] = [];
+    for (let turn = 1; turn <= 21; turn++) {
+      const result = await service.rankForSpawn(input, source);
+      if (result.kind !== 'chosen') throw new Error('expected automatic spawn');
+      service.spawnFacts(result.facts.routeId, 'spawn');
+      if (result.facts.laneId === 'grok') forced.push(turn);
+      expect(rotation.loadChallengeClock()?.sinceLastChallenge[phaseKind]).toBe(turn % 10);
+    }
+    expect(forced).toEqual([10, 20]);
+  });
+
+  it('does not prime a mechanical gate with unclassified spawn decisions', async () => {
+    const { service, source, rotation } = challengeFixture();
+    for (let turn = 0; turn < 12; turn++) {
+      expect((await service.rankForSpawn({ task: 'work' }, source)).kind).toBe('chosen');
+    }
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge).toEqual({});
+    const gate = await service.decideHostGate({
+      stage: 'gate-0.1', request: 'work', taskType: 'FEATURE', depth: 'Partial',
+      phases: [{ id: 'p', kind: 'implement', shape: 'mechanical' }],
+    }, source, { modelBudget: 0 });
+    gate.publish(gate.routeId);
+    expect(gate.result.roster[0]).toMatchObject({ executor: { id: 'codex' } });
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(1);
   });
   function modelFixture(models: readonly string[] = ANTIGRAVITY_MODELS.map(({ id }) => id)) {
     return fixture([], undefined, {

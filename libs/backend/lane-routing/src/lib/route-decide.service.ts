@@ -331,12 +331,15 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     if (!earlierAuthors.success) throw schemaError('invalid earlier authors for spawn ranking', earlierAuthors.error);
     const requestModel = RequestModelSchema.safeParse(input.requestModel);
     if (!requestModel.success) throw schemaError('invalid request model for spawn ranking', requestModel.error);
+    const kind = input.phaseKind ?? 'implement';
+    // Research needs a read-only scope and implementation needs an explicit mechanical shape.
+    const shape = kind === 'docs' ? 'docs' : kind === 'tests' ? 'test' : undefined;
     const parsed = RouteDecideArgsSchema.safeParse({
       stage: 'gate-0.1',
       request: input.task.slice(0, 8000),
       taskType: input.calibration?.taskType ?? 'FEATURE',
       depth: input.calibration?.depth ?? 'Partial',
-      phases: [{ id: phaseId, kind: input.phaseKind ?? 'implement' }],
+      phases: [{ id: phaseId, kind, shape }],
     });
     if (!parsed.success) throw schemaError('invalid route decide args', parsed.error);
     const args = parsed.data;
@@ -532,6 +535,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     } catch {
       namedAccountParent = true;
     }
+    // The brief and commit run synchronously together. Host previews stay provisional until publish.
     let saveClock: (() => void) | undefined;
     let committed = false;
     const brief = (detail: GateFacts['detail']): DecisionBrief => {
@@ -828,9 +832,10 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       let next = current;
       for (const phase of phases) {
         const plan = plans.get(phase.id);
-        if (!plan || args.pins?.some(pin => pin.phaseId === phase.id)) continue;
+        if (!plan?.countsForChallenge) continue;
         const kind = plan.taskKind;
-        if (plan.challenge && plan.ordinary && next?.sinceLastChallenge[kind] !== CHALLENGE_DUE) {
+        if (plan.challenge && plan.ordinary && (next?.sinceLastChallenge[kind] !== CHALLENGE_DUE ||
+            next.lastChallenger?.[kind] !== clock?.lastChallenger?.[kind])) {
           storePass([plan.ordinary], pass1Run.context, plans, resolutions);
           resolveReviews();
           collectEfforts();
@@ -838,7 +843,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         }
         const final = resolutions.get(phase.id);
         if (next && final?.kind === 'chosen' && final.source !== 'pin' && final.candidate.kind === 'lane') {
-          next = advanceClock(next, kind, plans.get(phase.id)?.challenge?.laneId === final.candidate.id);
+          const selected = plans.get(phase.id)?.challenge?.laneId;
+          next = advanceClock(next, kind, selected === final.candidate.id ? selected : undefined);
         }
       }
       return () => {

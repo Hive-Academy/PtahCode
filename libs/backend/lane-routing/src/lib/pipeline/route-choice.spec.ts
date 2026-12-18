@@ -214,7 +214,10 @@ describe('route choice', () => {
       lastOkAt: NOW - 2_500, status: 'error',
     }));
     const rows = [...runs(40), ...runs(10, { effort: 'medium', verdict: 'failed' })];
-    const { result, list, load, plans } = await runRoute({ choice: true, catalog, rows });
+    const { result, list, load, plans } = await runRoute({
+      choice: true, catalog, rows,
+      args: { ...ARGS, phases: [{ ...ARGS.phases[0], shape: 'logic' }] },
+    });
     expect(catalog.get).toHaveBeenCalledWith('codex');
     expect(catalog.refreshIfDue).toHaveBeenCalledWith(CODEX, NOW);
     expect(catalog.refresh).not.toHaveBeenCalled();
@@ -330,7 +333,8 @@ describe('route choice', () => {
     };
     const exploring = await runRoute(input);
     expect(chosenEntry(exploring.result).reason).toContain('explore candidate/medium: 0/3 samples');
-
+    const shapeless = await runRoute({ ...input, args: ARGS });
+    expect(chosenEntry(shapeless.result).reason).toContain('explore candidate/medium: 0/3 samples');
     const withRule = await runRoute({
       ...input,
       routingRules: { rules: [{

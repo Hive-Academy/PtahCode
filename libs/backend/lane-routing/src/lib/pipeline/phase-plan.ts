@@ -117,6 +117,7 @@ export interface LaneOfferDisposition {
 
 export interface PhasePlan {
   readonly challenge?: Challenge;
+  readonly countsForChallenge?: boolean;
   readonly ordinary?: PhasePlan;
   readonly phaseId: string;
   readonly kind: PhaseKind;
@@ -238,15 +239,17 @@ export function planRoutePhases(
     // Requirement 14: the policy effort is a floor for plan, architecture and
     // review kinds. A pin or a rule effort keeps precedence (R14.5).
     const floored = !effortFixed && EFFORT_FLOOR_PHASE_KINDS.some((kind) => kind === phase.kind);
-    const lowRisk = lowRiskPhase(phase, args.depth) && !gathered.historyUnavailable &&
-      rotate && !gathered.rotationUnavailable && !pin && !matchedRule && !args.preferences?.prefer.length;
+    const enabled = !gathered.historyUnavailable && rotate && !gathered.rotationUnavailable &&
+      !pin && !matchedRule && !args.preferences?.prefer.length;
+    const lowRisk = enabled && lowRiskPhase(phase, args.depth);
+    const explore = phase.shape === undefined ? enabled && !isReviewPhase(phase.kind) : lowRisk;
     const due = lowRisk && !reserved && clock?.sinceLastChallenge[taskKind] === CHALLENGE_DUE;
     const choice: ChoiceInput & { lowRisk?: boolean } = {
-      lowRisk: evidence || gathered.historyUnavailable ? lowRisk : undefined,
+      lowRisk: evidence || gathered.historyUnavailable ? explore : undefined,
       evidence,
       policyEffort: policy.effort,
       effortFixed,
-      exploreTurn: lowRisk && !due,
+      exploreTurn: explore && !due,
       ...(floored && evidence !== undefined ? { effortFloor: policy.effort } : {}),
     };
     const pinned = pin === undefined ? null : resolvePin(candidates, pin.executor);
@@ -383,7 +386,11 @@ export function planRoutePhases(
       ranked = orderScored(scored, spreadResult.ranking);
       cursor = spreadResult.rotation;
     }
+    const leader = ranked[0];
+    const countsForChallenge = lowRisk && leader?.candidate.kind === 'lane' &&
+      !spreadResult.preferenceSource && leader.scored.parts?.priorSource !== 'user';
     const ordinary: PhasePlan = {
+      countsForChallenge,
       phaseId: phase.id,
       kind: phase.kind,
       hasExplicitRole: phase.role !== undefined,
@@ -403,23 +410,21 @@ export function planRoutePhases(
       policyRuleNote: applied.note,
       ruleDiagnostics,
     };
-    const leader = ranked[0];
-    const automatic = !pin && leader?.candidate.kind === 'lane';
-    const history = due && automatic && !spreadResult.preferenceSource &&
-      leader.scored.parts?.priorSource !== 'user' ? evidence?.history?.(taskKind) : undefined;
+    const history = due && countsForChallenge ? evidence?.history?.(taskKind) : undefined;
+    const primaries = history ? ranked.filter(row => supportedPrimary(row, gathered)) : [];
     const challenge = history && selectChallenger(history, leader.candidate.id,
-      ranked.filter(row => supportedPrimary(row, gathered)).map(row => row.scored));
-    if (automatic && clock) clock = advanceClock(clock, taskKind, !!challenge);
-    if (!challenge) {
+      primaries.map(row => row.scored), taskKind, clock?.lastChallenger?.[taskKind]);
+    const first = challenge && primaries.find(row => row.candidate.id === challenge.laneId);
+    if (countsForChallenge && clock) clock = advanceClock(clock, taskKind, first?.candidate.id);
+    if (!challenge || !first) {
       plans.push(ordinary);
       continue;
     }
     reserved = true;
-    const first = ranked.filter(row => row.candidate.id === challenge.laneId);
     const others = ranked.filter(row => row.candidate.id !== challenge.laneId);
     cursor = withPick(cursor, spreadResult.key, challenge.laneId);
     plans.push({
-      ...ordinary, ordinary, challenge, ranked: [...first, ...others],
+      ...ordinary, ordinary, challenge, ranked: [first, ...others],
       spread: { ...spreadResult, rotationChangedChoice: false, preferenceChangedChoice: false },
     });
   }

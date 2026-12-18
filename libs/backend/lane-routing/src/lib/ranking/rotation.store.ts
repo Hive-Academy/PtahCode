@@ -43,6 +43,7 @@ export const CHALLENGE_CLOCK_KEY = 'laneRouting.challengeClock.v1';
 const ClockSchema = z.object({
   version: z.literal(1),
   sinceLastChallenge: z.partialRecord(z.enum(OUTCOME_TASK_KINDS), z.number().int().min(0).max(CHALLENGE_DUE)),
+  lastChallenger: z.partialRecord(z.enum(OUTCOME_TASK_KINDS), z.string().min(1)).optional(),
 }).strict();
 
 export type ChallengeClock = z.infer<typeof ClockSchema>;
@@ -186,7 +187,12 @@ export class RotationStore {
       if (this.pendingClock) return this.pendingClock;
       const raw = this.storage.get<unknown>(CHALLENGE_CLOCK_KEY);
       if (raw === undefined) return { version: 1, sinceLastChallenge: {} };
-      return ClockSchema.parse(raw);
+      const parsed = ClockSchema.safeParse(raw);
+      if (parsed.success) return parsed.data;
+      this.logger.warn('[lane-routing] invalid challenge clock, resetting counters');
+      const empty: ChallengeClock = { version: 1, sinceLastChallenge: {} };
+      void this.saveChallengeClock(empty);
+      return empty;
     } catch (error) {
       this.logger.warn('[lane-routing] challenge clock unavailable', errorFacts(error));
       return undefined;

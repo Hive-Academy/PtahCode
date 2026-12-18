@@ -17,13 +17,13 @@ function primary(id: string, total = 55, overrides: Partial<LaneCandidate> = {})
 const empty = { automatic: 0, byLane: new Map<string, number>(), quality: new Map() };
 
 it('saturates across twelve high-risk decisions and an empty pool, then resets once', () => {
-  let clock = advanceClock({ version: 1, sinceLastChallenge: { implement: 8 } }, 'implement', false);
-  for (let i = 0; i < 12; i++) clock = advanceClock(clock, 'implement', false);
+  let clock = advanceClock({ version: 1, sinceLastChallenge: { implement: 8 } }, 'implement');
+  for (let i = 0; i < 12; i++) clock = advanceClock(clock, 'implement');
   expect(selectChallenger(empty, 'a', [])).toBeUndefined();
-  clock = advanceClock(clock, 'implement', false);
+  clock = advanceClock(clock, 'implement');
   expect(clock.sinceLastChallenge.implement).toBe(9);
   expect(selectChallenger(empty, 'a', [primary('b')])?.laneId).toBe('b');
-  expect(advanceClock(clock, 'implement', true).sinceLastChallenge.implement).toBe(0);
+  expect(advanceClock(clock, 'implement', 'b').sinceLastChallenge.implement).toBe(0);
 });
 
 it('excludes blocked, unhealthy, disabled, recent, untrusted usage and the incumbent', () => {
@@ -53,4 +53,19 @@ it('breaks equal sample ties by automatic runs, total and stable instance id', (
   for (const pool of [rows, [...rows].reverse()]) {
     expect(selectChallenger(history, 'incumbent', pool)?.laneId).toBe('a');
   }
+});
+
+it.each(['docs', 'research', 'tests'] as const)('does not force warm high-share %s lanes solely for missing reviews', kind => {
+  const history = {
+    automatic: 100, byLane: new Map([['b', 40]]),
+    quality: new Map([['b', { sampleCount: 15, reviewCount: 0 }]]),
+  };
+  expect(selectChallenger(history, 'a', [primary('b')], kind)).toBeUndefined();
+});
+
+it('rotates before new outcomes arrive and keeps a sole eligible lane reachable', () => {
+  const clock = advanceClock(advanceClock({ version: 1, sinceLastChallenge: {} }, 'docs', 'b'), 'docs');
+  const previous = clock.lastChallenger?.docs;
+  expect(selectChallenger(empty, 'a', [primary('b', 80), primary('c')], 'docs', previous)?.laneId).toBe('c');
+  expect(selectChallenger(empty, 'a', [primary('b')], 'docs', previous)?.laneId).toBe('b');
 });

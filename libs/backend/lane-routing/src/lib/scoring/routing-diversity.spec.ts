@@ -48,10 +48,11 @@ function replay(phase: Phase, depth: GateArgs['depth'], trace = false, seed = 80
   for (let turn = 1; turn <= 50; turn++) {
     const due = clock.sinceLastChallenge[kind] === CHALLENGE_DUE;
     const challenge = due && lowRiskPhase(phase, depth)
-      ? selectChallenger({ quality, byLane, automatic: turn - 1 }, 'codex', pool) : undefined;
+      ? selectChallenger({ quality, byLane, automatic: turn - 1 }, 'codex', pool, kind,
+          clock.lastChallenger?.[kind]) : undefined;
     const id = challenge?.laneId ?? 'codex';
     if (challenge) forced.push([turn, id]);
-    clock = advanceClock(clock, kind, !!challenge);
+    clock = advanceClock(clock, kind, challenge?.laneId);
     byLane.set(id, (byLane.get(id) ?? 0) + 1);
     quality.set(id, { sampleCount: (quality.get(id)?.sampleCount ?? 0) + 1, reviewCount: 0 });
   }
@@ -62,7 +63,7 @@ function replay(phase: Phase, depth: GateArgs['depth'], trace = false, seed = 80
 it.each([80, 50])('replays a0837255 with alternate prior %i', seed => {
   const alternate = seed === 80 ? 'antigravity' : 'neon';
   expect(replay(mechanical, 'Partial', true, seed)).toEqual([
-    [10, alternate], [20, alternate], [30, 'llama'], [40, alternate], [50, 'unsloth'],
+    [10, alternate], [20, 'llama'], [30, 'unsloth'], [40, alternate], [50, 'unsloth'],
   ]);
 });
 
@@ -146,7 +147,7 @@ it.each([true, false])('recomputes 40 automatic deliveries, incumbent model stub
     if (resolved.kind !== 'chosen') throw new Error('missing pick');
     picks.push(resolved.candidate.id);
     rows.push(delivery(resolved.candidate.id, turn));
-    clock = advanceClock(clock, phase.taskKind, !!phase.challenge);
+    clock = advanceClock(clock, phase.taskKind, phase.challenge?.laneId);
   }
   expect(picks.filter(id => id === 'codex')).toHaveLength(36);
   expect(picks.filter(id => id !== 'codex')).toEqual(['provider', 'neutral', 'provider', 'neutral']);
@@ -159,15 +160,15 @@ it('holds a due slot through high risk, empty pool and failed history, then chal
     const phase = plan(gathered, clock, { depth: 'Full' }).plans[0];
     expect(phase.challenge).toBeUndefined();
     expect(phase.ranked[0].scored.parts?.exploration).toBe(0);
-    clock = advanceClock(clock, phase.taskKind, false);
+    expect(phase.countsForChallenge).toBe(false);
   }
   expect(plan({ ...gathered, lanes: gathered.lanes.slice(0, 1) }, clock).plans[0].challenge).toBeUndefined();
-  clock = advanceClock(clock, 'implement', false);
+  clock = advanceClock(clock, 'implement');
   expect(plan({ ...gathered, historyUnavailable: true }, clock).plans[0].challenge).toBeUndefined();
   expect(plan(gathered, clock, { preferences: { prefer: ['codex'] } }).plans[0].challenge).toBeUndefined();
   expect(plan(gathered, clock, { pins: [{ phaseId: 'p', executor: 'codex' }] }).plans[0].challenge).toBeUndefined();
   expect(plan(gathered, clock).plans[0].challenge?.laneId).toBe('provider');
-  expect(plan(gathered, advanceClock(clock, 'implement', true)).plans[0].challenge).toBeUndefined();
+  expect(plan(gathered, advanceClock(clock, 'implement', 'provider')).plans[0].challenge).toBeUndefined();
 });
 
 it('rotates tied test primaries naturally before any challenge is due', () => {
@@ -181,7 +182,7 @@ it('rotates tied test primaries naturally before any challenge is due', () => {
     expect(phase.challenge).toBeUndefined();
     winners.add(phase.ranked[0].candidate.id);
     rotation = cursor;
-    clock = advanceClock(clock, phase.taskKind, false);
+    clock = advanceClock(clock, phase.taskKind);
   }
   expect(winners.size).toBeGreaterThan(1);
   expect(clock.sinceLastChallenge.tests).toBe(6);
@@ -209,4 +210,29 @@ it('excludes unsupported efforts, fixed rules and unclassified work when due', (
   expect(ruled.plans[0].challenge).toBeUndefined();
   expect(lowRiskPhase({ id: 'p', kind: 'implement' }, 'Minimal')).toBe(false);
   expect(lowRiskPhase({ ...mechanical, reviews: ['author'] }, 'Partial')).toBe(false);
+});
+
+it('keeps the cold bonus without forcing or counting an unshaped gate', () => {
+  const clock: ChallengeClock = { version: 1, sinceLastChallenge: { implement: 9 } };
+  const phase = plan(gather([], emptyRotationState()), clock, {
+    phases: [{ id: 'p', kind: 'implement' }],
+  }).plans[0];
+  expect(phase.ranked[0].scored.parts?.exploration).toBe(5);
+  expect(phase.challenge).toBeUndefined();
+  expect(phase.countsForChallenge).toBe(false);
+});
+
+it('balances unverified automatic runs even when quality sample counts stay unequal', () => {
+  const rows = [delivery('neutral', -1)];
+  const picks: string[] = [];
+  for (let turn = 0; turn < 6; turn++) {
+    const phase = plan(gather(rows, emptyRotationState()), {
+      version: 1, sinceLastChallenge: { implement: 9 },
+    }).plans[0];
+    const id = phase.challenge?.laneId;
+    if (!id) throw new Error('missing challenger');
+    picks.push(id);
+    rows.push({ ...delivery(id, turn), verdict: 'unverified' });
+  }
+  expect(picks).toEqual(['provider', 'neutral', 'provider', 'neutral', 'provider', 'neutral']);
 });

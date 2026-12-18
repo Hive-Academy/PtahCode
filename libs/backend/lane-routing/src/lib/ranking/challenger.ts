@@ -28,13 +28,14 @@ export interface Challenge {
   reason: 'cold-lane' | 'low-share' | 'unreviewed';
 }
 
-export function advanceClock(clock: ChallengeClock, kind: OutcomeTaskKind, challenged: boolean): ChallengeClock {
+export function advanceClock(clock: ChallengeClock, kind: OutcomeTaskKind, challenger?: string): ChallengeClock {
   const counts = clock.sinceLastChallenge;
   return {
-    version: 1,
+    ...clock,
+    ...(challenger && { lastChallenger: { ...clock.lastChallenger, [kind]: challenger } }),
     sinceLastChallenge: {
       ...counts,
-      [kind]: challenged ? 0 : Math.min(CHALLENGE_DUE, (counts[kind] ?? 0) + 1),
+      [kind]: challenger ? 0 : Math.min(CHALLENGE_DUE, (counts[kind] ?? 0) + 1),
     },
   };
 }
@@ -43,6 +44,8 @@ export function selectChallenger(
   history: ExplorationHistory,
   incumbent: string,
   primaries: readonly CandidateScore[],
+  kind: OutcomeTaskKind = 'implement',
+  previous?: string,
 ): Challenge | undefined {
   const pool: { challenge: Challenge; runs: number; total: number; priority: number }[] = [];
   for (const { candidate, parts, total } of primaries) {
@@ -56,13 +59,15 @@ export function selectChallenger(
     const runs = history.byLane.get(laneId) ?? 0;
     const cold = sampleCount < EXPLORATION_MIN_SAMPLES;
     const lowShare = history.automatic === 0 || runs * 10 < history.automatic;
-    if (!cold && !lowShare && reviewCount > 0) continue;
+    if (!cold && !lowShare && (reviewCount > 0 || kind !== 'implement')) continue;
     pool.push({
       challenge: { laneId, sampleCount, reason: cold ? 'cold-lane' : lowShare ? 'low-share' : 'unreviewed' },
       runs, total: total ?? parts.prior, priority: Math.min(sampleCount, EXPLORATION_MIN_SAMPLES),
     });
   }
-  pool.sort((a, b) => a.priority - b.priority || a.runs - b.runs || b.total - a.total ||
+  // Unverified completions add runs but no quality samples. Count exposure first.
+  pool.sort((a, b) => a.runs - b.runs || a.priority - b.priority || b.total - a.total ||
     (a.challenge.laneId < b.challenge.laneId ? -1 : a.challenge.laneId > b.challenge.laneId ? 1 : 0));
-  return pool[0]?.challenge;
+  // Completions can lag decisions. Avoid back-to-back picks while another lane qualifies.
+  return (pool.find(row => row.challenge.laneId !== previous) ?? pool[0])?.challenge;
 }

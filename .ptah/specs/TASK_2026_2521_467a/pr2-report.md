@@ -49,3 +49,26 @@ Paths below are relative to `libs/backend/lane-routing/src/lib/`. This report is
 - No changes outside the PR2 write sets and this report. Existing named suites were reused where they already covered a requirement. Gate integration tests exercise trace and publication together.
 - The current contract represents read-only research with docs shape. Missing shapes remain ineligible. The current spawn input supplies no shape, so successful unpinned automatic spawn decisions advance the counter without forcing a pick.
 - Automatic share uses all competitors returned by the existing 90-day matrix reader. It cannot include removed lanes absent from the reader's query inventory. The clock protects concurrent commits within one host. Independent hosts can race.
+
+## Fix round
+
+Reviewed `.ptah/tmp/review-pr2.md` against 4f00d4e610. This section supersedes the original cadence, replay order and spawn assumptions above.
+
+### Changes
+
+- S1. The scheduler orders eligible lanes by automatic runs before quality samples, score and ID. An optional last challenger per task kind in the existing v1 clock prevents consecutive forced picks of the same lane when another qualifies, even before outcomes arrive. Existing clock documents load without migration. Both 50-turn replays still force five picks. The new order is Antigravity or Neon, llama, Unsloth, Antigravity or Neon, Unsloth.
+- S2. Unshaped non-review phases regain the cold bonus and periodic pair experiment under ordinary exploration controls. They cannot reserve a challenger. The planner supplies the separate switches to the existing scorer. Spawn input has no shape field. Docs and tests map to docs and test shapes respectively. Research requires read-only scope and implementation requires an explicit mechanical shape, so neither is inferred from kind alone.
+- S3. Projection and publication use the same eligibility flag. Only committed automatic low-risk lane decisions with exploration enabled advance the per-kind counter. Unclassified and high-risk work leaves the counter unchanged, including when already due. The first forced slot requires nine qualifying ordinary decisions. Gate and spawn share that counter.
+- M1 and M2. Invalid clock data triggers a warning and queued empty-clock repair. I/O exceptions still disable forced exploration. The existing pending-write guard already prevents concurrent retries. A regression checks that repeated reads during retry leave the revision unchanged.
+- M3 and M4. Promotion uses the supported primary itself. Warm docs, research and tests lanes need low share to qualify. The zero-review exception remains for implementation.
+- M5 and M6. Documented synchronous brief and commit ordering and provisional host previews. Confirmed the schema only has prefer and that constraint exclusions precede scorePool construction. No speculative avoid field was added.
+
+### Files and verification
+
+Changed production files under `libs/backend/lane-routing/src/lib/` were `ranking/challenger.ts`, `ranking/rotation.store.ts`, `pipeline/phase-plan.ts` and `route-decide.service.ts`.
+
+Updated `ranking/challenger.spec.ts`, `ranking/rotation.store.spec.ts`, `pipeline/route-choice.spec.ts`, `route-decide.rank-for-spawn.spec.ts` and `scoring/routing-diversity.spec.ts`. Coverage includes unverified outcomes with unequal sample counts, delayed completions, warm share, malformed clock repair, shapeless bonus and fifth-run experiments. The stale catalog fixture now explicitly uses logic shape to isolate exploitation. Docs and tests spawns each forced turns 10 and 20 of 21. Twelve unclassified spawns left the next mechanical gate ordinary at count one.
+
+- Focused Jest passed 441 tests across all 14 PR2 suites, including the performance-off golden.
+- Library and spec TypeScript checks both passed with no emit.
+- ESLint on all nine changed TypeScript files passed with one max-lines warning in `route-decide.service.ts`.
