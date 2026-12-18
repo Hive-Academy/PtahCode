@@ -46,6 +46,10 @@ export class ModelRegistry {
     return this.records.has(id);
   }
 
+  modelAliases(): readonly ModelAlias[] {
+    return [...this.records.values()].flatMap((record) => record.aliases);
+  }
+
   lookup(family: string, nativeId: string) {
     return this.aliases.get(JSON.stringify([family, nativeId]));
   }

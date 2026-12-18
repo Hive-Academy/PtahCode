@@ -1,12 +1,16 @@
 import { join } from 'node:path';
 import {
   LANE_DEFAULT_MODEL,
+  DEFAULT_BENCHMARK_SOURCES,
   SUBAGENT_LANE_ID,
   type LaneOutcomeReader,
   type LaneOutcomeSummary,
   type OutcomeTaskKind,
+  type Observation,
+  type SourceRegistry,
 } from '@ptah-extension/shared';
-import type { IFileSystemProvider } from '@ptah-extension/platform-core';
+import type { IFileSystemProvider, IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import {
   NEUTRAL_SCORE,
   OUTCOME_WINDOW_MS,
@@ -15,8 +19,7 @@ import {
 } from '../routing-constants';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { isStale } from './seed-source';
-import { CAPABILITY_SEED_ASSET } from './seed/capability-seed.asset';
-import { parseSeedDocument } from './seed-document';
+import { INVALID_BENCHMARK_SOURCES, packagedMeasurements } from './seed-layer';
 import {
   FAMILY_PROFILE_MODEL,
   type MatrixCell,
@@ -279,6 +282,7 @@ function harness(
   options: {
     reader?: LaneOutcomeReader;
     home?: string;
+    workspace?: IWorkspaceProvider;
   } = {},
 ): {
   store: CapabilityMatrixStore;
@@ -292,6 +296,7 @@ function harness(
     fileSystem: files,
     ptahHomeDir: options.home ?? HOME,
     outcomeReader: options.reader,
+    workspace: options.workspace,
     logger,
   });
   return { store, files, warnings };
@@ -825,7 +830,8 @@ describe('CapabilityMatrixStore', () => {
 
     for (const snapshot of [off, explicitOff]) {
       // plan-part-GHI.md H3 carries supported pair effort in both ranking modes.
-      expect(Object.keys(snapshot)).toEqual(['reasons', 'diagnoseCatalog', 'outcomeFigures', 'resolve', 'resolvePair', 'seedStale']);
+      expect(snapshot.evidence).toBeUndefined();
+      expect(snapshot.resolvePair).toBeDefined();
       expect(snapshot.outcomeFigures('codex', 'implement')).toEqual({
         laneId: 'codex', taskKind: 'implement', delivered: 1, failed: 1,
       });
@@ -978,8 +984,7 @@ describe('CapabilityMatrixStore', () => {
 
   it('uses the packaged asset on an invalid first load and clears the user seed on deletion', async () => {
     const { files, store } = harness();
-    const packaged = parseSeedDocument(CAPABILITY_SEED_ASSET, 'asset', NOW);
-    const profile = packaged.matrix.profiles[0];
+    const profile = packagedMeasurements(NOW).profiles[0];
     if (!profile) throw new Error('expected packaged profile');
     const taskKinds: readonly OutcomeTaskKind[] = ['implement', 'review', 'research', 'plan', 'docs'];
     const task = taskKinds.find(kind => profile.cells[kind].kind === 'value');
@@ -1045,5 +1050,219 @@ describe('CapabilityMatrixStore', () => {
       store.load({ nowMs: Number.POSITIVE_INFINITY, outcomeQueries: [] }),
     ).rejects.toThrow('nowMs must be a finite epoch millisecond');
     expect(files.writes).toEqual([]);
+  });
+});
+
+const BENCHMARK_KEY = 'agentOrchestration.benchmarkSources';
+const MODEL = 'gpt-6.2-astra';
+const BENCHMARK_NOW = Date.UTC(2026, 10, 30);
+
+function observation(overrides: Partial<Observation> = {}): Observation {
+  return {
+    board: 'private-board',
+    revision: 'r1',
+    reference: 'https://example.test/private-source',
+    row: 'private-row',
+    licenseId: 'CC0-1.0',
+    asOf: '2026-11-17',
+    fetchedAt: '2026-11-29',
+    modelId: MODEL,
+    effort: 'max',
+    taskKind: 'implement',
+    rank: 2,
+    population: 2,
+    tags: [],
+    ...overrides,
+  };
+}
+
+function sources(
+  rows: readonly Observation[],
+  { packaged = true, enabled = true, weight = 3 } = {},
+): SourceRegistry {
+  return {
+    version: 1,
+    sources: [
+      { id: 'ptah', kind: 'packaged', enabled: packaged, weight: 1 },
+      { id: 'local-file', kind: 'local', enabled, weight, document: { schemaVersion: 1, name: 'Private', rows } },
+    ],
+  };
+}
+
+describe('benchmark seed generations', () => {
+  function generationHarness(reader?: LaneOutcomeReader) {
+    const workspace = createMockWorkspaceProvider();
+    let generation = 0;
+    workspace.getRoutingConfigurationGeneration = () => generation;
+    const set = async (raw: unknown) => {
+      await workspace.setConfiguration('ptah', BENCHMARK_KEY, raw);
+      generation++;
+    };
+    const deps = harness({ workspace, reader });
+    deps.files.files.delete(SEED_PATH);
+    return { ...deps, workspace, set };
+  }
+
+  const resolvePair = (snapshot: CapabilityMatrixSnapshot, task: OutcomeTaskKind = 'implement') =>
+    snapshot.resolvePair?.('codex', MODEL, task, 'max');
+  const read = (store: CapabilityMatrixStore) => load(store, [], BENCHMARK_NOW);
+
+  it('reads the registry once per generation and invalidates both matrix views', async () => {
+    const { store, files, workspace, set } = generationHarness();
+    await set(sources([observation(), observation({ modelId: 'unrecognized-model', row: 'unknown' })]));
+    const first = await read(store);
+    const firstView = await store.readMergedView();
+    expect(resolvePair(first)?.score).toBe(35);
+    expect(firstView.benchmarkSources).toEqual(first.benchmarkSources);
+    expect(firstView.unmatchedBySource).toEqual({ ptah: 0, 'local-file': 1 });
+    expect(firstView.profiles.map(({ model }) => model)).not.toContain('unrecognized-model');
+    const firstText = files.files.get(VIEW_PATH);
+    expect(firstText).not.toMatch(/private-row|private-source|benchmarkSources|unmatchedBySource/);
+    expect(workspace.getConfiguration).toHaveBeenCalledTimes(1);
+
+    await set(sources([observation()], { weight: 1 }));
+    const second = await read(store);
+    expect(resolvePair(second)?.score).toBe(50);
+    expect(resolvePair(first)?.score).toBe(35);
+    expect(files.files.get(VIEW_PATH)).not.toBe(firstText);
+    expect((await store.readMergedView()).profiles).not.toEqual(firstView.profiles);
+    expect(workspace.getConfiguration).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the last valid generation on malformed edits and recovers on disable', async () => {
+    const { store, files, workspace, warnings, set } = generationHarness();
+    const valid = sources([observation()]);
+    await set(valid);
+    const accepted = await read(store);
+    const writes = files.writes.length;
+    await set(sources([observation({ rank: -1, row: 'private-invalid-row' })]));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const invalid = await read(store);
+      expect(invalid.reasons).toContain(INVALID_BENCHMARK_SOURCES);
+      expect(invalid.benchmarkSources).toEqual(accepted.benchmarkSources);
+      expect(resolvePair(invalid)).toEqual(resolvePair(accepted));
+    }
+    expect(files.writes).toHaveLength(writes);
+    expect(warnings).toEqual(['Packaged benchmark seed is due for review', INVALID_BENCHMARK_SOURCES]);
+    expect(workspace.getConfiguration).toHaveBeenCalledTimes(2);
+
+    await set(sources([observation()], { enabled: false }));
+    const disabled = await read(store);
+    expect(resolvePair(disabled)?.score).toBe(80);
+    expect(disabled.reasons).not.toContain(INVALID_BENCHMARK_SOURCES);
+    expect(disabled.benchmarkSources?.sources[1].enabled).toBe(false);
+  });
+
+  it('falls back to defaults on malformed startup and supports zero active rows', async () => {
+    const { store, set } = generationHarness();
+    await set({ version: 2 });
+    const invalid = await read(store);
+    expect(invalid.benchmarkSources).toEqual(DEFAULT_BENCHMARK_SOURCES);
+    expect(resolvePair(invalid)?.score).toBe(80);
+    await set(sources([], { packaged: false }));
+    const empty = await read(store);
+    expect(resolvePair(empty)).toMatchObject({ score: 50, noProfile: true });
+    expect((await store.readMergedView()).profiles).toEqual([]);
+    await set(sources([observation({ rank: 1 })], { packaged: false }));
+    expect(resolvePair(await read(store))?.score).toBe(80);
+  });
+
+  it('keeps an older in-flight load from overwriting the new registry view', async () => {
+    let complete: (rows: readonly LaneOutcomeSummary[]) => void = () => undefined;
+    const pending = new Promise<readonly LaneOutcomeSummary[]>((resolve) => { complete = resolve; });
+    const { store, set, files } = generationHarness({
+      ...outcomeReader({}).reader,
+      recentOutcomes: () => pending,
+    });
+    await set(sources([observation()]));
+    const first = store.load({
+      nowMs: BENCHMARK_NOW, outcomeQueries: [{ laneId: 'codex', subagent: false }],
+    });
+    await store.readMergedView();
+    await set(sources([], { packaged: false }));
+    await read(store);
+    const latest = files.files.get(VIEW_PATH);
+    complete([]);
+    expect(resolvePair(await first)?.score).toBe(35);
+    expect(files.files.get(VIEW_PATH)).toBe(latest);
+  });
+
+  it('reprojects stale scores without rereading the registry', async () => {
+    const { store, workspace, set } = generationHarness();
+    const row = observation({ rank: 1, tags: ['backend'] });
+    await set(sources([row], { packaged: false }));
+    const cutoff = Date.parse(row.asOf) + STALENESS_AGE_MS;
+    expect(resolvePair(await load(store, [], cutoff))).toMatchObject({
+      score: 80, strength: { confidence: 1, tags: ['backend'] },
+    });
+    expect(resolvePair(await load(store, [], cutoff + 1))).toMatchObject({
+      score: 58, strength: { confidence: 0.25, tags: [] }, cell: { stale: true },
+    });
+    expect(workspace.getConfiguration).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses measurements from supported efforts when a catalog is available', async () => {
+    const { store } = generationHarness();
+    const input = { nowMs: BENCHMARK_NOW, outcomeQueries: [] };
+    const supported = await store.load({
+      ...input,
+      catalogLanes: [{ family: 'codex', modelIds: [MODEL], effortsByModel: new Map([[MODEL, ['low']]]) }],
+    });
+    expect(supported.resolvePair?.('codex', MODEL, 'implement', 'low')).toMatchObject({ score: 50, noProfile: true });
+    const unrestricted = await store.load(input);
+    expect(unrestricted.resolvePair?.('codex', MODEL, 'implement', 'low')).toMatchObject({ score: 65 });
+  });
+
+  it('loads changes on hosts that expose only configuration events', async () => {
+    const workspace = createMockWorkspaceProvider();
+    const { store, files } = harness({ workspace });
+    files.files.delete(SEED_PATH);
+    expect(resolvePair(await read(store))?.score).toBe(80);
+    await workspace.setConfiguration('ptah', BENCHMARK_KEY, sources([], { packaged: false }));
+    workspace.__state.fireConfigurationChange('ptah.unrelated');
+    expect(resolvePair(await read(store))?.score).toBe(80);
+    workspace.__state.fireConfigurationChange(`ptah.${BENCHMARK_KEY}`);
+    expect(resolvePair(await read(store))?.score).toBe(50);
+    expect(workspace.getConfiguration).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an override wildcard ahead of pair imports and restores configured weights on deletion', async () => {
+    const { store, files, set } = generationHarness();
+    await set(sources([
+      observation(),
+      observation({ taskKind: 'review', rank: 1, row: 'review', tags: ['review'] }),
+    ]));
+    const override = seedFixture(91);
+    override.aliases[0].targets = [{ family: 'codex', model: MODEL, effort: undefined }];
+    files.files.set(SEED_PATH, JSON.stringify(override));
+    const first = await read(store);
+    expect(resolvePair(first)).toMatchObject({ score: 91, cell: { sourceRef: SEED_SOURCE_REF } });
+    expect(resolvePair(first, 'review')).toMatchObject({ score: 80, strength: { tags: ['review'] } });
+    expect(first.resolve('codex', 'gpt-6.2-sol', 'implement').noProfile).toBe(true);
+    files.files.set(SEED_PATH, '{');
+    expect(resolvePair(await read(store))?.score).toBe(91);
+    files.files.delete(SEED_PATH);
+    const restored = await read(store);
+    expect(resolvePair(restored)?.score).toBe(35);
+    expect(resolvePair(restored, 'review')?.score).toBe(80);
+  });
+
+  it('feeds the same pair prior into local smoothing and suppresses strength metadata under a user cell', async () => {
+    const model = { family: 'codex', model: MODEL };
+    const run = summary({
+      ...model, runId: 'imported-prior', taskKind: 'implement', verdict: 'delivered',
+      endedAt: BENCHMARK_NOW - 1000, effort: 'max',
+    });
+    const { store, files, set } = generationHarness(outcomeReader({ summaries: [run] }).reader);
+    await set(sources([observation({ rank: 1, tags: ['backend'] })], { packaged: false }));
+    const input = { nowMs: BENCHMARK_NOW, outcomeQueries: [{ laneId: 'codex', subagent: false }], choice: true };
+    const snapshot = await store.load(input);
+    expect(resolvePair(snapshot)).toMatchObject({ score: 80, strength: { tags: ['backend'] } });
+    expect(snapshot.evidence?.cell({ ...model, effort: 'max', taskKind: 'implement' })?.local?.score)
+      .toBeGreaterThan(80);
+    writeUser(files, [{ ...model, cells: { ...unknownCells(), implement: userCell(25) } }]);
+    const explicit = resolvePair(await store.load(input));
+    expect(explicit).toMatchObject({ score: 25, cell: { source: 'user' } });
+    expect(explicit?.strength).toBeUndefined();
   });
 });

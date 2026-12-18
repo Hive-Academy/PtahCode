@@ -43,11 +43,16 @@ export function formatUnmatchedSeedCatalog(
   lanes: readonly SeedCatalogLane[],
   nowMs: number,
   incompleteFamilies?: ReadonlySet<string>,
+  detail: 'model' | 'effort' = 'model',
 ): { readonly identifiers: readonly string[]; readonly reason: string } | undefined {
   const { unmatchedProfiles } = matchSeedToCatalog(matrix, lanes, nowMs);
-  const identifiers = unmatchedProfiles
-    .filter(({ family }) => !incompleteFamilies?.has(family))
-    .map(({ family, model, effort }) => `${family}/${model}${effort === undefined ? '' : `/${effort}`}`);
+  const unmatched = new Set<string>();
+  for (const { family, model, effort } of unmatchedProfiles) {
+    if (incompleteFamilies?.has(family)) continue;
+    const id = `${family}/${model}`;
+    unmatched.add(detail === 'effort' && effort !== undefined ? `${id}/${effort}` : id);
+  }
+  const identifiers = [...unmatched];
   if (identifiers.length === 0) return undefined;
 
   const reason = `seed-catalog-unmatched: ${identifiers.join(', ')}`;

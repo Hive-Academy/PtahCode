@@ -7,9 +7,8 @@ import type { LaneModelListing } from '../lane-model-listing.port';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { FAMILY_PROFILE_MODEL } from '../matrix/matrix.types';
 import { EMPTY_OUTCOME_FIGURES } from '../matrix/outcome-figures';
-import { CAPABILITY_SEED_ASSET } from '../matrix/seed/capability-seed.asset';
 import { matchSeedToCatalog, type SeedCatalogLane } from '../matrix/seed-catalog-match';
-import { parseSeedDocument } from '../matrix/seed-document';
+import { packagedMeasurements } from '../matrix/seed-layer';
 import type { PhaseDefinitionReader } from '../phase-definition-reader.port';
 import { defaultLaneFacts, toLaneCandidate } from '../ranking/candidate.types';
 import { emptyRotationState } from '../ranking/rotation.store';
@@ -283,7 +282,7 @@ describe('gatherRouteCall', () => {
     });
     const lanes = diagnoseCatalog.mock.calls[0][0];
     expect(lanes[0].effortsByModel).toEqual(new Map([['known', ['high']]]));
-    const seed = parseSeedDocument(CAPABILITY_SEED_ASSET, 'packaged', nowMs).matrix;
+    const seed = packagedMeasurements(nowMs);
     const profiles = seed.profiles.filter(p => p.model === 'gpt-6.2-astra');
     expect(matchSeedToCatalog({ ...seed, profiles }, lanes, nowMs).matched).toContainEqual(
       expect.objectContaining({ model: 'gpt-6.2-astra', taskKind: 'implement' }),

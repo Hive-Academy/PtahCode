@@ -6,8 +6,9 @@ import {
   type LaneOutcomeReader,
   type LaneOutcomeSummary,
   type OutcomeTaskKind,
+  type SourceRegistry,
 } from '@ptah-extension/shared';
-import type { IFileSystemProvider } from '@ptah-extension/platform-core';
+import type { IFileSystemProvider, IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { ModelEffort } from '../contracts/route-decide-result.schema';
 import { NEUTRAL_SCORE, OUTCOME_WINDOW_MS } from '../routing-constants';
 import type {
@@ -23,6 +24,7 @@ import {
   type MatrixCell,
   type MatrixCellSource,
   type MatrixProfile,
+  type StrengthProfile,
   type ValueMatrixCell,
 } from './matrix.types';
 import { AUTOMATIC_MATRIX_MODEL, deriveLocalMatrix } from './local-derivation';
@@ -32,7 +34,14 @@ import {
   type OutcomeFigureLookup,
 } from './outcome-figures';
 import { isStale } from './seed-source';
-import { isMissingFile, readSeed } from './seed-layer';
+import {
+  BenchmarkSeedLayer,
+  hasStaleSeedCell,
+  isMissingFile,
+  isProjectedSeedSummary,
+  packagedRefreshDue,
+  readSeedOverride,
+} from './seed-layer';
 import { formatUnmatchedSeedCatalog, type SeedCatalogLane } from './seed-catalog-match';
 
 /**
@@ -86,6 +95,7 @@ export function capabilityMatrixViewPath(ptahHomeDir: string): string {
 
 export interface CapabilityMatrixStoreDependencies {
   readonly fileSystem: IFileSystemProvider;
+  readonly workspace?: IWorkspaceProvider;
   /** Absolute `~/.ptah` directory. The store does not expand `~`. */
   readonly ptahHomeDir: string;
   readonly outcomeReader?: LaneOutcomeReader;
@@ -135,9 +145,15 @@ export interface ResolvedMatrixCell {
    */
   readonly noProfile: boolean;
   readonly pairProfile?: boolean;
+  readonly strength?: StrengthProfile;
 }
 
-export interface CapabilityMatrixSnapshot {
+interface BenchmarkSourceReadback {
+  readonly benchmarkSources?: SourceRegistry;
+  readonly unmatchedBySource?: Readonly<Record<string, number>>;
+}
+
+export interface CapabilityMatrixSnapshot extends BenchmarkSourceReadback {
   readonly diagnoseCatalog?: (
     lanes: readonly SeedCatalogLane[],
     incompleteFamilies?: ReadonlySet<string>,
@@ -185,7 +201,7 @@ export interface MatrixViewProfile {
   readonly cells: Readonly<Record<OutcomeTaskKind, MatrixViewCell>>;
 }
 
-export interface CapabilityMatrixView {
+export interface CapabilityMatrixView extends BenchmarkSourceReadback {
   readonly version: typeof CAPABILITY_MATRIX_VERSION;
   readonly profiles: readonly MatrixViewProfile[];
 }
@@ -217,6 +233,8 @@ export class CapabilityMatrixStore {
   private lastValidUser: CapabilityMatrix = emptyMatrix();
   private lastViewText: string | undefined;
   private viewTextKnown = false;
+  private viewWrites = Promise.resolve();
+  private readonly benchmarkSeed: BenchmarkSeedLayer;
 
   constructor(private readonly deps: CapabilityMatrixStoreDependencies) {
     if (!/\S/.test(deps.ptahHomeDir)) {
@@ -224,19 +242,34 @@ export class CapabilityMatrixStore {
     }
     this.userFilePath = capabilityMatrixUserPath(deps.ptahHomeDir);
     this.viewPath = capabilityMatrixViewPath(deps.ptahHomeDir);
+    this.benchmarkSeed = new BenchmarkSeedLayer(deps.workspace);
   }
 
   private lastSeedDiagnostics = '';
+  private refreshDue = false;
   private lastUserSeed?: CapabilityMatrix;
 
-  private async loadSeed(nowMs: number): Promise<LayerLoad> {
+  private async loadSeed(nowMs: number, catalog?: readonly SeedCatalogLane[]) {
     const path = join(this.deps.ptahHomeDir, 'routing', 'capability-seed.json');
-    const seed = await readSeed(this.deps.fileSystem, path, nowMs, this.lastUserSeed);
-    this.lastUserSeed = seed.origin === 'user' ? seed.matrix : undefined;
-    const diagnostics = seed.reasons.join('\n');
+    const override = await readSeedOverride(this.deps.fileSystem, path, nowMs, this.lastUserSeed);
+    this.lastUserSeed = override.matrix;
+    const generation = this.benchmarkSeed.forGeneration();
+    const { benchmarkSources, unmatchedBySource, reason } = generation;
+    const reasons = reason === undefined ? override.reasons : [...override.reasons, reason];
+    const diagnostics = reasons.join('\n');
     if (diagnostics && diagnostics !== this.lastSeedDiagnostics) this.deps.logger?.warn(diagnostics);
     this.lastSeedDiagnostics = diagnostics;
-    return seed;
+    const refreshDue = override.matrix === undefined &&
+      benchmarkSources.sources[0]?.enabled === true && packagedRefreshDue(nowMs);
+    if (refreshDue && !this.refreshDue) this.deps.logger?.warn('Packaged benchmark seed is due for review');
+    this.refreshDue = refreshDue;
+    return {
+      ...generation.project(nowMs, override.matrix, catalog),
+      hasSeedOverride: override.matrix !== undefined,
+      readback: { benchmarkSources, unmatchedBySource },
+      reasons,
+      isCurrent: () => this.benchmarkSeed.forGeneration().index === generation.index,
+    };
   }
 
   async readMergedView(): Promise<CapabilityMatrixView> {
@@ -244,12 +277,8 @@ export class CapabilityMatrixStore {
     const user = await this.readUserMatrix(false);
     const seed = await this.loadSeed(nowMs);
     const local = await this.readWorkspaceLocalMatrix(nowMs, seed.matrix.profiles);
-    const layers = [
-      indexMatrix(user.matrix),
-      indexMatrix(local.matrix),
-      indexMatrix(seed.matrix),
-    ];
-    return viewDocument(layers, nowMs);
+    const layers = [user.matrix, local.matrix, seed.matrix].map(indexMatrix);
+    return { ...viewDocument(layers, nowMs), ...seed.readback };
   }
 
   /**
@@ -270,11 +299,12 @@ export class CapabilityMatrixStore {
     });
     const [userLoad, seed, { summaries, reasons, outcomeFigures }] = await Promise.all([
       this.readUserMatrix(),
-      this.loadSeed(nowMs),
+      this.loadSeed(nowMs, input.catalogLanes),
       outcomes,
     ]);
     const diagnoseCatalog: NonNullable<CapabilityMatrixSnapshot['diagnoseCatalog']> = (lanes, incompleteFamilies) => {
-      const diagnostic = formatUnmatchedSeedCatalog(seed.matrix, lanes, nowMs, incompleteFamilies);
+      const detail = seed.hasSeedOverride ? 'effort' : 'model';
+      const diagnostic = formatUnmatchedSeedCatalog(seed.measured, lanes, nowMs, incompleteFamilies, detail);
       if (diagnostic === undefined) return undefined;
       this.deps.logger?.debug('[lane-routing] seed profiles with no installed lane', {
         unmatched: diagnostic.identifiers,
@@ -289,17 +319,20 @@ export class CapabilityMatrixStore {
       indexMatrix(seed.matrix),
     ] as const;
     const snapshot: CapabilityMatrixSnapshot = {
+      ...seed.readback,
       reasons: [...userLoad.reasons, ...seed.reasons, ...reasons, ...(catalogReason === undefined ? [] : [catalogReason])],
       diagnoseCatalog,
       outcomeFigures,
       resolve: (family, model, taskKind) =>
-        resolveIndexed(layers, family, model, taskKind, nowMs),
+        resolveIndexed(layers, seed.strengths, family, model, taskKind, nowMs),
       resolvePair: (family, model, taskKind, effort) =>
-        resolveIndexed(layers, family, model, taskKind, nowMs, effort),
+        resolveIndexed(layers, seed.strengths, family, model, taskKind, nowMs, effort),
       ...(choice ? { evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.matrix.profiles) } : {}),
       seedStale: hasStaleSeedCell(seed.matrix, nowMs),
     };
-    await this.writeViewIfChanged(layers, nowMs);
+    const write = this.viewWrites.then(() => this.writeViewIfChanged(layers, nowMs, seed.isCurrent));
+    this.viewWrites = write;
+    await write;
     return snapshot;
   }
 
@@ -437,10 +470,12 @@ export class CapabilityMatrixStore {
   private async writeViewIfChanged(
     layers: readonly ProfileIndex[],
     nowMs: number,
+    isCurrent: () => boolean,
   ): Promise<void> {
-    const text = serializeView(viewDocument(layers, nowMs));
+    if (!isCurrent()) return;
+    const text = `${JSON.stringify(viewDocument(layers, nowMs), null, 2)}\n`;
     const previous = await this.rememberedViewText();
-    if (previous === text) return;
+    if (previous === text || !isCurrent()) return;
     try {
       await this.deps.fileSystem.writeFile(this.viewPath, text);
       this.lastViewText = text;
@@ -506,14 +541,6 @@ function flattenSummaries(
   return summaries;
 }
 
-function hasStaleSeedCell(matrix: CapabilityMatrix, nowMs: number): boolean {
-  return matrix.profiles.some((profile) =>
-    Object.values(profile.cells).some(
-      (cell) => cell.kind === 'value' && isStale(cell.asOf, nowMs),
-    ),
-  );
-}
-
 function indexMatrix(matrix: CapabilityMatrix): ProfileIndex {
   const byKey = new Map<string, MatrixProfile>();
   for (const profile of matrix.profiles) {
@@ -528,6 +555,7 @@ function profileKey(family: string, model: string, effort?: ModelEffort): string
 
 function resolveIndexed(
   layers: readonly [user: ProfileIndex, local: ProfileIndex, seed: ProfileIndex],
+  strengths: WeakMap<ValueMatrixCell, StrengthProfile>,
   family: string,
   model: string,
   taskKind: OutcomeTaskKind,
@@ -545,7 +573,11 @@ function resolveIndexed(
   const user = valueAt(userIndex, key, taskKind, nowMs, pairKey);
   // The scorer selects pair-local cells from ChoiceEvidence.
   const local = effort === undefined ? valueAt(localIndex, key, taskKind, nowMs) : undefined;
-  const seed = valueAt(seedIndex, key, taskKind, nowMs, pairKey);
+  const projected = valueAt(seedIndex, key, taskKind, nowMs, pairKey);
+  const seed = pairKey !== undefined && projected && isProjectedSeedSummary(projected)
+    ? undefined
+    : projected;
+  const strength = seed === undefined ? undefined : strengths.get(seed);
   const cell = user ?? local ?? seed ?? { kind: 'unknown' };
   const scoreLayers: ScoreLayers = {
     ...(user === undefined ? {} : { user }),
@@ -561,7 +593,9 @@ function resolveIndexed(
     cell,
     score: cell.kind === 'value' ? cell.score : NEUTRAL_SCORE,
     noProfile: cell.kind === 'unknown',
-    ...(pairKey !== undefined && (user !== undefined ? userIndex : seedIndex)
+    ...(user === undefined && strength !== undefined ? { strength } : {}),
+    ...(pairKey !== undefined && (user !== undefined || strength?.estimatedEffort !== true) &&
+      (user !== undefined ? userIndex : seedIndex)
       .byKey.get(pairKey)?.cells[taskKind].kind === 'value' ? { pairProfile: true } : {}),
   };
 }
@@ -610,7 +644,9 @@ function valueAt(
 ): ValueMatrixCell | undefined {
   const pairCell = pairKey === undefined ? undefined : index.byKey.get(pairKey)?.cells[taskKind];
   const cell = pairCell?.kind === 'value' ? pairCell : index.byKey.get(key)?.cells[taskKind];
-  return cell?.kind === 'value' ? { ...cell, stale: isStale(cell.asOf, nowMs) } : undefined;
+  if (cell?.kind !== 'value') return undefined;
+  const stale = isStale(cell.asOf, nowMs);
+  return cell.stale === stale ? cell : { ...cell, stale };
 }
 
 function viewDocument(
@@ -666,10 +702,6 @@ function toViewCell(cell: MatrixCell): MatrixViewCell {
   };
   if (cell.note === undefined) return view;
   return { ...view, note: cell.note };
-}
-
-function serializeView(view: CapabilityMatrixView): string {
-  return `${JSON.stringify(view, null, 2)}\n`;
 }
 
 function compareProfileKeys(
