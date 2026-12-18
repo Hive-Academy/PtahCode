@@ -94,11 +94,13 @@ import {
   type RouteDeadline,
 } from './pipeline/route-deadline';
 import type { RoutingCandidate } from './ranking/candidate.types';
+import { advanceClock } from './ranking/challenger';
 import {
   emptyRotationState,
   optionRotationKey,
   rotationKey,
   withPick,
+  type ChallengeClock,
   type RotationState,
 } from './ranking/rotation.store';
 import { overallConfidence } from './reasons/confidence';
@@ -109,7 +111,9 @@ import type { PreflightReuseCache } from './scope/preflight-reuse-cache';
 import type { RoutingRulesReadResult } from './scope/routing-rules-setting';
 import {
   DECISION_QUESTIONS_PER_CALL,
+  CHALLENGE_DUE,
   DECISION_REQUEST_TIMEOUT_MS,
+  MAX_DECISION_REQUESTS,
   MODEL_LISTING_BUDGET_MS,
   QUESTIONS_PER_REQUEST,
   REQUEST_SIZE_LIMIT_BYTES,
@@ -260,9 +264,24 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         }
         return await this.decidePreflight(parsed.data, started, ioDeadline);
       }
-      const gate = await this.computeGate(parsed.data, source, started, deadline, ioDeadline);
+      const fingerprint = context?.sessionKey !== undefined && this.deps.reuse
+        ? JSON.stringify(this.deps.config.getSelection()) : undefined;
+      const savePreflight = context?.sessionKey !== undefined && fingerprint !== undefined
+        ? this.deps.reuse?.captureMiss(context.sessionKey, fingerprint) : null;
+      const gate = await this.computeGate(parsed.data, source, started, deadline, ioDeadline, !!savePreflight);
+      const brief = gate.brief(parsed.data.detail ?? 'brief');
+      if (
+        savePreflight && gate.preflight &&
+        gate.modelFingerprint === fingerprint &&
+        JSON.stringify(this.deps.config.getSelection()) === fingerprint &&
+        [gate.preflight.taskType, gate.preflight.depth].every(
+          (answer) => answer.source === 'model' || answer.fallbackCause === 'low-confidence',
+        )
+      ) {
+        savePreflight(gate.preflight);
+      }
       gate.commit(context?.sessionKey);
-      return gate.brief(parsed.data.detail ?? 'brief');
+      return brief;
     } catch (error: unknown) {
       this.logSummary(() => ({
         stage, outcome: 'error', name: errorFacts(error).name,
@@ -327,21 +346,27 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     if (!earlierAuthors.success) throw schemaError('invalid earlier authors for spawn ranking', earlierAuthors.error);
     const requestModel = RequestModelSchema.safeParse(input.requestModel);
     if (!requestModel.success) throw schemaError('invalid request model for spawn ranking', requestModel.error);
+    const kind = input.phaseKind ?? 'implement';
+    // Research needs a read-only scope and implementation needs an explicit mechanical shape.
+    const shape = kind === 'docs' ? 'docs' : kind === 'tests' ? 'test' : undefined;
     const parsed = RouteDecideArgsSchema.safeParse({
       stage: 'gate-0.1',
       request: input.task.slice(0, 8000),
       taskType: input.calibration?.taskType ?? 'FEATURE',
       depth: input.calibration?.depth ?? 'Partial',
-      phases: [{ id: phaseId, kind: input.phaseKind ?? 'implement' }],
+      phases: [{ id: phaseId, kind, shape }],
     });
     if (!parsed.success) throw schemaError('invalid route decide args', parsed.error);
     const args = parsed.data;
     if (args.stage !== 'gate-0.1') throw new Error('expected a gate for spawn ranking');
 
     // Rank independently of the pin so a held pin retains the best eligible alternative.
-    const { result, plans, gathered, routeId, routedEfforts, phaseContexts } = await this.runGate(
+    const automatic = input.pin === undefined && input.sourceOverride !== 'pin';
+    const { result, plans, gathered, routeId, routedEfforts, phaseContexts, prepareClock } = await this.runGate(
       args, source, started, ioDeadline, Promise.resolve({ kind: 'unset' }), true, earlierAuthors.data,
+      undefined, false, automatic,
     );
+    const saveClock = prepareClock();
     const row = result.roster[0];
     const chosen = row?.status === 'chosen' ? row : undefined;
     const target = input.pin ?? chosen?.executor.id;
@@ -425,6 +450,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       const reason = pinnedLane.limitState === 'at-limit' ? 'at-limit' : ranked ? 'ranked-lower' : 'ineligible';
       return { kind: 'pin-held', reason, facts, executor, alternative };
     }
+    if (useChosenRecord && automatic) saveClock();
     return { kind: 'chosen', facts, executor, alternative };
   }
 
@@ -434,18 +460,27 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     deadline: RouteDeadline,
   ): Promise<PreflightResult> {
     const caller = await this.openCaller(deadline);
+    const outcome = await this.requestPreflight(args.request, caller, deadline);
+    const result = this.preflightResult(caller, outcome);
+    this.logSummary(() => preflightSummary(result, this.summaryFacts(caller, started, 0)));
+    return result;
+  }
+
+  private requestPreflight(request: string, caller: OpenedCaller, deadline: RouteDeadline) {
+    if (caller.kind !== 'system-one' && caller.kind !== 'structured') return null;
+    return this.requestWithinDeadline(caller, deadline, (dispatch) => runFixedRequest({
+      request, questions: preflightQuestions(), maxRequestBytes: this.maxBytes,
+      dispatch, logger: this.deps.logger,
+    }));
+  }
+
+  private preflightResult(
+    caller: OpenedCaller,
+    outcome: ModelRequestOutcome | null,
+    accountedByGate = false,
+  ): PreflightResult {
     const tally = emptyTally();
-    let outcome: ModelRequestOutcome | null = null;
-    if (caller.kind === 'system-one' || caller.kind === 'structured') {
-      outcome = await this.requestWithinDeadline(caller, deadline, (dispatch) => runFixedRequest({
-        request: args.request,
-        questions: preflightQuestions(),
-        maxRequestBytes: this.maxBytes,
-        dispatch,
-        logger: this.deps.logger,
-      }));
-      noteUsage(tally, outcome);
-    }
+    if (!accountedByGate) noteUsage(tally, outcome);
     const read = readPreflight(caller, outcome);
     const reasons = compilePreflightReasons({
       answers: [read.taskType.facts, read.depth.facts],
@@ -472,7 +507,6 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     if (!validated.success) {
       throw schemaError('route decide result failed schema', validated.error);
     }
-    this.logSummary(() => preflightSummary(validated.data, this.summaryFacts(caller, started, 0)));
     return validated.data;
   }
 
@@ -480,17 +514,17 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     args: unknown,
     source: RouteCandidateSource,
     { modelBudget }: { readonly modelBudget: 0 | 1 },
-  ): Promise<{ result: GateResult; routeId: string; publish(sessionKey: string): void }> {
+  ): Promise<{ result: GateResult; preflight?: PreflightResult | null; routeId: string; publish(sessionKey: string): void }> {
     const parsed = RouteDecideArgsSchema.safeParse(args);
     if (!parsed.success) throw schemaError('invalid route decide args', parsed.error);
     if (parsed.data.stage !== 'gate-0.1') throw new Error('Expected Gate 0.1 arguments');
     const now = this.deps.seams?.monotonicNow ?? (() => performance.now());
     const deadline = createRouteDeadline(now() + ROUTE_DEADLINE_MS['gate-0.1'], now);
     const ioDeadline = createRouteDeadline(deadline.deadlineAtMs - ROUTE_RETURN_RESERVE_MS, now);
-    const { result, routeId, commit } = await this.computeGate(
-      parsed.data, source, this.nowMs, deadline, ioDeadline, { remaining: modelBudget },
+    const { result, routeId, preflight, commit } = await this.computeGate(
+      parsed.data, source, this.nowMs, deadline, ioDeadline, modelBudget === 1, { remaining: modelBudget },
     );
-    return { result, routeId, publish: (sessionKey) => commit(sessionKey, sessionKey) };
+    return { result, routeId, preflight, publish: (sessionKey) => commit(sessionKey, sessionKey) };
   }
 
   private async computeGate(
@@ -499,10 +533,13 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     started: number,
     deadline: RouteDeadline,
     ioDeadline: RouteDeadline,
+    needPreflight: boolean,
     budget?: { remaining: number },
   ): Promise<{
     result: GateResult;
     routeId: string;
+    preflight: PreflightResult | null;
+    modelFingerprint: string;
     commit(sessionKey?: string, sessionId?: string): void;
     brief(detail: GateFacts['detail']): DecisionBrief;
   }> {
@@ -511,8 +548,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       : this.openCaller(ioDeadline);
     const {
       result, routeId, caller, gathered, optionPicks, routedEfforts, phaseContexts,
-      plans, resolutions, coverage, passes, usageUnreported,
-    } = await this.runGate(args, source, started, ioDeadline, opened, false, [], budget);
+      plans, resolutions, coverage, passes, usageUnreported, batchedPreflight, prepareClock,
+    } = await this.runGate(args, source, started, ioDeadline, opened, false, [], budget, needPreflight, true);
     const nowMs = this.nowMs;
     // A throw is treated the same as "named": the card then omits `model`
     // rather than risk a guaranteed `model-catalog-unavailable` refusal. The
@@ -524,7 +561,11 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     } catch {
       namedAccountParent = true;
     }
+    // The brief and commit run synchronously together. Host previews stay provisional until publish.
+    let saveClock: (() => void) | undefined;
+    let committed = false;
     const brief = (detail: GateFacts['detail']): DecisionBrief => {
+      saveClock = prepareClock();
       const assembled = assembleDecisionBrief(briefInputOf({
         detail, result, routeId, nowMs, plans, resolutions, coverage, gathered, passes,
         decisionModel: decisionModelIdOf(caller), usageUnreported, namedAccountParent,
@@ -534,8 +575,11 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       return validated.data;
     };
     const commit = (sessionKey?: string, sessionId?: string): void => {
-      const preflight = sessionKey === undefined ? null
+      if (committed) return;
+      saveClock ??= prepareClock();
+      const cached = sessionKey === undefined ? null
         : this.deps.reuse?.get(sessionKey, JSON.stringify(this.deps.config.getSelection()));
+      const preflight = cached ?? batchedPreflight;
       this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
         sessionId,
         routedEfforts,
@@ -547,6 +591,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
           proposalConfidence: proposalConfidence(preflight),
         },
       });
+      committed = true;
+      saveClock();
       if (!gathered.rotationUnavailable) {
         let picks = optionPicks;
         for (const row of result.roster) {
@@ -557,7 +603,32 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         if (picks.entries.length > 0) this.queueRotationWrite(picks, deadline);
       }
     };
-    return { result, routeId, commit, brief };
+    const modelFingerprint = JSON.stringify(caller.kind === 'system-one' ? caller.selection : caller);
+    return { result, routeId, preflight: batchedPreflight, modelFingerprint, commit, brief };
+  }
+
+  private readClock(): ChallengeClock | undefined {
+    const { rotation, logger } = this.deps;
+    if (!rotation.loadChallengeClock || !rotation.saveChallengeClock) {
+      logger.warn('[lane-routing] challenge clock port unavailable');
+      return undefined;
+    }
+    try {
+      return rotation.loadChallengeClock();
+    } catch (error) {
+      // degradation-audit: reported - a failed clock read is logged; forced challenger picks stay off for this decision.
+      logger.warn('[lane-routing] challenge clock read failed', errorFacts(error));
+      return undefined;
+    }
+  }
+
+  private async saveClock(clock: ChallengeClock): Promise<void> {
+    try {
+      const saved = await this.deps.rotation.saveChallengeClock?.(clock);
+      if (!saved?.persisted) this.deps.logger.warn('[lane-routing] challenge clock unavailable');
+    } catch (error) {
+      this.deps.logger.warn('[lane-routing] challenge clock save failed', errorFacts(error));
+    }
   }
 
   private async runGate(
@@ -569,8 +640,12 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     laneOnly: boolean,
     verifiedEarlierAuthors: readonly KnownPhaseExecutor[] = [],
     budget?: { remaining: number },
+    needPreflight = false,
+    countDecisions = false,
   ): Promise<{
+    prepareClock(): () => void;
     result: GateResult;
+    batchedPreflight: PreflightResult | null;
     routeId: string;
     caller: OpenedCaller;
     plans: ReadonlyMap<string, PhasePlan>;
@@ -620,6 +695,9 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     };
 
     const nonReview = phases.filter((phase) => !isReviewPhase(phase.kind));
+    const clock = countDecisions && choice && rotate && !gathered.rotationUnavailable
+      ? this.readClock() : undefined;
+    const revision = this.deps.rotation.challengeRevision;
     const pass1 = planRoutePhases(
       nonReview,
       effectiveArgs,
@@ -632,12 +710,13 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       toolNamesByPhase,
       routingRules,
       laneOnly,
+      clock,
     );
     const planOrder = phases.map((phase) => phase.id);
     const pass1Stakes = new Map(nonReview.map((phase) => [phase.id, stakesOf(phase)]));
     const pass1Run = await this.runPass(
       pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
-      byStakes(pass1Stakes, planOrder), budget, guidance,
+      byStakes(pass1Stakes, planOrder), budget, guidance, needPreflight,
     );
     const resolutions = new Map<string, PhaseResolution>();
     const plans = new Map<string, PhasePlan>();
@@ -673,19 +752,23 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const pass2Run = await this.runPass(
       reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
       byStakes(pass2Stakes, planOrder), budget, guidance,
+      needPreflight && !pass1Run.outcome?.includedFixed && !pass1Run.outcome?.requestCause,
     );
     const phaseContexts = new Map<string, GatePhaseContext>();
     for (const phase of nonReview) {
       phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors: [] });
     }
     const coverage = new Map<string, ReviewCoverage>();
-    for (const phase of reviews) {
-      const covered = coverageOf(phase);
-      const earlierAuthors = authorsFor(covered);
-      coverage.set(phase.id, covered);
-      phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors });
-      storePass([planReview(phase, earlierAuthors)], pass2Run.context, plans, resolutions);
-    }
+    const resolveReviews = () => {
+      for (const phase of reviews) {
+        const covered = coverageOf(phase);
+        const earlierAuthors = authorsFor(covered);
+        coverage.set(phase.id, covered);
+        phaseContexts.set(phase.id, { phaseKind: phase.kind, earlierAuthors });
+        storePass([planReview(phase, earlierAuthors)], pass2Run.context, plans, resolutions);
+      }
+    };
+    resolveReviews();
     const passes = passFactsOf(planOrder, [pass1Run, pass2Run]);
 
     let optionPicks = emptyRotationState();
@@ -707,65 +790,120 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const tally = emptyTally();
     noteUsage(tally, pass1Run.outcome);
     noteUsage(tally, pass2Run.outcome);
-    const result = assembleGateResult(
-      args,
-      gathered,
-      plans,
-      resolutions,
-      inputRowIds,
-      tally,
-      [pass1Run.outcome, pass2Run.outcome],
-      routeId,
-    );
-    const costReasons = new Map<string, string>();
-    for (const [pass, run] of [[pass1.plans, pass1Run], [reviewQuestions, pass2Run]] as const) {
-      const reason = run.outcome?.requestReason;
-      if (reason === undefined) continue;
-      for (const plan of pass) costReasons.set(plan.phaseId, reason);
+    // Caller-supplied task/depth remain authoritative for policy and pins.
+    const combined = [pass1Run.outcome, pass2Run.outcome].find((run) => run?.includedFixed);
+    let batchedPreflight: PreflightResult | null = null;
+    if (needPreflight) {
+      let classification = combined ?? null;
+      // A key collision or oversized batch can leave the fixed questions
+      // unasked. Never retry a failed submission or exceed the host budget.
+      const spare = budget?.remaining ?? (MAX_DECISION_REQUESTS - tally.requests);
+      const failure = pass1Run.outcome?.requestCause ?? pass2Run.outcome?.requestCause;
+      if (!classification && failure) {
+        classification = emptyOutcome(failure);
+      } else if (!classification && spare > 0) {
+        if (budget) budget.remaining--;
+        classification = await this.requestPreflight(args.request, caller, ioDeadline);
+        noteUsage(tally, classification);
+      }
+      batchedPreflight = this.preflightResult(caller, classification, true);
     }
-    const deadlineReads = gathered.deadlineReads;
-    const pinById = new Map(args.pins?.map((pin) => [pin.phaseId, pin.executor]));
-    const validated = GateResultSchema.safeParse(costReasons.size > 0 || deadlineReads !== undefined ? {
-      ...result,
-      roster: result.roster.map((row) => {
-        const costReason = costReasons.get(row.phaseId);
-        if (row.fallbackCause === 'deadline' && costReason !== undefined) {
-          return { ...row, reason: `${row.reason}; ${costReason}` };
-        }
-        if (row.status === 'unavailable' && deadlineReads !== undefined && unavailableReadTimedOut(
-          row,
-          phaseById.get(row.phaseId)?.role,
-          pinById.get(row.phaseId),
-          plans.get(row.phaseId)?.inventory ?? [],
-          deadlineReads,
-        )) {
-          return {
-            ...row,
-            reason: `${row.reason}; route deadline reached`,
-            ...(row.explanation === undefined ? {} : {
-              explanation: `${row.explanation}; route deadline reached`,
-            }),
-          };
-        }
-        return row;
-      }),
-    } : result);
-    if (!validated.success) {
-      throw schemaError('route decide result failed schema', validated.error);
-    }
-    this.logSummary(() => gateSummary(validated.data, this.summaryFacts(
+    const assemble = () => {
+      const result = assembleGateResult(
+        args,
+        gathered,
+        plans,
+        resolutions,
+        inputRowIds,
+        tally,
+        [pass1Run.outcome, pass2Run.outcome],
+        routeId,
+      );
+      const costReasons = new Map<string, string>();
+      for (const [pass, run] of [[pass1.plans, pass1Run], [reviewQuestions, pass2Run]] as const) {
+        const reason = run.outcome?.requestReason;
+        if (reason === undefined) continue;
+        for (const plan of pass) costReasons.set(plan.phaseId, reason);
+      }
+      const deadlineReads = gathered.deadlineReads;
+      const pinById = new Map(args.pins?.map((pin) => [pin.phaseId, pin.executor]));
+      const validated = GateResultSchema.safeParse(costReasons.size > 0 || deadlineReads !== undefined ? {
+        ...result,
+        roster: result.roster.map((row) => {
+          const costReason = costReasons.get(row.phaseId);
+          if (row.fallbackCause === 'deadline' && costReason !== undefined) {
+            return { ...row, reason: `${row.reason}; ${costReason}` };
+          }
+          if (row.status === 'unavailable' && deadlineReads !== undefined && unavailableReadTimedOut(
+            row,
+            phaseById.get(row.phaseId)?.role,
+            pinById.get(row.phaseId),
+            plans.get(row.phaseId)?.inventory ?? [],
+            deadlineReads,
+          )) {
+            return {
+              ...row,
+              reason: `${row.reason}; route deadline reached`,
+              ...(row.explanation === undefined ? {} : {
+                explanation: `${row.explanation}; route deadline reached`,
+              }),
+            };
+          }
+          return row;
+        }),
+      } : result);
+      if (!validated.success) {
+        throw schemaError('route decide result failed schema', validated.error);
+      }
+      return validated.data;
+    };
+    const result = assemble();
+    this.logSummary(() => gateSummary(result, this.summaryFacts(
       caller, started,
       (pass1Run.outcome?.outcomeFigures ?? 0) + (pass2Run.outcome?.outcomeFigures ?? 0),
     )));
     const routedEfforts = new Map<string, string>();
-    for (const [phaseId, resolution] of resolutions) {
-      if (resolution.kind !== 'chosen') continue;
-      const selected = resolution.selectedScore ?? plans.get(phaseId)?.ranked
-        .find(({ candidate }) => candidate.id === resolution.candidate.id)?.scored;
-      if (selected?.routedEffort !== undefined) routedEfforts.set(phaseId, selected.routedEffort);
-    }
+    const collectEfforts = () => {
+      routedEfforts.clear();
+      for (const [phaseId, resolution] of resolutions) {
+        if (resolution.kind !== 'chosen') continue;
+        const selected = resolution.selectedScore ?? plans.get(phaseId)?.ranked
+          .find(({ candidate }) => candidate.id === resolution.candidate.id)?.scored;
+        if (selected?.routedEffort !== undefined) routedEfforts.set(phaseId, selected.routedEffort);
+      }
+    };
+    collectEfforts();
+
+    // Publication can follow an asynchronous preview. Replay only the final roster
+    // against the latest committed counters, including queued host writes.
+    const prepareClock = () => {
+      const unchanged = revision !== undefined && revision === this.deps.rotation.challengeRevision;
+      const current = unchanged ? clock : clock && this.readClock();
+      let next = current;
+      for (const phase of phases) {
+        const plan = plans.get(phase.id);
+        if (!plan?.countsForChallenge) continue;
+        const kind = plan.taskKind;
+        if (plan.challenge && plan.ordinary && (next?.sinceLastChallenge[kind] !== CHALLENGE_DUE ||
+            next.lastChallenger?.[kind] !== clock?.lastChallenger?.[kind])) {
+          storePass([plan.ordinary], pass1Run.context, plans, resolutions);
+          resolveReviews();
+          collectEfforts();
+          Object.assign(result, assemble());
+        }
+        const final = resolutions.get(phase.id);
+        if (next && final?.kind === 'chosen' && final.source !== 'pin' && final.candidate.kind === 'lane') {
+          const selected = plans.get(phase.id)?.challenge?.laneId;
+          next = advanceClock(next, kind, selected === final.candidate.id ? selected : undefined);
+        }
+      }
+      return () => {
+        if (next && next !== current) void this.saveClock(next);
+      };
+    };
     return {
-      result: validated.data, routeId, caller, plans, gathered, optionPicks, routedEfforts, phaseContexts,
+      result, prepareClock, routeId, caller, batchedPreflight, plans, gathered, optionPicks, routedEfforts,
+      phaseContexts,
       resolutions, coverage, passes, usageUnreported: tally.requests > 0 && tally.unreported === true,
     };
   }
@@ -880,6 +1018,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     order: (a: PhasePlan, b: PhasePlan) => number,
     budget?: { remaining: number },
     guidance = '',
+    needPreflight = false,
   ): Promise<{
     readonly outcome: ModelRequestOutcome | null;
     readonly context: PassContext;
@@ -905,6 +1044,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         request: args.request,
         taskType: args.taskType,
         depth: args.depth,
+        ...(needPreflight ? { fixed: preflightQuestions() } : {}),
         ...(guidance === '' ? {} : { guidance }),
         phases: send.map((plan) => laneQuestion(plan, this.nowMs)),
         outcomes,

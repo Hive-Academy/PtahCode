@@ -764,6 +764,23 @@ describe('System One admission and token measurement', () => {
     expect(rates.rate('target')).toBeCloseTo(100 / 1.5);
   });
 
+  it('reports a live rate limit as a sent, busy request without retrying', async () => {
+    const decide = jest.fn(async (): Promise<SystemOneCallResult> => ({
+      ok: false,
+      cause: 'rate-limit',
+      detail: 'http 429',
+      notFound: false,
+    }));
+    const outcome = await callSystemOne({ decide }, PAYLOAD, new Map(), []);
+    expect(outcome).toMatchObject({
+      sent: true,
+      succeeded: false,
+      requestCause: 'model-busy',
+      notFoundDetail: null,
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a guard skip as not sent, with the guard reason and no rate sample', async () => {
     const { metrics, rates, logger } = admissionTest(2000);
     const decide = jest.fn(

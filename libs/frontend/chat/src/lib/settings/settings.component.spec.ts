@@ -213,6 +213,31 @@ describe('SettingsComponent deep-link', () => {
     expect(fixture.componentInstance.requestedDrawer()).toBeNull();
   });
 
+  it('routes gemini-api setup to the Gemini API Credentials drawer on Electron without opening the generic wizard', async () => {
+    vscodeServiceStub.isElectron = true;
+    const page = await landWith({ tab: 'providers', providerId: 'gemini-api' });
+    expect(page.activeSettingsTab()).toBe('claude-auth');
+    expect(page.requestedProviderId()).toBeUndefined();
+    expect(page.requestedDrawer()).toEqual({
+      providerId: 'gemini-api',
+      tab: 'credentials',
+    });
+    expect(page.providersTarget()).toBeNull();
+    expect(page.agentsRoutingTarget()).toBeNull();
+    page.setActiveTab('tools');
+    expect(page.requestedDrawer()).toBeNull();
+  });
+
+  it('falls back to focusing Connections for gemini-api setup on non-Electron hosts', async () => {
+    vscodeServiceStub.isElectron = false;
+    const page = await landWith({ tab: 'providers', providerId: 'gemini-api' });
+    expect(page.activeSettingsTab()).toBe('claude-auth');
+    expect(page.requestedProviderId()).toBeUndefined();
+    expect(page.requestedDrawer()).toBeNull();
+    expect(page.providersTarget()).toBe('connections');
+    expect(page.agentsRoutingTarget()).toBeNull();
+  });
+
   async function landWith(request: PendingSettingsTab) {
     appState.requestSettingsTab(request);
     const fixture = TestBed.createComponent(SettingsComponent);

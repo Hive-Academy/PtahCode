@@ -203,11 +203,13 @@ import {
 import {
   classifyLaneLimit,
   classifyAntigravityQuotaNotice,
+  GROK_WEEKLY_LIMIT_ERROR,
   laneLimitEvidence,
   laneLimitWording,
   laneWindowDescriptor,
   type LaneLimitClassification,
 } from './limits/lane-limit-classifier';
+import { PROVIDER_CONNECTION_REFUSED_ERROR } from './limits/lane-failure-class';
 import {
   upgradeQuotaOwner,
   type LaneOwnerResolver,
@@ -436,6 +438,8 @@ export class AgentContinueError extends Error {
     this.name = 'AgentContinueError';
   }
 }
+
+export class AgentCapacityError extends Error {}
 
 /**
  * Thrown by a spawn whose resolved model is on the lane block list
@@ -787,7 +791,7 @@ export class AgentProcessManager {
     laneNativeConnection(request);
     const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
     if (this.getRunningCount() + this.spawning >= maxConcurrent) {
-      throw new Error(
+      throw new AgentCapacityError(
         `Maximum concurrent agent limit reached (${maxConcurrent}). ` +
           `Stop a running agent before spawning a new one. ` +
           `Running agents: ${this.getRunningAgentIds().join(', ')}`,
@@ -1774,6 +1778,7 @@ export class AgentProcessManager {
       task: string;
       cli: CliType;
       workingDirectory: string;
+      usageWorkspaceRoot?: string;
       taskFolder?: string;
       /**
        * Files the lane must write. Carried onto the record so the completion
@@ -1949,6 +1954,7 @@ export class AgentProcessManager {
         undefined,
         meta.admission?.agentId,
         meta.externalOwner,
+        meta.usageWorkspaceRoot,
       );
       return meta.resumeDecision
         ? { ...spawned, resumeDecision: meta.resumeDecision }
@@ -2145,6 +2151,10 @@ export class AgentProcessManager {
       const current = this.agents.get(agentId);
       if (current !== tracked) return;
       if (data.length > 0) this.recordInactivityActivity(agentId, tracked);
+      // Keep one extra character to identify a line split by the cap.
+      tracked.turnAdapterStdoutTail = (
+        (tracked.turnAdapterStdoutTail ?? '') + data
+      ).slice(-(LIMIT_CLASSIFIER_TAIL_CHARS + 1));
       this.outputBuffer.appendOutput(
         agentId,
         current,
@@ -3621,6 +3631,8 @@ export class AgentProcessManager {
     tracked.outcomeUsage = undefined;
     this.laneUsageNormalizer.settleTurn(String(agentId));
     tracked.rateLimitMatched = undefined;
+    tracked.infrastructureMatched = undefined;
+    tracked.turnAdapterStdoutTail = undefined;
     // A stop or timeout of this turn never re-reads auth wording, so an
     // earlier turn's match must not label it `auth`.
     tracked.authMatched = undefined;
@@ -3928,7 +3940,7 @@ export class AgentProcessManager {
       const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
       const runningCount = this.getRunningCount();
       if (runningCount + this.spawning >= maxConcurrent) {
-        throw new Error(
+        throw new AgentCapacityError(
           `Maximum concurrent agent limit reached (${maxConcurrent}). ` +
             `Stop a running agent before spawning a new one. ` +
             `Running agents: ${this.getRunningAgentIds().join(', ')}`,
@@ -4347,16 +4359,25 @@ export class AgentProcessManager {
       // Classified here, BEFORE `outputBuffer.discard` below, while the output
       // is still held. A timeout or a stop never reaches this branch: its
       // status is no longer `running`, so it is never read as a quota failure.
-      const failureTexts = code === 0 ? [] : this.laneFailureTexts(tracked);
+      const turnErrors = this.turnErrorTexts(tracked);
+      const stdoutTail = this.turnStdoutTail(tracked);
+      const stdoutEnd = stdoutTail.trimEnd();
+      const terminalStdoutLine = stdoutEnd.slice(stdoutEnd.lastIndexOf('\n') + 1);
+      const failureTexts = code === 0 ? [] : [...turnErrors, stdoutTail];
+      const isGrok = tracked.info.cli === 'grok';
       const structuredLimitTexts = isCopilot
         ? []
         : code === 0
-          ? this.turnErrorTexts(tracked).filter((text) =>
-              STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
+          ? turnErrors.filter((text) =>
+              STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text) ||
+              (isGrok && GROK_WEEKLY_LIMIT_ERROR.test(text)),
             )
           : failureTexts;
+      if (code === 0 && isGrok && GROK_WEEKLY_LIMIT_ERROR.test(terminalStdoutLine)) {
+        structuredLimitTexts.push(terminalStdoutLine);
+      }
       const agyNotice = code === 0 && tracked.info.cli === 'antigravity'
-        ? this.classifyLaneFailure(tracked, observedAt, this.turnErrorTexts(tracked)) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
+        ? this.classifyLaneFailure(tracked, observedAt, turnErrors) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
             .slice(tracked.turnSegmentStart ?? 0).filter((segment) => segment.type === 'text' || segment.type === 'info')
             .map((segment) => segment.content).join(''), observedAt)
         : null;
@@ -4364,6 +4385,22 @@ export class AgentProcessManager {
         tracked, observedAt, structuredLimitTexts,
       );
       if (limit) status = 'failed';
+      const toolCalls =
+        this.laneCounters.get(agentId)?.toolCallCount ?? tracked.guardToolCalls;
+      tracked.infrastructureMatched =
+        toolCalls === 0 &&
+        (turnErrors.some((text) => PROVIDER_CONNECTION_REFUSED_ERROR.test(text)) ||
+          (tracked.info.cli !== 'ptah-cli' &&
+            !tracked.segmentsTruncated &&
+            PROVIDER_CONNECTION_REFUSED_ERROR.test(
+              tracked.accumulatedSegments
+                .slice(tracked.turnSegmentStart ?? 0)
+                .filter((segment) => segment.type === 'text')
+                .map((segment) => segment.content)
+                .join('')
+                .trim(),
+            )));
+      if (tracked.infrastructureMatched) status = 'failed';
       const rateLimited =
         (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
         this.matchLaneRateLimit(tracked, code, copilotLimit);
@@ -4372,13 +4409,13 @@ export class AgentProcessManager {
       );
       const authMatched =
         code === 0
-          ? this.turnErrorTexts(tracked).some((text) =>
+          ? turnErrors.some((text) =>
               STRUCTURED_EXIT_ZERO_AUTH_ERROR.test(text),
             )
           : matchesAuthFailure(failureTexts);
       const sessionMismatch =
         code !== 0 &&
-        this.turnErrorTexts(tracked).some((text) =>
+        turnErrors.some((text) =>
           text.startsWith('session-mismatch:'),
         );
       const stopReason = sessionMismatch
@@ -4464,8 +4501,8 @@ export class AgentProcessManager {
         stopWindowKind,
         stopResetSource,
       };
+      tracked.authMatched = authMatched;
       if (status === 'failed') {
-        tracked.authMatched = authMatched;
         void Promise.resolve(
           this.hostAttention?.presentLaneFailure(
             agentId,
@@ -4478,8 +4515,6 @@ export class AgentProcessManager {
             error instanceof Error ? error : new Error('Failure notice failed'),
           );
         });
-      } else {
-        tracked.authMatched = false;
       }
       // A transient 429 is reported separately from quota exhaustion. A
       // structured Copilot 429 can additionally supply a ledger cooldown.
@@ -4502,6 +4537,7 @@ export class AgentProcessManager {
         ...(tracked.info.completedAt ? {} : { completedAt, lastActivityAt: completedAt }),
       };
     }
+    tracked.turnAdapterStdoutTail = undefined;
     this.events.emit('agent:turn-settled', {
       ...tracked.info,
       turnSeq: tracked.info.turnSeq,
@@ -4580,8 +4616,7 @@ export class AgentProcessManager {
   }
 
   /**
-   * Whether a failed run hit its plan quota, read from its newest error
-   * segments and the last 16 KB of its output. Runs once per failed exit.
+   * Whether a run hit its plan quota, read from its bounded turn output.
    * A Ptah CLI lane is read with its owner provider's wordings when the owner
    * names one, never with the Ollama wording while the provider is unknown.
    */
@@ -4630,7 +4665,7 @@ export class AgentProcessManager {
     const texts =
       code === 0
         ? errors
-        : [...errors, tracked.stdoutBuffer.slice(-LIMIT_CLASSIFIER_TAIL_CHARS)];
+        : [...errors, this.turnStdoutTail(tracked)];
     const matched = matchesApiRateLimit(texts);
     if (matched) {
       this.logger.debug(
@@ -4655,16 +4690,12 @@ export class AgentProcessManager {
       .map((segment) => segment.content.slice(-LIMIT_CLASSIFIER_SEGMENT_CHARS));
   }
 
-  private laneFailureTexts(tracked: TrackedAgent): readonly string[] {
-    const errors = tracked.accumulatedSegments
-      .filter((segment) => segment.type === 'error')
-      .slice(-LIMIT_CLASSIFIER_ERROR_SEGMENTS)
-      .reverse()
-      .map((segment) => segment.content.slice(-LIMIT_CLASSIFIER_SEGMENT_CHARS));
-    return [
-      ...errors,
-      tracked.stdoutBuffer.slice(-LIMIT_CLASSIFIER_TAIL_CHARS),
-    ];
+  private turnStdoutTail(tracked: TrackedAgent): string {
+    const tail = tracked.turnAdapterStdoutTail ?? '';
+    // A clipped line has lost its prefix, so it cannot establish provider evidence.
+    if (tail.length <= LIMIT_CLASSIFIER_TAIL_CHARS) return tail;
+    const firstLineEnd = tail.indexOf('\n');
+    return firstLineEnd === -1 ? '' : tail.slice(firstLineEnd + 1);
   }
 
   /**
@@ -4776,6 +4807,7 @@ export class AgentProcessManager {
       // proves nothing about any allowance (F65).
       if (
         status !== 'completed' ||
+        tracked.infrastructureMatched ||
         !billing ||
         runOwner.identityKind === 'unknown'
       ) {
@@ -4900,6 +4932,7 @@ export class AgentProcessManager {
       ...(tracked.outcomeUsage ? { usage: tracked.outcomeUsage } : {}),
       authMatched: tracked.authMatched ?? false,
       ...(tracked.rateLimitMatched ? { rateLimited: true } : {}),
+      ...(tracked.infrastructureMatched ? { infrastructureMatched: true } : {}),
       ...(toolCalls !== undefined ? { toolCalls } : {}),
       ...(tracked.queuedMessagesDropped
         ? { queuedMessagesDropped: tracked.queuedMessagesDropped }

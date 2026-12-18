@@ -25,6 +25,8 @@ import type {
 } from '../lane-model-listing.port';
 import {
   MATRIX_INVALID_PREFIX,
+  OUTCOMES_READER_ABSENT_REASON,
+  OUTCOMES_UNAVAILABLE_REASON,
   NO_OUTCOME_HISTORY_REASON,
   MATRIX_LOAD_FAILED_REASON,
   MATRIX_TIMEOUT_REASON,
@@ -44,6 +46,7 @@ import {
 import {
   emptyRotationState,
   ROTATION_UNAVAILABLE_REASON,
+  type ChallengeClock,
   type RotationLoad,
   type RotationState,
 } from '../ranking/rotation.store';
@@ -100,6 +103,7 @@ export interface GatheredCall {
   readonly matrix: CapabilityMatrixSnapshot;
   readonly rotation: RotationState;
   readonly rotationUnavailable: boolean;
+  readonly historyUnavailable?: boolean;
   readonly models: ReadonlyMap<string, LaneModelFacts>;
   readonly missing: readonly MissingInput[];
   /** Store phrases and per-lane/gather diagnostics not covered by `missing`. */
@@ -125,6 +129,9 @@ export interface RouteMatrix {
 }
 
 export interface RouteRotation {
+  readonly challengeRevision?: number;
+  loadChallengeClock?(): ChallengeClock | undefined;
+  saveChallengeClock?(clock: ChallengeClock): Promise<{ readonly persisted: boolean }>;
   load(): RotationLoad;
   save(state: RotationState): Promise<{ readonly persisted: boolean }>;
 }
@@ -353,6 +360,10 @@ export async function gatherRouteCall(input: {
     matrix,
     rotation: rotation.state,
     rotationUnavailable: rotation.reason !== null,
+    historyUnavailable: input.choice === true && (!matrix.evidence || matrix.reasons.some(reason => [
+      OUTCOMES_READER_ABSENT_REASON, OUTCOMES_UNAVAILABLE_REASON, OUTCOMES_TIMEOUT_REASON,
+      NO_OUTCOME_HISTORY_REASON, MATRIX_TIMEOUT_REASON, MATRIX_LOAD_FAILED_REASON,
+    ].includes(reason))),
     models: listed.byLaneId,
     missing,
     detailReasons,

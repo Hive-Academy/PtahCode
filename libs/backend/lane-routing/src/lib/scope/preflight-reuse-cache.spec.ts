@@ -57,6 +57,33 @@ function harness() {
 }
 
 describe('PreflightReuseCache', () => {
+  it('rejects an in-flight miss after continuity loss even at the same revision', () => {
+    const { cache } = harness();
+    cache.confirmRevision('tab', 1);
+    const save = cache.captureMiss('tab', 'm');
+    expect(save).not.toBeNull();
+    cache.markUnknown('tab');
+    cache.confirmRevision('tab', 1);
+    save?.(RESULT);
+    expect(cache.get('tab', 'm')).toBeNull();
+  });
+
+  it('discards a late batch after session replacement or a concurrent host result', () => {
+    const { cache } = harness();
+    cache.confirmRevision('tab', 1);
+    const stale = cache.captureMiss('tab', 'm');
+    expect(stale).toBeDefined();
+    cache.invalidate('tab');
+    cache.confirmRevision('tab', 1);
+    stale?.(RESULT);
+    expect(cache.get('tab', 'm')).toBeNull();
+    const concurrent = cache.captureMiss('tab', 'm');
+    cache.put('tab', { revision: 1, modelFingerprint: 'm', result: RESULT });
+    concurrent?.({ ...RESULT, reasons: ['late'] });
+    expect(cache.get('tab', 'm')).toBe(RESULT);
+    expect(cache.captureMiss('tab', 'm')).toBeNull();
+  });
+
   it('hits only the same session, revision and model fingerprint', () => {
     const { cache } = harness();
     cache.confirmRevision('tab-a', 1);

@@ -762,6 +762,7 @@ export class PtahCliRegistry {
     task: string,
     options?: {
       workingDirectory?: string;
+      attachMcp?: boolean;
       resumeSessionId?: string;
       /** Rejects a newly paused resume owner before starting the SDK. */
       checkResumeOwner?: () => void;
@@ -930,6 +931,7 @@ export class PtahCliRegistry {
           // The agent's OWN session id, which only exists when resuming. NOT the
           // parent's — see `PtahSpawnSessionContext.ownSessionId`.
           ownSessionId: options?.resumeSessionId,
+          attachMcp: options?.attachMcp,
         },
         options?.agentId,
         options?.role,

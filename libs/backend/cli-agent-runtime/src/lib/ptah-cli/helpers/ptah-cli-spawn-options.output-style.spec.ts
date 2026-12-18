@@ -47,9 +47,11 @@ function buildService(
   service: PtahCliSpawnOptions;
   resolveSessionFields: jest.Mock;
   getMcpPort: jest.Mock;
+  issue: jest.Mock;
 } {
   const resolveSessionFields = jest.fn().mockResolvedValue(fields);
   const getMcpPort = jest.fn(() => mcpPort);
+  const issue = jest.fn().mockReturnValue('a'.repeat(43));
   const activation =
     fields === 'absent'
       ? undefined
@@ -69,12 +71,12 @@ function buildService(
     activation,
     undefined,
     {
-      issue: jest.fn().mockReturnValue('a'.repeat(43)),
+      issue,
       revokeSubject: jest.fn(),
     },
   );
 
-  return { service, resolveSessionFields, getMcpPort };
+  return { service, resolveSessionFields, getMcpPort, issue };
 }
 
 describe('PtahCliSpawnOptions — output style', () => {
@@ -122,6 +124,15 @@ describe('PtahCliSpawnOptions — output style', () => {
     const assembly = await service.assembleSpawnOptions(AUTH_ENV, '/repo');
 
     expect(assembly.outputStyleName).toBeUndefined();
+  });
+
+  it('suppresses MCP attachment for an isolated spawn with a running server', async () => {
+    const { service, getMcpPort, issue } = buildService({}, 51821);
+    const assembly = await service.assembleSpawnOptions(AUTH_ENV, '/repo', undefined, { attachMcp: false }, 'lane-1');
+    expect(getMcpPort).not.toHaveBeenCalled();
+    expect(issue).not.toHaveBeenCalled();
+    expect(assembly.mcpServers).toEqual({});
+    expect(assembly.capabilityIsolation.strictMcpConfig).toBe(true);
   });
 
   it('uses the actual MCP status port in the spawned server URL', async () => {

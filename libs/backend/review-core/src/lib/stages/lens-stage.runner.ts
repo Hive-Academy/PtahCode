@@ -35,7 +35,7 @@ const ResultSchema = z.discriminatedUnion('status', [
 /** Families of lenses that already ran or were reused (requirements 2.7, 3.2). */
 function usedFamilies(results: LensStageResult): string[] {
   return results.flatMap(({ result }) => {
-    const family = result.lane?.family ?? (result.status === 'completed' ? result.family : null);
+    const family = result.status === 'completed' ? result.family : null;
     return family ? [family] : [];
   });
 }
@@ -64,6 +64,7 @@ export class LensStageRunner {
       const request: ReviewLaneRequest = { repo: claim.repo, prKey: `${claim.repo.owner}/${claim.repo.name}#${claim.prNumber}`,
         attemptId: claim.attemptId, attemptRoot: context.attemptRoot, headSha: claim.headSha,
         kind: lens, prompt: builtPrompt, runDeadlineMs: deadline, signal, attempt,
+        usedLanes: results.flatMap(({ result }) => result.status === 'completed' && result.lane?.lane ? [result.lane.lane] : []),
         usedFamilies: usedFamilies(results), laterLenses: lenses.slice(index + 1).map(([later]) => later) };
       const firstTry = stages.find((row) => row.ordinal === 0 && row.outcome === 'partial');
       const recorded = firstTry ? ResultSchema.parse(await this.repository.getCheckpoint(claim.attemptId, name, 0)) : null;

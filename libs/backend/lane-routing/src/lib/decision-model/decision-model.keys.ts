@@ -1,4 +1,8 @@
-import type { ISecretStorage } from '@ptah-extension/platform-core';
+import { nativeApiKeySlotFor } from '@ptah-extension/shared';
+import {
+  PROVIDER_KEY_SECRET_PREFIX,
+  type ISecretStorage,
+} from '@ptah-extension/platform-core';
 import { z } from 'zod';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { originOf } from './decision-endpoint.url';
@@ -135,6 +139,14 @@ export class DecisionModelKeys {
   /** The shared Ollama Cloud provider key (trimmed), or `null`. Read-only. */
   async readOllamaCloudKey(): Promise<string | null> {
     return trimmedOrNull(await this.secrets.get(OLLAMA_CLOUD_SECRET_KEY));
+  }
+
+  /** The native Gemini API slot is read-only here. Validate before trimming. */
+  async readGeminiKey(): Promise<string | null> {
+    const slot = nativeApiKeySlotFor('gemini-api');
+    if (!slot) throw new Error('Gemini API key slot is unavailable');
+    const raw = await this.secrets.get(PROVIDER_KEY_SECRET_PREFIX + slot);
+    return raw && /\p{Cc}/u.test(raw) ? null : trimmedOrNull(raw);
   }
 
   /**

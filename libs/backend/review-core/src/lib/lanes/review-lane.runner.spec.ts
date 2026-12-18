@@ -51,6 +51,31 @@ describe('ReviewLaneRunner', () => {
     logger.warn.mockClear();
   });
 
+  it.each(['preparation', 'non-start', 'started', 'ambiguous'])('accounts for a %s failure at the exact cap', async (mode) => {
+    const error = new Error('launch failed');
+    if (mode === 'preparation') jest.spyOn(files, 'prepare').mockRejectedValueOnce(error);
+    else jest.spyOn(gateway, 'spawn').mockRejectedValueOnce(mode === 'ambiguous' ? error :
+      new ReviewLaneSpawnError(error, mode === 'started', null));
+    expect((await runner.run(request)).status).toBe('partial');
+    const remaining = mode === 'preparation' || mode === 'non-start' ? 6 : 5;
+    for (let i = 0; i < remaining; i++) expect((await runner.run(request)).status).toBe('completed');
+    expect(await runner.run(request)).toMatchObject({ status: 'partial', reason: 'budget' });
+  });
+
+  it.each([
+    { code: 'unavailable', message: 'Maximum concurrent agent limit reached (4).', excluded: true, capacity: false },
+    { code: 'capacity', message: 'Review lane unavailable', excluded: false, capacity: true },
+    { code: undefined, message: 'temporary transport failure', excluded: false, capacity: false },
+    { code: undefined, message: 'codex CLI is not installed.', excluded: true, capacity: false },
+    { code: undefined, message: 'Maximum concurrent agent limit reached (4).', excluded: false, capacity: true },
+  ] as const)('routes $code / $message and retains the correct attempt pool', async ({ code, message, excluded, capacity }) => {
+    const spawn = jest.spyOn(gateway, 'spawn').mockRejectedValueOnce(ReviewLaneSpawnError.from(new Error(message), false, null, code));
+    const first = await runner.run(request);
+    expect(first).toMatchObject({ status: 'partial', reason: capacity ? 'review-capacity' : expect.stringContaining(message) });
+    expect((await runner.run(request)).status).toBe(excluded ? 'partial' : 'completed');
+    expect(spawn).toHaveBeenCalledTimes(excluded ? 1 : 2);
+  });
+
   it('aborts the active lane with the deadline cause when the runner cap elapses', async () => {
     clock.setTimeout = (handler, delay) => {
       expect(delay).toBe(480_000);

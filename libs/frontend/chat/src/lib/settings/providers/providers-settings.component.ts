@@ -119,7 +119,8 @@ export type ProvidersSettingsFocusTarget =
 /** A deep link to one connection and its destination tab. */
 export type ProvidersSettingsDrawerRequest =
   | { readonly connection: 'claude-cli'; readonly tab: 'accounts' }
-  | { readonly providerId: 'openai-codex'; readonly tab: 'credentials' };
+  | { readonly providerId: 'openai-codex'; readonly tab: 'credentials' }
+  | { readonly providerId: 'gemini-api'; readonly tab: 'credentials' };
 
 interface CardSlot {
   readonly connection: ProvidersConnection;
@@ -454,11 +455,7 @@ function apiUsageRows(
                 <p>GitHub Copilot now uses the official Copilot CLI. Install or update it, launch <code>copilot</code> in a terminal, and run <code>/login</code>. Select GitHub Copilot again and start a new chat.</p>
               </ptah-alert>
             }
-            @if (
-              requestedDrawer()?.tab === 'credentials' &&
-              state.connections().status === 'ready' &&
-              !codexConnectionPresent()
-            ) {
+            @if (isMissingCodexDrawerRequest()) {
               <button
                 type="button"
                 ptahButton
@@ -900,6 +897,17 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
         .connections()
         .data?.some((connection) => connection.id === 'openai-codex') ?? false,
   );
+  protected readonly isMissingCodexDrawerRequest = computed(() => {
+    const request = this.requestedDrawer();
+    return (
+      request !== null &&
+      'providerId' in request &&
+      request.providerId === 'openai-codex' &&
+      request.tab === 'credentials' &&
+      this.state.connections().status === 'ready' &&
+      !this.codexConnectionPresent()
+    );
+  });
   protected readonly state = inject(ProvidersSettingsStateService);
   private readonly authState = inject(AuthStateService);
   private readonly rpc = inject(ClaudeRpcService);
@@ -1559,7 +1567,15 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
               ? entry.id === request.providerId
               : this.isClaudeCli(entry),
         );
-        if (connection) this.openDrawer(connection.id, request.tab);
+        const isGeminiRequest =
+          'providerId' in request && request.providerId === 'gemini-api';
+        if (connection) {
+          this.openDrawer(connection.id, request.tab);
+          if (isGeminiRequest) this.requestedDrawerConsumed.emit();
+        } else if (isGeminiRequest) {
+          this.focusConnectionsSection();
+          this.requestedDrawerConsumed.emit();
+        }
       });
     });
     afterRenderEffect(() => {
@@ -1596,8 +1612,10 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
         `[data-focus="${target}"]`,
       );
       if (node) {
+        node.scrollIntoView?.({ block: 'nearest' });
         node.focus();
         this.focusedTarget = target;
+        if (target === 'connections') this.focusTargetConsumed.emit();
       }
     });
   }
@@ -1833,6 +1851,13 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   protected connectMissingCodex(): void {
     this.requestedDrawerConsumed.emit();
     this.openWizard('openai-codex');
+  }
+  private focusConnectionsSection(): void {
+    const node = this.element.nativeElement.querySelector<HTMLElement>(
+      '[data-focus="connections"]',
+    );
+    node?.scrollIntoView?.({ block: 'nearest' });
+    node?.focus();
   }
   protected drawerExternalAction(
     providerId: string,

@@ -3,9 +3,10 @@ import {
   savedModelListNotice,
   type ProviderModelsLoader,
 } from '@ptah-extension/ui';
-import type {
-  DecisionModelCatalogFilter,
-  DecisionModelCatalogSource,
+import {
+  GEMINI_DECISION_MODEL,
+  type DecisionModelCatalogFilter,
+  type DecisionModelCatalogSource,
 } from '@ptah-extension/shared';
 import {
   JEV_DEFAULT_MODEL,
@@ -52,7 +53,9 @@ function catalogSourceOf(
   kind: DecisionModelKind,
 ): DecisionModelCatalogSource | null {
   if (kind === 'ollama') return 'ollama';
-  return kind === 'ollama-cloud' ? 'ollama-cloud' : null;
+  if (kind === 'ollama-cloud') return 'ollama-cloud';
+  if (kind === 'gemini-decision') return 'gemini-decision';
+  return null;
 }
 
 /**
@@ -65,6 +68,8 @@ export function decisionModelHelp(
 ): string {
   const { kind, providerId } = draft;
   const { status, ids, filter } = suggestions;
+  if (kind === 'gemini-decision')
+    return `Fixed model: ${GEMINI_DECISION_MODEL}. Served by Google Gemini API.`;
   if (kind === 'jev') return `Empty uses ${JEV_DEFAULT_MODEL}.`;
   if (kind === 'custom') return 'Type the model name this endpoint serves.';
   if (kind === 'structured' && !providerId)
@@ -75,9 +80,11 @@ export function decisionModelHelp(
       return DECISION_SUGGESTIONS_UNAVAILABLE;
     if (filter === 'partial') return DECISION_SUGGESTIONS_PARTIAL;
     if (ids.length === 0) return 'No decision models found. Type a model name.';
-    return kind === 'ollama'
-      ? 'Suggestions list the models on your Ollama endpoint that support decisions. Any model name it serves works.'
-      : 'Suggestions list the Ollama Cloud models that support decisions. Any model name works.';
+    if (kind === 'ollama')
+      return 'Suggestions list the models on your Ollama endpoint that support decisions. Any model name it serves works.';
+    if (kind === 'ollama-cloud')
+      return 'Suggestions list the Ollama Cloud models that support decisions. Any model name works.';
+    return 'Suggestions list the models that support decisions. Any model name works.';
   }
   if (status === 'error') return 'Could not list models. Type a model name.';
   if (ids.length === 0) return 'No model suggestions. Type a model name.';
