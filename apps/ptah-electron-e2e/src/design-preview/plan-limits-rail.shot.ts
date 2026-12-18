@@ -96,6 +96,13 @@ const DOCK_WIDTH = 360;
 const DOCK_WIDTH_STORAGE_KEY = 'ptah.inspector-dock-width.v1';
 /** A syntactically valid session id (see header comment); never a real Claude-SDK session. */
 const FAKE_SESSION_ID = randomUUID();
+const SESSION_LABELS = {
+  'codex:pro': 'Codex Pro',
+  'anthropic:max': 'Claude (subscription)',
+  'codex-api:key': 'Codex (API)',
+  'grok:cli': 'Grok',
+  'gemini:nokey': 'Antigravity (API)',
+} as const;
 
 interface RailBoardHost {
   tabs: { attachSession(tabId: string, sessionId: string): void };
@@ -202,10 +209,15 @@ for (const state of FIVE_STATE_OWNERS) {
     await expect(dock).toBeVisible();
     const limits = dock.locator('ptah-inspector-limits-lanes');
     await expect(limits).toBeVisible({ timeout: 15_000 });
+    const sessionCell = limits.locator('[data-testid="limit-cell"][data-provider-id="session-provider"]');
 
     for (const theme of ['dark', 'light'] as const) {
       await setTheme(page, theme);
       await settled(page);
+      await expect(sessionCell).toBeVisible();
+      await expect(
+        sessionCell.getByTestId('limit-cell-name').getByText(SESSION_LABELS[state.key], { exact: true }),
+      ).toBeVisible();
       const box = await dock.boundingBox();
       console.log(
         `plan-limits-rail ${state.slug} ${theme} dock-width=${Math.round(box?.width ?? 0)} (target ${DOCK_WIDTH})`,

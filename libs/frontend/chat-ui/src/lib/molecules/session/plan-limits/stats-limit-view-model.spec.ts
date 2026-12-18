@@ -715,6 +715,7 @@ describe('buildStatsLimitViewModel', () => {
           owners: [
             snapshot(CLAUDE_A, {
               status: 'stale',
+              statusReason: 'cli-exit-error',
               staleSince: NOW - 47 * MIN,
               windows,
               cooldown: { until: NOW + 14 * MIN, observedAt: NOW - MIN },
@@ -725,6 +726,7 @@ describe('buildStatsLimitViewModel', () => {
       const notice = vm.sessionProviderCard?.notice ?? '';
       expect(notice).toContain('Stale: cached data · refresh failed today 11:13 UTC');
       expect(notice).toContain('Cooldown: until today 12:14 UTC');
+      expect(notice.match(/CLI exited with an error/gi)).toHaveLength(1);
     });
 
     it('keeps the owner suffix separate from the truncating caption lead', () => {
@@ -1350,12 +1352,29 @@ describe('inspector owner supplement', () => {
     const vm = model(snapshot(cloud, {
       status: 'unsupported-config', unknownReason: 'missing-api-key', windows: [],
     }));
-    expect(vm.providerLimits[0]?.card?.notice).toMatch(/missing API key/i);
+    expect(vm.providerLimits[0]?.card?.notice).toBe('API key missing. Add it in Settings.');
   });
 
-  it('skips owners represented by runs or the session', () => {
+  it('keeps both configured Cloud cards beside a mixed lane group', () => {
+    const second = owner('ollama-cloud', 'credential', '123456789abcdddd', 'Ollama Cloud');
+    const vm = buildStatsLimitViewModel(input({
+      owners: [snapshot(CLAUDE_A), snapshot(cloud, { configured: true }), snapshot(second, { configured: true })],
+      laneRuns: [cloud, second].map(quotaOwner => run({ quotaOwner, cliLabel: 'Ollama Cloud' })),
+    }));
+    expect(vm.providerLimits).toHaveLength(3);
+    const [group, ...accounts] = vm.providerLimits;
+    expect(group.card?.notice).toBe('Multiple accounts');
+    expect(group.windows).toEqual([]);
+    expect(accounts.map(row => row.card?.id)).toEqual([
+      `provider:owner:${cloud.key}`, `provider:owner:${second.key}`,
+    ]);
+    for (const account of accounts) expect(account.windows).toHaveLength(2);
+  });
+
+  it('skips owners represented by a single-owner group or the session', () => {
     const entry = snapshot(cloud);
-    expect(model(entry, [run({ quotaOwner: cloud })]).providerLimits).toHaveLength(1);
+    const rows = model(entry, [run({ quotaOwner: cloud })]).providerLimits;
+    expect(rows.map(row => row.id)).toEqual(['provider:ptah-cli']);
     for (const current of [entry, noSource]) {
       const vm = buildStatsLimitViewModel(input({ owners: [current], sessionOwnerKey: current.owner.key }));
       expect(vm.providerLimits).toEqual([]);
@@ -1425,7 +1444,8 @@ describe('inspector owner supplement', () => {
     const reason = 'No subscription quota for API-key login; local usage only';
     const row = model(entry).providerLimits[0];
     expect(row.message).toBe(reason);
-    expect(row.card?.notice).toBe(reason);
+    expect(row.card?.usageOnly?.reason).toBe(reason);
+    expect(row.card?.notice).toBeNull();
     const session = buildStatsLimitViewModel(input({ sessionOwnerKey: credential.key, owners: [entry] }));
     expect(session.planTiles[0]).toMatchObject({ value: reason, unavailableReason: reason });
     expect(session.sessionProviderCard?.notice).toBe(reason);

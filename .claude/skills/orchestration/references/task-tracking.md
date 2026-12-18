@@ -16,9 +16,10 @@ never rename a folder to "fix" it.
 ## New task
 
 1. Create the worktree from `main` with `ptah_git_worktree_add`.
-2. Create the task in that worktree. Use only `ptah_task_create { worktreePath }`,
-   the task board, or the `tasks:create` RPC. If none is available, report the failure
-   and stop. Do not create the task folder or `task.md` manually.
+2. Create the task folder only with `ptah_task_create { worktreePath }`.
+   If it fails, report the failure and stop. Never run `mkdir` or hand-write `task.md`.
+   `ptah_session_start` with `taskFolder` or `taskId` and `orchestration.setState`
+   refuse missing or invalid `task.md`.
    Never create task files in the main checkout.
 3. After task creation, write `context.md` from the template below.
 
@@ -150,7 +151,7 @@ the `review`/`tests`/`visual-review` row. Before the next phase, complete any re
 
 | Present | Next action |
 | --- | --- |
-| no `task.md` | Stop — invalid folder; create the carrier first |
+| missing or invalid `task.md` | Stop and report the invalid folder for repair. |
 | `task.md` / `context.md` only | Follow the strategy in `context.md`: BUGFIX → research if research is planned, otherwise `batch` (decomposition, plan-free); REFACTORING → architecture; other types → their recorded first phase. Complete required inventory/design before implementation planning or decomposition. |
 | `task-description.md` | Resume `document-review` and Gate 1 for the current revision; continue only after the recorded gate decision (user, or cross-side reviewer in `lane-review` mode) |
 | `research-report.md` (no later artifact) | Follow the strategy in `context.md`: BUGFIX → `batch` (decomposition, plan-free); FEATURE → architecture; other types → their recorded next phase. Complete required inventory/design first. |

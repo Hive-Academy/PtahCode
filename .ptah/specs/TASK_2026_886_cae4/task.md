@@ -13,9 +13,6 @@ labels:
   - skills
   - worktree
   - hooks
-relates_to:
-  - TASK_2026_881_5b75
-  - TASK_2026_878_5513
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

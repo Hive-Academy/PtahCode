@@ -1,3 +1,16 @@
+---
+id: mcp-handshake-fixes
+status: done
+type: BUGFIX
+title: "Fix MCP handshake race and Antigravity adapter issues"
+depends_on: []
+created: "2026-11-15T03:48:31+02:00"
+updated: "2026-11-15T04:11:11+02:00"
+description: "Fix the startup race that leaves lanes with zero MCP tools and register the Antigravity handshake callback."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 # Task: Fix MCP handshake race and Antigravity adapter issues
 
 **Status:** in_review  

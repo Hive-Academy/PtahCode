@@ -47,19 +47,41 @@ describe('deriveLaneHealth', () => {
     expect(h.state).toBe('healthy');
     expect(h.failures).toBe(2);
   });
-  it('a newer success ends the streak', () => {
-    const h = deriveLaneHealth({
-      outcomes: [
-        o(1, 'delivered'),
-        o(2, 'failed', 'crash'),
-        o(3, 'failed', 'crash'),
-        o(4, 'failed', 'crash'),
-      ],
-      now: NOW,
+  it('counts failed and no-deliverable infrastructure outcomes toward the configured threshold', () => {
+    const outcomes = [
+      o(1, 'failed', 'infrastructure'),
+      o(2, 'failed', 'usage-limit', 5_000),
+      o(3, 'no-deliverable', 'infrastructure'),
+    ];
+    const input = { outcomes, now: NOW };
+
+    expect(deriveLaneHealth(input)).toEqual({ state: 'healthy', failures: 2 });
+    expect(
+      deriveLaneHealth({ ...input, policy: { failThreshold: 2 } }),
+    ).toEqual({
+      state: 'unhealthy',
+      cause: 'crash',
+      failures: 2,
+      since: NOW - 3 * MIN,
+      until: NOW - MIN + 15 * MIN,
     });
-    expect(h.state).toBe('healthy');
-    expect(h.failures).toBe(0);
   });
+  it.each(['crash', 'infrastructure'] as const)(
+    'a newer success ends a %s streak',
+    (failureClass) => {
+      const h = deriveLaneHealth({
+        outcomes: [
+          o(1, 'delivered'),
+          o(2, 'failed', failureClass),
+          o(3, 'failed', failureClass),
+          o(4, 'failed', failureClass),
+        ],
+        now: NOW,
+      });
+      expect(h.state).toBe('healthy');
+      expect(h.failures).toBe(0);
+    },
+  );
   it('ignores user-stop, usage-limit, timeout and bad-output without breaking the streak', () => {
     const h = deriveLaneHealth({
       outcomes: [
@@ -99,15 +121,18 @@ describe('deriveLaneHealth', () => {
     });
     expect(h).toEqual({ state: 'healthy', failures: 0 });
   });
-  it('becomes healthy after the cooldown', () => {
-    const outcomes = [
-      o(20, 'failed', 'crash'),
-      o(21, 'failed', 'crash'),
-      o(22, 'failed', 'crash'),
-    ];
-    const h = deriveLaneHealth({ outcomes, now: NOW });
-    expect(h.state).toBe('healthy');
-  });
+  it.each(['crash', 'infrastructure'] as const)(
+    'becomes healthy after the %s cooldown',
+    (failureClass) => {
+      const outcomes = [
+        o(20, 'failed', failureClass),
+        o(21, 'failed', failureClass),
+        o(22, 'failed', failureClass),
+      ];
+      const h = deriveLaneHealth({ outcomes, now: NOW });
+      expect(h).toEqual({ state: 'healthy', failures: 3 });
+    },
+  );
   it('re-trips with one new failure after the cooldown (half-open)', () => {
     const outcomes = [
       o(0.5, 'failed', 'crash'),

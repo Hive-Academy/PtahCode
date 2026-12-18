@@ -84,6 +84,7 @@ import {
 } from '@ptah-extension/task-specs';
 import { TaskHygieneGitAdapter } from './task-hygiene-git.adapter';
 import {
+  GitInvalidRefError,
   TOKENS,
   execGit,
   type GitInfoService,
@@ -581,6 +582,10 @@ function createCloseOutPrStatusPort(
         if (state === 'CLOSED') return { kind: 'closed-unmerged', number, url };
         return { kind: 'unknown' };
       } catch (error: unknown) {
+        if (error instanceof GitInvalidRefError) {
+          logger.debug('[Electron DI] close-out PR lookup rejected an invalid ref');
+          return { kind: 'unknown' };
+        }
         return { kind: 'unknown', lookupFailed: true };
       }
     },

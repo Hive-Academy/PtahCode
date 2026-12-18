@@ -1,3 +1,5 @@
+import { deriveChoiceEvidence } from './matrix/choice-evidence';
+import { RotationStore, CHALLENGE_CLOCK_KEY } from './ranking/rotation.store';
 import { container } from 'tsyringe';
 import { DecisionBriefSchema } from './contracts/decision-brief.schema';
 import { decideTrace } from './brief/trace-gate.test-support';
@@ -229,7 +231,7 @@ function harness(options: {
     payload: DecisionPayload,
     index: number,
   ) => SystemOneCallResult;
-  readonly rotation?: ReturnType<typeof memoryRotation>;
+  readonly rotation?: RouteDecideDependencies['rotation'];
   readonly rotate?: boolean;
   readonly matrix?: RouteMatrix;
   readonly catalog?: RouteDecideDependencies['catalog'];
@@ -2454,8 +2456,8 @@ describe('performance-backed gate routing', () => {
       model: 'gpt-5.4',
       effort: 'high',
       provenance: 'reported',
-      // R15.1: the row score is the candidate total (cell 90 plus its other parts).
-      score: 85,
+      // The raw cell is 90. Delivery adds eight to 50, unknown usage subtracts five.
+      score: 53,
       effortCheck: {
         requested: 'high',
         provenance: 'native',
@@ -2580,5 +2582,76 @@ describe('performance-backed gate routing', () => {
     expect(isEnabled).toHaveBeenCalledTimes(2);
     expect(catalog.get).toHaveBeenCalledTimes(catalogReadsAfterOn);
     expect(list).toHaveBeenCalledTimes(THREE.length);
+  });
+});
+
+describe('challenge publication', () => {
+  function fixture(count = 9, alternateScore = 50) {
+    const storage = createMockStateStorage();
+    const rotation = new RotationStore(storage, testLogger());
+    const ready = rotation.saveChallengeClock({ version: 1, sinceLastChallenge: { implement: count } });
+    const ctx = harness({
+      rotation, performanceRouting: { isEnabled: () => true },
+      rows: [lane('codex'), lane('grok')],
+      limits: new Map([['codex', 'confirmed-room'], ['grok', 'confirmed-room']]),
+      matrix: { load: async () => ({
+        reasons: [], evidence: deriveChoiceEvidence([], 0, []), outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        resolve: (family, model, taskKind) => {
+          const score = family === 'codex' ? 80 : alternateScore;
+          return { family, model, taskKind, score, profileModel: model, noProfile: false,
+            cell: { kind: 'value', score, source: 'seed', asOf: '2026-10-04', stale: false } };
+        },
+      }) },
+    });
+    const preview = (size = 1, modelBudget: 0 | 1 = 0) => ctx.service.decideHostGate({
+      ...implement(), depth: 'Partial',
+      phases: Array.from({ length: size }, (_, i) => ({ id: 'p' + i, kind: 'implement', shape: 'mechanical' })),
+    }, ctx.source, { modelBudget });
+    return { ...ctx, preview, ready, rotation, storage };
+  }
+
+  it('skips refinement only for the due pick inside the ordinary band', async () => {
+    const due = fixture(9, 78);
+    const ordinary = fixture(0, 78);
+    await Promise.all([due.ready, ordinary.ready]);
+    await ordinary.preview(1, 1);
+    expect(ordinary.calls).toHaveLength(1);
+    const gate = await due.preview(1, 1);
+    expect(due.calls).toHaveLength(0);
+    expect(gate.result.roster[0]).toMatchObject({
+      executor: { id: 'grok' }, reason: 'challenger grok, n=0, cold-lane',
+    });
+  });
+
+  it('rechecks concurrent previews, publishes once and stores the final ordinary fallback', async () => {
+    const { ready, preview, rotation, service, storage } = fixture();
+    await ready;
+    expect(storage.get(CHALLENGE_CLOCK_KEY)).toBeDefined();
+    const [a, b] = await Promise.all([preview(), preview()]);
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(9);
+    for (const gate of [a, b]) {
+      expect(gate.result.roster[0]).toMatchObject({
+        executor: { id: 'grok' }, reason: 'challenger grok, n=0, cold-lane',
+        candidates: expect.arrayContaining([expect.objectContaining({
+          candidate: 'grok', disposition: 'chosen', parts: expect.objectContaining({ explore: true }),
+        })]),
+      });
+    }
+    a.publish(a.routeId);
+    a.publish(a.routeId);
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(0);
+    b.publish(b.routeId);
+    expect(b.result.roster[0]).toMatchObject({ executor: { id: 'codex' } });
+    expect(service.spawnFacts(b.routeId, 'p0')?.laneId).toBe('codex');
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(1);
+  });
+
+  it('projects a gate in order and reserves at most one slot even when due twice', async () => {
+    const { ready, preview, rotation } = fixture(8);
+    await ready;
+    const gate = await preview(12);
+    gate.publish(gate.routeId);
+    expect(gate.result.roster.filter(row => row.reason.includes('challenger')).map(row => row.phaseId)).toEqual(['p1']);
+    expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(9);
   });
 });

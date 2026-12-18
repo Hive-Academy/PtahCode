@@ -10,8 +10,6 @@ description: >-
   Design system epic C1: inline SVG owners in libs/frontend/ui, gallery, a11y
   spec
 estimate: M
-relates_to:
-  - TASK_2026_924_8ac1
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

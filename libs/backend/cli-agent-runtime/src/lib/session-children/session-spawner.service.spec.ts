@@ -19,24 +19,36 @@ jest.mock('node:fs/promises', () => {
   const accessHolder = jest.requireActual<
     typeof import('./__fixtures__/session-spawner-fs-access')
   >('./__fixtures__/session-spawner-fs-access');
+  const carrierKind = (path: Parameters<typeof actual.stat>[0]) =>
+    accessHolder.sessionSpawnerFsKind.current?.(path) ??
+    (/[\\/]specs[\\/]TASK_2026_(584|001)[\\/]task\.md$/.test(String(path)) ? 'file' : undefined);
   return {
     ...actual,
     readFile: jest.fn(actual.readFile),
+    lstat: (path: string) => {
+      const kind = carrierKind(join(String(path), 'task.md'));
+      if (kind && kind !== 'missing') return Promise.resolve({ isDirectory: () => true });
+      return actual.lstat(path);
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const kind = carrierKind(args[0]);
+      if (kind === 'missing') throw new Error('ENOENT');
+      if (!kind) return actual.open(...args);
+      return {
+        stat: async () => ({ isFile: () => kind === 'file' }),
+        readFile: async () => '---\ntitle: Existing task\nstatus: backlog\n---\n',
+        close: async (): Promise<void> => undefined,
+      };
+    },
     realpath: jest.fn(async (path: string) => path),
     access: (path: Parameters<typeof actual.access>[0]) => {
       const override = accessHolder.sessionSpawnerFsAccess.current;
       if (override) return override(path);
       return actual.access(path);
     },
-    stat: async (...args: Parameters<typeof actual.stat>) => {
-      const kind = accessHolder.sessionSpawnerFsKind.current?.(args[0]);
-      if (kind === 'missing') throw new Error('ENOENT');
-      if (kind) return { isFile: () => kind === 'file' };
-      return actual.stat(...args);
-    },
   };
 });
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import {
   sessionSpawnerFsAccess,
@@ -585,6 +597,30 @@ describe('registered same-task attach', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+  it('joins a task retry after its skill file was removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ptah-skill-retry-'));
+    const h = makeHarness({ root });
+    const skill = join(root, 'SKILL.md');
+    try {
+      writeFileSync(skill, 'Run focused checks.');
+      const request = h.request({
+        taskId: 'TASK_2026_001',
+        skills: [{ name: 'coding', path: 'SKILL.md' }],
+      });
+      const first = await h.spawner.start(request);
+      if (!first.ok) throw new Error(first.detail);
+      rmSync(skill);
+      await expect(h.spawner.start(request)).resolves.toMatchObject({
+        ok: true,
+        alreadyExists: true,
+        child: { childSessionId: first.child.childSessionId },
+      });
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+    } finally {
+      h.spawner.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it('refuses admission when the parent ends during a skill read', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ptah-ended-skill-parent-'));
     const h = makeHarness({ root: directory });
@@ -626,6 +662,95 @@ describe('registered same-task attach', () => {
     expect(h.host.startChildSession).not.toHaveBeenCalled();
     expect(h.provisioner.create).not.toHaveBeenCalled();
     h.spawner.dispose();
+  });
+  it.each([
+    { taskId: 'TASK_SOURCE' },
+    { taskFolder: '.ptah/specs/TASK_SOURCE' },
+  ])('requires a valid task in the source and fresh checkout for %o', async (reference) => {
+    const root = mkdtempSync(join(tmpdir(), 'ptah-task-source-'));
+    const folder = join(root, '.ptah', 'specs', 'TASK_SOURCE');
+    const carrier = join(folder, 'task.md');
+    const h = makeHarness({ root });
+    const start = () => h.spawner.start(h.request(reference));
+    const refusal = {
+      ok: false,
+      refusal: 'invalid-arguments',
+      detail: expect.stringMatching(/task\.md.*repair/),
+    };
+    try {
+      await expect(start()).resolves.toMatchObject({
+        ...refusal, detail: expect.stringMatching(/task\.md.*ptah_task_create/),
+      });
+      expect(existsSync(folder)).toBe(false);
+      const sibling = join(root, '.ptah', 'specs', 'SIBLING');
+      mkdirSync(sibling, { recursive: true });
+      writeFileSync(join(sibling, 'task.md'), '---\ntitle: Sibling\nstatus: backlog\n---\n');
+      jest.mocked(realpath).mockImplementation(async (path) =>
+        String(path) === folder ? sibling : String(path),
+      );
+      await expect(start()).resolves.toMatchObject(refusal);
+      jest.mocked(realpath).mockImplementation(async (path) => String(path));
+      mkdirSync(carrier, { recursive: true });
+      await expect(start()).resolves.toMatchObject(refusal);
+      rmSync(carrier, { recursive: true });
+      writeFileSync(carrier, '---\ntitle: Incomplete\nstatus: nonsense\n---\n');
+      await expect(start()).resolves.toMatchObject(refusal);
+      expect(h.provisioner.create).not.toHaveBeenCalled();
+      writeFileSync(carrier, '---\ntitle: Existing task\nstatus: backlog\n---\n');
+      await expect(start()).resolves.toMatchObject({
+        ok: false,
+        refusal: 'session-start-failed',
+        detail: expect.stringContaining('no valid task.md for TASK_SOURCE'),
+      });
+      expect(h.provisioner.rollback).toHaveBeenCalledWith(
+        expect.objectContaining({ worktreePath: resolveWorktreePath(root, BRANCH) }),
+      );
+      expect(h.host.startChildSession).not.toHaveBeenCalled();
+
+      const target = join(resolveWorktreePath(root, BRANCH), '.ptah', 'specs', 'TASK_SOURCE', 'task.md');
+      sessionSpawnerFsKind.current = (path) => String(path) === target ? 'file' : undefined;
+      await expect(start()).resolves.toMatchObject({ ok: true });
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+      rmSync(carrier);
+      await expect(start()).resolves.toMatchObject({
+        ...refusal, detail: expect.stringMatching(/task\.md.*ptah_task_create/),
+      });
+      expect(h.provisioner.create).toHaveBeenCalledTimes(2);
+    } finally {
+      sessionSpawnerFsKind.current = null;
+      jest.mocked(realpath).mockImplementation(async (path) => String(path));
+      h.spawner.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('refuses conflicting task references before provisioning', async () => {
+    const h = makeHarness();
+    const result = await h.spawner.start(
+      h.request({ taskId: 'TASK_2026_001', taskFolder: '.ptah/specs/TASK_2026_584' }),
+    );
+    expect(result).toMatchObject({ ok: false, refusal: 'invalid-arguments' });
+    expect(h.provisioner.create).not.toHaveBeenCalled();
+    h.spawner.dispose();
+  });
+  it('checks the canonical carrier even for a recorded task id', async () => {
+    const h = makeHarness();
+    const taskId = 'TASK_2026_584';
+    const first = await h.startChild({ taskId });
+    jest.mocked(realpath).mockImplementation(async (path) =>
+      String(path).endsWith(join('specs', taskId))
+        ? join(WORKTREE, '.ptah', 'specs', 'OTHER')
+        : String(path),
+    );
+    try {
+      const result = await h.spawner.start(
+        h.request({ taskId, attachToSessionId: first.childSessionId }),
+      );
+      expect(result).toMatchObject({ ok: false, detail: expect.stringContaining('repair') });
+      expect(h.provisioner.attach).not.toHaveBeenCalled();
+    } finally {
+      jest.mocked(realpath).mockImplementation(async (path) => String(path));
+      h.spawner.dispose();
+    }
   });
   it('starts two separate sessions on one branch and worktree', async () => {
     const h = makeHarness();
@@ -939,7 +1064,7 @@ describe('registered same-task attach', () => {
         expect(result).toMatchObject({
           ok: false,
           refusal: 'branch-exists',
-          detail: expect.stringContaining('outside the worktree'),
+          detail: expect.stringContaining('repair'),
         });
         expect(h.provisioner.attach).not.toHaveBeenCalled();
       } finally {

@@ -32,7 +32,7 @@ import {
   UnavailableTaskHygieneGitPort,
   type TaskHygieneGitPort,
 } from '@ptah-extension/task-specs';
-import { TOKENS, execGit, type Logger } from '@ptah-extension/vscode-core';
+import { TOKENS, assertSafeRef, execGit, type Logger } from '@ptah-extension/vscode-core';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import { TaskHygieneGitAdapter } from './task-hygiene-git.adapter';
 import {
@@ -638,6 +638,19 @@ describe('activity adapter', () => {
 });
 
 describe('PR status adapter', () => {
+  it('treats an invalid branch as deterministic and other exceptions as retryable', async () => {
+    const { c } = compose();
+    c.register(TOKENS.GIT_INFO_SERVICE, { useValue: {
+      readPrStatus: async (_root: string, branch: string) => {
+        assertSafeRef(branch);
+        throw new Error('lookup timed out');
+      },
+    } });
+    const port = c.resolve<CloseOutPrStatusPort>(TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT);
+    await expect(port.prStatus('/repo', '--bad')).resolves.toStrictEqual({ kind: 'unknown' });
+    await expect(port.prStatus('/repo', 'feat/x')).resolves.toEqual({ kind: 'unknown', lookupFailed: true });
+  });
+
   it('marks a GitHub lookup failure for scan-level logging', async () => {
     const { c } = compose();
     c.register(TOKENS.GIT_INFO_SERVICE, { useValue: {

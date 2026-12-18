@@ -390,6 +390,7 @@ describe('PlanLimitCardComponent', () => {
         expect(text(today)).toContain(word);
       }
       expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toContain('API key · pay-as-you-go');
+      expect(el.querySelector('[data-testid="plan-limit-usage-empty"]')).toBeNull();
       expect(el.querySelector('[data-testid="plan-limit-spend-note"]')).toBeNull();
       expect(el.querySelector('[role="meter"]')).toBeNull();
     });
@@ -415,6 +416,29 @@ describe('PlanLimitCardComponent', () => {
       expect(text(costs[1])).toBe('$1.23');
       expect(costs[0].classList).toContain('text-base-content-muted');
       expect(text(el.querySelector('[data-testid="plan-limit-spend-note"]'))).toContain('lower bound');
+    });
+
+    it('shows the quiet empty panel for no-spend independently of the summary copy', () => {
+      const reason = 'No plan limits for API keys. Showing usage only.';
+      const vm = spendVm({ reason, cells: [], summary: 'No spend recorded', emptyState: 'no-usage' });
+      const primary = { value: '—', muted: true, caption: null, title: '', ariaText: 'No usage' };
+      const el = render(PlanLimitCardComponent, { layout: 'rings', vm: { ...vm, primary } });
+      expect(text(el.querySelector('.plan-limit-card--quiet [data-testid="plan-limit-usage-empty"] p')))
+        .toBe('No usage recorded yet');
+      expect(text(el.querySelector('[data-testid="plan-limit-usage-reason"]'))).toBe(reason);
+      expect(el.querySelector('ptah-ring, ptah-plan-limit-metric, [data-testid="plan-limit-spend"]')).toBeNull();
+      expect(el.querySelectorAll('[data-testid="plan-limit-status"]')).toHaveLength(1);
+    });
+
+    it('shows the unavailable reason and Retry without the empty panel', () => {
+      const reason = 'Usage data unavailable. Ptah could not read its spend record.';
+      const vm = spendVm({ reason, cells: [], summary: 'API key · usage unavailable' });
+      const primary = { value: '—', muted: true, caption: null, title: '', ariaText: 'Cost unavailable' };
+      const action = { kind: 'retry', label: 'Retry', providerId: 'gemini-api' } as const;
+      const el = render(PlanLimitCardComponent, { layout: 'rings', vm: { ...vm, primary, action } });
+      expect(el.querySelector('[data-testid="plan-limit-usage-empty"]')).toBeNull();
+      expect(text(el.querySelector('[data-testid="plan-limit-usage-reason"]'))).toBe(reason);
+      expect(text(el.querySelector('[data-testid="plan-limit-action"]'))).toBe('Retry');
     });
 
     it('renders the empty and unavailable notices without a table', () => {
@@ -563,7 +587,7 @@ describe('PlanLimitCardComponent', () => {
     const empty = render(PlanLimitCardComponent, {
       vm: { ...vm, primary: { ...primary, value: '—', muted: true } }, layout: 'rings', density,
     });
-    expect(empty.querySelector('ptah-ring, ptah-plan-limit-metric, .plan-limit-card--quiet')).toBeNull();
+    expect(empty.querySelector('ptah-ring, ptah-plan-limit-metric, .plan-limit-card--quiet, ptah-state-panel')).toBeNull();
     expect(text(empty)).toContain(usageOnly.reason);
     expect(text(empty)).not.toContain('%');
   });
