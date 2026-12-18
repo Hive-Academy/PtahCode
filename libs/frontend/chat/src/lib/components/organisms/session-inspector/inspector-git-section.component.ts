@@ -74,6 +74,11 @@ let nextGitId = 0;
         }
       </div>
       @switch (git.kind) {
+        @case ('root-unavailable') {
+          <p role="status" class="text-xs text-base-content-muted">
+            This worktree is no longer available. Ptah will check again.
+          </p>
+        }
         @case ('known') {
           @let branchName = branch();
           <ptah-description-list density="compact" [divided]="false">
@@ -168,27 +173,32 @@ export class InspectorGitSectionComponent {
 
   private readonly gitRoot = computed(() => {
     const found = this.lookup();
-    return found
-      ? sessionWorkingRoot(
-          found.tab,
-          found.workspacePath ?? null,
-          this.vscode.config().workspaceRoot,
-          // Same organization read as the git dock scope (TASK_2026_855).
-          this.worktrees.worktreeFor(found.tab.claudeSessionId).worktreePath,
-          this.unavailableRoots.roots().map((entry) => entry.path),
-        )
-      : null;
+    if (!found) return null;
+    const worktree = this.worktrees.worktreeFor(found.tab.claudeSessionId).worktreePath;
+    const workspace = this.vscode.config().workspaceRoot;
+    const preferred = sessionWorkingRoot(found.tab, found.workspacePath ?? null, workspace, worktree);
+    // Keep this tab bound to its missing worktree instead of showing the parent repo.
+    if (preferred && this.unavailableRoots.isPaused(preferred)) return preferred;
+    return sessionWorkingRoot(
+      found.tab,
+      found.workspacePath ?? null,
+      workspace,
+      worktree,
+      this.unavailableRoots.roots().map((entry) => entry.path),
+    );
   });
 
-  // Default equality: the store publishes a new object only on a real
-  // change, including a branch-only checkout.
-  protected readonly state = computed(() =>
-    this.gitStore.stateFor(this.gitRoot()),
-  );
+  protected readonly state = computed(() => {
+    const root = this.gitRoot();
+    return root && this.unavailableRoots.isPaused(root)
+      ? { kind: 'root-unavailable' } as const
+      : this.gitStore.stateFor(root);
+  });
 
-  protected readonly branch = computed(() =>
-    sessionBranch(this.lookup()?.tab, this.state()),
-  );
+  protected readonly branch = computed(() => {
+    const git = this.state();
+    return sessionBranch(this.lookup()?.tab, git.kind === 'known' ? git : null);
+  });
 
   constructor() {
     effect((onCleanup) => {

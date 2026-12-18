@@ -11,11 +11,11 @@ import {
   type UsageSummary,
 } from '@ptah-extension/shared';
 import {
+  VITALS_EMPTY,
+  VITALS_ERROR,
   VitalsLoadCache,
-  settleVitalsRpc,
   vitalsReady,
   type VitalsLoad,
-  type VitalsRpcSource,
 } from './vitals-load';
 
 /**
@@ -30,6 +30,7 @@ export type UsageVitalsRange = 7 | 90;
  */
 export const USAGE_VITALS_TIMEOUT_MS = 40_000;
 export const USAGE_VITALS_ERROR_RETRY_MS = 30_000;
+export const USAGE_VITALS_ERROR_RETRY_MAX_MS = 300_000;
 
 /**
  * Most entries kept. The screens read at most four keys at once (all
@@ -56,11 +57,7 @@ export class UsageVitalsCache implements MessageHandler {
   readonly handledMessageTypes = [MESSAGE_TYPES.USAGE_LEDGER_CHANGED] as const;
 
   private readonly rpc = inject(ClaudeRpcService);
-  private readonly source: VitalsRpcSource = {
-    logger: inject(LoggingService),
-    context: 'UsageVitalsCache',
-    label: 'Usage summary',
-  };
+  private readonly logger = inject(LoggingService);
   private readonly entries = new Map<string, VitalsLoadCache<UsageSummary>>();
 
   /** See {@link VitalsLoadCache.read}: safe in an effect, not in `computed()`. */
@@ -75,8 +72,11 @@ export class UsageVitalsCache implements MessageHandler {
       // Re-insert so eviction drops the least recently read entry.
       this.entries.delete(key);
     } else {
-      entry = new VitalsLoadCache(() => this.fetch(workspace, range), USAGE_VITALS_ERROR_RETRY_MS,
-        { exponentialBackoff: true });
+      entry = new VitalsLoadCache(
+        (failedAttempts) => this.fetch(failedAttempts, workspace, range),
+        USAGE_VITALS_ERROR_RETRY_MS,
+        USAGE_VITALS_ERROR_RETRY_MAX_MS,
+      );
     }
     this.entries.set(key, entry);
     this.evictOverflow();
@@ -96,22 +96,46 @@ export class UsageVitalsCache implements MessageHandler {
     }
   }
 
-  private fetch(
+  private async fetch(
+    failedAttempts: number,
     workspace: string | undefined,
     range: UsageVitalsRange,
   ): Promise<VitalsLoad<UsageSummary>> {
-    return settleVitalsRpc(
-      this.source,
-      () =>
-        this.rpc.call(
-          'analytics:spendSummary',
-          { range, ...(workspace ? { workspace } : {}) },
-          { timeout: USAGE_VITALS_TIMEOUT_MS },
-        ),
-      (data) => {
-        const parsed = UsageSummarySchema.safeParse(data);
-        return parsed.success ? vitalsReady(parsed.data) : null;
-      },
-    );
+    try {
+      const result = await this.rpc.call(
+        'analytics:spendSummary',
+        { range, ...(workspace ? { workspace } : {}) },
+        { timeout: USAGE_VITALS_TIMEOUT_MS },
+      );
+      if (!result.isSuccess()) {
+        if (result.errorCode === 'WORKSPACE_NOT_OPEN') return VITALS_EMPTY;
+        if (!failedAttempts) {
+          this.logger.warn?.('UsageVitalsCache', 'Usage summary RPC failed', {
+            errorCode: result.errorCode,
+          });
+        }
+        return VITALS_ERROR;
+      }
+      const parsed = UsageSummarySchema.safeParse(result.data);
+      if (!parsed.success) {
+        if (!failedAttempts) {
+          this.logger.warn?.('UsageVitalsCache', 'Usage summary result is invalid');
+        }
+        return VITALS_ERROR;
+      }
+      if (failedAttempts) {
+        this.logger.info?.('UsageVitalsCache', 'Usage summary RPC recovered', {
+          failedAttempts,
+        });
+      }
+      return vitalsReady(parsed.data);
+    } catch (error: unknown) {
+      if (!failedAttempts) {
+        this.logger.warn?.('UsageVitalsCache', 'Usage summary RPC rejected', {
+          errorType: error instanceof Error ? error.name : 'unknown',
+        });
+      }
+      return VITALS_ERROR;
+    }
   }
 }

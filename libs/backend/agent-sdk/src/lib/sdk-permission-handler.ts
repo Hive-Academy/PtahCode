@@ -12,6 +12,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import {
   MESSAGE_TYPES,
+  PERMISSION_ID_REFERENCE,
   UNKNOWN_AGENT_TOOL_CALL_ID,
   SessionId,
   TabId,
@@ -382,6 +383,8 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     private readonly sessionLiveness?: SdkSessionLivenessLookup,
     @inject(SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY, { isOptional: true })
     planApprovals?: PlanApprovedCallbackRegistry,
+    @inject(PERMISSION_ID_REFERENCE, { isOptional: true })
+    private readonly referenceId?: (id: string) => string,
   ) {
     this.ruleStore = new PermissionRuleStore(this.logger);
 
@@ -543,7 +546,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       return this.sendCliAgentPermissionRequest(payload, cliAgentId);
     }
 
-    this.logger.info(`[SdkPermissionHandler] Permission event emitter called`, {
+    this.logger.debug(`[SdkPermissionHandler] Permission event emitter called`, {
       payloadId: payload.id,
       payloadToolName: payload.toolName,
       payloadToolUseId: payload.toolUseId,
@@ -556,7 +559,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       payload,
     );
     if (delivered) {
-      this.logger.info(
+      this.logger.debug(
         '[SdkPermissionHandler] Permission event sent to webview',
         { requestId: payload.id, sessionId: payload.sessionId },
       );
@@ -633,7 +636,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       agentPermissionRequest,
     );
     if (delivered) {
-      this.logger.info(
+      this.logger.debug(
         '[SdkPermissionHandler] CLI agent permission sent to agent monitor panel',
         { requestId: payload.id, agentId, toolName: payload.toolName },
       );
@@ -768,13 +771,13 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         tabId,
       );
       if (pausedDenial) {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Denied tool while paused: ${toolName}`,
           { toolName, toolUseID: options.toolUseID, agentId: options.agentID },
         );
         return { behavior: 'deny', message: pausedDenial, interrupt: false };
       }
-      this.logger.info(
+      this.logger.debug(
         `[SdkPermissionHandler] canUseTool invoked: ${toolName}`,
         {
           toolName,
@@ -831,7 +834,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       // An unattended session and a CLI lane have nobody to answer: deny.
       if (isCronMutatingTool(toolName)) {
         if (unattendedPolicy || cliAgentResolver) {
-          this.logger.info(
+          this.logger.debug(
             `[SdkPermissionHandler] Denied cron write tool in a session without a user: ${toolName}`,
           );
           return {
@@ -840,7 +843,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
             interrupt: false,
           };
         }
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Requesting user permission for cron write tool: ${toolName}`,
         );
         return await requestUserPermission(toolName, input, options);
@@ -853,7 +856,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         toolName !== 'ExitPlanMode' &&
         (levelResolver ? levelResolver() : this._permissionLevel) === 'yolo'
       ) {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] YOLO mode: auto-approved unattended tool: ${toolName}`,
         );
         return { behavior: 'allow' as const, updatedInput: input };
@@ -872,7 +875,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
 
       if (SAFE_TOOLS.includes(toolName)) {
         if (toolName === 'EnterPlanMode') {
-          this.logger.info(`[SdkPermissionHandler] Agent entered plan mode`);
+          this.logger.debug(`[SdkPermissionHandler] Agent entered plan mode`);
           this.webviewManager
             .sendMessage('ptah.main', MESSAGE_TYPES.PLAN_MODE_CHANGED, {
               active: true,
@@ -895,7 +898,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (toolName === 'AskUserQuestion') {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Handling AskUserQuestion tool request (bypasses all auto-approval)`,
         );
         // A lane question carries its lane id so the card can name the lane.
@@ -911,7 +914,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (toolName === 'ExitPlanMode') {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Handling ExitPlanMode tool request (bypasses all auto-approval)`,
         );
         return await this.exitPlanMode.handleExitPlanMode(
@@ -931,7 +934,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         : this._permissionLevel;
 
       if (effectiveLevel === 'yolo') {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] YOLO mode: auto-approved tool: ${toolName}`,
         );
         return {
@@ -942,7 +945,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
 
       if (effectiveLevel === 'auto-edit') {
         if (AUTO_EDIT_TOOLS.includes(toolName)) {
-          this.logger.info(
+          this.logger.debug(
             `[SdkPermissionHandler] Auto-edit mode: auto-approved file tool: ${toolName}`,
           );
           return {
@@ -960,7 +963,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           const bgRecord = this.subagentRegistry.get(bgToolCallId);
           if (bgRecord?.isBackground) {
             if (AUTO_EDIT_TOOLS.includes(toolName)) {
-              this.logger.info(
+              this.logger.debug(
                 `[SdkPermissionHandler] Background agent auto-approved: ${toolName}`,
                 {
                   agentID: options.agentID,
@@ -982,7 +985,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         this.permissionRuleScope(resolveSessionId(), tabId),
       );
       if (storedRule && storedRule.action === 'allow') {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Auto-approved via "Always Allow" rule: ${toolName}`,
           { ruleId: storedRule.id },
         );
@@ -993,14 +996,14 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (DANGEROUS_TOOLS.includes(toolName)) {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Requesting user permission for dangerous tool: ${toolName}`,
         );
         return await requestUserPermission(toolName, input, options);
       }
 
       if (NETWORK_TOOLS.includes(toolName)) {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Requesting user permission for network tool: ${toolName}`,
         );
         return await requestUserPermission(toolName, input, options);
@@ -1017,7 +1020,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (isMcpTool(toolName)) {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Requesting user permission for MCP tool: ${toolName}`,
         );
         return await requestUserPermission(toolName, input, options);
@@ -1083,7 +1086,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       );
       return { behavior: 'allow' as const, updatedInput: input };
     }
-    this.logger.info(
+    this.logger.debug(
       `[SdkPermissionHandler] Plan mode: refused lane tool: ${toolName}`,
     );
     return {
@@ -1157,7 +1160,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     if (toolName === 'AskUserQuestion') {
       const parentTabId = this.liveParentTabId(policy);
       if (parentTabId) {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Routing child AskUserQuestion to its live parent tab`,
           { parentRoutingId: policy.parentRoutingId },
         );
@@ -1184,7 +1187,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     if (toolName === 'ExitPlanMode') {
       const parentTabId = this.liveParentTabId(policy);
       if (parentTabId) {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Routing child plan approval to its live parent tab`,
           { parentRoutingId: policy.parentRoutingId },
         );
@@ -1251,7 +1254,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     );
 
     if (policy.denyWindowMs === 0) {
-      this.logger.info(
+      this.logger.debug(
         `[SdkPermissionHandler] Unattended policy denied without a prompt (deny window 0): ${toolName}`,
       );
       return {
@@ -1261,7 +1264,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       };
     }
 
-    this.logger.info(
+    this.logger.debug(
       `[SdkPermissionHandler] Unattended policy: bounded prompt for ${toolName}`,
       { denyWindowMs: policy.denyWindowMs },
     );
@@ -1477,7 +1480,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       const resolvedToolCallId =
         this.subagentRegistry.getToolCallIdByAgentId(agentID);
       agentToolCallId = resolvedToolCallId ?? UNKNOWN_AGENT_TOOL_CALL_ID;
-      this.logger.info(
+      this.logger.debug(
         `[SdkPermissionHandler] Resolved agentID to agentToolCallId`,
         {
           agentID,
@@ -1510,7 +1513,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       toolUseID: toolUseId,
     });
 
-    this.logger.info(
+    this.logger.debug(
       `[SdkPermissionHandler] Sending permission request to webview`,
       {
         requestId,
@@ -1544,7 +1547,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
           this.cancelRequest(requestId, 'host-delivery-failed', 'Failed to send permission request to UI');
         });
 
-        this.logger.info(`[SdkPermissionHandler] Permission request emitted`, {
+        this.logger.debug(`[SdkPermissionHandler] Permission request emitted`, {
           requestId,
           toolName,
           toolUseId,
@@ -1557,25 +1560,9 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       this.pendingCliAgentPermissions.delete(requestId);
     }
 
-    this.logger.info(`[SdkPermissionHandler] Permission response received`, {
-      requestId,
-      sessionId,
-      tabId,
-      toolUseID: toolUseId,
-      toolName,
-      route:
-        response.decision === 'allow' || response.decision === 'always_allow'
-          ? 'prompt'
-          : 'deny',
-      decisionSource: response.origin ?? 'user-response',
-      interrupt: response.decision === 'deny' && !response.origin,
-      recentSubagentBudgetStop:
-        sessionId !== undefined &&
-        Date.now() - (this.recentBudgetStops.get(sessionId as string) ?? 0) <
-          60_000,
-      totalLatency: Date.now() - startTime,
-      decision: response.decision,
-    });
+    this.logger.debug(
+      `[SdkPermissionHandler] Permission request ${requestId} resolved for tool ${toolName}`,
+    );
 
     this.emitLifecycle({
       phase: 'resolved',
@@ -1595,10 +1582,6 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     const isApproved =
       response.decision === 'allow' || response.decision === 'always_allow';
     if (isApproved) {
-      this.logger.info(
-        `[SdkPermissionHandler] Permission request ${requestId} approved for tool ${toolName}`,
-        { decision: response.decision, interrupt: false },
-      );
       return {
         behavior: 'allow' as const,
         updatedInput: response.modifiedInput ?? input,
@@ -1607,14 +1590,6 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
 
     if (response.decision === 'deny_with_message') {
       const userReason = response.reason || 'No explanation given';
-      this.logger.info(
-        `[SdkPermissionHandler] Permission request ${requestId} denied with message for tool ${toolName}`,
-        {
-          decision: 'deny_with_message',
-          reasonLength: response.reason?.length ?? 0,
-          interrupt: false,
-        },
-      );
       return {
         behavior: 'deny' as const,
         message: `Permission denied by user for tool "${toolName}". The user reviewed this tool call and explicitly chose to deny it. User's message: "${userReason}". You MUST respect this decision — do NOT retry the same tool call. Adjust your approach based on the user's feedback.`,
@@ -1626,10 +1601,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       this.logger.warn(
         `[SdkPermissionHandler] Permission request ${requestId} closed by the host (${response.origin}) for tool ${toolName}`,
         {
-          decision: 'deny',
           origin: response.origin,
-          reasonLength: response.reason?.length ?? 0,
-          interrupt: false,
         },
       );
       if (response.origin === 'host-timeout' && !cliAgentId) {
@@ -1648,14 +1620,6 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         : denial;
     }
 
-    this.logger.info(
-      `[SdkPermissionHandler] Permission request ${requestId} hard denied for tool ${toolName}`,
-      {
-        decision: 'deny',
-        reasonLength: response.reason?.length ?? 0,
-        interrupt: true,
-      },
-    );
     return {
       behavior: 'deny' as const,
       message: response.reason || 'User denied permission',
@@ -1668,7 +1632,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     if (!pending) {
       this.logger.warn(
         '[SdkPermissionHandler] Dropped late or unknown permission response',
-        { requestId },
+        { requestId: this.referenceId?.(requestId) ?? requestId },
       );
       return false;
     }
@@ -1685,8 +1649,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     const oneTimeOnly = response.decision === 'always_allow' && !ruleScope;
     if (oneTimeOnly) {
       this.logger.warn(
-        `[SdkPermissionHandler] "Always Allow" for a sessionless request applies once; no rule created`,
-        { requestId, toolName: requestContext?.toolName },
+        `[SdkPermissionHandler] A sessionless response applies once; no rule created`,
+        {
+          requestId: this.referenceId?.(requestId) ?? requestId,
+          toolName: requestContext?.toolName,
+        },
       );
     }
     const effective: PermissionResponse = oneTimeOnly
@@ -1715,7 +1682,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       this.ruleStore.setRule(requestContext.toolName, ruleScope, rule);
 
       this.logger.info(
-        `[SdkPermissionHandler] Created "Always Allow" rule for tool: ${requestContext.toolName}`,
+        `[SdkPermissionHandler] Permission rule saved for tool: ${requestContext.toolName}`,
         { ruleId: rule.id },
       );
 
@@ -1758,7 +1725,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       }
 
       if (autoResolvedIds.length > 0) {
-        this.logger.info(
+        this.logger.debug(
           `[SdkPermissionHandler] Auto-resolved ${autoResolvedIds.length} sibling requests for tool: ${toolName}`,
           { autoResolvedIds },
         );
@@ -1770,24 +1737,6 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     this.pendingRequests.delete(requestId);
     // Host attribution enters through cancelRequest.
     pending.resolve({ ...effective, origin: undefined });
-
-    const isApproved =
-      effective.decision === 'allow' || effective.decision === 'always_allow';
-    this.logger.debug('[SdkPermissionHandler] Permission response handled', {
-      requestId,
-      sessionId: pending.sessionId,
-      tabId: pending.tabId,
-      toolUseID: requestContext?.toolUseID,
-      toolName: requestContext?.toolName,
-      route: isApproved ? 'prompt' : 'deny',
-      decisionSource: 'user-response',
-      interrupt: effective.decision === 'deny',
-      recentSubagentBudgetStop:
-        pending.sessionId !== undefined &&
-        Date.now() -
-          (this.recentBudgetStops.get(pending.sessionId as string) ?? 0) <
-          60_000,
-    });
     return true;
   }
 
@@ -1805,8 +1754,11 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
     return true;
   }
 
-  handleQuestionResponse(response: AskUserQuestionResponse): void {
-    this.askUserQuestion.handleQuestionResponse(response);
+  handleQuestionResponse(response: AskUserQuestionResponse): boolean {
+    return this.askUserQuestion.handleQuestionResponse(
+      response,
+      this.referenceId?.(response.id),
+    );
   }
 
   /**
@@ -1912,7 +1864,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
       return;
     }
 
-    this.logger.info(`[SdkPermissionHandler] Cleaning up pending permissions`, {
+    this.logger.debug(`[SdkPermissionHandler] Cleaning up pending permissions`, {
       sessionId: sessionId ?? 'all',
       pendingPermissionCount: this.pendingRequests.size,
       pendingQuestionCount: this.askUserQuestion.pendingCount,
@@ -1956,7 +1908,7 @@ export class SdkPermissionHandler implements ISdkPermissionHandler {
         );
       });
 
-    this.logger.info(
+    this.logger.debug(
       `[SdkPermissionHandler] Pending permissions cleanup complete`,
       { sessionId: sessionId ?? 'all' },
     );

@@ -78,6 +78,38 @@ function createWorkspaceProvider(
   } as unknown as jest.Mocked<IWorkspaceProvider>;
 }
 
+/**
+ * An `authenticate` that accepts every caller as privileged, token or not.
+ *
+ * A suite that tests URL parsing, JSON-RPC shape or connection handling needs
+ * an accepted caller and nothing more. Before TASK_2026_2498 such a suite ran
+ * with no registry and leaned on the untokened grace path; that path refuses
+ * every request now, so the stub stands in for it. Auth itself is covered by
+ * the `HTTP caller authentication` suite against a real registry.
+ */
+function acceptAnyCaller(input: McpHttpAuthInput): McpRequestAuth {
+  const kind = input.agentId
+    ? 'agent'
+    : input.sessionId
+      ? 'session'
+      : input.workspaceRoot
+        ? 'workspace'
+        : 'home';
+  return {
+    ok: true,
+    legacy: false,
+    binding: {
+      kind,
+      capability: 'privileged',
+      ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
+      ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+      ...(input.workspaceRoot === undefined
+        ? {}
+        : { workspaceRoot: input.workspaceRoot }),
+    },
+  };
+}
+
 // Helper: issue an HTTP request against a live server.
 async function fetchPath(
   port: number,
@@ -379,36 +411,6 @@ describe('HTTP request handling', () => {
     mcpAttachmentObserver.clear();
   });
 
-  it('does not report attachment or lane readiness for a legacy untokened tools/list', async () => {
-    // The legacy grace path (no credential) still gets its catalog, but the
-    // URL agent id is not proof of identity, so lane readiness stays unset.
-    const catalog = mcpAttachmentObserver.waitForCatalog('lane-a', port, 150);
-    onMCPRequest.mockResolvedValueOnce({
-      jsonrpc: '2.0',
-      id: 5,
-      result: { tools: [{ name: 'ptah_grep' }] },
-    });
-    const listed = await fetchPath(
-      port,
-      'POST',
-      '/agent/lane-a',
-      JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/list' }),
-    );
-    expect(listed.status).toBe(200);
-    expect(JSON.parse(listed.body).result.tools).toEqual([{ name: 'ptah_grep' }]);
-    expect(mcpAttachmentObserver.get('lane-a', port)).toBeUndefined();
-    expect(await catalog).toBeUndefined();
-    await fetchPath(
-      port,
-      'POST',
-      '/agent/lane-a',
-      JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'initialize' }),
-    );
-    expect(mcpAttachmentObserver.get('lane-a', port)?.method).toBe(
-      'initialize',
-    );
-  });
-
   beforeEach(async () => {
     logger = createLogger();
     state = createStateStorage();
@@ -422,6 +424,7 @@ describe('HTTP request handling', () => {
       logger,
       workspaceState: state,
       onMCPRequest,
+      authenticate: acceptAnyCaller,
     });
     server = result.server;
     port = result.port;
@@ -903,6 +906,7 @@ describe('request abort on early close', () => {
       logger,
       workspaceState: state,
       onMCPRequest,
+      authenticate: acceptAnyCaller,
     });
     server = result.server;
     return (server.address() as AddressInfo).port;
@@ -1138,13 +1142,20 @@ describe('HTTP caller authentication', () => {
     expect(onMCPRequest).not.toHaveBeenCalled();
   });
 
-  it('accepts application/json with a charset on the grace path', async () => {
-    await listen();
-    const { status } = await fetchPath(port, 'POST', '/', jsonBody, {
+  it('accepts application/json with a charset for a tokened caller', async () => {
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    const token = registry.issue(
+      { kind: 'session', sessionId: 'tab-1', capability: 'privileged' },
+      'tab-1',
+      60_000,
+    );
+    await listen((input) => registry.authorize(input));
+    const { status } = await fetchPath(port, 'POST', '/session/tab-1', jsonBody, {
       'content-type': 'application/json; charset=utf-8',
+      authorization: `Bearer ${token}`,
     });
     expect(status).toBe(200);
-    expect(seenRequest()._callerCapability).toBe('read-only');
+    expect(seenRequest()._callerCapability).toBe('privileged');
   });
 
   it('returns 401 for an unknown, expired, or revoked token', async () => {
@@ -1377,47 +1388,54 @@ describe('HTTP caller authentication', () => {
       60_000,
     );
     await listen((input) => registry.authorize(input));
-    const { status } = await fetchPath(
+    const { status, body } = await fetchPath(
       port,
       'POST',
       `/session/tab-1?token=${token}`,
       jsonBody,
     );
-    expect(status).toBe(200);
-    const request = seenRequest();
-    expect(request._callerCapability).toBe('read-only');
-    expect(request._callerSessionId).toBe('tab-1');
-    expect(request._callerBinding?.capability).toBe('read-only');
+    expect(status).toBe(401);
+    expect(JSON.parse(body).error.message).toBe(MCP_AUTH_REQUIRED_MESSAGE);
+    expect(onMCPRequest).not.toHaveBeenCalled();
   });
 
-  it('accepts a legacy caller as read-only, including /agent and /profile/admin', async () => {
-    await listen();
-    const agent = await fetchPath(port, 'POST', '/agent/lane-a', jsonBody);
-    expect(agent.status).toBe(200);
-    expect(seenRequest()._callerCapability).toBe('read-only');
-    expect(seenRequest()._callerAgentId).toBe('lane-a');
-    expect(seenRequest()._callerBinding).toMatchObject({
-      kind: 'agent',
-      capability: 'read-only',
-      agentId: 'lane-a',
-    });
+  // TASK_2026_2498: the one-release grace path that accepted an untokened POST
+  // as read-only is closed. Every HTTP caller must present a token now.
+  it('refuses an untokened caller on every URL shape', async () => {
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    await listen((input) => registry.authorize(input));
+    for (const path of ['/', '/agent/lane-a', '/profile/admin', '/session/s1']) {
+      const { status, body } = await fetchPath(port, 'POST', path, jsonBody);
+      expect(status).toBe(401);
+      expect(JSON.parse(body).error.message).toBe(MCP_AUTH_REQUIRED_MESSAGE);
+    }
+    expect(onMCPRequest).not.toHaveBeenCalled();
+  });
 
-    const admin = await fetchPath(port, 'POST', '/profile/admin', jsonBody);
-    expect(admin.status).toBe(200);
-    expect(onMCPRequest.mock.calls[1]?.[0]?._callerToolProfile).toBe('admin');
-    expect(onMCPRequest.mock.calls[1]?.[0]?._callerCapability).toBe(
-      'read-only',
-    );
+  it('refuses every request when the server was started with no registry', async () => {
+    await listen();
+    const { status, body } = await fetchPath(port, 'POST', '/agent/lane-a', jsonBody);
+    expect(status).toBe(401);
+    expect(JSON.parse(body).error.message).toBe(MCP_AUTH_REQUIRED_MESSAGE);
+    expect(onMCPRequest).not.toHaveBeenCalled();
   });
 
   it('maps a tool-permission JSON-RPC error to HTTP 403 and echoes the id', async () => {
-    await listen();
+    const registry = new McpCallerTokenRegistry({ logger: credentialLogger });
+    const token = registry.issue(
+      { kind: 'session', sessionId: 'tab-1', capability: 'privileged' },
+      'tab-1',
+      60_000,
+    );
+    await listen((input) => registry.authorize(input));
     onMCPRequest.mockResolvedValue({
       jsonrpc: '2.0',
       id: 7,
       error: { code: -32003, message: MCP_TOOL_DENIED_MESSAGE },
     });
-    const { status, body } = await fetchPath(port, 'POST', '/', jsonBody);
+    const { status, body } = await fetchPath(port, 'POST', '/session/tab-1', jsonBody, {
+      authorization: `Bearer ${token}`,
+    });
     expect(status).toBe(403);
     expect(JSON.parse(body)).toEqual({
       jsonrpc: '2.0',

@@ -1,0 +1,966 @@
+/**
+ * @jest-environment jsdom
+ */
+// Browser bridge (implementation plan 4.13.2, design-spec.md 6.1 and 6.2).
+// Lives outside src/assets because the Electron build ships every file there.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { TextEncoder } from 'node:util';
+
+const ASSETS = join(__dirname, '..', '..', 'assets', 'remote-access');
+const bridgeJs = readFileSync(join(ASSETS, 'bridge.js'), 'utf8');
+const UPLOAD_STORE_TS = join(
+  __dirname, '..', '..', '..', '..', '..',
+  'libs', 'backend', 'remote-access', 'src', 'lib', 'store', 'remote-upload-store.ts',
+);
+
+const TOKEN_KEY = 'ptah.remote.deviceToken.v1';
+const STATE_KEY = 'ptah.remote.webviewState.v1';
+const TOKEN = 'ptr1.ABCDEFGHJKMN.dummy-token-secret-value-for-tests-only-0000000';
+const CONFIG = {
+  workspaceRoot: '/work/space',
+  workspaceName: 'space',
+  platform: 'linux',
+  initialView: null,
+  zoneChangeDetectionFallback: false,
+  isDevInstance: true,
+};
+
+class FakeSocket extends EventTarget {
+  static instances: FakeSocket[] = [];
+  readyState = 0;
+  readonly sent: string[] = [];
+  constructor(readonly url: string) {
+    super();
+    FakeSocket.instances.push(this);
+  }
+  send(data: string): void {
+    this.sent.push(data);
+  }
+  close(): void {
+    // The host closes in these tests.
+  }
+  open(): void {
+    this.readyState = 1;
+    this.dispatchEvent(new Event('open'));
+  }
+  receive(frame: unknown): void {
+    this.dispatchEvent(
+      new MessageEvent('message', { data: JSON.stringify(frame) }),
+    );
+  }
+  serverClose(code: number, reason = ''): void {
+    this.readyState = 3;
+    this.dispatchEvent(Object.assign(new Event('close'), { code, reason }));
+  }
+}
+
+interface FakeLocation {
+  protocol: string;
+  host: string;
+  replace: jest.Mock;
+  reload: jest.Mock;
+}
+
+interface Env {
+  location: FakeLocation;
+  fetch: jest.Mock;
+  messages: unknown[];
+}
+
+interface LoadOptions {
+  token?: string | null;
+  modules?: string[];
+  protocol?: string;
+  storageBlocked?: boolean;
+}
+
+let messageListener: ((event: MessageEvent) => void) | null = null;
+
+function load(options: LoadOptions = {}): Env {
+  document.head.textContent = '';
+  document.body.textContent = '';
+  document.body.appendChild(document.createElement('ptah-root'));
+  const tag = document.createElement('script');
+  tag.setAttribute(
+    'data-ptah-modules',
+    JSON.stringify(options.modules ?? []),
+  );
+  document.head.appendChild(tag);
+  const token = options.token === undefined ? TOKEN : options.token;
+  if (token) window.localStorage.setItem(TOKEN_KEY, token);
+
+  const location: FakeLocation = {
+    protocol: options.protocol ?? 'http:',
+    host: '127.0.0.1:47811',
+    replace: jest.fn(),
+    reload: jest.fn(),
+  };
+  const fetchMock = jest.fn();
+  const messages: unknown[] = [];
+  messageListener = (event: MessageEvent): void => {
+    messages.push(event.data);
+    expect(event.origin).toBe('');
+  };
+  window.addEventListener('message', messageListener);
+
+  const fakeWindow = new Proxy(window, {
+    get(target, prop) {
+      if (prop === 'location') return location;
+      if (prop === 'fetch') return fetchMock;
+      if (prop === 'localStorage' && options.storageBlocked) {
+        throw new DOMException('blocked', 'SecurityError');
+      }
+      const value = Reflect.get(target, prop);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+    set(target, prop, value) {
+      return Reflect.set(target, prop, value);
+    },
+  });
+  new Function('window', 'WebSocket', 'TextEncoder', bridgeJs)(
+    fakeWindow,
+    FakeSocket,
+    TextEncoder,
+  );
+  return { location, fetch: fetchMock, messages };
+}
+
+const lastSocket = (): FakeSocket => {
+  const socket = FakeSocket.instances[FakeSocket.instances.length - 1];
+  if (!socket) throw new Error('no socket');
+  return socket;
+};
+
+function authOk(socket = lastSocket(), capabilities?: unknown): void {
+  socket.open();
+  socket.receive({
+    type: 'auth:ok',
+    v: 1,
+    deviceId: 'd1',
+    expiresAt: Date.now() + 1000,
+    config: CONFIG,
+    capabilities,
+  });
+}
+
+function sessionReply(status: number, body?: unknown): Promise<Response> {
+  return Promise.resolve({
+    status,
+    json: () => Promise.resolve(body),
+  } as unknown as Response);
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+}
+
+const overlay = (): HTMLElement | null =>
+  document.getElementById('ptah-remote-overlay');
+const overlayTitle = (): string =>
+  document.getElementById('ptah-ro-title')?.textContent ?? '';
+const overlayOpen = (): boolean => !!overlay() && !overlay()?.hidden;
+const liveText = (): string =>
+  overlay()?.querySelector('[role="status"]')?.textContent ?? '';
+const visibleAction = (): HTMLElement | null =>
+  Array.from(
+    overlay()?.querySelectorAll<HTMLElement>('.ptah-ro-btn') ?? [],
+  ).find((el) => !el.hidden) ?? null;
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  jest.spyOn(Math, 'random').mockReturnValue(0.5);
+  FakeSocket.instances = [];
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
+
+afterEach(() => {
+  if (messageListener) window.removeEventListener('message', messageListener);
+  messageListener = null;
+  const w = window as unknown as Record<string, unknown>;
+  delete w['vscode'];
+  delete w['ptahConfig'];
+  delete w['ptahClipboard'];
+  delete w['ptahUpload'];
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+describe('globals (R-P1-10, R-P1-13)', () => {
+  it('defines vscode and ptahClipboard synchronously, ptahConfig only after auth:ok', () => {
+    load();
+    const w = window as unknown as Record<string, unknown>;
+    const vscode = w['vscode'] as Record<string, unknown>;
+    expect(typeof vscode['postMessage']).toBe('function');
+    expect(typeof vscode['getState']).toBe('function');
+    expect(typeof vscode['setState']).toBe('function');
+    const clip = w['ptahClipboard'] as Record<string, unknown>;
+    expect(typeof clip['readText']).toBe('function');
+    expect(typeof clip['writeText']).toBe('function');
+    expect(w['ptahDiag']).toBeUndefined();
+    expect(w['ptahConfig']).toBeUndefined();
+  });
+
+  it('getState and setState use the state key and never the token key', () => {
+    load();
+    const vscode = (window as unknown as { vscode: { getState(): unknown; setState(s: unknown): void } }).vscode;
+    expect(vscode.getState()).toEqual({});
+    vscode.setState({ view: 'chat' });
+    expect(JSON.parse(window.localStorage.getItem(STATE_KEY) ?? '')).toEqual({
+      view: 'chat',
+    });
+    expect(vscode.getState()).toEqual({ view: 'chat' });
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  it('never writes the token into the state', () => {
+    load();
+    const vscode = (window as unknown as { vscode: { setState(s: unknown): void } }).vscode;
+    vscode.setState({ leaked: TOKEN });
+    expect(window.localStorage.getItem(STATE_KEY)).toBeNull();
+  });
+
+  it('sets a frozen remote ptahConfig from auth:ok', () => {
+    load();
+    authOk();
+    const config = (window as unknown as { ptahConfig: Record<string, unknown> })
+      .ptahConfig;
+    expect(Object.isFrozen(config)).toBe(true);
+    expect(config).toMatchObject({
+      isVSCode: false,
+      isElectron: true,
+      isRemoteClient: true,
+      panelId: 'ptah.panel.remote',
+      workspaceRoot: '/work/space',
+      workspaceName: 'space',
+      platform: 'linux',
+      initialView: 'chat',
+      isDevInstance: true,
+    });
+    expect(JSON.stringify(config)).not.toContain(TOKEN);
+  });
+});
+
+describe('remote capabilities from auth:ok', () => {
+  const snapshot = {
+    v: 1,
+    unavailable: [
+      { method: 'openFile', reason: 'browser-fallback', fallback: 'upload' },
+      { method: 'restart', reason: 'host-only' },
+    ],
+    permissionCeiling: 'auto-edit',
+    alwaysAllow: false,
+  };
+
+  function remoteCapabilities(): unknown {
+    return (window as unknown as { ptahConfig: { remoteCapabilities: unknown } })
+      .ptahConfig.remoteCapabilities;
+  }
+
+  it('preserves the complete snapshot', () => {
+    load();
+    authOk(lastSocket(), snapshot);
+    expect(remoteCapabilities()).toStrictEqual(snapshot);
+  });
+
+  it('only requires method names in unavailable entries', () => {
+    load();
+    const capabilities = { ...snapshot, unavailable: [{ method: 'restart' }] };
+    authOk(lastSocket(), capabilities);
+    expect(remoteCapabilities()).toStrictEqual(capabilities);
+  });
+
+  it('deep-freezes the validated snapshot so a later script cannot unblock a method', () => {
+    load();
+    authOk(lastSocket(), snapshot);
+    const capabilities = remoteCapabilities() as {
+      unavailable: readonly unknown[];
+    };
+    expect(Object.isFrozen(capabilities)).toBe(true);
+    expect(Object.isFrozen(capabilities.unavailable)).toBe(true);
+    expect(capabilities.unavailable.every((entry) => Object.isFrozen(entry))).toBe(
+      true,
+    );
+  });
+
+  it.each<[string, unknown]>([
+    ['missing', undefined],
+    ['null', null],
+    ['wrong type', 'invalid'],
+    ['array', []],
+    ['wrong version', { ...snapshot, v: 2 }],
+    ['non-array unavailable', { ...snapshot, unavailable: {} }],
+    ['null entry', { ...snapshot, unavailable: [null] }],
+    ['missing method', { ...snapshot, unavailable: [...snapshot.unavailable, {}] }],
+    ['non-string method', { ...snapshot, unavailable: [{ method: 1 }] }],
+    ['wrong ceiling', { ...snapshot, permissionCeiling: 'full' }],
+    ['alwaysAllow true', { ...snapshot, alwaysAllow: true }],
+    ['alwaysAllow zero', { ...snapshot, alwaysAllow: 0 }],
+  ])('uses the exact incomplete fallback for %s', (_, capabilities) => {
+    load();
+    authOk(lastSocket(), capabilities);
+    expect(remoteCapabilities()).toStrictEqual({
+      incomplete: true,
+      permissionCeiling: 'auto-edit',
+      alwaysAllow: false,
+    });
+    expect(Object.isFrozen(remoteCapabilities())).toBe(true);
+  });
+});
+
+describe('startup and auth', () => {
+  it('opens /pair without a token and makes no socket', () => {
+    const env = load({ token: null });
+    expect(env.location.replace).toHaveBeenCalledWith('/pair');
+    expect(FakeSocket.instances).toHaveLength(0);
+  });
+
+  it('opens /pair when storage is blocked', () => {
+    const env = load({ storageBlocked: true });
+    expect(env.location.replace).toHaveBeenCalledWith('/pair');
+    expect(FakeSocket.instances).toHaveLength(0);
+  });
+
+  it('connects to /ws on the page host and sends the v1 auth frame first', () => {
+    load();
+    const socket = lastSocket();
+    expect(socket.url).toBe('ws://127.0.0.1:47811/ws');
+    socket.open();
+    expect(socket.sent).toHaveLength(1);
+    expect(JSON.parse(socket.sent[0])).toEqual({ type: 'auth', v: 1, token: TOKEN });
+  });
+
+  it('uses wss on https', () => {
+    load({ protocol: 'https:' });
+    expect(lastSocket().url).toBe('wss://127.0.0.1:47811/ws');
+  });
+
+  it('loads the modules one by one, in order, after auth:ok', () => {
+    load({ modules: ['./polyfills-AAAA.js', './main-BBBB.js'] });
+    const modules = (): HTMLScriptElement[] =>
+      Array.from(document.head.querySelectorAll<HTMLScriptElement>('script[type="module"]'));
+    expect(modules()).toHaveLength(0);
+    authOk();
+    expect(modules().map((s) => s.getAttribute('src'))).toEqual(['./polyfills-AAAA.js']);
+    modules()[0].dispatchEvent(new Event('load'));
+    expect(modules().map((s) => s.getAttribute('src'))).toEqual([
+      './polyfills-AAAA.js',
+      './main-BBBB.js',
+    ]);
+  });
+
+  it('queues pushes until the main module loads, then dispatches them in order', () => {
+    const env = load({ modules: ['./main-BBBB.js'] });
+    authOk();
+    const socket = lastSocket();
+    socket.receive({ type: 'boot:progress', n: 1 });
+    socket.receive({ type: 'chat:chunk', n: 2 });
+    expect(env.messages).toHaveLength(0);
+    document.head
+      .querySelector<HTMLScriptElement>('script[type="module"]')
+      ?.dispatchEvent(new Event('load'));
+    expect(env.messages).toEqual([
+      { type: 'boot:progress', n: 1 },
+      { type: 'chat:chunk', n: 2 },
+    ]);
+    socket.receive({ type: 'chat:chunk', n: 3 });
+    expect(env.messages).toHaveLength(3);
+  });
+});
+
+describe('RPC transport', () => {
+  function ready(): Env {
+    const env = load();
+    authOk();
+    return env;
+  }
+
+  it('sends rpc:call frames and passes rpc:response to the renderer', () => {
+    const env = ready();
+    const vscode = (window as unknown as { vscode: { postMessage(m: unknown): void } }).vscode;
+    const call = { type: 'rpc:call', payload: { method: 'chat:start', params: {}, correlationId: 'c1' } };
+    vscode.postMessage(call);
+    expect(JSON.parse(lastSocket().sent[1])).toEqual(call);
+    lastSocket().receive({ type: 'rpc:response', correlationId: 'c1', success: true, data: 1 });
+    expect(env.messages).toContainEqual({ type: 'rpc:response', correlationId: 'c1', success: true, data: 1 });
+  });
+
+  it('passes a HOST_ONLY error reply to the renderer unchanged', () => {
+    const env = ready();
+    const reply = {
+      type: 'rpc:response',
+      correlationId: 'c2',
+      success: false,
+      errorCode: 'HOST_ONLY',
+      error: 'This action is available only on the desktop.',
+    };
+    lastSocket().receive(reply);
+    expect(env.messages).toContainEqual(reply);
+  });
+
+  it('fails pending RPCs at once when the socket closes', async () => {
+    const env = ready();
+    const vscode = (window as unknown as { vscode: { postMessage(m: unknown): void } }).vscode;
+    vscode.postMessage({ type: 'rpc:call', payload: { method: 'a', correlationId: 'p1' } });
+    vscode.postMessage({ type: 'rpc:call', payload: { method: 'b', correlationId: 'p2' } });
+    env.fetch.mockReturnValue(new Promise(() => undefined));
+    lastSocket().serverClose(1006);
+    const failed = env.messages.filter(
+      (m) => (m as { success?: boolean }).success === false,
+    );
+    expect(failed).toEqual([
+      { type: 'rpc:response', correlationId: 'p1', success: false, error: 'Remote connection lost' },
+      { type: 'rpc:response', correlationId: 'p2', success: false, error: 'Remote connection lost' },
+    ]);
+  });
+
+  it('fails an outbound message over 32 MiB locally and sends nothing', () => {
+    const env = ready();
+    const vscode = (window as unknown as { vscode: { postMessage(m: unknown): void } }).vscode;
+    const sentBefore = lastSocket().sent.length;
+    vscode.postMessage({
+      type: 'rpc:call',
+      payload: { method: 'chat:start', params: { blob: 'x'.repeat(32 * 1024 * 1024) }, correlationId: 'big' },
+    });
+    expect(lastSocket().sent).toHaveLength(sentBefore);
+    expect(env.messages).toContainEqual({
+      type: 'rpc:response',
+      correlationId: 'big',
+      success: false,
+      error: 'Message too large for a remote connection. Send fewer images.',
+    });
+    expect(overlayOpen()).toBe(false);
+  });
+});
+
+describe('close precedence (design 6.2)', () => {
+  it.each(['expired', 'revoked', 'invalid', 'auth-required'])(
+    '4401 %s deletes the token and opens /pair with the exact reason',
+    (reason) => {
+      const env = load();
+      authOk();
+      lastSocket().serverClose(4401, reason);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(env.location.replace).toHaveBeenCalledWith(`/pair?reason=${reason}`);
+      expect(env.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('4401 auth-timeout keeps the token and opens /pair?reason=auth-timeout', () => {
+    const env = load();
+    lastSocket().open();
+    lastSocket().serverClose(4401, 'auth-timeout');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=auth-timeout');
+    jest.advanceTimersByTime(120_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it('4410 shows O5 with Retry and never retries automatically', () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(4410, 'disabled');
+    expect(overlayTitle()).toBe('Remote access is off on the desktop');
+    expect(visibleAction()?.textContent).toBe('Retry');
+    jest.advanceTimersByTime(15 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it('4429 before auth:ok shows O6: no session check, no retry', () => {
+    const env = load();
+    lastSocket().serverClose(4429, 'too-many');
+    expect(overlayTitle()).toBe('Too many open Ptah tabs for this device');
+    jest.advanceTimersByTime(15 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it('4411 shows the opened-elsewhere state with Retry and never retries automatically', () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(4411, 'opened-elsewhere');
+    expect(overlayTitle()).toBe('Opened on another tab or device');
+    expect(visibleAction()?.textContent).toBe('Retry');
+    jest.advanceTimersByTime(15 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it('Retry after 4411 reconnects in this tab', () => {
+    load();
+    authOk();
+    lastSocket().serverClose(4411, 'opened-elsewhere');
+    visibleAction()?.click();
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(overlayTitle()).toBe('Reconnecting');
+  });
+
+  it('Retry after O5 reconnects', () => {
+    load();
+    lastSocket().serverClose(4410, 'disabled');
+    visibleAction()?.click();
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(overlayTitle()).toBe('Reconnecting');
+  });
+
+  it('4400 reloads once per tab, then shows O9', () => {
+    const first = load();
+    authOk();
+    lastSocket().serverClose(4400, 'protocol');
+    expect(first.location.reload).toHaveBeenCalledTimes(1);
+
+    const second = load();
+    authOk();
+    lastSocket().serverClose(4400, 'protocol');
+    expect(second.location.reload).not.toHaveBeenCalled();
+    expect(overlayTitle()).toBe('Something went wrong');
+    expect(visibleAction()?.textContent).toBe('Reload');
+  });
+
+  it('1009 shows O8 and reloads once, then O8 with Reload', () => {
+    const first = load();
+    authOk();
+    lastSocket().serverClose(1009);
+    expect(overlayTitle()).toBe('Message too large');
+    expect(overlay()?.querySelector('.ptah-ro-meta')?.textContent).toBe('Reloading...');
+    expect(visibleAction()).toBeNull();
+    jest.advanceTimersByTime(2000);
+    expect(first.location.reload).toHaveBeenCalledTimes(1);
+
+    const second = load();
+    authOk();
+    lastSocket().serverClose(1009);
+    jest.advanceTimersByTime(60_000);
+    expect(second.location.reload).not.toHaveBeenCalled();
+    expect(visibleAction()?.textContent).toBe('Reload');
+  });
+
+  it('4408 reconnects with backoff and no session check', () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(4408, 'slow-client');
+    expect(overlayTitle()).toBe('Reconnecting');
+    expect(overlay()?.querySelector('.ptah-ro-meta')?.textContent).toBe('Next try in 1 s');
+    jest.advanceTimersByTime(999);
+    expect(FakeSocket.instances).toHaveLength(1);
+    jest.advanceTimersByTime(1);
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('ambiguous failures and the session check', () => {
+  it('sends the bearer token only in the Authorization header', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(new Promise(() => undefined));
+    lastSocket().serverClose(1006);
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = env.fetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/session');
+    expect(init.headers).toEqual({ Authorization: `Bearer ${TOKEN}` });
+    expect(init.credentials).toBe('omit');
+    expect(init.cache).toBe('no-store');
+    expect(lastSocket().url).not.toContain(TOKEN);
+  });
+
+  it('a missing-Origin upgrade refusal with session 200 stops after 5 failed upgrades', async () => {
+    const env = load();
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    for (let i = 0; i < 10; i += 1) {
+      const socket = lastSocket();
+      socket.serverClose(1006);
+      await flush();
+      jest.advanceTimersByTime(31_000);
+      if (lastSocket() === socket) break;
+    }
+    expect(FakeSocket.instances).toHaveLength(5);
+    expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
+    expect(visibleAction()?.textContent).toBe('Retry');
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(5);
+  });
+
+  it('a dropped working connection does not count as a failed upgrade', async () => {
+    const env = load();
+    authOk();
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    for (let i = 0; i < 10; i += 1) {
+      const socket = lastSocket();
+      socket.serverClose(1006);
+      await flush();
+      jest.advanceTimersByTime(31_000);
+      if (lastSocket() === socket) break;
+    }
+    // The working socket plus 5 failed upgrades.
+    expect(FakeSocket.instances).toHaveLength(6);
+    expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
+  });
+
+  it('an authenticated 1000 close reconnects without a session check', () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(1000);
+    expect(env.fetch).not.toHaveBeenCalled();
+    expect(overlayTitle()).toBe('Reconnecting');
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('a silent socket after a retry shows O4 at minute ten and ignores late events', async () => {
+    const env = load();
+    authOk();
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    const silent = lastSocket();
+    silent.open();
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(visibleAction()?.textContent).toBe('Retry');
+    silent.serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('a stalled session check ends at minute ten with O4', async () => {
+    const env = load();
+    authOk();
+    env.fetch.mockImplementation(() =>
+      Promise.resolve({
+        status: 401,
+        json: () => new Promise(() => undefined),
+      } as unknown as Response),
+    );
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  it('session 403 shows O7 and stops', async () => {
+    const env = load();
+    env.fetch.mockImplementation(() => sessionReply(403));
+    lastSocket().serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe('This address is not allowed by the desktop');
+    expect(visibleAction()?.textContent).toBe('Reload');
+    jest.advanceTimersByTime(15 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it('session 401 acts as 4401 with the returned reason', async () => {
+    const env = load();
+    env.fetch.mockImplementation(() => sessionReply(401, { reason: 'revoked' }));
+    lastSocket().serverClose(1005);
+    await flush();
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(env.location.replace).toHaveBeenCalledWith('/pair?reason=revoked');
+  });
+
+  it('network errors back off, and 10 minutes without success show O4', async () => {
+    const env = load();
+    env.fetch.mockImplementation(() => Promise.reject(new TypeError('offline')));
+    for (let i = 0; i < 60 && overlayTitle() !== 'Cannot reach Ptah on the desktop'; i += 1) {
+      const socket = lastSocket();
+      socket.serverClose(1006);
+      await flush();
+      jest.advanceTimersByTime(31_000);
+    }
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(visibleAction()?.textContent).toBe('Retry');
+    const count = FakeSocket.instances.length;
+    expect(count).toBeGreaterThan(5);
+    jest.advanceTimersByTime(15 * 60_000);
+    expect(FakeSocket.instances).toHaveLength(count);
+  });
+
+  it('session 502 and 503 retry with backoff', async () => {
+    const env = load();
+    env.fetch
+      .mockImplementationOnce(() => sessionReply(502))
+      .mockImplementationOnce(() => sessionReply(503));
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(2000);
+    expect(FakeSocket.instances).toHaveLength(3);
+  });
+
+  it('the first successful reconnect reloads the page (P1)', async () => {
+    const env = load();
+    authOk();
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    authOk();
+    expect(overlayTitle()).toBe('Connected');
+    expect(env.location.reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('token ownership across tabs (SEC-08, R-P1-24)', () => {
+  const NEW_TOKEN = 'ptr1.ZYXWVUTSRQPN.dummy-token-from-another-tab-for-tests-0000000';
+
+  it('a late 4401 for the old token keeps the token another tab stored and reconnects with it', () => {
+    const env = load();
+    authOk();
+    window.localStorage.setItem(TOKEN_KEY, NEW_TOKEN);
+    lastSocket().serverClose(4401, 'revoked');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(NEW_TOKEN);
+    expect(env.location.replace).not.toHaveBeenCalled();
+    expect(FakeSocket.instances).toHaveLength(2);
+    lastSocket().open();
+    expect(JSON.parse(lastSocket().sent[0])).toEqual({ type: 'auth', v: 1, token: NEW_TOKEN });
+  });
+
+  it('a late session 401 for the old token keeps the new token and reconnects', async () => {
+    const env = load();
+    let reply: (value: Response) => void = () => undefined;
+    env.fetch.mockReturnValue(new Promise<Response>((resolve) => (reply = resolve)));
+    lastSocket().serverClose(1006);
+    window.localStorage.setItem(TOKEN_KEY, NEW_TOKEN);
+    reply({ status: 401, json: () => Promise.resolve({ reason: 'revoked' }) } as unknown as Response);
+    await flush();
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(NEW_TOKEN);
+    expect(env.location.replace).not.toHaveBeenCalled();
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+});
+
+describe('overlay accessibility (design 6.1)', () => {
+  it('is a named modal dialog that makes the app inert', () => {
+    load();
+    const el = overlay();
+    expect(el?.getAttribute('role')).toBe('dialog');
+    expect(el?.getAttribute('aria-modal')).toBe('true');
+    expect(el?.getAttribute('aria-labelledby')).toBe('ptah-ro-title');
+    expect(el?.getAttribute('aria-describedby')).toBe('ptah-ro-body');
+    expect(overlayTitle()).toBe('Connecting to Ptah');
+    const root = document.querySelector('ptah-root');
+    expect(root?.hasAttribute('inert')).toBe(true);
+    expect(root?.getAttribute('aria-hidden')).toBe('true');
+    expect(document.activeElement?.id).toBe('ptah-ro-title');
+    expect(document.querySelector('[role="alertdialog"], [role="alert"]')).toBeNull();
+  });
+
+  it('announces each state change once, without the retry seconds', async () => {
+    const env = load();
+    expect(liveText()).toBe('');
+    env.fetch.mockReturnValue(new Promise(() => undefined));
+    lastSocket().serverClose(1006);
+    expect(liveText()).toBe(
+      'Reconnecting. The connection dropped. Ptah tries again automatically. Actions that were in progress may have failed.',
+    );
+    const meta = overlay()?.querySelector('.ptah-ro-meta');
+    expect(meta?.getAttribute('aria-hidden')).toBe('true');
+    expect(liveText()).not.toMatch(/Next try/);
+  });
+
+  it('closes after auth:ok and restores the app', () => {
+    load();
+    authOk();
+    expect(overlayOpen()).toBe(false);
+    const root = document.querySelector('ptah-root');
+    expect(root?.hasAttribute('inert')).toBe(false);
+    expect(root?.hasAttribute('aria-hidden')).toBe(false);
+  });
+
+  it('focuses the action in an action state', () => {
+    load();
+    lastSocket().serverClose(4429, 'too-many');
+    expect(document.activeElement).toBe(visibleAction());
+  });
+});
+
+describe('upload helper (RT-06, PLAN 11)', () => {
+  interface UploadApi {
+    upload(file: unknown, kind: unknown, signal?: AbortSignal): Promise<unknown>;
+  }
+  interface SentRequest {
+    method: string;
+    headers: Record<string, string>;
+    body: unknown;
+    credentials: string;
+    signal?: AbortSignal;
+  }
+  const RESULT = { uploadId: 'u-1', kind: 'image', size: 4, mediaType: 'image/png' };
+
+  const api = (): UploadApi =>
+    (window as unknown as { ptahUpload: UploadApi }).ptahUpload;
+  const pngFile = (name = 'photo.png'): File =>
+    new File([new Uint8Array([137, 80, 78, 71])], name, { type: 'image/png' });
+  const sent = (env: Env): [string, SentRequest] =>
+    env.fetch.mock.calls[0] as [string, SentRequest];
+  const reply = (status: number, body?: unknown): Promise<Response> =>
+    Promise.resolve({
+      status,
+      ok: status >= 200 && status < 300,
+      json: () => Promise.resolve(body),
+    } as unknown as Response);
+
+  it('posts the raw file with the bearer token, kind and extension, and returns the reply', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    const file = pngFile();
+    await expect(api().upload(file, 'image')).resolves.toEqual(RESULT);
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+    const [url, request] = sent(env);
+    expect(url).toBe('/api/upload');
+    expect(request.method).toBe('POST');
+    expect(request.credentials).toBe('omit');
+    expect(request.body).toBe(file);
+    expect(request.headers).toEqual({
+      Authorization: 'Bearer ' + TOKEN,
+      'X-Ptah-Upload-Kind': 'image',
+      'X-Ptah-Upload-Ext': 'png',
+    });
+  });
+
+  it('returns a file reply without mediaType and drops unknown reply fields', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(
+      reply(200, { uploadId: 'u-2', kind: 'file', size: 10, extra: TOKEN }),
+    );
+    const result = await api().upload(pngFile('notes.txt'), 'file');
+    expect(result).toStrictEqual({ uploadId: 'u-2', kind: 'file', size: 10 });
+    expect(sent(env)[1].headers['X-Ptah-Upload-Ext']).toBe('txt');
+  });
+
+  it('lowercases an uppercase extension', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    await api().upload(pngFile('IMG_0001.JPG'), 'image');
+    expect(sent(env)[1].headers['X-Ptah-Upload-Ext']).toBe('jpg');
+  });
+
+  it.each<[string, unknown]>([
+    ['no name', undefined],
+    ['no dot', 'noext'],
+    ['hidden file name', '.bashrc'],
+    ['trailing dot', 'report.'],
+    ['unsafe characters', 'archive.tar-gz'],
+    ['non-ascii', 'photo.pñg'],
+    ['over 10 characters', 'data.abcdefghijk'],
+  ])('omits X-Ptah-Upload-Ext for %s', async (_, name) => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    const blob = new Blob([new Uint8Array([1])], { type: 'image/png' });
+    const file = name === undefined ? blob : pngFile(name as string);
+    await api().upload(file, 'image');
+    const headers = sent(env)[1].headers;
+    expect(Object.keys(headers)).not.toContain('X-Ptah-Upload-Ext');
+    expect(headers['X-Ptah-Upload-Kind']).toBe('image');
+  });
+
+  it('rejects without a request when no token is stored', async () => {
+    const env = load({ token: null });
+    await expect(api().upload(pngFile(), 'image')).rejects.toThrow('not paired');
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects without a request for an unknown kind or a missing file', async () => {
+    const env = load();
+    await expect(api().upload(pngFile(), 'yolo')).rejects.toThrow(Error);
+    await expect(api().upload(null, 'file')).rejects.toThrow(Error);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 413, 415, 429, 500])(
+    'rejects on HTTP %i with the status and never the token or reply body',
+    async (status) => {
+      const env = load();
+      env.fetch.mockReturnValue(reply(status, { reason: 'secret-detail ' + TOKEN }));
+      const error = await api().upload(pngFile(), 'image').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      expect(message).toBe(`Upload failed (HTTP ${status})`);
+      expect(message).not.toContain(TOKEN);
+      expect(message).not.toContain('secret-detail');
+      expect(env.fetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('passes the abort signal to the fetch and rejects once it aborts', async () => {
+    const env = load();
+    env.fetch.mockImplementation(
+      (_url: string, init: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('The operation was aborted.', 'AbortError')),
+          );
+        }),
+    );
+    const controller = new AbortController();
+    const pending = api().upload(pngFile(), 'image', controller.signal);
+    expect(sent(env)[1].signal).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow(/^Upload failed: network error$/);
+  });
+
+  it('sends no signal when none is given', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    await api().upload(pngFile(), 'image');
+    expect(sent(env)[1].signal).toBeUndefined();
+  });
+
+  it('rejects on a network failure with a fixed message', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(Promise.reject(new TypeError('Failed ' + TOKEN)));
+    await expect(api().upload(pngFile(), 'image')).rejects.toThrow(
+      /^Upload failed: network error$/,
+    );
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, unknown]>([
+    ['a non-object', 'ok'],
+    ['a missing uploadId', { kind: 'image', size: 1 }],
+    ['another kind', { uploadId: 'u', kind: 'file', size: 1 }],
+    ['a negative size', { uploadId: 'u', kind: 'image', size: -1 }],
+    ['a non-string mediaType', { uploadId: 'u', kind: 'image', size: 1, mediaType: 1 }],
+  ])('rejects a 200 reply with %s', async (_, body) => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, body));
+    await expect(api().upload(pngFile(), 'image')).rejects.toThrow(
+      /^Upload failed: invalid reply$/,
+    );
+  });
+
+  it('exposes only a frozen upload function and never the token', () => {
+    load();
+    const w = window as unknown as Record<string, unknown>;
+    const exposed = w['ptahUpload'];
+    expect(Object.isFrozen(exposed)).toBe(true);
+    expect(Object.keys(exposed as object)).toEqual(['upload']);
+    expect(typeof api().upload).toBe('function');
+    for (const key of ['ptahUpload', 'vscode', 'ptahClipboard']) {
+      const value = w[key] as Record<string, unknown>;
+      for (const prop of Object.keys(value)) {
+        expect(typeof value[prop]).toBe('function');
+      }
+    }
+    expect(JSON.stringify(exposed)).not.toContain(TOKEN);
+  });
+
+  it('repeats UPLOAD_EXTENSION_PATTERN of remote-upload-store.ts', () => {
+    const literal = (source: string): string => {
+      const match = /const UPLOAD_EXTENSION_PATTERN = (\/.*\/[a-z]*);\n/.exec(source);
+      if (!match) throw new Error('UPLOAD_EXTENSION_PATTERN not found');
+      return match[1];
+    };
+    expect(literal(bridgeJs)).toBe(literal(readFileSync(UPLOAD_STORE_TS, 'utf8')));
+  });
+});

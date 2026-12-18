@@ -75,6 +75,8 @@ function isolatedDbPath(): string {
  * target writes `main.mjs` directly to `dist/apps/ptah-electron`.
  */
 export function resolveElectronEntry(): string {
+  const distDir = process.env['PTAH_E2E_DIST_DIR'];
+  if (distDir) return path.resolve(distDir, 'main.mjs');
   return path.resolve(
     __dirname,
     '..',

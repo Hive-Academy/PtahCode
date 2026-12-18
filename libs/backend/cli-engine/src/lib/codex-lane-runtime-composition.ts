@@ -209,7 +209,9 @@ export function registerCliCodexLaneFactory(
       if (prior && prior.providerId !== providerId)
         throw new Error('Codex lane account unavailable.');
       const budgets = options.laneBudgets ?? {
-        // floor(agentBudget.warnRatio 0.85 x agentBudget.handoffContextTokens 150000)
+        // Codex-internal auto-compact safe ceiling, kept independent of
+        // agentBudget.handoffContextTokens (see CODEX_AUTO_COMPACT_SAFE_CEILING
+        // in codex-lane-budgets.ts).
         autoCompactTokens: 127500,
         toolOutputTokenLimit: 2500,
         webSearch: true,

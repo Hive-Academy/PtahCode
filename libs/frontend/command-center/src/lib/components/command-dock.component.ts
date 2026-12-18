@@ -12,7 +12,7 @@ import {
   viewChild,
   ViewEncapsulation,
 } from '@angular/core';
-import { Activity, Keyboard, LucideAngularModule, Paperclip } from 'lucide-angular';
+import { Activity, Keyboard, LucideAngularModule, MicOff, Paperclip } from 'lucide-angular';
 import {
   AttachmentTrayComponent,
   ComposerAttachMenuComponent,
@@ -152,6 +152,13 @@ export const commandDockStyles = `
         <ptah-command-mic-controls [mode]="micMode()" [state]="micState()" [hasDraft]="hasDraft()"
           (modeChange)="modeChange.emit($event)" />
         <span class="dock-divider" aria-hidden="true"></span>
+        @if (voiceActive()) {
+          <button type="button" ptahIconButton variant="ghost" size="sm" data-testid="dock-end-voice"
+            label="End voice" title="End voice" (click)="endVoice.emit(); focusOrb()">
+            <lucide-angular [img]="MicOff" class="h-4 w-4" aria-hidden="true" />
+          </button>
+          <span class="dock-divider" aria-hidden="true"></span>
+        }
         <ptah-command-close-session-control [turnAbortable]="turnAbortable()" (closeSession)="closeSession.emit()" />
       </div>
       <div class="dock-main">
@@ -196,6 +203,7 @@ export class CommandDockComponent {
   protected readonly Keyboard = Keyboard;
   protected readonly Activity = Activity;
   protected readonly Paperclip = Paperclip;
+  protected readonly MicOff = MicOff;
   protected readonly attachments = inject(ComposerAttachmentsService);
   protected readonly typeShortcut = TYPE_SHORTCUT;
   protected readonly statusShortcut = STATUS_SHORTCUT;
@@ -203,6 +211,8 @@ export class CommandDockComponent {
   public readonly micMode = input.required<CommandMicMode>();
   public readonly micState = input.required<CommandMicState>();
   public readonly voiceOutputState = input.required<CommandVoiceOutputState>();
+  /** True while a voice session is active; shows End voice in the corner toolbar. */
+  public readonly voiceActive = input.required<boolean>();
   public readonly draft = input.required<NarrationDraftSnapshot>();
   public readonly sendError = input<DraftSendError>(null);
   public readonly answersQuestion = input(false);
@@ -234,6 +244,8 @@ export class CommandDockComponent {
   public readonly togglePause = output<void>();
   public readonly skip = output<void>();
   public readonly toggleMute = output<void>();
+  /** Emitted once per End-voice click; stops the voice session but keeps chat and agents running. */
+  public readonly endVoice = output<void>();
   public readonly requestStatus = output<void>();
   /** Emitted once per confirmed Stop work; the only work-stopping output. */
   public readonly stopWork = output<void>();

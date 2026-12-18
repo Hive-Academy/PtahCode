@@ -9,7 +9,11 @@
  * Tier 2 handlers: Refactored to use platform abstractions.
  */
 export { AgentRpcHandlers } from './agent-rpc.handlers';
-export { AgentMessageRpcHandlers } from './agent-message-rpc.handlers';
+export {
+  AgentMessageRpcHandlers,
+  isValidSendMessageParams,
+  SEND_MESSAGE_IDEMPOTENCY_KEY_MAX_CHARS,
+} from './agent-message-rpc.handlers';
 export { AgentOutcomeRpcHandlers } from './agent-outcome-rpc.handlers';
 export { CapabilityMatrixRpcHandlers } from './capability-matrix-rpc.handlers';
 export { RoutingEvidenceRpcHandlers } from './routing-evidence-rpc.handlers';

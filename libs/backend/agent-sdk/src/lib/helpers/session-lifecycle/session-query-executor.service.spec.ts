@@ -21,6 +21,9 @@
  */
 
 import 'reflect-metadata';
+import type { FirstCallMetrics } from '@ptah-extension/platform-core';
+import { emptySections } from './first-call-metrics';
+
 
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
@@ -174,6 +177,7 @@ function makeHarness(
   globalPermissionLevel: PermissionLevel,
   activeAuth: AuthEnv | (() => Readonly<AuthEnv> | null) = {} as AuthEnv,
   compaction: {
+    recordFirstCall?: (sample: FirstCallMetrics) => Promise<void>;
     coordinator?: CompactionCoordinatorSink;
     port?: IContextUsagePort;
     subagentMonitor?: SubagentBudgetSink;
@@ -223,6 +227,7 @@ function makeHarness(
           settingSources: ['project', 'local'],
           env: { ...authEnv, ...input.authEnvOverride },
         },
+        firstCallSections: emptySections(),
         prompt: emptyAsyncIterable<SDKUserMessage>(),
         ...(compaction.subagentCacheTtl
           ? { subagentPromptCacheTtl: compaction.subagentCacheTtl }
@@ -265,6 +270,10 @@ function makeHarness(
     compaction.port ?? null,
     compaction.subagentMonitor ?? null,
     compaction.idle ?? null,
+    null,
+    null,
+    undefined,
+    compaction.recordFirstCall ? { recordFirstCall: compaction.recordFirstCall } : null,
   );
 
   return {
@@ -499,7 +508,7 @@ describe('hosted Claude runtime cancellation', () => {
       hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: toolUseId,
       tool_input: { command: 'private-hook-input' }, session_id, transcript_path: '', cwd: '',
     }, toolUseId, { signal: run.abortController.signal })).resolves.toBe(denial);
-    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
+    expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
       sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
       toolUseIds: [toolUseId], operationId: expect.any(String), disposition: 'policy-deny', origin: 'pre-tool-use',
       callback: 'pre-tool-use', elapsedMs: expect.any(Number),
@@ -619,7 +628,7 @@ describe('hosted Claude runtime cancellation', () => {
             behavior: scenario === 'permission signal aborted' ? 'allow' : 'deny',
           });
         }
-        expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
+        expect(logger.debug).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
           sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
           toolUseIds: [toolUseId], operationId: 'test', disposition: permissionDisposition, origin: permissionOrigin,
           callback: 'can-use-tool', elapsedMs: expect.any(Number),
@@ -752,6 +761,29 @@ function makeConfig(
   };
 }
 
+it('captures one live response per cold or resumed query and ignores released taps', async () => {
+  const recordFirstCall = jest.fn().mockResolvedValue(undefined);
+  const { executor } = makeHarness('ask', {}, { recordFirstCall });
+  const [cold, resumed, ended, aborted] = await Promise.all([
+    executor.executeQuery(makeConfig('cold')),
+    executor.executeQuery(makeConfig('resumed', { resumeSessionId: 'resumed' })),
+    executor.executeQuery(makeConfig('ended')),
+    executor.executeQuery(makeConfig('aborted')),
+  ]);
+  const response = (tokens: number) => ({
+    type: 'assistant', parent_tool_use_id: null,
+    message: { content: [], usage: { input_tokens: tokens } },
+  }) as unknown as SDKMessage;
+  ended.onStreamEnd?.();
+  aborted.abortController.abort();
+  await ended.onMessage?.(response(10));
+  await aborted.onMessage?.(response(11));
+  await resumed.onMessage?.(response(2));
+  await cold.onMessage?.(response(1));
+  await cold.onMessage?.(response(3));
+  expect(recordFirstCall.mock.calls.map(([sample]) => sample.input_tokens)).toEqual([2, 1]);
+});
+
 it('forwards the resolved phase and skills to the SDK options builder', async () => {
   const { executor, buildSpy } = makeHarness('ask');
   const toolProfile = { disallowedTools: [], permission: 'allow' as const };
@@ -824,7 +856,8 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
         expect(input.authEnvOverride).toBeUndefined();
         return {
           options: { model: 'test-model', cwd: '/tmp/test' },
-          prompt: emptyAsyncIterable<SDKUserMessage>(),
+          firstCallSections: emptySections(),
+        prompt: emptyAsyncIterable<SDKUserMessage>(),
         };
       },
     );

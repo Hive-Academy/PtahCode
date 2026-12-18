@@ -23,6 +23,7 @@
 
 import {
   MACHINES_RPC_METHOD_NAMES,
+  REMOTE_ACCESS_RPC_METHOD_NAMES,
   type RpcMethodName,
 } from '@ptah-extension/shared';
 
@@ -643,6 +644,11 @@ export const RPC_HANDLER_MANIFEST = [
     key: 'host.remoteMachines',
     methods: MACHINES_RPC_METHOD_NAMES,
     requires: ['remoteMachines'],
+  },
+  {
+    key: 'host.remoteAccess',
+    methods: REMOTE_ACCESS_RPC_METHOD_NAMES,
+    requires: ['remoteAccess'],
   },
 ] as const satisfies readonly RpcHandlerManifestEntry[];
 

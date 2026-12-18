@@ -626,6 +626,58 @@ describe('chat native session preparation', () => {
     expect(h.publishRuntimeNotices).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['carries', 'a1b2c3d4-0000-4000-8000-000000000001'],
+    ['omits', undefined],
+  ] as const)(
+    '%s the start clientMessageId on the native start config',
+    async (_label, clientMessageId) => {
+      const h = harness();
+      await h.service['launchSdkSession']({
+        logLabel: 'chat:start',
+        tabId: 'tab',
+        workspaceId: originalWorkspace,
+        projectPath: originalWorkspace,
+        prompt: 'hello',
+        ...(clientMessageId ? { clientMessageId } : {}),
+        mcpServerRunning: false,
+        mcpServersOverride: undefined,
+        surfaceMode: undefined,
+        options: { model: 'default' },
+      });
+      const started = h.startChatSession.mock
+        .calls[0][0] as AgentSessionStartConfig;
+      expect(started.runtime).toBe('codex-app-server');
+      if (clientMessageId) expect(started.clientMessageId).toBe(clientMessageId);
+      else expect(started).not.toHaveProperty('clientMessageId');
+      // The runtime profile never sees it: only the adapter consumes it.
+      expect(h.prepare.mock.calls[0][0]).not.toHaveProperty('clientMessageId');
+    },
+  );
+
+  it.each(['clear', 'unknown-native'])(
+    'settles a chat:start whose native command /%s starts no turn',
+    async (commandName) => {
+      const h = harness();
+      Object.assign(h.service, {
+        slashCommandInterceptor: {
+          intercept: () => ({ action: 'native', commandName }),
+        },
+        webviewManager: {
+          broadcastMessage: jest.fn().mockResolvedValue(undefined),
+        },
+      });
+      await expect(
+        h.service.startSession({
+          prompt: `/${commandName}`,
+          tabId: 'tab',
+          clientMessageId: 'a1b2c3d4-0000-4000-8000-000000000002',
+        }),
+      ).resolves.toEqual({ success: true, settled: true });
+      expect(h.startChatSession).not.toHaveBeenCalled();
+    },
+  );
+
   it('passes child policy roots to the native metadata write without changing Codex options', async () => {
     const h = harness();
     const child = mkdtempSync(join(originalWorkspace, 'child-'));
@@ -862,8 +914,8 @@ describe('chat native session preparation', () => {
       error: {
         success: false,
         sessionId,
-        errorCode: 'AUTH_REQUIRED',
-        error: expect.stringContaining('provider (anthropic) differs'),
+        errorCode: 'PROVIDER_MISMATCH',
+        error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
         providerId: 'anthropic',
       },
     });
@@ -891,7 +943,7 @@ describe('chat native session preparation', () => {
    * AC 1.5, 5.5, 6.3: the carry-over never writes the stored session, so a
    * later chat:continue keeps refusing with exactly this five-key shape.
    */
-  it('pins the exact chat:continue AUTH_REQUIRED refusal shape after a provider switch', async () => {
+  it('pins the exact chat:continue PROVIDER_MISMATCH refusal shape after a provider switch', async () => {
     const workspace = resolve(originalWorkspace);
     const resolver: WorkspaceProviderProfileResolver = Object.assign(
       Object.create(WorkspaceProviderProfileResolver.prototype),
@@ -930,11 +982,10 @@ describe('chat native session preparation', () => {
     const expected = {
       success: false,
       sessionId,
-      error:
-        "Cannot resume this session: its provider (anthropic) differs from the workspace's " +
-        "active provider (openai-codex). Restore the session's provider in Settings and retry.",
-      errorCode: 'AUTH_REQUIRED',
+      error: 'This session runs on Claude (API); this workspace now uses Codex (subscription).',
+      errorCode: 'PROVIDER_MISMATCH',
       providerId: 'anthropic',
+      attachmentsNeverAdmitted: true as const,
     };
 
     const result = await h.service.continueSession({
@@ -944,6 +995,7 @@ describe('chat native session preparation', () => {
     });
     expect(result).toStrictEqual(expected);
     expect(Object.keys(result).sort()).toEqual([
+      'attachmentsNeverAdmitted',
       'error',
       'errorCode',
       'providerId',
@@ -1172,6 +1224,7 @@ describe('typed Codex RPC failures', () => {
       expect(result).toEqual({
         success: false,
         error: CODEX_RESUME_PROFILE_CHANGED_MESSAGE,
+        attachmentsNeverAdmitted: true,
       });
     }
     expect(JSON.stringify(result)).not.toContain('CODEX_RUNTIME_FAILED');
@@ -1221,11 +1274,13 @@ describe('typed Codex RPC failures', () => {
           success: false,
           sessionId,
           error: 'Claude launch failed',
+          attachmentsNeverAdmitted: true,
         });
       } else {
         expect(result).toEqual({
           success: false,
           error: 'Claude launch failed',
+          attachmentsNeverAdmitted: true,
         });
       }
       expect(JSON.stringify(result)).not.toContain('CODEX_RUNTIME_FAILED');
@@ -1309,7 +1364,11 @@ describe('typed Codex RPC failures', () => {
                 tabId: 'tab',
                 prompt: 'continue',
               });
-      expect(result).toEqual({ success: false, cancelled: true });
+      expect(result).toEqual(
+        method === 'resume'
+          ? { success: false, cancelled: true }
+          : { success: false, cancelled: true, attachmentsNeverAdmitted: true },
+      );
       expect(h.service['logger'].error).not.toHaveBeenCalled();
       expect(h.service['logger'].warn).not.toHaveBeenCalled();
       expect(

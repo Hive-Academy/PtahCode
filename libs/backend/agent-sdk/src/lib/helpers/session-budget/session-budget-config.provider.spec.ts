@@ -71,7 +71,7 @@ describe('SessionBudgetConfigProvider.getConfig', () => {
       tightenPercent: 50,
       handoffPercent: 80,
       handoffAfterCompactions: 3,
-      tightenWindowTokens: null,
+      tightenWindowTokens: 200_000,
     });
     expect(provider.getConfig()).toEqual(SESSION_BUDGET_DEFAULT_CONFIG);
     expect(warn).not.toHaveBeenCalled();
@@ -186,9 +186,9 @@ describe('SessionBudgetConfigProvider.getConfig', () => {
 
     it('reads a set window as that window', () => {
       const { provider } = makeProvider({
-        'sessionBudget.tightenWindowTokens': 200_000,
+      'sessionBudget.tightenWindowTokens': 300_000,
       });
-      expect(provider.getConfig().tightenWindowTokens).toBe(200_000);
+    expect(provider.getConfig().tightenWindowTokens).toBe(300_000);
     });
   });
 

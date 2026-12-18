@@ -43,7 +43,12 @@ const PROMPT = 'Continue TASK_X from HANDOFF.md: finish batch 3.';
 interface FakeRecord {
   tabId: string;
   realSessionId: string | null;
-  config: { projectPath?: string; workspaceId?: string; sessionName?: string };
+  config: {
+    projectPath?: string;
+    workspaceId?: string;
+    sessionName?: string;
+    sessionRole?: 'command-center';
+  };
   permissionLevel: string;
   currentModel: string;
 }
@@ -731,6 +736,22 @@ describe('SessionHandoffService', () => {
     });
     expect(input.tabId).not.toBe(CALLER);
     expect(h.host.startChildSession).not.toHaveBeenCalled();
+  });
+
+  it('passes the admitted session role to the host (TASK_2026_2470 S-1)', async () => {
+    const h = makeHarness();
+    const caller = h.records.get(CALLER);
+    if (!caller) throw new Error('the caller record is missing');
+    caller.config.sessionRole = 'command-center';
+
+    const result = await h.service.handoff(h.request());
+
+    expect(result).toMatchObject({ ok: true });
+    // Read at final admission, while the predecessor query token still
+    // matched, so host-side teardown cannot lose it.
+    expect(h.host.startHandoffSession.mock.calls[0][0]).toMatchObject({
+      sessionRole: 'command-center',
+    });
   });
 
   it('retries a top-level successor one time after a watchdog stop (TASK_2026_2288 C)', async () => {

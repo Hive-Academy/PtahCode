@@ -16,21 +16,26 @@ import {
   type ProvidersSettingsPatch,
 } from '@ptah-extension/core';
 import {
+  PROVIDER_MODELS_LOADER,
   ProviderModelPickerComponent,
   ProviderModelSearchFieldComponent,
   type ProviderModelSearchOption,
+  type ProviderModelsLoader,
   PtahButtonDirective,
   PtahIconButtonDirective,
 } from '@ptah-extension/ui';
 import {
   CLI_REASONING_EFFORT_VALUES,
   PI_REASONING_EFFORT_VALUES,
+  type ProviderListModelsResult,
+  type ProviderModelInfo,
   type PtahCliReasoningEffort,
 } from '@ptah-extension/shared';
 import {
   SettingsSaveFeedbackService,
   type SettingsSaveResult,
 } from '../feedback/settings-save-feedback.service';
+import { CliInstanceModelsLoader } from '../providers/cli-instance-models-loader.service';
 import {
   cliModelDisplay,
   isCliProcessDump,
@@ -81,6 +86,43 @@ const FOCUS =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
 
 /**
+ * Scopes `PROVIDER_MODELS_LOADER` to this popover's own row (resolved after construction, the
+ * same self-injection the transcript uses for `PTAH_UI_HOST_SOURCES`). An instance row's key
+ * lives in the `ptahCli.<id>` slot; `provider:listModels` reads only the provider-wide slot,
+ * which an instance never writes, so it always reports "no key" for one (TASK_2026_2475 F1).
+ * `CliInstanceModelsLoader` resolves the instance's own key through `ptahCli:listModels { id }`.
+ */
+function instanceModelsLoaderFactory(): ProviderModelsLoader {
+  const host = inject(CliModelEffortPopoverComponent);
+  const instanceLoader = inject(CliInstanceModelsLoader);
+  return {
+    async listModels(): Promise<ProviderListModelsResult> {
+      const row = host.row();
+      if (row.kind !== 'instance')
+        return { models: [], totalCount: 0, source: 'unavailable' };
+      const result = await instanceLoader.listModels(row.id);
+      const models: ProviderModelInfo[] = result.models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        description: model.description ?? '',
+        contextLength: model.contextLength ?? 0,
+        supportsToolUse: false,
+        toolUseUnknown: true,
+      }));
+      return {
+        models,
+        totalCount: models.length,
+        source: result.source,
+        failureReason: result.failureReason,
+        savedAt: result.savedAt,
+        notice: result.notice,
+        error: result.error,
+      };
+    },
+  };
+}
+
+/**
  * The CLI matrix's Model or Effort cell popover (plan :728-734, prototype `#popoverMatrixModel` /
  * `#popoverMatrixEffort`, interactions/orchestration-2/-3). A choice saves at once through
  * `SettingsSaveFeedbackService` with Undo, and the popover closes once it saved.
@@ -105,6 +147,9 @@ const FOCUS =
     ProviderModelPickerComponent,
     PtahButtonDirective,
     PtahIconButtonDirective,
+  ],
+  providers: [
+    { provide: PROVIDER_MODELS_LOADER, useFactory: instanceModelsLoaderFactory },
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `

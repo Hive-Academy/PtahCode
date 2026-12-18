@@ -18,4 +18,60 @@ describe('stripSpokenBlock', () => {
   ])('strips only spoken metadata (%#)', (input, expected) => {
     expect(stripSpokenBlock(input)).toBe(expected);
   });
+
+  it('keeps a decoy spoken comment inside a fence and strips the real one outside it', () => {
+    const input =
+      '```\nExample: <!-- spoken: decoy --> stays as documentation.\n```\n<!-- spoken: real -->Body';
+    expect(stripSpokenBlock(input)).toBe(
+      '```\nExample: <!-- spoken: decoy --> stays as documentation.\n```\nBody',
+    );
+  });
+
+  it('strips a spoken comment that is the only match even when it sits inside a fence', () => {
+    const input = '```\n<!-- spoken: only -->\n```\nBody';
+    expect(stripSpokenBlock(input)).toBe('```\n\n```\nBody');
+  });
+
+  it('strips only the unfenced match when one of two matches is fenced', () => {
+    const input = '~~~\n<!-- spoken: fenced -->\n~~~\n<!-- spoken: outside -->Body';
+    expect(stripSpokenBlock(input)).toBe(
+      '~~~\n<!-- spoken: fenced -->\n~~~\nBody',
+    );
+  });
+
+  it('never lets an unterminated fenced comment consume a later unfenced directive (PtahCode review: unfinished fenced comment reaches external chat)', () => {
+    const input = [
+      '<!-- spoken: real narration -->',
+      'Written explanation.',
+      '~~~',
+      '<!-- spoken: decoy',
+      '~~~',
+      'Keep this paragraph visible.',
+      '<!-- spoken: metadata that must not leak -->',
+    ].join('\n');
+    // Each directive is matched within its own Markdown region: the fenced
+    // opener has no closer before the fence ends, so it stays inside the
+    // fence (kept, as literal code) instead of reaching across to steal the
+    // later directive's closing "-->". Both real directives are stripped
+    // from display and the paragraph between them survives untouched.
+    expect(stripSpokenBlock(input)).toBe(
+      'Written explanation.\n~~~\n<!-- spoken: decoy\n~~~\nKeep this paragraph visible.\n',
+    );
+    expect(stripSpokenBlock(input)).not.toContain('metadata that must not leak');
+  });
+
+  it('never lets a literal comment opener inside a fence consume a real directive outside it (PtahCode review: literal comment opener consumes the real directive)', () => {
+    const input = [
+      'Written explanation.',
+      '~~~',
+      '<!-- spoken: literal example text in the docs',
+      '~~~',
+      '<!-- spoken: actual directive -->',
+    ].join('\n');
+    const result = stripSpokenBlock(input);
+    expect(result).toBe(
+      'Written explanation.\n~~~\n<!-- spoken: literal example text in the docs\n~~~\n',
+    );
+    expect(result).not.toContain('actual directive');
+  });
 });

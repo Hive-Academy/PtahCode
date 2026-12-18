@@ -22,5 +22,6 @@ When `~/.ptah/remote-machines.json` has no machines, PtahCode does not connect t
 
 ## Related
 
+- [Remote browser access](/workspace/remote-browser-access/) — use the desktop app from a phone or another browser on your tailnet.
 - [Opening a workspace](/workspace/opening-a-workspace/)
 - [Logs and diagnostics](/troubleshooting/logs-and-diagnostics/)

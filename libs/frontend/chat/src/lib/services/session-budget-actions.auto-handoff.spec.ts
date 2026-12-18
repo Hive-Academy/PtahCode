@@ -12,7 +12,8 @@ import { SessionHandoffSkillService } from './session-handoff-skill.service';
 
 const TAB = 'tab-1';
 const SESSION = '11111111-1111-4111-8111-111111111111';
-const COMMAND = '/session-handoff Ptah budget monitor requested a handoff because this session used 50.0M tokens.';
+const COMMAND =
+  '/session-handoff Ptah budget monitor requested a handoff when this session reached 50.0M tokens (100% of its 50.0M-token budget).';
 const BUDGET: SessionBudgetState = {
   sessionId: SESSION, stage: 'limit', unit: 'tokens', measure: 'tokens',
   used: 50_000_000, limit: 50_000_000, percent: 100, lowerBound: false,
@@ -43,13 +44,17 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   };
 
   beforeEach(() => {
-    withdraw = jest.fn().mockImplementation((queued) =>
-      store.settle(queued.clientMessageId, 'withdrawn') !== null);
+    withdraw = jest.fn().mockImplementation((queued, onWithdrawn: () => void) => {
+      if (!store.get(queued.clientMessageId)) return false;
+      onWithdrawn();
+      store.settle(queued.clientMessageId, 'withdrawn');
+      return true;
+    });
     enqueue = jest.fn().mockReturnValue(ref);
     TestBed.configureTestingModule({ providers: [
       SessionBudgetActionsService, SessionAutoHandoffService, QueuedFollowUpStore,
       { provide: FollowUpQueueService, useValue: {
-        withdrawBudgetAdvisory: withdraw, enqueueBudgetAdvisory: enqueue, budgetAdvisoryWait: () => null,
+        prepareBudgetAdvisoryRetry: jest.fn(), withdrawBudgetAdvisory: withdraw, enqueueBudgetAdvisory: enqueue, budgetAdvisoryWait: () => null,
       } },
       { provide: ChatStore, useValue: { isCompactingForTab: () => false } },
       { provide: SessionHandoffSkillService, useValue: { probe: jest.fn() } },
@@ -62,6 +67,20 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   });
 
   afterEach(() => TestBed.resetTestingModule());
+
+  it('keeps the failed claim until Retry confirms the original advisory is clear', async () => {
+    seed();
+    autoHandoff.adoptQueued(SESSION, 'original-owner');
+    autoHandoff.transition(SESSION, 'failed');
+    const prepare = TestBed.inject(FollowUpQueueService).prepareBudgetAdvisoryRetry as jest.Mock;
+    prepare.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await service.retryHandoff();
+    expect(prepare).toHaveBeenCalledWith(SESSION, 'original-owner', ref.clientMessageId);
+    expect(autoHandoff.entry(SESSION)?.state).toBe('failed');
+    expect(enqueue).not.toHaveBeenCalled();
+    await service.retryHandoff();
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
 
   it('projects one pending hand-off in every view and clears on delivery', () => {
     const second = Injector.create({ providers: [SessionBudgetActionsService],
@@ -105,8 +124,14 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   it('Cancel withdraws only the automatic item without restoring it', async () => {
     seed();
     const user = queue('user-1', COMMAND);
+    const onSettled = jest.fn(() => {
+      autoHandoff.release(SESSION);
+      expect(autoHandoff.claim(SESSION)).toBe(false);
+    });
+    store.onSettled(ref.clientMessageId, onSettled);
     await service.cancelAutoHandoff();
-    expect(withdraw).toHaveBeenCalledWith(ref);
+    expect(withdraw).toHaveBeenCalledWith(ref, expect.any(Function));
+    expect(onSettled).toHaveBeenCalledWith('withdrawn');
     expect(store.get(ref.clientMessageId)).toBeNull();
     expect(store.get(user.clientMessageId)?.content).toBe(COMMAND);
     expect(service.autoHandoffQueued()).toBe(false);
@@ -130,6 +155,26 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
     expect(autoHandoff.entry(SESSION)?.state).toBe('pending');
     expect(service.autoHandoffQueued()).toBe(true);
     expect(service.wrapUpSent()).toBe(true);
+  });
+
+  it('keeps Cancel visible until the backend confirms the queued withdrawal', async () => {
+    seed();
+    let confirm!: (withdrawn: boolean) => void;
+    withdraw.mockImplementationOnce((_queued, onWithdrawn: () => void) =>
+      new Promise<boolean>((resolve) => {
+        confirm = (withdrawn) => {
+          if (withdrawn) onWithdrawn();
+          resolve(withdrawn);
+        };
+      }),
+    );
+
+    const cancellation = service.cancelAutoHandoff();
+    expect(service.autoHandoffQueued()).toBe(true);
+    confirm(true);
+    await cancellation;
+    expect(autoHandoff.entry(SESSION)?.state).toBe('cancelled');
+    expect(service.autoHandoffQueued()).toBe(false);
   });
 
   // The callers (coordinator, source closer) gate the automatic trigger on

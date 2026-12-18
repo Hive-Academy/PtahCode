@@ -18,6 +18,7 @@ import { registerElectronCodexAccountProbe } from './codex-account-probe-composi
 import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 import { registerElectronCliSetup } from './cli-setup-composition';
 import { registerTaskEndHookComposition } from './task-end-hook-composition';
+import { registerElectronDiagnosticsWorker } from './ts-diagnostics-worker-composition';
 import { registerElectronTreeSitterWorker } from './tree-sitter-worker-composition';
 
 import {
@@ -299,6 +300,7 @@ export function registerPhase2Libraries(
   // Before workspace-intelligence: its registration resolves the parser,
   // which reads the optional worker factory once, at construction.
   registerElectronTreeSitterWorker(container, logger);
+  registerElectronDiagnosticsWorker(container, logger, resolveBundleDir());
   registerWorkspaceIntelligenceServices(container, logger);
   // Override the Phase 0 diagnostics stub with the real TypeScript compiler
   // provider. Must come AFTER workspace-intelligence so IFileSystemProvider is

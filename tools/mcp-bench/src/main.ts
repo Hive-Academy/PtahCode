@@ -64,6 +64,7 @@ import {
   unscoredScenarios,
   runCopyScenarios,
   runSessionScenarios,
+  worktreeTaskRepo,
   type SessionDeps,
   type LifecycleResult,
 } from './lifecycle/lifecycle-scenarios';
@@ -466,6 +467,16 @@ async function runBench(options: BenchOptions): Promise<number> {
       // Phase 2: the main host on the pinned corpus.
       const lifecycle: LifecycleResult[] = [];
       let runs: SuiteRun[] = [];
+      // Every root besides `corpus.path` that a suite or scenario calls a tool
+      // on. The host mints one credential per root; a root left out answers
+      // HTTP 401/403. The scenario-9 repository is listed before it exists:
+      // the gate matches the URL segment as a string, not as a directory.
+      const extraRoots = [
+        ...(memoryRoots === null
+          ? []
+          : [memoryRoots.rootA, memoryRoots.rootB, memoryRoots.worktreeOfA]),
+        worktreeTaskRepo(join(scratch, 'scenario9')),
+      ];
       const host = await startHost(
         target,
         corpus.path,
@@ -473,6 +484,8 @@ async function runBench(options: BenchOptions): Promise<number> {
         hosts,
         memoryRoots,
         log,
+        undefined,
+        extraRoots,
       ).catch((error: unknown) => hostFailed('main', error));
       if (typeof host === 'string') {
         runs = build(new Set(['ptah_search_text']), null).map((definition) => ({

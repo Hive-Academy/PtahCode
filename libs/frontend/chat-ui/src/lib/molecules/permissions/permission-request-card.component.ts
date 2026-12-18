@@ -140,7 +140,7 @@ import {
           <lucide-angular [img]="CheckIcon" class="w-3 h-3" />
           Allow
         </button>
-        @if (request().sessionId && request().canAlwaysAllow !== false) {
+        @if (request().sessionId && request().canAlwaysAllow !== false && alwaysAllowAvailable()) {
         <button
           class="btn btn-xs btn-info gap-0.5 px-2"
           (click)="respond('always_allow')"
@@ -206,6 +206,7 @@ export class PermissionRequestCardComponent {
   protected readonly ClockIcon = Clock;
   private readonly clockNow = inject(WallClockService).now('second');
   private readonly vscode = inject(VSCodeService);
+  protected readonly alwaysAllowAvailable = computed(() => this.vscode.alwaysAllowAvailable);
   readonly expired = computed(() => {
     const timeout = this.request().timeoutAt;
     return timeout > 0 && this.clockNow() >= timeout;

@@ -86,6 +86,8 @@ export interface LiveSessionStatsPublisherOptions {
   readonly runToken: string;
   /** Absent: the publisher is inert. */
   readonly onLiveStats?: LiveStatsCallback;
+  /** Synchronous backend observer, independent of the host throttle. */
+  readonly onBudgetUsage?: (snapshot: SessionStatsEntry) => void;
   readonly logger: Logger;
   readonly readMainContext: () => MainContextReading | null;
   readonly clock?: LiveStatsClock;
@@ -135,6 +137,7 @@ export class LiveSessionStatsPublisher {
   private readonly inert: boolean;
   /** Latest usage per API `message.id` since the last result boundary. */
   private readonly usageById = new Map<string, MessageUsage>();
+  private readonly usageByModel = new Map<string, MessageUsage>();
   /** The usage map changed since the last flush. */
   private dirty = false;
   /** A visible owner cache change still needs a live publication. */
@@ -159,7 +162,9 @@ export class LiveSessionStatsPublisher {
 
   constructor(private readonly options: LiveSessionStatsPublisherOptions) {
     this.clock = options.clock ?? REAL_CLOCK;
-    this.inert = !options.onLiveStats || options.statsGeneration === null;
+    this.inert =
+      (!options.onLiveStats && !options.onBudgetUsage) ||
+      options.statsGeneration === null;
   }
 
   /**
@@ -185,15 +190,19 @@ export class LiveSessionStatsPublisher {
     this.sessionId = sessionId;
     this.detachWatcher = detach;
     // Frames seen before `init` publish with the first flush.
-    if (this.usageById.size > 0) this.requestFlush();
+    if (this.usageById.size > 0) {
+      this.publishBudgetUsage();
+      this.requestFlush();
+    }
   }
 
   /** Read one SDK message of the stream. Never throws. */
   observe(message: SDKMessage): void {
-    if (this.inert || this.released || this.disposed) return;
+    if (this.inert || this.released || this.disposed || this.settling) return;
     try {
       let flush = false;
       if (message.type === 'assistant' && this.recordUsage(message)) {
+        this.publishBudgetUsage();
         flush = true;
       }
       // A subagent started or worked: the agent count is read at flush time.
@@ -213,7 +222,7 @@ export class LiveSessionStatsPublisher {
   onResult(): void {
     if (this.inert) return;
     this.cancelTimer();
-    this.usageById.clear();
+    this.resetUsage();
     this.dirty = false;
     if (this.released || this.disposed) return;
     this.clearEstimate();
@@ -252,7 +261,7 @@ export class LiveSessionStatsPublisher {
     this.disposed = true;
     this.cancelTimer();
     this.detach();
-    this.usageById.clear();
+    this.resetUsage();
     this.dirty = false;
     if (this.inert || this.released) return;
     try {
@@ -312,7 +321,7 @@ export class LiveSessionStatsPublisher {
       this.cancelTimer();
       // The owner state that held the watcher is gone.
       this.detachWatcher = null;
-      this.usageById.clear();
+      this.resetUsage();
       this.dirty = false;
       if (this.released || this.disposed) return;
       this.released = true;
@@ -333,40 +342,61 @@ export class LiveSessionStatsPublisher {
     const output = usage.output_tokens ?? 0;
     const cacheRead = usage.cache_read_input_tokens ?? 0;
     const cacheCreation = usage.cache_creation_input_tokens ?? 0;
-    const previous = this.usageById.get(id);
-    if (!previous) {
-      if (input + output + cacheRead + cacheCreation === 0) return false;
-      this.usageById.set(id, {
-        model,
-        input,
-        output,
-        cacheRead,
-        cacheCreation,
-      });
-      this.dirty = true;
-      return true;
-    }
-    // Partial and final frames of one message report the same usage growing;
-    // the max keeps a late frame with a partial count from shrinking it.
+    const previous = this.usageById.get(id) ?? emptyUsage(model);
+    const total = this.usageByModel.get(previous.model) ?? emptyUsage(previous.model);
+    const next = { input, output, cacheRead, cacheCreation };
     let grew = false;
-    if (input > previous.input) {
-      previous.input = input;
+    for (const key of ['input', 'output', 'cacheRead', 'cacheCreation'] as const) {
+      const delta = next[key] - previous[key];
+      if (delta <= 0) continue;
+      total[key] += delta;
+      previous[key] = next[key];
       grew = true;
     }
-    if (output > previous.output) {
-      previous.output = output;
-      grew = true;
+    if (grew) {
+      this.usageById.set(id, previous);
+      this.usageByModel.set(previous.model, total);
+      this.dirty = true;
     }
-    if (cacheRead > previous.cacheRead) {
-      previous.cacheRead = cacheRead;
-      grew = true;
-    }
-    if (cacheCreation > previous.cacheCreation) {
-      previous.cacheCreation = cacheCreation;
-      grew = true;
-    }
-    if (grew) this.dirty = true;
     return grew;
+  }
+
+  private resetUsage(): void {
+    this.usageById.clear();
+    this.usageByModel.clear();
+  }
+
+  private publishBudgetUsage(): void {
+    const { onBudgetUsage, statsGeneration } = this.options;
+    if (!onBudgetUsage || !this.dirty || !this.canFlush() ||
+        statsGeneration === null || this.sessionId === null) return;
+    try {
+      this.publishSnapshot(this.sessionId, statsGeneration);
+    } catch (error: unknown) {
+      // degradation-audit: reported - retain dirty usage for the normal flush.
+      this.warnOnce('budget', 'Live budget publication failed', error);
+    }
+  }
+
+  /** Write each changed estimate once. A throttled reread gets fresh cache/agent data. */
+  private publishSnapshot(sessionId: SessionId, generation: number): SessionStatsEntry | null {
+    const rows = this.dirty ? this.estimateRows() : null;
+    const snapshot = this.options.statsOwner.publishLive(
+      sessionId,
+      generation,
+      this.options.runToken,
+      rows,
+    );
+    if (rows && snapshot?.provisional) {
+      this.dirty = false;
+      try {
+        this.options.onBudgetUsage?.(snapshot);
+      } catch (error: unknown) {
+        // degradation-audit: reported - keep the host publication independent.
+        this.warnOnce('budget', 'Live budget observation failed', error);
+      }
+    }
+    return snapshot;
   }
 
   private canFlush(): boolean {
@@ -384,6 +414,7 @@ export class LiveSessionStatsPublisher {
    * leave it to the one trailing timer, which coalesces every change.
    */
   private requestFlush(): void {
+    if (!this.options.onLiveStats) return;
     if (!this.canFlush() || this.timer !== null) return;
     const now = this.clock.now();
     if (
@@ -427,16 +458,7 @@ export class LiveSessionStatsPublisher {
       return;
     }
     this.lastPublishAt = this.clock.now();
-    // Unchanged usage passes `null`: the owner keeps the run's estimate and
-    // only re-reads what else changed (the agent count).
-    const rows = this.dirty ? this.estimateRows() : null;
-    this.dirty = false;
-    const snapshot = this.options.statsOwner.publishLive(
-      this.sessionId,
-      generation,
-      this.options.runToken,
-      rows !== null && rows.length > 0 ? rows : null,
-    );
+    const snapshot = this.publishSnapshot(this.sessionId, generation);
     if (snapshot === null) return;
     const provisional = snapshot.provisional === true;
     if (
@@ -518,19 +540,7 @@ export class LiveSessionStatsPublisher {
 
   /** One row per raw model, priced from the rate card. */
   private estimateRows(): RunModelUsage[] {
-    const byModel = new Map<string, MessageUsage>();
-    for (const usage of this.usageById.values()) {
-      const sum = byModel.get(usage.model);
-      if (sum) {
-        sum.input += usage.input;
-        sum.output += usage.output;
-        sum.cacheRead += usage.cacheRead;
-        sum.cacheCreation += usage.cacheCreation;
-      } else {
-        byModel.set(usage.model, { ...usage });
-      }
-    }
-    return [...byModel.values()].map((usage) => ({
+    return [...this.usageByModel.values()].map((usage) => ({
       model: usage.model,
       inputTokens: usage.input,
       outputTokens: usage.output,
@@ -629,7 +639,11 @@ export class LiveSessionStatsPublisher {
   }
 }
 
-function hasParentToolUse(message: SDKMessage): boolean {
+function emptyUsage(model: string): MessageUsage {
+  return { model, input: 0, output: 0, cacheRead: 0, cacheCreation: 0 };
+}
+
+export function hasParentToolUse(message: SDKMessage): boolean {
   return (
     'parent_tool_use_id' in message &&
     typeof message.parent_tool_use_id === 'string' &&

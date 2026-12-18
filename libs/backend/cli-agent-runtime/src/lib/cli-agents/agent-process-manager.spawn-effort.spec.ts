@@ -190,6 +190,30 @@ describe('native spawn effort and session evidence', () => {
     }
   });
 
+  it.each([
+    ['another-model', null],
+    ['route-model', 'max'],
+  ] as const)('binds the routed effort to the routed model when the request names %s', async (model, sent) => {
+    const f = fixture();
+    const routeFacts: TrustedSpawnRouteFacts = {
+      ...request.routeFacts,
+      model: 'route-model',
+      routedEffort: 'max',
+      spawnRoutingPolicy: 'advise',
+    };
+    const spawn = { ...request, model, effort: undefined, routeFacts };
+    f.runSdk.mockRejectedValue(new Error('SDK failed after admission'));
+    const ticket = f.manager.beginSpawn(spawn);
+    f.manager.markSpawnReplied(ticket);
+
+    try {
+      await expect(f.manager.executeSpawn(ticket, spawn)).rejects.toThrow('SDK failed');
+      expect(f.manager.getStatus(ticket.agentId)).toMatchObject({ spawnEffort: { sent } });
+    } finally {
+      await f.manager.disposeAll();
+    }
+  });
+
   it.each(['completed', 'stopped'] as const)('captures the session when the turn is %s', async (status) => {
     const f = fixture();
     const abort = new AbortController();

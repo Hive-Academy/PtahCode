@@ -375,6 +375,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expect(onAdmitted).not.toHaveBeenCalled();
       expectNothingLaunched(h);
@@ -402,6 +403,7 @@ describe('ChatSessionService carry-over launch', () => {
         expect(result).toEqual({
           success: false,
           error: CARRY_OVER_PROVIDER_CHANGED,
+          attachmentsNeverAdmitted: true,
         });
         expect(h.prepare).toHaveBeenCalledTimes(1);
         expectNothingLaunched(h);
@@ -423,6 +425,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expect(h.resolveProviderProfileForWorkspace).toHaveBeenCalledTimes(1);
       expectNothingLaunched(h);
@@ -449,6 +452,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expectNothingLaunched(h);
     });
@@ -461,6 +465,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expectNothingLaunched(h);
     });
@@ -477,6 +482,7 @@ describe('ChatSessionService carry-over launch', () => {
       ).resolves.toEqual({
         success: false,
         error: CARRY_OVER_PROVIDER_CHANGED,
+        attachmentsNeverAdmitted: true,
       });
       expectNothingLaunched(h);
     });
@@ -497,6 +503,7 @@ describe('ChatSessionService carry-over launch', () => {
       expect(result).toEqual({
         success: false,
         error: CARRY_OVER_START_FAILED,
+        attachmentsNeverAdmitted: true,
       });
       expectNothingLaunched(h);
       expectNoSentinel(h, result);
@@ -531,6 +538,7 @@ describe('ChatSessionService carry-over launch', () => {
       expect(result).toEqual({
         success: false,
         error: CARRY_OVER_START_FAILED,
+        attachmentsNeverAdmitted: true,
       });
       expect(h.startChatSession).toHaveBeenCalledTimes(1);
       expect(h.pendingLineage.has(TAB_ID)).toBe(false);
@@ -550,7 +558,11 @@ describe('ChatSessionService carry-over launch', () => {
 
       const result = await h.service.startSession(params());
 
-      expect(result).toEqual({ success: false, error: error.message });
+      expect(result).toEqual({
+        success: false,
+        error: error.message,
+        attachmentsNeverAdmitted: true,
+      });
       expect(h.logger.error).toHaveBeenCalledWith(
         'RPC: chat:start failed',
         error,

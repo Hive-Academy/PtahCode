@@ -7,6 +7,8 @@
  * Kept free of worker side effects so it can be tested without a worker.
  */
 
+import { LOCAL_INFERENCE } from './embedder-worker-protocol';
+
 /** Texts per pipeline call. Symbol texts are short, so padding stays cheap. */
 export const EMBED_BATCH_SIZE = 32;
 
@@ -18,7 +20,7 @@ export interface FeatureTensor {
 
 export type FeatureExtractor = (
   texts: string[],
-  options: { pooling: string; normalize: boolean },
+  options: { pooling: 'cls' | 'mean'; normalize: boolean },
 ) => Promise<FeatureTensor>;
 
 /**
@@ -31,6 +33,7 @@ export async function embedInBatches(
   extract: FeatureExtractor,
   texts: readonly string[],
   batchSize: number = EMBED_BATCH_SIZE,
+  pooling: 'cls' | 'mean' = LOCAL_INFERENCE.embedder.pooling,
 ): Promise<number[][]> {
   if (!Number.isInteger(batchSize) || batchSize < 1) {
     throw new RangeError(
@@ -40,7 +43,10 @@ export async function embedInBatches(
   const out: number[][] = [];
   for (let start = 0; start < texts.length; start += batchSize) {
     const chunk = texts.slice(start, start + batchSize);
-    const tensor = await extract(chunk, { pooling: 'mean', normalize: true });
+    const tensor = await extract(chunk, {
+      pooling,
+      normalize: LOCAL_INFERENCE.embedder.normalize,
+    });
     out.push(...splitRows(tensor, chunk.length));
   }
   return out;

@@ -1,3 +1,4 @@
+import type { Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import type {
   PlanLimitSpendRow,
@@ -5,7 +6,7 @@ import type {
 } from './plan-limit-card.types';
 import { PlanLimitUsageRowsComponent } from './plan-limit-usage-rows.component';
 
-function render<T>(type: new (...args: never[]) => T, inputs: Record<string, unknown>): HTMLElement {
+function render<T>(type: Type<T>, inputs: Record<string, unknown>): HTMLElement {
   const fixture = TestBed.createComponent(type);
   for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
   fixture.detectChanges();
@@ -66,8 +67,25 @@ describe('PlanLimitUsageRowsComponent', () => {
     const dense = renderUsage(usageVm(), 'dense');
     const denseReason = dense.querySelector('[data-testid="plan-limit-usage-reason"]');
     expect(text(denseReason)).toBe(REASON);
-    expect(denseReason?.classList).toContain('line-clamp-1');
+    expect(denseReason?.classList).toContain('line-clamp-3');
     expect(denseReason?.classList).not.toContain('line-clamp-2');
+  });
+
+  // code-logic-review.md finding 2: when the card hides its own notice
+  // because it repeats this reason, the reason is the only copy left and
+  // must not be clamped behind a `title` tooltip a touch or keyboard user
+  // cannot reach.
+  it('drops the clamp when the card notice is hidden in favour of this reason', () => {
+    const fixture = TestBed.createComponent(PlanLimitUsageRowsComponent);
+    fixture.componentRef.setInput('usage', usageVm());
+    fixture.componentRef.setInput('cardTitle', 'Grok');
+    fixture.componentRef.setInput('reasonClamped', false);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const reason = el.querySelector('[data-testid="plan-limit-usage-reason"]');
+    expect(reason?.classList).not.toContain('line-clamp-2');
+    expect(reason?.classList).not.toContain('line-clamp-3');
+    expect(text(reason)).toBe(REASON);
   });
 
   // §1.2 rule 1: the remaining figures are rows in the limit-row geometry.

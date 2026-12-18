@@ -77,6 +77,7 @@ function mount(): {
   const activeTab = signal<{ id: string; messages: unknown[]; status: string; workflow?: 'harness-configure' | 'setup-project-prompt' } | null>(null);
   const tabManager = {
     activeTabId: activeTabId.asReadonly(),
+    backgroundTabsRevision: signal(0).asReadonly(),
     activeTab: activeTab.asReadonly(),
     activeTabSessionId: sessionId.asReadonly(),
     activeTabStatus: signal(null).asReadonly(),

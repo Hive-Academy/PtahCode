@@ -8,7 +8,7 @@
  */
 
 import { TestBed } from '@angular/core/testing';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { BROWSER_FALLBACK_METHOD_NAMES, MESSAGE_TYPES } from '@ptah-extension/shared';
 import { LoggingService } from './logging.service';
 import {
   VSCodeService,
@@ -227,6 +227,151 @@ describe('VSCodeService', () => {
       service = TestBed.inject(VSCodeService);
 
       expect(service.isElectron).toBe(false);
+    });
+  });
+
+  // ── isRemoteClient getter ─────────────────────────────────────────────────
+
+  describe('isRemoteClient getter', () => {
+    it('returns true only when the bridge config sets isRemoteClient=true', () => {
+      installVsCodeApi({ isElectron: true, isRemoteClient: true });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      expect(service.isRemoteClient).toBe(true);
+      // A remote client also reports Electron, so callers check this flag first.
+      expect(service.isElectron).toBe(true);
+    });
+
+    it('returns false for the Electron desktop window (flag absent)', () => {
+      installVsCodeApi({ isElectron: true });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      expect(service.isRemoteClient).toBe(false);
+    });
+
+    it('returns false when no globals are installed', () => {
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      expect(service.isRemoteClient).toBe(false);
+    });
+  });
+
+  describe('isAvailableRemotely()', () => {
+    const snapshot = {
+      v: 1,
+      permissionCeiling: 'auto-edit',
+      alwaysAllow: false,
+      unavailable: [
+        { method: 'workspace:registerFolder', reason: 'host-only' },
+        { method: 'remoteAccess:enable', reason: 'desktop-admin' },
+        { method: 'file:pick', reason: 'browser-fallback', fallback: 'upload' },
+      ],
+    } as const;
+
+    function setup(
+      isRemoteClient: boolean,
+      remoteCapabilities: WebviewConfig['remoteCapabilities'],
+    ) {
+      installVsCodeApi({ isElectron: true, isRemoteClient, remoteCapabilities });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+      expect(service.remoteCapabilities).toEqual(remoteCapabilities);
+    }
+
+    it('ignores all restrictions on desktop', () => {
+      setup(false, snapshot);
+      for (const { method } of snapshot.unavailable) {
+        expect(service.isAvailableRemotely(method)).toBe(true);
+      }
+      expect(service.isAvailableRemotely('workspace:addFolder')).toBe(true);
+    });
+
+    it('blocks only listed methods for every snapshot reason', () => {
+      setup(true, snapshot);
+      for (const { method } of snapshot.unavailable) {
+        expect(service.isAvailableRemotely(method)).toBe(false);
+      }
+      expect(service.isAvailableRemotely('workspace:addFolder')).toBe(true);
+      expect(service.isAvailableRemotely('workspace:listRecent')).toBe(true);
+    });
+
+    it.each([
+      { state: 'missing', capabilities: undefined },
+      {
+        state: 'incomplete',
+        capabilities: {
+          incomplete: true,
+          permissionCeiling: 'auto-edit',
+          alwaysAllow: false,
+        } as const,
+      },
+    ])(
+      'fails closed for every method with $state capabilities',
+      ({ capabilities }) => {
+        setup(true, capabilities);
+        // A host-only method the client has no fallback for either.
+        expect(service.isAvailableRemotely('workspace:registerFolder')).toBe(
+          false,
+        );
+        // Every known browser-fallback method.
+        for (const method of BROWSER_FALLBACK_METHOD_NAMES) {
+          expect(service.isAvailableRemotely(method)).toBe(false);
+        }
+        // A method that would otherwise be shared is also blocked: the
+        // snapshot is not trusted at all until a real one arrives.
+        expect(service.isAvailableRemotely('workspace:listRecent')).toBe(
+          false,
+        );
+      },
+    );
+  });
+
+  describe('openExternalLinkFallback()', () => {
+    function setup(
+      isRemoteClient: boolean,
+      remoteCapabilities: WebviewConfig['remoteCapabilities'],
+    ) {
+      installVsCodeApi({ isElectron: true, isRemoteClient, remoteCapabilities });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+    }
+
+    afterEach(() => {
+      (window.open as jest.Mock | undefined)?.mockRestore?.();
+    });
+
+    it('opens the link itself and returns true when the host route is unavailable', () => {
+      setup(true, undefined);
+      const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
+      expect(
+        service.openExternalLinkFallback('https://example.com/doc'),
+      ).toBe(true);
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://example.com/doc',
+        '_blank',
+        'noopener,noreferrer',
+      );
+    });
+
+    it('returns false without opening anything on desktop', () => {
+      setup(false, undefined);
+      const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
+      expect(service.openExternalLinkFallback('https://example.com')).toBe(
+        false,
+      );
+      expect(openSpy).not.toHaveBeenCalled();
+    });
+
+    it('returns false without opening anything for a non-http(s) URL', () => {
+      setup(true, undefined);
+      const openSpy = jest.spyOn(window, 'open').mockReturnValue(null);
+      expect(
+        service.openExternalLinkFallback('javascript:alert(1)'),
+      ).toBe(false);
+      expect(openSpy).not.toHaveBeenCalled();
     });
   });
 

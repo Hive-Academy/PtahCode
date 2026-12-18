@@ -54,6 +54,7 @@ import type { ThothRuntimeRefs } from '@ptah-extension/thoth-runtime';
 import type { GatewayService } from '@ptah-extension/messaging-gateway';
 import type { GatewayChatBridge } from '@ptah-extension/gateway-chat-bridge';
 import type { LaneOutcomesDisposer } from '@ptah-extension/lane-outcomes';
+import type { RemoteAccessShutdown } from '@ptah-extension/remote-access';
 import type { UpdateManager } from '../services/update/update-manager';
 
 /**
@@ -119,6 +120,9 @@ export interface BootRefs extends ThothRuntimeRefs {
   /** GitHub-releases update checker. Created after the window. */
   updateManager: UpdateManager | null;
   remoteMachines: { dispose: () => void } | null;
+  remoteAccess: RemoteAccessShutdown | null;
+  /** Forwards turn/queue/failure signals to the upload store (Batch 22). Disposed before `remoteAccess`. */
+  remoteUploadRetention: { dispose: () => void } | null;
   /** Detached review queue worker and its drain interval. */
   reviewWorker: {
     dispose: () => void;
@@ -241,6 +245,7 @@ export interface BootRefs extends ThothRuntimeRefs {
    * writes nothing. Captured after DI so quit never builds a new parser.
    */
   treeSitterParser: { dispose: () => void } | null;
+  diagnosticsProvider: { dispose(): Promise<void> } | null;
   /**
    * Window-bounds persistence storage. Not a disposable — `app.on('activate')`
    * needs it to recreate the window on macOS.
@@ -267,6 +272,8 @@ export function createEmptyBootRefs(): BootRefs {
     chatBridge: null,
     updateManager: null,
     remoteMachines: null,
+    remoteAccess: null,
+    remoteUploadRetention: null,
     reviewWorker: null,
     taskEndHook: null,
     cliRegistry: null,
@@ -285,6 +292,7 @@ export function createEmptyBootRefs(): BootRefs {
     searchWorker: null,
     usageImportWorker: null,
     treeSitterParser: null,
+    diagnosticsProvider: null,
     resolvedStateStorage: null,
   };
 }

@@ -1,0 +1,105 @@
+<style>
+/* V2.1 additions: container/button split for cells, twin gauges, family
+   rows, and the disclosure. Joined after the V2 stylesheet, so these rules
+   win on conflict. */
+
+.cell {
+  position: relative;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--ptah-card-radius-inset);
+  background: var(--surface-block-fill);
+  color: var(--base-content);
+  padding: var(--ptah-space-2) var(--ptah-space-1);
+}
+
+/* The button is the split of V2's .cell. It carries the tooltip and the
+   accessible name; the container stays a plain div. */
+.cell-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ptah-space-1);
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: inherit;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.cell-main:focus-visible { outline: 2px solid var(--base-content); outline-offset: 2px; }
+
+/* Twin gauges: two equal rings side by side, never concentric. */
+.dial-pair { display: flex; gap: 6px; align-items: flex-start; justify-content: center; }
+.gauge { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
+.dial { position: relative; width: 30px; height: 30px; display: grid; place-items: center; }
+.ring-gauge { width: 30px; height: 30px; display: block; transform: rotate(-90deg); }
+.dial-value {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--base-content);
+  line-height: 1;
+  pointer-events: none;
+}
+.gauge-cap { font-size: 9px; color: var(--base-content-muted); white-space: nowrap; }
+
+/* not-confirmed is visible without colour: the track goes dashed. */
+.ring-unconfirmed { color: var(--state-ink-idle); }
+.gauge[data-state="not-confirmed"] .ring-track { stroke-dasharray: 2 2; }
+
+/* Family cells span the whole grid; family rows stack full width. */
+.cell-wide { grid-column: 1 / -1; }
+.cell-wide .cell-main { align-items: flex-start; }
+.family-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ptah-space-2);
+  align-self: stretch;
+  min-width: 0;
+  padding: var(--ptah-space-1) 0;
+}
+.family-row .cell-name { flex: 1 1 0; }
+
+/* Disclosure, one per provider cell. */
+.disclose {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--rounded-btn);
+  color: var(--base-content-muted);
+  cursor: pointer;
+}
+.disclose:hover { background: var(--surface-block-fill-hover); }
+.disclose:focus-visible { outline: 2px solid var(--base-content); outline-offset: -2px; }
+.chev-ic { width: 14px; height: 14px; transition: transform var(--ptah-duration-fast) var(--ptah-ease-standard); }
+.disclose[aria-expanded="true"] .chev-ic { transform: rotate(180deg); }
+
+/* Detail panel, one row per window. */
+.detail-panel {
+  border-top: 1px solid var(--surface-border);
+  padding: var(--ptah-space-2) var(--ptah-space-3);
+  background: var(--surface-block-fill);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.det-item { color: inherit; }
+.det-item + .det-item { border-top: 1px solid var(--surface-border); margin-top: var(--ptah-space-1); padding-top: var(--ptah-space-1); }
+</style>
+</head>
+<body>

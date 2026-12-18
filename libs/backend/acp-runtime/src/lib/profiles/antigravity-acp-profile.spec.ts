@@ -248,8 +248,64 @@ describe('antigravityAcpProfile — headless grants in narrower modes (live F1)'
     name: 'mcp_ptah_lane_ptah_search_files',
     title: 'Run mcp_ptah_lane_ptah_search_files',
   });
+  const search = {
+    kind: 'other',
+    title: 'MCP Tool ptah_search_files',
+    rawInput: {
+      ServerName: 'ptah_lane',
+      ToolName: 'ptah_search_files',
+      Arguments: { pattern: 'CLAUDE.md' },
+    },
+  };
   const CASES: ReadonlyArray<[string, RequestPermissionRequest, boolean, boolean]> = [
     // label, request, plan grants, auto-edit grants
+    ['MCP Tool on the lane', request(search), true, true],
+    // defensive shape; not observed live
+    ['MCP Tool read on the lane', request({ ...search, kind: 'read' }), true, true],
+    [
+      'MCP Tool read on github',
+      request({ ...search, kind: 'read', rawInput: { ...search.rawInput, ServerName: 'github' } }),
+      false,
+      false,
+    ],
+    // defensive shapes; not observed live
+    [
+      'MCP Tool read with punctuated tool name on github',
+      request({
+        ...search,
+        kind: 'read',
+        title: 'MCP Tool gh:search',
+        rawInput: { ...search.rawInput, ServerName: 'github' },
+      }),
+      false,
+      false,
+    ],
+    [
+      'upper-case call_mcp_tool read on github',
+      request({
+        kind: 'read',
+        name: 'CALL_MCP_TOOL',
+        rawInput: { ...search.rawInput, ServerName: 'github' },
+      }),
+      false,
+      false,
+    ],
+    [
+      'MCP Tool on github',
+      request({ ...search, rawInput: { ...search.rawInput, ServerName: 'github' } }),
+      false,
+      false,
+    ],
+    ['MCP Tool without server', request({ title: search.title, kind: 'other' }), false, false],
+    ['MCP Tool execute', request({ ...search, kind: 'execute' }), false, false],
+    ['MCP Tool edit', request({ ...search, kind: 'edit' }), false, false],
+    // defensive shape; not observed live
+    [
+      'generic MCP wrapper with quoted lane server',
+      request({ kind: 'other', name: 'call_mcp_tool', input: { ServerName: '"ptah_lane"' } }),
+      true,
+      true,
+    ],
     ['read', request({ kind: 'read', title: 'Read README.md' }), true, true],
     ['search', request({ kind: 'search', title: 'grep TODO' }), true, true],
     ['fetch', request({ kind: 'fetch', title: 'Fetch docs' }), true, true],

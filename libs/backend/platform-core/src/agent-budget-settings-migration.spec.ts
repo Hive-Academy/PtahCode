@@ -34,7 +34,7 @@ describe('migrateAgentBudgetSettings', () => {
   it('retains invalid source values, uses defaults, and warns once per key', () => {
     write({ compaction: { subagentHandoffTokens: -1, subagentStopWeightedTokens: 'bad' } });
     migrate();
-    expect(read()).toMatchObject({ compaction: { subagentHandoffTokens: -1, subagentStopWeightedTokens: 'bad' }, agentBudget: { handoffContextTokens: 150_000, stopWeightedTokens: 3_000_000 } });
+    expect(read()).toMatchObject({ compaction: { subagentHandoffTokens: -1, subagentStopWeightedTokens: 'bad' }, agentBudget: { handoffContextTokens: 600_000, stopWeightedTokens: 3_000_000 } });
     expect(warnings).toHaveLength(2);
     migrate();
     expect(warnings).toHaveLength(2);

@@ -213,7 +213,7 @@ describe('Command Center delegation and status integration', () => {
     fixture.destroy();
   });
 
-  it('narrates an owned CLI lane once when starting and once when completed', async () => {
+  it('keeps an owned CLI lane in the visual indicator without speaking a template line for it', async () => {
     const { fixture, projectionInput, rpc, pulses } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
@@ -270,13 +270,11 @@ describe('Command Center delegation and status integration', () => {
     const spoken = rpc.call.mock.calls
       .filter(([method]) => method === 'voice:synthesize')
       .map(([, request]) => JSON.stringify(request));
-    expect(
-      spoken.filter((text) => text.includes('CLI agent started')),
-    ).toHaveLength(1);
-    expect(
-      spoken.filter((text) => text.includes('CLI agent completed')),
-    ).toHaveLength(1);
+    expect(spoken.join(' ')).not.toContain('owned-lane');
     expect(spoken.join(' ')).not.toContain('foreign-lane');
+    expect(
+      page.projection().nodes.some((node) => node.id === 'cli:owned-lane'),
+    ).toBe(true);
     expect(
       page.projection().nodes.some((node) => node.id === 'cli:foreign-lane'),
     ).toBe(false);

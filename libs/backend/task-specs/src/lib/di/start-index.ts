@@ -49,6 +49,7 @@ import {
   type SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { normalizeWorkspaceRoot } from '../normalize-workspace-root';
 import type { TaskIndexService } from '../task-index.service';
 import { TASK_SPECS_TOKENS } from './tokens';
 
@@ -98,14 +99,70 @@ export function startTaskSpecsIndex(
     return NOOP_DISPOSABLE;
   }
 
+  /**
+   * Every root `warm()` started, as normalized keys, so a folder change can
+   * release the ones that closed (TASK_2026_2502 F2).
+   *
+   * The whole set is checked on every change, not just the previously active
+   * root: a folder can be closed long after the user switched away from it, and
+   * one root is also closed while another stays active. Roots warmed by a
+   * `tasks:*` RPC for a worktree nobody has open are not in this set — the
+   * service's own cap releases those.
+   */
+  const warmedRoots = new Set<string>();
+
+  /** The active root, or null when the host reports none (or fails). */
+  const currentRoot = (): string | null => {
+    try {
+      return workspace.getWorkspaceRoot() ?? null;
+    } catch {
+      // degradation-audit: optional-capability — treated as "no active root":
+      // nothing is released, and the next change tries again.
+      return null;
+    }
+  };
+
+  const releaseClosedRoots = (): void => {
+    if (warmedRoots.size === 0) return;
+    let open: Set<string>;
+    try {
+      // Normalized on both sides: the provider may spell the same folder with
+      // another separator or a trailing slash than `getWorkspaceRoot` did.
+      open = new Set(
+        (workspace.getWorkspaceFolders() ?? []).map(normalizeWorkspaceRoot),
+      );
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability — every root keeps its watcher
+      // and the service's cap releases it later. Never fails a folder change.
+      logger.debug('[task-specs] could not read the open folders', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    const active = currentRoot();
+    const activeKey = active === null ? null : normalizeWorkspaceRoot(active);
+    for (const key of [...warmedRoots]) {
+      if (key === activeKey || open.has(key)) continue;
+      warmedRoots.delete(key);
+      index.stop(key);
+    }
+  };
+
   const warm = (): void => {
-    const root = workspace.getWorkspaceRoot();
+    const root = currentRoot();
     if (!root) return;
+    const key = normalizeWorkspaceRoot(root);
+    warmedRoots.add(key);
     // `Promise.resolve().then(...)` rather than a direct call so that even a
     // synchronous throw inside `ensureStarted` becomes a rejection this
     // `catch` owns — activation must not be able to fail from here.
     void Promise.resolve()
-      .then(() => index.ensureStarted(root))
+      .then(() => {
+        // The folder may have closed while this was queued; starting it now
+        // would arm a watcher for a folder nobody has open.
+        if (!warmedRoots.has(key)) return undefined;
+        return index.ensureStarted(root);
+      })
       .catch((error: unknown) => {
         logger.warn('[task-specs] index warm-up failed (non-fatal)', {
           error: error instanceof Error ? error.message : String(error),
@@ -118,7 +175,14 @@ export function startTaskSpecsIndex(
   const subscriptions: IDisposable[] = [];
 
   try {
-    subscriptions.push(workspace.onDidChangeWorkspaceFolders(() => warm()));
+    subscriptions.push(
+      workspace.onDidChangeWorkspaceFolders(() => {
+        // Release first: a change that only CLOSES folders reports no new
+        // active root, and `warm()` returns early on that.
+        releaseClosedRoots();
+        warm();
+      }),
+    );
   } catch (error: unknown) {
     logger.warn('[task-specs] workspace-folder subscription unavailable', {
       error: error instanceof Error ? error.message : String(error),

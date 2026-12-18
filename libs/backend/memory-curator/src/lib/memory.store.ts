@@ -1,3 +1,5 @@
+import { queueWorkspaceVectors } from './providers/workspace-vector-targets';
+import { localSpace } from './scoped-vector-search';
 import type {
   MemoryGraphParams,
   MemoryGraphResult,
@@ -43,6 +45,9 @@ import {
 } from './memory-partition';
 import {
   PERSISTENCE_TOKENS,
+  VectorIndexRegistry,
+  VectorIndexReader,
+  type Route,
   type IEmbedder,
 } from '@ptah-extension/persistence-sqlite';
 import {
@@ -159,12 +164,13 @@ interface ChunkRow {
   created_at: number;
 }
 
-/** One chunk as the vector rebuild saw it before embedding. */
-interface RebuildChunkSnapshot {
-  rowid: number;
-  id: string;
-  text: string;
-  owned: number;
+export interface MemoryRebuildCoordinator {
+  ensure(kind: 'memory', reason: 'manual'): Promise<void>;
+}
+
+interface ChunkEmbeddings {
+  route: Route | null;
+  vectors: readonly Float32Array[];
 }
 
 function parseStringArrayJson(
@@ -253,6 +259,8 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     private readonly searchWorker: ISqliteSearchWorker | null = null,
     @inject(MEMORY_CONTRACT_TOKENS.MEMORY_OWNER_LIVENESS, { isOptional: true })
     private readonly liveness: IMemoryOwnerLiveness | null = null,
+    @inject('memory.reembedCoordinator', { isOptional: true })
+    private readonly coordinator: MemoryRebuildCoordinator | null = null,
   ) {}
 
   /** `partition` absent = the ordinary unowned graph of the params' root. */
@@ -547,6 +555,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         `DELETE FROM memories WHERE id = ? AND (${pred.sql})`,
       );
       for (const m of matches) deleteStmt.run(m.id, ...pred.params);
+      if (matches.length) this.markDeletion();
       this.writeInsertRow(row, prepared.chunks, embeddings);
       return {
         status: matches.length > 0 ? 'replaced' : 'inserted',
@@ -624,20 +633,51 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     };
   }
 
-  /** Chunk embeddings, or none when vec is unavailable or the embedder fails. */
+  private memoryRoute(): Route | null {
+    if (!this.embedder.modelId) return null;
+    return new VectorIndexReader(this.connection.db).lookup(
+      localSpace(this.embedder),
+      'memory',
+    );
+  }
+
+  // A resolved local table includes the cascading delete trigger.
+  private markDeletion(): void {
+    const route = this.memoryRoute();
+    if (
+      route &&
+      !(
+        this.vecStatus.available &&
+        new VectorIndexReader(this.connection.db).resolve(route)
+      )
+    )
+      new VectorIndexRegistry(this.connection.db).markDirty(route.namespaceId, {
+        sourceKey: 'deleted',
+        sourceRevision: ulid(),
+      });
+  }
+
   private async embedChunks(
     chunks: readonly Omit<ChunkInsert, 'memoryId'>[],
-  ): Promise<Float32Array[]> {
-    return this.vecStatus.available && chunks.length > 0
-      ? await this.embedderEmbed(chunks.map((c) => c.text))
-      : [];
+  ): Promise<ChunkEmbeddings> {
+    const route = this.memoryRoute();
+    const vectors: Float32Array[] = [];
+    if (this.vecStatus.available) {
+      for (let i = 0; i < chunks.length; i += 32) {
+        const texts = chunks.slice(i, i + 32).map((c) => c.text);
+        const batch = await this.embedderEmbed(texts);
+        if (batch.length !== texts.length) break;
+        vectors.push(...batch);
+      }
+    }
+    return { route, vectors };
   }
 
   /** Writes one prepared row, its concepts, chunks and vectors. Call inside a transaction. */
   private writeInsertRow(
     row: InsertRow,
     chunks: readonly Omit<ChunkInsert, 'memoryId'>[],
-    embeddings: readonly Float32Array[],
+    embeddings: ChunkEmbeddings,
   ): void {
     const db = this.connection.db;
     db.prepare(
@@ -682,7 +722,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       readonly tokenCount: number;
       readonly index: number;
     }>,
-    embeddings: readonly Float32Array[],
+    embeddings: ChunkEmbeddings,
     now: number,
     owned: 0 | 1,
   ): void {
@@ -691,16 +731,25 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       `INSERT INTO memory_chunks (id, memory_id, ord, text, token_count, created_at, owned)
        VALUES (@id, @memory_id, @ord, @text, @token_count, @created_at, @owned)`,
     );
-    const insertVecStmt = this.vecStatus.available
-      ? db.prepare(
-          `INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)`,
-        )
-      : null;
+    const route = this.memoryRoute();
+    const handle =
+      this.vecStatus.available &&
+      embeddings.route &&
+      new VectorIndexReader(db).resolve(embeddings.route);
+    const insertVecStmt =
+      handle && handle.kind === 'memory'
+        ? db.prepare(
+            `INSERT INTO ${handle.table}(rowid,embedding) VALUES (?,?)`,
+          )
+        : null;
+    const registry = new VectorIndexRegistry(db);
     const fetchRowidStmt = db.prepare(
       `SELECT rowid AS rowid FROM memory_chunks WHERE id = ?`,
     );
+    const inserted: string[] = [];
     for (const c of chunks) {
       const cid = chunkId(ulid());
+      inserted.push(cid);
       insertChunkStmt.run({
         id: cid,
         memory_id: memory,
@@ -711,33 +760,45 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         owned,
       });
       if (insertVecStmt) {
-        const vec = embeddings[c.index];
-        if (vec && vec.length === this.embedder.dim) {
+        const vec = embeddings.vectors[c.index];
+        if (
+          vec &&
+          vec.length === this.embedder.dim &&
+          vec.byteLength === this.embedder.dim * 4 &&
+          vec.every(Number.isFinite)
+        ) {
           const found = fetchRowidStmt.get(cid) as
             { rowid: number } | undefined;
           if (found) {
             insertVecStmt.run(
-              found.rowid,
+              BigInt(found.rowid),
               Buffer.from(vec.buffer, vec.byteOffset, vec.byteLength),
             );
+            continue;
           }
         }
       }
+      if (route)
+        registry.markDirty(route.namespaceId, {
+          sourceKey: cid,
+          sourceRevision: ulid(),
+        });
     }
+    queueWorkspaceVectors(db, 'memory', inserted, memory);
   }
 
   private async embedderEmbed(
     texts: readonly string[],
   ): Promise<Float32Array[]> {
     try {
-      return await this.embedder.embed(texts);
+      return await this.embedder.embed(texts, { inputType: 'document' });
     } catch (err) {
       // degradation-audit: reported - logged at warn once per process
       // (embedderWarnedOnce); chunks are stored without vectors.
       if (!this.embedderWarnedOnce) {
         this.embedderWarnedOnce = true;
         this.logger.warn(
-          '[memory-curator] embedder unavailable; chunks will be stored without vectors until restart',
+          '[memory-curator] embedder unavailable; chunks will be stored without vectors pending repair',
           {
             error: err instanceof Error ? err.message : String(err),
           },
@@ -1026,13 +1087,16 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
   forget(id: MemoryId, access?: PartitionPrincipal): void {
     const partition = access?.partition ?? UNOWNED_ANY_ROOT;
     const pred = partitionPredicate(partition, 'id', '');
-    const change = this.inPrincipalTx(access, () => {
+    const change = this.connection.db.transaction(() => {
+      if (access) this.assertPrincipalLive(access);
       const found = this.lookupPartition(id, partition);
       this.connection.db
         .prepare(`DELETE FROM memories WHERE id = ? AND (${pred.sql})`)
         .run(id, ...pred.params);
+      if (found) this.markDeletion();
       return found;
-    });
+    })();
+    // The in-memory cache generation advances only after a successful commit.
     if (change) this.markPartitionsChanged([change]);
   }
 
@@ -1049,11 +1113,15 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       .replace(/\\/g, '\\\\')
       .replace(/%/g, '\\%')
       .replace(/_/g, '\\_');
-    const result = this.connection.db
-      .prepare(
-        `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND workspace_root IS ? AND kind = 'entity' AND owner_bot_id IS NULL`,
-      )
-      .run(escaped + '%', workspaceRoot);
+    const result = this.connection.db.transaction(() => {
+      const removed = this.connection.db
+        .prepare(
+          `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND workspace_root IS ? AND kind = 'entity' AND owner_bot_id IS NULL`,
+        )
+        .run(escaped + '%', workspaceRoot);
+      if (removed.changes) this.markDeletion();
+      return removed;
+    })();
     if (result.changes > 0) {
       this.markWorkspacesChanged([workspaceRoot]);
     }
@@ -1105,10 +1173,14 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         ? `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND workspace_root IS ? AND owner_bot_id IS NULL`
         : `DELETE FROM memories WHERE subject LIKE ? ESCAPE '\\' AND owner_bot_id IS NULL`;
 
-    const result =
-      workspaceRoot !== undefined && workspaceRoot !== null
-        ? this.connection.db.prepare(sql).run(likePattern, workspaceRoot)
-        : this.connection.db.prepare(sql).run(likePattern);
+    const result = this.connection.db.transaction(() => {
+      const removed =
+        workspaceRoot !== undefined && workspaceRoot !== null
+          ? this.connection.db.prepare(sql).run(likePattern, workspaceRoot)
+          : this.connection.db.prepare(sql).run(likePattern);
+      if (removed.changes) this.markDeletion();
+      return removed;
+    })();
 
     if (result.changes > 0) {
       this.markWorkspacesChanged([workspaceRoot ?? null]);
@@ -1440,11 +1512,24 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
           SET quarantined_at = NULL, quarantine_reason = NULL
         WHERE quarantined_at IS NOT NULL
           AND (${pred.sql})
-          ${selectorSql}`,
+          ${selectorSql} RETURNING id`,
     );
     const txn = db.transaction((() => {
       this.assertPrincipalLive(access);
-      return Number(statement.run(...params).changes);
+      const restored = statement.all(...params) as { id: string }[];
+      const chunks = db.prepare(
+        'SELECT id FROM memory_chunks WHERE memory_id=?',
+      );
+      for (const { id } of restored) {
+        const rows = chunks.all(id) as { id: string }[];
+        queueWorkspaceVectors(
+          db,
+          'memory',
+          rows.map((row) => row.id),
+          id,
+        );
+      }
+      return restored.length;
     }) as (...args: unknown[]) => unknown) as unknown as () => number;
     let restored: number;
     try {
@@ -1510,77 +1595,12 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
       );
     }) as (...args: unknown[]) => unknown) as unknown as () => void;
     rebuildFts();
-    let rebuiltVec = false;
-    if (this.vecStatus.available) {
-      db.exec(`DELETE FROM memory_chunks_vec`);
-      const chunkRows = db
-        .prepare(
-          `SELECT rowid AS rowid, id, text, owned FROM memory_chunks ORDER BY rowid ASC`,
-        )
-        .all() as RebuildChunkSnapshot[];
-      const batch = 32;
-      for (let i = 0; i < chunkRows.length; i += batch) {
-        const slice = chunkRows.slice(i, i + batch);
-        const vectors = await this.embedderEmbed(slice.map((r) => r.text));
-        this.publishRebuiltVectors(slice, vectors);
-      }
-      rebuiltVec = true;
-    }
-    return { rebuiltFts: true, rebuiltVec };
-  }
-
-  /**
-   * Publish one embedded rebuild batch in a single write transaction. The
-   * embedder ran outside any transaction, so a purge or delete may have
-   * committed meanwhile, and the vec table has no foreign key to undo it.
-   * Each snapshot is revalidated against the live chunk row (same id, rowid,
-   * text and owned flag) and skipped when it changed, so a deleted chunk's
-   * vector is never recreated and a reused rowid never inherits it. A rowid
-   * that already has a vector (a concurrent write embedded it) is skipped too.
-   */
-  private publishRebuiltVectors(
-    slice: readonly RebuildChunkSnapshot[],
-    vectors: readonly Float32Array[],
-  ): void {
-    const db = this.connection.db;
-    const liveChunkStmt = db.prepare(
-      `SELECT rowid AS rowid, text, owned FROM memory_chunks WHERE id = ?`,
-    );
-    const existingVecStmt = db.prepare(
-      `SELECT rowid FROM memory_chunks_vec WHERE rowid = CAST(? AS INTEGER)`,
-    );
-    const insertVecStmt = db.prepare(
-      `INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (CAST(? AS INTEGER), ?)`,
-    );
-    const publish = db.transaction((() => {
-      for (let j = 0; j < slice.length; j++) {
-        const v = vectors[j];
-        if (!v || v.length !== this.embedder.dim) continue;
-        const snapshot = slice[j];
-        const live = liveChunkStmt.get(snapshot.id) as
-          | { rowid: number | bigint; text: string; owned: number | bigint }
-          | undefined;
-        if (
-          !live ||
-          Number(live.rowid) !== Number(snapshot.rowid) ||
-          live.text !== snapshot.text ||
-          Number(live.owned) !== Number(snapshot.owned)
-        ) {
-          continue;
-        }
-        if (existingVecStmt.get(snapshot.rowid) !== undefined) continue;
-        insertVecStmt.run(
-          snapshot.rowid,
-          Buffer.from(v.buffer, v.byteOffset, v.byteLength),
-        );
-      }
-    }) as (...args: unknown[]) => unknown) as unknown as () => void;
-    try {
-      publish();
-    } catch (err: unknown) {
-      this.connection.handleFatalWriteError(err);
-      throw err;
-    }
+    if (!this.vecStatus.available)
+      return { rebuiltFts: true, rebuiltVec: false };
+    if (!this.coordinator)
+      throw new Error('Memory rebuild coordinator unavailable');
+    await this.coordinator.ensure('memory', 'manual');
+    return { rebuiltFts: true, rebuiltVec: true };
   }
 
   /**

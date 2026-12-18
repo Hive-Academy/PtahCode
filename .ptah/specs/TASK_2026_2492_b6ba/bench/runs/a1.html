@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bench rows</title>
+<style>
+body { margin:0; padding:1rem; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+.panel { padding:.75rem 1rem; border-radius:.6rem; background:var(--base-content-muted); }
+.section-label { margin:0 0 .6rem; font-size:1.25rem; letter-spacing:.04em; color:var(--base-content); }
+.row { display:flex; align-items:center; gap:.5rem; padding:.4rem .75rem; margin-bottom:.25rem; border-left:3px solid var(--row-ink); color:var(--base-content); }
+.row-name { flex:1; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.row-pct { margin-left:auto; font-weight:600; color:var(--row-ink); }
+.row-ok { --row-ink: var(--state-ink-done); }
+.row-near-limit { --row-ink: var(--state-ink-need); }
+.row-limit-reached { --row-ink: var(--state-ink-err); }
+.row-not-confirmed { --row-ink: var(--state-ink-need); }
+.row-no-source { --row-ink: var(--state-ink-idle); }
+</style>
+</head>
+<body>
+<!-- bench: v1 --><section class="panel">
+<h2 class="section-label">BENCH ROWS</h2>
+<button type="button" class="row row-ok" data-row-key="alpha" data-state="ok" data-tip="Alpha is healthy. 18 percent used. Resets in 2 hours." aria-label="Alpha, healthy, 18 percent used">
+<span class="row-name">Alpha</span>
+<span class="row-pct">18%</span>
+</button>
+<button type="button" class="row row-near-limit" data-row-key="bravo" data-state="near-limit" data-tip="Bravo is near the limit. 78 percent used. Resets Thursday." aria-label="Bravo, near limit, 78 percent used">
+<span class="row-name">Bravo</span>
+<span class="row-pct">78%</span>
+</button><button type="button" class="row row-limit-reached" data-row-key="charlie" data-state="limit-reached" data-tip="Charlie reached its limit. The provider refused the last request." aria-label="Charlie, limit reached, 100 percent used">
+<span class="row-name">Charlie</span>
+<span class="row-pct">100%</span>
+</button>
+<button type="button" class="row row-not-confirmed" data-row-key="delta" data-state="not-confirmed" data-tip="Delta is not confirmed. The last reset is unknown." aria-label="Delta, not confirmed, 23 percent used">
+<span class="row-name">Delta</span>
+<span class="row-pct">23%</span>
+</button><button type="button" class="row row-no-source" data-row-key="echo" data-state="no-source" data-tip="Echo has no usage source. The reading is unknown, not zero." aria-label="Echo, no source, reading unknown">
+<span class="row-name">Echo</span>
+<span class="row-pct">—</span>
+</button>
+</section></body></html>

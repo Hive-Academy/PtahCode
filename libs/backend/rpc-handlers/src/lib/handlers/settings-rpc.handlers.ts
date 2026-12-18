@@ -24,6 +24,13 @@
  * appropriate place to present it (and already does).
  */
 
+import {
+  currentRpcSource,
+  PermissionTransitionGuard,
+  RemotePermissionRefusal,
+} from '../remote-access';
+import type { CliDetectionService } from '@ptah-extension/cli-agent-runtime';
+import { permissionSettings } from '../remote-access/permission-fields';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -71,6 +78,8 @@ const SETUP_PAIR_KEYS = new Set(['setup.provider', 'setup.model']);
 const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
   ['skills.enhancement.provider', 'enhancement'],
   ['memory.curatorProvider', 'memory-curator'],
+  ['training.intern.provider', 'intern'],
+  ['voice.refiner.provider', 'voice-refiner'],
 ]);
 
 /**
@@ -113,7 +122,16 @@ export class SettingsRpcHandlers {
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspaceProvider: IWorkspaceProvider,
     @inject(BackgroundEligibilityService)
-    private readonly backgroundEligibility: Pick<BackgroundEligibilityService, 'decideRole'>,
+    private readonly backgroundEligibility: Pick<
+      BackgroundEligibilityService,
+      'decideRole'
+    >,
+    @inject(PermissionTransitionGuard)
+    private readonly permissionGuard: PermissionTransitionGuard = new PermissionTransitionGuard(
+      logger,
+    ),
+    @inject(TOKENS.CLI_DETECTION_SERVICE, { isOptional: true })
+    private readonly cliDetection?: Pick<CliDetectionService, 'getAdapter'>,
   ) {}
 
   register(): void {
@@ -130,25 +148,46 @@ export class SettingsRpcHandlers {
 
   private registerMotion(): void {
     this.rpcHandler.registerMethod('settings:getMotion', async () => {
-      if (!process.versions['electron']) return { success: false, error: 'unsupported' };
+      if (!process.versions['electron'])
+        return { success: false, error: 'unsupported' };
       try {
-        const stored = this.workspaceProvider.getConfiguration('ptah', 'motionPreference');
+        const stored = this.workspaceProvider.getConfiguration(
+          'ptah',
+          'motionPreference',
+        );
         const parsed = motionPreferenceSchema.safeParse(stored);
-        return { success: true, preference: parsed.success ? parsed.data : 'always' };
+        return {
+          success: true,
+          preference: parsed.success ? parsed.data : 'always',
+        };
       } catch (error: unknown) {
-        this.logger.error('[RPC] settings:getMotion failed', error instanceof Error ? error : new Error(String(error)));
+        this.logger.error(
+          '[RPC] settings:getMotion failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
         return { success: false, error: 'Could not load Motion setting' };
       }
     });
     this.rpcHandler.registerMethod('settings:setMotion', async (rawParams) => {
-      if (!process.versions['electron']) return { success: false, error: 'unsupported' };
-      const parsed = z.object({ preference: motionPreferenceSchema }).safeParse(rawParams);
-      if (!parsed.success) return { success: false, error: 'Invalid Motion setting' };
+      if (!process.versions['electron'])
+        return { success: false, error: 'unsupported' };
+      const parsed = z
+        .object({ preference: motionPreferenceSchema })
+        .safeParse(rawParams);
+      if (!parsed.success)
+        return { success: false, error: 'Invalid Motion setting' };
       try {
-        await this.workspaceProvider.setConfiguration('ptah', 'motionPreference', parsed.data.preference);
+        await this.workspaceProvider.setConfiguration(
+          'ptah',
+          'motionPreference',
+          parsed.data.preference,
+        );
         return { success: true };
       } catch (error: unknown) {
-        this.logger.error('[RPC] settings:setMotion failed', error instanceof Error ? error : new Error(String(error)));
+        this.logger.error(
+          '[RPC] settings:setMotion failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
         return { success: false, error: 'Could not save Motion setting' };
       }
     });
@@ -203,6 +242,7 @@ export class SettingsRpcHandlers {
    */
   private registerSet(): void {
     this.rpcHandler.registerMethod('settings:set', async (rawParams) => {
+      const source = currentRpcSource();
       const params = parseSettingsSetParams(rawParams);
       if (!params) {
         return { success: false, error: 'key is required' };
@@ -228,31 +268,53 @@ export class SettingsRpcHandlers {
         }
         value = checked.value ?? undefined;
       }
-      try {
-        const role = BACKGROUND_PIN_ROLES.get(params.key);
-        if (role) {
-          await assertBackgroundPinSaveable(this.backgroundEligibility, role, value);
+      const apply = async () => {
+        try {
+          const role = BACKGROUND_PIN_ROLES.get(params.key);
+          if (role) {
+            await assertBackgroundPinSaveable(
+              this.backgroundEligibility,
+              role,
+              value,
+            );
+          }
+          await this.workspaceProvider.setConfiguration(
+            'ptah',
+            params.key,
+            value,
+          );
+          return { success: true };
+        } catch (error: unknown) {
+          if (error instanceof RemotePermissionRefusal) throw error;
+          if (error instanceof BackgroundPinNotSaveableError) throw error;
+          if (error instanceof RpcUserError) {
+            return { success: false, error: error.message };
+          }
+          this.logger.error('[RPC] settings:set failed', {
+            key: params.key,
+            error: error instanceof Error ? error.message : String(error),
+          } as unknown as Error);
+          return {
+            success: false,
+            error: error instanceof Error ? error.message : String(error),
+          };
         }
-        await this.workspaceProvider.setConfiguration(
-          'ptah',
-          params.key,
-          value,
-        );
-        return { success: true };
-      } catch (error: unknown) {
-        if (error instanceof BackgroundPinNotSaveableError) throw error;
-        if (error instanceof RpcUserError) {
-          return { success: false, error: error.message };
-        }
-        this.logger.error('[RPC] settings:set failed', {
-          key: params.key,
-          error: error instanceof Error ? error.message : String(error),
-        } as unknown as Error);
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
+      };
+      if (!permissionSettings.has(params.key)) return apply();
+      return this.permissionGuard.serialize(
+        source,
+        'settings:set',
+        async (tx) => {
+          this.permissionGuard.evaluate(tx, 'settings:set', () => ({
+            workspace: this.workspaceProvider,
+            key: params.key,
+            value,
+            capabilities: (cli) =>
+              this.cliDetection?.getAdapter(cli)?.capabilities(),
+          }));
+          return apply();
+        },
+      );
     });
   }
 
@@ -313,6 +375,7 @@ export class SettingsRpcHandlers {
    */
   private registerImport(): void {
     this.rpcHandler.registerMethod('settings:import', async () => {
+      const source = currentRpcSource();
       try {
         if (!this.userInteraction.showOpenDialog) {
           this.logger.info(
@@ -428,56 +491,75 @@ export class SettingsRpcHandlers {
           };
         }
         const exportData = validated as unknown as PtahSettingsExport;
-        const importResult =
-          await this.settingsImportService.importSettings(exportData);
-        if (exportData.config && Object.keys(exportData.config).length > 0) {
-          for (const [key, value] of Object.entries(exportData.config)) {
-            if (SETUP_PAIR_KEYS.has(key)) {
-              importResult.errors.push(
-                `config:${key}: Save the Setup provider and model together from their settings row.`,
-              );
-              continue;
-            }
-            try {
-              const role = BACKGROUND_PIN_ROLES.get(key);
-              if (role) {
-                await assertBackgroundPinSaveable(this.backgroundEligibility, role, value);
+        return await this.permissionGuard.serialize(
+          source,
+          'settings:import',
+          async (tx) => {
+            this.permissionGuard.evaluate(tx, 'settings:import', () => ({}));
+            const importResult =
+              await this.settingsImportService.importSettings(exportData);
+            if (
+              exportData.config &&
+              Object.keys(exportData.config).length > 0
+            ) {
+              for (const [key, value] of Object.entries(exportData.config)) {
+                if (SETUP_PAIR_KEYS.has(key)) {
+                  importResult.errors.push(
+                    `config:${key}: Save the Setup provider and model together from their settings row.`,
+                  );
+                  continue;
+                }
+                try {
+                  const role = BACKGROUND_PIN_ROLES.get(key);
+                  if (role) {
+                    await assertBackgroundPinSaveable(
+                      this.backgroundEligibility,
+                      role,
+                      value,
+                    );
+                  }
+                  await this.workspaceProvider.setConfiguration(
+                    'ptah',
+                    key,
+                    value,
+                  );
+                  const configKey = `config:${key}`;
+                  const skippedIdx = importResult.skipped.findIndex(
+                    (s) => s === configKey || s.startsWith(`${configKey} (`),
+                  );
+                  if (skippedIdx !== -1) {
+                    importResult.skipped.splice(skippedIdx, 1);
+                  }
+                  importResult.imported.push(configKey);
+                } catch (configError) {
+                  importResult.errors.push(
+                    `config:${key}: ${
+                      configError instanceof Error
+                        ? configError.message
+                        : String(configError)
+                    }`,
+                  );
+                }
               }
-              await this.workspaceProvider.setConfiguration('ptah', key, value);
-              const configKey = `config:${key}`;
-              const skippedIdx = importResult.skipped.findIndex(
-                (s) => s === configKey || s.startsWith(`${configKey} (`),
-              );
-              if (skippedIdx !== -1) {
-                importResult.skipped.splice(skippedIdx, 1);
-              }
-              importResult.imported.push(configKey);
-            } catch (configError) {
-              importResult.errors.push(
-                `config:${key}: ${
-                  configError instanceof Error
-                    ? configError.message
-                    : String(configError)
-                }`,
-              );
+              this.logger.info('[RPC] Config values imported', {
+                count: Object.keys(exportData.config).length,
+              });
             }
-          }
-          this.logger.info('[RPC] Config values imported', {
-            count: Object.keys(exportData.config).length,
-          });
-        }
 
-        this.logger.info('[RPC] settings:import completed', {
-          filePath,
-          imported: importResult.imported.length,
-          skipped: importResult.skipped.length,
-          errors: importResult.errors.length,
-        });
-        return {
-          cancelled: false,
-          result: importResult,
-        };
+            this.logger.info('[RPC] settings:import completed', {
+              filePath,
+              imported: importResult.imported.length,
+              skipped: importResult.skipped.length,
+              errors: importResult.errors.length,
+            });
+            return {
+              cancelled: false,
+              result: importResult,
+            };
+          },
+        );
       } catch (error) {
+        if (error instanceof RemotePermissionRefusal) throw error;
         this.logger.error(
           '[RPC] settings:import failed',
           error instanceof Error ? error : new Error(String(error)),

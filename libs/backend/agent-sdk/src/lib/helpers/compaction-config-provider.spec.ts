@@ -74,7 +74,7 @@ describe('CompactionConfigProvider.getConfig', () => {
       contextTokenThreshold: null,
       envWindow: null,
       toolOutputBudgetTokens: 2500,
-      subagentHandoffTokens: 150_000,
+      subagentHandoffTokens: 600_000,
       rotationSuggestTokens: 300_000,
       subagentStopWeightedTokens: 3_000_000,
     });

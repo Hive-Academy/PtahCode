@@ -38,6 +38,9 @@ export interface MemoryDbHealth {
   readonly memory_chunks_fts: number;
   readonly code_symbols: number;
   readonly code_symbols_vec: number;
+  readonly codeDistinctHashes?: number;
+  readonly codeCoveredHashes?: number;
+  readonly rebuilding?: readonly ('memory' | 'code')[];
   readonly coherent: boolean;
   readonly mismatches: readonly string[];
   readonly countErrors?: readonly string[];

@@ -211,6 +211,30 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     expect(handleQueuedState).toHaveBeenCalledWith(payload);
   });
 
+  it('memoizes workspace hits without strongly retaining the last tab snapshot', () => {
+    const tabs = [{ messages: [{ rawContent: 'summary'.repeat(15000) }] }];
+    tabManager.tabs.mockReturnValue(tabs);
+    tabManager.findTabBySessionIdAcrossWorkspaces.mockReturnValue({
+      workspacePath: '/ws',
+    });
+    const end = () =>
+      handler.handleMessage({
+        type: MESSAGE_TYPES.CHAT_SESSION_ENDED,
+        payload: { sessionId: 'old-session' },
+      });
+    end();
+    end();
+    expect(tabManager.findTabBySessionIdAcrossWorkspaces).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(handler['_workspaceMemoTabs']?.deref()).toBe(tabs);
+    tabManager.tabs.mockReturnValue([]);
+    end();
+    expect(tabManager.findTabBySessionIdAcrossWorkspaces).toHaveBeenCalledTimes(
+      2,
+    );
+  });
+
   it('retires pending ids only on a confirmed session-ended message', () => {
     const tasks = TestBed.inject(BackgroundTaskStore);
     tasks.replace({

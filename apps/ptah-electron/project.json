@@ -255,6 +255,29 @@
         "external": ["web-tree-sitter"]
       }
     },
+    "build-ts-diagnostics-worker": {
+      "executor": "@nx/esbuild:esbuild",
+      "dependsOn": [],
+      "outputs": ["{options.outputPath}/ts-diagnostics-worker.mjs"],
+      "options": {
+        "outputPath": "dist/apps/ptah-electron",
+        "main": "libs/backend/workspace-intelligence/src/diagnostics/ts-diagnostics-worker-entry.ts",
+        "outputFileName": "ts-diagnostics-worker.mjs",
+        "tsConfig": "apps/ptah-electron/tsconfig.ts-diagnostics-worker.json",
+        "format": ["esm"],
+        "platform": "node",
+        "target": "node20",
+        "bundle": true,
+        "thirdParty": false,
+        "skipTypeCheck": true,
+        "deleteOutputPath": false,
+        "esbuildOptions": {
+          "outExtension": {
+            ".js": ".mjs"
+          }
+        }
+      }
+    },
     "build-integrity-worker": {
       "executor": "@nx/esbuild:esbuild",
       "dependsOn": [],
@@ -445,6 +468,7 @@
         "build-search-worker",
         "build-usage-import-worker",
         "build-tree-sitter-worker",
+        "build-ts-diagnostics-worker",
         "build-state-storage-worker",
         "build-workspace-watch-host",
         "build-worker-host",
@@ -486,6 +510,7 @@
           "nx build-search-worker ptah-electron",
           "nx build-usage-import-worker ptah-electron",
           "nx build-tree-sitter-worker ptah-electron",
+          "nx build-ts-diagnostics-worker ptah-electron",
           "nx build-state-storage-worker ptah-electron",
           "nx build-workspace-watch-host ptah-electron",
           "nx build-worker-host ptah-electron",
@@ -546,6 +571,7 @@
           "nx build-search-worker ptah-electron --watch",
           "nx build-usage-import-worker ptah-electron --watch",
           "nx build-tree-sitter-worker ptah-electron --watch",
+          "nx build-ts-diagnostics-worker ptah-electron --watch",
           "nx build-state-storage-worker ptah-electron --watch",
           "nx build-workspace-watch-host ptah-electron --watch",
           "nx build-worker-host ptah-electron --watch",
@@ -623,6 +649,7 @@
         "build-search-worker",
         "build-usage-import-worker",
         "build-tree-sitter-worker",
+        "build-ts-diagnostics-worker",
         "build-state-storage-worker",
         "build-voice-worker",
         "build-workspace-watch-host",

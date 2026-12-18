@@ -21,6 +21,7 @@ import type {
 } from '@ptah-extension/platform-core';
 import {
   IAgentAdapter,
+  MESSAGE_TYPES,
   ProviderId,
   ProviderInfo,
   ProviderHealth,
@@ -55,7 +56,12 @@ import {
 import type { SdkRuntimeStateService } from './helpers/sdk-runtime-state.service';
 import type { SdkAdapterEvents } from './helpers/sdk-adapter-events.service';
 import type { SessionActivityRegistry } from './helpers/session-activity-registry';
-import { Logger, ConfigManager, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  Logger,
+  ConfigManager,
+  TOKENS,
+  type WebviewManager,
+} from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
 import {
@@ -68,6 +74,7 @@ import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
 import { isRootBusy, whenRootQuiet } from './helpers/session-lifecycle/root-quiet';
 import type { SessionRecord } from './helpers/session-lifecycle/session-registry.service';
+import { hasParentToolUse } from './helpers/live-session-stats-publisher';
 import {
   SessionMetadataStore,
   isSessionPluginConfigAncestorRoots,
@@ -261,6 +268,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   /** Disposer of the idle-eviction budget release; called in `dispose()`. */
   private readonly stopEvictionRelease: () => void;
+  private readonly stopBudgetCleanup: () => void;
 
   /**
    * Each run's stream-tap callbacks, keyed by its SDK query, so the "already
@@ -339,7 +347,15 @@ export class SdkAgentAdapter implements IAgentAdapter {
     @inject(SDK_TOKENS.SDK_SESSION_BUDGET)
     private readonly sessionBudget: Pick<
       SessionBudgetService,
-      'observe' | 'observeLive' | 'recordCompaction' | 'release' | 'clearAll'
+      | 'observe'
+      | 'observeLive'
+      | 'observeInTurn'
+      | 'observeToolUses'
+      | 'onBudgetStreamEnd'
+      | 'recordCompaction'
+      | 'release'
+      | 'clearAll'
+      | 'setBoundaryPublisher'
     >,
     /**
      * The env the last successful configure published (#1715). Read for the
@@ -372,8 +388,21 @@ export class SdkAgentAdapter implements IAgentAdapter {
         rawCredential: string,
       ): QuotaOwnerRef;
     } | null = null,
+    @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
+    budgetWebview: Pick<WebviewManager, 'broadcastMessage'> | null = null,
   ) {
     this.callbacks = new SdkAdapterCallbackRegistry();
+    if (budgetWebview) {
+      // A snapshot-only broadcast updates the budget without creating a
+      // result, rewriting the turn footer or reporting activity.
+      this.sessionBudget.setBoundaryPublisher((sessionStats, budget) =>
+        budgetWebview.broadcastMessage(MESSAGE_TYPES.SESSION_STATS, {
+          sessionId: sessionStats.sessionId,
+          sessionStats,
+          budget,
+        }),
+      );
+    }
     this.statsOwner.setLiveSessionIdsProvider(() =>
       this.sessionLifecycle
         .getLiveSessionIds()
@@ -384,6 +413,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
     this.stopEvictionRelease = this.sessionLifecycle.onSessionEvicted((keys) =>
       this.releaseBudget(keys),
     );
+    // A failed turn interrupt can retire the record before the stream's
+    // finally block can resolve its SDK id. Never settle a replacement.
+    this.stopBudgetCleanup = this.sessionLifecycle.onRecordRemoved((record) => {
+      const keys = [record.tabId, record.realSessionId ?? record.tabId];
+      this.settleBudgetTurn(this.exclusiveSessionKeys(keys, record));
+    });
     this.workspaceProvider.onDidChangeWorkspaceFolders(() => {
       this.handleWorkspaceChanged();
     });
@@ -940,6 +975,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // Backend disposal ends every session; nothing may outlive it.
     this.statsOwner.clearAll();
     this.stopEvictionRelease();
+    this.stopBudgetCleanup();
+    this.sessionBudget.setBoundaryPublisher(undefined);
     this.pendingBudgetCompactions.clear();
     this.sessionBudget.clearAll();
     this.initialized = false;
@@ -1187,6 +1224,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       tabId: string;
       name?: string;
       prompt?: string;
+      /** See `AgentSessionStartConfig.clientMessageId`. */
+      clientMessageId?: string;
       files?: string[];
       images?: { data: string; mediaType: string }[];
       mcpServerRunning?: boolean;
@@ -1285,6 +1324,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
             files: config.files,
             images: config.images as
               { data: string; mediaType: string }[] | undefined,
+            ...(config.clientMessageId
+              ? { clientMessageId: config.clientMessageId }
+              : {}),
           }
         : undefined,
       continuationRedelivery: config.continuationRedelivery === true,
@@ -1353,6 +1395,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         onSessionIdResolved: sessionIdCallback,
         onResultStats: this.wrapResultStatsForActivity(
           trackingId,
+          sessionToken,
           this.callbacks.getResultStats(),
         ),
         onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
@@ -1369,7 +1412,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
           subscribeRetirement: (wake) =>
             this.sessionLifecycle.subscribeRetirement(trackingId, wake),
         },
-        onCompactBoundary: this.recordBudgetCompaction,
+        ...this.budgetStreamCallbacks(trackingId, sessionToken),
         tabId: config?.tabId,
         activityWatchdog,
         ...this.rememberStreamTap(
@@ -1389,8 +1432,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   endSession(sessionId: SessionId, cause: SessionEndCause = 'unknown'): void {
     this.flushPendingUserActivityFor(sessionId);
-    const statsLeases = this.captureStatsLeases(sessionId);
     const budgetKeys = this.sessionKeys(sessionId);
+    const statsLeases = this.captureStatsLeases(budgetKeys);
     for (const key of budgetKeys) this.clearPendingBudgetCompaction(key);
     this.sessionLifecycle
       .endSession(sessionId, cause)
@@ -1412,9 +1455,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * the owner under any key it may be held under now (the id the caller used,
    * the record's tab id and canonical id), as an owner lease.
    */
-  private captureStatsLeases(sessionId: SessionId): OwnerLease[] {
+  private captureStatsLeases(keys: readonly string[]): OwnerLease[] {
     const leases = new Map<number, OwnerLease>();
-    for (const key of this.sessionKeys(sessionId)) {
+    for (const key of keys) {
       const lease = this.statsOwner.leaseOf(key);
       if (lease) leases.set(lease.generation, lease);
     }
@@ -1431,6 +1474,25 @@ export class SdkAgentAdapter implements IAgentAdapter {
     return [sessionId as string, rec?.tabId, rec?.realSessionId].filter(
       (key): key is string => typeof key === 'string' && key.length > 0,
     );
+  }
+
+  /** The direct SDK id index can disappear while a second tab still owns it. */
+  private exclusiveSessionKeys(
+    keys: readonly string[],
+    self: SessionRecord | undefined,
+  ): string[] {
+    return [...new Set(keys)].filter((key) => {
+      const direct = this.sessionLifecycle.find(key);
+      if (direct && direct !== self) return false;
+      return this.sessionLifecycle.findMatches(key).every((other) => other === self);
+    });
+  }
+
+  private settleBudgetTurn(keys: readonly string[]): void {
+    for (const key of keys) {
+      this.pendingBudgetCompactions.delete(key);
+      this.sessionBudget.onBudgetStreamEnd(key);
+    }
   }
 
   /**
@@ -1509,7 +1571,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const observed: StreamTap = {
       ...tap,
       onMessage: (message) => {
-        if (isCompactBoundary(message)) {
+        if (isCompactBoundary(message) && !hasParentToolUse(message)) {
           const post = message.compact_metadata.post_tokens;
           const config = this.compactionConfigProvider?.getConfig();
           const configuredWindow = config
@@ -1654,6 +1716,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         onSessionIdResolved: this.callbacks.getSessionIdResolved(),
         onResultStats: this.wrapResultStatsForActivity(
           sessionId,
+          existingSession.token,
           this.callbacks.getResultStats(),
         ),
         onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
@@ -1670,7 +1733,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
           subscribeRetirement: (wake) =>
             this.sessionLifecycle.subscribeRetirement(sessionId, wake),
         },
-        onCompactBoundary: this.recordBudgetCompaction,
+        ...this.budgetStreamCallbacks(sessionId, existingSession.token),
         tabId: config?.tabId,
         // The run's compaction tap, as the stream that started it passes it.
         ...this.streamTaps.get(existingSession.query),
@@ -1841,6 +1904,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId, ...runBilling },
     );
 
+    // The registry keeps the tab key when a fork replaces the resumed SDK ID.
+    const trackingId = (config?.tabId ?? sessionId) as SessionId;
     const resumeCallback = async (
       tabId: string | undefined,
       realSessionId: string,
@@ -1907,24 +1972,25 @@ export class SdkAgentAdapter implements IAgentAdapter {
         statsGeneration: statsRun.generation,
         onSessionIdResolved: resumeCallback,
         onResultStats: this.wrapResultStatsForActivity(
-          sessionId,
+          trackingId,
+          sessionToken,
           this.callbacks.getResultStats(),
         ),
         onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-        onTurnEnd: this.releaseTurnOnResult(sessionId, sessionToken),
+        onTurnEnd: this.releaseTurnOnResult(trackingId, sessionToken),
         turnIdentity: {
           takeAtResult: (result) =>
-            this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
+            this.sessionLifecycle.takeResultClientMessageId(trackingId, result),
           wasLastResultInterruptedLate: () =>
-            this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
+            this.sessionLifecycle.wasLastResultInterruptedLate(trackingId),
           takeInterruptRetirement: () =>
-            this.sessionLifecycle.takeInterruptRetirement(sessionId),
+            this.sessionLifecycle.takeInterruptRetirement(trackingId),
           takeDisplacedRetirement: () =>
-            this.sessionLifecycle.takeDisplacedRetirement(sessionId),
+            this.sessionLifecycle.takeDisplacedRetirement(trackingId),
           subscribeRetirement: (wake) =>
-            this.sessionLifecycle.subscribeRetirement(sessionId, wake),
+            this.sessionLifecycle.subscribeRetirement(trackingId, wake),
         },
-        onCompactBoundary: this.recordBudgetCompaction,
+        ...this.budgetStreamCallbacks(trackingId, sessionToken),
         tabId: config?.tabId,
         activityWatchdog,
         ...this.rememberStreamTap(
@@ -1988,8 +2054,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
     if (this.sessionLifecycle.getSessionToken(sessionId) === token) {
       this.flushPendingUserActivityFor(sessionId);
     }
-    const statsLeases = this.captureStatsLeases(sessionId);
     const budgetKeys = this.sessionKeys(sessionId);
+    const statsLeases = this.captureStatsLeases(budgetKeys);
     const ended = await this.sessionLifecycle.endSessionIfTokenMatches(
       sessionId,
       token,
@@ -2260,6 +2326,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
     return this.sessionLifecycle.listQueuedFollowUps(sessionId);
   }
 
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean {
+    return this.sessionLifecycle.hasLiveClientMessage(
+      sessionId,
+      clientMessageId,
+    );
+  }
+
   steerQueuedFollowUp(
     sessionId: SessionId,
     clientMessageId: string,
@@ -2479,6 +2552,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       onSessionIdResolved: this.callbacks.getSessionIdResolved(),
       onResultStats: this.wrapResultStatsForActivity(
         sessionId,
+        sessionToken,
         this.callbacks.getResultStats(),
       ),
       onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
@@ -2495,7 +2569,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         subscribeRetirement: (wake) =>
           this.sessionLifecycle.subscribeRetirement(sessionId, wake),
       },
-      onCompactBoundary: this.recordBudgetCompaction,
+      ...this.budgetStreamCallbacks(sessionId, sessionToken),
       tabId: config.tabId,
       activityWatchdog,
       ...this.rememberStreamTap(
@@ -2534,7 +2608,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
   ): Promise<void> {
     this.logger.info(`[SdkAgentAdapter] Interrupting session: ${sessionId}`);
     this.flushPendingUserActivityFor(sessionId);
-    const statsLeases = this.captureStatsLeases(sessionId);
+    const keys = this.exclusiveSessionKeys(
+      this.sessionKeys(sessionId),
+      this.sessionLifecycle.find(sessionId),
+    );
+    const statsLeases = this.captureStatsLeases(keys);
+    this.settleBudgetTurn(keys);
     await this.sessionLifecycle.endSession(sessionId, cause);
     this.releaseStatsOwners(statsLeases);
   }
@@ -2809,15 +2888,61 @@ export class SdkAgentAdapter implements IAgentAdapter {
     }
   }
 
+  /** The publisher admits only current owner generations. A query may still
+   * outlive its root turn (background agents) or be replaced on the same tab. */
+  private budgetStreamCallbacks(ownerId: SessionId, token: string) {
+    const current = () => {
+      const record = this.sessionLifecycle.find(ownerId as string);
+      return record && record.token === token ? record : undefined;
+    };
+    const active = () => {
+      const record = current();
+      return record?.turnInFlight && !record.ending && !record.abortController.signal.aborted
+        ? record : undefined;
+    };
+    return {
+      onBudgetUsage: (snapshot: SessionStatsEntry) => {
+        const record = active();
+        if (!record || (record.realSessionId && record.realSessionId !== snapshot.sessionId)) return;
+        this.sessionBudget.observeInTurn(snapshot);
+      },
+      onBudgetToolUses: (id: SessionId, ids: readonly string[]) => {
+        const record = active();
+        if (!record || (record.realSessionId ?? ownerId) !== id) return;
+        this.sessionBudget.observeToolUses(id, ids);
+      },
+      onCompactBoundary: (id: SessionId) => {
+        const record = active();
+        if (record) this.recordBudgetCompaction((record.realSessionId ?? id) as SessionId);
+      },
+      onBudgetStreamEnd: () => {
+        const record = current();
+        if (record) {
+          const key = record.realSessionId ?? ownerId;
+          this.settleBudgetTurn(this.exclusiveSessionKeys([key], record));
+        }
+      },
+    };
+  }
+
   private wrapResultStatsForActivity(
     sessionId: SessionId,
+    token: string,
     inner: ResultStatsCallback | undefined,
   ): ResultStatsCallback {
     return (stats) => {
       this.notifyActivity(sessionId, 'assistant');
       // The budget keys by `stats.sessionStats.sessionId` (the real SDK id),
       // never by this wrapper's id, which is the tracking id for a new session.
-      const budget = this.observeBudget(stats.sessionStats);
+      // A late result may update accounting, but must not withdraw a notice
+      // from the next turn while that turn is still running.
+      const record = this.sessionLifecycle.find(sessionId as string);
+      const budget =
+        record &&
+        (record.token !== token ||
+          (record.lastResultWasInterruptedLate && record.turnInFlight))
+          ? undefined
+          : this.observeBudget(stats.sessionStats);
       if (inner) {
         // The payload keeps the IDENTICAL `sessionStats` reference. `undefined`
         // means a degraded/no-update observation and preserves the UI card;

@@ -1,0 +1,5 @@
+{
+  "temperature": 1,
+  "presencePenalty": 1.5,
+  "maxTokens": 78080
+}

@@ -127,6 +127,40 @@ describe('will-quit — the run-check kill', () => {
     jest.restoreAllMocks();
   });
 
+  it('closes an idle remote service on the synchronous path', () => {
+    const deps = quitDeps(minimalRefs([]));
+    const remote = {
+      hasShutdownWork: () => false,
+      closeNow: jest.fn(),
+      shutdown: jest.fn(),
+    };
+    deps.refs.remoteAccess = remote;
+    expect(handleWillQuit(deps)).toBe(true);
+    expect(remote.closeNow).toHaveBeenCalledTimes(1);
+    expect(remote.shutdown).not.toHaveBeenCalled();
+  });
+
+  it.each([100, 6000])(
+    'waits for remote shutdown (%i ms) up to five seconds',
+    async (delay) => {
+      const deps = quitDeps(minimalRefs([]));
+      const shutdown = jest.fn(
+        () => new Promise<void>((done) => setTimeout(done, delay)),
+      );
+      deps.refs.remoteAccess = {
+        hasShutdownWork: () => true,
+        closeNow: jest.fn(),
+        shutdown,
+      };
+      expect(handleWillQuit(deps)).toBe(false);
+      await flushMicrotasks();
+      expect(shutdown).toHaveBeenCalledWith({ budgetMs: 5000 });
+      expect(deps.quit).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(Math.min(delay, 5000));
+      expect(deps.quit).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('awaits plan usage fallback disposal before quitting', async () => {
     const dispose = jest.fn(async () => undefined);
     jest.spyOn(ElectronDIContainer, 'isRegistered').mockImplementation((token) =>
@@ -878,6 +912,17 @@ describe('will-quit — the tree-sitter worker', () => {
     await expect(pending).resolves.toBe('terminated');
     expect(child.killed).toBe(true);
     expect(order.indexOf('treeSitterParser')).toBe(order.indexOf('voice') + 1);
+  });
+
+  it('starts compiler disposal on quit and tolerates rejection', async () => {
+    const refs = minimalRefs([]);
+    const dispose = jest.fn().mockRejectedValue(new Error('worker lost'));
+    refs.diagnosticsProvider = { dispose };
+    const deps = quitDeps(refs);
+    handleWillQuit(deps);
+    await flushMicrotasks();
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(deps.disposeMcpGateway).toHaveBeenCalled();
   });
 
   it('continues the quit when no parser was captured', async () => {

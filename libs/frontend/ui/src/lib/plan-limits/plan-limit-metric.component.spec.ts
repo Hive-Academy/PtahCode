@@ -1,3 +1,4 @@
+import type { Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   buildLimitPrimary,
@@ -21,7 +22,7 @@ const STATUS: LimitBadgeVm = {
   title: '96% used.',
 };
 
-function render<T>(type: new (...args: never[]) => T, inputs: Record<string, unknown>): HTMLElement {
+function render<T>(type: Type<T>, inputs: Record<string, unknown>): HTMLElement {
   const fixture = TestBed.createComponent(type);
   for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
   fixture.detectChanges();
@@ -55,7 +56,7 @@ describe('PlanLimitMetricComponent', () => {
   });
 
   // design-spec §2.2: the number is the only text-2xl of the family and the
-  // caption truncates with its full text in `title`.
+  // caption wraps (never mid-word truncated) with its full text in `title`.
   it('uses the §2.2 classes and keeps the full caption in the title', () => {
     const el = render(PlanLimitMetricComponent, {
       primary: primaryVm({
@@ -67,7 +68,7 @@ describe('PlanLimitMetricComponent', () => {
     for (const cls of ['text-2xl', 'font-semibold', 'leading-8', 'tabular-nums', 'text-base-content']) {
       expect(value(el)?.classList).toContain(cls);
     }
-    for (const cls of ['truncate', 'text-xs', 'font-normal', 'text-base-content-muted']) {
+    for (const cls of ['break-words', 'text-xs', 'font-normal', 'text-base-content-muted']) {
       expect(caption(el)?.classList).toContain(cls);
     }
     expect(caption(el)?.getAttribute('title')).toBe('used · 5 hours · Claude and GPT');

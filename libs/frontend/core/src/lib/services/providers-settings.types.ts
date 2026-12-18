@@ -42,6 +42,26 @@ export interface ProvidersEnhancementSettings {
   readonly timeoutMs: number;
 }
 export type ProvidersEnhancementPatch = Partial<ProvidersEnhancementSettings>;
+export const PROVIDERS_INTERN_KEYS = {
+  provider: 'training.intern.provider',
+  model: 'training.intern.model',
+} as const;
+export interface ProvidersInternSettings {
+  readonly provider?: string;
+  /** Empty or absent follows the provider's default model. */
+  readonly model?: string;
+}
+export type ProvidersInternPatch = Partial<ProvidersInternSettings>;
+export const PROVIDERS_VOICE_REFINER_KEYS = {
+  provider: 'voice.refiner.provider',
+  model: 'voice.refiner.model',
+} as const;
+export interface ProvidersVoiceRefinerSettings {
+  readonly provider?: string;
+  /** Empty or absent follows the provider's default model. */
+  readonly model?: string;
+}
+export type ProvidersVoiceRefinerPatch = Partial<ProvidersVoiceRefinerSettings>;
 export interface ProvidersEditContext {
   readonly scopeKey: string;
   readonly activePath: string | null;
@@ -92,6 +112,8 @@ export interface ProvidersSettingsPatch {
   readonly effort?: RpcMethodParams<'config:effort-set'>;
   readonly memory?: { curatorProvider?: string; curatorModel?: string };
   readonly enhancement?: ProvidersEnhancementPatch;
+  readonly intern?: ProvidersInternPatch;
+  readonly voiceRefiner?: ProvidersVoiceRefinerPatch;
   readonly orchestration?: Partial<
     Pick<
       RpcMethodParams<'agent:setConfig'>,

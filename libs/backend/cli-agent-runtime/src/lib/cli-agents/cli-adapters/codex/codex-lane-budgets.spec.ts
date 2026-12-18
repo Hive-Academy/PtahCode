@@ -23,6 +23,12 @@ describe('resolveCodexLaneBudgets', () => {
     });
   });
 
+  it('clamps the auto-compact budget at the safe ceiling when a larger handoff context would exceed it', () => {
+    const result = resolveCodexLaneBudgets({ warnRatio: 0.85, handoffContextTokens: 600000 });
+    expect(result.budgets.autoCompactTokens).toBe(127500);
+    expect(result.warnings).toEqual([]);
+  });
+
   it.each([0, -1, 1, Number.NaN, Number.POSITIVE_INFINITY, '0.8'])(
     'falls back for invalid ratio %p', (warnRatio) => {
       const result = resolveCodexLaneBudgets({ warnRatio, handoffContextTokens: 100000 });

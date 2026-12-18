@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { subscriptionUsageProvider, canonicalUsageModelId, canonicalUsageProviderId, PHASE_KINDS, SessionCostBasisSchema, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
+import { FIRST_CALL_FIELDS, firstCallBindings, type FirstCallMetrics } from '@ptah-extension/platform-core';
 import type { SessionUsageTotals, UsageExecutorType } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteDatabase } from '../sqlite-connection.service';
@@ -264,6 +265,14 @@ export class SessionStatsRepository {
 
   codexLaneWindows(workspaceKey: string, threadId: string, accountRef: string, fromMs: number, untilMs: number) {
     return providerTurns.codexLaneWindows(this.store, workspaceKey, threadId, accountRef, fromMs, untilMs);
+  }
+
+  async insertFirstCall(sample: FirstCallMetrics): Promise<void> {
+    const values = firstCallBindings(sample);
+    if (!values) return;
+    const db = await this.store.ready();
+    db.prepare(`INSERT INTO session_first_call_metrics (${FIRST_CALL_FIELDS.join(', ')})
+      VALUES (${FIRST_CALL_FIELDS.map(() => '?').join(', ')})`).run(...values);
   }
 
   async recordUsage(value: SessionUsageContribution): Promise<void> {

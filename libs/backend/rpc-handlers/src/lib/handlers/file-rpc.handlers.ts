@@ -30,6 +30,7 @@ import type {
 import type { RpcMethodName } from '@ptah-extension/shared';
 import {
   MAX_IMAGE_SIZE_BYTES,
+  loggableErrorName,
   resolveImageMediaType,
 } from '@ptah-extension/shared';
 
@@ -172,9 +173,13 @@ export class FilePickerRpcHandlers {
           }
           return { files };
         } catch (error: unknown) {
+          // Privacy: same leak class as the image picker. A filesystem
+          // rejection quotes the absolute path it failed on, so only the
+          // log-safe category of the rejection reaches the log, never its
+          // message (TASK_2026_2470).
           this.logger.error(
             'RPC: file:pick failed',
-            error instanceof Error ? error : new Error(String(error)),
+            new Error(loggableErrorName(error)),
           );
           return { files: [] };
         }
@@ -218,9 +223,13 @@ export class ImagePickerRpcHandlers {
 
           return { images: await this.readImages(paths) };
         } catch (error: unknown) {
+          // Privacy: a filesystem rejection quotes the absolute path it failed
+          // on (`ENOENT: ... open '/home/<user>/private/photo.png'`), so only
+          // the log-safe category of the rejection reaches the log, never its
+          // message (TASK_2026_2470).
           this.logger.error(
             'RPC: file:pick-images failed',
-            error instanceof Error ? error : new Error(String(error)),
+            new Error(loggableErrorName(error)),
           );
           return { images: [] };
         }
@@ -232,6 +241,10 @@ export class ImagePickerRpcHandlers {
    * Read the selected images as base64, skipping anything oversized or whose
    * magic bytes do not match a supported format. A skipped file is a warning,
    * not a failure — the user still gets the images that were usable.
+   *
+   * Privacy: a skip names the file by its basename only. The absolute path is
+   * the user's private directory layout, and the log is kept on disk and goes
+   * into bug reports (TASK_2026_2470).
    */
   private async readImages(
     paths: readonly string[],
@@ -242,7 +255,7 @@ export class ImagePickerRpcHandlers {
       const stat = await fs.stat(filePath);
       if (stat.size > MAX_IMAGE_SIZE_BYTES) {
         this.logger.warn('RPC: file:pick-images skipping oversized file', {
-          path: filePath,
+          name: path.basename(filePath),
           size: stat.size,
         });
         continue;
@@ -253,7 +266,7 @@ export class ImagePickerRpcHandlers {
       if (mediaType === null) {
         this.logger.warn(
           'RPC: file:pick-images skipping unsupported image (no matching magic bytes)',
-          { path: filePath },
+          { name: path.basename(filePath) },
         );
         continue;
       }

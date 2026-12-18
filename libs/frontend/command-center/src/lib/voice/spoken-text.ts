@@ -1,6 +1,30 @@
+import { scanSpokenDirectives } from '@ptah-extension/shared';
+
 export type SpokenTextKind = 'reply' | 'status';
 
-const SPOKEN_COMMENT = /<!--\s*spoken\b\s*:?\s*([\s\S]*?)-->/i;
+/**
+ * First `<!-- spoken -->` directive outside any fenced code block, or — only
+ * when every directive in the text is fenced — the first fenced one. A decoy
+ * directive inside a fence never wins over a real one outside it, but a
+ * directive that is the only occurrence is still found even if fenced. An
+ * opener inside a fence can never reach past the fence and consume the
+ * closing delimiter of a separate directive outside it, so a quoted code
+ * example can never override or expose a real directive. A dangling,
+ * unterminated opener (not an authored directive, just a stray `<!--` with
+ * no real closer anywhere) is never a candidate for speech: it is skipped
+ * entirely rather than used as a fallback, so literal broken-looking
+ * example text in a fence can never reach TTS.
+ */
+function firstSpokenComment(text: string): string | null {
+  let fallback: string | null = null;
+  for (const match of scanSpokenDirectives(text, { allowUnboundedTail: false })) {
+    if (!match.complete) continue;
+    const captured = match.content.trim();
+    if (!match.fenced) return captured;
+    fallback ??= captured;
+  }
+  return fallback;
+}
 const SENTENCE_END = /[.!?؟۔…](?=\s|$)/gu;
 const HEADING = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/u;
 
@@ -243,7 +267,7 @@ export function toSpokenText(
   text: string,
   kind: SpokenTextKind = 'reply',
 ): string {
-  const spoken = kind === 'reply' && SPOKEN_COMMENT.exec(text)?.[1].trim();
+  const spoken = kind === 'reply' && firstSpokenComment(text);
   if (spoken) return sanitize(removeNonProse(spoken));
 
   const prose = removeNonProse(text);

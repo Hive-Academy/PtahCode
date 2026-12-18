@@ -612,6 +612,7 @@ describe('chat:continue — inactive session + plain text (unchanged)', () => {
       success: false,
       sessionId: SESSION_ID,
       error: 'boom: resume rejected',
+      attachmentsNeverAdmitted: true,
     });
     expect(h.routeFollowUpSlashCommand).not.toHaveBeenCalled();
   });
@@ -839,6 +840,7 @@ it('returns the typed Codex refusal for an unsupported first-message command', a
       success: false,
       errorCode: 'CODEX_UNSUPPORTED_OPTION',
       error: 'Codex app-server does not support /review in Ptah chat.',
+      attachmentsNeverAdmitted: true,
     });
 });
 
@@ -937,6 +939,11 @@ describe('Command Center query policy', () => {
       const result = await h.service.continueSession({ ...params('delegate'), sessionRole });
       expect(result.success).toBe(true);
       expect(result).not.toHaveProperty('sessionRolePending');
+      // TASK_2026_2470 (S-2): no restart can carry the role into this stream,
+      // and there is no pending notice either. Reporting nothing left the
+      // header showing the role with no warning at all, so the turn must say
+      // that the role is not enforced.
+      expect(result).toMatchObject({ sessionRoleEnforced: false });
     },
   );
 

@@ -112,7 +112,7 @@ export class TurnEndHandlerService {
         return;
       }
       if (!this.isSurfaceOwned(payload.sessionId)) {
-        console.warn('[ChatStore] handleTurnEnded: no tab bound to sessionId', {
+        console.debug('[ChatStore] handleTurnEnded: no tab bound to sessionId', {
           sessionId: payload.sessionId,
           terminalReason: payload.terminalReason,
           backgroundTaskCount: payload.backgroundTasks.length,
@@ -217,7 +217,7 @@ export class TurnEndHandlerService {
         return;
       }
       if (!this.isSurfaceOwned(payload.sessionId)) {
-        console.warn(
+        console.debug(
           '[ChatStore] handleSubagentEnded: no tab bound to sessionId',
           { sessionId: payload.sessionId, agentId: payload.agentId },
         );
@@ -261,7 +261,7 @@ export class TurnEndHandlerService {
         return;
       }
       if (!this.isSurfaceOwned(payload.sessionId)) {
-        console.warn(
+        console.debug(
           '[ChatStore] handleTurnFailed: no tab bound to sessionId',
           {
             sessionId: payload.sessionId,

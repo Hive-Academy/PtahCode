@@ -30,6 +30,8 @@
  *    to have avoided the `tier1-empty` skip reason.
  */
 import 'reflect-metadata';
+import { VectorIndexSchemaService } from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   IEmbedder,
@@ -65,6 +67,7 @@ function makeLogger(): Logger {
 
 /** Every vector is the same zero vector, so vec KNN never decides membership. */
 const zeroEmbedder = {
+  modelId: 'test-model',
   dim: EMBED_DIM,
   embed: async (texts: readonly string[]) =>
     texts.map(() => new Float32Array(EMBED_DIM)),
@@ -142,7 +145,7 @@ function seedRow(raw: RawDb, options: SeedRowOptions): void {
     .prepare('SELECT rowid FROM memory_chunks WHERE id = ?')
     .get(chunkId) as { rowid: number };
   raw
-    .prepare('INSERT INTO memory_chunks_vec(rowid, embedding) VALUES (?, ?)')
+    .prepare('INSERT INTO memory_chunks_vec_1(rowid, embedding) VALUES (?, ?)')
     .run(BigInt(row.rowid), Buffer.from(new Float32Array(EMBED_DIM).buffer));
 }
 
@@ -194,6 +197,19 @@ describe('quarantine round trip (TASK_2026_563 M5 criterion 6)', () => {
     // ---- Arrange: real schema up to 0048 (production migration list). ----
     const t = openRetentionTestDb({ memorySchema: true, vec: true });
     openDbs.push(t);
+    t.raw.exec(`
+CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
+INSERT INTO schema_migrations VALUES (7),(13),(19),(98);
+CREATE TABLE schema_migrations_vec_pending(version INTEGER PRIMARY KEY);
+CREATE TABLE code_symbols(text_hash TEXT,workspace_root TEXT);
+`);
+    t.raw.exec(migrationSql(98));
+    expect(
+      new VectorIndexSchemaService(t.db).ensure(
+        localSpace(zeroEmbedder),
+        'memory',
+      ),
+    ).not.toBeNull();
     expect(['better-sqlite3', 'node:sqlite']).toContain(t.openerName);
 
     // Named workspace, in `created_at` order (distinct timestamps so
@@ -405,23 +421,29 @@ describe('quarantine round trip (TASK_2026_563 M5 criterion 6)', () => {
       tier1Id: 'tier1-match',
       tier1Subject: 'roundtrip-merge-target',
     });
-    expect(beforeWs.searchPage!.hits.map((h) => h.memoryId).sort()).toEqual([
+    if (
+      !beforeWs.searchPage ||
+      !beforeWs.indexQueried ||
+      !beforeWs.indexFiltered
+    )
+      throw new Error('Missing workspace results before restoration');
+    expect(beforeWs.searchPage.hits.map((h) => h.memoryId).sort()).toEqual([
       'active-ws',
       'tier1-match',
     ]);
-    expect(beforeWs.searchPage!.bm25Only).toBe(false); // finding 4: hybrid actually ran
+    expect(beforeWs.searchPage.bm25Only).toBe(false); // finding 4: hybrid actually ran
     expect(beforeWs.searchRich.hits.map((h) => h.memory.id).sort()).toEqual([
       'active-ws',
       'tier1-match',
     ]);
     expect(beforeWs.searchRich.bm25Only).toBe(false);
     expect(beforeWs.searchRich.hits.some((h) => h.vecRank !== null)).toBe(true); // finding 4: the vector reader actually contributed a rank
-    expect(beforeWs.indexQueried!.rows.map((r) => r.id).sort()).toEqual([
+    expect(beforeWs.indexQueried.rows.map((r) => r.id).sort()).toEqual([
       'active-ws',
       'tier1-match',
     ]);
-    expect(beforeWs.indexQueried!.bm25Only).toBe(false);
-    expect(beforeWs.indexFiltered!.rows.map((r) => r.id).sort()).toEqual([
+    expect(beforeWs.indexQueried.bm25Only).toBe(false);
+    expect(beforeWs.indexFiltered.rows.map((r) => r.id).sort()).toEqual([
       'active-ws',
       'tier1-match',
     ]);
@@ -575,23 +597,25 @@ describe('quarantine round trip (TASK_2026_563 M5 criterion 6)', () => {
       tier1Id: 'tier1-match',
       tier1Subject: 'roundtrip-merge-target',
     });
-    expect(afterWs.searchPage!.hits.map((h) => h.memoryId).sort()).toEqual([
+    if (!afterWs.searchPage || !afterWs.indexQueried || !afterWs.indexFiltered)
+      throw new Error('Missing workspace results after restoration');
+    expect(afterWs.searchPage.hits.map((h) => h.memoryId).sort()).toEqual([
       'active-ws',
       'quarantine-ws',
       'tier1-match',
     ]);
-    expect(afterWs.searchPage!.bm25Only).toBe(false);
+    expect(afterWs.searchPage.bm25Only).toBe(false);
     expect(afterWs.searchRich.hits.map((h) => h.memory.id).sort()).toEqual([
       'active-ws',
       'quarantine-ws',
       'tier1-match',
     ]);
-    expect(afterWs.indexQueried!.rows.map((r) => r.id).sort()).toEqual([
+    expect(afterWs.indexQueried.rows.map((r) => r.id).sort()).toEqual([
       'active-ws',
       'quarantine-ws',
       'tier1-match',
     ]);
-    expect(afterWs.indexFiltered!.rows.map((r) => r.id).sort()).toEqual([
+    expect(afterWs.indexFiltered.rows.map((r) => r.id).sort()).toEqual([
       'active-ws',
       'quarantine-ws',
       'tier1-match',

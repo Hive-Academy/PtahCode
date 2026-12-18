@@ -26,7 +26,7 @@ describe('packaged capability seed', () => {
     }
   });
 
-  it('maps only the evidenced targets at their measured effort', () => {
+  it('keeps measured effort as provenance and only constrains Gemini', () => {
     const targets = asset.aliases.flatMap(alias => [...alias.targets]);
     expect(targets.map(target => target.model).sort()).toEqual([
       'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra',
@@ -40,7 +40,12 @@ describe('packaged capability seed', () => {
       );
       expect(row).toBeDefined();
       for (const target of alias.targets) {
-        expect(target).toHaveProperty('effort', row?.benchmarkEffort);
+        if (target.family === 'codex') {
+          expect(row?.benchmarkEffort).toBe('max');
+          expect(target).not.toHaveProperty('effort');
+        } else {
+          expect(target).toHaveProperty('effort', 'high');
+        }
         expect(target.family).toBe(target.model === 'gemini-4-hydrogen-high' ? 'antigravity' : 'codex');
       }
     }
@@ -60,9 +65,11 @@ describe('packaged capability seed', () => {
     }
   });
 
-  it('compiles only effort-specific profiles', () => {
+  it('compiles model-wide Codex profiles', () => {
     const { profiles } = parseSeedDocument(asset, file, FIXED_NOW).matrix;
-    expect(profiles.map(profile => profile.effort ?? '*')).not.toContain('*');
+    for (const profile of profiles) {
+      expect(profile.effort).toBe(profile.family === 'codex' ? undefined : 'high');
+    }
   });
 
   it('records unmatched ids, provider and tier gaps, and unmeasured tasks', () => {

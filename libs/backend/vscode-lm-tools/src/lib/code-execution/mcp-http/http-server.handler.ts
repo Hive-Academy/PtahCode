@@ -250,6 +250,17 @@ export async function startHttpServer(
   config: HttpServerConfig,
 ): Promise<HttpServerResult> {
   const { port: configuredPort, logger, workspaceState, onMCPRequest } = config;
+  if (config.authenticate === undefined) {
+    // A token is required of every caller (TASK_2026_2498), so without a
+    // registry the server can verify nothing and refuses every request. Say so
+    // at startup rather than leaving the first caller to discover it.
+    logger.error(
+      '[CodeExecutionMCP] Started with no caller token registry. Every MCP ' +
+        'request will be refused with 401, so Ptah tools are unavailable to ' +
+        'every session and lane. Check the dependency-injection wiring of ' +
+        'the MCP caller credentials.',
+    );
+  }
   const connectionOwners = new HttpConnectionOwners(Date.now, owner => config.completionOutbox?.discardOwner(owner));
 
   const server = http.createServer((req, res) => {
@@ -511,12 +522,12 @@ async function handleHttpRequest(
     req.url !== '/health' &&
     acceptsEventStream(req.headers.accept)
   ) {
-    const authenticated = authenticateHttpRequest(req, res, authenticate, recordRejected);
+    const authenticated = authenticateHttpRequest(req, res, authenticate, recordRejected, logger);
     if (authenticated === undefined) return;
-    // The legacy grace path accepts an untokened POST as read-only so old
-    // config files keep working. No old client opens a stream, so a stream
-    // needs a real credential: an untokened GET gets the same 401 as a POST
-    // after the grace window.
+    // Unreachable since TASK_2026_2498: `MCP_LEGACY_UNTOKENED_READ_ONLY` is
+    // false, so no decision carries `legacy: true` any more and an untokened
+    // GET is already refused above. Kept with the switch, which stays a
+    // one-line revert for one release.
     if (authenticated.accepted.legacy) {
       recordRejected(authenticated.identityUrl, 'auth-required');
       endAuthFailure(res, 401, MCP_AUTH_REQUIRED_CODE, MCP_AUTH_REQUIRED_MESSAGE);
@@ -541,7 +552,7 @@ async function handleHttpRequest(
     endAuthFailure(res, 415, MCP_AUTH_REQUIRED_CODE, MCP_CONTENT_TYPE_MESSAGE);
     return;
   }
-  const authenticated = authenticateHttpRequest(req, res, authenticate, recordRejected);
+  const authenticated = authenticateHttpRequest(req, res, authenticate, recordRejected, logger);
   if (authenticated === undefined) return;
   const { accepted, identityUrl } = authenticated;
   const externalOwner = connectionOwners?.resolve(accepted.externalOwner, req.headers['mcp-session-id']) ?? accepted.externalOwner;
@@ -664,8 +675,8 @@ async function handleHttpRequest(
         catalog?.success === true &&
         catalog.data.tools.some(({ name }) => name === 'ptah_grep');
       // Evidence is keyed only by the authenticated token binding. The body
-      // and the URL cannot supply an identity, and a legacy, untokened caller
-      // is excluded.
+      // and the URL cannot supply an identity. The `!accepted.legacy` guards
+      // below are now always true (TASK_2026_2498); they stay with the switch.
       const binding = accepted.binding;
       // The caller is gone: there is no one to write the reply to.
       if (res.destroyed) return;
@@ -789,6 +800,7 @@ function authenticateHttpRequest(
   res: http.ServerResponse,
   authenticate: ((input: McpHttpAuthInput) => McpRequestAuth) | undefined,
   recordRejected: (url: string | undefined, reason: RejectionReason) => void,
+  logger?: Logger,
 ): AuthenticatedRequest | undefined {
   const presented = splitCredential(req.headers.authorization, req.url);
   if (!presented.ok) {
@@ -828,7 +840,7 @@ function authenticateHttpRequest(
   try {
     decision =
       authenticate === undefined
-        ? authenticateWithoutRegistry(authInput)
+        ? authenticateWithoutRegistry(authInput, logger)
         : authenticate(authInput);
   } catch {
     // degradation-audit: reported - the fixed 401 response avoids disclosure

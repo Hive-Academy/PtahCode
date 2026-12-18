@@ -496,9 +496,18 @@ function foldText(text: string, budget: number): FoldedText {
   const dropped = text.length - head - tail;
   if (dropped <= 0) return { kept: text, dropped: 0 };
 
+  // V8 slices and ropes can keep the entire input alive. Copy only the
+  // retained UTF-16 units, including any unpaired surrogate at a boundary.
   const kept =
-    text.slice(0, head) +
+    copyRange(text, 0, head) +
     inBandFoldMarker(dropped) +
-    (tail > 0 ? text.slice(text.length - tail) : '');
+    copyRange(text, text.length - tail, tail);
   return { kept, dropped };
+}
+
+function copyRange(text: string, start: number, length: number): string {
+  const units = new Uint16Array(length);
+  for (let i = 0; i < length; i++) units[i] = text.charCodeAt(start + i);
+  // Each field is bounded to at most 24 KiB of code units.
+  return String.fromCharCode(...units);
 }

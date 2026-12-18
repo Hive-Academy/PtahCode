@@ -42,7 +42,7 @@ describe('SESSION_BUDGET_SETTINGS', () => {
     }
   });
 
-  it('ships the decision 13 defaults', () => {
+  it('ships the session budget defaults', () => {
     expect(SESSION_BUDGET_SETTINGS.tokens.default).toBe(50_000_000);
     expect(SESSION_BUDGET_SETTINGS.usd.default).toBe(30);
     expect(SESSION_BUDGET_SETTINGS.fallbackWeightedTokens.default).toBe(
@@ -51,7 +51,12 @@ describe('SESSION_BUDGET_SETTINGS', () => {
     expect(SESSION_BUDGET_SETTINGS.tightenPercent.default).toBe(50);
     expect(SESSION_BUDGET_SETTINGS.handoffPercent.default).toBe(80);
     expect(SESSION_BUDGET_SETTINGS.handoffAfterCompactions.default).toBe(3);
-    expect(SESSION_BUDGET_SETTINGS.tightenWindowTokens.default).toBeNull();
+    expect(SESSION_BUDGET_SETTINGS.tightenWindowTokens).toMatchObject({
+      default: 200_000,
+      min: 100_000,
+      max: 1_000_000,
+      nullable: true,
+    });
     expect(SESSION_BUDGET_SETTINGS.unit.default).toBe('tokens');
     expect(SESSION_BUDGET_SETTINGS.tokenMeasure).toEqual({
       key: 'sessionBudget.tokenMeasure',
@@ -73,13 +78,9 @@ describe('SESSION_BUDGET_SETTINGS', () => {
         break;
       case 'number':
         expect(s.min).toBeLessThan(s.max);
-        if (s.default === null) {
-          expect(s.nullable).toBe(true);
-        } else {
-          expect(s.default).toBeGreaterThanOrEqual(s.min);
-          expect(s.default).toBeLessThanOrEqual(s.max);
-          if (s.integer) expect(Number.isInteger(s.default)).toBe(true);
-        }
+        expect(s.default).toBeGreaterThanOrEqual(s.min);
+        expect(s.default).toBeLessThanOrEqual(s.max);
+        if (s.integer) expect(Number.isInteger(s.default)).toBe(true);
         break;
     }
   });

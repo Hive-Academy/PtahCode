@@ -105,8 +105,13 @@
 
 /* Native scroll anchoring: when a bubble above the viewport mounts, unmounts
    or re-measures, the browser shifts scrollTop by the same delta, so the text
-   the user reads stays still. With `none` every such change jolted the view. */
+   the user reads stays still. With `none` every such change jolted the view.
+   `position: relative` makes the scroller the containing block of positioned
+   descendants (e.g. `.sr-only` spans), so it clips them. Otherwise they resolve
+   against the host, escape this scroller and overflow every ancestor: in the
+   Command Center rail that showed a second scrollbar. */
 .chat-scroll-container {
+  position: relative;
   overflow-anchor: auto;
   display: block;
   min-height: 0;

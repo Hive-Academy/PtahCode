@@ -30,6 +30,7 @@ describe('CommandDockComponent', () => {
       micMode: 'tap',
       micState: 'idle',
       voiceOutputState: 'silent',
+      voiceActive: false,
       draft: draftWith(''),
       provider: { transcription: true, synthesis: true, stt: null, tts: null },
       sessionStatus: 'idle',
@@ -39,7 +40,8 @@ describe('CommandDockComponent', () => {
     const events: string[] = [];
     const dock = fixture.componentInstance;
     for (const name of ['start', 'finish', 'pauseListening', 'openVoiceSettings', 'goToRequest', 'retrySend',
-      'requestStatus', 'closeSession', 'cancelDraft', 'submitDraft', 'stopWork', 'pttStart', 'pttEnd'] as const)
+      'requestStatus', 'closeSession', 'cancelDraft', 'submitDraft', 'stopWork', 'pttStart', 'pttEnd',
+      'endVoice'] as const)
       dock[name].subscribe(() => events.push(name));
     dock.modeChange.subscribe((mode) => events.push(`mode:${mode}`));
     fixture.detectChanges();
@@ -136,6 +138,28 @@ describe('CommandDockComponent', () => {
     const events = render();
     q<HTMLButtonElement>('[data-testid="dock-close-session"]')?.click();
     expect(events).toEqual(['closeSession']);
+  });
+
+  it('hides End voice while no voice session is active', () => {
+    render({ voiceActive: false });
+    expect(q('[data-testid="dock-end-voice"]')).toBeNull();
+  });
+
+  it('shows End voice between the mic controls and Close session while a voice session is active', () => {
+    render({ voiceActive: true });
+    const corner = q('.dock-corner-end') as HTMLElement;
+    const order = [...corner.querySelectorAll('[data-testid="dock-status-request"], [data-testid="chat-attach-btn"], ptah-command-mic-controls, [data-testid="dock-end-voice"], [data-testid="dock-close-session"]')]
+      .map((node) => node.getAttribute('data-testid') ?? node.tagName.toLowerCase());
+    expect(order).toEqual(['dock-status-request', 'chat-attach-btn', 'ptah-command-mic-controls', 'dock-end-voice', 'dock-close-session']);
+    const endVoice = q<HTMLButtonElement>('[data-testid="dock-end-voice"]') as HTMLButtonElement;
+    expect(endVoice.getAttribute('aria-label')).toBe('End voice');
+    expect(endVoice.getAttribute('title')).toBe('End voice');
+  });
+
+  it('emits endVoice exactly once per click, and nothing else', () => {
+    const events = render({ voiceActive: true });
+    q<HTMLButtonElement>('[data-testid="dock-end-voice"]')?.click();
+    expect(events).toEqual(['endVoice']);
   });
 
   it('shows the mic mode as a pressed toggle group and reports a change', () => {

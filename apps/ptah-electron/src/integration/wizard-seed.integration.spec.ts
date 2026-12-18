@@ -257,6 +257,10 @@ async function buildContainer(): Promise<{
       db.pragma('foreign_keys = ON');
       // Create schema without vec0
       db.exec(SCHEMA_NO_VEC);
+      // MemoryStore reads the vector index tables of migration 0098. That
+      // migration also replaces a code_symbols trigger, so the table must exist.
+      db.exec('CREATE TABLE code_symbols (text TEXT, text_hash TEXT)');
+      db.exec(MIGRATIONS.find((m) => m.version === 98)?.sql ?? '');
       // Mark all migrations as already applied so the runner skips them
       seedMigrationBookkeeping(db);
       return db;
