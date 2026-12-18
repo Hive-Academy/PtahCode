@@ -110,6 +110,24 @@ describe('Antigravity effort encoded in the model ID', () => {
     expect(result.model).toBe(LANE_DEFAULT_MODEL);
   });
 
+  it('promotes the best eligible prior when the legacy winner falls below the floor', () => {
+    const low = 'gemini-4-hydrogen-low';
+    const result = score({
+      ...input,
+      models: [low, 'gemini-4-other-high', id].map((modelId) => ({
+        ...model(modelId), efforts: { provenance: 'ptah-fallback', supported: [], default: null },
+      })),
+      configuredModel: { id: 'configured', provenance: 'configured' },
+      choice: choice([], { policyEffort: 'high', effortFloor: 'high' }),
+    }, 'implement', matrix({
+      configured: value('seed', 50),
+      [low]: value('seed', 90),
+      'gemini-4-other-high': value('seed', 70),
+      [id]: value('seed', 80),
+    }));
+    expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80 } });
+  });
+
   describe.each([true, false])('fixed effort with choice evidence enabled: %s', (enabled) => {
     const fixed = choice([], { policyEffort: 'low', effortFixed: true, ...(!enabled && { evidence: undefined }) });
 
@@ -124,8 +142,16 @@ describe('Antigravity effort encoded in the model ID', () => {
       expect(result.routedEffort).toBeUndefined();
     });
 
-    it('uses the encoded effort when the model itself is fixed', () => {
+    it('excludes a fixed model whose encoded effort conflicts with the rule', () => {
       const result = score({ ...input, fixedModel: input.models?.[0], choice: fixed }, 'implement', priors);
+      expect(result.model).toBe(LANE_DEFAULT_MODEL);
+    });
+
+    it.each([true, false])('accepts a compatible fixed model (effort pinned: %s)', (effortFixed) => {
+      const result = score({
+        ...input, fixedModel: input.models?.[0],
+        choice: { ...fixed, effortFixed, policyEffort: effortFixed ? 'high' : 'low' },
+      }, 'implement', priors);
       expect(result).toMatchObject({ model: id, effort: 'high', parts: { prior: 80 } });
       expect(result.routedEffort).toBeUndefined();
     });

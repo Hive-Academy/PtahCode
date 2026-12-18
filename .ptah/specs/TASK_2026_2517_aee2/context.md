@@ -69,7 +69,8 @@ why it goes wrong, and fix it.
 
 | PR | Scope | Root causes | PR # | State |
 | --- | --- | --- | --- | --- |
-| PR1 | Failure classification + antigravity seed match | D1-D3, C5 | #1919 | open; CI pass at 6facc7521f (19 pass, rest skipped); 0 review comments; CodeRabbit rate-limited; awaits human review |
-| PR2 | Scoring: challenger slot, exploration, seed fixes | B1-B6 | - | planned |
-| PR3 | Base-knowledge layer + user sources + settings UI | C1-C4, C6 | - | planned |
-| PR4 | Adoption: enforce pins, prompt, real-phase roster | A1-A4 | - | planned |
+| PR1 | Failure classification + antigravity seed match | D1-D3, C5 | #1919 | open; CodeRabbit 3 inline findings at 827305178a under fix; PtahCode review 0 verified findings |
+| PR2 | Scoring: challenger slot, exploration, seed fixes (TASK_2026_2521_467a) | B1-B6 | #1920 | open; CI green at f09a2d4e66; stacked on PR1 commits |
+| PR3 | Base-knowledge layer + user sources + settings UI | C1-C4, C6 | - | planned; starts after PR2/PR4 merge |
+| PR4 | Adoption: enforce pins, prompt, real-phase roster (TASK_2026_2522_1e32) | A1-A4 | #1926 | open; CI running at 150f021e98; stacked on PR1 commits |
+| Child | Gemini Decision 2 decision-model endpoint (TASK_2026_2527_e8fa) | - | #1928 | open; CI running; visual check PASS |

@@ -878,6 +878,30 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
       expect(plan.inventory?.[0]).toMatchObject({ limitState: 'confirmed-room' });
     });
 
+    it('excludes conflicting effort suffixes from both quota siblings and alternates', () => {
+      const args: GateArgs = {
+        stage: 'gate-0.1', request: 'Implement', taskType: 'FEATURE', depth: 'Full',
+        phases: [{ id: 'build', kind: 'implement' }],
+      };
+      const limitEvidence = antigravityLimits(0);
+      const models = ['claude-sonnet-4-6', 'gemini-3-pro-low', 'gemini-3-pro-high'].map((id) => ({
+        id, provenance: 'reported' as const,
+        efforts: { provenance: 'ptah-fallback' as const, supported: [], default: null },
+      }));
+      const gathered = makeGathered(
+        [makeLane('antigravity', { limitState: limitEvidence.state, limitEvidence, modelLimits: limitEvidence.modelLimits })],
+        { 'antigravity:claude-sonnet-4-6': 93, 'antigravity:gemini-3-pro-low': 75, 'antigravity:gemini-3-pro-high': 72 },
+        { models: new Map([['antigravity', { status: 'ok', models }]]) },
+      );
+      const rule: RoutingRule = { id: 'high', match: { kind: 'implement' }, set: { effort: 'high' } };
+      const plan = planRoutePhases(args.phases, args, gathered, gathered.rotation, false, [], () => undefined,
+        false, undefined, { rules: [rule] }, true).plans[0];
+      expect(plan.ranked[0].scored).toMatchObject({
+        model: 'gemini-3-pro-high', effort: 'high', poolSubstitution: expect.any(String),
+      });
+      expect(laneQuestion(plan).options.map(({ model }) => model)).toEqual(['gemini-3-pro-high']);
+    });
+
     it('recomputes the score on the free sibling and drops the full Claude alternate', () => {
       const plan = planWithPool(0);
       expect(plan.ranked[0].scored).toMatchObject({

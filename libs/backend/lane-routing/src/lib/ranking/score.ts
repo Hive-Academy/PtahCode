@@ -139,6 +139,9 @@ export function score(
   matrix: ScoreMatrix,
 ): AdditiveCandidateScore {
   assertTaskKind(taskKind);
+  if (input.fixedModel && !matchesFixedEffort(input, input.fixedModel)) {
+    return score({ ...input, fixedModel: undefined }, taskKind, matrix);
+  }
   if (input.choice?.evidence !== undefined) {
     return scoreChoice(input, taskKind, matrix, input.choice, input.choice.evidence);
   }
@@ -352,6 +355,9 @@ function scoreChoice(
       const suffixEffort = modelSuffixEffort(candidate, legacyModel);
       if (suffixEffort === undefined || !belowFloor(legacyModel, suffixEffort)) {
         exploit = resolve(legacyModel, suffixEffort ?? effortFor(legacyModel.id, choice));
+      } else if (concrete !== undefined) {
+        // The concrete ranking already excluded pairs below the floor.
+        exploit = concrete;
       }
     }
   }
@@ -535,15 +541,16 @@ function fallbackModel(
   };
 }
 
+function matchesFixedEffort(input: ScoreInput, model: ListedModel): boolean {
+  if (!input.choice?.effortFixed) return true;
+  const suffix = modelSuffixEffort(input.candidate, model);
+  return suffix === undefined || suffix === input.choice.policyEffort;
+}
+
 function usableModels(input: ScoreInput): readonly ListedModel[] {
   if (input.modelListStatus !== undefined && input.modelListStatus !== 'ok') return [];
   const models = input.models ?? [];
-  const { choice } = input;
-  if (!choice?.effortFixed || input.fixedModel !== undefined) return models;
-  return models.filter((model) => {
-    const suffixEffort = modelSuffixEffort(input.candidate, model);
-    return suffixEffort === undefined || suffixEffort === effortFor(model.id, choice);
-  });
+  return input.choice?.effortFixed ? models.filter((model) => matchesFixedEffort(input, model)) : models;
 }
 
 export function isPromotable(listed: ListedModel): boolean {

@@ -573,7 +573,7 @@ function alternateOptions(
       const scored = score({
         candidate, fixedModel: listed, preferenceRank: row.preferenceRank, choice,
       }, taskKind, gathered.matrix);
-      if (!insideClosenessBand(top, scored.total)) continue;
+      if (scored.model !== listed.id || !insideClosenessBand(top, scored.total)) continue;
       const poolSubstitution = candidate.limitState !== 'near-limit' &&
         poolSubstitutionReason(lane, row.scored.model, listed.id) === undefined
         ? row.scored.poolSubstitution : undefined;
