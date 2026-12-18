@@ -4,7 +4,7 @@
 |---|---|---|---|
 | P1 PR gate + guidance + pre-commit | TASK_2026_2513_69a0 | (this PR) | in_progress |
 | P2 audit/repair + backfill of the 111 folders (incl. TASK_2026_2498_tok) | (not created yet) | — | backlog |
-| P3 writer as only publisher + session_start/setState require a valid task | TASK_2026_2525_6e8d | (this PR) | in_progress |
+| P3 writer as only publisher + session_start/setState require a valid task | TASK_2026_2525_6e8d | #1925 | in_review |
 | P4 close-out repair offer | (not created yet) | — | backlog |
 | P5 host auto-clear of terminal child sessions after result delivery | (not created yet) | — | backlog |
 
