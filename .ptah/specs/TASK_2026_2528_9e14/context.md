@@ -21,6 +21,8 @@ Ideas 3, 4, 6, 7, 8 are out of scope.
 
 | Phase | Executor | State |
 | --- | --- | --- |
-| Implement 1+2+5 | codex lane (resume of Gemini backend lane) | running |
-| Inner loop + review | coordinator | pending |
-| PR | coordinator | pending |
+| Implement 1+2+5 | codex lane | done (e966eec229) |
+| Review | antigravity lane (gemini-4-neon-high) | CHANGES REQUESTED, 10 findings |
+| Fix round | codex lane (resumed) | done (07f9b1736e), all 10 fixed |
+| Inner loop | coordinator | pass |
+| PR | coordinator | #1929 open; CI pending |

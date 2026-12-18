@@ -1,13 +1,15 @@
 ---
 id: TASK_2026_2528_9e14
-status: backlog
+status: in_review
 type: FEATURE
-title: "Use Gemini Decision confidence, noul and task type in routing"
+title: 'Use Gemini Decision confidence, noul and task type in routing'
 depends_on:
   - TASK_2026_2527_e8fa
-created: "2026-12-18T15:59:13.581Z"
-updated: "2026-12-18T15:59:13.581Z"
-description: "Scoring ideas 1, 2, 5 from research-gemini-decision.md: normalized confidence gate, noul failure class, task type + depth in one call."
+created: '2026-12-18T15:59:13.581Z'
+updated: '2026-12-18T16:38:21.979Z'
+description: >-
+  Scoring ideas 1, 2, 5 from research-gemini-decision.md: normalized confidence
+  gate, noul failure class, task type + depth in one call.
 parent: TASK_2026_2517_aee2
 estimate: M
 labels:
