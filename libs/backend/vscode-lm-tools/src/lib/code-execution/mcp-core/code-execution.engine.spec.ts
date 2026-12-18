@@ -30,6 +30,7 @@ import {
   buildIDENamespace,
   type IIDECapabilities,
 } from '../namespace-builders/ide-namespace.builder';
+import { buildRouteNamespace } from '../namespace-builders/route-namespace.builder';
 
 function createMockLogger(): jest.Mocked<Logger> {
   return {
@@ -205,6 +206,32 @@ describe('executeCode', () => {
     })()`, 5000, deps)).resolves.toEqual({
       localError: true, message: 'A pinReason is required.', code: 'policy-unjustified-pin',
     });
+  });
+
+  it('restores the gate pin policy code and keeps schema errors message-only', async () => {
+    deps.ptahAPI.route = buildRouteNamespace({
+      agent: { list: jest.fn(), limits: jest.fn(), listRoles: jest.fn(), hasConfiguredSpawnLane: jest.fn() },
+      hasIDECapabilities: false,
+      container: undefined,
+    });
+    await expect(executeCode(`(async function() {
+      const args = {
+        stage: 'gate-0.1', request: 'Build it', taskType: 'FEATURE', depth: 'Partial',
+        phases: [{ id: 'build', kind: 'implement' }],
+        pins: [{ phaseId: 'build', executor: 'codex' }],
+      };
+      const capture = async (input) => {
+        try {
+          await ptah.route.decide(input);
+        } catch (error) {
+          return { localError: error instanceof Error, message: error.message, code: error.code ?? null };
+        }
+      };
+      return [await capture(args), await capture({ ...args, phases: [] })];
+    })()`, 5000, deps)).resolves.toEqual([
+      { localError: true, message: expect.stringContaining('requires a pinReason'), code: 'policy-unjustified-pin' },
+      { localError: true, message: expect.stringContaining('Invalid route decide arguments'), code: null },
+    ]);
   });
 
   it('throws TypeError when accessing unknown ptah namespace', async () => {

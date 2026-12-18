@@ -360,7 +360,8 @@ export class HostRoutingCoordinator {
           const ticket = this.queue.put(state.latestSessionKey, text, GATE_OWNER, this.setting.getConfigurationGeneration());
           if (typeof ticket !== 'number') return;
           const effectiveRevision = state.revision;
-          gate.publish(state.latestSessionKey, effectiveRevision);
+          // MCP calls from a main chat are bound to the tab, even after SDK session init.
+          gate.publish(tabId, effectiveRevision);
           state.gateTicket = ticket;
           state.gateRoute = { routeId: gate.routeId, taskId: job.taskId, scopeRevision: effectiveRevision };
           state.approvedPhases = {
@@ -444,12 +445,16 @@ export class HostRoutingCoordinator {
           return null;
         }
         const hash = planHash(normalized);
+        if (state.approvedPhases?.revision === state.revision && state.approvedPhases.planHash === hash) {
+          this.discarded(tabId, 'gate-0.1', 'duplicate');
+          return null;
+        }
         if (state.approvedPhases && state.approvedPhases.planHash !== hash) {
           state.approvedPhases = undefined;
           this.discardQueued(tabId, state);
         }
         return {
-          hash,
+          hash: `${scopeRevision}:${hash}`,
           job: {
             args: { stage: 'gate-0.1', request: normalized.slice(0, 8000), taskType, depth: labels.depth.value, phases },
             taskId,
@@ -485,9 +490,10 @@ export class HostRoutingCoordinator {
     return false;
   }
 
-  private clearGateRoute(state: TabRoutingState): void {
+  private clearGateRoute(state: TabRoutingState, revoke = false): void {
     if (!state.gateRoute) return;
-    this.routeDecide.clearRoute?.(state.gateRoute.routeId);
+    if (revoke) this.routeDecide.clearRoute?.(state.gateRoute.routeId, { revoke: true });
+    else this.routeDecide.clearRoute?.(state.gateRoute.routeId);
     state.gateRoute = undefined;
   }
 
@@ -647,6 +653,8 @@ export class HostRoutingCoordinator {
       state.pendingScope = snapshot.turnText;
       state.approvedPhases = undefined;
       state.currentPhases = undefined;
+      this.clearGateRoute(state, true);
+      this.clearGateReminder(state);
       this.routeDecide.clearSessionPhaseContext(tabId);
       for (const [alias, owner] of this.aliases) {
         if (owner === tabId) this.routeDecide.clearSessionPhaseContext(alias);
@@ -865,8 +873,8 @@ export class HostRoutingCoordinator {
     const planHashAtStart = approved?.planHash;
     const confidences = [result?.taskType.modelProposal?.confidence, result?.depth.modelProposal?.confidence]
       .filter((value): value is number => typeof value === 'number');
-    const rank = (sessionId: string) => this.routeDecide.rankReminderRoster({
-      sessionId,
+    const rank = () => this.routeDecide.rankReminderRoster({
+      sessionId: tabId,
       request,
       taskType: labels.taskType.value,
       depth: labels.depth.value,
@@ -885,7 +893,7 @@ export class HostRoutingCoordinator {
         const sessionId = state.latestSessionKey;
         let route: Awaited<ReturnType<typeof rank>> = null;
         try {
-          route = await rank(sessionId);
+          route = await rank();
         } catch (error: unknown) {
           this.reportFailure(tabId, 'candidates', error);
         }

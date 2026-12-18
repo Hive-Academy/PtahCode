@@ -440,8 +440,11 @@ export async function resolveSpawnRoute(
         }
         const alternative = heldAlternative(ranked);
         const held = ranked?.kind === 'pin-held' ? ranked : undefined;
+        const constrained = hasRequiredPhaseConstraints(livePhase);
+        const ineligible = held?.reason === 'ineligible' ||
+          (constrained && held?.reason === 'at-limit' && held.eligibleIgnoringQuota !== true);
         const attested = matchesStoredPin && livePhase.pin?.gatePinValidated === true && ranked &&
-          held?.reason !== 'ineligible';
+          !ineligible;
         if (policy === 'enforce' && !reason && !attested) {
           const guidance = alternative
             ? `Ranked alternative: ${alternative.laneId}${alternative.model ? ` (${alternative.model})` : ''}.`
@@ -451,8 +454,8 @@ export async function resolveSpawnRoute(
             `A pin to ${effectivePinnedLane} on expired route ${routeId}/${phaseId} requires a pinReason or a fresh ptah_route_decide call. ${guidance}`,
           );
         }
-        if (hasRequiredPhaseConstraints(livePhase) &&
-          (held?.reason === 'ineligible' || (!ranked && !namedLane))) {
+        if (constrained &&
+          (ineligible || (!ranked && !namedLane))) {
           return refuse(
             'ranking-unavailable',
             `Expired pinned phase ${phaseId} (${effectivePinnedLane}) could not be re-resolved while required phase constraints are active; call ptah_route_decide again.`,

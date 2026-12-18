@@ -209,4 +209,38 @@ describe('RouteRecordRegistry', () => {
     });
     expect(registry.spawnContext('route-wrong-executor', 'build', 'session-a')?.gatePinValidated).toBeUndefined();
   });
+
+  it('bounds active spawn records per session and keeps the live host route active', () => {
+    const registry = new RouteRecordRegistry();
+    const sessionId = 'tab';
+    registry.store('host', [chosen], null, {
+      sessionId, calibration: null,
+      sessionPhaseContext: { revision: 2, taskType: 'BUGFIX', depth: 'Partial', calibration: null, phases: [] },
+    });
+    registry.store('other', [chosen], null, { sessionId: 'other-tab', calibration: null });
+    for (let index = 0; index < ROUTE_RECORD_CAP; index++) {
+      registry.store(`spawn-${index}`, [chosen], null, { sessionId, calibration: null });
+    }
+    expect(registry.spawnFacts('spawn-0', chosen.phaseId, sessionId)).toBeNull();
+    expect(registry.spawnFacts('spawn-1', chosen.phaseId, sessionId)).not.toBeNull();
+    expect(registry.spawnFacts(`spawn-${ROUTE_RECORD_CAP - 1}`, chosen.phaseId, sessionId)).not.toBeNull();
+    expect(registry.spawnFacts('host', chosen.phaseId, sessionId)).not.toBeNull();
+    expect(registry.sessionPhaseContext(sessionId, 'host')?.revision).toBe(2);
+    expect(registry.spawnFacts('other', chosen.phaseId, 'other-tab')).not.toBeNull();
+    expect(registry.spawnFacts('host', chosen.phaseId, 'other-tab')).toBeNull();
+  });
+
+  it('revokes an obsolete gate without discarding another active route', () => {
+    const registry = new RouteRecordRegistry();
+    const sessionId = 'tab';
+    registry.store('old', [chosen], null, {
+      sessionId, calibration: null,
+      sessionPhaseContext: { revision: 2, taskType: 'BUGFIX', depth: 'Partial', calibration: null, phases: [] },
+    });
+    registry.store('other', [chosen], null, { sessionId, calibration: null });
+    registry.clearRoute('old', { revoke: true });
+    expect(registry.routeOwnership('old', chosen.phaseId, sessionId)).toBe('unknown');
+    expect(registry.sessionPhaseContext(sessionId, 'old')).toBeNull();
+    expect(registry.spawnFacts('other', chosen.phaseId, sessionId)).not.toBeNull();
+  });
 });

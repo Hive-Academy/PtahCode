@@ -37,9 +37,10 @@ Keep agent-lanes §6 revision limits and independent review of your edits.
    The host may already have run pre-flight routing. When a `Routing:` system reminder
    is present, reuse its `taskType`, `depth`, and any matching current phase route
    (`route: { routeId, phaseId }`) unless the user says otherwise; do not call stage
-   `pre-flight` again. When the reminder shows only labels (no plan phases yet) or you
-   have real planned phases, call `ptah_route_decide` with real phases (`stage: 'gate-0.1'`)
-   instead of picking lanes manually. For one-off ad hoc work, omit lane selectors and pass
+   `pre-flight` again. When the reminder shows only labels, select the task pack and
+   establish its real planned phases first. Once planned phases exist, call
+   `ptah_route_decide` with those phases (`stage: 'gate-0.1'`) to route the plan.
+   For one-off ad hoc work, omit lane selectors and pass
    phase context (`phase`/`taskKind` and optional `routingContext`) so the router auto-ranks;
    supply `pinReason` for any intentional pin, including an explicit user request. Otherwise,
    call `ptah_route_decide` once with `{stage:'pre-flight', request}` and use non-null

@@ -88,7 +88,7 @@ import { isSendable } from './pipeline/phase-resolve';
 import { byStakes, stakesOf } from './pipeline/question-order';
 import { reviewCoverageOf, reviewTargetsOf, type ReviewCoverage } from './pipeline/review-coverage';
 import { laneForModel, scoreModelPool, scoreSiblingPool } from './pipeline/phase-pool';
-import type { KnownPhaseExecutor } from './ranking/hard-constraints';
+import { constrainPhase, type KnownPhaseExecutor } from './ranking/hard-constraints';
 import { emptyOutcome } from './pipeline/model-call';
 import {
   capRouteDeadline,
@@ -232,13 +232,13 @@ function buildSessionPhaseContext(
   revision: number,
   attestedGatePins?: ReadonlySet<string>,
 ): Omit<SessionPhaseContext, 'sessionId'> {
-  const nonReviewCount = args.phases.filter((phase) => !isReviewPhase(phase.kind)).length;
+  const unresolved = new Map<string, PhaseResolution>();
   const pinModelByPhase = new Map(args.pins?.map((pin) => [pin.phaseId, pin.model]));
   const phases: StoredSessionPhase[] = args.phases.map((phase) => {
     const row = roster.find((entry) => entry.phaseId === phase.id);
     const ctx = phaseContexts.get(phase.id);
     const requiresAuthorContext = isReviewPhase(phase.kind) &&
-      (phase.reviews !== undefined ? phase.reviews.length > 0 : nonReviewCount > 0);
+      reviewTargetsOf(phase, args.phases, unresolved).length > 0;
     const pin = storedLanePinOf(row, pinModelByPhase.get(phase.id), attestedGatePins);
     return {
       phase,
@@ -388,8 +388,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     else this.routeRecords.clearSession(sessionId);
   }
 
-  clearRoute(routeId: string): void {
-    this.routeRecords.clearRoute(routeId);
+  clearRoute(routeId: string, options?: { readonly revoke?: boolean }): void {
+    this.routeRecords.clearRoute(routeId, options);
   }
 
   async rankReminderRoster(input: RankReminderInput, source: RouteCandidateSource): Promise<RankedReminderRoster | null> {
@@ -626,7 +626,19 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
       effort: best.scored.routedEffort ?? best.scored.effort ?? LANE_DEFAULT_MODEL,
     } : null;
     if (held) {
-      const reason = pinnedLane.limitState === 'at-limit' ? 'at-limit' : ranked ? 'ranked-lower' : 'ineligible';
+      if (pinnedLane.limitState === 'at-limit') {
+        const eligibility = constrainPhase({
+          phase: args.phases[0],
+          candidates: [{ ...pinnedLane, limitState: 'confirmed-room' }],
+          knownExecutors: resolvedEarlierAuthors,
+          toolNames: gathered.toolNamesByPhase?.get(phaseId),
+        });
+        return {
+          kind: 'pin-held', reason: 'at-limit', facts, executor, alternative,
+          eligibleIgnoringQuota: eligibility.status === 'eligible',
+        };
+      }
+      const reason = ranked ? 'ranked-lower' : 'ineligible';
       return { kind: 'pin-held', reason, facts, executor, alternative };
     }
     if (useChosenRecord && automatic) saveClock();

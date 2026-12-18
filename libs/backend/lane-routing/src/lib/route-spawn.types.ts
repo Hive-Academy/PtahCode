@@ -39,6 +39,8 @@ export type RankForSpawnResult =
   | ({
       readonly kind: 'pin-held';
       readonly reason: 'at-limit' | 'ranked-lower' | 'ineligible';
+      /** For an at-limit lane, whether it passes the phase's other hard constraints. */
+      readonly eligibleIgnoringQuota?: boolean;
     } & SpawnPick)
   | {
       readonly kind: 'unavailable';

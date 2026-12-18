@@ -38,6 +38,7 @@ import * as vm from 'node:vm';
 
 import { Logger } from '@ptah-extension/vscode-core';
 import { PtahAPI } from '../types';
+import { GatePinPolicyRefusal } from './gate-pin-policy-refusal';
 import { SpawnRouteRefusal } from './spawn-route-resolver';
 
 /**
@@ -281,9 +282,11 @@ function createBridge(
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
+      const code = error instanceof SpawnRouteRefusal ? error.refusal.code
+        : error instanceof GatePinPolicyRefusal ? error.code : undefined;
       return JSON.stringify({
         ok: false, error: message,
-        ...(error instanceof SpawnRouteRefusal ? { code: error.refusal.code } : {}),
+        ...(code !== undefined ? { code } : {}),
       });
     }
   };

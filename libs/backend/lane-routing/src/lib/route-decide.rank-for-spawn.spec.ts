@@ -458,6 +458,38 @@ describe('rankForSpawn', () => {
     expect(auto).toMatchObject({ kind: 'chosen', facts: { laneId: 'c' }, alternative: { laneId: 'd' } });
   });
 
+  it.each([false, true])('reports browser eligibility independently of quota (browser available: %s)', async (browser) => {
+    const { service, source } = fixture(['a']);
+    const result = await service.rankForSpawn({
+      task: 'Check the browser',
+      pin: 'a',
+      hostPhase: { id: 'test-ui', kind: 'tests', requiredCapabilities: ['browser'] },
+    }, {
+      ...source,
+      tools: async () => browser ? ['ptah_browser_navigate'] : [],
+    });
+    expect(result).toMatchObject({
+      kind: 'pin-held', reason: 'at-limit', eligibleIgnoringQuota: browser,
+    });
+  });
+
+  it.each([
+    [[{ id: 'review', kind: 'review' }, { id: 'build', kind: 'implement' }], false],
+    [[{ id: 'review', kind: 'review', reviews: ['build'] }, { id: 'build', kind: 'implement' }], false],
+    [[{ id: 'build', kind: 'implement', requiredCapabilities: ['browser'] }, { id: 'review', kind: 'review' }], true],
+  ])('requires recovery authors only for eligible predecessor phases (%j)', async (phases, required) => {
+    const sessionId = 'tab';
+    const { service, source } = fixture();
+    const gate = await service.decideHostGate({
+      stage: 'gate-0.1', request: 'Build and review', taskType: 'FEATURE', depth: 'Partial', phases,
+    }, { ...source, tools: async () => [] }, { modelBudget: 0 });
+    gate.publish(sessionId);
+    service.clearRoute(gate.routeId);
+    const review = service.sessionPhaseContext(sessionId, gate.routeId)?.phases.find(({ phase }) => phase.id === 'review');
+    expect(review?.earlierAuthors).toEqual([]);
+    expect(review?.requiresAuthorContext ?? false).toBe(required);
+  });
+
   it('never offers an at-limit or unhealthy lane as the alternative of a held pin (O1, A2)', async () => {
     const { service, source } = fixture(['b']);
     const failures = Array.from({ length: 3 }, (_, index) => ({

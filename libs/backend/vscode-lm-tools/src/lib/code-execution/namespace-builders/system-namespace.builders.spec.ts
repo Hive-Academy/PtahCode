@@ -369,7 +369,8 @@ describe('buildHelpMethod', () => {
     expect(doc).toContain('route?: { routeId: string, phaseId: string }');
     expect(doc).toContain('routingContext?:');
     expect(doc).toContain('Under the default enforce policy');
-    expect(doc).toMatch(/ptah\.agent\.spawn\(\{ task: '[^']+' \}\)/);
+    expect(doc).toMatch(/taskKind\?: [^,]*'review'/);
+    expect(doc).toContain("ptah.agent.spawn({ task: 'Review the release notes for accuracy', taskKind: 'review' })");
   });
 
   it('never claims the ide namespace is exclusive to VS Code (Batch 27 honesty: 24c review finding 3)', async () => {

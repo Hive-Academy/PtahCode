@@ -492,7 +492,7 @@ describe('HostRoutingCoordinator', () => {
       expect(h.decideHostGate).toHaveBeenCalledWith(expect.objectContaining({
         taskType: 'FEATURE', depth: 'Minimal', phases: [{ id: 'B6', kind: 'review' }],
       }), expect.any(Object), expect.objectContaining({ modelBudget: 1 }));
-      expect(publish).toHaveBeenCalledWith(SDK, 0);
+      expect(publish).toHaveBeenCalledWith(TAB, 0);
       h.taskTransitions.notify({ workspaceRoot: root, sessionId: SDK, taskId, from: 'backlog', to: 'in_progress' });
       h.postTool(root, join(relative, LEGACY_BATCHES_FILE), { toolName: 'Edit' });
       await waitFor(() => h.logger.debug.mock.calls.filter(([, event]) => event.reason === 'duplicate').length === 2);
@@ -572,7 +572,7 @@ describe('HostRoutingCoordinator', () => {
     h.registry.fire({ tabId: TAB, realSessionId: 'sdk-rekeyed', previousSessionId: SDK, timestamp: Date.now() });
     gate.resolve({ result: gateResult('route-1'), routeId: 'route-1', publish });
     await flush();
-    expect(publish).toHaveBeenCalledWith('sdk-rekeyed', 0);
+    expect(publish).toHaveBeenCalledWith(TAB, 0);
     expect(h.queue.take('sdk-rekeyed')).toContain('routeId:"route-1"');
     h.turn('fix another bug', 'sdk-rekeyed');
     await flush();
@@ -748,6 +748,64 @@ describe('HostRoutingCoordinator', () => {
     }
   });
 
+  it('can approve the same plan after its gate was discarded in an older revision', async () => {
+    const h = harness({ gate: true });
+    const plan = '## Batch B6: fix the issue';
+    h.nextAnswer({ e: 'yes', s: 'yes' });
+    h.turn('start the first task');
+    await flush();
+    h.queue.take(SDK);
+
+    const pending = deferred<GateHandle>();
+    h.decideHostGate.mockReturnValueOnce(pending.promise);
+    h.approve(plan);
+    await flush();
+    expect(h.decideHostGate).toHaveBeenCalledTimes(1);
+
+    h.nextAnswer({ e: 'yes', s: 'yes', r: 'new-task', m: 'yes' });
+    h.turn('start the second task');
+    await flush();
+    const stalePublish = jest.fn();
+    pending.resolve({ result: gateResult('old'), routeId: 'old', publish: stalePublish });
+    await flush();
+    expect(stalePublish).not.toHaveBeenCalled();
+
+    const publish = jest.fn();
+    h.decideHostGate.mockResolvedValueOnce({ result: gateResult('new'), routeId: 'new', publish });
+    h.approve(plan);
+    await flush();
+    expect(publish).toHaveBeenCalledWith(TAB, 2);
+    expect(h.queue.take(SDK)).toContain('routeId:"new"');
+
+    h.approve(plan);
+    await flush();
+    expect(h.decideHostGate).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a queued gate on continuation and revokes it when the scope changes', async () => {
+    const h = harness({ gate: true });
+    h.nextAnswer({ e: 'yes', s: 'yes' });
+    h.turn('start the first task');
+    await flush();
+    h.queue.take(SDK);
+    const publish = jest.fn();
+    h.decideHostGate.mockResolvedValueOnce({ result: gateResult('old'), routeId: 'old', publish });
+    h.approve('## Batch B6: fix the issue');
+    await flush();
+    expect(publish).toHaveBeenCalledWith(TAB, 1);
+
+    h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
+    h.turn('continue the task');
+    await flush();
+    expect(h.clearRoute).not.toHaveBeenCalled();
+
+    h.nextAnswer({ e: 'yes', s: 'yes', r: 'new-task', m: 'yes' });
+    h.turn('start a different task');
+    await flush();
+    expect(h.clearRoute).toHaveBeenCalledWith('old', { revoke: true });
+    expect(h.queue.take(SDK)).not.toContain('routeId:"old"');
+  });
+
   it.each([true, false])('holds pre-flight during a deferred T2 plan read (already in flight: %s)', async (alreadyInFlight) => {
     const root = await mkdtemp(join(tmpdir(), 'b6-trigger-'));
     const taskId = 'TASK_2026_2379_60cb';
@@ -898,7 +956,7 @@ describe('HostRoutingCoordinator', () => {
     expect(h.queue.take(SDK)).toMatch(/taskType=BUGFIX \(rules\); depth=\w+ \(rules\)/);
     expect(h.queue.take(SDK)).toBeNull();
     expect(h.decide).not.toHaveBeenCalled();
-    expect(h.records.get(SDK)).toEqual({
+    expect(h.records.get(TAB)).toEqual({
       taskType: 'BUGFIX', depth: 'Minimal', proposalTaskType: null, proposalDepth: null, proposalConfidence: null,
     });
   });
@@ -920,7 +978,7 @@ describe('HostRoutingCoordinator', () => {
     const reminder = h.queue.take(SDK);
     expect(reminder).toContain('taskType=BUGFIX (rules)');
     expect(reminder).toContain('depth=Minimal (rules)');
-    expect(h.records.get(SDK)).toEqual({
+    expect(h.records.get(TAB)).toEqual({
       taskType: 'BUGFIX', depth: 'Minimal', proposalTaskType: cold ? null : 'FEATURE',
       proposalDepth: cold ? null : 'Full', proposalConfidence: cold ? null : 0.3,
     });
@@ -948,7 +1006,7 @@ describe('HostRoutingCoordinator', () => {
     expect(h.queue.take(SDK)).toBeNull();
   });
 
-  it('reranks under the resolved alias and clears all tab keys at session end', async () => {
+  it('keeps route ownership on the tab after resolving the delivery key and clears it on session end', async () => {
     const h = harness();
     const finish = deferred<void>();
     h.rankReminderRoster.mockImplementationOnce(async (input) => {
@@ -965,15 +1023,16 @@ describe('HostRoutingCoordinator', () => {
     h.registry.fire({ tabId: TAB, realSessionId: SDK, timestamp: 1 });
     finish.resolve();
     await flush();
-    expect(h.records.has(TAB)).toBe(false);
-    expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, SDK]);
-    expect(h.records.has(SDK)).toBe(true);
+    expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, TAB]);
+    expect(h.records.has(TAB)).toBe(true);
+    expect(h.records.has(SDK)).toBe(false);
     expect(h.queue.take(SDK)).toContain('rt_test');
 
     h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 2 });
     h.clearRouteRecords.mockClear();
     h.endSession('final');
     expect(h.clearRouteRecords.mock.calls.flat().sort()).toEqual([TAB, SDK, 'final'].sort());
+    expect(h.records.has(TAB)).toBe(false);
   });
 
   it('leaves the revision available for the next turn after a second key change', async () => {
@@ -990,7 +1049,7 @@ describe('HostRoutingCoordinator', () => {
     h.registry.fire({ tabId: undefined, previousSessionId: SDK, realSessionId: 'final', timestamp: 2 });
     second.resolve(null);
     await flush();
-    expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, SDK]);
+    expect(h.rankReminderRoster.mock.calls.map(([input]) => input.sessionId)).toEqual([TAB, TAB]);
     for (const key of [TAB, SDK, 'final']) expect(h.queue.take(key)).toBeNull();
     expect(h.clearRouteRecords).not.toHaveBeenCalled();
     h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
@@ -1010,7 +1069,7 @@ describe('HostRoutingCoordinator', () => {
     await flush();
     h.endSession(SDK);
     expect(h.records.has(SDK)).toBe(false);
-    expect(h.records.has('final')).toBe(true);
+    expect(h.records.has(TAB)).toBe(true);
     expect(h.queue.take('final')).toContain('rt_test');
     h.nextAnswer({ e: 'yes', s: 'yes', r: 'continuation', m: 'no' });
     h.turn('continue', 'final');

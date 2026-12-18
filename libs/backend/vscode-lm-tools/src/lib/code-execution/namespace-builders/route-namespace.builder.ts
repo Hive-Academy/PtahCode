@@ -45,6 +45,7 @@ import {
   spawnLaneInRows,
   type SpawnRouteReader,
 } from '../mcp-core/spawn-route-resolver';
+import { GatePinPolicyRefusal } from '../mcp-core/gate-pin-policy-refusal';
 import { effectiveLaneState, type AgentLimit } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
@@ -361,7 +362,7 @@ export function buildRouteNamespace(
           }
           seenPinPhases.add(pin.phaseId);
           if (policy === 'enforce' && pin.pinReason === undefined) {
-            throw new Error(
+            throw new GatePinPolicyRefusal(
               `Gate pin for phase "${pin.phaseId}" (${pin.executor}) requires a pinReason under enforce policy.`,
             );
           }

@@ -542,12 +542,19 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
     expect(stalePin.refusal?.code).toBe('policy-unjustified-pin');
   });
 
-  it.each([{}, { cli: 'codex' as const }])('refuses an ineligible pin on an expired phase requiring browser access (%j)', async (selector) => {
+  it.each([
+    { selector: {}, reason: 'ineligible', eligibleIgnoringQuota: undefined, allowed: false },
+    { selector: { cli: 'codex' }, reason: 'ineligible', eligibleIgnoringQuota: undefined, allowed: false },
+    { selector: {}, reason: 'at-limit', eligibleIgnoringQuota: false, allowed: false },
+    { selector: { cli: 'codex' }, reason: 'at-limit', eligibleIgnoringQuota: false, allowed: false },
+    { selector: {}, reason: 'at-limit', eligibleIgnoringQuota: true, allowed: true },
+  ] as const)('checks browser eligibility on expired pins (%j)', async ({ selector, reason, eligibleIgnoringQuota, allowed }) => {
     const deps = ports('enforce');
     deps.route.spawnFacts.mockReturnValue(null);
     deps.route.rankForSpawn.mockResolvedValue({
       kind: 'pin-held',
-      reason: 'ineligible',
+      reason,
+      eligibleIgnoringQuota,
       facts: { ...recorded, laneId: 'codex', source: 'pin' },
       executor: { cli: 'codex' },
       alternative: null,
@@ -567,8 +574,13 @@ describe('PR4 A1/A3/A4 enforce default, gate pin proof, expired route fallback a
         }),
       },
     });
-    expect(result.refusal?.code).toBe('ranking-unavailable');
-    expect(result.routing).toBeUndefined();
+    if (allowed) {
+      expect(result.refusal).toBeUndefined();
+      expect(result.routingWarnings).toContainEqual({ code: 'pinned-at-limit', lane: 'codex', alternative: null });
+    } else {
+      expect(result.refusal?.code).toBe('ranking-unavailable');
+      expect(result.routing).toBeUndefined();
+    }
   });
 
   it('honors a matching attestation from the expired route and preserves its requested model (S1)', async () => {

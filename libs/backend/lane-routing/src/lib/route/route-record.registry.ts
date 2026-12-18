@@ -191,6 +191,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
     }
     if (options?.sessionId !== undefined) {
       const routes = this.sessionRoutes.get(options.sessionId) ?? new Map<string, ReadonlyMap<string, RecordedPhase>>();
+      routes.delete(routeId);
       routes.set(routeId, phases);
       this.sessionRoutes.set(options.sessionId, routes);
       const context = options.sessionPhaseContext === undefined ? undefined : cloneSessionPhaseContext({
@@ -199,6 +200,14 @@ export class RouteRecordRegistry implements RouteRecordReader {
       this.rememberSessionRoute(options.sessionId, routeId, context);
       if (context && options.publishSessionPhaseContext !== false) {
         this.sessionPhaseContexts.set(options.sessionId, context);
+      }
+      if (routes.size > ROUTE_RECORD_CAP) {
+        const liveRoute = this.sessionPhaseContexts.get(options.sessionId)?.routeId;
+        for (const candidate of routes.keys()) {
+          if (candidate === liveRoute) continue;
+          routes.delete(candidate);
+          break;
+        }
       }
       return;
     }
@@ -311,11 +320,17 @@ export class RouteRecordRegistry implements RouteRecordReader {
     this.sessionKnownRoutes.delete(sessionId);
   }
 
-  clearRoute(routeId: string): void {
+  clearRoute(routeId: string, options?: { readonly revoke?: boolean }): void {
     this.routes.delete(routeId);
     for (const [sessionId, routes] of this.sessionRoutes) {
       routes.delete(routeId);
       if (routes.size === 0) this.sessionRoutes.delete(sessionId);
+    }
+    if (options?.revoke) {
+      for (const known of this.sessionKnownRoutes.values()) known.delete(routeId);
+      for (const [sessionId, context] of this.sessionPhaseContexts) {
+        if (context.routeId === routeId) this.sessionPhaseContexts.delete(sessionId);
+      }
     }
   }
 
