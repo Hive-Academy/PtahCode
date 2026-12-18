@@ -608,6 +608,7 @@ const TAB_SKIP_WORDS: Readonly<Record<ChildTabCloseSkipReason, string>> = {
   'session-mismatch': 'the tab belongs to another session',
   'other-status': 'the tab is not ready to close',
   'close-rejected': 'the renderer declined to close the tab',
+  'safe-to-close': 'the tab passed the safety check',
   'close-error': 'the tab could not be closed',
   'invalid-request': 'the close request was invalid',
 };

@@ -102,8 +102,8 @@ batch / fix) during `visual-review`.
   curation, learning, linked child session close when `ptah.agentSessions.autoClearFinished` is
   enabled, and cleanup evaluation). See [task tracking](references/task-tracking.md#taskmd--the-carrier).
 - Close child sessions with `ptah_session_close` after the PR merges and close-out runs (not on
-  initial PR delivery). `ptah_session_stop` only interrupts/ends a turn and does not close the
-  session or its tab.
+  initial PR delivery). `ptah_session_stop` ends the running child and keeps its finished
+  record and tab. Resume from the tab to continue.
 - Skill-trajectory harvest no longer runs automatically on Stop. It runs as the close-out
   learning step (`ptah_task_close_out`), or explicitly through `skillSynthesis:harvestSpecs`.
 

@@ -114,9 +114,10 @@ describe('session tool definitions', () => {
       ...SESSION_TOOL_NAMES,
     ]);
   });
-  it('points ptah_session_stop callers to ptah_session_close and clarifies stop does not close', () => {
+  it('points ptah_session_stop callers to ptah_session_close and explains what stop retains', () => {
     const desc = buildSessionStopTool().description;
-    expect(desc).toContain('Does not close the session or its tab');
+    expect(desc).toContain('End the running child');
+    expect(desc).toContain('Keeps the finished record and tab');
     expect(desc).toContain('ptah_session_close');
   });
   it('marks status and read read-only only', () => {

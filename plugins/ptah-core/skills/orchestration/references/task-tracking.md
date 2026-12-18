@@ -76,8 +76,8 @@ and starts host close-out in the background. The durable close-out journal recor
 learning, and cleanup outcomes for retry, and when `ptah.agentSessions.autoClearFinished` is
 enabled, close-out closes linked child sessions with `ptah_session_close` and reports closed and
 skipped sessions in the close-out run status. Close child sessions with `ptah_session_close` after
-the PR merges and close-out runs (`ptah_session_stop` only ends a turn and leaves the session and
-tab open). A PR closed without merging leaves the status unchanged.
+the PR merges and close-out runs (`ptah_session_stop` ends the child and keeps its finished record and
+tab). A PR closed without merging leaves the status unchanged.
 Manual entry/retry is `ptah_task_close_out { taskId, workspaceRoot }` (task must be done with a
 merged PR); inspect its run with `ptah_task_close_out_status { runId }`. Skill-trajectory harvest
 no longer runs on Stop: it is the close-out learning step, or call `skillSynthesis:harvestSpecs`

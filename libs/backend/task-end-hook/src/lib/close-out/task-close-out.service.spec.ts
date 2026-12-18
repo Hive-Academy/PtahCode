@@ -1125,6 +1125,30 @@ describe('TaskCloseOutService', () => {
     };
     expect(run.sessions).toEqual(expectedSessions);
     expect(service.status(run.runId)?.sessions).toEqual(expectedSessions);
+    await service.run({ ...input, autoCloseSessions: false });
+    expect(sessionCloser.closeForTask).toHaveBeenCalledTimes(1);
+    expect(service.status(run.runId)?.sessions).toEqual(expectedSessions);
+    const close = jest.mocked(sessionCloser.closeForTask);
+    close.mockResolvedValueOnce({ closed: [], deferred: [], skipped: [] });
+    const retry = await service.run({ ...input, autoCloseSessions: true });
+    expect(close).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        branch: '',
+        sessionIds: expect.arrayContaining(['child-3']),
+      }),
+    );
+    expect(retry.sessions).toEqual(expectedSessions);
+    close.mockResolvedValueOnce({
+      closed: ['child-3'],
+      deferred: [],
+      skipped: [],
+    });
+    const finished = await service.run({ ...input, autoCloseSessions: true });
+    expect(finished.sessions).toEqual({
+      ...expectedSessions,
+      closed: ['child-1', 'child-2', 'child-3'],
+      skipped: [],
+    });
   });
 
   it('does not auto-close child sessions when autoCloseSessions is false or omitted', async () => {

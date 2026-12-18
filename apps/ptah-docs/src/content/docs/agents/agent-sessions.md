@@ -21,7 +21,7 @@ The parent's agent calls these. Each child is addressed by the `sessionId` that 
 | `ptah_session_send`           | Sends the child a message (the main way to steer it)                                 |
 | `ptah_session_status`         | Reports the state of one child, or all children of the caller                        |
 | `ptah_session_read`           | Returns the tail of a child's transcript                                             |
-| `ptah_session_stop`           | Interrupts/ends a child's turn now (does not close the session or its tab)           |
+| `ptah_session_stop`           | Ends a running child or cancels a queued start. Keeps the finished record and tab.   |
 | `ptah_session_close`          | Ends a quiet child, removes it from the session list, and closes its tab in one step |
 | `ptah_session_clear_finished` | Removes finished (terminal) child sessions of the caller from the session list       |
 
@@ -75,7 +75,7 @@ If the transcript is longer, the tail is shown and the head says earlier turns a
 | `sessionId`     | Yes      | The child to stop.                                                                                                                             |
 | `followHandoff` | No       | When `true`, follows a handoff chain and stops the latest successor; otherwise a handed-off id is refused (`handed-off`) naming the successor. |
 
-Use `ptah_session_stop` to interrupt or end a child session's turn now (or cancel a queued start). It does **not** close the session, remove it from the session list, or close its tab — use `ptah_session_close` after the PR merges and task close-out runs. The reply names the session that was stopped (or notes that it had already ended). The child's tab, transcript, worktree and branch remain.
+Use `ptah_session_stop` to end a running child or cancel a queued start. Resume a stopped child from its tab before sending more work. To clear the finished record and close its tab, use `ptah_session_close` after the PR merges and task close-out runs. The reply names the session that was stopped (or notes that it had already ended). The child's tab, transcript, worktree and branch remain.
 
 ### `ptah_session_close`
 

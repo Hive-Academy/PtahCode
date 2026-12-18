@@ -49,6 +49,7 @@ export interface SessionChildCloseHost {
   readonly listAllRecords: () => readonly SessionChildRecord[];
   readonly isStartupInProgress: (childSessionId: string) => boolean;
   readonly hasPendingHandoff: (childSessionId: string) => boolean;
+  readonly hasPendingDelivery: (id: string) => boolean;
   readonly hasPendingPermission: (child: SessionChildRecord) => boolean;
   readonly hasQueuedMessages: (child: SessionChildRecord) => boolean;
   readonly hasLiveTurn: (child: SessionChildRecord) => boolean;
@@ -70,7 +71,10 @@ export interface SessionChildCloseHost {
 }
 
 interface DeferredTabCloseEntry {
-  readonly target: AgentSessionCloseTabTarget;
+  readonly target: Extract<
+    AgentSessionCloseTabTarget,
+    { sessionId: string | null }
+  >;
   attempts: number;
   inFlight: boolean;
   timer?: ReturnType<typeof setTimeout>;
@@ -230,6 +234,7 @@ export class SessionChildCloseController {
     if (!key || this.host.isDisposed()) return;
     for (const [tabId, entry] of this.deferredTabs) {
       if (tabId === key || entry.target.sessionId === key) {
+        entry.attempts = 0;
         void this.retryDeferredTab(tabId);
       }
     }
@@ -267,7 +272,7 @@ export class SessionChildCloseController {
         `session ${id} has a handoff or succession in flight; nothing was closed.`,
       );
     }
-    if (child.heldCompletion) {
+    if (child.heldCompletion || this.host.hasPendingDelivery(id)) {
       return refuse(
         'held-completion',
         'The child has an undelivered completion.',
@@ -288,7 +293,7 @@ export class SessionChildCloseController {
         `session ${id} has queued messages waiting to run; nothing was closed.`,
       );
     }
-    if (!child.terminalStatus && this.host.hasLiveTurn(child)) {
+    if (this.host.hasLiveTurn(child)) {
       return refuse(
         'live-turn',
         `session ${id} has a live turn or background work running; wait for it to finish or stop it with ptah_session_stop first.`,
@@ -304,30 +309,40 @@ export class SessionChildCloseController {
     const blocker = this.checkBlockers(child);
     if (blocker) return blocker;
 
-    // Ask the renderer to close the tab first while the child is quiet, so
+    // Probe without closing. Recheck ownership before retiring the child so
     // renderer-only blockers (unsent input, queued follow-ups, permission
     // prompts, or an in-flight streaming turn) refuse cleanly without ending
     // or removing the child.
-    const target: AgentSessionCloseTabTarget = {
+    const target: Extract<
+      AgentSessionCloseTabTarget,
+      { sessionId: string | null }
+    > = {
       tabId: id,
       sessionId: child.sdkSessionId ?? null,
     };
-    const [tabReply] = await this.host.closeTabs([target]);
+    const [tabReply] = await this.host.closeTabs([
+      { tabId: id, checkSessionId: target.sessionId },
+    ]);
     if (
       !tabReply ||
       tabReply.tabId !== id ||
-      tabReply.outcome === 'unavailable'
+      tabReply.outcome === 'unavailable' ||
+      tabReply.outcome === 'closed'
     ) {
       return refuse(
         'still-active',
         'The renderer could not confirm that the tab is safe to close.',
       );
     }
-    const deferred =
+    let deferred =
       !!child.terminalStatus &&
       tabReply?.outcome === 'skipped' &&
       tabReply.reason === 'live-turn';
-    if (tabReply?.outcome === 'skipped' && !deferred) {
+    if (
+      tabReply.outcome === 'skipped' &&
+      tabReply.reason !== 'safe-to-close' &&
+      !deferred
+    ) {
       return refuse(
         LIVE_TAB_REFUSAL[tabReply.reason] ?? 'still-active',
         `session ${id} tab cannot close (${tabReply.reason}); nothing was closed.`,
@@ -361,6 +376,14 @@ export class SessionChildCloseController {
     }
 
     const cleared = this.host.removeEndedChild(id);
+    let tab = toTabOutcome(tabReply);
+    if (!deferred && tabReply.outcome !== 'not-open') {
+      const [reply] = await this.host.closeTabs([target]);
+      tab = toTabOutcome(reply);
+      deferred =
+        tab.outcome === 'unavailable' ||
+        (tab.outcome === 'skipped' && tab.reason === 'live-turn');
+    }
     if (deferred) this.scheduleDeferredTabClose(target);
     return {
       ok: true,
@@ -368,11 +391,13 @@ export class SessionChildCloseController {
       label: child.label,
       alreadyFinished: !!child.terminalStatus,
       cleared,
-      tab: deferred ? { outcome: 'deferred' } : toTabOutcome(tabReply),
+      tab: deferred ? { outcome: 'deferred' } : tab,
     };
   }
 
-  private scheduleDeferredTabClose(target: AgentSessionCloseTabTarget): void {
+  private scheduleDeferredTabClose(
+    target: Extract<AgentSessionCloseTabTarget, { sessionId: string | null }>,
+  ): void {
     if (this.host.isDisposed()) return;
     const existing = this.deferredTabs.get(target.tabId);
     if (existing?.timer) clearTimeout(existing.timer);
@@ -418,13 +443,16 @@ export class SessionChildCloseController {
     try {
       const [reply] = await this.host.closeTabs([entry.target]);
       if (this.deferredTabs.get(tabId) !== entry) return;
-      if (reply?.outcome === 'skipped' && reply.reason === 'live-turn') {
+      if (
+        !reply ||
+        reply.outcome === 'unavailable' ||
+        (reply.outcome === 'skipped' && reply.reason === 'live-turn')
+      ) {
         if (entry.attempts < this.maxRetryAttempts) {
           this.armRetryTimer(entry);
         } else {
-          this.deferredTabs.delete(tabId);
           this.host.log(
-            `deferred tab close for ${tabId} gave up after ${entry.attempts} attempts (turn still live)`,
+            `deferred tab close for ${tabId} waiting for a turn event after ${entry.attempts} attempts`,
           );
         }
         return;
@@ -435,7 +463,11 @@ export class SessionChildCloseController {
       );
     } catch (error: unknown) {
       // degradation-audit: reported - deferred close never disrupts host lifecycle.
-      this.deferredTabs.delete(tabId);
+      if (
+        this.deferredTabs.get(tabId) === entry &&
+        entry.attempts < this.maxRetryAttempts
+      )
+        this.armRetryTimer(entry);
       this.host.log(
         `deferred tab close for ${tabId} failed: ${error instanceof Error ? error.message : String(error)}`,
       );

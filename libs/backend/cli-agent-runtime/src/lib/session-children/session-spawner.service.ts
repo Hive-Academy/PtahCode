@@ -2393,6 +2393,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     return { ...result, tabs };
   }
 
+  private readonly deliveriesByChild = new Map<string, number>();
   private sessionCloser?: SessionChildCloseController;
 
   async close(query: SessionChildCloseQuery): Promise<SessionChildCloseResult> {
@@ -2431,6 +2432,7 @@ export class SessionSpawnerService implements ISessionSpawner {
           this.retiring.has(childSessionId),
         );
       },
+      hasPendingDelivery: (id) => this.deliveriesByChild.has(id),
       hasPendingPermission: (child) =>
         Boolean(
           child.pendingPermission ||
@@ -2446,6 +2448,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         return false;
       },
       hasLiveTurn: (child) => {
+        if (child.terminalStatus && this.activeIdOf(child)) return true;
         if (this.hasRunningLane(child)) return true;
         const phase = this.phaseOf(child);
         if (phase === 'generating') return true;
@@ -3329,81 +3332,92 @@ export class SessionSpawnerService implements ISessionSpawner {
       ? this.registry.update(childSessionId, { lastRecap })
       : this.registry.get(childSessionId);
     if (!child) return;
-    let delivery: SessionChildCompletionDelivery;
+    this.deliveriesByChild.set(
+      childSessionId,
+      (this.deliveriesByChild.get(childSessionId) ?? 0) + 1,
+    );
     try {
-      delivery = await this.notifier.signalSessionChild(
-        {
-          childSessionId,
-          label: child.label,
-          ...(child.rollback ? { rollback: child.rollback } : {}),
-          ...(!child.sdkSessionId &&
-          child.endReason &&
-          (child.startup?.kind === 'failed' ||
-            /before start/i.test(child.endReason))
-            ? { neverStartedReason: child.endReason }
-            : {}),
-          ...(child.succeededBy ? { succeededBy: child.succeededBy } : {}),
-          ...(child.succeededBy &&
-          this.registry.get(child.succeededBy)?.undeliveredHeldMessages?.length
-            ? {
-                undeliveredHeldMessages: this.registry.get(child.succeededBy)
-                  ?.undeliveredHeldMessages,
-              }
-            : {}),
-          parentSessionIds: [
-            child.parentSessionId,
-            child.parentSdkSessionId,
-          ].filter((id): id is string => !!id),
-          task: child.task,
-          ...(child.taskFolder ? { taskFolder: child.taskFolder } : {}),
-          deliverables: child.deliverables,
-          worktreePath: child.worktreePath,
-          branch: child.branch,
-          startedAt: child.startedAt,
-          reportsDelivered: child.reportsDelivered,
-          ...(child.lastRecap ? { lastRecap: child.lastRecap } : {}),
-          ...(child.phaseKind ? { phaseKind: child.phaseKind } : {}),
-          ...(child.phaseDisallowedTools
-            ? { phaseDisallowedTools: child.phaseDisallowedTools }
-            : {}),
-          ...(child.toolProfileApplied ? { toolProfileApplied: true } : {}),
-        },
-        {
-          turn,
-          status,
-          completedAt: new Date(timestampMs).toISOString(),
-          ...(cause ? { cause } : {}),
-          latestCause: () => {
-            const settled = this.runtimes
-              .get(childSessionId)
-              ?.settledTurns.get(turn);
-            return settled?.status === status ? settled.cause : undefined;
+      let delivery: SessionChildCompletionDelivery;
+      try {
+        delivery = await this.notifier.signalSessionChild(
+          {
+            childSessionId,
+            label: child.label,
+            ...(child.rollback ? { rollback: child.rollback } : {}),
+            ...(!child.sdkSessionId &&
+            child.endReason &&
+            (child.startup?.kind === 'failed' ||
+              /before start/i.test(child.endReason))
+              ? { neverStartedReason: child.endReason }
+              : {}),
+            ...(child.succeededBy ? { succeededBy: child.succeededBy } : {}),
+            ...(child.succeededBy &&
+            this.registry.get(child.succeededBy)?.undeliveredHeldMessages
+              ?.length
+              ? {
+                  undeliveredHeldMessages: this.registry.get(child.succeededBy)
+                    ?.undeliveredHeldMessages,
+                }
+              : {}),
+            parentSessionIds: [
+              child.parentSessionId,
+              child.parentSdkSessionId,
+            ].filter((id): id is string => !!id),
+            task: child.task,
+            ...(child.taskFolder ? { taskFolder: child.taskFolder } : {}),
+            deliverables: child.deliverables,
+            worktreePath: child.worktreePath,
+            branch: child.branch,
+            startedAt: child.startedAt,
+            reportsDelivered: child.reportsDelivered,
+            ...(child.lastRecap ? { lastRecap: child.lastRecap } : {}),
+            ...(child.phaseKind ? { phaseKind: child.phaseKind } : {}),
+            ...(child.phaseDisallowedTools
+              ? { phaseDisallowedTools: child.phaseDisallowedTools }
+              : {}),
+            ...(child.toolProfileApplied ? { toolProfileApplied: true } : {}),
           },
-          ...(correction ? { correction: true } : {}),
-        },
-      );
-    } catch (error: unknown) {
-      // degradation-audit: reported - the notifier result-shapes its own
-      // failures; a throw here is logged and the turn stays counted.
-      this.log(
-        `completion of ${childSessionId} turn ${turn} failed: ${errorMessage(error)}`,
-      );
-      return;
+          {
+            turn,
+            status,
+            completedAt: new Date(timestampMs).toISOString(),
+            ...(cause ? { cause } : {}),
+            latestCause: () => {
+              const settled = this.runtimes
+                .get(childSessionId)
+                ?.settledTurns.get(turn);
+              return settled?.status === status ? settled.cause : undefined;
+            },
+            ...(correction ? { correction: true } : {}),
+          },
+        );
+      } catch (error: unknown) {
+        // degradation-audit: reported - the notifier result-shapes its own
+        // failures; a throw here is logged and the turn stays counted.
+        this.log(
+          `completion of ${childSessionId} turn ${turn} failed: ${errorMessage(error)}`,
+        );
+        return;
+      }
+      if (child.paused && child.notice && 'envelope' in delivery) {
+        const { envelope } = delivery;
+        delivery = {
+          ...delivery,
+          envelope: {
+            ...envelope,
+            notice: child.notice,
+            ...(envelope.completion
+              ? { completion: { ...envelope.completion, notice: child.notice } }
+              : {}),
+          },
+        };
+      }
+      this.recordDelivery(childSessionId, turn, delivery, source, status);
+    } finally {
+      const remaining = (this.deliveriesByChild.get(childSessionId) ?? 1) - 1;
+      if (remaining) this.deliveriesByChild.set(childSessionId, remaining);
+      else this.deliveriesByChild.delete(childSessionId);
     }
-    if (child.paused && child.notice && 'envelope' in delivery) {
-      const { envelope } = delivery;
-      delivery = {
-        ...delivery,
-        envelope: {
-          ...envelope,
-          notice: child.notice,
-          ...(envelope.completion
-            ? { completion: { ...envelope.completion, notice: child.notice } }
-            : {}),
-        },
-      };
-    }
-    this.recordDelivery(childSessionId, turn, delivery, source, status);
   }
 
   /**

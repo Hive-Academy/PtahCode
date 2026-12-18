@@ -153,8 +153,8 @@ export function buildSessionStopTool(): MCPToolDefinition {
   return {
     name: SESSION_STOP_TOOL_NAME,
     description:
-      "Interrupt or end a child session's turn now, or cancel a queued start. " +
-      'Does not close the session or its tab; use ptah_session_close after the PR merges. ' +
+      'End the running child or cancel a queued start. ' +
+      'Keeps the finished record and tab. Use ptah_session_close after the PR merges. ' +
       'On a handed-off id it refuses and names the successor unless followHandoff: true. ' +
       'Tab, transcript, worktree and branch remain. ' +
       HELD_NOTE,

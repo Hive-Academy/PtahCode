@@ -197,7 +197,10 @@ export class TaskCloseOutService {
     }: TaskCloseOutRequest,
     manual: boolean,
   ): Promise<CloseOutRunRecord> {
-    const { mainRoot } = this.requireRun(runId);
+    const { mainRoot, steps, linked } = this.requireRun(runId);
+    // A stored branch can be reused before an incomplete run is retried.
+    const allowBranchMatch =
+      linked && steps.every((step) => step.state === 'pending');
     await this.step(
       runId,
       'memory',
@@ -235,6 +238,7 @@ export class TaskCloseOutService {
       this.requireRun(runId),
       sessionIds,
       autoCloseSessions === true,
+      allowBranchMatch,
     );
     await this.cleanupSteps(this.requireRun(runId), allowRemoval, manual);
     return this.requireRun(runId);
@@ -244,11 +248,10 @@ export class TaskCloseOutService {
     record: CloseOutRunRecord,
     sessionIds: readonly string[],
     autoCloseSessions: boolean,
+    allowBranchMatch: boolean,
   ): Promise<void> {
-    if (!autoCloseSessions) {
-      this.sessionOutcomes.delete(record.runId);
-      return;
-    }
+    if (!autoCloseSessions) return;
+    const previous = this.sessionOutcomes.get(record.runId);
     if (!this.sessionCloser) {
       this.sessionOutcomes.set(record.runId, {
         state: 'skipped',
@@ -262,20 +265,34 @@ export class TaskCloseOutService {
     try {
       const result = await this.sessionCloser.closeForTask({
         taskId: record.taskId,
-        branch: record.branch,
+        branch: allowBranchMatch ? record.branch : '',
         mainRoot: record.mainRoot,
-        sessionIds,
+        sessionIds: [
+          ...new Set([
+            ...sessionIds,
+            ...(previous?.skipped.map((item) => item.sessionId) ?? []),
+          ]),
+        ],
       });
-      const noneMatched =
-        result.closed.length === 0 &&
-        result.deferred.length === 0 &&
-        result.skipped.length === 0;
+      const closed = new Set([...(previous?.closed ?? []), ...result.closed]);
+      const deferred = new Set([
+        ...(previous?.deferred ?? []),
+        ...result.deferred,
+      ]);
+      const skipped = new Map(
+        [...(previous?.skipped ?? []), ...result.skipped].map((item) => [
+          item.sessionId,
+          item,
+        ]),
+      );
+      for (const id of closed) skipped.delete(id);
+      const noneMatched = !closed.size && !deferred.size && !skipped.size;
       this.sessionOutcomes.set(record.runId, {
         state: noneMatched ? 'skipped' : 'succeeded',
         reason: noneMatched ? 'no-linked-children' : null,
-        closed: [...result.closed],
-        deferred: [...result.deferred],
-        skipped: [...result.skipped],
+        closed: [...closed],
+        deferred: [...deferred],
+        skipped: [...skipped.values()],
       });
     } catch (error: unknown) {
       // degradation-audit: reported - session close failure must not block worktree/branch cleanup.
@@ -286,9 +303,9 @@ export class TaskCloseOutService {
       this.sessionOutcomes.set(record.runId, {
         state: 'failed',
         reason: 'session-close-failed',
-        closed: [],
-        deferred: [],
-        skipped: [],
+        closed: previous?.closed ?? [],
+        deferred: previous?.deferred ?? [],
+        skipped: previous?.skipped ?? [],
       });
     }
   }
