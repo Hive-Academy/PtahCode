@@ -72,6 +72,7 @@ export class AgentSpawnEnvironment {
   private static readonly MODEL_CONFIG_KEYS: Partial<Record<CliType, string>> =
     {
       codex: 'codexModel',
+      'codex-api': 'codexModel',
       copilot: 'copilotModel',
       cursor: 'cursorModel',
       antigravity: 'antigravityModel',
@@ -128,6 +129,7 @@ export class AgentSpawnEnvironment {
   private static readonly EFFORT_CONFIG_KEYS: Partial<Record<CliType, string>> =
     {
       codex: 'codexReasoningEffort',
+      'codex-api': 'codexReasoningEffort',
       copilot: 'copilotReasoningEffort',
       grok: 'grokReasoningEffort',
       antigravity: 'antigravityReasoningEffort',
@@ -185,7 +187,7 @@ export class AgentSpawnEnvironment {
     );
     const absent = Symbol('codex sandbox mode absent');
     const storedLegacy =
-      adapter.name === 'codex'
+      adapter.name === 'codex' || adapter.name === 'codex-api'
         ? this.workspace.getConfiguration<string | typeof absent>(
             'ptah',
             'agentOrchestration.codexSandboxMode',

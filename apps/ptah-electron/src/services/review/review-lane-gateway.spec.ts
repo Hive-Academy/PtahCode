@@ -1,8 +1,9 @@
-import { AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, checkLaneDeliverable } from '@ptah-extension/cli-agent-runtime';
-import { AgentId, type AgentProcessInfo, type AgentStatus } from '@ptah-extension/shared';
+import { AuthRequiredError } from '@ptah-extension/agent-sdk';
+import { AgentCapacityError, LaneModelBlockedError, AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, checkLaneDeliverable } from '@ptah-extension/cli-agent-runtime';
+import { AgentId, laneDeliverablesPlanRefusal, type AgentProcessInfo, type AgentStatus } from '@ptah-extension/shared';
 import { ReviewLaneSpawnError, findRepositoryWorkspaceFolder } from '@ptah-extension/review-core';
 import { ReviewLaneGateway } from './review-lane-gateway';
-import { mkdtemp, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
@@ -37,7 +38,7 @@ describe('ReviewLaneGateway', () => {
     let disabled = ['copilot'];
     const workspace = { getConfiguration: (_section: string, key: string) => key === 'preferredAgentOrder'
       ? ['agent-1', 'codex'] : disabled } as IWorkspaceProvider;
-    const registry = { listAgents: jest.fn().mockResolvedValue([
+    const registry = { spawnAgent: jest.fn(), listAgents: jest.fn().mockResolvedValue([
       { id: 'agent-1', name: 'One', providerName: 'Anthropic', enabled: true, hasApiKey: true },
       { id: 'agent-2', name: 'Two', providerName: 'Anthropic', enabled: true, hasApiKey: false },
       { id: 'agent-3', name: 'Three', providerName: 'Anthropic', enabled: false, hasApiKey: true },
@@ -46,9 +47,10 @@ describe('ReviewLaneGateway', () => {
     const gateway = new ReviewLaneGateway(manager, detection, limits, environment, () => registry, () => workspace, logger);
     expect((await gateway.list()).lanes.map((lane) => lane.id)).toEqual(['ptah-cli:agent-1', 'codex']);
     expect((await gateway.list()).lanes.map((lane) => lane.label)).toEqual(['One', 'codex']);
-    await expect(gateway.spawn({ laneId: 'ptah-cli:agent-1', cwd: '/attempt', prompt: 'Review', signal: new AbortController().signal, repo: reviewRepo }))
+    await expect(gateway.spawn({ laneId: 'codex', cwd: '/attempt', prompt: 'Review', signal: new AbortController().signal, repo: reviewRepo }))
       .rejects.toThrow('spawn reached');
-    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'ptah-cli', ptahCliId: 'agent-1' }));
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ cli: 'codex', attachMcp: false }));
+    expect(registry.spawnAgent).not.toHaveBeenCalled();
     disabled = ['copilot', 'codex'];
     await expect(gateway.spawn({ laneId: 'codex', cwd: '/attempt', prompt: 'Review', signal: new AbortController().signal, repo: reviewRepo }))
       .rejects.toThrow('Review lane unavailable');
@@ -59,6 +61,126 @@ describe('ReviewLaneGateway', () => {
     disabled = ['copilot'];
     expect((await gateway.list()).lanes.map((lane) => lane.id)).toEqual(['codex']);
   });
+  describe('profile launch', () => {
+    const agentId = AgentId.create();
+    const admission = { agentId, startedAt: new Date().toISOString() };
+    const completed = { ...admission, cli: 'ptah-cli' as const, task: 'Review', workingDirectory: '/attempt',
+      status: 'completed' as const };
+
+    function setup(registryDisappears = false) {
+      const manager = Object.create(AgentProcessManager.prototype) as AgentProcessManager;
+      jest.spyOn(manager, 'spawn');
+      jest.spyOn(manager, 'beginSpawn').mockReturnValue(admission);
+      jest.spyOn(manager, 'failSpawn').mockImplementation(() => undefined);
+      jest.spyOn(manager, 'prepareSdkHandleSpawn').mockImplementation(async ({ task }) => ({ task }));
+      jest.spyOn(manager, 'spawnFromSdkHandle').mockResolvedValue(completed);
+      jest.spyOn(manager, 'findAgentInfo').mockReturnValue(completed);
+      jest.spyOn(manager, 'findAgentUsage').mockReturnValue(undefined);
+      jest.spyOn(manager, 'stop').mockResolvedValue(completed);
+      const detection = Object.create(CliDetectionService.prototype) as CliDetectionService;
+      jest.spyOn(detection, 'getInstalledClis').mockResolvedValue([]);
+      const limits = Object.create(LaneLimitLookupService.prototype) as LaneLimitLookupService;
+      jest.spyOn(limits, 'lookup').mockResolvedValue([]);
+      const environment = Object.create(AgentSpawnEnvironment.prototype) as AgentSpawnEnvironment;
+      jest.spyOn(environment, 'validateWorkingDirectory').mockResolvedValue(undefined);
+      const handle = { abort: new AbortController() };
+      const setAgentId = jest.fn();
+      const registry = {
+        listAgents: async () => [{ id: 'p1', name: 'Profile', providerName: 'Provider', enabled: true, hasApiKey: true }],
+        spawnAgent: jest.fn().mockResolvedValue({ handle, setAgentId, agentName: 'Profile' }),
+      };
+      const getRegistry = jest.fn((): typeof registry | undefined => registry);
+      if (registryDisappears) getRegistry.mockReturnValueOnce(registry).mockReturnValue(undefined);
+      const gateway = new ReviewLaneGateway(manager, detection, limits, environment, getRegistry,
+        undefined, undefined, undefined, async () => '/repo');
+      const run = (cwd: string, prompt: string, signal = new AbortController().signal) => gateway.spawn({
+        laneId: 'ptah-cli:p1', cwd, prompt, model: 'model-override', signal, repo: reviewRepo,
+      });
+      return { manager, registry, run, handle, setAgentId };
+    }
+
+    it('launches and tracks the SDK handle under the same admission', async () => {
+      const { manager, registry, run, handle, setAgentId } = setup();
+      await expect(run('/attempt', 'Review')).resolves.toMatchObject({ usage: { partial: false } });
+      expect(registry.spawnAgent).toHaveBeenCalledWith('p1', expect.stringMatching(/^Review[\s\S]+out\/lane-output\.json/), expect.objectContaining({
+        agentId, attachMcp: false, model: 'model-override', workingDirectory: '/attempt', deliverables: ['out/lane-output.json'],
+      }));
+      expect(manager.spawnFromSdkHandle).toHaveBeenCalledWith(handle, expect.objectContaining({
+        admission, expectsMcp: false, usageWorkspaceRoot: '/repo', taskKind: 'review', ptahCliId: 'p1',
+        model: 'model-override', workingDirectory: '/attempt', deliverables: ['out/lane-output.json'],
+      }));
+      expect(setAgentId).toHaveBeenCalledWith(agentId);
+      expect(manager.findAgentUsage).toHaveBeenCalledWith(agentId);
+      expect(manager.spawn).not.toHaveBeenCalled();
+    });
+
+    it('marks a registry lost after listing as unavailable', async () => {
+      await expect(setup(true).run('/attempt', 'Review')).rejects.toMatchObject({ spawned: false, code: 'unavailable' });
+    });
+
+    it.each([
+      new LaneModelBlockedError('blocked'),
+      new AuthRequiredError('Codex chat requires a host with the native Codex runtime.'),
+      new Error(laneDeliverablesPlanRefusal({ permission: 'plan', deliverables: ['out/lane-output.json'] })),
+      new Error('codex CLI is not installed. Install it and run authentication before using.'),
+    ])('classifies pre-launch refusal %s', async (error) => {
+      const { manager, run } = setup();
+      jest.spyOn(manager, 'prepareSdkHandleSpawn').mockRejectedValue(error);
+      await expect(run('/attempt', 'Review')).rejects.toMatchObject({ code: 'unavailable', spawned: false });
+    });
+
+    it('maps manager capacity before registry launch', async () => {
+      const { manager, run } = setup();
+      jest.spyOn(manager, 'beginSpawn').mockImplementation(() => { throw new AgentCapacityError('busy'); });
+      await expect(run('/attempt', 'Review')).rejects.toMatchObject({ code: 'capacity', spawned: false });
+    });
+
+    it('refunds native-provider validation at registration and aborts the handle', async () => {
+      const { manager, handle, run } = setup();
+      jest.spyOn(manager, 'spawnFromSdkHandle').mockRejectedValue(new Error('Native providers cannot run as Ptah CLI agents.'));
+      await expect(run('/attempt', 'Review')).rejects.toMatchObject({ code: 'unavailable', spawned: false });
+      expect(handle.abort.signal.aborted).toBe(true);
+      expect(manager.failSpawn).toHaveBeenCalledWith(admission, expect.any(Error));
+    });
+
+    it('releases the admission if preparation is cancelled before registry launch', async () => {
+      const { manager, registry, run } = setup();
+      const controller = new AbortController();
+      jest.spyOn(manager, 'prepareSdkHandleSpawn').mockImplementationOnce(async ({ task }) => {
+        controller.abort();
+        return { task };
+      });
+      await expect(run('/attempt', 'Review', controller.signal)).rejects.toMatchObject({ spawned: false, usage: null });
+      expect(manager.failSpawn).toHaveBeenCalledWith(admission, expect.any(Error));
+      expect(registry.spawnAgent).not.toHaveBeenCalled();
+    });
+
+    it('aborts a handle that the manager could not register', async () => {
+      const { manager, handle, run } = setup();
+      jest.spyOn(manager, 'spawnFromSdkHandle').mockRejectedValue(new Error('Registration failed'));
+      await expect(run('/attempt', 'Review')).rejects.toMatchObject({ spawned: true, message: 'Registration failed' });
+      expect(handle.abort.signal.aborted).toBe(true);
+      expect(manager.failSpawn).toHaveBeenCalledWith(admission, expect.any(Error));
+    });
+
+    it('releases the admission and task file when the registry refuses', async () => {
+      const { manager, registry, run } = setup();
+      registry.spawnAgent.mockResolvedValue({ status: 'disabled', message: 'Profile refused' });
+      const cwd = await mkdtemp(join(tmpdir(), 'review-profile-'));
+      try {
+        await expect(run(cwd, 'A'.repeat(100_001))).rejects.toMatchObject({
+          spawned: false, usage: null, code: 'unavailable', message: 'Profile refused',
+        });
+        expect(manager.failSpawn).toHaveBeenCalledWith(admission, expect.any(Error));
+        expect(manager.spawnFromSdkHandle).not.toHaveBeenCalled();
+        expect(manager.spawn).not.toHaveBeenCalled();
+        expect(await readdir(cwd)).toEqual([]);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+  });
+
   it('hands large prompts through an attempt file and removes it, while passing small prompts unchanged', async () => {
     const manager = Object.create(AgentProcessManager.prototype) as AgentProcessManager;
     let captured = '';
@@ -480,7 +602,7 @@ describe('ReviewLaneGateway lane usage', () => {
     expect(atLimit.spawn).not.toHaveBeenCalled();
     const unavailable = setup();
     unavailable.getInstalledClis.mockResolvedValue([]);
-    expect(await rejection(unavailable.run())).toMatchObject({ message: 'Review lane unavailable', spawned: false });
+    expect(await rejection(unavailable.run())).toMatchObject({ message: 'Review lane unavailable', spawned: false, code: 'unavailable' });
     expect(unavailable.spawn).not.toHaveBeenCalled();
   });
 

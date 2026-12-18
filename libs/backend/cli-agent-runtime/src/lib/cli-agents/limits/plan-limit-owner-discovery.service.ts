@@ -31,7 +31,7 @@
  *    certified route for such a session, so its card lists the proved owner
  *    with ledger evidence and "no open session" when no earlier source
  *    listed it. A failed proof stays unresolved for that session.
- * 5. **Lane owners from detection**: installed `codex` and its API history.
+ * 5. **Lane owners from detection**: installed `codex` subscription and shared API history.
  * 6. **Configured Ollama Cloud**: the provider key or a cloud decision.
  *    A decision without a key is listed as unsupported without a read.
  * 7. **Enabled Ptah CLI agents** on Ollama Cloud (Glm included). A
@@ -364,7 +364,9 @@ export class PlanLimitOwnerDiscoveryService {
       detected.then((results) =>
         this.fromSource(
           'codex-api',
-          async () => isInstalled(results ?? [], 'codex') ? [this.codexApiEntry('lane')] : [],
+          async () => isInstalled(results ?? [], 'codex-api') || isInstalled(results ?? [], 'codex')
+            ? [this.codexApiEntry('lane')]
+            : [],
           undefined,
           LIMIT_LOOKUP_DEADLINE_MS,
           deadlineAt,

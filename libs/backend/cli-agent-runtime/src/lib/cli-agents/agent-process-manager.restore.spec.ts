@@ -328,6 +328,35 @@ describe('AgentProcessManager.restoreAgents', () => {
     expect(manager.readOutput(RESTORED_ID).stdout).toBe('live output');
   });
 
+  it.each([
+    ['codex-api', 'codex', 'openai-codex'],
+    ['codex', 'codex-api', 'codex-api'],
+    ['codex', 'codex', 'codex-api'],
+  ] as const)('refuses %s for a restored %s / %s before handoff', async (cli, original, providerId) => {
+    const evaluateResume = jest.fn();
+    const manager = makeManager({ providerRoot: ROOT_A, evaluateResume });
+    manager.restoreAgents([makeRef({ cli: original, providerId })], ROOT_A);
+    expect(manager.findAgentInfo(RESTORED_ID)?.providerId).toBe(providerId);
+    await expect(manager.prepareSdkHandleSpawn({ cli, task: 'next', resumeSessionId: 'cli-session-1' }))
+      .rejects.toThrow('different Codex provider or legacy login');
+    expect(evaluateResume).not.toHaveBeenCalled();
+  });
+
+  it('resumes a restored API lane only with its durable env-key identity', async () => {
+    const evaluateResume = jest.fn().mockResolvedValue({ decision: 'resume', reason: 'recent' });
+    const manager = makeManager({ providerRoot: ROOT_A, evaluateResume });
+    const ref = makeRef({ cli: 'codex-api', providerId: 'codex-api' });
+    manager.restoreAgents([ref], ROOT_A);
+    const readCodexResumeIdentity = jest.fn().mockResolvedValue({
+      threadId: ref.cliSessionId, providerId: 'codex-api', apiTransport: 'env-key',
+    });
+    Object.assign(manager['cliDetection'], { getAdapter: () => ({ readCodexResumeIdentity }) });
+    await expect(manager.prepareSdkHandleSpawn({
+      cli: 'codex-api', task: 'next', resumeSessionId: ref.cliSessionId,
+    })).resolves.toMatchObject({ resumeSessionId: ref.cliSessionId, resumeDecision: { decision: 'resumed' } });
+    expect(readCodexResumeIdentity).toHaveBeenCalledWith(ref.cliSessionId);
+  });
+
   it('does not install a live foreign running ref or mark it interrupted', async () => {
     const evaluateResume = jest.fn().mockResolvedValue({
       decision: 'fresh',

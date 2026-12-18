@@ -7,6 +7,7 @@
 | P3 writer as only publisher + session_start/setState require a valid task | TASK_2026_2525_6e8d | #1925 | in_review |
 | P4 close-out repair offer | (not created yet) | — | backlog |
 | P5 host auto-clear of terminal child sessions after result delivery | TASK_2026_2526_e366 | #1923 | done (merged) |
+| P6 close child sessions at task close-out | TASK_2026_2529_f5c5 | #1930 | in_review |
 
 ## Source
 

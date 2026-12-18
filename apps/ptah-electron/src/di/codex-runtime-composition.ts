@@ -25,6 +25,7 @@ import {
 import {
   AUTH_PROVIDERS_TOKENS,
   CodexAccountUsageService,
+  NativeApiKeyAccess,
   type PlanLimitLedgerService,
   type CodexHomeResolver,
   type CodexHomeAuthService,
@@ -58,6 +59,9 @@ import {
   type CodexChatScope,
 } from '@ptah-extension/agent-sdk';
 import {
+  assertCodexApiExecutableSupported,
+  type CodexApiLaunchCredentialPort,
+  type CodexSelection,
   buildCodexAccountProbeProfile,
   buildCodexExecutionProfile,
   normalizeCodexHomeKey,
@@ -79,7 +83,11 @@ import {
   type CodexThreadIdentity,
   type CodexRuntimeRegistrationPorts,
 } from '@ptah-extension/codex-runtime';
-import { CodexBackgroundRunner, type CodexBackgroundRunnerPorts } from '@ptah-extension/cli-agent-runtime';
+import {
+  CodexBackgroundRunner,
+  type CodexAppServerLaneAdapter,
+  type CodexBackgroundRunnerPorts,
+} from '@ptah-extension/cli-agent-runtime';
 import { electronCodexAccountHome } from './codex-account-probe-composition';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
@@ -849,20 +857,101 @@ export async function resolveElectronCodexUsageRef(
   return electronCodexUsageRef(container, logger, home);
 }
 
-/** Resolve lazily so every consumer uses the host's shared transition queue. */
+type CodexApiCredentialSource = NonNullable<ConstructorParameters<typeof CodexAppServerLaneAdapter>[10]>;
+type LaunchCredential = NonNullable<Awaited<ReturnType<NativeApiKeyAccess['forCodexApiLaunch']>>>;
+
+/** Resolve only the registered host singleton. Never auto-construct a second revision owner. */
+function createApiCredentials(container: DependencyContainer) {
+  const issued = new WeakMap<CodexApiLaunchCredentialPort, LaunchCredential>();
+  const keys = () => container.isRegistered(NativeApiKeyAccess, true)
+    ? container.resolve(NativeApiKeyAccess) : undefined;
+  return {
+    async status() {
+      try {
+        return (await keys()?.status('codex-api'))?.status ?? 'disabled';
+      } catch {
+        // degradation-audit: reported - an unreadable key slot is reported as the fixed `unreadable` status.
+        return 'unreadable';
+      }
+    },
+    revision() {
+      try {
+        return keys()?.revision('codex-api');
+      } catch {
+        // degradation-audit: reported - an unreadable key slot has no revision; callers treat it as unavailable.
+        return undefined;
+      }
+    },
+    async launch(revision: number): Promise<LaunchCredential | undefined> {
+      try {
+        const credential = await keys()?.forCodexApiLaunch(revision);
+        if (!credential || credential.revision !== revision) return undefined;
+        issued.set(credential, credential);
+        return credential;
+      } catch {
+        // degradation-audit: reported - a failed launch read is reported as no credential, which fails closed.
+        return undefined;
+      }
+    },
+    async isCurrent(handle) {
+      const credential = issued.get(handle);
+      if (!credential) return false;
+      try {
+        return await keys()?.isLaunchCredentialCurrent(credential) ?? false;
+      } catch {
+        // degradation-audit: reported - a failed currency check is reported as revoked, which fails closed.
+        return false;
+      }
+    },
+  } satisfies CodexApiCredentialSource;
+}
+
+/** Resolve lazily so every consumer uses the host's shared transition queue and key store. */
 export function createElectronCodexHomeAuth(container: DependencyContainer) {
+  const apiCredentials = createApiCredentials(container);
+  const prepareApi = async (home: string, selection: CodexSelection, signal?: AbortSignal) => {
+    await assertCodexApiExecutableSupported(selection.selected, selection.bundledFallback);
+    signal?.throwIfAborted();
+    const revision = apiCredentials.revision();
+    const apiCredential = revision === undefined ? undefined : await apiCredentials.launch(revision);
+    if (!apiCredential) return undefined;
+    const admitChatDispatch = async (requestedHome: string, provider: string) =>
+      requestedHome === home && provider === 'codex-api' && apiCredentials.isCurrent(apiCredential);
+    signal?.throwIfAborted();
+    return { apiCredential, admitChatDispatch };
+  };
   const owner = () => container.resolve<CodexHomeAuthService>(
     AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
   );
   const admit = async (home: string, providerId: string) =>
-    isCodexConnectionId(providerId) && owner().admit(home, providerId);
+    providerId === 'openai-codex' && owner().admit(home, providerId);
   return {
+    apiCredentials,
+    nativeKeys: {
+      revision: apiCredentials.revision,
+      forCodexApiLaunch: apiCredentials.launch,
+      isLaunchCredentialCurrent: apiCredentials.isCurrent,
+    },
+    prepareApi,
     forHome: (home: string) => owner().forHome(home),
     guardChatRuntime(runtime: CodexRuntime): CodexRuntime {
       const open: CodexRuntime['open'] = async (profile, ...args) => {
         const { normalizedHome, providerId } = profile;
+        if (providerId === 'codex-api') {
+          const [, , selection, options] = args;
+          if (!selection || !options?.apiCredential || !('admitChatDispatch' in profile) ||
+              typeof profile.admitChatDispatch !== 'function')
+            throw new Error('codexApiKeyUnavailable');
+          if (!('disabledUserMcpServers' in profile) || !Array.isArray(profile.disabledUserMcpServers) ||
+              profile.disabledUserMcpServers.includes('ptah') || profile.mcpServers.some(server => server.transport === 'stdio'))
+            throw new Error('codexApiConfigRejected');
+          await assertCodexApiExecutableSupported(selection.selected, selection.bundledFallback);
+          if (!await apiCredentials.isCurrent(options.apiCredential))
+            throw new Error('codexApiKeyUnavailable');
+          return runtime.open(profile, ...args);
+        }
         // degradation-audit: reported - Chat open refuses the selected connection without exposing the home probe error.
-        if (!await admit(normalizedHome, providerId).catch(() => false))
+        if (args[3]?.apiCredential || !await admit(normalizedHome, providerId).catch(() => false))
           throw new Error('Codex account unavailable for the selected connection.');
         return runtime.open(profile, ...args);
       };
@@ -873,14 +962,14 @@ export function createElectronCodexHomeAuth(container: DependencyContainer) {
     },
     admit,
     async requirePayer(
-      identity: Pick<CodexThreadIdentity, 'normalizedHome' | 'providerId'>,
+      identity: Pick<CodexThreadIdentity, 'normalizedHome' | 'providerId' | 'apiTransport'>,
       mode: 'subscription' | 'api-key' | 'unknown',
     ): Promise<void> {
       const { normalizedHome, providerId } = identity;
-      const expected = providerId === 'codex-api' ? 'api-key' : 'subscription';
-      // Check the live App Server first, then the current home. An account
-      // read started before a switch must never authorize dispatch by itself.
-      if (mode !== expected || !await admit(normalizedHome, providerId))
+      // RuntimeContext.readBillingMode already revalidated the API credential,
+      // the child provider and its generation. Home transitions only affect ChatGPT.
+      if (providerId === 'codex-api' && identity.apiTransport === 'env-key' && mode === 'api-key') return;
+      if (mode !== 'subscription' || !await admit(normalizedHome, providerId))
         throw new Error('Codex account unavailable for the selected connection.');
     },
   };
@@ -912,6 +1001,8 @@ function createElectronCodexAdapterPorts(
   const ports = createCodexChatHostPorts({
     ...deps,
     billingAuth,
+    nativeKeys: billingAuth.nativeKeys,
+    selectionSnapshot: input.selectionSnapshot,
     usageRefForHome: (home) => resolveElectronCodexUsageRef(container, logger, home),
     // Resolved per open, not at composition, so DI order never matters here.
     codexOwner: {
@@ -1145,20 +1236,21 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
 
 export function createElectronCodexBackgroundPorts(
   accountProbe: Pick<CodexAccountProbe, 'probe'>,
-  billingAuth: Pick<ReturnType<typeof createElectronCodexHomeAuth>, 'admit' | 'requirePayer'>,
+  billingAuth: Pick<ReturnType<typeof createElectronCodexHomeAuth>, 'admit' | 'requirePayer' | 'prepareApi'>,
   spawner: IProcessSpawner,
   runtimeLogger: ConstructorParameters<typeof CodexRuntime>[0]['logger'],
-): Pick<CodexBackgroundRunnerPorts, 'readAccount' | 'createScope'> {
+): Pick<CodexBackgroundRunnerPorts, 'readAccount' | 'createScope' | 'prepareApi'> {
   return {
+    prepareApi: billingAuth.prepareApi,
     readAccount: async ({ codexHome, providerId, selection, signal }) => {
       signal.throwIfAborted();
+      if (providerId !== 'openai-codex') return { status: 'signed-out' };
       const result = await accountProbe.probe(codexHome, {
         executable: selection.selected, refresh: true,
       });
       signal.throwIfAborted();
       if (result.status === 'signed-in') {
-        const expected = providerId === 'codex-api' ? 'apiKey' : 'chatgpt';
-        if (result.account?.type !== expected || !await billingAuth.admit(codexHome, providerId))
+        if (result.account?.type !== 'chatgpt' || !await billingAuth.admit(codexHome, providerId))
           return { status: 'signed-out' };
         signal.throwIfAborted();
       }
@@ -1205,7 +1297,7 @@ export function createElectronCodexBackgroundPorts(
         runtime: {
           async open(...args) {
             const live = await runtime.open(...args);
-            const { providerId, normalizedHome, processGeneration } = live.identity;
+            const { providerId, normalizedHome, processGeneration, apiTransport } = live.identity;
             return {
               get identity() { return live.identity; },
               ...('exited' in live && { exited: live.exited }),
@@ -1216,7 +1308,7 @@ export function createElectronCodexBackgroundPorts(
               async startTurn(turn) {
                 signal.throwIfAborted();
                 const mode = await live.readBillingMode?.() ?? 'unknown';
-                await billingAuth.requirePayer({ providerId, normalizedHome }, mode);
+                await billingAuth.requirePayer({ providerId, normalizedHome, apiTransport }, mode);
                 signal.throwIfAborted();
                 const current = live.identity;
                 if (current.providerId !== providerId || current.normalizedHome !== normalizedHome ||

@@ -105,7 +105,7 @@ export interface PtahSpawnAssembly {
   readonly capabilityFlags: ReturnType<typeof capabilityFlagsFor>;
   /**
    * `{strictMcpConfig: true, skills: []}` when the policy is unverified;
-   * `{strictMcpConfig: true}` when it is verified and the MCP gateway serves
+   * `{strictMcpConfig: true}` when MCP is disabled for this spawn, or the verified gateway serves
    * this spawn's `ptah` (C11, so no native copy duplicates a served server);
    * `{}` otherwise. Spread by the caller into the SDK options.
    */
@@ -140,6 +140,8 @@ export interface PtahSpawnSkillScope {
  * deliberately not interchangeable — see `assembleSpawnOptions`.
  */
 export interface PtahSpawnSessionContext {
+  /** False for isolated lanes that must run without MCP servers. */
+  readonly attachMcp?: boolean;
   /**
    * The session that ASKED for this agent — a chat session, or the tab id it
    * still carries until the SDK resolves the real UUID.
@@ -239,7 +241,8 @@ export class PtahCliSpawnOptions {
     skillScope?: PtahSpawnSkillScope,
     phase?: LaneMcpPhaseInput,
   ): Promise<PtahSpawnAssembly> {
-    const mcpPort = this.resolveMcpPort();
+    const mcpDisabled = sessionContext?.attachMcp === false;
+    const mcpPort = mcpDisabled ? undefined : this.resolveMcpPort();
     const mcpServerRunning = mcpPort !== undefined;
     const enhancedPromptsContent =
       await this.resolveEnhancedPromptsContent(cwd);
@@ -421,10 +424,10 @@ export class PtahCliSpawnOptions {
       autoCompact,
       outputStyleName: outputStyle.outputStyleName,
       capabilityFlags,
-      capabilityIsolation: capabilityIsolationOptions(
-        policy,
-        gatewayServesPtah(this.mcpGateway, mcpServers),
-      ),
+      capabilityIsolation: {
+        ...capabilityIsolationOptions(policy, gatewayServesPtah(this.mcpGateway, mcpServers)),
+        ...(mcpDisabled ? { strictMcpConfig: true } : {}),
+      },
       builtinPolicy,
     };
   }

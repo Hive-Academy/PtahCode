@@ -63,6 +63,7 @@ import {
   DECISION_REQUEST_TIMEOUT_MS,
   GATHER_BUDGET_MS,
   DECISION_QUESTIONS_PER_CALL,
+  ROUTE_DEADLINE_MS,
   ROUTE_RETURN_RESERVE_MS,
 } from './routing-constants';
 
@@ -389,6 +390,168 @@ it.each([0, 1] as const)('host Gate 0.1 shares budget %i across both passes and 
   expect(run.service.spawnFacts(gate.routeId, 'build')).toBeNull();
 });
 
+it('batches pre-flight with lane choices and falls back independently on weak depth', async () => {
+  const logger = testLogger();
+  const run = harness({
+    logger,
+    reply: (payload) => answersFor(payload, (key) => ({
+      choice: 'o1', confidence: key === 'depth' ? 0.5 : 0.9,
+    })),
+  });
+  const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['build', 'task_type', 'depth']);
+  expect(gate.result.usage).toMatchObject({ requests: 1, inputTokens: 10, outputTokens: 4 });
+  expect(gate.preflight?.usage.requests).toBe(0);
+  expect(logger.info).toHaveBeenCalledTimes(1);
+  expect(logger.info).toHaveBeenCalledWith('[lane-routing] route decided', expect.objectContaining({
+    stage: 'gate-0.1',
+  }));
+  expect(gate.result.roster[0].source).toBe('model');
+  expect(gate.preflight).toMatchObject({
+    taskType: { source: 'model', value: 'FEATURE' },
+    depth: { source: 'skill-table', fallbackCause: 'low-confidence', modelProposal: { confidence: 0.25 } },
+  });
+  const sessionKey = 'batched';
+  gate.publish(sessionKey);
+  expect(run.service.spawnFacts(gate.routeId, 'build')?.calibration).toMatchObject({
+    proposalDepth: 'o1', proposalConfidence: 0.25,
+  });
+});
+
+it('logs only the gate summary with an unset caller', async () => {
+  const logger = testLogger();
+  const run = harness({ selection: { kind: 'unset' }, logger });
+  await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(logger.info).toHaveBeenCalledTimes(1);
+  expect(run.calls).toHaveLength(0);
+});
+
+it('preserves payload-too-large on both pre-flight answers without dispatch', async () => {
+  const run = harness({ seams: { maxRequestBytes: 1 } });
+  const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(0);
+  expect(gate.preflight).toMatchObject({
+    taskType: { fallbackCause: 'payload-too-large' }, depth: { fallbackCause: 'payload-too-large' },
+    usage: { requests: 0 },
+  });
+});
+
+it('preserves the outer deadline on batched pre-flight without retrying', async () => {
+  jest.useFakeTimers();
+  try {
+    const decide = jest.fn(() => new Promise<SystemOneCallResult>(() => undefined));
+    const run = harness({ seams: { systemOne: () => ({ decide }) } });
+    const pending = run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+    await jest.advanceTimersByTimeAsync(ROUTE_DEADLINE_MS['gate-0.1']);
+    const gate = await pending;
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(gate.result.usage.requests).toBe(1);
+    expect(gate.preflight).toMatchObject({
+      taskType: { fallbackCause: 'deadline' }, depth: { fallbackCause: 'deadline' },
+      usage: { requests: 0 },
+    });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+function sessionHarness(maxRequestBytes?: number) {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  reuse.confirmRevision('session', 1);
+  return { config, reuse, ...harness({ config, reuse, seams: { maxRequestBytes } }) };
+}
+
+it('splits oversized batches only when a second request is available', async () => {
+  const probe = harness({});
+  await probe.service.decideHostGate(implement(), probe.source, { modelBudget: 1 });
+  // The combined payload alone exceeds this budget even before envelope overhead.
+  const maxRequestBytes = new TextEncoder().encode(JSON.stringify(probe.calls[0])).length - 1;
+  const host = harness({ seams: { maxRequestBytes } });
+  const gate = await host.service.decideHostGate(implement(), host.source, { modelBudget: 1 });
+  expect(host.calls.map((call) => Object.keys(call.questions))).toEqual([['build']]);
+  expect(gate.preflight?.depth.source).toBe('skill-table');
+  const session = sessionHarness(maxRequestBytes);
+  const result = await decideTrace(session.service, implement(), session.source, { sessionKey: 'session' });
+  expect(session.calls.map((call) => Object.keys(call.questions))).toEqual([['build'], ['task_type', 'depth']]);
+  expect(result.usage.requests).toBe(2);
+});
+
+it('does not cache answers from a caller opened under a different selection', async () => {
+  const run = sessionHarness();
+  const original = run.config.getSelection();
+  const capture = run.reuse.captureMiss.bind(run.reuse);
+  jest.spyOn(run.reuse, 'captureMiss').mockImplementation((key, fingerprint) => {
+    const save = capture(key, fingerprint);
+    jest.spyOn(run.config, 'getSelection').mockReturnValueOnce({ ...OLLAMA, model: 'other' });
+    return save;
+  });
+  await run.service.decide(implement(), run.source, { sessionKey: 'session' });
+  expect(run.calls).toHaveLength(1);
+  expect(run.reuse.get('session', JSON.stringify(original))).toBeNull();
+});
+
+it('discards an in-flight classification when the selection changes before save', async () => {
+  const { config, reuse } = sessionHarness();
+  const original = config.getSelection();
+  const run = harness({
+    config, reuse,
+    reply: (payload) => {
+      jest.spyOn(config, 'getSelection').mockReturnValue({ ...OLLAMA, model: 'other' });
+      return answersFor(payload, () => ({ choice: 'o1', confidence: 0.9 }));
+    },
+  });
+  await run.service.decide(implement(), run.source, { sessionKey: 'session' });
+  expect(run.calls).toHaveLength(1);
+  expect(reuse.get('session', JSON.stringify(original))).toBeNull();
+});
+
+it('uses the standalone host pre-flight when every phase is pinned', async () => {
+  const run = harness({ rows: SIX_LANES });
+  const gate = await run.service.decideHostGate({
+    ...implement(), pins: [{ phaseId: 'build', executor: 'codex' }],
+  }, run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['task_type', 'depth']);
+  expect(gate.result.roster[0].source).toBe('pin');
+  expect(gate.preflight?.depth.source).toBe('model');
+});
+
+it('reuses a batched session classification without charging a second request', async () => {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  const sessionKey = 'same-turn';
+  reuse.confirmRevision(sessionKey, 1);
+  const run = harness({ config, reuse });
+  await run.service.decide(implement(), run.source, { sessionKey });
+  const result = await run.service.decide({
+    stage: 'pre-flight', request: implement().request,
+  }, run.source, { sessionKey });
+  expect(result).toMatchObject({
+    stage: 'pre-flight', usage: { requests: 0 },
+    taskType: { source: 'model' }, depth: { source: 'model' },
+  });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['build', 'task_type', 'depth']);
+});
+
+it('separates a colliding phase id from the pre-flight questions within the session budget', async () => {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  reuse.confirmRevision('collision', 1);
+  const run = harness({ config, reuse });
+  const gate = await decideTrace(run.service, implement('depth'), run.source, { sessionKey: 'collision' });
+  expect(run.calls.map((call) => Object.keys(call.questions))).toEqual([['depth'], ['task_type', 'depth']]);
+  expect(gate.usage.requests).toBe(2);
+});
+
 it('spends the host dispatch on a timeout and ranks the review pass without retrying', async () => {
   const run = harness({
     rows: SIX_LANES,
@@ -562,8 +725,8 @@ it('pins the nine-phase FEATURE golden for strict caps, independent document rev
 });
 
 it.each([
-  [0.3, 0.2, 0.2], [0.2, 0.3, 0.2], [0.9, 0.3, 0.3],
-  [0.2, 0.9, 0.2], [0.9, 0.9, null],
+  [0.3, 0.4, 0.1], [0.2125, 0.45, 0.1], [0.9, 0.4, 0.1],
+  [0.2125, 0.9, 0.1], [0.9, 0.9, null],
 ] as const)('records session proposal confidence for task %s and depth %s', async (task, depth, expected) => {
   const config = configFor(OLLAMA, warmResidency);
   const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
@@ -581,7 +744,7 @@ it.each([
   if (gate.stage !== 'gate-0.1' || gate.routeId === undefined) throw new Error('expected stored gate');
   expect(service.spawnFacts(gate.routeId, 'build')?.calibration).toEqual({
     taskType: 'FEATURE', depth: 'Full', proposalTaskType: task < 0.5 ? 'o1' : null,
-    proposalDepth: depth < 0.5 ? 'o2' : null, proposalConfidence: expected,
+    proposalDepth: depth < 0.5 ? 'o2' : null, proposalConfidence: expected === null ? null : expect.closeTo(expected),
   });
 });
 
@@ -1727,7 +1890,7 @@ describe('route decide gate', () => {
       status: 'chosen',
       source: 'ranking',
       fallbackCause: 'low-confidence',
-      modelProposal: { option: 'o1', confidence: 0.2 },
+      modelProposal: { option: 'o1', confidence: 0 },
       confidence: null,
     });
   });
@@ -1841,7 +2004,7 @@ describe('route decide gate', () => {
       reply: (payload) =>
         answersFor(payload, (_key, index) => ({
           choice: 'o1',
-          confidence: index === 0 ? 0.9 : 0.6,
+          confidence: index === 0 ? 0.9 : 0.7,
         })),
     });
     const paired = await decideTrace(both.service, 
@@ -1855,7 +2018,7 @@ describe('route decide gate', () => {
       both.source,
     );
     expect(paired).toMatchObject({
-      overallConfidence: 0.6,
+      overallConfidence: 0.7,
       overallSource: 'model',
     });
 
@@ -2514,7 +2677,7 @@ describe('performance-backed gate routing', () => {
       effort: build.effort,
       source: 'ranking',
       decisionModel: 'ollama:nimble',
-      proposalConfidence: 0.2,
+      proposalConfidence: 0,
       calibration: { taskType: 'FEATURE', depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null },
     });
     expect(service.spawnFacts('route-facts-1', 'pinned')).toEqual({
@@ -2616,8 +2779,10 @@ describe('challenge publication', () => {
     await Promise.all([due.ready, ordinary.ready]);
     await ordinary.preview(1, 1);
     expect(ordinary.calls).toHaveLength(1);
+    expect(Object.keys(ordinary.calls[0].questions)).toEqual(['p0', 'task_type', 'depth']);
     const gate = await due.preview(1, 1);
-    expect(due.calls).toHaveLength(0);
+    // No lane refinement for the due pick; the host budget still classifies the task.
+    expect(due.calls.map((call) => Object.keys(call.questions))).toEqual([['task_type', 'depth']]);
     expect(gate.result.roster[0]).toMatchObject({
       executor: { id: 'grok' }, reason: 'challenger grok, n=0, cold-lane',
     });

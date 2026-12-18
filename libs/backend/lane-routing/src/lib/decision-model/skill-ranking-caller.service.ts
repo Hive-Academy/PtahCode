@@ -443,6 +443,7 @@ function estimateFixedRequestBytes(
     });
     return Buffer.byteLength(
       serializeSystemOneRequest({
+        provider: dispatch.provider,
         model: dispatch.model,
         payload,
         ...(dispatch.keepAlive !== undefined

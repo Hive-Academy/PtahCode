@@ -3106,8 +3106,9 @@ describe('SessionMetadataStore', () => {
       expect(run.requestedPolicy).toEqual(requestedPolicy);
     });
 
-    it('fails closed for a malformed effective policy and drops a malformed requested policy', async () => {
+    it.each(['codex', 'codex-api'] as const)('fails closed for malformed %s policies', async (cli) => {
       await seedRun(undefined, {
+        cli,
         effectivePolicy: { permission: 'yolo', unexpected: true },
         requestedPolicy: { network: 'wide-open' },
       });

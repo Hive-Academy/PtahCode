@@ -39,6 +39,7 @@ type ListedCliModels = Awaited<ReturnType<CliModelListService['listAll']>>;
 function emptyListed(): ListedCliModels {
   return {
     codex: [],
+    'codex-api': [],
     copilot: [],
     cursor: [],
     antigravity: [],

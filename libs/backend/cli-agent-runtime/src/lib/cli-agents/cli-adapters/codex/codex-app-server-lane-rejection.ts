@@ -21,6 +21,10 @@ export function essentialLaneSession(
   session: CodexExecutionProfileInput['session'],
   rejectedKey: string | undefined,
 ): CodexExecutionProfileInput['session'] {
+  // Runtime redacts API rejection keys. Only an explicitly named budget is safe to drop.
+  if (session.providerId === 'codex-api' &&
+      rejectedKey !== 'model_auto_compact_token_limit' && rejectedKey !== 'tool_output_token_limit')
+    throw new Error('codexApiConfigRejected');
   const lane = session.lane;
   const rejectionText = rejectedKey ? `in \`${rejectedKey}\`` : '';
   const entries = essentialCodexConfigEntries([
@@ -29,7 +33,7 @@ export function essentialLaneSession(
     ...(lane?.disabledUserMcpServers?.length ? ['mcp_servers={user={enabled=false}}'] : []),
   ], rejectionText);
   const keepUserServers = entries.some((entry) => entry.startsWith('mcp_servers={'));
-  const reenableUserServers = Boolean(lane?.disabledUserMcpServers?.length) && !keepUserServers;
+  const reenableUserServers = session.providerId !== 'codex-api' && Boolean(lane?.disabledUserMcpServers?.length) && !keepUserServers;
   return {
     ...session,
     ...(lane ? {
@@ -54,7 +58,7 @@ export function configRejectedNotice(
   session: CodexExecutionProfileInput['session'],
   rejectedKey: string | undefined,
 ): string {
-  return session.lane?.disabledUserMcpServers?.length &&
+  return session.providerId !== 'codex-api' && session.lane?.disabledUserMcpServers?.length &&
     rejectedKey && codexRejectionNamesUserServer(`in \`${rejectedKey}\``)
     ? `${CONFIG_REJECTED_NOTICE}. ${USER_SERVERS_ON_NOTICE}`
     : CONFIG_REJECTED_NOTICE;
@@ -62,8 +66,14 @@ export function configRejectedNotice(
 
 export function terminalModelAdvice(
   text: string,
-  options: CliCommandOptions,
+  options: Pick<CliCommandOptions, 'model' | 'modelSource'>,
+  providerId = 'openai-codex',
 ): string | undefined {
+  // API diagnostics can contain an arbitrary active secret. Never quote them.
+  if (providerId === 'codex-api')
+    return codexModelRejectionMessage(text, undefined, undefined, [])
+      ? 'Codex rejected the API model. Choose a model your API key can access.'
+      : undefined;
   const secrets = [process.env['CODEX_API_KEY'], process.env['OPENAI_API_KEY']]
     .filter((value): value is string => typeof value === 'string' && value !== '');
   return codexModelRejectionMessage(text, options.model, options.modelSource, secrets);

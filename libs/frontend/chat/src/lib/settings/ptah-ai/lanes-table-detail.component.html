@@ -166,10 +166,13 @@
               Credentials
             </button>
             @if (isOpen('credentials')) {
-              <ptah-cursor-credential-popover
-                content
-                (closed)="popoverClosed.emit()"
-              />
+              <ng-container content>
+                @if (system.cli === 'codex-api') {
+                  <ptah-codex-api-key-block class="block w-80 max-w-full" />
+                } @else {
+                  <ptah-cursor-credential-popover (closed)="popoverClosed.emit()" />
+                }
+              </ng-container>
             }
           </ptah-native-popover>
         }
@@ -208,7 +211,7 @@
             }
           </ptah-native-popover>
         }
-        @if (!system.credentialAction && system.cli === 'codex') {
+        @if (!system.credentialAction && (system.cli === 'codex' || system.cli === 'codex-api')) {
           <button
             type="button"
             ptahButton

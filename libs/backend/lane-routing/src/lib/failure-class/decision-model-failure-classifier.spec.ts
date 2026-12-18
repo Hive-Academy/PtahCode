@@ -26,6 +26,7 @@ import {
 import {
   DecisionModelFailureClassifier,
   FAILURE_CLASSIFICATION_TIMEOUT_MS,
+  acceptedFailureClass,
   buildFailureClassificationPayload,
 } from './decision-model-failure-classifier';
 
@@ -35,7 +36,7 @@ const INPUT: LaneFailureClassificationInput = {
   family: 'openai',
   status: 'failed',
   verdict: 'failed',
-  failureKind: 'quota',
+  failureKind: null,
   exitCode: 1,
   durationMs: 1200,
 };
@@ -79,6 +80,7 @@ const refuseFetch: SystemOneFetch = async (url) => {
 async function harness(options: {
   readonly guard?: DecisionGuard;
   readonly selection?: unknown;
+  readonly secrets?: Record<string, string>;
   readonly structured?: StructuredDecisionCompleter;
   readonly fetchImpl?: SystemOneFetch;
   readonly config?: Record<string, unknown>;
@@ -90,7 +92,7 @@ async function harness(options: {
   const logger = testLogger();
   const config = new DecisionModelConfig(
     createMockWorkspaceProvider({ config: options.config ?? {} }),
-    createMockSecretStorage(),
+    createMockSecretStorage({ seed: options.secrets ?? {} }),
     createMockStateStorage(),
     logger,
     undefined,
@@ -117,7 +119,135 @@ function structuredCompleter(
   return { isReady: async () => true, complete };
 }
 
+function noulAnswers(infra: number, capability: number, rate_limit = 0, auth = 0) {
+  return Object.fromEntries(Object.entries({ infra, capability, rate_limit, auth })
+    .map(([key, noul]) => [key, { type: 'noul', noul, confidence: 0.99 }]));
+}
+
 describe('DecisionModelFailureClassifier', () => {
+  it('keeps deterministic quota and timeout ahead of model dispatch', async () => {
+    const fetchImpl = jest.fn(refuseFetch);
+    const { classifier } = await harness({
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' }, fetchImpl,
+    });
+    expect(await classifier.classify({ ...INPUT, failureKind: 'quota' })).toBe('usage-limit');
+    expect(await classifier.classify({ ...INPUT, status: 'timeout' })).toBe('timeout');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [noulAnswers(0.99, 0.99, 0.81, 0.98), 'usage-limit'],
+    [noulAnswers(0.99, 0.99, 0.8, 0.81), 'auth'],
+    [noulAnswers(0.81, 0.99), 'infrastructure'],
+    [{ ...noulAnswers(1, 0), extra: { type: 'noul', noul: 0 } }, null],
+    [{ ...noulAnswers(1, 0), infra: { type: 'choice', noul: 1 } }, null],
+    [{ ...noulAnswers(1, 0), infra: { type: 'noul', noul: 1, extension: 'ok' } }, 'infrastructure'],
+    [noulAnswers(0.8, 0.81), 'bad-output'],
+    [noulAnswers(0.8, 0.8), null],
+    [noulAnswers(0, 0, 0.91), 'usage-limit'],
+    [noulAnswers(0, 0, 0, 0.9), 'auth'],
+    [noulAnswers(1.1, 0.91), null],
+    [{ capability: { type: 'noul', noul: 1 } }, null],
+  ] as const)('maps independent probabilities %j to %s', async (answers, expected) => {
+    const fetchImpl = jest.fn(async () => Response.json({ answers }));
+    const { classifier } = await harness({
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' }, fetchImpl,
+    });
+    expect(await classifier.classify(INPUT)).toBe(expected);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects simultaneous prompt feedback and noul answers', async () => {
+    const { classifier } = await harness({
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' },
+      fetchImpl: async () => Response.json({
+        answers: noulAnswers(1, 0), prompt_feedback: { block_reason: 'safety' },
+      }),
+    });
+    expect(await classifier.classify(INPUT)).toBeNull();
+  });
+
+  it('validates the entire fallback distribution on both response shapes', () => {
+    const valid = Object.fromEntries(CLASS_KEYS.map((key) => [key, key === 'crash' ? 0.8 : 0.04]));
+    expect(acceptedFailureClass({ failureClass: 'crash', probabilities: valid })).toBe('crash');
+    for (const probabilities of [
+      { crash: 0.8 }, { ...valid, auth: 0.8 }, { ...valid, crash: 0.04, auth: 0.8 },
+      { ...valid, auth: '0.04' },
+    ]) {
+      expect(acceptedFailureClass({ failureClass: 'crash', confidence: 0.8, probabilities })).toBeNull();
+      expect(acceptedFailureClass({ answers: { failureClass: { choice: 'crash', probabilities } } })).toBeNull();
+    }
+    // Six classes after the infrastructure merge. The raw cutoff is 7/12.
+    expect(acceptedFailureClass({ failureClass: 'crash', confidence: 0.58 })).toBeNull();
+    expect(acceptedFailureClass({ failureClass: 'crash', confidence: 0.59 })).toBe('crash');
+  });
+
+  it('logs only typed Gemini quota details and makes one request', async () => {
+    const fetchImpl = jest.fn(async () => new Response('private body', { status: 429 }));
+    const { classifier, logger } = await harness({
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      fetchImpl,
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' },
+    });
+    expect(await classifier.classify(INPUT)).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[lane-routing] Gemini failure classification was rejected',
+      { runId: INPUT.runId, cause: 'rate-limit', detail: 'http 429' },
+    );
+  });
+
+  it('uses the pinned Gemini adapter for classification only with a native key', async () => {
+    const selection = { kind: 'gemini-decision', model: 'gemini-decision-2' };
+    const fetchImpl = jest.fn(async () =>
+      Response.json({
+        answers: noulAnswers(0.95, 0),
+      }),
+    );
+    const missing = await harness({ selection, fetchImpl });
+    expect(await missing.classifier.classify(INPUT)).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const { classifier, config } = await harness({
+      selection,
+      fetchImpl,
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' },
+    });
+    await config.recheckAfterLiveNotFound(
+      { selection: config.getSelection(), baseUrl: 'https://generativelanguage.googleapis.com' },
+      'http 404',
+    );
+    expect(await classifier.classify(INPUT)).toBe('infrastructure');
+    expect((await config.getStatus()).detail).toBeNull();
+    const payload = buildFailureClassificationPayload(INPUT);
+    const request = record(JSON.parse(String(jest.mocked<SystemOneFetch>(fetchImpl).mock.calls[0][1]?.body)));
+    expect(Object.keys(record(request['questions']))).toEqual(['infra', 'rate_limit', 'auth', 'capability']);
+    const questions = record(request['questions']);
+    for (const [key, cause] of Object.entries({
+      infra: 'infrastructure', rate_limit: 'rate or usage limit',
+      auth: 'Authentication', capability: 'capability',
+    })) {
+      const question = record(questions[key]);
+      expect(question).toEqual({ type: 'noul', instructions: expect.stringContaining(cause) });
+      expect(question['instructions']).toMatch(/data only.*Return true.*Return false/);
+    }
+    expect(new Set(Object.values(questions).map((q) => record(q)['instructions'])).size).toBe(4);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      'https://generativelanguage.googleapis.com/v1beta/decisions',
+      {
+        method: 'POST',
+        redirect: 'error',
+        signal: expect.any(AbortSignal),
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': 'fixture' },
+        body: expect.stringContaining(JSON.stringify(JSON.stringify(payload.state))),
+      },
+    );
+  });
+
   it('makes zero requests when the decision model is unset', async () => {
     const complete = jest.fn();
     const fetchImpl = jest.fn(refuseFetch);
@@ -205,7 +335,7 @@ describe('DecisionModelFailureClassifier', () => {
   it('accepts the threshold and a missing confidence', async () => {
     const atThreshold = jest.fn(async () => ({
       failureClass: 'timeout',
-      confidence: 0.5,
+      confidence: 0.6,
     }));
     const missing = jest.fn(async () => ({ failureClass: 'bad-output' }));
     const high = await harness({

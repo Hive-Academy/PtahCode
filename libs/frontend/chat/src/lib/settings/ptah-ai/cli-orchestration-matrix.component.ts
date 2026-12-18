@@ -64,6 +64,10 @@ export const CLI_INSTALL_GUIDES: Readonly<
     command: 'npm install -g @openai/codex',
     note: 'Install the Codex CLI, sign in with codex login, then Re-detect.',
   },
+  'codex-api': {
+    command: 'npm install -g @openai/codex',
+    note: 'Install Codex CLI 0.177.3 or newer. Save an OpenAI API key in Settings > Providers > Codex (API), then Re-detect.',
+  },
   copilot: {
     command: 'npm install -g @github/copilot',
     note: 'Install the Copilot CLI, sign in to GitHub Copilot, then Re-detect.',
@@ -465,7 +469,8 @@ export class CliOrchestrationMatrixComponent {
   }
   protected editLane(row: LaneTableRow): void {
     if (row.kind === 'instance') this.openEdit(row);
-    else if (row.cli === 'codex') this.codexSettingsRequested.emit();
+    else if (row.cli === 'codex' || row.cli === 'codex-api')
+      this.codexSettingsRequested.emit();
   }
   protected async deleteLane(row: LaneTableRow): Promise<void> {
     if (row.kind === 'instance') await this.remove(row);

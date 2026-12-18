@@ -22,6 +22,7 @@ import type { DecisionModelKeys } from './decision-model.keys';
 import { normaliseBaseUrl } from './decision-model.probe';
 import {
   DECISION_MODEL_CONFIG_SECTION,
+  GEMINI_DECISION_BASE_URL,
   JEV_BASE_URL,
   OLLAMA_CLOUD_BASE_URL_CONFIG_KEY,
   type CustomEndpointSelection,
@@ -54,6 +55,7 @@ export interface DecisionEndpoint {
   readonly model: string;
   /** Present only when a key is stored for this exact base URL. */
   readonly apiKey?: string;
+  readonly transport?: 'gemini-decision';
   readonly probe: DecisionEndpointProbe;
   readonly locality: DecisionModelLocality;
   /**
@@ -95,7 +97,10 @@ export interface DecisionEndpointDeps {
    * request timeout override.
    */
   readonly workspace: Pick<IWorkspaceProvider, 'getConfiguration'>;
-  readonly keys: Pick<DecisionModelKeys, 'get' | 'readOllamaCloudKey'>;
+  readonly keys: Pick<
+    DecisionModelKeys,
+    'get' | 'readOllamaCloudKey' | 'readGeminiKey'
+  >;
   /** `provider.ollama.baseUrl`, normalised (`DecisionModelConfig.ollamaBaseUrl`). */
   readonly ollamaBaseUrl: () => string;
 }
@@ -141,6 +146,18 @@ export async function resolveDecisionEndpoint(
         localityOf(deps.ollamaBaseUrl(), selection.model),
         deps.workspace,
       );
+    case 'gemini-decision':
+      return {
+        ...endpoint(
+          GEMINI_DECISION_BASE_URL,
+          selection.model,
+          await deps.keys.readGeminiKey(),
+          'none',
+          'remote',
+          deps.workspace,
+        ),
+        transport: 'gemini-decision',
+      };
     case 'jev':
       return endpoint(
         JEV_BASE_URL,
@@ -170,6 +187,7 @@ export function localityOfSelection(
   switch (selection.kind) {
     case 'unset':
       return null;
+    case 'gemini-decision':
     case 'jev':
     case 'ollama-cloud':
       return 'remote';

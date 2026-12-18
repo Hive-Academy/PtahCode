@@ -205,7 +205,9 @@ export function recordLaneUsageOutcome(
   const runId = String(info.agentId);
   const eventKey = `${runId}:${completedAt}`;
   const countReason = (reason: UsageMissingReason): void => {
-    if (info.cli === 'codex') LaneOutcomeRecorder.countCodexUsageReason(eventKey, reason);
+    if (info.cli === 'codex' || info.cli === 'codex-api') {
+      LaneOutcomeRecorder.countCodexUsageReason(eventKey, reason);
+    }
   };
   if (!sink) {
     countReason('sink-unavailable');

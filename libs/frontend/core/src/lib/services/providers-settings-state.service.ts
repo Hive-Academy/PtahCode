@@ -234,6 +234,8 @@ function isBackgroundEligibilityResult(
   });
 }
 
+type SettingsConnection = ProvidersConnection & { readonly keyRevision?: number };
+
 @Injectable({ providedIn: 'root' })
 export class ProvidersSettingsStateService {
   private readonly rpc = inject(ClaudeRpcService);
@@ -276,7 +278,7 @@ export class ProvidersSettingsStateService {
   private readonly tiersStore =
     createSectionStore<RpcMethodResult<'provider:getModelTiers'>>();
   private readonly connectionsStore =
-    createSectionStore<readonly ProvidersConnection[]>();
+    createSectionStore<readonly SettingsConnection[]>();
   private readonly cliModelsStore = createSectionStore<ProvidersCliModels>();
   private readonly mainSourcesStore =
     createSectionStore<ProvidersMainSources>();
@@ -728,7 +730,7 @@ export class ProvidersSettingsStateService {
   ): Promise<void> {
     await this.read(
       this.connectionsStore,
-      async (): Promise<readonly ProvidersConnection[]> => {
+      async (): Promise<readonly SettingsConnection[]> => {
         const [status, accepted, auth] = await Promise.all([
           this.require('auth:getApiKeyStatus', {}),
           custom,
@@ -758,37 +760,29 @@ export class ProvidersSettingsStateService {
             isGeminiConnectionId(entry.id) ||
             auth.providerSessionStatus?.[entry.providerSession] !== undefined,
         );
-        const connections: ProvidersConnection[] = offered.map(
-          (entry): ProvidersConnection => {
+        const connections: SettingsConnection[] = offered.map(
+          (entry): SettingsConnection => {
             const sessionRow = entry.providerSession
               ? auth.providerSessionStatus?.[entry.providerSession]
               : undefined;
             // An API connection's key lives under its mapped slot; every other id is its own slot.
             const slot = nativeApiKeySlotFor(entry.id) ?? entry.id;
             const host =
-              entry.id === 'openai-codex' || entry.id === 'antigravity-cli'
+              isCodexConnectionId(entry.id) || entry.id === 'antigravity-cli'
                 ? undefined
                 : status.providers.find((provider) => provider.provider === slot);
             const nativeKey = isNativeApiProviderId(entry.id)
               ? auth.nativeApiKeyStatus?.[entry.id]
               : undefined;
-            const keyUnreadable =
-              (entry.id === 'codex-api' && home?.reason === 'slot') ||
-              host?.keyUnreadable === true ||
-              nativeKey?.status === 'unreadable';
-            // During a transition the host withholds the API status row. This is
-            // temporary missing evidence, not a capability change.
-            const withheld =
-              entry.id === 'codex-api' && (home?.busy || home?.reason === 'stale');
-            const nativeUnavailable = nativeKey ? nativeKey.status === 'disabled' : !withheld;
+            const codexKey = entry.id === 'codex-api' ? auth.nativeApiKeyStatus?.['codex-api'] : undefined;
+            const keyUnreadable = host?.keyUnreadable === true || nativeKey?.status === 'unreadable';
+            const hasKey = codexKey?.status === 'saved' || host?.hasApiKey === true;
+            const hint = codexKey?.status === 'saved' ? codexKey.keyHint : host?.keyHint;
+            const nativeUnavailable = !nativeKey || nativeKey.status === 'disabled';
             // Native CLI auth has no stored setup of its own; an installed CLI is the connection.
             // An API connection never counts the CLI's sign-in as its own (no fallback).
             const authenticated = isNativeApiProviderId(entry.id)
-              ? entry.id === 'codex-api' &&
-                stableHome?.homeAccount === 'apiKey' &&
-                stableHome.activeAccountConfirmed &&
-                nativeKey?.status === 'missing' &&
-                !stableHome.reason
+              ? false
               : sessionRow
                 ? sessionRow.installed && sessionRow.authenticated
                 : entry.id === 'openai-codex'
@@ -800,9 +794,12 @@ export class ProvidersSettingsStateService {
             return {
               id: entry.id,
               name: connectionDisplayName(entry.id) ?? entry.name,
-              hasKey: !keyUnreadable && host?.hasApiKey === true,
+              hasKey: !keyUnreadable && hasKey,
+              ...(codexKey && codexKey.status !== 'disabled' && codexKey.revision !== undefined &&
+                Number.isSafeInteger(codexKey.revision) && codexKey.revision >= 0
+                ? { keyRevision: codexKey.revision } : {}),
               ...(isCodexConnectionId(entry.id) && home ? { codexHome: home } : {}),
-              ...hostKeyHint(!keyUnreadable && host?.hasApiKey ? host.keyHint : undefined),
+              ...hostKeyHint(!keyUnreadable && hasKey ? hint : undefined),
               // An unreadable key (M-6) is unknown, not absent: configured, with no hint and `hasKey` false.
               ...(keyUnreadable ? { keyUnreadable: true } : {}),
               ...(isNativeApiProviderId(entry.id)
@@ -816,7 +813,7 @@ export class ProvidersSettingsStateService {
                   }
                 : {}),
               configured:
-                host?.hasApiKey === true ||
+                hasKey ||
                 keyUnreadable ||
                 customIds.has(entry.id) ||
                 savedSetupIds.has(entry.id) ||

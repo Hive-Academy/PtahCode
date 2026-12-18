@@ -5,7 +5,7 @@
 import type { DecisionOption } from '../decision-model/decision-payload';
 import type { RoutingCandidate } from '../ranking/candidate.types';
 import type { FallbackCause } from '../reasons/compile-reasons';
-import { CONFIDENCE_THRESHOLD, MIN_OPTIONS_PER_PHASE } from '../routing-constants';
+import { CONFIDENCE_THRESHOLD, MIN_OPTIONS_PER_PHASE, PROBABILITY_SHIFT_WEIGHT } from '../routing-constants';
 import { optionIndex } from './model-refine';
 import type {
   ChosenResolution,
@@ -96,17 +96,29 @@ export function resolvePhase(
     );
   }
   const index = optionIndex(validation.choice);
-  const option = index === null ? undefined : options[index];
-  const row =
-    option === undefined
-      ? undefined
-      : plan.ranked.find((entry) => entry.candidate.id === option.laneId);
-  if (option === undefined) return fallback('bad-output');
-  if (row === undefined) {
+  const selected = index === null ? undefined : options[index];
+  if (!selected) return fallback('bad-output');
+  const pickModel = plan.ranked.find((row) => row.candidate.id === pick.id)?.scored.model;
+  const pickOption = options.find((entry) => entry.laneId === pick.id && entry.model === pickModel);
+  const probabilities = validation.probabilities;
+  // The raw totals predate rotation. Agreement with the final pick wins.
+  const option = probabilities && selected !== pickOption
+    ? weightedOption(plan, options, probabilities)
+    : selected;
+  const row = plan.ranked.find((entry) => entry.candidate.id === option?.laneId);
+  if (!option || !row) {
     const authorConflict = plan.constraint.excluded.some(
-      (entry) => entry.candidate === option.laneId && entry.rule === 'reviewer-family',
+      (entry) => entry.candidate === (option ?? selected).laneId && entry.rule === 'reviewer-family',
     );
     return fallback(authorConflict ? null : 'bad-output');
+  }
+  if (option !== selected && probabilities) {
+    const probability = (candidate: DecisionOption) =>
+      probabilities[`o${options.indexOf(candidate) + 1}`];
+    const baseline = 1 / options.length;
+    if (probability(option) <= Math.max(baseline, pickOption ? probability(pickOption) : 0)) {
+      return fallback(null);
+    }
   }
   const alternate = plan.alternates?.find(
     (entry) =>
@@ -122,16 +134,37 @@ export function resolvePhase(
     ...(alternate !== undefined ? { selectedScore: alternate.scored } : {}),
     cause: null,
     proposal: null,
-    reported: validation.confidence,
+    reported: option === selected ? validation.confidence : null,
     modelRefined,
   };
 }
 
-/**
- * Decodes an opaque option label into `<executorId>/<model>` beside the
- * threshold the confidence missed (Requirement 18.1). A label that names no
- * offered option decodes to null.
- */
+// Re-intersect with the final plan: reviewer exclusions can change after
+// submission. Only compare offered, still in-band lane/model pairs. Leave
+// policy scores, caps and their evidence intact. Plan order breaks ties.
+function weightedOption(
+  plan: PhasePlan,
+  offered: readonly DecisionOption[],
+  probabilities: Readonly<Record<string, number>>,
+): DecisionOption | undefined {
+  let best: DecisionOption | undefined;
+  let highest = -Infinity;
+  for (const option of laneQuestion(plan).options) {
+    const index = offered.findIndex(
+      (sent) => sent.laneId === option.laneId && sent.model === option.model,
+    );
+    if (index < 0) continue;
+    const lift = probabilities[`o${index + 1}`] - 1 / offered.length;
+    const adjusted = option.score + PROBABILITY_SHIFT_WEIGHT * lift;
+    if (adjusted > highest) {
+      best = offered[index];
+      highest = adjusted;
+    }
+  }
+  return best;
+}
+
+/** Decode an offered label to its executor/model for the rejected proposal. */
 function decodeProposal(
   proposal: { readonly option: string; readonly confidence: number | null },
   options: readonly DecisionOption[],

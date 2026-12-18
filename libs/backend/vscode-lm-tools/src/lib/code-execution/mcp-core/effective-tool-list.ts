@@ -81,6 +81,7 @@ import { buildArtifactPublishTool } from './artifact-tools';
 import { buildSessionLinkTaskTool } from './session-organization-tools';
 import {
   buildSessionClearFinishedTool,
+  buildSessionCloseTool,
   buildSessionHandoffTool,
   buildSessionReadTool,
   buildSessionSendTool,
@@ -204,6 +205,7 @@ export function buildToolDefinitions(
           buildSessionStatusTool(),
           buildSessionReadTool(),
           buildSessionStopTool(),
+          buildSessionCloseTool(),
           buildSessionClearFinishedTool(),
           // Nx checks (TASK_2026_597, D13): ptah_run_check blocks until the
           // check ends, and ptah_run_check_wait collects a longer HTTP run.

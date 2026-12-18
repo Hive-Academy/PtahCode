@@ -145,7 +145,10 @@ describe('budget tables', () => {
       chars: 33 * 1024,
       tokens: (33 * 1024) / 4,
     });
-  expect(getToolResultBudget('ptah_inspect')).toEqual({ chars: 24_000, tokens: 9_000 });
+    expect(getToolResultBudget('ptah_inspect')).toEqual({
+      chars: 24_000,
+      tokens: 9_000,
+    });
     // TASK_2026_584 F2: the default 32 KiB transcript tail plus the default
     // budget for the header and the held-completion block.
     expect(getToolResultBudget('ptah_session_read')).toEqual({
@@ -157,6 +160,7 @@ describe('budget tables', () => {
       'ptah_session_send',
       'ptah_session_status',
       'ptah_session_stop',
+      'ptah_session_close',
       'ptah_session_clear_finished',
       'ptah_session_handoff',
       'ptah_outcome_report',
@@ -208,6 +212,7 @@ describe('budget tables', () => {
       ptah_session_status: 'preformatted',
       ptah_session_read: 'preformatted',
       ptah_session_stop: 'preformatted',
+      ptah_session_close: 'preformatted',
       ptah_session_clear_finished: 'preformatted',
       ptah_session_handoff: 'preformatted',
       ptah_route_decide: 'preformatted',

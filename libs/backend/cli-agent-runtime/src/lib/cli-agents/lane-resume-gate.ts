@@ -150,7 +150,7 @@ export class LaneResumeGate {
     modifiedAtMs?: number;
     note?: string;
   }> {
-    if (input.cli !== 'codex') {
+    if (input.cli !== 'codex' && input.cli !== 'codex-api') {
       return {
         tokens: input.lastRequestContext?.tokens ?? null,
         source: input.lastRequestContext?.source ?? 'estimate',

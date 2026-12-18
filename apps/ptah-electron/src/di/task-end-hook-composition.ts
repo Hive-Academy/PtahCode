@@ -25,7 +25,11 @@ import {
   SDK_TOKENS,
   type SessionLifecycleManager,
 } from '@ptah-extension/agent-sdk';
-import type { AgentProcessManager } from '@ptah-extension/cli-agent-runtime';
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  type AgentProcessManager,
+  type ISessionSpawner,
+} from '@ptah-extension/cli-agent-runtime';
 import {
   MEMORY_TOKENS,
   type CuratorRunReason,
@@ -72,6 +76,7 @@ import {
   type ITaskCloseOutStore,
   type PrStatusPort,
   type CloseOutPrStatusPort,
+  type SessionClosePort,
   type TaskCloseOutPrStatus,
   type SessionLinkPort,
   type TaskEndPrStatus,
@@ -275,8 +280,13 @@ function createHarvestPort(container: DependencyContainer): HarvestPort {
 const READ_MERGED_TIMEOUT_MS = 5_000;
 const WORKTREE_LIST_MAX_BYTES = 4 * 1024 * 1024;
 
-function createCompletionLedger(container: DependencyContainer): TaskCompletionLedger {
-  async function read(workspaceRoot: string, signal: AbortSignal): Promise<MergedLedgerRead> {
+function createCompletionLedger(
+  container: DependencyContainer,
+): TaskCompletionLedger {
+  async function read(
+    workspaceRoot: string,
+    signal: AbortSignal,
+  ): Promise<MergedLedgerRead> {
     try {
       if (
         !container.isRegistered(TASK_END_TOKENS.STORE, true) ||
@@ -285,26 +295,38 @@ function createCompletionLedger(container: DependencyContainer): TaskCompletionL
         return { kind: 'unavailable', reason: 'root-unresolved' };
       }
 
-      const detector = container.resolve<TaskEndTransitionDetector>(TASK_END_TOKENS.DETECTOR);
-      const repoId = detector.cachedRepoId(workspaceRoot) ?? await detector.resolveRepoId(workspaceRoot);
+      const detector = container.resolve<TaskEndTransitionDetector>(
+        TASK_END_TOKENS.DETECTOR,
+      );
+      const repoId =
+        detector.cachedRepoId(workspaceRoot) ??
+        (await detector.resolveRepoId(workspaceRoot));
       if (!repoId) return { kind: 'unavailable', reason: 'root-unresolved' };
       signal.throwIfAborted();
 
       const resolvedMainRoot = await detector.resolveMainRoot(workspaceRoot);
-      if (resolvedMainRoot === null) return { kind: 'unavailable', reason: 'root-unresolved' };
+      if (resolvedMainRoot === null)
+        return { kind: 'unavailable', reason: 'root-unresolved' };
       signal.throwIfAborted();
 
       const mainRoot = normalizeWorkspaceRoot(resolvedMainRoot);
       const rootKey = (root: string): string =>
         process.platform === 'win32' ? normalizeWorkspaceRoot(root) : root;
       const roots = new Map([[rootKey(resolvedMainRoot), resolvedMainRoot]]);
-      const git = new ReadOnlyGit(container.resolve<GitReadRunner>(TASK_END_TOKENS.GIT_READ_RUNNER));
-      const listed = await git.run(READ_ONLY_GIT_VECTORS.worktreeList(), resolvedMainRoot, {
-        timeoutMs: READ_MERGED_TIMEOUT_MS,
-        maxOutputBytes: WORKTREE_LIST_MAX_BYTES,
-        signal,
-      });
-      if (listed.exitCode !== 0) return { kind: 'unavailable', reason: 'error' };
+      const git = new ReadOnlyGit(
+        container.resolve<GitReadRunner>(TASK_END_TOKENS.GIT_READ_RUNNER),
+      );
+      const listed = await git.run(
+        READ_ONLY_GIT_VECTORS.worktreeList(),
+        resolvedMainRoot,
+        {
+          timeoutMs: READ_MERGED_TIMEOUT_MS,
+          maxOutputBytes: WORKTREE_LIST_MAX_BYTES,
+          signal,
+        },
+      );
+      if (listed.exitCode !== 0)
+        return { kind: 'unavailable', reason: 'error' };
       for (const entry of parseWorktreeList(listed.stdout)) {
         if (!entry.isBare && !entry.prunable && isAbsolute(entry.path)) {
           roots.set(rootKey(entry.path), entry.path);
@@ -312,32 +334,55 @@ function createCompletionLedger(container: DependencyContainer): TaskCompletionL
       }
       signal.throwIfAborted();
 
-      const store = container.resolve<ITaskCloseOutStore>(TASK_END_TOKENS.STORE);
+      const store = container.resolve<ITaskCloseOutStore>(
+        TASK_END_TOKENS.STORE,
+      );
       const merged = new Map<string, MergedTaskRecord>();
-      const historicalIdentities = new RepositoryIdentityResolver(git, realpath);
+      const historicalIdentities = new RepositoryIdentityResolver(
+        git,
+        realpath,
+      );
       for (const taskId of store.mergedTaskIds(repoId)) {
         const run = store.getCloseOutForTask(repoId, taskId);
         if (!run) continue;
         merged.set(taskId, { prNumber: run.prNumber, prUrl: run.prUrl });
         const path = run.worktreePath;
         if (!isAbsolute(path) || roots.has(rootKey(path))) continue;
-        const present = await lstat(path).then(() => true).catch((error: NodeJS.ErrnoException) => {
-          // degradation-audit: optional-capability - absent historical roots still identify stored telemetry.
-          if (error.code === 'ENOENT') return false;
-          throw error;
-        });
+        const present = await lstat(path)
+          .then(() => true)
+          .catch((error: NodeJS.ErrnoException) => {
+            // degradation-audit: optional-capability - absent historical roots still identify stored telemetry.
+            if (error.code === 'ENOENT') return false;
+            throw error;
+          });
         if (present) {
           const identity = await historicalIdentities.resolve(path, signal);
-          if (identity.kind !== 'ok') return { kind: 'unavailable', reason: 'error' };
-          if (identity.identity.kind !== 'git' || identity.identity.repoId !== repoId) continue;
+          if (identity.kind !== 'ok')
+            return { kind: 'unavailable', reason: 'error' };
+          if (
+            identity.identity.kind !== 'git' ||
+            identity.identity.repoId !== repoId
+          )
+            continue;
         }
         roots.set(rootKey(path), path);
       }
 
-      const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
-      const memoryRoot = workspace.getWorkspaceFolders()
-        .find((folder) => normalizeWorkspaceRoot(folder) === mainRoot) ?? null;
-      return { kind: 'ok', repoKey: repoId, merged, repositoryRoots: [...roots.values()], memoryRoot };
+      const workspace = container.resolve<IWorkspaceProvider>(
+        PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+      );
+      const memoryRoot =
+        workspace
+          .getWorkspaceFolders()
+          .find((folder) => normalizeWorkspaceRoot(folder) === mainRoot) ??
+        null;
+      return {
+        kind: 'ok',
+        repoKey: repoId,
+        merged,
+        repositoryRoots: [...roots.values()],
+        memoryRoot,
+      };
     } catch {
       return { kind: 'unavailable', reason: 'error' };
     }
@@ -355,7 +400,10 @@ function createCompletionLedger(container: DependencyContainer): TaskCompletionL
         timer.unref?.();
       });
       try {
-        return await Promise.race([read(workspaceRoot, controller.signal), timeout]);
+        return await Promise.race([
+          read(workspaceRoot, controller.signal),
+          timeout,
+        ]);
       } finally {
         clearTimeout(timer);
       }
@@ -565,25 +613,34 @@ function createCloseOutPrStatusPort(
     async prStatus(mainRoot, branch): Promise<TaskCloseOutPrStatus> {
       try {
         const git = requireEngine<GitInfoService>(
-          container, TOKENS.GIT_INFO_SERVICE, 'git info service',
+          container,
+          TOKENS.GIT_INFO_SERVICE,
+          'git info service',
         );
         const result = await git.readPrStatus(mainRoot, branch);
         if (result.status !== 'ok') {
-          return { kind: 'unknown', lookupFailed: result.reason !== 'no-pr' && result.reason !== 'not-github' };
+          return {
+            kind: 'unknown',
+            lookupFailed:
+              result.reason !== 'no-pr' && result.reason !== 'not-github',
+          };
         }
         if (result.pr.headRefName !== branch || !result.pr.url) {
           return { kind: 'unknown' };
         }
         const { number, url, state } = result.pr;
         if (state === 'OPEN') return { kind: 'open', number, url };
-        if (state === 'MERGED') return result.pr.baseRefName === 'main'
-          ? { kind: 'merged', number, url }
-          : { kind: 'unknown' };
+        if (state === 'MERGED')
+          return result.pr.baseRefName === 'main'
+            ? { kind: 'merged', number, url }
+            : { kind: 'unknown' };
         if (state === 'CLOSED') return { kind: 'closed-unmerged', number, url };
         return { kind: 'unknown' };
       } catch (error: unknown) {
         if (error instanceof GitInvalidRefError) {
-          logger.debug('[Electron DI] close-out PR lookup rejected an invalid ref');
+          logger.debug(
+            '[Electron DI] close-out PR lookup rejected an invalid ref',
+          );
           return { kind: 'unknown' };
         }
         return { kind: 'unknown', lookupFailed: true };
@@ -600,7 +657,10 @@ function createCloseOutPrStatusPort(
 function createGitReadRunner(container: DependencyContainer): GitReadRunner {
   return {
     run(args, cwd, options) {
-      const spawner = container.isRegistered(SDK_TOKENS.SDK_PROCESS_SPAWNER, true)
+      const spawner = container.isRegistered(
+        SDK_TOKENS.SDK_PROCESS_SPAWNER,
+        true,
+      )
         ? container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER)
         : undefined;
       return execGit([...args], cwd, {
@@ -610,6 +670,29 @@ function createGitReadRunner(container: DependencyContainer): GitReadRunner {
         ...(options.signal ? { signal: options.signal } : {}),
         ...(spawner ? { spawner } : {}),
       });
+    },
+  };
+}
+
+function createSessionClosePort(
+  container: DependencyContainer,
+): SessionClosePort {
+  const spawner = () =>
+    container.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true)
+      ? container.resolve<ISessionSpawner>(
+          CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+        )
+      : undefined;
+  return {
+    matchForTask: (input) => spawner()?.matchForTask?.(input) ?? [],
+    async closeForTask(input) {
+      return (
+        spawner()?.closeForTask?.(input) ?? {
+          closed: [],
+          deferred: [],
+          skipped: [],
+        }
+      );
     },
   };
 }
@@ -643,15 +726,24 @@ export function registerTaskEndHookComposition(
   container.register<PrStatusPort>(TASK_END_TOKENS.PR_STATUS_PORT, {
     useValue: createPrStatusPort(container, logger),
   });
-  container.register<CloseOutPrStatusPort>(TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT, {
-    useValue: createCloseOutPrStatusPort(container, logger),
-  });
+  container.register<CloseOutPrStatusPort>(
+    TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT,
+    {
+      useValue: createCloseOutPrStatusPort(container, logger),
+    },
+  );
   container.register<GitReadRunner>(TASK_END_TOKENS.GIT_READ_RUNNER, {
     useValue: createGitReadRunner(container),
   });
-  container.register<TaskCompletionLedger>(SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER, {
-    useValue: createCompletionLedger(container),
+  container.register<SessionClosePort>(TASK_END_TOKENS.SESSION_CLOSE_PORT, {
+    useValue: createSessionClosePort(container),
   });
+  container.register<TaskCompletionLedger>(
+    SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER,
+    {
+      useValue: createCompletionLedger(container),
+    },
+  );
   // Doctor batch git port (TASK_2026_2412 Comp 7): overrides the null object
   // `registerTaskSpecsServices` bound. One instance, so its prepare tokens
   // survive between calls. Its close-out policy reads the hook settings.
@@ -668,14 +760,22 @@ function createTaskHygieneGitPort(
 ): TaskHygieneGitPort {
   return new TaskHygieneGitAdapter({
     run: (args, cwd, options) => {
-      const spawner = container.isRegistered(SDK_TOKENS.SDK_PROCESS_SPAWNER, true)
+      const spawner = container.isRegistered(
+        SDK_TOKENS.SDK_PROCESS_SPAWNER,
+        true,
+      )
         ? container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER)
         : undefined;
-      return execGit(args, cwd, { ...options, ...(spawner ? { spawner } : {}) });
+      return execGit(args, cwd, {
+        ...options,
+        ...(spawner ? { spawner } : {}),
+      });
     },
     readSettings: () =>
       container
-        .resolve<{ read(): { enabled: boolean; queueCap: number } }>(TASK_END_TOKENS.SETTINGS_READER)
+        .resolve<{ read(): { enabled: boolean; queueCap: number } }>(
+          TASK_END_TOKENS.SETTINGS_READER,
+        )
         .read(),
     logger,
   });

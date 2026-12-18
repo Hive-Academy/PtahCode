@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  assertCodexApiExecutableSupported,
   buildCodexExecutionProfile,
   CodexPreTurnConfigRejectedError,
   CodexUnsupportedMethodError,
@@ -28,6 +29,7 @@ import {
   CodexAppServerLaneAdapter,
   CodexLaneResumeIdentityError,
   CodexLaneWriterConflictError,
+  type CodexApiCredentialSource,
   type CodexLaneIdentityStore,
   type CodexLaneProfileResolver,
   type CodexLaneRuntimeProvider,
@@ -46,6 +48,12 @@ import {
   CodexLaneWriteDacPreflight,
 } from './codex-lane-write-dac-preflight';
 import { CODEX_LANE_STARTUP_TIMEOUT_MS } from './codex-app-server-lane-startup';
+import * as discovery from './codex-user-mcp-servers';
+
+jest.mock('@ptah-extension/codex-runtime', () => ({
+  ...jest.requireActual('@ptah-extension/codex-runtime'),
+  assertCodexApiExecutableSupported: jest.fn(),
+}));
 
 const paths = {
   platform: 'posix' as const,
@@ -126,6 +134,7 @@ class FakeContext implements CodexContext {
       normalizedHome: profile.normalizedHome,
       workspaceId: profile.workspaceId,
       providerId: profile.providerId,
+      ...(profile.providerId === 'codex-api' ? { apiTransport: 'env-key' as const } : {}),
       profileFingerprint: profile.profileFingerprint,
     };
   }
@@ -291,6 +300,9 @@ function harness(
       resumeArg = resume;
       approvalSink = approvals;
       context = new FakeContext(profile, resume);
+      const admit = profile.admitChatDispatch;
+      if (admit) context.readBillingMode.mockImplementation(async () =>
+        await admit(profile.normalizedHome, profile.providerId) ? 'api-key' : 'unknown');
       contexts.push(context);
       configure?.(context, contexts.length);
       order.push('open');
@@ -323,7 +335,10 @@ function harness(
       order.push('preflight');
     }),
   };
-  const createAdapter = () =>
+  const createAdapter = (
+    providerId: 'openai-codex' | 'codex-api' = 'openai-codex',
+    source?: CodexApiCredentialSource,
+  ) =>
     new CodexAppServerLaneAdapter(
       runtime,
       profiles,
@@ -334,6 +349,8 @@ function harness(
       homeResolver,
       writers,
       preflight,
+      providerId,
+      source,
     );
   const adapter = createAdapter();
   return {
@@ -382,6 +399,226 @@ async function terminal(
   });
   await Promise.resolve();
 }
+
+describe('explicit Codex provider binding', () => {
+  const secret = 'SENTINEL_KEY_9f8a7b';
+  const selected = { path: '/bin/codex', source: 'installed', version: '0.177.3', reason: 'test' } as const;
+  const bundledFallback = { ...selected, path: '/bundle', source: 'bundled' } as const;
+  const gate = jest.mocked(assertCodexApiExecutableSupported);
+  const refusal = 'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.';
+
+  beforeEach(() => {
+    gate.mockReset().mockResolvedValue(undefined);
+    jest.spyOn(discovery, 'readCodexUserMcpServerNames').mockResolvedValue({ names: [], warnings: [] });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  function setup(provider: 'openai-codex' | 'codex-api' = 'codex-api') {
+    const h = harness();
+    const credential = { revision: 3, materializeEnv: jest.fn(() => ({ PTAH_CODEX_API_KEY: secret })) };
+    const source = {
+      revision: jest.fn(() => 3),
+      status: jest.fn<ReturnType<CodexApiCredentialSource['status']>, []>().mockResolvedValue('saved'),
+      launch: jest.fn(async (_revision: number) => credential),
+      isCurrent: jest.fn(async () => true),
+    };
+    const input = lane();
+    jest.mocked(h.profiles.resolve).mockResolvedValue({
+      lane: { ...input, identity: { ...input.identity, providerId: provider } }, paths,
+    });
+    jest.mocked(h.binary.resolve).mockResolvedValue({ ...selected, selection: { selected, bundledFallback } });
+    h.profiles.usageRefForHome = jest.fn();
+    const probe = jest.spyOn(h.runtime, 'probeAccount');
+    return { h, source, credential, probe, adapter: h.createAdapter(provider, source) };
+  }
+
+  it('reports only fixed failure classes and distinguishes a missing key from a failed probe', async () => {
+    const { h, source, adapter } = setup();
+    jest.mocked(h.binary.resolve).mockResolvedValue(selected);
+    gate.mockRejectedValueOnce(new Error(secret));
+    expect((await adapter.detect()).codexReason).toBeUndefined();
+    expect(gate).toHaveBeenCalledWith(selected, undefined);
+    source.status.mockRejectedValueOnce(new Error(secret));
+    expect((await adapter.detect()).codexReason).toBeUndefined();
+    source.status.mockResolvedValueOnce('missing');
+    expect((await adapter.detect()).codexReason).toBe('needs-key');
+    expect(jest.mocked(h.logger.warn).mock.calls).toEqual(
+      ['binary-gate', 'key-status', 'needs-key'].map(reason => [
+        '[CodexAppServerLaneAdapter] Codex API detection failed', { reason },
+      ]),
+    );
+    expect((await adapter.detect()).installed).toBe(true);
+  });
+
+  it('requires a saved slot and validates both executables before any store access', async () => {
+    const { h, source, probe, adapter } = setup();
+    gate.mockRejectedValue(new Error('unsupported'));
+    expect(await adapter.detect()).toMatchObject({ cli: 'codex-api', installed: false });
+    await expect(adapter.runSdk(options())).rejects.toThrow('unsupported');
+    expect(gate).toHaveBeenCalledWith(selected, bundledFallback);
+    expect(source.status).not.toHaveBeenCalled();
+    expect(source.revision).not.toHaveBeenCalled();
+    expect(source.launch).not.toHaveBeenCalled();
+    gate.mockResolvedValue(undefined);
+    source.status.mockResolvedValueOnce('missing');
+    expect((await adapter.detect()).installed).toBe(false);
+    expect((await adapter.detect()).installed).toBe(true);
+    expect(await adapter.ensureTokensFresh()).toBe(true);
+    expect(probe).not.toHaveBeenCalled();
+    expect(h.credentials.check).not.toHaveBeenCalled();
+    expect(adapter.capabilities().limitReader).toEqual({
+      state: 'no-reliable-source', reason: 'API key billing has no plan-limit windows.',
+    });
+  });
+
+  it('refuses legacy subscription login without consulting the Ptah slot', async () => {
+    const { h, source, probe, adapter } = setup('openai-codex');
+    probe.mockResolvedValue({
+      source: 'provider-cli', checkedAt: 1, status: 'signed-in', account: { type: 'apiKey' },
+    });
+    await expect(adapter.runSdk(options())).rejects.toThrow('Sign in to Codex with ChatGPT');
+    expect(h.runtime.open).not.toHaveBeenCalled();
+    for (const method of Object.values(source)) expect(method).not.toHaveBeenCalled();
+  });
+
+  it('revalidates the handle, preserves isolation on rebuild and emits one turn total', async () => {
+    const { h, adapter, credential, source, probe } = setup();
+    jest.mocked(h.runtime.open).mockRejectedValueOnce(
+      new CodexPreTurnConfigRejectedError('thread/start', 'tool_output_token_limit'),
+    );
+    const handle = await adapter.runSdk(options());
+    expect(handle).toMatchObject({ providerId: 'codex-api', usageScope: 'turn', outcomeUsageIsTurnTotal: true });
+    expect(probe).not.toHaveBeenCalled();
+    expect(h.profiles.usageRefForHome).not.toHaveBeenCalled();
+    expect(source.launch).toHaveBeenCalledWith(3);
+    expect(h.context.identity.apiTransport).toBe('env-key');
+    expect(jest.mocked(h.runtime.open).mock.calls).toHaveLength(2);
+    for (const [profile, , , , , secrets, launch] of jest.mocked(h.runtime.open).mock.calls) {
+      expect(launch?.apiCredential).toBe(credential);
+      expect([...secrets]).toEqual([['mcp.ptah.authorization', MCP_TOKEN]]);
+      expect(profile.apiProvider?.id).toBe('ptah-api');
+      expect(profile.lane?.disabledUserMcpServers).toEqual(['user-server']);
+      expect(JSON.stringify(profile)).not.toContain(MCP_TOKEN);
+      expect(Object.isFrozen(profile)).toBe(true);
+      if (!profile.admitChatDispatch)
+        throw new Error('Missing admission');
+      expect(await profile.admitChatDispatch('/other', 'codex-api')).toBe(false);
+      expect(await profile.admitChatDispatch('/home', 'openai-codex')).toBe(false);
+      expect(await profile.admitChatDispatch('/home', 'codex-api')).toBe(true);
+      source.isCurrent.mockResolvedValueOnce(false);
+      expect(await profile.admitChatDispatch('/home', 'codex-api')).toBe(false);
+    }
+    expect(source.isCurrent).toHaveBeenCalledWith(credential);
+    const segments: CliOutputSegment[] = [];
+    handle.onSegment?.(s => segments.push(s));
+    h.context.event('turn-1', 1, { type: 'usage', usage: { inputTokens: 2, outputTokens: 1 } });
+    await terminal(h.context);
+    await handle.done;
+    expect(segments.filter(s => s.usageScope === 'turn')).toHaveLength(1);
+    expect(credential.materializeEnv).not.toHaveBeenCalled();
+    expect(JSON.stringify([handle, h.profile, h.context.identity, segments,
+      jest.mocked(h.logger.warn).mock.calls])).not.toContain(secret);
+    handle.abort.abort();
+  });
+
+  it.each(['openai-codex', 'codex-api'] as const)('checks full %s resume before any probe', async provider => {
+    const { h, adapter, source, probe } = setup(provider);
+    const first = await adapter.runSdk(options());
+    await terminal(h.context);
+    await first.done;
+    first.abort.abort();
+    const saved = h.context.identity;
+    jest.mocked(h.runtime.open).mockClear();
+    jest.mocked(h.binary.resolve).mockClear();
+    source.launch.mockClear();
+    probe.mockClear();
+    gate.mockClear();
+    const args = options({ resumeSessionId: saved.threadId });
+    for (const mismatch of [
+      { profileFingerprint: 'wrong' },
+      { providerId: 'codex-api', apiTransport: undefined },
+      provider === 'codex-api' ? { providerId: 'openai-codex', apiTransport: undefined }
+        : { providerId: 'codex-api', apiTransport: 'env-key' as const },
+      { providerId: 'openai-codex', apiTransport: 'env-key' as const },
+    ]) {
+      h.stored = { ...saved, ...mismatch };
+      await expect(adapter.runSdk(args)).rejects.toThrow(refusal);
+    }
+    h.stored = saved;
+    expect(await adapter.readCodexResumeIdentity(saved.threadId)).toEqual(saved);
+    for (const fn of [gate, h.binary.resolve, probe, source.launch, h.runtime.open])
+      expect(fn).not.toHaveBeenCalled();
+    const resumed = await adapter.runSdk(args);
+    expect(h.resumeArg).toEqual(saved);
+    await terminal(h.context);
+    await resumed.done;
+    resumed.abort.abort();
+  });
+
+  it('closes the lane on revocation before a continuation reaches the child', async () => {
+    const { h, adapter, source } = setup();
+    const handle = await adapter.runSdk(options());
+    await terminal(h.context);
+    await handle.done;
+    source.isCurrent.mockRejectedValueOnce(new Error(secret));
+    const next = await handle.continue?.('next');
+    await expect(next?.done).rejects.toThrow('codexApiKeyUnavailable');
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.context.inputs).toHaveLength(1);
+  });
+
+  it.each(['discovery', 'profile'])('refuses inherited ptah from %s despite the lane HTTP override', async origin => {
+    const { h, source, adapter } = setup();
+    if (origin === 'discovery') {
+      jest.mocked(discovery.readCodexUserMcpServerNames)
+        .mockResolvedValueOnce({ names: ['ptah'], warnings: [] });
+    } else {
+      const input = lane();
+      jest.mocked(h.profiles.resolve).mockResolvedValueOnce({
+        lane: {
+          ...input,
+          identity: { ...input.identity, providerId: 'codex-api' },
+          config: { ...input.config, userMcpServerNames: ['ptah'] },
+        },
+        paths,
+      });
+    }
+    await expect(adapter.runSdk(options())).rejects.toThrow('codexApiConfigRejected');
+    expect(h.binary.resolve).not.toHaveBeenCalled();
+    expect(source.launch).not.toHaveBeenCalled();
+    expect(h.runtime.open).not.toHaveBeenCalled();
+  });
+
+  it('refuses incomplete MCP discovery before opening the store', async () => {
+    const { h, source, adapter } = setup();
+    jest.mocked(discovery.readCodexUserMcpServerNames)
+      .mockResolvedValueOnce({ names: [], warnings: [secret] });
+    await expect(adapter.runSdk(options())).rejects.toThrow('codexApiConfigRejected');
+    expect(source.launch).not.toHaveBeenCalled();
+    expect(h.runtime.open).not.toHaveBeenCalled();
+  });
+
+  it('discards store causes, rejected keys and terminal excerpts', async () => {
+    const { h, adapter, source } = setup();
+    source.launch.mockRejectedValueOnce(new Error(secret));
+    await expect(adapter.runSdk(options())).rejects.toThrow('codexApiKeyUnavailable');
+    jest.mocked(h.runtime.open).mockRejectedValueOnce(
+      new CodexPreTurnConfigRejectedError('thread/start', 'mcp_servers.' + secret),
+    );
+    await expect(adapter.runSdk(options())).rejects.toThrow('codexApiConfigRejected');
+    expect(h.runtime.open).toHaveBeenCalledTimes(1);
+    const handle = await adapter.runSdk(options());
+    const segments: CliOutputSegment[] = [];
+    handle.onSegment?.(s => segments.push(s));
+    h.context.event('turn-1', 1, {
+      type: 'terminal', status: 'failed',
+      error: { code: 'model_not_found', message: secret, retryable: false },
+    });
+    await expect(handle.done).rejects.toThrow('Choose a model');
+    expect(JSON.stringify([segments, jest.mocked(h.logger.warn).mock.calls,
+      jest.mocked(h.logger.error).mock.calls])).not.toContain(secret);
+  });
+});
 
 describe('CodexAppServerLaneAdapter', () => {
   it('refuses an unavailable skill after the bounded first-turn catalog window', async () => {
@@ -755,7 +992,6 @@ describe('CodexAppServerLaneAdapter', () => {
 
     it.each([
       ['openai-codex', 'chatgpt'],
-      ['codex-api', 'apiKey'],
     ] as const)('carries the confirmed %s identity into the lane', async (providerId, type) => {
       const h = harness();
       const source = lane();
@@ -763,7 +999,7 @@ describe('CodexAppServerLaneAdapter', () => {
         lane: { ...source, identity: { ...source.identity, providerId } }, paths,
       });
       h.runtime.probeAccount = async () =>
-        probed({ status: 'signed-in', account: { type }, quota: { ordinaryUsageAllowed: type === 'chatgpt' } });
+        probed({ status: 'signed-in', account: { type }, quota: { ordinaryUsageAllowed: true } });
       const handle = await h.adapter.runSdk(options());
       expect(handle.providerId).toBe(providerId);
       expect(h.context.identity.providerId).toBe(providerId);

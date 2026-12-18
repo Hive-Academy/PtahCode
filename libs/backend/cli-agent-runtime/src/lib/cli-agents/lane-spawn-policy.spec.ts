@@ -259,6 +259,16 @@ describe('lane spawn policy', () => {
     });
   });
 
+  it('uses Codex sandbox, network and effort rules on the API lane', () => {
+    const policy = { permission: 'auto-edit', network: 'deny' } as const;
+    expect(translateLaneSpawnPolicy('codex-api', codex, policy)).toEqual({
+      ...translateLaneSpawnPolicy('codex', codex, policy), cli: 'codex-api',
+    });
+    expect(() => translateLaneSpawnPolicy('codex-api', codex, { ...policy, permission: 'yolo' }))
+      .toThrow(LaneSpawnPolicyError);
+    expect(resolveLaneEffort({ cli: 'codex-api', spawnEffort: 'max' }).effort).toBe('xhigh');
+  });
+
   it('maps Codex workspace writes with native network denial', () => {
     expect(
       translateLaneSpawnPolicy('codex', codex, {

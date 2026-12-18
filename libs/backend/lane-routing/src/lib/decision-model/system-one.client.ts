@@ -1,5 +1,6 @@
 import { loggableErrorName } from '@ptah-extension/shared';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
+import { callGeminiDecision, serializeGeminiDecision } from './gemini-decision';
 import { originOf, systemOneUrl } from './decision-endpoint.url';
 import type { DecisionPayload } from './decision-payload';
 import {
@@ -33,6 +34,7 @@ const DETAIL_MAX_CHARS = 200;
 export type SystemOneFetch = (
   url: string,
   init?: {
+    redirect?: 'error';
     method?: string;
     headers?: Record<string, string>;
     body?: string;
@@ -41,6 +43,7 @@ export type SystemOneFetch = (
 ) => Promise<{
   ok: boolean;
   status: number;
+  body?: ReadableStream<Uint8Array> | null;
   text(): Promise<string>;
 }>;
 
@@ -49,6 +52,7 @@ export type SystemOneFailureCause =
   | 'timeout'
   | 'unreachable'
   | 'auth'
+  | 'rate-limit'
   | 'provider-error'
   | 'bad-output'
   | 'payload-too-large'
@@ -91,6 +95,7 @@ export interface SystemOneCallFailure {
 export type SystemOneCallResult = SystemOneCallSuccess | SystemOneCallFailure;
 
 export interface SystemOneClientOptions {
+  readonly transport?: 'gemini-decision';
   /**
    * Resolved provider base URL (Ollama from `provider.ollama.baseUrl`, Jev
    * `https://api.typesafe.ai`). Comes from provider config, never from tool
@@ -125,10 +130,13 @@ export interface SystemOneClientOptions {
  * send it and absent when it will not.
  */
 export function serializeSystemOneRequest(input: {
+  readonly provider?: string;
   readonly model: string;
   readonly payload: DecisionPayload;
   readonly keepAlive?: string;
 }): string {
+  if (input.provider === 'gemini-decision')
+    return serializeGeminiDecision(input.payload);
   const body: SystemOneRequestBody = {
     model: input.model,
     state: input.payload.state,
@@ -166,6 +174,7 @@ export class SystemOneClient {
    */
   async decide(payload: DecisionPayload): Promise<SystemOneCallResult> {
     const body = serializeSystemOneRequest({
+      provider: this.options.transport,
       model: this.options.model,
       payload,
       ...(this.options.keepAlive !== undefined
@@ -183,6 +192,24 @@ export class SystemOneClient {
     }
 
     // Path-preserving join (DC11): `https://host/gw` keeps its `/gw` prefix.
+    if (this.options.transport === 'gemini-decision') {
+      const timeoutMs = this.options.timeoutMs ?? SYSTEM_ONE_TIMEOUT_MS;
+      if (timeoutMs <= 0)
+        return this.failure('timeout', 'decision budget exhausted');
+      const signal = AbortSignal.timeout(timeoutMs);
+      try {
+        const result = await callGeminiDecision(
+          this.options,
+          payload.questions,
+          body,
+          signal,
+          this.fetchImpl,
+        );
+        return result.ok ? result : this.logged(result);
+      } catch (error: unknown) {
+        return this.classifyTransportFailure(signal, timeoutMs, error);
+      }
+    }
     const url = systemOneUrl(this.options.baseUrl, SYSTEM_ONE_PATH);
     if (!URL.canParse(url)) {
       return this.logged(

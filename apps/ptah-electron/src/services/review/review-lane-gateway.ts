@@ -1,12 +1,14 @@
+import { AuthRequiredError } from '@ptah-extension/agent-sdk';
 import { z } from 'zod';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  antigravityModelPool, AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, PTAH_CLI_ROLE_DELIVERY, checkLaneDeliverable, findBlockedLaneModel,
+  AgentCapacityError, LaneModelBlockedError, antigravityModelPool, AgentProcessManager, AgentSpawnEnvironment, CliDetectionService, LaneLimitLookupService, PTAH_CLI_ROLE_DELIVERY, checkLaneDeliverable, findBlockedLaneModel, type PtahCliRegistry,
+  renderLaneCompletionContract,
 } from '@ptah-extension/cli-agent-runtime';
 import { ElectronFileSystemProvider } from '@ptah-extension/platform-electron';
-import { laneFamilyOf, type CliDetectionResult } from '@ptah-extension/shared';
+import { laneDeliverablesPlanRefusal, laneFamilyOf, type CliDetectionResult, type SpawnAgentResult } from '@ptah-extension/shared';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { LaneModelEntry, LaneModelListing } from '@ptah-extension/lane-routing';
 import {
@@ -85,11 +87,32 @@ function labelOf(row: CliDetectionResult): string {
 }
 
 type PtahCliEntry = { id: string; name: string; providerName: string; providerId?: string; enabled: boolean; hasApiKey: boolean };
-export type ReviewPtahCliRegistry = { listAgents(): Promise<PtahCliEntry[]> };
+export type ReviewPtahCliRegistry = Pick<PtahCliRegistry, 'spawnAgent'> & { listAgents(): Promise<PtahCliEntry[]> };
+
+type ReviewLaunch = {
+  task: string;
+  workingDirectory: string;
+  taskKind: 'review';
+  deliverables: string[];
+  attachMcp: false;
+  model?: string;
+  usageWorkspaceRoot?: string;
+};
 type ReviewLaneLogger = { warn(message: string, ...args: unknown[]): void };
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+const planRefusal = laneDeliverablesPlanRefusal({ permission: 'plan', deliverables: [LANE_OUTPUT] });
+
+function spawnFailureCode(error: unknown): ReviewLaneSpawnError['code'] {
+  if (error instanceof AgentCapacityError) return 'capacity';
+  if (error instanceof AuthRequiredError || error instanceof LaneModelBlockedError) return 'unavailable';
+  if (error instanceof Error && (error.message === planRefusal ||
+    error.message === 'Native providers cannot run as Ptah CLI agents.' ||
+    /^\S+ CLI is not installed\b/.test(error.message))) return 'unavailable';
+  return undefined;
 }
 
 /** Adapts the existing agent manager and quota lookup to review's admission contract. */
@@ -216,7 +239,7 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
           ...(input.model !== undefined ? { model: input.model } : {}) });
         if (input.signal.aborted) throw new Error('Review lane cancelled');
         const lane = (await this.buildLanes()).find((entry) => idOf(entry) === parsed.laneId);
-        if (!lane) throw new Error('Review lane unavailable');
+        if (!lane) throw ReviewLaneSpawnError.from(new Error('Review lane unavailable'), false, null, 'unavailable');
         const model = parsed.model ?? this.spawnEnvironment.resolveModel(lane.cli, undefined).model;
         const modelScope = lane.cli === 'antigravity' ? antigravityModelPool(model) : undefined;
         const [limit] = await this.limits.lookup([{ ...lane, model, modelScope }], { signal: input.signal });
@@ -236,14 +259,16 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
         // The lookup swallows its own abort, so an abort during it must stop here: no agent may start.
         if (input.signal.aborted) throw new Error('Review lane cancelled');
         // The model is a typed request field; this code never puts it into command text.
-        const result = await this.manager.spawn({ task, cli: lane.cli,
-          ...(lane.ptahCliId ? { ptahCliId: lane.ptahCliId } : {}), ...(parsed.model ? { model: parsed.model } : {}),
-          workingDirectory: parsed.cwd, taskKind: 'review', attachMcp: false, deliverables: [LANE_OUTPUT],
-          ...(folder ? { usageWorkspaceRoot: folder } : {}) });
+        const launch: ReviewLaunch = { task, workingDirectory: parsed.cwd, taskKind: 'review',
+          attachMcp: false, deliverables: [LANE_OUTPUT], ...(parsed.model ? { model: parsed.model } : {}),
+          ...(folder ? { usageWorkspaceRoot: folder } : {}) };
+        const result = lane.ptahCliId
+          ? await this.spawnProfile(lane.ptahCliId, launch, input.signal)
+          : await this.manager.spawn({ ...launch, cli: lane.cli });
         agentId = String(result.agentId);
       } catch (error: unknown) {
-        // No agent id exists, so there is no usage to read; a ledger row the manager wrote still counts.
-        throw ReviewLaneSpawnError.from(error, false, null);
+        // Profile registration can fail after launch. Preserve its accounting decision.
+        throw ReviewLaneSpawnError.from(error, false, null, spawnFailureCode(error));
       }
       return await this.runLane(agentId, input.signal);
     } finally {
@@ -254,6 +279,40 @@ export class ReviewLaneGateway implements IReviewLaneGateway {
           this.logger?.warn('[ReviewLaneGateway] Could not remove the review task file', { error: messageOf(error) });
         }
       }
+    }
+  }
+
+  private async spawnProfile(ptahCliId: string, launch: ReviewLaunch, signal: AbortSignal): Promise<SpawnAgentResult> {
+    const registry = this.getRegistry?.();
+    if (!registry) throw ReviewLaneSpawnError.from(new Error('Review lane registry unavailable'), false, null, 'unavailable');
+    const request = { ...launch, cli: 'ptah-cli' as const, ptahCliId };
+    const admission = this.manager.beginSpawn(request);
+    try {
+      await this.spawnEnvironment.validateWorkingDirectory(launch.workingDirectory);
+      const prepared = await this.manager.prepareSdkHandleSpawn(request);
+      if (signal.aborted) throw new Error('Review lane cancelled');
+      const { agentId } = admission;
+      const completion = renderLaneCompletionContract({ deliverables: launch.deliverables, canUsePtahMcp: false });
+      const result = await registry.spawnAgent(ptahCliId, `${prepared.task}\n\n${completion}`, {
+        agentId, workingDirectory: launch.workingDirectory, model: launch.model,
+        deliverables: launch.deliverables, attachMcp: launch.attachMcp, laneToolGate: this.manager.laneToolGateFor(agentId),
+      });
+      if ('status' in result) throw ReviewLaneSpawnError.from(new Error(result.message), false, null, 'unavailable');
+      try {
+        const registered = await this.manager.spawnFromSdkHandle(result.handle, {
+          ...request, admission, expectsMcp: false, ptahCliName: result.agentName,
+          potentialCapabilities: result.potentialCapabilities, effectivePolicy: result.effectivePolicy,
+        });
+        result.setAgentId(registered.agentId);
+        return registered;
+      } catch (error) {
+        result.handle.abort.abort();
+        const code = spawnFailureCode(error);
+        throw ReviewLaneSpawnError.from(error, code !== 'unavailable', null, code);
+      }
+    } catch (error) {
+      this.manager.failSpawn(admission, error);
+      throw error;
     }
   }
 

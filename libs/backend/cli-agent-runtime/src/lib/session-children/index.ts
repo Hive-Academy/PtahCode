@@ -21,6 +21,12 @@ export type {
   SessionChildClearQuery,
   SessionChildClearResult,
   SessionChildClearSkipReason,
+  SessionChildCloseForTaskQuery,
+  SessionChildCloseForTaskResult,
+  SessionChildCloseQuery,
+  SessionChildCloseRefusalReason,
+  SessionChildCloseResult,
+  SessionChildCloseTabOutcome,
   SessionChildPendingPermission,
   SessionChildQuery,
   SessionChildReadResult,
@@ -41,7 +47,10 @@ export type {
   SessionSendMode,
   SessionSpawnRefusalCode,
 } from './session-spawner.port';
-export { childSettingSources, describeChildSetting } from './session-spawner.port';
+export {
+  childSettingSources,
+  describeChildSetting,
+} from './session-spawner.port';
 export type {
   ChildChatSessionStartInput,
   ChildChatSessionStartOutcome,
@@ -107,6 +116,12 @@ export {
   SESSION_READ_DEFAULT_TAIL_KIB,
   SESSION_READ_MAX_TAIL_KIB,
 } from './session-spawner.service';
+export {
+  SessionChildCloseController,
+  DEFERRED_TAB_CLOSE_MAX_ATTEMPTS,
+  DEFERRED_TAB_CLOSE_RETRY_MS,
+  type SessionChildCloseHost,
+} from './session-child-close';
 export {
   renderSessionChildContract,
   composeSessionChildPrompt,

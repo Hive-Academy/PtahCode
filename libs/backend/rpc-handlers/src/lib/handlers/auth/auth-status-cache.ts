@@ -41,6 +41,7 @@ export interface AuthStatusCacheDeps {
   readonly activeProviderResolver: ActiveProviderResolver;
   readonly cliDetector: ClaudeCliDetector;
   readonly probes: AuthStatusProbes;
+  readonly codexKeyRevision: () => number | undefined;
   readonly codexHomeAuth?: Pick<CodexHomeAuthService, 'snapshot'>;
 }
 
@@ -164,20 +165,17 @@ export class AuthStatusCache {
     )
       .then((value) => {
         // A late reply can repaint the original caller's card even if we
-        // never cache it. Withhold both routes' evidence from that caller.
+        // never cache it. Only subscription evidence depends on the home.
         if (
           codexGeneration !== this.codexGeneration ||
           this.pendingCodexTransitions ||
           value.codexHome?.busy ||
           value.codexHome?.reason === 'stale'
         ) {
-          const nativeApiKeyStatus = { ...value.nativeApiKeyStatus };
-          delete nativeApiKeyStatus['codex-api'];
           const { codexHome } = value;
           return {
             ...value,
             ...(codexHome && { codexHome: this.staleHome(codexHome) }),
-            nativeApiKeyStatus,
             codexAuthenticated: false,
             codexTokenStale: undefined,
             codexHomeMissing: false,
@@ -325,8 +323,19 @@ export class AuthStatusCache {
         this.claudeCli.probe(generation),
         probes.probeProviderSessions(),
       ]);
+    // Never pair an old slot observation with a newer write revision.
+    const readNativeKeys = async () => {
+      let revision;
+      let rows;
+      do {
+        revision = this.deps.codexKeyRevision();
+        rows = await probes.probeNativeApiKeys(providerSessionStatus);
+      } while (revision !== this.deps.codexKeyRevision());
+      const slot = rows['codex-api'];
+      return slot ? { ...rows, 'codex-api': { ...slot, revision } } : rows;
+    };
     const [nativeApiKeyStatus, codexHome] = await Promise.all([
-      probes.probeNativeApiKeys(providerSessionStatus),
+      readNativeKeys(),
       this.readCodexHome(),
     ]);
     // A native API key lives in its physical slot, not in the generic

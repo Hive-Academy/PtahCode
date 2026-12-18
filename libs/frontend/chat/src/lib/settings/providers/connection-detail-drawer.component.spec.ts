@@ -12,7 +12,8 @@ import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.comp
 import { CredentialsTabComponent } from './connection-drawer/credentials-tab.component';
 import { connectionInitials, resolveGeminiApiCardState, siblingKeyHint, type CodexApiCardInput } from './provider-connection-card.state';
 
-const connection = (overrides: Partial<ProvidersConnection>): ProvidersConnection => ({
+type SettingsConnection = ProvidersConnection & { readonly keyRevision?: number };
+const connection = (overrides: Partial<SettingsConnection>): SettingsConnection => ({
   id: 'z-ai', name: 'Z.AI', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
   defaultsResolvable: true, accountLabel: null, tokenStale: false, ...overrides,
 });
@@ -31,11 +32,10 @@ const verify = jest.fn(async (params: { probeId: string }) => ({ probeId: params
 
 describe('ConnectionDetailDrawerComponent', () => {
   let fixture: ComponentFixture<ConnectionDetailDrawerComponent>;
-  const connections = signal({ status: 'ready' });
+  const connections = signal<{ status: string; data?: SettingsConnection[] }>({ status: 'ready' });
   const outcome = signal<{ result: CodexApiCardInput['command'] } | null>(null);
 
   const codexHome = signal<CodexHomeSnapshot>(codexApiHome);
-  const codexKey = signal<NativeApiKeyStatus | undefined>({ status: 'missing' });
   const geminiKey = signal<NativeApiKeyStatus | undefined>({ status: 'missing' });
   const ready = <T>(data: T) => signal({ status: 'ready', data });
 
@@ -43,14 +43,13 @@ describe('ConnectionDetailDrawerComponent', () => {
     connections.set({ status: 'ready' });
     outcome.set(null);
     codexHome.set(codexApiHome);
-    codexKey.set({ status: 'missing' });
     geminiKey.set({ status: 'missing' });
     TestBed.configureTestingModule({
       imports: [ConnectionDetailDrawerComponent],
       providers: [
         { provide: AppStateManager, useValue: { requestSettingsTab: jest.fn() } },
         { provide: AuthStateService, useValue: {
-          codexCommandOutcome: outcome, codexHome, codexKey,
+          codexCommandOutcome: outcome, codexHome,
           refreshAuthStatus: jest.fn(async () => true),
         } },
         { provide: VSCodeService, useValue: { isElectron: true, config: signal({}) } },
@@ -137,13 +136,14 @@ describe('ConnectionDetailDrawerComponent', () => {
   describe('Codex Overview', () => {
     const codexHome = { homeAccount: 'apiKey', installed: true, revision: 3, busy: false,
       ptahActivated: true, activeAccountConfirmed: false } as const;
-    const api = connection({ id: 'codex-api', codexHome, runtimeInstalled: true, keyHint: 'SENTINEL' });
+    const api = connection({ id: 'codex-api', codexHome, keyRevision: 9, runtimeInstalled: true, keyHint: 'SENTINEL' });
     const text = (id: string) => byTestId(id)?.textContent?.trim();
 
-    it('requires matching check evidence and reacts to the latest activation outcome', () => {
-      const lastCheck = { status: 'verified', reason: null, latencyMs: 20, checkedAt: new Date().toISOString(), codexHome };
-      const check = { revision: 3, checking: false, lastCheck };
-      render({ connection: api, lastCheck, codexCheck: { ...check, revision: 2 } });
+    it('requires a filtered API check and ignores legacy activation and home changes', () => {
+      const lastCheck = { status: 'verified', reason: null, latencyMs: 20, checkedAt: new Date().toISOString() };
+      const check = { revision: api.keyRevision, checking: false, lastCheck };
+      // The parent withholds stale API checks. Generic route evidence cannot replace one.
+      render({ connection: api, lastCheck, codexCheck: undefined });
       expect(text('connection-status')).toBe('Not checked');
       render({ codexCheck: check });
       expect(text('connection-status')).toBe('Connected');
@@ -152,21 +152,18 @@ describe('ConnectionDetailDrawerComponent', () => {
       expect(root().textContent).not.toContain('SENTINEL');
       outcome.set({ result: { codexHome, activation: 'failed' } });
       fixture.detectChanges();
-      expect(text('connection-status')).toBe('Activation failed');
+      expect(text('connection-status')).toBe('Connected');
       render({ connection: { ...api, codexHome: { ...codexHome, busy: true } } });
-      expect(text('connection-status')).toBe('Switching home…');
+      expect(text('connection-status')).toBe('Connected');
     });
 
-    it.each<[NonNullable<ProvidersConnection['codexHome']>['homeAccount'], string]>([
-      ['signedOut', 'Codex home is signed out'],
-      ['apiKey', 'Home uses another API account'],
-      ['chatgpt', 'Home signed in with ChatGPT'],
-    ])('omits the subtitle when the saved Codex key is inactive under %s', (homeAccount, lastCheck) => {
+    it.each(['signedOut', 'apiKey', 'chatgpt'] as const)('shows the saved key independently of %s', homeAccount => {
       render({ connection: { ...api, codexHome: { ...codexHome, homeAccount, ptahActivated: false } } });
-      expect(text('connection-native-last-check')).toBe(lastCheck);
-      expect(byTestId('connection-drawer-subtitle')).toBeNull();
+      expect(text('connection-status')).toBe('Not checked');
+      expect(text('connection-native-last-check')).toBe('Never');
+      expect(text('connection-drawer-subtitle')).toBe('Key saved on this machine');
       selectTab('Models & Tiers');
-      expect(byTestId('connection-drawer-subtitle')).toBeNull();
+      expect(text('connection-drawer-subtitle')).toBe('Key saved on this machine');
     });
 
     it('shows O1 only as a link to the separate API connection', () => {
@@ -343,18 +340,18 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it.each([
-    { state: 'M-10 pre-consent', account: 'apiKey', saved: false, status: 'is not saved in Ptah' },
-    { state: 'M-11 confirmed', account: 'apiKey', saved: false, confirmed: true, status: 'uses the API account already active in Codex' },
-    { state: 'M-01 active key', account: 'apiKey', saved: true, activated: true, subtitle: 'Key saved on this machine', status: '· Active' },
-    { state: 'M-09 API account', account: 'apiKey', saved: true, status: 'Not active' },
-    { state: 'M-09 ChatGPT', account: 'chatgpt', saved: true, status: 'Not active' },
-    { state: 'M-09 signed out', account: 'signedOut', saved: true, status: 'Not active' },
-    { state: 'M-03 missing key', account: 'chatgpt', saved: false, status: 'No key saved' },
-    { state: 'home missing without key', account: 'homeMissing', saved: false, status: 'No key saved' },
-    { state: 'home missing with key', account: 'homeMissing', saved: true, subtitle: 'Key saved on this machine', status: 'Not active' },
+    { state: 'legacy pre-consent', account: 'apiKey', saved: false },
+    { state: 'legacy confirmed', account: 'apiKey', saved: false, confirmed: true },
+    { state: 'legacy active key', account: 'apiKey', saved: true, activated: true },
+    { state: 'legacy API account', account: 'apiKey', saved: true },
+    { state: 'legacy ChatGPT', account: 'chatgpt', saved: true },
+    { state: 'legacy signed out', account: 'signedOut', saved: true },
+    { state: 'legacy missing key', account: 'chatgpt', saved: false },
+    { state: 'home missing without key', account: 'homeMissing', saved: false },
+    { state: 'home missing with key', account: 'homeMissing', saved: true },
   ] satisfies readonly {
     state: string; account: CodexHomeSnapshot['homeAccount']; saved: boolean;
-    confirmed?: boolean; activated?: boolean; subtitle?: string; status: string;
+    confirmed?: boolean; activated?: boolean;
   }[])('pairs the drawer subtitle and real Codex editor for $state', async row => {
     const home: CodexHomeSnapshot = {
       ...codexApiHome, homeAccount: row.account,
@@ -362,9 +359,13 @@ describe('ConnectionDetailDrawerComponent', () => {
       ptahActivated: 'activated' in row && row.activated === true,
     };
     codexHome.set(home);
-    codexKey.set(row.saved ? { status: 'saved', keyHint: maskedKey } : { status: 'missing' });
+    const current = connection({
+      id: 'codex-api', codexHome: home, hasKey: row.saved, keyRevision: 9,
+      keyHint: row.saved ? maskedKey : undefined,
+    });
+    connections.set({ status: 'ready', data: [current] });
     render({
-      connection: connection({ id: 'codex-api', codexHome: home, hasKey: row.saved, keyHint: row.saved ? maskedKey : undefined }),
+      connection: current,
       initialTab: 'credentials',
     });
     await fixture.whenStable();
@@ -372,12 +373,28 @@ describe('ConnectionDetailDrawerComponent', () => {
 
     const block = byTestId('codex-api-key-block');
     const status = byTestId('codex-api-key-status');
-    const subtitle = 'subtitle' in row ? row.subtitle : undefined;
+    const subtitle = row.saved ? 'Key saved on this machine' : undefined;
     expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe(subtitle);
-    expect(status?.textContent).toContain(row.status);
+    expect(status?.textContent?.trim()).toBe(row.saved
+      ? 'Key saved in Ptah.'
+      : 'No key saved. Paste your OpenAI API key to use Codex (API).');
+    expect(byTestId('codex-api-key-billing')?.textContent?.trim()).toBe(
+      'OpenAI bills this key for token use. Ptah shows token spend only. There are no plan limits.',
+    );
+    const migration = byTestId('codex-api-key-migration');
+    if (row.account === 'apiKey') {
+      expect(migration?.textContent).toContain('Codex (API) now uses the key saved in Ptah.');
+      expect(migration?.textContent).toContain('Ptah does not sign you out.');
+      expect(migration?.querySelector('button')).toBeNull();
+    } else {
+      expect(migration).toBeNull();
+    }
     expect(block?.textContent).not.toContain('Key saved on this machine');
 
-    if (!row.saved && !home.activeAccountConfirmed) {
+    if (row.saved) {
+      expect(byTestId('codex-api-key-replace')?.textContent?.trim()).toBe('Replace key');
+      expect(byTestId('codex-api-key-delete')?.textContent?.trim()).toBe('Remove key');
+    } else {
       expect(status?.textContent).not.toMatch(/uses the API account already active|OpenAI bills .* runs to that account/);
       expect(status?.querySelector('[data-testid="codex-api-key-billing"]')).toBeNull();
       expect(byTestId('codex-api-key-save')?.textContent?.trim()).toBe('Save key');
@@ -391,9 +408,7 @@ describe('ConnectionDetailDrawerComponent', () => {
       fixture.detectChanges();
       expect(block?.textContent).toContain('Cancel');
     }
-    if (row.account === 'homeMissing') {
-      expect(block?.textContent).not.toMatch(/Activate key|Use active account/);
-    }
+    expect(block?.textContent).not.toMatch(/Activate key|Use active account/);
   });
 
   const apiTabs = ['Overview & Used By', 'Credentials', 'Models & Tiers'];
@@ -404,11 +419,12 @@ describe('ConnectionDetailDrawerComponent', () => {
   ])('states the unreadable key once on every %s tab with route status %s', async (id, status) => {
     const unreadable: NativeApiKeyStatus = { status: 'unreadable' };
     geminiKey.set(unreadable);
-    codexKey.set(unreadable);
-    render({
-      connection: connection({ id, hasKey: false, keyUnreadable: true, runtimeInstalled: true, codexHome: codexApiHome }),
-      status,
+    const current = connection({
+      id, hasKey: false, keyUnreadable: true, runtimeInstalled: true, codexHome: codexApiHome,
+      ...(id === 'codex-api' ? { keyRevision: 9 } : {}),
     });
+    if (id === 'codex-api') connections.set({ status: 'ready', data: [current] });
+    render({ connection: current, status });
 
     for (const label of apiTabs) {
       selectTab(label);
@@ -427,7 +443,6 @@ describe('ConnectionDetailDrawerComponent', () => {
 
   it.each(['gemini-api', 'codex-api'])('keeps unavailable status in the subtitle on each %s tab', async id => {
     connections.set({ status: 'error' });
-    codexKey.set(undefined);
     geminiKey.set(undefined);
     render({ connection: connection({ id, hasKey: false, runtimeInstalled: true, codexHome: codexApiHome }) });
     for (const label of apiTabs) {
@@ -441,8 +456,8 @@ describe('ConnectionDetailDrawerComponent', () => {
       expect(byTestId('connection-credential')?.textContent ?? '').not.toContain('Key status unavailable');
       if (label === 'Credentials') {
         const blockId = id === 'gemini-api' ? 'gemini-api-key-block' : 'codex-api-key-block';
-        const provider = id === 'gemini-api' ? 'Gemini' : 'OpenAI';
-        expect(byTestId(blockId)?.querySelector('[role="alert"]')?.textContent).toContain(`Could not read the saved ${provider} API key.`);
+        const message = id === 'gemini-api' ? 'Could not read the saved Gemini API key.' : 'Could not read the key status.';
+        expect(byTestId(blockId)?.querySelector('[role="alert"]')?.textContent).toContain(message);
       }
     }
   });
@@ -491,7 +506,6 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it('keeps unsupported Codex status out of the subtitle and the key editor unavailable', async () => {
-    codexKey.set(undefined);
     render({ connection: connection({ id: 'codex-api', hasKey: false, configured: false, nativeUnavailable: true }) });
     expect(byTestId('connection-status')?.textContent?.trim()).toBe('Not available on this host');
     expect(byTestId('connection-drawer-subtitle')).toBeNull();
@@ -501,7 +515,7 @@ describe('ConnectionDetailDrawerComponent', () => {
     fixture.detectChanges();
     expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Credentials');
     expect(byTestId('connection-drawer-subtitle')).toBeNull();
-    expect(byTestId('codex-api-key-block')?.querySelector('[role="alert"]')?.textContent).toContain('Could not read the saved OpenAI API key.');
+    expect(byTestId('codex-api-key-block')?.querySelector('[role="alert"]')?.textContent).toContain('Could not read the key status.');
     expect(byTestId('codex-api-key-input')).toBeNull();
   });
 
@@ -816,7 +830,7 @@ describe('ConnectionDetailDrawerComponent', () => {
     const controls = Array.from(root().querySelectorAll<HTMLButtonElement>(
       '[data-testid="sibling-hint-open"], [data-testid="connection-check"], [data-testid="connection-open-sibling"], [data-testid="connection-used-by-error"] button',
     ));
-    expect(controls.map(control => control.dataset.testid ?? 'usage-retry')).toEqual(ids);
+    expect(controls.map(control => control.dataset['testid'] ?? 'usage-retry')).toEqual(ids);
   });
 
   it('requests closure when the Overview role link opens its deep link', () => {

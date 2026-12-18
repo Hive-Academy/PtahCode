@@ -207,6 +207,7 @@ export class AuthRpcHandlers {
     this.statusCache = new AuthStatusCache({
       logger,
       codexHomeAuth,
+      codexKeyRevision: () => nativeApiKeys.revision('codex-api'),
       scopeResolver,
       activeProviderResolver,
       cliDetector,
@@ -263,9 +264,6 @@ export class AuthRpcHandlers {
       connectionChecks,
       invalidateAuthStatusCache,
       ambientCredentials,
-      codexLogin,
-      codexHomeAuth,
-      statusCache: this.statusCache,
       nativeApiKeyAccess: nativeApiKeys,
     });
     this.interactiveLoginMethods = new InteractiveLoginMethods({
