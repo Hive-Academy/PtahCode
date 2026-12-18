@@ -376,9 +376,7 @@ export class PlanLimitCardComponent {
 
   protected readonly emptyApiUsage = computed(() => {
     const { primary, usageOnly, pools } = this.vm();
-    // apiKeyUsageOnly preserves this summary prefix for both API connections
-    // and legacy spend, including unavailable and zero-spend snapshots.
-    return !pools.length && !!usageOnly?.summary.startsWith('API key · ') &&
+    return !pools.length && usageOnly?.emptyState === 'no-usage' &&
       !usageOnly.cells.length && !usageOnly.spendRows?.length && (!primary || primary.muted);
   });
   private readonly hasRealUsageEvidence = computed(() => {

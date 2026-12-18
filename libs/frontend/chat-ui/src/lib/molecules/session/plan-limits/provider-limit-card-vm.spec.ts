@@ -1,4 +1,4 @@
-import { NO_OPEN_SESSION_LABEL, PLAN_LIMIT_REASON_LABELS } from '@ptah-extension/shared';
+import { MISSING_API_KEY_LABEL, NO_OPEN_SESSION_LABEL, PLAN_LIMIT_REASON_LABELS } from '@ptah-extension/shared';
 import type { PlanLimitOwnerSnapshot, PlanLimitWindow } from '@ptah-extension/shared';
 import { providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 
@@ -216,14 +216,19 @@ describe('usage-only reason priority', () => {
     expect(vm.notice).toBe(NO_OPEN_SESSION_LABEL);
   });
 
-  it('prefers the credential reason over no session', () => {
+  it('prefers a missing API key over the route failure without a supplied notice', () => {
+    const vm = card(null, { ...grok, status: 'unsupported-config', unknownReason: 'missing-api-key' });
+    expect(vm.notice).toBe(MISSING_API_KEY_LABEL);
+  });
+
+  it.each([null, 'Cooldown: until today 15:10 UTC'])('keeps the credential reason in the usage body with notice %s', notice => {
     const vm = card(null, {
       ...grok,
       owner: { ...grok.owner, identityKind: 'credential', key: 'grok#credential:aaaaaaaaaaaaaaaa' },
       statusReason: 'api-key-no-subscription-quota',
-    }, { title: 'Grok' });
+    }, { title: 'Grok', notice });
     const reason = PLAN_LIMIT_REASON_LABELS['api-key-no-subscription-quota'];
-    expect(vm.notice).toBe(reason);
+    expect(vm.notice).toBe(notice);
     expect(vm.usageOnly?.reason).toBe(reason);
   });
 });

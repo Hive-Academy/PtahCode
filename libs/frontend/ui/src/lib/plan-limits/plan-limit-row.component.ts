@@ -238,7 +238,7 @@ function prefersReducedMotion(): boolean {
             [compact]="dense() && !adjacentStatus()"
             [attr.data-testid]="statusOverride() ? 'plan-limit-status' : null"
           />
-        } @else if (dense() && adjacentStatus() && r.tone === 'ok' && r.stripes && !r.dimmed && r.percent !== null) {
+        } @else if (adjacentStatus() && r.tone === 'ok' && r.stripes && !r.dimmed && r.percent !== null) {
           <span class="text-base-content-muted">Estimated usage</span>
         }
         @if (!status() || (adjacentStatus() && r.resetSpan)) {

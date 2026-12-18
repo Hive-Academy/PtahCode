@@ -47,7 +47,7 @@ import {
   runRow,
   subtotalTile,
 } from './lane-tiles';
-import { sessionPlan, type SessionPlan } from './plan-limit-tiles';
+import { sessionPlan, SPEND_TILE_PREFIX, type SessionPlan } from './plan-limit-tiles';
 import { activePoolKeyFor, providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 import type {
   StatsLimitContext,
@@ -208,6 +208,7 @@ export function buildStatsLimitViewModel(
         : null,
       now: input.now, time: input.time, accountId: accountId ?? undefined,
       usage,
+      hasSpendTile: windows.some(isSpendTile),
       notice: cardNotice(windows) ?? (ownerSnapshot ? null : 'Usage unknown'),
       ...planApplicable(ownerPlan),
     });
@@ -241,6 +242,7 @@ export function buildStatsLimitViewModel(
         ?? activePoolKeyFor(sessionSnapshot.owner.providerId, input.sessionModel, null)
       : null,
     now: input.now, time: input.time, accountId: sessionProviderAccountId ?? undefined,
+    hasSpendTile: sessionPlanTiles.some(isSpendTile),
     notice: sessionSnapshot
       ? cardNotice(sessionPlanTiles)
       : unreadableStatusNotice(sessionPlanTiles) ?? cardNotice(sessionPlanTiles),
@@ -274,6 +276,10 @@ function planApplicable(plan: SessionPlan) {
   };
 }
 
+function isSpendTile(tile: PlanLimitTileModel): boolean {
+  return tile.id.startsWith(SPEND_TILE_PREFIX);
+}
+
 /**
  * Every status line a dense card keeps visible: the read failure, a stale
  * "refresh failed" status, the retry cooldown and estimate-only limit hits.
@@ -285,7 +291,8 @@ function cardNotice(tiles: readonly PlanLimitTileModel[]): string | null {
   const failure = tiles.find(tile => tile.unavailableReason)?.unavailableReason;
   if (failure) lines.push(failure);
   for (const tile of tiles) {
-    if (tile.kind === 'status' && tile.id.startsWith('plan-status:') && !tile.unavailableReason) {
+    if (tile.kind === 'status' && tile.id.startsWith('plan-status:')
+      && !isSpendTile(tile) && !tile.unavailableReason) {
       lines.push(`${tile.value}: ${tile.resetLine}`);
     } else if (tile.kind === 'cooldown') {
       lines.push(`${tile.label}: ${tile.value}`);

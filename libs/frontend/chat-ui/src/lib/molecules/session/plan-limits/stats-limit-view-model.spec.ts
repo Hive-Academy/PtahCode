@@ -1444,7 +1444,8 @@ describe('inspector owner supplement', () => {
     const reason = 'No subscription quota for API-key login; local usage only';
     const row = model(entry).providerLimits[0];
     expect(row.message).toBe(reason);
-    expect(row.card?.notice).toBe(reason);
+    expect(row.card?.usageOnly?.reason).toBe(reason);
+    expect(row.card?.notice).toBeNull();
     const session = buildStatsLimitViewModel(input({ sessionOwnerKey: credential.key, owners: [entry] }));
     expect(session.planTiles[0]).toMatchObject({ value: reason, unavailableReason: reason });
     expect(session.sessionProviderCard?.notice).toBe(reason);

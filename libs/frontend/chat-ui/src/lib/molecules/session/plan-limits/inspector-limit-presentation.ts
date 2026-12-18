@@ -263,11 +263,8 @@ function reasonOf(provider: ProviderLaneLimitModel): string | null {
     .find((text) => text.length > 0);
   // A route failure can be appended to the card's more specific key reason.
   if (fromTile === MISSING_API_KEY_LABEL) return fromTile;
-  // cardNotice includes status values. The meter already displays this one.
-  const spend = provider.windows.find(tile => tile.id.startsWith(SPEND_TILE_PREFIX));
-  const notice = provider.card.notice?.trim();
   const candidates = [
-    spend ? notice?.replace(`${spend.value}: ${spend.resetLine}`, '').replace(/^\. |\. $/g, '') : notice,
+    provider.card.notice?.trim(),
     provider.card.usageOnly?.reason?.trim(),
     provider.message.trim(),
     fromTile,

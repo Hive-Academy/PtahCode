@@ -60,6 +60,8 @@ export interface ProviderLimitCardVmInput {
   readonly usage?: ProviderLimitCardUsage | null;
   /** A read failure, cooldown or "Limits not tracked" line that must stay visible. */
   readonly notice?: string | null;
+  /** A separate spend meter counts as a reading even without quota windows. */
+  readonly hasSpendTile?: boolean;
   /**
    * Windows that apply to the session or lane (the union for a grouped
    * lane). An unpooled provider shows only these, so a Sonnet session never
@@ -192,9 +194,12 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
   const { snapshot, now, time } = input;
   const providerId = snapshot?.owner.providerId ?? input.id;
   const windows = snapshot ? cardWindows(providerId, snapshot, input.applicableWindows) : [];
-  const reason = snapshot?.status === 'no-usage-source'
-    ? planLimitReasonLabel(snapshot.statusReason, providerId)
-    : planLimitReasonLabel(snapshot?.statusReason ?? snapshot?.unavailableReason, providerId);
+  const reasonCode = snapshot?.status === 'no-usage-source'
+    ? snapshot.statusReason
+    : snapshot?.statusReason ?? snapshot?.unavailableReason;
+  const reason = snapshot?.unknownReason === 'missing-api-key'
+    ? MISSING_API_KEY_LABEL
+    : planLimitReasonLabel(reasonCode, providerId);
   const usageOnly = usageOnlyVm(input, reason);
   const source = usageOnly ? null : dominantWindowSource(windows);
   const pools = usageOnly || !snapshot ? [] : buildLimitPools({
@@ -217,8 +222,9 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
   const cause = reasonNotice?.trim();
   // The missing-key sentence already is the whole cause; a route reason would contradict it.
   const appendCause = cause && !supplied?.includes(MISSING_API_KEY_LABEL)
-    && !supplied?.toLowerCase().includes(cause.toLowerCase());
-  const fallback = !supplied && !cause && !usageOnly && !hit && windows.length === 0
+    && !supplied?.toLowerCase().includes(cause.toLowerCase())
+    && !usageOnly?.reason.toLowerCase().includes(cause.toLowerCase());
+  const fallback = !supplied && !cause && !usageOnly && !hit && !input.hasSpendTile && windows.length === 0
     ? 'Limits not tracked' : null;
   const notice = [hitNotice, supplied, appendCause ? cause : null, fallback]
     .filter((line): line is string => !!line).join('. ') || null;

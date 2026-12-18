@@ -40,7 +40,7 @@ function model(failure: Partial<PlanLimitOwnerSnapshot>) {
 }
 
 describe('API session Dials', () => {
-  function dial(overrides: Partial<PlanLimitOwnerSnapshot>) {
+  function sessionProvider(overrides: Partial<PlanLimitOwnerSnapshot>) {
     const snapshot: PlanLimitOwnerSnapshot = {
       ...account('api', false),
       owner: { key: 'api', providerId: 'codex-api', identityKind: 'credential', label: 'API' },
@@ -53,10 +53,14 @@ describe('API session Dials', () => {
       laneRuns: [],
     });
     if (!vm.sessionProviderCard) throw new Error('Expected session card');
-    return inspectorLimitProvider({
-      id: 'session-provider', label: 'API', ownerState: 'single', message: '',
+    return {
+      id: 'session-provider', label: 'API', ownerState: 'single' as const, message: '',
       windows: vm.planTiles, ownerDetails: [], card: vm.sessionProviderCard,
-    });
+    };
+  }
+
+  function dial(overrides: Partial<PlanLimitOwnerSnapshot>) {
+    return inspectorLimitProvider(sessionProvider(overrides));
   }
 
   function spend(pricedEvents: number, unpricedEvents = 0): NonNullable<PlanLimitOwnerSnapshot['apiKeyUsage']> {
@@ -81,6 +85,21 @@ describe('API session Dials', () => {
       expect(model.reason).toBeNull();
     },
   );
+
+  it('keeps spend out of the notice between an active hit and cooldown', () => {
+    const provider = sessionProvider({
+      apiKeyUsage: spend(1),
+      ownerEvidence: [{ source: 'stream-event', observedAt: NOW - MIN, resetsAt: NOW + 5 * MIN }],
+      cooldown: { observedAt: NOW - MIN, until: NOW + 14 * MIN },
+    });
+    const model = inspectorLimitProvider(provider);
+    expect(model.extraTiles).toMatchObject([{ label: 'Spend', value: '$1.23' }]);
+    expect(provider.card.notice).toContain('Limit hit');
+    expect(provider.card.notice).toContain('Cooldown: until today 12:14 UTC');
+    expect(provider.card.notice).not.toMatch(/spend|\$1\.23/i);
+    expect(model.reason).toBe(provider.card.notice);
+    expect(model.reason).not.toContain('. .');
+  });
 
   it('requires real spend evidence and no plan windows', () => {
     expect(dial({ apiKeyUsage: spend(0) }).extraTiles).toEqual([]);

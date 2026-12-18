@@ -446,6 +446,7 @@ function apiKeyUsageOnly(
           ? reason
           : `${reason} Ptah records the requests of chats that use this API key.`,
         cells: [],
+        emptyState: 'no-usage',
         summary: 'API key · no spend recorded',
       },
       primary: primaryOf(PRIMARY_NO_VALUE, [NO_USAGE_CAPTION], true),
@@ -569,6 +570,10 @@ export function isUsageOnlyOwner(owner: PlanLimitOwnerSnapshot): boolean {
   );
 }
 
+function addKeyAction(providerId: string): PlanTileActionView {
+  return { kind: 'add-key', label: 'Settings', providerId };
+}
+
 const missingKeyBody: UsageOnlyBody = {
   usageOnly: { reason: MISSING_API_KEY_LABEL, summary: MISSING_API_KEY_LABEL, cells: [] },
   primary: null,
@@ -631,8 +636,9 @@ export function buildProviderLimitCard(
   const { titleText, accountLine } = titleParts(owner);
   const providerId = owner.owner.providerId;
   const windows = owner.windows;
+  const missingKey = owner.unknownReason === 'missing-api-key';
   const pools =
-    windows.length === 0
+    missingKey || windows.length === 0
       ? []
       : buildLimitPools({
           providerId,
@@ -644,7 +650,6 @@ export function buildProviderLimitCard(
           density: 'comfortable',
         });
   // An API-key spend record is more specific than generic local usage.
-  const missingKey = owner.unknownReason === 'missing-api-key';
   const body: UsageOnlyBody | null = missingKey
     ? missingKeyBody
     : !isUsageOnlyOwner(owner)
@@ -724,7 +729,7 @@ export function buildProviderLimitCard(
     // The promoted row's own figures ride along, so a body that gave up its
     // first row still states what that row held.
     details: [...detailItems(owner, tile, now, time), ...(body?.details ?? [])],
-    action: tile.action,
+    action: missingKey ? addKeyAction(providerId) : tile.action,
   };
   return { vm, rank, label: tile.label };
 }
@@ -741,6 +746,6 @@ export function buildProviderLimitCompact(
     providerId: tile.providerId,
     label: tile.label,
     reason: missingKey ? MISSING_API_KEY_LABEL : tile.statusPill?.text ?? tile.statusNotice ?? 'No usage reading',
-    action: tile.action,
+    action: missingKey ? addKeyAction(tile.providerId) : tile.action,
   };
 }
