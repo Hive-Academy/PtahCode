@@ -3,14 +3,33 @@ import { normalize } from 'node:path';
 import type { TaskSpecIndexLike } from './tasks-namespace.builder';
 
 // Keep manual eligibility aligned with the automatic scan in task-pr-reconcile-scan.ts.
-const CLOSE_OUT_STATUSES: ReadonlySet<string> = new Set(['in_progress', 'in_review', 'done']);
+const CLOSE_OUT_STATUSES: ReadonlySet<string> = new Set([
+  'in_progress',
+  'in_review',
+  'done',
+]);
+
+export interface CloseOutSessionsLike {
+  readonly state: string;
+  readonly reason: string | null;
+  readonly closed: readonly string[];
+  readonly deferred: readonly string[];
+  readonly skipped: readonly {
+    readonly sessionId: string;
+    readonly reason: string;
+  }[];
+}
 
 export interface CloseOutRunLike {
   readonly runId: string;
   readonly taskId: string;
   readonly mainRoot: string;
   readonly identityConflict?: {
-    readonly fields: readonly { field: string; stored: string; incoming: string }[];
+    readonly fields: readonly {
+      field: string;
+      stored: string;
+      incoming: string;
+    }[];
     readonly observedAt: number;
   } | null;
   readonly steps: readonly {
@@ -21,6 +40,7 @@ export interface CloseOutRunLike {
     readonly waits: number;
     readonly detail: string | null;
   }[];
+  readonly sessions?: CloseOutSessionsLike;
 }
 
 type CloseOutStartLike =
@@ -32,20 +52,24 @@ type CloseOutStartLike =
     };
 
 export interface TaskCloseOutServiceLike {
-  start(input: {
-    repoId: string;
-    taskId: string;
-    prNumber: number;
-    prUrl: string;
-    mainRoot: string;
-    worktreePath: string;
-    branch: string;
-    merged: true;
-    sessionIds: string[];
-    /** `false` when the confirmed branch belongs to no recorded link with a worktree. */
-    linked: boolean;
-    autoRemoveMergedWorktreeAndBranch: boolean;
-  }, manual?: boolean): CloseOutStartLike;
+  start(
+    input: {
+      repoId: string;
+      taskId: string;
+      prNumber: number;
+      prUrl: string;
+      mainRoot: string;
+      worktreePath: string;
+      branch: string;
+      merged: true;
+      sessionIds: string[];
+      /** `false` when the confirmed branch belongs to no recorded link with a worktree. */
+      linked: boolean;
+      autoRemoveMergedWorktreeAndBranch: boolean;
+      autoCloseSessions?: boolean;
+    },
+    manual?: boolean,
+  ): CloseOutStartLike;
   status(runId: string): CloseOutRunLike | null;
   cleanupCompleted(
     runId: string,
@@ -65,8 +89,14 @@ export interface TaskCloseOutDeps {
   getPrStatus?: (
     root: string,
     branch: string,
-  ) => Promise<{ kind: string; number?: number; url?: string; readonly lookupFailed?: boolean }>;
+  ) => Promise<{
+    kind: string;
+    number?: number;
+    url?: string;
+    readonly lookupFailed?: boolean;
+  }>;
   allowRemoval?: () => boolean;
+  autoCloseSessions?: () => boolean;
   logger?: { error(message: string, error: Error): void };
 }
 
@@ -135,7 +165,12 @@ export function buildTaskCloseOutNamespace(
   // evidence-only (unlinked) run, which dispose skips before ever probing it.
   const UNLINKED_WORKTREE_PATH = '(no linked worktree)';
   return {
-    async closeOut({ taskId, workspaceRoot, branch: explicitBranch, prNumber: expectedPrNumber }) {
+    async closeOut({
+      taskId,
+      workspaceRoot,
+      branch: explicitBranch,
+      prNumber: expectedPrNumber,
+    }) {
       const service = deps.getCloseOutService?.();
       if (!service) return unavailable;
       if (!rootAllowed(workspaceRoot))
@@ -148,7 +183,11 @@ export function buildTaskCloseOutNamespace(
         if (!index) return unavailable;
         await index.ensureStarted(workspaceRoot);
         const task = await index.getDetail(workspaceRoot, taskId);
-        if (!task || !CLOSE_OUT_STATUSES.has(task.status) || !task.frontmatterValid)
+        if (
+          !task ||
+          !CLOSE_OUT_STATUSES.has(task.status) ||
+          !task.frontmatterValid
+        )
           return {
             status: 'refused',
             reason: 'Task must be valid and in progress, in review or done.',
@@ -161,27 +200,33 @@ export function buildTaskCloseOutNamespace(
           };
         const links = deps.getLinks?.(workspaceRoot, taskId) ?? [];
         // Use the newest live link, as the automatic PR reconciliation scan does.
-        const liveLink = [...links].reverse().find(
-          (link) => link.worktreePath && link.branch,
-        );
+        const liveLink = [...links]
+          .reverse()
+          .find((link) => link.worktreePath && link.branch);
         if (!liveLink && task.status === 'in_progress')
           return {
             status: 'refused',
-            reason: 'Without a session link, the task must be in review or done.',
+            reason:
+              'Without a session link, the task must be in review or done.',
           };
         const branches: string[] = [];
         if (liveLink?.branch) branches.push(liveLink.branch);
         const linkBranch = liveLink?.branch?.trim();
         const callerBranch = explicitBranch?.trim();
         // Only the host-recorded branch can close an in-progress task because it identifies the active work.
-        if (callerBranch && callerBranch !== linkBranch && task.status !== 'in_progress')
+        if (
+          callerBranch &&
+          callerBranch !== linkBranch &&
+          task.status !== 'in_progress'
+        )
           branches.push(callerBranch);
         if (branches.length === 0)
           return {
             status: 'refused',
             reason: 'No linked task worktree and branch.',
           };
-        let confirmedPr: { branch: string; number: number; url: string } | undefined;
+        let confirmedPr:
+          { branch: string; number: number; url: string } | undefined;
         for (const branch of branches) {
           const pr = await deps.getPrStatus?.(workspaceRoot, branch);
           // Honor lookupFailed to match the automatic scan in task-pr-reconcile-scan.ts.
@@ -200,23 +245,33 @@ export function buildTaskCloseOutNamespace(
         if (expectedPrNumber !== undefined && prNumber !== expectedPrNumber)
           return { status: 'refused', reason: 'pr-number-mismatch' };
         // Search newest first, matching live-link selection and the automatic scan.
-        const worktreePath = [...links].reverse().find((link) => link.branch === branch && link.worktreePath)?.worktreePath;
+        const worktreePath = [...links]
+          .reverse()
+          .find(
+            (link) => link.branch === branch && link.worktreePath,
+          )?.worktreePath;
         const linked = Boolean(worktreePath);
-        const result = service.start({
-          repoId,
-          taskId,
-          prNumber,
-          prUrl,
-          mainRoot: workspaceRoot,
-          worktreePath: worktreePath || UNLINKED_WORKTREE_PATH,
-          branch,
-          merged: true,
-          sessionIds: links.map((link) => link.sessionId),
-          linked,
-          // Nothing to remove on the evidence-only path; never honor the
-          // user's auto-remove setting there regardless of its value.
-          autoRemoveMergedWorktreeAndBranch: linked && deps.allowRemoval?.() === true,
-        }, true);
+        const autoCloseSessions = deps.autoCloseSessions?.() === true;
+        const result = service.start(
+          {
+            repoId,
+            taskId,
+            prNumber,
+            prUrl,
+            mainRoot: workspaceRoot,
+            worktreePath: worktreePath || UNLINKED_WORKTREE_PATH,
+            branch,
+            merged: true,
+            sessionIds: links.map((link) => link.sessionId),
+            linked,
+            // Nothing to remove on the evidence-only path; never honor the
+            // user's auto-remove setting there regardless of its value.
+            autoRemoveMergedWorktreeAndBranch:
+              linked && deps.allowRemoval?.() === true,
+            ...(autoCloseSessions ? { autoCloseSessions: true } : {}),
+          },
+          true,
+        );
         const runId = result.record.runId;
         if (result.kind === 'conflict') {
           return {
@@ -251,6 +306,7 @@ export function buildTaskCloseOutNamespace(
                 worktree: outcome(run, 'worktree'),
                 branch: outcome(run, 'branch'),
               },
+              ...(run.sessions ? { sessions: run.sessions } : {}),
             }
           : { status: 'not-found' };
       } catch (error: unknown) {
@@ -288,17 +344,20 @@ export function buildTaskCloseOutNamespace(
           (step) => step.step === 'worktree',
         );
         const branch = updated?.steps.find((step) => step.step === 'branch');
-        const pending = worktree?.reason === 'pending-user-approval' ||
+        const pending =
+          worktree?.reason === 'pending-user-approval' ||
           branch?.reason === 'pending-user-approval';
-        const refusal = [worktree, branch].find((step) => step?.state === 'refused');
+        const refusal = [worktree, branch].find(
+          (step) => step?.state === 'refused',
+        );
         return {
           status: pending
             ? 'pending-user-approval'
             : refusal
               ? 'refused'
               : worktree?.state === 'failed' || branch?.state === 'failed'
-              ? 'retryable-failure'
-              : 'completed',
+                ? 'retryable-failure'
+                : 'completed',
           ...(refusal && !pending ? { reason: refusal.reason } : {}),
           run: updated,
         };

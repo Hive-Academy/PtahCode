@@ -25,6 +25,7 @@ export const TASK_END_HOOK_KEYS = {
   archiveMaxFiles: 'taskEndHook.archive.maxFiles',
   autoRemoveMergedWorktreeAndBranch:
     'taskCloseOut.autoRemoveMergedWorktreeAndBranch',
+  autoClearFinishedSessions: 'agentSessions.autoClearFinished',
   /**
    * Memory keys the hook reads, never writes. The strings and defaults mirror
    * `MEMORY_TRIGGER_KEYS` / `MEMORY_TRIGGER_DEFAULTS` (`memory-trigger-config.ts`
@@ -51,6 +52,7 @@ export const TASK_END_HOOK_DEFAULTS = {
   archiveMaxBytes: 268_435_456,
   archiveMaxFiles: 5000,
   autoRemoveMergedWorktreeAndBranch: false,
+  autoClearFinishedSessions: false,
   memoryEnabled: true,
   memorySessionEndEnabled: true,
   memoryBootScanIdleBackoffMs: 300_000,
@@ -83,6 +85,7 @@ export interface TaskEndHookSettings {
   /** Optional for existing settings snapshots; the reader always supplies it. */
   readonly taskCloseOut?: {
     readonly autoRemoveMergedWorktreeAndBranch: boolean;
+    readonly autoClearFinishedSessions?: boolean;
   };
   readonly memory: {
     readonly enabled: boolean;
@@ -178,6 +181,11 @@ export function readTaskEndHookSettings(
         ws,
         k.autoRemoveMergedWorktreeAndBranch,
         d.autoRemoveMergedWorktreeAndBranch,
+      ),
+      autoClearFinishedSessions: readBoolean(
+        ws,
+        k.autoClearFinishedSessions,
+        d.autoClearFinishedSessions,
       ),
     },
     memory: {

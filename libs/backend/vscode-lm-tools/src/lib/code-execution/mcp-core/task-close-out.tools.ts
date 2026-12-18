@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import type { MCPToolDefinition, PtahAPI } from '../types';
 
-const taskId = z.string().min(1).refine(
-  (id) =>
-    !id.startsWith('.') &&
-    !/[\\/]/.test(id) &&
-    !id.includes('\0') &&
-    (process.platform !== 'win32' || !id.includes(':')),
-);
+const taskId = z
+  .string()
+  .min(1)
+  .refine(
+    (id) =>
+      !id.startsWith('.') &&
+      !/[\\/]/.test(id) &&
+      !id.includes('\0') &&
+      (process.platform !== 'win32' || !id.includes(':')),
+  );
 export const TaskCloseOutArgsSchema = z
   .object({
     taskId,
@@ -47,7 +50,7 @@ export const taskCloseOutTool: MCPToolDefinition = {
 export const taskCloseOutStatusTool: MCPToolDefinition = {
   name: 'ptah_task_close_out_status',
   description:
-    'Read the journal status and separate memory, learning, worktree, and branch outcomes of a close-out run.',
+    'Read the journal status and memory, learning, session, worktree, and branch outcomes of a close-out run.',
   inputSchema: {
     type: 'object',
     properties: { runId: { type: 'string' } },

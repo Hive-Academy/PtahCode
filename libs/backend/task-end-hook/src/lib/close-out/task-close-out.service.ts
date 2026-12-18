@@ -1,5 +1,8 @@
 import { inject, injectable } from 'tsyringe';
-import { TASK_SPECS_TOKENS, type TaskIndexService } from '@ptah-extension/task-specs';
+import {
+  TASK_SPECS_TOKENS,
+  type TaskIndexService,
+} from '@ptah-extension/task-specs';
 import { z } from 'zod';
 import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -8,6 +11,7 @@ import { TASK_END_TOKENS } from '../di/tokens';
 import type {
   CloseOutLookup,
   CloseOutRunRecord,
+  CloseOutSessionOutcome,
   CloseOutStep,
   CloseOutStepRecord,
   ITaskCloseOutStore,
@@ -18,12 +22,19 @@ import type {
   GitCleanupPort,
   GitCleanupResult,
 } from '../ports/git-cleanup.port';
+import type { SessionClosePort } from '../ports/session-close.port';
 
 // The task scanner admits non-hidden folders. Keep the ID within one path segment.
-export const closeOutTaskIdSchema = z.string().min(1).refine((id) =>
-  !id.startsWith('.') && !/[\\/]/.test(id) && !id.includes('\0')
-  && (process.platform !== 'win32' || !id.includes(':')),
-);
+export const closeOutTaskIdSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (id) =>
+      !id.startsWith('.') &&
+      !/[\\/]/.test(id) &&
+      !id.includes('\0') &&
+      (process.platform !== 'win32' || !id.includes(':')),
+  );
 
 const requestSchema = z.object({
   repoId: z.string().min(1),
@@ -43,6 +54,7 @@ const requestSchema = z.object({
   linked: z.boolean(),
   sessionIds: z.array(z.string().min(1)),
   autoRemoveMergedWorktreeAndBranch: z.boolean(),
+  autoCloseSessions: z.boolean().optional(),
   bypassBackoff: z.boolean().optional(),
 });
 
@@ -60,6 +72,7 @@ export class TaskCloseOutService {
   private readonly active = new Map<string, Promise<CloseOutRunRecord>>();
   private readonly conflictWarnings = new Set<string>();
   private readonly learningRecheckAfter = new Map<string, number>();
+  private readonly sessionOutcomes = new Map<string, CloseOutSessionOutcome>();
 
   constructor(
     @inject(TASK_END_TOKENS.STORE) private readonly store: ITaskCloseOutStore,
@@ -70,7 +83,12 @@ export class TaskCloseOutService {
     private readonly cleanup: GitCleanupPort,
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, { isOptional: true })
-    private readonly index?: Pick<TaskIndexService, 'notifyStatusOverlayChanged'>,
+    private readonly index?: Pick<
+      TaskIndexService,
+      'notifyStatusOverlayChanged'
+    >,
+    @inject(TASK_END_TOKENS.SESSION_CLOSE_PORT, { isOptional: true })
+    private readonly sessionCloser?: SessionClosePort,
   ) {}
 
   async run(input: TaskCloseOutRequest): Promise<CloseOutRunRecord> {
@@ -86,10 +104,11 @@ export class TaskCloseOutService {
     const request = requestSchema.parse(input);
     const result = this.recordMerge(request);
     const { record } = result;
-    if (result.kind === 'conflict' || this.active.has(record.runId)) return result;
-    const work = Promise.resolve().then(() => this.execute(
-      record.runId, request, manual,
-    ));
+    if (result.kind === 'conflict' || this.active.has(record.runId))
+      return result;
+    const work = Promise.resolve().then(() =>
+      this.execute(record.runId, request, manual),
+    );
     this.track(record.runId, work);
     void work.catch((error: unknown) => {
       this.logger.error(
@@ -124,7 +143,8 @@ export class TaskCloseOutService {
   }
 
   status(runId: string): CloseOutRunRecord | null {
-    return this.store.getCloseOut(z.string().min(1).parse(runId));
+    const record = this.store.getCloseOut(z.string().min(1).parse(runId));
+    return record ? this.withSessionOutcome(record) : null;
   }
 
   /** Manual retry of the same journalled cleanup steps, with a fresh opt-in snapshot. */
@@ -135,10 +155,12 @@ export class TaskCloseOutService {
     const run = this.status(runId);
     if (!run) return null;
     const previous = this.active.get(runId);
-    const work = (previous ?? Promise.resolve(run)).catch(() => run).then(async () => {
-      await this.cleanupSteps(this.requireRun(runId), allowRemoval, true);
-      return this.requireRun(runId);
-    });
+    const work = (previous ?? Promise.resolve(run))
+      .catch(() => run)
+      .then(async () => {
+        await this.cleanupSteps(this.requireRun(runId), allowRemoval, true);
+        return this.requireRun(runId);
+      });
     this.track(runId, work);
     return work;
   }
@@ -147,52 +169,170 @@ export class TaskCloseOutService {
     this.active.set(runId, work);
     // degradation-audit: reported - start() logs this rejection as
     // "run failed" and cleanupCompleted callers log their own failure.
-    void work.finally(() => {
-      if (this.active.get(runId) === work) this.active.delete(runId);
-    }).catch(() => undefined);
+    void work
+      .finally(() => {
+        if (this.active.get(runId) === work) this.active.delete(runId);
+      })
+      .catch(() => undefined);
   }
 
   private requireRun(runId: string): CloseOutRunRecord {
     const record = this.store.getCloseOut(runId);
     if (record === null) throw new Error('close-out run disappeared');
-    return record;
+    return this.withSessionOutcome(record);
+  }
+
+  private withSessionOutcome(record: CloseOutRunRecord): CloseOutRunRecord {
+    const sessions = this.sessionOutcomes.get(record.runId);
+    return sessions ? { ...record, sessions } : record;
   }
 
   private async execute(
     runId: string,
-    { sessionIds, autoRemoveMergedWorktreeAndBranch: allowRemoval, bypassBackoff }: TaskCloseOutRequest,
+    {
+      sessionIds,
+      autoRemoveMergedWorktreeAndBranch: allowRemoval,
+      autoCloseSessions,
+      bypassBackoff,
+    }: TaskCloseOutRequest,
     manual: boolean,
   ): Promise<CloseOutRunRecord> {
-    const { mainRoot } = this.requireRun(runId);
-    await this.step(runId, 'memory', async () => {
-      const sessions = new Set(sessionIds);
-      if (sessions.size === 0)
-        return { state: 'skipped', reason: 'no-linked-sessions' };
-      let failed = false;
-      let gated = 0;
-      for (const sessionId of sessions) {
-        const result = await this.curation.curateEndedSession(
-          sessionId,
-          mainRoot,
-          new AbortController().signal,
-        );
-        if (
-          result.kind === 'failed' ||
-          result.kind === 'threw' ||
-          result.kind === 'stalled'
-        ) {
-          failed = true;
-        }
-        if (result.kind === 'gated') gated++;
+    const run = this.requireRun(runId);
+    const { mainRoot } = run;
+    let closeIds: readonly string[] | undefined;
+    if (autoCloseSessions === true) {
+      try {
+        closeIds = this.snapshotSessionIds(run, sessionIds);
+      } catch (error: unknown) {
+        this.recordSessionCloseFailure(runId, error);
       }
-      if (failed) return { state: 'failed', reason: 'curation-failed' };
-      if (gated === sessions.size)
-        return { state: 'skipped', reason: 'all-sessions-gated' };
-      return { state: 'ok', reason: null };
-    }, false, manual);
+    }
+    await this.step(
+      runId,
+      'memory',
+      async () => {
+        const sessions = new Set(sessionIds);
+        if (sessions.size === 0)
+          return { state: 'skipped', reason: 'no-linked-sessions' };
+        let failed = false;
+        let gated = 0;
+        for (const sessionId of sessions) {
+          const result = await this.curation.curateEndedSession(
+            sessionId,
+            mainRoot,
+            new AbortController().signal,
+          );
+          if (
+            result.kind === 'failed' ||
+            result.kind === 'threw' ||
+            result.kind === 'stalled'
+          ) {
+            failed = true;
+          }
+          if (result.kind === 'gated') gated++;
+        }
+        if (failed) return { state: 'failed', reason: 'curation-failed' };
+        if (gated === sessions.size)
+          return { state: 'skipped', reason: 'all-sessions-gated' };
+        return { state: 'ok', reason: null };
+      },
+      false,
+      manual,
+    );
     await this.learn(this.requireRun(runId), manual, bypassBackoff ?? false);
+    if (closeIds)
+      await this.closeLinkedSessions(this.requireRun(runId), closeIds);
     await this.cleanupSteps(this.requireRun(runId), allowRemoval, manual);
     return this.requireRun(runId);
+  }
+
+  private snapshotSessionIds(
+    record: CloseOutRunRecord,
+    sessionIds: readonly string[],
+  ): readonly string[] {
+    const closer = this.sessionCloser;
+    if (!closer) return sessionIds;
+    // Branch names may be reused after close-out has started.
+    const ids = this.store.getOrCreateCloseOutSessionSnapshot(
+      record.runId,
+      () =>
+        record.linked && record.steps.every((step) => step.state === 'pending')
+          ? closer.matchForTask({
+              taskId: record.taskId,
+              branch: record.branch,
+              mainRoot: record.mainRoot,
+              sessionIds,
+            })
+          : [],
+    );
+    return [...new Set([...sessionIds, ...ids])];
+  }
+
+  private async closeLinkedSessions(
+    record: CloseOutRunRecord,
+    sessionIds: readonly string[],
+  ): Promise<void> {
+    const previous = this.sessionOutcomes.get(record.runId);
+    if (!this.sessionCloser) {
+      this.sessionOutcomes.set(record.runId, {
+        state: 'skipped',
+        reason: 'session-closer-unavailable',
+        closed: [],
+        deferred: [],
+        skipped: [],
+      });
+      return;
+    }
+    try {
+      const result = await this.sessionCloser.closeForTask({
+        taskId: record.taskId,
+        branch: '',
+        mainRoot: record.mainRoot,
+        sessionIds: [
+          ...new Set([
+            ...sessionIds,
+            ...(previous?.skipped.map((item) => item.sessionId) ?? []),
+          ]),
+        ],
+      });
+      const closed = new Set([...(previous?.closed ?? []), ...result.closed]);
+      const deferred = new Set([
+        ...(previous?.deferred ?? []),
+        ...result.deferred,
+      ]);
+      const skipped = new Map(
+        [...(previous?.skipped ?? []), ...result.skipped].map((item) => [
+          item.sessionId,
+          item,
+        ]),
+      );
+      for (const id of closed) skipped.delete(id);
+      const noneMatched = !closed.size && !deferred.size && !skipped.size;
+      this.sessionOutcomes.set(record.runId, {
+        state: noneMatched ? 'skipped' : 'succeeded',
+        reason: noneMatched ? 'no-linked-children' : null,
+        closed: [...closed],
+        deferred: [...deferred],
+        skipped: [...skipped.values()],
+      });
+    } catch (error: unknown) {
+      this.recordSessionCloseFailure(record.runId, error);
+    }
+  }
+
+  private recordSessionCloseFailure(runId: string, error: unknown): void {
+    this.logger.error(
+      '[task-close-out] session close failed',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    const previous = this.sessionOutcomes.get(runId);
+    this.sessionOutcomes.set(runId, {
+      state: 'failed',
+      reason: 'session-close-failed',
+      closed: previous?.closed ?? [],
+      deferred: previous?.deferred ?? [],
+      skipped: previous?.skipped ?? [],
+    });
   }
 
   private async learn(
@@ -206,36 +346,58 @@ export class TaskCloseOutService {
       return;
     }
     const recheckAfter = this.learningRecheckAfter.get(runId);
-    if (!manual && !bypassBackoff && recheckAfter !== undefined && recheckAfter > Date.now()) return;
+    if (
+      !manual &&
+      !bypassBackoff &&
+      recheckAfter !== undefined &&
+      recheckAfter > Date.now()
+    )
+      return;
 
     // degradation-audit: optional-capability - a missing or unreadable task folder in
     // the main checkout means learning keeps waiting for the main update.
-    const present = mainRoot && await stat(join(mainRoot, '.ptah', 'specs', taskId))
-      .then((info) => info.isDirectory())
-      .catch(() => false);
+    const present =
+      mainRoot &&
+      (await stat(join(mainRoot, '.ptah', 'specs', taskId))
+        .then((info) => info.isDirectory())
+        .catch(() => false));
     if (!present) {
-      const current = this.requireRun(runId).steps.find((step) => step.step === 'learning');
-      if (current?.state !== 'running' && this.canStartStep(current, false, manual)) {
+      const current = this.requireRun(runId).steps.find(
+        (step) => step.step === 'learning',
+      );
+      if (
+        current?.state !== 'running' &&
+        this.canStartStep(current, false, manual)
+      ) {
         this.store.deferCloseOutStep(runId, 'learning', 'awaiting-main-update');
         // A scan probe must preserve the scheduled retry's eligibility.
         if (!bypassBackoff || recheckAfter === undefined) {
-          this.learningRecheckAfter.set(runId, Date.now() + LEARNING_RECHECK_MS);
+          this.learningRecheckAfter.set(
+            runId,
+            Date.now() + LEARNING_RECHECK_MS,
+          );
         }
       }
       return;
     }
     this.learningRecheckAfter.delete(runId);
-    await this.step(runId, 'learning', async () => {
-      const result = await this.harvest.harvestTask(mainRoot, taskId);
-      if (
-        result.outcome === 'harvested' ||
-        result.outcome === 'already-harvested'
-      )
-        return { state: 'ok', reason: null };
-      if (result.outcome === 'not-completed')
-        return { state: 'failed', reason: 'task-not-completed' };
-      return { state: 'failed', reason: result.outcome };
-    }, false, manual);
+    await this.step(
+      runId,
+      'learning',
+      async () => {
+        const result = await this.harvest.harvestTask(mainRoot, taskId);
+        if (
+          result.outcome === 'harvested' ||
+          result.outcome === 'already-harvested'
+        )
+          return { state: 'ok', reason: null };
+        if (result.outcome === 'not-completed')
+          return { state: 'failed', reason: 'task-not-completed' };
+        return { state: 'failed', reason: result.outcome };
+      },
+      false,
+      manual,
+    );
   }
 
   private async cleanupSteps(
@@ -245,51 +407,71 @@ export class TaskCloseOutService {
   ): Promise<void> {
     const { runId, mainRoot, worktreePath, branch, linked } = record;
     const learning = record.steps.find((step) => step.step === 'learning');
-    const learningTerminal = learning?.state === 'ok' || learning?.state === 'skipped' ||
-      (learning?.state === 'failed' && !this.canStartStep(learning, false, false));
-    await this.step(runId, 'worktree', async () => {
-      // Evidence-only close-out (no live session link): worktreePath/branch
-      // are not real, so never probe or touch disk — report a clean no-op.
-      if (!linked) return { state: 'skipped', reason: 'worktree-already-gone' };
-      if (!learningTerminal)
-        return { state: 'refused', reason: 'learning-pending' };
-      if (!allowRemoval)
-        return { state: 'refused', reason: 'pending-user-approval' };
-      const first = await this.cleanup.inspectTaskWorktree(
-        mainRoot,
-        worktreePath,
-        branch,
-      );
-      const guard = this.inspectionResult(first, record);
-      if (guard) return guard;
-      const second = await this.cleanup.inspectTaskWorktree(
-        mainRoot,
-        worktreePath,
-        branch,
-      );
-      const recheck = this.inspectionResult(second, record);
-      if (recheck) return recheck;
-      if (second.kind !== 'ok')
-        return { state: 'failed', reason: 'inspection-failed' };
-      return this.cleanupResult(
-        await this.cleanup.removeWorktree(
+    const learningTerminal =
+      learning?.state === 'ok' ||
+      learning?.state === 'skipped' ||
+      (learning?.state === 'failed' &&
+        !this.canStartStep(learning, false, false));
+    await this.step(
+      runId,
+      'worktree',
+      async () => {
+        // Evidence-only close-out (no live session link): worktreePath/branch
+        // are not real, so never probe or touch disk — report a clean no-op.
+        if (!linked)
+          return { state: 'skipped', reason: 'worktree-already-gone' };
+        if (!learningTerminal)
+          return { state: 'refused', reason: 'learning-pending' };
+        if (!allowRemoval)
+          return { state: 'refused', reason: 'pending-user-approval' };
+        const first = await this.cleanup.inspectTaskWorktree(
           mainRoot,
-          second.value.canonicalPath,
-        ),
-      );
-    }, allowRemoval, manual, learningTerminal);
-    await this.step(runId, 'branch', async () => {
-      if (!linked) return { state: 'skipped', reason: 'worktree-already-gone' };
-      const current = this.store.getCloseOut(runId);
-      const worktree = current?.steps.find((step) => step.step === 'worktree');
-      if (worktree?.state !== 'ok')
-        return { state: 'refused', reason: 'worktree-removal-pending' };
-      if (!allowRemoval)
-        return { state: 'refused', reason: 'pending-user-approval' };
-      return this.cleanupResult(
-        await this.cleanup.deleteBranch(mainRoot, branch),
-      );
-    }, allowRemoval, manual);
+          worktreePath,
+          branch,
+        );
+        const guard = this.inspectionResult(first, record);
+        if (guard) return guard;
+        const second = await this.cleanup.inspectTaskWorktree(
+          mainRoot,
+          worktreePath,
+          branch,
+        );
+        const recheck = this.inspectionResult(second, record);
+        if (recheck) return recheck;
+        if (second.kind !== 'ok')
+          return { state: 'failed', reason: 'inspection-failed' };
+        return this.cleanupResult(
+          await this.cleanup.removeWorktree(
+            mainRoot,
+            second.value.canonicalPath,
+          ),
+        );
+      },
+      allowRemoval,
+      manual,
+      learningTerminal,
+    );
+    await this.step(
+      runId,
+      'branch',
+      async () => {
+        if (!linked)
+          return { state: 'skipped', reason: 'worktree-already-gone' };
+        const current = this.store.getCloseOut(runId);
+        const worktree = current?.steps.find(
+          (step) => step.step === 'worktree',
+        );
+        if (worktree?.state !== 'ok')
+          return { state: 'refused', reason: 'worktree-removal-pending' };
+        if (!allowRemoval)
+          return { state: 'refused', reason: 'pending-user-approval' };
+        return this.cleanupResult(
+          await this.cleanup.deleteBranch(mainRoot, branch),
+        );
+      },
+      allowRemoval,
+      manual,
+    );
   }
 
   private async step(
@@ -303,8 +485,10 @@ export class TaskCloseOutService {
     const current = this.store
       .getCloseOut(runId)
       ?.steps.find((step) => step.step === name);
-    const refresh = refreshLearningRefusal &&
-      current?.state === 'refused' && current.reason === 'learning-pending';
+    const refresh =
+      refreshLearningRefusal &&
+      current?.state === 'refused' &&
+      current.reason === 'learning-pending';
     if (!refresh && !this.canStartStep(current, optedIn, manual)) return;
     this.store.startCloseOutStep(runId, name);
     let result: StepResult;
@@ -325,14 +509,16 @@ export class TaskCloseOutService {
     optedIn: boolean,
     manual: boolean,
   ): boolean {
-    if (!current || current.state === 'ok' || current.state === 'skipped') return false;
+    if (!current || current.state === 'ok' || current.state === 'skipped')
+      return false;
     if (manual) return true;
     if (current.state === 'failed') return current.attempts < 5;
     if (current.state !== 'refused') return true;
-    return optedIn && (
-      current.reason === 'pending-user-approval' ||
-      current.reason === 'worktree-removal-pending' ||
-      current.reason === 'learning-pending'
+    return (
+      optedIn &&
+      (current.reason === 'pending-user-approval' ||
+        current.reason === 'worktree-removal-pending' ||
+        current.reason === 'learning-pending')
     );
   }
 
@@ -340,12 +526,15 @@ export class TaskCloseOutService {
     result: Awaited<ReturnType<GitCleanupPort['inspectTaskWorktree']>>,
     record: CloseOutRunRecord,
   ): StepResult | null {
-    if (result.kind === 'already-removed') return { state: 'ok', reason: 'already-removed' };
+    if (result.kind === 'already-removed')
+      return { state: 'ok', reason: 'already-removed' };
     if (result.kind !== 'ok') return this.cleanupResult(result);
     if (
       (process.platform === 'win32'
-        ? resolve(result.value.canonicalPath).toLowerCase() !== resolve(record.worktreePath).toLowerCase()
-        : resolve(result.value.canonicalPath) !== resolve(record.worktreePath)) ||
+        ? resolve(result.value.canonicalPath).toLowerCase() !==
+          resolve(record.worktreePath).toLowerCase()
+        : resolve(result.value.canonicalPath) !==
+          resolve(record.worktreePath)) ||
       result.value.branch !== record.branch ||
       !result.value.clean ||
       !result.value.branchMergedIntoMain
@@ -357,7 +546,10 @@ export class TaskCloseOutService {
 
   private cleanupResult(result: GitCleanupResult<unknown>): StepResult {
     return result.kind === 'ok' || result.kind === 'already-removed'
-      ? { state: 'ok', reason: result.kind === 'already-removed' ? 'already-removed' : null }
+      ? {
+          state: 'ok',
+          reason: result.kind === 'already-removed' ? 'already-removed' : null,
+        }
       : {
           state: result.kind,
           reason: result.kind === 'refused' ? 'git-refused' : 'git-failed',
