@@ -109,3 +109,72 @@ Do not post the matrix pair until Major 1 is resolved or explained, and do not p
 ## Verdict
 
 NEEDS FIX BEFORE READY: Blocking 1 (the Electron app does not start: tsyringe loads before reflect-metadata), Major 1 (codex-api lane not shown as installed in the CLI matrix), Minor 1 and 2. With the start-up patch the new Codex (API) Credentials UI renders correctly in both themes, copy matches L10, and the subscription sign-in panel and Claude cards are not degraded.
+
+## Round 2
+
+Build: `after-visual-build-2` (exit 0, 55 s, `.ptah/tmp/after-build-2.log`). Capture: `PTAH_SHOT_SUFFIX=after2`, output `visual/after2/` (26 PNG + `manifest-after2.json`), same script as round 1 (no changes), run exit 0, 29 s, log `.ptah/tmp/after2-capture.log`. `visual/after/` untouched.
+
+**Start without patch: YES.** The plain build starts (manual launch: no "App threw" error; Playwright run reached the renderer without any `main.mjs` edit). No temp CODEX_HOME or Electron process left.
+
+| Defect | Status | Evidence |
+| --- | --- | --- |
+| Blocking 1 (reflect-metadata order) | FIXED | App starts from the plain build, all RPCs worked in the capture. |
+| Major 1 (codex-api in CLI matrix) | OPEN | `cli-matrix-element-{dark,light}-after2.png` (no key) and `cli-matrix-element-saved-{dark,light}-after2.png` (fake key saved, 3 s wait). Manifest rows are identical in both states: codex, antigravity, grok, kimi, claude, cursor. No "Needs API key" codex-api row without a key, and no installed codex-api row with a key. "Codex (API)" stays a "Not installed / Install" tile under "Add more CLI agents" (count 4) in all four images, while Codex v0.177.3 shows Installed. |
+| Minor 1 (eye toggle, helper) | FIXED | `codex-api-key-block-missing-{dark,light}-after2.png`: eye icon at the right of the field, "Saved encrypted on this machine." below, field label "Key". |
+| Minor 2 (removal prompt) | FIXED | `codex-api-key-block-remove-confirm-{dark,light}-after2.png`: prompt text is the same small muted size as the paragraphs above and "Key saved in Ptah." is hidden while the prompt shows. |
+
+Reason for Major 1 (app log of the isolated profile, a separate 45 s launch with temp HOME, no key saved; log `logs/Ptah Electron-*.log`, deleted afterwards):
+
+```
+[WARN ] [CodexAppServerLaneAdapter] Codex API detection failed: {"reason":"binary-gate"}
+[WARN ] [CodexAppServerLaneAdapter] Codex credentials are not usable: {"status":"unreadable"}   (subscription home, empty CODEX_HOME)
+```
+
+`binary-gate` is the `detect()` stage in `codex-app-server-lane.adapter.ts` (stage set at line 387): the guard probe on the Codex 0.177.3 binary fails, so the lane is reported not installed before the key status is even read. This happens at startup with no key. The detection after a key save was not logged separately (the capture harness does not write the log, and the log of the capture profile is deleted with it); the saved-key matrix image shows the same not-installed result. Likely cause: either the gate rejects 0.177.3 (version or `env_key` support check) or the probe fails in the isolated profile. The "no key" path therefore never reaches the `needs-key` reason, so the "Needs API key" row cannot appear. This was not verified against a different Codex version.
+
+Other checks in round 2: key block, drawer, card and sign-in panel match round 1 in both themes; no overflow or clipping; subscription sign-in panel unchanged; Claude cards unchanged.
+
+### Round 2 verdict
+
+NEEDS FIX: 1 Major open (codex-api detection fails at `binary-gate`, so no codex-api row in the CLI matrix with or without a key). Blocking and both Minor defects are fixed. The Credentials UI is ready for the PR comment; the matrix pair is not.
+
+### Curated pairs for the PR comment (after2 images)
+
+1. codex-api-key-block-missing-dark-before / codex-api-key-block-missing-dark-after2
+2. codex-api-key-block-missing-light-before / codex-api-key-block-missing-light-after2
+3. codex-api-key-block-saved-dark-before / codex-api-key-block-saved-dark-after2
+4. codex-api-key-block-saved-light-before / codex-api-key-block-saved-light-after2
+5. codex-api-key-block-remove-confirm-light-after2 (new, no before)
+6. codex-api-key-block-remove-confirm-dark-after2 (new, no before)
+7. codex-api-card-saved-light-before / codex-api-card-saved-light-after2
+8. codex-signin-panel-light-before / codex-signin-panel-light-after2 (no regression)
+
+Do not post the CLI matrix pair until Major 1 is fixed.
+
+## Round 3 (CLI matrix only)
+
+Build `after-visual-build-3` exit 0 (`.ptah/tmp/after-build-3.log`); same scenario, `PTAH_SHOT_SUFFIX=after3`, output `visual/after3/` (26 PNG + `manifest-after3.json`), exit 0 (`.ptah/tmp/after3-capture.log`). Plain build, no patch. Temp CODEX_HOME deleted, no leftover processes.
+
+**Major 1: FIXED.**
+- (a) No key: `cli-matrix-element-{dark,light}-after3.png`. "CLI agents" count is 7; a `Codex (API)` row (`cli-provider-card-codex-api`, order "—", disabled toggle) shows "Needs API key" with the "Sign in" credentials action, same treatment as Cursor. "Add more CLI agents" no longer lists Codex (API) (count 3).
+- (b) Fake key saved: `cli-matrix-element-saved-{dark,light}-after3.png` (also `cli-matrix-viewport-*`). Codex (API) is an installed lane row: order 2, "v0.177.3", "Installed", enabled toggle, right after Codex. Manifest rows confirm the move (`codex-api` after `codex`).
+- No layout break, overflow or clipping; light theme legible. Minor note: the Codex (API) credentials action is labelled "Sign in" (same as Cursor) although the action is to add a key; label choice only, not a defect against the request.
+- Log reason capture was not needed (both states correct).
+
+### Final status
+All round 1 and 2 defects fixed: Blocking 1, Major 1, Minor 1, Minor 2. No open Blocking or Major. Verdict: APPROVED for the PR comment (Credentials UI and matrix verified in both themes; width 1200 only; contrast ratios not measured).
+
+### Final curated pair list
+Credentials (after2):
+1. codex-api-key-block-missing-dark-before / -after2
+2. codex-api-key-block-missing-light-before / -after2
+3. codex-api-key-block-saved-dark-before / -after2
+4. codex-api-key-block-saved-light-before / -after2
+5. codex-api-key-block-remove-confirm-light-after2 (new)
+6. codex-api-card-saved-light-before / -after2
+7. codex-signin-panel-light-before / -after2 (no regression)
+
+Matrix (after3):
+8. cli-matrix-element-dark-before / cli-matrix-element-dark-after3 (Needs API key row)
+9. cli-matrix-element-dark-before / cli-matrix-element-saved-dark-after3 (installed row)
+10. cli-matrix-element-light-before / cli-matrix-element-light-after3 (light, Needs API key)
