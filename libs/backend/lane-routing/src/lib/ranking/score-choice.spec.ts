@@ -108,6 +108,7 @@ describe('Antigravity effort encoded in the model ID', () => {
   it('checks the floor against the encoded effort, including during prior-only promotion', () => {
     const result = score({ ...input, choice: choice([], { effortFloor: 'xhigh' }) }, 'implement', priors);
     expect(result.model).toBe(LANE_DEFAULT_MODEL);
+    expect(result.belowFloorModel).toBeUndefined();
   });
 
   it.each([
@@ -123,6 +124,21 @@ describe('Antigravity effort encoded in the model ID', () => {
       choice: choice([...evidenceRuns], { policyEffort: effortFloor, effortFloor }),
     }, 'implement', matrix({ [low]: value('seed', 90) }));
     expect(result).toMatchObject({ model: expectedModel, effort });
+    expect(result.belowFloorModel).toBe(expectedModel === LANE_DEFAULT_MODEL ? low : undefined);
+  });
+
+  it('omits the default exclusion when a concrete model beats the rejected configured pair', () => {
+    const low = 'gemini-4-hydrogen-low';
+    const result = score({
+      ...input,
+      configuredModel: { id: low, provenance: 'configured' },
+      models: [low, id].map((modelId) => ({
+        ...model(modelId), efforts: { provenance: 'ptah-fallback', supported: [], default: null },
+      })),
+      choice: choice([], { policyEffort: 'high', effortFloor: 'high' }),
+    }, 'implement', matrix({ [low]: value('seed', 90), [id]: value('seed', 80) }));
+    expect(result).toMatchObject({ model: id, effort: 'high' });
+    expect(result).not.toHaveProperty('belowFloorModel');
   });
 
   it('promotes the best eligible prior when the legacy winner falls below the floor', () => {

@@ -20,6 +20,13 @@ const chosen: ChosenEntry = {
 };
 
 describe('RouteRecordRegistry', () => {
+  it('round-trips the excluded model with a lane-default selection', () => {
+    const registry = new RouteRecordRegistry();
+    const fallback = { model: 'lane-default', belowFloorModel: 'configured-low' };
+    registry.store('route', [{ ...chosen, ...fallback, provenance: 'lane-default' }], null);
+    expect(registry.spawnFacts('route', chosen.phaseId)).toMatchObject(fallback);
+  });
+
   it('shares gate and reminder routes only with the current SDK session of the tab', () => {
     const registry = new RouteRecordRegistry();
     registry.setHostRouteSession('tab', 'old-sdk');

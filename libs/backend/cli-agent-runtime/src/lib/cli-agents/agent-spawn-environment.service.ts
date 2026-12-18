@@ -42,6 +42,7 @@ import {
   resolveCodexLaneBudgets,
 } from './cli-adapters/codex/codex-lane-budgets';
 import {
+  LaneSpawnPolicyError,
   resolveLaneEffort,
   resolveLaneModel,
   type LaneEffortResolution,
@@ -245,8 +246,21 @@ export class AgentSpawnEnvironment {
       ? undefined
       : routeFacts?.model;
     const offered = resolveLaneModel(cli, request, undefined, routedModel);
-    if (offered.model !== undefined) return offered;
-    return resolveLaneModel(cli, undefined, AgentSpawnEnvironment.configuredModel(this.workspace, cli));
+    const resolved = offered.model === undefined
+      ? resolveLaneModel(cli, undefined, AgentSpawnEnvironment.configuredModel(this.workspace, cli))
+      : offered;
+    const excluded = routeFacts?.belowFloorModel;
+    if (excluded && routeFacts.spawnRoutingPolicy !== 'off' && resolved.model === excluded) {
+      throw new LaneSpawnPolicyError({
+        code: 'MODEL_BELOW_EFFORT_FLOOR',
+        field: 'model',
+        cli,
+        requested: {},
+        reason: `${cli} model ${excluded} is below the effort floor for ${routeFacts.phaseId}. ` +
+          'Reroute with a supported model or explicitly pin a model with pinReason.',
+      });
+    }
+    return resolved;
   }
 
   /** The live fallback shared by routing and spawn, before the CLI's own default. */

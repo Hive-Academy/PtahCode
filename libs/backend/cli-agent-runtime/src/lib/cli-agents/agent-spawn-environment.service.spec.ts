@@ -331,6 +331,59 @@ describe('AgentSpawnEnvironment', () => {
   });
 
   describe('resolveModel()', () => {
+    const low = 'gemini-4-hydrogen-low';
+    const route = {
+      routeId: 'r', phaseId: 'review', laneId: 'antigravity', source: 'ranking',
+      model: 'lane-default', effort: 'high', decisionModel: null, proposalConfidence: null,
+    } as const;
+
+    it.each([undefined, low])('refuses a below-floor default with request %s', (request) => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      expect(() => environment.resolveModel('antigravity', request, undefined, {
+        ...route, belowFloorModel: low,
+      })).toThrow(expect.objectContaining({
+        name: 'LaneSpawnPolicyError',
+        refusal: expect.objectContaining({ code: 'MODEL_BELOW_EFFORT_FLOOR' }),
+      }));
+    });
+
+    it('uses settings with routing off and enforces the exclusion under advise', () => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      const facts = { ...route, belowFloorModel: low, effort: 'xhigh' };
+      expect(environment.resolveModel('antigravity', undefined, undefined, {
+        ...facts, spawnRoutingPolicy: 'off',
+      })).toEqual({ model: low, source: 'setting' });
+      expect(() => environment.resolveModel('antigravity', undefined, undefined, {
+        ...facts, spawnRoutingPolicy: 'advise',
+      })).toThrow('is below the effort floor for review');
+    });
+
+    it('allows a different requested or replayed model even if the setting remains excluded', () => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      const model = 'gemini-4-hydrogen-high';
+      expect(environment.resolveModel('antigravity', model, undefined, {
+        ...route, belowFloorModel: low, spawnRoutingPolicy: 'enforce',
+      })).toEqual({ model, source: 'request' });
+    });
+
+    it.each(['gemini-4-hydrogen-high', undefined])('allows a changed or cleared setting (%s)', (model) => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: model } });
+      expect(environment.resolveModel('antigravity', undefined, undefined, {
+        ...route, belowFloorModel: low,
+      })).toEqual({ model, source: model ? 'setting' : 'cli-default' });
+    });
+
+    it('keeps ordinary defaults and prefers a concrete route over the setting', () => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      for (const facts of [undefined, route]) {
+        expect(environment.resolveModel('antigravity', undefined, undefined, facts))
+          .toEqual({ model: low, source: 'setting' });
+      }
+      const model = 'gemini-4-hydrogen-high';
+      expect(environment.resolveModel('antigravity', undefined, undefined, { ...route, model }))
+        .toEqual({ model, source: 'route' });
+    });
+
     it('uses a Claude tier as a model alias only without an explicit model', () => {
       const { environment } = makeEnvironment({
         config: { claudeModel: 'sonnet' },

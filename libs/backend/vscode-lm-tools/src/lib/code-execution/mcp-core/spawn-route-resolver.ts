@@ -238,7 +238,15 @@ export async function resolveSpawnRoute(
       route: { routeId: facts.routeId, phaseId: facts.phaseId },
       routingSource: facts.source,
     },
-    routing: { facts: { ...facts, spawnRoutingPolicy: policy }, alternative },
+    routing: {
+      facts: {
+        ...facts,
+        spawnRoutingPolicy: policy,
+        ...(reason && facts.belowFloorModel && spawnArgs.model?.trim() === facts.belowFloorModel
+          ? { belowFloorModel: undefined } : {}),
+      },
+      alternative,
+    },
     ...(routingBypass && { routingBypass }),
     ...(routingWarnings && { routingWarnings }),
   });
@@ -313,7 +321,11 @@ export async function resolveSpawnRoute(
       const facts = record.routeFacts;
       if (selector && facts?.laneId === laneId && deps.route.spawnFacts?.(facts.routeId, facts.phaseId, deps.callerSessionId)) {
         const { pinOverride: _pastOverride, ...resumedFacts }: TrustedSpawnRouteFacts = facts;
-        return selected(selector, resumedFacts, null, 'route');
+        // A lane-default route may have launched on a different explicit model.
+        const replayModel = policy !== 'off' && facts.belowFloorModel && !spawnArgs.model?.trim()
+          ? record.model : undefined;
+        return selected(selector, resumedFacts, null, 'route', undefined, undefined,
+          replayModel ? { model: replayModel } : undefined);
       }
       if (!selector) return result('native-fallback');
       const pick = await rank({ pin: laneId, sourceOverride: facts?.source ?? 'pin', calibration: facts?.calibration ?? null }, selector);

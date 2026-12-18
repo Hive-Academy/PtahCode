@@ -1255,6 +1255,7 @@ export class AgentProcessManager {
       cli: latest.cli,
       ...(latest.nativeConnectionId && { nativeConnectionId: latest.nativeConnectionId }),
       ...(latest.ptahCliId && { ptahCliId: latest.ptahCliId }),
+      ...(latest.model && { model: latest.model }),
       routeFacts: latest.routeFacts ?? null,
     } : null;
   }
