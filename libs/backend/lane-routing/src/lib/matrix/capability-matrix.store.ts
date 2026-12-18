@@ -11,10 +11,7 @@ import {
 import type { IFileSystemProvider, IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { ModelEffort } from '../contracts/route-decide-result.schema';
 import { NEUTRAL_SCORE, OUTCOME_WINDOW_MS } from '../routing-constants';
-import type {
-  LaneRoutingLogMeta,
-  LaneRoutingLogger,
-} from '../lane-routing-logger';
+import type { LaneRoutingLogMeta, LaneRoutingLogger } from '../lane-routing-logger';
 import { CapabilityMatrixSchema } from './matrix.schema';
 import { ANY_EFFORT, deriveChoiceEvidence, type ChoiceEvidence } from './choice-evidence';
 import {
@@ -36,6 +33,8 @@ import {
 import { isStale } from './seed-source';
 import {
   BenchmarkSeedLayer,
+  benchmarkViewMetadata,
+  type BenchmarkViewMetadata,
   hasStaleSeedCell,
   isMissingFile,
   isProjectedSeedSummary,
@@ -201,10 +200,13 @@ export interface MatrixViewProfile {
   readonly cells: Readonly<Record<OutcomeTaskKind, MatrixViewCell>>;
 }
 
-export interface CapabilityMatrixView extends BenchmarkSourceReadback {
+interface MatrixViewDocument {
   readonly version: typeof CAPABILITY_MATRIX_VERSION;
   readonly profiles: readonly MatrixViewProfile[];
 }
+
+export type CapabilityMatrixView = MatrixViewDocument &
+  Required<BenchmarkSourceReadback> & BenchmarkViewMetadata;
 
 /** Read-only merged matrix for host RPC surfaces. */
 export interface CapabilityMatrixViewReader {
@@ -278,7 +280,11 @@ export class CapabilityMatrixStore {
     const seed = await this.loadSeed(nowMs);
     const local = await this.readWorkspaceLocalMatrix(nowMs, seed.matrix.profiles);
     const layers = [user.matrix, local.matrix, seed.matrix].map(indexMatrix);
-    return { ...viewDocument(layers, nowMs), ...seed.readback };
+    return {
+      ...viewDocument(layers, nowMs),
+      ...seed.readback,
+      ...benchmarkViewMetadata(nowMs, seed.hasSeedOverride),
+    };
   }
 
   /**
@@ -649,10 +655,7 @@ function valueAt(
   return cell.stale === stale ? cell : { ...cell, stale };
 }
 
-function viewDocument(
-  layers: readonly ProfileIndex[],
-  nowMs: number,
-): CapabilityMatrixView {
+function viewDocument(layers: readonly ProfileIndex[], nowMs: number): MatrixViewDocument {
   const keys = new Map<string, { family: string; model: string }>();
   for (const layer of layers) {
     for (const profile of layer.byKey.values()) {

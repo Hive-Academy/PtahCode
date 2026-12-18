@@ -1,17 +1,23 @@
 /**
  * CapabilityMatrixRpcHandlers — routing learning item 7.
  *
- * The live store method is not on the lane-routing public index. These tests
- * pass a reader that returns the seed view and a local sample count, and
- * they pin the fail-closed path when `readMergedView` is absent.
+ * Exercise the registered matrix reader and use fixtures for partial snapshots
+ * and failure paths.
  */
 
 import 'reflect-metadata';
 
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import { RpcUserError } from '@ptah-extension/vscode-core';
-import type { DependencyContainer } from 'tsyringe';
-import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
+import { container, type DependencyContainer } from 'tsyringe';
+import {
+  LANE_ROUTING_TOKENS,
+  registerLaneRoutingServices,
+  type CapabilityMatrixViewReader,
+} from '@ptah-extension/lane-routing';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { createMockFileSystemProvider, createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
+import { DEFAULT_BENCHMARK_SOURCES } from '@ptah-extension/shared';
 import { CapabilityMatrixRpcHandlers } from './capability-matrix-rpc.handlers';
 
 const METHOD = 'agent:getCapabilityMatrix';
@@ -125,6 +131,135 @@ function setup(options?: {
 }
 
 describe('CapabilityMatrixRpcHandlers', () => {
+  describe('source summaries', () => {
+    const row = {
+      board: 'private-board',
+      revision: 'private-revision',
+      reference: 'https://private.example/',
+      row: 'private-row',
+      licenseId: 'MIT',
+      asOf: '2024-03-01',
+      fetchedAt: '2024-04-01',
+      modelId: 'private-model',
+      effort: 'medium',
+      taskKind: 'review',
+      rank: 2,
+      population: 3,
+      tags: ['speed'],
+    };
+    const local = {
+      id: 'team',
+      kind: 'local',
+      enabled: false,
+      weight: 2,
+      document: {
+        schemaVersion: 1,
+        name: 'Team',
+        rows: [row, { ...row, row: 'second', asOf: '2024-01-01', taskKind: 'plan' }],
+      },
+    };
+    const view = {
+      profiles: [],
+      benchmarkSources: {
+        version: 1,
+        sources: [...DEFAULT_BENCHMARK_SOURCES.sources, local],
+      },
+      unmatchedBySource: { ptah: 0, team: 2 },
+      packagedRows: [row],
+      staleBeforeMs: Date.parse('2024-03-01'),
+      hasSeedOverride: true,
+    };
+
+    it('summarizes the registered store with Ptah first and keeps snapshot inputs internal', async () => {
+      const child = container.createChildContainer();
+      const workspace = createMockWorkspaceProvider();
+      await workspace.setConfiguration('ptah', 'agentOrchestration.benchmarkSources', view.benchmarkSources);
+      child.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, workspace);
+      child.registerInstance(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER, createMockFileSystemProvider());
+      registerLaneRoutingServices(child, {
+        debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(),
+      });
+      const reader = child.resolve<CapabilityMatrixViewReader>(LANE_ROUTING_TOKENS.CAPABILITY_MATRIX_STORE);
+      const { call } = setup({ reader });
+      const result = await call({});
+      expect(result).toMatchObject({
+        sourceSummaries: [
+          { id: 'ptah', kind: 'packaged', name: 'Ptah', overrideActive: false, unmatchedCount: 0 },
+          { id: 'team', kind: 'local', rowCount: 2, unmatchedCount: 2, overrideActive: false },
+        ],
+      });
+      for (const key of ['hasSeedOverride', 'packagedRows', 'staleBeforeMs', 'benchmarkSources', 'unmatchedBySource']) {
+        expect(result).not.toHaveProperty(key);
+      }
+    });
+
+    it('returns only aggregate data from one merged read, even with an override', async () => {
+      const { call, readMergedView } = setup({ view, lastPicks: [] });
+      const result = await call({});
+      expect(readMergedView).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({
+        profiles: [],
+        lastPicks: [],
+        lastPicksUnavailable: false,
+        sourceSummaries: [
+          {
+            id: 'ptah', kind: 'packaged', name: 'Ptah', enabled: true, weight: 1,
+            rowCount: 1, asOfMin: row.asOf, asOfMax: row.asOf,
+            coverage: { modelCount: 1, taskKinds: ['review'] },
+            stale: false, unmatchedCount: 0, overrideActive: true,
+          },
+          {
+            id: 'team', kind: 'local', name: 'Team', enabled: false, weight: 2,
+            rowCount: 2, asOfMin: '2024-01-01', asOfMax: row.asOf,
+            coverage: { modelCount: 1, taskKinds: ['plan', 'review'] },
+            stale: true, unmatchedCount: 2, overrideActive: true,
+          },
+        ],
+      });
+    });
+
+    it('handles empty boards and hides path-like display names', async () => {
+      const empty = {
+        ...local, document: { ...local.document, name: '/private/file', rows: [] },
+      };
+      const { call } = setup({
+        view: {
+          ...view,
+          hasSeedOverride: false,
+          packagedRows: [],
+          unmatchedBySource: { ptah: 0, team: 0 },
+          benchmarkSources: {
+            version: 1,
+            sources: [...DEFAULT_BENCHMARK_SOURCES.sources, empty],
+          },
+        },
+      });
+      const result = await call({});
+      expect(result).toMatchObject({
+        sourceSummaries: [
+          { rowCount: 0, stale: false, asOfMin: null, asOfMax: null },
+          { name: 'team', coverage: { modelCount: 0, taskKinds: [] }, overrideActive: false },
+        ],
+      });
+      expect(JSON.stringify(result)).not.toContain('private');
+    });
+
+    it.each([
+      { benchmarkSources: undefined },
+      { benchmarkSources: { version: 1, sources: [local] } },
+      { unmatchedBySource: { ptah: 0 } },
+      { hasSeedOverride: undefined },
+      { packagedRows: undefined },
+      { staleBeforeMs: undefined },
+    ])('keeps profiles available with missing or invalid read-back %#', async (partial) => {
+      const { call } = setup({ view: { ...view, ...seedView(), ...partial } });
+      const result = await call({});
+      expect(result).not.toHaveProperty('sourceSummaries');
+      expect(result).not.toHaveProperty('benchmarkSources');
+      expect(result).toMatchObject({ profiles: [{ model: 'glm-5' }] });
+    });
+  });
+
   it('reads a fresh rotation store without resolving the route decision service', async () => {
     const { call, resolve } = setup({ lastPicks: [] });
     await expect(call({})).resolves.toMatchObject({ lastPicks: [], lastPicksUnavailable: false });
@@ -223,14 +358,14 @@ describe('CapabilityMatrixRpcHandlers', () => {
   });
 
   it('fails closed when the reader throws', async () => {
-    const { call, logger } = setup({ reject: new Error('disk') });
+    const { call, logger } = setup({ reject: new Error('/private/registry.json') });
     await expect(call(undefined)).rejects.toMatchObject({
       errorCode: 'PERSISTENCE_UNAVAILABLE',
       message: 'Capability matrix is unavailable.',
     });
     expect(logger.error).toHaveBeenCalledWith(
       'RPC: agent:getCapabilityMatrix failed',
-      expect.any(Error),
+      new Error('capability matrix read failed'),
     );
   });
 });

@@ -19,6 +19,7 @@ import {
 } from '../routing-constants';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { isStale } from './seed-source';
+import { CAPABILITY_SEED } from './seed/capability-seed.asset';
 import { INVALID_BENCHMARK_SOURCES, packagedMeasurements } from './seed-layer';
 import {
   FAMILY_PROFILE_MODEL,
@@ -1107,6 +1108,37 @@ describe('benchmark seed generations', () => {
     snapshot.resolvePair?.('codex', MODEL, task, 'max');
   const read = (store: CapabilityMatrixStore) => load(store, [], BENCHMARK_NOW);
 
+  it('reports packaged coverage and the active override from the same read-only snapshot', async () => {
+    const { store, files, workspace, set } = generationHarness();
+    const registry = sources([], { packaged: false });
+    await set(registry);
+    const packagedRows = CAPABILITY_SEED.priors.map(({ modelId, taskKind, asOf }) => ({
+      modelId, taskKind, asOf,
+    }));
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(BENCHMARK_NOW);
+    try {
+      const disabled = await store.readMergedView();
+      expect(disabled.profiles).toEqual([]);
+      expect(disabled.benchmarkSources).toEqual(registry);
+      expect(disabled.packagedRows).toEqual(packagedRows);
+      expect(disabled.hasSeedOverride).toBe(false);
+      expect(disabled.staleBeforeMs).toBe(BENCHMARK_NOW - STALENESS_AGE_MS);
+
+      files.files.set(SEED_PATH, JSON.stringify(seedFixture(91)));
+      const active = await store.readMergedView();
+      expect(active.hasSeedOverride).toBe(true);
+      expect(active.packagedRows).toEqual(packagedRows);
+      files.files.set(SEED_PATH, '{');
+      expect(await store.readMergedView()).toEqual(active);
+      files.files.delete(SEED_PATH);
+      expect(await store.readMergedView()).toEqual(disabled);
+      expect(workspace.getConfiguration).toHaveBeenCalledTimes(1);
+      expect(files.writes).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('reads the registry once per generation and invalidates both matrix views', async () => {
     const { store, files, workspace, set } = generationHarness();
     await set(sources([observation(), observation({ modelId: 'unrecognized-model', row: 'unknown' })]));
@@ -1117,7 +1149,7 @@ describe('benchmark seed generations', () => {
     expect(firstView.unmatchedBySource).toEqual({ ptah: 0, 'local-file': 1 });
     expect(firstView.profiles.map(({ model }) => model)).not.toContain('unrecognized-model');
     const firstText = files.files.get(VIEW_PATH);
-    expect(firstText).not.toMatch(/private-row|private-source|benchmarkSources|unmatchedBySource/);
+    expect(firstText).not.toMatch(/private-row|private-source|benchmarkSources|unmatchedBySource|hasSeedOverride|packagedRows|staleBeforeMs/);
     expect(workspace.getConfiguration).toHaveBeenCalledTimes(1);
 
     await set(sources([observation()], { weight: 1 }));

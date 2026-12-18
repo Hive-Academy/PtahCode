@@ -735,6 +735,21 @@ describe('bounded learning and seed precedence', () => {
     expect(learned({ model: LANE_DEFAULT_MODEL })).toBe(4);
   });
 
+  it('ranks on the adjusted pair prior once without model refinement', () => {
+    const strength = { tags: ['testing'], confidence: 0.5, contributions: [{ row: 'private' }] } as const;
+    const ranked = score({
+      candidate: CODEX, configuredModel, models: [model('alternate')],
+      choice: { ...choice([]), lowRisk: false },
+    }, 'implement', {
+      ...matrix(),
+      resolvePair: (_family, id) => id === 'alternate'
+        ? { ...matrixCell(id, value('seed', 70)), strength }
+        : matrixCell(id, value('seed', 60)),
+    });
+    expect(ranked).toMatchObject({ model: 'alternate', total: 70, parts: { prior: 70 } });
+    expect(ranked.strength).toEqual({ tags: ['testing'], confidence: 0.5 });
+  });
+
   it('never shadows a concrete seed with the neutral family bucket', () => {
     const result = score({ candidate: CODEX, configuredModel, choice: choice(runs(50, { verdict: 'failed' })) },
       'implement', matrix({ base: value('seed', 80) }));

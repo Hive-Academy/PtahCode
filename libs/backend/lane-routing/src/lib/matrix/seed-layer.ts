@@ -4,6 +4,7 @@ import {
   DEFAULT_BENCHMARK_SOURCES,
   OUTCOME_TASK_KINDS,
   type Effort,
+  type Observation,
   type OutcomeTaskKind,
   type SourceRegistry,
 } from '@ptah-extension/shared';
@@ -53,6 +54,21 @@ interface RegistrySnapshot {
 const packagedRows: readonly PackagedPrior[] = CAPABILITY_SEED.priors;
 const packagedByRow = new Map(packagedRows.map((row) => [row.row, row]));
 const projectedSummaries = new WeakSet<ValueMatrixCell>();
+
+export interface BenchmarkViewMetadata {
+  readonly hasSeedOverride: boolean;
+  readonly packagedRows: readonly Pick<Observation, 'modelId' | 'taskKind' | 'asOf'>[];
+  readonly staleBeforeMs: number;
+}
+
+/** Report the shipped rows even when the active seed excludes them. */
+export function benchmarkViewMetadata(nowMs: number, hasSeedOverride: boolean): BenchmarkViewMetadata {
+  return {
+    hasSeedOverride,
+    packagedRows: packagedRows.map(({ modelId, taskKind, asOf }) => ({ modelId, taskKind, asOf })),
+    staleBeforeMs: nowMs - STALENESS_AGE_MS,
+  };
+}
 
 /** Derived summaries are displayed on their own. Only legacy cells can act as wildcards. */
 export function isProjectedSeedSummary(cell: ValueMatrixCell): boolean {

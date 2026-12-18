@@ -68,11 +68,16 @@ import type {
 import { SETTINGS_EXPORT_VERSION } from '@ptah-extension/agent-sdk';
 import {
   BACKGROUND_ROLE_CELLS,
+  DEFAULT_BENCHMARK_SOURCES,
   TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
   decideRoleAdmission,
   type BackgroundRole,
   type BackgroundRoleMatrix,
 } from '@ptah-extension/shared';
+import {
+  MAX_SOURCE_DOCUMENT_BYTES,
+  MAX_SOURCE_REGISTRY_BYTES,
+} from '@ptah-extension/shared/schemas';
 import {
   createMockLogger,
   type MockLogger,
@@ -331,6 +336,113 @@ describe('SettingsRpcHandlers', () => {
 
       expect(result).toEqual({ success: false, error: 'key is required' });
       expect(h.workspaceProvider.getConfiguration).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('benchmark sources', () => {
+    const key = 'agentOrchestration.benchmarkSources';
+    const packaged = DEFAULT_BENCHMARK_SOURCES.sources[0];
+    const row = {
+      board: 'board',
+      revision: 'v1',
+      reference: 'https://private.example',
+      row: 'private-row',
+      licenseId: 'MIT',
+      asOf: '2024-01-01',
+      fetchedAt: '2024-01-02',
+      modelId: 'model',
+      effort: 'high',
+      taskKind: 'plan',
+      rank: 1,
+      population: 2,
+      tags: ['review'],
+    };
+    const local = {
+      id: 'local-file',
+      kind: 'local',
+      enabled: true,
+      weight: 3,
+      document: { schemaVersion: 1, name: 'Local', rows: [row] },
+    };
+    const invalidRow = {
+      ...local,
+      document: {
+        ...local.document,
+        rows: [row, { ...row, row: 'second', rank: 'private-value' }],
+      },
+    };
+    let h: Harness;
+    beforeEach(() => {
+      h = makeHarness();
+      h.handlers.register();
+    });
+
+    it('writes a validated copy including controls and rows', async () => {
+      const value = {
+        version: 1,
+        sources: [{ ...packaged, enabled: false, weight: 0.1 }, local],
+      };
+      await expect(call(h, 'settings:set', { key, value })).resolves.toEqual({
+        success: true,
+      });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith(
+        'ptah', key, value,
+      );
+      expect(h.workspaceProvider.setConfiguration.mock.calls[0][2]).not.toBe(value);
+    });
+
+    it.each([
+      { sources: [local], field: '.sources[1]' },
+      { sources: [local, packaged], field: '.sources[1]' },
+      { sources: [packaged, packaged], field: '.sources[2].id' },
+      { sources: [{ ...packaged, id: 'private-id' }], field: '.sources[1].id' },
+      { sources: [{ ...packaged, 'private-key': true }], field: '.sources[1]' },
+      { sources: [packaged, invalidRow], field: '.sources[2].document.rows (row 2).rank' },
+      {
+        sources: [packaged, { ...local, document: 'é'.repeat(MAX_SOURCE_DOCUMENT_BYTES / 2) }],
+        field: '.sources[2].document',
+      },
+      { sources: [packaged, 'é'.repeat(MAX_SOURCE_REGISTRY_BYTES / 2)], field: '' },
+    ])('refuses invalid registry at $field before writing', async ({ sources, field }) => {
+      const value = { version: 1, sources };
+      await expect(call(h, 'settings:set', { key, value })).resolves.toEqual({
+        success: false,
+        error: `Invalid ${key}${field}`,
+      });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+      expect(h.logger.error).not.toHaveBeenCalled();
+      expect(h.logger.warn).not.toHaveBeenCalled();
+      expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain('private');
+    });
+
+    it('refuses the entire settings import before applying unrelated keys', async () => {
+      h.userInteraction.showOpenDialog?.mockResolvedValue(['/tmp/settings.json']);
+      const config = {
+        'model.selected': 'new-model',
+        [key]: { version: 1, sources: [packaged, invalidRow] },
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      await expect(call(h, 'settings:import')).resolves.toEqual({
+        cancelled: false,
+        result: {
+          imported: [],
+          skipped: [],
+          errors: [`Invalid ${key}.sources[2].document.rows (row 2).rank`],
+        },
+      });
+      expect(h.importService.importSettings).not.toHaveBeenCalled();
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
+    it('keeps invalid external edits and persistence errors private', async () => {
+      h.workspaceProvider.getConfiguration.mockReturnValue({ version: 'private' });
+      await expect(call(h, 'settings:get', { key })).resolves.toEqual({
+        success: false, error: `Invalid ${key}.version`,
+      });
+      h.workspaceProvider.setConfiguration.mockRejectedValue(new Error('private'));
+      await expect(call(h, 'settings:set', { key, value: DEFAULT_BENCHMARK_SOURCES }))
+        .resolves.toEqual({ success: false, error: 'Could not save benchmark sources' });
+      expect(h.logger.error).not.toHaveBeenCalled();
     });
   });
 

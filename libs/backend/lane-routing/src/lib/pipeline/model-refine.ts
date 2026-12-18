@@ -397,8 +397,7 @@ function fitLane(input: {
       const sent = input.phases.filter((phase) => offered.has(phase.phaseId));
       if (sent.length === 0) continue;
       const figures = offeredFigures(sent, offered, input.outcomes);
-      // Try the same lane offer without advisory questions before pruning.
-      for (const fixed of input.fixed?.length ? [input.fixed, []] : [[]]) {
+      for (const { fixed, questions } of laneVariants(sent, offered, input.fixed)) {
         const payload = buildDecisionPayload({
           request: input.request,
           // Do not supply the answers alongside the classification questions.
@@ -406,12 +405,12 @@ function fitLane(input: {
           depth: fixed.length ? undefined : input.depth,
           ...(input.guidance === undefined ? {} : { guidance: input.guidance }),
           questions: [
-            ...sent.map((phase) => ({
+            ...questions.map((phase) => ({
               kind: 'lane-choice' as const,
               phaseId: phase.phaseId,
               taskKind: phase.taskKind,
               instructions: `Choose the executor for ${phase.taskKind}.`,
-              options: offered.get(phase.phaseId) ?? [],
+              options: phase.options,
             })),
             ...fixed.map(({ key, criteria, instructions }) => ({
               kind: 'fixed-criteria' as const, phaseId: key, criteria, instructions,
@@ -419,7 +418,6 @@ function fitLane(input: {
           ],
           outcomeFigures: figures,
         });
-        const questions = laneQuestions(sent, offered);
         const prompt = renderLanePrompt(
           renderPrompt(input.request, fixed), questions, figures, sanitizeGuidance(input.guidance ?? ''),
         );
@@ -559,19 +557,29 @@ function sliceOptions(
   return offered;
 }
 
-function laneQuestions(
+/** Retry identical labels without strength hints before dropping advisory questions or options. */
+function* laneVariants(
   phases: readonly LaneQuestion[],
   offered: ReadonlyMap<string, readonly DecisionOption[]>,
-): readonly {
-  readonly phaseId: string;
-  readonly instructions: string;
-  readonly options: readonly DecisionOption[];
-}[] {
-  return phases.map((phase) => ({
-    phaseId: phase.phaseId,
-    instructions: phase.instructions,
+  advisory: readonly FixedQuestion[] = [],
+) {
+  const questions = phases.map((phase) => ({
+    ...phase,
     options: offered.get(phase.phaseId) ?? [],
   }));
+  const hasStrength = questions.some(({ options }) => options.some((option) => option.strength));
+  for (const fixed of advisory.length ? [advisory, []] : [[]]) {
+    yield { fixed, questions };
+    if (hasStrength) {
+      yield {
+        fixed,
+        questions: questions.map((question) => ({
+          ...question,
+          options: question.options.map((option) => ({ ...option, strength: undefined })),
+        })),
+      };
+    }
+  }
 }
 
 function bodyBytes(

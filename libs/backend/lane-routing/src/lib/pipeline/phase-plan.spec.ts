@@ -939,6 +939,48 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
     };
   }
 
+  it.each([true, false])('keeps primary and alternate pair strength with choice=%s', (choice) => {
+    const args: GateArgs = {
+      stage: 'gate-0.1', request: 'Implement', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement' }],
+    };
+    const models = ['first', 'second'].map((id) => ({
+      id, provenance: 'reported' as const,
+      efforts: { provenance: 'native' as const, supported: ['high'], default: null },
+    }));
+    const base = makeGathered([makeLane('codex')], { 'codex:first': 75, 'codex:second': 72 }, {
+      models: new Map([['codex', { status: 'ok', models }]]),
+    });
+    const gathered: GatheredCall = {
+      ...base,
+      matrix: {
+        ...base.matrix,
+        evidence: choice ? deriveChoiceEvidence([], Date.now()) : undefined,
+        resolve: makeGathered([], {}).matrix.resolve,
+        resolvePair: (family, model, taskKind, effort) => {
+          const cell = base.matrix.resolve(family, model, taskKind);
+          if (cell.noProfile) return cell;
+          return {
+            ...cell, pairProfile: true,
+            strength: {
+              modelId: model, taskKind, effort, score: cell.score, match: 'exact',
+              estimatedEffort: false, contributions: [],
+              tags: [model === 'first' ? 'backend' : 'testing'],
+              confidence: model === 'first' ? 1 : 0.65,
+            },
+          };
+        },
+      },
+    };
+    const phase = planRoutePhases(
+      args.phases, args, gathered, gathered.rotation, false, [], () => undefined,
+    ).plans[0];
+    expect(laneQuestion(phase).options.map(({ model, strength }) => ({ model, strength }))).toEqual([
+      { model: 'first', strength: { tags: ['backend'], confidence: 1 } },
+      { model: 'second', strength: { tags: ['testing'], confidence: 0.65 } },
+    ]);
+  });
+
   describe('Antigravity model pools', () => {
     function planWithPool(geminiPercent: number, model?: string, reviewerConflict = false): PhasePlan {
       const args: GateArgs = {

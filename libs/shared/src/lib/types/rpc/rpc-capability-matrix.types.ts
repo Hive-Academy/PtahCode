@@ -55,12 +55,34 @@ export interface AgentCapabilityMatrixProfile {
   readonly cells: Readonly<Record<OutcomeTaskKind, AgentCapabilityMatrixCell>>;
 }
 
+/** Display-only metadata from the same generation as the merged profiles. */
+export interface BenchmarkSourceSummary {
+  readonly id: string;
+  readonly kind: 'packaged' | 'local';
+  readonly enabled: boolean;
+  readonly weight: number;
+  readonly name: string;
+  readonly rowCount: number;
+  readonly asOfMin: string | null;
+  readonly asOfMax: string | null;
+  /** Distinct model IDs and task kinds in this source, including unmatched rows. */
+  readonly coverage: {
+    readonly modelCount: number;
+    readonly taskKinds: readonly OutcomeTaskKind[];
+  };
+  readonly stale: boolean;
+  readonly unmatchedCount: number;
+  /** Snapshot-wide v1 seed override, also relevant to gap-filling imports. */
+  readonly overrideActive: boolean;
+}
+
 /** Result of `agent:getCapabilityMatrix`. */
 export interface AgentGetCapabilityMatrixResult {
   readonly profiles: readonly AgentCapabilityMatrixProfile[];
   /** Most recent selected executor for each routing key, oldest first. */
   readonly lastPicks?: readonly { readonly key: string; readonly candidateId: string }[];
   readonly lastPicksUnavailable?: boolean;
+  readonly sourceSummaries?: readonly BenchmarkSourceSummary[];
   /** Read-back for source controls. Never included in a settings export. */
   readonly benchmarkSources?: SourceRegistry;
   readonly unmatchedBySource?: Readonly<Record<string, number>>;
