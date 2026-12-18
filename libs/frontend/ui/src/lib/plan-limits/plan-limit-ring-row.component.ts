@@ -28,8 +28,8 @@ let nextRingId = 0;
         [max]="100"
         [tone]="r.tone"
         centerTextWeight="semibold"
-        [centerText]="r.valueText"
-        [valueText]="r.ariaValueText"
+        [centerText]="reached() ? value() + '%' : r.valueText"
+        [valueText]="reached() ? value() + '% · At limit' : r.ariaValueText"
         [ariaLabel]="ringAriaLabel()"
         [centerOnly]="true"
         [showValue]="true"
@@ -71,22 +71,19 @@ export class PlanLimitRingRowComponent {
   protected readonly detailsOpen = signal(false);
   protected readonly detailsId = `ptah-plan-limit-ring-detail-${++nextRingId}`;
   protected readonly badge = computed(() => statusBadgeFor(this.row()));
-  /**
-   * `stripes` alone is not enough: a confirmed exhaustion with no usage value
-   * (`measuredPercent === null`, ring center reads "No reading") can still
-   * carry a stale `usedSource: 'estimated'` on the window. Require an actual
-   * reading so the cue never contradicts "No reading" (PtahCode review).
-   */
+  protected readonly reached = computed(() => this.row().state === 'limit-reached');
+  // A confirmed hit supplies the fill even if the last reading was estimated.
   protected readonly estimated = computed(() => {
     const r = this.row();
-    return r.stripes && r.measuredPercent !== null;
+    return !this.reached() && r.stripes && r.measuredPercent !== null;
   });
   protected readonly ringAriaLabel = computed(() => {
     const r = this.row();
+    if (this.reached()) return r.label;
     return this.estimated() ? `${r.ariaLabel} Estimated reading.` : r.ariaLabel;
   });
   // Only readableRows reach this component. Their percent is always non-null.
-  protected readonly value = computed(() => this.row().measuredPercent ?? this.row().percent ?? 0);
+  protected readonly value = computed(() => this.row().percent ?? 0);
   protected readonly resetText = computed(() => {
     const r = this.row();
     return r.resetSpan ? `Resets in ${r.resetSpan}` : (r.resetRelative ?? 'Reset time unknown');

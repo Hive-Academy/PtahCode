@@ -67,6 +67,8 @@ export const PROVIDER_REASON_LABELS: Readonly<
   },
 };
 
+export const MISSING_API_KEY_LABEL = 'API key missing. Add it in Settings.';
+
 /** The one route-level unavailable reason: no session to read from. */
 export const NO_OPEN_SESSION_LABEL =
   'No open session to read this account’s usage from.';
