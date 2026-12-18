@@ -1,3 +1,16 @@
+---
+id: TASK_2026_1179_d13
+status: done
+type: BUGFIX
+title: "Fix D13 \"stop-but-alive session\" defect"
+depends_on: []
+created: "2026-11-15T02:06:14+02:00"
+updated: "2026-11-15T02:44:33+02:00"
+description: "Keep session status, routing and reports consistent after a child session or lane stops."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 ﻿# Task: Fix D13 "stop-but-alive session" defect
 
 **Relates to:** TASK_2026_1168_7335

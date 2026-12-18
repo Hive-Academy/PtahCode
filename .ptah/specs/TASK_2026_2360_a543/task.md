@@ -4,7 +4,6 @@ status: done
 type: BUGFIX
 title: Fix false Connected status for Claude and Antigravity on a clean profile
 depends_on: []
-relates_to: [TASK_2026_2337_6d89]
 created: '2026-11-29T21:10:00.000Z'
 updated: '2026-12-14T00:00:00.000Z'
 description: >-

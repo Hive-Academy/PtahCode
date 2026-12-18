@@ -8,8 +8,6 @@ created: "2026-11-15T16:03:10.151Z"
 updated: '2026-12-14T00:00:00.000Z'
 description: "Extend the workflow skeleton to work with non-software tasks (research, content, operations)"
 estimate: L
-relates_to:
-  - TASK_2026_977_0876
 ---
 
 <!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->

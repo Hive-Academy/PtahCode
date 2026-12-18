@@ -1,3 +1,16 @@
+---
+id: TASK_2026_2498_tok
+status: done
+type: BUGFIX
+title: "Require a token from every MCP caller"
+depends_on: []
+created: "2026-12-16T12:48:39+02:00"
+updated: "2026-12-17T14:48:52+02:00"
+description: "Require authentication for every HTTP MCP caller and correct tool permission classes."
+---
+
+<!-- Ptah carrier: machine-owned metadata. Ptah rewrites the frontmatter above. Do NOT write prose here — prose belongs in ./context.md. -->
+
 # TASK_2026_2498 — Require a token from every MCP caller
 
 Status: in_review

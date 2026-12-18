@@ -18,6 +18,7 @@ jest.mock('@ptah-extension/workspace-intelligence', () => ({
     '**/dist/**',
     '**/.git/**',
     '**/build/**',
+    '**/.ptah/specs/**',
   ],
 }));
 
@@ -300,10 +301,41 @@ describe('buildSearchNamespace', () => {
     expect(fsProvider.findFiles).toHaveBeenCalledTimes(1);
     const call = fsProvider.findFiles.mock.calls[0];
     expect(call[0]).toBe('src/**/*.ts');
+    expect(call[1]).toContain('**/.ptah/specs/**');
     expect(call[2]).toBe(50);
     expect(call[3]).toBe('D:/workspace'); // session root as cwd
     // Results normalized to workspace-relative.
     expect(paths).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  it.each([
+    '.ptah/specs/**/task.md',
+    '**/.ptah/specs/TASK_*/*.md',
+    '{src,.ptah/specs}/**/*.md',
+    '{.ptah/specs,docs}/**/*.md',
+  ])('findFiles() removes only the specs exclusion for %s', async (pattern) => {
+    const fsProvider = createFileSystemProviderMock();
+    const ns = buildSearchNamespace(
+      createDeps(
+        createWorkspaceAnalyzerMock(),
+        createContextOrchestrationMock(),
+        createWorkspaceProviderMock('D:/workspace'),
+        fsProvider,
+      ),
+    );
+
+    await ns.findFiles(pattern);
+    expect(fsProvider.findFiles.mock.calls[0][1]).toEqual([
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/.git/**',
+      '**/build/**',
+    ]);
+
+    await ns.findFiles('.ptah/specs-old/**/*.md');
+    expect(fsProvider.findFiles.mock.calls[1][1]).toContain(
+      '**/.ptah/specs/**',
+    );
   });
 
   it('findFiles() defaults limit to 20 when not provided', async () => {

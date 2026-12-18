@@ -17,21 +17,21 @@ function caller(outcome: ToolCallOutcome): McpToolCaller {
 
 /** The shape `ptah_code_search_symbols` writes, with one hit. */
 function symbolText(
-  filePath: string,
+  file: string,
   coverage: Record<string, unknown>,
-  symbolName = 'foo',
+  name = 'foo',
 ): string {
   return JSON.stringify({
     index: { symbolCount: 4, reindexInFlight: true },
     coverage,
-    bm25Only: false,
     hits: [
       {
-        subject: 'foo',
-        filePath,
-        symbolName,
+        file,
+        name,
         kind: 'function',
-        text: 'export function foo',
+        startLine: 1,
+        endLine: 3,
+        signature: `export function ${name}()`,
         score: 0.02,
       },
     ],
@@ -47,6 +47,19 @@ const UNKNOWN_COVERAGE = {
 describe('searchSymbol', () => {
   const callerFor = (outcome: ToolCallOutcome) =>
     searchSymbol(caller(outcome), ROOT, 'foo', FILE);
+
+  it('requests JSON with index and coverage for the settle poll', async () => {
+    const callTool = jest.fn(async () =>
+      result(symbolText(FILE, UNKNOWN_COVERAGE)),
+    );
+    const probe = await searchSymbol({ callTool }, ROOT, 'foo', FILE);
+    expect(probe.found).toBe(true);
+    expect(callTool).toHaveBeenCalledWith('ptah_code_search_symbols', {
+      query: 'foo',
+      maxResults: 10,
+      includeCoverage: true,
+    });
+  });
 
   it('counts the expected file under unknown coverage and stays errored', async () => {
     const probe = await callerFor(
@@ -141,12 +154,15 @@ describe('searchSymbol', () => {
           status: 'building',
           retryAfterMs: 500,
           index: { symbolCount: 1 },
+          coverage: { clean: true },
           hits: [
             {
-              filePath: `${ROOT}/${FILE}`,
-              symbolName: 'foo',
+              file: FILE,
+              name: 'foo',
               kind: 'function',
-              text: 'export function foo',
+              startLine: 1,
+              endLine: 3,
+              signature: 'export function foo()',
               score: 0.02,
             },
           ],
