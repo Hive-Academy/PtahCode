@@ -71,7 +71,8 @@ why it goes wrong, and fix it.
 | --- | --- | --- | --- | --- |
 | PR1 | Failure classification + antigravity seed match | D1-D3, C5 | #1919 | merged (5ee414242f) |
 | PR2 | Scoring: challenger slot, exploration, seed fixes (TASK_2026_2521_467a) | B1-B6 | #1920 | merged (86fcab6f5e) |
-| PR3 | Base-knowledge layer + user sources + settings UI | C1-C4, C6 | - | planned; starts after PR2/PR4 merge |
-| PR4 | Adoption: enforce pins, prompt, real-phase roster (TASK_2026_2522_1e32) | A1-A4 | #1926 | open; 14 CodeRabbit findings fixed in 182c2dd409; CI pending |
+| PR3 | Base-knowledge layer + user sources + settings UI (TASK_2026_2533_90cd) | C1-C4, C6 | (this PR) | in review |
+| PR4 | Adoption: enforce pins, prompt, real-phase roster (TASK_2026_2522_1e32) | A1-A4 | #1926 | merged (2294c963ee) |
 | Child | Gemini Decision 2 decision-model endpoint (TASK_2026_2527_e8fa) | - | #1928 | merged (87b32fed7e) |
 | Child | Gemini scoring ideas 1, 2, 5 (TASK_2026_2528_9e14) | - | #1929 | merged (63dbb18b0a) |
+| Child | PR4 finding 8: below-floor lane default (TASK_2026_2534_06e7) | - | #1935 | in review |
