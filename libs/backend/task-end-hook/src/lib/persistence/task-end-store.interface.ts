@@ -221,6 +221,10 @@ export interface ITaskCloseOutStore {
   clearIdentityConflict(runId: string): boolean;
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
   getCloseOut(runId: string): CloseOutRunRecord | null;
+  getOrCreateCloseOutSessionSnapshot(
+    runId: string,
+    match: () => readonly string[],
+  ): readonly string[];
   getCloseOutForTask(
     repoId: string,
     taskId: string,

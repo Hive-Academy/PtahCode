@@ -53,6 +53,7 @@ export interface SessionChildCloseHost {
   readonly hasPendingPermission: (child: SessionChildRecord) => boolean;
   readonly hasQueuedMessages: (child: SessionChildRecord) => boolean;
   readonly hasLiveTurn: (child: SessionChildRecord) => boolean;
+  readonly reserveCloseOwnership: (childSessionId: string) => () => void;
   readonly endQuietChild: (
     childSessionId: string,
     sdkSessionId?: string,
@@ -183,17 +184,26 @@ export class SessionChildCloseController {
     }
   }
 
-  async closeForTask(
+  matchingChildren(
     query: SessionChildCloseForTaskQuery,
-  ): Promise<SessionChildCloseForTaskResult> {
+  ): readonly SessionChildRecord[] {
     const normalizedRoot = query.mainRoot
       ? normalizeWorkspaceRoot(query.mainRoot)
       : '';
     const linkedIds = new Set(
       (query.sessionIds ?? []).map((id) => id.trim()).filter(Boolean),
     );
-    const candidates = this.host.listAllRecords();
+    return this.host
+      .listAllRecords()
+      .filter((child) =>
+        matchesTaskOrBranch(child, query, normalizedRoot, linkedIds),
+      );
+  }
 
+  async closeForTask(
+    query: SessionChildCloseForTaskQuery,
+  ): Promise<SessionChildCloseForTaskResult> {
+    const candidates = this.matchingChildren(query);
     const closed: string[] = [];
     const deferred: string[] = [];
     const skipped: {
@@ -203,11 +213,7 @@ export class SessionChildCloseController {
 
     for (const child of candidates) {
       // Earlier closes can yield to relinking or succession.
-      if (
-        this.host.getRecord(child.childSessionId) !== child ||
-        !matchesTaskOrBranch(child, query, normalizedRoot, linkedIds)
-      )
-        continue;
+      if (this.host.getRecord(child.childSessionId) !== child) continue;
       const result = await this.close({
         callerSessionId: child.parentSessionId,
         childSessionId: child.childSessionId,
@@ -272,12 +278,8 @@ export class SessionChildCloseController {
         `session ${id} has a handoff or succession in flight; nothing was closed.`,
       );
     }
-    if (child.heldCompletion || this.host.hasPendingDelivery(id)) {
-      return refuse(
-        'held-completion',
-        'The child has an undelivered completion.',
-      );
-    }
+    const completion = this.checkCompletion(child);
+    if (completion) return completion;
     if (this.host.hasPendingPermission(child)) {
       return refuse(
         'pending-permission',
@@ -300,6 +302,15 @@ export class SessionChildCloseController {
       );
     }
     return null;
+  }
+
+  private checkCompletion(
+    child: SessionChildRecord,
+  ): SessionChildCloseResult | null {
+    return child.heldCompletion ||
+      this.host.hasPendingDelivery(child.childSessionId)
+      ? refuse('held-completion', 'The child has an undelivered completion.')
+      : null;
   }
 
   private async closeOwned(
@@ -364,15 +375,30 @@ export class SessionChildCloseController {
     const postBlocker = this.checkBlockers(current);
     if (postBlocker) return postBlocker;
     if (!current.terminalStatus) {
-      const stop = await this.host.endQuietChild(id, current.sdkSessionId);
-      if (!stop.stopped) {
-        return refuse(
-          'still-active',
-          stop.detail ??
-            `session ${id} is still active and could not be ended quietly; nothing was cleared.`,
-        );
+      const releaseOwnership = this.host.reserveCloseOwnership(id);
+      try {
+        const stop = await this.host.endQuietChild(id, current.sdkSessionId);
+        if (!stop.stopped) {
+          return refuse(
+            'still-active',
+            stop.detail ??
+              `session ${id} is still active and could not be ended quietly; nothing was cleared.`,
+          );
+        }
+        const stoppedChild = this.host.getRecord(id);
+        if (
+          !stoppedChild ||
+          this.host.isDisposed() ||
+          stoppedChild.sdkSessionId !== current.sdkSessionId
+        ) {
+          return refuse('still-active', 'Session changed during stop.');
+        }
+        this.host.finalizeEndedChild(id);
+        const completion = this.checkCompletion(stoppedChild);
+        if (completion) return completion;
+      } finally {
+        releaseOwnership();
       }
-      this.host.finalizeEndedChild(id);
     }
 
     const cleared = this.host.removeEndedChild(id);
@@ -384,7 +410,8 @@ export class SessionChildCloseController {
         tab.outcome === 'unavailable' ||
         (tab.outcome === 'skipped' && tab.reason === 'live-turn');
     }
-    if (deferred) this.scheduleDeferredTabClose(target);
+    if (deferred)
+      this.scheduleDeferredTabClose(target, tab.outcome === 'unavailable');
     return {
       ok: true,
       childSessionId: id,
@@ -397,6 +424,7 @@ export class SessionChildCloseController {
 
   private scheduleDeferredTabClose(
     target: Extract<AgentSessionCloseTabTarget, { sessionId: string | null }>,
+    unavailable: boolean,
   ): void {
     if (this.host.isDisposed()) return;
     const existing = this.deferredTabs.get(target.tabId);
@@ -415,18 +443,21 @@ export class SessionChildCloseController {
         void this.retryDeferredTab(target.tabId);
       },
     );
-    if (!watchingRoot) {
+    if (!watchingRoot || unavailable) {
       this.armRetryTimer(entry);
     }
   }
 
-  private armRetryTimer(entry: DeferredTabCloseEntry): void {
+  private armRetryTimer(
+    entry: DeferredTabCloseEntry,
+    delay = this.retryDelayMs,
+  ): void {
     if (this.host.isDisposed()) return;
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       void this.retryDeferredTab(entry.target.tabId);
-    }, this.retryDelayMs);
+    }, delay);
     entry.timer.unref?.();
   }
 
@@ -443,11 +474,11 @@ export class SessionChildCloseController {
     try {
       const [reply] = await this.host.closeTabs([entry.target]);
       if (this.deferredTabs.get(tabId) !== entry) return;
-      if (
-        !reply ||
-        reply.outcome === 'unavailable' ||
-        (reply.outcome === 'skipped' && reply.reason === 'live-turn')
-      ) {
+      if (!reply || reply.outcome === 'unavailable') {
+        this.retryUnavailableTab(entry);
+        return;
+      }
+      if (reply.outcome === 'skipped' && reply.reason === 'live-turn') {
         if (entry.attempts < this.maxRetryAttempts) {
           this.armRetryTimer(entry);
         } else {
@@ -463,16 +494,24 @@ export class SessionChildCloseController {
       );
     } catch (error: unknown) {
       // degradation-audit: reported - deferred close never disrupts host lifecycle.
-      if (
-        this.deferredTabs.get(tabId) === entry &&
-        entry.attempts < this.maxRetryAttempts
-      )
-        this.armRetryTimer(entry);
+      if (this.deferredTabs.get(tabId) === entry)
+        this.retryUnavailableTab(entry);
       this.host.log(
         `deferred tab close for ${tabId} failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
       entry.inFlight = false;
     }
+  }
+
+  private retryUnavailableTab(entry: DeferredTabCloseEntry): void {
+    const exponent = Math.min(
+      6,
+      Math.max(0, entry.attempts - this.maxRetryAttempts + 1),
+    );
+    this.armRetryTimer(
+      entry,
+      Math.min(30_000, this.retryDelayMs * 2 ** exponent),
+    );
   }
 }

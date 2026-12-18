@@ -735,6 +735,8 @@ export interface ISessionSpawner {
   closeForTask?(
     query: SessionChildCloseForTaskQuery,
   ): Promise<SessionChildCloseForTaskResult>;
+  /** Snapshot registry IDs before task close-out starts its side effects. */
+  matchForTask?(query: SessionChildCloseForTaskQuery): readonly string[];
   /** Live children as UI descriptors — serves `chat:agent-sessions` for late tab adoption. */
   listUiDescriptors(
     workspaceRoot?: string,

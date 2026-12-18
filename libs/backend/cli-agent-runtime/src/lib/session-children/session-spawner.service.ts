@@ -2406,6 +2406,12 @@ export class SessionSpawnerService implements ISessionSpawner {
     return this.getSessionCloser().closeForTask(query);
   }
 
+  matchForTask(query: SessionChildCloseForTaskQuery): readonly string[] {
+    return this.getSessionCloser()
+      .matchingChildren(query)
+      .map((child) => child.childSessionId);
+  }
+
   private getSessionCloser(): SessionChildCloseController {
     this.sessionCloser ??= new SessionChildCloseController({
       isDisposed: () => this.disposed,
@@ -2457,6 +2463,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         const work = readHandoffSdkWork(root);
         return isRootBusy(root) || (work !== undefined && work.length > 0);
       },
+      reserveCloseOwnership: (id) => this.registry.reserveCloseOwnership(id),
       endQuietChild: async (childSessionId, sdkSessionId) => {
         const runtime = this.runtimes.get(childSessionId);
         if (runtime) runtime.stopping = true;

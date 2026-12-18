@@ -197,10 +197,16 @@ export class TaskCloseOutService {
     }: TaskCloseOutRequest,
     manual: boolean,
   ): Promise<CloseOutRunRecord> {
-    const { mainRoot, steps, linked } = this.requireRun(runId);
-    // A stored branch can be reused before an incomplete run is retried.
-    const allowBranchMatch =
-      linked && steps.every((step) => step.state === 'pending');
+    const run = this.requireRun(runId);
+    const { mainRoot } = run;
+    let closeIds: readonly string[] | undefined;
+    if (autoCloseSessions === true) {
+      try {
+        closeIds = this.snapshotSessionIds(run, sessionIds);
+      } catch (error: unknown) {
+        this.recordSessionCloseFailure(runId, error);
+      }
+    }
     await this.step(
       runId,
       'memory',
@@ -234,23 +240,38 @@ export class TaskCloseOutService {
       manual,
     );
     await this.learn(this.requireRun(runId), manual, bypassBackoff ?? false);
-    await this.closeLinkedSessions(
-      this.requireRun(runId),
-      sessionIds,
-      autoCloseSessions === true,
-      allowBranchMatch,
-    );
+    if (closeIds)
+      await this.closeLinkedSessions(this.requireRun(runId), closeIds);
     await this.cleanupSteps(this.requireRun(runId), allowRemoval, manual);
     return this.requireRun(runId);
+  }
+
+  private snapshotSessionIds(
+    record: CloseOutRunRecord,
+    sessionIds: readonly string[],
+  ): readonly string[] {
+    const closer = this.sessionCloser;
+    if (!closer) return sessionIds;
+    // Branch names may be reused after close-out has started.
+    const ids = this.store.getOrCreateCloseOutSessionSnapshot(
+      record.runId,
+      () =>
+        record.linked && record.steps.every((step) => step.state === 'pending')
+          ? closer.matchForTask({
+              taskId: record.taskId,
+              branch: record.branch,
+              mainRoot: record.mainRoot,
+              sessionIds,
+            })
+          : [],
+    );
+    return [...new Set([...sessionIds, ...ids])];
   }
 
   private async closeLinkedSessions(
     record: CloseOutRunRecord,
     sessionIds: readonly string[],
-    autoCloseSessions: boolean,
-    allowBranchMatch: boolean,
   ): Promise<void> {
-    if (!autoCloseSessions) return;
     const previous = this.sessionOutcomes.get(record.runId);
     if (!this.sessionCloser) {
       this.sessionOutcomes.set(record.runId, {
@@ -265,7 +286,7 @@ export class TaskCloseOutService {
     try {
       const result = await this.sessionCloser.closeForTask({
         taskId: record.taskId,
-        branch: allowBranchMatch ? record.branch : '',
+        branch: '',
         mainRoot: record.mainRoot,
         sessionIds: [
           ...new Set([
@@ -295,19 +316,24 @@ export class TaskCloseOutService {
         skipped: [...skipped.values()],
       });
     } catch (error: unknown) {
-      // degradation-audit: reported - session close failure must not block worktree/branch cleanup.
-      this.logger.error(
-        '[task-close-out] session close failed',
-        error instanceof Error ? error : new Error(String(error)),
-      );
-      this.sessionOutcomes.set(record.runId, {
-        state: 'failed',
-        reason: 'session-close-failed',
-        closed: previous?.closed ?? [],
-        deferred: previous?.deferred ?? [],
-        skipped: previous?.skipped ?? [],
-      });
+      this.recordSessionCloseFailure(record.runId, error);
     }
+  }
+
+  private recordSessionCloseFailure(runId: string, error: unknown): void {
+    // degradation-audit: reported - session close failure must not block worktree/branch cleanup.
+    this.logger.error(
+      '[task-close-out] session close failed',
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    const previous = this.sessionOutcomes.get(runId);
+    this.sessionOutcomes.set(runId, {
+      state: 'failed',
+      reason: 'session-close-failed',
+      closed: previous?.closed ?? [],
+      deferred: previous?.deferred ?? [],
+      skipped: previous?.skipped ?? [],
+    });
   }
 
   private async learn(

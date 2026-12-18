@@ -110,6 +110,41 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     expect(h.closeTabs).not.toHaveBeenCalled();
   });
 
+  it('keeps ownership stable and suppresses new turn delivery during a quiet stop', async () => {
+    const h = await setup();
+    const { childSessionId } = await h.startChild({ branch: 'feat/stopping' });
+    let finishStop!: () => void;
+    h.adapter.interruptSession.mockImplementationOnce(
+      (id) =>
+        new Promise<void>((resolve) => {
+          finishStop = () => {
+            h.active.delete(id);
+            resolve();
+          };
+        }),
+    );
+
+    const closing = h.spawner.close({
+      callerSessionId: PARENT,
+      childSessionId,
+    });
+    await flush();
+    expect(h.adapter.interruptSession).toHaveBeenCalledWith(
+      childSessionId,
+      'parent-stop',
+    );
+    expect(
+      h.registry.reparent(childSessionId, 'successor', undefined),
+    ).toBeUndefined();
+    expect(h.registry.get(childSessionId)?.parentSessionId).toBe(PARENT);
+    h.turnEnded(childSessionId);
+    await flush();
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+    finishStop();
+    await expect(closing).resolves.toMatchObject({ ok: true, cleared: true });
+  });
+
   it('refuses unattributed caller, unknown child, and non-owned child', async () => {
     const h = await setup();
     const child = await h.startChild({ branch: 'feat/ownership' });
@@ -479,6 +514,41 @@ describe('SessionSpawnerService.close and closeForTask (P6)', () => {
     expect(
       h.spawner['sessionCloser']?.hasDeferredTab(stuck.childSessionId),
     ).toBe(false);
+  });
+
+  it('closes a deferred tab when the renderer returns after the turn retry budget', async () => {
+    const h = await setup();
+    const { childSessionId } = await h.startChild({
+      branch: 'feat/renderer-return',
+    });
+    h.closeTabs
+      .mockResolvedValueOnce([
+        { tabId: childSessionId, outcome: 'skipped', reason: 'safe-to-close' },
+      ])
+      .mockResolvedValue([{ tabId: childSessionId, outcome: 'unavailable' }]);
+    await expect(
+      h.spawner.close({ callerSessionId: PARENT, childSessionId }),
+    ).resolves.toMatchObject({ ok: true, tab: { outcome: 'deferred' } });
+
+    for (
+      let attempt = 0;
+      attempt < DEFERRED_TAB_CLOSE_MAX_ATTEMPTS + 1;
+      attempt++
+    ) {
+      jest.advanceTimersByTime(30_000);
+      await flush();
+    }
+    expect(h.closeTabs).toHaveBeenCalledTimes(
+      DEFERRED_TAB_CLOSE_MAX_ATTEMPTS + 3,
+    );
+    h.closeTabs.mockResolvedValue([
+      { tabId: childSessionId, outcome: 'closed' },
+    ]);
+    jest.advanceTimersByTime(30_000);
+    await flush();
+    expect(h.spawner['sessionCloser']?.hasDeferredTab(childSessionId)).toBe(
+      false,
+    );
   });
 
   it('closeForTask closes only linked children (by taskId or branch), skips busy linked children, and leaves unlinked children untouched', async () => {

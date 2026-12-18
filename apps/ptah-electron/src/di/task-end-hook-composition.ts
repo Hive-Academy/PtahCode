@@ -677,20 +677,22 @@ function createGitReadRunner(container: DependencyContainer): GitReadRunner {
 function createSessionClosePort(
   container: DependencyContainer,
 ): SessionClosePort {
+  const spawner = () =>
+    container.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true)
+      ? container.resolve<ISessionSpawner>(
+          CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+        )
+      : undefined;
   return {
+    matchForTask: (input) => spawner()?.matchForTask?.(input) ?? [],
     async closeForTask(input) {
-      if (
-        !container.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true)
-      ) {
-        return { closed: [], deferred: [], skipped: [] };
-      }
-      const spawner = container.resolve<ISessionSpawner>(
-        CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+      return (
+        spawner()?.closeForTask?.(input) ?? {
+          closed: [],
+          deferred: [],
+          skipped: [],
+        }
       );
-      if (!spawner.closeForTask) {
-        return { closed: [], deferred: [], skipped: [] };
-      }
-      return spawner.closeForTask(input);
     },
   };
 }

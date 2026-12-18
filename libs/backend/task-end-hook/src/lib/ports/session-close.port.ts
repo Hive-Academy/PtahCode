@@ -24,6 +24,7 @@ export interface CloseOutSessionCloseResult {
 }
 
 export interface SessionClosePort {
+  matchForTask(input: CloseOutSessionCloseInput): readonly string[];
   closeForTask(
     input: CloseOutSessionCloseInput,
   ): Promise<CloseOutSessionCloseResult>;

@@ -898,47 +898,42 @@ describe('git read runner', () => {
     );
   });
 
-  it('SessionClosePort delegates to ISessionSpawner.closeForTask when bound and returns empty when absent', async () => {
+  it('SessionClosePort delegates matching and closing when the spawner is bound', async () => {
     const { c } = compose();
     const port = c.resolve<SessionClosePort>(
       TASK_END_TOKENS.SESSION_CLOSE_PORT,
     );
 
-    await expect(
-      port.closeForTask({
-        taskId: 'TASK_2026_1',
-        branch: 'feat/task',
-        mainRoot: '/repo',
-        sessionIds: ['s1'],
-      }),
-    ).resolves.toEqual({ closed: [], deferred: [], skipped: [] });
+    const input = {
+      taskId: 'TASK_2026_1',
+      branch: 'feat/task',
+      mainRoot: '/repo',
+      sessionIds: ['s1'],
+    };
+    expect(port.matchForTask(input)).toEqual([]);
+    await expect(port.closeForTask(input)).resolves.toEqual({
+      closed: [],
+      deferred: [],
+      skipped: [],
+    });
 
+    const matchForTask = jest.fn().mockReturnValue(['c-1', 'c-2']);
     const closeForTask = jest.fn().mockResolvedValue({
       closed: ['c-1'],
       deferred: [],
       skipped: [{ sessionId: 'c-2', reason: 'live-turn' }],
     });
     c.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, {
-      useValue: { closeForTask },
+      useValue: { closeForTask, matchForTask },
     });
 
-    await expect(
-      port.closeForTask({
-        taskId: 'TASK_2026_1',
-        branch: 'feat/task',
-        mainRoot: '/repo',
-        sessionIds: ['s1'],
-      }),
-    ).resolves.toEqual({
+    expect(port.matchForTask(input)).toEqual(['c-1', 'c-2']);
+    expect(matchForTask).toHaveBeenCalledWith(input);
+    await expect(port.closeForTask(input)).resolves.toEqual({
       closed: ['c-1'],
       deferred: [],
       skipped: [{ sessionId: 'c-2', reason: 'live-turn' }],
     });
-    expect(closeForTask).toHaveBeenCalledWith({
-      taskId: 'TASK_2026_1',
-      branch: 'feat/task',
-      mainRoot: '/repo',
-      sessionIds: ['s1'],
-    });
+    expect(closeForTask).toHaveBeenCalledWith(input);
   });
 });

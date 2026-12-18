@@ -47,6 +47,7 @@ const logger = (): Logger => {
 
 class Store implements ITaskCloseOutStore {
   private record: CloseOutRunRecord | null = null;
+  private sessionSnapshot?: readonly string[];
   mergedTaskIds(): ReadonlySet<string> {
     return new Set(this.record ? [this.record.taskId] : []);
   }
@@ -102,6 +103,12 @@ class Store implements ITaskCloseOutStore {
   }
   getCloseOut(): CloseOutRunRecord | null {
     return this.record;
+  }
+  getOrCreateCloseOutSessionSnapshot(
+    _runId: string,
+    match: () => readonly string[],
+  ): readonly string[] {
+    return (this.sessionSnapshot ??= match());
   }
   getCloseOutForTask(): CloseOutRunRecord | null {
     return this.record;
@@ -1086,6 +1093,7 @@ describe('TaskCloseOutService', () => {
   it('closes linked child sessions when autoCloseSessions is enabled and reports closed and skipped in run status', async () => {
     const store = new Store();
     const sessionCloser: SessionClosePort = {
+      matchForTask: jest.fn().mockReturnValue(['child-2', 'child-3']),
       closeForTask: jest.fn().mockResolvedValue({
         closed: ['child-1', 'child-2'],
         deferred: ['child-2'],
@@ -1112,9 +1120,9 @@ describe('TaskCloseOutService', () => {
     });
     expect(sessionCloser.closeForTask).toHaveBeenCalledWith({
       taskId: input.taskId,
-      branch: input.branch,
+      branch: '',
       mainRoot: input.mainRoot,
-      sessionIds: ['child-1'],
+      sessionIds: ['child-1', 'child-2', 'child-3'],
     });
     const expectedSessions = {
       state: 'succeeded',
@@ -1154,6 +1162,7 @@ describe('TaskCloseOutService', () => {
   it('does not auto-close child sessions when autoCloseSessions is false or omitted', async () => {
     const store = new Store();
     const sessionCloser: SessionClosePort = {
+      matchForTask: jest.fn(),
       closeForTask: jest.fn(),
     };
     const service = new TaskCloseOutService(
@@ -1177,6 +1186,7 @@ describe('TaskCloseOutService', () => {
   it('records no-linked-children when autoCloseSessions is enabled and no children match', async () => {
     const store = new Store();
     const sessionCloser: SessionClosePort = {
+      matchForTask: jest.fn().mockReturnValue([]),
       closeForTask: jest
         .fn()
         .mockResolvedValue({ closed: [], deferred: [], skipped: [] }),
@@ -1207,23 +1217,38 @@ describe('TaskCloseOutService', () => {
   it('records session-close-failed without blocking cleanup when SessionClosePort throws', async () => {
     const store = new Store();
     const sessionCloser: SessionClosePort = {
-      closeForTask: jest.fn().mockRejectedValue(new Error('closer crashed')),
+      matchForTask: jest
+        .fn()
+        .mockReturnValueOnce(['original-child'])
+        .mockReturnValue(['reused-branch-child']),
+      closeForTask: jest
+        .fn()
+        .mockRejectedValueOnce(new Error('closer crashed'))
+        .mockResolvedValue({
+          closed: ['original-child'],
+          skipped: [],
+          deferred: [],
+        }),
     };
     const log = logger();
-    const service = new TaskCloseOutService(
-      store,
-      { curateEndedSession: jest.fn() },
-      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
-      {
-        inspectTaskWorktree: jest.fn(),
-        removeWorktree: jest.fn(),
-        deleteBranch: jest.fn(),
-      },
-      log,
-      undefined,
-      sessionCloser,
-    );
-    const run = await service.run({ ...input, autoCloseSessions: true });
+    const createService = () =>
+      new TaskCloseOutService(
+        store,
+        { curateEndedSession: jest.fn() },
+        { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+        {
+          inspectTaskWorktree: jest.fn(),
+          removeWorktree: jest.fn(),
+          deleteBranch: jest.fn(),
+        },
+        log,
+        undefined,
+        sessionCloser,
+      );
+    const run = await createService().run({
+      ...input,
+      autoCloseSessions: true,
+    });
     expect(run.sessions).toEqual({
       state: 'failed',
       reason: 'session-close-failed',
@@ -1238,5 +1263,17 @@ describe('TaskCloseOutService', () => {
     expect(run.steps.find((step) => step.step === 'worktree')?.state).toBe(
       'refused',
     );
+    const retry = await createService().run({
+      ...input,
+      autoCloseSessions: true,
+    });
+    expect(sessionCloser.matchForTask).toHaveBeenCalledTimes(1);
+    expect(sessionCloser.closeForTask).toHaveBeenLastCalledWith({
+      taskId: input.taskId,
+      mainRoot: input.mainRoot,
+      branch: '',
+      sessionIds: ['original-child'],
+    });
+    expect(retry.sessions?.closed).toEqual(['original-child']);
   });
 });

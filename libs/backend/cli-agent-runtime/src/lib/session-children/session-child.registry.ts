@@ -157,6 +157,7 @@ function filterByParent(
 export class SessionChildRegistry {
   /** Keyed by child tab id (`childSessionId`). Insertion order = start order. */
   private readonly records = new Map<string, SessionChildRecord>();
+  private readonly closeOwnership = new Set<string>();
   private readonly reparentListeners = new Set<
     (record: SessionChildRecord) => void
   >();
@@ -519,7 +520,14 @@ export class SessionChildRegistry {
   ): SessionChildRecord | undefined {
     const record = this.records.get(childSessionId);
     const parent = parentSessionId.trim();
-    if (!record || !parent) return undefined;
+    if (
+      !record ||
+      !parent ||
+      this.closeOwnership.has(childSessionId) ||
+      this.closeOwnership.has(parent)
+    ) {
+      return undefined;
+    }
     const sdkId = parentSdkSessionId?.trim() || undefined;
     if (
       record.parentSessionId === parent &&
@@ -540,6 +548,12 @@ export class SessionChildRegistry {
   onReparent(listener: (record: SessionChildRecord) => void): () => void {
     this.reparentListeners.add(listener);
     return () => this.reparentListeners.delete(listener);
+  }
+
+  /** Keep ownership stable while an asynchronous close retires the session. */
+  reserveCloseOwnership(childSessionId: string): () => void {
+    this.closeOwnership.add(childSessionId);
+    return () => this.closeOwnership.delete(childSessionId);
   }
 
   /** Every child (live or ended), in start order. */
