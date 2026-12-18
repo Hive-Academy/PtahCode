@@ -195,6 +195,19 @@ function hasRequiredPhaseConstraints(phase: StoredSessionPhase): boolean {
   );
 }
 
+function canReplayResumeFacts(
+  facts: TrustedSpawnRouteFacts,
+  { route, callerSessionId }: SpawnRouteResolverDependencies,
+): boolean {
+  const { routeId, phaseId } = facts;
+  if (route.spawnFacts?.(routeId, phaseId, callerSessionId)) return true;
+  // Re-ranking an evicted route as a lane pin drops the model and exclusion.
+  // A known ownership or phase mismatch is not an eviction.
+  if (!facts.belowFloorModel) return false;
+  const ownership = route.routeOwnership?.(routeId, phaseId, callerSessionId);
+  return ownership !== 'foreign' && ownership !== 'active-phase-missing';
+}
+
 export async function resolveSpawnRoute(
   input: SpawnArgs,
   deps: SpawnRouteResolverDependencies,
@@ -238,7 +251,15 @@ export async function resolveSpawnRoute(
       route: { routeId: facts.routeId, phaseId: facts.phaseId },
       routingSource: facts.source,
     },
-    routing: { facts: { ...facts, spawnRoutingPolicy: policy }, alternative },
+    routing: {
+      facts: {
+        ...facts,
+        spawnRoutingPolicy: policy,
+        ...(reason && facts.belowFloorModel && spawnArgs.model?.trim() === facts.belowFloorModel
+          ? { belowFloorModel: undefined } : {}),
+      },
+      alternative,
+    },
     ...(routingBypass && { routingBypass }),
     ...(routingWarnings && { routingWarnings }),
   });
@@ -311,9 +332,13 @@ export async function resolveSpawnRoute(
       const selector = record.ptahCliId ? { ptahCliId: record.ptahCliId } : systemSelector(record.cli);
       const laneId = record.ptahCliId ?? record.cli;
       const facts = record.routeFacts;
-      if (selector && facts?.laneId === laneId && deps.route.spawnFacts?.(facts.routeId, facts.phaseId, deps.callerSessionId)) {
+      if (selector && facts?.laneId === laneId && canReplayResumeFacts(facts, deps)) {
         const { pinOverride: _pastOverride, ...resumedFacts }: TrustedSpawnRouteFacts = facts;
-        return selected(selector, resumedFacts, null, 'route');
+        // A lane-default route may have launched on a different explicit model.
+        const replayModel = policy !== 'off' && facts.belowFloorModel && !spawnArgs.model?.trim()
+          ? record.model : undefined;
+        return selected(selector, resumedFacts, null, 'route', undefined, undefined,
+          replayModel ? { model: replayModel } : undefined);
       }
       if (!selector) return result('native-fallback');
       const pick = await rank({ pin: laneId, sourceOverride: facts?.source ?? 'pin', calibration: facts?.calibration ?? null }, selector);

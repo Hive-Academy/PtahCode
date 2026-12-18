@@ -113,6 +113,7 @@ export interface CandidateScore {
   readonly provenance: ModelProvenance;
   readonly effort?: ModelEffort;
   readonly routedEffort?: ModelEffort;
+  readonly belowFloorModel?: string;
   readonly poolSubstitution?: string;
   readonly score: number;
   readonly cell: MatrixCell;
@@ -420,6 +421,8 @@ function scoreChoice(
   return {
     candidate,
     model: selected.model.id,
+    ...(fallback !== configured && selected.model.id === LANE_DEFAULT_MODEL
+      ? { belowFloorModel: configured.id } : {}),
     provenance: selected.model.provenance,
     effort: selected.effort,
     ...(shouldRouteEffort(selected, choice)

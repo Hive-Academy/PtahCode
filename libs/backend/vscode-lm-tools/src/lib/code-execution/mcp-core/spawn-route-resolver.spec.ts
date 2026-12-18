@@ -43,6 +43,23 @@ function ports(policy: SpawnRoutingPolicy = 'advise') {
   };
 }
 
+it('only lifts a route exclusion for an explicit model pin with a reason', async () => {
+  const deps = ports('enforce');
+  const model = 'gemini-4-hydrogen-low';
+  deps.route.spawnFacts.mockReturnValue({
+    ...recorded, laneId: 'antigravity', model: 'lane-default', belowFloorModel: model,
+  });
+  deps.route.spawnContext.mockReturnValue({
+    phaseKind: 'review', earlierAuthors: [], calibration: null,
+    executor: { kind: 'lane', selector: { cli: 'antigravity' } },
+  });
+  const args = { task: 'work', route, cli: 'antigravity', model } as const;
+  expect((await resolveSpawnRoute(args, deps)).routing?.facts.belowFloorModel).toBe(model);
+  const pinned = await resolveSpawnRoute({ ...args, pinReason: 'user requested this model' }, deps);
+  expect(pinned.spawnArgs?.model).toBe(model);
+  expect(pinned.routing?.facts.belowFloorModel).toBeUndefined();
+});
+
 describe.each(['off', 'advise', 'enforce'] as const)('spawn policy %s', (policy) => {
   it.each([
     ['pinned', { cli: 'codex' }],
@@ -203,6 +220,61 @@ it('logs policy read failure without the exception or reason and discards client
   expect(result.audit.policy).toBe('enforce');
   expect(result.spawnArgs).not.toHaveProperty('routingSource');
   expect(result.routing).toBeUndefined();
+});
+
+it.each(['http', 'stdio'] as const)('replays the actual model on a %s resume with an excluded default', async (transport) => {
+  const routeFacts = {
+    ...recorded, laneId: 'antigravity', model: 'lane-default', belowFloorModel: 'gemini-4-hydrogen-low',
+  };
+  const model = 'gemini-4-hydrogen-high';
+  const deps = {
+    ...ports('enforce'), transport,
+    resumeRecord: async () => ({ cli: 'antigravity' as const, model, routeFacts }),
+  };
+  deps.route.spawnFacts.mockReturnValue(routeFacts);
+  const args = { task: 'continue', resume_session_id: 'previous' };
+  const resumed = await resolveSpawnRoute(args, deps);
+  expect(resumed.spawnArgs).toMatchObject({ cli: 'antigravity', model });
+  expect(resumed.routing?.facts).toMatchObject(routeFacts);
+
+  const override = await resolveSpawnRoute({ ...args, model: routeFacts.belowFloorModel }, deps);
+  expect(override.spawnArgs.model).toBe(routeFacts.belowFloorModel);
+  expect(override.routing?.facts.belowFloorModel).toBe(routeFacts.belowFloorModel);
+});
+
+it.each(['http', 'stdio'] as const)('retains the model and exclusion after %s route eviction', async transport => {
+  const routeFacts = { ...recorded, model: 'lane-default', belowFloorModel: 'low' };
+  const deps = {
+    ...ports('enforce'), transport,
+    resumeRecord: async () => ({ cli: 'claude' as const, model: 'high', routeFacts }),
+  };
+  deps.route.spawnFacts.mockReturnValue(null);
+  const args = { task: 'continue', resume_session_id: 'previous' };
+  const replay = await resolveSpawnRoute(args, deps);
+  expect(replay.spawnArgs).toMatchObject({ cli: 'claude', model: 'high' });
+  expect(replay.routing?.facts).toMatchObject({ ...routeFacts, spawnRoutingPolicy: 'enforce' });
+  const override = await resolveSpawnRoute({ ...args, model: 'low' }, deps);
+  expect(override.spawnArgs.model).toBe('low');
+  expect(override.routing?.facts.belowFloorModel).toBe('low');
+  const noModel = await resolveSpawnRoute(args, {
+    ...deps, route: { ...deps.route, routeOwnership: () => 'expired-own' },
+    resumeRecord: async () => ({ cli: 'claude', routeFacts }),
+  });
+  expect(noModel.spawnArgs.model).toBeUndefined();
+  expect(noModel.routing?.facts.belowFloorModel).toBe('low');
+  expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
+});
+
+it.each(['foreign', 'active-phase-missing'] as const)('does not replay a %s resume route as evicted', async ownership => {
+  const deps = ports('enforce');
+  deps.route.spawnFacts.mockReturnValue(null);
+  const routeFacts = { ...recorded, model: 'lane-default', belowFloorModel: 'low' };
+  const result = await resolveSpawnRoute({ task: 'continue', resume_session_id: 'previous' }, {
+    ...deps, route: { ...deps.route, routeOwnership: () => ownership },
+    resumeRecord: async () => ({ cli: 'claude', model: 'high', routeFacts }),
+  });
+  expect(result.spawnArgs.model).toBeUndefined();
+  expect(result.routing?.facts.routeId).toBe('ranked');
 });
 
 it('passes through an unnamed HTTP resume when the host has no ranker', async () => {
