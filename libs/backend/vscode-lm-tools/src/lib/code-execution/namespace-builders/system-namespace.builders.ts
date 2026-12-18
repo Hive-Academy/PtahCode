@@ -62,7 +62,7 @@ MEMORY/CORPUS: ptah.memory.* (search/list memories), ptah.corpus.* (build/list/r
 HARNESS: ptah.harness.* (skill + MCP discovery, install, and proposeConfig)
 TASKS: ptah.tasks.* (task specs: create, update, get, paged list, check)
 CRON: ptah.cron.* (scheduled jobs: list, get, create, update, toggle, delete, runNow, runs, nextFire)
-SESSION: ptah.session.* (child sessions: start, send, status, read, stop, handoff)
+SESSION: ptah.session.* (child sessions: start, send, status, read, stop, close, clearFinished, handoff)
 ROUTE: ptah.route.* (decide which agent or model should take a task)
 BROWSER: ptah.browser.* (navigate, evaluate, type, record in a browser page)
 SKILL: ptah.skill.* (list and describe promoted skills)

@@ -25,7 +25,11 @@ import {
   SDK_TOKENS,
   type SessionLifecycleManager,
 } from '@ptah-extension/agent-sdk';
-import type { AgentProcessManager } from '@ptah-extension/cli-agent-runtime';
+import {
+  CLI_AGENT_RUNTIME_TOKENS,
+  type AgentProcessManager,
+  type ISessionSpawner,
+} from '@ptah-extension/cli-agent-runtime';
 import {
   MEMORY_TOKENS,
   type CuratorRunReason,
@@ -72,6 +76,7 @@ import {
   type ITaskCloseOutStore,
   type PrStatusPort,
   type CloseOutPrStatusPort,
+  type SessionClosePort,
   type TaskCloseOutPrStatus,
   type SessionLinkPort,
   type TaskEndPrStatus,
@@ -614,6 +619,25 @@ function createGitReadRunner(container: DependencyContainer): GitReadRunner {
   };
 }
 
+function createSessionClosePort(
+  container: DependencyContainer,
+): SessionClosePort {
+  return {
+    async closeForTask(input) {
+      if (!container.isRegistered(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, true)) {
+        return { closed: [], deferred: [], skipped: [] };
+      }
+      const spawner = container.resolve<ISessionSpawner>(
+        CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER,
+      );
+      if (!spawner.closeForTask) {
+        return { closed: [], deferred: [], skipped: [] };
+      }
+      return spawner.closeForTask(input);
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -648,6 +672,9 @@ export function registerTaskEndHookComposition(
   });
   container.register<GitReadRunner>(TASK_END_TOKENS.GIT_READ_RUNNER, {
     useValue: createGitReadRunner(container),
+  });
+  container.register<SessionClosePort>(TASK_END_TOKENS.SESSION_CLOSE_PORT, {
+    useValue: createSessionClosePort(container),
   });
   container.register<TaskCompletionLedger>(SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER, {
     useValue: createCompletionLedger(container),

@@ -1087,6 +1087,12 @@ export class PtahAPIBuilder {
               'taskCloseOut.autoRemoveMergedWorktreeAndBranch',
               false,
             ) === true,
+          autoCloseSessions: () =>
+            this.workspaceProvider.getConfiguration<unknown>(
+              'ptah',
+              'agentSessions.autoClearFinished',
+              false,
+            ) === true,
           logger: this.logger,
         }),
       ),

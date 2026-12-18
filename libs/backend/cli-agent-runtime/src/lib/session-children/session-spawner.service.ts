@@ -145,7 +145,7 @@ import {
 } from './handoff-watchdog-recovery';
 import { deliveryTarget } from './session-handoff-lineage';
 import type { SessionHandoffAckStore } from './session-handoff-ack.store';
-import { canAutoClearChild, hasAutoClearBlocker, hasDeliveredSuccess } from './session-child-auto-clear';
+import { SessionChildCloseController } from './session-child-close';
 import { childOutcomeOf } from './session-child-outcome';
 import { transferHeldPeerMessages } from './session-held-message-transfer';
 import type { ChildTabCloseOutcome, ChildTabCloser } from './child-tab-closer.port';
@@ -163,6 +163,10 @@ import type {
   SessionChildClearQuery,
   SessionChildClearResult,
   SessionChildClearSkipReason,
+  SessionChildCloseForTaskQuery,
+  SessionChildCloseForTaskResult,
+  SessionChildCloseQuery,
+  SessionChildCloseResult,
   SessionChildCompletionDelivery,
   SessionChildCompletionEnvelope,
   SessionChildEligibility,
@@ -284,9 +288,6 @@ interface ChildRuntime {
   /** Set while the spawner itself ends the child; events are then ignored. */
   stopping: boolean;
   pendingRequestId?: string;
-  /** Preserve blockers that terminal cleanup removes from the registry. */
-  autoClearBlocked?: boolean;
-  deliveredParentId?: string;
 }
 
 interface ChildHandoffOwner {
@@ -1584,7 +1585,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     const { child, caller } = owned;
     const runtime = this.runtimes.get(child.childSessionId);
     const target = this.activeIdOf(child);
-    if (child.terminalStatus || !target || !this.adapter) {
+    if (child.terminalStatus || runtime?.stopping || !target || !this.adapter) {
       return {
         delivered: false,
         reason: 'session-ended',
@@ -1888,8 +1889,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.watchdogRecovery.cancel(this.firstInputKey(target, runtime));
     }
 
-    // Interrupting the provider can resolve a pending permission before stop returns.
-    const blockedAtStop = hasAutoClearBlocker(target) || runtime?.pendingRequestId;
     let reason = 'stopped-by-parent';
     let stop: Awaited<ReturnType<typeof this.verifyAndHardStop>>;
     try {
@@ -1919,7 +1918,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     if (admission && this.pendingStarts.has(id))
       this.cancelAdmission(admission, 'cancelled during start: stopped by parent');
-    if (blockedAtStop) this.registry.update(id, { autoClearBlocked: true });
     this.registry.markEnded(id, 'stopped', reason, undefined, 'parent-stop');
     this.releaseResources(id);
     // After the awaited interrupt: the run is over, so no late result can
@@ -2135,69 +2133,119 @@ export class SessionSpawnerService implements ISessionSpawner {
     return { ...result, tabs };
   }
 
-  private async maybeAutoClearDelivered(
-    snapshot: SessionChildRecord,
-    runtime?: ChildRuntime,
-    recipient?: string,
-  ): Promise<void> {
-    const { childSessionId, parentSessionId, turnsSettled: turn } = snapshot;
-    if (!hasDeliveredSuccess(snapshot)) return;
-    // Normalize the SDK alias while we still know which tab received this turn.
-    const deliveredParentId = recipient === undefined
-      ? runtime?.deliveredParentId
-      : recipient === snapshot.parentSdkSessionId ? parentSessionId : recipient;
-    if (runtime && recipient) runtime.deliveredParentId = deliveredParentId;
-    try {
-      // Let settlement and synchronous teardown finish. Removal in
-      // clearFinishedAndCloseTabs is synchronous before its first await.
-      await Promise.resolve();
-      if (this.disposed || !readSessionChildSettings(this.workspace).autoClearFinished) return;
-      const child = this.registry.get(childSessionId);
-      const settled = runtime?.settledTurns.get(turn);
-      if (
-        !child || !canAutoClearChild(snapshot, child, deliveredParentId) ||
-        runtime?.autoClearBlocked || runtime?.pendingRequestId ||
-        runtime?.succeeding || runtime?.handoffOwner ||
-        (settled && settled.status !== 'completed') ||
-        this.hasPendingAutoClearWork(child)
-      ) return;
+  private sessionCloser?: SessionChildCloseController;
 
-      // Registry updates replace the record, including reparenting and new turns.
-      if (this.registry.get(childSessionId) !== child) return;
-      await this.clearFinishedAndCloseTabs({
-        callerSessionId: parentSessionId,
-        childSessionIds: [childSessionId],
-        closeTabs: true,
-      });
-    } catch (error: unknown) {
-      // degradation-audit: reported - optional cleanup must never disrupt settlement.
-      try {
-        this.log(`Auto-clear of ${childSessionId} failed: ${errorMessage(error)}`);
-      } catch {
-        // degradation-audit: optional-capability - the output channel may already be disposed.
-      }
-    }
+  async close(query: SessionChildCloseQuery): Promise<SessionChildCloseResult> {
+    return this.getSessionCloser().close(query);
   }
 
-  private hasPendingAutoClearWork(child: SessionChildRecord): boolean {
-    const id = child.childSessionId;
-    const startup = this.startupRows.get(id)?.state;
-    if (
-      this.runtimes.has(id) || this.retiring.has(id) ||
-      this.pendingStarts.has(id) || this.recoveringStarts.has(id) ||
-      (startup && startup.kind !== 'failed') ||
-      this.activeIdOf(child) || this.hasRunningLane(child)
-    ) return true;
+  async closeForTask(
+    query: SessionChildCloseForTaskQuery,
+  ): Promise<SessionChildCloseForTaskResult> {
+    return this.getSessionCloser().closeForTask(query);
+  }
 
-    const phase = this.phaseOf(child);
-    if (phase && phase !== 'idle') return true;
-    const root = this.findRoot(id, child.sdkSessionId);
-    if (root && (isRootBusy(root) || readHandoffSdkWork(root)?.length !== 0)) return true;
-    for (const raw of [id, child.sdkSessionId]) {
-      const target = SessionId.safeParse(raw);
-      if (target && this.adapter?.listQueuedFollowUps?.(target)?.length) return true;
-    }
-    return false;
+  private getSessionCloser(): SessionChildCloseController {
+    this.sessionCloser ??= new SessionChildCloseController({
+      isDisposed: () => this.disposed,
+      ownedPending: (callerSessionId, childSessionId) =>
+        this.ownedPending(callerSessionId, childSessionId),
+      resolveOwned: (callerSessionId, childSessionId) =>
+        this.resolveOwned(callerSessionId, childSessionId, false),
+      getRecord: (childSessionId) => this.registry.get(childSessionId),
+      listAllRecords: () => this.registry.all(),
+      isStartupInProgress: (childSessionId) => {
+        const startup = this.startupRows.get(childSessionId)?.state;
+        return (
+          this.pendingStarts.has(childSessionId) ||
+          this.recoveringStarts.has(childSessionId) ||
+          (startup !== undefined && startup.kind !== 'failed')
+        );
+      },
+      hasPendingHandoff: (childSessionId) => {
+        const runtime = this.runtimes.get(childSessionId);
+        return Boolean(
+          runtime?.succeeding ||
+          runtime?.handoffOwner ||
+          runtime?.stopping ||
+          this.retiring.has(childSessionId),
+        );
+      },
+      hasPendingPermission: (child) =>
+        Boolean(
+          child.pendingPermission ||
+          this.runtimes.get(child.childSessionId)?.pendingRequestId,
+        ),
+      hasQueuedMessages: (child) => {
+        for (const raw of [child.childSessionId, child.sdkSessionId]) {
+          const target = SessionId.safeParse(raw);
+          if (target && this.adapter?.listQueuedFollowUps?.(target)?.length) {
+            return true;
+          }
+        }
+        return false;
+      },
+      hasLiveTurn: (child) => {
+        if (this.hasRunningLane(child)) return true;
+        const phase = this.phaseOf(child);
+        if (phase === 'generating') return true;
+        const root = this.findRoot(child.childSessionId, child.sdkSessionId);
+        if (!root) return false;
+        const work = readHandoffSdkWork(root);
+        return isRootBusy(root) || (work !== undefined && work.length > 0);
+      },
+      endQuietChild: async (childSessionId, sdkSessionId) => {
+        const runtime = this.runtimes.get(childSessionId);
+        if (runtime) runtime.stopping = true;
+        try {
+          const stop = await this.verifyAndHardStop(
+            childSessionId,
+            sdkSessionId,
+            'ptah_session_close',
+          );
+          if (!stop.stopped && runtime) runtime.stopping = false;
+          return { stopped: stop.stopped, detail: stop.refusal };
+        } catch (error: unknown) {
+          if (runtime) runtime.stopping = false;
+          throw error;
+        }
+      },
+      finalizeEndedChild: (childSessionId) => {
+        this.registry.markEnded(
+          childSessionId,
+          'ended',
+          'closed-by-parent',
+          undefined,
+          'parent-stop',
+        );
+        this.releaseResources(childSessionId);
+        this.releaseBudget(childSessionId);
+      },
+      removeEndedChild: (childSessionId) => {
+        const durable = this.startupRecords.has(childSessionId);
+        const removed = this.registry.removeEnded(childSessionId);
+        if (removed && durable) {
+          this.startStore?.saveAfterClear([...this.startupRecords.values()]);
+        }
+        return removed;
+      },
+      closeTabs: (targets) => this.closeClearedTabs(targets),
+      watchTurnEnd: (childSessionId, sdkSessionId, onQuiet) => {
+        const record = this.findRoot(childSessionId, sdkSessionId ?? undefined);
+        if (
+          !record ||
+          !isRootBusy(record) ||
+          record.retired ||
+          record.abortController.signal.aborted
+        ) {
+          return false;
+        }
+        void whenRootQuiet(record, record.token).then(() => onQuiet());
+        return true;
+      },
+      log: (message) => this.log(message),
+    });
+    return this.sessionCloser;
   }
 
   private async closeClearedTabs(
@@ -2247,8 +2295,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       const held = child.heldCompletion;
       if (!held) continue;
       envelopes.push(held.envelope);
-      const delivered = this.registry.update(child.childSessionId, {
-        autoClearBlocked: true,
+      this.registry.update(child.childSessionId, {
         heldCompletion: undefined,
         lastCompletion: {
           turn: held.envelope.turn,
@@ -2257,9 +2304,6 @@ export class SessionSpawnerService implements ISessionSpawner {
           ...(held.envelope.cause ? { cause: held.envelope.cause } : {}),
         },
       });
-      if (delivered) {
-        void this.maybeAutoClearDelivered(delivered, this.runtimes.get(child.childSessionId), child.parentSessionId);
-      }
       this.log(
         `held completion of ${child.childSessionId} (turn ${held.envelope.turn}) handed to ${caller}`,
       );
@@ -2274,6 +2318,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.sessionCloser?.dispose();
     if (this.retirementTimer) clearTimeout(this.retirementTimer);
     for (const controller of this.recoveryControllers) controller.abort();
     for (const admission of this.admissions.values())
@@ -2304,6 +2349,7 @@ export class SessionSpawnerService implements ISessionSpawner {
    * ---------------------------------------------------------------------- */
 
   private onTurnEnded(event: SdkAdapterTurnEndedEvent): void {
+    this.sessionCloser?.onTurnSettled(event.sessionId);
     if (this.retireForEvent(event.sessionId)) return;
     const child = this.liveChildForEvent(event.sessionId, event.cwd);
     if (!child) return;
@@ -2340,6 +2386,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   private onTurnFailed(event: SdkAdapterTurnFailedEvent): void {
+    this.sessionCloser?.onTurnSettled(event.sessionId);
     if (this.retireForEvent(event.sessionId)) return;
     const child = this.liveChildForEvent(event.sessionId, event.cwd);
     if (!child) return;
@@ -2451,6 +2498,7 @@ export class SessionSpawnerService implements ISessionSpawner {
   }
 
   private onSessionEnd(payload: SessionEndPayload): void {
+    this.sessionCloser?.onTurnSettled(payload.sessionId);
     for (const [id, admission] of this.admissions) {
       const record = this.startupRecords.get(id);
       if (
@@ -2463,7 +2511,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
     if (!runtime || runtime.stopping) return;
-    if (hasAutoClearBlocker(child) || runtime.pendingRequestId) runtime.autoClearBlocked = true;
     this.clearChildPause(child);
     if (child.terminalStatus) {
       // A succession in flight marks the record handed-off before its start
@@ -2631,7 +2678,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       // The end was harmless: its cause must not route a later, different end.
       if (runtime) {
         runtime.endCause = undefined;
-        runtime.autoClearBlocked = false;
       }
       this.log(
         `${childSessionId} is live again after its session end; grace expired harmlessly`,
@@ -2717,9 +2763,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     const runtime = this.runtimes.get(childSessionId);
     if (runtime) runtime.stopping = true;
     const lanes = this.adoptToParent(child);
-    if (runtime?.autoClearBlocked || (wasWorking && turnUnsettled)) {
-      this.registry.update(childSessionId, { autoClearBlocked: true });
-    }
     this.registry.markEnded(
       childSessionId,
       'ended',
@@ -3011,7 +3054,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       ? this.registry.update(childSessionId, { lastRecap })
       : this.registry.get(childSessionId);
     if (!child) return;
-    const deliveryRuntime = this.runtimes.get(childSessionId);
     let delivery: SessionChildCompletionDelivery;
     try {
       delivery = await this.notifier.signalSessionChild(
@@ -3085,7 +3127,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         },
       };
     }
-    this.recordDelivery(childSessionId, turn, delivery, source, status, deliveryRuntime);
+    this.recordDelivery(childSessionId, turn, delivery, source, status);
   }
 
   /**
@@ -3131,7 +3173,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     delivery: SessionChildCompletionDelivery,
     source: SettleSource,
     status: SessionChildSettle['status'],
-    deliveryRuntime?: ChildRuntime,
   ): void {
     // Monotonic ownership (TASK_2026_2378 D11, review-codex-3.md finding 3):
     // a delivery for a turn OLDER than the turn already recorded on
@@ -3175,7 +3216,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       }
     }
     if (delivery.delivered) {
-      const delivered = this.registry.update(childSessionId, {
+      this.registry.update(childSessionId, {
         heldCompletion: undefined,
         lastCompletion: {
           turn,
@@ -3184,9 +3225,6 @@ export class SessionSpawnerService implements ISessionSpawner {
           ...(delivery.envelope.cause ? { cause: delivery.envelope.cause } : {}),
         },
       });
-      if (delivered && status === 'completed') {
-        void this.maybeAutoClearDelivered(delivered, deliveryRuntime, delivery.parentSessionId);
-      }
       this.log(
         `${childSessionId} turn ${turn} settled (${delivery.envelope.verdict}); delivered to ${delivery.parentSessionId}`,
       );
@@ -3198,7 +3236,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       : delivery.reason;
     // Latest wins: a newer settle replaces an older held completion.
     this.registry.update(childSessionId, {
-      autoClearBlocked: true,
       heldCompletion: {
         heldSince: new Date().toISOString(),
         envelope: delivery.envelope,
@@ -3591,7 +3628,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     delete snapshot['task'];
     delete snapshot['terminalStatus'];
     delete snapshot['paused'];
-    delete snapshot['autoClearBlocked'];
     delete snapshot['endCause'];
     delete snapshot['heldCompletion'];
     delete snapshot['sdkSessionIdInferred'];
@@ -3661,8 +3697,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.watchdogRecovery.forget(this.firstInputKey(child, runtime));
     }
     this.runtimes.delete(childSessionId);
-    // A delivered turn can stay idle until a later stop or grace expiry.
-    if (child) void this.maybeAutoClearDelivered(child, runtime);
     this.clearTimers(runtime);
     runtime.releasePolicy?.();
     runtime.releasePolicy = undefined;
@@ -4017,7 +4051,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     writtenHandoffPath?: string,
   ): Promise<SessionChildSuccessionResult> {
     const runtime = this.runtimes.get(child.childSessionId);
-    if (this.disposed || child.terminalStatus || !runtime)
+    if (this.disposed || child.terminalStatus || !runtime || runtime.stopping)
       return {
         ok: false,
         refusal: 'not-a-live-child',

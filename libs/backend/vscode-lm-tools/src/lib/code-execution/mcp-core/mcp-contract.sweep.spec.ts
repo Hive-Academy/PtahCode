@@ -1125,6 +1125,21 @@ const TOOL_DRIVERS: Readonly<Record<string, ToolDriver>> = {
       });
     },
   },
+  ptah_session_close: {
+    args: { sessionId: 'c-1' },
+    mock: (api, marker) => {
+      api.session = sessionStub({
+        close: async () => ({
+          ok: true,
+          childSessionId: 'c-1',
+          label: `${marker}-${filler(280000, 'k')}`,
+          alreadyFinished: false,
+          cleared: true,
+          tab: { outcome: 'closed' },
+        }),
+      });
+    },
+  },
   ptah_session_clear_finished: {
     args: {},
     mock: (api, marker) => {
@@ -1710,6 +1725,7 @@ const PINNED_PREFORMATTED_TOOLS: ReadonlySet<string> = new Set([
   'ptah_session_status',
   'ptah_session_read',
   'ptah_session_stop',
+  'ptah_session_close',
   'ptah_session_clear_finished',
   'ptah_session_handoff',
   'ptah_session_handoff_ack',
@@ -2116,7 +2132,8 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_* read
     // tools (issue #1400 Part 1); the 5 write tools need `cronWriteApproval`.
     // +2: ptah_read_symbol and ptah_grep (TASK_2026_2299).
-    expect(namesPerCaller[0]).toHaveLength(81);
+    // +1: ptah_session_close (TASK_2026_2529_f5c5, P6).
+    expect(namesPerCaller[0]).toHaveLength(82);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
   });
 
@@ -2145,8 +2162,8 @@ describe('coverage matrix — served tools across host, caller and transport (de
     // (TASK_2026_655: +1, ptah_session_handoff; P1-E: +1,
     // ptah_agent_message_control; P2-G: +1, ptah_agent_message_ack;
     // TASK_2026_932: +1, ptah_session_clear_finished; TASK_2026_2299: +2,
-    // ptah_read_symbol and ptah_grep).
-    expect(namesPerCaller[0]).toHaveLength(78);
+    // ptah_read_symbol and ptah_grep; TASK_2026_2529_f5c5: +1, ptah_session_close.
+    expect(namesPerCaller[0]).toHaveLength(79);
     expect(namesPerCaller[0]).toContain('ptah_artifact_publish');
     for (const ideOnly of [
       'ptah_lsp_references',
@@ -2190,7 +2207,8 @@ describe('coverage matrix — served tools across host, caller and transport (de
         // TASK_2026_932: +1, ptah_session_clear_finished.
         // Issue #1400 Part 1: +4, the ptah_cron_* read tools. The 5 write tools
         // are hidden from a caller without `cronWriteApproval`.
-        expect(apps).toHaveLength(hasIDECapabilities ? 84 : 81);
+        // TASK_2026_2529_f5c5: +1, ptah_session_close.
+        expect(apps).toHaveLength(hasIDECapabilities ? 85 : 82);
         expect(apps.filter((name) => !APPS_ONLY_TOOL_NAMES.has(name))).toEqual(
           coding,
         );
@@ -2682,6 +2700,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_session_status: 643,
       ptah_session_read: 312,
       ptah_session_stop: 438,
+      // TASK_2026_2529_f5c5 (P6): unified child session close action (~484 chars; ceil(484 * 1.1) + 10).
+      ptah_session_close: 543,
       // Guarded tab closure and retained transcripts (499 characters).
       ptah_session_clear_finished: 559,
       // TASK_2026_655, measured 2026-10-14: 685 chars; ceil(685 * 1.1) + 10.

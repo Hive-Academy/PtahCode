@@ -83,11 +83,14 @@ export class TaskPrReconcilerService {
     this.watched.delete(key);
     this.arm();
     if (task.status === 'cancelled') return { kind: 'merged', number: pr.number };
+    const autoCloseSessions =
+      this.settings.read().taskCloseOut?.autoClearFinishedSessions === true;
     const request: TaskCloseOutRequest = {
       repoId: task.repoId, taskId: task.taskId, prNumber: pr.number,
       prUrl: pr.url, mainRoot: task.mainRoot, worktreePath: task.worktreePath,
       branch: task.branch, merged: true, sessionIds: task.sessionIds,
       autoRemoveMergedWorktreeAndBranch: task.autoRemoveMergedWorktreeAndBranch,
+      ...(autoCloseSessions ? { autoCloseSessions: true } : {}),
       // This automatic reconcile path always resolved a live session link
       // (task.worktreePath/branch come from one) before reaching here.
       linked: true,
@@ -199,11 +202,14 @@ export class TaskPrReconcilerService {
   }
   private async retryLearningWait(runId: string, request: LearningRetryRequest): Promise<void> {
     try {
+      const closeOutSettings = this.settings.read().taskCloseOut;
+      const autoCloseSessions = closeOutSettings?.autoClearFinishedSessions === true;
       const record = await this.closeOut.run({
         ...request,
         autoRemoveMergedWorktreeAndBranch:
           request.linked &&
-          this.settings.read().taskCloseOut?.autoRemoveMergedWorktreeAndBranch === true,
+          closeOutSettings?.autoRemoveMergedWorktreeAndBranch === true,
+        ...(autoCloseSessions ? { autoCloseSessions: true } : {}),
       });
       const entry = this.learningWaits.get(runId);
       if (!entry) return;

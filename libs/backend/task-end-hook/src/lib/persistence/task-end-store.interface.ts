@@ -186,10 +186,22 @@ export interface CloseOutIdentityConflict {
   readonly observedAt: number;
 }
 
+export interface CloseOutSessionOutcome {
+  readonly state: 'succeeded' | 'skipped' | 'failed';
+  readonly reason: string | null;
+  readonly closed: readonly string[];
+  readonly deferred: readonly string[];
+  readonly skipped: readonly {
+    readonly sessionId: string;
+    readonly reason: string;
+  }[];
+}
+
 export interface CloseOutRunRecord extends CloseOutIdentity {
   readonly runId: string;
   readonly identityConflict: CloseOutIdentityConflict | null;
   readonly steps: readonly CloseOutStepRecord[];
+  readonly sessions?: CloseOutSessionOutcome;
 }
 
 export type CloseOutLookup =

@@ -34,6 +34,14 @@ function fakeSpawner(): jest.Mocked<ISessionSpawner> {
       followed: false,
       alreadyEnded: false,
     }),
+    close: jest.fn().mockResolvedValue({
+      ok: true,
+      childSessionId: 'c-1',
+      label: CHILD.label,
+      alreadyFinished: false,
+      cleared: true,
+      tab: { outcome: 'closed' },
+    }),
     clearFinishedAndCloseTabs: jest.fn().mockResolvedValue({ ok: true, cleared: [], skipped: [], tabs: [] }),
     clearFinished: jest
       .fn()
@@ -114,6 +122,7 @@ describe('buildSessionNamespace', () => {
     await h.session.read('c-1', 8);
     await h.session.stop('c-1');
     await h.session.stop('c-1', { followHandoff: true });
+    await h.session.close('c-1');
     await h.session.clearFinished(['c-1']);
     h.session.takeHeldCompletions();
 
@@ -149,6 +158,10 @@ describe('buildSessionNamespace', () => {
     expect(h.spawner.clearFinished).toHaveBeenCalledWith({
       callerSessionId: 'tab-parent',
       childSessionIds: ['c-1'],
+    });
+    expect(h.spawner.close).toHaveBeenCalledWith({
+      callerSessionId: 'tab-parent',
+      childSessionId: 'c-1',
     });
     expect(h.spawner.takeHeldCompletions).toHaveBeenCalledWith('tab-parent');
   });
@@ -250,6 +263,7 @@ describe('buildSessionNamespace', () => {
       ['status', (s: ReturnType<typeof absent>) => s.status()],
       ['read', (s: ReturnType<typeof absent>) => s.read('c')],
       ['stop', (s: ReturnType<typeof absent>) => s.stop('c')],
+      ['close', (s: ReturnType<typeof absent>) => s.close('c')],
       [
         'clearFinished',
         (s: ReturnType<typeof absent>) => s.clearFinished(['c']),

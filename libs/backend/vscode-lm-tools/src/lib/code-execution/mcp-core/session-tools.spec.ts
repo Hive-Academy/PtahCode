@@ -20,6 +20,7 @@ import {
 import { MAX_AGENT_MESSAGE_LENGTH } from './tool-description.builder';
 import {
   SessionClearFinishedArgsSchema,
+  SessionCloseArgsSchema,
   SessionHandoffArgsSchema,
   SessionReadArgsSchema,
   SessionSendArgsSchema,
@@ -30,6 +31,7 @@ import {
 import {
   SESSION_TOOL_NAMES,
   buildSessionClearFinishedTool,
+  buildSessionCloseTool,
   buildSessionHandoffTool,
   buildSessionReadTool,
   buildSessionSendTool,
@@ -56,6 +58,7 @@ const PARITY = [
   [buildSessionStatusTool, SessionStatusArgsSchema, []],
   [buildSessionReadTool, SessionReadArgsSchema, ['sessionId']],
   [buildSessionStopTool, SessionStopArgsSchema, ['sessionId']],
+  [buildSessionCloseTool, SessionCloseArgsSchema, ['sessionId']],
   [buildSessionClearFinishedTool, SessionClearFinishedArgsSchema, []],
   [
     buildSessionHandoffTool,
@@ -106,16 +109,22 @@ describe('session tool definitions', () => {
       expect(tool.inputSchema).not.toHaveProperty('$schema');
     },
   );
-  it('lists the seven names in order', () => {
+  it('lists the eight names in order', () => {
     expect(PARITY.map(([build]) => build().name)).toEqual([
       ...SESSION_TOOL_NAMES,
     ]);
+  });
+  it('points ptah_session_stop callers to ptah_session_close and clarifies stop does not close', () => {
+    const desc = buildSessionStopTool().description;
+    expect(desc).toContain('Does not close the session or its tab');
+    expect(desc).toContain('ptah_session_close');
   });
   it('marks status and read read-only only', () => {
     expect(buildSessionStatusTool().annotations?.readOnlyHint).toBe(true);
     expect(buildSessionReadTool().annotations?.readOnlyHint).toBe(true);
     expect(buildSessionStartTool().annotations).toBeUndefined();
     expect(buildSessionStopTool().annotations).toBeUndefined();
+    expect(buildSessionCloseTool().annotations).toBeUndefined();
     expect(buildSessionClearFinishedTool().annotations).toBeUndefined();
     expect(buildSessionHandoffTool().annotations).toBeUndefined();
   });
@@ -520,6 +529,14 @@ function fakeSession(
       requestedSessionId: 'c-1',
       followed: false,
       alreadyEnded: false,
+    }),
+    close: jest.fn().mockResolvedValue({
+      ok: true,
+      childSessionId: 'c-1',
+      label: CHILD.label,
+      alreadyFinished: false,
+      cleared: true,
+      tab: { outcome: 'closed' },
     }),
     clearFinished: jest
       .fn()
@@ -1202,6 +1219,55 @@ describe('handleSessionToolCall', () => {
       'ptah_session_clear_finished refused (unattributed-caller): Caller session id is required.',
     );
   });
+
+  describe('ptah_session_close', () => {
+    it('closes a child and formats closed, deferred, and skipped tab outcomes', async () => {
+      const closed = await call('ptah_session_close', { sessionId: 'c-1' }, fakeSession());
+      expect(closed.isError).toBe(false);
+      expect(closed.text).toContain(
+        `Closed "${CHILD.label}" (c-1): ended and cleared from the session list.`,
+      );
+      expect(closed.text).toContain('Tab closed.');
+      expect(closed.text).toContain('Transcript, worktree and branch remain.');
+
+      const deferred = await call(
+        'ptah_session_close',
+        { sessionId: 'c-1' },
+        fakeSession({
+          close: jest.fn().mockResolvedValue({
+            ok: true,
+            childSessionId: 'c-1',
+            label: CHILD.label,
+            alreadyFinished: true,
+            cleared: true,
+            tab: { outcome: 'deferred' },
+          }),
+        }),
+      );
+      expect(deferred.isError).toBe(false);
+      expect(deferred.text).toContain('was already finished; cleared from the session list.');
+      expect(deferred.text).toContain('Tab close scheduled for when the ending turn finishes.');
+    });
+
+    it('formats refusals as plain text with their code and detail', async () => {
+      const refused = await call(
+        'ptah_session_close',
+        { sessionId: 'c-1' },
+        fakeSession({
+          close: jest.fn().mockResolvedValue({
+            ok: false,
+            reason: 'unsent-input',
+            detail: 'session c-1 tab cannot close (unsent-input); nothing was closed.',
+          }),
+        }),
+      );
+      expect(refused.isError).toBe(false);
+      expect(refused.text).toBe(
+        'ptah_session_close refused (unsent-input): session c-1 tab cannot close (unsent-input); nothing was closed.',
+      );
+    });
+  });
+
   describe('held completions', () => {
     it('appends the held block to every tool, once', async () => {
       const args: Record<SessionToolName, unknown> = {
@@ -1210,6 +1276,7 @@ describe('handleSessionToolCall', () => {
         ptah_session_status: {},
         ptah_session_read: { sessionId: 'c-1' },
         ptah_session_stop: { sessionId: 'c-1' },
+        ptah_session_close: { sessionId: 'c-1' },
         ptah_session_clear_finished: {},
         ptah_session_handoff: { handoffPath: '/repo/HANDOFF.md', prompt: 'p' },
       };

@@ -22,6 +22,7 @@ export interface ReconcileScanDeps {
   getCloseOutForTask(repoId: string, taskId: string, prNumber: number): CloseOutRunRecord | null;
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[];
   isOptedIn(): boolean;
+  isAutoCloseSessionsEnabled?(): boolean;
   scheduleContinuation(delayMs: number): void;
   reconcile(input: TaskPrReconcileTask, hasCloseOut: (prNumber: number) => boolean): Promise<TaskPrReconcileResult>;
   resumeStored(run: CloseOutRunRecord, request: TaskCloseOutRequest): Promise<CloseOutRunRecord>;
@@ -79,6 +80,7 @@ export async function reconcileScanPass(
         prNumber: stored.prNumber, prUrl: stored.prUrl, merged: true,
         sessionIds: deps.listTaskLinks(root, taskId).map((link) => link.sessionId),
         autoRemoveMergedWorktreeAndBranch: stored.linked && autoRemoveMergedWorktreeAndBranch,
+        ...(deps.isAutoCloseSessionsEnabled?.() === true ? { autoCloseSessions: true } : {}),
         bypassBackoff: true,
         // Carry forward the stored run's own linked flag: a resumed run may
         // be either an automatic (linked) or evidence-only (unlinked) run.

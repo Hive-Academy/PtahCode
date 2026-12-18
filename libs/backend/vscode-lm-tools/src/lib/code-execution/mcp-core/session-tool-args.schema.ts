@@ -101,6 +101,12 @@ export const SessionStopArgsSchema = z
   })
   .strict();
 
+export const SessionCloseArgsSchema = z
+  .object({
+    sessionId,
+  })
+  .strict();
+
 export const SessionClearFinishedArgsSchema = z
   .object({
     closeTabs: z.boolean().optional(),

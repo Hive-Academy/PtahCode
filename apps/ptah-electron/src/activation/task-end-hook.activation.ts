@@ -132,6 +132,11 @@ export async function startTaskEndHook(
               TASK_END_HOOK_KEYS.autoRemoveMergedWorktreeAndBranch,
               TASK_END_HOOK_DEFAULTS.autoRemoveMergedWorktreeAndBranch,
             ) === true,
+            isAutoCloseSessionsEnabled: () => workspace.getConfiguration<unknown>(
+              TASK_END_HOOK_SECTION,
+              TASK_END_HOOK_KEYS.autoClearFinishedSessions,
+              TASK_END_HOOK_DEFAULTS.autoClearFinishedSessions,
+            ) === true,
             scheduleContinuation: (delayMs) => schedule(root, delayMs),
             reconcile: (input, hasCloseOut) => isActive() ? prReconciler.reconcile(input, hasCloseOut) : Promise.resolve({ kind: 'unknown' }),
             resumeStored: (run, request) => isActive() ? closeOut.run(request) : Promise.resolve(run),

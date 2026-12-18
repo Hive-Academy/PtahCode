@@ -5,6 +5,17 @@ import type { TaskSpecIndexLike } from './tasks-namespace.builder';
 // Keep manual eligibility aligned with the automatic scan in task-pr-reconcile-scan.ts.
 const CLOSE_OUT_STATUSES: ReadonlySet<string> = new Set(['in_progress', 'in_review', 'done']);
 
+export interface CloseOutSessionsLike {
+  readonly state: string;
+  readonly reason: string | null;
+  readonly closed: readonly string[];
+  readonly deferred: readonly string[];
+  readonly skipped: readonly {
+    readonly sessionId: string;
+    readonly reason: string;
+  }[];
+}
+
 export interface CloseOutRunLike {
   readonly runId: string;
   readonly taskId: string;
@@ -21,6 +32,7 @@ export interface CloseOutRunLike {
     readonly waits: number;
     readonly detail: string | null;
   }[];
+  readonly sessions?: CloseOutSessionsLike;
 }
 
 type CloseOutStartLike =
@@ -45,6 +57,7 @@ export interface TaskCloseOutServiceLike {
     /** `false` when the confirmed branch belongs to no recorded link with a worktree. */
     linked: boolean;
     autoRemoveMergedWorktreeAndBranch: boolean;
+    autoCloseSessions?: boolean;
   }, manual?: boolean): CloseOutStartLike;
   status(runId: string): CloseOutRunLike | null;
   cleanupCompleted(
@@ -67,6 +80,7 @@ export interface TaskCloseOutDeps {
     branch: string,
   ) => Promise<{ kind: string; number?: number; url?: string; readonly lookupFailed?: boolean }>;
   allowRemoval?: () => boolean;
+  autoCloseSessions?: () => boolean;
   logger?: { error(message: string, error: Error): void };
 }
 
@@ -202,6 +216,7 @@ export function buildTaskCloseOutNamespace(
         // Search newest first, matching live-link selection and the automatic scan.
         const worktreePath = [...links].reverse().find((link) => link.branch === branch && link.worktreePath)?.worktreePath;
         const linked = Boolean(worktreePath);
+        const autoCloseSessions = deps.autoCloseSessions?.() === true;
         const result = service.start({
           repoId,
           taskId,
@@ -216,6 +231,7 @@ export function buildTaskCloseOutNamespace(
           // Nothing to remove on the evidence-only path; never honor the
           // user's auto-remove setting there regardless of its value.
           autoRemoveMergedWorktreeAndBranch: linked && deps.allowRemoval?.() === true,
+          ...(autoCloseSessions ? { autoCloseSessions: true } : {}),
         }, true);
         const runId = result.record.runId;
         if (result.kind === 'conflict') {
@@ -251,6 +267,7 @@ export function buildTaskCloseOutNamespace(
                 worktree: outcome(run, 'worktree'),
                 branch: outcome(run, 'branch'),
               },
+              ...(run.sessions ? { sessions: run.sessions } : {}),
             }
           : { status: 'not-found' };
       } catch (error: unknown) {

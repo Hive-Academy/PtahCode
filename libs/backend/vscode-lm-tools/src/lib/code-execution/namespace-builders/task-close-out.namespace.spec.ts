@@ -591,4 +591,54 @@ describe('task close-out namespace', () => {
       status: 'unavailable',
     });
   });
+
+  it('forwards autoCloseSessions and surfaces sessions outcome in closeOutStatus', async () => {
+    const start = jest.fn().mockReturnValue({ kind: 'run', record: run });
+    const status = jest.fn().mockReturnValue({
+      ...run,
+      sessions: {
+        state: 'succeeded',
+        reason: null,
+        closed: ['c-1'],
+        deferred: [],
+        skipped: [{ sessionId: 'c-2', reason: 'live-turn' }],
+      },
+    });
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start, status, cleanupCompleted: jest.fn() }),
+      getIndex: () => ({
+        ensureStarted: jest.fn().mockResolvedValue(undefined),
+        getDetail: jest.fn().mockResolvedValue({ status: 'done', frontmatterValid: true }),
+      }) as never,
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getRepoId: () => 'repo-1',
+      getLinks: () => [{ sessionId: 'c-1', worktreePath: '/wt/task', branch: 'feat/task' }],
+      getPrStatus: jest.fn().mockResolvedValue({
+        kind: 'merged',
+        number: 42,
+        url: 'https://github.com/org/repo/pull/42',
+      }),
+      allowRemoval: () => false,
+      autoCloseSessions: () => true,
+    });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'accepted',
+      runId: run.runId,
+    });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ autoCloseSessions: true }),
+      true,
+    );
+    await expect(namespace.closeOutStatus({ runId: run.runId })).resolves.toMatchObject({
+      status: 'found',
+      sessions: {
+        state: 'succeeded',
+        reason: null,
+        closed: ['c-1'],
+        deferred: [],
+        skipped: [{ sessionId: 'c-2', reason: 'live-turn' }],
+      },
+    });
+  });
 });

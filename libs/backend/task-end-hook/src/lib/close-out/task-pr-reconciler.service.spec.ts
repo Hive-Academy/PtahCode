@@ -72,6 +72,24 @@ describe('TaskPrReconcilerService', () => {
     reconciler.dispose();
   });
 
+  it.each([false, true])('reads session close opt-in at merge time (%s)', async (enabled) => {
+    const { reconciler, prs, run, settings } = setup({ ...merged, kind: 'open' });
+    run.mockResolvedValue({ ...waiting, steps: [] });
+    const changeSetting = (autoClearFinishedSessions: boolean) => settings.read.mockReturnValue({
+      ...settings.read(),
+      taskCloseOut: { autoRemoveMergedWorktreeAndBranch: false, autoClearFinishedSessions },
+    });
+    changeSetting(!enabled);
+    await reconciler.reconcile(task);
+    expect(run).not.toHaveBeenCalled();
+    changeSetting(enabled);
+    jest.mocked(prs.prStatus).mockResolvedValue(merged);
+    await jest.advanceTimersByTimeAsync(5 * 60_000);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0][0].autoCloseSessions).toBe(enabled ? true : undefined);
+    reconciler.dispose();
+  });
+
   it('reads the current cleanup opt-in on every learning retry', async () => {
     const { reconciler, run, settings } = setup(merged);
     run.mockResolvedValueOnce(waiting).mockResolvedValueOnce({ ...waiting, steps: [] });

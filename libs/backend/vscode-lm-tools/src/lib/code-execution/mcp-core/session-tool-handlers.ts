@@ -45,6 +45,7 @@ import {
 import {
   SESSION_HANDOFF_UNAVAILABLE_MESSAGE,
   type SessionClearFinishedOutcome,
+  type SessionCloseOutcome,
   type SessionNamespace,
   type SessionReadOutcome,
   type SessionStatusOutcome,
@@ -52,6 +53,7 @@ import {
 } from '../namespace-builders/session-namespace.builder';
 import {
   SessionClearFinishedArgsSchema,
+  SessionCloseArgsSchema,
   SessionHandoffArgsSchema,
   SessionReadArgsSchema,
   SessionSendArgsSchema,
@@ -61,6 +63,7 @@ import {
 } from './session-tool-args.schema';
 import {
   SESSION_CLEAR_FINISHED_TOOL_NAME,
+  SESSION_CLOSE_TOOL_NAME,
   SESSION_HANDOFF_TOOL_NAME,
   SESSION_READ_TOOL_NAME,
   SESSION_SEND_TOOL_NAME,
@@ -91,6 +94,7 @@ const REQUIRED_KEYS: Readonly<Record<SessionToolName, string>> = {
   [SESSION_STATUS_TOOL_NAME]: 'No argument is required.',
   [SESSION_READ_TOOL_NAME]: 'Required: "sessionId".',
   [SESSION_STOP_TOOL_NAME]: 'Required: "sessionId".',
+  [SESSION_CLOSE_TOOL_NAME]: 'Required: "sessionId".',
   [SESSION_CLEAR_FINISHED_TOOL_NAME]: 'No argument is required.',
   [SESSION_HANDOFF_TOOL_NAME]:
     'Required: "handoffPath" (absolute) and a non-empty "prompt".',
@@ -595,6 +599,46 @@ const TAB_SKIP_WORDS: Readonly<Record<ChildTabCloseSkipReason, string>> = {
   'invalid-request': 'the close request was invalid',
 };
 
+export function sessionCloseReply(
+  outcome: SessionCloseOutcome,
+): SessionToolReply {
+  if (!outcome.ok) {
+    return {
+      isError: false,
+      text: `${SESSION_CLOSE_TOOL_NAME} refused (${outcome.reason}): ${outcome.detail}`,
+    };
+  }
+  const stateNote = outcome.alreadyFinished
+    ? 'was already finished; cleared from the session list'
+    : 'ended and cleared from the session list';
+  let tabLine: string;
+  switch (outcome.tab.outcome) {
+    case 'closed':
+      tabLine = 'Tab closed.';
+      break;
+    case 'deferred':
+      tabLine = 'Tab close scheduled for when the ending turn finishes.';
+      break;
+    case 'not-open':
+      tabLine = 'Tab was not open.';
+      break;
+    case 'unavailable':
+      tabLine = 'Could not confirm tab closure (renderer unavailable).';
+      break;
+    case 'skipped':
+      tabLine = `Tab stayed open (${outcome.tab.reason}: ${TAB_SKIP_WORDS[outcome.tab.reason]}).`;
+      break;
+  }
+  return {
+    isError: false,
+    text: joinBlocks(
+      `Closed "${outcome.label}" (${outcome.childSessionId}): ${stateNote}.`,
+      tabLine,
+      'Transcript, worktree and branch remain.',
+    ),
+  };
+}
+
 export function sessionClearFinishedReply(
   outcome: SessionClearFinishedOutcome,
 ): SessionToolReply {
@@ -802,6 +846,14 @@ async function runTool(
             ? await session.stop(sessionId, { followHandoff })
             : await session.stop(sessionId),
         ),
+      };
+    }
+    case SESSION_CLOSE_TOOL_NAME: {
+      const parsed = SessionCloseArgsSchema.safeParse(input);
+      if (!parsed.success) return invalid(name, parsed.error);
+      return {
+        kind: 'reply',
+        reply: sessionCloseReply(await session.close(parsed.data.sessionId)),
       };
     }
     case SESSION_CLEAR_FINISHED_TOOL_NAME: {

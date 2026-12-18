@@ -35,7 +35,10 @@ Before any branch operation, inspect the current branch, working tree, and repos
 4. **Create a PR:** Use the repository host CLI when available (for example, `gh pr create` for GitHub). Give the PR a descriptive title and a body with `## Summary` and `## Test plan`, including the checks actually run and their results. Verify the base and branch before submitting.
 
 After the PR opens, set the task carrier to `in_review`. After review and a confirmed merge, the
-host marks it `done` and runs journaled close-out in the background. Worktree and branch removal
+host marks it `done` and runs journaled close-out in the background. Close child sessions with
+`ptah_session_close` after the PR merges and close-out runs (or enable
+`ptah.agentSessions.autoClearFinished` so close-out closes linked child sessions automatically).
+Worktree and branch removal
 requires user authorization: the opt-in `taskCloseOut.autoRemoveMergedWorktreeAndBranch`
 setting (default `false`), or the user removing the worktree after they authorize it. Removal
 by the host requires a clean worktree and merged branch; otherwise cleanup is

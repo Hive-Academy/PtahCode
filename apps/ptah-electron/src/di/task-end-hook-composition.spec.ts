@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
@@ -25,6 +26,7 @@ import {
   type HarvestPort,
   type PrStatusPort,
   type CloseOutPrStatusPort,
+  type SessionClosePort,
   type SessionLinkPort,
 } from '@ptah-extension/task-end-hook';
 import {
@@ -59,6 +61,7 @@ const HOST_PORTS = [
   TASK_END_TOKENS.ACTIVITY_PORT,
   TASK_END_TOKENS.PR_STATUS_PORT,
   TASK_END_TOKENS.GIT_READ_RUNNER,
+  TASK_END_TOKENS.SESSION_CLOSE_PORT,
   SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER,
 ] as const;
 
@@ -776,5 +779,47 @@ describe('git read runner', () => {
         spawner,
       },
     );
+  });
+
+  it('SessionClosePort delegates to ISessionSpawner.closeForTask when bound and returns empty when absent', async () => {
+    const { c } = compose();
+    const port = c.resolve<SessionClosePort>(TASK_END_TOKENS.SESSION_CLOSE_PORT);
+
+    await expect(
+      port.closeForTask({
+        taskId: 'TASK_2026_1',
+        branch: 'feat/task',
+        mainRoot: '/repo',
+        sessionIds: ['s1'],
+      }),
+    ).resolves.toEqual({ closed: [], deferred: [], skipped: [] });
+
+    const closeForTask = jest.fn().mockResolvedValue({
+      closed: ['c-1'],
+      deferred: [],
+      skipped: [{ sessionId: 'c-2', reason: 'live-turn' }],
+    });
+    c.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, {
+      useValue: { closeForTask },
+    });
+
+    await expect(
+      port.closeForTask({
+        taskId: 'TASK_2026_1',
+        branch: 'feat/task',
+        mainRoot: '/repo',
+        sessionIds: ['s1'],
+      }),
+    ).resolves.toEqual({
+      closed: ['c-1'],
+      deferred: [],
+      skipped: [{ sessionId: 'c-2', reason: 'live-turn' }],
+    });
+    expect(closeForTask).toHaveBeenCalledWith({
+      taskId: 'TASK_2026_1',
+      branch: 'feat/task',
+      mainRoot: '/repo',
+      sessionIds: ['s1'],
+    });
   });
 });

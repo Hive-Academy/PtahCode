@@ -47,7 +47,7 @@ export const taskCloseOutTool: MCPToolDefinition = {
 export const taskCloseOutStatusTool: MCPToolDefinition = {
   name: 'ptah_task_close_out_status',
   description:
-    'Read the journal status and separate memory, learning, worktree, and branch outcomes of a close-out run.',
+    'Read the journal status and memory, learning, session, worktree, and branch outcomes of a close-out run.',
   inputSchema: {
     type: 'object',
     properties: { runId: { type: 'string' } },

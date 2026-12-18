@@ -8,6 +8,7 @@ import { TASK_END_TOKENS } from '../di/tokens';
 import type {
   CloseOutLookup,
   CloseOutRunRecord,
+  CloseOutSessionOutcome,
   CloseOutStep,
   CloseOutStepRecord,
   ITaskCloseOutStore,
@@ -18,6 +19,7 @@ import type {
   GitCleanupPort,
   GitCleanupResult,
 } from '../ports/git-cleanup.port';
+import type { SessionClosePort } from '../ports/session-close.port';
 
 // The task scanner admits non-hidden folders. Keep the ID within one path segment.
 export const closeOutTaskIdSchema = z.string().min(1).refine((id) =>
@@ -43,6 +45,7 @@ const requestSchema = z.object({
   linked: z.boolean(),
   sessionIds: z.array(z.string().min(1)),
   autoRemoveMergedWorktreeAndBranch: z.boolean(),
+  autoCloseSessions: z.boolean().optional(),
   bypassBackoff: z.boolean().optional(),
 });
 
@@ -60,6 +63,7 @@ export class TaskCloseOutService {
   private readonly active = new Map<string, Promise<CloseOutRunRecord>>();
   private readonly conflictWarnings = new Set<string>();
   private readonly learningRecheckAfter = new Map<string, number>();
+  private readonly sessionOutcomes = new Map<string, CloseOutSessionOutcome>();
 
   constructor(
     @inject(TASK_END_TOKENS.STORE) private readonly store: ITaskCloseOutStore,
@@ -71,6 +75,8 @@ export class TaskCloseOutService {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE, { isOptional: true })
     private readonly index?: Pick<TaskIndexService, 'notifyStatusOverlayChanged'>,
+    @inject(TASK_END_TOKENS.SESSION_CLOSE_PORT, { isOptional: true })
+    private readonly sessionCloser?: SessionClosePort,
   ) {}
 
   async run(input: TaskCloseOutRequest): Promise<CloseOutRunRecord> {
@@ -124,7 +130,8 @@ export class TaskCloseOutService {
   }
 
   status(runId: string): CloseOutRunRecord | null {
-    return this.store.getCloseOut(z.string().min(1).parse(runId));
+    const record = this.store.getCloseOut(z.string().min(1).parse(runId));
+    return record ? this.withSessionOutcome(record) : null;
   }
 
   /** Manual retry of the same journalled cleanup steps, with a fresh opt-in snapshot. */
@@ -155,12 +162,22 @@ export class TaskCloseOutService {
   private requireRun(runId: string): CloseOutRunRecord {
     const record = this.store.getCloseOut(runId);
     if (record === null) throw new Error('close-out run disappeared');
-    return record;
+    return this.withSessionOutcome(record);
+  }
+
+  private withSessionOutcome(record: CloseOutRunRecord): CloseOutRunRecord {
+    const sessions = this.sessionOutcomes.get(record.runId);
+    return sessions ? { ...record, sessions } : record;
   }
 
   private async execute(
     runId: string,
-    { sessionIds, autoRemoveMergedWorktreeAndBranch: allowRemoval, bypassBackoff }: TaskCloseOutRequest,
+    {
+      sessionIds,
+      autoRemoveMergedWorktreeAndBranch: allowRemoval,
+      autoCloseSessions,
+      bypassBackoff,
+    }: TaskCloseOutRequest,
     manual: boolean,
   ): Promise<CloseOutRunRecord> {
     const { mainRoot } = this.requireRun(runId);
@@ -191,8 +208,66 @@ export class TaskCloseOutService {
       return { state: 'ok', reason: null };
     }, false, manual);
     await this.learn(this.requireRun(runId), manual, bypassBackoff ?? false);
+    await this.closeLinkedSessions(
+      this.requireRun(runId),
+      sessionIds,
+      autoCloseSessions === true,
+    );
     await this.cleanupSteps(this.requireRun(runId), allowRemoval, manual);
     return this.requireRun(runId);
+  }
+
+  private async closeLinkedSessions(
+    record: CloseOutRunRecord,
+    sessionIds: readonly string[],
+    autoCloseSessions: boolean,
+  ): Promise<void> {
+    if (!autoCloseSessions) {
+      this.sessionOutcomes.delete(record.runId);
+      return;
+    }
+    if (!this.sessionCloser) {
+      this.sessionOutcomes.set(record.runId, {
+        state: 'skipped',
+        reason: 'session-closer-unavailable',
+        closed: [],
+        deferred: [],
+        skipped: [],
+      });
+      return;
+    }
+    try {
+      const result = await this.sessionCloser.closeForTask({
+        taskId: record.taskId,
+        branch: record.branch,
+        mainRoot: record.mainRoot,
+        sessionIds,
+      });
+      const noneMatched =
+        result.closed.length === 0 &&
+        result.deferred.length === 0 &&
+        result.skipped.length === 0;
+      this.sessionOutcomes.set(record.runId, {
+        state: noneMatched ? 'skipped' : 'succeeded',
+        reason: noneMatched ? 'no-linked-children' : null,
+        closed: [...result.closed],
+        deferred: [...result.deferred],
+        skipped: [...result.skipped],
+      });
+    } catch (error: unknown) {
+      // degradation-audit: reported - session close failure must not block worktree/branch cleanup.
+      this.logger.error(
+        '[task-close-out] session close failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      this.sessionOutcomes.set(record.runId, {
+        state: 'failed',
+        reason: 'session-close-failed',
+        closed: [],
+        deferred: [],
+        skipped: [],
+      });
+    }
   }
 
   private async learn(

@@ -8,6 +8,7 @@ import type { ITaskCloseOutStore, CloseOutIdentity, CloseOutLookup, CloseOutRunR
 import type { CurationPort } from '../ports/curation.port';
 import type { HarvestPort } from '../ports/harvest.port';
 import type { GitCleanupPort } from '../ports/git-cleanup.port';
+import type { SessionClosePort } from '../ports/session-close.port';
 import { TaskCloseOutService, type TaskCloseOutRequest } from './task-close-out.service';
 
 jest.mock('node:fs/promises', () => ({ stat: jest.fn() }));
@@ -569,5 +570,118 @@ describe('TaskCloseOutService', () => {
     expect(index.notifyStatusOverlayChanged).toHaveBeenCalledTimes(1);
     expect(index.notifyStatusOverlayChanged).toHaveBeenCalledWith('/repo', ['TASK_2026_001']);
     await service.run(input);
+  });
+
+  it('closes linked child sessions when autoCloseSessions is enabled and reports closed and skipped in run status', async () => {
+    const store = new Store();
+    const sessionCloser: SessionClosePort = {
+      closeForTask: jest.fn().mockResolvedValue({
+        closed: ['child-1', 'child-2'],
+        deferred: ['child-2'],
+        skipped: [{ sessionId: 'child-3', reason: 'live-turn' }],
+      }),
+    };
+    const service = new TaskCloseOutService(
+      store,
+      { curateEndedSession: jest.fn() },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { inspectTaskWorktree: jest.fn(), removeWorktree: jest.fn(), deleteBranch: jest.fn() },
+      logger(),
+      undefined,
+      sessionCloser,
+    );
+    const run = await service.run({
+      ...input,
+      sessionIds: ['child-1'],
+      autoCloseSessions: true,
+    });
+    expect(sessionCloser.closeForTask).toHaveBeenCalledWith({
+      taskId: input.taskId,
+      branch: input.branch,
+      mainRoot: input.mainRoot,
+      sessionIds: ['child-1'],
+    });
+    const expectedSessions = {
+      state: 'succeeded',
+      reason: null,
+      closed: ['child-1', 'child-2'],
+      deferred: ['child-2'],
+      skipped: [{ sessionId: 'child-3', reason: 'live-turn' }],
+    };
+    expect(run.sessions).toEqual(expectedSessions);
+    expect(service.status(run.runId)?.sessions).toEqual(expectedSessions);
+  });
+
+  it('does not auto-close child sessions when autoCloseSessions is false or omitted', async () => {
+    const store = new Store();
+    const sessionCloser: SessionClosePort = {
+      closeForTask: jest.fn(),
+    };
+    const service = new TaskCloseOutService(
+      store,
+      { curateEndedSession: jest.fn() },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { inspectTaskWorktree: jest.fn(), removeWorktree: jest.fn(), deleteBranch: jest.fn() },
+      logger(),
+      undefined,
+      sessionCloser,
+    );
+    const run = await service.run(input);
+    expect(sessionCloser.closeForTask).not.toHaveBeenCalled();
+    expect(run.sessions).toBeUndefined();
+  });
+
+  it('records no-linked-children when autoCloseSessions is enabled and no children match', async () => {
+    const store = new Store();
+    const sessionCloser: SessionClosePort = {
+      closeForTask: jest.fn().mockResolvedValue({ closed: [], deferred: [], skipped: [] }),
+    };
+    const service = new TaskCloseOutService(
+      store,
+      { curateEndedSession: jest.fn() },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { inspectTaskWorktree: jest.fn(), removeWorktree: jest.fn(), deleteBranch: jest.fn() },
+      logger(),
+      undefined,
+      sessionCloser,
+    );
+    const run = await service.run({ ...input, autoCloseSessions: true });
+    expect(run.sessions).toEqual({
+      state: 'skipped',
+      reason: 'no-linked-children',
+      closed: [],
+      deferred: [],
+      skipped: [],
+    });
+  });
+
+  it('records session-close-failed without blocking cleanup when SessionClosePort throws', async () => {
+    const store = new Store();
+    const sessionCloser: SessionClosePort = {
+      closeForTask: jest.fn().mockRejectedValue(new Error('closer crashed')),
+    };
+    const log = logger();
+    const service = new TaskCloseOutService(
+      store,
+      { curateEndedSession: jest.fn() },
+      { harvestTask: jest.fn().mockResolvedValue({ outcome: 'harvested' }) },
+      { inspectTaskWorktree: jest.fn(), removeWorktree: jest.fn(), deleteBranch: jest.fn() },
+      log,
+      undefined,
+      sessionCloser,
+    );
+    const run = await service.run({ ...input, autoCloseSessions: true });
+    expect(run.sessions).toEqual({
+      state: 'failed',
+      reason: 'session-close-failed',
+      closed: [],
+      deferred: [],
+      skipped: [],
+    });
+    expect(log.error).toHaveBeenCalledWith(
+      '[task-close-out] session close failed',
+      expect.any(Error),
+    );
+    expect(run.steps.find((step) => step.step === 'worktree')?.state).toBe('refused');
   });
 });

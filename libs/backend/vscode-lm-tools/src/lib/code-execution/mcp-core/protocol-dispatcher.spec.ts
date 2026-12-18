@@ -9420,8 +9420,8 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       // read tools (issue #1400); +2 in TASK_2026_2299 (ptah_read_symbol and
       // ptah_grep); the five write tools are hidden from a
       // caller whose credential has no `cronWriteApproval`. +1:
-      // ptah_lane_usage (TASK_2026_2405).
-      expect(coding).toHaveLength(hasIDECapabilities ? 81 : 78);
+      // ptah_lane_usage (TASK_2026_2405). +1: ptah_session_close (P6).
+      expect(coding).toHaveLength(hasIDECapabilities ? 82 : 79);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );
@@ -9572,6 +9572,7 @@ const SESSION_TOOLS = [
   'ptah_session_status',
   'ptah_session_read',
   'ptah_session_stop',
+  'ptah_session_close',
   'ptah_session_clear_finished',
 ];
 
@@ -9602,7 +9603,7 @@ describe('protocol-handlers › session tools', () => {
     );
     const at = names.indexOf('ptah_agent_list');
     expect(names[at + 1]).toBe('ptah_lane_usage');
-    expect(names.slice(at + 2, at + 8)).toEqual(SESSION_TOOLS);
+    expect(names.slice(at + 2, at + 2 + SESSION_TOOLS.length)).toEqual(SESSION_TOOLS);
   });
 
   it('drops them with the agent namespace toggle', async () => {
@@ -9718,6 +9719,14 @@ describe('protocol-handlers › session tools', () => {
         followed: false,
         alreadyEnded: false,
       }),
+      close: jest.fn().mockResolvedValue({
+        ok: true,
+        childSessionId: 'c-1',
+        label: child.label,
+        alreadyFinished: false,
+        cleared: true,
+        tab: { outcome: 'closed' },
+      }),
       clearFinished: jest
         .fn()
         .mockReturnValue({ ok: true, cleared: ['c-1'], skipped: [] }),
@@ -9752,6 +9761,10 @@ describe('protocol-handlers › session tools', () => {
       agentToolResult(await run('ptah_session_stop', { sessionId: 'c-1' }))
         .text,
     ).toMatch(/remain/);
+    expect(
+      agentToolResult(await run('ptah_session_close', { sessionId: 'c-1' }))
+        .text,
+    ).toMatch(/Tab closed/);
     expect(
       agentToolResult(
         await run('ptah_session_clear_finished', { sessionIds: ['c-1'] }),

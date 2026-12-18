@@ -212,6 +212,7 @@ import {
 } from './session-organization-tools';
 import {
   SESSION_CLEAR_FINISHED_TOOL_NAME,
+  SESSION_CLOSE_TOOL_NAME,
   SESSION_HANDOFF_TOOL_NAME,
   SESSION_READ_TOOL_NAME,
   SESSION_SEND_TOOL_NAME,
@@ -2961,6 +2962,7 @@ async function handleIndividualTool(
       case SESSION_STATUS_TOOL_NAME:
       case SESSION_READ_TOOL_NAME:
       case SESSION_STOP_TOOL_NAME:
+      case SESSION_CLOSE_TOOL_NAME:
       case SESSION_CLEAR_FINISHED_TOOL_NAME:
       case SESSION_HANDOFF_TOOL_NAME: {
         const reply = await handleSessionToolCall(

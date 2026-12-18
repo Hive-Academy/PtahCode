@@ -11,18 +11,19 @@ A child session is not a [CLI agent](/agents/cli-agents/). A CLI agent is a vend
 
 You own the outcome. The worktree and the branch remain after a child ends, and nothing is merged, pushed or removed for you.
 
-## The six tools
+## The seven tools
 
 The parent's agent calls these. Each child is addressed by the `sessionId` that `ptah_session_start` returns.
 
-| Tool                          | What it does                                                                   |
-| ----------------------------- | ------------------------------------------------------------------------------ |
-| `ptah_session_start`          | Creates a worktree and branch, opens the child tab, runs the task              |
-| `ptah_session_send`           | Sends the child a message (the main way to steer it)                           |
-| `ptah_session_status`         | Reports the state of one child, or all children of the caller                  |
-| `ptah_session_read`           | Returns the tail of a child's transcript                                       |
-| `ptah_session_stop`           | Stops a child (or its successor when `followHandoff: true`)                    |
-| `ptah_session_clear_finished` | Removes finished (terminal) child sessions of the caller from the session list |
+| Tool                          | What it does                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------- |
+| `ptah_session_start`          | Creates a worktree and branch, opens the child tab, runs the task                         |
+| `ptah_session_send`           | Sends the child a message (the main way to steer it)                                      |
+| `ptah_session_status`         | Reports the state of one child, or all children of the caller                             |
+| `ptah_session_read`           | Returns the tail of a child's transcript                                                  |
+| `ptah_session_stop`           | Interrupts/ends a child's turn now (does not close the session or its tab)                |
+| `ptah_session_close`          | Ends a quiet child, removes it from the session list, and closes its tab in one step      |
+| `ptah_session_clear_finished` | Removes finished (terminal) child sessions of the caller from the session list            |
 
 ### `ptah_session_start`
 
@@ -72,7 +73,19 @@ If the transcript is longer, the tail is shown and the head says earlier turns a
 | `sessionId`     | Yes      | The child to stop.                                                                                                   |
 | `followHandoff` | No       | When `true`, follows a handoff chain and stops the latest successor; otherwise a handed-off id is refused (`handed-off`) naming the successor. |
 
-The reply names the session that was stopped (or notes that it had already ended). The child's tab, transcript, worktree and branch remain.
+Use `ptah_session_stop` to interrupt or end a child session's turn now (or cancel a queued start). It does **not** close the session, remove it from the session list, or close its tab — use `ptah_session_close` after the PR merges and task close-out runs. The reply names the session that was stopped (or notes that it had already ended). The child's tab, transcript, worktree and branch remain.
+
+### `ptah_session_close`
+
+| Argument    | Required | Description        |
+| ----------- | -------- | ------------------ |
+| `sessionId` | Yes      | The child to close. |
+
+Closes a child session in one lifecycle step once its work is done (after its PR is reviewed, merged, and task close-out runs): ends the child if it is quiet, removes it from the parent's child registry, and closes its renderer tab.
+
+Refuses with a structured code (`live-turn`, `queued-messages`, `unsent-input`, `pending-permission`, `pending-handoff`, `held-completion`, `starting`, `still-active`, `unknown-child`, `not-a-child-of-caller`, `unattributed-caller`) when a child has active work, queued messages, unsent input in its tab, a pending permission request, or an in-flight handoff. If an already-finished child's tab cannot close right away because its turn is still finishing, `ptah_session_close` schedules the tab close and retries it when that turn ends.
+
+Transcripts stay in **Previous sessions**. Closing never deletes worktrees or branches.
 
 ### `ptah_session_clear_finished`
 
@@ -106,7 +119,7 @@ A child cannot start sessions of its own (depth is limited to 1).
 
 ## Settings
 
-Eight settings under `ptah.agentSessions.` control child sessions. The host reads the limits when you start a child and checks `autoClearFinished` when the child ends or delivers a result.
+Eight settings under `ptah.agentSessions.` control child sessions. The host reads the limits when you start a child and checks `autoClearFinished` during task close-out after the task's PR merges.
 
 | Setting                                     | Default   | Range           | Meaning                                                                                                                                   |
 | ------------------------------------------- | --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -115,7 +128,7 @@ Eight settings under `ptah.agentSessions.` control child sessions. The host read
 | `ptah.agentSessions.runtimeWarnLeadMinutes` | `10`      | 1 to 60         | Minutes before the end of each period to send the reminder; always below the period.                                                    |
 | `ptah.agentSessions.handoffGraceMinutes`    | `15`      | 1 to 120        | No longer used by the runtime reminder. The key is kept for compatibility.                                                               |
 | `ptah.agentSessions.maxSuccessions`         | `8`       | 0 to 50         | Maximum successors for one child (handoffs the child asks for, and recovery after an unexpected end).                                    |
-| `ptah.agentSessions.autoClearFinished`       | `false`   | boolean         | Clear a completed child and close its tab after verified success reaches the parent. Parent stops, interruptions and held results keep the child listed.             |
+| `ptah.agentSessions.autoClearFinished`       | `false`   | boolean         | Automatically close linked child sessions (via `ptah_session_close`) when task close-out runs for a merged PR, instead of leaving them open. Does not run on result delivery before PR review and merge; busy children or tabs with unsent input are skipped and reported in close-out status until the host restarts. |
 | `ptah.agentSessions.permissionDenyWindowMs` | `60000`   | 0 to 600000     | How long a prompt outside the policy waits in the child's tab before it is denied. `0` denies at once.                                    |
 | `ptah.agentSessions.bashAllowlist`          | see below | list of strings | Bash command prefixes a child may run without asking.                                                                                     |
 
