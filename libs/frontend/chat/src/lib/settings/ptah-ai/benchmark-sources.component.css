@@ -1,0 +1,137 @@
+:host {
+  display: block;
+  min-inline-size: 0;
+  container: benchmark-sources / inline-size;
+}
+.benchmark-sources {
+  min-inline-size: 0;
+  display: grid;
+  align-content: start;
+  gap: var(--ptah-gap-controls);
+}
+.source-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ptah-space-2);
+  align-items: start;
+  min-inline-size: 0;
+}
+.source-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--ptah-space-3);
+  align-items: start;
+  min-inline-size: 0;
+}
+.section-heading,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ptah-gap-controls);
+  min-inline-size: 0;
+}
+.source-info,
+.source-meta,
+.preview-panel {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.source-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+.weight-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ptah-space-1);
+}
+.weight-input {
+  inline-size: 5rem;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+@container benchmark-sources (min-width: 40rem) {
+  .source-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .source-controls {
+    justify-content: flex-end;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :host * {
+    transition: none;
+  }
+}
+
+.benchmark-sources,
+.preview-panel {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.preview-panel {
+  display: grid;
+  gap: var(--ptah-gap-controls);
+}
+.section-heading {
+  justify-content: space-between;
+}
+h2,
+h3 {
+  font-size: inherit;
+  font-weight: 650;
+  margin: 0;
+}
+.muted,
+.detail-list,
+.source-row {
+  font-size: 0.8125rem;
+}
+.muted,
+dt {
+  color: oklch(var(--bcm, var(--bc)));
+}
+.source-row {
+  padding-block: var(--ptah-space-3);
+  border-block-start: 1px solid oklch(var(--b3));
+}
+.source-info {
+  display: grid;
+  gap: var(--ptah-space-1);
+}
+.source-controls,
+ptah-inline-confirm,
+.actions > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.preview-panel [ptahBadge],
+button {
+  white-space: normal;
+  height: auto;
+}
+.detail-list {
+  display: grid;
+  grid-template-columns: minmax(0, 8rem) minmax(0, 1fr);
+  gap: var(--ptah-space-1) var(--ptah-space-3);
+  font-variant-numeric: tabular-nums;
+}
+lucide-angular {
+  width: var(--ptah-icon-sm);
+  height: var(--ptah-icon-sm);
+}
+@container benchmark-sources (width < 24rem) {
+  .detail-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .weight-field {
+    flex-wrap: wrap;
+  }
+}
+@container benchmark-sources (min-width: 40rem) {
+  .source-controls {
+    max-inline-size: 24rem;
+  }
+}

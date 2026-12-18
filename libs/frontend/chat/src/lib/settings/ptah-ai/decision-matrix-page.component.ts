@@ -19,6 +19,7 @@ import {
 import { ROUTING_BADGE_LABELS, type RoutingBadgeState } from '../providers/decision-model-row.view';
 import { dashboardModel, type DashboardRow } from './decision-matrix-dashboard.model';
 import { DecisionMatrixDashboardStore } from './decision-matrix-dashboard.store';
+import { BenchmarkSourcesComponent } from './benchmark-sources.component';
 import { HostRoutingSettingComponent } from './host-routing-setting.component';
 import { LaneRotationSettingComponent } from './lane-rotation-setting.component';
 import { PerformanceRoutingSettingComponent } from './performance-routing-setting.component';
@@ -35,6 +36,7 @@ type ScoreSource = 'measured' | 'ratings';
     PtahBadgeDirective, PtahButtonDirective, PtahDonutComponent, PtahIconButtonDirective,
     PtahInputDirective, PtahMeterComponent, PtahRelativeTimeComponent, PtahRingComponent,
     PtahSkeletonComponent, PtahStackedBarComponent, PtahStatComponent,
+    BenchmarkSourcesComponent,
     HostRoutingSettingComponent, LaneRotationSettingComponent, PerformanceRoutingSettingComponent,
   ],
   providers: [DecisionMatrixDashboardStore],
