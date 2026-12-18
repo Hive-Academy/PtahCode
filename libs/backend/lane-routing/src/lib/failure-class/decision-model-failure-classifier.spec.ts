@@ -36,7 +36,7 @@ const INPUT: LaneFailureClassificationInput = {
   family: 'openai',
   status: 'failed',
   verdict: 'failed',
-  failureKind: 'quota',
+  failureKind: null,
   exitCode: 1,
   durationMs: 1200,
 };
@@ -118,7 +118,41 @@ function structuredCompleter(
   return { isReady: async () => true, complete };
 }
 
+function noulAnswers(infra: number, capability: number, rate_limit = 0, auth = 0) {
+  return Object.fromEntries(Object.entries({ infra, capability, rate_limit, auth })
+    .map(([key, noul]) => [key, { type: 'noul', noul, confidence: 0.99 }]));
+}
+
 describe('DecisionModelFailureClassifier', () => {
+  it('keeps deterministic quota and timeout ahead of model dispatch', async () => {
+    const fetchImpl = jest.fn(refuseFetch);
+    const { classifier } = await harness({
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' }, fetchImpl,
+    });
+    expect(await classifier.classify({ ...INPUT, failureKind: 'quota' })).toBe('usage-limit');
+    expect(await classifier.classify({ ...INPUT, status: 'timeout' })).toBe('timeout');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [noulAnswers(0.81, 0.99), 'infrastructure'],
+    [noulAnswers(0.8, 0.81), 'bad-output'],
+    [noulAnswers(0.8, 0.8), null],
+    [noulAnswers(0, 0, 0.91), 'usage-limit'],
+    [noulAnswers(0, 0, 0, 0.9), 'auth'],
+    [noulAnswers(1.1, 0.91), null],
+    [{ capability: { type: 'noul', noul: 1 } }, null],
+  ] as const)('maps independent probabilities %j to %s', async (answers, expected) => {
+    const fetchImpl = jest.fn(async () => Response.json({ answers }));
+    const { classifier } = await harness({
+      selection: { kind: 'gemini-decision', model: 'gemini-decision-2' },
+      secrets: { 'ptah.auth.provider.antigravity': 'fixture' }, fetchImpl,
+    });
+    expect(await classifier.classify(INPUT)).toBe(expected);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('logs only typed Gemini quota details and makes one request', async () => {
     const fetchImpl = jest.fn(async () => new Response('private body', { status: 429 }));
     const { classifier, logger } = await harness({
@@ -138,7 +172,7 @@ describe('DecisionModelFailureClassifier', () => {
     const selection = { kind: 'gemini-decision', model: 'gemini-decision-2' };
     const fetchImpl = jest.fn(async () =>
       Response.json({
-        answers: { failureClass: { type: 'choice', choice: 'crash', confidence: 0.91 } },
+        answers: noulAnswers(0.95, 0),
       }),
     );
     const missing = await harness({ selection, fetchImpl });
@@ -154,9 +188,14 @@ describe('DecisionModelFailureClassifier', () => {
       { selection: config.getSelection(), baseUrl: 'https://generativelanguage.googleapis.com' },
       'http 404',
     );
-    expect(await classifier.classify(INPUT)).toBe('crash');
+    expect(await classifier.classify(INPUT)).toBe('infrastructure');
     expect((await config.getStatus()).detail).toBeNull();
     const payload = buildFailureClassificationPayload(INPUT);
+    const request = record(JSON.parse(String(jest.mocked<SystemOneFetch>(fetchImpl).mock.calls[0][1]?.body)));
+    expect(Object.keys(record(request['questions']))).toEqual(['infra', 'rate_limit', 'auth', 'capability']);
+    for (const question of Object.values(record(request['questions']))) {
+      expect(question).toMatchObject({ type: 'noul' });
+    }
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://generativelanguage.googleapis.com/v1beta/decisions',
@@ -165,11 +204,7 @@ describe('DecisionModelFailureClassifier', () => {
         redirect: 'error',
         signal: expect.any(AbortSignal),
         headers: { 'content-type': 'application/json', 'x-goog-api-key': 'fixture' },
-        body: JSON.stringify({
-          model: selection.model,
-          input: JSON.stringify(payload.state),
-          questions: payload.questions,
-        }),
+        body: expect.stringContaining(JSON.stringify(JSON.stringify(payload.state))),
       },
     );
   });
@@ -261,7 +296,7 @@ describe('DecisionModelFailureClassifier', () => {
   it('accepts the threshold and a missing confidence', async () => {
     const atThreshold = jest.fn(async () => ({
       failureClass: 'timeout',
-      confidence: 0.5,
+      confidence: 0.6,
     }));
     const missing = jest.fn(async () => ({ failureClass: 'bad-output' }));
     const high = await harness({

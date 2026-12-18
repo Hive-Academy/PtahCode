@@ -63,6 +63,36 @@ const outcomes = (laneId: string, taskKind: LaneQuestion['taskKind']) => ({
   laneId, taskKind, delivered: 2, failed: 1,
 });
 
+it.each(['gemini-decision', 'ollama'] as const)(
+  'uses the full binary distribution for %s even without a confidence field',
+  async (provider) => {
+    const decide = jest.fn(async () => ({
+      ok: true as const,
+      result: {
+        model: 'test',
+        answers: {
+          build: { type: 'choice' as const, choice: 'o1', probabilities: { o1: 0.6, o2: 0.4 } },
+          tests: { type: 'choice' as const, choice: 'o2', probabilities: { o1: 0.2, o2: 0.8 } },
+        },
+      },
+    }));
+    const result = await runLaneRequest({
+      provider, request: 'ship', outcomes, maxRequestBytes: 100_000, logger,
+      phases: ['build', 'tests'].map((phaseId) => ({
+        ...phases[0], phaseId, primaryCount: 2, options: lanes.slice(0, 2),
+      })),
+      dispatch: { provider, kind: 'system-one', model: 'test', caller: { decide } },
+    });
+    expect(result.answers.get('build')).toMatchObject({
+      cause: 'low-confidence', proposal: { option: 'o1', confidence: expect.closeTo(0.2) },
+    });
+    expect(result.answers.get('tests')).toMatchObject({
+      cause: null, probabilities: { o1: 0.2, o2: 0.8 },
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+  },
+);
+
 it('rotates a width-four offer over six peers and keeps higher primaries when payload fit shrinks', async () => {
   const peers = ['a', 'b', 'c', 'd', 'e', 'f'].map((laneId) => ({ ...lanes[0], laneId }));
   const request = async (options: LaneQuestion['options'], lastOptionBoundaryId: string | null, maxRequestBytes: number) => {

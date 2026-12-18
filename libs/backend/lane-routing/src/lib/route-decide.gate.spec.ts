@@ -387,6 +387,71 @@ it.each([0, 1] as const)('host Gate 0.1 shares budget %i across both passes and 
   expect(run.service.spawnFacts(gate.routeId, 'build')).toBeNull();
 });
 
+it('batches pre-flight with lane choices and falls back independently on weak depth', async () => {
+  const run = harness({
+    reply: (payload) => answersFor(payload, (key) => ({
+      choice: 'o1', confidence: key === 'depth' ? 0.5 : 0.9,
+    })),
+  });
+  const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['build', 'task_type', 'depth']);
+  expect(gate.result.usage.requests).toBe(1);
+  expect(gate.result.roster[0].source).toBe('model');
+  expect(gate.preflight).toMatchObject({
+    taskType: { source: 'model', value: 'FEATURE' },
+    depth: { source: 'skill-table', fallbackCause: 'low-confidence', modelProposal: { confidence: 0.25 } },
+  });
+  const sessionKey = 'batched';
+  gate.publish(sessionKey);
+  expect(run.service.spawnFacts(gate.routeId, 'build')?.calibration).toMatchObject({
+    proposalDepth: 'o1', proposalConfidence: 0.25,
+  });
+});
+
+it('uses the standalone host pre-flight when every phase is pinned', async () => {
+  const run = harness({ rows: SIX_LANES });
+  const gate = await run.service.decideHostGate({
+    ...implement(), pins: [{ phaseId: 'build', executor: 'codex' }],
+  }, run.source, { modelBudget: 1 });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['task_type', 'depth']);
+  expect(gate.result.roster[0].source).toBe('pin');
+  expect(gate.preflight?.depth.source).toBe('model');
+});
+
+it('reuses a batched session classification without charging a second request', async () => {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  const sessionKey = 'same-turn';
+  reuse.confirmRevision(sessionKey, 1);
+  const run = harness({ config, reuse });
+  await run.service.decide(implement(), run.source, { sessionKey });
+  const result = await run.service.decide({
+    stage: 'pre-flight', request: implement().request,
+  }, run.source, { sessionKey });
+  expect(result).toMatchObject({
+    stage: 'pre-flight', usage: { requests: 0 },
+    taskType: { source: 'model' }, depth: { source: 'model' },
+  });
+  expect(run.calls).toHaveLength(1);
+  expect(Object.keys(run.calls[0].questions)).toEqual(['build', 'task_type', 'depth']);
+});
+
+it('separates a colliding phase id from the pre-flight questions within the session budget', async () => {
+  const config = configFor(OLLAMA, warmResidency);
+  const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
+    config: { 'ptah.agentOrchestration.hostRouting': true },
+  }), config));
+  reuse.confirmRevision('collision', 1);
+  const run = harness({ config, reuse });
+  const gate = await decideTrace(run.service, implement('depth'), run.source, { sessionKey: 'collision' });
+  expect(run.calls.map((call) => Object.keys(call.questions))).toEqual([['depth'], ['task_type', 'depth']]);
+  expect(gate.usage.requests).toBe(2);
+});
+
 it('spends the host dispatch on a timeout and ranks the review pass without retrying', async () => {
   const run = harness({
     rows: SIX_LANES,
@@ -560,8 +625,8 @@ it('pins the nine-phase FEATURE golden for strict caps, independent document rev
 });
 
 it.each([
-  [0.3, 0.2, 0.2], [0.2, 0.3, 0.2], [0.9, 0.3, 0.3],
-  [0.2, 0.9, 0.2], [0.9, 0.9, null],
+  [0.3, 0.4, 0.1], [0.2125, 0.45, 0.1], [0.9, 0.4, 0.1],
+  [0.2125, 0.9, 0.1], [0.9, 0.9, null],
 ] as const)('records session proposal confidence for task %s and depth %s', async (task, depth, expected) => {
   const config = configFor(OLLAMA, warmResidency);
   const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
@@ -579,7 +644,7 @@ it.each([
   if (gate.stage !== 'gate-0.1' || gate.routeId === undefined) throw new Error('expected stored gate');
   expect(service.spawnFacts(gate.routeId, 'build')?.calibration).toEqual({
     taskType: 'FEATURE', depth: 'Full', proposalTaskType: task < 0.5 ? 'o1' : null,
-    proposalDepth: depth < 0.5 ? 'o2' : null, proposalConfidence: expected,
+    proposalDepth: depth < 0.5 ? 'o2' : null, proposalConfidence: expected === null ? null : expect.closeTo(expected),
   });
 });
 
@@ -1725,7 +1790,7 @@ describe('route decide gate', () => {
       status: 'chosen',
       source: 'ranking',
       fallbackCause: 'low-confidence',
-      modelProposal: { option: 'o1', confidence: 0.2 },
+      modelProposal: { option: 'o1', confidence: 0 },
       confidence: null,
     });
   });
@@ -1839,7 +1904,7 @@ describe('route decide gate', () => {
       reply: (payload) =>
         answersFor(payload, (_key, index) => ({
           choice: 'o1',
-          confidence: index === 0 ? 0.9 : 0.6,
+          confidence: index === 0 ? 0.9 : 0.7,
         })),
     });
     const paired = await decideTrace(both.service, 
@@ -1853,7 +1918,7 @@ describe('route decide gate', () => {
       both.source,
     );
     expect(paired).toMatchObject({
-      overallConfidence: 0.6,
+      overallConfidence: 0.7,
       overallSource: 'model',
     });
 
@@ -2512,7 +2577,7 @@ describe('performance-backed gate routing', () => {
       effort: build.effort,
       source: 'ranking',
       decisionModel: 'ollama:nimble',
-      proposalConfidence: 0.2,
+      proposalConfidence: 0,
       calibration: { taskType: 'FEATURE', depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null },
     });
     expect(service.spawnFacts('route-facts-1', 'pinned')).toEqual({

@@ -5,7 +5,7 @@
 import type { DecisionOption } from '../decision-model/decision-payload';
 import type { RoutingCandidate } from '../ranking/candidate.types';
 import type { FallbackCause } from '../reasons/compile-reasons';
-import { CONFIDENCE_THRESHOLD, MIN_OPTIONS_PER_PHASE } from '../routing-constants';
+import { CONFIDENCE_THRESHOLD, MIN_OPTIONS_PER_PHASE, PROBABILITY_SHIFT_WEIGHT } from '../routing-constants';
 import { optionIndex } from './model-refine';
 import type {
   ChosenResolution,
@@ -94,7 +94,10 @@ export function resolvePhase(
     );
   }
   const index = optionIndex(validation.choice);
-  const option = index === null ? undefined : options[index];
+  const selected = index === null ? undefined : options[index];
+  const option = validation.probabilities
+    ? weightedOption(plan, options, validation.probabilities)
+    : selected;
   const row =
     option === undefined
       ? undefined
@@ -113,6 +116,8 @@ export function resolvePhase(
   );
   if (option.model !== row.scored.model && alternate === undefined) return fallback('bad-output');
   const modelRefined = row.candidate.id !== pick.id || alternate !== undefined;
+  // Never attribute the top probability to a different executor.
+  if (option !== selected && !modelRefined) return fallback(null);
   return {
     kind: 'chosen',
     source: 'model',
@@ -120,16 +125,37 @@ export function resolvePhase(
     ...(alternate !== undefined ? { selectedScore: alternate.scored } : {}),
     cause: null,
     proposal: null,
-    reported: validation.confidence,
+    reported: option === selected ? validation.confidence : null,
     modelRefined,
   };
 }
 
-/**
- * Decodes an opaque option label into `<executorId>/<model>` beside the
- * threshold the confidence missed (Requirement 18.1). A label that names no
- * offered option decodes to null.
- */
+// Re-intersect with the final plan: reviewer exclusions can change after
+// submission. Only compare offered, still in-band lane/model pairs. Leave
+// policy scores, caps and their evidence intact. Plan order breaks ties.
+function weightedOption(
+  plan: PhasePlan,
+  offered: readonly DecisionOption[],
+  probabilities: Readonly<Record<string, number>>,
+): DecisionOption | undefined {
+  let best: DecisionOption | undefined;
+  let highest = -Infinity;
+  for (const option of laneQuestion(plan).options) {
+    const index = offered.findIndex(
+      (sent) => sent.laneId === option.laneId && sent.model === option.model,
+    );
+    if (index < 0) continue;
+    const lift = probabilities[`o${index + 1}`] - 1 / offered.length;
+    const adjusted = option.score + PROBABILITY_SHIFT_WEIGHT * lift;
+    if (adjusted > highest) {
+      best = offered[index];
+      highest = adjusted;
+    }
+  }
+  return best;
+}
+
+/** Decode an offered label to its executor/model for the rejected proposal. */
 function decodeProposal(
   proposal: { readonly option: string; readonly confidence: number | null },
   options: readonly DecisionOption[],

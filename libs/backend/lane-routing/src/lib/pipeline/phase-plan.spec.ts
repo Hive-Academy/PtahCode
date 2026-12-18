@@ -12,6 +12,7 @@ import { antigravityLimits, ANTIGRAVITY_MODELS } from './model-pool.test-support
 import { candidatesFor, effectiveTotal, planRoutePhases, type GateArgs } from './phase-plan';
 import { reviewCoverageOf } from './review-coverage';
 import { deriveChoiceEvidence } from '../matrix/choice-evidence';
+import { validateChoiceAnswer } from './answer-validation';
 import { CONFIDENCE_THRESHOLD } from '../routing-constants';
 
 it('collects chosen earlier non-review authors in roster order, never previous reviews (R7.2, R7.3)', () => {
@@ -1506,6 +1507,48 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
         expect(parts.prior + parts.learned + (parts.exploration ?? 0) + parts.preference + parts.limit +
           (parts.override ?? 0)).toBe(effectiveTotal(row.scored));
       }
+    });
+
+    it('gates two options above chance and ignores singleton confidence', () => {
+      const validate = (confidence: number, labels = ['o1', 'o2']) =>
+        validateChoiceAnswer({ offered: new Set(labels), choice: 'o1', confidence });
+      expect(validate(0.6)).toMatchObject({
+        cause: 'low-confidence', proposal: { confidence: expect.closeTo(0.2) },
+      });
+      expect(validate(0.75)).toMatchObject({ cause: null, confidence: 0.75 });
+      expect(validate(1, ['o1']).confidence).toBeNull();
+    });
+
+    it('shifts only currently in-band offers, keeping caps and the choice-only fallback', () => {
+      const original = planOne(gateArgs([{ id: 'build', kind: 'implement', role: 'custom-role' }]));
+      const withGap = (gap: number) => ({
+        ...original,
+        ranked: original.ranked.map((row, index) => ({
+          ...row, scored: { ...row.scored, total: 70 - (index === 0 ? 0 : gap) },
+        })),
+      });
+      const options = laneQuestion(withGap(1)).options.slice(0, 2);
+      const resolve = (gap: number, probabilities?: Record<string, number>) =>
+        resolvePhase(withGap(gap), {
+          mode: 'model', blockedCause: null, limited: new Set(),
+          outcome: {
+            sent: true, succeeded: true, requestCause: null, notFoundDetail: null,
+            answers: new Map([['build', validateChoiceAnswer({
+              choice: 'o2', confidence: probabilities ? null : 0.9,
+              offered: new Set(['o1', 'o2']), probabilities,
+            })]]),
+            offered: new Map([['build', options]]),
+            inputTokens: null, outputTokens: null, outcomeFigures: 0,
+          },
+        });
+      const strong = { o1: 0.1, o2: 0.9 };
+      const first = { candidate: { id: options[0].laneId } };
+      const second = { candidate: { id: options[1].laneId } };
+      // Both sides move one point. The original gap wins beyond two points.
+      expect(resolve(1.5, strong)).toMatchObject(second);
+      expect(resolve(3, strong)).toMatchObject(first);
+      expect(resolve(6, strong)).toMatchObject(first);
+      expect(resolve(3)).toMatchObject(second);
     });
 
     it('decodes a rejected proposal into executor/model and its threshold (R18.1)', () => {

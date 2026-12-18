@@ -42,6 +42,19 @@ export class PreflightReuseCache {
     delete state.entry;
   }
 
+  /** Capture a confirmed cache miss before dispatch. A concurrent host
+   * result or invalidation wins even if the revision number is reused. */
+  captureMiss(key: string, modelFingerprint: string): ((result: PreflightResult) => void) | null {
+    if (this.get(key, modelFingerprint)) return null;
+    const state = this.sessions.get(key);
+    if (state?.continuity !== 'known' || state.currentRevision === null) return null;
+    const revision = state.currentRevision;
+    return (result) => {
+      if (this.sessions.get(key) !== state || state.entry !== undefined) return;
+      this.put(key, { revision, modelFingerprint, result });
+    };
+  }
+
   put(key: string, entry: CacheEntry): void {
     if (!this.setting.isEnabled()) {
       this.clear();

@@ -1,5 +1,6 @@
 import { GEMINI_DECISION_MODEL } from '@ptah-extension/shared';
 import { z } from 'zod';
+import { validDistribution } from '../pipeline/answer-validation';
 import { PROVIDER_OPTION_LIMIT } from '../routing-constants';
 import { readBoundedBody } from './bounded-body-reader';
 import { GEMINI_DECISION_BASE_URL } from './decision-model.types';
@@ -13,7 +14,10 @@ import type { SystemOneQuestions, SystemOneResult } from './system-one.schema';
 
 const probability = z.number().min(0).max(1);
 const MAX_RESPONSE_BYTES = 1024 * 1024;
-const choiceAnswer = z.object({ choice: z.string() }).passthrough();
+const choiceAnswer = z.object({
+  type: z.literal('choice').optional(),
+  choice: z.string(),
+}).passthrough();
 const evidenceSchema = z.object({
   confidence: probability.optional(),
   probabilities: z.record(z.string(), probability).optional(),
@@ -33,9 +37,23 @@ const responseSchema = z.object({
   block_reason: z.never().optional(),
 });
 
+const noulResponseSchema = responseSchema.extend({
+  answers: z.record(z.string(), z.object({
+    type: z.literal('noul'),
+    noul: probability,
+    confidence: probability.optional(),
+  }).strict()),
+});
+
+export interface NoulQuestion {
+  type: 'noul';
+  instructions: string;
+  criteria: { true_description: string; false_description: string };
+}
+
 export function serializeGeminiDecision(payload: {
   readonly state: unknown;
-  readonly questions: SystemOneQuestions;
+  readonly questions: SystemOneQuestions | Record<string, NoulQuestion>;
 }): string {
   return JSON.stringify({
     model: GEMINI_DECISION_MODEL,
@@ -70,28 +88,6 @@ function validQuestions(questions: SystemOneQuestions): boolean {
   );
 }
 
-function consistentEvidence(
-  choice: string,
-  { probabilities, confidence }: z.infer<typeof evidenceSchema>,
-  criteria: Record<string, string>,
-): boolean {
-  if (!probabilities) return true;
-  const labels = Object.keys(criteria);
-  if (
-    Object.keys(probabilities).length !== labels.length ||
-    !labels.every((label) => Object.hasOwn(probabilities, label))
-  )
-    return false;
-  const values = Object.values(probabilities);
-  const selected = probabilities[choice];
-  const tolerance = 1e-5;
-  return (
-    Math.abs(values.reduce((sum, value) => sum + value, 0) - 1) <= tolerance &&
-    selected === Math.max(...values) &&
-    (confidence === undefined || Math.abs(confidence - selected) <= tolerance)
-  );
-}
-
 function failure(
   cause: SystemOneCallFailure['cause'],
   detail: string,
@@ -100,13 +96,12 @@ function failure(
 }
 
 /** Both callers own their deadline and transport exception handling. */
-export async function callGeminiDecision(
+async function fetchDecision(
   target: SystemOneClientOptions,
-  questions: SystemOneQuestions,
   body: string,
   signal: AbortSignal,
   fetchImpl: SystemOneFetch,
-): Promise<SystemOneCallResult> {
+): Promise<SystemOneCallFailure | { ok: true; value: unknown }> {
   if (
     target.baseUrl !== GEMINI_DECISION_BASE_URL ||
     target.model !== GEMINI_DECISION_MODEL
@@ -116,8 +111,6 @@ export async function callGeminiDecision(
   if (!target.apiKey?.trim() || /\p{Cc}/u.test(target.apiKey)) {
     return failure('auth', 'missing or invalid Gemini API key');
   }
-  if (!validQuestions(questions))
-    return failure('bad-output', 'invalid Gemini questions');
   const response = await fetchImpl(
     GEMINI_DECISION_BASE_URL + '/v1beta/decisions',
     {
@@ -153,7 +146,43 @@ export async function callGeminiDecision(
     // degradation-audit: reported - the caller logs this typed failure.
     return failure('bad-output', 'invalid Gemini decision JSON');
   }
-  const parsed = responseSchema.safeParse(value);
+  return { ok: true, value };
+}
+
+export async function callGeminiNoul(
+  target: SystemOneClientOptions,
+  questions: Record<string, NoulQuestion>,
+  body: string,
+  signal: AbortSignal,
+  fetchImpl: SystemOneFetch,
+): Promise<SystemOneCallFailure | { ok: true; probabilities: Record<string, number> }> {
+  const response = await fetchDecision(target, body, signal, fetchImpl);
+  if (!response.ok) return response;
+  const parsed = noulResponseSchema.safeParse(response.value);
+  const keys = Object.keys(questions);
+  if (!parsed.success || Object.keys(parsed.data.answers).length !== keys.length ||
+      !keys.every((key) => Object.hasOwn(parsed.data.answers, key))) {
+    return failure('bad-output', 'blocked or invalid Gemini noul response');
+  }
+  const { answers } = parsed.data;
+  return {
+    ok: true,
+    probabilities: Object.fromEntries(keys.map((key) => [key, answers[key].noul])),
+  };
+}
+
+export async function callGeminiDecision(
+  target: SystemOneClientOptions,
+  questions: SystemOneQuestions,
+  body: string,
+  signal: AbortSignal,
+  fetchImpl: SystemOneFetch,
+): Promise<SystemOneCallResult> {
+  if (!validQuestions(questions))
+    return failure('bad-output', 'invalid Gemini questions');
+  const response = await fetchDecision(target, body, signal, fetchImpl);
+  if (!response.ok) return response;
+  const parsed = responseSchema.safeParse(response.value);
   if (!parsed.success)
     return failure('bad-output', 'blocked or invalid Gemini decision response');
   const { answers: raw, usage } = parsed.data;
@@ -172,7 +201,10 @@ export async function callGeminiDecision(
       type: 'choice',
       choice,
       ...(evidence.success &&
-      consistentEvidence(choice, evidence.data, criteria)
+      (!evidence.data.probabilities || validDistribution(
+        choice, evidence.data.probabilities, new Set(Object.keys(criteria)),
+        evidence.data.confidence ?? null,
+      ))
         ? evidence.data
         : {}),
     };
