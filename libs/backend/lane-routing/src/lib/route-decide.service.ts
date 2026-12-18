@@ -588,6 +588,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     try {
       return rotation.loadChallengeClock();
     } catch (error) {
+      // degradation-audit: reported - a failed clock read is logged; forced challenger picks stay off for this decision.
       logger.warn('[lane-routing] challenge clock read failed', errorFacts(error));
       return undefined;
     }

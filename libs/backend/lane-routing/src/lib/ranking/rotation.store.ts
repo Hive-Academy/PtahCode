@@ -194,6 +194,7 @@ export class RotationStore {
       void this.saveChallengeClock(empty);
       return empty;
     } catch (error) {
+      // degradation-audit: reported - an unreadable clock is logged; forced challenger picks stay off until it recovers.
       this.logger.warn('[lane-routing] challenge clock unavailable', errorFacts(error));
       return undefined;
     }
