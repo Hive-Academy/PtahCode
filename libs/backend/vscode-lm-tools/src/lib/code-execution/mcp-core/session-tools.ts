@@ -81,7 +81,8 @@ export function buildSessionStartTool(): MCPToolDefinition {
     description:
       'Start a child chat session on a new branch and worktree; attachToSessionId ' +
       '(same taskId and branch) shares one, kept on failure. phase and skills are ' +
-      'optional. Low memory queues the start; stop cancels ' +
+      'optional. taskId needs a task.md. ' +
+      'Low memory queues the start; stop cancels ' +
       "it. It runs unattended in the user's tab: file edits " +
       'and allowlisted Bash run without asking; other actions wait in that ' +
       'tab, then are denied. Steer with ptah_session_send; completion is pushed ' +

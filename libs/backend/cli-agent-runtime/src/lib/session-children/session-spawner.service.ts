@@ -31,8 +31,9 @@ import {
 } from './session-child-start.store';
 import { waitForChildStart } from './session-start-stop-wait';
 import type { ProviderAccountPortRefusal } from '@ptah-extension/auth-providers-tokens';
-import { isAbsolute, join, relative, resolve } from 'node:path';
-import { access, readFile, realpath, stat } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
+import { taskCarrierError } from '@ptah-extension/task-specs';
+import { access, readFile, realpath } from 'node:fs/promises';
 import {
   SDK_TOKENS,
   ProviderTurnEndError,
@@ -76,7 +77,6 @@ import {
   type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import {
-  CARRIER_FILE,
   stripSpokenBlock,
   formatChildPauseNotice,
   formatProviderHang,
@@ -698,7 +698,11 @@ export class SessionSpawnerService implements ISessionSpawner {
     const { caller, callerSdkId, adapter, host } = eligibility;
     const root = this.resolveRoot();
     if (typeof root !== 'string') return root;
+    // Task-bearing retries must pass carrier validation before joining a
+    // same-branch start. provisionAndStart repeats the lookup after validation.
     const existing =
+      request.taskFolder === undefined &&
+      request.taskId === undefined &&
       !request.attachToSessionId &&
       this.existingStart(
         [caller, callerSdkId],
@@ -777,6 +781,56 @@ export class SessionSpawnerService implements ISessionSpawner {
     const paths = resolveChildPaths(plannedPath, request);
     if (!paths.ok) return this.refuseStart('invalid-arguments', paths.detail);
 
+    if (
+      request.taskId !== undefined &&
+      !/^[A-Za-z0-9_-]+$/.test(request.taskId)
+    ) {
+      return this.refuseStart(
+        'invalid-arguments',
+        'taskId has an invalid form',
+      );
+    }
+    const joinExisting = () => {
+      const existing =
+        !request.attachToSessionId &&
+        this.existingStart(
+          [guard.caller, this.sdkIdOf(guard.caller)],
+          branch,
+          root,
+        );
+      if (!existing || existing === reuse) return undefined;
+      const joined: Extract<SessionChildStartResult, { ok: true }> = {
+        ok: true,
+        child: this.snapshotOf(existing),
+        alreadyExists: true,
+      };
+      if (existing.startup?.kind !== 'reconciliation-required')
+        return this.joinPendingStart(joined);
+      const id = existing.childSessionId;
+      const pending = this.recoveringStarts.get(id);
+      if (pending) return pending;
+      const recovery = this.recoverStart(
+        existing,
+        request,
+        guard,
+        joined,
+      ).finally(() => {
+        this.recoveringStarts.delete(id);
+      });
+      this.recoveringStarts.set(id, recovery);
+      return recovery;
+    };
+
+    // A fresh checkout comes from baseRef and may lack the caller's uncommitted
+    // task. Check the scoped source workspace before Git. Attach checks the
+    // existing canonical worktree instead, including tasks created there.
+    if (!request.attachToSessionId && (request.taskFolder || request.taskId)) {
+      const error = await childTaskError(root, request);
+      if (error) return this.refuseStart('invalid-arguments', error);
+      const existing = joinExisting();
+      if (existing) return existing;
+    }
+
     const skillPrompts: string[] = [];
     const resolvedSkills: { name: string; text: string }[] = [];
     for (const skill of request.skills ?? request.phase?.skills ?? []) {
@@ -826,35 +880,9 @@ export class SessionSpawnerService implements ISessionSpawner {
         'unattributed-caller',
         'The parent session ended before the child was admitted.',
       );
-    const existing =
-      !request.attachToSessionId &&
-      this.existingStart(
-        [guard.caller, this.sdkIdOf(guard.caller)],
-        branch,
-        root,
-      );
-    if (existing && existing !== reuse) {
-      const joined: Extract<SessionChildStartResult, { ok: true }> = {
-        ok: true,
-        child: this.snapshotOf(existing),
-        alreadyExists: true,
-      };
-      if (existing.startup?.kind !== 'reconciliation-required')
-        return this.joinPendingStart(joined);
-      const id = existing.childSessionId;
-      const pending = this.recoveringStarts.get(id);
-      if (pending) return pending;
-      const recovery = this.recoverStart(
-        existing,
-        request,
-        guard,
-        joined,
-      ).finally(() => {
-        this.recoveringStarts.delete(id);
-      });
-      this.recoveringStarts.set(id, recovery);
-      return recovery;
-    }
+    // Another start may have registered while we were reading skills.
+    const existing = joinExisting();
+    if (existing) return existing;
     if (!reuse && this.startupRecords.size >= SESSION_CHILD_START_LIMIT)
       return this.refuseStart(
         'cap-reached',
@@ -1273,10 +1301,9 @@ export class SessionSpawnerService implements ISessionSpawner {
           `attach requires a registered child with the same taskId, canonical worktree and branch (${ATTACH_REFUSAL_TEXT['worktree-differs']})`,
         );
       }
-      // A child often starts before its task exists and creates the task
-      // folder itself, so its record has no task id. The task folder in the
-      // worktree then proves the task. The new child records the task id.
-      //
+      const error = await childTaskError(canonical, request);
+      if (error) return this.refuseStart('branch-exists', error);
+
       // Only this fallback takes the per-worktree claim and refuses a live
       // occupant. An attach to a record with the same recorded task id is the
       // parent's explicit request for one more session of that task in the
@@ -1284,37 +1311,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       // serialize on the claim.
       if (check.taskUnrecorded) {
         const taskId = request.taskId ?? '';
-        // The caller's schema validates the id; this guard keeps the path
-        // join below inside `.ptah/specs` for any other caller.
-        if (!/^[A-Za-z0-9_-]+$/.test(taskId)) {
-          return this.refuseStart(
-            'invalid-arguments',
-            'taskId has an invalid form',
-          );
-        }
-        const taskFolder = join(canonical, '.ptah', 'specs', taskId);
-        // The task carrier `task.md` proves a real task folder (a plain file
-        // or an empty directory at the task path does not). It must resolve
-        // inside the worktree: a symlink in `.ptah` or `.ptah/specs` must not
-        // let an outside entry prove the task. It must be a regular file: a
-        // directory named `task.md` is not a task carrier.
-        const carrier = join(taskFolder, CARRIER_FILE);
-        // degradation-audit: reported - an unresolvable carrier is not
-        // present, so the start is refused with the reason below.
-        const provenCarrier = await realpath(carrier).catch(() => undefined);
-        const present =
-          provenCarrier !== undefined &&
-          isPathWithinRoots(provenCarrier, [canonical]) &&
-          (await stat(provenCarrier).then(
-            (entry) => entry.isFile(),
-            () => false,
-          ));
-        if (!present) {
-          return this.refuseStart(
-            'branch-exists',
-            `attach requires a registered child with the same taskId, canonical worktree and branch (the registered child has no task id and the task carrier ${carrier} is missing or outside the worktree)`,
-          );
-        }
         // The wait above let the registry change. Decide on the current
         // state, then claim the worktree in the same synchronous step, so
         // one worktree never gets two coordinators from this fallback.
@@ -1420,6 +1416,17 @@ export class SessionSpawnerService implements ISessionSpawner {
         worktree,
         `Could not resolve the child worktree: ${errorMessage(error)}`,
       );
+    }
+    const taskId =
+      request.taskId ?? (paths.taskFolder && basename(paths.taskFolder));
+    if (!request.attachToSessionId && taskId) {
+      const error = await childTaskError(canonicalWorktreePath, request);
+      if (error) {
+        return this.failAfterCheckout(
+          worktree,
+          `The new worktree (from baseRef) has no valid task.md for ${taskId}; commit the task to the baseRef/branch you start from (or attach to the worktree that holds it) and retry.`,
+        );
+      }
     }
 
     const parentSdkSessionId = this.sdkIdOf(guard.caller);
@@ -5026,6 +5033,21 @@ type ChildPaths =
       readonly deliverables: readonly string[];
     }
   | { readonly ok: false; readonly detail: string };
+
+async function childTaskError(
+  root: string,
+  request: Pick<SessionChildStartRequest, 'taskFolder' | 'taskId'>,
+): Promise<string | undefined> {
+  const folder = request.taskFolder && resolve(root, request.taskFolder.trim());
+  const byId = request.taskId && join(root, '.ptah', 'specs', request.taskId);
+  if (folder && byId && folder !== byId) {
+    return 'taskFolder must identify the same task as taskId';
+  }
+  const target = folder || byId;
+  return target
+    ? taskCarrierError(root, target, request.taskId ?? basename(target))
+    : undefined;
+}
 
 /**
  * Resolve the task folder and every deliverable inside the child's future
