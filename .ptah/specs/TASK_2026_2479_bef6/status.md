@@ -1,5 +1,38 @@
 # Status — TASK_2026_2479_bef6, Codex (API) own account home
 
+**PARKED again, 2026-12-18 (D34).** The user stopped revision 3 and wants to test a different approach
+first: keep ONE Codex home and give an API-key lane its key through a Codex custom provider
+(`model_providers.<id>.env_key` plus `-c model_provider=<id>`), with no second home. No lane runs.
+Nothing is committed. `implementation-plan.md` is revision 2 (the last reviewed version). The file
+`implementation-plan-revision-3-log.md` is a skeleton only. D29 to D33 (cap exception and the four
+user answers Q1 to Q4) stay recorded. They apply only if the two-home design returns.
+
+Gate 2 is NOT passed. `batch` and `implement` have not started.
+
+---
+
+**RESUMED 2026-12-18** (the user un-parked the task). Worktree `feat-codex-api-own-home-impl-3f4691718e3e`,
+branch `feat/codex-api-own-home-impl`, based on `origin/main` at merge `14e35572ed`.
+
+## State at 2026-12-18 (revision rounds 1 and 2 done, cap reached)
+
+| Step | Result |
+| --- | --- |
+| Anchor re-check (`plan-anchor-recheck.md`) | All cited anchors hold. Five Gate 2 blockers keep their status. New gap: remote-access policy gate. |
+| Revision 1 (author antigravity lane, D27) | Written. Review `implementation-plan-review-r1.md`: **REVISE** (5 Blocking, 9 Serious, 3 Moderate, 1 Minor). |
+| Revision 2 (same author lane) | Written. Review `implementation-plan-review-r2.md`: **REVISE at the cap** (5 Blocking, 9 Serious, 3 Moderate). |
+| Gate 2 | **NOT PASSED.** The revise cap (2 rounds) is spent. The open items go to the user (parent session). |
+| `batch`, `implement`, ... | Not started. They wait for the Gate 2 go. |
+
+The `claude` CLI lane is disabled in this app. The user chose gemini, codex and ollama lanes with
+subagents (D27). Author family: antigravity. Reviewer family: codex.
+
+Do not commit `subagent-handoff-*.md` files in this folder (D25).
+
+---
+
+## History (written before the resume)
+
 **POSTPONED to the next release, after tonight's release.** The user took this decision through the
 parent session on 2026-12-14. The task is parked, not cancelled and not blocked.
 
