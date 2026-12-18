@@ -1,4 +1,5 @@
 import { PROVIDER_KEY_SECRET_PREFIX } from '@ptah-extension/platform-core';
+import { GEMINI_DECISION_MODEL } from '@ptah-extension/shared';
 import { z } from 'zod';
 import { EndpointBaseUrlSchema } from './decision-endpoint.url';
 
@@ -57,6 +58,10 @@ export const DecisionModelSelectionSchema = z.discriminatedUnion('kind', [
       model: z.string().min(1),
     })
     .strict(),
+  z.object({
+    kind: z.literal('gemini-decision'),
+    model: z.literal(GEMINI_DECISION_MODEL),
+  }).strict(),
   OllamaCloudSelectionSchema,
   CustomEndpointSelectionSchema,
 ]);
@@ -171,6 +176,8 @@ export const OLLAMA_CLOUD_SECRET_KEY = `${PROVIDER_KEY_SECRET_PREFIX}ollama-clou
 /** Ollama Cloud base URL override: section `ptah`, key below (DC6). */
 export const OLLAMA_CLOUD_BASE_URL_CONFIG_KEY = 'provider.ollama-cloud.baseUrl';
 
+export const GEMINI_DECISION_BASE_URL =
+  'https://generativelanguage.googleapis.com';
 /** TypeSafe Jev base URL (part A §5). */
 export const JEV_BASE_URL = 'https://api.typesafe.ai';
 
