@@ -437,6 +437,8 @@ export class AgentContinueError extends Error {
   }
 }
 
+export class AgentCapacityError extends Error {}
+
 /**
  * Thrown by a spawn whose resolved model is on the lane block list
  * (TASK_2026_597, R9.5). Raised before the adapter's `runSdk`, so nothing is
@@ -787,7 +789,7 @@ export class AgentProcessManager {
     laneNativeConnection(request);
     const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
     if (this.getRunningCount() + this.spawning >= maxConcurrent) {
-      throw new Error(
+      throw new AgentCapacityError(
         `Maximum concurrent agent limit reached (${maxConcurrent}). ` +
           `Stop a running agent before spawning a new one. ` +
           `Running agents: ${this.getRunningAgentIds().join(', ')}`,
@@ -1774,6 +1776,7 @@ export class AgentProcessManager {
       task: string;
       cli: CliType;
       workingDirectory: string;
+      usageWorkspaceRoot?: string;
       taskFolder?: string;
       /**
        * Files the lane must write. Carried onto the record so the completion
@@ -1949,6 +1952,7 @@ export class AgentProcessManager {
         undefined,
         meta.admission?.agentId,
         meta.externalOwner,
+        meta.usageWorkspaceRoot,
       );
       return meta.resumeDecision
         ? { ...spawned, resumeDecision: meta.resumeDecision }
@@ -3928,7 +3932,7 @@ export class AgentProcessManager {
       const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
       const runningCount = this.getRunningCount();
       if (runningCount + this.spawning >= maxConcurrent) {
-        throw new Error(
+        throw new AgentCapacityError(
           `Maximum concurrent agent limit reached (${maxConcurrent}). ` +
             `Stop a running agent before spawning a new one. ` +
             `Running agents: ${this.getRunningAgentIds().join(', ')}`,

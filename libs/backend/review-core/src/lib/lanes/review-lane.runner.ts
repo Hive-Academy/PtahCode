@@ -61,6 +61,7 @@ export interface ReviewLaneRequest {
   usedFamilies?: readonly string[];
   /** Lenses: lenses that start after this one; their available pins count towards diversity. */
   laterLenses?: readonly Lens[];
+  usedLanes?: readonly string[];
   failoverFrom?: ReviewLaneFailoverFrom;
   /** Verifier: merged candidates per author family. */
   authorFamilyCounts?: Readonly<Record<string, number>>;
@@ -89,6 +90,19 @@ function laneRunOf(outcome: { ok: true; value: unknown } | { ok: false; error: u
   }
   if (!(outcome.error instanceof ReviewLaneSpawnError) || !outcome.error.spawned) return undefined;
   return outcome.error.usage ?? UNKNOWN_LANE_RUN_USAGE(true);
+}
+
+/** Older hosts conveyed deterministic non-starts through their refusal messages. */
+function nonStartCode({ code, message }: ReviewLaneSpawnError): ReviewLaneSpawnError['code'] {
+  if (code !== undefined) return code;
+  if (/^Maximum concurrent agent limit reached \(\d+\)\./.test(message)) return 'capacity';
+  if (message === 'Review lane unavailable' || message === 'Review lane registry unavailable' ||
+    /^\S+ CLI is not installed\b/.test(message) ||
+    /^Ptah CLI agent "[^"]+" (?:not found in configuration|is disabled)$/.test(message) ||
+    /^No API key configured for Ptah CLI agent "[^"]+"$/.test(message) ||
+    /^Unknown provider "[^"]+" for Ptah CLI agent "[^"]+"$/.test(message) ||
+    message === 'Connect Claude API in provider settings to run this lane') return 'unavailable';
+  return undefined;
 }
 
 @injectable()
@@ -138,6 +152,7 @@ export class ReviewLaneRunner {
   private async choose(request: ReviewLaneRequest): Promise<ReviewLaneAttemptChoice | null> {
     try {
       return await request.attempt.choose({ kind: request.kind,
+        usedLanes: request.usedLanes,
         ...(request.usedFamilies ? { usedFamilies: request.usedFamilies } : {}),
         ...(request.laterLenses ? { laterLenses: request.laterLenses } : {}),
         ...(request.failoverFrom ? { failoverFrom: request.failoverFrom } : {}),
@@ -183,6 +198,7 @@ export class ReviewLaneRunner {
     if (request.signal?.aborted) controller.abort();
     const timer = this.clock.setTimeout(() => controller.abort('deadline'), Math.max(0, deadline - this.clock.now()));
     let completed = false;
+    let chargeBudget = false;
     // Set right after the spawn call, so every later return, including a failure, carries it.
     let run: ReviewLaneRunUsage | undefined;
     try {
@@ -193,16 +209,28 @@ export class ReviewLaneRunner {
         return { status: 'partial', reason: request.signal?.aborted ? 'aborted' : 'deadline', lane };
       let spawnError: unknown;
       let resolved: unknown;
+      let refusal: ReviewLaneSpawnError['code'];
       try {
+        chargeBudget = true;
         resolved = await this.gateway.spawn({ laneId: choice.lane.id, ...(choice.model !== null ? { model: choice.model } : {}),
           cwd: request.attemptRoot, prompt: request.prompt, signal: controller.signal, repo: request.repo });
-      } catch (error: unknown) { spawnError = error; }
+      } catch (error: unknown) {
+        spawnError = error;
+        if (error instanceof ReviewLaneSpawnError && !error.spawned) {
+          chargeBudget = false;
+          refusal = nonStartCode(error);
+          if (refusal === 'unavailable')
+            request.attempt.excludeUnavailableLane(choice.lane.id);
+        }
+      }
       if (spawnError instanceof Error) request.attempt.recordLaneStop(choice.lane.id, spawnError.message);
       run = laneRunOf(spawnError === undefined ? { ok: true, value: resolved } : { ok: false, error: spawnError });
       const after = await this.files.sourceChecksum(request.repo, request.attemptRoot, request.headSha, controller.signal);
       if (before !== after) throw new Error('Lane mutated source');
       if (controller.signal.aborted || this.clock.now() >= deadline)
         return { status: 'partial', reason: request.signal?.aborted ? 'aborted' : 'deadline', lane, ...(run ? { run } : {}) };
+      if (refusal === 'capacity')
+        return { status: 'partial', reason: 'review-capacity', lane };
       if (spawnError !== undefined) throw spawnError;
       let raw: string;
       try {
@@ -248,6 +276,7 @@ export class ReviewLaneRunner {
       }
       this.clock.clearTimeout(timer);
       request.signal?.removeEventListener('abort', onAbort);
+      lease.settle(chargeBudget);
       lease.release();
     }
   }

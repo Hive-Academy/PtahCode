@@ -105,6 +105,7 @@ jest.mock('uuid', () => ({
 import {
   AgentProcessManager,
   AgentContinueError,
+  AgentCapacityError,
   LaneModelBlockedError,
   type AgentRoleStamp,
 } from './agent-process-manager.service';
@@ -1111,7 +1112,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.getStatus(ticket.agentId)).toMatchObject({
         agentId: ticket.agentId, status: 'starting', startedAt: ticket.startedAt,
       });
-      expect(() => manager.beginSpawn(request)).toThrow('Maximum concurrent agent limit reached');
+      expect(() => manager.beginSpawn(request)).toThrow(AgentCapacityError);
     });
     it('moves the admitted record to running after the SDK handle arrives', async () => {
       const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
@@ -3591,6 +3592,19 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         sdkControls.resolve(0);
         await Promise.resolve();
 
+        expect(recordUsage).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: String(agentId), workspaceKey: '/workspace/root' }),
+        );
+      });
+
+      it('keys SDK handle ledger rows by the supplied repository workspace', async () => {
+        const { agentId } = await manager.spawnFromSdkHandle(sdkControls.handle, {
+          task: 'Review', cli: 'ptah-cli', workingDirectory: '/workspace/root/.reviews/worktree',
+          expectsMcp: false, usageWorkspaceRoot: '/workspace/root',
+        });
+        emit(usageSegment);
+        sdkControls.resolve(0);
+        await Promise.resolve();
         expect(recordUsage).toHaveBeenCalledWith(
           expect.objectContaining({ runId: String(agentId), workspaceKey: '/workspace/root' }),
         );
@@ -8130,6 +8144,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           expect(admitted).toHaveLength(max);
           expect(refused).toHaveLength(10 - max);
           for (const outcome of refused) {
+            expect(outcome.reason).toBeInstanceOf(AgentCapacityError);
             expect(
               ((outcome as PromiseRejectedResult).reason as Error).message,
             ).toContain('Maximum concurrent agent limit reached');
