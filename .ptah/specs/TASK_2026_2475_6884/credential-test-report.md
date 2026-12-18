@@ -274,8 +274,8 @@ in one home. The backend keeps a registry of named and ambient homes, each bound
 The first test turn was refused before it reached any provider:
 
 > `[RPC] chat:start - refused: resolved workspace path is unsafe — ancestor of app installation
-> directory (/home/abdo/projects/PtahCode contains
-> /home/abdo/projects/PtahCode/.claude-worktrees/<worktree>/dist/apps/ptah-electron)`
+> directory (/home/<user>/projects/PtahCode contains
+> /home/<user>/projects/PtahCode/.claude-worktrees/<worktree>/dist/apps/ptah-electron)`
 
 `isUnsafeWorkspacePath` (`libs/backend/platform-core/src/utils/workspace-path-guards.ts:25-48`)
 refuses a session whose workspace contains the app installation directory. In a dev build the

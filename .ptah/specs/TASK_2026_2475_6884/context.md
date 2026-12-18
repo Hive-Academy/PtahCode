@@ -12,7 +12,7 @@ a defect blocks the test. Defects become findings with evidence.
 - Worktree: `.claude-worktrees/chore-credential-test-main-8cc17e530c38`
 - Branch: `chore/credential-test-main`
 - Base commit: `d30a72f1f7`, identical to `origin/main` at task start.
-- `node_modules` is a directory symbolic link to `/home/abdo/projects/PtahCode/node_modules`
+- `node_modules` is a directory symbolic link to `/home/<user>/projects/PtahCode/node_modules`
   (the primary checkout), as CLAUDE.md requires.
 - Dev profile: app name `Ptah Dev`, user data `~/.config/Ptah Dev`, settings `~/.ptah-dev`
   (`apps/ptah-electron/src/main.ts:76-91`). Both directories already exist from earlier dev runs.
