@@ -78,6 +78,25 @@ function guardProbePaths(): NodeJS.ProcessEnv {
   return paths;
 }
 
+/**
+ * Codex writes notifications (for example configWarning) after the initialize reply,
+ * so read stdout as JSON lines and accept only a successful reply with id 1.
+ */
+export function initializeAccepted(stdout: string): boolean {
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue;
+    let reply: { id?: unknown; error?: unknown; result?: { userAgent?: unknown } };
+    try {
+      reply = JSON.parse(line);
+    } catch {
+      // degradation-audit: reported - malformed startup replies fail the pre-key gate.
+      return false;
+    }
+    if (reply?.id === 1) return !reply.error && typeof reply.result?.userAgent === 'string';
+  }
+  return false;
+}
+
 /** No project config, login, thread or model requests. */
 async function probeApiGuards(path: string): Promise<boolean> {
   const home = await mkdtemp(join(tmpdir(), 'ptah-codex-probe-'));
@@ -98,13 +117,7 @@ async function probeApiGuards(path: string): Promise<boolean> {
           resolveProbe(false);
           return;
         }
-        try {
-          const reply = JSON.parse(stdout.trim());
-          resolveProbe(reply?.id === 1 && !reply.error && typeof reply.result?.userAgent === 'string');
-        } catch {
-          // degradation-audit: reported - malformed startup replies fail the pre-key gate.
-          resolveProbe(false);
-        }
+        resolveProbe(initializeAccepted(stdout));
       });
       // Keep stdin open through initialize. EOF before a reply can race startup.
       child.stdin?.on('error', () => child.kill('SIGKILL'));

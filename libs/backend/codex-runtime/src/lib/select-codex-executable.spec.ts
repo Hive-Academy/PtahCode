@@ -8,6 +8,7 @@ import {
   CodexExecutableUnavailableError,
   CodexSelectionSnapshot,
   createNodeCodexExecutableProbes,
+  initializeAccepted,
   isCodexVersionSupported,
   parseCodexVersion,
   selectCodexExecutable,
@@ -306,5 +307,26 @@ describe('Codex API executable gate', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Codex API guard probe reply', () => {
+  const reply = '{"id":1,"result":{"userAgent":"ptah_guard_probe/0.177.3","codexHome":"/tmp/x"}}';
+
+  it('accepts the initialize reply when Codex writes notifications after it', () => {
+    const stdout = [
+      reply,
+      '{"method":"configWarning","params":{"summary":"bubblewrap missing","details":null}}',
+      '{"method":"remoteControl/status/changed","params":{"status":"off"}}',
+      '',
+    ].join('\n');
+    expect(initializeAccepted(stdout)).toBe(true);
+  });
+
+  it('rejects an error reply, a missing reply and malformed output', () => {
+    expect(initializeAccepted('{"id":1,"error":{"message":"config rejected"}}\n')).toBe(false);
+    expect(initializeAccepted('{"method":"configWarning","params":{}}\n')).toBe(false);
+    expect(initializeAccepted('not json\n' + reply)).toBe(false);
+    expect(initializeAccepted('')).toBe(false);
   });
 });
