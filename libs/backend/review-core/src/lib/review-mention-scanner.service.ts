@@ -86,6 +86,9 @@ export class ReviewMentionScanner {
     try {
       await this.scanRepository(repo, heads, signal);
     } catch (error: unknown) {
+      // degradation-audit: reported - an aborted scan is a requested stop. The
+      // parent tick or the scan deadline owns that outcome, and the PR keeps
+      // its watermark, so the next due tick scans the same comments again.
       if (signal.aborted) return;
       if (error instanceof CollaboratorPermissionUnavailable) {
         this.logger.warn('Bot token must read collaborator permissions', {
