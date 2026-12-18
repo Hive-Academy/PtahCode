@@ -127,6 +127,7 @@ import { sql as sql0097ProviderAccountCodex } from './0097_provider_account_code
 import { sql as sql0098EmbeddingIndexMeta } from './0098_embedding_index_meta';
 import { sql as sql0099EmbeddingWorkspace } from './0099_embedding_workspace';
 import { sql as sql0100EmbeddingWorkspaceConsentMarker } from './0100_embedding_workspace_consent_marker';
+import { sql as sql0101ReviewMentions } from './0101_review_mentions';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -642,5 +643,10 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 100,
     name: '0100_embedding_workspace_consent_marker',
     sql: sql0100EmbeddingWorkspaceConsentMarker,
+  },
+  {
+    version: 101,
+    name: '0101_review_mentions',
+    sql: sql0101ReviewMentions,
   },
 ];

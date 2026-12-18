@@ -1,5 +1,5 @@
 import { inject, injectable } from 'tsyringe';
-import { DEFAULT_MAX_CONCURRENT_PRS, MaxConcurrentPrsSchema, RepoIdentitySchema, ShaSchema, type RepoIdentity } from '@ptah-extension/review-contracts';
+import { DEFAULT_MAX_CONCURRENT_PRS, MaxConcurrentPrsSchema, RepoIdentitySchema, ShaSchema, type RepoIdentity, type ReviewRun } from '@ptah-extension/review-contracts';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { REVIEW_CORE_TOKENS } from '../di/tokens';
 import type { ReviewFailure } from './review-failure';
@@ -13,7 +13,7 @@ export interface ReviewQueueHead {
 }
 export interface ReviewQueueAttempt extends ReviewQueueHead {
   attemptId: string;
-  trigger: 'poll' | 'manual';
+  trigger: ReviewRun['trigger'];
   queuedAt: string;
   firstQueuedAt?: string;
   generation?: number;
@@ -46,6 +46,39 @@ export interface ReviewRequeueOptions {
 
 export type ReviewRequeueResult = 'requeued' | 'terminal' | 'stale';
 
+export interface ReviewMentionScanState {
+  /** Inclusive lower bound for comment creation, in UTC milliseconds. */
+  enabledAtMs: number;
+  watermarkMs: number | null;
+  dryRun: boolean;
+}
+
+export interface ReviewMentionCandidate {
+  commentId: number;
+  createdAtMs: number;
+  disposition: 'authorized' | 'denied' | 'ineligible';
+}
+
+export type ReviewMentionDecision = {
+  head: ReviewQueueHead;
+  expected: ReviewMentionScanState;
+} & (
+  | { kind: 'complete'; scanStartedAtMs: number; candidates: readonly ReviewMentionCandidate[] }
+  | { kind: 'receipt-only'; candidates: readonly (ReviewMentionCandidate & { disposition: 'denied' })[] }
+);
+
+export type ReviewMentionDecisionResult =
+  | { kind: 'accepted'; attempt: ReviewQueueAttempt; commentId: number }
+  | { kind: 'consumed' }
+  | { kind: 'stale' };
+
+/** Optional capability for hosts that persist scheduled mention scans. */
+export interface IReviewMentionQueueRepository {
+  getMentionScanState(head: ReviewQueueHead): Promise<ReviewMentionScanState | null>;
+  getMentionReceiptIds(head: ReviewQueueHead, commentIds: readonly number[]): Promise<ReadonlySet<number>>;
+  decideMention(decision: ReviewMentionDecision, queuedAt: string): Promise<ReviewMentionDecisionResult>;
+}
+
 /** Claims use FIFO slots, due times, and a database-wide cap with one running attempt per PR. */
 export interface IReviewQueueRepository {
   enqueueDiscovered(head: ReviewQueueHead, queuedAt: string, dryRun: boolean): Promise<ReviewQueueAttempt>;
@@ -61,7 +94,8 @@ export interface IReviewQueueRepository {
 @injectable()
 export class ReviewQueueService {
   constructor(
-    @inject(REVIEW_CORE_TOKENS.QUEUE_REPOSITORY) private readonly repository: IReviewQueueRepository,
+    @inject(REVIEW_CORE_TOKENS.QUEUE_REPOSITORY)
+    private readonly repository: IReviewQueueRepository & Partial<IReviewMentionQueueRepository>,
     @inject(REVIEW_CORE_TOKENS.CLOCK) private readonly clock: IReviewClock,
     @inject(TOKENS.LOGGER) private readonly logger: Pick<Logger, 'info'>,
     @inject(ReviewStatusCoordinatorService) private readonly statuses?: ReviewStatusCoordinatorService,
@@ -87,6 +121,37 @@ export class ReviewQueueService {
     const attempt = await this.repository.enqueueManual(head, attemptId, this.clock.now().toISOString(), dryRun);
     await this.statuses?.enqueued(attempt);
     return attempt;
+  }
+
+  supportsMentionReviews(): boolean {
+    return !!(this.repository.getMentionScanState && this.repository.getMentionReceiptIds && this.repository.decideMention);
+  }
+
+  getMentionScanState(head: ReviewQueueHead): Promise<ReviewMentionScanState | null> {
+    this.validateHead(head);
+    if (!this.repository.getMentionScanState) throw new Error('Review repository does not support mention scans');
+    return this.repository.getMentionScanState(head);
+  }
+
+  getMentionReceiptIds(head: ReviewQueueHead, commentIds: readonly number[]): Promise<ReadonlySet<number>> {
+    this.validateHead(head);
+    if (!this.repository.getMentionReceiptIds) throw new Error('Review repository does not support mention receipts');
+    return this.repository.getMentionReceiptIds(head, commentIds);
+  }
+
+  async decideMention(decision: ReviewMentionDecision): Promise<ReviewMentionDecisionResult> {
+    this.validateHead(decision.head);
+    if (!this.repository.decideMention) throw new Error('Review repository does not support mention decisions');
+    const result = await this.repository.decideMention(decision, this.clock.now().toISOString());
+    if (result.kind === 'accepted') {
+      try {
+        await this.statuses?.enqueued(result.attempt);
+      } catch {
+        // The receipt and attempt have already committed.
+        this.logger.info('Review mention accepted, but the enqueue status notification failed');
+      }
+    }
+    return result;
   }
 
   claim(owner: string, leaseMs: number, maxConcurrentPrs = DEFAULT_MAX_CONCURRENT_PRS): Promise<ReviewQueueClaim | null> {
@@ -127,7 +192,7 @@ export class ReviewQueueService {
 
   private validateHead(head: ReviewQueueHead): void {
     if (!RepoIdentitySchema.safeParse(head.repo).success ||
-        !Number.isInteger(head.prNumber) || head.prNumber < 1 ||
+        !Number.isSafeInteger(head.prNumber) || head.prNumber < 1 ||
         !ShaSchema.safeParse(head.headSha).success) throw new Error('Invalid review queue head');
   }
 

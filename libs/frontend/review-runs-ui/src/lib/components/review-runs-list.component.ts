@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
 import { InboxRowDirective } from '@ptah-extension/ui';
 import { CircleAlert, Clock, Hand, LucideAngularModule, RotateCw } from 'lucide-angular';
+import { REVIEW_TRIGGER_LABEL } from './review-trigger-label';
 import type { ReviewRun } from '@ptah-extension/review-contracts';
 
 /**
@@ -60,7 +61,7 @@ export function reviewStatusLabel(status: ReviewRun['status']): string {
             <span class="min-w-0 truncate">{{ run.repo.owner }}/{{ run.repo.name }}</span>
             <span class="font-mono">{{ run.headSha.slice(0, 10) }}</span>
             <span class="inline-flex items-center gap-1" data-testid="review-run-trigger">
-              <lucide-angular [img]="run.trigger === 'manual' ? HandIcon : ClockIcon" class="size-3.5" aria-hidden="true" />{{ titleCase(run.trigger) }}
+              <lucide-angular [img]="run.trigger === 'manual' ? HandIcon : ClockIcon" class="size-3.5" aria-hidden="true" />{{ triggerLabel[run.trigger] }}
             </span>
           </span>
           @if (run.status === 'failed') {
@@ -98,14 +99,12 @@ export class ReviewRunsListComponent {
     return reviewStatusLabel(status);
   }
 
-  protected titleCase(value: string): string {
-    return value.charAt(0).toUpperCase() + value.slice(1);
-  }
+  protected readonly triggerLabel = REVIEW_TRIGGER_LABEL;
 
   /** The accessible name replaces the row text, so it carries the visible title, status and trigger. */
   protected rowLabel(run: ReviewRun): string {
     const title = run.prTitle ? ` ${run.prTitle}` : '';
-    return `PR ${run.prNumber}${title}, ${this.statusLabel(run.status)}, ${this.titleCase(run.trigger)}, ${run.repo.owner}/${run.repo.name}, ${this.progressLabel(run)}`;
+    return `PR ${run.prNumber}${title}, ${this.statusLabel(run.status)}, ${this.triggerLabel[run.trigger]}, ${run.repo.owner}/${run.repo.name}, ${this.progressLabel(run)}`;
   }
 
   /** Progress of the run; the row gives it to assistive technology and as a tooltip. */

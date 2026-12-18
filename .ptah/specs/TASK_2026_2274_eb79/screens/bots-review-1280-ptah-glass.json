@@ -1,0 +1,61 @@
+{
+  "evidence": [
+    {
+      "image": "bots-empty-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-populated-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-editor-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-dirty-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-validation-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-saved-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-conflict-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-disabled-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-delete-dialog-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-archived-1280-ptah-glass.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    }
+  ],
+  "dirtySaveBar": {
+    "top": 1002.7734375,
+    "bottom": 1067.5078125,
+    "viewportHeight": 1100,
+    "insideViewport": true
+  },
+  "softErrors": []
+}

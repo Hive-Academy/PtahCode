@@ -5,6 +5,7 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { z } from 'zod';
 import { REVIEW_CORE_TOKENS } from '../di/tokens';
 import { ReviewQueueService, type ReviewQueueClaim, type ReviewReleaseStatus } from './review-queue.service';
+import { ReviewMentionScanner } from './review-mention-scanner.service';
 import { ReviewPolicyService } from './review-policy.service';
 import type { IReviewRepository, ReviewAttemptRecord, ReviewStageRecord } from './persistence/review-repository.interface';
 import { ReviewWorktreeService } from './context/review-worktree.service';
@@ -111,28 +112,44 @@ export class ReviewOrchestratorService {
     @inject(ReviewWorktreeService) private readonly worktree: ReviewWorktreeService,
     @inject(REVIEW_CORE_TOKENS.LANE_SELECTION) private readonly laneSelection: ReviewLaneSelectionService,
     @inject(ReviewStatusCoordinatorService) private readonly statuses?: ReviewStatusCoordinatorService,
+    @inject(ReviewMentionScanner) private readonly mentionScanner?: ReviewMentionScanner,
   ) {}
 
   async lastPollAt(repo: RepoIdentity): Promise<number | null> { return this.repository.getLastPollAt(repo); }
 
-  async pollAndRecord(input: RepoIdentity): Promise<number> {
+  async pollAndRecord(input: RepoIdentity, mentionSignal?: AbortSignal): Promise<number> {
     // Callers may pass a full RepositorySettings entry; downstream schemas are strict identities.
     const repo: RepoIdentity = { owner: input.owner, name: input.name };
     const settings = await this.settingsStore.getSettings();
     if (!settings?.repositories.some((entry) => entry.enabled && entry.owner === repo.owner && entry.name === repo.name))
       throw new ReviewPollDisabledError();
+    const scanSignal = settings.mentionReviewsEnabled === true && this.mentionScanner ? mentionSignal : undefined;
+    let heads: Map<number, string> | undefined;
+    let count: number;
     try {
       await this.environment.resolve(repo);
-      const result = await runReviewStageWithRetry((signal) => this.discovery.run(repo, signal),
-        { stage: 'discovery', deadline: new Date(Date.now() + REVIEW_POLL_WINDOW_MS) });
+      const result = await runReviewStageWithRetry(async (signal) => {
+        const eligibleHeads = scanSignal && !scanSignal.aborted ? new Map<number, string>() : undefined;
+        const enqueued = await (eligibleHeads
+          ? this.discovery.run(repo, signal, eligibleHeads)
+          : this.discovery.run(repo, signal));
+        return { enqueued, eligibleHeads };
+      }, { stage: 'discovery', deadline: new Date(Date.now() + REVIEW_POLL_WINDOW_MS) });
       if (result.kind === 'requeue') throw result.error; // Discovery has no attempt lease; the next poll can retry.
-      const count = result.value;
+      ({ enqueued: count, eligibleHeads: heads } = result.value);
       await this.repository.recordPoll(repo, true);
-      return count;
     } catch (error: unknown) {
       await this.repository.recordPoll(repo, false);
       throw error;
     }
+    if (heads && scanSignal && !scanSignal.aborted) {
+      try {
+        await this.mentionScanner?.scan(repo, heads, scanSignal);
+      } catch {
+        this.logger.warn('Review mention scan failed');
+      }
+    }
+    return count;
   }
 
   /** Bind this to cron's named handler job. It only discovers and enqueues. */

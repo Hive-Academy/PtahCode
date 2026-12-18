@@ -32,6 +32,18 @@ describe('ReviewRunDetailComponent', () => {
     triage: signal({}), openError: signal(null), copyError: signal(null), copied: signal(false),
     openEvidence: jest.fn(), respond: jest.fn(), sendToLane: jest.fn(),
   } }] }));
+  it.each([
+    ['poll', 'Poll'],
+    ['manual', 'Manual'],
+    ['mention', 'Mention'],
+  ])('shows %s in the run header', (trigger, label) => {
+    const fixture = TestBed.createComponent(ReviewRunDetailComponent);
+    fixture.componentRef.setInput('run', { ...run, trigger });
+    fixture.detectChanges();
+    const header = fixture.nativeElement.querySelector('ptah-review-run-header header') as HTMLElement;
+    expect(header.textContent).toContain('· ' + label);
+  });
+
   it('labels partial coverage and same-family verification, and closes on Escape', () => {
     TestBed.configureTestingModule({ imports: [ReviewRunDetailComponent], providers: [{ provide: ReviewRunsStore, useValue: { laneListing: signal(null), laneListState: signal('idle'), loadLanes: jest.fn(), rerunState: signal('idle'), hasToken: signal(false), settings: signal(null), rerun: jest.fn() } }] });
     const fixture = TestBed.createComponent(ReviewRunDetailComponent);

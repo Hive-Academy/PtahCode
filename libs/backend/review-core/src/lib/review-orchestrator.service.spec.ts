@@ -3,6 +3,7 @@ import { RepoIdentitySchema } from '@ptah-extension/review-contracts';
 import { Logger } from '@ptah-extension/vscode-core';
 import { CandidateFindingSchema, type IGitHubReviewPort } from '@ptah-extension/review-contracts';
 import { ReviewOrchestratorService, ReviewPollDisabledError } from './review-orchestrator.service';
+import { ReviewMentionScanner } from './review-mention-scanner.service';
 import { ReviewQueueService, type ReviewQueueClaim } from './review-queue.service';
 import { ReviewPolicyService } from './review-policy.service';
 import type { IReviewRepository, ReviewStageRecord } from './persistence/review-repository.interface';
@@ -98,12 +99,14 @@ function fixture(withStatuses = false) {
   const laneAttempt = new ReviewLaneAttempt({ source: { list: jest.fn(), listModels: jest.fn(), modelBlocked: jest.fn() },
     settings: { get: jest.fn() }, clock: { now: () => 0, setTimeout, clearTimeout }, logger: { warn: jest.fn() } });
   const beginAttempt = jest.spyOn(laneSelection, 'beginAttempt').mockReturnValue(laneAttempt);
+  const mentionScanner = Object.create(ReviewMentionScanner.prototype) as ReviewMentionScanner;
+  const scan = jest.spyOn(mentionScanner, 'scan').mockResolvedValue(undefined);
   const coordinator = new ReviewOrchestratorService(discovery, context, triage, lenses, verification, publication, queue,
     new ReviewPolicyService(), repository, github,
     { resolve: async () => ({ repoRoot: '/repo', attemptsRoot: '/attempts' }), settings: async () => settings, baseConfig: async () => null }, logger,
-    settingsStore, worktree, laneSelection, withStatuses ? statuses : undefined);
+    settingsStore, worktree, laneSelection, withStatuses ? statuses : undefined, mentionScanner);
   return { heartbeat, requeue, beginAttempt, laneAttempt, releaseSource, listAttemptSources, prune, settingsStore, coordinator, finished, stages, checkpoints, repository, logger, claimMock, release, discover, contextRun, triageRun, lensRun,
-    verificationRun, publicationRun, github };
+    verificationRun, publicationRun, github, scan };
 }
 
 describe('ReviewOrchestratorService', () => {
@@ -588,6 +591,53 @@ describe('ReviewOrchestratorService', () => {
     await expect(f.coordinator.pollAndRecord(repo)).resolves.toBe(1);
     expect(f.repository.recordPoll).toHaveBeenLastCalledWith(repo, true);
   });
+  it('passes only the successful discovery snapshot to the scanner after accounting for the poll', async () => {
+    jest.useFakeTimers();
+    try {
+      const f = fixture();
+      const signal = new AbortController().signal;
+      f.settingsStore.getSettings.mockResolvedValue({ ...settings, mentionReviewsEnabled: true });
+      f.discover.mockImplementationOnce(async (_repo, _signal, heads) => {
+        heads?.set(99, sha);
+        throw networkError;
+      }).mockImplementationOnce(async (_repo, _signal, heads) => {
+        heads?.set(7, sha);
+        return 1;
+      });
+      f.scan.mockRejectedValueOnce(new Error('@bot review secret'));
+      const result = f.coordinator.pollAndRecord(claim.repo, signal);
+      await jest.advanceTimersByTimeAsync(10_000);
+      await expect(result).resolves.toBe(1);
+      expect(f.scan).toHaveBeenCalledWith(claim.repo, new Map([[7, sha]]), signal);
+      expect(f.scan).toHaveBeenCalledTimes(1);
+      expect(f.discover).toHaveBeenCalledTimes(2);
+      expect(f.repository.recordPoll).toHaveBeenCalledTimes(1);
+      expect(f.repository.recordPoll).toHaveBeenCalledWith(claim.repo, true);
+      expect(jest.mocked(f.repository.recordPoll).mock.invocationCallOrder[0]).toBeLessThan(f.scan.mock.invocationCallOrder[0]);
+      expect(f.logger.warn).toHaveBeenCalledWith('Review mention scan failed');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('only scans after successful discovery with an opted-in, live signal', async () => {
+    const f = fixture();
+    f.settingsStore.getSettings.mockResolvedValue({ ...settings, mentionReviewsEnabled: true });
+    f.discover.mockRejectedValueOnce(new Error('discovery failed'));
+    await expect(f.coordinator.pollAndRecord(claim.repo, new AbortController().signal)).rejects.toThrow('discovery failed');
+    await f.coordinator.pollAndRecord(claim.repo);
+    await f.coordinator.startupPoll(null, claim.repo);
+    await f.coordinator.discoveryHandler();
+    const controller = new AbortController();
+    controller.abort();
+    await f.coordinator.pollAndRecord(claim.repo, controller.signal);
+    f.settingsStore.getSettings.mockResolvedValue(settings);
+    await f.coordinator.pollAndRecord(claim.repo, new AbortController().signal);
+    expect(f.discover).toHaveBeenCalledTimes(6);
+    expect(f.discover.mock.calls.slice(1).every((call) => call.length === 2)).toBe(true);
+    expect(f.scan).not.toHaveBeenCalled();
+  });
+
   it('rejects a disabled repository without discovery or a poll write', async () => {
     const f = fixture();
     f.settingsStore.getSettings.mockResolvedValueOnce(null);

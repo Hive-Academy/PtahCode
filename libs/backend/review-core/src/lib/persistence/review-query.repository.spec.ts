@@ -16,7 +16,7 @@ describe('ReviewQueryRepository', () => {
       const migration = MIGRATIONS.find((entry) => entry.version === 65);
       if (!migration?.sql) throw new Error('Review migration missing');
       db.exec(migration.sql);
-      for (const version of [67, 68, 74, 83]) {
+      for (const version of [67, 68, 74, 83, 101]) {
         const addition = MIGRATIONS.find((entry) => entry.version === version);
         if (!addition?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(addition.sql);
@@ -129,7 +129,7 @@ describe('ReviewQueryRepository', () => {
     const db = new Database(':memory:');
     try {
       db.pragma('foreign_keys = ON');
-      for (const version of [65, 67, 68, 74, 83]) {
+      for (const version of [65, 67, 68, 74, 83, 101]) {
         const migration = MIGRATIONS.find((entry) => entry.version === version);
         if (!migration?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(migration.sql);
@@ -191,7 +191,7 @@ describe('ReviewQueryRepository', () => {
       const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
       const db = new Database(':memory:');
       db.pragma('foreign_keys = ON');
-      for (const version of [65, 66, 67, 68, 69, 74, 83]) {
+      for (const version of [65, 66, 67, 68, 69, 74, 83, 101]) {
         const migration = MIGRATIONS.find((entry) => entry.version === version);
         if (!migration?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(migration.sql);
@@ -202,6 +202,27 @@ describe('ReviewQueryRepository', () => {
       Object.defineProperty(connection, 'db', { value: db });
       return { db, repository: new SqliteReviewRepository(connection, logger), query: new ReviewQueryRepository(connection) };
     }
+
+    it('projects linked attempts as mention in run detail and the list', async () => {
+      const { db, repository, query } = setup();
+      try {
+        const poll = await repository.enqueueDiscovered(target, at(0));
+        await repository.enqueueManual(target, 'historical-manual', at(1));
+        await repository.enqueueManual(target, 'linked-mention', at(2));
+        db.prepare("INSERT INTO review_mention_receipts VALUES ('hive-academy/ptahcode', 1, 42, 'accepted', 'linked-mention')").run();
+
+        const expected = [
+          ['linked-mention', 'mention'],
+          ['historical-manual', 'manual'],
+          [poll.attemptId, 'poll'],
+        ];
+        const { runs } = await query.listRuns({ limit: 10 });
+        expect(runs.map(({ attemptId, trigger }) => [attemptId, trigger])).toEqual(expected);
+        for (const [attemptId, trigger] of expected) {
+          expect(await query.getRun(attemptId)).toMatchObject({ attemptId, trigger });
+        }
+      } finally { db.close(); }
+    });
 
     it('ranks eligible PRs globally, shows the latest retarget, and omits delayed or blocked intents from the rank', async () => {
       const { db, repository, query } = setup();
