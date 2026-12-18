@@ -67,7 +67,7 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
 }) => {
   test.setTimeout(300_000);
   mkdirSync(OUT, { recursive: true });
-  const now = Date.now();
+  const snapshot = fiveStateSnapshot(Date.now());
   await ui.mockRpc({
     'workspace:getInfo': {
       folders: ['C:\\demo-workspace'],
@@ -75,7 +75,7 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
       activeFolder: 'C:\\demo-workspace',
       name: 'demo-workspace',
     },
-    'provider:getPlanLimits': fiveStateSnapshot(now),
+    'provider:getPlanLimits': snapshot,
   });
   await ui.prepare();
   await ui.goto('dashboard');
@@ -94,6 +94,14 @@ test('captures the Analytics Plan limits grid in both themes at 1440px, five own
   for (const theme of ['dark', 'light'] as const) {
     await setTheme(page, theme);
     await settled(page);
+    await expect(panel.getByTestId('provider-limit-card').first()).toBeVisible();
+    // Each fixture owner has a distinct provider. A compact chip is not a card.
+    for (const { owner } of snapshot.owners) {
+      const card = panel.locator(
+        `[data-testid="provider-limit-card"][data-provider="${owner.providerId}"]`,
+      );
+      await expect(card.getByTestId('plan-limit-card'), owner.key).toBeVisible();
+    }
     const box = await panel.boundingBox();
     console.log(`plan-limits-cards ${theme} width=${WIDTH} content=${Math.round(box?.width ?? 0)}`);
     await panel.screenshot({
