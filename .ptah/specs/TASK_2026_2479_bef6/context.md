@@ -4,7 +4,7 @@ Priority: high. The user raised it during the credential test and called it impo
 Implementation carrier of the analysis task `TASK_2026_2478_3042` (`relatesTo`). The analysis task
 folder is committed only on branch `chore/credential-test-main` and stays read-only.
 
-- Worktree: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-api-own-home-605ed41765e1`
+- Worktree: `/home/<user>/projects/PtahCode/.claude-worktrees/feat-codex-api-own-home-605ed41765e1`
 - Branch: `feat/codex-api-own-home`
 - Task folder: `.ptah/specs/TASK_2026_2479_bef6/`
 

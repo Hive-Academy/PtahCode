@@ -1,3 +1,22 @@
+# Status — TASK_2026_2479_bef6, Codex API lane (env_key design)
+
+**NEW DESIGN, 2026-12-18 (D35).** Branch `feat/codex-api-lane`. The two-home design is replaced by a `codex-api`
+CLI lane that uses a Codex custom provider with `env_key` (spike: `spike-env-key-report.md`). D29-D33 are
+superseded. The plan of record is `implementation-plan-v2-env-key.md` (author lane: antigravity; reviewer lane:
+codex; one review round, at most one revision). Gate 2 is NOT passed. `batch` and `implement` wait for the
+user's go. The sections below are history of the two-home design.
+
+---
+
+## Gate 2 state, 2026-12-18 (v2 plan)
+
+| Step | Result |
+| --- | --- |
+| Author (antigravity lane) | `implementation-plan-v2-env-key.md` written. |
+| Cross-side review (codex lane) | `implementation-plan-v2-review.md`: **REVISE** (3 Blocking, 6 Serious, 2 Moderate, 1 Minor). |
+| Revision 1 (same author lane) | Plan revised in place. `implementation-plan-v2-revision-log.md` maps R1-R12 to fixes. Not re-reviewed (cap: one review round, one revision). |
+| Gate 2 | **Waits for the user's go.** `batch` and `implement` have not started. |
+
 # Status — TASK_2026_2479_bef6, Codex (API) own account home
 
 **PARKED again, 2026-12-18 (D34).** The user stopped revision 3 and wants to test a different approach
@@ -81,7 +100,7 @@ keyed by a `WeakMap`, which the plan proposes, cannot serialize those writers.
 
 - Read `HANDOFF.md` in the worktree root first, then `decisions.md` (D1 to D26 are binding),
   `task-description.md`, `design-spec.md` and `implementation-plan.md`.
-- The worktree `/home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-api-own-home-605ed41765e1`
+- The worktree `/home/<user>/projects/PtahCode/.claude-worktrees/feat-codex-api-own-home-605ed41765e1`
   and the branch `feat/codex-api-own-home` stay in place. The user owns their removal.
 - Rebase or merge `main` into the branch before the work restarts, because the branch will be
   behind after tonight's release.

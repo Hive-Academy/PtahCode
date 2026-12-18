@@ -6,7 +6,7 @@ Specification of record: `../design-spec.md`.
 Open `index.html` in any browser, or:
 
 ```
-file:///home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-api-own-home-605ed41765e1/.ptah/specs/TASK_2026_2479_bef6/prototype/index.html
+file:///home/<user>/projects/PtahCode/.claude-worktrees/feat-codex-api-own-home-605ed41765e1/.ptah/specs/TASK_2026_2479_bef6/prototype/index.html
 ```
 
 ## What it is — and what it is not
