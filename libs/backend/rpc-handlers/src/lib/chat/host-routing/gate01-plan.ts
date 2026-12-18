@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import * as path from 'node:path';
-import { PHASE_KINDS, SPEC_ROOT_SEGMENTS, type PhaseKind } from '@ptah-extension/shared';
+import { SPEC_ROOT_SEGMENTS, type PhaseKind } from '@ptah-extension/shared';
 import type { HostPhase } from '@ptah-extension/lane-routing';
 
 type Phase = HostPhase;
@@ -25,7 +25,6 @@ const KINDS: ReadonlyArray<readonly [RegExp, PhaseKind]> = [
   [/\b(implement|build|code|fix)\b/i, 'implement'],
   [/\bcompletion\b/i, 'completion'],
 ];
-void PHASE_KINDS;
 
 export function normalizePlan(text: string): string {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trimEnd();

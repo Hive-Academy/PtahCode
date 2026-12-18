@@ -115,7 +115,7 @@
 | Jest (`cli-engine`) | `harness-boot.spec.ts` | PASS — 1/1 suite, 15/15 tests |
 | `tsc --noEmit` | `tsconfig.spec.json` on all 8 touched libraries (`shared`, `platform-core`, `lane-routing`, `rpc-handlers`, `vscode-lm-tools`, `agent-sdk`, `platform-cli`, `cli-engine`) | PASS — 0 errors |
 | `eslint` | All 41 changed `.ts` files (re-checked `host-routing.coordinator.ts` after removing unused `revision` local) | PASS — 0 errors (only pre-existing `max-lines` / non-PR4 warnings) |
-| Home-path scan | `git diff` checked for `/home/` | PASS — 0 matches |
+| Home-path scan | `git diff` checked for real home-directory paths | PASS — 0 matches |
 
 ## Deviations & Notes
 
@@ -165,4 +165,66 @@ Addressed all 8 failing `vscode-lm-tools` suites from `verify --related` (`.ptah
 | Jest (`ptah-electron`) | `container.smoke.spec.ts`, `host-gate-spawn.spec.ts` | PASS — 2/2 suites, 106/106 tests |
 | `tsc --noEmit` | `libs/backend/vscode-lm-tools/tsconfig.spec.json`, `apps/ptah-electron/tsconfig.spec.json` | PASS — 0 errors |
 | `eslint` | All 11 changed `.ts` files in fix round | PASS — 0 errors (1 pre-existing `max-lines` warning in `tool-description.builder.ts`) |
-| Home-path scan | `git diff` checked for `/home/` | PASS — 0 matches |
+| Home-path scan | `git diff` checked for real home-directory paths | PASS — 0 matches |
+
+
+## Fix round 2
+
+Addressed all findings from the independent review (`.ptah/tmp/review-pr4.md`) strictly within PR4 write sets (plus `agent-namespace.builder` for S2).
+
+### Findings Addressed
+1. **S1 — Expired gate-pinned routes never silently re-rank onto another lane:**
+   - Added `StoredSessionPhasePin` (`laneId`, `selector`, `model`, `gatePinValidated` — never storing `pinReason` text) to `StoredSessionPhase` in `libs/backend/lane-routing/src/lib/route/route-record.registry.ts` (cloned in `cloneSessionPhaseContext`) and populated it from chosen `source: 'pin'` roster entries in `buildSessionPhaseContext` (`libs/backend/lane-routing/src/lib/route-decide.service.ts`).
+   - Updated the expired-route branch in `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/spawn-route-resolver.ts` so an unpinned spawn referencing an expired gate-pinned phase re-resolves through the pin path using the stored pin selector/model (`policy-unjustified-pin` refusal under `enforce` without `pinReason`, or re-resolves on the pinned lane with `pinHeld` / `pinned-at-limit` + `route-reranked` warnings when authorized; refuses with `expired-route` if no verified lane selector exists).
+2. **S2 — Code Mode `ptah.agent.spawn` enforces the same pin-reason policy as HTTP/stdio:**
+   - Added `isSpawnRouteResolved()` (backed by `SpawnRouteContextStorage` wrapping `spawnRouteContext.run(...)`) and `bindSpawnRouteToAgent` / `getBoundSpawnRoute` WeakMap binding in `spawn-route-resolver.ts`, wired automatically from `buildRouteNamespace` (`route-namespace.builder.ts`) to its `deps.agent` without editing `ptah-api-builder.service.ts` or dispatchers.
+   - Updated `executeNamespaceSpawn` in `libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/agent-namespace.builder.ts` so Code Mode calls (`isMcpRequestInFlight()` or bound `RouteNamespace` / `readSpawnRoutingPolicy` outside dispatcher-resolved `spawnRouteContext`) run `resolveSpawnRoute(...)` before skill loading, role resolution, or process launch, enforcing `policy-unjustified-pin` on direct pins and `route`-plus-pin overrides, auditing refusals/starts, and stripping `pinReason` and `routingContext`.
+3. **M1 — Reverted eager tool char budget raise (`21,542` -> `21,225`):**
+   - Restored `EAGER_TOOL_CHAR_BUDGET = 21_225` in `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/eager-tool-definitions.budget.spec.ts`.
+   - Shortened top-level `.description` strings for `ptah_agent_spawn`, `ptah_agent_status`, and `ptah_agent_read` in `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/tool-description.builder.ts` while preserving all contract assertions and keeping `inputSchema` hashes unchanged.
+4. **M2 — Stdio limit coverage under `enforce`:**
+   - Added `describe('stdio spawn limits under enforce (PR4 M2, M5)')` in `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/agent-spawn-limits.transport.spec.ts` covering unpinned ranking + limit gating, unjustified pin refusal before limit lookup, reasoned pin limit gating + `force: true`, failed lookup / absent `agent.limits` resilience, and coded refusal `structuredContent.state` on stdio.
+5. **M3 — Unknown-session resume with named lane enforces pin policy:**
+   - Updated `spawn-route-resolver.ts` so `resume_session_id` with no resume record and a `namedLane` falls through to route/pin policy enforcement across both HTTP and stdio instead of returning `native-fallback`. Updated the matching ambient-resume fixture in `agent-spawn-accounts.spec.ts` to include `pinReason`.
+6. **M4 & M5 — Consistent coded refusals:**
+   - Widened `SpawnRouteRefusalCode` in `spawn-route-resolver.ts` with `ranking-unavailable`, `expired-route`, `foreign-route`, `invalid-route-phase`, `missing-author-context`, `resume-record-missing`, and `routing-unavailable`.
+   - Replaced bare `throw new Error(...)` refusal paths (including unpinned HTTP spawn when ranking is unavailable, with actionable message `Retry, or pass cli/ptahCliId with pinReason.`) with coded `refuse(...)` returns while preserving stdio unpinned native fallback.
+7. **M6 — Composite gate-pin attestation key:**
+   - Exported `gatePinAttestationKey(phaseId, executor)` from `@ptah-extension/lane-routing` and switched `validatedGatePins` from `ReadonlyMap<string, string>` to `ReadonlySet<string>` keyed by `(phaseId, executor)`.
+   - `route-namespace.builder.ts` rejects duplicate `phaseId` pins, `route-decide.service.ts` fails safe (omits attestation for any duplicate `phaseId`) and binds attestation to the resolved `(row.phaseId, row.executor.id)`, and `route-record.registry.ts` checks `gatePinAttestationKey(entry.phaseId, entry.executor.id)`.
+8. **Minor:**
+   - Removed the unused `PHASE_KINDS` import and `void PHASE_KINDS;` hack in `libs/backend/rpc-handlers/src/lib/chat/host-routing/gate01-plan.ts`.
+   - Verified `PtahAPIBuilder.build()` in the Electron host already wires `readSpawnRoutingPolicy: () => policy.read()` to `buildRouteNamespace(...)`, and extended `apps/ptah-electron/src/di/container.smoke.spec.ts` to assert that Electron-composed `api.route.decide(...)` and Code Mode `api.agent.spawn(...)` enforce that wired policy.
+
+### Files Changed in Fix Round 2 (18 files)
+- `libs/backend/lane-routing/src/index.ts`
+- `libs/backend/lane-routing/src/lib/route/route-record.registry.ts`
+- `libs/backend/lane-routing/src/lib/route/route-record.registry.spec.ts`
+- `libs/backend/lane-routing/src/lib/route-decide.service.ts`
+- `libs/backend/lane-routing/src/lib/route-decide.rank-for-spawn.spec.ts`
+- `libs/backend/rpc-handlers/src/lib/chat/host-routing/gate01-plan.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/spawn-route-resolver.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/spawn-route-resolver.spec.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/route-namespace.builder.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/route-namespace.builder.spec.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/agent-namespace.builder.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/agent-namespace.builder.spec.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/eager-tool-definitions.budget.spec.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/tool-description.builder.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/agent-spawn-accounts.spec.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/agent-spawn-limits.transport.spec.ts`
+- `libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/protocol-dispatcher.spec.ts`
+- `apps/ptah-electron/src/di/container.smoke.spec.ts`
+
+### Fix Round 2 Verification Results
+
+| Check | Scope | Result |
+| --- | --- | --- |
+| Jest (`lane-routing`) | `route-record.registry`, `route-decide.rank-for-spawn`, `route-decide.gate`, `route-decide.reminder-roster`, `route-decide-args.schema`, `spawn-routing-policy-setting` (6 suites) | PASS — 6/6 suites, 192/192 tests |
+| Jest (`rpc-handlers`) | `gate01-plan`, `host-routing.coordinator`, `routing-reminder.format`, `host-routing.multi-turn`, `host-routing.metrics` (5 suites) | PASS — 5/5 suites, 97/97 tests |
+| Jest (`vscode-lm-tools`) | `spawn-route-resolver`, `route-namespace.builder`, `agent-namespace.builder`, `eager-tool-definitions.budget`, `tool-description.builder`, `effective-tool-list`, `antigravity-tool-compaction.budget`, `vendor-roster-drift`, `agent-spawn-limits.transport`, `agent-spawn-accounts`, `agent-spawn-surface-parity`, `route-tool-handlers`, `agent-tool.dispatcher`, `stdio-mcp-server.service`, `protocol-dispatcher`, `spawn.metrics` (16 suites) | PASS — 16/16 suites (all 14 in batch + `protocol-dispatcher` 457 + `agent-namespace.builder` 150 passed, 4 pre-existing skipped, 4/4 snapshots passed) |
+| Jest (`ptah-electron`) | `container.smoke.spec.ts`, `host-gate-spawn.spec.ts` (2 suites) | PASS — 2/2 suites, 106/106 tests |
+| Jest (`platform-cli`) | `spawn-routing-compat.spec.ts` (1 suite) | PASS — 1/1 suite, 1/1 test |
+| `tsc --noEmit` | `lane-routing`, `rpc-handlers`, `vscode-lm-tools`, `ptah-electron` (`tsconfig.spec.json`) | PASS — 0 errors |
+| `eslint` | All 18 changed `.ts` files | PASS — 0 errors (4 pre-existing warnings only) |
+| Home-path scan | `git diff` checked for real home-directory paths | PASS — 0 matches |

@@ -1858,11 +1858,27 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
       effort: 'medium', source: 'ranking', decisionModel: null, proposalConfidence: null,
     };
     const rankForSpawn = jest.fn().mockResolvedValue({ kind: 'unavailable', reason: 'no eligible lane' });
+    const decide = jest.fn().mockResolvedValue({
+      stage: 'gate-0.1', routeId: 'electron-gate', phases: [], unavailable: [], lanes: [],
+      learn: 'none', expiresAt: '', refreshIf: [],
+    });
     c.registerInstance(LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE, {
-      rankForSpawn, spawnFacts: () => facts, spawnContext: () => null,
+      decide, rankForSpawn, spawnFacts: () => facts, spawnContext: () => null,
     });
     const api = c.resolve<PtahAPIBuilder>(TOKENS.PTAH_API_BUILDER).build();
     expect(api.route.readSpawnRoutingPolicy?.()).toBe('enforce');
+    // Electron-wired readSpawnRoutingPolicy enforces gate pins at RouteNamespace.decide
+    // and direct pins at Code Mode api.agent.spawn.
+    await expect(api.route.decide({
+      stage: 'gate-0.1',
+      request: 'pin without reason',
+      taskType: 'FEATURE',
+      depth: 'Minimal',
+      phases: [{ id: 'build', kind: 'implement' }],
+      pins: [{ phaseId: 'build', executor: 'codex' }],
+    })).rejects.toThrow(/requires a pinReason under enforce/);
+    expect(decide).not.toHaveBeenCalled();
+    await expect(api.agent.spawn({ task: 'code mode pin', cli: 'codex' })).rejects.toThrow(/pinReason/);
     const startedAt = '2026-12-02T00:00:00Z';
     const agentId = 'child' as Awaited<ReturnType<typeof api.agent.spawn>>['agentId'];
     const spawn = jest.spyOn(api.agent, 'executeSpawn').mockResolvedValue({

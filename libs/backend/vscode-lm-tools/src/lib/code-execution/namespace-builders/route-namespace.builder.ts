@@ -26,6 +26,7 @@ import {
 } from '@ptah-extension/shared';
 import {
   DEFAULT_SPAWN_ROUTING_POLICY,
+  gatePinAttestationKey,
   LANE_ROUTING_TOKENS,
   RouteDecideArgsSchema,
   selectLimitWindow,
@@ -39,7 +40,11 @@ import {
   type RoutingBypassRecorderPort,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
-import { spawnLaneInRows, type SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
+import {
+  bindSpawnRouteToAgent,
+  spawnLaneInRows,
+  type SpawnRouteReader,
+} from '../mcp-core/spawn-route-resolver';
 import { effectiveLaneState, type AgentLimit } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
@@ -321,7 +326,7 @@ export function buildRouteNamespace(
       ? null
       : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
   }, deps.childSession);
-  return {
+  const routeNamespace: RouteNamespace = {
     // Code Mode and the MCP tool share this boundary: validate strict args,
     // enforce gate pin policy once, strip pinReason before storage/model calls,
     // discard caller proof fields, and decode pre-flight proposals (R18.1, PR4 A1).
@@ -340,7 +345,7 @@ export function buildRouteNamespace(
           }
         : undefined;
       let forwardedArgs: RouteDecideArgs = parsed.data;
-      let validatedGatePins: Map<string, string> | undefined;
+      let validatedGatePins: Set<string> | undefined;
       if (parsed.data.stage === 'gate-0.1' && parsed.data.pins && parsed.data.pins.length > 0) {
         let policy: SpawnRoutingPolicy = DEFAULT_SPAWN_ROUTING_POLICY;
         try {
@@ -349,15 +354,20 @@ export function buildRouteNamespace(
         } catch {
           policy = DEFAULT_SPAWN_ROUTING_POLICY;
         }
+        const seenPinPhases = new Set<string>();
         for (const pin of parsed.data.pins) {
+          if (seenPinPhases.has(pin.phaseId)) {
+            throw new Error(`Duplicate gate pin for phase "${pin.phaseId}".`);
+          }
+          seenPinPhases.add(pin.phaseId);
           if (policy === 'enforce' && pin.pinReason === undefined) {
             throw new Error(
               `Gate pin for phase "${pin.phaseId}" (${pin.executor}) requires a pinReason under enforce policy.`,
             );
           }
           if (pin.pinReason !== undefined) {
-            validatedGatePins ??= new Map<string, string>();
-            validatedGatePins.set(pin.phaseId, pin.executor);
+            validatedGatePins ??= new Set<string>();
+            validatedGatePins.add(gatePinAttestationKey(pin.phaseId, pin.executor));
           }
         }
         forwardedArgs = {
@@ -429,4 +439,8 @@ export function buildRouteNamespace(
       return resolved?.routeOwnership?.bind(resolved);
     },
   };
+  if (deps.agent && typeof deps.agent === 'object') {
+    bindSpawnRouteToAgent(deps.agent, routeNamespace);
+  }
+  return routeNamespace;
 }

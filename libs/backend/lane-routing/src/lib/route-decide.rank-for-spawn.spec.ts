@@ -14,7 +14,7 @@ import * as phasePlanning from './pipeline/phase-plan';
 import { rankingMatrixFixture } from './pipeline/ready-ranking-evidence.test-support';
 import { GATHER_BUDGET_MS } from './routing-constants';
 import { RouteDecideService, type RouteDecideDependencies } from './route-decide.service';
-import { RouteRecordRegistry } from './route/route-record.registry';
+import { gatePinAttestationKey, RouteRecordRegistry } from './route/route-record.registry';
 import { HostRoutingSetting } from './scope/host-routing-setting';
 import { PreflightReuseCache } from './scope/preflight-reuse-cache';
 
@@ -627,5 +627,39 @@ describe('rankForSpawn', () => {
       task: 'Review work', phaseKind: 'review', callerSessionId: 'sess-1', routingContext: { phaseId: 'rev-2' },
     }, source);
     expect(planSpy.mock.calls.at(-1)?.[5]).toEqual([{ phaseId: 'b2', kind: 'implement', family: 'anthropic' }]);
+  });
+
+  it('persists pinned selector/model on sessionPhaseContext across route expiry without storing pinReason (S1, M6)', async () => {
+    const { service, source } = fixture();
+    const brief = await service.decide(
+      {
+        stage: 'gate-0.1',
+        request: 'Implement pinned phase',
+        taskType: 'FEATURE',
+        depth: 'Full',
+        phases: [{ id: 'build', kind: 'implement' }],
+        pins: [{ phaseId: 'build', executor: 'codex', pinReason: 'user: explicitly requested codex' }],
+      },
+      { ...source, rows: async () => [systemRow('codex')] },
+      {
+        sessionKey: 'sess-pin',
+        validatedGatePins: new Set([gatePinAttestationKey('build', 'codex')]),
+      },
+    );
+    if (brief.stage !== 'gate-0.1' || !brief.routeId) throw new Error('expected gate brief');
+    expect(service.spawnContext(brief.routeId, 'build', 'sess-pin')?.gatePinValidated).toBe(true);
+    service.clearRoute(brief.routeId);
+    expect(service.spawnFacts(brief.routeId, 'build', 'sess-pin')).toBeNull();
+    const ctx = service.sessionPhaseContext('sess-pin');
+    expect(ctx?.phases[0]).toMatchObject({
+      phase: { id: 'build', kind: 'implement' },
+      executorKind: 'lane',
+      pin: {
+        laneId: 'codex',
+        selector: { cli: 'codex' },
+        gatePinValidated: true,
+      },
+    });
+    expect(JSON.stringify(ctx)).not.toContain('explicitly requested');
   });
 });

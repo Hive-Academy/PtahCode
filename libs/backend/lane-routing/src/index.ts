@@ -97,12 +97,14 @@ export type {
 } from './lib/matrix/capability-matrix.store';
 export type { RotationPick, RotationStore } from './lib/ranking/rotation.store';
 export type { RotationStateReader } from './lib/route-decide.service';
-export type {
-  RouteOwnershipStatus,
-  RoutePhaseContext,
-  RouteRecordReader,
-  SessionPhaseContext,
-  StoredSessionPhase,
+export {
+  gatePinAttestationKey,
+  type RouteOwnershipStatus,
+  type RoutePhaseContext,
+  type RouteRecordReader,
+  type SessionPhaseContext,
+  type StoredSessionPhase,
+  type StoredSessionPhasePin,
 } from './lib/route/route-record.registry';
 export { RoutingEvidenceService } from './lib/evidence/routing-evidence.service';
 export type { RoutingBypassReaderPort, RoutingBypassRecorderPort } from './lib/evidence/routing-bypass.port';

@@ -30,6 +30,7 @@ import {
 import {
   DECISION_MODEL_TIMEOUT_MIN_MS,
   LANE_DEFAULT_MODEL,
+  SYSTEM_CLI_TYPES,
   isRetiredRole,
   loggableErrorName,
   type LoggableErrorName,
@@ -107,12 +108,14 @@ import { overallConfidence } from './reasons/confidence';
 import { compilePreflightReasons } from './reasons/compile-reasons';
 import { gateSummary, preflightSummary, type DecisionSummaryFacts } from './reasons/decision-summary';
 import {
+  gatePinAttestationKey,
   RouteRecordRegistry,
   type RouteOwnershipStatus,
   type RoutePhaseContext,
   type RouteRecordReader,
   type SessionPhaseContext,
   type StoredSessionPhase,
+  type StoredSessionPhasePin,
 } from './route/route-record.registry';
 import type { PreflightReuseCache } from './scope/preflight-reuse-cache';
 import type { RoutingRulesReadResult } from './scope/routing-rules-setting';
@@ -193,24 +196,52 @@ const OptionalHostPhaseSchema = PhaseSchema.optional();
 
 type GatePhaseContext = Pick<RoutePhaseContext, 'phaseKind' | 'earlierAuthors'>;
 
+function storedLanePinOf(
+  row: GateResult['roster'][number] | undefined,
+  pinModel: string | undefined,
+  attestedGatePins?: ReadonlySet<string>,
+): StoredSessionPhasePin | undefined {
+  if (row?.status !== 'chosen' || row.source !== 'pin') return undefined;
+  let selector: StoredSessionPhasePin['selector'];
+  if (row.executor.kind === 'lane') {
+    if (row.executor.ptahCliId !== undefined) {
+      selector = { ptahCliId: row.executor.ptahCliId };
+    } else {
+      const cli = SYSTEM_CLI_TYPES.find((candidate) => candidate === row.executor.cli);
+      if (cli !== undefined) selector = { cli };
+    }
+  }
+  const gatePinValidated = attestedGatePins?.has(gatePinAttestationKey(row.phaseId, row.executor.id)) ? true : undefined;
+  return {
+    laneId: row.executor.id,
+    ...(selector !== undefined ? { selector } : {}),
+    ...(pinModel !== undefined ? { model: pinModel } : {}),
+    ...(gatePinValidated ? { gatePinValidated: true } : {}),
+  };
+}
+
 function buildSessionPhaseContext(
   args: GateArgs,
   roster: GateResult['roster'],
   phaseContexts: ReadonlyMap<string, GatePhaseContext>,
   calibration: RouteSpawnFacts['calibration'],
   revision: number,
+  attestedGatePins?: ReadonlySet<string>,
 ): Omit<SessionPhaseContext, 'sessionId'> {
   const nonReviewCount = args.phases.filter((phase) => !isReviewPhase(phase.kind)).length;
+  const pinModelByPhase = new Map(args.pins?.map((pin) => [pin.phaseId, pin.model]));
   const phases: StoredSessionPhase[] = args.phases.map((phase) => {
     const row = roster.find((entry) => entry.phaseId === phase.id);
     const ctx = phaseContexts.get(phase.id);
     const requiresAuthorContext = isReviewPhase(phase.kind) &&
       (phase.reviews !== undefined ? phase.reviews.length > 0 : nonReviewCount > 0);
+    const pin = storedLanePinOf(row, pinModelByPhase.get(phase.id), attestedGatePins);
     return {
       phase,
       earlierAuthors: ctx?.earlierAuthors ?? [],
       ...(row?.status === 'chosen' ? { executorKind: row.executor.kind } : {}),
       ...(requiresAuthorContext ? { requiresAuthorContext: true } : {}),
+      ...(pin !== undefined ? { pin } : {}),
     };
   });
   return { revision, taskType: args.taskType, depth: args.depth, calibration: calibration ?? null, phases };
@@ -256,7 +287,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     context?: {
       readonly sessionKey?: string;
       readonly deadlineAtMs?: number;
-      readonly validatedGatePins?: ReadonlyMap<string, string>;
+      readonly validatedGatePins?: ReadonlySet<string>;
     },
   ): Promise<RouteDecideOutput> {
     const started = this.nowMs;
@@ -624,7 +655,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     deadline: RouteDeadline,
     ioDeadline: RouteDeadline,
     budget?: { remaining: number },
-    validatedGatePins?: ReadonlyMap<string, string>,
+    validatedGatePins?: ReadonlySet<string>,
     revision = 0,
   ): Promise<{
     result: GateResult;
@@ -668,21 +699,36 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         proposalDepth: preflight?.depth.modelProposal?.option ?? null,
         proposalConfidence: proposalConfidence(preflight),
       };
-      const attestedGatePins = validatedGatePins && args.pins
-        ? new Map(
-            args.pins
-              .filter((pin) => validatedGatePins.get(pin.phaseId) === pin.executor)
-              .map((pin) => [pin.phaseId, pin.executor] as const),
-          )
-        : undefined;
+      const attestedGatePins = (() => {
+        if (!validatedGatePins || !args.pins || args.pins.length === 0) return undefined;
+        const phaseCounts = new Map<string, number>();
+        for (const pin of args.pins) {
+          phaseCounts.set(pin.phaseId, (phaseCounts.get(pin.phaseId) ?? 0) + 1);
+        }
+        const attested = new Set<string>();
+        for (const pin of args.pins) {
+          // Fail safe: duplicate pins for one phase carry no attestation.
+          if (phaseCounts.get(pin.phaseId) !== 1) continue;
+          if (!validatedGatePins.has(gatePinAttestationKey(pin.phaseId, pin.executor))) continue;
+          const row = result.roster.find(
+            (entry) => entry.phaseId === pin.phaseId && entry.status === 'chosen' && entry.source === 'pin',
+          );
+          if (row?.status === 'chosen') attested.add(gatePinAttestationKey(row.phaseId, row.executor.id));
+        }
+        return attested.size > 0 ? attested : undefined;
+      })();
       this.routeRecords.store(routeId, result.roster, decisionModelIdOf(caller), {
         sessionId,
         routedEfforts,
         phaseContexts,
         calibration,
-        ...(attestedGatePins && attestedGatePins.size > 0 ? { validatedGatePins: attestedGatePins } : {}),
+        ...(attestedGatePins ? { validatedGatePins: attestedGatePins } : {}),
         ...(sessionId !== undefined
-          ? { sessionPhaseContext: buildSessionPhaseContext(args, result.roster, phaseContexts, calibration, revision) }
+          ? {
+              sessionPhaseContext: buildSessionPhaseContext(
+                args, result.roster, phaseContexts, calibration, revision, attestedGatePins,
+              ),
+            }
           : {}),
       });
       if (!gathered.rotationUnavailable) {

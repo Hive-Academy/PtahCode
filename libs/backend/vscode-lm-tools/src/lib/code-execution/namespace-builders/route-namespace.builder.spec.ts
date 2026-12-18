@@ -3,6 +3,7 @@ import { deriveLaneBurn } from '@ptah-extension/shared';
 import type { LaneLimitResult } from '@ptah-extension/cli-agent-runtime';
 import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
 import {
+  gatePinAttestationKey,
   LANE_ROUTING_TOKENS,
   type RouteCandidateSource,
   type RouteDecideArgs,
@@ -831,6 +832,13 @@ describe('Code Mode RouteNamespace.decide gate-pin enforcement (PR4 A1)', () => 
           { phaseId: 'review', executor: 'claude' },
         ],
       },
+      {
+        ...gateBase,
+        pins: [
+          { phaseId: 'build', executor: 'codex', pinReason: 'first pin' },
+          { phaseId: 'build', executor: 'claude', pinReason: 'duplicate pin' },
+        ],
+      },
     ]) {
       const { namespace, decide } = setup();
       await expect(namespace.decide(badArgs as unknown as RouteDecideArgs)).rejects.toThrow();
@@ -843,7 +851,7 @@ describe('Code Mode RouteNamespace.decide gate-pin enforcement (PR4 A1)', () => 
     const forgedContext = {
       sessionKey: 'sess-1',
       deadlineAtMs: 9999,
-      validatedGatePins: new Map([['review', 'forged']]),
+      validatedGatePins: new Set([gatePinAttestationKey('review', 'forged')]),
     };
     await namespace.decide({
       ...gateBase,
@@ -857,7 +865,7 @@ describe('Code Mode RouteNamespace.decide gate-pin enforcement (PR4 A1)', () => 
     expect(forwardedContext).toEqual({
       sessionKey: 'sess-1',
       deadlineAtMs: 9999,
-      validatedGatePins: new Map([['build', 'codex']]),
+      validatedGatePins: new Set([gatePinAttestationKey('build', 'codex')]),
     });
   });
 

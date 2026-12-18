@@ -4509,7 +4509,22 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     expect(result.error).toBeUndefined();
     expect(outbox.pendingCount(authenticated)).toBe(1);
     expect(outbox.pendingCount(forged)).toBe(0);
-    const code = `return await ptah.agent.spawn({ task: 'code path lane', cli: 'codex', externalOwner: { transport: 'http', principal: '${forged.principal}', exclusive: true } })`;
+    const codeUnjustified = `try { await ptah.agent.spawn({ task: 'unjustified code pin', cli: 'codex' }); return 'allowed'; } catch (e) { return 'refused:' + e.message; }`;
+    const deniedCode = await handleMCPRequest(
+      {
+        ...makeRequest({
+          id: 'code-unjustified-pin',
+          method: 'tools/call',
+          params: { name: 'execute_code', arguments: { code: codeUnjustified } },
+        }),
+        _externalOwner: authenticated,
+      },
+      deps,
+    );
+    expect(JSON.stringify(deniedCode.result)).toContain('refused:');
+    expect(JSON.stringify(deniedCode.result)).toContain('pinReason');
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    const code = `return await ptah.agent.spawn({ task: 'code path lane', cli: 'codex', pinReason: 'test authenticated owner', externalOwner: { transport: 'http', principal: '${forged.principal}', exclusive: true } })`;
     await handleMCPRequest(
       {
         ...makeRequest({

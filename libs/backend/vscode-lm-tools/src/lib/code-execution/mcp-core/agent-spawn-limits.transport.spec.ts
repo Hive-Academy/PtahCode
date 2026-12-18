@@ -1007,6 +1007,97 @@ it('stdio refusal carries the lane-at-limit machine-readable state', async () =>
   expect(h.spawn).not.toHaveBeenCalled();
 });
 
+describe('stdio spawn limits under enforce (PR4 M2, M5)', () => {
+  it('ranks unpinned spawns before limit check and enforces limits on the ranked lane', async () => {
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    const { isError } = await overStdio(h, { task: 'Review' });
+    expect(isError).toBe(false);
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(h.spawn.mock.calls[0]?.[0].cli).toBe('codex');
+    expect(h.list.mock.invocationCallOrder[0]).toBeLessThan(
+      h.spawn.mock.invocationCallOrder[0],
+    );
+
+    const limited = harness(SPAWNED);
+    limited.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    limited.limits.mockResolvedValue([CODEX_COOLDOWN, GLM_TIMED_OUT]);
+    const refused = await overStdio(limited, { task: 'Review' });
+    expect(refused.isError).toBe(true);
+    expect(refused.structuredContent).toMatchObject({ state: 'lane_at_limit' });
+    expect(limited.spawn).not.toHaveBeenCalled();
+  });
+
+  it('refuses unjustified pins before limit check and gates reasoned pins under enforce', async () => {
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    const denied = await overStdio(h, { task: 'Review', cli: 'codex' });
+    expect(denied.isError).toBe(true);
+    expect(denied.structuredContent).toMatchObject({ state: 'policy-unjustified-pin' });
+    expect(h.limits).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+
+    const limited = harness(SPAWNED);
+    limited.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    limited.limits.mockResolvedValue([CODEX_COOLDOWN, GLM_TIMED_OUT]);
+    const atLimit = await overStdio(limited, {
+      task: 'Review',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested codex',
+    });
+    expect(atLimit.isError).toBe(true);
+    expect(atLimit.structuredContent).toMatchObject({ state: 'lane_at_limit' });
+    expect(limited.spawn).not.toHaveBeenCalled();
+
+    const forced = await overStdio(limited, {
+      task: 'Review',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested codex',
+      force: true,
+    });
+    expect(forced.isError).toBe(false);
+    expect(limited.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('survives failed limit/list lookup and absent agent.limits on reasoned stdio pins under enforce', async () => {
+    const failedLookup = harness(SPAWNED);
+    failedLookup.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    failedLookup.limits.mockRejectedValue(new Error('lookup down'));
+    const r1 = await overStdio(failedLookup, {
+      task: 'Review',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested codex',
+    });
+    expect(r1.isError).toBe(false);
+    expect(failedLookup.spawn).toHaveBeenCalledTimes(1);
+
+    const absentLimits = harness(SPAWNED);
+    absentLimits.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    delete (absentLimits.ptahAPI.agent as { limits?: unknown }).limits;
+    const r2 = await overStdio(absentLimits, {
+      task: 'Review',
+      cli: 'codex',
+      pinReason: 'user: explicitly requested codex',
+    });
+    expect(r2.isError).toBe(false);
+    expect(absentLimits.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces coded refusal states on stdio for expired and foreign routes', async () => {
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'enforce';
+    h.ptahAPI.route.spawnFacts = () => null;
+    h.ptahAPI.route.routeOwnership = () => 'foreign';
+    const foreign = await overStdio(h, {
+      task: 'Review',
+      route: { routeId: 'r-other', phaseId: 'build' },
+    });
+    expect(foreign.isError).toBe(true);
+    expect(foreign.structuredContent).toMatchObject({ state: 'foreign-route' });
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
+});
+
 /**
  * `ptah_agent_list` holds the same enrichment-only invariant as spawn: a
  * throwing `agent.limits` leaves the list text exactly as it is without a

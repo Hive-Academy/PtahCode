@@ -815,10 +815,10 @@ export function buildAgentSpawnTool({
   return {
     name: 'ptah_agent_spawn',
     description:
-      `Spawn an independent headless lane for a task. Call ${transport === 'stdio' ? 'agent_list' : 'ptah_agent_list'} first: the cli enum lists supported adapters, not installed agents; choose a listed system CLI or ptahCliId. ` +
-      'Declare every required file in deliverables so completion verifies it was written. Spawn is asynchronous: continue work, then use the completion signal or ' +
-      `re-check ${transport === 'stdio' ? 'agent_status' : 'ptah_agent_status'} at most 5 times, each at least 60 s apart; read finished output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
-      'Resume with resume_session_id. modelTier selects capability tier; model is a CLI-specific model ID. Follow the agent-lanes skill for the full lane contract.',
+      `Spawn an async lane. Call ${transport === 'stdio' ? 'agent_list' : 'ptah_agent_list'} first: cli enum lists supported adapters, not installed agents. ` +
+      'List required files in deliverables for completion verification. Use the completion signal or ' +
+      `re-check ${transport === 'stdio' ? 'agent_status' : 'ptah_agent_status'} at most 5 times, each at least 60 s apart; read output with ${transport === 'stdio' ? 'agent_read' : 'ptah_agent_read'}. ` +
+      'Resume via resume_session_id; modelTier sets tier, model sets ID. See agent-lanes skill.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -987,12 +987,10 @@ export function buildAgentStatusTool(): MCPToolDefinition {
   return {
     name: 'ptah_agent_status',
     description:
-      'Check the status of a specific agent or all agents. ' +
+      'Check status of one or all agents. ' +
       'Returns agentId, status (starting/running/completed/failed/timeout/stopped), ' +
-      'cli, task, startedAt, and when available duration, exitCode, and — when the adapter reports ' +
-      'one — the CLI Session ID. That session id is what ptah_agent_spawn takes ' +
-      'as resume_session_id, so its presence here is the signal to resume a ' +
-      'timed-out agent rather than respawn it and lose its context.',
+      'cli, task, startedAt, duration, exitCode, and CLI Session ID when reported. ' +
+      'Pass CLI Session ID to ptah_agent_spawn as resume_session_id to resume instead of respawning.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1014,14 +1012,11 @@ export function buildAgentReadTool(): MCPToolDefinition {
   return {
     name: 'ptah_agent_read',
     description:
-      'Read the stdout/stderr output from an agent. ' +
-      'For starting or running agents, returns output captured so far, or no output yet. ' +
-      'By default returns the last 200 lines of each stream, fewer when they ' +
-      'would exceed the result size limit (the newest lines are kept; a line ' +
-      'too long to fit is shown in part, and the full window is then saved to ' +
-      'a file the result names). Each ' +
-      'stream states the exact lines shown and how many were left out. Pass tail ' +
-      'for a different window size, and offset to read forward starting at a given line.',
+      'Read agent stdout/stderr. ' +
+      'For starting or running agents, returns output captured so far. ' +
+      'Defaults to last 200 lines per stream, fewer when size-capped ' +
+      '(the newest lines are kept; oversized lines truncate and the full window is saved to a file the result names), ' +
+      'reporting shown/omitted counts. Use tail for window size and offset to read forward.',
     inputSchema: {
       type: 'object',
       properties: {

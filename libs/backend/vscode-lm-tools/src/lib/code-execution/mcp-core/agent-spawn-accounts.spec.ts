@@ -222,6 +222,7 @@ describe.each(TRANSPORTS)('agent spawn accounts over %s', (transport) => {
     const run = await spawnOver(transport, {
       task: 't',
       cli: 'claude',
+      pinReason: 'test explicit lane',
       resume_session_id: 'sdk-session-1',
       accountSelection: { kind: 'ambient' },
     });

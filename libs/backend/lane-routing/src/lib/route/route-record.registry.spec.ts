@@ -1,6 +1,6 @@
 import type { ChosenEntry } from '../contracts/route-decide-result.schema';
 import { ROUTE_RECORD_CAP } from '../routing-constants';
-import { RouteRecordRegistry } from './route-record.registry';
+import { gatePinAttestationKey, RouteRecordRegistry } from './route-record.registry';
 
 const chosen: ChosenEntry = {
   phaseId: 'implement',
@@ -141,13 +141,18 @@ describe('RouteRecordRegistry', () => {
       sessionId: 'session-a',
       calibration: null,
       phaseContexts: new Map([['arch', { phaseKind: 'architecture', earlierAuthors: [] }]]),
-      validatedGatePins: new Map([['arch', 'codex']]),
+      validatedGatePins: new Set([gatePinAttestationKey('arch', 'codex')]),
       sessionPhaseContext: {
         revision: 2,
         taskType: 'REFACTORING',
         depth: 'Full',
         calibration: null,
-        phases: [{ phase: { id: 'arch', kind: 'architecture', shape: 'contract' }, earlierAuthors: [] }],
+        phases: [{
+          phase: { id: 'arch', kind: 'architecture', shape: 'contract' },
+          earlierAuthors: [],
+          executorKind: 'lane',
+          pin: { laneId: 'codex', selector: { cli: 'codex' }, model: 'gpt-5', gatePinValidated: true },
+        }],
       },
     });
     expect(registry.spawnContext('route-a', 'arch', 'session-a')?.gatePinValidated).toBe(true);
@@ -165,7 +170,12 @@ describe('RouteRecordRegistry', () => {
       revision: 2,
       taskType: 'REFACTORING',
       depth: 'Full',
-      phases: [{ phase: { id: 'arch', kind: 'architecture', shape: 'contract' }, earlierAuthors: [] }],
+      phases: [{
+        phase: { id: 'arch', kind: 'architecture', shape: 'contract' },
+        earlierAuthors: [],
+        executorKind: 'lane',
+        pin: { laneId: 'codex', selector: { cli: 'codex' }, model: 'gpt-5', gatePinValidated: true },
+      }],
     });
     expect(registry.sessionPhaseContext('session-b')).toBeNull();
 
@@ -174,7 +184,7 @@ describe('RouteRecordRegistry', () => {
     expect(registry.routeOwnership('route-a', 'arch', 'session-a')).toBe('unknown');
   });
 
-  it('does not attest gate pins when validatedGatePins omits the phase', () => {
+  it('does not attest gate pins when validatedGatePins omits the phase or names another executor (M6)', () => {
     const registry = new RouteRecordRegistry();
     registry.store('route-unattested', [{ ...chosen, phaseId: 'build', source: 'pin' }], null, {
       sessionId: 'session-a',
@@ -182,5 +192,13 @@ describe('RouteRecordRegistry', () => {
       phaseContexts: new Map([['build', { phaseKind: 'implement', earlierAuthors: [] }]]),
     });
     expect(registry.spawnContext('route-unattested', 'build', 'session-a')?.gatePinValidated).toBeUndefined();
+
+    registry.store('route-wrong-executor', [{ ...chosen, phaseId: 'build', source: 'pin' }], null, {
+      sessionId: 'session-a',
+      calibration: null,
+      phaseContexts: new Map([['build', { phaseKind: 'implement', earlierAuthors: [] }]]),
+      validatedGatePins: new Set([gatePinAttestationKey('build', 'claude')]),
+    });
+    expect(registry.spawnContext('route-wrong-executor', 'build', 'session-a')?.gatePinValidated).toBeUndefined();
   });
 });

@@ -44,11 +44,24 @@ export interface RoutePhaseContext extends PhaseContext {
   readonly gatePinValidated?: boolean;
 }
 
+export function gatePinAttestationKey(phaseId: string, executor: string): string {
+  return `${phaseId}\0${executor}`;
+}
+
+export interface StoredSessionPhasePin {
+  readonly laneId: string;
+  readonly selector?: { readonly cli: SystemCliType } | { readonly ptahCliId: string };
+  readonly model?: string;
+  readonly gatePinValidated?: boolean;
+}
+
 export interface StoredSessionPhase {
   readonly phase: HostPhase;
   readonly earlierAuthors: readonly KnownPhaseExecutor[];
   readonly executorKind?: RouteExecutor['kind'];
   readonly requiresAuthorContext?: boolean;
+  /** Present when this phase was deliberately pinned (never stores pinReason text). */
+  readonly pin?: StoredSessionPhasePin;
 }
 
 /** Latest validated phase context for one caller session, kept separately from expiring route picks. */
@@ -87,6 +100,16 @@ function cloneSessionPhaseContext(context: SessionPhaseContext): SessionPhaseCon
       earlierAuthors: entry.earlierAuthors.map((author) => ({ ...author })),
       ...(entry.executorKind !== undefined ? { executorKind: entry.executorKind } : {}),
       ...(entry.requiresAuthorContext !== undefined ? { requiresAuthorContext: entry.requiresAuthorContext } : {}),
+      ...(entry.pin !== undefined
+        ? {
+            pin: {
+              laneId: entry.pin.laneId,
+              ...(entry.pin.selector !== undefined ? { selector: { ...entry.pin.selector } } : {}),
+              ...(entry.pin.model !== undefined ? { model: entry.pin.model } : {}),
+              ...(entry.pin.gatePinValidated !== undefined ? { gatePinValidated: entry.pin.gatePinValidated } : {}),
+            },
+          }
+        : {}),
     })),
   };
 }
@@ -125,7 +148,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
       readonly calibration: RouteCalibration | null;
       readonly routedEfforts?: ReadonlyMap<string, string>;
       readonly phaseContexts?: ReadonlyMap<string, PhaseContext>;
-      readonly validatedGatePins?: ReadonlyMap<string, string>;
+      readonly validatedGatePins?: ReadonlySet<string>;
       readonly sessionPhaseContext?: Omit<SessionPhaseContext, 'sessionId'>;
     },
   ): void {
@@ -149,7 +172,11 @@ export class RouteRecordRegistry implements RouteRecordReader {
       };
       const phase = options?.phaseContexts?.get(entry.phaseId);
       const executor = routeExecutor(entry.executor);
-      const gatePinValidated = entry.source === 'pin' && options?.validatedGatePins?.has(entry.phaseId) ? true : undefined;
+      const gatePinValidated =
+        entry.source === 'pin' &&
+        options?.validatedGatePins?.has(gatePinAttestationKey(entry.phaseId, entry.executor.id))
+          ? true
+          : undefined;
       const context = phase && executor ? {
         phaseKind: phase.phaseKind,
         earlierAuthors: phase.earlierAuthors.map((author) => ({ ...author })),
