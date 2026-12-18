@@ -106,7 +106,7 @@ A child cannot start sessions of its own (depth is limited to 1).
 
 ## Settings
 
-Seven settings bound child sessions. They are read each time a session is started, so a change applies to the next `ptah_session_start`. All seven live under `ptah.agentSessions.`.
+Eight settings under `ptah.agentSessions.` control child sessions. The host reads the limits when you start a child and checks `autoClearFinished` when the child ends or delivers a result.
 
 | Setting                                     | Default   | Range           | Meaning                                                                                                                                   |
 | ------------------------------------------- | --------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -115,6 +115,7 @@ Seven settings bound child sessions. They are read each time a session is starte
 | `ptah.agentSessions.runtimeWarnLeadMinutes` | `10`      | 1 to 60         | Minutes before the end of each period to send the reminder; always below the period.                                                    |
 | `ptah.agentSessions.handoffGraceMinutes`    | `15`      | 1 to 120        | No longer used by the runtime reminder. The key is kept for compatibility.                                                               |
 | `ptah.agentSessions.maxSuccessions`         | `8`       | 0 to 50         | Maximum successors for one child (handoffs the child asks for, and recovery after an unexpected end).                                    |
+| `ptah.agentSessions.autoClearFinished`       | `false`   | boolean         | Clear a completed child and close its tab after verified success reaches the parent. Parent stops, interruptions and held results keep the child listed.             |
 | `ptah.agentSessions.permissionDenyWindowMs` | `60000`   | 0 to 600000     | How long a prompt outside the policy waits in the child's tab before it is denied. `0` denies at once.                                    |
 | `ptah.agentSessions.bashAllowlist`          | see below | list of strings | Bash command prefixes a child may run without asking.                                                                                     |
 

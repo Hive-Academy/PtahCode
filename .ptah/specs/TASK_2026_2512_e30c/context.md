@@ -6,7 +6,7 @@
 | P2 audit/repair + backfill of the 111 folders (incl. TASK_2026_2498_tok) | (not created yet) | — | backlog |
 | P3 writer as only publisher + session_start/setState require a valid task | (not created yet) | — | backlog |
 | P4 close-out repair offer | (not created yet) | — | backlog |
-| P5 host auto-clear of terminal child sessions after result delivery | (not created yet) | — | backlog |
+| P5 host auto-clear of terminal child sessions after result delivery | TASK_2026_2526_e366 | (this PR) | in_review |
 
 ## Source
 
