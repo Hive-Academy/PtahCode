@@ -321,7 +321,6 @@ export class TaskCloseOutService {
   }
 
   private recordSessionCloseFailure(runId: string, error: unknown): void {
-    // degradation-audit: reported - session close failure must not block worktree/branch cleanup.
     this.logger.error(
       '[task-close-out] session close failed',
       error instanceof Error ? error : new Error(String(error)),
