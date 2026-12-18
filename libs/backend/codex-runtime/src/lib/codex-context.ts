@@ -1689,6 +1689,7 @@ class RuntimeContext implements CodexContext {
       return !!admitChatDispatch && current() &&
         await admitChatDispatch(normalizedHome, providerId) && current();
     } catch {
+      // degradation-audit: reported - host errors may include private data; they are treated as revocation.
       // Host errors may include sensitive details. Treat them as revocation.
       return false;
     }

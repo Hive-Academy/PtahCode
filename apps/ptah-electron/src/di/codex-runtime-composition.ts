@@ -870,6 +870,7 @@ function createApiCredentials(container: DependencyContainer) {
       try {
         return (await keys()?.status('codex-api'))?.status ?? 'disabled';
       } catch {
+        // degradation-audit: reported - an unreadable key slot is reported as the fixed `unreadable` status.
         return 'unreadable';
       }
     },
@@ -877,6 +878,7 @@ function createApiCredentials(container: DependencyContainer) {
       try {
         return keys()?.revision('codex-api');
       } catch {
+        // degradation-audit: reported - an unreadable key slot has no revision; callers treat it as unavailable.
         return undefined;
       }
     },
@@ -887,6 +889,7 @@ function createApiCredentials(container: DependencyContainer) {
         issued.set(credential, credential);
         return credential;
       } catch {
+        // degradation-audit: reported - a failed launch read is reported as no credential, which fails closed.
         return undefined;
       }
     },
@@ -896,6 +899,7 @@ function createApiCredentials(container: DependencyContainer) {
       try {
         return await keys()?.isLaunchCredentialCurrent(credential) ?? false;
       } catch {
+        // degradation-audit: reported - a failed currency check is reported as revoked, which fails closed.
         return false;
       }
     },

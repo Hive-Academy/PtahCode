@@ -1217,6 +1217,7 @@ export class AgentProcessManager {
       if (cli === 'codex-api') throw new CodexProviderResumeError();
       return;
     }
+    // degradation-audit: reported - an unreadable identity is refused below with the fixed provider message.
     const identity = await adapter.readCodexResumeIdentity(threadId).catch(() => undefined);
     if (!identity || identity.threadId !== threadId ||
         (cli === 'codex-api'

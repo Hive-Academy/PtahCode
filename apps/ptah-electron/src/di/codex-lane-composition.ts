@@ -341,6 +341,7 @@ export function registerElectronCodexLaneFactory(
     } else {
       const admitChatDispatch = async (accountHome: string, connection: string) =>
         accountHome === normalizedHome && connection === providerId && billingAuth.admit(accountHome, connection);
+      // degradation-audit: reported - a failed admission read is a refusal, reported by the thrown fixed message.
       if (options?.apiCredential || !await admitChatDispatch(normalizedHome, providerId).catch(() => false))
         throw new Error('Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.');
       guardedProfile = Object.freeze({ ...profile, admitChatDispatch });

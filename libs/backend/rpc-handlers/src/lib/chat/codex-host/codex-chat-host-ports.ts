@@ -321,6 +321,7 @@ async function prepareApiChat(
         disabledUserMcpServers: Object.freeze([...discovery.names]),
         admitChatDispatch: async (home: string, connection: string) =>
           home === normalizedHome && connection === 'codex-api' &&
+          // degradation-audit: reported - a failed currency check is reported as revoked, which fails closed.
           nativeKeys.isLaunchCredentialCurrent(apiCredential).catch(() => false),
       };
     }

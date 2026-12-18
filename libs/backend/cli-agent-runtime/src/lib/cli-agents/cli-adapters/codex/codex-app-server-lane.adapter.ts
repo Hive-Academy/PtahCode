@@ -421,6 +421,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         const binary = await this.binary.resolve();
         return !!binary && await this.apiSaved(binary);
       } catch {
+        // degradation-audit: reported - a failed binary or key check is reported as unavailable, which fails closed.
         return false;
       }
     }
@@ -514,8 +515,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
         ...(unsendableEfforts.length > 0 ? { unsendableEfforts } : {}),
       };
     } catch (error: unknown) {
-      if (this.providerId === 'codex-api') throw apiFailure(error);
       // degradation-audit: reported - logged here and rethrown to the caller.
+      if (this.providerId === 'codex-api') throw apiFailure(error);
       this.logger.warn(
         '[CodexAppServerLaneAdapter] Codex model catalog failed',
         {
@@ -846,6 +847,7 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
             try {
               return await launch.source.isCurrent(launch.apiCredential);
             } catch {
+              // degradation-audit: reported - a failed currency check is reported as revoked, which fails closed.
               return false;
             }
           },

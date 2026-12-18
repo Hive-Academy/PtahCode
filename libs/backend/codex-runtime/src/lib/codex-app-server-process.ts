@@ -1007,6 +1007,7 @@ export class CodexAppServerProcess {
       this.orphanCleanup.kill ?? killOrphanDescendant,
       report,
     );
+    // degradation-audit: reported - orphan cleanup failures are reported through the `report` callback.
     this.orphanCleanupDone = Promise.resolve().then(() => orphans.stop()).catch(report);
   }
 

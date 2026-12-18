@@ -415,6 +415,7 @@ export function registerCliCodexLaneFactory(
           .admit(accountHome, 'openai-codex');
     if ((api && (!options?.apiCredential || !apiCredentials.issuedHere(options.apiCredential))) ||
         (!api && options?.apiCredential) || !admitChatDispatch ||
+        // degradation-audit: reported - a failed admission read is a refusal, reported by the thrown fixed message.
         !await admitChatDispatch(normalizedHome, providerId).catch(() => false))
       throw new Error(api ? 'codexApiKeyUnavailable' :
         'Codex lane account unavailable. Sign in to Codex with ChatGPT before starting a lane.');
