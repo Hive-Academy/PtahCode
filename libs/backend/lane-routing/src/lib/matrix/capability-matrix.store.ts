@@ -41,7 +41,7 @@ import {
   packagedRefreshDue,
   readSeedOverride,
 } from './seed-layer';
-import { formatUnmatchedSeedCatalog, type SeedCatalogLane } from './seed-catalog-match';
+import { catalogDiagnostics, type SeedCatalogLane } from './seed-catalog-match';
 
 /**
  * Capability matrix store (part A §3, Requirements 6.4-6.8).
@@ -251,7 +251,7 @@ export class CapabilityMatrixStore {
   private refreshDue = false;
   private lastUserSeed?: CapabilityMatrix;
 
-  private async loadSeed(nowMs: number, catalog?: readonly SeedCatalogLane[]) {
+  private async readSeed(nowMs: number) {
     const path = join(this.deps.ptahHomeDir, 'routing', 'capability-seed.json');
     const override = await readSeedOverride(this.deps.fileSystem, path, nowMs, this.lastUserSeed);
     this.lastUserSeed = override.matrix;
@@ -265,19 +265,20 @@ export class CapabilityMatrixStore {
       benchmarkSources.sources[0]?.enabled === true && packagedRefreshDue(nowMs);
     if (refreshDue && !this.refreshDue) this.deps.logger?.warn('Packaged benchmark seed is due for review');
     this.refreshDue = refreshDue;
-    return {
+    return (catalog?: readonly SeedCatalogLane[]) => ({
       ...generation.project(nowMs, override.matrix, catalog),
       hasSeedOverride: override.matrix !== undefined,
       readback: { benchmarkSources, unmatchedBySource },
       reasons,
       isCurrent: () => this.benchmarkSeed.forGeneration().index === generation.index,
-    };
+    });
   }
 
   async readMergedView(): Promise<CapabilityMatrixView> {
     const nowMs = Date.now();
     const user = await this.readUserMatrix(false);
-    const seed = await this.loadSeed(nowMs);
+    const project = await this.readSeed(nowMs);
+    const seed = project();
     const local = await this.readWorkspaceLocalMatrix(nowMs, seed.matrix.profiles);
     const layers = [user.matrix, local.matrix, seed.matrix].map(indexMatrix);
     return {
@@ -292,6 +293,16 @@ export class CapabilityMatrixStore {
    * Reads the user file at most once. Writes the view only on change.
    */
   async load(input: MatrixLoadInput): Promise<CapabilityMatrixSnapshot> {
+    const finalize = await this.prepareRoute(input);
+    const snapshot = finalize(input.catalogLanes);
+    const reason = input.catalogLanes && snapshot.diagnoseCatalog?.(input.catalogLanes);
+    await this.viewWrites;
+    return reason ? { ...snapshot, reasons: [...snapshot.reasons, reason] } : snapshot;
+  }
+
+  /** Race only the reads against the route deadline. A listing can consume
+   * the full budget without invalidating an already settled matrix. */
+  async prepareRoute(input: Omit<MatrixLoadInput, 'catalogLanes'>) {
     const { nowMs, outcomeQueries, choice = false } = input;
     if (!Number.isFinite(nowMs)) {
       throw new Error('nowMs must be a finite epoch millisecond');
@@ -303,43 +314,32 @@ export class CapabilityMatrixStore {
       input.onOutcomesSettled?.({ outcomeFigures, reasons });
       return { summaries, reasons, outcomeFigures };
     });
-    const [userLoad, seed, { summaries, reasons, outcomeFigures }] = await Promise.all([
+    const [userLoad, project, { summaries, reasons, outcomeFigures }] = await Promise.all([
       this.readUserMatrix(),
-      this.loadSeed(nowMs, input.catalogLanes),
+      this.readSeed(nowMs),
       outcomes,
     ]);
-    const diagnoseCatalog: NonNullable<CapabilityMatrixSnapshot['diagnoseCatalog']> = (lanes, incompleteFamilies) => {
-      const detail = seed.hasSeedOverride ? 'effort' : 'model';
-      const diagnostic = formatUnmatchedSeedCatalog(seed.measured, lanes, nowMs, incompleteFamilies, detail);
-      if (diagnostic === undefined) return undefined;
-      this.deps.logger?.debug('[lane-routing] seed profiles with no installed lane', {
-        unmatched: diagnostic.identifiers,
-      });
-      return diagnostic.reason;
+    return (catalog: MatrixLoadInput['catalogLanes']): CapabilityMatrixSnapshot => {
+      const seed = project(catalog);
+      const local = summaries === undefined ? emptyMatrix() : deriveLocalMatrix(summaries, nowMs, seed.matrix.profiles);
+      const layers = [indexMatrix(userLoad.matrix), indexMatrix(local), indexMatrix(seed.matrix)] as const;
+      const snapshot: CapabilityMatrixSnapshot = {
+        ...seed.readback,
+        reasons: [...userLoad.reasons, ...seed.reasons, ...reasons],
+        diagnoseCatalog: catalogDiagnostics(seed, nowMs, this.deps.logger),
+        outcomeFigures,
+        resolve: (family, model, taskKind) =>
+          resolveIndexed(layers, seed.strengths, family, model, taskKind, nowMs),
+        resolvePair: (family, model, taskKind, effort) =>
+          resolveIndexed(layers, seed.strengths, family, model, taskKind, nowMs, effort),
+        ...(choice ? { evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.matrix.profiles) } : {}),
+        seedStale: hasStaleSeedCell(seed.matrix, nowMs),
+      };
+      this.viewWrites = this.viewWrites
+        .then(() => this.writeViewIfChanged(layers, nowMs, seed.isCurrent))
+        .catch((error: unknown) => this.warn('capability matrix view refresh failed', error));
+      return snapshot;
     };
-    const catalogReason = input.catalogLanes === undefined ? undefined : diagnoseCatalog(input.catalogLanes);
-    const local = summaries === undefined ? emptyMatrix() : deriveLocalMatrix(summaries, nowMs, seed.matrix.profiles);
-    const layers = [
-      indexMatrix(userLoad.matrix),
-      indexMatrix(local),
-      indexMatrix(seed.matrix),
-    ] as const;
-    const snapshot: CapabilityMatrixSnapshot = {
-      ...seed.readback,
-      reasons: [...userLoad.reasons, ...seed.reasons, ...reasons, ...(catalogReason === undefined ? [] : [catalogReason])],
-      diagnoseCatalog,
-      outcomeFigures,
-      resolve: (family, model, taskKind) =>
-        resolveIndexed(layers, seed.strengths, family, model, taskKind, nowMs),
-      resolvePair: (family, model, taskKind, effort) =>
-        resolveIndexed(layers, seed.strengths, family, model, taskKind, nowMs, effort),
-      ...(choice ? { evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.matrix.profiles) } : {}),
-      seedStale: hasStaleSeedCell(seed.matrix, nowMs),
-    };
-    const write = this.viewWrites.then(() => this.writeViewIfChanged(layers, nowMs, seed.isCurrent));
-    this.viewWrites = write;
-    await write;
-    return snapshot;
   }
 
   private async readUserMatrix(createTemplate = true): Promise<LayerLoad> {

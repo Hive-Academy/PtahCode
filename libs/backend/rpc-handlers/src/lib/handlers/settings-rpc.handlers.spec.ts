@@ -377,6 +377,54 @@ describe('SettingsRpcHandlers', () => {
       h.handlers.register();
     });
 
+    function withPackagedRow(rank: number) {
+      const mirror = {
+        board: 'terminal-bench-4.1',
+        revision: 'legacy-2026-11-29',
+        reference: 'https://www.tbench.ai/leaderboard',
+        row: '17789f1b32492e6455562f041e980324',
+        licenseId: 'NOASSERTION',
+        asOf: '2026-11-17',
+        fetchedAt: '2026-11-30',
+        modelId: 'gpt-6.2-astra',
+        effort: 'max',
+        taskKind: 'implement',
+        rank,
+        population: 2,
+        tags: [],
+      };
+      const document = { ...local.document, rows: [row, mirror] };
+      return { version: 1, sources: [packaged, { ...local, document }] };
+    }
+
+    it('rejects conflicting packaged evidence on write, external read and import', async () => {
+      const value = withPackagedRow(2);
+      const error = `Invalid ${key}.sources[2].document.rows (row 2)`;
+      h.workspaceProvider.getConfiguration.mockReturnValue(value);
+      await expect(call(h, 'settings:set', { key, value })).resolves.toEqual({ success: false, error });
+      await expect(call(h, 'settings:get', { key })).resolves.toEqual({ success: false, error });
+      h.userInteraction.showOpenDialog?.mockResolvedValue(['/tmp/settings.json']);
+      seedFile(JSON.stringify(makeValidExport({ config: { [key]: value } })));
+      await expect(call(h, 'settings:import')).resolves.toMatchObject({
+        result: { imported: [], errors: [error] },
+      });
+      expect(h.importService.importSettings).not.toHaveBeenCalled();
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+    });
+
+    it.each([0, 1])('allows inactive evidence when source %i is disabled', async (disabled) => {
+      const registry = withPackagedRow(2);
+      const sources = registry.sources.map((source, i) => ({ ...source, enabled: i !== disabled }));
+      await expect(call(h, 'settings:set', { key, value: { ...registry, sources } }))
+        .resolves.toEqual({ success: true });
+    });
+
+    it('allows equivalent packaged evidence retrieved on another date', async () => {
+      const value = withPackagedRow(1);
+      await expect(call(h, 'settings:set', { key, value })).resolves.toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', key, value);
+    });
+
     it('writes a validated copy including controls and rows', async () => {
       const value = {
         version: 1,

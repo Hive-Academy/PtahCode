@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import type { CliDetectionResult, LaneLimitState } from '@ptah-extension/shared';
 import type { LimitEvidence } from '../contracts/route-decide-result.schema';
 import { CapabilityMatrixStore, capabilityMatrixUserPath } from '../matrix/capability-matrix.store';
@@ -310,6 +311,48 @@ describe('gatherRouteCall', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it.each([
+    { listing: 'low only', expected: 50 },
+    { listing: 'cached low only', expected: 50 },
+    { listing: 'timeout', expected: 65 },
+  ])('uses the same supported efforts for the prior and local anchor with a $listing listing', async ({ listing, expected }) => {
+    jest.useFakeTimers();
+    const model = 'gpt-6.2-astra'; // Only max is measured for implement.
+    const key = { family: 'codex', model, effort: 'low', taskKind: 'implement' } as const;
+    const matrix = new CapabilityMatrixStore({
+      fileSystem: createMockFileSystemProvider(),
+      ptahHomeDir: 'fixtures/gather',
+      outcomeReader: {
+        isPersistent: () => true,
+        recentOutcomes: async (laneId) => laneId !== 'codex' ? [] : [{
+          ...key, laneId, runId: 'delivery', verdict: 'delivered', failureClass: null,
+          finalReview: null, reviseRounds: 0, durationMs: null, endedAt: RANKING_NOW - 1000,
+          routingSource: 'ranking', inputTokens: null, outputTokens: null, costUsd: null,
+        }],
+      },
+    });
+    const models = [{
+      id: model, provenance: 'reported', efforts: { provenance: 'native', supported: ['low'], default: 'low' },
+    }] as const;
+    const cached = listing === 'cached low only';
+    const pending = gatherRouteCall({
+      source: { rows: async () => [lane('codex')], limits: async () => new Map(), roles: async () => [] },
+      choice: true,
+      listing: cached ? undefined : { list: async () => listing === 'timeout' ? deferred<never>().promise : models },
+      catalog: cached ? {
+        get: () => ({ laneId: 'codex', models, status: 'ok', fetchedAt: RANKING_NOW, lastOkAt: RANKING_NOW }),
+        refreshIfDue: jest.fn(), refresh: jest.fn(),
+      } : undefined,
+      matrix, rotation: okRotation(), logger: testLogger(), nowMs: RANKING_NOW,
+      listingBudgetMs: 200, deadline: createRouteDeadline(performance.now() + 100),
+    });
+    await jest.advanceTimersByTimeAsync(100);
+    const result = await pending;
+    expect(result.models.get('codex')?.status).toBe(listing === 'timeout' ? 'timeout' : 'ok');
+    expect(result.matrix.resolvePair?.('codex', model, 'implement', 'low')?.score).toBe(expected);
+    expect(result.matrix.evidence?.cell(key)?.anchor).toBe(expected);
   });
 
   it('starts the real matrix store before listing and reports the unmatched seed once', async () => {

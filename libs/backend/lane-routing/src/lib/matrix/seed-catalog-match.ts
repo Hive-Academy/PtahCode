@@ -1,5 +1,6 @@
 import { OUTCOME_TASK_KINDS, type OutcomeTaskKind } from '@ptah-extension/shared';
 import { DIAGNOSTIC_LINE_MAX_CHARS } from '../routing-constants';
+import type { LaneRoutingLogger } from '../lane-routing-logger';
 import type { CapabilityMatrix, MatrixProfile } from './matrix.types';
 import { isStale } from './seed-source';
 
@@ -36,6 +37,22 @@ export function matchSeedToCatalog(matrix: CapabilityMatrix, lanes: readonly See
     }
   }
   return { matched, unmatchedProfiles, freshMatchedFamilies: freshFamilies.size };
+}
+
+export function catalogDiagnostics(
+  seed: { readonly measured: CapabilityMatrix; readonly hasSeedOverride: boolean },
+  nowMs: number,
+  logger?: LaneRoutingLogger,
+) {
+  const detail = seed.hasSeedOverride ? 'effort' : 'model';
+  return (lanes: readonly SeedCatalogLane[], incompleteFamilies?: ReadonlySet<string>) => {
+    const diagnostic = formatUnmatchedSeedCatalog(seed.measured, lanes, nowMs, incompleteFamilies, detail);
+    if (diagnostic === undefined) return undefined;
+    logger?.debug('[lane-routing] seed profiles with no installed lane', {
+      unmatched: diagnostic.identifiers,
+    });
+    return diagnostic.reason;
+  };
 }
 
 export function formatUnmatchedSeedCatalog(

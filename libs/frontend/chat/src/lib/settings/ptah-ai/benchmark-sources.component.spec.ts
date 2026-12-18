@@ -236,6 +236,21 @@ describe('BenchmarkSourcesComponent', () => {
     expect(call).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the safe row field when a clock change invalidates a save', async () => {
+    stored = { version: 1, sources: [packaged, local] };
+    await settle();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(row.asOf));
+    try {
+      input('checkbox').click();
+      await settle();
+      expect(root().textContent).toContain('Row 1, invalid field "fetchedAt".');
+      expect(root().textContent).not.toContain('1 MiB');
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('keeps the previous display and refuses Undo on rejection', async () => {
     await settle();
     refusal = true;

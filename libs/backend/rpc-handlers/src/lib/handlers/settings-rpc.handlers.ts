@@ -70,6 +70,7 @@ import {
   validateAdvancedSettingValue,
 } from '@ptah-extension/shared';
 import type { BackgroundRole, RpcMethodName } from '@ptah-extension/shared';
+import { findPackagedConflict } from '@ptah-extension/lane-routing';
 import { SourceRegistrySchema } from '@ptah-extension/shared/schemas';
 import { z } from 'zod';
 import { assertBackgroundPinSaveable, BackgroundPinNotSaveableError } from './background-pin-save-guard';
@@ -79,11 +80,15 @@ const BENCHMARK_SOURCES_KEY = 'agentOrchestration.benchmarkSources';
 
 function validateBenchmarkSources(value: unknown) {
   const parsed = SourceRegistrySchema.safeParse(value);
-  if (parsed.success) return { success: true, value: parsed.data } as const;
+  if (!parsed.success) return invalidBenchmarkField(parsed.error.issues[0].path);
+  const conflict = findPackagedConflict(parsed.data);
+  if (conflict) return invalidBenchmarkField(conflict);
+  return { success: true, value: parsed.data } as const;
+}
 
+function invalidBenchmarkField(path: readonly PropertyKey[]) {
   // Strict object schemas put unknown keys in issue details, never in the
   // schema path. Use only that path, with one-based positions for the UI.
-  const path = parsed.error.issues[0].path;
   let field = BENCHMARK_SOURCES_KEY;
   for (const [index, key] of path.entries()) {
     if (typeof key === 'string') field += `.${key}`;

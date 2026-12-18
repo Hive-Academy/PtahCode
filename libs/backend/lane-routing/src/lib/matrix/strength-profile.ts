@@ -8,6 +8,7 @@ import {
 } from '@ptah-extension/shared';
 import type { PackagedPrior, StrengthProfile } from './matrix.types';
 import { MODEL_REGISTRY, type ModelRegistry } from './model-registry';
+import { CAPABILITY_SEED } from './seed/capability-seed.asset';
 import { isStale } from './seed-source';
 
 const identityConfidence = { exact: 1, lineage: 0.65, series: 0.4 };
@@ -58,6 +59,10 @@ function priorOf(row: Observation | PackagedPrior): PackagedPrior {
   return { ...metadata, score: rankScore(rank, population) };
 }
 
+function identityOf(row: Observation | PackagedPrior): string {
+  return JSON.stringify([row.board, row.revision, row.row]);
+}
+
 function signature(row: PackagedPrior): string {
   return JSON.stringify([
     row.modelId,
@@ -69,6 +74,33 @@ function signature(row: PackagedPrior): string {
     row.licenseId,
     [...row.tags].sort(),
   ]);
+}
+
+const packagedRows: readonly PackagedPrior[] = CAPABILITY_SEED.priors;
+const packagedSignatures = new Map(
+  packagedRows
+    .filter((row) => MODEL_REGISTRY.has(row.modelId))
+    .map((row) => [identityOf(row), signature(row)] as const),
+);
+
+/** Return only a schema path, so callers never need to expose evidence. */
+export function findPackagedConflict(
+  registry: SourceRegistry,
+): readonly (string | number)[] | undefined {
+  if (!registry.sources[0]?.enabled) return;
+  for (const [i, source] of registry.sources.entries()) {
+    if (source.kind !== 'local' || !source.enabled) continue;
+    const j = source.document.rows.findIndex((row) => {
+      const expected = packagedSignatures.get(identityOf(row));
+      return (
+        expected !== undefined &&
+        MODEL_REGISTRY.has(row.modelId) &&
+        expected !== signature(priorOf(row))
+      );
+    });
+    if (j >= 0) return ['sources', i, 'document', 'rows', j];
+  }
+  return undefined;
 }
 
 function groupBy<T>(items: readonly T[], key: (item: T) => string): T[][] {
@@ -203,7 +235,7 @@ export class StrengthProfileIndex {
         }
         if (!source.enabled) continue;
         const prior = priorOf(row);
-        const identity = JSON.stringify([row.board, row.revision, row.row]);
+        const identity = identityOf(row);
         const fingerprint = signature(prior);
         if (seen.has(identity)) {
           if (seen.get(identity) !== fingerprint)

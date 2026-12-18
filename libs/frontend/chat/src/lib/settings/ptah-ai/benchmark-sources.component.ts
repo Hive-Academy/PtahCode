@@ -132,6 +132,14 @@ function readDocument(text: string): SourceDocument | string[] {
   }
 }
 
+function validateRegistry(candidate: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify(candidate)).length;
+  if (bytes > MAX_SOURCE_REGISTRY_BYTES) return { error: totalLimit };
+  const parsed = SourceRegistrySchema.safeParse(candidate);
+  if (!parsed.success) return { error: issueText(parsed.error.issues[0].path) };
+  return { data: parsed.data, bytes };
+}
+
 function buildPreview(
   { target, document, id }: Selection,
   sources: readonly SourceEntry[],
@@ -148,19 +156,15 @@ function buildPreview(
         source.id === id ? { ...source, document } : source,
       )
     : [...sources, entry];
-  const candidate = { version: 1, sources: next };
-  const bytes = new TextEncoder().encode(JSON.stringify(candidate)).length;
-  if (bytes > MAX_SOURCE_REGISTRY_BYTES) return { errors: [totalLimit] };
-  const parsed = SourceRegistrySchema.safeParse(candidate);
-  if (!parsed.success)
-    return { errors: [issueText(parsed.error.issues[0].path)] };
+  const parsed = validateRegistry({ version: 1, sources: next });
+  if (!parsed.data) return { errors: [parsed.error] };
   return {
     data: {
       target,
       document,
       id,
       registry: parsed.data,
-      used: Math.ceil(bytes / 1024),
+      used: Math.ceil(parsed.bytes / 1024),
       ...coverage(document),
     },
   };
@@ -424,9 +428,9 @@ export class BenchmarkSourcesComponent implements OnInit {
   private async save(next: SourceRegistry): Promise<boolean> {
     const previous = this.registry();
     if (!previous || this.locked()) return false;
-    const parsed = SourceRegistrySchema.safeParse(next);
-    if (!parsed.success) {
-      this.fileErrors.set([totalLimit]);
+    const parsed = validateRegistry(next);
+    if (!parsed.data) {
+      this.fileErrors.set([parsed.error]);
       return false;
     }
     if (JSON.stringify(previous) === JSON.stringify(parsed.data)) {

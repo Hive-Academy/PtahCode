@@ -32,6 +32,7 @@ import {
   MATRIX_TIMEOUT_REASON,
   OUTCOMES_TIMEOUT_REASON,
   type CapabilityMatrixSnapshot,
+  type CapabilityMatrixStore,
   type MatrixLoadInput,
   type MatrixOutcomeQuery,
 } from '../matrix/capability-matrix.store';
@@ -125,6 +126,7 @@ export interface GatheredCall {
 }
 
 export interface RouteMatrix {
+  prepareRoute?: CapabilityMatrixStore['prepareRoute'];
   load(input: MatrixLoadInput): Promise<CapabilityMatrixSnapshot>;
 }
 
@@ -279,7 +281,7 @@ export async function gatherRouteCall(input: {
     limits,
     roles,
     listed,
-    loadedMatrix,
+    preparedMatrix,
     resolvedPhases,
     phaseDefReasons,
     timedOutPhaseDefinitions,
@@ -321,7 +323,9 @@ export async function gatherRouteCall(input: {
     input.laneHealthBreaker ?? true,
   );
 
-  const catalogReason = diagnoseCatalog(loadedMatrix, lanes, listed.byLaneId);
+  const { catalogLanes, incompleteFamilies } = routingCatalog(lanes, listed.byLaneId);
+  const loadedMatrix = typeof preparedMatrix === 'function' ? preparedMatrix(catalogLanes) : preparedMatrix;
+  const catalogReason = loadedMatrix.diagnoseCatalog?.(catalogLanes, incompleteFamilies);
   const matrix = catalogReason === undefined
     ? loadedMatrix
     : { ...loadedMatrix, reasons: [...loadedMatrix.reasons, catalogReason] };
@@ -746,12 +750,10 @@ function factsFrom(
     : { models, configuredModel: configured };
 }
 
-function diagnoseCatalog(
-  matrix: CapabilityMatrixSnapshot,
+function routingCatalog(
   lanes: readonly LaneCandidate[],
   byLaneId: ReadonlyMap<string, LaneModelFacts>,
-): string | undefined {
-  if (matrix.diagnoseCatalog === undefined) return undefined;
+) {
   const incompleteFamilies = new Set<string>();
   const catalogLanes = lanes.filter(lane => lane.installed).map(lane => {
     const facts = byLaneId.get(lane.id);
@@ -767,7 +769,7 @@ function diagnoseCatalog(
       )),
     };
   });
-  return matrix.diagnoseCatalog(catalogLanes, incompleteFamilies);
+  return { catalogLanes, incompleteFamilies };
 }
 
 async function loadMatrix(
@@ -777,23 +779,38 @@ async function loadMatrix(
   logger: LaneRoutingLogger,
   choice?: boolean,
   deadline?: RouteDeadline,
-): Promise<CapabilityMatrixSnapshot> {
+) {
   const outcomeQueries: MatrixOutcomeQuery[] = rows.map((row) => ({
     laneId: laneCandidateId(row),
     subagent: false,
   }));
   outcomeQueries.push({ laneId: SUBAGENT_LANE_ID, subagent: true });
   let settledOutcomes: Parameters<NonNullable<MatrixLoadInput['onOutcomesSettled']>>[0] | undefined;
-  const load = (signal?: AbortSignal) => matrix.load({
-    nowMs,
-    outcomeQueries,
-    ...(choice === true ? { choice: true } : {}),
-    onOutcomesSettled: (outcomes) => {
-      if (!signal?.aborted && (deadline === undefined || deadline.remainingMs() > 0)) {
-        settledOutcomes = outcomes;
+  const failed = (error: unknown) => {
+    logger.warn('[lane-routing] capability matrix could not be loaded', logFacts(error));
+    return neutralSnapshot([MATRIX_LOAD_FAILED_REASON, ...(settledOutcomes?.reasons ?? [])], settledOutcomes?.outcomeFigures);
+  };
+  const load = async (signal?: AbortSignal) => {
+    const input: MatrixLoadInput = {
+      nowMs,
+      outcomeQueries,
+      ...(choice === true ? { choice: true } : {}),
+      onOutcomesSettled: (outcomes) => {
+        if (!signal?.aborted && (deadline === undefined || deadline.remainingMs() > 0)) {
+          settledOutcomes = outcomes;
+        }
+      },
+    };
+    if (!matrix.prepareRoute) return matrix.load(input);
+    const finalize = await matrix.prepareRoute(input);
+    return (catalog: MatrixLoadInput['catalogLanes']) => {
+      try {
+        return finalize(catalog);
+      } catch (error: unknown) {
+        return failed(error);
       }
-    },
-  });
+    };
+  };
   if (deadline !== undefined) {
     const raced = await withinBudget(
       deadline,
@@ -813,20 +830,12 @@ async function loadMatrix(
         settledOutcomes?.outcomeFigures,
       );
     }
-    logger.warn(
-      '[lane-routing] capability matrix could not be loaded',
-      logFacts(raced.error),
-    );
-    return neutralSnapshot([MATRIX_LOAD_FAILED_REASON, ...(settledOutcomes?.reasons ?? [])], settledOutcomes?.outcomeFigures);
+    return failed(raced.error);
   }
   try {
     return await load();
   } catch (error: unknown) {
-    logger.warn(
-      '[lane-routing] capability matrix could not be loaded',
-      logFacts(error),
-    );
-    return neutralSnapshot([MATRIX_LOAD_FAILED_REASON, ...(settledOutcomes?.reasons ?? [])], settledOutcomes?.outcomeFigures);
+    return failed(error);
   }
 }
 
