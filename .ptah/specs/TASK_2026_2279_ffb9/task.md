@@ -1,3 +1,14 @@
+---
+id: TASK_2026_2279_ffb9
+status: done
+type: BUGFIX
+title: Fix subagent budget handoff and monitor logic
+depends_on: []
+created: "2026-11-18T16:59:04.000Z"
+updated: "2026-11-18T17:56:06.000Z"
+description: "Give subagents a turn to write handoff notes before stopping them at the context budget."
+---
+
 # TASK: Fix subagent budget handoff and monitor logic
 
 **Type**: BUGFIX  
