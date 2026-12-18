@@ -4771,7 +4771,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         })
       ).agentId;
 
-    it('signals the structured Ptah CLI transport failure with completion metadata on stdout', async () => {
+    it('fails an exit-zero Ptah CLI turn with a structured refusal despite completion metadata', async () => {
       const emit = attachSegments(sdkControls);
       const agentId = await spawnPtahCli();
       sdkControls.emitOutput(
@@ -4782,12 +4782,13 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       await jest.advanceTimersByTimeAsync(1);
 
       expect(manager.getStatus(agentId)).toMatchObject({
-        status: 'completed',
+        status: 'failed',
         exitCode: 0,
         failureKind: undefined,
         stopReason: undefined,
         stopWindowKind: undefined,
       });
+      expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({ status: 'failed' });
       expect(contextOf(0)).toMatchObject({ infrastructureMatched: true, toolCalls: 0 });
       expect(planLimits.recordCooldown).not.toHaveBeenCalled();
       expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();

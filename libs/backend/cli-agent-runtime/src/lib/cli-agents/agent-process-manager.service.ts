@@ -4381,6 +4381,22 @@ export class AgentProcessManager {
         tracked, observedAt, structuredLimitTexts,
       );
       if (limit) status = 'failed';
+      const toolCalls =
+        this.laneCounters.get(agentId)?.toolCallCount ?? tracked.guardToolCalls;
+      tracked.infrastructureMatched =
+        toolCalls === 0 &&
+        (turnErrors.some((text) => PROVIDER_CONNECTION_REFUSED_ERROR.test(text)) ||
+          (tracked.info.cli !== 'ptah-cli' &&
+            !tracked.segmentsTruncated &&
+            PROVIDER_CONNECTION_REFUSED_ERROR.test(
+              tracked.accumulatedSegments
+                .slice(tracked.turnSegmentStart ?? 0)
+                .filter((segment) => segment.type === 'text')
+                .map((segment) => segment.content)
+                .join('')
+                .trim(),
+            )));
+      if (tracked.infrastructureMatched) status = 'failed';
       const rateLimited =
         (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
         this.matchLaneRateLimit(tracked, code, copilotLimit);
@@ -4499,21 +4515,6 @@ export class AgentProcessManager {
       // A transient 429 is reported separately from quota exhaustion. A
       // structured Copilot 429 can additionally supply a ledger cooldown.
       tracked.rateLimitMatched = rateLimited;
-      const toolCalls =
-        this.laneCounters.get(agentId)?.toolCallCount ?? tracked.guardToolCalls;
-      tracked.infrastructureMatched =
-        toolCalls === 0 &&
-        (turnErrors.some((text) => PROVIDER_CONNECTION_REFUSED_ERROR.test(text)) ||
-          (tracked.info.cli !== 'ptah-cli' &&
-            !tracked.segmentsTruncated &&
-            PROVIDER_CONNECTION_REFUSED_ERROR.test(
-              tracked.accumulatedSegments
-                .slice(tracked.turnSegmentStart ?? 0)
-                .filter((segment) => segment.type === 'text')
-                .map((segment) => segment.content)
-                .join('')
-                .trim(),
-            )));
       this.recordLaneLimits(
         tracked,
         code === 0 && !structuredLimitTexts.length && !agyNotice ? null : limit,
