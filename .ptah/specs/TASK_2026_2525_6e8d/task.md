@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2525_6e8d
-status: in_progress
+status: in_review
 type: REFACTORING
 title: Make TaskWriterService the only publisher of task folders
 depends_on: []
 created: '2026-12-18T14:16:34.309Z'
-updated: '2026-12-18T14:35:47.320Z'
+updated: '2026-12-18T14:36:05.804Z'
 description: >-
   P3 of TASK_2026_2512_e30c: session start taskFolder/taskId and
   orchestration.setState require an existing valid task.md; setState never
