@@ -185,17 +185,73 @@ describe('SqliteTaskEndStore', () => {
     }).record).toEqual(before);
   });
 
-  it('resets stale worktree refusals without charging or clearing attempts on replacement', () => {
+  it.each(['no-task-worktree', 'git-refused', 'worktree-not-clean-and-merged', null])(
+    'resets stale cleanup refusals including %s while preserving attempts on replacement', (reason) => {
+      const store = h.store();
+      const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
+      store.startCloseOutStep(runId, 'worktree');
+      store.finishCloseOutStep(runId, 'worktree', 'refused', reason, 'old path');
+      store.startCloseOutStep(runId, 'branch');
+      store.finishCloseOutStep(runId, 'branch', 'refused', 'worktree-removal-pending', 'old branch');
+      const { record } = store.getOrCreateCloseOut({
+        ...closeOutIdentity, worktreePath: '/other-worktree', branch: 'other',
+      });
+      expect(record.worktreePath).toBe('/other-worktree');
+      for (const name of ['worktree', 'branch']) {
+        expect(record.steps.find(step => step.step === name)).toMatchObject({
+          state: 'pending', attempts: 1, reason: null, detail: null,
+        });
+      }
+    },
+  );
+
+  it('preserves policy refusals on replacement', () => {
     const store = h.store();
     const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
     store.startCloseOutStep(runId, 'worktree');
-    store.finishCloseOutStep(runId, 'worktree', 'refused', 'no-task-worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'pending-user-approval', 'approval');
+    store.startCloseOutStep(runId, 'branch');
+    store.finishCloseOutStep(runId, 'branch', 'refused', 'learning-pending', 'learning');
+    const before = store.getCloseOut(runId)?.steps;
     const { record } = store.getOrCreateCloseOut({
       ...closeOutIdentity, worktreePath: '/other-worktree', branch: 'other',
     });
     expect(record.worktreePath).toBe('/other-worktree');
+    expect(record.steps).toEqual(before);
+  });
+
+  it('corrects a stale branch on the same concrete path and retries cleanup', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut(closeOutIdentity);
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'git-refused', 'wrong branch');
+    const { record } = store.getOrCreateCloseOut({ ...closeOutIdentity, branch: 'corrected' });
+    expect(record).toMatchObject({ ...closeOutIdentity, runId, branch: 'corrected' });
     expect(record.steps.find(step => step.step === 'worktree')).toMatchObject({
-      state: 'pending', attempts: 1, reason: null,
+      state: 'pending', attempts: 1, reason: null, detail: null,
+    });
+  });
+
+  it.each(['worktree', 'branch'] as const)('keeps a synthetic path while %s is running', (step) => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/repo/', branch: 'main',
+    });
+    store.startCloseOutStep(runId, step);
+    const before = store.getCloseOut(runId);
+    expect(store.getOrCreateCloseOut(closeOutIdentity).record).toEqual(before);
+  });
+
+  it('links an unlinked synthetic run without resetting a git refusal', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/repo/', branch: 'main', linked: false,
+    });
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'git-refused');
+    const steps = store.getCloseOut(runId)?.steps;
+    expect(store.getOrCreateCloseOut(closeOutIdentity).record).toMatchObject({
+      ...closeOutIdentity, runId, steps,
     });
   });
 

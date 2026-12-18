@@ -199,6 +199,7 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
       const storedRoot = normalizeWorkspaceRoot(row.mainRoot);
       const incomingRoot = normalizeWorkspaceRoot(value.mainRoot);
       const storedPath = normalizeWorkspaceRoot(row.worktreePath);
+      const placeholder = storedPath === storedRoot;
       const incomingPath = normalizeWorkspaceRoot(value.worktreePath);
       const fields: CloseOutIdentityConflict['fields'][number][] = [];
       if (row.prUrl !== value.prUrl) {
@@ -215,17 +216,21 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
         value.linked &&
         value.worktreePath.trim() !== '' &&
         incomingPath !== incomingRoot &&
-        incomingPath !== storedPath &&
+        (incomingPath !== storedPath || value.branch !== row.branch) &&
         value.branch.trim() !== '' &&
-        (storedPath === storedRoot || (row.linked && this.canReplaceCloseOutWorktree(row.runId)))
+        (placeholder || row.linked) &&
+        this.canReplaceCloseOutWorktree(row.runId, placeholder)
       ) {
         this.db.prepare(`UPDATE task_close_out_runs
-          SET worktree_path = ?, branch = ?, identity_conflict = NULL, updated_at = ?
+          SET worktree_path = ?, branch = ?, linked = 1, identity_conflict = NULL, updated_at = ?
           WHERE run_id = ?`).run(value.worktreePath, value.branch, now, row.runId);
+        const resetReason = placeholder
+          ? "reason = 'no-task-worktree'"
+          : "(reason IS NULL OR reason NOT IN ('pending-user-approval', 'learning-pending'))";
         this.db.prepare(`UPDATE task_close_out_steps
           SET state = 'pending', reason = NULL, detail = NULL, updated_at = ?
           WHERE run_id = ? AND step IN ('worktree', 'branch')
-            AND state = 'refused' AND reason = 'no-task-worktree'`).run(now, row.runId);
+            AND state = 'refused' AND ${resetReason}`).run(now, row.runId);
       } else if (row.conflictJson !== null) {
         this.clearIdentityConflict(row.runId);
       }
@@ -243,7 +248,11 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
     })();
   }
 
-  private canReplaceCloseOutWorktree(runId: string): boolean {
+  private canReplaceCloseOutWorktree(runId: string, placeholder: boolean): boolean {
+    if (placeholder) {
+      return this.db.prepare(`SELECT 1 FROM task_close_out_steps
+        WHERE run_id = ? AND step IN ('worktree', 'branch') AND state = 'running'`).get(runId) === undefined;
+    }
     return this.db.prepare(`SELECT step FROM task_close_out_steps
       WHERE run_id = ? AND step IN ('worktree', 'branch')
         AND state IN ('pending', 'refused')`).all(runId).length === 2;
