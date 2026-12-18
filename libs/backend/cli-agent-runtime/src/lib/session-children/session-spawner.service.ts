@@ -754,12 +754,34 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (request.taskId !== undefined && !/^[A-Za-z0-9_-]+$/.test(request.taskId)) {
       return this.refuseStart('invalid-arguments', 'taskId has an invalid form');
     }
+    const joinExisting = () => {
+      const existing = !request.attachToSessionId &&
+        this.existingStart([guard.caller, this.sdkIdOf(guard.caller)], branch, root);
+      if (!existing || existing === reuse) return undefined;
+      const joined: Extract<SessionChildStartResult, { ok: true }> = {
+        ok: true,
+        child: this.snapshotOf(existing),
+        alreadyExists: true,
+      };
+      if (existing.startup?.kind !== 'reconciliation-required')
+        return this.joinPendingStart(joined);
+      const id = existing.childSessionId;
+      const pending = this.recoveringStarts.get(id);
+      if (pending) return pending;
+      const recovery = this.recoverStart(existing, request, guard, joined)
+        .finally(() => { this.recoveringStarts.delete(id); });
+      this.recoveringStarts.set(id, recovery);
+      return recovery;
+    };
+
     // A fresh checkout comes from baseRef and may lack the caller's uncommitted
     // task. Check the scoped source workspace before Git. Attach checks the
     // existing canonical worktree instead, including tasks created there.
     if (!request.attachToSessionId && (request.taskFolder || request.taskId)) {
       const error = await childTaskError(root, request);
       if (error) return this.refuseStart('invalid-arguments', error);
+      const existing = joinExisting();
+      if (existing) return existing;
     }
 
     const skillPrompts: string[] = [];
@@ -805,24 +827,9 @@ export class SessionSpawnerService implements ISessionSpawner {
       return this.refuseStart('chat-runtime-unavailable', 'the host is shutting down');
     if (!guard.adapter.isSessionActive(guard.caller))
       return this.refuseStart('unattributed-caller', 'The parent session ended before the child was admitted.');
-    const existing = !request.attachToSessionId &&
-      this.existingStart([guard.caller, this.sdkIdOf(guard.caller)], branch, root);
-    if (existing && existing !== reuse) {
-      const joined: Extract<SessionChildStartResult, { ok: true }> = {
-        ok: true,
-        child: this.snapshotOf(existing),
-        alreadyExists: true,
-      };
-      if (existing.startup?.kind !== 'reconciliation-required')
-        return this.joinPendingStart(joined);
-      const id = existing.childSessionId;
-      const pending = this.recoveringStarts.get(id);
-      if (pending) return pending;
-      const recovery = this.recoverStart(existing, request, guard, joined)
-        .finally(() => { this.recoveringStarts.delete(id); });
-      this.recoveringStarts.set(id, recovery);
-      return recovery;
-    }
+    // Another start may have registered while we were reading skills.
+    const existing = joinExisting();
+    if (existing) return existing;
     if (!reuse && this.startupRecords.size >= SESSION_CHILD_START_LIMIT)
       return this.refuseStart('cap-reached', 'The host startup history is full. Resolve pending reconciliation before starting another child.');
 

@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { isPathWithinRoots } from '@ptah-extension/platform-core';
@@ -20,20 +20,24 @@ export async function resolveTaskCarrier(
   root: string,
   folder: string,
   expectedId?: string,
-): Promise<{ directory: string } | { error: string }> {
+): Promise<{ directory: string; identity: Stats } | { error: string }> {
   const carrier = join(folder, CARRIER_FILE);
   const invalid = { error: `Invalid task carrier ${carrier}. Stop and report the invalid folder for repair.` };
+  let checkedPath = folder;
   try {
     const directory = await realpath(folder);
     const id = basename(directory);
     if (expectedId !== undefined && id !== expectedId) return invalid;
     if (!isPathWithinRoots(directory, [await realpath(root)])) return invalid;
+    const identity = await lstat(directory);
+    if (!identity.isDirectory()) return invalid;
     const file = join(directory, CARRIER_FILE);
+    checkedPath = file;
     if (await realpath(file) !== file || !(await validCarrier(file, id))) return invalid;
-    return { directory };
+    return { directory, identity };
   } catch {
-    // degradation-audit: reported - even a broken folder link needs repair.
-    const missing = await lstat(folder).then(
+    // degradation-audit: reported - broken links at either level need repair.
+    const missing = await lstat(checkedPath).then(
       () => false,
       (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
     );

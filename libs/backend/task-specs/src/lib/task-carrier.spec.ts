@@ -23,10 +23,18 @@ describe('taskCarrierError', () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  it('accepts a direct carrier and reserves creation advice for an absent folder', async () => {
+  it('accepts a direct carrier and suggests creation for an absent folder', async () => {
     await expect(taskCarrierError(root, b, 'B')).resolves.toBeUndefined();
     await expect(taskCarrierError(root, a, 'A')).resolves.toContain('ptah_task_create');
+  });
+
+  it('suggests creation when the folder exists without task.md', async () => {
     await mkdir(a);
+    await expect(taskCarrierError(root, a, 'A')).resolves.toContain('ptah_task_create');
+  });
+
+  it('requires repair for a broken folder link', async () => {
+    await symlink(join(root, 'missing'), a, 'junction');
     const error = await taskCarrierError(root, a, 'A');
     expect(error).toContain('repair');
     expect(error).not.toContain('ptah_task_create');

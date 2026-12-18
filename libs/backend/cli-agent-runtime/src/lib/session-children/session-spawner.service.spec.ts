@@ -25,6 +25,11 @@ jest.mock('node:fs/promises', () => {
   return {
     ...actual,
     readFile: jest.fn(actual.readFile),
+    lstat: (path: string) => {
+      const kind = carrierKind(join(String(path), 'task.md'));
+      if (kind && kind !== 'missing') return Promise.resolve({ isDirectory: () => true });
+      return actual.lstat(path);
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       const kind = carrierKind(args[0]);
       if (kind === 'missing') throw new Error('ENOENT');
@@ -592,6 +597,30 @@ describe('registered same-task attach', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+  it('joins a task retry after its skill file was removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'ptah-skill-retry-'));
+    const h = makeHarness({ root });
+    const skill = join(root, 'SKILL.md');
+    try {
+      writeFileSync(skill, 'Run focused checks.');
+      const request = h.request({
+        taskId: 'TASK_2026_001',
+        skills: [{ name: 'coding', path: 'SKILL.md' }],
+      });
+      const first = await h.spawner.start(request);
+      if (!first.ok) throw new Error(first.detail);
+      rmSync(skill);
+      await expect(h.spawner.start(request)).resolves.toMatchObject({
+        ok: true,
+        alreadyExists: true,
+        child: { childSessionId: first.child.childSessionId },
+      });
+      expect(h.host.startChildSession).toHaveBeenCalledTimes(1);
+    } finally {
+      h.spawner.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it('refuses admission when the parent ends during a skill read', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'ptah-ended-skill-parent-'));
     const h = makeHarness({ root: directory });
@@ -670,7 +699,9 @@ describe('registered same-task attach', () => {
       writeFileSync(carrier, '---\ntitle: Existing task\nstatus: backlog\n---\n');
       await expect(start()).resolves.toMatchObject({ ok: true });
       rmSync(carrier);
-      await expect(start()).resolves.toMatchObject(refusal);
+      await expect(start()).resolves.toMatchObject({
+        ...refusal, detail: expect.stringMatching(/task\.md.*ptah_task_create/),
+      });
       expect(h.provisioner.create).toHaveBeenCalledTimes(1);
     } finally {
       jest.mocked(realpath).mockImplementation(async (path) => String(path));

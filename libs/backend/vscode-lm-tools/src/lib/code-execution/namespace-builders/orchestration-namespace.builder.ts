@@ -179,11 +179,12 @@ export function buildOrchestrationNamespace(
   const readStateFile = async (taskId: string): Promise<OrchestrationState | null> => {
     const directory = await optionalPath(fs.promises.realpath(getTaskFolder(taskId)));
     if (!directory) return null;
-    const root = await fs.promises.realpath(workspaceRoot);
+    const root = await optionalPath(fs.promises.realpath(workspaceRoot));
+    if (!root) return null;
     if (path.basename(directory) !== taskId || !isPathWithinRoots(directory, [root])) {
       throw new Error('Invalid task directory');
     }
-    return readState(directory);
+    return (await optionalPath(readState(directory))) ?? null;
   };
 
   /**
@@ -290,7 +291,6 @@ export function buildOrchestrationNamespace(
     ): Promise<void> => {
       const task = await resolveTaskCarrier(workspaceRoot, getTaskFolder(taskId), taskId);
       if ('error' in task) throw new Error(task.error);
-      const identity = await fs.promises.lstat(task.directory);
       const existing = (await readState(task.directory)) ?? createDefaultState(taskId);
       const newState: OrchestrationState = {
         taskId,
@@ -305,7 +305,7 @@ export function buildOrchestrationNamespace(
         },
       };
 
-      await writeState(task.directory, identity, newState);
+      await writeState(task.directory, task.identity, newState);
     },
 
     /**

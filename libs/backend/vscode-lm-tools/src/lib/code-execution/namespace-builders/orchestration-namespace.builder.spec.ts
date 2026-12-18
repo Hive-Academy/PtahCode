@@ -97,6 +97,26 @@ describe('buildOrchestrationNamespace — state persistence', () => {
     await expect(ns.getState('TASK_2099_001')).resolves.toBeNull();
   });
 
+  it('treats state lost before open as absent and propagates other errors', async () => {
+    const ns = buildOrchestrationNamespace(makeDeps());
+    await writeDoc('TASK_A', '.orchestration-state.json');
+    const missing = Object.assign(new Error('missing'), { code: 'ENOENT' });
+    const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+    const spy = jest.spyOn(fs.promises, 'open')
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(denied);
+    try {
+      await expect(ns.getState('TASK_A')).resolves.toBeNull();
+      await expect(ns.getNextAction('TASK_A')).resolves.toMatchObject({
+        context: { isNewTask: true },
+      });
+      await expect(ns.getState('TASK_A')).rejects.toBe(denied);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('rejects a missing task without creating its folder', async () => {
     const ns = buildOrchestrationNamespace(makeDeps());
     await expect(ns.setState('TASK_A', {})).rejects.toThrow(/task.md.*ptah_task_create/);
