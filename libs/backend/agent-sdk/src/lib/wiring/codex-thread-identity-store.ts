@@ -45,6 +45,7 @@ function sameBinding(
     thread.processGeneration === identity.processGeneration &&
     thread.profileFingerprint === identity.profileFingerprint &&
     thread.workspaceId === identity.workspaceId &&
+    thread.apiTransport === identity.apiTransport &&
     execution.providerId === identity.providerId &&
     execution.codex.normalizedHome === identity.normalizedHome &&
     execution.workspaceId ===
@@ -64,6 +65,7 @@ function toIdentity(row: SessionMetadata, consumer: 'chat' | 'lane'): CodexThrea
     normalizedHome: execution.codex.normalizedHome,
     workspaceId: thread.workspaceId,
     providerId: execution.providerId,
+    ...(thread.apiTransport && { apiTransport: thread.apiTransport }),
     profileFingerprint: thread.profileFingerprint,
   });
 }
@@ -98,7 +100,11 @@ export function createCodexThreadIdentityStore(
           (current) => {
             if (current && (current.consumer === 'lane' ? 'lane' : 'chat') !== consumer)
               throw new CodexThreadIdentityPersistError('context-mismatch');
-            if (current && current.contextId !== identity.contextId)
+            if (
+              current &&
+              (current.contextId !== identity.contextId ||
+                current.apiTransport !== identity.apiTransport)
+            )
               throw new CodexThreadIdentityPersistError('context-mismatch');
             if (
               current &&
@@ -112,6 +118,7 @@ export function createCodexThreadIdentityStore(
               workspaceId: identity.workspaceId,
               profileFingerprint: identity.profileFingerprint,
               state: 'active',
+              ...(identity.apiTransport && { apiTransport: identity.apiTransport }),
               ...(consumer === 'lane' ? { consumer: 'lane' as const } : {}),
             };
           },

@@ -444,6 +444,7 @@ function createMockSentryService(): Record<string, jest.Mock> {
 /** Lane owner stub: no owner unless a test sets one (TASK_2026_596). */
 interface LaneOwnersStub {
   ownerForLane: jest.Mock<QuotaOwnerRef | undefined, [string, string?]>;
+  codexApiSpendOwnerKey: jest.Mock<string, []>;
   rememberLaneOwner: jest.Mock<
     void,
     [{ cli: string; ptahCliId?: string }, QuotaOwnerRef]
@@ -515,6 +516,7 @@ function createManager(deps: {
     })),
   };
   const laneOwners: LaneOwnersStub = {
+    codexApiSpendOwnerKey: jest.fn(() => 'openai-codex#unknown:0123456789abcdef'),
     ownerForLane: jest.fn<QuotaOwnerRef | undefined, [string, string?]>(
       () => undefined,
     ),
@@ -2581,6 +2583,32 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
+    it.each([
+      ['codex', 'codex-api', 'env-key'],
+      ['codex-api', 'openai-codex', undefined],
+      ['codex-api', 'codex-api', undefined],
+      ['codex-api', 'codex-api', 'legacy'],
+    ] as const)('checks raw %s thread identity (%s, %s) before any launch', async (cli, providerId, apiTransport) => {
+      Object.assign(sdkAdapter, {
+        readCodexResumeIdentity: async (threadId: string) => ({ threadId, providerId, apiTransport }),
+      });
+      await expect(manager.spawn({ cli, task: 'next', resumeSessionId: 'unknown-thread' }))
+        .rejects.toThrow('This thread was created under a different Codex provider or legacy login. Start a new thread to continue.');
+      expect(cliDetection.getDetection).not.toHaveBeenCalled();
+      expect(resumeGate.evaluate).not.toHaveBeenCalled();
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+    });
+
+    it('passes the Codex budgets and logs policy for API spawns', async () => {
+      Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+      await manager.spawn({ cli: 'codex-api', task: 'review', workingDirectory: '/workspace/root' });
+      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(expect.objectContaining({
+        laneBudgets: expect.objectContaining({ webSearch: true }),
+      }));
+      expect(logger.info).toHaveBeenCalledWith('[AgentProcessManager] Lane policy',
+        expect.objectContaining({ cli: 'codex-api', prefixKeys: 'applied' }));
+    });
+
     it('passes the model source and the Codex lane budgets to the adapter', async () => {
       setupVscodeConfig({ 'agentBudget.handoffContextTokens': 100000 });
 
@@ -3608,6 +3636,18 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           workingDirectory: '/workspace/root',
         });
         expect(manager.findAgentUsage(agentId)).toBeUndefined();
+      });
+
+      it('records one API usage total with the historical home spend key', async () => {
+        Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+        await manager.spawn({ task: 'Review', cli: 'codex-api', workingDirectory: '/workspace/root' });
+        emit(usageSegment);
+        sdkControls.resolve(0);
+        await Promise.resolve();
+        expect(recordUsage).toHaveBeenCalledTimes(1);
+        expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+          providerId: 'codex-api', billingMode: 'api-key', ownerKey: 'openai-codex#unknown:0123456789abcdef',
+        }));
       });
 
       it.each(['ambient:ab', 'profile-1', undefined])('records the launched Codex usage scope %s', async (codexUsageRef) => {
@@ -5381,6 +5421,23 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
     });
 
+    it.each([0, 1])('keeps API exit %i out of the plan ledger and ignores owner upgrades', async code => {
+      const api = owner('codex-api', 'unknown');
+      laneOwners.ownerForLane.mockReturnValue(api);
+      Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+      const { agentId } = await manager.spawn({
+        cli: 'codex-api', task: 'review', workingDirectory: '/workspace/root',
+      });
+      expect(manager.getStatus(agentId)).toMatchObject({ providerId: 'codex-api', quotaOwner: api });
+      expect(manager.recordQuotaOwner(agentId, codexAccount)).toBe(false);
+      if (code) sdkControls.emitOutput("You've hit your usage limit. Upgrade to Pro or try again at 5:05 PM.\n");
+      sdkControls.resolve(code);
+      await settle();
+      expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
+      expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(1);
+      for (const method of Object.values(planLimits)) expect(method).not.toHaveBeenCalled();
+    });
+
     it.each(['codex-api', 'openai-codex'])('projects confirmed %s to the lane owner', async (providerId) => {
       Object.assign(sdkControls.handle, { providerId });
       const expected = providerId === 'codex-api' ? owner('codex-api', 'unknown') : codexAccount;
@@ -6721,6 +6778,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       ),
     )('honours %s as a preferred CLI', async (cli) => {
       setupVscodeConfig({ preferredAgentOrder: [cli] });
+      if (cli === 'codex-api') Object.assign(sdkControls.handle, { providerId: cli });
 
       const result = await manager.spawn({
         task: 'Task without explicit CLI',

@@ -47,6 +47,8 @@ const eligibility = {
     },
     'memory-curator': {},
     enhancement: {},
+    intern: {},
+    'voice-refiner': {},
   },
   facts: {
     'copilot-cli': {
@@ -64,6 +66,8 @@ const eligibility = {
     },
     'memory-curator': null,
     enhancement: null,
+    intern: null,
+    'voice-refiner': null,
   },
 } as const satisfies BackgroundEligibilityResult;
 
@@ -3570,14 +3574,14 @@ describe('ProvidersSettingsStateService', () => {
           key: sentinel,
         });
         handlers.set('auth:getApiKeyStatus', async () =>
-          success({ providers: [slot('codex', codex), slot('antigravity', gemini)] }),
+          success({ providers: [slot('codex', codex === 'missing' ? 'saved' : 'missing'), slot('antigravity', gemini)] }),
         );
         handlers.set('auth:getAuthStatus', async () =>
           success({
             codexHome,
             codexAuthenticated: true,
             nativeApiKeyStatus: {
-              'codex-api': { status: codex },
+              'codex-api': { status: codex, revision: 0, keyHint: '•••• demo' },
               'gemini-api': { status: gemini },
             },
           }),
@@ -3616,6 +3620,7 @@ describe('ProvidersSettingsStateService', () => {
           authMode: 'apiKey',
           runtimeInstalled: installed,
           codexHome,
+          keyRevision: 0,
           configured: codex !== 'missing',
         });
         expect(entries.some((e) => 'signInMode' in e)).toBe(false);
@@ -3623,8 +3628,24 @@ describe('ProvidersSettingsStateService', () => {
       },
     );
 
+    it.each([undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1])(
+      'never supplies invalid key revision %s or falls back to the home revision',
+      async revision => {
+        handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
+        handlers.set('auth:getAuthStatus', async () => success({
+          codexHome: { revision: 7, busy: true, reason: 'stale' },
+          nativeApiKeyStatus: { 'codex-api': { status: 'saved', revision, keyHint: 'SENTINEL' } },
+        }));
+        await service.refreshConnections();
+        const api = service.connections().data?.find(entry => entry.id === 'codex-api');
+        expect(api).toMatchObject({ configured: true, hasKey: true });
+        expect(api?.keyRevision).toBeUndefined();
+        expect(api?.keyHint).toBeUndefined();
+      },
+    );
+
     it.each([true, false])(
-      'keeps transiently withheld status distinct from unsupported (busy=%s)',
+      'treats an absent slot as unsupported regardless of the home (busy=%s)',
       async (busy) => {
         handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
         const codexHome = {
@@ -3642,12 +3663,13 @@ describe('ProvidersSettingsStateService', () => {
         await service.refreshConnections();
         const api = service.connections().data?.find((e) => e.id === 'codex-api');
         expect(api).toMatchObject({ codexHome, configured: false, runtimeInstalled: true });
-        expect(api?.nativeUnavailable).toBeUndefined();
+        expect(api?.nativeUnavailable).toBe(true);
+        expect(api?.keyRevision).toBeUndefined();
       },
     );
 
     it.each([true, false])(
-      'uses host consent for an unsaved API account (confirmed=%s)',
+      'ignores legacy consent for an unsaved API account (confirmed=%s)',
       async (activeAccountConfirmed) => {
         handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
         handlers.set('auth:getAuthStatus', async () =>
@@ -3668,7 +3690,7 @@ describe('ProvidersSettingsStateService', () => {
         const entries = service.connections().data ?? [];
         expect(entries.find((e) => e.id === 'openai-codex')?.configured).toBe(false);
         expect(entries.find((e) => e.id === 'codex-api')).toMatchObject({
-          configured: activeAccountConfirmed,
+          configured: false,
           hasKey: false,
           runtimeInstalled: true,
         });

@@ -177,7 +177,7 @@ describe('Codex payer admission', () => {
       expect(keys.status).not.toHaveBeenCalled();
       expect(await owner.admit(home, 'codex-api')).toBe(false);
       expect(await owner.snapshot(home)).toMatchObject({ homeAccount, installed: true });
-      expect(probe).toHaveBeenCalledTimes(3);
+      expect(probe).toHaveBeenCalledTimes(2);
       expect(probe).toHaveBeenCalledWith(home, { refresh: true });
     },
   );
@@ -199,11 +199,12 @@ describe('Codex payer admission', () => {
       probe.mockResolvedValue(api);
       return true;
     })).toBe(true);
-    expect(await owner.admit(home, 'codex-api')).toBe(true);
+    expect((await owner.snapshot(home)).ptahActivated).toBe(true);
+    expect(await owner.admit(home, 'codex-api')).toBe(false);
     expect(await owner.admit(home, 'openai-codex')).toBe(false);
     probe.mockResolvedValueOnce({ ...metadata, status: 'timeout' });
-    expect(await owner.admit(home, 'codex-api')).toBe(false);
-    expect(await owner.admit(home, 'codex-api')).toBe(false);
+    expect((await owner.snapshot(home)).ptahActivated).toBe(false);
+    expect((await owner.snapshot(home)).ptahActivated).toBe(false);
   });
 
   it.each(['chatgpt', 'logout'] as const)('clears the marker after %s even if an API account returns', async (action) => {
@@ -211,7 +212,7 @@ describe('Codex payer admission', () => {
     expect(await activate()).toBe(true);
     const before = await owner.snapshot(home);
     expect(await owner.transition(home, before.revision, action, async () => true)).toBe(true);
-    expect(await owner.admit(home, 'codex-api')).toBe(false);
+    expect((await owner.snapshot(home)).ptahActivated).toBe(false);
   });
 
   it('does not use a confirmation after an external payer change', async () => {
@@ -232,27 +233,28 @@ describe('Codex payer admission', () => {
     expect(await confirm()).toBe(false);
     keys.status.mockResolvedValue({ status: 'missing' });
     expect(await confirm()).toBe(true);
-    expect(await owner.admit(home, 'codex-api')).toBe(true);
-    expect(await owner.transition(home, (await owner.snapshot(home)).revision, 'stop')).toBe(true);
+    expect((await owner.snapshot(home)).activeAccountConfirmed).toBe(true);
     expect(await owner.admit(home, 'codex-api')).toBe(false);
+    expect(await owner.transition(home, (await owner.snapshot(home)).revision, 'stop')).toBe(true);
+    expect((await owner.snapshot(home)).activeAccountConfirmed).toBe(false);
     expect(await confirm()).toBe(true);
     expect(await owner.transition(home, (await owner.snapshot(home)).revision, 'save', async () => true)).toBe(true);
-    expect(await owner.admit(home, 'codex-api')).toBe(false);
+    expect((await owner.snapshot(home)).activeAccountConfirmed).toBe(false);
   });
 
   it.each(['save', 'delete'] as const)('invalidates both homes before %s', async (action) => {
     const { owner, activate, storage } = setup();
     expect(await activate()).toBe(true);
     expect(await activate(other)).toBe(true);
-    expect(await owner.admit(home, 'codex-api')).toBe(true);
+    expect((await owner.snapshot(home)).ptahActivated).toBe(true);
     const before = await owner.snapshot(other);
     const write = jest.fn(async () => {
       expect(storage.get()).toEqual({ slotGeneration: 1, homes: {} });
       return true;
     });
     expect(await owner.transition(other, before.revision, action, write)).toBe(true);
-    expect(await owner.admit(home, 'codex-api')).toBe(false);
-    expect(await owner.admit(other, 'codex-api')).toBe(false);
+    expect((await owner.snapshot(home)).ptahActivated).toBe(false);
+    expect((await owner.snapshot(other)).ptahActivated).toBe(false);
   });
 
   it('refuses a second preflighted login without waiting for the first', async () => {
@@ -287,7 +289,7 @@ describe('Codex payer admission', () => {
     expect(await peer.admit(home, 'codex-api')).toBe(false);
     cancel(false);
     expect(await login).toBe(false);
-    expect(await peer.admit(home, 'codex-api')).toBe(false);
+    expect((await peer.snapshot(home)).ptahActivated).toBe(false);
   });
 
   it('rejects a changed home, a stale probe and a changed slot generation', async () => {

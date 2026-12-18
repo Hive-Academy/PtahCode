@@ -171,8 +171,7 @@ describe('provider account binding transport', () => {
     expect([finiteKeys, noConfigDir, noBindingPath, noReferencePath]).toEqual([
       true, true, true, true,
     ]);
-    // Batch 26 activated the roster: `claude` is appended last, so the original seven keep
-    // their auto-detect order, and `ptah-cli` stays outside the system tuple.
+    // Append new lanes to preserve the existing auto-detect order.
     expect([...SYSTEM_CLI_TYPES]).toEqual([
       'codex',
       'copilot',
@@ -183,6 +182,7 @@ describe('provider account binding transport', () => {
       'grok',
       'kimi',
       'claude',
+      'codex-api',
     ]);
     expect(SYSTEM_CLI_TYPES).not.toContain('ptah-cli');
   });

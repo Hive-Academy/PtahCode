@@ -44,7 +44,7 @@ Add an optional typed mention capability to `IGitHubReviewPort` in C `github-rev
 
 ## Atomic acceptance and compatibility
 
-P `0065_ptah_review.ts:48` restricts persisted triggers to automatic and manual. Preserve that CHECK and all historical rows. Append P `0101_review_mentions.ts` to `index.ts:642–646` after version 100. Recheck the next free number at integration.
+P `0065_ptah_review.ts:48` restricts persisted triggers to automatic and manual. Preserve that CHECK and all historical rows. Append P `0102_review_mentions.ts` to `index.ts:642–646` after version 100. Recheck the next free number at integration.
 
 - Add the activation column described above to review_repositories.
 - Add review_mention_cursors keyed by (repo_id, pr_number) with watermark in UTC milliseconds. Use normalized repo IDs as in R `persistence/review-settings.store.ts:101–102`.
@@ -71,7 +71,7 @@ The paths use the roots above. Add these cases to existing specs unless marked n
 
 - C `review-contracts.spec.ts` covers legacy settings, explicit on/off, all three triggers and unknown trigger rejection.
 - G `github-review.adapter.spec.ts` covers token identity, pagination, escaped parameters, response validation, permission mapping, permission 404 for a known login, bot 403 versus rate-limited 403, 429 and malformed responses, cancellation, POST payload and both success codes. Keep the own-only regression at line 107.
-- P `0101_review_mentions.spec.ts` (new) upgrades populated tables. Check old rows, unique keys, rollback, foreign keys and receipt retention.
+- P `0102_review_mentions.spec.ts` (new) upgrades populated tables. Check old rows, unique keys, rollback, foreign keys and receipt retention.
 - R `persistence/review-settings.store.spec.ts` checks global enable, enabled repo addition, disable, removal and re-enable with opt-in already on. Check the next-second boundary, cursor deletion, retained receipts and stable unrelated saves. Apply 101 after the base migration in both setups at lines 23 and 149.
 - R `persistence/sqlite-review.repository.spec.ts` covers completed same-head retry, simultaneous decisions, busy and delayed attempts, stale head, failed transaction, restart, claim and poll after mention. R `persistence/review-query.repository.spec.ts` checks list and detail for linked and historical rows. Include 101 in each migration fixture (lines 18–22 and 16–20,133,195 respectively). Also update R `stages/lens-stage.runner.spec.ts:300` and `testing/dry-run-fixture.spec.ts:57` for the new join.
 - R `review-queue.service.spec.ts` checks dry-run propagation and single status notification. R `review-mention-scanner.service.spec.ts` (new) checks missing or false settings, ascending PR order, both command forms, self, spoofing, quotes, missing login and absent capability. Assert no body reaches a lane, SQLite or logs.
@@ -98,7 +98,7 @@ Nx projects are `@ptah-extension/review-contracts`, `@ptah-extension/review-gith
 
 Nx projects are `@ptah-extension/persistence-sqlite` and `@ptah-extension/review-core`.
 
-- P `index.ts`, `0101_review_mentions.ts` and `0101_review_mentions.spec.ts`
+- P `index.ts`, `0102_review_mentions.ts` and `0102_review_mentions.spec.ts`
 - R `review-queue.service.ts`, `review-queue.service.spec.ts`, `persistence/{review-settings.store,sqlite-review.repository,review-query.repository}.ts` and their three adjacent `.spec.ts` files
 - R `stages/lens-stage.runner.spec.ts` and `testing/dry-run-fixture.spec.ts`
 

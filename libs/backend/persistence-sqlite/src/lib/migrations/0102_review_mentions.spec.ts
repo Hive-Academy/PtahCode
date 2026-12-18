@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { DatabaseSync } from 'node:sqlite';
-import { sql } from './0101_review_mentions';
+import { sql } from './0102_review_mentions';
 import { MIGRATIONS } from './index';
 
 function populatedReviewDb(): DatabaseSync {
@@ -24,13 +24,13 @@ function populatedReviewDb(): DatabaseSync {
   return db;
 }
 
-describe('migration 0101_review_mentions', () => {
+describe('migration 0102_review_mentions', () => {
   it('appends after version 100 and upgrades populated review tables in place', () => {
     const db = populatedReviewDb();
     try {
-      const prior = MIGRATIONS.findIndex((entry) => entry.version === 100);
-      expect(MIGRATIONS[prior + 1]).toEqual({ version: 101, name: '0101_review_mentions', sql });
-      expect(MIGRATIONS.filter((entry) => entry.version === 101)).toHaveLength(1);
+      const prior = MIGRATIONS.findIndex((entry) => entry.version === 101);
+      expect(MIGRATIONS[prior + 1]).toEqual({ version: 102, name: '0102_review_mentions', sql });
+      expect(MIGRATIONS.filter((entry) => entry.version === 102)).toHaveLength(1);
       const readAttempts = db.prepare('SELECT * FROM review_attempts ORDER BY attempt_id');
       const before = readAttempts.all();
       db.exec(sql);

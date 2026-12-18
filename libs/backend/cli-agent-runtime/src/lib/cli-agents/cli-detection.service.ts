@@ -36,14 +36,16 @@ import { KimiCliAdapter } from './cli-adapters/kimi-cli.adapter';
 import { ClaudeCliAdapter } from './cli-adapters/claude-cli.adapter';
 import { NativeEffortRegistry } from './native-effort.registry';
 
-function unavailableCodexAdapter(cause: Error): CliAdapter {
+type CodexLane = 'codex' | 'codex-api';
+
+function unavailableCodexAdapter(cli: CodexLane, cause: Error): CliAdapter {
   const reason = 'Native Codex adapter is unavailable.';
   const failure = new Error(`Native Codex adapter unavailable: ${cause.message}`, {
     cause,
   });
   return {
-    name: 'codex',
-    displayName: 'Codex CLI',
+    name: cli,
+    displayName: cli === 'codex' ? 'Codex CLI' : 'Codex API',
     roleChannel: 'developer-instructions',
     supportsMcp: false,
     capabilities: () => ({
@@ -67,7 +69,7 @@ function unavailableCodexAdapter(cause: Error): CliAdapter {
       limitReader: { state: 'no-reliable-source', reason },
       mcp: { state: 'unsupported', reason },
     }),
-    detect: async () => ({ cli: 'codex', installed: false, messagingMode: 'none' }),
+    detect: async () => ({ cli, installed: false, messagingMode: 'none' }),
     listModels: async () => [],
     parseOutput: (raw) => raw,
     runSdk: async () => { throw failure; },
@@ -168,25 +170,7 @@ export class CliDetectionService {
       settingEnabled: () => workspace?.getConfiguration<boolean>('ptah', WINDOWS_JOB_SETTING_KEY, false) === true,
       logger: this.logger,
     };
-    let codexAdapter: CliAdapter;
-    if (codexAdapterFactory) {
-      try {
-        codexAdapter = codexAdapterFactory.create();
-      } catch (error) {
-        // degradation-audit: reported - preserve peer adapters while surfacing native Codex composition failure.
-        const cause = error instanceof Error ? error : new Error(String(error));
-        this.logger.error('[CliDetection] Native Codex adapter factory failed', cause);
-        this.sentryService.captureException(cause, {
-          errorSource: 'CliDetectionService.codexAdapterFactory',
-        });
-        codexAdapter = unavailableCodexAdapter(cause);
-      }
-    } else {
-      const cause = new Error('Native Codex lane adapter factory is not registered');
-      this.logger.warn('[CliDetection] Native Codex adapter unavailable', cause);
-      codexAdapter = unavailableCodexAdapter(cause);
-    }
-    this.adapters.set('codex', codexAdapter);
+    this.adapters.set('codex', this.createCodexAdapter('codex', codexAdapterFactory));
     this.adapters.set(
       'copilot',
       new CopilotCliAdapter(this.spawner, this.logger),
@@ -228,13 +212,44 @@ export class CliDetectionService {
     );
     this.adapters.set('grok', new GrokCliAdapter(this.spawner, this.logger));
     this.adapters.set('kimi', new KimiCliAdapter(this.spawner, this.logger));
-    // Last, so the existing auto-detect fallback order is unchanged.
     if (claudeAdapter) this.adapters.set('claude', claudeAdapter);
+    // Append to preserve auto-detect order.
+    this.adapters.set('codex-api', this.createCodexAdapter('codex-api', codexAdapterFactory));
+    // Both services are host singletons. A deleted key must also evict the
+    // last installed result served by getDetection during a background refresh.
+    nativeKeys?.onRevisionChange(slot => {
+      if (slot !== 'codex') return;
+      this.dropDetection('codex-api');
+      this.modelCache = null;
+      this.modelInFlight = null;
+    });
 
     this.logger.info('[CliDetection] Service initialized with adapters', {
       adapters: [...this.adapters.keys()].join(', '),
     });
     this.refreshWhenShellPathLands();
+  }
+
+  private createCodexAdapter(cli: CodexLane, factory: CodexAdapterFactory | null): CliAdapter {
+    const label = cli === 'codex' ? 'Codex' : 'Codex API';
+    try {
+      const adapter = cli === 'codex' ? factory?.create() : factory?.createApi?.();
+      if (adapter) {
+        if (adapter.name !== cli) throw new Error(`Expected a ${cli} adapter`);
+        return adapter;
+      }
+    } catch (error) {
+      // degradation-audit: reported - a failed factory disables only its own lane.
+      const cause = error instanceof Error ? error : new Error(String(error));
+      this.logger.error(`[CliDetection] Native ${label} adapter factory failed`, cause);
+      this.sentryService.captureException(cause, {
+        errorSource: 'CliDetectionService.codexAdapterFactory',
+      });
+      return unavailableCodexAdapter(cli, cause);
+    }
+    const cause = new Error(`Native ${label} lane adapter factory is not registered`);
+    this.logger.warn(`[CliDetection] Native ${label} adapter unavailable`, cause);
+    return unavailableCodexAdapter(cli, cause);
   }
 
   /**
@@ -417,7 +432,7 @@ export class CliDetectionService {
         if (result.installed) {
           outcome = 'installed';
           this.logger.info(`[CliDetection] ${adapter.displayName} detected`, {
-            path: result.path,
+            ...(cli === 'codex-api' ? {} : { path: result.path }),
             version: result.version,
           });
         } else {

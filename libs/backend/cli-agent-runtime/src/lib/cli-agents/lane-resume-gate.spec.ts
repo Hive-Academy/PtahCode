@@ -43,11 +43,11 @@ describe('LaneResumeGate', () => {
       expect(RESUME_GATE_MAX_CONTEXT_TOKENS).toBe(150_000);
     });
 
-    it('resumes at exactly the limit', async () => {
+    it.each(['codex', 'codex-api'] as const)('resumes %s at exactly the rollout limit', async (cli) => {
       const { gate } = gateWith(rollout(RESUME_GATE_MAX_CONTEXT_TOKENS));
 
       const result = await gate.evaluate({
-        cli: 'codex',
+        cli,
         cliSessionId: 'thread',
         lastActivityAt: NOW - 1_000,
       });

@@ -12,6 +12,7 @@ import { CliModelListService } from './cli-model-list.service';
 function makeHarness() {
   const modelMap: AgentListCliModelsResult = {
     codex: [{ id: 'codex-curated', name: 'Codex curated' }],
+    'codex-api': [{ id: 'codex-curated', name: 'Codex curated' }],
     copilot: [{ id: 'copilot-acp', name: 'Copilot ACP model' }],
     cursor: [{ id: 'cursor-model', name: 'Cursor model' }],
     antigravity: [{ id: 'antigravity-model', name: 'Antigravity model' }],
@@ -45,6 +46,32 @@ function makeHarness() {
 
 describe('CliModelListService', () => {
   describe('lane source order', () => {
+    it('keeps the CLI catalog when only the API lane reports models', async () => {
+      const h = makeHarness();
+      h.cliDetection.listModelsForAll.mockResolvedValue({
+        'codex-api': h.modelMap.codex,
+      });
+      const result = await h.service.listAll();
+      expect(result['codex-api']).toBe(h.modelMap.codex);
+      expect(result.codex).toEqual([]);
+      const classified = await h.service.listForClassification();
+      expect(providerReported(classified.codex)).toEqual(h.modelMap.codex);
+    });
+
+    it('keeps distinct live API and subscription catalogs', async () => {
+      const h = makeHarness();
+      const api = [{ id: 'api-only', name: 'API only' }];
+      h.cliDetection.listModelsForAll.mockResolvedValue({ ...h.modelMap, 'codex-api': api });
+      expect((await h.service.listAll())['codex-api']).toBe(api);
+      expect((await h.service.listForClassification()).codex).toBe(h.modelMap.codex);
+    });
+
+    it('uses subscription models when the API catalog is empty', async () => {
+      const h = makeHarness();
+      h.cliDetection.listModelsForAll.mockResolvedValue({ ...h.modelMap, 'codex-api': [] });
+      expect((await h.service.listAll())['codex-api']).toBe(h.modelMap.codex);
+    });
+
     it('reports the Codex App Server catalog from detection as provider-reported', async () => {
       const h = makeHarness();
       const catalog = [
@@ -245,6 +272,7 @@ describe('CliModelListService', () => {
 
     expect(JSON.stringify(result)).toBe(JSON.stringify(h.modelMap));
     expect(result.codex).toBe(h.modelMap.codex);
+    expect(result['codex-api']).toBe(h.modelMap['codex-api']);
     expect(result.copilot).toBe(h.modelMap.copilot);
     expect(result.cursor).toBe(h.modelMap.cursor);
   });
@@ -278,6 +306,7 @@ describe('CliModelListService', () => {
     h.cliDetection.listModelsForAll.mockResolvedValue({});
     expect(await h.service.listAll()).toEqual({
       codex: [],
+      'codex-api': [],
       copilot: [],
       cursor: [],
       antigravity: [],

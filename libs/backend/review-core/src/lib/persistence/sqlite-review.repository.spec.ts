@@ -18,7 +18,7 @@ function setup(path = ':memory:', migrate = true) {
   const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
   const db = new Database(path);
   db.pragma('foreign_keys = ON');
-  for (const version of migrate ? [65, 66, 67, 68, 69, 74, 83, 101] : []) {
+  for (const version of migrate ? [65, 66, 67, 68, 69, 74, 83, 102] : []) {
     const next = MIGRATIONS.find((entry) => entry.version === version);
     if (!next?.sql) throw new Error(`Review migration ${version} missing`);
     db.exec(next.sql);

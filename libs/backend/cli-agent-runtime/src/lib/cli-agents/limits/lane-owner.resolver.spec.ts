@@ -32,6 +32,8 @@ function createResolver(): {
 } {
   const owners = {
     ownerForCodexHome: jest.fn(() => ref('openai-codex', 'account')),
+    ownerForCodexApiHome: jest.fn(() => ref('codex-api', 'unknown')),
+    codexApiSpendOwnerKey: jest.fn(() => ref('openai-codex', 'unknown').key),
     resolveCodexHomeOwner: jest.fn(async () =>
       ref('openai-codex', 'account', 'aaaaaaaaaaaaaaaa'),
     ),
@@ -51,6 +53,20 @@ function createResolver(): {
 }
 
 describe('LaneOwnerResolver', () => {
+  it('keeps historical and dedicated API spend on the same home after credential rotation', async () => {
+    const { resolver, owners } = createResolver();
+    const historic = resolver.ownerForLane('codex', undefined, 'codex-api');
+    const spendKey = resolver.codexApiSpendOwnerKey();
+    const replacement = ref('codex-api', 'credential', 'aaaaaaaaaaaaaaaa');
+    expect(resolver.ownerForLane('codex-api', undefined, undefined, replacement)).toEqual(historic);
+    await expect(resolver.resolveOwnerForLane('codex-api')).resolves.toEqual(historic);
+    await expect(resolver.resolveOwnerForLane('codex', undefined, 'codex-api')).resolves.toEqual(historic);
+    expect(resolver.codexApiSpendOwnerKey()).toBe(spendKey);
+    expect(owners.ownerForCodexApiHome).toHaveBeenCalledTimes(4);
+    expect(owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
+    expect(owners.ownerForCodexHome).not.toHaveBeenCalled();
+  });
+
   it('gives a codex lane the owner of the shared CODEX_HOME', () => {
     const { resolver, owners } = createResolver();
 

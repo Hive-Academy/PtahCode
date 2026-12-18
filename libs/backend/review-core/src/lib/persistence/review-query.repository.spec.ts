@@ -16,7 +16,7 @@ describe('ReviewQueryRepository', () => {
       const migration = MIGRATIONS.find((entry) => entry.version === 65);
       if (!migration?.sql) throw new Error('Review migration missing');
       db.exec(migration.sql);
-      for (const version of [67, 68, 74, 83, 101]) {
+      for (const version of [67, 68, 74, 83, 102]) {
         const addition = MIGRATIONS.find((entry) => entry.version === version);
         if (!addition?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(addition.sql);
@@ -129,7 +129,7 @@ describe('ReviewQueryRepository', () => {
     const db = new Database(':memory:');
     try {
       db.pragma('foreign_keys = ON');
-      for (const version of [65, 67, 68, 74, 83, 101]) {
+      for (const version of [65, 67, 68, 74, 83, 102]) {
         const migration = MIGRATIONS.find((entry) => entry.version === version);
         if (!migration?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(migration.sql);
@@ -191,7 +191,7 @@ describe('ReviewQueryRepository', () => {
       const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
       const db = new Database(':memory:');
       db.pragma('foreign_keys = ON');
-      for (const version of [65, 66, 67, 68, 69, 74, 83, 101]) {
+      for (const version of [65, 66, 67, 68, 69, 74, 83, 102]) {
         const migration = MIGRATIONS.find((entry) => entry.version === version);
         if (!migration?.sql) throw new Error('Review migration missing: ' + version);
         db.exec(migration.sql);

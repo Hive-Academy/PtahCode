@@ -52,17 +52,17 @@ updated: 2026-07-14T10:00:00.000Z
 Task description shown in the card detail.
 ```
 
-| Field | Required | Rule |
-| --- | --- | --- |
-| `status` | yes | `backlog` \| `in_progress` \| `in_review` \| `blocked` \| `done` \| `cancelled`. Invalid ⇒ folder excluded |
-| `title` | yes | Non-empty. Use a `>-` block scalar when it contains a colon |
-| `id` | recommended | Folder name wins on mismatch |
-| `type` | optional | `FEATURE` \| `BUGFIX` \| `REFACTORING` \| `DOCUMENTATION` \| `RESEARCH` \| `DEVOPS` \| `SAAS_INIT` \| `CREATIVE` |
-| `description` | optional | **Always a `>-` block scalar** |
-| `depends_on` | optional | Array of task IDs |
-| `executor` | optional | Lane hint |
-| `assignee`, `claim` | reserved | |
-| `created`, `updated` | optional | ISO 8601; `updated` refreshes on status change |
+| Field                | Required    | Rule                                                                                                             |
+| -------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| `status`             | yes         | `backlog` \| `in_progress` \| `in_review` \| `blocked` \| `done` \| `cancelled`. Invalid ⇒ folder excluded       |
+| `title`              | yes         | Non-empty. Use a `>-` block scalar when it contains a colon                                                      |
+| `id`                 | recommended | Folder name wins on mismatch                                                                                     |
+| `type`               | optional    | `FEATURE` \| `BUGFIX` \| `REFACTORING` \| `DOCUMENTATION` \| `RESEARCH` \| `DEVOPS` \| `SAAS_INIT` \| `CREATIVE` |
+| `description`        | optional    | **Always a `>-` block scalar**                                                                                   |
+| `depends_on`         | optional    | Array of task IDs                                                                                                |
+| `executor`           | optional    | Lane hint                                                                                                        |
+| `assignee`, `claim`  | reserved    |                                                                                                                  |
+| `created`, `updated` | optional    | ISO 8601; `updated` refreshes on status change                                                                   |
 
 **Why the block scalar**: a plain YAML scalar ends at the first colon-space, so a description that
 quotes code (`a ? b : c`, `{"field": null}`) makes the whole frontmatter unparseable and the task
@@ -73,7 +73,11 @@ never track status in any other file.
 
 After the task PR opens, set `status: in_review`. A confirmed reviewed merge sets `status: done`
 and starts host close-out in the background. The durable close-out journal records memory curation,
-learning, and cleanup outcomes for retry. A PR closed without merging leaves the status unchanged.
+learning, and cleanup outcomes for retry, and when `ptah.agentSessions.autoClearFinished` is
+enabled, close-out closes linked child sessions with `ptah_session_close` and reports closed and
+skipped sessions in the close-out run status. Close child sessions with `ptah_session_close` after
+the PR merges and close-out runs (`ptah_session_stop` ends the child and keeps its finished record and
+tab). A PR closed without merging leaves the status unchanged.
 Manual entry/retry is `ptah_task_close_out { taskId, workspaceRoot }` (task must be done with a
 merged PR); inspect its run with `ptah_task_close_out_status { runId }`. Skill-trajectory harvest
 no longer runs on Stop: it is the close-out learning step, or call `skillSynthesis:harvestSpecs`
@@ -88,21 +92,27 @@ worktree returns `refused` with the reason; dependency failures return `retryabl
 # Task Context - TASK_[ID]
 
 ## User Request
+
 [Exact user request text]
 
 ## Task Type
+
 [FEATURE | BUGFIX | REFACTORING | DOCUMENTATION | RESEARCH | DEVOPS | SAAS_INIT | CREATIVE]
 
 ## Complexity
+
 [Simple | Medium | Complex]
 
 ## Strategy
+
 [Strategy and depth]
 
 ## CLI Lanes
+
 [Gate 0.1 outcome — see lane-assignment.md]
 
 ## Conversation Summary
+
 [Key decisions and clarifications]
 ```
 
@@ -149,20 +159,20 @@ approval applies only to the artifact revision it names, and a document-review f
 the `review`/`tests`/`visual-review` row. Before the next phase, complete any required inventory and design steps in
 [SKILL.md](../SKILL.md#task-folder). Otherwise the furthest row that matches decides:
 
-| Present | Next action |
-| --- | --- |
-| missing or invalid `task.md` | Stop and report the invalid folder for repair. |
-| `task.md` / `context.md` only | Follow the strategy in `context.md`: BUGFIX → research if research is planned, otherwise `batch` (decomposition, plan-free); REFACTORING → architecture; other types → their recorded first phase. Complete required inventory/design before implementation planning or decomposition. |
-| `task-description.md` | Resume `document-review` and Gate 1 for the current revision; continue only after the recorded gate decision (user, or cross-side reviewer in `lane-review` mode) |
-| `research-report.md` (no later artifact) | Follow the strategy in `context.md`: BUGFIX → `batch` (decomposition, plan-free); FEATURE → architecture; other types → their recorded next phase. Complete required inventory/design first. |
-| `parity-inventory.md` (no later artifact) | Run any planned research first, then resume required designer → prototype → document review → Gate 1.7, then the next phase recorded in `context.md`; without a design phase, continue the recorded flow (BUGFIX → `batch` (decomposition, plan-free)). |
-| `design-spec.md` + `prototype/` | Resume `document-review` and Gate 1.7 for the current revision; after approval, select the next phase from the task type/strategy recorded in `context.md` (CREATIVE → docs; BUGFIX → batch (decomposition); flows with architecture → architecture) |
-| `implementation-plan.md` | Resume `document-review` and Gate 2 for the current revision; then `batch` (decomposition) |
-| `batches.md`, a batch not COMPLETE | resume `implement` for the next incomplete batch, then orchestrator acceptance (Mode 2) |
-| `batches.md`, every batch COMPLETE | Run required `review` and `tests` (QA), then `completion`, Gate 3 and the after-QA `research` modernization scan where the flow calls for it |
-| QA reports (`test-report.md`, `code-style-review.md`, `code-logic-review.md`, `visual-review.md`) | After the document gates and batch work: continue the chosen `review`, `tests` or `visual-review` phase, or finish |
-| `completion-report.md` (no future-enhancements.md) | Present Gate 3; run after-QA `research` modernization scan when the selected flow calls for it |
-| `future-enhancements.md` | Workflow complete after QA modernization research |
+| Present                                                                                           | Next action                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| missing or invalid `task.md`                                                                      | Stop and report the invalid folder for repair.                                                                                                                                                                                                                                         |
+| `task.md` / `context.md` only                                                                     | Follow the strategy in `context.md`: BUGFIX → research if research is planned, otherwise `batch` (decomposition, plan-free); REFACTORING → architecture; other types → their recorded first phase. Complete required inventory/design before implementation planning or decomposition. |
+| `task-description.md`                                                                             | Resume `document-review` and Gate 1 for the current revision; continue only after the recorded gate decision (user, or cross-side reviewer in `lane-review` mode)                                                                                                                      |
+| `research-report.md` (no later artifact)                                                          | Follow the strategy in `context.md`: BUGFIX → `batch` (decomposition, plan-free); FEATURE → architecture; other types → their recorded next phase. Complete required inventory/design first.                                                                                           |
+| `parity-inventory.md` (no later artifact)                                                         | Run any planned research first, then resume required designer → prototype → document review → Gate 1.7, then the next phase recorded in `context.md`; without a design phase, continue the recorded flow (BUGFIX → `batch` (decomposition, plan-free)).                                |
+| `design-spec.md` + `prototype/`                                                                   | Resume `document-review` and Gate 1.7 for the current revision; after approval, select the next phase from the task type/strategy recorded in `context.md` (CREATIVE → docs; BUGFIX → batch (decomposition); flows with architecture → architecture)                                   |
+| `implementation-plan.md`                                                                          | Resume `document-review` and Gate 2 for the current revision; then `batch` (decomposition)                                                                                                                                                                                             |
+| `batches.md`, a batch not COMPLETE                                                                | resume `implement` for the next incomplete batch, then orchestrator acceptance (Mode 2)                                                                                                                                                                                                |
+| `batches.md`, every batch COMPLETE                                                                | Run required `review` and `tests` (QA), then `completion`, Gate 3 and the after-QA `research` modernization scan where the flow calls for it                                                                                                                                           |
+| QA reports (`test-report.md`, `code-style-review.md`, `code-logic-review.md`, `visual-review.md`) | After the document gates and batch work: continue the chosen `review`, `tests` or `visual-review` phase, or finish                                                                                                                                                                     |
+| `completion-report.md` (no future-enhancements.md)                                                | Present Gate 3; run after-QA `research` modernization scan when the selected flow calls for it                                                                                                                                                                                         |
+| `future-enhancements.md`                                                                          | Workflow complete after QA modernization research                                                                                                                                                                                                                                      |
 
 ## Status vocabularies
 

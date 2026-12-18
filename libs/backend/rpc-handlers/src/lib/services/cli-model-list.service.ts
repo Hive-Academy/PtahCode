@@ -16,7 +16,6 @@ type CliModels = Record<SystemCliType, CliModelInfo[]>;
 
 interface LoadedCliModels {
   models: CliModels;
-  codexReported: boolean;
   copilotReported: boolean;
 }
 
@@ -40,14 +39,13 @@ export class CliModelListService {
   async listForClassification(): Promise<
     Record<AgentModelProvider, AgentModelEntry[]>
   > {
-    const { models, codexReported, copilotReported } =
-      await this.sharedModels();
+    const { models, copilotReported } = await this.sharedModels();
     const fallback = (entries: CliModelInfo[]): AgentModelEntry[] =>
       entries.map((entry) => ({ ...entry, isFallback: true }));
 
     return {
       claude: [],
-      codex: codexReported ? models.codex : fallback(models.codex),
+      codex: models.codex.length ? models.codex : models['codex-api'],
       copilot: copilotReported ? models.copilot : fallback(models.copilot),
       cursor: models.cursor,
       opencode: models.opencode.map((entry) =>
@@ -81,7 +79,7 @@ export class CliModelListService {
     // installed CLI and records it as the native catalog. A non-empty list is
     // therefore always provider-reported; there is no other Codex source.
     const codex = modelMap['codex'] ?? [];
-    const codexReported = codex.length > 0;
+    const codexApi = modelMap['codex-api'];
     // Editor hosts supply their own language model catalog. Electron and the
     // CLI host get Copilot models from the lane adapter's ACP catalog.
     const hostCopilot = await this.getCopilotModelsFromHost();
@@ -100,6 +98,7 @@ export class CliModelListService {
 
     const result: CliModels = {
       codex,
+      'codex-api': codexApi?.length ? codexApi : codex,
       copilot,
       cursor,
       antigravity,
@@ -110,7 +109,7 @@ export class CliModelListService {
       claude,
     };
 
-    return { models: result, codexReported, copilotReported };
+    return { models: result, copilotReported };
   }
 
   /**

@@ -55,8 +55,8 @@ npx jest --config libs/frontend/review-runs-ui/jest.config.ts --runInBand --cove
 ### Nx project `@ptah-extension/persistence-sqlite`
 
 - `libs/backend/persistence-sqlite/src/lib/migrations/index.ts`
-- `libs/backend/persistence-sqlite/src/lib/migrations/0101_review_mentions.ts`
-- `libs/backend/persistence-sqlite/src/lib/migrations/0101_review_mentions.spec.ts`
+- `libs/backend/persistence-sqlite/src/lib/migrations/0102_review_mentions.ts`
+- `libs/backend/persistence-sqlite/src/lib/migrations/0102_review_mentions.spec.ts`
 
 ### Nx project `@ptah-extension/review-core`
 
@@ -75,7 +75,7 @@ npx jest --config libs/frontend/review-runs-ui/jest.config.ts --runInBand --cove
 
 ```bash
 npx jest --config libs/backend/persistence-sqlite/jest.config.ts --runInBand --coverage=false --runTestsByPath \
-  libs/backend/persistence-sqlite/src/lib/migrations/0101_review_mentions.spec.ts
+  libs/backend/persistence-sqlite/src/lib/migrations/0102_review_mentions.spec.ts
 
 npx jest --config libs/backend/review-core/jest.config.ts --runInBand --coverage=false --runTestsByPath \
   libs/backend/review-core/src/lib/review-queue.service.spec.ts \

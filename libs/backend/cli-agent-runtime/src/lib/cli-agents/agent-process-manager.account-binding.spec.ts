@@ -57,7 +57,7 @@ const NON_CLAUDE_SYSTEM_CLIS = ['codex', 'copilot', 'cursor', 'antigravity', 'op
 // runs a real `which`/version probe. The Claude adapter under test is real.
 function mockRosterAdapter(name: CliType) {
   return {
-    name, displayName: name, roleChannel: 'task-prompt',
+    name, displayName: name, roleChannel: 'task-prompt' as const,
     detect: jest.fn().mockResolvedValue({ cli: name, installed: true, messagingMode: 'queue' }),
     capabilities: () => manifestFixture(),
     parseOutput: (raw: string) => raw,
@@ -263,7 +263,7 @@ describe('Claude lane authoritative account gate', () => {
     expect(JSON.stringify(result.accountReference)).not.toMatch(/directory|label|default/i);
   });
 
-  it.each(['codex', 'copilot', 'cursor', 'antigravity', 'opencode', 'pi', 'grok', 'ptah-cli'] as const)(
+  it.each(['codex', 'codex-api', 'copilot', 'cursor', 'antigravity', 'opencode', 'pi', 'grok', 'ptah-cli'] as const)(
     'keeps %s legacy behavior independent of account registry availability', async cli => {
       const registry = port();
       registry.lookupBySdkSession.mockRejectedValue(new Error('offline'));
@@ -550,7 +550,7 @@ function detection(claude: ClaudeCliAdapter | null) {
       ...mockRosterAdapter('codex'),
       name: 'codex',
       roleChannel: 'developer-instructions',
-    }) },
+    }), createApi: () => stub<CliAdapter>(mockRosterAdapter('codex-api')) },
   );
   return { service, sentry };
 }
@@ -558,8 +558,7 @@ function detection(claude: ClaudeCliAdapter | null) {
 describe('Batch 26 system Claude roster activation', () => {
   it('appends claude to the tuple after the other system CLIs', () => {
     expect(SYSTEM_CLI_TYPES.slice(0, NON_CLAUDE_SYSTEM_CLIS.length)).toEqual(NON_CLAUDE_SYSTEM_CLIS);
-    expect(SYSTEM_CLI_TYPES).toHaveLength(NON_CLAUDE_SYSTEM_CLIS.length + 1);
-    expect(SYSTEM_CLI_TYPES[NON_CLAUDE_SYSTEM_CLIS.length]).toBe('claude');
+    expect(SYSTEM_CLI_TYPES.slice(NON_CLAUDE_SYSTEM_CLIS.length)).toEqual(['claude', 'codex-api']);
     expect(SYSTEM_CLI_TYPES).not.toContain('ptah-cli');
   });
 
@@ -581,7 +580,7 @@ describe('Batch 26 system Claude roster activation', () => {
     const results = await service.detectAll();
     expect(results.find((r) => r.cli === CLAUDE)?.installed).toBe(false);
     expect(results.filter((r) => r.cli !== CLAUDE).map((r) => [r.cli, r.installed]))
-      .toEqual(NON_CLAUDE_SYSTEM_CLIS.map((cli) => [cli, true]));
+      .toEqual([...NON_CLAUDE_SYSTEM_CLIS, 'codex-api'].map((cli) => [cli, true]));
     expect(sentry.captureException).not.toHaveBeenCalled();
   });
 
@@ -601,7 +600,7 @@ describe('Batch 26 system Claude roster activation', () => {
 
   it('keeps all other system adapters when no Claude adapter is supplied', async () => {
     const { service } = detection(null);
-    expect((await service.detectAll()).map((r) => r.cli)).toEqual([...NON_CLAUDE_SYSTEM_CLIS]);
+    expect((await service.detectAll()).map((r) => r.cli)).toEqual([...NON_CLAUDE_SYSTEM_CLIS, 'codex-api']);
     expect(service.getAdapter(CLAUDE)).toBeUndefined();
   });
 });

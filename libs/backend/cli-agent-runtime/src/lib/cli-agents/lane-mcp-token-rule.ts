@@ -10,6 +10,7 @@ import type { CliType } from '@ptah-extension/shared';
  */
 const LANE_MCP_TOKEN_RULE: Record<CliType, 'privileged' | 'sdk-assembly' | null> = {
   codex: 'privileged',
+  'codex-api': 'privileged',
   copilot: 'privileged',
   cursor: 'privileged',
   antigravity: 'privileged',

@@ -18,20 +18,20 @@ function setup() {
 }
 
 describe('NativeApiKeyAccess', () => {
-  it('reads only the current Codex slot for activation and discards secret errors', async () => {
+  it('reads only the current Codex slot for launch and discards secret errors', async () => {
     const { access, store } = setup();
     store.getProviderKey.mockResolvedValueOnce('  sentinel-codex  ');
-    expect(await access.forCodexActivation(0)).toBe('sentinel-codex');
+    expect((await access.forCodexApiLaunch(0))?.revision).toBe(0);
     store.getProviderKey.mockRejectedValueOnce(new Error(sentinel));
-    expect(await access.forCodexActivation(0)).toBeUndefined();
-    const reading = access.forCodexActivation(0);
+    expect(await access.forCodexApiLaunch(0)).toBeUndefined();
+    const reading = access.forCodexApiLaunch(0);
     const writing = access.save('codex', sentinel);
-    expect(await access.forCodexActivation(0)).toBeUndefined();
+    expect(await access.forCodexApiLaunch(0)).toBeUndefined();
     expect(await reading).toBeUndefined();
     await writing;
-    expect(await access.forCodexActivation(0)).toBeUndefined();
+    expect(await access.forCodexApiLaunch(0)).toBeUndefined();
     expect(store.getProviderKey.mock.calls).toEqual([['codex'], ['codex'], ['codex']]);
-    expect(await access.forLaunch('codex-api', 1)).toBeUndefined();
+    expect((await access.forLaunch('codex-api', 1))?.revision).toBe(1);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -100,10 +100,68 @@ describe('NativeApiKeyAccess', () => {
     expect(await access.forLaunch(provider, 0)).toBeUndefined();
   });
 
-  it('never uses a saved key for a Codex run', async () => {
-    const { store, access } = setup();
-    expect(await access.forLaunch('codex-api', 0)).toBeUndefined();
-    expect(store.getProviderKey).not.toHaveBeenCalled();
+  it('keeps the Gemini connection union narrowed for the adapter', async () => {
+    const { access } = setup();
+    const launch = (id: 'antigravity-cli' | 'gemini-api') => access.forLaunch(id, 0);
+    expect((await launch(provider))?.env).toEqual({ GEMINI_API_KEY: sentinel });
+    expect(await launch('antigravity-cli')).toBeUndefined();
+  });
+
+  it('exposes only the revision and redacts the handle and temporary env', async () => {
+    const { access, store } = setup();
+    store.getProviderKey.mockResolvedValue('  SENTINEL_KEY_9f8a7b  ');
+    const cred = await access.forLaunch('codex-api', 0);
+    expect(store.getProviderKey).toHaveBeenCalledWith('codex');
+    expect({ ...cred }).toEqual({ revision: 0 });
+    expect(inspect(cred, { customInspect: false })).not.toContain('SENTINEL');
+    const env = cred?.materializeEnv();
+    expect({ ...env }).toEqual({ PTAH_CODEX_API_KEY: 'SENTINEL_KEY_9f8a7b' });
+    for (const value of [cred, env]) {
+      expect(JSON.stringify(value)).toBe('"[redacted]"');
+      expect(inspect(value)).toBe('[redacted]');
+      expect(String(value)).toBe('[redacted]');
+    }
+  });
+
+  it('invalidates on pending writes, overlapping reads and same-key local revisions', async () => {
+    const { access } = setup();
+    const cred = await access.forCodexApiLaunch(0);
+    if (!cred) throw new Error('Missing fixture');
+    const checking = access.isLaunchCredentialCurrent(cred);
+    const write = access.save('codex', 'sentinel-sibling-5678');
+    const pending = access.isLaunchCredentialCurrent(cred);
+    expect(await access.forCodexApiLaunch(0)).toBeUndefined();
+    expect(await pending).toBe(false);
+    expect(await checking).toBe(false);
+    await write;
+    expect(await access.isLaunchCredentialCurrent(cred)).toBe(false);
+  });
+
+  it('rereads shared storage for other-host replacement, removal and unreadable keys', async () => {
+    let key: string | undefined = sentinel;
+    const store = {
+      getProviderKey: jest.fn(async () => key),
+      setProviderKey: async (_slot: string, value: string) => { key = value; },
+      deleteProviderKey: async () => { key = undefined; },
+    };
+    const access = new NativeApiKeyAccess(store);
+    const peer = new NativeApiKeyAccess(store);
+    const logs = (['debug', 'info', 'log', 'warn', 'error'] as const).map(method =>
+      jest.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    const cred = await access.forCodexApiLaunch(0);
+    if (!cred) throw new Error('Missing fixture');
+    expect(await access.isLaunchCredentialCurrent(cred)).toBe(true);
+    store.getProviderKey.mockRejectedValueOnce(sentinel).mockRejectedValueOnce(sentinel);
+    expect(await access.isLaunchCredentialCurrent(cred)).toBe(false);
+    expect(await access.forCodexApiLaunch(0)).toBeUndefined();
+    await peer.save('codex', 'sk-test-fake-0000');
+    expect(access.revision('codex-api')).toBe(0);
+    expect(await access.isLaunchCredentialCurrent(cred)).toBe(false);
+    await peer.delete('codex');
+    expect(await access.isLaunchCredentialCurrent(cred)).toBe(false);
+    expect(await access.forCodexApiLaunch(0)).toBeUndefined();
+    for (const log of logs) expect(log).not.toHaveBeenCalled();
   });
 
   it('rejects blank saves and non-slot commands without a mutation', async () => {

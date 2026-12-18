@@ -46,7 +46,7 @@ export type LaneSpawnPolicyTranslation = {
   readonly nativeDescription?: string;
 } & (
   | {
-      readonly cli: 'codex';
+      readonly cli: 'codex' | 'codex-api';
       readonly sandboxMode?:
         'read-only' | 'workspace-write' | 'danger-full-access';
       readonly networkAccess?: boolean;
@@ -135,6 +135,7 @@ export function translateLaneSpawnPolicy(
   const nativeDescription = validated.nativeDescription;
   switch (cli) {
     case 'codex':
+    case 'codex-api':
       return {
         cli,
         requested: validated,
@@ -491,6 +492,7 @@ function effortMapperFor(
   switch (cli) {
     // Grok's `reasoning_effort` config option takes the same low..xhigh scale.
     case 'codex':
+    case 'codex-api':
     case 'grok':
       return mapEffortToCli;
     case 'antigravity':

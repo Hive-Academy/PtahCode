@@ -18,7 +18,7 @@ const kimi: ProviderSessionAuthStatusRows = {
 };
 
 type NativeStatus = {
-  'codex-api'?: { status: 'saved' };
+  'codex-api'?: { status: 'saved' | 'missing' | 'unreadable' };
   'gemini-api':
     | { status: 'saved'; keyHint?: string }
     | { status: 'missing' | 'unreadable' | 'disabled' };
@@ -57,6 +57,7 @@ function cache(
     cliDetector: {},
     probes,
     codexHomeAuth,
+    codexKeyRevision: () => 4,
   } as unknown as AuthStatusCacheDeps);
   return { subject, probeProviderSessions, probeCodex: probes.probeCodex };
 }
@@ -110,9 +111,10 @@ describe('AuthStatusCache Codex transitions', () => {
       busy: true,
       reason: 'stale',
     } as const;
-    const { subject, probeCodex } = cache([], false, undefined, {
-      snapshot: async () => busy,
-    });
+    const { subject, probeCodex } = cache([], false, {
+      'gemini-api': { status: 'disabled' },
+      'codex-api': { status: 'saved' },
+    }, { snapshot: async () => busy });
     let finish!: () => void;
     const pending = subject.duringCodexTransition(
       () =>
@@ -123,6 +125,7 @@ describe('AuthStatusCache Codex transitions', () => {
     const key = subject.cacheKey({});
     const result = await subject.compute(key, {});
     expect(result.codexHome).toEqual(busy);
+    expect(result.nativeApiKeyStatus?.['codex-api']).toEqual({ status: 'saved', revision: 4 });
     expect(result.codexAuthenticated).toBe(false);
     expect(probeCodex).not.toHaveBeenCalled();
     expect(subject.getFresh(key)).toBeUndefined();
@@ -154,7 +157,23 @@ describe('AuthStatusCache Codex transitions', () => {
     expect(subject.getFresh(key)).toBeUndefined();
   });
 
-  it('discards late positive evidence even after the command has settled', async () => {
+  it.each(['signedOut', 'chatgpt', 'apiKey'] as const)(
+    'reports the independent slot revision with a %s home',
+    async homeAccount => {
+      for (const status of ['saved', 'missing', 'unreadable'] as const) {
+        const { subject } = cache([], false, {
+          'gemini-api': { status: 'disabled' },
+          'codex-api': { status },
+        }, { snapshot: async () => ({ ...home, homeAccount }) });
+        const result = await subject.compute('key', { providerId: 'codex-api' });
+        expect(result.codexHome?.homeAccount).toBe(homeAccount);
+        expect(result.nativeApiKeyStatus?.['codex-api']).toEqual({ status, revision: 4 });
+        expect(result.hasOpenRouterKey).toBe(status === 'saved');
+      }
+    },
+  );
+
+  it('discards late subscription evidence even after the command has settled', async () => {
     const { subject, probeCodex } = cache(
       [],
       false,
@@ -186,11 +205,12 @@ describe('AuthStatusCache Codex transitions', () => {
     expect(result.codexAuthenticated).toBe(false);
     expect(result.nativeApiKeyStatus).toEqual({
       'gemini-api': { status: 'saved' },
+      'codex-api': { status: 'saved', revision: 4 },
     });
     expect(subject.getFresh(key)).toBeUndefined();
   });
 
-  it('fences both routes until the last command settles, including failure', async () => {
+  it('fences subscription evidence until the last command settles, including failure', async () => {
     const { subject, probeCodex } = cache([], false);
     probeCodex.mockResolvedValue({
       codexAuthenticated: true,

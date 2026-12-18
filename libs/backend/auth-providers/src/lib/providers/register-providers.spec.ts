@@ -130,7 +130,7 @@ describe('registerProviders Codex home coordination', () => {
 });
 
 describe('registerProviders OpenCode bindings', () => {
-  it('binds the registered Codex owner to global consent and native slot status', async () => {
+  it('reads native slot status but never admits Codex API through legacy home consent', async () => {
     const c = container.createChildContainer();
     const home = resolve('registered-home');
     const probe = new CodexAccountProbe(jest.fn());
@@ -152,8 +152,11 @@ describe('registerProviders OpenCode bindings', () => {
     const snapshot = await owner.snapshot(home);
     expect(await owner.transition(home, snapshot.revision, 'confirm')).toBe(true);
     expect(data.has('codex.connectionActivation.v1')).toBe(true);
-    expect(await owner.admit(home, 'codex-api')).toBe(true);
     expect(status).toHaveBeenCalledWith('codex-api');
+    status.mockClear();
+    expect(await owner.admit(home, 'codex-api')).toBe(false);
+    expect(status).not.toHaveBeenCalled();
+    expect(await owner.admit(home, 'openai-codex')).toBe(false);
   });
 
   it('registers the same per-container Codex auth owner and a nullable usage client', () => {
