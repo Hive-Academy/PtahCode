@@ -116,7 +116,11 @@ function insideHome(home: string, candidate: string, platform: NodeJS.Platform):
   if (!api.isAbsolute(candidate)) return false;
   const fold = (value: string): string => platform === 'win32' ? value.toLowerCase() : value;
   const relative = api.relative(api.resolve(fold(home)), api.resolve(fold(candidate)));
-  return relative === '' || (!relative.startsWith('..') && !api.isAbsolute(relative));
+  // `..config` is an ordinary descendant name; only the parent itself
+  // (`..`), a parent-prefixed path (`..\x` / `../x`) or another absolute
+  // path leaves the home.
+  return relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${api.sep}`) && !api.isAbsolute(relative));
 }
 
 /**

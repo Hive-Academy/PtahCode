@@ -791,9 +791,14 @@ describe('agy process inputs', () => {
     expect(antigravityCliEnv({
       HOME: '/isolated',
       XDG_CONFIG_HOME: '/real/.config', XDG_DATA_HOME: '/isolated/data',
+      // A descendant whose name merely starts with dots is still inside.
+      XDG_CACHE_HOME: '/isolated/..cache',
+      // Parent traversal and a sibling prefix are not.
+      XDG_STATE_HOME: '/isolated/../real/state',
       XDG_RUNTIME_DIR: '/run/user/1000', ANTIGRAVITY_HOME: '/real/.gemini',
     }, 'linux')).toEqual({
-      HOME: '/isolated', XDG_DATA_HOME: '/isolated/data', XDG_RUNTIME_DIR: '/run/user/1000',
+      HOME: '/isolated', XDG_DATA_HOME: '/isolated/data', XDG_CACHE_HOME: '/isolated/..cache',
+      XDG_RUNTIME_DIR: '/run/user/1000',
     });
   });
 });
