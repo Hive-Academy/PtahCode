@@ -226,7 +226,8 @@ export function droppedPinIsNowNamed(
   callerSessionId: string | undefined,
 ): boolean {
   const dropped = spawned.routingWarnings?.find((warning) => warning.code === 'pin-not-user-named');
-  if (!dropped || !callerSessionId || !route?.verifyUserPin) return false;
+  if (!dropped || dropped.ignoredLane === dropped.startedLane) return false;
+  if (!callerSessionId || !route?.verifyUserPin) return false;
   const system = AgentSpawnArgsSchema.shape.cli.safeParse(dropped.ignoredLane);
   return route.verifyUserPin(callerSessionId, system.success && system.data
     ? { cli: system.data } : { ptahCliId: dropped.ignoredLane }) === 'named';

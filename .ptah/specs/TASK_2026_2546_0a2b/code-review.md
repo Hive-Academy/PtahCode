@@ -19,3 +19,11 @@ Independent review of `52816ec6a2..8edd5e87da`. Verdict: REVISE. No blocking fin
 - `preferences.prefer` adds 12 points, so it can decide between close lanes. Follow-up.
 - `cursor` and `pi` are also ordinary words, so ordinary text can name them.
 - `Codex/Gemini`, written with a slash, names neither lane.
+
+## Second review: APPROVED at 03a26c135b
+- All findings above are closed. Remote access keeps `origin` and `authoredText`, and the
+  Electron marker is registered before its only reader. Both answers come from reading the code.
+- New minor finding, fixed after the review: an identical retry could start a second lane when
+  the router had already chosen the lane that the user then named.
+- A remote browser page loaded before the update sends no provenance, so its generated text
+  counts as typed until the page is reloaded.

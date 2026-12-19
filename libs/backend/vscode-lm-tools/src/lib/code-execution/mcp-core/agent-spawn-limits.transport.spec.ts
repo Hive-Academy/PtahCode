@@ -491,6 +491,25 @@ describe.each([['http', twiceOverHttp], ['stdio', twiceOverStdio]] as const)('sp
     expect(h.spawn.mock.calls.map(([request]) => request.cli)).toEqual(['antigravity', 'codex']);
   });
 
+  it('replays the started lane when the user names the lane the router already chose', async () => {
+    const h = harness(SPAWNED);
+    let named = false;
+    const route = h.ptahAPI.route;
+    route.readSpawnRoutingPolicy = () => 'enforce';
+    route.verifyUserPin = () => named ? 'named' : 'not-named';
+    route.rankForSpawn = async () => ({
+      kind: 'chosen', executor: { cli: 'codex' },
+      facts: { ...fixtureRouting().facts, laneId: 'codex' }, alternative: null,
+    });
+    const args = { cli: 'codex', task: `same lane over ${transport}`, pinReason: 'user asked' };
+    const [first, second] = await twice(h, args, () => { named = true; });
+    expect(first.structuredContent).toMatchObject({
+      routingWarnings: [{ code: 'pin-not-user-named', ignoredLane: 'codex', startedLane: 'codex' }],
+    });
+    expect(second.text).toContain('Replay of earlier spawn');
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the pinned-at-limit warning on an identical retry (PR #1684 review)', async () => {
     const h = harness(SPAWNED);
     h.ptahAPI.route.readSpawnRoutingPolicy = () => 'advise';
