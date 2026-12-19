@@ -6,9 +6,12 @@ import { REVIEW_CORE_TOKENS } from '../../di/tokens';
 import type { IReviewRepository, ReviewStatusSyncRecord } from '../persistence/review-repository.interface';
 import type { ReviewQueueAttempt } from '../review-queue.service';
 import { sanitizeReviewFailureMessage } from '../review-failure-sanitizer';
+import type { ReviewFailure } from '../review-failure';
 import { reviewStatusConclusion, type ReviewOutcome, type ReviewSeverity, type ReviewStatusCoverage } from './review-status-conclusion';
 
 const HEAD_MOVED = 'Review superseded by a newer head';
+/** A requeued attempt waits in the queue again; its status says so instead of keeping the last progress row. */
+const PAUSED_PREFIX = 'Review paused';
 const RETRY_MS = 60_000;
 /** A token that lacks permission stays that way until the operator changes it, so retry rarely. */
 const BLOCKED_RETRY_MS = 30 * 60_000;
@@ -52,6 +55,16 @@ export class ReviewStatusCoordinatorService {
   async lensCompleted(attempt: ReviewQueueAttempt, completed: number, total: number): Promise<void> {
     if (attempt.dryRun) return;
     await this.update(attempt, 'pending', `Reviewing… ${completed}/${total} lenses`);
+  }
+
+  /**
+   * The attempt was put back in the queue after a transient failure and runs again later. Its last
+   * progress row ("Reviewing… n/m lenses") would otherwise stay on the commit until that run starts.
+   */
+  async requeued(attempt: ReviewQueueAttempt, failure: ReviewFailure): Promise<void> {
+    if (attempt.dryRun) return;
+    const cause = failure.code === 'github-rate-limit' ? 'GitHub rate limit' : `transient ${failure.stage} failure`;
+    await this.update(attempt, 'pending', `${PAUSED_PREFIX} (${cause}); automatic retry queued`);
   }
 
   async finished(attempt: ReviewQueueAttempt, outcome: ReviewOutcome, severities: readonly ReviewSeverity[],
@@ -175,7 +188,7 @@ export class ReviewStatusCoordinatorService {
     }
     const progress = /^Reviewing… (\d+)\/(\d+) lenses$/.exec(record.description);
     const update: ReviewStatusUpdate = record.state === 'pending'
-      ? record.description === 'Review queued'
+      ? record.description === 'Review queued' || record.description.startsWith(PAUSED_PREFIX)
         ? { target, state: 'queued', description: record.description, summary: record.description }
         : { target, state: 'in_progress', description: record.description, summary: record.description,
           progress: { completedLenses: Number(progress?.[1] ?? 0), totalLenses: Number(progress?.[2] ?? 0), stage: 'lenses' } }

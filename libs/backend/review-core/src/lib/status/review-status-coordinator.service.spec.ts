@@ -28,6 +28,18 @@ function fixture() {
 }
 
 describe('ReviewStatusCoordinatorService', () => {
+  it('replaces the last progress row of a requeued attempt with a paused pending status', async () => {
+    const f = fixture();
+    await f.service.lensCompleted(attempt, 4, 4);
+    await f.service.requeued(attempt, { stage: 'publication', code: 'github-rate-limit', message: 'GitHub requests are deferred' });
+    expect(f.records.get('new')).toMatchObject({ state: 'pending',
+      description: 'Review paused (GitHub rate limit); automatic retry queued' });
+    expect(f.port.upsertStatus).toHaveBeenLastCalledWith(expect.objectContaining({ state: 'queued',
+      description: 'Review paused (GitHub rate limit); automatic retry queued' }), expect.anything());
+    await f.service.requeued(attempt, { stage: 'context', code: 'git-timeout', message: 'reset' });
+    expect(f.records.get('new')?.description).toBe('Review paused (transient context failure); automatic retry queued');
+  });
+
   it('skips a superseded attempt without publishing', async () => {
     const f = fixture();
     const pending: ReviewStatusSyncRecord = { attemptId: 'old', generation: 0, targetHeadSha: attempt.headSha, machineId: f.service.machineId, state: 'pending',
