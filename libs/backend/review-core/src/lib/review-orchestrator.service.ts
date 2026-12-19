@@ -404,7 +404,11 @@ export class ReviewOrchestratorService {
           try {
             if (!await this.queue.heartbeat(attemptId, owner, REVIEW_ABORT_LEASE_MS)) leaseLost = true;
           } catch (error: unknown) {
-            // degradation-audit: reported — the owner-guarded release below still runs and holds while the lease does.
+            // A renewal write that throws never extended the lease. Treat it the same as a
+            // renewal that reported the lease gone, so release is left to reconcileExpiredLeases
+            // instead of being attempted against a lease already known to be unextended.
+            leaseLost = true;
+            // degradation-audit: reported — leaseLost now steers the caller away from the owner-guarded release.
             this.logger.error('Review lease renewal for the abort grace period failed',
               error instanceof Error ? error : new Error(String(error)));
           }

@@ -378,6 +378,24 @@ describe('ReviewOrchestratorService', () => {
         expect.objectContaining({ interruption: { reason: 'lease-lost', stage: 'context' } }));
     });
 
+    it('leaves the attempt to lease reconciliation when the grace-period renewal itself throws', async () => {
+      const f = fixture(true);
+      // Beats at 20 s and 40 s fail; the grace-period renewal (the third call) also throws.
+      f.heartbeat.mockRejectedValueOnce(new Error('SQLITE_BUSY')).mockRejectedValueOnce(new Error('SQLITE_BUSY'))
+        .mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+      f.contextRun.mockImplementation(() => new Promise(() => undefined));
+      let ended = false;
+      const run = f.coordinator.drain('worker', Date.now() + 10_000).then(() => { ended = true; });
+      await jest.advanceTimersByTimeAsync(100_000 + 1);
+      expect(ended).toBe(true);
+      await run;
+      // A renewal that throws never extended the lease, so release/requeue must not be attempted
+      // against a lease already known to be unextended: reconcileExpiredLeases owns it from here.
+      expect(f.release).not.toHaveBeenCalled();
+      expect(f.requeue).not.toHaveBeenCalled();
+      expect(f.finished).not.toHaveBeenCalled();
+    });
+
     it('replaces the last progress status when a transient failure requeues the attempt', async () => {
       const f = fixture(true);
       const requeued = jest.spyOn(f.statuses, 'requeued').mockResolvedValue(undefined);
