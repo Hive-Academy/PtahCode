@@ -269,5 +269,18 @@ describe('InspectorLimitsLedgerComponent', () => {
     expect(
       root.querySelector('[data-testid="limits-ledger-reason"]')?.textContent?.trim(),
     ).toBe(reason);
+    // The dials show the digest on the closed cell, so the ledger does too.
+    const digest = root.querySelector('[data-testid="limit-usage"]');
+    expect(digest?.textContent?.trim()).toBe('Usage only · $0.0123 · 14.2k tok');
+    expect(digest?.closest('[data-testid="limit-detail"]')).toBeNull();
+  });
+
+  it('shows an extra tile reading outside the closed panel without a focus target', () => {
+    const { root } = render([claude]);
+    const meter = root.querySelector('[data-testid="limit-meter"]');
+    expect(meter?.closest('[data-testid="limit-detail"]')).toBeNull();
+    expect(meter?.querySelector('.sr-only')?.textContent?.trim()).toBe('Local usage: 4.1k tokens');
+    expect(meter?.querySelectorAll('button, a, input, [tabindex]')).toHaveLength(0);
+    expect(meter?.querySelectorAll(':scope > [aria-hidden="true"]')).toHaveLength(2);
   });
 });

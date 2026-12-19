@@ -1,0 +1,29 @@
+# Visual check — Phase 2 (Electron, 2026-12-19)
+
+Shot: `apps/ptah-electron-e2e/src/design-preview/plan-limits-rail.shot.ts`, 360 px dock, five owner
+states (at-limit, missing-key, no-source, stale, usage-only), dark and light themes.
+Each step ran under the verify lock: `npx nx build-dev ptah-electron && npx nx copy-renderer-dev ptah-electron`,
+then `npx playwright test --config=design-preview.config.ts plan-limits-rail` in `apps/ptah-electron-e2e`.
+
+| Run | State of the code | Result |
+|---|---|---|
+| before | Phase 1 (`79c970bf66`): lanes component and shot as on that commit | 5 passed, 10 PNGs |
+| after (1) | Phase 2 (`1fa1e191c4`) | 5 passed, 20 PNGs |
+| after (2) | Phase 2 plus the usage-only fix | 5 passed, 20 PNGs |
+
+PNGs are in `screenshots/` (git-ignored): `before-rail-dense-*`, `after-rail-dense-*`,
+`after-rail-ledger-*`.
+
+## Findings
+
+- Dials before and after: the same, except the new "Dials / Bars" group beside the title. The dial
+  grid moves down by about 3 px because the header row is taller.
+- Bars, at-limit: 5 hour 100 percent fills ten segments in the error ink with the reached glyph.
+  Weekly 55 percent fills five segments in the done ink. Grok shows "No source", ten empty
+  segments and "n/a". Both themes are legible.
+- Bars, stale (not confirmed), 72 percent: seven dashed segments keep their fill and three dashed
+  segments are empty. This is decision Q1.
+- DEFECT found and fixed: in the usage-only state the Bars view showed "Codex (API)" with nothing
+  under it, because the spend tile and the usage digest were only in the closed panel. The dials
+  show both on the closed cell (`inspector-limits-dials.component.ts:79–96`). The ledger now shows
+  each extra tile as a non-focusable row ("Spend $1.23") and the usage digest outside the panel.

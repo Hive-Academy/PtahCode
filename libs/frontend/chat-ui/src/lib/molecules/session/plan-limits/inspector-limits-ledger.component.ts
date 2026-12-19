@@ -91,6 +91,18 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
               </ul>
             }
           }
+          <!-- The dials show these readings on the closed cell, so the ledger
+               shows them too: a usage-only provider must not look empty. -->
+          @for (tile of provider.extraTiles; track tile.id) {
+            <p class="meter-row" data-testid="limit-meter" [attr.data-tile-id]="tile.id" [ptahTooltip]="tile.caption || tile.label">
+              <span class="sr-only">{{ tile.label }}: {{ tile.value }}</span>
+              <span class="row-win" aria-hidden="true">{{ tile.label }}</span>
+              <span class="meter-value" aria-hidden="true">{{ tile.value }}</span>
+            </p>
+          }
+          @if (!provider.cells.length && provider.usage; as usage) {
+            <p class="prov-note" data-testid="limit-usage">{{ usage.summary }}</p>
+          }
           @if (reasonLine(provider); as reason) {
             <p class="prov-note" data-testid="limits-ledger-reason">{{ reason }}</p>
           }
@@ -268,6 +280,19 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .row[data-state='unconfirmed'] .segs i[data-on] {
       background: color-mix(in oklch, currentColor 45%, transparent);
+    }
+    .meter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--ptah-space-2);
+      min-height: 24px;
+      margin: 0;
+    }
+    .meter-value {
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
     }
     .fam-row,
     .prov-note {
