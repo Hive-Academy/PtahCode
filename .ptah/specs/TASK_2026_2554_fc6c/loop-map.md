@@ -299,7 +299,115 @@ skill as `source='prompt-expansion'`, and there are **0** such rows, so the user
 does not compensate. The slash-command rows prove the asymmetry: `/session-handoff` typed
 by the user is recorded, while `Skill({skill:'session-handoff'})` called by an agent is not.
 
-## 12. Review record
+## 12. The current design: session to memory to skill
+
+The removal of the old pipeline is not treated as a defect here, and nothing below proposes
+to restore it. This section traces only the path the current design promises.
+
+### 12.1 The chain, link by link
+
+| Link | State | Evidence |
+|---|---|---|
+| 1. Session or task close-out runs | **works** | 46 close-out runs, 2026-12-13 to 2026-12-19. The `memory` step is `ok` 16 times, `skipped` 30 times (`no-linked-sessions` 15, `all-sessions-gated` 15). Memory curation does not depend on close-out alone: it also runs on idle, turn, episode and session-end triggers, which is why the row count is far higher than 16 tasks. |
+| 2. Memory is written | **works** | `memories` = 2856 rows; 62 to 777 new rows per day over 8 days. `observation_queue` = 60010 captured rows. |
+| 3. Decision and fix knowledge is extracted | **works, and it is the strongest link** | The schema has dedicated columns: `request`, `investigated`, `learned`, `completed`, `next_steps`, `type`. Over the last 8 days: `decision` **695** rows (516 with `learned`), `bugfix` **497** (491 with `learned`), `discovery` **1413** (1377 with `learned`), plus `change` 107, `feature` 61, `refactor` 7. |
+| 4. The knowledge is read back | **weak** | **1994 of 2856** memories have `hits = 0`. 667 have 1 or 2 hits, 195 have 3 or more. Most of what is extracted is never retrieved, even for its own purpose. |
+| 5. Knowledge becomes a proposed skill change | **NEVER BUILT** | `libs/backend/skill-synthesis` contains **no** import of the memory store, no query and no port for it. Every match for "memor" in that library is a comment or the phrase "in-memory". The enhancer's only evidence input is `SpecFindingsPort.getRecentFindings(slug)` (`skill-enhancer.service.ts:1160-1174`), and that reads **task-folder review files**, not memories. |
+| 5b. Even the built evidence path is starved | **effectively dead for skills** | `getRecentFindings` (`spec-harvester.service.ts:604-611`) keeps a spec only when `spec.batches` names the slug **or** `hasGradeForTask(taskId, slug, kind, workspace)` is true. `skill_task_grades` holds 5 `agent` and 7 `phase` subjects and **0 of kind `skill`**, and `batches.md` lists agent slugs. So for all 10 registered skills this returns `null`. The enhancer would run with empty evidence. |
+| 6. A proposed change is surfaced to the user | **never built as a proposal** | The RPC surface is `previewEnhancement`, `applyProposal`, `revertEnhancement`, `getScorecards`, `getScorecardDetail`, `saveCloneBody`, `harvestSpecs`. **No RPC scans the evidence and proposes a change.** A skill is only ever examined because the user opened it. |
+| 7. The skill file changes | **built, never exercised** | `applyProposal` writes the clone, records history and logs `[skill-enhancer] clone enhanced`. In this install `skill_registry` has **0 of 15** rows with `last_enhanced_at` set and **0** with `diverged = 1`. No skill file has ever been changed by the loop. |
+| 8. The changed file reaches the agents | **built, untested** | `~/.ptah/user/skills` holds all 10 clones and `plugin-loader.service.ts:1800-1806` states that the user layer is the mirror's **base** desired state, so an applied change propagates. `applyProposal` calls `repropagate`. Nothing has ever travelled this link, so it is unproven in practice. |
+| 9. Automatic delivery to a lane | **no producer** | Section 9: `resolvePhaseDispatch`'s `skills` argument has no production caller, and 0 of 970 spawn calls passed `skills`. |
+| 10. The use is measured | **NO** | Section 11: the `Skill` tool's use is not recorded at all. |
+
+### 12.2 Three real finished tasks
+
+All three closed out with a merged pull request in the last two days.
+
+| Task | PR | Memories | With `learned` | Retrieved at least once | Grades | Skill changed |
+|---|---|---:|---:|---:|---:|---|
+| `TASK_2026_2532_d5b3` | 1909 | 365 | 339 | 75 | **0** | **no** |
+| `TASK_2026_2533_90cd` | 1929 | 76 | 66 | 9 | **0** | **no** |
+| `TASK_2026_2517_aee2` | 1929 | 144 | 131 | 35 | **1** | **no** |
+
+**What was extracted, and is it correct and useful?** Yes, and this is the part of the
+design that works. The `learned` text is specific, technical and reusable. Examples, by
+type, from these three tasks:
+
+- A routing decision recording that a pinned lane excluded from ranking must return
+  `pin-held` with reason `ineligible`, and that the previous guard let it spawn.
+- A bugfix recording that the HTTP spawn surface identifies callers by tab id while the
+  stdio dispatcher uses the SDK session id, so keying route ownership by one of them breaks
+  the other path.
+- A bugfix recording that `routeOwnership` returns `unknown` for routes evicted from a
+  bounded 64-entry history, so `unknown` cannot decide whether a route was issued.
+- A decision recording that `setState` and session start must not create task folders,
+  because only the writer service may publish them.
+- A decision recording that an untokened local HTTP POST was accepted as a read-only
+  caller, which exposed files and search results to any local process.
+
+These are correct and they are exactly what the user expects the loop to capture. Two
+observations about their shape matter for the fix:
+
+1. Only **some** are skill-shaped. "Only the writer service may publish task folders" is a
+   durable rule that belongs in a skill or in `CLAUDE.md`. "The bench host now mints one
+   credential per root" is a project fact that belongs in memory and nowhere else. A step
+   that copies everything into skills would make the skills worse.
+2. **None of the three tasks changed any skill, and none could have.** Each has 0 or 1
+   grade, so `getRecentFindings` returns `null` for every skill, and no code reads their
+   memories. The chain stops at link 5 in all three cases.
+
+### 12.3 Plain answer
+
+**No current step turns memories into a skill change.** The gap is not a bug in an existing
+step; link 5 was never built. Memory and skills are two separate stores with no code path
+between them. Everything upstream of link 5 works and produces good material; everything
+downstream of it is built and idle, waiting for evidence that never arrives.
+
+### 12.4 The smallest step, with human approval before any skill file changes
+
+Two changes. Neither writes a skill file, and the existing approval gate is reused rather
+than replaced.
+
+**S1 — Make the knowledge visible per skill (read-only, no model call).**
+Add a `MemoryFindingsPort` beside the existing `SpecFindingsPort`, with the same shape:
+`getRecentFindings(slug, kind)`. Implement it with the memory store's existing hybrid
+search, using the registered skill's own `description` as the query, filtered to
+`type IN ('decision','bugfix')` and to the task's time window. Write the result into the
+task folder as `skill-notes.md`, grouped by candidate skill slug, during the close-out
+`learning` step.
+
+- Why this first: it needs no model call, changes no skill, and makes link 5 observable.
+  The user can read `skill-notes.md` and judge whether the selection is skill-shaped before
+  any text is generated.
+- Proof with a real row: after one close-out, `.ptah/specs/<task>/skill-notes.md` exists and
+  names at least one registered skill with at least one `learned` line under it, and the
+  `learning` step's `detail` reports the count (fix F4).
+
+**S2 — Feed it to the existing preview, and keep approval where it is.**
+Inject `MemoryFindingsPort` into `SkillEnhancerService.generateCandidate` next to
+`collectSpecFindings`, as a second evidence block in the same prompt.
+
+- Approval is unchanged and already correct: `generateProposal` only produces an in-memory
+  proposal; `applyProposal` is a separate user action, the proposal is redeemable once, and
+  `proposalClearsJudge` still requires the judge score. **No skill file changes without the
+  user clicking Apply on a diff he has seen.** Nothing in S1 or S2 makes enhancement
+  automatic; `isEligible` stays `false`.
+- Proof with a real row: open a skill in the Library, click Preview, and the returned draft
+  diff cites at least one memory line that appears in `skill-notes.md`. Then
+  `skill_registry.last_enhanced_at` is still null until Apply is clicked, and non-null with
+  `diverged = 1` after it.
+
+**Deliberately not proposed:** no automatic enhancement, no restoration of the candidate or
+promotion pipeline, no new approval surface, and no writing of memories into skills without
+selection. S1 and S2 together are the whole step.
+
+**Ordering against the other fixes.** S1 and S2 are independent of F1, F2 and F3 and can
+ship first, because they do not depend on grades. F2 would additionally revive the
+`SpecFindingsPort` half, and F1 plus F3 are still required before any claim that a changed
+skill helped.
+
+## 13. Review record
 
 An independent reviewer re-ran every count and re-read every cited line. It confirmed the
 step 1a, 3, 6, 9, 10, 12 and 13 causes and the decision-model separation. It corrected the
