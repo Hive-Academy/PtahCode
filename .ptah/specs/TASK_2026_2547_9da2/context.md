@@ -28,4 +28,31 @@ small space. The user wants two different designs to select from. No Angular cod
 - A. Board: one row per provider, segment bars, one column for 5 hours and one for Weekly. Row height: 96 px.
 - B. Gauge cards: two columns, the fullest window in a large ring, all windows in a list. Card height: 324 px.
 
-State: waiting for the user to select a design.
+## Decision: merge A and B, and use the full page width
+
+The user selected the Board (A) with the circle of B. The Command Center session relayed this decision.
+
+- One circle for each provider shows the nearest limit. Bars show the other windows. No number shows twice.
+- Two provider columns from 1080 px of container width, else one. Circle: 72 px. Row: about 127 px high.
+- The page uses the full container width with a small gutter. Cards stand side by side without large empty areas.
+- The look of the existing cards, charts, colors and text does not change.
+
+`analytics-page-mock.html` shows the complete page, dark and light, at 900, 1440 and 1920 px.
+It contains Electron captures of a prototype layout with sample data.
+
+### Layout rules
+
+DOM order: A [Daily usage, Cost quality], B [Breakdown, Top sessions], C [Cost share], D [Repository usage].
+The DOM order follows the visual column order. There is no JavaScript masonry.
+
+| Container width | Columns | Placement |
+| --- | --- | --- |
+| Less than 960 px | 1 | A, B, C, D |
+| 960 to 1650 px | `2fr / minmax(22rem, 1fr)` | A and B in column 1, C and D in column 2 |
+| From 1650 px | `5fr / 4.4fr / minmax(20rem, 2.6fr)` | A, B, C side by side, D across the full width |
+
+Cards stretch to the row height. The Cost share list spreads its rows to fill its card.
+
+Keep these states: loading, error, empty, refresh failed, selected, compact, stale, and repositories without usage.
+
+State: waiting for the approval of the mock by the user. No Angular code before the approval.
