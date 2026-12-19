@@ -163,6 +163,78 @@ it('rotates a width-four offer over six peers and keeps higher primaries when pa
   expect(narrow.offered.every((entry) => entry.score === 80)).toBe(true);
 });
 
+describe('lane strength byte budget', () => {
+  const strength = { tags: ['backend', 'reasoning'], confidence: 0.65 } as const;
+  const options = [
+    { ...lanes[0], strength }, lanes[1], { ...lanes[0], model: 'alternate', strength },
+  ];
+  const input = {
+    request: 'ship 🚀', logger, outcomes,
+    phases: [{ ...phases[0], primaryCount: 2, options }],
+  };
+
+  it.each(['ollama', 'gemini-decision'] as const)(
+    'fits the exact %s body and strips only hints before pruning',
+    async (provider) => {
+      const { dispatch, payloads } = capture();
+      const target = { ...dispatch, provider, keepAlive: SYSTEM_ONE_KEEP_ALIVE };
+      const send = (maxRequestBytes: number) => runLaneRequest({
+        ...input, provider, dispatch: target, maxRequestBytes,
+      });
+      const bytes = (payload: DecisionPayload) => new TextEncoder().encode(
+        serializeSystemOneRequest({ ...target, payload }),
+      ).byteLength;
+
+      await send(100_000);
+      const full = bytes(payloads[0]);
+      expect(payloads[0].questions['build'].criteria['o3']).toContain('prior uncertainty 35%');
+      await send(full);
+      expect(payloads[1]).toEqual(payloads[0]);
+
+      const compact = await send(full - 1);
+      expect(compact.offered.get('build')).toEqual(options);
+      expect(compact.prunedLanes?.get('build')?.size).toBe(0);
+      expect(payloads[2].state).toEqual(payloads[0].state);
+      expect(payloads[2].questions['build'].criteria).toEqual({
+        o1: 'e1 80 unknown 3', o2: 'e2 80 unknown 3', o3: 'e3 80 unknown 3',
+      });
+      const bare = bytes(payloads[2]);
+      expect(bare).toBeLessThan(full);
+      expect((await send(bare)).offered.get('build')).toEqual(options);
+      expect((await send(bare - 1)).offered.get('build')).toEqual(options.slice(0, 2));
+      expect((await send(1)).requestCause).toBe('payload-too-large');
+    },
+  );
+
+  it('includes the structured schema and keeps advisory questions before dropping options', async () => {
+    const bodies: string[] = [];
+    const send = (maxRequestBytes: number) => runLaneRequest({
+      ...input, provider: 'structuredOutput', fixed: preflightQuestions(), maxRequestBytes,
+      dispatch: {
+        kind: 'structured', providerId: 'test', model: 'nimble',
+        signal: new AbortController().signal,
+        completer: {
+          isReady: async () => true,
+          complete: async ({ prompt, jsonSchema }) => {
+            bodies.push(JSON.stringify({ prompt, jsonSchema }));
+            return { build: 'o1' };
+          },
+        },
+      },
+    });
+    await send(100_000);
+    const full = new TextEncoder().encode(bodies[0]).byteLength;
+    expect(bodies[0]).toContain('tags backend/reasoning, prior uncertainty 35%');
+    await send(full);
+    expect(bodies[1]).toEqual(bodies[0]);
+    const compact = await send(full - 1);
+    expect(compact.includedFixed).toBe(true);
+    expect(compact.offered.get('build')).toEqual(options);
+    expect(compact.prunedLanes?.get('build')?.size).toBe(0);
+    expect(bodies[2]).toEqual(bodies[0].replaceAll(', tags backend/reasoning, prior uncertainty 35%', ''));
+  });
+});
+
 describe('runLaneRequest outcome figures', () => {
   it('drops alternates across phases before pruning primary lanes', async () => {
     const primary = [

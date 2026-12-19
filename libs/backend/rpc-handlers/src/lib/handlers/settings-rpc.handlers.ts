@@ -70,10 +70,34 @@ import {
   validateAdvancedSettingValue,
 } from '@ptah-extension/shared';
 import type { BackgroundRole, RpcMethodName } from '@ptah-extension/shared';
+import { findPackagedConflict } from '@ptah-extension/lane-routing';
+import { SourceRegistrySchema } from '@ptah-extension/shared/schemas';
 import { z } from 'zod';
 import { assertBackgroundPinSaveable, BackgroundPinNotSaveableError } from './background-pin-save-guard';
 
 const motionPreferenceSchema = z.enum(['always', 'system', 'reduce']);
+const BENCHMARK_SOURCES_KEY = 'agentOrchestration.benchmarkSources';
+
+function validateBenchmarkSources(value: unknown) {
+  const parsed = SourceRegistrySchema.safeParse(value);
+  if (!parsed.success) return invalidBenchmarkField(parsed.error.issues[0].path);
+  const conflict = findPackagedConflict(parsed.data);
+  if (conflict) return invalidBenchmarkField(conflict);
+  return { success: true, value: parsed.data } as const;
+}
+
+function invalidBenchmarkField(path: readonly PropertyKey[]) {
+  // Strict object schemas put unknown keys in issue details, never in the
+  // schema path. Use only that path, with one-based positions for the UI.
+  let field = BENCHMARK_SOURCES_KEY;
+  for (const [index, key] of path.entries()) {
+    if (typeof key === 'string') field += `.${key}`;
+    if (typeof key === 'number') {
+      field += path[index - 1] === 'rows' ? ` (row ${key + 1})` : `[${key + 1}]`;
+    }
+  }
+  return { success: false, error: `Invalid ${field}` } as const;
+}
 const SETUP_PAIR_KEYS = new Set(['setup.provider', 'setup.model']);
 const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
   ['skills.enhancement.provider', 'enhancement'],
@@ -212,8 +236,14 @@ export class SettingsRpcHandlers {
           'ptah',
           params.key,
         );
+        if (params.key === BENCHMARK_SOURCES_KEY) {
+          return validateBenchmarkSources(value);
+        }
         return { success: true, value };
       } catch (error: unknown) {
+        if (params.key === BENCHMARK_SOURCES_KEY) {
+          return { success: false, error: 'Could not read benchmark sources' };
+        }
         this.logger.error('[RPC] settings:get failed', {
           key: params.key,
           error: error instanceof Error ? error.message : String(error),
@@ -237,8 +267,7 @@ export class SettingsRpcHandlers {
    * A key with an `ADVANCED_SETTINGS` descriptor is also value-checked: a
    * wrong type or an out-of-range value is refused with the descriptor's
    * plain-words message and nothing is written. Refusals are expected user
-   * input, so they are returned, not logged. Keys without a descriptor are
-   * written as given.
+   * input, so they are returned without logging.
    */
   private registerSet(): void {
     this.rpcHandler.registerMethod('settings:set', async (rawParams) => {
@@ -260,6 +289,11 @@ export class SettingsRpcHandlers {
         };
       }
       let value: unknown = params.value;
+      if (params.key === BENCHMARK_SOURCES_KEY) {
+        const checked = validateBenchmarkSources(value);
+        if (!checked.success) return checked;
+        value = checked.value;
+      }
       const setting = findAdvancedSetting(params.key);
       if (setting) {
         const checked = validateAdvancedSettingValue(setting, params.value);
@@ -278,6 +312,17 @@ export class SettingsRpcHandlers {
               value,
             );
           }
+          if (params.key === BENCHMARK_SOURCES_KEY && params.benchmarkBase !== undefined) {
+            // Compare normalized values in the same turn as the provider's cache update.
+            const base = SourceRegistrySchema.safeParse(params.benchmarkBase);
+            const current = SourceRegistrySchema.safeParse(
+              this.workspaceProvider.getConfiguration('ptah', params.key),
+            );
+            if (!base.success || !current.success ||
+                JSON.stringify(base.data) !== JSON.stringify(current.data)) {
+              return { success: false, error: 'Benchmark sources changed' };
+            }
+          }
           await this.workspaceProvider.setConfiguration(
             'ptah',
             params.key,
@@ -286,6 +331,9 @@ export class SettingsRpcHandlers {
           return { success: true };
         } catch (error: unknown) {
           if (error instanceof RemotePermissionRefusal) throw error;
+          if (params.key === BENCHMARK_SOURCES_KEY) {
+            return { success: false, error: 'Could not save benchmark sources' };
+          }
           if (error instanceof BackgroundPinNotSaveableError) throw error;
           if (error instanceof RpcUserError) {
             return { success: false, error: error.message };
@@ -416,26 +464,14 @@ export class SettingsRpcHandlers {
         let parsedData: unknown;
         try {
           parsedData = JSON.parse(fileContent);
-        } catch (parseError) {
-          this.logger.warn('[RPC] settings:import - malformed JSON', {
-            filePath,
-            error:
-              parseError instanceof Error
-                ? parseError.message
-                : String(parseError),
-          });
+        } catch {
+          this.logger.warn('[RPC] settings:import - malformed JSON');
           return {
             cancelled: false,
             result: {
               imported: [],
               skipped: [],
-              errors: [
-                `Malformed JSON: ${
-                  parseError instanceof Error
-                    ? parseError.message
-                    : String(parseError)
-                }`,
-              ],
+              errors: ['Malformed JSON'],
             },
           };
         }
@@ -490,6 +526,19 @@ export class SettingsRpcHandlers {
             },
           };
         }
+        // Preflight before the import service can mutate any other setting.
+        if (Object.hasOwn(validated.config, BENCHMARK_SOURCES_KEY)) {
+          const checked = validateBenchmarkSources(
+            validated.config[BENCHMARK_SOURCES_KEY],
+          );
+          if (!checked.success) {
+            return {
+              cancelled: false,
+              result: { imported: [], skipped: [], errors: [checked.error] },
+            };
+          }
+          validated.config[BENCHMARK_SOURCES_KEY] = checked.value;
+        }
         const exportData = validated as unknown as PtahSettingsExport;
         return await this.permissionGuard.serialize(
           source,
@@ -532,6 +581,10 @@ export class SettingsRpcHandlers {
                   }
                   importResult.imported.push(configKey);
                 } catch (configError) {
+                  if (key === BENCHMARK_SOURCES_KEY) {
+                    importResult.errors.push('Could not save benchmark sources');
+                    continue;
+                  }
                   importResult.errors.push(
                     `config:${key}: ${
                       configError instanceof Error

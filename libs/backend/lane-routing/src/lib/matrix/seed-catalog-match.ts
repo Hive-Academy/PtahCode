@@ -1,5 +1,6 @@
 import { OUTCOME_TASK_KINDS, type OutcomeTaskKind } from '@ptah-extension/shared';
 import { DIAGNOSTIC_LINE_MAX_CHARS } from '../routing-constants';
+import type { LaneRoutingLogger } from '../lane-routing-logger';
 import type { CapabilityMatrix, MatrixProfile } from './matrix.types';
 import { isStale } from './seed-source';
 
@@ -38,16 +39,37 @@ export function matchSeedToCatalog(matrix: CapabilityMatrix, lanes: readonly See
   return { matched, unmatchedProfiles, freshMatchedFamilies: freshFamilies.size };
 }
 
+export function catalogDiagnostics(
+  seed: { readonly measured: CapabilityMatrix; readonly hasSeedOverride: boolean },
+  nowMs: number,
+  logger?: LaneRoutingLogger,
+) {
+  const detail = seed.hasSeedOverride ? 'effort' : 'model';
+  return (lanes: readonly SeedCatalogLane[], incompleteFamilies?: ReadonlySet<string>) => {
+    const diagnostic = formatUnmatchedSeedCatalog(seed.measured, lanes, nowMs, incompleteFamilies, detail);
+    if (diagnostic === undefined) return undefined;
+    logger?.debug('[lane-routing] seed profiles with no installed lane', {
+      unmatched: diagnostic.identifiers,
+    });
+    return diagnostic.reason;
+  };
+}
+
 export function formatUnmatchedSeedCatalog(
   matrix: CapabilityMatrix,
   lanes: readonly SeedCatalogLane[],
   nowMs: number,
   incompleteFamilies?: ReadonlySet<string>,
+  detail: 'model' | 'effort' = 'model',
 ): { readonly identifiers: readonly string[]; readonly reason: string } | undefined {
   const { unmatchedProfiles } = matchSeedToCatalog(matrix, lanes, nowMs);
-  const identifiers = unmatchedProfiles
-    .filter(({ family }) => !incompleteFamilies?.has(family))
-    .map(({ family, model, effort }) => `${family}/${model}${effort === undefined ? '' : `/${effort}`}`);
+  const unmatched = new Set<string>();
+  for (const { family, model, effort } of unmatchedProfiles) {
+    if (incompleteFamilies?.has(family)) continue;
+    const id = `${family}/${model}`;
+    unmatched.add(detail === 'effort' && effort !== undefined ? `${id}/${effort}` : id);
+  }
+  const identifiers = [...unmatched];
   if (identifiers.length === 0) return undefined;
 
   const reason = `seed-catalog-unmatched: ${identifiers.join(', ')}`;

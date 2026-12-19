@@ -12,6 +12,7 @@
 
 import {
   ADVANCED_SETTINGS,
+  DEFAULT_BENCHMARK_SOURCES,
   DEFAULT_CODEX_SANDBOX_MODE,
   SESSION_BUDGET_SETTINGS,
 } from '@ptah-extension/shared';
@@ -139,6 +140,7 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.windowsJobs',
   'agentOrchestration.hostRouting',
   'agentOrchestration.spawnRoutingPolicy',
+  'agentOrchestration.benchmarkSources',
   // Lane rotation inside the closeness band. Default true keeps today's
   // cyclic pick. A flip joins ROUTING_KEYS so a cached routing notice refreshes.
   'agentOrchestration.laneRotation',
@@ -338,6 +340,7 @@ export const ENHANCE_TIMEOUT_DEFAULT_MS = 120_000;
  * unset. Each key here must also be in `FILE_BASED_SETTINGS_KEYS`.
  */
 export const FILE_BASED_OBJECT_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  'agentOrchestration.benchmarkSources',
   'agentOrchestration.cliLaneDefaults',
   // `DecisionModelSelection` (TASK_2026_646_136a), e.g. `{ kind, model }`.
   'agentOrchestration.decisionModel',
@@ -398,6 +401,8 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'agentOrchestration.windowsJobs': false,
   'agentOrchestration.hostRouting': true,
   'agentOrchestration.spawnRoutingPolicy': 'enforce',
+  // Local documents stay on this machine. Keep out of KNOWN_CONFIG_KEYS.
+  'agentOrchestration.benchmarkSources': DEFAULT_BENCHMARK_SOURCES,
   // Missing or non-boolean reads stay "on" in the routing reader (R1).
   'agentOrchestration.laneRotation': true,
   // Missing or non-boolean reads stay "on" in the performance routing reader.

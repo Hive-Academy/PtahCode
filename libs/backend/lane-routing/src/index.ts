@@ -86,6 +86,7 @@ export type {
   StructuredDecisionRequest,
 } from './lib/decision-model/structured-decision.port';
 export { registerLaneRoutingServices } from './lib/di/register';
+export { findPackagedConflict } from './lib/matrix/strength-profile';
 export type { PhaseDefinitionReader } from './lib/phase-definition-reader.port';
 export { PhaseDefinitionFileReader } from './lib/phase-definition-file.reader';
 export type {

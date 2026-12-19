@@ -1,5 +1,7 @@
 import {
   buildDecisionPayload,
+  formatDecisionOptionLabel,
+  type DecisionOption,
   REQUEST_TEXT_MAX_CHARS,
   sanitizeGuidance,
   type DecisionPayloadInput,
@@ -63,6 +65,30 @@ const incidentPhases: readonly LaneQuestion[] = ([
 });
 
 describe('decision payload', () => {
+  it('limits both formats to three known tags and prior uncertainty', () => {
+    const strength = {
+      tags: ['private text', 'https://private', '/private', 'backend', 'testing', 'review', 'speed'],
+      confidence: 0.65,
+      contributions: [{ row: 'private' }],
+    };
+    const option = { ...codex, strength } as DecisionOption;
+    const payload = buildDecisionPayload({
+      ...input,
+      questions: [{
+        kind: 'lane-choice', phaseId: 'build', instructions: 'Choose',
+        options: [option, { ...glm, strength: { tags: [], confidence: 0.5 } }],
+      }],
+    });
+    expect(payload.questions['build'].criteria).toEqual({
+      o1: 'e1 80 unknown 13 tags backend/review/testing prior uncertainty 35%',
+      o2: 'e2 75 unknown 0 prior uncertainty 50%',
+    });
+    expect(JSON.stringify(payload)).not.toContain('private');
+    expect(formatDecisionOptionLabel(option)).toBe(
+      formatDecisionOptionLabel(codex) + ', tags backend/review/testing, prior uncertainty 35%',
+    );
+  });
+
   it('emits the allowlisted fields and short option labels in ranked order', () => {
     const payload = buildDecisionPayload(input);
     expect(payload).toEqual({

@@ -1,4 +1,4 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, computed, signal } from '@angular/core';
 import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
 import type {
   AgentGetCapabilityMatrixResult,
@@ -14,6 +14,10 @@ export class DecisionMatrixDashboardStore {
   private ratingsRequest = 0;
   readonly evidence = this.evidenceState.asReadonly();
   readonly ratings = this.ratingsState.asReadonly();
+  readonly sourceSummaries = computed(() => {
+    const ratings = this.ratings();
+    return typeof ratings === 'string' ? undefined : ratings.sourceSummaries;
+  });
   readonly updatedAt = this.updatedAtState.asReadonly();
 
   /* eslint-disable @angular-eslint/prefer-inject -- This feature uses constructor injection. */

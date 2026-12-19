@@ -42,7 +42,7 @@ import { policyEffortForModel } from '../pipeline/tier-effort-policy';
 import { ANY_EFFORT, type ChoiceCell, type ChoiceEvidence, type ChoiceKey } from '../matrix/choice-evidence';
 import { AUTOMATIC_MATRIX_MODEL } from '../matrix/local-derivation';
 import type { ScoreLayers } from '../matrix/capability-matrix.store';
-import { FAMILY_PROFILE_MODEL, type MatrixCell } from '../matrix/matrix.types';
+import { FAMILY_PROFILE_MODEL, type MatrixCell, type StrengthProfile } from '../matrix/matrix.types';
 import { impliedSuffixEffort } from '../matrix/seed-catalog-match';
 import { isSystemCliLane, type RoutingCandidate } from './candidate.types';
 import type { ChoiceInput, EvidenceSource } from './choice.types';
@@ -72,6 +72,7 @@ export interface FallbackModel {
 
 /** What `CapabilityMatrixSnapshot.resolve` returns, minus store bookkeeping. */
 export interface ScoreCell {
+  readonly strength?: Pick<StrengthProfile, 'tags' | 'confidence'>;
   readonly layers?: ScoreLayers;
   readonly score: number;
   readonly cell: MatrixCell;
@@ -104,6 +105,7 @@ export interface ScoreInput {
 }
 
 export interface CandidateScore {
+  readonly strength?: ScoreCell['strength'];
   readonly parts?: ScoreParts;
   readonly total?: number;
   readonly candidate: RoutingCandidate;
@@ -198,6 +200,7 @@ export function score(
     candidate: input.candidate,
     model: chosen.model,
     provenance: chosen.provenance,
+    ...(chosen.effort === undefined ? {} : pairStrength(chosen.resolved)),
     ...legacyEfforts(chosen, listed, input.candidate, input.choice),
     score: chosen.resolved.score,
     total: chosen.resolved.total,
@@ -206,6 +209,13 @@ export function score(
     profileModel: chosen.resolved.profileModel,
     noProfile: chosen.resolved.noProfile,
   };
+}
+
+// Copy only model-facing fields. A resolved profile also carries source provenance.
+function pairStrength(cell: ScoreCell): Pick<CandidateScore, 'strength'> {
+  if (!cell.strength || scoreLayers(cell).user) return {};
+  const { tags, confidence } = cell.strength;
+  return { strength: { tags, confidence } };
 }
 
 interface ChoiceModel {
@@ -303,8 +313,8 @@ function scoreChoice(
 
   const resolve = (model: ChoiceModel, effort: ModelEffort): ScoredPair => {
     const key = keyFor(model, effort);
-    const base = matrix.resolvePair?.(key.family, model.id, taskKind, effort)
-      ?? matrix.resolve(key.family, model.id, taskKind);
+    const pairCell = matrix.resolvePair?.(key.family, model.id, taskKind, effort);
+    const base = pairCell ?? matrix.resolve(key.family, model.id, taskKind);
     assertCell(base, key.family, model.id, taskKind);
     const pair = choiceScoreCell(base, key, evidence, model.id === fallback.id);
     const resolved = scoreResolvedCell(candidate, pair.cell, input.preferenceRank, undefined, {
@@ -317,7 +327,11 @@ function scoreChoice(
       model,
       effort,
       pairProfile: base.pairProfile,
-      resolved: { ...resolved, parts: { ...resolved.parts, effort, evidence: pair.evidence } },
+      resolved: {
+        ...resolved,
+        ...(pairCell === undefined ? {} : pairStrength(pairCell)),
+        parts: { ...resolved.parts, effort, evidence: pair.evidence },
+      },
     };
   };
   const baseline = resolve(fallback, fallbackEffort);
@@ -413,6 +427,7 @@ function scoreChoice(
     effort: selected.effort,
     ...(shouldRouteEffort(selected, choice)
       ? { routedEffort: selected.effort } : {}),
+    ...(selected.resolved.strength && { strength: selected.resolved.strength }),
     score: selected.resolved.score,
     total: exploit.resolved.total,
     parts,

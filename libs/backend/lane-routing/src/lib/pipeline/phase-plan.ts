@@ -752,6 +752,7 @@ function toOption(row: ScoredCandidate, nowMs?: number): DecisionOption {
     ...(row.scored.effort === undefined ? {} : { effort: row.scored.effort }),
     limitState: limitOf(row.candidate),
     score: effectiveTotal(row.scored),
+    ...(row.scored.strength && { strength: row.scored.strength }),
     ...(facts === '' ? {} : { facts }),
   };
 }
