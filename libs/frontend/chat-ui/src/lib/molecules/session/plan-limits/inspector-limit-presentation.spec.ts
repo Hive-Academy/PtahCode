@@ -523,6 +523,20 @@ describe('inspectorLimitProvider', () => {
     expect(cellFor(140)?.filledSegments).toBe(9);
   });
 
+  it.each<[number, PlanWindowState, number]>([
+    [72, 'not-confirmed', 7],
+    [30, 'ok', 3],
+  ])('keeps the floor fill for %i percent (%s)', (percent, state, expected) => {
+    const model = inspectorLimitProvider(
+      provider({
+        windows: [
+          windowTile('plan:claude:weekly', { windowKey: 'weekly', percent, state }),
+        ],
+      }),
+    );
+    expect(model.cells[0]?.filledSegments).toBe(expected);
+  });
+
   it('never rounds a percent up to 100 unless the limit is reached', () => {
     const at = (percent: number, state: PlanWindowState) =>
       inspectorLimitProvider(
