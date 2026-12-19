@@ -103,11 +103,27 @@ calls the activation host. If the record has `terminalStatus === 'stopped'`, it 
    text when `endState` reports a stop; it returns the original text otherwise.
 4. `parent-delivery-drainer.service.spec.ts`: a stopped child as recipient gets no host call and reason `stopped`.
 
-## Status
+## Result
 
-| Step | State |
-| --- | --- |
-| Hazards extracted (R1 sent) | done |
-| Failing tests | pending |
-| Core fix | pending |
-| Safety gaps | pending |
+| Step | Commit | State |
+| --- | --- | --- |
+| Hazards and design | ebd45ce2f1 | done |
+| Failing tests (12 new) | 82b452fcaf | done |
+| Core fix (queue gate, fallback, stale note) | 35bd882fdf | done |
+| Gap 2: no auto-resume of a stopped child | d095eaab06 | done |
+| Gap 1: stop child CLI lanes on session stop | 27d7fbc645 | done |
+
+Checks (focused, run once at the final head): jest 374 tests in 3 cli-agent-runtime specs, 43 in the pump
+spec, 54 in 2 related agent-sdk specs, all pass. `tsc --noEmit` passes for libs/shared, libs/backend/agent-sdk
+and libs/backend/cli-agent-runtime. ESLint on the 11 changed source files: 0 errors (max-lines warnings
+existed before). CI is the full gate and has not run: nothing is pushed.
+
+## Follow-ups (not in this round)
+
+1. Hard cap on child reports in code (prompt-only today: 30 per 60 s, exact-repeat block).
+2. `queuedInputCount` and `renderAtDelivery` for Codex and provider-session adapters.
+3. Coalesce queued lane notices at yield time (root-cause item 3).
+4. Same-source duplicate settle (item 6) and old recap reprint (item 7).
+5. Child reports (`<agent-report>`) queued in the parent also lack a stale note after a stop.
+6. A child pruned from ended history is neither annotated nor blocked from resume (H7 residual).
+7. `onTurnFailed` still signals once per failed turn.
