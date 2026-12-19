@@ -194,6 +194,14 @@ function streamOf(
   };
 }
 
+/** Yields the given messages, then rejects like a broken SDK stream. */
+function throwingStream(messages: SdkMessage[]): Scenario {
+  return async function* () {
+    for (const message of messages) yield message;
+    throw new Error('stream broke');
+  };
+}
+
 /** Yields partial text, then hangs until the phase signal aborts. */
 function hangingStream(afterPartial?: () => void): Scenario {
   return async function* (signal: AbortSignal) {
@@ -1054,6 +1062,67 @@ describe('MultiPhaseAnalysisService', () => {
       expect(await fs.exists(join(WORKSPACE, 'CLAUDE.md'))).toBe(false);
     });
 
+    it('classifies a bare error result as quota when the latest retry was a 429', async () => {
+      scenarios = [
+        streamOf([
+          {
+            type: 'system',
+            subtype: 'api_retry',
+            session_id: 'sdk-session-default',
+            error: 'rate_limit',
+            error_status: 429,
+            retry_delay_ms: 1_000,
+            max_retries: 3,
+          },
+          quotaResult({
+            subtype: 'error_during_execution',
+            errors: ['rate limited'],
+          }),
+        ]),
+      ];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+
+      expect(result.value!.phases['project-profile'].status).toBe('failed');
+      expect(result.value!.phases['project-profile'].error).toContain('quota');
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(finalPhaseLabel()).toBe(
+        'Analysis blocked: provider quota exhausted',
+      );
+    });
+
+    it('does not reuse a recovered 429 retry as quota evidence for a later error', async () => {
+      scenarios = [
+        streamOf([
+          {
+            type: 'system',
+            subtype: 'api_retry',
+            session_id: 'sdk-session-default',
+            error: 'rate_limit',
+            error_status: 429,
+            retry_delay_ms: 1_000,
+            max_retries: 3,
+          },
+          assistant('Recovered after the retry.'),
+          quotaResult({
+            subtype: 'error_during_execution',
+            errors: ['model exploded'],
+          }),
+        ]),
+        ...FILES.slice(1).map((file) => agentWritesFile(file)),
+      ];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+      });
+
+      expect(result.value!.phases['project-profile'].status).toBe('failed');
+      // A generic provider error does not stop the remaining phases.
+      expect(execute).toHaveBeenCalledTimes(4);
+    });
+
     it('accepts an ordinary valid analysis and indexes the four phase files', async () => {
       scenarios = FILES.map((file, index) => {
         const document = nativeDocument(index);
@@ -1481,6 +1550,29 @@ describe('MultiPhaseAnalysisService', () => {
       expect(await fs.readFile(join(WORKSPACE, 'CLAUDE.md'))).toBe(
         'PREVIOUS INDEX\n',
       );
+    });
+
+    it('restores the previous phase file when the stream throws after refusal evidence', async () => {
+      await storage.writeManifest(SLUG_DIR, await seedPausedManifest());
+      await storage.writePhaseFile(SLUG_DIR, FILES[0], 'OLD PROFILE');
+      await storage.writePhaseFile(SLUG_DIR, FILES[1], STALE_STUB);
+      scenarios = [throwingStream([quotaAssistant('rate_limit')])];
+
+      const result = await service.analyzeWorkspace(WORKSPACE, {
+        mcpServerRunning: true,
+        resume: true,
+      });
+
+      const manifest = result.value!;
+      expect(manifest.lifecycle).toBe('failed');
+      expect(manifest.phases['architecture-assessment']).toMatchObject({
+        status: 'failed',
+        error: expect.stringContaining('providerFailure=quota'),
+      });
+      // The exception is still recorded, but the refusal text did not replace
+      // the previous output.
+      expect(await fs.readFile(join(SLUG_DIR, FILES[1]))).toBe(STALE_STUB);
+      expect(execute).toHaveBeenCalledTimes(1);
     });
 
     it('retains the content and mtime fallback when stale-file removal is unavailable', async () => {

@@ -1585,13 +1585,19 @@ export class MultiPhaseAnalysisService {
         throw error;
       }
       if (!phaseAbortController.signal.aborted) {
-        capture.resultError =
+        const reason =
           error instanceof PhaseSessionIdentityError ||
           error instanceof PhaseSessionMissingError
             ? `${error.name}: ${error.message}`
             : error instanceof Error
               ? error.message
               : String(error);
+        // The stream may have captured refusal evidence before it threw; keep
+        // it visible in the recorded error instead of losing it to the text.
+        capture.resultError =
+          capture.providerFailure && !reason.includes(capture.providerFailure)
+            ? `${reason} (providerFailure=${capture.providerFailure})`
+            : reason;
       }
     } finally {
       masterAbortController.signal.removeEventListener('abort', onMasterAbort);
@@ -1728,7 +1734,8 @@ export class MultiPhaseAnalysisService {
    *
    * - Every `assistant` message contributes the concatenation of its `text`
    *   content blocks, and its `error` code is remembered. The LAST message
-   *   decides, so a retry that finally succeeded clears an earlier error.
+   *   decides, so a retry that finally succeeded clears an earlier error and
+   *   its retry cause.
    * - A rejected `rate_limit_event`, an assistant `error`, a non-success
    *   `result`, `result.is_error`, or a 4xx/5xx `api_error_status` makes the
    *   phase fail. Text never turns any of those into success.
@@ -1739,60 +1746,77 @@ export class MultiPhaseAnalysisService {
     stream: AsyncIterable<SDKMessage>,
     capture: PhaseTextCapture,
   ): AsyncIterable<SDKMessage> {
-    for await (const message of stream) {
-      const sessionId =
-        'session_id' in message && typeof message.session_id === 'string'
-          ? message.session_id.trim()
-          : '';
-      if (sessionId) {
-        if (isSystemInit(message)) {
-          if (capture.sessionId && capture.sessionId !== sessionId) {
-            capture.sessionId = null;
-            throw new PhaseSessionIdentityError(
-              'SDK system/init session_id disagrees with an earlier message',
-            );
+    try {
+      for await (const message of stream) {
+        const sessionId =
+          'session_id' in message && typeof message.session_id === 'string'
+            ? message.session_id.trim()
+            : '';
+        if (sessionId) {
+          if (isSystemInit(message)) {
+            if (capture.sessionId && capture.sessionId !== sessionId) {
+              capture.sessionId = null;
+              throw new PhaseSessionIdentityError(
+                'SDK system/init session_id disagrees with an earlier message',
+              );
+            }
+            capture.sessionId = sessionId;
+          } else if (capture.sessionId === null) {
+            capture.sessionId = sessionId;
           }
-          capture.sessionId = sessionId;
-        } else if (capture.sessionId === null) {
-          capture.sessionId = sessionId;
         }
-      }
-      if (message.type === 'assistant') {
-        // The LAST assistant message decides, exactly like
-        // QueryNetworkObserver: a retry that succeeded ends on a normal one.
-        capture.assistantError = message.error;
-        const text = extractAssistantText(message);
-        if (text) capture.assistantTexts.push(text);
-      } else if (message.type === 'rate_limit_event') {
-        if (message.rate_limit_info?.status === 'rejected') {
-          capture.rateLimitRejected = true;
+        if (message.type === 'assistant') {
+          // The LAST assistant message decides, exactly like
+          // QueryNetworkObserver: a retry that succeeded ends on a normal one.
+          capture.assistantError = message.error;
+          capture.retryFailure = undefined;
+          const text = extractAssistantText(message);
+          if (text) capture.assistantTexts.push(text);
+        } else if (message.type === 'rate_limit_event') {
+          if (message.rate_limit_info?.status === 'rejected') {
+            capture.rateLimitRejected = true;
+          }
+        } else if (
+          message.type === 'system' &&
+          'subtype' in message &&
+          message.subtype === 'api_retry'
+        ) {
+          capture.retryFailure =
+            message.error_status === null
+              ? 'transport'
+              : (classifyHttpStatus(message.error_status) ??
+                classifyAssistantError(message.error) ??
+                undefined);
+        } else if (message.type === 'result') {
+          this.captureResultMessage(message, capture);
         }
-      } else if (
-        message.type === 'system' &&
-        'subtype' in message &&
-        message.subtype === 'api_retry'
-      ) {
-        capture.retryFailure =
-          message.error_status === null
-            ? 'transport'
-            : (classifyHttpStatus(message.error_status) ??
-              classifyAssistantError(message.error) ??
-              undefined);
-      } else if (message.type === 'result') {
-        this.captureResultMessage(message, capture);
+        yield message;
       }
-      yield message;
+    } finally {
+      // Runs after a normal end, an exception, AND a consumer return. Only an
+      // unfinished stream needs the fallback classification: a result already
+      // classified itself, and a throw must keep the evidence it captured
+      // instead of losing it to the exception text.
+      if (!capture.resultSeen) {
+        this.classifyUnfinishedCapture(capture);
+      }
     }
-    if (!capture.resultSeen) {
-      const kind =
-        (capture.rateLimitRejected
-          ? 'quota'
-          : classifyAssistantError(capture.assistantError)) ??
-        capture.retryFailure;
-      if (kind) {
-        capture.providerFailure = kind;
-        capture.resultError ??= `SDK stream ended without a result after a provider failure (kind=${kind})`;
-      }
+  }
+
+  /**
+   * Classify a stream that ended or threw before any `result`. The latest
+   * evidence decides: a recovered retry was cleared by the later normal
+   * assistant message, so only an unrecovered one is used here.
+   */
+  private classifyUnfinishedCapture(capture: PhaseTextCapture): void {
+    const kind =
+      (capture.rateLimitRejected
+        ? 'quota'
+        : classifyAssistantError(capture.assistantError)) ??
+      capture.retryFailure;
+    if (kind) {
+      capture.providerFailure = kind;
+      capture.resultError ??= `SDK stream ended without a result after a provider failure (kind=${kind})`;
     }
   }
 
@@ -1839,13 +1863,15 @@ export class MultiPhaseAnalysisService {
     capture.resultReceived = false;
     // The turn ceiling keeps its own handling even though the real SDK sets
     // `is_error` on it; every other error-shaped result is a provider failure.
+    // The latest retry cause outranks the generic subtype fallback: a 429 retry
+    // followed by a bare error result is still quota evidence.
     const kind =
       hardKind ??
       (subtype === 'error_max_turns'
         ? null
-        : (classifyResultSubtype(subtype) ??
-          (result.is_error === true ? 'provider' : null))) ??
-      capture.retryFailure;
+        : (capture.retryFailure ??
+          classifyResultSubtype(subtype) ??
+          (result.is_error === true ? 'provider' : null)));
     if (kind) capture.providerFailure = kind;
     const details = Array.isArray(result.errors)
       ? `: ${result.errors.map(String).join('; ')}`
