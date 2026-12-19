@@ -57,6 +57,14 @@ export interface McpCallerBinding {
    * server rejects those five tools for every other caller.
    */
   readonly cronWriteApproval?: boolean;
+  /**
+   * `true` only on a credential of a chat tab, where a person can answer a
+   * permission card. The browser namespace then asks this person before an
+   * action on a real Chrome profile that the settings put behind an approval.
+   * No permission mode and no stored rule skips that card. For every other
+   * caller such an action is denied at once, because nobody can approve it.
+   */
+  readonly browserApproval?: boolean;
   /** Per-call approval integration for a session's workspace connectors. */
   readonly gatewayApproval?:
     | { readonly mode: 'host-prompted' }
