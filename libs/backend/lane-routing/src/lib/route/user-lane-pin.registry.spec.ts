@@ -17,11 +17,21 @@ describe('UserLanePinRegistry', () => {
     ['codex', codex, api],
     ['عربيCODEX (API)+عربي', api, codex],
     ['do not use GeMiNi', agy, api],
+    ['/codex fix this', codex, api],
+    ['Use Codex. Then stop.', codex, api],
     ['x'.repeat(100_000) + ' CODEX', codex, api],
   ] as const)('matches complete lane names (%#)', (text, named, absent) => {
     note(text);
     expect(registry.verify([tabId], named, lanes)).toBe('named');
     expect(registry.verify([tabId], absent, lanes)).toBe('not-named');
+  });
+
+  it.each([
+    'Follow CODEX.md and fix the bug', 'see ~/.codex/config.toml', 'open src/codex/run.ts',
+    'C:\\repo\\codex', 'edit .codex', 'libs/codex',
+  ])('does not read a file or a path as a lane name: %s', (text) => {
+    note(text);
+    expect(registry.verify([tabId], codex, lanes)).toBe('not-named');
   });
 
   it('rejects shared names, partial identifiers and newly ambiguous names', () => {

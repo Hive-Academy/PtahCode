@@ -14,3 +14,5 @@
 | 10 | Registry undo is per record, so overlapping failed sends can be undone in any order | batch C report, coordinator fix | user-lane-pin.registry.ts |
 | 11 | Gateway text counts only with proof of a human author; absent proof neither grants nor clears | batch C report | Telegram and Slack adapters carried no bot flag |
 | 12 | Text typed directly to a lane, peer session or subagent is not recorded (follow-up); fails closed | batch C report | recipient is resolved inside cli-agent-runtime and agent-sdk |
+| 13 | Code review: REVISE. All findings fixed, two wider limits recorded as follow-ups | code review | code-review.md |
+| 14 | Feedback provenance is required, so a new caller cannot record generated text by omission | code review S2 | agent-feedback-sender.token.ts |

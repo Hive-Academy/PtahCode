@@ -367,7 +367,7 @@ describe('SubagentLaneComposerComponent', () => {
     expect(send).toHaveBeenCalledWith(
       { sessionId: 'session-1' },
       'Continue the Explore sub-agent (agent id a01) that worked on "Map the repo" with this message from me:\n\nAdd tests',
-      'Add tests',
+      { authoredText: 'Add tests' },
     );
     expect(field(fixture).value).toBe('');
     const status = byId(fixture, 'subagent-composer-status');

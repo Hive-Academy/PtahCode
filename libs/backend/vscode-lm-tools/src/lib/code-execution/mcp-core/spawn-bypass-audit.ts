@@ -85,7 +85,10 @@ export function auditSpawnStart(
   const replacement = warnings?.find((warning) => warning.code === 'pin-not-user-named');
   if (replacement) {
     record(route, ctx, audit, 'routed', laneId, () => agentId);
-    record(route, ctx, audit, 'refusal', replacement.ignoredLane, () => 'ignored-pin:' + agentId);
+    // The router can pick the same lane on its own. Then nothing was refused.
+    if (replacement.ignoredLane !== replacement.startedLane) {
+      record(route, ctx, audit, 'refusal', replacement.ignoredLane, () => 'ignored-pin:' + agentId);
+    }
     return;
   }
   switch (audit.intent) {

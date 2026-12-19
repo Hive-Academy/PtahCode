@@ -868,11 +868,25 @@ describe('host-verified spawn pins', () => {
     expect(deps.route.rankForSpawn).not.toHaveBeenCalled();
   });
 
+  it('decides at most twice when the authorization keeps changing during ranking', async () => {
+    const deps = fixture();
+    let calls = 0;
+    // Named at each entry, not named after each ranking.
+    const verifyUserPin = jest.fn(() => (calls++ % 3 === 2 ? 'not-named' as const : 'named' as const));
+    const decision = await resolveSpawnRoute(
+      { task: 'work', cli: 'codex', pinReason: 'user' }, { ...deps, verifyUserPin },
+    );
+    expect(decision.refusal?.code).toBe('ranking-unavailable');
+    expect(deps.route.rankForSpawn).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['http', 'stdio'] as const)('fails closed on missing ranking and unknown resumes over %s', async transport => {
     const deps = { ...fixture(), transport };
     const args = { task: 'work', cli: 'codex' } as const;
     deps.route.rankForSpawn.mockResolvedValue(unavailable);
-    expect((await resolveSpawnRoute(args, deps)).refusal?.code).toBe('ranking-unavailable');
+    const refused = (await resolveSpawnRoute(args, deps)).refusal;
+    expect(refused?.code).toBe('ranking-unavailable');
+    expect(refused?.message).toContain('Ignored pin for codex. Only the user can name a lane');
     expect((await resolveSpawnRoute(args, { ...deps, route: {} })).refusal?.code).toBe('ranking-unavailable');
     const resume = { ...args, task: 'Resume the Codex lane and use Codex again', resume_session_id: 'previous' };
     expect((await resolveSpawnRoute(resume, deps)).spawnArgs.cli).toBe('claude');

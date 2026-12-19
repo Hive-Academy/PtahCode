@@ -1,0 +1,21 @@
+# Code logic review
+
+Independent review of `52816ec6a2..8edd5e87da`. Verdict: REVISE. No blocking finding.
+
+| ID | Severity | Finding | Result |
+| --- | --- | --- | --- |
+| S1 | Serious | An identical spawn within 120 s replayed the dropped pin after the user named the lane | Fixed: such a replay is no longer valid |
+| S2 | Serious | Conflict and review-comment prompts of git-ui were recorded as typed text | Fixed: provenance is a required argument of the sender |
+| M1 | Moderate | File names and paths (`CLAUDE.md`, `src/codex/`) counted as a mention | Fixed in the matcher |
+| M2 | Moderate | The team builder and new-project messages mixed generated text into the recorded text | Fixed: only the user's own field is recorded |
+| M3 | Moderate | A refusal after a dropped pin did not name the pin | Fixed |
+| m1 | Minor | Repeated resolution had no limit | Fixed: one retry, then a refusal |
+| m2 | Minor | A refusal event was counted when the router chose the same lane | Fixed |
+| m3 | Minor | A resume record with an unknown CLI fell back with the caller's lane | Fixed: refused |
+
+## Accepted limits, worse than the plan describes
+- A trusted resume does not check which session owned the lane. A session that has the CLI
+  session ID of another lane can continue that lane with a new task. Follow-up.
+- `preferences.prefer` adds 12 points, so it can decide between close lanes. Follow-up.
+- `cursor` and `pi` are also ordinary words, so ordinary text can name them.
+- `Codex/Gemini`, written with a slash, names neither lane.

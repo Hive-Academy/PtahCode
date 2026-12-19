@@ -33,6 +33,7 @@ import {
   publicSpawnRouting,
   resolveSpawnRoute,
   SpawnRouteRefusal,
+  droppedPinIsNowNamed,
   spawnRouteContext,
 } from '../mcp-core/spawn-route-resolver';
 import { markTransportDispatch } from '../namespace-builders/agent-namespace.builder';
@@ -612,6 +613,7 @@ export class AgentToolDispatcher {
           return spawned;
         },
         (spawned) =>
+          !droppedPinIsNowNamed(spawned, this.ptahAPI.route, routeOwner) &&
           isSpawnReplayValid(
             spawned.agentId,
             (id) => this.ptahAPI.agent.status(id),

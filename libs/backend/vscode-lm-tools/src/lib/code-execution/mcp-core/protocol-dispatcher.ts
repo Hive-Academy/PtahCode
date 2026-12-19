@@ -2,6 +2,7 @@ import {
   publicSpawnRouting,
   resolveSpawnRoute,
   SpawnRouteRefusal,
+  droppedPinIsNowNamed,
   spawnRouteContext,
 } from './spawn-route-resolver';
 import {
@@ -1645,6 +1646,7 @@ async function handleIndividualTool(
                 );
               },
               (spawned) =>
+                !droppedPinIsNowNamed(spawned, ptahAPI.route, routeOwner) &&
                 isSpawnReplayValid(
                   spawned.agentId,
                   (id) => ptahAPI.agent.status(id),

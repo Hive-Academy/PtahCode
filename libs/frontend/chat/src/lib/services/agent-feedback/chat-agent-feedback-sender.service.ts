@@ -1,6 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 import type {
   AgentFeedbackSendResult,
+  AgentFeedbackProvenance,
   AgentFeedbackTarget,
   IAgentFeedbackSender,
 } from '@ptah-extension/core';
@@ -29,7 +30,7 @@ export class ChatAgentFeedbackSender implements IAgentFeedbackSender {
   async send(
     target: AgentFeedbackTarget,
     text: string,
-    authoredText?: string,
+    provenance: AgentFeedbackProvenance,
   ): Promise<AgentFeedbackSendResult> {
     if (!text.trim()) {
       return { sent: false, error: 'There is no feedback to send.' };
@@ -48,7 +49,7 @@ export class ChatAgentFeedbackSender implements IAgentFeedbackSender {
       };
     }
     try {
-      const outcome = await this.chatStore.sendOrQueueMessage(text, { tabId, authoredText });
+      const outcome = await this.chatStore.sendOrQueueMessage(text, { tabId, ...provenance });
       return outcome.success
         ? { sent: true }
         : {

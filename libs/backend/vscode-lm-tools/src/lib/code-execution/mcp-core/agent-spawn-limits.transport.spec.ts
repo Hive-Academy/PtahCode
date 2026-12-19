@@ -388,20 +388,23 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('spawn audit 
 async function twiceOverStdio(
   h: Harness,
   args: Record<string, unknown>,
+  between?: () => void,
 ): Promise<ReturnType<typeof resultText>[]> {
   const dispatcher = new AgentToolDispatcher(h.ptahAPI, quietLogger(), 'caller-B');
   const request: MCPRequest = { jsonrpc: '2.0', id: 'limits', method: 'tools/call' };
-  return [
-    resultText(await dispatcher.dispatch('agent_spawn', request, args)),
-    resultText(await dispatcher.dispatch('agent_spawn', request, args)),
-  ];
+  const first = resultText(await dispatcher.dispatch('agent_spawn', request, args));
+  between?.();
+  return [first, resultText(await dispatcher.dispatch('agent_spawn', request, args))];
 }
 
 async function twiceOverHttp(
   h: Harness,
   args: Record<string, unknown>,
+  between?: () => void,
 ): Promise<ReturnType<typeof resultText>[]> {
-  return [await overHttp(h, args), await overHttp(h, args)];
+  const first = await overHttp(h, args);
+  between?.();
+  return [first, await overHttp(h, args)];
 }
 
 describe.each([['http', twiceOverHttp], ['stdio', twiceOverStdio]] as const)('spawn replay over %s', (transport, twice) => {
@@ -467,6 +470,25 @@ describe.each([['http', twiceOverHttp], ['stdio', twiceOverStdio]] as const)('sp
     expect(failed.isError).toBe(true);
     expect(h.spawn).toHaveBeenCalledTimes(2);
     expect(route.recordBypass).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts the pinned lane when the user names it between two identical calls', async () => {
+    const h = harness(SPAWNED);
+    let named = false;
+    const route = h.ptahAPI.route;
+    route.readSpawnRoutingPolicy = () => 'enforce';
+    route.verifyUserPin = (_caller, selector) =>
+      named && 'cli' in selector && selector.cli === 'codex' ? 'named' : 'not-named';
+    route.rankForSpawn = jest.fn(async ({ pin }) => ({
+      kind: 'chosen' as const, executor: { cli: pin ?? 'antigravity' },
+      facts: { ...fixtureRouting().facts, laneId: pin ?? 'antigravity' }, alternative: null,
+    }));
+    const args = { cli: 'codex', task: `named later over ${transport}`, pinReason: 'user asked' };
+    const [first, second] = await twice(h, args, () => { named = true; });
+    expect(first.text).toContain('Ignored pin for codex');
+    expect(second.text).not.toContain('Replay of earlier spawn');
+    expect(second.text).not.toContain('Ignored pin');
+    expect(h.spawn.mock.calls.map(([request]) => request.cli)).toEqual(['antigravity', 'codex']);
   });
 
   it('keeps the pinned-at-limit warning on an identical retry (PR #1684 review)', async () => {

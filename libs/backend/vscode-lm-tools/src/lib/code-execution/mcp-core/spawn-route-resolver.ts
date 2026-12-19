@@ -216,9 +216,26 @@ function canReplayResumeFacts(
   return ownership !== 'foreign' && ownership !== 'active-phase-missing';
 }
 
+/**
+ * A replay must not repeat a dropped pin after the user named that lane. The
+ * spawn reply tells the agent that the user can do exactly that.
+ */
+export function droppedPinIsNowNamed(
+  spawned: { readonly routingWarnings?: readonly SpawnRoutingWarning[] },
+  route: Partial<SpawnRouteReader> | undefined,
+  callerSessionId: string | undefined,
+): boolean {
+  const dropped = spawned.routingWarnings?.find((warning) => warning.code === 'pin-not-user-named');
+  if (!dropped || !callerSessionId || !route?.verifyUserPin) return false;
+  const system = AgentSpawnArgsSchema.shape.cli.safeParse(dropped.ignoredLane);
+  return route.verifyUserPin(callerSessionId, system.success && system.data
+    ? { cli: system.data } : { ptahCliId: dropped.ignoredLane }) === 'named';
+}
+
 export async function resolveSpawnRoute(
   input: SpawnArgs,
   deps: SpawnRouteResolverDependencies,
+  retried = false,
 ): Promise<SpawnRouteResolution> {
   const { pinReason, routingSource: _clientSource, routingContext, ...spawnArgs } = AgentSpawnArgsSchema.parse(input);
   let reason = pinReason ?? null;
@@ -263,7 +280,13 @@ export async function resolveSpawnRoute(
     audit: { policy, intent, laneSelectedBy, hasPinReason: pinReason !== undefined },
   });
   const refuse = (code: SpawnRouteRefusalCode, message: string) =>
-    result(namedLane ? 'pin' : spawnArgs.route ? 'route' : 'ranking', { refusal: { code, message } });
+    result(namedLane ? 'pin' : spawnArgs.route ? 'route' : 'ranking', { refusal: { code, message: ignoredLane
+      ? `Ignored pin for ${ignoredLane}. Only the user can name a lane in their latest message. ${message}`
+      : message } });
+  // The user spoke while ranking ran. Decide once more, never in a loop.
+  const reresolve = () => retried
+    ? Promise.resolve(refuse('ranking-unavailable', 'The lane authorization changed during routing. Retry.'))
+    : resolveSpawnRoute(input, deps, true);
 
   const selected = (
     selector: Selector,
@@ -372,7 +395,10 @@ export async function resolveSpawnRoute(
         return selected(selector, resumedFacts, null, 'route', undefined, undefined,
           replayModel ? { model: replayModel } : undefined);
       }
-      if (!selector) return result('native-fallback');
+      if (!selector) {
+        if (verify) return refuse('resume-record-missing', 'The resume record names an unknown lane.');
+        return result('native-fallback');
+      }
       const pick = await rank({ pin: laneId, sourceOverride: facts?.source ?? 'pin', calibration: facts?.calibration ?? null }, selector, undefined, true);
       if (pick.kind !== 'unavailable' && pick.facts.laneId === laneId) {
         return selected(selector, pick.facts, pick.alternative, 'pin');
@@ -533,10 +559,10 @@ export async function resolveSpawnRoute(
         const ranked = pick.kind !== 'unavailable' && pick.facts.laneId === effectivePinnedLane ? pick : undefined;
         if (pick.kind === 'unavailable' && pick.cause === 'unknown-lane') {
           const installed = await checkLane(effectivePinSelector);
-          if (unverified(effectivePinSelector)) return resolveSpawnRoute(input, deps);
+          if (unverified(effectivePinSelector)) return reresolve();
           if (installed === false || !deps.route.hasSpawnLane) return refuse('unknown-lane', pick.reason);
         }
-        if (unverified(effectivePinSelector)) return resolveSpawnRoute(input, deps);
+        if (unverified(effectivePinSelector)) return reresolve();
         if (ignoredLane && !ranked) return refuse('ranking-unavailable', 'The router could not resolve the authorized phase pin.');
         const alternative = heldAlternative(ranked);
         const held = ranked?.kind === 'pin-held' ? ranked : undefined;
@@ -663,11 +689,11 @@ export async function resolveSpawnRoute(
     const ranked = pick.kind !== 'unavailable' && pick.facts.laneId === namedLane ? pick : undefined;
     if (!ranked && policy !== 'off') {
       const installed = await checkLane(pin);
-      if (unverified(pin)) return resolveSpawnRoute(input, deps);
+      if (unverified(pin)) return reresolve();
       if (pick.kind === 'unavailable' && pick.cause === 'unknown-lane' &&
         (installed === false || !deps.route.hasSpawnLane)) return refuse('unknown-lane', pick.reason);
     }
-    if (unverified(pin)) return resolveSpawnRoute(input, deps);
+    if (unverified(pin)) return reresolve();
     const overrideAlternative = heldAlternative(ranked);
     if (policy === 'enforce' && !reason) {
       const routeAlt = overrideAlternative ?? (
@@ -710,10 +736,10 @@ export async function resolveSpawnRoute(
     const ranked = pick.kind !== 'unavailable' && pick.facts.laneId === namedLane ? pick : undefined;
     if (pick.kind === 'unavailable' && pick.cause === 'unknown-lane') {
       const installed = await checkLane(pin);
-      if (unverified(pin)) return resolveSpawnRoute(input, deps);
+      if (unverified(pin)) return reresolve();
       if (installed === false || !deps.route.hasSpawnLane) return refuse('unknown-lane', pick.reason);
     }
-    if (unverified(pin)) return resolveSpawnRoute(input, deps);
+    if (unverified(pin)) return reresolve();
     const alternative = heldAlternative(ranked);
     const held = ranked?.kind === 'pin-held' ? ranked : undefined;
     if (policy === 'enforce' && !reason) {

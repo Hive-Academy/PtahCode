@@ -53,7 +53,11 @@ function mentions(text: string, inventory: readonly UserLaneIdentity[]): Mention
   const matched = new Map<string, string>();
   if (!names.length) return matched;
   const alternatives = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const pattern = new RegExp(`(?<![a-z0-9_-])(?:${alternatives.join('|')})(?![a-z0-9_-])`, 'g');
+  // Part of a path or a file name is not a mention: CLAUDE.md, ~/.claude/x, src/codex.
+  // A leading slash alone still counts, so a typed "/codex" names the lane.
+  const pattern = new RegExp(
+    `(?<![a-z0-9_.-]|[^\\s][\\\\/])(?:${alternatives.join('|')})(?![a-z0-9_-]|[\\\\/]|\\.[a-z0-9])`, 'g',
+  );
   // A plain mention counts, including a negated one.
   for (const [name] of text.toLowerCase().matchAll(pattern)) {
     const owner = owners.get(name);
