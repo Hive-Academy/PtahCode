@@ -463,7 +463,7 @@ TASK_2026_2539_59dd. This task has 2 phases.
 | ID | Decision |
 |---|---|
 | Q1 | Not-confirmed window: a dashed outline on each segment. Lit segments stay filled. The prototype's hollow look is rejected, because a 72 percent reading must not look empty. |
-| Q2 | 1–9 percent: no segment fills (floor), and the number shows next to the bar. This is the existing rule in `inspector-limit-presentation.ts:213–223`, so no change to that module. Note: the coordinator proposed "one segment" in the last reply. The user confirmed floor. |
+| Q2 | CORRECTED 2026-12-19 (Command Center message after phase 2): 1–9 percent lights ONE segment, so an active window never draws as empty. 0 percent and unknown readings stay empty. Floor applies from 10 percent. Implemented in `inspector-limit-presentation.ts` (the `filledSegments` rule), which only the ledger reads; the dials do not read `filledSegments`, so they do not change. The earlier approval had confirmed floor (0 segments); this correction replaces it. |
 | Q3 | Default view: Dials. |
 | Q4 | Toggle location: the PLAN LIMITS header only, beside the section title. |
 | Q5 | Toggle scope: the session inspector sidebar only. |

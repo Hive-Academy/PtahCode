@@ -512,7 +512,9 @@ describe('inspectorLimitProvider', () => {
         }),
       ).cells[0];
     expect(cellFor(0)?.filledSegments).toBe(0);
-    expect(cellFor(9)?.filledSegments).toBe(0);
+    // An active window never draws as empty: 1 to 9 percent lights one.
+    expect(cellFor(1)?.filledSegments).toBe(1);
+    expect(cellFor(9)?.filledSegments).toBe(1);
     expect(cellFor(10)?.filledSegments).toBe(1);
     expect(cellFor(41)?.filledSegments).toBe(4);
     // 95 must not draw the same full bar as a reached limit.

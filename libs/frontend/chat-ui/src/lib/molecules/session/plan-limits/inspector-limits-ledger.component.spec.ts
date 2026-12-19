@@ -99,7 +99,10 @@ describe('InspectorLimitsLedgerComponent', () => {
 
   it.each<[number | undefined, PlanWindowState, number, string, string]>([
     [0, 'ok', 0, '0%', 'healthy'],
-    [5, 'ok', 0, '5%', 'healthy'],
+    [1, 'ok', 1, '1%', 'healthy'],
+    [5, 'ok', 1, '5%', 'healthy'],
+    [9, 'ok', 1, '9%', 'healthy'],
+    [5, 'not-confirmed', 1, '5%', 'unconfirmed'],
     [40, 'ok', 4, '40%', 'healthy'],
     [100, 'limit-reached', 10, '100%', 'at-limit'],
     [72, 'not-confirmed', 7, '72%', 'unconfirmed'],

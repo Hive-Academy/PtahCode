@@ -211,16 +211,20 @@ function cellOfWindow(
   // own; any other state with no percent lights nothing, because an unknown
   // value must not draw as a full or an empty reading.
   // Floored, so only a reached limit or an exact 100 lights every segment: a
-  // full bar must not mean "95 percent".
+  // full bar must not mean "95 percent". A reading of 1 to 9 percent lights
+  // one segment, so an active window never draws as empty; 0 stays empty.
+  // Only the ledger ("Bars") view reads this field; the dials do not.
   const filledSegments =
     detail.state === 'limit-reached'
       ? LEDGER_SEGMENTS
       : percent === null
         ? 0
-        : Math.min(
-            LEDGER_SEGMENTS,
-            Math.max(0, Math.floor((percent / 100) * LEDGER_SEGMENTS)),
-          );
+        : percent > 0 && percent < 100 / LEDGER_SEGMENTS
+          ? 1
+          : Math.min(
+              LEDGER_SEGMENTS,
+              Math.max(0, Math.floor((percent / 100) * LEDGER_SEGMENTS)),
+            );
   return {
     id: tile.id,
     windowKey: detail.windowKey,
