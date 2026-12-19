@@ -88,6 +88,19 @@ const TOOL_FAILURE_REDACT_SCAN = 4096;
  */
 export const MAX_FAILED_PASS_RETRIES = 3;
 
+/**
+ * Backlog sessions curated per boot-scan run by {@link runBacklogRecovery}
+ * (TASK_2026_2561, finding B). Small on purpose: the existing backlog this
+ * fixed (132 sessions, ~28.7k unprocessed rows) would cost several hundred
+ * model calls to drain in one pass, so it drains a few sessions per boot
+ * instead, under the same hourly curate budget every trigger shares — see
+ * the PR description for the estimate.
+ */
+export const BACKLOG_RECOVERY_BATCH = 5;
+
+/** Candidates fetched per pass so a few live sessions among them do not starve the batch. */
+const BACKLOG_RECOVERY_QUERY_LIMIT = BACKLOG_RECOVERY_BATCH * 4;
+
 type CurateSource =
   | 'idle'
   | 'turn'
@@ -1901,6 +1914,7 @@ export class MemoryTriggerService {
           retriesDeferred: result.retriesDeferred,
         },
       });
+      await this.runBacklogRecovery(root);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       // Fixed sentence on the event; the raw message stays in the log.
@@ -1919,6 +1933,70 @@ export class MemoryTriggerService {
         this.bootScanScheduler = null;
         this.bootScanController = null;
       }
+    }
+  }
+
+  /**
+   * Curate the sessions whose observations a stalled or failed pass left
+   * unprocessed after the session ended (TASK_2026_2561, finding B).
+   *
+   * No trigger reaches an ended session again — `this.sessions` no longer
+   * has it — and the boot scan's own `run` callback above never drains
+   * `observation_queue`; it curates straight from the transcript file (see
+   * {@link invokeCurate}'s doc comment on "the boot-scan watermark"). So
+   * without this, a session whose last live pass stalled or failed never
+   * drains again, however many boots follow.
+   *
+   * This calls {@link invokeCurate} exactly as a live trigger would: the
+   * same drain, the same `markProcessed`, the same
+   * {@link MAX_FAILED_PASS_RETRIES} bound that stops a session which can
+   * never succeed from being retried forever. It is bounded to
+   * {@link BACKLOG_RECOVERY_BATCH} sessions per call and gated by the same
+   * hourly rate limiter every trigger shares, so it cannot starve that
+   * budget — it only spends what the boot scan above left unused.
+   */
+  private async runBacklogRecovery(root: string): Promise<void> {
+    if (!this.readMemoryEnabled()) return;
+    const candidates = this.observationQueue.listDeferredSessions(
+      BACKLOG_RECOVERY_QUERY_LIMIT,
+    );
+    let dispatched = 0;
+    let skippedLive = 0;
+    let budgetExhausted = false;
+    for (const candidate of candidates) {
+      if (dispatched >= BACKLOG_RECOVERY_BATCH) break;
+      if (this.sessions.has(candidate.sessionId)) {
+        // Live: its own trigger (idle, episode, session-end) still owns it.
+        skippedLive++;
+        continue;
+      }
+      const decision = this.rateLimiter.tryAcquire(
+        RATE_LIMIT_KEY,
+        this.readMaxCuratesPerHour(),
+      );
+      if (!decision.allowed) {
+        budgetExhausted = true;
+        break;
+      }
+      dispatched++;
+      await this.invokeCurate(
+        candidate.sessionId,
+        candidate.workspaceRoot ?? root,
+        'boot',
+        null,
+      );
+    }
+    if (dispatched > 0 || skippedLive > 0 || budgetExhausted) {
+      this.curator.pushEvent({
+        kind: 'backlog-recovery',
+        timestamp: Date.now(),
+        stats: {
+          candidates: candidates.length,
+          dispatched,
+          skippedLive,
+          budgetExhausted,
+        },
+      });
     }
   }
 

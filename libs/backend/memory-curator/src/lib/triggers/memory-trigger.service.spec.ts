@@ -40,6 +40,7 @@ import type {
 } from '@ptah-extension/agent-sdk';
 import { CuratorRateLimitService } from '@ptah-extension/agent-sdk';
 import {
+  BACKLOG_RECOVERY_BATCH,
   MAX_FAILED_PASS_RETRIES,
   MemoryTriggerService,
 } from './memory-trigger.service';
@@ -329,6 +330,26 @@ function makeObservationQueue(): FakeQueueStore {
     }),
     markProcessed,
     countUnprocessed: jest.fn(() => 0),
+    listDeferredSessions: jest.fn((limit: number) => {
+      const out: {
+        sessionId: string;
+        workspaceRoot: string | null;
+        unprocessedCount: number;
+        oldestCapturedAt: number;
+      }[] = [];
+      for (const [sessionId, rows] of rowsBySession) {
+        const pending = rows.filter((r) => r.processedAt === null);
+        if (pending.length === 0) continue;
+        out.push({
+          sessionId,
+          workspaceRoot: pending[0].workspaceRoot,
+          unprocessedCount: pending.length,
+          oldestCapturedAt: Math.min(...pending.map((r) => r.capturedAt)),
+        });
+      }
+      out.sort((a, b) => a.oldestCapturedAt - b.oldestCapturedAt);
+      return out.slice(0, limit);
+    }),
     backfillSessionId: jest.fn((fromId: string, toId: string) => {
       const rows = rowsBySession.get(fromId);
       if (!rows) return 0;
@@ -4597,6 +4618,132 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       // Resolved before and re-checked after the read.
       expect(resolver.resolveForSession).toHaveBeenCalledTimes(2);
       expect(h.inFlight()).toBe(false);
+    });
+  });
+});
+
+describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)', () => {
+  const EMPTY_BOOT_RESULT = {
+    scanned: 0,
+    succeeded: 0,
+    skipped: 0,
+    stalled: 0,
+    failed: 0,
+    retried: 0,
+    recovered: 0,
+    givenUp: 0,
+    retriesDeferred: 0,
+  };
+
+  function harness() {
+    const queue = makeObservationQueue();
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const built = buildService({
+      observationQueue: queue,
+      rateLimiter,
+      workspace: makeWorkspace({
+        'memory.triggers.maxCuratesPerHour': 100,
+      }),
+    });
+    const curate = built.curator.curate as jest.Mock;
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockResolvedValue(EMPTY_BOOT_RESULT);
+    return { ...built, queue, curate };
+  }
+
+  async function runBoot(h: ReturnType<typeof harness>): Promise<void> {
+    await (
+      h.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, 1);
+  }
+
+  it('curates an ended session the normal boot scan never drains', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+
+    await runBoot(h);
+
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.curate.mock.calls[0][0]).toMatchObject({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+    });
+    expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
+  });
+
+  it('never touches a session that is still live', async () => {
+    const h = harness();
+    h.service.start();
+    h.activity.registry.notifyAll({
+      sessionId: 'live-1',
+      workspaceRoot: '/ws',
+      role: 'user',
+      timestamp: Date.now(),
+    });
+    h.queue.store.enqueue({
+      sessionId: 'live-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+
+    await runBoot(h);
+
+    expect(h.curate).not.toHaveBeenCalled();
+    h.service.stop();
+  });
+
+  it('is bounded to BACKLOG_RECOVERY_BATCH sessions per boot', async () => {
+    const h = harness();
+    for (let i = 0; i < BACKLOG_RECOVERY_BATCH + 3; i++) {
+      h.queue.store.enqueue({
+        sessionId: `ended-${i}`,
+        workspaceRoot: '/ws',
+        kind: 'tool-use',
+        toolName: 'Read',
+      });
+    }
+
+    await runBoot(h);
+
+    expect(h.curate).toHaveBeenCalledTimes(BACKLOG_RECOVERY_BATCH);
+  });
+
+  it('survives a restart: the same candidates are found again from the queue alone', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+
+    // Nothing but `listDeferredSessions` — a pure read of durable state — and
+    // `this.sessions` (empty on a fresh process) decides eligibility, so a
+    // fresh service instance over the same queue finds the same backlog.
+    const fresh = buildService({ observationQueue: h.queue, rateLimiter: h.rateLimiter, workspace: h.workspace });
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockResolvedValue(EMPTY_BOOT_RESULT);
+    const freshCurate = fresh.curator.curate as jest.Mock;
+
+    await (
+      fresh.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, 1);
+
+    expect(freshCurate).toHaveBeenCalledTimes(1);
+    expect(freshCurate.mock.calls[0][0]).toMatchObject({
+      sessionId: 'ended-1',
     });
   });
 });
