@@ -316,6 +316,17 @@ export interface InspectorLaneRunDetail {
   readonly windows: readonly PlanWindowDetailModel[];
 }
 
+/** A per-account window reading or a short status note. */
+export interface OwnerLimitDetailRow {
+  readonly owner: string;
+  readonly group: string;
+  readonly label: string;
+  readonly value: string;
+  readonly reset: string;
+  readonly source: string;
+  readonly note: string;
+}
+
 /** One CLI family, regardless of run count or role. */
 export interface ProviderLaneLimitModel {
   readonly id: string;
@@ -326,7 +337,7 @@ export interface ProviderLaneLimitModel {
   readonly indicator?: StatsLimitIndicator;
   readonly windows: readonly PlanLimitTileModel[];
   readonly message: string;
-  readonly ownerDetails: readonly string[];
+  readonly ownerDetails: readonly OwnerLimitDetailRow[];
   /**
    * Dense plan-limit card of the provider (design-spec §5.5). Every provider
    * has one, with or without an owner snapshot: one rail renders one card

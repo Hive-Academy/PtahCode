@@ -64,7 +64,7 @@ const claude: ProviderLaneLimitModel = {
   label: 'Claude',
   ownerState: 'single',
   message: '',
-  ownerDetails: ['2 accounts · Limits not tracked'],
+  ownerDetails: [{ owner: '2 accounts', note: 'Limits not tracked', group: '', label: '', value: '', reset: '', source: '' }],
   card: card('claude', 'Retry in 4 minutes'),
   windows: [
     windowTile('c5', '5 Hour', 'five_hour', 18, 'ok', 'Models'),
@@ -130,6 +130,20 @@ describe('InspectorLimitsLedgerComponent', () => {
     );
   });
 
+  it('prints the window name in a row and leaves the family name to the caption', () => {
+    const { root } = render([{
+      ...claude,
+      windows: [
+        windowTile('g7', 'Gemini Models · Weekly', 'weekly', 72, 'ok', 'Gemini Models'),
+        windowTile('g5', 'Gemini Models · 5 Hour', 'five_hour', 1, 'ok', 'Gemini Models'),
+      ],
+    }]);
+    const text = (selector: string) =>
+      [...root.querySelectorAll(selector)].map((node) => node.textContent?.trim());
+    expect(text('.fam-row')).toEqual(['Gemini Models']);
+    expect(text('li .row-win')).toEqual(['Weekly', '5 Hour']);
+  });
+
   it('exposes each window once as text without adding focus targets', () => {
     const { root, providers } = render([claude]);
     const rows = root.querySelectorAll('ul > li');
@@ -140,6 +154,33 @@ describe('InspectorLimitsLedgerComponent', () => {
       expect(row.hasAttribute('tabindex')).toBe(false);
       expect(row.querySelector('button, a, input, [tabindex]')).toBeNull();
     });
+  });
+
+  // The panel never compares an owner row against a chart: the view model
+  // sends notes only when the charts already state every window, so what
+  // arrives here is drawn as it is (TASK_2026_2537_175d).
+  it('shows one non-interactive detail per window and every owner row it is given', () => {
+    const row = { owner: 'work', group: 'Models', label: '5 Hour', value: '18% used', reset: '2h', source: 'Unofficial', note: '' };
+    const { root, providers, fixture } = render([{
+      ...claude,
+      ownerDetails: [row, { ...row, group: 'Other' }, { ...row, group: '', label: 'Weekly' }],
+    }]);
+    root.querySelector('button')?.click();
+    fixture.detectChanges();
+    const detail = root.querySelectorAll('[data-testid="limit-detail"]').item(0);
+    const rows = detail.querySelectorAll('[data-testid="limit-stat-row"]');
+    expect(rows).toHaveLength(2);
+    rows.forEach((stat, index) => {
+      expect(stat.querySelector('.sr-only')?.textContent).toBe(providers[0]?.cells[index]?.ariaLabel);
+      expect(stat.querySelectorAll('[aria-hidden="true"]')).toHaveLength(4);
+      expect(stat.querySelector('.segs, button, a, input, [tabindex]')).toBeNull();
+      expect(stat.hasAttribute('tabindex')).toBe(false);
+    });
+    expect([...rows].map(stat => stat.querySelector('.reading')?.textContent)).toEqual(['18%', '41%']);
+    expect([...detail.querySelectorAll('.caption')].map(node => node.textContent)).toEqual(['Models', 'work', 'Models', 'Other']);
+    const owners = detail.querySelectorAll('[data-testid="limit-detail-owner"]');
+    expect(owners).toHaveLength(3);
+    expect([...owners.item(0).children].map(node => node.textContent)).toEqual(['5 Hour', '18% used', '2h', 'Unofficial']);
   });
 
   it('keeps one disclosure and a distinct, persistent panel per provider', () => {
@@ -210,8 +251,9 @@ describe('InspectorLimitsLedgerComponent', () => {
     fixture.detectChanges();
     expect(button.getAttribute('aria-label')).toBe('Hide the plan limit detail of Claude (work)');
     const detail = root.querySelector('[data-testid="limit-detail"]');
-    expect(detail?.textContent).toContain('Models · Claude');
-    expect(detail?.textContent).toContain('2 accounts · Limits not tracked');
+    expect(detail?.querySelector('.caption')?.textContent).toBe('Models');
+    expect(detail?.textContent).toContain('2 accounts');
+    expect(detail?.querySelector('[data-testid="limit-detail-owner"]')?.textContent).toBe('Limits not tracked');
     expect(detail?.textContent).toContain('Local usage: 4.1k tokens');
   });
 

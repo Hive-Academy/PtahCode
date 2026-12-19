@@ -9,6 +9,7 @@ import {
   usageHasRows,
   type InspectorLimitProvider,
 } from './inspector-limit-presentation';
+import { InspectorLimitsDetailsComponent } from './inspector-limits-details.component';
 import { StatsTileExpansionState } from './stats-tile-expansion.state';
 import { newPanelId } from './stats-tile.styles';
 import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
@@ -17,6 +18,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
   selector: 'ptah-inspector-limits-ledger',
   standalone: true,
   imports: [
+    InspectorLimitsDetailsComponent,
     PtahTooltipDirective,
     PlanLimitUsageRowsComponent,
     ProviderMarkComponent,
@@ -76,7 +78,9 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
                     [ptahTooltip]="cell.tooltip"
                   >
                     <span class="sr-only">{{ cell.ariaLabel }}</span>
-                    <span class="row-win" aria-hidden="true">{{ cell.label }}</span>
+                    <!-- The family caption above names the group, so the row
+                         prints the window alone: one name, one place. -->
+                    <span class="row-win" aria-hidden="true">{{ cell.plainLabel }}</span>
                     <span class="segs" aria-hidden="true">
                       @for (segment of segments; track segment) {
                         <i [attr.data-on]="segment <= cell.filledSegments ? '' : null"></i>
@@ -107,17 +111,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
             <p class="prov-note" data-testid="limits-ledger-reason">{{ reason }}</p>
           }
           <div class="detail-panel" [id]="panelIdOf(provider.id)" [hidden]="!open" data-testid="limit-detail">
-            @for (family of provider.families; track family.group) {
-              @for (cell of family.cells; track cell.id) {
-                <p class="det-item" [attr.data-window-key]="cell.windowKey">
-                  @if (family.group) {
-                    {{ family.group }} · {{ cell.tooltip }}
-                  } @else {
-                    {{ cell.tooltip }}
-                  }
-                </p>
-              }
-            }
+            <ptah-inspector-limits-details [provider]="provider" />
             @if (provider.usage; as usage) {
               @if (usageHasRows(usage)) {
                 <ptah-plan-limit-usage-rows
@@ -130,9 +124,6 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
               } @else {
                 <p class="det-item" data-testid="limit-usage-summary">{{ usage.summary }}</p>
               }
-            }
-            @for (line of provider.ownerDetails; track $index) {
-              <p class="det-item" data-testid="limit-detail-owner">{{ line }}</p>
             }
             @for (tile of provider.extraTiles; track tile.id) {
               <p class="det-item" [attr.data-tile-id]="tile.id" data-testid="plan-extra-tile">

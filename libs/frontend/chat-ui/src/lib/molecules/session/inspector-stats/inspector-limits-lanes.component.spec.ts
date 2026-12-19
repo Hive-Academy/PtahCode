@@ -194,7 +194,9 @@ describe('InspectorLimitsLanesComponent', () => {
       '[data-testid="limit-cell-disclose"]',
     );
     expect(disclose?.getAttribute('aria-expanded')).toBe('false');
-    expect(root.querySelector('[data-testid="limit-detail"]')).toBeNull();
+    const panel = root.querySelector<HTMLElement>('[data-testid="limit-detail"]');
+    expect(panel?.hidden).toBe(true);
+    expect(disclose?.getAttribute('aria-controls')).toBe(panel?.id);
     // This fixture owns no readable window, so the name carries no count;
     // the counted form has its own test.
     expect(disclose?.getAttribute('aria-label')).toBe(
@@ -204,6 +206,7 @@ describe('InspectorLimitsLanesComponent', () => {
     disclose?.click();
     fixture.detectChanges();
     const panelId = disclose?.getAttribute('aria-controls') ?? '';
+    expect(panel?.hidden).toBe(false);
     expect(panelId).not.toBe('');
     // `aria-controls` names the panel the control opens, and it exists.
     expect(root.querySelector(`#${panelId}`)).not.toBeNull();
@@ -212,7 +215,8 @@ describe('InspectorLimitsLanesComponent', () => {
 
     disclose?.click();
     fixture.detectChanges();
-    expect(root.querySelector('[data-testid="limit-detail"]')).toBeNull();
+    expect(root.querySelector('[data-testid="limit-detail"]')).toBe(panel);
+    expect(panel?.hidden).toBe(true);
   });
 
   it('keeps the sole recorded usage digest visible before and after disclosure', () => {
@@ -556,10 +560,10 @@ describe('Plan Limits provider states', () => {
     }
     expect(tile.querySelector('.cell-dot')).toBeNull();
     openSection(root, fixture);
-    const lines = tile.querySelectorAll('.det-item[data-window-key]');
+    const lines = tile.querySelectorAll('.stat-row[data-window-key]');
     expect(lines).toHaveLength(2);
     expect(lines[1].textContent).toContain('95%');
-    expect(lines[1].textContent).toMatch(/reset/i);
+    expect(lines[1].querySelector('.reset')?.textContent).toMatch(/10\s*m/i);
     expect(lines[1].textContent).toMatch(/Provider API/i);
   });
 
@@ -711,6 +715,41 @@ describe('Plan Limits provider states', () => {
     expect(root.querySelector('ptah-meter')).toBeNull();
   });
 
+  it('keeps both family pairs in one track with compact segmented detail rows', () => {
+    const family = (group: string, weekly: number, fiveHour: number): PlanLimitWindow[] => {
+      const base = { ...hourly, group, usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' } as const;
+      return [
+        { ...base, key: 'weekly', kind: 'weekly', label: group + ' · Weekly', used: { kind: 'percent', percent: weekly } },
+        { ...base, label: group + ' · 5 Hour', used: { kind: 'percent', percent: fiveHour } },
+      ];
+    };
+    const root = renderOpen({
+      owner: agy, status: 'available', windowSetEstablished: true, ownerEvidence: [],
+      windows: [...family('Gemini Models', 72, 1), ...family('Claude and GPT models', 0, 0)],
+    });
+    expect(root.querySelector('.cell-wide')).toBeNull();
+    expect(root.querySelector('[data-testid="limit-detail-owner"]')).toBeNull();
+    const tile = root.querySelectorAll('[data-testid="limit-cell"]').item(0);
+    expect([...tile.querySelectorAll('.family-row')].map(row => row.querySelectorAll('.gauge').length)).toEqual([2, 2]);
+    const panel = tile.querySelectorAll('[data-testid="limit-detail"]').item(0);
+    expect([...panel.querySelectorAll('.caption')].map(node => node.textContent)).toEqual([
+      'Gemini Models', 'Claude and GPT models',
+    ]);
+    const rows = panel.querySelectorAll('[data-testid="limit-stat-row"]');
+    expect(rows).toHaveLength(4);
+    expect([...rows].map(row => row.querySelectorAll('i[data-on]').length)).toEqual([7, 1, 0, 0]);
+    rows.forEach((row, index) => {
+      expect(row.getAttribute('data-state')).toBe('unconfirmed');
+      expect(row.querySelectorAll('.segs i')).toHaveLength(10);
+      expect(row.querySelector('.sr-only')?.textContent).toBe(tile.querySelectorAll('.gauge').item(index).getAttribute('aria-label'));
+      const visible = row.querySelectorAll('[aria-hidden="true"]');
+      expect(visible).toHaveLength(5);
+      expect(visible.item(0).textContent).toBe(index % 2 ? '5 Hour' : 'Weekly');
+      expect([...visible].map(node => node.textContent).join(' ')).not.toMatch(/Gemini Models|Claude and GPT models/);
+      expect(row.querySelector('button, a, [tabindex]')).toBeNull();
+    });
+  });
+
   it('shows every reported Antigravity window, grouped by model family', () => {
     const gemini: PlanLimitWindow = {
       ...hourly,
@@ -755,7 +794,7 @@ describe('Plan Limits provider states', () => {
       const root = renderOpen({ ...base, windows });
       const tile = root.querySelectorAll('[data-testid="limit-cell"]')[0];
       expect(tile.querySelectorAll('.gauge')).toHaveLength(windows.length);
-      expect(tile.querySelectorAll('.det-item[data-window-key]')).toHaveLength(windows.length);
+      expect(tile.querySelectorAll('.stat-row[data-window-key]')).toHaveLength(windows.length);
       if (windows.includes(othersWeekly)) {
         const families = [...tile.querySelectorAll('.family-row')];
         expect(families.map(row => row.getAttribute('data-family'))).toEqual([

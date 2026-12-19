@@ -1,7 +1,7 @@
 /**
  * TASK_2026_2482_d8c6 visual review: the Orchestra Canvas rail's docked
  * session-details inspector (`ptah-inspector-limits-lanes`) at the 360px dock
- * width, dark and light, across the same five owner states as
+ * width, dark and light, across the same six owner states as
  * `plan-limits-cards.shot.ts`.
  *
  * TASK_2026_2492 replaced the per-provider dense card with concept B
@@ -59,16 +59,16 @@
  * tiles from sub-agent executions (none exist for a session with no real
  * turn — see `InspectorLimitsLanesComponent.providers`,
  * `inspector-limits-lanes.component.ts:33-56`). So reusing
- * `fiveStateSnapshot`'s five owners verbatim (per the task's instruction not
+ * `fiveStateSnapshot`'s six owners verbatim (per the task's instruction not
  * to invent new fixture data) needs one capture per owner, each binding the
  * fake session id to that owner's key via the new
  * `fiveStateSnapshotForSession` helper added to `plan-limits-cards.
- * fixtures.ts` — not one capture showing all five at once, since the rail
- * cannot show all five simultaneously for a single session.
+ * fixtures.ts` — not one capture showing all six at once, since the rail
+ * cannot show all six simultaneously for a single session.
  * `sessionPlan()` (`plan-limit-tiles.ts:71-131`) always emits at least a
  * status tile via `statusTiles(...)` even for a windowless owner (usage-
- * only, no-source, missing-key), so every one of the five states is
- * expected to produce a non-empty session tile, not just the two
+ * only, no-source, missing-key), so every one of the six states is
+ * expected to produce a non-empty session tile, including the three
  * window-bearing owners.
  *
  * Build first (coordinator, each under the verify lock):
@@ -84,7 +84,7 @@ import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
-import { FIVE_STATE_OWNERS, fiveStateSnapshotForSession } from './plan-limits-cards.fixtures';
+import { PREVIEW_STATE_OWNERS, fiveStateSnapshotForSession } from './plan-limits-cards.fixtures';
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
@@ -102,6 +102,7 @@ const SESSION_LABELS = {
   'codex-api:key': 'Codex (API)',
   'grok:cli': 'Grok',
   'gemini:nokey': 'Antigravity (API)',
+  'antigravity:7855': 'Antigravity (subscription)',
 } as const;
 
 interface RailBoardHost {
@@ -143,7 +144,7 @@ async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
 }
 
-for (const state of FIVE_STATE_OWNERS) {
+for (const state of PREVIEW_STATE_OWNERS) {
   test(`captures the rail session-details dock, ${state.slug} state, both themes at 360px`, async ({
     ui,
     mainWindow: page,
@@ -267,10 +268,10 @@ for (const state of FIVE_STATE_OWNERS) {
       await expect(sessionCell).toBeVisible();
       await section('dials-closed');
       await sessionCell.getByTestId('limit-cell-disclose').click();
-      await expect(limits.getByTestId('limit-detail').first()).toBeVisible();
+      await expect(sessionCell.getByTestId('limit-detail')).toBeVisible();
       await section('dials-open');
       await sessionCell.getByTestId('limit-cell-disclose').click();
-      await expect(limits.getByTestId('limit-detail')).toHaveCount(0);
+      await expect(sessionCell.getByTestId('limit-detail')).toBeHidden();
     }
   });
 }

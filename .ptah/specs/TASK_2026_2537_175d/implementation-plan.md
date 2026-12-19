@@ -429,11 +429,48 @@ Checks:
   `node scripts/verify.mjs --exec --task limits-bars-visual -- <plan-limits scenario command>`.
   Put the before and after images in a PR comment.
 
-#### Phase 3 — DROPPED (2026-12-19)
+#### Phase 3 — REOPENED with new content (2026-12-19, after the user reviewed the real app)
 
-The shared detail panel and the dials fixes change an existing view. The user asked that nothing
-existing be replaced or altered in this task. The dials defects are tracked in
-TASK_2026_2539_59dd. This task has 2 phases.
+The first Phase 3 (a shared detail panel plus the dials accessibility fixes) was dropped, because
+the user asked that nothing existing be altered. The user then ran the real app and rejected the
+result. His words: "the main idea is more numbers stats, more charts, progress bars and less
+text, and now what I see is the opposite of that, even charts and spaces with each column is not
+respected". He asked for both views to be elevated. **This authorizes changes to the dials.**
+
+The earlier phases were verified only against a two-provider fixture. The real reading has five
+providers and model families, which no fixture produced.
+
+Three defects, confirmed in the source:
+
+| ID | Defect | Evidence |
+|---|---|---|
+| D1 | A provider that reports model families takes the whole grid row, so the columns break. | `inspector-limits-dials.component.ts:31` sets `cell-wide` from `provider.hasFamilies`; the style block has `grid-column: 1 / -1` and `max-width: none`. |
+| D2 | The open panel describes every window twice in prose: once as `cell.tooltip`, once as an owner line. One provider produced six paragraph lines. | `inspector-limits-dials.component.ts:133–174`; the owner sentence is built at `stats-limit-view-model.ts:129`. |
+| D3 | The family name is printed three times: the heading, the template prefix and the label inside the tooltip. | Rendered text: "Gemini Models · Antigravity (#7855) · Gemini Models · Weekly. 72% used, ..." |
+
+Fix, in both views:
+
+1. Delete `cell-wide`. Every provider cell keeps the same grid track. A provider with families
+   stacks a compact family caption and its dials inside its own cell.
+2. Replace the prose paragraphs with aligned stat rows that share their columns:
+   window, ten-segment mini bar, percent, reset, source. The row is not interactive and carries
+   `cell.ariaLabel` as hidden text.
+3. Add structured fields to `InspectorLimitCell` (`usedText`, `resetShort`, `sourceShort`,
+   `groupLabel`, `plainLabel`) and change `ProviderLaneLimitModel.ownerDetails` from a sentence to
+   a structured `OwnerLimitDetailRow`, so a view can align it instead of printing it.
+4. Print the family caption once, and drop an owner row whose window is already drawn.
+5. New design-preview fixture state `families`: Antigravity with two groups and four windows, the
+   reading the user saw. `FIVE_STATE_OWNERS` becomes `PREVIEW_STATE_OWNERS`.
+
+Also folded in, because the same block is rewritten: the dials panel moves from `@if (open)` to
+`[hidden]`, so `aria-controls` always names an element that exists. That closes defect 1 of
+TASK_2026_2539_59dd; its Escape defect stays in that task.
+
+Files: `inspector-limit-presentation.ts`, `inspector-limits-dials.component.ts`,
+`inspector-limits-ledger.component.ts`, `stats-limit-view-model.ts` and its types,
+`plan-limits-cards.fixtures.ts`, both design-preview shots, and the specs of each.
+
+Checks: the focused three, then the Electron capture of the `families` state in both themes.
 
 ### B8. Risks
 

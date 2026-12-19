@@ -742,3 +742,10 @@ export function activeCooldown(
 export function cooldownLine(cooldown: PlanLimitCooldown, ctx: Ctx): string {
   return `Cooldown · retrying after ${withRelative(cooldown.until, ctx)} · a retry delay, not a plan reset`;
 }
+
+/** Some providers already include the model family in the window label. */
+export function plainWindowLabel(label: string, group?: string | null): string {
+  if (!group || !label.startsWith(group)) return label;
+  const suffix = label.slice(group.length).trimStart();
+  return suffix.startsWith('·') ? suffix.slice(1).trimStart() : label;
+}

@@ -16,7 +16,7 @@
  */
 import type { PlanLimitUsageOnlyVm } from '@ptah-extension/ui';
 import { MISSING_API_KEY_LABEL, type PlanWindowKey, type PlanWindowState } from '@ptah-extension/shared';
-import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
+import { plainWindowLabel, SPEND_TILE_PREFIX } from './plan-limit-tiles';
 import type {
   PlanLimitTileModel,
   PlanWindowDetailModel,
@@ -41,6 +41,11 @@ export interface InspectorLimitCell {
   readonly shortLabel: string;
   /** Full window name for the ledger ("5 Hour", "Weekly"). */
   readonly label: string;
+  readonly usedText: string;
+  readonly resetShort: string;
+  readonly sourceShort: string;
+  readonly groupLabel: string;
+  readonly plainLabel: string;
   /** The percent as a bare number ("18"); `''` when it is unknown. */
   readonly percentText: string;
   /** `null` when the percent is unknown. Never 0 for an unknown value. */
@@ -96,8 +101,7 @@ export interface InspectorLimitProvider {
    * with nothing after it. `null` when the provider reports windows.
    */
   readonly usage: PlanLimitUsageOnlyVm | null;
-  /** Owner lines ("2 accounts · Limits not tracked"); `[]` when there are none. */
-  readonly ownerDetails: readonly string[];
+  readonly ownerDetails: ProviderLaneLimitModel['ownerDetails'];
 }
 
 const STATE_CLASS: Readonly<Record<PlanWindowState, InspectorLimitState>> = {
@@ -213,7 +217,6 @@ function cellOfWindow(
   // Floored, so only a reached limit or an exact 100 lights every segment: a
   // full bar must not mean "95 percent". A reading of 1 to 9 percent lights
   // one segment, so an active window never draws as empty; 0 stays empty.
-  // Only the ledger ("Bars") view reads this field; the dials do not.
   const filledSegments =
     detail.state === 'limit-reached'
       ? LEDGER_SEGMENTS
@@ -231,6 +234,11 @@ function cellOfWindow(
     state,
     shortLabel: shortWindowLabel(detail.windowKey, detail.label),
     label: detail.label,
+    usedText: detail.usedText,
+    resetShort: detail.reset?.short ?? '',
+    sourceShort: detail.sourceChips[0] ?? '',
+    groupLabel: detail.group ?? '',
+    plainLabel: plainWindowLabel(detail.label, detail.group),
     percent,
     percentText: percent === null ? '' : String(percent),
     filledSegments,
@@ -317,6 +325,11 @@ function cellWithoutWindow(
     state: 'muted',
     shortLabel: 'No source',
     label: 'No source',
+    usedText: '',
+    resetShort: '',
+    sourceShort: '',
+    groupLabel: '',
+    plainLabel: 'No source',
     percent: null,
     percentText: '',
     filledSegments: 0,

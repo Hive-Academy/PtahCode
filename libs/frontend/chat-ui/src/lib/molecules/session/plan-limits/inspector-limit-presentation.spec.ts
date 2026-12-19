@@ -204,6 +204,28 @@ describe('inspectorLimitProvider', () => {
     expect(cell?.shortLabel).toBe('5h');
   });
 
+  it('separates the family prefix from the reading without changing unrelated labels', () => {
+    const { cells } = inspectorLimitProvider(provider({
+      windows: [
+        windowTile('g', {
+          windowKey: 'weekly', group: 'Gemini Models', label: 'Gemini Models · Weekly',
+          usedText: '72% used', reset: { short: '2h', full: '12:00 UTC' },
+          sourceChips: ['Unofficial', 'Estimated'],
+        }),
+        windowTile('u', { windowKey: 'weekly', label: 'Weekly · Opus' }),
+        windowTile('m', { windowKey: 'weekly', group: 'Gemini', label: 'Gemini Pro · Weekly' }),
+      ],
+    }));
+    expect(cells[0]).toMatchObject({
+      groupLabel: 'Gemini Models', plainLabel: 'Weekly', usedText: '72% used',
+      resetShort: '2h', sourceShort: 'Unofficial',
+    });
+    expect(cells[1]).toMatchObject({
+      groupLabel: '', plainLabel: 'Weekly · Opus', resetShort: '', sourceShort: '',
+    });
+    expect(cells[2]?.plainLabel).toBe('Gemini Pro · Weekly');
+  });
+
   it('puts the family in the accessible name and groups the windows', () => {
     const model = inspectorLimitProvider(
       provider({
@@ -306,6 +328,7 @@ describe('inspectorLimitProvider', () => {
     const cell = model.cells[0];
     expect(cell?.windowKey).toBeNull();
     expect(cell?.label).toBe('No source');
+    expect(cell).toMatchObject({ usedText: '', resetShort: '', sourceShort: '', groupLabel: '', plainLabel: 'No source' });
     expect(cell?.state).toBe('muted');
     expect(cell?.ariaLabel).toBe(
       'Zed, no usage source, the count is unknown, not zero',
@@ -357,12 +380,12 @@ describe('inspectorLimitProvider', () => {
     const model = inspectorLimitProvider(
       provider({
         card: card('claude', 'Retry in 4 minutes'),
-        ownerDetails: ['2 accounts · Limits not tracked'],
+        ownerDetails: [{ owner: '2 accounts', note: 'Limits not tracked', group: '', label: '', value: '', reset: '', source: '' }],
         windows: [windowTile('plan:claude:weekly', { windowKey: 'weekly' })],
       }),
     );
     expect(model.reason).toBe('Retry in 4 minutes');
-    expect(model.ownerDetails).toEqual(['2 accounts · Limits not tracked']);
+    expect(model.ownerDetails).toEqual([{ owner: '2 accounts', note: 'Limits not tracked', group: '', label: '', value: '', reset: '', source: '' }]);
   });
 
   it('prefers the status tile reason over the card notice', () => {

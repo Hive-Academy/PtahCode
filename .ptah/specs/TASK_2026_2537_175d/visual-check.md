@@ -27,3 +27,14 @@ PNGs are in `screenshots/` (git-ignored): `before-rail-dense-*`, `after-rail-den
   under it, because the spend tile and the usage digest were only in the closed panel. The dials
   show both on the closed cell (`inspector-limits-dials.component.ts:79–96`). The ledger now shows
   each extra tile as a non-focusable row ("Spend $1.23") and the usage digest outside the panel.
+
+## Phase 3: layout and density (2026-12-19)
+
+Electron design preview, `plan-limits-rail`, prefixes `p3before` and `p3final`: 6 passed.
+Six states, both views, closed and open, dark and light.
+
+- Words in the open panel, `families` state: 118 before, 28 after (both views). Counted from the visible text.
+- A provider with model families keeps one grid column.
+- The Bars row prints the window name only. Before, both rows read "Gemini ...".
+- DaisyUI owns the global class `stats` and clipped the panel text. The class is now `limit-table`.
+- Known limit: in the Dials view an open panel stretches the neighbour cell in the same grid row.
