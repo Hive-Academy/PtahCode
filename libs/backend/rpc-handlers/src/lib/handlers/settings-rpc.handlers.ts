@@ -579,6 +579,12 @@ export class SettingsRpcHandlers {
                   );
                   continue;
                 }
+                if (isBrowserPolicySettingKey(key)) {
+                  importResult.errors.push(
+                    `config:${key}: Change browser profiles in their own settings screen.`,
+                  );
+                  continue;
+                }
                 try {
                   const role = BACKGROUND_PIN_ROLES.get(key);
                   if (role) {

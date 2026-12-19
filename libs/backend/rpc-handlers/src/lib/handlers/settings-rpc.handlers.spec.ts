@@ -1271,6 +1271,30 @@ describe('SettingsRpcHandlers', () => {
       );
     });
 
+    it('does not write the browser profile policy from an import', async () => {
+      const h = makeHarness();
+      (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([
+        '/tmp/browser.json',
+      ]);
+      const config = {
+        'browser.realProfile.enabled': true,
+        'model.selected': 'claude-opus-4-7',
+      };
+      seedFile(JSON.stringify(makeValidExport({ config })));
+      h.importService.importSettings.mockResolvedValue(makeImportResult());
+      h.handlers.register();
+
+      const { result } = await call<{ result: SettingsImportResult }>(
+        h,
+        'settings:import',
+      );
+      expect(result.imported).toEqual(['config:model.selected']);
+      expect(result.errors).toEqual([
+        expect.stringContaining('config:browser.realProfile.enabled:'),
+      ]);
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledTimes(1);
+    });
+
     it('imports an eligible pin and a blank pin', async () => {
       const h = makeHarness();
       (h.userInteraction.showOpenDialog as jest.Mock).mockResolvedValue([

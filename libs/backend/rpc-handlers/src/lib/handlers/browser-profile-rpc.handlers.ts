@@ -44,27 +44,33 @@ export class BrowserProfileRpcHandlers {
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(TOKENS.RPC_HANDLER) private readonly rpcHandler: RpcHandler,
-    @inject(BROWSER_PROFILE_ADMIN_TOKEN)
-    private readonly admin: IBrowserProfileAdmin,
+    /** Absent when the host could not build the profiles; the app still starts. */
+    @inject(BROWSER_PROFILE_ADMIN_TOKEN, { isOptional: true })
+    private readonly admin?: IBrowserProfileAdmin,
   ) {}
 
   register(): void {
-    const { admin } = this;
-    this.on('browserProfile:getState', NoParamsSchema, () => admin.getState());
-    this.on('browserProfile:save', SaveParamsSchema, (params) =>
+    this.on('browserProfile:getState', NoParamsSchema, (admin) =>
+      admin.getState(),
+    );
+    this.on('browserProfile:save', SaveParamsSchema, (admin, params) =>
       admin.save(params),
     );
-    this.on('browserProfile:confirmPending', SeenFingerprintSchema, (params) =>
-      admin.confirmPending(params.seenFingerprint),
+    this.on(
+      'browserProfile:confirmPending',
+      SeenFingerprintSchema,
+      (admin, params) => admin.confirmPending(params.seenFingerprint),
     );
-    this.on('browserProfile:discardPending', SeenFingerprintSchema, (params) =>
-      admin.discardPending(params.seenFingerprint),
+    this.on(
+      'browserProfile:discardPending',
+      SeenFingerprintSchema,
+      (admin, params) => admin.discardPending(params.seenFingerprint),
     );
-    this.on('browserProfile:revoke', NoParamsSchema, () => admin.revoke());
-    this.on('browserProfile:signIn', ProfileIdParamsSchema, (params) =>
+    this.on('browserProfile:revoke', NoParamsSchema, (admin) => admin.revoke());
+    this.on('browserProfile:signIn', ProfileIdParamsSchema, (admin, params) =>
       admin.signIn(params.profileId),
     );
-    this.on('browserProfile:erase', ProfileIdParamsSchema, (params) =>
+    this.on('browserProfile:erase', ProfileIdParamsSchema, (admin, params) =>
       admin.erase(params.profileId),
     );
   }
@@ -72,7 +78,10 @@ export class BrowserProfileRpcHandlers {
   private on<P>(
     method: (typeof BrowserProfileRpcHandlers.METHODS)[number],
     schema: z.ZodType<P>,
-    run: (params: P) => Promise<BrowserProfileSaveResult>,
+    run: (
+      admin: IBrowserProfileAdmin,
+      params: P,
+    ) => Promise<BrowserProfileSaveResult>,
   ): void {
     this.rpcHandler.registerMethod(method, async (raw: unknown) => {
       if (currentRpcSource().kind !== 'desktop') {
@@ -88,8 +97,15 @@ export class BrowserProfileRpcHandlers {
           'INVALID_PARAMS',
         );
       }
+      if (!this.admin) {
+        return {
+          success: false,
+          error:
+            'Browser profiles are not available. The Ptah log has the cause.',
+        };
+      }
       try {
-        return await run(parsed.data);
+        return await run(this.admin, parsed.data);
       } catch (error: unknown) {
         this.logger.error(
           `[RPC] ${method} failed`,

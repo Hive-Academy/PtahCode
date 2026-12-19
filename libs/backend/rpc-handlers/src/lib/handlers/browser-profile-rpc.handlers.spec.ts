@@ -4,10 +4,12 @@ jest.mock('../../../../workspace-intelligence/src/ast/wasm-bundle-dir', () => ({
 }));
 
 import 'reflect-metadata';
+import { container } from 'tsyringe';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
   ALLOWED_METHOD_PREFIXES,
   RpcUserError,
+  TOKENS,
 } from '@ptah-extension/vscode-core';
 import type { BrowserPolicyView } from '@ptah-extension/shared';
 import { runWithRpcSource, type RpcSource } from '../remote-access';
@@ -86,6 +88,27 @@ function setup() {
 }
 
 describe('BrowserProfileRpcHandlers', () => {
+  it('still registers when the host could not build the profiles', async () => {
+    const methods = new Map<string, Method>();
+    const child = container.createChildContainer();
+    child.register(TOKENS.LOGGER, { useValue: { error: jest.fn() } });
+    child.register(TOKENS.RPC_HANDLER, {
+      useValue: {
+        registerMethod: (name: string, fn: Method) => methods.set(name, fn),
+      },
+    });
+    child.resolve(BrowserProfileRpcHandlers).register();
+    for (const [name, params] of Object.entries(VALID)) {
+      const result = runWithRpcSource({ kind: 'desktop' }, async () =>
+        methods.get(name)?.(params),
+      );
+      await expect(result).resolves.toEqual({
+        success: false,
+        error: expect.stringContaining('not available'),
+      });
+    }
+  });
+
   it('registers its seven methods under an allowed prefix', () => {
     const { methods } = setup();
     expect([...methods.keys()]).toEqual([...BrowserProfileRpcHandlers.METHODS]);
