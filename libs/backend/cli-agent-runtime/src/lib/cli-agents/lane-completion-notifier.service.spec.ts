@@ -1573,6 +1573,35 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
       });
     });
 
+    it('marks a signal stale when the child stops after admission', async () => {
+      const h = createHarness();
+      const stop = {
+        status: 'stopped',
+        endedAt: '2026-10-01T12:30:00.000Z',
+        reason: 'parent stop',
+      } as const;
+      let state: typeof stop | undefined = undefined;
+      const child = { ...subject(), endState: () => state };
+      await h.notifier.signalSessionChild(child, settle());
+      const [, admitted, options] = h.sendMessageToSession.mock.calls[0];
+      expect(admitted).not.toContain('This signal is from before the child session was stopped');
+      state = stop;
+      const { renderAtDelivery } = options as { renderAtDelivery?: () => string | undefined };
+      expect(renderAtDelivery).toEqual(expect.any(Function));
+      const rendered = renderAtDelivery?.();
+      expect(rendered).toContain('This signal is from before the child session was stopped');
+      expect(rendered).toContain(stop.endedAt);
+    });
+
+    it.each(['absent', 'undefined'])('preserves admitted text with endState %s', async (mode) => {
+      const h = createHarness();
+      const child = mode === 'absent' ? subject() : { ...subject(), endState: () => undefined };
+      await h.notifier.signalSessionChild(child, settle());
+      const [, admitted, options] = h.sendMessageToSession.mock.calls[0];
+      const { renderAtDelivery } = options as { renderAtDelivery?: () => string | undefined };
+      expect(renderAtDelivery?.()).toBe(admitted);
+    });
+
     it('[review-codex-7.md finding 4] sends the cause that became authoritative while the send waited', async () => {
       const h = createHarness();
       let releaseLineage: (() => void) | undefined;
