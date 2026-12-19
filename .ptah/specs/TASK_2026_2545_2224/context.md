@@ -110,3 +110,14 @@ reusing the `session-ended` label for an in-flight stop in `send()` (a distinct 
 - After the 30s fallback fires, a session already ended still gets a "completed" signal (minor defect 8 in
   `review-code-logic.md`). **Fixed in PR #1942**: `onSessionEnd` now settles any pending deferred completion
   immediately, so the fallback timer no longer fires after the session has ended.
+
+## Item 7 (Moderate, from the all-lenses manual review of PR #1942's final head, not blocking)
+
+`unresolvedLaneStops` (`session-spawner.service.ts:4052-4093`, `:4260`, `:2160-2166`) is never cleaned up
+and a failed lane stop is never automatically retried. `stop()` clears the map entry for a child in
+`releaseResources` (`:2161`) before `stopChildLanes` (`:2166`) can add a failed id to it, so once a lane's
+`agents.stop()` rejects the id sits in the map for the life of the host process: nothing sweeps it, and
+the underlying CLI process is retried only if a caller explicitly calls `ptah_session_stop` again on that
+exact already-ended child, which no normal flow does. Fix options from the review: sweep the map on the
+existing ended-history prune path, surface unresolved lane ids in `stop()`'s result, or add one bounded
+background retry after `LANE_STOP_WAIT_MS`.
