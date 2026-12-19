@@ -10,6 +10,7 @@ import {
   laneAttributionSession,
   owningSpawnWorkspace,
 } from './spawn-bypass-audit';
+import { codeModeRouteCaller, markTransportDispatch, requestRouteOwner } from '../namespace-builders/agent-namespace.builder';
 import { McpCallerWorkspaceResolver } from '../mcp-caller-workspace-resolver';
 /**
  * MCP Protocol Handlers
@@ -314,6 +315,7 @@ import {
   formatDirtyFiles,
   formatTokenCount,
   formatAgentSpawn,
+  formatIgnoredPinWarning,
   formatAgentStatus,
   formatAgentMessage,
   formatAgentReport,
@@ -1410,6 +1412,7 @@ async function handleIndividualTool(
           const callerAgentId = getCallerAgentId();
           const binding = request._callerBinding;
           const laneSessionId = laneAttributionSession(callerAgentId, binding);
+          const routeOwner = requestRouteOwner(deps.getSessionTabId);
           const callerSessionId =
             laneSessionId ?? (request._callerSessionId?.trim() || undefined);
           const parsed = AgentSpawnArgsSchema.safeParse(
@@ -1458,6 +1461,7 @@ async function handleIndividualTool(
             effort: spawnArgs.effort,
           });
 
+          let resolvedTier: typeof modelTier;
           let target: ReturnType<typeof spawnRequestTarget>;
           let gate:
             Awaited<ReturnType<typeof evaluateSpawnLimitGate>> | undefined;
@@ -1489,12 +1493,7 @@ async function handleIndividualTool(
                   spawnLimitModel: ptahAPI.agent.spawnLimitModel,
                   transport: 'http',
                   debug: (message) => logger.debug(message, 'CodeExecutionMCP'),
-                  callerSessionId:
-                    laneSessionId ??
-                    (callerSessionId
-                      ? (deps.getSessionTabId?.(callerSessionId) ??
-                        callerSessionId)
-                      : undefined),
+                  callerSessionId: routeOwner,
                 });
                 const {
                   spawnArgs,
@@ -1506,11 +1505,12 @@ async function handleIndividualTool(
                 } = resolution;
                 if (refusal) throw new SpawnRouteRefusal(refusal, audit);
                 target = spawnRequestTarget(spawnArgs);
+                resolvedTier = spawnArgs.modelTier;
                 spawnCli =
                   spawnArgs.cli ??
                   (spawnArgs.ptahCliId ? 'ptah-cli' : 'auto-detect');
                 const spawnRequest = {
-                  task,
+                  task: spawnArgs.task,
                   cli: spawnArgs.cli,
                   ptahCliId: spawnArgs.ptahCliId,
                   nativeConnectionId: spawnArgs.nativeConnectionId,
@@ -1520,7 +1520,7 @@ async function handleIndividualTool(
                   taskFolder: spawnArgs.taskFolder,
                   deliverables: spawnArgs.deliverables,
                   model: spawnArgs.model,
-                  modelTier,
+                  modelTier: spawnArgs.modelTier,
                   resumeSessionId: spawnArgs.resume_session_id,
                   parentSessionId: callerSessionId,
                   externalOwner: request._externalOwner,
@@ -1572,6 +1572,10 @@ async function handleIndividualTool(
                       if (gate.refusal)
                         throw new SpawnGateRefusal(gate.refusal);
                       try {
+                        markTransportDispatch(
+                          ticket ? ptahAPI.agent.executeSpawn : ptahAPI.agent.spawn,
+                          ptahAPI.route, routeOwner, spawnRequest,
+                        );
                         const spawned = await agentSpawnTiming.run(
                           namespaceTiming,
                           () =>
@@ -1590,6 +1594,7 @@ async function handleIndividualTool(
                             audit,
                             spawned.agentId,
                             spawned.ptahCliId ?? spawned.cli,
+                            routingWarnings,
                           );
                         }
                         return {
@@ -1666,6 +1671,7 @@ async function handleIndividualTool(
                   'An identical ptah_agent_spawn call started this lane less than 120 s ago, so no second lane was started. ' +
                   'Use ptah_agent_status / ptah_agent_read with this agent ID. ' +
                   'To start another identical lane on purpose, pass force: true or a distinct idempotencyKey.' +
+                  formatIgnoredPinWarning(result) +
                   (callerSessionId
                     ? ''
                     : request._externalOwner?.exclusive
@@ -1784,8 +1790,8 @@ async function handleIndividualTool(
             result,
             {
               modelTier:
-                result.ptahCliId || ptahCliId
-                  ? (modelTier ?? 'sonnet')
+                result.ptahCliId || target?.ptahCliId
+                  ? (resolvedTier ?? 'sonnet')
                   : undefined,
               forced: gate?.forced,
             },
@@ -3536,10 +3542,7 @@ async function routeDecideResponse(
   logger: Logger,
   deps: ProtocolHandlerDependencies,
 ): Promise<MCPResponse> {
-  const callerSessionId = getCallerSessionId()?.trim() || undefined;
-  const sessionKey = callerSessionId
-    ? (deps.getSessionTabId?.(callerSessionId) ?? callerSessionId)
-    : undefined;
+  const sessionKey = requestRouteOwner(deps.getSessionTabId);
   const reply = await handleRouteToolCall(
     args,
     ptahAPI.route,
@@ -4901,13 +4904,18 @@ async function handleExecuteCodeCall(
   try {
     // The request signal ends the run, and `ptah.agent.waitFor`, when the
     // caller stops waiting (TASK_2026_614 Batch 23).
-    const result = await executeCode(code, actualTimeout, {
-      // Cron writes need the per-call user approval of their MCP tools, which
-      // a script would skip.
-      ptahAPI: { ...ptahAPI, cron: readOnlyCronNamespace(ptahAPI.cron) },
-      logger,
-      signal: getRequestAbortSignal(),
-    });
+    const sessionKey = requestRouteOwner(deps.getSessionTabId);
+    const result = await codeModeRouteCaller.run({ sessionKey }, () =>
+      executeCode(code, actualTimeout, {
+        ptahAPI: {
+          ...ptahAPI,
+          cron: readOnlyCronNamespace(ptahAPI.cron),
+          route: { decide: (args) => ptahAPI.route.decide(args, { sessionKey }) },
+        },
+        logger,
+        signal: getRequestAbortSignal(),
+      }),
+    );
     textResult = serializeResult(result);
     // Only a string result can be the source text the caller declared; an
     // object is serialised JSON, whatever the caller said.

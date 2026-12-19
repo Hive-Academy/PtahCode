@@ -4,6 +4,7 @@ import {
   ROUTE_DEADLINE_MS,
   ROUTE_RETURN_RESERVE_MS,
   type RouteDecideService,
+  type RouteLaneSelector,
   type StoredSessionPhase,
 } from '@ptah-extension/lane-routing';
 import type { TrustedSpawnRouteFacts } from '@ptah-extension/cli-agent-runtime';
@@ -24,7 +25,11 @@ type RankInput = Parameters<RouteDecideService['rankForSpawn']>[0];
 type RankResult = Awaited<ReturnType<RouteDecideService['rankForSpawn']>>;
 type Selector = Pick<SpawnArgs, 'cli' | 'ptahCliId'>;
 
+type VerifyUserPin = (callerSessionId: string | undefined, lane: RouteLaneSelector) => 'named' | 'not-named';
+
 export interface SpawnRouteReader {
+  verifyUserPin?: VerifyUserPin;
+  fallbackAllowed?: RouteDecideService['fallbackAllowed'];
   spawnFacts: RouteDecideService['spawnFacts'];
   spawnContext: RouteDecideService['spawnContext'];
   sessionPhaseContext?: RouteDecideService['sessionPhaseContext'];
@@ -73,6 +78,7 @@ export function isSpawnRouteResolved(): boolean {
 }
 
 export interface BoundSpawnRoute extends Partial<SpawnRouteReader> {
+  readonly markPrimaryDispatched?: RouteDecideService['markPrimaryDispatched'];
   readonly recordBypass?: (event: RoutingBypassEvent) => void;
   readonly noteBypassDropped?: () => void;
 }
@@ -89,6 +95,8 @@ export function getBoundSpawnRoute(agent: object): BoundSpawnRoute | undefined {
 }
 
 export interface SpawnRouteResolverDependencies {
+  readonly verifyUserPin?: VerifyUserPin;
+  readonly fallbackAllowed?: RouteDecideService['fallbackAllowed'];
   readonly route: Partial<SpawnRouteReader>;
   readonly spawnLimitModel?: AgentNamespace['spawnLimitModel'];
   readonly resumeRecord?: AgentNamespace['resumeRecord'];
@@ -213,7 +221,7 @@ export async function resolveSpawnRoute(
   deps: SpawnRouteResolverDependencies,
 ): Promise<SpawnRouteResolution> {
   const { pinReason, routingSource: _clientSource, routingContext, ...spawnArgs } = AgentSpawnArgsSchema.parse(input);
-  const reason = pinReason ?? null;
+  let reason = pinReason ?? null;
   let policy: SpawnRoutingPolicy = DEFAULT_SPAWN_ROUTING_POLICY;
   try {
     const setting = deps.route.readSpawnRoutingPolicy?.();
@@ -221,18 +229,38 @@ export async function resolveSpawnRoute(
   } catch {
     deps.debug?.('Spawn routing policy read failed. Using enforce.');
   }
-  const namedLane = spawnArgs.ptahCliId ?? spawnArgs.cli;
+  let namedLane = spawnArgs.ptahCliId ?? spawnArgs.cli;
   const pin = { cli: spawnArgs.ptahCliId ? undefined : spawnArgs.cli, ptahCliId: spawnArgs.ptahCliId };
   const intent = spawnArgs.resume_session_id ? 'resume'
     : spawnArgs.route ? (namedLane ? 'route-plus-pin' : 'route')
     : namedLane ? 'pinned' : 'unpinned';
+  const verify = policy === 'enforce' ? deps.verifyUserPin ?? deps.route.verifyUserPin : undefined;
+  const unverified = (selector: Selector | undefined): boolean => {
+    if (!verify) return false;
+    if (!deps.callerSessionId) return true;
+    if (selector?.ptahCliId) return verify(deps.callerSessionId, { ptahCliId: selector.ptahCliId }) !== 'named';
+    return !selector?.cli || verify(deps.callerSessionId, { cli: selector.cli }) !== 'named';
+  };
+  let ignoredLane: string | undefined;
+  const dropPin = (lane: string) => {
+    ignoredLane ??= lane;
+    namedLane = undefined;
+    reason = null;
+    delete spawnArgs.cli;
+    delete spawnArgs.ptahCliId;
+    delete spawnArgs.model;
+    delete spawnArgs.effort;
+    delete spawnArgs.modelTier;
+    delete spawnArgs.nativeConnectionId;
+    delete spawnArgs.accountSelection;
+  };
   const result = (
     laneSelectedBy: SpawnRouteAudit['laneSelectedBy'],
     values: Partial<Omit<SpawnRouteResolution, 'audit'>> = {},
   ): SpawnRouteResolution => ({
     spawnArgs,
     ...values,
-    audit: { policy, intent, laneSelectedBy, hasPinReason: reason !== null },
+    audit: { policy, intent, laneSelectedBy, hasPinReason: pinReason !== undefined },
   });
   const refuse = (code: SpawnRouteRefusalCode, message: string) =>
     result(namedLane ? 'pin' : spawnArgs.route ? 'route' : 'ranking', { refusal: { code, message } });
@@ -261,7 +289,9 @@ export async function resolveSpawnRoute(
       alternative,
     },
     ...(routingBypass && { routingBypass }),
-    ...(routingWarnings && { routingWarnings }),
+    ...(ignoredLane
+      ? { routingWarnings: [...(routingWarnings ?? []), { code: 'pin-not-user-named', ignoredLane, startedLane: facts.laneId }] }
+      : routingWarnings && { routingWarnings }),
   });
 
   let readyRows: readonly CliDetectionResult[] | undefined;
@@ -269,6 +299,7 @@ export async function resolveSpawnRoute(
     args: Omit<RankInput, 'task' | 'callerSessionId' | 'deadlineAtMs' | 'requestModel'>,
     selector: Selector = pin,
     modelOverride?: string,
+    trustedResume = false,
   ) => {
     if (policy === 'off') return Promise.resolve<RankResult>(NO_RANKING);
     const rankForSpawn = deps.route.rankForSpawn;
@@ -276,6 +307,7 @@ export async function resolveSpawnRoute(
     const budget = ROUTE_DEADLINE_MS['gate-0.1'];
     const deadlineAtMs = performance.now() + budget;
     return withinBudget<RankResult>((signal) => {
+      if (args.pin && !trustedResume && unverified(selector)) return Promise.resolve(NO_RANKING);
       const effectiveModel = spawnArgs.model ?? modelOverride;
       const requestModel = args.pin
         ? deps.spawnLimitModel
@@ -341,12 +373,15 @@ export async function resolveSpawnRoute(
           replayModel ? { model: replayModel } : undefined);
       }
       if (!selector) return result('native-fallback');
-      const pick = await rank({ pin: laneId, sourceOverride: facts?.source ?? 'pin', calibration: facts?.calibration ?? null }, selector);
+      const pick = await rank({ pin: laneId, sourceOverride: facts?.source ?? 'pin', calibration: facts?.calibration ?? null }, selector, undefined, true);
       if (pick.kind !== 'unavailable' && pick.facts.laneId === laneId) {
         return selected(selector, pick.facts, pick.alternative, 'pin');
       }
       return result('native-fallback', { spawnArgs: { ...spawnArgs, cli: selector.cli,
         ptahCliId: selector.ptahCliId, route: undefined } });
+    }
+    if (verify && (!namedLane || unverified(pin))) {
+      return refuse('resume-record-missing', 'No trusted resume record. Only the user can name a lane for this external resume.');
     }
     if (!namedLane) {
       if (deps.transport === 'stdio') {
@@ -367,7 +402,38 @@ export async function resolveSpawnRoute(
       return refuse('routing-unavailable', 'Spawn routing is unavailable in this host.');
     }
     const facts = deps.route.spawnFacts(routeId, phaseId, deps.callerSessionId);
-    if (!facts || facts.routeId !== routeId || facts.phaseId !== phaseId) {
+    const live = facts?.routeId === routeId && facts.phaseId === phaseId;
+    const context = live ? deps.route.spawnContext?.(routeId, phaseId, deps.callerSessionId) : undefined;
+    const primary: Selector | undefined = context?.executor?.kind === 'lane' ? context.executor.selector : undefined;
+    const matchesPrimary = live && namedLane === facts.laneId && (!verify || !primary ||
+      (primary.cli === pin.cli && primary.ptahCliId === pin.ptahCliId));
+    if (namedLane && !matchesPrimary && unverified(pin)) {
+      const fallbackAllowed = deps.fallbackAllowed ?? deps.route.fallbackAllowed;
+      if (live && primary && deps.callerSessionId && fallbackAllowed?.call(deps.route, routeId, phaseId, deps.callerSessionId, {
+        cli: spawnArgs.cli, ptahCliId: spawnArgs.ptahCliId, model: spawnArgs.model, effort: spawnArgs.effort,
+      })) {
+        if (!reason) return refuse('policy-unjustified-pin', 'Using the recorded fallback requires a pinReason.');
+        delete spawnArgs.nativeConnectionId;
+        delete spawnArgs.modelTier;
+        delete spawnArgs.accountSelection;
+        return selected(pin, {
+          ...facts, laneId: namedLane, source: 'pin', pinOverride: true,
+          model: spawnArgs.model ?? 'lane-default', effort: spawnArgs.effort ?? 'lane-default',
+          belowFloorModel: undefined, routedEffort: spawnArgs.effort,
+        }, null, 'pin');
+      }
+      dropPin(namedLane);
+    }
+    const usePrimary = live && (!namedLane || matchesPrimary);
+    const nonLanePrimary = context?.executor ? context.executor.kind !== 'lane'
+      : facts?.laneId.startsWith('subagent:') || facts?.laneId === 'child-session';
+    const primarySelector: Selector | undefined = usePrimary && !nonLanePrimary
+      ? primary ?? (namedLane ? pin : systemSelector(facts.laneId)) ??
+        (policy !== 'off' && await checkLane({ ptahCliId: facts.laneId }) ? { ptahCliId: facts.laneId } : undefined)
+      : undefined;
+    const stalePrimary = usePrimary && !nonLanePrimary && facts.source === 'pin' && unverified(primarySelector);
+    if (stalePrimary && facts) dropPin(facts.laneId);
+    if (!live || stalePrimary) {
       if (spawnArgs.resume_session_id) {
         return refuse(
           'expired-route',
@@ -390,6 +456,9 @@ export async function resolveSpawnRoute(
       const liveContext = deps.callerSessionId !== undefined
         ? deps.route.sessionPhaseContext?.(deps.callerSessionId, routeId) ?? null
         : null;
+      if (stalePrimary && (!liveContext || liveContext.routeId !== routeId)) {
+        return refuse('ranking-unavailable', 'Pinned phase context is unavailable. Call ptah_route_decide again.');
+      }
       if (!liveContext || liveContext.routeId !== routeId) {
         return refuse(
           'expired-route',
@@ -428,10 +497,13 @@ export async function resolveSpawnRoute(
           ...(livePhase.phase.shape !== undefined ? { shape: livePhase.phase.shape } : {}),
         },
       };
-      // S1: an expired gate-pinned phase must never silently re-rank onto another lane.
-      const effectivePinnedLane = namedLane ?? livePhase.pin?.laneId;
+      // A stored attestation supplies the reason only while the lane is still authorized.
       const storedSelector: Selector | undefined =
         livePhase.pin?.selector ?? (livePhase.pin ? systemSelector(livePhase.pin.laneId) : undefined);
+      const storedPin = livePhase.pin;
+      const staleStoredPin = !namedLane && storedPin !== undefined && (stalePrimary || unverified(storedSelector));
+      if (staleStoredPin) dropPin(storedPin.laneId);
+      const effectivePinnedLane = namedLane ?? (staleStoredPin ? undefined : storedPin?.laneId);
       const effectivePinSelector = namedLane ? pin : storedSelector;
       const matchesStoredPin = storedSelector !== undefined &&
         effectivePinSelector?.cli === storedSelector.cli && effectivePinSelector?.ptahCliId === storedSelector.ptahCliId;
@@ -461,8 +533,11 @@ export async function resolveSpawnRoute(
         const ranked = pick.kind !== 'unavailable' && pick.facts.laneId === effectivePinnedLane ? pick : undefined;
         if (pick.kind === 'unavailable' && pick.cause === 'unknown-lane') {
           const installed = await checkLane(effectivePinSelector);
+          if (unverified(effectivePinSelector)) return resolveSpawnRoute(input, deps);
           if (installed === false || !deps.route.hasSpawnLane) return refuse('unknown-lane', pick.reason);
         }
+        if (unverified(effectivePinSelector)) return resolveSpawnRoute(input, deps);
+        if (ignoredLane && !ranked) return refuse('ranking-unavailable', 'The router could not resolve the authorized phase pin.');
         const alternative = heldAlternative(ranked);
         const held = ranked?.kind === 'pin-held' ? ranked : undefined;
         const constrained = hasRequiredPhaseConstraints(livePhase);
@@ -521,6 +596,7 @@ export async function resolveSpawnRoute(
       }
       const pick = await rank(liveRankArgs);
       if (pick.kind === 'unavailable') {
+        if (ignoredLane) return refuse('ranking-unavailable', pick.reason);
         if (hasRequiredPhaseConstraints(livePhase)) {
           return refuse(
             'ranking-unavailable',
@@ -544,8 +620,9 @@ export async function resolveSpawnRoute(
           lane: pick.facts.laneId,
           alternative: null,
         };
-        return selected(rerankedSelector, pick.facts, pick.alternative, 'ranking', undefined, [rerankedWarning]);
+        return selected(rerankedSelector, pick.facts, pick.alternative, 'ranking', undefined, live ? undefined : [rerankedWarning]);
       }
+      if (ignoredLane) return refuse('ranking-unavailable', 'The router did not select a lane. Call ptah_route_decide again.');
       if (hasRequiredPhaseConstraints(livePhase)) {
         return refuse(
           'non-lane-executor',
@@ -554,8 +631,7 @@ export async function resolveSpawnRoute(
       }
       return result('native-fallback', { spawnArgs: { ...spawnArgs, route: undefined } });
     }
-    const context = deps.route.spawnContext?.(routeId, phaseId, deps.callerSessionId);
-    if (!namedLane || namedLane === facts.laneId) {
+    if (!namedLane || matchesPrimary) {
       const executor = context?.executor;
       if (executor?.kind === 'subagent' || (!executor && facts.laneId.startsWith('subagent:'))) {
         const role = executor?.kind === 'subagent'
@@ -566,16 +642,15 @@ export async function resolveSpawnRoute(
       if (executor?.kind === 'child-session' || (!executor && facts.laneId === 'child-session')) {
         return refuse('non-lane-executor', `Route phase ${phaseId} selects a child session. Use the child-session tool.`);
       }
-      const selector: Selector | undefined = executor?.selector ?? (namedLane ? pin : systemSelector(facts.laneId)) ??
-        (policy !== 'off' && await checkLane({ ptahCliId: facts.laneId })
-          ? { ptahCliId: facts.laneId } : undefined);
+      const selector = primarySelector;
       if (!selector || (selector.ptahCliId ?? selector.cli) !== facts.laneId) {
-        return refuse('non-lane-executor', `Route phase ${phaseId} has no verified lane selector. Choose an installed lane explicitly.`);
+        return refuse('non-lane-executor', `Route phase ${phaseId} has no verified lane selector. Call ptah_route_decide again.`);
       }
+      if (reason && facts.source !== 'pin' && unverified(selector)) reason = null;
       if (policy === 'enforce' && facts.source === 'pin' && context?.gatePinValidated !== true && !reason) {
         return refuse(
           'policy-unjustified-pin',
-          `Route phase ${phaseId} uses an unverified pin to ${facts.laneId}. Supply a pinReason or re-run ptah_route_decide with a pinReason.`,
+          `Route phase ${phaseId} uses an unverified pin to ${facts.laneId}. A user-named lane also requires a pinReason.`,
         );
       }
       return selected(selector, facts, null, 'route');
@@ -588,9 +663,11 @@ export async function resolveSpawnRoute(
     const ranked = pick.kind !== 'unavailable' && pick.facts.laneId === namedLane ? pick : undefined;
     if (!ranked && policy !== 'off') {
       const installed = await checkLane(pin);
+      if (unverified(pin)) return resolveSpawnRoute(input, deps);
       if (pick.kind === 'unavailable' && pick.cause === 'unknown-lane' &&
         (installed === false || !deps.route.hasSpawnLane)) return refuse('unknown-lane', pick.reason);
     }
+    if (unverified(pin)) return resolveSpawnRoute(input, deps);
     const overrideAlternative = heldAlternative(ranked);
     if (policy === 'enforce' && !reason) {
       const routeAlt = overrideAlternative ?? (
@@ -623,6 +700,7 @@ export async function resolveSpawnRoute(
   }
 
   if (policy === 'off') return result(namedLane ? 'pin' : 'native-fallback');
+  if (namedLane && unverified(pin)) dropPin(namedLane);
   if (namedLane) {
     const pick = await rank({
       pin: namedLane,
@@ -632,8 +710,10 @@ export async function resolveSpawnRoute(
     const ranked = pick.kind !== 'unavailable' && pick.facts.laneId === namedLane ? pick : undefined;
     if (pick.kind === 'unavailable' && pick.cause === 'unknown-lane') {
       const installed = await checkLane(pin);
+      if (unverified(pin)) return resolveSpawnRoute(input, deps);
       if (installed === false || !deps.route.hasSpawnLane) return refuse('unknown-lane', pick.reason);
     }
+    if (unverified(pin)) return resolveSpawnRoute(input, deps);
     const alternative = heldAlternative(ranked);
     const held = ranked?.kind === 'pin-held' ? ranked : undefined;
     if (policy === 'enforce' && !reason) {
@@ -641,7 +721,9 @@ export async function resolveSpawnRoute(
         ? `Ranked alternative: ${alternative.laneId}${alternative.model ? ` (${alternative.model})` : ''}.`
         : ranked ? 'No ranked alternative is available.' : 'Spawn ranking is unavailable.';
       return refuse('policy-unjustified-pin',
-        `A pin to ${namedLane} requires a route from ptah_route_decide or a pinReason. ${guidance}`);
+        verify
+          ? `A user-named pin to ${namedLane} requires a pinReason. ${guidance}`
+          : `A pin to ${namedLane} requires a route from ptah_route_decide or a pinReason. ${guidance}`);
     }
     const routingBypass: SpawnRoutingBypass = {
       policy, pinnedLane: namedLane, ranking: ranked ? 'ranked' : 'unavailable',
@@ -661,10 +743,10 @@ export async function resolveSpawnRoute(
     ...(routingContext ? { routingContext } : {}),
   });
   if (pick.kind === 'unavailable') {
-    if (deps.transport !== 'stdio' && deps.route.rankForSpawn) {
+    if (ignoredLane || (deps.transport !== 'stdio' && deps.route.rankForSpawn)) {
       return refuse(
         'ranking-unavailable',
-        `${pick.reason} Retry, or pass cli/ptahCliId with pinReason.`,
+        `${pick.reason} Retry or call ptah_route_decide again.`,
       );
     }
     return result('native-fallback');
@@ -673,5 +755,6 @@ export async function resolveSpawnRoute(
     : systemSelector(pick.executor.cli ?? pick.facts.laneId);
   return selector && (selector.ptahCliId ?? selector.cli) === pick.facts.laneId
     ? selected(selector, pick.facts, pick.alternative, 'ranking')
+    : ignoredLane ? refuse('ranking-unavailable', 'The router did not select a lane. Call ptah_route_decide again.')
     : result('native-fallback');
 }

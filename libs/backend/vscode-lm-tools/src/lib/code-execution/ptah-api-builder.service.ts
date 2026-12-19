@@ -159,7 +159,7 @@ import type {
   ISessionSpawner,
   LaneLimitLookupService,
 } from '@ptah-extension/cli-agent-runtime';
-import { SpawnRoutingPolicySetting } from '@ptah-extension/lane-routing';
+import { SpawnRoutingPolicySetting, userLaneInventory } from '@ptah-extension/lane-routing';
 import { buildSessionNamespace } from './namespace-builders/session-namespace.builder';
 import {
   buildRouteNamespace,
@@ -983,6 +983,13 @@ export class PtahAPIBuilder {
         });
         return buildRouteNamespace({
           agent: builtAgent,
+          isUserPinRecordingActive: () =>
+            this.container?.isRegistered(Symbol.for('LaneRoutingUserPinRecording'), true) === true,
+          readUserLaneInventory: () => userLaneInventory(
+            this.workspaceProvider.getConfiguration<Parameters<typeof userLaneInventory>[0]>(
+              'ptah', 'ptahCliAgents', [],
+            ) ?? [],
+          ),
           readSpawnRoutingPolicy: () => policy.read(),
           childSession: {
             canStart: () =>
