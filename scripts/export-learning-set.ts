@@ -20,7 +20,7 @@ import { assertSetAllowed, BlockedSetError, buildSet, sha256 } from './learning-
 import { laneId, modelId, parseSource, SourceError } from './learning-set/source-schema';
 import { LeakError } from './learning-set/split';
 import {
-  assertOutsideRepository, assertPerson, ExportError, lastBuild, planExport, printableSummary,
+  assertOutsideRepository, assertPerson, ExportError, priorBuilds, planExport, printableSummary,
   publish, SET_NAME, verifyExport,
 } from './learning-set/write-export';
 
@@ -54,6 +54,11 @@ function groupKey(root: string): { key: string; save: () => void } {
     const key = randomBytes(32).toString('hex');
     // `wx`: if another export saved a key meanwhile, this one fails.
     return { key, save: () => fs.writeFileSync(file, key, { mode: 0o600, flag: 'wx' }) };
+  }
+  if (process.platform !== 'win32') {
+    const { mode, uid } = fs.statSync(file);
+    if ((mode & 0o077) !== 0 || uid !== process.getuid?.())
+      throw new ExportError('The group key file must be readable only by you.');
   }
   const key = fs.readFileSync(file, 'utf8').trim();
   if (!/^[0-9a-f]{64}$/.test(key)) throw new ExportError('The group key file is damaged.');
@@ -124,13 +129,17 @@ export async function main(args: readonly string[], overrides: Partial<CliDeps> 
   const root = path.resolve(values.root ?? path.join(deps.homedir, '.ptah', 'intern-datasets'));
   const setFolder = path.join(root, SET_NAME);
   if (values.export) assertOutsideRepository(root);
-  const last = lastBuild(setFolder);
-  const cutoff = cutoffFor(values.cutoff, last?.cutoff);
+  const prior = priorBuilds(setFolder);
+  const cutoff = cutoffFor(values.cutoff, prior?.cutoff);
   const bytes = fs.readFileSync(values.source);
   const source = parseSource(bytes.toString('utf8'));
   const { key, save } = groupKey(root);
   const options = { minHostVersion, studentModels, studentLanes, groupKey: key };
-  const built = buildSet(source, options, cutoff);
+  const built = buildSet(
+    source,
+    options,
+    cutoff === undefined ? undefined : { cutoff, heldoutIds: prior?.heldoutIds },
+  );
   const identity = { username: deps.username, homedir: deps.homedir };
   deps.print(printableSummary(built, identity));
   if (!values.export) {
@@ -141,7 +150,7 @@ export async function main(args: readonly string[], overrides: Partial<CliDeps> 
     built,
     options,
     { exporterCommit: deps.exporterCommit(), sourceSha256: sha256(bytes), sourceAsOf: source.asOf },
-    (last?.build ?? 0) + 1,
+    (prior?.last ?? 0) + 1,
     identity,
   );
   const hash = await publish(setFolder, plan, save);

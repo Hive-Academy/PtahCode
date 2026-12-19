@@ -3,7 +3,6 @@ import {
   BlockedSetError,
   buildSet,
   firstCi,
-  unclaimedShare,
   type RowRule,
 } from './build-rows';
 import {
@@ -27,7 +26,7 @@ import {
 /** Everything is training data here, because the cut-off lies after all rows. */
 const LATER = T0 + 900 * HOUR;
 const build = (records: readonly unknown[]) => {
-  const built = buildSet(parseSource(toSource(records)), OPTIONS, LATER);
+  const built = buildSet(parseSource(toSource(records)), OPTIONS, { cutoff: LATER });
   return { ...built, rows: built.train };
 };
 const ruleOf = (
@@ -75,6 +74,20 @@ describe('row rules: one bad input for each', () => {
     ['Q7', 'login failure', [run(1, { failure_class: 'auth' })], pull(1)],
     ['Q7', 'infrastructure failure', [run(1, { failure_class: 'infrastructure' })], pull(1)],
     ['Q1', 'no snapshot', [run(1, { decision: null })], pull(1)],
+    ['Q1', 'a review snapshot written after its start', [
+      run(1),
+      run(1, {
+        run_id: 'run-b', phase_kind: { value: 'review', origin: 'host' },
+        decision: decision({ decided_at: T0 + HOUR + 1001 }),
+      }),
+    ], pull(1)],
+    ['Q6', 'the student lane was chosen for a review', [
+      run(1),
+      run(1, {
+        run_id: 'run-b', phase_kind: { value: 'review', origin: 'host' },
+        decision: decision({ candidates: [candidate({ lane: 'intern' })] }),
+      }),
+    ], pull(1)],
     ['Q6', 'the student was chosen for a review, and what ran is unknown', [
       run(1),
       run(1, {
@@ -153,21 +166,9 @@ describe('row rules: one bad input for each', () => {
       'Q4',
       'too much work by nobody known',
       [run(1)],
-      pull(1, { changed_code_files: ['src/a.ts', 'src/b.ts'] }),
+      pull(1, { unclaimed_share: 0.21 }),
     ],
-    [
-      'Q4',
-      'file list from tool calls',
-      [run(1, { changed_files_source: 'tool' })],
-      pull(1),
-    ],
-    [
-      'Q4',
-      'no file list',
-      [run(1, { changed_files: null, changed_files_source: null })],
-      pull(1),
-    ],
-    ['Q4', 'no code files', [run(1)], pull(1, { changed_code_files: [] })],
+    ['Q4', 'share unknown', [run(1)], pull(1, { unclaimed_share: null })],
     ['Q5', 'model unknown', [run(1, { resolved_model: null })], pull(1)],
     [
       'Q5',
@@ -255,7 +256,7 @@ describe('row rules: one bad input for each', () => {
     ],
     ['a path as a model', { ...run(1), resolved_model: 'C:/team/private-proposal.txt' }],
     ['a run from after the snapshot time', { ...run(1), ended_at: T0 + 1001 * HOUR }],
-    ['an absolute path', { ...run(1), changed_files: ['/srv/a.ts'] }],
+    ['a list of paths', { ...run(1), changed_files: ['src/a.ts'] }],
   ])('Q8: %s', (_name, bad) => {
     expect(build([bad, pull(1)]).rejected[0].rule).toBe('Q8');
   });
@@ -316,15 +317,8 @@ describe('unknown and missing values', () => {
     ).toBe(0);
   });
 
-  it('allows 20% unclaimed files and no more', () => {
-    const files = ['a', 'b', 'c', 'd', 'e'];
-    const some = [run(1, { changed_files: files.slice(0, 4) })];
-    expect(
-      unclaimedShare(some, pull(1, { changed_code_files: files })),
-    ).toBeCloseTo(0.2);
-    expect(ruleOf(some, pull(1, { changed_code_files: files }))).toBe(
-      'accepted',
-    );
+  it('allows 20% unclaimed files', () => {
+    expect(ruleOf([run(1)], pull(1, { unclaimed_share: 0.2 }))).toBe('accepted');
   });
 });
 
@@ -366,13 +360,47 @@ describe('what reaches the model', () => {
     expect(second([pull(1), run(4, {
       ...rest, lane: 'intern', phase_kind: { value: 'review', origin: 'host' },
     })])).toEqual(base);
-    expect(second([pull(1, { changed_code_files: ['src/a.ts', 'x', 'y'], rework: 3 })])).toEqual(base);
+    expect(second([pull(1, { unclaimed_share: 0.9, rework: 3 })])).toEqual(base);
     expect(second([pull(1, {
       ci_attempts: [
         attempt(1),
         attempt(1, { started_at: T0 + 3 * HOUR, completed_at: T0 + 4 * HOUR, result: 'fail' }),
       ],
     })])).toEqual(base);
+  });
+
+  const secondRow = (records: readonly unknown[]) =>
+    build(records).rows.find((row) => row.record.decided_at === T0 + 2 * HOUR)?.messages[0];
+
+  it('a later malformed run does not erase earlier history', () => {
+    const base = [run(1), pull(1), run(2), pull(2)];
+    const later = { ...run(4, { pr_key: 'repo#1', task_id: 'task-1' }), extra: true };
+    expect(secondRow([...base, later])).toEqual(secondRow(base));
+    expect(secondRow(base)?.content).toContain('passes=1');
+  });
+
+  it('a malformed run that was visible at the decision removes the peer', () => {
+    const bad = { ...run(1, { run_id: 'run-b' }), extra: true };
+    expect(secondRow([run(1), bad, pull(1), run(2), pull(2)])?.content).toContain('passes=0');
+  });
+
+  it('the content of a snapshot from after the start never changes history', () => {
+    const late = (model: string) => secondRow([
+      run(1, { decision: decision({ decided_at: T0 + 4 * HOUR, candidates: [candidate({ model })] }) }),
+      pull(1), run(2), pull(2),
+    ]);
+    expect(late('model-b')).toEqual(late('model-a'));
+    expect(late('Qwen4-35B-A3B')).toEqual(late('model-a'));
+  });
+
+  it('a later run does not take the place of a first run that is still open', () => {
+    const prompt = build([
+      run(1, { ended_at: T0 + 6 * HOUR }),
+      run(2, { pr_key: 'repo#1', task_id: 'task-1' }),
+      pull(1, { ci_attempts: [attempt(3)] }),
+      run(5), pull(5),
+    ]).rows[0].messages[0].content;
+    expect(prompt).toContain('passes=0 fails=0 unknowns=0');
   });
 
   it('changing any fact from after the start leaves the prompt unchanged', () => {
@@ -384,7 +412,6 @@ describe('what reaches the model', () => {
         run(1, {
           tokens: 9_999_999,
           ended_at: T0 + HOUR + 690_000,
-          changed_files: ['src/a.ts', 'x'],
         }),
       ],
       pull(1, {

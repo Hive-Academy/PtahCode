@@ -20,7 +20,7 @@ export const run = (n: number, over: Partial<RunRecord> = {}): RunRecord => ({
   selection_source: 'model', user_verified_pin: null, decision_model: 'router-x',
   lane: 'lane-a', requested_model: 'model-a', resolved_model: 'model-a',
   started_at: T0 + n * HOUR + 1000, ended_at: T0 + n * HOUR + 601_000,
-  failure_class: 'none', tokens: 1000, changed_files: ['src/a.ts'], changed_files_source: 'git',
+  failure_class: 'none', tokens: 1000, 
   overlapped: false, skills_delivered: null, ...over,
 });
 
@@ -33,7 +33,7 @@ export const attempt = (
 });
 
 export const pull = (n: number, over: Partial<PullRecord> = {}): PullRecord => ({
-  kind: 'pull', pr_key: `repo#${n}`, ci_attempts: [attempt(n)], changed_code_files: ['src/a.ts'],
+  kind: 'pull', pr_key: `repo#${n}`, ci_attempts: [attempt(n)], unclaimed_share: 0,
   files_changed: 1, lines_changed: 10, rework: 0, ...over,
 });
 

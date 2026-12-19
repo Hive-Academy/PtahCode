@@ -27,7 +27,7 @@ Every field has an origin. `host` = Ptah code, `ci` = GitHub, `provider` = usage
 | `first_ci`: pass, fail, unknown | ci | **Target** |
 | `rework`, `minutes`, `tokens`, `files_changed`, `lines_changed` | host, git | Analysis only |
 
-**History rule.** Count results of the same lane and model, only from runs that had ended and CI that had completed before `decided_at`. Work added later to an earlier pull request must not change the count, so `unclaimed_share` is not used here. A training row never counts a result from a held-out group: with few peers, the count would reveal the held-out answer. A live call must count in the same way.
+**History rule.** Count results of the same lane and model, only from runs that had ended and CI that had completed before `decided_at`. Work added later to an earlier pull request must not change the count, so `unclaimed_share`, later malformed records and late snapshots are not used here. While the first implementing run of a pull request is open, nothing from that pull request counts. A training row never counts a result from a held-out group: with few peers, the count would reveal the held-out answer. A live call must count in the same way.
 
 **Leak rule.** Anything known only after the run must not be in the input. This corrects `router-plan.md`: the real file and line counts are not valid inputs. Only a size planned before the start is.
 
@@ -44,7 +44,7 @@ A row is dropped and counted under the first rule that it breaks. Q8 runs first:
 | Q1 | The first implementing run has no decision snapshot, or any snapshot is later than its run's start. **All rows recorded today fail here** |
 | Q2 | No `host_version`, or the row is from before the lane-pin release (TASK_2026_2546_0a2b) |
 | Q3 | Target is unknown: no CI result at the source's `as_of` time, cancelled, the same commit both failed and passed, or the first CI run began before the first implementing run ended |
-| Q4 | More than one implementing model or lane in the pull request, a run of unknown phase, or `unclaimed_share` is missing or above 20% (starting value, judgment). See below |
+| Q4 | More than one implementing model or lane in the pull request, a run of unknown phase, or `unclaimed_share` is unknown or above 20% (starting value, judgment). See below |
 | Q5 | Model unknown, or `resolved_model` or the lane disagrees with the request or with any snapshot |
 | Q6 | The student model ran in the pull request, in any phase, or made the choice. A record with no model never overwrites a known one |
 | Q7 | Stopped by the user, usage limit, login or infrastructure failure, or the end state is unknown |
@@ -53,7 +53,11 @@ A row is dropped and counted under the first rule that it breaks. Q8 runs first:
 | Q10 | Row that could be longer than 2,048 tokens. Never truncate. The check is an upper bound (UTF-8 bytes plus 256 for the template), so it needs no tokenizer |
 | Q11 | The local secret and personal-data scan finds anything. The whole export then stops |
 
-**Q4 in detail.** Who made the commit is not evidence: worker lanes never commit, so the coordinating agent commits everything. `unclaimed_share` is the share of the pull request's changed code files that no implementing run lists as changed. It shows work by the parent agent or a person without naming who did it. Limits: it works per file, not per line, and it misses an edit by the parent in a file that a lane also changed. The file lists must come from Git (`changed_files_source: git`, section 7). With a tool-derived list the value counts as missing, because such lists differ by vendor and Q4 would then drop one vendor's honest rows more often than another's. Check 20 pull requests by hand before the 20% limit is trusted.
+**Q4 in detail.** Who made the commit is not evidence: worker lanes never commit, so the coordinating agent commits everything. `unclaimed_share` is the share of the pull request's changed code files that no implementing run changed. The host computes it at close-out and stores only that number, never a path. It shows work by the parent agent or a person without naming who did it.
+
+- **Unknown:** the host stores `null` if one implementing run has no list from Git, or if the pull request has no code file. It never stores 0 or a partial share instead. Q4 drops a row with `null`: it cannot show whose work CI tested. The manifest counts it under Q4.
+- **Limits:** it works per file, not per line. It misses an edit by the parent in a file that a lane also changed, or that was made while a lane ran.
+- Check 20 pull requests by hand before the 20% limit is trusted.
 
 "Delivered" is never a target. A missing result is `unknown`, never `fail`.
 
@@ -62,11 +66,12 @@ A row is dropped and counted under the first rule that it breaks. Q8 runs first:
 ## 4. Split
 
 1. Group by pull request, then join groups that share a task, also through pull requests and records that are dropped. A group is never divided. Split before any history is counted.
-2. Held-out = the newest 20% of groups by their newest `decided_at`. Choose the cut-off date once and store it: each later build of this schema version reuses the date of the last build.
+2. Held-out = the newest 20% of groups by the newest start of any of their runs, dropped runs included. A pull request or task that an earlier build held out stays held out, also if its newest row is later dropped. Choose the cut-off date once and store it: each later build of this schema version reuses the date of the last build.
 3. Everything after the cut-off is held out, until a new set version is made.
 4. Drop a whole training group if one of its CI results arrived after the cut-off, so no later knowledge enters.
+   Compare a trained adapter only on the held-out part of the build that it was trained on: new work can move a group from training to held-out in a later build.
 5. Fail the export if a group, task or row hash is in both parts.
-6. Report pass rate and rows per lane for both parts. Minimum for a first comparison: 30 held-out groups with both results present (judgment).
+6. Report the pass rate, and rows per lane and model, for both parts. Minimum for a first comparison: 30 held-out groups with both results present (judgment).
 
 Balance: keep the natural pass rate in held-out. Report skew in training and do not copy rows to hide it.
 
@@ -75,6 +80,7 @@ Balance: keep the natural pass rate in held-out. Report skew in training and do 
 - Name: `routing-outcome-v<schema>.<build>`. A published build never changes. A fix makes a new build.
 - `manifest.json`: schema version, exporter commit, source database time, cut-off date, host versions, counts per rule Q1-Q11, rows per lane and target, profile, and SHA-256, size and row count of each file.
 - Rows are sorted by row hash and written as canonical JSON, so the same input gives the same bytes.
+- A change of the prompt text, of a rule or of a field needs a new schema version. Verification renders the messages again and compares them.
 - Before training: copy the files to a read-only folder and check the hashes. After training: check them again and store them with the adapter hash. The last run recorded no hash.
 
 ## 6. Export contract
@@ -100,11 +106,12 @@ Folder: `~/.ptah/intern-datasets/routing-outcome/<version>/`, owner-only, never 
 
 Decision snapshot with all candidates, `host_version`, `route_id`, pull request number, first CI result with its commit, number of implementing runs and models in the pull request, `user_verified_pin`, and the origin of each task field. Also:
 
-- `changed_files` per run, from Git, plus `changed_files_source` and `overlapped` (another non-review run was active in the same worktree). Paths stay in the source record and are never exported.
-  - Method: record the worktree state at run start and run end, and list the files whose content differs. Include untracked files: `git diff --name-only <head_sha>` alone misses them, and it also lists edits that were there before the run.
-  - A file that the run wrote and then reverted is not listed. That is correct for `unclaimed_share`, which counts only files changed in the pull request.
-  - When runs overlap, Git cannot say which run changed a file. Store `overlapped`, do not guess.
-  - Do not use the agent output journal as the source (`agent-output-journal.service.ts`). Checked in code: its list is built from file-change events, which only Codex patches and ACP diffs produce, so a file written by a shell command is absent. It keeps at most 200 paths, and the checkpoint is removed after the run ends. It is useful only as a cross-check while a run is live.
+- `unclaimed_share`, computed at close-out, with `files_changed` and `lines_changed`. No path is stored in the table.
+  - Pull request files: its own diff as GitHub shows it. A merge base against `main` after a merge commit gives an empty diff.
+  - Run files: those whose content differs between run start and run end, untracked files included. `git diff --name-only <head_sha>` alone misses them and lists older edits.
+  - Do not use the agent output journal as the source. Its list misses files written by a shell command, and it is removed after the run ends (checked).
+- `overlapped`: another non-review run was active in the same worktree. Git cannot say which run changed a file then.
+- Base commit of the branch. Not used by a rule; for replays.
 - `head_sha` at run start. It gives the exact base for a replay. It does not prove authorship: 279 of 464 implement runs overlapped another non-review run in the same worktree (measured).
 - `skills_delivered` (slugs) and `skill_delivery`. Metadata in v1, so that runs with and without a skill are not mixed unseen. This is fix F3 of TASK_2026_2554_fc6c. `null` means unknown and `[]` means that the host confirmed none; never write `[]` as a default. Nothing in the host supplies skills today: `resolvePhaseDispatch` accepts them, but only tests call it (checked). Until a producer exists the field is `null`, the manifest reports the count of `null` rows, and no comparison by skill is allowed. This does not block v1, because no rule or input uses the field.
 
@@ -112,7 +119,7 @@ Store the score's parts (CI, rework, time, limit use), not only one number: a fo
 
 Attribution for the score: CI belongs to the pull request. With several runs, do not give each run the CI result as if it were its own.
 
-Only the fields in `source-schema.ts` go to the exporter. The other stored fields (`route_id`, `phase_id`, `head_sha`, `skill_delivery`) stay in the source, and the adapter leaves them out.
+Only the fields in `source-schema.ts` go to the exporter. Lane and model IDs must come from the host's own registry, because a pattern cannot tell a model ID from a short path: the adapter rejects an ID that the registry does not know. The other stored fields (base commit, `route_id`, `phase_id`, `head_sha`, `skill_delivery`) stay in the source, and the adapter leaves them out.
 
 ## 8. Three real records
 
@@ -134,5 +141,4 @@ Any set with text written by Claude, the `full` profile, memories as training te
 
 - Answered by TASK_2026_2554_fc6c: the host cannot tell who changed code today. The outcome table has no commit, branch or skill column (checked). A Claude trailer is on 613 of 636 commits since 12 December (measured), so it separates nobody. Q4 now uses `unclaimed_share`.
 - Is the first CI result stable enough? The share of flaky failures is not measured.
-- How far do Git lists and tool-derived lists differ, per vendor? Measure on runs with `overlapped: false` before the 20% limit in Q4 is fixed.
 - Yield is unknown. If Q4 allows only single-run pull requests, today's rate is 9 in about 8 days. Review after 2 weeks of R1 data.

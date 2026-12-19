@@ -4,13 +4,16 @@ import * as path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import {
   canonicalJson,
+  isGenuine,
   LEARNING_SET_SCHEMA_VERSION,
   sha256,
   type BuildOptions,
   type BuildResult,
   type LearningRow,
+  type PriorBuilds,
+  type RowRecord,
 } from './build-rows';
-import { MAX_ROW_TOKENS } from './render';
+import { MAX_ROW_TOKENS, renderMessages } from './render';
 import { scanForPrivateData, type LocalIdentity } from './scan';
 import { assertDisjoint } from './split';
 
@@ -52,6 +55,12 @@ function summarizePart(rows: readonly LearningRow[]) {
   }
   return {
     rows: rows.length,
+    pass_rate:
+      rows.length === 0
+        ? null
+        : Number(
+            (rows.filter((row) => row.record.first_ci === 'pass').length / rows.length).toFixed(3),
+          ),
     groups: new Set(rows.map((row) => row.splitGroup)).size,
     skills_unknown: rows.filter((row) => row.record.skill_count === null).length,
     by_lane: [...byLane].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, entry]) => entry),
@@ -91,6 +100,7 @@ export function planExport(
   build: number,
   identity: LocalIdentity,
 ): ExportPlan {
+  if (!isGenuine(built)) throw new ExportError('Not a result of this exporter.');
   if (built.train.length === 0 || built.heldout.length === 0)
     throw new ExportError('Nothing to export: the training or the held-out part has no rows.');
   assertDisjoint(built);
@@ -153,17 +163,28 @@ export function assertOutsideRepository(folder: string): void {
     throw new ExportError('The output folder is inside a Git repository.');
 }
 
-/** Newest published build: its number, and the cut-off that all later ones keep. */
-export function lastBuild(setFolder: string): { build: number; cutoff: number } | undefined {
+/**
+ * What all earlier builds fixed: the next number, the cut-off, and every ID that
+ * was held out. A held-out pull request or task must never reach training.
+ */
+export function priorBuilds(setFolder: string): (PriorBuilds & { last: number }) | undefined {
   if (!fs.existsSync(setFolder)) return undefined;
-  const pattern = new RegExp(`^${SET_NAME}-v${LEARNING_SET_SCHEMA_VERSION}\\.(\\d+)$`);
-  const builds = fs.readdirSync(setFolder).flatMap((name) => pattern.exec(name)?.[1] ?? []).map(Number);
-  if (builds.length === 0) return undefined;
-  const build = Math.max(...builds);
-  const { cutoff } = readVerified(
-    path.join(setFolder, `${SET_NAME}-v${LEARNING_SET_SCHEMA_VERSION}.${build}`),
-  );
-  return { build, cutoff };
+  const prefix = `${SET_NAME}-v${LEARNING_SET_SCHEMA_VERSION}.`;
+  const builds = fs
+    .readdirSync(setFolder)
+    .filter((name) => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length)))
+    .map((name) => ({ name, build: Number(name.slice(prefix.length)) }))
+    .sort((a, b) => a.build - b.build)
+    .map((item) => ({ ...item, ...readVerified(path.join(setFolder, item.name)) }));
+  const last = builds.at(-1);
+  if (!last) return undefined;
+  if (builds.some((item) => item.manifestName !== item.name || item.cutoff !== last.cutoff))
+    throw new ExportError('The earlier builds do not agree with each other.');
+  return {
+    last: last.build,
+    cutoff: last.cutoff,
+    heldoutIds: new Set(builds.flatMap((item) => item.heldoutIds)),
+  };
 }
 
 export function assertPerson(): void {
@@ -217,30 +238,76 @@ export async function publish(
   }
 }
 
-function readVerified(folder: string): { cutoff: number; hash: string } {
+type StoredRecord = RowRecord & { readonly row_hash: string; readonly part: 'train' | 'heldout' };
+
+/** Checks hashes, and that records, messages and counts describe one set. */
+function readVerified(folder: string) {
   const expected: readonly string[] = [...DATA_FILES, MANIFEST].sort();
   if (canonicalJson(fs.readdirSync(folder).sort()) !== canonicalJson(expected))
     throw new ExportError('The folder does not hold exactly the files of a build.');
   const manifestBytes = fs.readFileSync(path.join(folder, MANIFEST));
-  let manifest: Record<string, unknown>;
-  try {
-    manifest = JSON.parse(manifestBytes.toString('utf8')) as Record<string, unknown>;
-  } catch {
-    throw new ExportError('The manifest is not valid JSON.');
-  }
-  const { cutoff } = manifest;
-  if (manifest['set'] !== SET_NAME || manifest['profile'] !== 'strict' || typeof cutoff !== 'number')
-    throw new ExportError('The manifest is not from this exporter.');
-  const actual = Object.fromEntries(
-    DATA_FILES.map((name) => [name, describe(fs.readFileSync(path.join(folder, name)))]),
+  const data = Object.fromEntries(
+    DATA_FILES.map((name) => [name, fs.readFileSync(path.join(folder, name))]),
   );
+  const parse = <T>(text: string): T => {
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new ExportError('A file of the build is not valid JSON.');
+    }
+  };
+  const manifest = parse<{
+    name?: unknown;
+    set?: unknown;
+    profile?: unknown;
+    schema_version?: unknown;
+    cutoff?: unknown;
+    files?: Record<string, unknown>;
+    counts?: { cutoff?: unknown; train?: { rows?: unknown }; heldout?: { rows?: unknown } };
+  } | null>(manifestBytes.toString('utf8'));
+  const { name: manifestName, cutoff, counts } = manifest ?? {};
+  if (
+    manifest?.set !== SET_NAME ||
+    manifest.profile !== 'strict' ||
+    manifest.schema_version !== LEARNING_SET_SCHEMA_VERSION ||
+    typeof manifestName !== 'string' ||
+    typeof cutoff !== 'number' ||
+    counts?.cutoff !== cutoff
+  )
+    throw new ExportError('The manifest is not from this exporter, or it contradicts itself.');
   for (const name of DATA_FILES)
-    if (
-      canonicalJson((manifest['files'] as Record<string, unknown> | undefined)?.[name] ?? null) !==
-      canonicalJson(actual[name])
-    )
+    if (canonicalJson(manifest.files?.[name] ?? null) !== canonicalJson(describe(data[name])))
       throw new ExportError(`${name} does not match the manifest.`);
-  return { cutoff, hash: sha256(manifestBytes) };
+
+  const records = data['records.jsonl']
+    .toString('utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => parse<StoredRecord>(line));
+  for (const part of ['train', 'heldout'] as const) {
+    const own = records.filter((record) => record.part === part);
+    const messages = jsonl(
+      own.map(({ input, first_ci }) => ({ messages: renderMessages(input, first_ci) })),
+    );
+    if (
+      own.length === 0 ||
+      own.length !== counts[part]?.rows ||
+      messages !== data[`${part}.jsonl`].toString('utf8')
+    )
+      throw new ExportError(`${part}.jsonl does not match the records.`);
+  }
+  for (const { row_hash, part: _part, ...record } of records)
+    if (sha256(canonicalJson(record)) !== row_hash)
+      throw new ExportError('A record does not match its row hash.');
+  return {
+    manifestName,
+    cutoff,
+    hash: sha256(manifestBytes),
+    heldoutIds: records
+      .filter((record) => record.part === 'heldout')
+      .flatMap((record) => [record.group_id, record.task_group_id])
+      .filter((id) => id !== null),
+  };
 }
 
 /** Run before and after training. Returns the manifest hash to store with the adapter. */

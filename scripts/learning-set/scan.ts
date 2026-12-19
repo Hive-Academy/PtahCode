@@ -43,11 +43,11 @@ export function scanForPrivateData(text: string, identity: LocalIdentity): strin
     .map((value) => value.toLowerCase());
   const home = identity.homedir.toLowerCase();
   if (home.length > 1 && values.some((value) => value.includes(home))) found.push('home folder');
-  const words = values
-    .flatMap((value) => value.split(/[^a-z0-9_-]+/))
-    .flatMap((word) => [word, ...word.split(/[_-]/)]);
   // One letter would match fixed names such as `lane-a`.
-  if (identity.username.length > 1 && words.includes(identity.username.toLowerCase()))
+  const user = identity.username.toLowerCase();
+  const escaped = user.replace(/[^a-z0-9]/g, '\\$&');
+  const standsAlone = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`);
+  if (user.length > 1 && values.some((value) => standsAlone.test(value)))
     found.push('user name');
   return found;
 }

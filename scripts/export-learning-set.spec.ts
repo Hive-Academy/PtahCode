@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -15,8 +16,8 @@ const IDENTITY = { username: 'sampleuser', homedir: '/srv/sampleuser' };
 const PROVENANCE = { exporterCommit: 'c'.repeat(40), sourceSha256: 'd'.repeat(64), sourceAsOf: T0 };
 const many = (count: number, change: (n: number) => object = () => ({})) =>
   Array.from({ length: count }, (_, i) => [run(i + 1, change(i + 1)), pull(i + 1)]).flat();
-const build = (records: readonly unknown[], cutoff?: number) =>
-  buildSet(parseSource(toSource(records)), OPTIONS, cutoff);
+const build = (records: readonly unknown[], prior?: Parameters<typeof buildSet>[2]) =>
+  buildSet(parseSource(toSource(records)), OPTIONS, prior);
 const hours = (rows: ReadonlyArray<{ record: { decided_at: number } }>) =>
   rows.map((row) => (row.record.decided_at - T0) / HOUR).sort((a, b) => a - b);
 const withLane = (n: number, lane: string): Partial<RunRecord> => {
@@ -31,7 +32,7 @@ describe('split', () => {
   it('holds out the newest 20% and reports the cut-off', () => {
     const built = build(many(10));
     expect(hours(built.heldout)).toEqual([9, 10]);
-    expect(built.cutoff).toBe(T0 + 9 * HOUR);
+    expect(built.cutoff).toBe(T0 + 9 * HOUR + 1000);
     expect(built.train).toHaveLength(8);
   });
 
@@ -57,6 +58,47 @@ describe('split', () => {
       return built.train;
     };
     expect(training('fail')).toEqual(training('pass'));
+  });
+
+  it.each([
+    ['a failing retry', [], [attempt(9), attempt(9, {
+      started_at: T0 + 11 * HOUR, completed_at: T0 + 12 * HOUR, result: 'fail',
+    })]],
+    ['a student review', [run(11, {
+      pr_key: 'repo#9', task_id: 'task-9', lane: 'intern',
+      phase_kind: { value: 'review', origin: 'host' },
+    })], [attempt(9)]],
+  ])('keeps a group held out after %s rejects its newest row', (_name, extra, ci_attempts) => {
+    const records = many(10, (n) => (n === 1 ? { task_id: 'task-9' } : {}));
+    const first = build(records);
+    expect(hours(first.heldout)).toEqual([1, 9, 10]);
+    records[17] = pull(9, { ci_attempts });
+    const second = build([...records, ...extra], { cutoff: first.cutoff as number });
+    expect(hours(second.heldout)).toEqual([1, 10]);
+    expect(second.train).toEqual(first.train);
+  });
+
+  it('keeps a group held out when its newest records are gone', () => {
+    const first = build(many(10, (n) => (n === 1 ? { task_id: 'task-9' } : {})));
+    // Only the task of the removed pull request 9 connects the two builds.
+    const ids = first.heldout.slice(0, 3).flatMap(({ record }) => record.task_group_id ?? []);
+    const rest = many(10, (n) => (n === 1 ? { task_id: 'task-9' } : {})).slice(0, 16);
+    const second = build(rest, { cutoff: first.cutoff as number, heldoutIds: new Set(ids) });
+    expect(hours(second.heldout)).toEqual([1]);
+  });
+
+  it('a late result drops the group also when its own row is rejected', () => {
+    const records = many(10, (n) => (n <= 2 ? { task_id: 'x' } : {}));
+    records[2] = run(2, { task_id: 'x', failure_class: 'auth' });
+    records[3] = pull(2, { ci_attempts: [attempt(2, { completed_at: T0 + 20 * HOUR })] });
+    expect(build(records).counts).toMatchObject({ lateGroups: 1, lateRows: 1 });
+  });
+
+  it('a row that cannot fit does not decide the cut-off', () => {
+    const long = { value: Array(300).fill('browser'), origin: 'host' };
+    const built = build(many(10, (n) => (n === 10 ? { machine_capabilities: long } : {})));
+    expect(built.counts.rejectedByRule.Q10).toBe(1);
+    expect(hours(built.heldout)).toEqual([8, 9]);
   });
 
   it('drops the whole group when one result came after the cut-off', () => {
@@ -100,6 +142,21 @@ describe('Q11 scan', () => {
     const user = { ...IDENTITY, username: 'user' };
     expect(scanForPrivateData('{"role":"user"}', user)).toEqual([]);
     expect(scanForPrivateData(say('user-lane'), user)).toEqual(['user name']);
+  });
+
+  it('finds an account name with a dot, whole or inside', () => {
+    const dotted = { ...IDENTITY, username: 'dev.test' };
+    expect(scanForPrivateData(say('dev.test'), dotted)).toEqual(['user name']);
+    expect(scanForPrivateData(say('lane-dev.test-2'), dotted)).toEqual(['user name']);
+    expect(scanForPrivateData(say('devxtest'), dotted)).toEqual([]);
+  });
+
+  it('a plan takes only an unchanged result of the exporter', () => {
+    const built = build(many(10));
+    const forged = [{ ...built.train[0], messages: [{ role: 'user', content: 'other' }] }];
+    const changed = { ...built, train: forged } as unknown as typeof built;
+    expect(() => planExport(changed, OPTIONS, PROVENANCE, 1, IDENTITY)).toThrow(/Not a result/);
+    expect(() => Object.assign(built.train[0].messages[0], { content: 'other' })).toThrow(TypeError);
   });
 
   it('one finding stops the export and is never printed', async () => {
@@ -238,9 +295,19 @@ describe('command', () => {
     fs.writeFileSync(source, toSource(many(20)));
     await exportAs('routing-outcome-v1.2');
     const manifest = JSON.parse(fs.readFileSync(path.join(buildFolder(2), 'manifest.json'), 'utf8'));
-    expect(manifest.cutoff).toBe(T0 + 9 * HOUR);
+    expect(manifest.cutoff).toBe(T0 + 9 * HOUR + 1000);
     expect(manifest.counts.heldout.rows).toBe(12);
     await expect(start(['--cutoff', '2030-01-01T20:00:00Z'])).rejects.toThrow(/another cut-off/);
+  });
+
+  onPosix('a later build remembers what an earlier one held out', async () => {
+    const records = many(10, (n) => (n === 1 ? { task_id: 'task-9' } : {}));
+    fs.writeFileSync(source, toSource(records));
+    await exportAs('routing-outcome-v1.1');
+    fs.writeFileSync(source, toSource(records.slice(0, 16)));
+    printed = [];
+    await start([]);
+    expect(JSON.parse(printed[0])).toMatchObject({ train: { rows: 7 }, heldout: { rows: 1 } });
   });
 
   onPosix('verify finds changed, added, missing and misdescribed files', async () => {
@@ -262,6 +329,49 @@ describe('command', () => {
     expect(() => verifyExport(target)).toThrow(/does not match/);
     fs.unlinkSync(file('train.jsonl'));
     expect(() => verifyExport(target)).toThrow(/exactly the files/);
+  });
+
+  onPosix('refuses a build that contradicts itself, and a key that others can read', async () => {
+    await exportAs('routing-outcome-v1.1');
+    const file = path.join(buildFolder(1), 'manifest.json');
+    const original = fs.readFileSync(file, 'utf8');
+    fs.chmodSync(file, 0o600);
+    const change = (edit: (manifest: Record<string, unknown>) => void) => {
+      const manifest = JSON.parse(original);
+      edit(manifest);
+      fs.writeFileSync(file, JSON.stringify(manifest));
+    };
+    change((manifest) => { manifest['cutoff'] = T0 + 10 * HOUR; });
+    await expect(start([])).rejects.toThrow(/contradicts itself/);
+    change((manifest) => { manifest['name'] = 'routing-outcome-v1.7'; });
+    await expect(start([])).rejects.toThrow(/do not agree/);
+    fs.writeFileSync(file, original);
+    await start([]);
+    fs.chmodSync(path.join(root(), '.group-key'), 0o644);
+    await expect(start([])).rejects.toThrow(/readable only by you/);
+  });
+
+  onPosix('verify finds records that do not belong to the messages', async () => {
+    await exportAs('routing-outcome-v1.1');
+    const target = buildFolder(1);
+    const manifestFile = path.join(target, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    const replace = (name: string, text: string): void => {
+      for (const file of [path.join(target, name), manifestFile]) fs.chmodSync(file, 0o600);
+      fs.writeFileSync(path.join(target, name), text);
+      manifest.files[name] = {
+        sha256: createHash('sha256').update(text).digest('hex'),
+        bytes: Buffer.byteLength(text), rows: text.split('\n').length - 1,
+      };
+      fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+    };
+    const records = fs.readFileSync(path.join(target, 'records.jsonl'), 'utf8');
+    replace('records.jsonl', records.replace('"implement_runs":1', '"implement_runs":2'));
+    expect(() => verifyExport(target)).toThrow(/row hash/);
+    replace('records.jsonl', records);
+    expect(() => verifyExport(target)).not.toThrow();
+    replace('train.jsonl', '');
+    expect(() => verifyExport(target)).toThrow(/train.jsonl does not match the records/);
   });
 
   onPosix('refuses a folder inside a repository and a set with an empty part', async () => {

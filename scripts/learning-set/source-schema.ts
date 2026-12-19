@@ -32,18 +32,6 @@ export const modelId = z
   .max(100)
   .regex(/^[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)?(?::[\w.-]+)?(?:\[\w+\])?$/);
 const key = z.string().min(1).max(200);
-/** Repository-relative POSIX path. Read for Q4 only, never exported. */
-const repoPath = z
-  .string()
-  .min(1)
-  .max(1000)
-  .refine(
-    (path) =>
-      !/^([/\\~]|[A-Za-z]:)/.test(path) &&
-      !path.includes('\\') &&
-      path.split('/').every((part) => part !== '' && part !== '.' && part !== '..'),
-  );
-
 /** `host`: derived by Ptah code. `agent`: chosen by a model, withheld in `strict`. */
 const origin = z.enum(['host', 'agent']);
 const withOrigin = <T extends z.ZodType>(value: T) =>
@@ -98,16 +86,13 @@ export const RunSchema = z
     /** `none`: ended without a failure. Null: unknown. */
     failure_class: z.enum(['none', ...STORED_LANE_FAILURE_CLASSES]).nullable(),
     tokens: count.nullable(),
-    changed_files: z.array(repoPath).nullable(),
-    changed_files_source: z.enum(['git', 'tool']).nullable(),
     /** Another non-review run was active in the same worktree. */
     overlapped: z.boolean().nullable(),
     /** `[]` only when the host confirmed none. */
     skills_delivered: z.array(key).nullable(),
   })
   .strict()
-  .refine((run) => run.ended_at >= run.started_at)
-  .refine((run) => (run.changed_files === null) === (run.changed_files_source === null));
+  .refine((run) => run.ended_at >= run.started_at);
 
 export const PullSchema = z
   .object({
@@ -125,8 +110,11 @@ export const PullSchema = z
         .strict()
         .refine((a) => a.completed_at === null || a.completed_at >= a.started_at),
     ),
-    /** Changed code files of the pull request, from Git. */
-    changed_code_files: z.array(repoPath).nullable(),
+    /**
+     * Share (0-1) of the pull request's code files that no implementing run
+     * changed, from Git lists. Null when one list is missing or not from Git.
+     */
+    unclaimed_share: z.number().min(0).max(1).nullable(),
     files_changed: count.nullable(),
     lines_changed: count.nullable(),
     rework: count.nullable(),
@@ -151,8 +139,13 @@ export interface LearningSetSource {
   /** Every pull request and task pair, also from records that are dropped. */
   readonly links: ReadonlyArray<readonly [prKey: string, taskId: string]>;
   readonly pulls: ReadonlyMap<string, PullRecord>;
-  /** Pull requests with a malformed or contradictory record. Dropped whole (Q8). */
-  readonly poisoned: ReadonlySet<string>;
+  /**
+   * Pull requests with a malformed or contradictory record, dropped whole (Q8),
+   * and when that record became visible. 0: it cannot be placed in time.
+   */
+  readonly poisoned: ReadonlyMap<string, number>;
+  /** Start of every run by pull request, also of dropped records. */
+  readonly starts: ReadonlyArray<readonly [prKey: string, startedAt: number]>;
   readonly malformedUnlinkedRuns: number;
 }
 
@@ -176,7 +169,11 @@ export function parseSource(text: string): LearningSetSource {
   const lines = text.split('\n');
   const runs = new Map<string, RunRecord>();
   const pulls = new Map<string, PullRecord>();
-  const poisoned = new Set<string>();
+  const poisoned = new Map<string, number>();
+  const starts: Array<readonly [string, number]> = [];
+  const poison = (prKey: string, from: number): void => {
+    poisoned.set(prKey, Math.min(poisoned.get(prKey) ?? from, from));
+  };
   const links: Array<readonly [string, string]> = [];
   let asOf: number | undefined;
   let malformedUnlinkedRuns = 0;
@@ -206,6 +203,9 @@ export function parseSource(text: string): LearningSetSource {
     const taskId = record['task_id'];
     const linked = typeof prKey === 'string' && prKey !== '';
     if (linked && typeof taskId === 'string') links.push([prKey, taskId]);
+    const start = ms.safeParse(record['started_at']);
+    // An unreadable start counts as the newest, so its group is held out.
+    if (linked && record['kind'] === 'run') starts.push([prKey, start.data ?? asOf]);
     // A run from after the snapshot time is as impossible as a wrong type.
     const usable =
       parsed.success &&
@@ -215,7 +215,7 @@ export function parseSource(text: string): LearningSetSource {
       // Without the task, the split could divide it between both parts.
       if (record['kind'] === 'run' && taskId !== null && typeof taskId !== 'string')
         throw new SourceError(`${at}: malformed run without a readable task_id`);
-      if (linked) poisoned.add(prKey);
+      if (linked) poison(prKey, start.data ?? 0);
       else if (prKey === null && record['kind'] === 'run') malformedUnlinkedRuns += 1;
       // Its pull request is unknown, so it could hide a second model anywhere.
       else throw new SourceError(`${at}: malformed record without a readable pr_key`);
@@ -223,15 +223,17 @@ export function parseSource(text: string): LearningSetSource {
     }
     const value = parsed.data;
     if (value.kind === 'pull') {
-      if (pulls.has(value.pr_key)) poisoned.add(value.pr_key);
+      if (pulls.has(value.pr_key)) poison(value.pr_key, 0);
       pulls.set(value.pr_key, value);
       return;
     }
     const known = runs.get(value.run_id);
     const merged = known ? mergeDuplicate(known, value) : value;
     if (merged) runs.set(value.run_id, merged);
-    else for (const prKey of [known?.pr_key, value.pr_key]) if (prKey) poisoned.add(prKey);
+    else for (const copy of [known, value])
+        if (copy?.pr_key)
+          poison(copy.pr_key, Math.min(value.started_at, known?.started_at ?? value.started_at));
   });
   if (asOf === undefined) throw new SourceError('source: no header');
-  return { asOf, runs: [...runs.values()], links, pulls, poisoned, malformedUnlinkedRuns };
+  return { asOf, runs: [...runs.values()], links, starts, pulls, poisoned, malformedUnlinkedRuns };
 }

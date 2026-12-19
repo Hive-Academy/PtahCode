@@ -5,9 +5,12 @@ export const HELDOUT_SHARE = 0.2;
 
 export interface SplitItem {
   readonly splitGroup: string;
-  readonly decidedAt: number;
-  /** When the CI result became known. */
-  readonly labelledAt: number;
+  /** Newest start of any run in the group, also of a dropped one. */
+  readonly groupTime: number;
+  /** Newest CI completion in the group, also of a dropped pull request. */
+  readonly groupLastCi: number;
+  /** An earlier build held out a part of this group. It stays held out. */
+  readonly reserved: boolean;
 }
 
 export interface Split<T> {
@@ -18,27 +21,26 @@ export interface Split<T> {
   readonly lateRows: number;
 }
 
-/** A group's time is its newest decision, so a group never spans the cut-off. */
-export function splitByTime<T extends SplitItem>(items: readonly T[], storedCutoff?: number): Split<T> {
-  const newest = new Map<string, number>();
-  for (const { splitGroup, decidedAt } of items)
-    newest.set(splitGroup, Math.max(newest.get(splitGroup) ?? 0, decidedAt));
-  const times = [...newest.values()].sort((a, b) => b - a);
+/** All rows of a group share its facts, so a group never spans the cut-off. */
+export function splitByTime<T extends SplitItem>(
+  items: readonly T[],
+  storedCutoff?: number,
+): Split<T> {
+  const times = [...new Map(items.map((item) => [item.splitGroup, item.groupTime])).values()].sort(
+    (a, b) => b - a,
+  );
   const cutoff = storedCutoff ?? times[Math.ceil(times.length * HELDOUT_SHARE) - 1] ?? null;
-  const isHeldout = ({ splitGroup }: T): boolean =>
-    cutoff !== null && (newest.get(splitGroup) ?? 0) >= cutoff;
+  const isHeldout = (item: T): boolean =>
+    item.reserved || (cutoff !== null && item.groupTime >= cutoff);
   const before = items.filter((item) => !isHeldout(item));
   // One late result drops its whole group: the group's work was still open.
-  const late = new Set(
-    before.filter((item) => cutoff !== null && item.labelledAt >= cutoff).map((item) => item.splitGroup),
-  );
-  const train = before.filter((item) => !late.has(item.splitGroup));
+  const late = before.filter((item) => cutoff !== null && item.groupLastCi >= cutoff);
   return {
     cutoff,
-    train,
+    train: before.filter((item) => !late.includes(item)),
     heldout: items.filter(isHeldout),
-    lateGroups: late.size,
-    lateRows: before.length - train.length,
+    lateGroups: new Set(late.map((item) => item.splitGroup)).size,
+    lateRows: late.length,
   };
 }
 

@@ -36,6 +36,12 @@ export function assertSetAllowed(set: string, profile: string): void {
   throw new BlockedSetError(`Set blocked: ${reason}.`);
 }
 
+export interface PriorBuilds {
+  readonly cutoff: number;
+  /** Keyed pull request and task IDs that any earlier build held out. */
+  readonly heldoutIds: ReadonlySet<string>;
+}
+
 export interface BuildOptions {
   /** First release that records lane pins correctly. No default: see Q2. */
   readonly minHostVersion: string;
@@ -140,7 +146,8 @@ interface Unit {
   /** Implementing runs by start. A run of unknown phase may have implemented. */
   readonly impl: readonly RunRecord[];
   readonly pull: PullRecord | undefined;
-  readonly poisoned: boolean;
+  /** When a malformed record of this pull request became visible. */
+  readonly poisonedFrom: number | undefined;
 }
 
 function unitsOf(source: LearningSetSource): Unit[] {
@@ -149,7 +156,7 @@ function unitsOf(source: LearningSetSource): Unit[] {
     if (run.pr_key === null) continue;
     byPr.set(run.pr_key, [...(byPr.get(run.pr_key) ?? []), run]);
   }
-  return [...new Set([...byPr.keys(), ...source.poisoned])]
+  return [...new Set([...byPr.keys(), ...source.poisoned.keys()])]
     .sort()
     .map((prKey) => {
       const all = byPr.get(prKey) ?? [];
@@ -160,26 +167,10 @@ function unitsOf(source: LearningSetSource): Unit[] {
           .filter((run) => run.phase_kind === null || run.phase_kind.value === 'implement')
           .sort((a, b) => a.started_at - b.started_at || (a.run_id < b.run_id ? -1 : 1)),
         pull: source.pulls.get(prKey),
-        poisoned: source.poisoned.has(prKey),
+        poisonedFrom: source.poisoned.get(prKey),
       };
     })
-    .filter((unit) => unit.poisoned || unit.impl.length > 0);
-}
-
-/** Share of the pull request's code files that no implementing run changed. */
-export function unclaimedShare(
-  impl: readonly RunRecord[],
-  pull: PullRecord | undefined,
-): number | undefined {
-  const files = new Set(pull?.changed_code_files ?? []);
-  if (files.size === 0) return undefined;
-  const claimed = new Set<string>();
-  for (const run of impl) {
-    // Tool-derived lists differ by vendor, so they count as missing.
-    if (run.changed_files === null || run.changed_files_source !== 'git') return undefined;
-    for (const file of run.changed_files) claimed.add(file);
-  }
-  return [...files].filter((file) => !claimed.has(file)).length / files.size;
+    .filter((unit) => unit.poisonedFrom !== undefined || unit.impl.length > 0);
 }
 
 function olderThan(value: string, minimum: string): boolean {
@@ -194,7 +185,9 @@ const chosenBy = (run: RunRecord) => run.decision?.candidates[run.decision.chose
 function isStudent(run: RunRecord, options: BuildOptions): boolean {
   const models = [run.requested_model, run.resolved_model, run.decision_model, chosenBy(run)?.model];
   return (
-    options.studentLanes.some((lane) => lane.toLowerCase() === run.lane.toLowerCase()) ||
+    options.studentLanes.some((lane) =>
+      [run.lane, chosenBy(run)?.lane].some((used) => used?.toLowerCase() === lane.toLowerCase()),
+    ) ||
     options.studentModels.some((part) =>
       models.some((model) => model?.toLowerCase().includes(part.toLowerCase())),
     )
@@ -213,10 +206,9 @@ const mixedWork: Check = ({ impl }) =>
   impl.some((run) => run.phase_kind === null) ||
   new Set(impl.map((run) => run.resolved_model).filter((model) => model !== null)).size > 1 ||
   new Set(impl.map((run) => run.lane)).size > 1;
-const unclaimedWork: Check = ({ impl, pull }) => {
-  const share = unclaimedShare(impl, pull);
-  return share === undefined || share > MAX_UNCLAIMED_SHARE;
-};
+/** Unknown counts as too much: the row cannot show whose work CI tested. */
+const unclaimedWork: Check = ({ pull }) =>
+  (pull?.unclaimed_share ?? Infinity) > MAX_UNCLAIMED_SHARE;
 const unsureModel: Check = ({ impl }) =>
   impl.some(
     (run) =>
@@ -236,12 +228,14 @@ const RUN_CHECKS: readonly Check[] = [oldHost, mixedWork, unsureModel, studentRa
 const hostValue = <T>(field: { value: T; origin: string } | null): T | null =>
   field?.origin === 'host' ? field.value : null;
 
+const hasLateSnapshot = (run: RunRecord): boolean =>
+  (run.decision?.decided_at ?? 0) > run.started_at;
+
 const CHECKS: ReadonlyArray<readonly [RowRule, Check]> = [
   // A snapshot from after the start could hold the outcome.
   [
     'Q1',
-    ({ impl }) =>
-      !impl[0].decision || impl.some((run) => (run.decision?.decided_at ?? 0) > run.started_at),
+    ({ all, impl }) => !impl[0].decision || all.some(hasLateSnapshot),
   ],
   ['Q2', oldHost],
   ['Q3', ({ impl, pull }, _options, asOf) => !firstCi(pull, asOf, impl[0].ended_at)],
@@ -281,10 +275,17 @@ function historyAt(
 ): ModelInput['history'] {
   const [run] = unit.impl;
   const known = peers.flatMap((peer) => {
-    const ended = (item: RunRecord): boolean => item.ended_at < decidedAt;
-    const past = { ...peer, all: peer.all.filter(ended), impl: peer.impl.filter(ended) };
+    if ((peer.poisonedFrom ?? Infinity) < decidedAt) return [];
+    const seen = (runs: readonly RunRecord[]): RunRecord[] =>
+      runs
+        .filter((item) => item.ended_at < decidedAt)
+        // A snapshot from after the start is not evidence about the start.
+        .map((item) => (hasLateSnapshot(item) ? { ...item, decision: null } : item));
+    const past = { ...peer, all: seen(peer.all), impl: seen(peer.impl) };
     const usable =
       past.impl.length > 0 &&
+      // While the first run is open, a later one must not take its place.
+      past.impl[0].run_id === peer.impl[0].run_id &&
       past.impl[0].lane === run.lane &&
       past.impl[0].resolved_model === run.resolved_model &&
       !RUN_CHECKS.some((check) => check(past, options, decidedAt));
@@ -298,6 +299,23 @@ function historyAt(
     fails: results.filter((result) => result === 'fail').length,
     unknowns: results.filter((result) => result === undefined).length,
     median_minutes: median(known.map((peer) => minutesOf(peer.impl))),
+  };
+}
+
+const LONGEST_HISTORY: ModelInput['history'] = {
+  passes: 999_999, fails: 999_999, unknowns: 999_999, median_minutes: 999_999.9,
+};
+
+function inputOf({ impl: [run] }: Unit, history: ModelInput['history']): ModelInput {
+  const chosen = chosenBy(run);
+  if (!chosen) throw new Error('A rule let a row without a candidate through');
+  const { lane: _lane, model: _model, ...candidate } = chosen;
+  return {
+    phase_kind: hostValue(run.phase_kind),
+    machine_capabilities: hostValue(run.machine_capabilities),
+    planned_tokens: hostValue(run.planned_tokens),
+    candidate,
+    history,
   };
 }
 
@@ -316,6 +334,18 @@ function splitGroups(links: LearningSetSource['links']): (prKey: string) => stri
   return (prKey) => find(`pr:${prKey}`);
 }
 
+/** Results of `buildSet`, frozen. A plan accepts nothing else. */
+const genuine = new WeakSet<BuildResult>();
+export const isGenuine = (built: BuildResult): boolean => genuine.has(built);
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    Object.values(value).forEach(deepFreeze);
+  }
+  return value;
+}
+
 /**
  * The split comes before any history. A training prompt must not count a
  * held-out result, because with few peers the counts reveal the answer.
@@ -323,12 +353,28 @@ function splitGroups(links: LearningSetSource['links']): (prKey: string) => stri
 export function buildSet(
   source: LearningSetSource,
   options: BuildOptions,
-  storedCutoff?: number,
+    prior?: Pick<PriorBuilds, 'cutoff'> & Partial<PriorBuilds>,
 ): BuildResult {
   const keyed = (text: string): string =>
     createHmac('sha256', options.groupKey).update(text).digest('hex');
   const units = unitsOf(source);
   const groupOf = splitGroups(source.links);
+  // Facts about a whole group come from every record, also from dropped ones.
+  // Otherwise a later rejection could move the rest of a held-out group.
+  const groupTime = new Map<string, number>();
+  const groupLastCi = new Map<string, number>();
+  const reserved = new Set<string>();
+  const raise = (map: Map<string, number>, group: string, time: number): void => {
+    map.set(group, Math.max(map.get(group) ?? 0, time));
+  };
+  for (const [prKey, startedAt] of source.starts) raise(groupTime, groupOf(prKey), startedAt);
+  for (const { pr_key, ci_attempts } of source.pulls.values())
+    for (const { completed_at } of ci_attempts) raise(groupLastCi, groupOf(pr_key), completed_at ?? 0);
+  const heldBefore = (text: string): boolean => prior?.heldoutIds?.has(keyed(text)) ?? false;
+  for (const { prKey } of units) if (heldBefore(`pr:${prKey}`)) reserved.add(groupOf(prKey));
+  for (const [prKey, taskId] of source.links)
+    if (heldBefore(`task:${taskId}`) || heldBefore(`pr:${prKey}`)) reserved.add(groupOf(prKey));
+
   const rejected: Array<{ hash: string; rule: RowRule }> = [];
   const byRule = Object.fromEntries(ROW_RULES.map((rule) => [rule, 0])) as Record<RowRule, number>;
   const withheld: Record<string, number> = {
@@ -341,7 +387,7 @@ export function buildSet(
 
   const accepted = units.flatMap((unit) => {
     // A malformed record cannot be judged by the other rules, so Q8 runs first.
-    const broken = unit.poisoned
+    const broken = unit.poisonedFrom !== undefined
       ? 'Q8'
       : CHECKS.find(([, check]) => check(unit, options, source.asOf))?.[0];
     if (broken) {
@@ -351,35 +397,43 @@ export function buildSet(
     const label = firstCi(unit.pull, source.asOf, unit.impl[0].ended_at);
     const { decision } = unit.impl[0];
     if (!label || !decision) throw new Error('A rule let an incomplete row through');
+    // Before the split, with the longest possible history, so that a row which
+    // cannot fit never decides the cut-off.
+    const longest = renderMessages(inputOf(unit, LONGEST_HISTORY), label.result);
+    if (maxPossibleTokens(longest) > MAX_ROW_TOKENS) {
+      reject(unit, 'Q10');
+      return [];
+    }
+    const splitGroup = groupOf(unit.prKey);
     return [{
       unit, label, decision,
-      splitGroup: groupOf(unit.prKey), decidedAt: decision.decided_at, labelledAt: label.at,
+      splitGroup,
+      groupTime: groupTime.get(splitGroup) ?? source.asOf,
+      groupLastCi: groupLastCi.get(splitGroup) ?? source.asOf,
+      reserved: reserved.has(splitGroup),
     }];
   });
-  const split = splitByTime(accepted, storedCutoff);
-  const heldoutGroups = new Set(split.heldout.map((item) => item.splitGroup));
-  const peers = units.filter((unit) => !unit.poisoned);
-  const trainPeers = peers.filter((unit) => !heldoutGroups.has(groupOf(unit.prKey)));
+  const split = splitByTime(accepted, prior?.cutoff);
+  // Also without an accepted row, a group from after the cut-off stays unseen.
+  const isOpen = (unit: Unit): boolean => {
+    const group = groupOf(unit.prKey);
+    return (
+      !reserved.has(group) &&
+      (split.cutoff === null || (groupTime.get(group) ?? source.asOf) < split.cutoff)
+    );
+  };
+  const peers = units.filter((unit) => unit.impl.length > 0);
+  const trainPeers = peers.filter(isOpen);
 
   const toRows = (items: typeof accepted, visible: readonly Unit[]): LearningRow[] =>
     items
       .flatMap(({ unit, label, decision, splitGroup }) => {
         const [run] = unit.impl;
-        const { lane: _lane, model: _model, ...candidate } = decision.candidates[decision.chosen_index];
-        const input: ModelInput = {
-          phase_kind: hostValue(run.phase_kind),
-          machine_capabilities: hostValue(run.machine_capabilities),
-          planned_tokens: hostValue(run.planned_tokens),
-          candidate,
-          history: historyAt(
-            unit, decision.decided_at, visible.filter((peer) => peer !== unit), options,
-          ),
-        };
+        const input = inputOf(
+          unit,
+          historyAt(unit, decision.decided_at, visible.filter((peer) => peer !== unit), options),
+        );
         const messages = renderMessages(input, label.result);
-        if (maxPossibleTokens(messages) > MAX_ROW_TOKENS) {
-          reject(unit, 'Q10');
-          return [];
-        }
         for (const field of ['phase_kind', 'machine_capabilities', 'planned_tokens'] as const)
           if (run[field]?.origin === 'agent') withheld[field] += 1;
         const overlaps = unit.impl.map((item) => item.overlapped);
@@ -413,7 +467,7 @@ export function buildSet(
 
   const parts = { train: toRows(split.train, trainPeers), heldout: toRows(split.heldout, peers) };
   assertDisjoint(parts);
-  return {
+  const built: BuildResult = deepFreeze({
     cutoff: split.cutoff,
     ...parts,
     rejected: rejected.sort(byHash),
@@ -426,7 +480,9 @@ export function buildSet(
       lateGroups: split.lateGroups,
       lateRows: split.lateRows,
     },
-  };
+  });
+  genuine.add(built);
+  return built;
 }
 
 const byHash = (a: { hash: string }, b: { hash: string }): number => (a.hash < b.hash ? -1 : 1);
