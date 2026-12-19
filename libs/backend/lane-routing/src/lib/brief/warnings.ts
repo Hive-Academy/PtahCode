@@ -15,7 +15,7 @@ import { reviewFamilyOf } from '../ranking/review-family';
 import { WARNING_DETAIL_MAX } from '../routing-constants';
 import type { BriefInput, BriefOption, BriefPhaseFacts } from './brief.types';
 
-export function warning(code: WarningCode, lane?: string, detail?: string): BriefWarning {
+export function warning(code: Exclude<WarningCode, 'pin-not-user-named'>, lane?: string, detail?: string): BriefWarning {
   return {
     code,
     ...(lane === undefined ? {} : { lane: lane.slice(0, 64) }),

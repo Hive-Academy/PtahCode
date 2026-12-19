@@ -590,6 +590,11 @@ export interface RouteFallbackWarning {
  */
 export type SpawnRoutingWarning =
   | {
+      readonly code: 'pin-not-user-named';
+      readonly ignoredLane: string;
+      readonly startedLane: string;
+    }
+  | {
       readonly code: 'pinned-at-limit';
       readonly lane: string;
       readonly alternative: SpawnRoutingAlternative | null;

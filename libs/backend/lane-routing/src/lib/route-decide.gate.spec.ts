@@ -2820,3 +2820,25 @@ describe('challenge publication', () => {
     expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(9);
   });
 });
+
+it('unlocks only the validated card fallback after dispatch of the owning lane primary', async () => {
+  const { service, source } = harness({});
+  const brief = await service.decide(implement(), source, { sessionKey: 'owner' });
+  if (brief.stage !== 'gate-0.1') throw new Error('expected gate');
+  const [card] = brief.phases;
+  const fallback = card.fallbacks.find((entry) => entry.do.tool === 'ptah_agent_spawn')?.do;
+  if (fallback?.tool !== 'ptah_agent_spawn') throw new Error('expected lane fallback');
+  const route = brief.routeId;
+  const primary = service.spawnContext(route, card.phase, 'owner')?.executor;
+  if (primary?.kind !== 'lane') throw new Error('expected primary');
+  const executor = primary.selector;
+  expect(service.markPrimaryDispatched(route, card.phase, 'other', executor)).toBe(false);
+  expect(service.markPrimaryDispatched(route, card.phase, 'owner', { cli: 'wrong' })).toBe(false);
+  expect(service.fallbackAllowed(route, card.phase, 'owner', fallback.args)).toBe(false);
+  expect(service.markPrimaryDispatched(route, card.phase, 'owner', executor)).toBe(true);
+  expect(service.fallbackAllowed(route, card.phase, 'owner', fallback.args)).toBe(true);
+  expect(service.fallbackAllowed(route, card.phase, 'other', fallback.args)).toBe(false);
+  for (const change of [{ model: 'different' }, { effort: 'different' }, { ptahCliId: 'different' }]) {
+    expect(service.fallbackAllowed(route, card.phase, 'owner', { ...fallback.args, ...change })).toBe(false);
+  }
+});

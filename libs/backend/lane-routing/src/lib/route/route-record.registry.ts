@@ -24,6 +24,8 @@ export interface RouteRecordReader {
   spawnFacts(routeId: string, phaseId: string, callerSessionId?: string): RouteSpawnFacts | null;
   spawnContext?(routeId: string, phaseId: string, callerSessionId?: string): RoutePhaseContext | null;
   sessionPhaseContext?(sessionId: string, routeId?: string): SessionPhaseContext | null;
+  markPrimaryDispatched?(routeId: string, phaseId: string, callerSessionId: string, executor: RouteLaneSelector): boolean;
+  fallbackAllowed?(routeId: string, phaseId: string, callerSessionId: string, candidate: RouteLaneFallback): boolean;
   routeOwnership?(routeId: string, phaseId: string, callerSessionId?: string): RouteOwnershipStatus;
 }
 
@@ -75,7 +77,18 @@ export interface SessionPhaseContext {
   readonly phases: readonly StoredSessionPhase[];
 }
 
+export type RouteLaneSelector = { readonly cli: string } | { readonly ptahCliId: string };
+
+export interface RouteLaneFallback {
+  readonly cli?: string;
+  readonly ptahCliId?: string;
+  readonly model?: string;
+  readonly effort?: string;
+}
+
 interface RecordedPhase {
+  readonly laneFallbacks: readonly RouteLaneFallback[];
+  primaryDispatched: boolean;
   readonly facts: RouteSpawnFacts;
   readonly context: RoutePhaseContext | null;
 }
@@ -167,6 +180,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
     options?: {
       readonly sessionId?: string;
       readonly calibration: RouteCalibration | null;
+      readonly laneFallbacks?: ReadonlyMap<string, readonly RouteLaneFallback[]>;
       readonly routedEfforts?: ReadonlyMap<string, string>;
       readonly phaseContexts?: ReadonlyMap<string, PhaseContext>;
       readonly validatedGatePins?: ReadonlySet<string>;
@@ -207,7 +221,10 @@ export class RouteRecordRegistry implements RouteRecordReader {
         calibration,
         ...(gatePinValidated ? { gatePinValidated: true } : {}),
       } : null;
-      phases.set(entry.phaseId, { facts, context });
+      phases.set(entry.phaseId, {
+        facts, context, primaryDispatched: false,
+        laneFallbacks: options?.laneFallbacks?.get(entry.phaseId)?.map((fallback) => ({ ...fallback })) ?? [],
+      });
     }
     if (options?.sessionId !== undefined) {
       const routes = this.sessionRoutes.get(options.sessionId) ?? new Map<string, ReadonlyMap<string, RecordedPhase>>();
@@ -281,6 +298,27 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   spawnContext(routeId: string, phaseId: string, callerSessionId?: string): RoutePhaseContext | null {
     return this.lookup(routeId, phaseId, callerSessionId)?.context ?? null;
+  }
+
+  private ownedPhase(routeId: string, phaseId: string, callerSessionId: string): RecordedPhase | undefined {
+    return this.sessionRoutes.get(this.routeOwner(callerSessionId, routeId))?.get(routeId)?.get(phaseId);
+  }
+
+  markPrimaryDispatched(routeId: string, phaseId: string, callerSessionId: string, executor: RouteLaneSelector): boolean {
+    const phase = this.ownedPhase(routeId, phaseId, callerSessionId);
+    if (phase?.context?.executor.kind !== 'lane') return false;
+    const primary: RouteLaneFallback = phase.context.executor.selector;
+    const dispatched: RouteLaneFallback = executor;
+    if (primary.cli !== dispatched.cli || primary.ptahCliId !== dispatched.ptahCliId) return false;
+    phase.primaryDispatched = true;
+    return true;
+  }
+
+  fallbackAllowed(routeId: string, phaseId: string, callerSessionId: string, candidate: RouteLaneFallback): boolean {
+    const phase = this.ownedPhase(routeId, phaseId, callerSessionId);
+    return phase?.primaryDispatched === true && phase.laneFallbacks.some((fallback) =>
+      fallback.cli === candidate.cli && fallback.ptahCliId === candidate.ptahCliId &&
+      fallback.model === candidate.model && fallback.effort === candidate.effort);
   }
 
   routeOwnership(routeId: string, phaseId: string, callerSessionId?: string): RouteOwnershipStatus {
