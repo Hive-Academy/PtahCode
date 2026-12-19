@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2547_9da2
-status: in_progress
+status: in_review
 type: CREATIVE
 title: Redesign the Analytics plan limits section
 depends_on: []
 created: '2026-12-19T20:13:52.973Z'
-updated: '2026-12-19T20:27:17.695Z'
+updated: '2026-12-19T21:33:44.257Z'
 description: >-
   Find why the Analytics plan limits look condensed, and give the user two
   designs to select from before any Angular code.
