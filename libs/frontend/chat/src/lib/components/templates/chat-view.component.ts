@@ -1749,7 +1749,7 @@ export class ChatViewComponent implements OnDestroy {
     }
     const prompt = `Resume agent ${agent.agentId} (the interrupted ${agent.agentType} agent) and have it continue its previous work from where it was interrupted.`;
     const tabId = this._sessionContext?.() ?? undefined;
-    this.chatStore.sendOrQueueMessage(prompt, { tabId });
+    this.chatStore.sendOrQueueMessage(prompt, { tabId, origin: 'generated' });
     this.chatStore.removeResumableSubagent(agent.toolCallId);
   }
 
@@ -1776,7 +1776,7 @@ export class ChatViewComponent implements OnDestroy {
       .join('\n');
     const prompt = `Resume all ${agents.length} interrupted agents and have each continue its previous work from where it was interrupted:\n${agentList}`;
     const tabId = this._sessionContext?.() ?? undefined;
-    this.chatStore.sendOrQueueMessage(prompt, { tabId });
+    this.chatStore.sendOrQueueMessage(prompt, { tabId, origin: 'generated' });
     for (const agent of agents) {
       this.chatStore.removeResumableSubagent(agent.toolCallId);
     }

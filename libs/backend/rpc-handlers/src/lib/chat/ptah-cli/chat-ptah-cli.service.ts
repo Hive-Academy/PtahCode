@@ -1,6 +1,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
+import { UserLaneSubmissionRecorder } from '../session/user-lane-submission-recorder';
 import { endCauseForAbortSource } from '../session/abort-end-cause';
 import { injectable, inject } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
@@ -80,6 +81,8 @@ export class ChatPtahCliService {
     private readonly agentAdapter: SdkAgentAdapter,
     @inject(CHAT_TOKENS.SDK_CONTEXT)
     private readonly sdkContext: ChatSdkContextService,
+    @inject(UserLaneSubmissionRecorder, { isOptional: true })
+    private readonly userLanePins?: UserLaneSubmissionRecorder,
   ) {}
 
   async handleStart(params: ChatStartParams): Promise<{
@@ -129,6 +132,7 @@ export class ChatPtahCliService {
     // `releaseLeaseAfterFailedStart` and strand the proxy lease taken by
     // `getProfile` above — the exact leak TASK_2026_326 closed.
     let sessionName: string;
+    let pin: { undo(): void } | undefined;
     try {
       sessionName = name?.trim()
         ? name
@@ -164,6 +168,7 @@ export class ChatPtahCliService {
       const enhancedPromptsContent =
         await this.sdkContext.resolveEnhancedPromptsContent(workspacePath);
 
+      pin = this.userLanePins?.noteChat(params);
       stream = (await this.agentAdapter.startChatSession({
         tabId,
         workspaceId: workspacePath,
@@ -178,6 +183,7 @@ export class ChatPtahCliService {
         providerProfile: profile,
       })) as AsyncIterable<unknown>;
     } catch (error: unknown) {
+      pin?.undo();
       await this.releaseLeaseAfterFailedStart(leaseKey, error);
       throw error;
     }
@@ -289,7 +295,13 @@ export class ChatPtahCliService {
     }
 
     const files = params.files ?? [];
-    await this.agentAdapter.sendMessageToSession(sessionId, prompt, { files });
+    const pin = this.userLanePins?.noteChat({ ...params, tabId: entry.leaseKey });
+    try {
+      await this.agentAdapter.sendMessageToSession(sessionId, prompt, { files });
+    } catch (error) {
+      pin?.undo();
+      throw error;
+    }
 
     return { success: true, sessionId };
   }
@@ -366,6 +378,7 @@ export class ChatPtahCliService {
 
   setSdkSessionId(key: string, sdkSessionId: string): void {
     this.ptahCliSdkSessionIds.set(key, sdkSessionId);
+    if (this.ptahCliSessions.has(key)) this.userLanePins?.bind(key, sdkSessionId);
   }
 
   deleteSession(key: string): void {

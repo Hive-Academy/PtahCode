@@ -488,6 +488,8 @@ describe.each([
     ChatStartParamsSchema,
     { tabId: VALID_TAB_UUID },
     [
+      'origin',
+      'authoredText',
       'tabId',
       'options',
       'surfaceMode',
@@ -503,6 +505,8 @@ describe.each([
     ChatContinueParamsSchema,
     { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID },
     [
+      'origin',
+      'authoredText',
       'clientMessageId',
       'systemPrompt',
       'tabId',
@@ -534,6 +538,13 @@ describe.each([
       expect(() => schema.parse({ ...required, ptahUiFence })).toThrow(
         ZodError,
       );
+    });
+
+    it('validates generated and mixed prompt provenance', () => {
+      expect(schema.parse({ ...required, origin: 'generated' }).origin).toBe('generated');
+      expect(schema.parse({ ...required, authoredText: '' }).authoredText).toBe('');
+      expect(schema.safeParse({ ...required, origin: 'typed' }).success).toBe(false);
+      expect(schema.safeParse({ ...required, authoredText: 42 }).success).toBe(false);
     });
 
     it('declares the expected session keys', () => {

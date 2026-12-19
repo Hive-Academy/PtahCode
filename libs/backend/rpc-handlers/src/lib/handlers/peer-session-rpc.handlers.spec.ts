@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { expectDirectSteerToPreservePin } from '../../test-utils/user-lane-pin-fixture';
 import { RpcUserError } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import type {
@@ -108,6 +109,15 @@ describe('PeerSessionRpcHandlers — dual registration', () => {
       'peerSession:list',
       'peerSession:send',
     ]);
+  });
+});
+
+it('leaves the addressed peer pin unchanged on a model-mediated relay', async () => {
+  const h = harness();
+  await expectDirectSteerToPreservePin(PEER_ID, async () => {
+    await expect(h.registered.get('peerSession:send')?.({
+      fromSessionId: MINE, sessionId: PEER_ID, message: 'use Codex',
+    })).resolves.toEqual(SEND_RESULT);
   });
 });
 

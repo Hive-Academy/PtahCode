@@ -28,6 +28,7 @@ export interface IAgentFeedbackSender {
   send(
     target: AgentFeedbackTarget,
     text: string,
+    authoredText?: string,
   ): Promise<AgentFeedbackSendResult>;
 }
 

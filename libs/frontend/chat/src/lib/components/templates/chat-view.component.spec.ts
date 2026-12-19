@@ -2647,7 +2647,7 @@ describe('ChatViewComponent — canvas start guard', () => {
   });
 
   const agents = [
-    { agentId: 'a', agentType: 'Explore', toolCallId: 'tool-a' },
+    { agentId: 'codex', agentType: 'Explore', toolCallId: 'tool-a' },
     { agentId: 'b', agentType: 'Explore', toolCallId: 'tool-b' },
   ] as SubagentRecord[];
 
@@ -2682,6 +2682,11 @@ describe('ChatViewComponent — canvas start guard', () => {
       h.component.handleResumeAgent(agents[0]);
       h.component.handleResumeAllAgents(agents);
       expect(h.sendOrQueueMessageMock).toHaveBeenCalledTimes(2);
+      for (const call of [1, 2]) {
+        expect(h.sendOrQueueMessageMock).toHaveBeenNthCalledWith(
+          call, expect.stringContaining('codex'), expect.objectContaining({ origin: 'generated' }),
+        );
+      }
       expect(h.removeResumableSubagentMock).toHaveBeenCalledTimes(3);
     },
   );

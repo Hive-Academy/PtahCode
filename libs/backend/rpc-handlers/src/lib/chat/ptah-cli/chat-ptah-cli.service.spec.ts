@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { createPinFixture } from '../../../test-utils/user-lane-pin-fixture';
 
 import * as path from 'path';
 
@@ -76,7 +77,7 @@ interface Suite {
   profile: ProviderProfile;
 }
 
-function makeSuite(): Suite {
+function makeSuite(pins?: ReturnType<typeof createPinFixture>): Suite {
   const logger = createMockLogger();
 
   const profile: ProviderProfile = {
@@ -158,6 +159,7 @@ function makeSuite(): Suite {
     registry as unknown as PtahCliRegistry,
     agentAdapter as unknown as SdkAgentAdapter,
     sdkContext as unknown as ChatSdkContextService,
+    pins?.recorder,
   );
 
   return {
@@ -172,6 +174,26 @@ function makeSuite(): Suite {
 }
 
 describe('ChatPtahCliService', () => {
+  it('records before start, binds the resolved session and undoes a rejected continuation', async () => {
+    const pins = createPinFixture();
+    const s = makeSuite(pins);
+    s.agentAdapter.startChatSession.mockImplementationOnce(async () => {
+      expect(pins.verify(TAB_UUID, 'codex')).toBe('named');
+      return { async *[Symbol.asyncIterator]() { /* empty stream */ } };
+    });
+    await s.service.handleStart({ tabId: TAB_UUID, workspacePath: '/tmp/ws', ptahCliId: AGENT_ID, prompt: 'use codex' });
+    s.service.setSdkSessionId(TAB_UUID, SESSION_UUID);
+    expect(pins.verify(SESSION_UUID, 'codex')).toBe('named');
+    expect(pins.verify(AGENT_ID, 'codex')).toBe('not-named');
+    s.agentAdapter.sendMessageToSession.mockImplementationOnce(async () => {
+      expect(pins.verify(SESSION_UUID, 'antigravity')).toBe('named');
+      throw new Error('rejected');
+    });
+    await expect(s.service.handleContinue({
+      tabId: TAB_UUID, sessionId: SESSION_UUID as SessionId, prompt: 'use antigravity',
+    })).rejects.toThrow('rejected');
+    expect(pins.verify(SESSION_UUID, 'codex')).toBe('named');
+  });
   describe('handleStart', () => {
     it('resolves profile via registry and forwards to SdkAgentAdapter.startChatSession', async () => {
       const s = makeSuite();

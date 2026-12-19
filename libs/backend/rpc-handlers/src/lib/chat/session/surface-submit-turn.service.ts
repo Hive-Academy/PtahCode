@@ -38,6 +38,7 @@ import type {
   SurfaceRejectReason,
 } from '@ptah-extension/shared';
 
+import { UserLaneSubmissionRecorder } from './user-lane-submission-recorder';
 import { CHAT_TOKENS } from '../tokens';
 import type { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
 
@@ -147,6 +148,8 @@ export class SurfaceSubmitTurnService {
     private readonly streamBroadcaster: ChatStreamBroadcaster,
     @inject(SURFACE_SUBMIT_TURN_OPTIONS, { isOptional: true })
     options?: SurfaceSubmitTurnOptions,
+    @inject(UserLaneSubmissionRecorder)
+    private readonly submissions?: Pick<UserLaneSubmissionRecorder, 'note'>,
   ) {
     const requested = options?.dispatchDeadlineMs;
     this.deadlineMs =
@@ -181,7 +184,7 @@ export class SurfaceSubmitTurnService {
     const inFlightKey = admission.tabId;
     const token = Symbol(inFlightKey);
     this.inFlight.set(inFlightKey, token);
-    const send = this.send(routingId, content);
+    const send = this.send(routingId, content, admission);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<'deadline'>((resolve) => {
       timer = setTimeout(() => resolve('deadline'), this.deadlineMs);
@@ -254,7 +257,7 @@ export class SurfaceSubmitTurnService {
       ) {
         return refused(rejected('busy', BUSY_DETAIL));
       }
-      return { kind: 'admitted', tabId };
+      return { kind: 'admitted', tabId, sessionId: record.realSessionId ?? undefined };
     } catch (error: unknown) {
       this.safeLog('warn', '[SurfaceSubmitTurn] submit preflight failed', {
         routingId,
@@ -292,9 +295,16 @@ export class SurfaceSubmitTurnService {
   private async send(
     routingId: string,
     content: string,
+    admission: Extract<Admission, { kind: 'admitted' }>,
   ): Promise<SurfaceSubmitTurnOutcome> {
+    let submission: ReturnType<UserLaneSubmissionRecorder['note']> | undefined;
     try {
-      // Origin is left to the default human turn: the user pressed submit.
+      // The frozen surface message mixes field values, labels and defaults.
+      submission = this.submissions?.note({
+        tabId: admission.tabId,
+        ...(admission.sessionId ? { sessionId: admission.sessionId } : {}),
+        text: '',
+      });
       await this.agentAdapter.sendMessageToSession(
         routingId as SessionId,
         content,
@@ -303,6 +313,7 @@ export class SurfaceSubmitTurnService {
       return { status: 'applied' };
     } catch (error: unknown) {
       const outcome = classifySendFailure(error);
+      if (outcome.status === 'rejected') submission?.undo();
       this.logSendFailure(routingId, outcome, error);
       return outcome;
     }
@@ -367,7 +378,7 @@ export class SurfaceSubmitTurnService {
 }
 
 type Admission =
-  | { readonly kind: 'admitted'; readonly tabId: string }
+  | { readonly kind: 'admitted'; readonly tabId: string; readonly sessionId: string | undefined }
   | { readonly kind: 'refused'; readonly outcome: SurfaceSubmitTurnOutcome };
 
 const BUSY_DETAIL = 'The chat session is running a turn.';

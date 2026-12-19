@@ -29,6 +29,7 @@ export class ChatAgentFeedbackSender implements IAgentFeedbackSender {
   async send(
     target: AgentFeedbackTarget,
     text: string,
+    authoredText?: string,
   ): Promise<AgentFeedbackSendResult> {
     if (!text.trim()) {
       return { sent: false, error: 'There is no feedback to send.' };
@@ -47,7 +48,7 @@ export class ChatAgentFeedbackSender implements IAgentFeedbackSender {
       };
     }
     try {
-      const outcome = await this.chatStore.sendOrQueueMessage(text, { tabId });
+      const outcome = await this.chatStore.sendOrQueueMessage(text, { tabId, authoredText });
       return outcome.success
         ? { sent: true }
         : {

@@ -11,3 +11,6 @@
 | 7 | A dropped pin is recorded as `refusal` + `routed` | coordinator | avoids a migration of the CHECK constraint |
 | 8 | Unknown resume ID with an unverified lane is refused, not started fresh | coordinator | resume records are in memory; a fresh start loses context silently |
 | 9 | Second review: REVISE. Both Blocking/Serious groups and all notes adopted as proposed | peer review | plan-review-2.md |
+| 10 | Registry undo is per record, so overlapping failed sends can be undone in any order | batch C report, coordinator fix | user-lane-pin.registry.ts |
+| 11 | Gateway text counts only with proof of a human author; absent proof neither grants nor clears | batch C report | Telegram and Slack adapters carried no bot flag |
+| 12 | Text typed directly to a lane, peer session or subagent is not recorded (follow-up); fails closed | batch C report | recipient is resolved inside cli-agent-runtime and agent-sdk |

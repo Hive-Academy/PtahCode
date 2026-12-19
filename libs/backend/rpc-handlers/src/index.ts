@@ -157,6 +157,7 @@ export {
   TURN_CHANGE_SETS_KEY_PREFIX,
 } from './lib/chat/change-set/turn-change-set.store';
 export { HARNESS_TOKENS, registerHarnessServices } from './lib/harness';
+export { UserLaneSubmissionRecorder } from './lib/chat/session/user-lane-submission-recorder';
 export { CHAT_TOKENS, registerChatServices } from './lib/chat';
 export { ParentActivationHostAdapter } from './lib/chat/session/parent-activation-host.adapter';
 /** Host pre-flight routing (TASK_2026_857); registered by Electron only. */

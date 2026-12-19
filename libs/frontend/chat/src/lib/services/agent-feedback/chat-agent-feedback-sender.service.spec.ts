@@ -58,6 +58,14 @@ describe('ChatAgentFeedbackSender', () => {
     expect(switchTab).not.toHaveBeenCalled();
   });
 
+  it('forwards only the authored fragment of a formatted follow-up', async () => {
+    await sender.send('active', 'Continue Codex: add tests', 'add tests');
+    expect(sendOrQueueMessage).toHaveBeenCalledWith('Continue Codex: add tests', {
+      tabId: 'tab-a',
+      authoredText: 'add tests',
+    });
+  });
+
   it('fails without sending when no tab is active', async () => {
     activeTabId = null;
     const result = await sender.send('active', 'fix line 3');

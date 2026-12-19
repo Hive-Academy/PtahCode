@@ -195,7 +195,7 @@ describe('FollowUpQueueService', () => {
       const ref = enqueueAutomatic(settled);
       await jest.advanceTimersByTimeAsync(0);
 
-      expect(submit).toHaveBeenCalledWith({ ...ref, content });
+      expect(submit).toHaveBeenCalledWith({ ...ref, content, options: { origin: 'generated' } });
       expect(rpcCall).not.toHaveBeenCalled();
       expect(sendBudgetAdvisory).not.toHaveBeenCalled();
       expect(store.entries()).toEqual([]);
@@ -732,6 +732,13 @@ describe('FollowUpQueueService', () => {
       expect(takePendingManualWrapUpNotice(S1)).toBe(false);
     });
   });
+
+  it.each([{ origin: 'generated' }, { authoredText: 'add tests' }, { authoredText: '' }] as const)(
+    'retains prompt provenance on queue submission (%j)', (options) => {
+      service.enqueue('tab-1', 'Resume Codex: add tests', options);
+      expect(submit).toHaveBeenCalledWith(expect.objectContaining({ options }));
+    },
+  );
 
   describe('regression: hidden busy tab', () => {
     it('hands the follow-up to the backend at once, and the delivered push lands without a reveal', async () => {
