@@ -108,6 +108,52 @@ Each fact shows `unknown` when the data is missing. Rules for the test:
 - Do not invent review data. With few real verdicts the first effect can be small.
 - The live key belongs to that session's test only. Use recorded or fake responses here.
 
+## Known limits accepted in PR 1, no further code tonight
+
+1. **A namespaced slug may not match a registry row.** `extractSkillSlug` keeps a
+   `plugin:skill` or `apps/web:deploy` slug whole, because a slug may legitimately contain
+   a colon. Whether such a value matches `skill_registry.slug` is not verified. If registry
+   slugs are stored unprefixed, those `tool-use` events fail the `kind = 'skill'` check in
+   `findAttributions` and are dropped without a trace. Nothing regresses, because no
+   `tool-use` event was recorded at all before PR 1, so this can only be measured once real
+   rows exist. Recorded as a limit by the parent's decision; no code change tonight.
+2. **`writeGrades` counts grades written or confirmed**, including an unchanged re-write of
+   an identical row. It is not a count of new grades. That is sufficient for the skip test
+   of F4, but a future metric must not read it as "new".
+3. **A subagent whose role has no task-kind mapping is dropped.** Built-in types such as
+   `Explore`, `Plan` and `general-purpose` are probably in that set. This looks intended and
+   was not verified.
+
+## Ownership, settled 2026-12-19
+
+`lane-run-scoring` (TASK_2026_2559_0595) owns R1-d, F3 and R1-c. The message in this tab
+that assigned R1 to this task was an older one that arrived late. Every older message that
+conflicts with that decision is superseded. This task writes no migration, touches no file
+under `lane_outcome_records`, and does not design PR 3.
+
+`fix-review-verdict-capture` (TASK_2026_2560_2e6c) owns R1-a, R1-b and F5.
+`memory-extraction` owns findings B, E, D and A of `r2-memory-brief.md`, in that order.
+C1, C2 and C3 of that brief wait for the user's decision.
+
+The remaining work of THIS task is only bringing pull request #1948 to READY.
+
+## State of pull request #1948
+
+- URL: https://github.com/Hive-Academy/PtahCode/pull/1948
+- Branch `fix/skills-learning-loop`, head `93e4e8bed6`.
+- Commits: `7951f6d6e9` (F1 + F2 + F4) and `93e4e8bed6` (the review fix plus these notes).
+- CodeRabbit reached its free limit on `7951f6d6` and produced no findings.
+- A manual review of the exact head is posted as a pull request comment
+  (`#issuecomment-7875311219`). It records the one real defect found and fixed, the five
+  points checked and cleared, and the three limits above.
+- Local checks, all green: `verify --related` for both libraries, `verify -t typecheck,lint`
+  for both, the close-out suite at 37 of 37, the skill-synthesis trigger and grade-store
+  specs at 38 passed with 1 skipped, the harvester at 77 of 77, the Electron composition
+  integration test at 1 of 1, and `eslint` clean on every changed file.
+- No renderer file changed, so no visual check applies.
+- CI on the new head was still running when this was written. The pull request is NOT
+  ready until those checks pass.
+
 ## Status
 
 Phase 1 map written and independently reviewed. Phase 2 started: PR 1 is open as #1948.

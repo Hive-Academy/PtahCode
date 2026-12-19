@@ -143,9 +143,9 @@ The four rows, all `kind = 'preference'`, `type = 'decision'`, same subject:
 | created | root | hits | note |
 |---|---|---|---|
 | 2026-12-12 23:20 | a `feat-command-center-…` worktree | 0 | different scope |
-| 2026-12-14 00:01 | `/home/abdo/projects/PtahCode` | 3 | updated 2026-12-17, so it did receive an append |
-| 2026-12-16 18:58 | `/home/abdo/projects/PtahCode` | 0 | |
-| 2026-12-19 16:51 | `/home/abdo/projects/PtahCode` | 0 | |
+| 2026-12-14 00:01 | `/home/<user>/projects/PtahCode` | 3 | updated 2026-12-17, so it did receive an append |
+| 2026-12-16 18:58 | `/home/<user>/projects/PtahCode` | 0 | |
+| 2026-12-19 16:51 | `/home/<user>/projects/PtahCode` | 0 | |
 
 ### C1 — the merge decision belongs to the model, with no deterministic fallback
 
