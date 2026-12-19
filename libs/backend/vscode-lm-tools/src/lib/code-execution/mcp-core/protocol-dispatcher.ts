@@ -1646,7 +1646,7 @@ async function handleIndividualTool(
                 );
               },
               (spawned) =>
-                !droppedPinIsNowNamed(spawned, ptahAPI.route, routeOwner) &&
+                !droppedPinIsNowNamed(parsed.data, spawned, ptahAPI.route, routeOwner) &&
                 isSpawnReplayValid(
                   spawned.agentId,
                   (id) => ptahAPI.agent.status(id),

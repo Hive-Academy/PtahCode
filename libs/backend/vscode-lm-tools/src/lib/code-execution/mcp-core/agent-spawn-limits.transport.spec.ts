@@ -491,7 +491,11 @@ describe.each([['http', twiceOverHttp], ['stdio', twiceOverStdio]] as const)('sp
     expect(h.spawn.mock.calls.map(([request]) => request.cli)).toEqual(['antigravity', 'codex']);
   });
 
-  it('replays the started lane when the user names the lane the router already chose', async () => {
+  it.each([
+    ['replays the started lane', {}, 1],
+    ['starts the pinned model', { model: 'pinned-model' }, 2],
+    ['starts the pinned effort', { effort: 'high' as const }, 2],
+  ])('%s when the user names the lane the router already chose', async (name, pinned, spawns) => {
     const h = harness(SPAWNED);
     let named = false;
     const route = h.ptahAPI.route;
@@ -501,13 +505,15 @@ describe.each([['http', twiceOverHttp], ['stdio', twiceOverStdio]] as const)('sp
       kind: 'chosen', executor: { cli: 'codex' },
       facts: { ...fixtureRouting().facts, laneId: 'codex' }, alternative: null,
     });
-    const args = { cli: 'codex', task: `same lane over ${transport}`, pinReason: 'user asked' };
+    const args = { cli: 'codex', ...pinned, task: `same lane ${name} over ${transport}`, pinReason: 'user asked' };
     const [first, second] = await twice(h, args, () => { named = true; });
     expect(first.structuredContent).toMatchObject({
       routingWarnings: [{ code: 'pin-not-user-named', ignoredLane: 'codex', startedLane: 'codex' }],
     });
-    expect(second.text).toContain('Replay of earlier spawn');
-    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(second.text.includes('Replay of earlier spawn')).toBe(spawns === 1);
+    expect(h.spawn).toHaveBeenCalledTimes(spawns);
+    expect(h.spawn.mock.calls[0][0]).not.toMatchObject({ model: 'pinned-model' });
+    if (spawns === 2) expect(h.spawn).toHaveBeenLastCalledWith(expect.objectContaining(pinned), undefined);
   });
 
   it('keeps the pinned-at-limit warning on an identical retry (PR #1684 review)', async () => {

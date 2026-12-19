@@ -613,7 +613,7 @@ export class AgentToolDispatcher {
           return spawned;
         },
         (spawned) =>
-          !droppedPinIsNowNamed(spawned, this.ptahAPI.route, routeOwner) &&
+          !droppedPinIsNowNamed(parsed.data, spawned, this.ptahAPI.route, routeOwner) &&
           isSpawnReplayValid(
             spawned.agentId,
             (id) => this.ptahAPI.agent.status(id),

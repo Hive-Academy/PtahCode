@@ -27,3 +27,10 @@ Independent review of `52816ec6a2..8edd5e87da`. Verdict: REVISE. No blocking fin
   the router had already chosen the lane that the user then named.
 - A remote browser page loaded before the update sends no provenance, so its generated text
   counts as typed until the page is reloaded.
+
+## Third review: REVISE at 7ca8b00783, fixed
+- Moderate: the same-lane replay also covered a pin with a model, effort, tier, connection,
+  account or stored route. The retry then kept the router's values. Now only a lane-only pin
+  replays.
+- CI: the degradation audit flagged two silent catches. The chat recorder now logs a warning.
+  The gateway already logged one.

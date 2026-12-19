@@ -418,6 +418,8 @@ export class GatewayChatBridge {
       );
       return { undo: () => this.updatePins(() => receipt.undo()) };
     } catch {
+      // degradation-audit: reported - logged below. The previous turn loses its
+      // lanes, so a failed record cannot authorize a pin.
       this.updatePins(() => this.lanePins?.clearSession(tabId));
       this.logger.warn('[gateway-chat-bridge] lane pin inventory unavailable');
       return;

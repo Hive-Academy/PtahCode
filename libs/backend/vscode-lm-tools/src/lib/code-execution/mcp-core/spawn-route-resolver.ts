@@ -221,12 +221,18 @@ function canReplayResumeFacts(
  * spawn reply tells the agent that the user can do exactly that.
  */
 export function droppedPinIsNowNamed(
+  request: SpawnArgs,
   spawned: { readonly routingWarnings?: readonly SpawnRoutingWarning[] },
   route: Partial<SpawnRouteReader> | undefined,
   callerSessionId: string | undefined,
 ): boolean {
   const dropped = spawned.routingWarnings?.find((warning) => warning.code === 'pin-not-user-named');
-  if (!dropped || dropped.ignoredLane === dropped.startedLane) return false;
+  if (!dropped) return false;
+  // The router chose the same lane, so a second spawn adds nothing. This holds
+  // only when the pin carried no other setting, which a drop discards too.
+  const laneOnly = !request.route && !request.model && !request.effort && !request.modelTier &&
+    !request.nativeConnectionId && !request.accountSelection;
+  if (laneOnly && dropped.ignoredLane === dropped.startedLane) return false;
   if (!callerSessionId || !route?.verifyUserPin) return false;
   const system = AgentSpawnArgsSchema.shape.cli.safeParse(dropped.ignoredLane);
   return route.verifyUserPin(callerSessionId, system.success && system.data

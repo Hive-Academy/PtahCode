@@ -9,6 +9,7 @@ import {
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 
 interface TabSubmissions {
   sessionId?: string;
@@ -25,6 +26,8 @@ export class UserLaneSubmissionRecorder {
     private readonly registry?: UserLanePinRegistry,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
     private readonly workspace?: Pick<IWorkspaceProvider, 'getConfiguration'>,
+    @inject(TOKENS.LOGGER, { isOptional: true })
+    private readonly logger?: Pick<Logger, 'warn'>,
   ) {}
 
   noteChat(
@@ -93,9 +96,13 @@ export class UserLaneSubmissionRecorder {
           }
         },
       };
-    } catch {
-      // An unreadable inventory cannot authorize the previous turn.
+    } catch (error: unknown) {
+      // degradation-audit: reported - the warning states the error name only. The
+      // previous turn loses its lanes, so a failed record cannot authorize a pin.
       this.clear(message.tabId);
+      this.logger?.warn('[chat] user-named lanes could not be recorded', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
       return undefined;
     }
   }
