@@ -60,14 +60,21 @@ export class CommandCenterVoiceService {
     this.chat,
     (prompt) => this.voice.onPendingPrompt(prompt),
   );
+  /**
+   * True while Stop work has something to stop: a streaming backend turn, or
+   * — idle at the backend — speech still playing/queued or a hands-free join
+   * window still waiting for a possible follow-up. Drives both the control's
+   * visibility and its click guard from the one signal, so a shown Stop
+   * button is never a dead click.
+   */
   public readonly turnAbortable = computed(() => {
     const tabId = this.store.markedTabId();
-    return (
+    const turnStreaming =
       !!tabId &&
       this.tabs
         .tabs()
-        .some((tab) => tab.id === tabId && tab.status === 'streaming')
-    );
+        .some((tab) => tab.id === tabId && tab.status === 'streaming');
+    return turnStreaming || this.voice.hasPendingSpeechWork;
   });
   /** Last terminal pulse seen for the marked tab, so only new replies are captioned. */
   private replyCaptionMark: { tabId: string | null; seq: number } = {

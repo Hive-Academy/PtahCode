@@ -64,6 +64,8 @@ export interface VoiceLoopOptions {
   readonly endpointMs?: number;
   /** Extra wait after a clip, in which more speech joins the same draft. Defaults to 600 ms. */
   readonly continueWindowMs?: number;
+  /** A hands-free draft waits this long, idle, for a follow-up before sending. Defaults to 900 ms. */
+  readonly idleJoinWindowMs?: number;
   readonly now?: () => number;
 }
 
@@ -92,6 +94,15 @@ const UNDO_WINDOW_MS = 6000;
 const PTT_MIN_HOLD_MS = 250;
 /** After a hands-free clip, speech that starts inside this window joins the same draft. */
 const DEFAULT_CONTINUE_WINDOW_MS = 600;
+/**
+ * A hands-free draft that finishes while idle waits this long for an
+ * immediate follow-up utterance before it sends, so a short burst of quick
+ * messages becomes one merged turn instead of several. Distinct from
+ * `DEFAULT_CONTINUE_WINDOW_MS`, which joins speech within one still-open
+ * draft, not across two already-finished ones. A manual (typed) send always
+ * bypasses this window.
+ */
+const DEFAULT_IDLE_JOIN_WINDOW_MS = 900;
 /** While the draft ends in an open clause, the send re-checks this often... */
 const OPEN_CLAUSE_RECHECK_MS = 400;
 /** ...and while speech has begun but the VAD has not yet confirmed it. */
@@ -180,6 +191,10 @@ export class CommandVoiceLoop {
   >();
   /** The latest clip ended in an open clause, read from the transcript before noise cleanup. */
   private lastClipOpenClause = false;
+  /** Hands-free drafts waiting for a possible immediate follow-up before they send merged. */
+  private pendingJoin: { texts: string[]; origin: number | null } | null =
+    null;
+  private joinTimer: ReturnType<typeof setTimeout> | null = null;
 
   public constructor(
     private readonly store: CommandCenterStore,
@@ -341,8 +356,6 @@ export class CommandVoiceLoop {
 
   /** Next epoch of a speech group; older sentences of the same key are dropped. */
   private nextGroup(key: string): SpeechGroup {
-    // A turn's reply key (`reply:<token>`) is spoken once, so it needs no stored epoch.
-    if (/^reply:\d+$/u.test(key)) return { key, epoch: 1 };
     const epoch = (this.groupEpochs.get(key) ?? 0) + 1;
     this.groupEpochs.set(key, epoch);
     if (epoch > 1) this.playback.invalidate({ key, epoch: epoch - 1 });
@@ -439,6 +452,41 @@ export class CommandVoiceLoop {
     this.updateOutputState();
   }
 
+  /**
+   * True while Stop work has something of the voice layer's own to act on,
+   * with no backend turn. Reads the store's signals (not the playback/buffer
+   * fields directly) so a `computed` built on this stays reactive.
+   */
+  public get hasPendingSpeechWork(): boolean {
+    const output = this.store.voiceOutputState();
+    return (
+      output === 'speaking' || output === 'paused' || output === 'held' ||
+      this.store.voiceJoinPending()
+    );
+  }
+
+  /** Stop work: a buffered-but-unsent join window is kept, not dropped or sent late. */
+  public cancelPendingJoin(): void {
+    if (this.joinTimer) {
+      clearTimeout(this.joinTimer);
+      this.joinTimer = null;
+    }
+    const pending = this.pendingJoin;
+    this.pendingJoin = null;
+    this.store.setVoiceJoinPending(false);
+    if (pending) {
+      this.draft.edit(pending.texts.join('\n'));
+      this.publishDraft();
+      this.store.setToast({
+        message: 'Stopped. Your last message was kept as a draft.',
+        tone: 'info',
+      });
+    }
+    // Nothing to close here: the submit window only opens around sendNow's
+    // real call (see its own comment), and that never started — Stop fired
+    // during the buffering/debounce wait itself.
+  }
+
   public retrySpeech(): void {
     if (!this.lastReply) return;
     this.store.setVoiceError(null);
@@ -493,9 +541,12 @@ export class CommandVoiceLoop {
       this.store.setVoiceError(null);
     if (speak) {
       this.lastReply = toSpokenText(assistantText, 'reply');
+      // A stable, shared key: a newer reply's epoch bump invalidates any
+      // older, still-unplayed reply (R2) instead of giving each turn its own
+      // never-collapsed group.
       this.enqueueSpoken(
         this.lastReply || 'The turn finished without a spoken reply.',
-        this.nextGroup(`reply:${turnToken}`),
+        this.nextGroup('reply'),
         this.lastReply ? this.currentReplyOrigin : null,
       );
     }
@@ -514,7 +565,7 @@ export class CommandVoiceLoop {
           ? 'The turn stopped responding. Please try again.'
           : 'The turn could not finish. Please try again.';
       this.store.setVoiceError({ kind: 'chat', message });
-      this.speakStatus(message, `reply:${turnToken}`);
+      this.speakStatus(message, 'reply');
     }
     this.finishTurn();
   }
@@ -522,6 +573,7 @@ export class CommandVoiceLoop {
   /** Stop work: the awaited turn and every queued one end without narration. */
   public abandonAllTurns(): void {
     this.queuedTurns.length = 0;
+    this.cancelPendingJoin();
     if (this.awaitingTurnToken !== null)
       this.abandonTurn(this.awaitingTurnToken, 'aborted');
   }
@@ -533,6 +585,9 @@ export class CommandVoiceLoop {
       this.lingerCaption(USER_CAPTION_LINGER_MS);
     const next = this.queuedTurns.shift();
     if (next && this.active) this.beginAwaitingTurn(next);
+    // A hands-free burst that arrived mid-turn merged into one buffer instead
+    // of queuing per-message (R1); send it now that the turn it waited on ended.
+    if (this.pendingJoin) void this.flushJoin();
   }
 
   // ------------------------------------------------------------------ input
@@ -1038,24 +1093,22 @@ export class CommandVoiceLoop {
     this.holdStartedAt = null;
     this.lastClipOpenClause = false;
     this.onsetDeferredSince = null;
-    let result: SubmitDraftResult | null = null;
-    const completion: Promise<SubmitDraftResult | null> = this.runFinish(auto)
-      .then((value) => {
-        result = value;
-        return value;
-      })
-      .finally(() => {
-        // A finish retired by exit or cancel no longer owns the mic, window or slot.
-        if (this.completion !== completion) return;
-        this.completion = null;
-        // Every exit path, including a generation change mid-finish, leaves 'sending'
-        // with the device released outside hands-free, so state and device agree.
-        if (this.store.micState() === 'sending') {
-          if (this.store.micMode() !== 'hands-free') void this.releaseDevice();
-          this.settleMic(this.restingMicState());
-        }
-        this.releaseParkedClips(result);
-      });
+    const completion: Promise<SubmitDraftResult | null> = this.runFinish(
+      auto,
+    ).finally(() => {
+      // A finish retired by exit or cancel no longer owns the mic, window or slot.
+      if (this.completion !== completion) return;
+      this.completion = null;
+      // Every exit path, including a generation change mid-finish, leaves 'sending'
+      // with the device released outside hands-free, so state and device agree.
+      if (this.store.micState() === 'sending') {
+        if (this.store.micMode() !== 'hands-free') void this.releaseDevice();
+        this.settleMic(this.restingMicState());
+      }
+      // `sendNow` owns opening and closing the submit window around the
+      // real send itself (see its own comment), so there is nothing left
+      // to release here.
+    });
     this.completion = completion;
     return completion;
   }
@@ -1110,9 +1163,11 @@ export class CommandVoiceLoop {
       snapshot.source === 'voice' ? this.captureEndedAt : null;
     let result: SubmitDraftResult;
     let threw = false;
-    this.submitWindow.open();
+    // `sendNow` itself owns the submit window, scoped to the real send only
+    // (see its own comment) — opening it here too would park a clip that, for
+    // the buffered `auto` branch, should instead join the same buffer (R1).
     try {
-      result = await this.options.submitDraft(text, snapshot.source);
+      result = await this.dispatchOrJoin(text, snapshot.source, auto);
     } catch {
       // degradation-audit: reported — the draft is kept and the failure is shown with retry
       result = 'failed';
@@ -1135,7 +1190,129 @@ export class CommandVoiceLoop {
         this.lingerCaption(USER_CAPTION_LINGER_MS);
     }
     this.settleMic(this.restingMicState());
+    // Closes the window sendNow opened for an immediate send (a no-op for the
+    // buffered `auto` branch, whose real send — and so its own close — is
+    // still ahead, in flushJoin). Runs after clearAccepted above so
+    // sendSettled() never resolves while the draft still shows the sent text.
+    this.releaseParkedClips(result);
     return result;
+  }
+
+  /**
+   * Marks the current reply group stale, then actually dispatches `text` —
+   * the one call site both the idle join-window flush and an immediate send
+   * (a turn already in flight, or a manual send) go through, so a newer
+   * confirmed message always invalidates an older, still-unplayed reply (R2),
+   * whichever path sent it.
+   *
+   * Opens the submit window around the real network call only — not the
+   * buffering/debounce that may precede it for an `auto` finish, so a clip
+   * arriving while a burst is still merging joins the same buffer (R1)
+   * instead of being parked; only a clip arriving during this actual call
+   * is parked. The caller closes it (via `releaseParkedClips`), since only
+   * the caller knows whether a failure needs restoring first (`flushJoin`)
+   * so a parked clip is replayed after that restore, not racing ahead of it.
+   */
+  private sendNow(text: string, source: DraftSource): Promise<SubmitDraftResult> {
+    this.nextGroup('reply');
+    this.submitWindow.open();
+    return this.options.submitDraft(text, source);
+  }
+
+  /** Sends `pending`'s merged text now; a failure restores it as an editable draft. */
+  private async flushJoin(): Promise<void> {
+    const pending = this.pendingJoin;
+    if (!pending) return;
+    this.pendingJoin = null;
+    this.store.setVoiceJoinPending(false);
+    if (this.joinTimer) {
+      clearTimeout(this.joinTimer);
+      this.joinTimer = null;
+    }
+    const mergedText = pending.texts.join('\n');
+    // Restore the first message's capture-end as the latency origin for this
+    // deferred real send; runFinish already cleared it once dispatchOrJoin's
+    // synthetic resolve returned.
+    this.pendingSendOrigin = pending.origin;
+    let result: SubmitDraftResult = 'failed';
+    try {
+      result = await this.sendNow(mergedText, 'voice');
+    } finally {
+      this.pendingSendOrigin = null;
+      if (result === 'failed') {
+        // Mirrors cancelPendingJoin: a failed send must not lose the merged text.
+        this.draft.edit(mergedText);
+        this.publishDraft();
+        this.store.setSendError('failed');
+        this.store.setToast({
+          message: 'Sending failed. Your draft is kept.',
+          tone: 'error',
+        });
+      }
+      // Closes the window sendNow opened, replaying any clip parked during
+      // the real send — after the restore above, so it is appended in
+      // capture order rather than racing ahead of it.
+      this.releaseParkedClips(result);
+    }
+  }
+
+  /**
+   * A manual send (or a non-voice path) flushes any open hands-free buffer
+   * first, then itself. Does not close the submit window sendNow opened:
+   * runFinish, the only caller, does that itself once its own `clearAccepted`
+   * has run, so `sendSettled()` (and so `submitWindow.close()`'s parked-clip
+   * replay) never fires while the draft still shows the just-sent text.
+   */
+  private async flushJoinThenSend(
+    text: string,
+    source: DraftSource,
+  ): Promise<SubmitDraftResult> {
+    if (this.pendingJoin) await this.flushJoin();
+    return this.sendNow(text, source);
+  }
+
+  /**
+   * Every explicit finish — Done, Enter, PTT release, the end phrase, a
+   * manual typed send — goes out immediately, unchanged: the user already
+   * confirmed that one. Only `auto`, the silence-triggered hands-free finish
+   * with nothing else confirming it, joins the pending buffer: a turn
+   * already in flight (`awaitingBoundary`) flushes it via `finishTurn` once
+   * that turn ends, so several quick ambient messages become one follow-up
+   * turn; truly idle, it (re)starts `DEFAULT_IDLE_JOIN_WINDOW_MS` so an
+   * immediate follow-up merges into the same send instead of opening its own
+   * turn. Resolves 'sent' as soon as the draft is accepted into the buffer —
+   * the caller's own cleanup (clearing the draft, releasing the mic) does
+   * not need to wait for the real network call.
+   */
+  private dispatchOrJoin(
+    text: string,
+    source: DraftSource,
+    auto: boolean,
+  ): Promise<SubmitDraftResult> {
+    if (!auto) return this.flushJoinThenSend(text, source);
+    if (this.pendingJoin) this.pendingJoin.texts.push(text);
+    // The first message's capture-end is the latency origin for the merged
+    // send: `pendingSendOrigin` is cleared the moment this call returns, long
+    // before the deferred real send reads it, so it must be kept here instead.
+    else this.pendingJoin = { texts: [text], origin: this.pendingSendOrigin };
+    this.store.setVoiceJoinPending(true);
+    // The real send is deferred to flushJoin; the submit window stays
+    // closed until then — sendNow is the only thing that opens it, and it
+    // only opens around the real network call (see its own comment).
+    if (this.joinTimer) {
+      clearTimeout(this.joinTimer);
+      this.joinTimer = null;
+    }
+    if (!this.awaitingBoundary) {
+      this.joinTimer = setTimeout(
+        () => {
+          this.joinTimer = null;
+          void this.flushJoin();
+        },
+        this.options.idleJoinWindowMs ?? DEFAULT_IDLE_JOIN_WINDOW_MS,
+      );
+    }
+    return Promise.resolve('sent');
   }
 
   public editDraft(text: string): void {
@@ -1279,6 +1456,13 @@ export class CommandVoiceLoop {
     this.lastSpokenGroup = null;
     this.draft.reset();
     this.retainedClips.clear();
+    // A pending merge buffer's timer must not fire and send after exit.
+    if (this.joinTimer) {
+      clearTimeout(this.joinTimer);
+      this.joinTimer = null;
+    }
+    this.pendingJoin = null;
+    this.store.setVoiceJoinPending(false);
     this.submitWindow.discard();
     this.cancelled = null;
     this.pttPressedAt = null;

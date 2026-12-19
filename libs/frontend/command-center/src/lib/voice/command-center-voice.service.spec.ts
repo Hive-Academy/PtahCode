@@ -247,6 +247,16 @@ describe('CommandCenterVoiceService', () => {
     expect(tabService.unregisterVisibleTab).toHaveBeenLastCalledWith(tabId);
   });
 
+  it('keeps Stop abortable from pending speech alone, with no backend turn streaming (gap c)', async () => {
+    const { service, reply } = await start();
+    await service.sendCommand('Check the build.');
+    await reply();
+    // The turn that produced this reply has already finished (its pulse is a
+    // success terminal); only the still-playing speech remains. Stop must
+    // stay abortable from hasPendingSpeechWork alone, not from a streaming tab.
+    expect(service.turnAbortable()).toBe(true);
+  });
+
   it.each(['close', 'reset', 'forceClose'] as const)('ends voice only for the marked tab on %s', async (kind) => {
     const { closed, tabId, service, expectStopped } = await start();
     for (const listener of closed) listener({ tabId: 'other', kind, sessionId: null });
