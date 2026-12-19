@@ -818,6 +818,33 @@ describe('CommandVoiceLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
     });
 
+    it('stops waiting for an onset the VAD never confirms', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: 10 });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Check the build');
+      Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
+        configurable: true,
+        get: () => true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      // Frames stopped: after the defer limit the draft goes out anyway.
+      h.advance(2000);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
+    });
+
+    it('does not hold the send for an echo clip that ends in and', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed and');
+      await flush();
+      say(h, 'a');
+      await h.transcribe('a', 'build finished and all tests passed and');
+      expect(h.loop['lastClipOpenClause']).toBe(false);
+    });
+
     it('never holds longer than the hold limit', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
@@ -934,12 +961,29 @@ describe('CommandVoiceLoop', () => {
       h.loop['recentSpoken'].push({
         text: 'Run the tests now.',
         group: { key: 'reply:old', epoch: 0 },
+        seq: -1,
       });
       await speakReply(h, 'The build finished and all tests passed.');
       await flush();
       speakOver(h, 'a');
       await h.transcribe('a', 'Run the tests now');
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
+    });
+
+    it('drops echo of a reply that began playing after the utterance opened', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      // A second reply plays while the user's clip is being transcribed.
+      h.loop['recentSpoken'].push({
+        text: 'Two lanes are still running now.',
+        group: { key: 'reply:new', epoch: 1 },
+        seq: h.loop['spokenSeq']++,
+      });
+      await h.transcribe('a', 'two lanes are still running now');
+      expect(h.submitDraft).not.toHaveBeenCalled();
     });
 
     it('cancels only the group spoken over, not a newer reply of the same key', async () => {

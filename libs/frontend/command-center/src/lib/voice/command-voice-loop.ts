@@ -96,6 +96,8 @@ const DEFAULT_CONTINUE_WINDOW_MS = 600;
 const OPEN_CLAUSE_RECHECK_MS = 400;
 /** ...and while speech has begun but the VAD has not yet confirmed it. */
 const ONSET_RECHECK_MS = 100;
+/** A pending onset defers the send at most this long, even when frames stop arriving. */
+const ONSET_DEFER_MAX_MS = 1500;
 /** ...and waits at most this long in total, so a dangling "and" cannot block the send. */
 const OPEN_CLAUSE_HOLD_MAX_MS = 2500;
 const RECENT_SPOKEN_LIMIT = 6;
@@ -158,12 +160,24 @@ export class CommandVoiceLoop {
   /** When the current open-clause hold began; null when the draft is not held. */
   private holdStartedAt: number | null = null;
   /** The last sentences played aloud, to tell the agent's own echo from the user's words. */
-  private readonly recentSpoken: { text: string; group: SpeechGroup }[] = [];
+  private readonly recentSpoken: {
+    text: string;
+    group: SpeechGroup;
+    seq: number;
+  }[] = [];
+  private spokenSeq = 0;
+  /** `spokenSeq` when the utterance now captured began. */
+  private utteranceSpokenFrom = 0;
+  /** When the send began to wait for an unconfirmed onset; null when it does not wait. */
+  private onsetDeferredSince: number | null = null;
   /** The speech the utterance now captured began over; `undefined` when the agent was silent. */
   private utteranceOverGroup: SpeechGroup | null | undefined = undefined;
   /** The group of the sentence that played last. */
   private lastSpokenGroup: SpeechGroup | null = null;
-  private readonly clipOverGroup = new WeakMap<PcmClip, SpeechGroup | null>();
+  private readonly clipOverGroup = new WeakMap<
+    PcmClip,
+    { group: SpeechGroup | null; spokenFrom: number }
+  >();
   /** The latest clip ended in an open clause, read from the transcript before noise cleanup. */
   private lastClipOpenClause = false;
 
@@ -247,7 +261,11 @@ export class CommandVoiceLoop {
   }
 
   private rememberSpoken(sentence: SpeechSentence): void {
-    this.recentSpoken.push({ text: sentence.text, group: sentence.group });
+    this.recentSpoken.push({
+      text: sentence.text,
+      group: sentence.group,
+      seq: this.spokenSeq++,
+    });
     if (this.recentSpoken.length > RECENT_SPOKEN_LIMIT)
       this.recentSpoken.shift();
   }
@@ -679,6 +697,7 @@ export class CommandVoiceLoop {
     this.clearAutoFinish();
     this.holdStartedAt = null;
     this.lastClipOpenClause = false;
+    this.onsetDeferredSince = null;
     this.utteranceOverGroup = undefined;
     this.vad.reset();
     if (!capture) return Promise.resolve();
@@ -713,6 +732,8 @@ export class CommandVoiceLoop {
       this.clearAutoFinish();
       this.holdStartedAt = null;
       this.lastClipOpenClause = false;
+      this.utteranceSpokenFrom = this.spokenSeq;
+      this.onsetDeferredSince = null;
       this.utteranceOverGroup =
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
       capture.beginUtterance();
@@ -744,7 +765,10 @@ export class CommandVoiceLoop {
     if (epoch === this.captureEpoch) this.clipPending = false;
     if (clip && epoch === this.captureEpoch) {
       if (this.utteranceOverGroup !== undefined)
-        this.clipOverGroup.set(clip, this.utteranceOverGroup);
+        this.clipOverGroup.set(clip, {
+          group: this.utteranceOverGroup,
+          spokenFrom: this.utteranceSpokenFrom,
+        });
       this.utteranceOverGroup = undefined;
       void this.onClip(clip);
       if (
@@ -804,7 +828,18 @@ export class CommandVoiceLoop {
       this.autoFinishTimer === null;
     // Speech that has begun but is not yet confirmed by the VAD still joins this draft.
     const onsetPending = (): boolean => {
-      if (!this.vad.isOnsetPending) return false;
+      if (
+        !this.active ||
+        this.store.micMode() !== 'hands-free' ||
+        !this.vad.isOnsetPending
+      ) {
+        this.onsetDeferredSince = null;
+        return false;
+      }
+      const now = this.now();
+      this.onsetDeferredSince ??= now;
+      // Frames can stop (mic muted, context suspended): the onset then never confirms.
+      if (now - this.onsetDeferredSince >= ONSET_DEFER_MAX_MS) return false;
       this.scheduleAutoFinish(ONSET_RECHECK_MS);
       return true;
     };
@@ -830,6 +865,7 @@ export class CommandVoiceLoop {
       }
     }
     this.holdStartedAt = null;
+    this.onsetDeferredSince = null;
     this.lastClipOpenClause = false;
     void this.startFinish(true);
   }
@@ -880,19 +916,22 @@ export class CommandVoiceLoop {
     }
     let text = filterTranscriptNoise(transcript.trim());
     // The cleanup removes a trailing comma or joiner dash, so read the tail before it.
-    if (text) this.lastClipOpenClause = endsInOpenClause(transcript);
-    const overGroup = this.clipOverGroup.get(clip);
+    const openClause = text !== '' && endsInOpenClause(transcript);
+    const over = this.clipOverGroup.get(clip);
+    const overGroup = over?.group;
     this.clipOverGroup.delete(clip);
-    if (text && overGroup !== undefined) {
+    if (text && over !== undefined && overGroup !== undefined) {
       // The user spoke over the agent. The agent's own voice heard again is dropped;
       // real words cancel that speech for good, instead of resuming the same sentence.
       // A reply that began while the clip was transcribed is not the one spoken over.
-      const spokenOver =
-        overGroup === null
-          ? []
-          : this.recentSpoken
-              .filter((entry) => sameGroup(entry.group, overGroup))
-              .map((entry) => entry.text);
+      // Echo may come from that group or from any sentence played since the utterance began.
+      const spokenOver = this.recentSpoken
+        .filter(
+          (entry) =>
+            entry.seq >= over.spokenFrom ||
+            (overGroup !== null && sameGroup(entry.group, overGroup)),
+        )
+        .map((entry) => entry.text);
       if (isEchoOfSpeech(text, spokenOver)) text = '';
       else if (
         overGroup !== null &&
@@ -906,6 +945,7 @@ export class CommandVoiceLoop {
       ({ text, done } = splitNarrationEndPhrase(text));
     this.retainedClips.delete(slotKey(slot));
     if (text) {
+      this.lastClipOpenClause = openClause;
       this.draft.settleClip(slot, { state: 'text', text });
       this.showCaption('user', text);
     } else {
@@ -986,6 +1026,7 @@ export class CommandVoiceLoop {
     this.clearAutoFinish();
     this.holdStartedAt = null;
     this.lastClipOpenClause = false;
+    this.onsetDeferredSince = null;
     let result: SubmitDraftResult | null = null;
     const completion: Promise<SubmitDraftResult | null> = this.runFinish(auto)
       .then((value) => {
@@ -1105,6 +1146,7 @@ export class CommandVoiceLoop {
     this.clearAutoFinish();
     this.holdStartedAt = null;
     this.lastClipOpenClause = false;
+    this.onsetDeferredSince = null;
     if (this.store.micMode() !== 'hands-free') void this.releaseDevice();
     this.completion = null;
     this.cancelled = snapshot.text.trim()
