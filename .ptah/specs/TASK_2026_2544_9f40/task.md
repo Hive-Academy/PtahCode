@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2544_9f40
-status: in_progress
+status: in_review
 type: FEATURE
 title: Build a gated training-data pipeline from local agent history
 depends_on: []
 created: '2026-12-19T19:47:31.970Z'
-updated: '2026-12-19T19:55:29.564Z'
+updated: '2026-12-19T22:09:23.983Z'
 description: >-
   Mine Claude/Codex history into intern training records behind executable
   scrub, tool-contract, leakage and split gates, then audit a random sample with
