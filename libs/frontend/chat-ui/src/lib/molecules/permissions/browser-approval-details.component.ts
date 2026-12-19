@@ -37,7 +37,10 @@ let nextDetailsId = 0;
       >
         @for (part of originParts(); track $index) {
           @if (part.marker) {
-            <span [class]="markerClass">{{ part.text }}</span>
+            <span
+              class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
+              >{{ part.text }}</span
+            >
           } @else {
             {{ part.text }}
           }
@@ -65,7 +68,10 @@ let nextDetailsId = 0;
             data-testid="browser-approval-hidden-hint"
           >
             Hidden characters are shown as codes, for example
-            <span [class]="markerClass">U+200B</span>.
+            <span
+              class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err"
+              >U+200B</span
+            >.
           </p>
         }
         <pre
@@ -77,7 +83,7 @@ let nextDetailsId = 0;
           [attr.aria-labelledby]="id + '-label'"
           [attr.aria-describedby]="describedBy()"
           data-testid="browser-approval-text"
-        >@for (part of parts(); track $index) {@if (part.marker) {<span [class]="markerClass" data-hidden-character>{{ part.text }}</span>} @else {{{ part.text }}}}</pre>
+        >@for (part of parts(); track $index) {@if (part.marker) {<span class="rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err" data-hidden-character>{{ part.text }}</span>} @else {{{ part.text }}}}</pre>
       </dd>
     </dl>
   `,
@@ -88,9 +94,6 @@ export class BrowserApprovalDetailsComponent {
   readonly text = input.required<string>();
 
   protected readonly id = `ptah-browser-approval-${++nextDetailsId}`;
-  /** The border tells a marker from the same letters written by a page. */
-  protected readonly markerClass =
-    'rounded-sm border border-current px-0.5 text-[0.9em] font-semibold text-state-err';
 
   protected readonly originParts = computed(() => {
     const origin = this.origin();

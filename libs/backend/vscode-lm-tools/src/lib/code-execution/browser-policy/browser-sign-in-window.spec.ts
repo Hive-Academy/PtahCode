@@ -28,7 +28,7 @@ describe('openSignInWindow', () => {
         '--no-default-browser-check',
         '--disable-sync',
       ],
-      { detached: true, stdio: 'ignore' },
+      { detached: true, stdio: 'ignore', windowsHide: false },
     );
     expect(deps.findChrome).not.toHaveBeenCalled();
     expect(child.unref).toHaveBeenCalled();

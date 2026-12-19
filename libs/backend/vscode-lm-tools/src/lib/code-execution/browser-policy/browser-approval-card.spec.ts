@@ -5,6 +5,7 @@ jest.mock('@ptah-extension/vscode-core', () => ({
 }));
 
 import {
+  attentionRequestKey,
   MESSAGE_TYPES,
   type PermissionRequest,
   type PermissionRule,
@@ -41,15 +42,20 @@ function setup(rules: PermissionRule[] = []) {
   const delivery: { result: () => Promise<boolean> | undefined } = {
     result: async () => true,
   };
+  const hostAttention = { resolve: jest.fn() };
   const card = new BrowserApprovalCard({
     permissionPrompts: service,
-    sendToChat: (type, payload) => {
-      sent.push({ type, payload });
-      return delivery.result();
+    webviewManager: {
+      sendMessage: (viewType, type, payload) => {
+        expect(viewType).toBe('ptah.main');
+        sent.push({ type, payload });
+        return delivery.result();
+      },
     },
+    hostAttention,
   });
   const shown = () => sent[0].payload as PermissionRequest;
-  return { service, card, sent, shown, delivery, update };
+  return { service, card, sent, shown, delivery, update, hostAttention };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -70,6 +76,32 @@ describe('BrowserApprovalCard', () => {
     t.service.resolveRequest({ id: t.shown().id, decision: 'allow' });
     await expect(answer).resolves.toBe('approved');
     expect(t.sent).toHaveLength(1);
+  });
+
+  it('removes the desktop notice of the card only after the answer', async () => {
+    const t = setup();
+    const answer = t.card.prompt(REQUEST);
+    await settle();
+    expect(t.hostAttention.resolve).not.toHaveBeenCalled();
+    const { id, timestamp } = t.shown();
+    t.service.resolveRequest({ id, decision: 'deny' });
+    await answer;
+    expect(t.hostAttention.resolve.mock.calls).toEqual([
+      [attentionRequestKey('permission', id), timestamp],
+    ]);
+  });
+
+  it('removes the desktop notice when the caller stops', async () => {
+    const t = setup();
+    const caller = new AbortController();
+    const answer = t.card.prompt({ ...REQUEST, signal: caller.signal });
+    await settle();
+    caller.abort();
+    await expect(answer).resolves.toBe('unavailable');
+    expect(t.hostAttention.resolve).toHaveBeenCalledWith(
+      attentionRequestKey('permission', t.shown().id),
+      t.shown().timestamp,
+    );
   });
 
   it('asks although a stored rule allows every tool', async () => {

@@ -20,7 +20,7 @@ export interface SignInWindowDeps {
   readonly spawn: (
     command: string,
     args: readonly string[],
-    options: { detached: true; stdio: 'ignore' },
+    options: { detached: true; stdio: 'ignore'; windowsHide: false },
   ) => Pick<ChildProcess, 'once' | 'unref'>;
   readonly findChrome: () => Promise<string>;
 }
@@ -43,7 +43,8 @@ export async function openSignInWindow(
       '--no-default-browser-check',
       '--disable-sync',
     ],
-    { detached: true, stdio: 'ignore' },
+    // Chrome has no console, and `true` can hide the window that the user needs.
+    { detached: true, stdio: 'ignore', windowsHide: false },
   );
   const closed = new Promise<void>((resolve) => {
     child.once('exit', () => resolve());

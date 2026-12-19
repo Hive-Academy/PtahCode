@@ -5,7 +5,11 @@
  * "always allow" rule, autopilot or YOLO cannot answer for the person.
  */
 
-import { MESSAGE_TYPES, type PermissionResponse } from '@ptah-extension/shared';
+import {
+  attentionRequestKey,
+  MESSAGE_TYPES,
+  type PermissionResponse,
+} from '@ptah-extension/shared';
 import {
   MCP_PERMISSION_TIMED_OUT_REASON,
   type PermissionPromptService,
@@ -24,11 +28,18 @@ export interface BrowserApprovalCardDeps {
     PermissionPromptService,
     'createRequest' | 'setPendingResolver' | 'resolveRequest'
   >;
-  /** Undefined while the host has no window. */
-  readonly sendToChat: (
-    type: string,
-    payload: unknown,
-  ) => Promise<boolean> | undefined;
+  readonly webviewManager: {
+    /** Undefined while the host has no window. */
+    sendMessage(
+      viewType: string,
+      type: string,
+      payload: unknown,
+    ): Promise<boolean> | undefined;
+  };
+  /** Removes the desktop notice that the card caused. */
+  readonly hostAttention?: {
+    resolve(key: string, generation: number): void;
+  };
 }
 
 function outcomeOf(response: PermissionResponse): BrowserApprovalOutcome {
@@ -52,7 +63,7 @@ export class BrowserApprovalCard implements BrowserApprovalPort {
   async prompt(
     request: BrowserApprovalRequest,
   ): Promise<BrowserApprovalOutcome> {
-    const { permissionPrompts, sendToChat } = this.deps;
+    const { permissionPrompts, webviewManager, hostAttention } = this.deps;
     const { signal, summary } = request;
     if (signal?.aborted) return 'unavailable';
 
@@ -84,19 +95,25 @@ export class BrowserApprovalCard implements BrowserApprovalPort {
     };
     const onAbort = (): void => close('The caller stopped waiting.');
     const removeCard = (): void => {
-      sendToChat(MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED, {
-        id: card.id,
-        toolName,
-      })?.catch((_sendError: unknown) => {
-        // degradation-audit: optional-capability - the request is already
-        // denied; a late answer to the old card finds no pending request.
-      });
+      webviewManager
+        .sendMessage('ptah.main', MESSAGE_TYPES.PERMISSION_AUTO_RESOLVED, {
+          id: card.id,
+          toolName,
+        })
+        ?.catch((_sendError: unknown) => {
+          // degradation-audit: optional-capability - the request is already
+          // denied; a late answer to the old card finds no pending request.
+        });
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
       let delivered: boolean | undefined;
       try {
-        delivered = await sendToChat(MESSAGE_TYPES.PERMISSION_REQUEST, card);
+        delivered = await webviewManager.sendMessage(
+          'ptah.main',
+          MESSAGE_TYPES.PERMISSION_REQUEST,
+          card,
+        );
       } catch {
         // degradation-audit: reported - not delivered, so the action is denied.
         delivered = false;
@@ -109,6 +126,10 @@ export class BrowserApprovalCard implements BrowserApprovalPort {
       return outcome;
     } finally {
       signal?.removeEventListener('abort', onAbort);
+      hostAttention?.resolve(
+        attentionRequestKey('permission', card.id),
+        card.timestamp,
+      );
     }
   }
 }

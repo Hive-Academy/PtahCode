@@ -8,6 +8,10 @@
  */
 
 import type { DependencyContainer } from 'tsyringe';
+import {
+  SDK_TOKENS,
+  type HostAttentionCoordinator,
+} from '@ptah-extension/agent-sdk';
 import { SessionChildRegistry } from '@ptah-extension/cli-agent-runtime';
 import {
   PLATFORM_TOKENS,
@@ -66,12 +70,27 @@ export function registerBrowserProfileHost(
       permissionPrompts: container.resolve<PermissionPromptService>(
         TOKENS.PERMISSION_PROMPT_SERVICE,
       ),
-      sendToChat: (type, payload) =>
-        container.isRegistered(TOKENS.WEBVIEW_MANAGER, true)
-          ? container
-              .resolve<WebviewManager>(TOKENS.WEBVIEW_MANAGER)
-              .sendMessage('ptah.main', type, payload)
-          : undefined,
+      webviewManager: {
+        sendMessage: (viewType, type, payload) =>
+          container.isRegistered(TOKENS.WEBVIEW_MANAGER, true)
+            ? container
+                .resolve<WebviewManager>(TOKENS.WEBVIEW_MANAGER)
+                .sendMessage(viewType, type, payload)
+            : undefined,
+      },
+      hostAttention: {
+        resolve: (key, generation) => {
+          if (
+            container.isRegistered(SDK_TOKENS.HOST_ATTENTION_COORDINATOR, true)
+          ) {
+            container
+              .resolve<HostAttentionCoordinator>(
+                SDK_TOKENS.HOST_ATTENTION_COORDINATOR,
+              )
+              .resolve(key, generation);
+          }
+        },
+      },
     }),
     logger,
   });
