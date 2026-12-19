@@ -33,7 +33,8 @@ small space. The user wants two different designs to select from. No Angular cod
 The user selected the Board (A) with the circle of B. The Command Center session relayed this decision.
 
 - One circle for each provider shows the nearest limit. Bars show the other windows. No number shows twice.
-- Two provider columns from 1080 px of container width, else one. Circle: 72 px. Row: about 127 px high.
+- Two provider columns from 1240 px of container width, else one (the mock used 1080 px, but the bars
+  were too short there). Circle: 72 px. Row: about 127 px high.
 - The page uses the full container width with a small gutter. Cards stand side by side without large empty areas.
 - The look of the existing cards, charts, colors and text does not change.
 
@@ -55,4 +56,15 @@ Cards stretch to the row height. The Cost share list spreads its rows to fill it
 
 Keep these states: loading, error, empty, refresh failed, selected, compact, stale, and repositories without usage.
 
-State: waiting for the approval of the mock by the user. No Angular code before the approval.
+State: the user approved the mock (relayed by the Command Center session). The Angular code is in this branch.
+
+## Implementation
+
+- `plan-limit-board-row.model.ts` turns a `PlanLimitCardVm` into one board row. `PlanLimitBoardRowComponent` shows it.
+- `plan-limits-panel.component.ts` sets the column widths, so all rows and the column heads share them.
+- A provider without a reading is a board row with its reason. The "Without usage readings" list is gone.
+- `usage-dashboard.component.html` has three stacks. Cards keep their natural height. Only the daily usage chart,
+  the cost share donut (148 to 260 px) and the provider rows (80 px maximum) absorb a height difference.
+- Without repositories, the cost share stands beside the daily usage and the tables follow.
+- `ptah-plan-limit-card` has no user in production now. Remove it in a later task.
+- This branch does not need code from PR #1941.
