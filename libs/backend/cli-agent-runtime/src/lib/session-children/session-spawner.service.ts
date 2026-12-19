@@ -2734,7 +2734,6 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
     if (!runtime) return;
-    this.clearDeferredSettle(runtime);
     // See the matching comment in `onTurnEnded` (TASK_2026_2378 D11,
     // review-codex-3.md finding 2).
     if (!event.turnRevision && runtime.lastSettleTimestamp === event.timestamp)
@@ -2746,9 +2745,13 @@ export class SessionSpawnerService implements ISessionSpawner {
         isProviderNoResponse(providerEnd.endCause)) ||
       this.watchdogRecovery.owns(this.firstInputKey(child, runtime))
     ) {
+      // Swallowed: this failure event carries no new information for the
+      // parent. A queued turn's deferred settle is unrelated and must
+      // survive, or its completion signal is lost for good.
       if (event.lastAssistantMessage) runtime.observedTurnResult = true;
       return;
     }
+    this.clearDeferredSettle(runtime);
     runtime.observedTurnResult = true;
     runtime.lastSettleTimestamp = event.timestamp;
     void this.settle(

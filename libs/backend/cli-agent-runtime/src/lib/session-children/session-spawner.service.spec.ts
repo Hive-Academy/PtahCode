@@ -2842,6 +2842,43 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
   });
 
+  it('keeps a deferred settle when a stale duplicate turn-failed event arrives', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.turnEnded(childSessionId, { timestamp: 5, turnRevision: 1 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId, {
+      timestamp: 6,
+      turnRevision: 2,
+      lastAssistantMessage: 'turn 2',
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+
+    // A duplicate, no-revision turn-failed event for the already-settled
+    // turn 1 must not wipe the unrelated deferred settle for turn 2.
+    h.adapterEvents.emitTurnFailed({
+      sessionId: childSessionId,
+      cwd: WORKTREE,
+      lastAssistantMessage: null,
+      error: 'unknown' as never,
+      errorDetails: null,
+      terminalReason: null,
+      timestamp: 5,
+    });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(2);
+    expect(h.notifier.signalSessionChild.mock.calls[1][0]).toMatchObject({
+      lastRecap: 'turn 2',
+    });
+  });
+
   describe('Stop/result turn correlation (TASK_2026_2378 D9/D10)', () => {
     /** Notifier that builds the real envelope, so verdicts follow status. */
     function realEnvelopes(h: ReturnType<typeof makeHarness>): void {
