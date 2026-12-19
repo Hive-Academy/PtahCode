@@ -36,7 +36,13 @@ export function sanitizeMemoryFiles(
   const out: string[] = [];
   for (const file of files) {
     if (!path.isAbsolute(file)) {
-      out.push(file);
+      const normalized = path.normalize(file);
+      if (normalized === '..' || normalized.startsWith(`..${path.sep}`)) {
+        // Escapes the project via a relative traversal: drop it, same as an
+        // absolute path outside the project.
+        continue;
+      }
+      out.push(normalized.split(path.sep).join('/'));
       continue;
     }
     if (root && path.isAbsolute(root)) {

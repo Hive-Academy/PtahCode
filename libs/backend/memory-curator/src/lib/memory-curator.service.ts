@@ -809,6 +809,11 @@ export class MemoryCuratorService {
     // an active row in this pass's exact workspace. Anything else is inserted
     // as new rather than appended to a row the pass had no business touching.
     const candidateIds = new Set(related.map((c) => c.id));
+    // The same guard as `content`: these are model-authored free text too,
+    // stored in their own columns and retrievable by a future, unrelated
+    // session (TASK_2026_2561, finding D field coverage).
+    const redactField = (value: string | null | undefined): string | null =>
+      value ? maskHomeDirectory(redactSecrets(value)) : null;
     let merged = 0;
     let created = 0;
     let skipped = 0;
@@ -822,6 +827,11 @@ export class MemoryCuratorService {
         // a credential and mangled.
         const content = maskHomeDirectory(redactSecrets(r.content));
         const files = sanitizeMemoryFiles(r.files ?? [], input.workspaceRoot ?? null);
+        const request = redactField(r.request);
+        const investigated = redactField(r.investigated);
+        const learned = redactField(r.learned);
+        const completed = redactField(r.completed);
+        const nextSteps = redactField(r.nextSteps);
         if (r.mergeTargetId) {
           const target = eligibleMergeTarget(
             this.store,
@@ -875,11 +885,11 @@ export class MemoryCuratorService {
             subject: r.subject,
             content,
             salience: memorySalience,
-            request: r.request ?? null,
-            investigated: r.investigated ?? null,
-            learned: r.learned ?? null,
-            completed: r.completed ?? null,
-            nextSteps: r.nextSteps ?? null,
+            request,
+            investigated,
+            learned,
+            completed,
+            nextSteps,
             type: r.type,
             concepts: r.concepts,
             files,

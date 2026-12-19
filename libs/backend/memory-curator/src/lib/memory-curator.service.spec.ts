@@ -3111,6 +3111,48 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       expect(inserted.files).toEqual(['src/app.ts', 'src/relative.ts']);
     });
 
+    it('redacts a credential and masks the home directory in request/investigated/learned/completed/nextSteps too (TASK_2026_2561 review)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          request: `check ${home}/.config/Ptah/secrets.json`,
+          investigated: `grepped for token=sk-abcdefghijklmnopqrstuvwx`,
+          learned: `the key lives at ${home}/.ssh/id_rsa`,
+          completed: `rotated token=sk-abcdefghijklmnopqrstuvwx`,
+          nextSteps: `remove ${home}/.ssh/id_rsa from history`,
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        request: string;
+        investigated: string;
+        learned: string;
+        completed: string;
+        nextSteps: string;
+      };
+      for (const field of [
+        inserted.request,
+        inserted.investigated,
+        inserted.learned,
+        inserted.completed,
+        inserted.nextSteps,
+      ]) {
+        expect(field).not.toContain(home);
+        expect(field).not.toMatch(/sk-[A-Za-z0-9_-]{16,}/);
+      }
+      expect(inserted.request).toContain('~/.config/Ptah/secrets.json');
+      expect(inserted.learned).toContain('~/.ssh/id_rsa');
+    });
+
     it('passes the partition and the access as the trailing store arguments on a bot pass', async () => {
       const mocks = mockStore();
       const access = ownedAccess();

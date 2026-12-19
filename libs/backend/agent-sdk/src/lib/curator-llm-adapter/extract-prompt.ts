@@ -39,6 +39,10 @@ a JSON object of the form:
 - "files": only include paths the transcript itself names; do not invent paths.
   Use repository-relative paths; never a home-directory or other path outside
   the project.
+- Never put a secret, token, credential or a home-directory or other path
+  outside the project in "content", "request", "investigated", "learned",
+  "completed" or "nextSteps" either; describe the fact without the literal
+  value.
 - Any of request/investigated/learned/completed/nextSteps may be null when not
   applicable to the memory.
 
