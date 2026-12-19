@@ -1,3 +1,8 @@
+import {
+  DEFAULT_COMMAND_ENDPOINT_MS,
+  clampCommandEndpointMs,
+} from '@ptah-extension/core';
+
 /** Every start is followed by exactly one end or discard, unless reset() is called. */
 export type VadTransition = 'start' | 'end' | 'discard' | null;
 
@@ -25,13 +30,19 @@ export class EnergyVad {
       noiseFloor: options.noiseFloor ?? 0.008,
       speechStartMs: options.speechStartMs ?? 120,
       playbackStartMs: options.playbackStartMs ?? 300,
-      silenceHangoverMs: options.silenceHangoverMs ?? 700,
+      silenceHangoverMs:
+        options.silenceHangoverMs ?? DEFAULT_COMMAND_ENDPOINT_MS,
       minUtteranceMs: options.minUtteranceMs ?? 250,
     };
   }
 
   public get isSpeaking(): boolean {
     return this.speechSince !== null;
+  }
+
+  /** Applies a new endpoint to the next utterance end; an utterance in progress keeps counting. */
+  public setSilenceHangoverMs(ms: number): void {
+    this.options.silenceHangoverMs = clampCommandEndpointMs(ms);
   }
 
   public reset(): void {

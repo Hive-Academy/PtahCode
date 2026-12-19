@@ -126,7 +126,11 @@ export const LEGACY_HERMES_FIRST_RUN_DISMISSED_KEY =
  */
 export type CommandMicMode = 'tap' | 'ptt' | 'hands-free';
 
-const COMMAND_MIC_MODES: readonly CommandMicMode[] = ['tap', 'ptt', 'hands-free'];
+const COMMAND_MIC_MODES: readonly CommandMicMode[] = [
+  'tap',
+  'ptt',
+  'hands-free',
+];
 
 /** Mode a fresh profile, or one with an unreadable stored value, starts in. */
 export const DEFAULT_COMMAND_MIC_MODE: CommandMicMode = 'tap';
@@ -134,12 +138,37 @@ export const DEFAULT_COMMAND_MIC_MODE: CommandMicMode = 'tap';
 /** `localStorage` key that persists the Command Center mic mode per app profile. */
 export const COMMAND_CENTER_MIC_MODE_KEY = 'ptah-command-center-mic-mode';
 
+/**
+ * Hands-free voice: how long the user must be silent before an utterance ends.
+ * 1.3 s lets a natural pause pass without sending half a thought.
+ */
+export const DEFAULT_COMMAND_ENDPOINT_MS = 1300;
+export const MIN_COMMAND_ENDPOINT_MS = 1000;
+export const MAX_COMMAND_ENDPOINT_MS = 2500;
+
+/** `localStorage` key that persists the hands-free endpoint per app profile. */
+export const COMMAND_CENTER_ENDPOINT_MS_KEY = 'ptah-command-center-endpoint-ms';
+
+/** Keeps a stored or typed endpoint inside the range that still feels responsive. */
+export function clampCommandEndpointMs(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_COMMAND_ENDPOINT_MS;
+  return Math.min(
+    MAX_COMMAND_ENDPOINT_MS,
+    Math.max(MIN_COMMAND_ENDPOINT_MS, Math.round(value)),
+  );
+}
+
 export function isCommandMicMode(value: unknown): value is CommandMicMode {
   return COMMAND_MIC_MODES.includes(value as CommandMicMode);
 }
 
 export type SettingsTabId =
-  'providers' | 'claude-auth' | 'orchestration' | 'matrix' | 'pro-features' | 'tools';
+  | 'providers'
+  | 'claude-auth'
+  | 'orchestration'
+  | 'matrix'
+  | 'pro-features'
+  | 'tools';
 
 export interface PendingSettingsTab {
   tab: SettingsTabId;
@@ -158,7 +187,10 @@ export interface PendingSettingsTab {
     | 'intern'
     | 'voice-refiner'
     | 'capability-matrix'
-    | 'host-routing' | 'routing-suggestions' | 'lane-rotation' | 'decision-matrix'
+    | 'host-routing'
+    | 'routing-suggestions'
+    | 'lane-rotation'
+    | 'decision-matrix'
     | 'matrix';
 }
 
@@ -538,6 +570,14 @@ export class AppStateManager implements MessageHandler {
   );
 
   /**
+   * Hands-free endpoint in ms, restored from {@link COMMAND_CENTER_ENDPOINT_MS_KEY}.
+   * A missing, invalid or unreadable value falls back to the default.
+   */
+  private readonly _commandCenterEndpointMs = signal<number>(
+    DEFAULT_COMMAND_ENDPOINT_MS,
+  );
+
+  /**
    * The workspace whose surface memory the globally settled surface currently
    * belongs to, or `null` when it belongs to nobody.
    *
@@ -755,6 +795,8 @@ export class AppStateManager implements MessageHandler {
   readonly thothFirstRunDismissed = this._thothFirstRunDismissed.asReadonly();
   /** The Command Center mic mode for this app profile. */
   readonly commandCenterMicMode = this._commandCenterMicMode.asReadonly();
+  /** Silence in ms that ends a hands-free utterance. */
+  readonly commandCenterEndpointMs = this._commandCenterEndpointMs.asReadonly();
   readonly canSwitchViews = computed(() => {
     return !this._isLoading() && this._isConnected();
   });
@@ -823,6 +865,19 @@ export class AppStateManager implements MessageHandler {
     }
 
     this._commandCenterMicMode.set(this.readCommandCenterMicMode());
+    this._commandCenterEndpointMs.set(this.readCommandCenterEndpointMs());
+  }
+
+  /** Storage can throw (disabled or sandboxed); a failed read means the default. */
+  private readCommandCenterEndpointMs(): number {
+    try {
+      const stored = localStorage.getItem(COMMAND_CENTER_ENDPOINT_MS_KEY);
+      return stored === null || stored.trim() === ''
+        ? DEFAULT_COMMAND_ENDPOINT_MS
+        : clampCommandEndpointMs(Number(stored));
+    } catch {
+      return DEFAULT_COMMAND_ENDPOINT_MS;
+    }
   }
 
   /** Storage can throw (disabled or sandboxed); a failed read means the default. */
@@ -1251,6 +1306,23 @@ export class AppStateManager implements MessageHandler {
       return true;
     } catch {
       // degradation-audit: optional-capability - persisting the mode is optional; it
+      // still applies for this session and the caller gets false.
+      return false;
+    }
+  }
+
+  /**
+   * Apply the hands-free endpoint (clamped to the allowed range) and persist it.
+   * Returns `false` when the storage write fails; the value still applies until restart.
+   */
+  setCommandCenterEndpointMs(ms: number): boolean {
+    const value = clampCommandEndpointMs(ms);
+    this._commandCenterEndpointMs.set(value);
+    try {
+      localStorage.setItem(COMMAND_CENTER_ENDPOINT_MS_KEY, String(value));
+      return true;
+    } catch {
+      // degradation-audit: optional-capability - persisting is optional; the value
       // still applies for this session and the caller gets false.
       return false;
     }

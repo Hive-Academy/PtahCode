@@ -17,14 +17,24 @@ describe('EnergyVad', () => {
     expect(vad.processFrame(frame(0.1), 120)).toBe('start');
     expect(vad.processFrame(frame(0.1), 400)).toBeNull();
     expect(vad.processFrame(frame(0), 450)).toBeNull();
-    expect(vad.processFrame(frame(0), 1150)).toBe('end');
+    expect(vad.processFrame(frame(0), 1749)).toBeNull();
+    expect(vad.processFrame(frame(0), 1750)).toBe('end');
   });
 
   it('rejects a click shorter than the minimum utterance', () => {
     const vad = new EnergyVad({ speechStartMs: 0, minUtteranceMs: 250 });
     expect(vad.processFrame(frame(0.1), 0)).toBe('start');
     vad.processFrame(frame(0), 50);
-    expect(vad.processFrame(frame(0), 750)).toBe('discard');
+    expect(vad.processFrame(frame(0), 1350)).toBe('discard');
+  });
+
+  it('applies a configured endpoint and clamps an unsafe one', () => {
+    const vad = new EnergyVad({ speechStartMs: 0 });
+    vad.setSilenceHangoverMs(1000);
+    expect(vad.processFrame(frame(0.1), 0)).toBe('start');
+    expect(vad.processFrame(frame(0), 400)).toBeNull();
+    expect(vad.processFrame(frame(0), 1399)).toBeNull();
+    expect(vad.processFrame(frame(0), 1400)).toBe('end');
   });
 
   it('requires sustained onset during playback', () => {
@@ -68,8 +78,8 @@ describe('EnergyVad', () => {
     expect(vad.processFrame(frame(0.1), 0)).toBeNull();
     expect(vad.processFrame(frame(0.1), 120)).toBe('start');
     expect(vad.processFrame(frame(0.01), 400)).toBeNull();
-    expect(vad.processFrame(frame(0.01), 1100)).toBe('end');
-    expect(vad.processFrame(frame(0.1), 1110)).toBeNull();
+    expect(vad.processFrame(frame(0.01), 1700)).toBe('end');
+    expect(vad.processFrame(frame(0.1), 1710)).toBeNull();
   });
 
   it('resets onset when a frame falls below the noise floor', () => {

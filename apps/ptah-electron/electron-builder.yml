@@ -138,6 +138,13 @@ mac:
   category: public.app-category.developer-tools
   hardenedRuntime: true
   gatekeeperAssess: false
+  # Hardened runtime needs the audio-input entitlement for the microphone, and
+  # macOS needs the usage string to show its permission prompt. Both are
+  # required for voice input in a signed build.
+  entitlements: assets/entitlements.mac.plist
+  entitlementsInherit: assets/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: Ptah uses the microphone for voice input, only while you talk to it.
   target:
     - dmg
     - zip

@@ -118,6 +118,7 @@ function isRendererDocument(value: string | undefined, renderer: URL): boolean {
 export function installPermissionPolicy(
   shellContents: WebContents,
   rendererUrl: string,
+  askMicrophoneAccess?: () => Promise<boolean>,
 ): void {
   const renderer = parseTrustedUrl(rendererUrl);
 
@@ -173,7 +174,23 @@ export function installPermissionPolicy(
 
   shellContents.session.setPermissionRequestHandler(
     (contents, permission, callback, details) => {
-      callback(allows(contents, permission, details, 'request'));
+      const granted = allows(contents, permission, details, 'request');
+      if (!granted || permission !== 'media' || !askMicrophoneAccess) {
+        callback(granted);
+        return;
+      }
+      // macOS: the page-level grant is not enough. The OS shows its own
+      // microphone prompt only when the app asks for it, and a denied OS
+      // permission must deny the request instead of opening a silent device.
+      // `Promise.resolve().then` also turns a synchronous throw into a denial.
+      Promise.resolve()
+        .then(askMicrophoneAccess)
+        .then(
+          (osGranted) => callback(osGranted),
+          // degradation-audit: reported - a failed OS query denies the request, and the
+          // voice loop shows its "Microphone permission was denied" error.
+          () => callback(false),
+        );
     },
   );
   shellContents.session.setPermissionCheckHandler(

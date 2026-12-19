@@ -1,4 +1,8 @@
-import { CommandVoiceLoop, type SubmitDraftResult, type VoiceLoopOptions } from './command-voice-loop';
+import {
+  CommandVoiceLoop,
+  type SubmitDraftResult,
+  type VoiceLoopOptions,
+} from './command-voice-loop';
 import { PcmCapture, type PcmClip } from './pcm-capture';
 import { SubmitWindow } from './submit-window';
 import type { PlaybackHandle } from './tts-playback-queue';
@@ -56,7 +60,10 @@ const harnesses: Harness[] = [];
 
 function createHarness(
   mode: CommandMicMode = 'tap',
-  options: Pick<VoiceLoopOptions, 'captureFactories' | 'onCaptureOpened'> = {},
+  options: Pick<
+    VoiceLoopOptions,
+    'captureFactories' | 'onCaptureOpened' | 'continueWindowMs'
+  > = {},
 ): Harness {
   const store = new CommandCenterStore();
   store.setMicMode(mode);
@@ -96,6 +103,7 @@ function createHarness(
     coordinator as unknown as CommandCenterSessionCoordinator,
     rpc as unknown as ClaudeRpcService,
     {
+      continueWindowMs: 0,
       ...options,
       submitDraft,
       onVoiceSend,
@@ -129,6 +137,8 @@ function createHarness(
           ? { success: false, error: 'stt failed' }
           : { success: true, data: { ok: true, transcript } },
       );
+      await flush();
+      // The hands-free send gate checks the draft one timer turn after the transcript.
       await flush();
     },
     frame(transition) {
@@ -198,45 +208,49 @@ describe('CommandVoiceLoop', () => {
     });
   });
 
-  it.each(['permission', 'worklet'])('stops tracks when cancelled during %s', async (phase) => {
-    jest.mocked(PcmCapture.prototype.start).mockRestore();
-    jest.mocked(PcmCapture.prototype.stop).mockRestore();
-    const permission = deferred<MediaStream>();
-    const worklet = deferred<void>();
-    const stop = jest.fn();
-    const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream;
-    const getUserMedia = jest.fn(() => permission.promise);
-    const addModule = jest.fn(() => worklet.promise);
-    const onCaptureOpened = jest.fn();
-    const h = createHarness('hands-free', {
-      onCaptureOpened,
-      captureFactories: {
-        getUserMedia,
-        audioContext: () => ({
-          audioWorklet: { addModule },
-          close: jest.fn(),
-        }) as unknown as AudioContext,
-      },
-    });
-    const starting = h.loop.start();
-    if (phase === 'worklet') permission.resolve(stream);
-    await flush();
-    expect(getUserMedia).toHaveBeenCalledTimes(1);
-    expect(addModule).toHaveBeenCalledTimes(phase === 'worklet' ? 1 : 0);
-    const stopping = h.loop.exit();
-    if (phase === 'permission') {
-      permission.resolve(stream);
+  it.each(['permission', 'worklet'])(
+    'stops tracks when cancelled during %s',
+    async (phase) => {
+      jest.mocked(PcmCapture.prototype.start).mockRestore();
+      jest.mocked(PcmCapture.prototype.stop).mockRestore();
+      const permission = deferred<MediaStream>();
+      const worklet = deferred<void>();
+      const stop = jest.fn();
+      const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream;
+      const getUserMedia = jest.fn(() => permission.promise);
+      const addModule = jest.fn(() => worklet.promise);
+      const onCaptureOpened = jest.fn();
+      const h = createHarness('hands-free', {
+        onCaptureOpened,
+        captureFactories: {
+          getUserMedia,
+          audioContext: () =>
+            ({
+              audioWorklet: { addModule },
+              close: jest.fn(),
+            }) as unknown as AudioContext,
+        },
+      });
+      const starting = h.loop.start();
+      if (phase === 'worklet') permission.resolve(stream);
       await flush();
-      expect(addModule).not.toHaveBeenCalled();
-    }
-    expect(stop).toHaveBeenCalledTimes(1);
-    await stopping;
-    worklet.resolve();
-    expect(await starting).toBe(false);
-    expect(onCaptureOpened).not.toHaveBeenCalled();
-    expect(h.store.voiceError()).toBeNull();
-    expect(h.store.captureOpen()).toBe(false);
-  });
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+      expect(addModule).toHaveBeenCalledTimes(phase === 'worklet' ? 1 : 0);
+      const stopping = h.loop.exit();
+      if (phase === 'permission') {
+        permission.resolve(stream);
+        await flush();
+        expect(addModule).not.toHaveBeenCalled();
+      }
+      expect(stop).toHaveBeenCalledTimes(1);
+      await stopping;
+      worklet.resolve();
+      expect(await starting).toBe(false);
+      expect(onCaptureOpened).not.toHaveBeenCalled();
+      expect(h.store.voiceError()).toBeNull();
+      expect(h.store.captureOpen()).toBe(false);
+    },
+  );
 
   describe('transcript noise (R-P1-1)', () => {
     it('drops a noise-only clip and keeps meaningful speech', async () => {
@@ -492,7 +506,8 @@ describe('CommandVoiceLoop', () => {
 
       firstSend.resolve('sent');
       await flush();
-      expect(h.store.micState()).toBe('sending');
+      // The parked clip waits for the continue window and its transcript, then sends.
+      expect(h.store.micState()).toBe('hands-free-listening');
       await h.transcribe('b', 'then lint the lib');
       await flush();
       expect(h.submitDraft.mock.calls.map(([text]) => text)).toEqual([
@@ -690,7 +705,8 @@ describe('CommandVoiceLoop', () => {
       h.frame('start');
       endUtteranceClip = clip('a');
       h.frame('end');
-      expect(h.store.micState()).toBe('sending');
+      // The clip alone does not send: the continue window and the draft check come first.
+      expect(h.store.micState()).toBe('hands-free-listening');
       await h.transcribe('a', 'Summarize the diff');
       await flush();
       expect(h.submitDraft).toHaveBeenCalledWith('Summarize the diff', 'voice');
@@ -716,6 +732,167 @@ describe('CommandVoiceLoop', () => {
       h.loop.cancelDraft();
       expect(h.store.micState()).toBe('hands-free-listening');
       expect(h.coordinator.stopVoiceLocally).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('hands-free endpointing', () => {
+    function say(h: Harness, name: string): void {
+      h.frame('start');
+      endUtteranceClip = clip(name);
+      h.frame('end');
+    }
+
+    it('merges speech that starts inside the continue window into one draft', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: 60 });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Check the build');
+      // The user resumes before the window ends: the first clip must not send alone.
+      h.frame('start');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      endUtteranceClip = clip('b');
+      h.frame('end');
+      await h.transcribe('b', 'and then the lint');
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'Check the build and then the lint',
+        'voice',
+      );
+    });
+
+    it('holds a draft that ends in an open clause until the thought is finished', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests and');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      say(h, 'b');
+      await h.transcribe('b', 'fix what fails');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'Run the tests and fix what fails',
+        'voice',
+      );
+    });
+
+    it('sends an open-clause draft after the hold limit', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests and');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      h.advance(3000);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and', 'voice');
+    });
+
+    it('still sends after a noise blip that ends in a discard', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Check the build');
+      h.frame('start');
+      h.frame('discard');
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
+    });
+
+    it('applies the continue window to speech parked during a send', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: 120 });
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      send.resolve('sent');
+      await flush();
+      await h.transcribe('b', 'then lint the lib');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(h.submitDraft).toHaveBeenCalledTimes(2);
+    });
+
+    it('applies the configured endpoint to the detector', async () => {
+      const h = createHarness('hands-free');
+      h.loop.setEndpointMs(1500);
+      expect(h.loop['vad']['options'].silenceHangoverMs).toBe(1500);
+      h.loop.setEndpointMs(10);
+      expect(h.loop['vad']['options'].silenceHangoverMs).toBe(1000);
+    });
+  });
+
+  describe('barge-in', () => {
+    function speakOver(h: Harness, name: string): void {
+      h.frame('start');
+      endUtteranceClip = clip(name);
+      h.frame('end');
+    }
+
+    it('cancels the agent speech for good when the user says real words', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      speakOver(h, 'a');
+      expect(h.loop['playback'].hasPending).toBe(true);
+      await h.transcribe('a', 'Wait, run the lint first');
+      expect(h.loop['playback'].hasPending).toBe(false);
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith(
+        'Wait, run the lint first',
+        'voice',
+      );
+    });
+
+    it('lets the agent resume when the interruption was only noise', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      await h.transcribe('a', '[music]');
+      expect(h.loop['playback'].hasPending).toBe(true);
+      expect(h.audio.play.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('drops the agent own voice heard again and keeps its speech', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      await h.transcribe('a', 'build finished and all tests');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.draft().text).toBe('');
+      expect(h.loop['playback'].hasPending).toBe(true);
+    });
+
+    it('keeps a reply that began while the clip was transcribed', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      // A new reply starts before the transcript of the interrupting clip arrives.
+      h.loop['lastSpokenGroup'] = 'reply:other';
+      await h.transcribe('a', 'Wait, run the lint first');
+      expect(h.loop['playback'].hasPending).toBe(true);
+    });
+
+    it('does not cancel speech for words said while the agent was silent', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Run the tests');
+      await speakReply(h, 'Sure.');
+      expect(h.loop['playback'].hasPending).toBe(true);
     });
   });
 
