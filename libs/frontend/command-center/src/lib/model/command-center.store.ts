@@ -155,9 +155,9 @@ export class CommandCenterStore {
     signal<CommandVoiceOutputState>('silent');
   public readonly voiceOutputState = this._voiceOutputState.asReadonly();
 
-  /** A hands-free join window is open, waiting for a possible follow-up before it sends. */
-  private readonly _voiceJoinPending = signal(false);
-  public readonly voiceJoinPending = this._voiceJoinPending.asReadonly();
+  /** Speech is queued or synthesizing, even before the first sentence is audible. */
+  private readonly _voiceSpeechQueued = signal(false);
+  public readonly voiceSpeechQueued = this._voiceSpeechQueued.asReadonly();
 
   private readonly _draft = signal<NarrationDraftSnapshot>(
     new NarrationDraft().snapshot(),
@@ -284,8 +284,8 @@ export class CommandCenterStore {
     this._voiceOutputState.set(state);
   }
 
-  public setVoiceJoinPending(pending: boolean): void {
-    this._voiceJoinPending.set(pending);
+  public setVoiceSpeechQueued(queued: boolean): void {
+    this._voiceSpeechQueued.set(queued);
   }
 
   public setDraft(draft: NarrationDraftSnapshot): void {

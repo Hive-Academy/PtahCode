@@ -60,22 +60,23 @@ export class CommandCenterVoiceService {
     this.chat,
     (prompt) => this.voice.onPendingPrompt(prompt),
   );
+  /** True while the marked tab's backend turn is streaming. */
+  private isTurnStreaming(): boolean {
+    const tabId = this.store.markedTabId();
+    return (
+      !!tabId &&
+      this.tabs.tabs().some((tab) => tab.id === tabId && tab.status === 'streaming')
+    );
+  }
   /**
    * True while Stop work has something to stop: a streaming backend turn, or
-   * — idle at the backend — speech still playing/queued or a hands-free join
-   * window still waiting for a possible follow-up. Drives both the control's
-   * visibility and its click guard from the one signal, so a shown Stop
-   * button is never a dead click.
+   * — idle at the backend — speech still queued, synthesizing or playing.
+   * Drives both the control's visibility and its click guard from the one
+   * signal, so a shown Stop button is never a dead click.
    */
-  public readonly turnAbortable = computed(() => {
-    const tabId = this.store.markedTabId();
-    const turnStreaming =
-      !!tabId &&
-      this.tabs
-        .tabs()
-        .some((tab) => tab.id === tabId && tab.status === 'streaming');
-    return turnStreaming || this.voice.hasPendingSpeechWork;
-  });
+  public readonly turnAbortable = computed(
+    () => this.isTurnStreaming() || this.voice.hasPendingSpeechWork,
+  );
   /** Last terminal pulse seen for the marked tab, so only new replies are captioned. */
   private replyCaptionMark: { tabId: string | null; seq: number } = {
     tabId: null,
@@ -288,7 +289,10 @@ export class CommandCenterVoiceService {
         // A send that started before any tab was marked (push-to-talk ahead
         // of binding) has no tabId to track yet, so it fences every tab.
         if (this.pendingSendTabs.has(tabId) || this.pendingUnboundSend) return;
-        this.voice.armTypedTurn(this.deliveredPulseSeq);
+        // Untracked (R3): this turn has no human send of its own reserving a
+        // 'reply' epoch, so it gets its own never-shared key instead — it can
+        // never be the one that silences, or is silenced by, a human reply.
+        this.voice.armTypedTurn(this.deliveredPulseSeq, false);
         armed = this.armedTurns[0];
         if (!armed || armed.tabId !== tabId) return;
       }
@@ -447,6 +451,10 @@ export class CommandCenterVoiceService {
     this.voice.abandonAllTurns();
     this.clearArmedTurns();
     this.voice.silenceSpeech();
+    // A Stop with nothing streaming (only local speech/synthesis pending)
+    // has nothing for the backend to abort: skip chat:abort so a successful
+    // local stop is never reported as a failure (gap c).
+    if (!this.isTurnStreaming()) return true;
     return this.coordinator.stop();
   }
   /**

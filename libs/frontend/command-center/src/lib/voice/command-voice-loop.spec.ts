@@ -62,10 +62,7 @@ function createHarness(
   mode: CommandMicMode = 'tap',
   options: Pick<
     VoiceLoopOptions,
-    | 'captureFactories'
-    | 'onCaptureOpened'
-    | 'continueWindowMs'
-    | 'idleJoinWindowMs'
+    'captureFactories' | 'onCaptureOpened' | 'continueWindowMs'
   > = {},
 ): Harness {
   const store = new CommandCenterStore();
@@ -107,7 +104,6 @@ function createHarness(
     rpc as unknown as ClaudeRpcService,
     {
       continueWindowMs: 0,
-      idleJoinWindowMs: 0,
       ...options,
       submitDraft,
       onVoiceSend,
@@ -502,17 +498,10 @@ describe('CommandVoiceLoop', () => {
       h.frame('end');
       await h.transcribe('a', 'Run the tests');
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests', 'voice');
-      // An auto-finish resolves synthetically so a fast follow-up can join
-      // the same buffer (R1); the mic already settled while the real send
-      // above is still outstanding (`firstSend` unresolved) — the submit
-      // window, not micState, is what parks the next clip below.
-      expect(h.store.micState()).toBe('hands-free-listening');
+      expect(h.store.micState()).toBe('sending');
 
       h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
-      // The draft was cleared at the same synthetic resolve, before this
-      // clip arrives; it is parked by the still-open submit window, not by
-      // the draft, and replays once the real send below settles.
-      expect(h.store.draft().text).toBe('');
+      expect(h.store.draft().text).toBe('Run the tests');
       expect(h.store.draft().pendingClips).toBe(0);
 
       firstSend.resolve('sent');
@@ -963,11 +952,13 @@ describe('CommandVoiceLoop', () => {
       // A new reply starts before the transcript of the interrupting clip arrives.
       h.loop['lastSpokenGroup'] = { key: 'reply:other', epoch: 0 };
       await h.transcribe('a', 'Wait, run the lint first');
-      // This non-overlapping speech is itself a new confirmed user message,
-      // which now bumps the shared 'reply' key's epoch (R2) and invalidates
-      // the older, unplayed reply — a second, separate mechanism from the
+      // This non-overlapping speech is itself a new confirmed user message:
+      // the service's own armTypedTurn call (simulated here) now bumps the
+      // shared 'reply' key's epoch (R2) and invalidates the older, unplayed
+      // reply — a second, separate mechanism from the
       // `sameGroup(overGroup, lastSpokenGroup)` barge-in check this test is
       // named for, which is unrelated and still passing.
+      h.loop.armTypedTurn();
       expect(h.loop['playback'].hasPending).toBe(false);
     });
 
@@ -1103,13 +1094,19 @@ describe('CommandVoiceLoop', () => {
       await speakReply(h, 'The build passed.');
       expect(h.audio.play).not.toHaveBeenCalled();
       expect(h.store.voiceOutputState()).toBe('held');
+      // armTypedTurn's own epoch bump (R2/gap b) invalidates any reply still
+      // waiting to play once a newer message is confirmed sent, even one the
+      // user narrated over without having heard it yet. The service calls it
+      // mid-dispatch, before the mic settles back to idle and the capture
+      // hold releases — hooked here on submitDraft so the held reply is
+      // already stale by the time that release would otherwise replay it.
+      h.submitDraft.mockImplementationOnce(async () => {
+        h.loop.armTypedTurn();
+        return 'sent';
+      });
       h.loop.editDraft('Thanks');
       await h.loop.finishDraft();
       await flush();
-      // sendNow's own epoch bump (R2/gap b) now invalidates any reply still
-      // waiting to play once a newer message is confirmed sent, even one the
-      // user narrated over without having heard it yet: the held reply is
-      // stale, not resumable, so nothing plays and output falls back to silent.
       expect(h.audio.play).not.toHaveBeenCalled();
       expect(h.store.voiceOutputState()).toBe('silent');
     });
@@ -1126,6 +1123,24 @@ describe('CommandVoiceLoop', () => {
       await flush();
       expect(h.audio.play).toHaveBeenCalled();
       expect(h.store.voiceOutputState()).toBe('speaking');
+    });
+
+    it('keeps Stop work able to act while a reply is queued but not yet audible (gap c)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn();
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('All checks passed.', token);
+      // Still synthesizing: voiceOutputState is 'silent' here (CCV-05), but
+      // something is queued and Stop must still be able to cancel it.
+      expect(h.store.voiceOutputState()).toBe('silent');
+      expect(h.loop.hasPendingSpeechWork).toBe(true);
+      await flush();
+      await flush();
+      expect(h.store.voiceOutputState()).toBe('speaking');
+      expect(h.loop.hasPendingSpeechWork).toBe(true);
+      h.loop.silenceSpeech();
+      expect(h.loop.hasPendingSpeechWork).toBe(false);
     });
 
     it('releases the hold when a draft is cancelled', async () => {
@@ -1236,14 +1251,11 @@ describe('CommandVoiceLoop', () => {
       endUtteranceClip = clip('a');
       h.frame('end');
       await h.transcribe('a', 'Run the tests');
-      // Settles fast on the synthetic resolve (see CCV-01); the submit
-      // window opened by the real send below is what still protects clip
-      // 'b', not micState.
-      expect(h.store.micState()).toBe('hands-free-listening');
+      expect(h.store.micState()).toBe('sending');
       h.frame('start');
       endUtteranceClip = clip('b');
       h.frame('end');
-      expect(h.store.draft().text).toBe('');
+      expect(h.store.draft().text).toBe('Run the tests');
       send.resolve('sent');
       await flush();
       await h.transcribe('b', 'then lint the lib');
@@ -1585,43 +1597,8 @@ describe('CommandVoiceLoop', () => {
   });
 
   describe('reply coalescing (TASK_2026_2553_03d0)', () => {
-    function say(h: Harness, name: string): void {
-      h.frame('start');
-      endUtteranceClip = clip(name);
-      h.frame('end');
-    }
-
-    it('merges three quick hands-free messages into one send (R1)', async () => {
-      const h = createHarness('hands-free', { idleJoinWindowMs: 50 });
-      await h.loop.start();
-      say(h, 'a');
-      await h.transcribe('a', 'First.');
-      say(h, 'b');
-      await h.transcribe('b', 'Second.');
-      say(h, 'c');
-      await h.transcribe('c', 'Third.');
-      expect(h.submitDraft).not.toHaveBeenCalled();
-      await new Promise((resolve) => setTimeout(resolve, 80));
-      expect(h.submitDraft).toHaveBeenCalledTimes(1);
-      expect(h.submitDraft).toHaveBeenCalledWith(
-        'First.\nSecond.\nThird.',
-        'voice',
-      );
-    });
-
-    it('flushes one isolated hands-free message after the idle window elapses', async () => {
-      const h = createHarness('hands-free', { idleJoinWindowMs: 50 });
-      await h.loop.start();
-      say(h, 'a');
-      await h.transcribe('a', 'Only this.');
-      expect(h.submitDraft).not.toHaveBeenCalled();
-      await new Promise((resolve) => setTimeout(resolve, 80));
-      expect(h.submitDraft).toHaveBeenCalledTimes(1);
-      expect(h.submitDraft).toHaveBeenCalledWith('Only this.', 'voice');
-    });
-
     it('sends a manual message immediately, with no idle wait', async () => {
-      const h = createHarness('tap', { idleJoinWindowMs: 5000 });
+      const h = createHarness('tap');
       await h.loop.start();
       h.loop.editDraft('Typed now');
       await h.loop.finishDraft();
@@ -1633,55 +1610,57 @@ describe('CommandVoiceLoop', () => {
       await h.loop.start();
       await speakReply(h, 'Reply A is not played yet.');
       expect(h.loop['playback'].hasPending).toBe(true);
+      // The service calls armTypedTurn mid-dispatch, once the send is
+      // actually confirmed — hooked here on submitDraft, since that is
+      // where R2's own invalidation lives.
+      h.submitDraft.mockImplementationOnce(async () => {
+        h.loop.armTypedTurn();
+        return 'sent';
+      });
       h.loop.editDraft('Message B');
       await h.loop.finishDraft();
-      await flush();
       await flush();
       expect(h.submitDraft).toHaveBeenCalledWith('Message B', 'text');
       expect(h.loop['playback'].hasPending).toBe(false);
     });
 
-    it('merges a hands-free follow-up that arrives while a turn is in flight', async () => {
-      const h = createHarness('hands-free', { idleJoinWindowMs: 50 });
+    it('does not play turn A once turn B was confirmed sent while A was still awaited, even though A boundary arrives afterward (R2 ordering)', async () => {
+      const h = createHarness('tap');
       await h.loop.start();
-      say(h, 'a');
-      await h.transcribe('a', 'First.');
-      // idleJoinWindowMs is 50 here (not the harness default of 0): the first,
-      // isolated utterance only flushes once that window elapses.
-      await new Promise((resolve) => setTimeout(resolve, 80));
-      expect(h.submitDraft).toHaveBeenCalledTimes(1);
-      // The service arms the turn once the real send is confirmed; only this
-      // sets awaitingBoundary, which is what makes a follow-up buffer instead
-      // of starting its own idle-window timer.
+      h.loop.editDraft('Message A');
+      await h.loop.finishDraft();
+      await flush();
       h.loop.armTypedTurn();
-      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
-      say(h, 'b');
-      await h.transcribe('b', 'Second.');
-      say(h, 'c');
-      await h.transcribe('c', 'Third.');
-      // Still mid-turn: the follow-ups buffer, no second send yet, no idle timer either.
-      await new Promise((resolve) => setTimeout(resolve, 80));
-      expect(h.submitDraft).toHaveBeenCalledTimes(1);
-      h.loop.onTurnBoundary('Done with the first.', token);
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.editDraft('Message B');
+      await h.loop.finishDraft();
       await flush();
+      h.loop.armTypedTurn();
+      h.loop.onTurnBoundary('Reply to A.', tokenA);
       await flush();
-      expect(h.submitDraft).toHaveBeenCalledTimes(2);
-      expect(h.submitDraft).toHaveBeenLastCalledWith(
-        'Second.\nThird.',
-        'voice',
-      );
+      expect(h.loop['playback'].hasPending).toBe(false);
     });
 
-    it('keeps a pending join as a retryable draft when Stop work runs', async () => {
-      const h = createHarness('hands-free', { idleJoinWindowMs: 5000 });
+    it('does not invalidate an older reply when the newer send is refused or fails', async () => {
+      const h = createHarness('tap');
       await h.loop.start();
-      say(h, 'a');
-      await h.transcribe('a', 'Kept on stop.');
-      expect(h.submitDraft).not.toHaveBeenCalled();
-      h.loop.abandonAllTurns();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(h.submitDraft).not.toHaveBeenCalled();
-      expect(h.store.draft().text).toBe('Kept on stop.');
+      await speakReply(h, 'Reply A still pending.');
+      expect(h.loop['playback'].hasPending).toBe(true);
+      h.submitDraft.mockResolvedValueOnce('refused');
+      h.loop.editDraft('Message B refused');
+      await h.loop.finishDraft();
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
+    });
+
+    it('still speaks an untracked (peer/lane/child) reply, independent of the shared reply epoch', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.armTypedTurn(undefined, false);
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('A signal finished.', token);
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
     });
   });
 });

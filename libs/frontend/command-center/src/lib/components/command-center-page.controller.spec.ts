@@ -313,7 +313,7 @@ describe('CommandCenterPageController', () => {
     });
   });
 
-  it('routes start to the voice loop and Stop work to the coordinator only', async () => {
+  it('routes start to the voice loop and silences speech locally, without a backend turn (gap c / defect 6)', async () => {
     const start = jest.spyOn(page.voice, 'start').mockResolvedValue(true);
     // PtahReview 4813966834: Stop work silences all queued speech, not one group.
     const silence = jest.spyOn(page.voice, 'silenceSpeech');
@@ -324,6 +324,19 @@ describe('CommandCenterPageController', () => {
     expect(start).toHaveBeenCalledTimes(1);
     expect(silence).toHaveBeenCalledTimes(1);
     expect(interrupt).not.toHaveBeenCalled();
+    // Nothing streams on the backend here: a local-only Stop must not call
+    // chat:abort, or a session with nothing to abort would report failure
+    // after an already-successful local stop.
+    expect(coordinator.stop).not.toHaveBeenCalled();
+  });
+
+  it('routes Stop work to the coordinator only while a backend turn is streaming', async () => {
+    tabs.set([
+      { id: 'root-tab', status: 'streaming', claudeSessionId: 'session' },
+    ]);
+    page.store.setSession('root-tab', 'session', '/workspace');
+    TestBed.tick();
+    await page.stopWork();
     expect(coordinator.stop).toHaveBeenCalledTimes(1);
   });
 

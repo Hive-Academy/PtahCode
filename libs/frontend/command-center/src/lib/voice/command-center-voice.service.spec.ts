@@ -257,6 +257,15 @@ describe('CommandCenterVoiceService', () => {
     expect(service.turnAbortable()).toBe(true);
   });
 
+  it('still speaks a backend-started reply with no prior send (lane/child completion, R3)', async () => {
+    const { service, reply } = await start();
+    // No sendCommand first: this pulse has no armed human send of its own,
+    // so the service arms it retroactively and untracked — it must still
+    // reach the user, independent of the shared human 'reply' epoch.
+    await reply();
+    expect(service.turnAbortable()).toBe(true);
+  });
+
   it.each(['close', 'reset', 'forceClose'] as const)('ends voice only for the marked tab on %s', async (kind) => {
     const { closed, tabId, service, expectStopped } = await start();
     for (const listener of closed) listener({ tabId: 'other', kind, sessionId: null });

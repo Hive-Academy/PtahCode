@@ -35,17 +35,37 @@ describe('Command Center voice loop integration', () => {
     fixture.destroy();
   });
 
-  it('routes a confirmed Stop work through chat abort', async () => {
-    const { fixture, rpc } = createHarness();
+  it('routes a confirmed Stop work through chat abort while a turn streams', async () => {
+    const { fixture, rpc, tabs } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
+    tabs.update((items) =>
+      items.map((tab) =>
+        tab.id === page.store.markedTabId()
+          ? { ...tab, status: 'streaming' }
+          : tab,
+      ),
+    );
     await page.stopWork();
     expect(rpc.call).toHaveBeenCalledWith(
       'chat:abort',
       expect.objectContaining({
         sessionId: page.store.sessionId(),
       }),
+    );
+    fixture.destroy();
+  });
+
+  it('keeps a local-only Stop work off the backend, with no turn streaming (gap c / defect 6)', async () => {
+    const { fixture, rpc } = createHarness();
+    const page = fixture.componentInstance.page;
+    await page.open();
+    page.coordinator.chooseCurrentTab();
+    await page.stopWork();
+    expect(rpc.call).not.toHaveBeenCalledWith(
+      'chat:abort',
+      expect.anything(),
     );
     fixture.destroy();
   });
