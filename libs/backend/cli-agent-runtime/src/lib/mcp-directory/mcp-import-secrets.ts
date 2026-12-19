@@ -251,6 +251,20 @@ export class McpImportSecretStore {
   }
 
   /**
+   * The stored envelope of exactly one bucket, without the global fallback
+   * {@link read} applies. Used by a writer that must know what the slot it is
+   * about to replace holds, so it can put it back and never copies the global
+   * values into the workspace slot.
+   */
+  async readExact(
+    serverKey: string,
+    scope: CapabilityScope = 'global',
+    workspaceKey?: string,
+  ): Promise<McpImportSecretEnvelope> {
+    return this.readSlot(mcpImportSecretSlot(serverKey, scope, workspaceKey));
+  }
+
+  /**
    * Replace the envelope of one record. An empty envelope deletes the slot,
    * so a server whose secrets were removed leaves nothing behind.
    *

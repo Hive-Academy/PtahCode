@@ -609,6 +609,34 @@ describe('McpImportService', () => {
     ).toEqual({ Authorization: 'Bearer token-B' });
   });
 
+  it('keeps a workspace write out of the global envelope', async () => {
+    await secrets.write(
+      'api',
+      { header: { Authorization: 'Bearer global' } },
+      'global',
+    );
+    writeJson(claudeFile(), {
+      mcpServers: {
+        api: { url: 'https://api.example.com/mcp', env: { TOKEN: 'local' } },
+      },
+    });
+    const scan = await service().scan(workspace);
+    await service().import(
+      { ids: scan.servers.map((row) => row.id), scope: 'workspace' },
+      workspace,
+    );
+
+    // The workspace slot holds only what this import stored...
+    expect(await secrets.readExact('api', 'workspace', wsKey())).toEqual({
+      env: { TOKEN: 'local' },
+    });
+    // ...while the gateway still reads global under it.
+    expect(await secrets.read('api', 'workspace', wsKey())).toEqual({
+      header: { Authorization: 'Bearer global' },
+      env: { TOKEN: 'local' },
+    });
+  });
+
   it('reports a rotated secret as changed and updates it', async () => {
     writeJson(claudeFile(), {
       mcpServers: {

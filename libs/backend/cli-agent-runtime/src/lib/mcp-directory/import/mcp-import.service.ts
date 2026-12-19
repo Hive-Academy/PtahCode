@@ -211,13 +211,23 @@ export class McpImportService {
           throw new McpImportSecretUnavailableError();
         }
       } else {
-        previous = await store.read(serverKey, scope, workspaceKey);
+        // The exact slot, not the merged view: the global envelope is not
+        // copied into the workspace one.
+        previous = await store.readExact(serverKey, scope, workspaceKey);
         merged = mergeMcpImportEnvelopes(previous, secrets);
       }
-      // Every reference the intent will carry must resolve from the merged
-      // envelope. Otherwise the gateway skips the server while this reports a
-      // success the user cannot use.
-      if (resolveMcpSecretReferences(config, merged) === null) {
+      // Every reference the intent will carry must resolve from what the
+      // gateway will read after this write (global over the new local).
+      // Otherwise the gateway skips the server while this reports a success
+      // the user cannot use.
+      const effective =
+        store === undefined
+          ? merged
+          : mergeMcpImportEnvelopes(
+              await store.read(serverKey, scope, workspaceKey),
+              secrets,
+            );
+      if (resolveMcpSecretReferences(config, effective) === null) {
         return {
           id,
           serverKey,
