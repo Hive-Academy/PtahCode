@@ -48,9 +48,10 @@ run in the Electron app. The same 20 routes (58 phases) ran three times, 18 call
 - No call timed out. One call in a shorter run before this took 972 ms, so 1000 ms leaves
   almost no margin. The app had 11 timeouts on the same day.
 - No request had more than 2 questions, so this test says nothing about the cap of 8.
-- The main limit is the question, not the timeout. The router asks only when candidates are
-  within 5 points, and gives the model little more than those scores. Its answers are near
-  chance: median lift 0.17, best 0.52, against a threshold of 0.5.
+- The options in this test had equal scores and no evidence, and the answers were near
+  chance: median lift 0.17, best 0.52, against a threshold of 0.5. The app can send past
+  results, lane facts and strength hints, so the effect in the app is not measured.
+  See `live-test.md`.
 
 ## Review
 
