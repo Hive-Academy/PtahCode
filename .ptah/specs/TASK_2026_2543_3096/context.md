@@ -48,11 +48,13 @@ Google sign-in test on Electron 44.
 ## Design
 
 ### Session kind (from the caller credential, `getCallerBinding()` ALS)
+
 - `kind: 'session'` and the session id is a child in `SessionChildRegistry` → `child`.
 - `kind: 'session'` otherwise → `main`.
 - Anything else (`agent`, `internal-query`, `workspace`, `home`, no binding) → `unattended`.
 
 ### Settings (file-based, `libs/backend/platform-core/src/file-settings-keys.ts`)
+
 Global: `browser.realProfile.enabled` (false), `browser.profiles` ([]),
 `browser.audit.retentionDays` (30), `browser.chromePath` ('').
 Per kind (`main|child|unattended`): `browser.access.<kind>.profile` (''),
@@ -63,6 +65,7 @@ Per profile (pattern): `browser.profile.<id>.readOrigins|actOrigins|evaluateOrig
 `browser.profile.<id>.allowDownloads` (false). Profile id: `/^[a-z0-9][a-z0-9-]{0,31}$/`.
 
 ### Policy rules (enforced in main, in the browser namespace, before every call)
+
 - Effective policy = intersection of the file policy and the last confirmed
   policy (stored encrypted in `ISecretStorage`, key `browser.confirmedPolicy`,
   via `storeProtected`). Missing or unreadable confirmed policy = defaults
@@ -89,6 +92,7 @@ Per profile (pattern): `browser.profile.<id>.readOrigins|actOrigins|evaluateOrig
   calls and close the real-profile Chrome gracefully.
 
 ### Driver (profile mode)
+
 `userDataDir=<userData>/browser-profiles/<id>`, `ignoreDefaultFlags: true`,
 curated flags (report 1.2), `chromePath` from confirmed policy, `SingletonLock`
 check → "profile in use" error, dedicated agent tab, document-request Fetch
@@ -96,6 +100,7 @@ guard, graceful `Browser.close`, downloads denied unless allowed, longer timers,
 popups allowed only for sign-in / read-list origins and never driven by tools.
 
 ### Wiring facts (checked in the code)
+
 - Child lookup: `SessionChildRegistry.isChild(id)` (`cli-agent-runtime/src/lib/session-children/session-child.registry.ts:499`).
 - Kill switch trigger: `IWorkspaceProvider.onDidChangeConfiguration`.
 - RPC origin: `currentRpcSource()` in `rpc-handlers/src/lib/remote-access/rpc-caller-context.ts`.
@@ -109,6 +114,7 @@ popups allowed only for sign-in / read-list origins and never driven by tools.
   browser approval must treat it as one approval and must not store or read a rule.
 
 ### Decisions after batches P and D
+
 - One driver instance per profile, separate from the sandbox driver.
 - Hosts with only path rules (github.com and so on) can be in the read and act
   lists, not in the evaluate list. Their sign-in paths are always denied.
@@ -122,21 +128,23 @@ popups allowed only for sign-in / read-list origins and never driven by tools.
   real user gesture; the agent tools cannot make one.
 
 - Visual check command: `node scripts/verify.mjs --exec --task browser-profiles-shots --
-  node node_modules/@playwright/test/cli.js test --config
-  apps/ptah-electron-e2e/design-preview.config.ts settings-browser-profiles.shot`
+node node_modules/@playwright/test/cli.js test --config
+apps/ptah-electron-e2e/design-preview.config.ts settings-browser-profiles.shot`
   (needs the Electron dev build first). Align the fixtures with the final widening text.
 
 ## Batches
-| Batch | Scope | State |
-|---|---|---|
-| S | saveTo containment, private network block | done; 157 tests pass, 1 skipped |
-| P | policy engine (pure modules + tests) | done; 314 tests pass |
-| D | driver profile mode, request and popup guard | done; spec counts 104 + 27 + 64; real-Chrome smoke test 41 of 41 (repeated by the coordinator) |
-| W | namespace gate, settings keys, credential flag, Electron host, RPC, plain widening sentences, 5 min browser approvals | done; not independently reviewed |
-| U | settings screen (Settings > Advanced > Browser profiles), full text on approval cards | done; 602 frontend tests pass, 1 skipped; template check (`ngc --noEmit`) passes; visual check passes in both themes |
-| V | real-Chrome smoke test, Electron visual check, logic review, security review | done |
+
+| Batch | Scope                                                                                                                 | State                                                                                                                |
+| ----- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| S     | saveTo containment, private network block                                                                             | done; 157 tests pass, 1 skipped                                                                                      |
+| P     | policy engine (pure modules + tests)                                                                                  | done; 314 tests pass                                                                                                 |
+| D     | driver profile mode, request and popup guard                                                                          | done; spec counts 104 + 27 + 64; real-Chrome smoke test 41 of 41 (repeated by the coordinator)                       |
+| W     | namespace gate, settings keys, credential flag, Electron host, RPC, plain widening sentences, 5 min browser approvals | done; not independently reviewed                                                                                     |
+| U     | settings screen (Settings > Advanced > Browser profiles), full text on approval cards                                 | done; 602 frontend tests pass, 1 skipped; template check (`ngc --noEmit`) passes; visual check passes in both themes |
+| V     | real-Chrome smoke test, Electron visual check, logic review, security review                                          | done                                                                                                                 |
 
 ### Decisions of the parent session (2026-12-19)
+
 - Ship Track A as it is. Attach mode (use of a Chrome that is already open) is a
   separate backlog task: TASK_2026_2551_4edc.
 - `accounts.google.com` stays blocked for agents. Only the user signs in.
@@ -144,13 +152,16 @@ popups allowed only for sign-in / read-list origins and never driven by tools.
   independent review.
 
 ### Commit safety while an agent edits files
+
 - A failed lint-staged task does `git reset --hard`, which destroys open edits of a
   running agent. Before each commit: back up the open files with tar into `.ptah/tmp`,
   run prettier, eslint, `node scripts/check-home-paths.mjs <files>` and the specs, then
   stage whole files by explicit path.
 
 ## State
+
 Commits on the branch, none pushed and none independently reviewed:
+
 - `7b25b3330c` settings screen, approval card, shared RPC types.
 - `4683e60bdc` screenshot path limit and private host classifier.
 - `a4a8760b09` platform-core: policy settings, file watch, `browserApproval` flag.
@@ -158,9 +169,11 @@ Commits on the branch, none pushed and none independently reviewed:
 - `cb0357612d` Electron host, RPC methods, MCP tool timeout of 330 s.
 
 ### Review results (2026-12-19)
+
 Three independent passes: logic review, logic review of the UI files, security review.
 The security review found 6 defects, proved most of them in real Chrome, and confirmed
 that all 6 are closed:
+
 1. The sandbox browser could control the real profile through its DevTools port when
    `browser.allowLocalhost` was on. The port of a live profile is now always blocked.
 2. Linux: a confirmed policy could be forged with the public `v10` key of Chrome.
@@ -169,12 +182,13 @@ that all 6 are closed:
    credential probe are now tied to the checked document (`holdPage`).
 5. The audit log held typed text. It holds only the length now.
 6. A recording could keep frames of a blocked page.
-Also fixed: a shorter audit retention needs a confirmation (old limit 4).
+   Also fixed: a shorter audit retention needs a confirmation (old limit 4).
 
 Decision of the user: a paired remote device can approve browser actions. The card names the
 agent, the session and the profile. An agent cannot hide the window of a real profile.
 
 ### Known limits (accepted, in the PR text)
+
 1. A child session that resumes after a restart of Ptah, or after 20 newer children, counts
    as `main`.
 2. An old encrypted confirmation copied back into `secrets.json` is accepted at the next start.
