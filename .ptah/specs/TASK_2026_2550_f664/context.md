@@ -23,6 +23,15 @@ code and the published formulas, not from a captured response.
 - Gemini and the flat structured failure answer convert their raw probability first.
 - `CONFIDENCE_THRESHOLD` stays at 0.5. A missing confidence stays null.
 
+Effect beyond the gate: Ollama and Jev maps now also reach the weighted lane pick
+of TASK_2026_2528_9e14, as Gemini maps already did. That design is unchanged.
+
+## Review
+Approved with two moderate findings. A map rounded to four decimals was still
+discarded: fixed. The wider effect above was undocumented: documented and tested.
+Not changed: old false zeros stay in the stored mean confidence, which no routing
+decision reads.
+
 ## Open
 Live proof needs the fixed build, or `OLLAMA_API_KEY` for `system-one.live.spec.ts`
 with `PTAH_LIVE_DECISION_MODEL=clef-2:35b-a3b-cloud`. It prints `DECISION_LIVE_GATES`.

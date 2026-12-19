@@ -234,13 +234,13 @@ describeLive('decision model on Ollama Cloud (live)', () => {
           choice: answer.choice,
           confidence: confidence ?? null,
           probabilities,
-          offered: new Set(Object.keys(probabilities ?? {})),
+          offered: new Set(Object.keys(payloadOf(fixture).questions[LIVE_QUESTION_KEY].criteria)),
         });
         gates.push({
           fixture: fixture.id, reported: confidence ?? null,
           cause: gated.cause, confidence: gated.confidence,
         });
-        if (gated.cause === 'bad-output' || !gated.confidence) {
+        if (gated.cause !== null || gated.confidence === null) {
           invalid.push(`${where}: gated confidence ${String(gated.confidence)}`);
         }
         if (probabilities === undefined) {

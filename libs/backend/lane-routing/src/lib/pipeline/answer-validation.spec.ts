@@ -6,20 +6,26 @@ const offered = new Set(['o1', 'o2', 'o3']);
 describe('validateChoiceAnswer confidence scale', () => {
   // The response example published for Ollama's POST /v1/systemone:
   // confidence = 1 - H(p) / ln(N), not the top probability.
-  it('keeps the documented confidence when its rounded map does not sum to one', () => {
-    expect(
-      validateChoiceAnswer({
-        choice: 'o2', confidence: 0.8906, offered,
-        probabilities: { o1: 0.0125, o2: 0.9781, o3: 0.0093 },
-      }),
-    ).toEqual({ cause: null, choice: 'o2', confidence: 0.8906, proposal: null });
-  });
-
-  it('prefers a complete probability map that differs from the concentration', () => {
-    const probabilities = { o1: 0.0125, o2: 0.9781, o3: 0.0094 };
+  it('decides the documented answer by its map, rounded to four decimals', () => {
+    const probabilities = { o1: 0.0125, o2: 0.9781, o3: 0.0093 };
     expect(
       validateChoiceAnswer({ choice: 'o2', probabilities, confidence: 0.8906, offered }),
     ).toMatchObject({ cause: null, choice: 'o2', confidence: 0.9781, probabilities });
+  });
+
+  it('compares the reported concentration when the map is unusable', () => {
+    const result = validateChoiceAnswer({
+      choice: 'o2', confidence: 0.8906, offered, probabilities: { o1: 0.01, o2: 0.9781 },
+    });
+    expect(result).toEqual({ cause: null, choice: 'o2', confidence: 0.8906, proposal: null });
+  });
+
+  it('gives a rounded map the same decision as the exact one', () => {
+    for (const o3 of [0.05, 0.0499]) {
+      expect(validateChoiceAnswer({
+        choice: 'o1', probabilities: { o1: 0.8, o2: 0.15, o3 }, confidence: 0.4422, offered,
+      })).toMatchObject({ cause: null, confidence: 0.8 });
+    }
   });
 
   it('does not collapse a moderate Ollama answer to zero', () => {

@@ -105,11 +105,13 @@ export function validDistribution(
   const values = Object.values(probabilities);
   const selected = probabilities[choice];
   const tolerance = 1e-5;
+  // Each value may be rounded to four decimals, as in Ollama's published example.
+  const sumTolerance = Math.max(tolerance, values.length * 5e-5 + Number.EPSILON);
   return (
     values.length === offered.size &&
     [...offered].every((label) => Object.hasOwn(probabilities, label)) &&
     values.every((p) => Number.isFinite(p) && p >= 0 && p <= 1) &&
-    Math.abs(values.reduce((sum, p) => sum + p, 0) - 1) <= tolerance &&
+    Math.abs(values.reduce((sum, p) => sum + p, 0) - 1) <= sumTolerance &&
     selected === Math.max(...values) &&
     (confidence === null || Math.abs(confidence - selected) <= tolerance)
   );
