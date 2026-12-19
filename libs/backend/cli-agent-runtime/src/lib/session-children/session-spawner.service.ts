@@ -243,6 +243,8 @@ interface SettledTurn {
   readonly delivery?: Promise<void>;
 }
 
+const QUEUED_INPUT_SETTLE_FALLBACK_MS = 30_000;
+
 /** Per-child state that is not part of the serialisable record. */
 interface ChildRuntime {
   readonly worktree: ChildWorktree;
@@ -280,6 +282,10 @@ interface ChildRuntime {
   graceTimer?: ReturnType<typeof setTimeout>;
   /** Timestamp of the last settled turn event, for dedupe. */
   lastSettleTimestamp?: number;
+  deferredSettle?: {
+    readonly event: SdkAdapterTurnEndedEvent;
+    readonly timer: ReturnType<typeof setTimeout>;
+  };
   /**
    * Every turn-revision-keyed event this runtime has settled (see
    * {@link SettledTurn}), keyed by turn number. The hook path and the
@@ -2069,6 +2075,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
     if (runtime) {
       runtime.stopping = true;
+      this.clearDeferredSettle(runtime);
       this.watchdogRecovery.cancel(this.firstInputKey(target, runtime));
     }
 
@@ -2638,6 +2645,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!event.turnRevision && runtime.lastSettleTimestamp === event.timestamp)
       return;
     runtime.observedTurnResult = true;
+    this.clearDeferredSettle(runtime);
     if (event.backgroundTasks.length > 0) {
       this.log(
         `${child.childSessionId} turn ended with ${event.backgroundTasks.length} background task(s); waiting, no push`,
@@ -2650,6 +2658,34 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
       return;
     }
+    const activeId = this.activeIdOf(child) ?? SessionId.safeParse(event.sessionId);
+    const queued = activeId ? this.adapter?.queuedInputCount?.(activeId) ?? 0 : 0;
+    if (queued > 0) {
+      this.log(
+        `${child.childSessionId} turn ended with ${queued} queued input message(s); waiting, no push`,
+      );
+      const { childSessionId } = child;
+      const timer = setTimeout(() => {
+        const current = this.runtimes.get(childSessionId);
+        const deferred = current?.deferredSettle;
+        if (!current || deferred?.timer !== timer) return;
+        current.deferredSettle = undefined;
+        const record = this.registry.get(childSessionId);
+        if (!record || record.terminalStatus || current.stopping) return;
+        this.settleCompletedTurn(record, current, deferred.event);
+      }, QUEUED_INPUT_SETTLE_FALLBACK_MS);
+      timer.unref?.();
+      runtime.deferredSettle = { event, timer };
+      return;
+    }
+    this.settleCompletedTurn(child, runtime, event);
+  }
+
+  private settleCompletedTurn(
+    child: SessionChildRecord,
+    runtime: ChildRuntime,
+    event: SdkAdapterTurnEndedEvent,
+  ): void {
     runtime.lastSettleTimestamp = event.timestamp;
     void this.settle(
       child.childSessionId,
@@ -2667,6 +2703,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!child) return;
     const runtime = this.runtimes.get(child.childSessionId);
     if (!runtime) return;
+    this.clearDeferredSettle(runtime);
     // See the matching comment in `onTurnEnded` (TASK_2026_2378 D11,
     // review-codex-3.md finding 2).
     if (!event.turnRevision && runtime.lastSettleTimestamp === event.timestamp)
@@ -3349,6 +3386,15 @@ export class SessionSpawnerService implements ISessionSpawner {
         delivery = await this.notifier.signalSessionChild(
           {
             childSessionId,
+            endState: () => {
+              const current = this.registry.get(childSessionId);
+              if (current?.terminalStatus !== 'stopped') return undefined;
+              return {
+                status: 'stopped',
+                endedAt: current.endedAt ?? 'unknown time',
+                reason: current.endReason ?? 'unknown',
+              };
+            },
             label: child.label,
             ...(child.rollback ? { rollback: child.rollback } : {}),
             ...(!child.sdkSessionId &&
@@ -4140,7 +4186,14 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
   }
 
+  private clearDeferredSettle(runtime: ChildRuntime): void {
+    if (!runtime.deferredSettle) return;
+    clearTimeout(runtime.deferredSettle.timer);
+    runtime.deferredSettle = undefined;
+  }
+
   private clearTimers(runtime: ChildRuntime): void {
+    this.clearDeferredSettle(runtime);
     if (runtime.runtimeTimer) clearTimeout(runtime.runtimeTimer);
     if (runtime.warnTimer) clearTimeout(runtime.warnTimer);
     if (runtime.retireTimer) clearTimeout(runtime.retireTimer);

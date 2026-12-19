@@ -268,6 +268,25 @@ export class SessionStreamPump {
                   };
                 }
               }
+              if (turn.renderAtDelivery) {
+                try {
+                  const text = turn.renderAtDelivery();
+                  const { message } = turn.message;
+                  if (
+                    typeof text === 'string' && text.length > 0 &&
+                    typeof message.content === 'string'
+                  ) {
+                    turn = {
+                      ...turn,
+                      message: { ...turn.message, message: { ...message, content: text } },
+                    };
+                  }
+                } catch {
+                  logger.warn(
+                    `[SessionLifecycle] Delivery rendering failed for ${sessionId}, keeping queued text`,
+                  );
+                }
+              }
               if (mergedContinuation?.admit(turn.message.origin?.kind)) {
                 const { message } = turn.message;
                 const content = typeof message.content === 'string'
@@ -497,6 +516,7 @@ export class SessionStreamPump {
       queueIntent?: AIMessageOptions['queueIntent'];
       beforeEnqueue?: () => void;
       resolveContent?: AIMessageOptions['resolveContent'];
+      renderAtDelivery?: AIMessageOptions['renderAtDelivery'];
       background?: boolean;
       automaticContinuation?: QueuedUserTurn['automaticContinuation'];
     },
@@ -628,6 +648,7 @@ export class SessionStreamPump {
     const automaticContinuation = options?.automaticContinuation;
     const queuedTurn: QueuedUserTurn = {
       message: sdkUserMessage,
+      renderAtDelivery: options?.renderAtDelivery,
       automaticContinuation,
       heldPeer:
         options?.origin?.kind === 'peer' && !followUp
@@ -685,6 +706,10 @@ export class SessionStreamPump {
         ? `[SessionLifecycle] Message held for ${sessionId} — turn in flight, will send at turn end`
         : `[SessionLifecycle] Message queued for ${sessionId}`,
     );
+  }
+
+  queuedInputCount(sessionId: SessionId): number {
+    return this.registry.find(sessionId)?.messageQueue.length ?? 0;
   }
 
   /**

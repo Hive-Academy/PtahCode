@@ -408,6 +408,9 @@ export interface IAgentAdapter
   /** Whether a session is currently active in memory. */
   isSessionActive(sessionId: SessionId): boolean;
 
+  /** Counts pending input messages from all origins awaiting delivery. */
+  queuedInputCount?(sessionId: SessionId): number;
+
   /**
    * Whether host shutdown has begun. Automatic work (such as a continuation
    * redelivery) must not start a session after this returns true.

@@ -1570,6 +1570,7 @@ describe('LaneCompletionNotifier.signalSessionChild', () => {
           name: 'session · auth-fix',
         },
         resolveContent: expect.any(Function),
+        renderAtDelivery: expect.any(Function),
       });
     });
 

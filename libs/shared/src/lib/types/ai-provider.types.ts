@@ -173,6 +173,8 @@ export interface AIMessageOptions {
    * the text known at call time; dedupe fingerprints stay keyed on it.
    */
   readonly resolveContent?: () => string;
+  /** Called once synchronously when the queue hands the message to the model. */
+  readonly renderAtDelivery?: () => string | undefined;
 }
 
 /**
