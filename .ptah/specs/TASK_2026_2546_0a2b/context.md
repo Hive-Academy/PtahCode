@@ -38,10 +38,10 @@ Readings:
    `auditSpawnStart`) and routes whose phase was pinned. It does not count only
    `ptah_route_decide` choices.
 
-Triggering incident: Command Center session `df834b0e-e239-4854-8f7f-4efce02355d4` (transcript
-`01dbe9c7-...jsonl`) made 10 `ptah_agent_spawn` calls (8 `codex`, 2 the intern lane) and 8
-`ptah_session_start` calls with zero `ptah_route_decide` calls at the time of reading. The user
-asked for Codex helper lanes in the first task prompt; child briefs for unrelated work repeated it.
+Triggering incident: one orchestrator session made 10 `ptah_agent_spawn` calls (8 `codex`, 2 the
+intern lane) and 8 `ptah_session_start` calls with zero `ptah_route_decide` calls at the time of
+reading. The user asked for Codex helper lanes in the first task prompt; child briefs for
+unrelated work repeated it.
 
 ## Root cause
 
