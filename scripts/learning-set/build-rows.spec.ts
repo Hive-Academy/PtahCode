@@ -1,7 +1,7 @@
 import {
   assertSetAllowed,
   BlockedSetError,
-  buildRows,
+  buildSet,
   firstCi,
   unclaimedShare,
   type RowRule,
@@ -24,8 +24,12 @@ import {
   type RunRecord,
 } from './source-schema';
 
-const build = (records: readonly unknown[]) =>
-  buildRows(parseSource(toSource(records)), OPTIONS);
+/** Everything is training data here, because the cut-off lies after all rows. */
+const LATER = T0 + 900 * HOUR;
+const build = (records: readonly unknown[]) => {
+  const built = buildSet(parseSource(toSource(records)), OPTIONS, LATER);
+  return { ...built, rows: built.train };
+};
 const ruleOf = (
   runs: readonly RunRecord[],
   pr: PullRecord | null = pull(1),
@@ -47,7 +51,38 @@ describe('row rules: one bad input for each', () => {
   });
 
   it.each<[RowRule, string, RunRecord[], PullRecord | null]>([
+    ['Q1', 'a later snapshot written after its run started', [
+      run(1),
+      run(2, {
+        pr_key: 'repo#1', task_id: 'task-1', decision: decision({ decided_at: T0 + 2 * HOUR + 1001 }),
+      }),
+    ], pull(1)],
+    ['Q3', 'CI from before the work ended', [run(3, { pr_key: 'repo#1', task_id: 'task-1' })], pull(1)],
+    ['Q3', 'a later attempt does not replace a first one from before the work',
+      [run(3, { pr_key: 'repo#1', task_id: 'task-1' })],
+      pull(1, { ci_attempts: [attempt(1), attempt(3)] })],
+    ['Q3', 'CI from after the snapshot time', [run(1)],
+      pull(1, { ci_attempts: [attempt(1, { completed_at: T0 + 1001 * HOUR })] })],
+    ['Q5', 'a later snapshot names another model', [
+      run(1),
+      run(2, {
+        pr_key: 'repo#1', task_id: 'task-1',
+        decision: decision({
+          decided_at: T0 + 2 * HOUR, candidates: [candidate({ model: 'Qwen4-35B-A3B' })],
+        }),
+      }),
+    ], pull(1)],
+    ['Q7', 'login failure', [run(1, { failure_class: 'auth' })], pull(1)],
+    ['Q7', 'infrastructure failure', [run(1, { failure_class: 'infrastructure' })], pull(1)],
     ['Q1', 'no snapshot', [run(1, { decision: null })], pull(1)],
+    ['Q6', 'the student was chosen for a review, and what ran is unknown', [
+      run(1),
+      run(1, {
+        run_id: 'run-b', resolved_model: null, requested_model: null, decision_model: null,
+        phase_kind: { value: 'review', origin: 'host' },
+        decision: decision({ candidates: [candidate({ model: 'Qwen4-35B-A3B' })] }),
+      }),
+    ], pull(1)],
     [
       'Q1',
       'snapshot written after the start',
@@ -195,6 +230,9 @@ describe('row rules: one bad input for each', () => {
       ],
       pull(1),
     ],
+    ['Q10', 'a row that may not fit the window', [run(1, {
+      machine_capabilities: { value: Array(300).fill('browser'), origin: 'host' },
+    })], pull(1)],
   ])('%s: %s', (rule, _name, runs, pr) => {
     expect(ruleOf(runs, pr)).toBe(rule);
   });
@@ -215,6 +253,8 @@ describe('row rules: one bad input for each', () => {
         },
       },
     ],
+    ['a path as a model', { ...run(1), resolved_model: 'C:/team/private-proposal.txt' }],
+    ['a run from after the snapshot time', { ...run(1), ended_at: T0 + 1001 * HOUR }],
     ['an absolute path', { ...run(1), changed_files: ['/srv/a.ts'] }],
   ])('Q8: %s', (_name, bad) => {
     expect(build([bad, pull(1)]).rejected[0].rule).toBe('Q8');
@@ -254,8 +294,8 @@ describe('unknown and missing values', () => {
   });
 
   it('a failure before the first result is known gives no label', () => {
-    expect(firstCi(undefined)).toBeUndefined();
-    expect(firstCi(pull(1), T0 + HOUR)).toBeUndefined();
+    expect(firstCi(undefined, LATER, 0)).toBeUndefined();
+    expect(firstCi(pull(1), T0 + HOUR, 0)).toBeUndefined();
   });
 
   it('a later commit does not change the first result', () => {
@@ -264,10 +304,8 @@ describe('unknown and missing values', () => {
       started_at: T0 + 2 * HOUR,
       completed_at: T0 + 3 * HOUR,
     });
-    expect(
-      firstCi(pull(1, { ci_attempts: [later, attempt(1, { result: 'fail' })] }))
-        ?.result,
-    ).toBe('fail');
+    const pr = pull(1, { ci_attempts: [later, attempt(1, { result: 'fail' })] });
+    expect(firstCi(pr, LATER, 0)?.result).toBe('fail');
   });
 
   it('skills stay unknown unless the host confirmed none', () => {
@@ -317,6 +355,26 @@ describe('what reaches the model', () => {
     });
   });
 
+  it('work added later to an earlier pull request does not change history', () => {
+    const second = (extra: readonly unknown[]) =>
+      build([run(1), run(2), pull(2), ...extra]).rows
+        .find((row) => row.record.decided_at === T0 + 2 * HOUR)?.messages[0];
+    const base = second([pull(1)]);
+    expect(base?.content).toContain('passes=1');
+    const rest = { pr_key: 'repo#1', task_id: 'task-1' };
+    expect(second([pull(1), run(4, rest)])).toEqual(base);
+    expect(second([pull(1), run(4, {
+      ...rest, lane: 'intern', phase_kind: { value: 'review', origin: 'host' },
+    })])).toEqual(base);
+    expect(second([pull(1, { changed_code_files: ['src/a.ts', 'x', 'y'], rework: 3 })])).toEqual(base);
+    expect(second([pull(1, {
+      ci_attempts: [
+        attempt(1),
+        attempt(1, { started_at: T0 + 3 * HOUR, completed_at: T0 + 4 * HOUR, result: 'fail' }),
+      ],
+    })])).toEqual(base);
+  });
+
   it('changing any fact from after the start leaves the prompt unchanged', () => {
     const prompt = (runs: RunRecord[], pr: PullRecord) =>
       build([...runs, pr]).rows[0].messages[0];
@@ -325,7 +383,7 @@ describe('what reaches the model', () => {
       [
         run(1, {
           tokens: 9_999_999,
-          ended_at: T0 + 40 * HOUR,
+          ended_at: T0 + HOUR + 690_000,
           changed_files: ['src/a.ts', 'x'],
         }),
       ],
@@ -400,6 +458,8 @@ describe('source errors name a line and never its content', () => {
   it.each([
     ['broken JSON', `${toSource([])}\n{"k": SECRETVALUE`],
     ['a missing header', JSON.stringify({ ...run(1), run_id: 'SECRETVALUE' })],
+    ['a bad run without a readable task',
+      toSource([{ ...run(1), task_id: undefined, note: 'SECRETVALUE' }])],
     ['an unknown kind', toSource([{ kind: 'SECRETVALUE' }])],
     [
       'a bad record without a pull request key',

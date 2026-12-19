@@ -3,42 +3,52 @@ import type { LearningRow } from './build-rows';
 
 export const HELDOUT_SHARE = 0.2;
 
-export interface Split {
+export interface SplitItem {
+  readonly splitGroup: string;
+  readonly decidedAt: number;
+  /** When the CI result became known. */
+  readonly labelledAt: number;
+}
+
+export interface Split<T> {
   readonly cutoff: number | null;
-  readonly train: readonly LearningRow[];
-  readonly heldout: readonly LearningRow[];
-  /** Training rows whose CI result came at or after the cut-off. */
-  readonly droppedLateLabels: number;
+  readonly train: T[];
+  readonly heldout: T[];
+  readonly lateGroups: number;
+  readonly lateRows: number;
 }
 
 /** A group's time is its newest decision, so a group never spans the cut-off. */
-export function splitRows(rows: readonly LearningRow[], storedCutoff?: number): Split {
+export function splitByTime<T extends SplitItem>(items: readonly T[], storedCutoff?: number): Split<T> {
   const newest = new Map<string, number>();
-  for (const row of rows)
-    newest.set(
-      row.splitGroup,
-      Math.max(newest.get(row.splitGroup) ?? 0, row.record.decided_at),
-    );
+  for (const { splitGroup, decidedAt } of items)
+    newest.set(splitGroup, Math.max(newest.get(splitGroup) ?? 0, decidedAt));
   const times = [...newest.values()].sort((a, b) => b - a);
   const cutoff = storedCutoff ?? times[Math.ceil(times.length * HELDOUT_SHARE) - 1] ?? null;
-  const late = (row: LearningRow): boolean =>
-    cutoff !== null && (newest.get(row.splitGroup) ?? 0) >= cutoff;
-  const before = rows.filter((row) => !late(row));
-  const train = before.filter((row) => cutoff === null || row.labelledAt < cutoff);
-  const split: Split = {
+  const isHeldout = ({ splitGroup }: T): boolean =>
+    cutoff !== null && (newest.get(splitGroup) ?? 0) >= cutoff;
+  const before = items.filter((item) => !isHeldout(item));
+  // One late result drops its whole group: the group's work was still open.
+  const late = new Set(
+    before.filter((item) => cutoff !== null && item.labelledAt >= cutoff).map((item) => item.splitGroup),
+  );
+  const train = before.filter((item) => !late.has(item.splitGroup));
+  return {
     cutoff,
     train,
-    heldout: rows.filter(late),
-    droppedLateLabels: before.length - train.length,
+    heldout: items.filter(isHeldout),
+    lateGroups: late.size,
+    lateRows: before.length - train.length,
   };
-  assertDisjoint(split);
-  return split;
 }
 
 export class LeakError extends Error {}
 
 /** Independent of how the split was made: compares the rows themselves. */
-export function assertDisjoint(split: Pick<Split, 'train' | 'heldout'>): void {
+export function assertDisjoint(parts: {
+  readonly train: readonly LearningRow[];
+  readonly heldout: readonly LearningRow[];
+}): void {
   const keys: ReadonlyArray<readonly [string, (row: LearningRow) => string | null]> = [
     ['row hash', (row) => row.hash],
     ['pull request', (row) => row.record.group_id],
@@ -46,8 +56,8 @@ export function assertDisjoint(split: Pick<Split, 'train' | 'heldout'>): void {
     ['split group', (row) => row.splitGroup],
   ];
   for (const [name, keyOf] of keys) {
-    const inTrain = new Set(split.train.map(keyOf));
-    if (split.heldout.some((row) => keyOf(row) !== null && inTrain.has(keyOf(row))))
+    const inTrain = new Set(parts.train.map(keyOf));
+    if (parts.heldout.some((row) => keyOf(row) !== null && inTrain.has(keyOf(row))))
       throw new LeakError(`Split leak: the same ${name} is in both parts`);
   }
 }

@@ -20,12 +20,14 @@ Every field has an origin. `host` = Ptah code, `ci` = GitHub, `provider` = usage
 | `group_id` (keyed hash of the pull request), `task_group_id` | host | Split only, never in the prompt |
 | `phase_kind`, `machine_capabilities`, `planned_tokens` | host if derived by rule, else agent | Input |
 | `task_type`, `depth`, `task_kind` | agent today | Input, blocked in the strict profile |
-| `candidate`: context size, tools, effort, limit state, percent used, hours to reset, billing | host, provider | Input |
-| `candidate_history`: passes, fails, unknowns, median minutes, **counted only before `decided_at`** | host | Input |
+| `candidate`: context size, machine capabilities, effort, limit state, percent used, hours to reset, billing | host, provider | Input |
+| `candidate_history`: passes, fails, unknowns, median minutes, **counted only before `decided_at`** | exporter | Input. Rules below |
 | `lane`, `model` | host | Metadata. The prompt says only "candidate" |
 | `selection_source`, `user_verified_pin` | host | Metadata, for bias checks |
 | `first_ci`: pass, fail, unknown | ci | **Target** |
 | `rework`, `minutes`, `tokens`, `files_changed`, `lines_changed` | host, git | Analysis only |
+
+**History rule.** Count results of the same lane and model, only from runs that had ended and CI that had completed before `decided_at`. Work added later to an earlier pull request must not change the count, so `unclaimed_share` is not used here. A training row never counts a result from a held-out group: with few peers, the count would reveal the held-out answer. A live call must count in the same way.
 
 **Leak rule.** Anything known only after the run must not be in the input. This corrects `router-plan.md`: the real file and line counts are not valid inputs. Only a size planned before the start is.
 
@@ -39,11 +41,11 @@ A row is dropped and counted under the first rule that it breaks. Q8 runs first:
 
 | # | Drop when |
 |---|---|
-| Q1 | No decision snapshot. **All rows recorded today fail here** |
+| Q1 | The first implementing run has no decision snapshot, or any snapshot is later than its run's start. **All rows recorded today fail here** |
 | Q2 | No `host_version`, or the row is from before the lane-pin release (TASK_2026_2546_0a2b) |
-| Q3 | Target is unknown: no CI result, cancelled, or the same commit first failed and then passed |
+| Q3 | Target is unknown: no CI result at the source's `as_of` time, cancelled, the same commit both failed and passed, or the first CI run began before the first implementing run ended |
 | Q4 | More than one implementing model or lane in the pull request, a run of unknown phase, or `unclaimed_share` is missing or above 20% (starting value, judgment). See below |
-| Q5 | Model unknown, or `resolved_model` disagrees with the requested model |
+| Q5 | Model unknown, or `resolved_model` or the lane disagrees with the request or with any snapshot |
 | Q6 | The student model ran in the pull request, in any phase, or made the choice. A record with no model never overwrites a known one |
 | Q7 | Stopped by the user, usage limit, login or infrastructure failure, or the end state is unknown |
 | Q8 | A value outside its enum or range, or any free text |
@@ -59,10 +61,10 @@ A row is dropped and counted under the first rule that it breaks. Q8 runs first:
 
 ## 4. Split
 
-1. Group by pull request, then join groups that share a task. A group is never divided.
-2. Held-out = the newest 20% of groups by their newest `decided_at`. Choose the cut-off date once and store it.
+1. Group by pull request, then join groups that share a task, also through pull requests and records that are dropped. A group is never divided. Split before any history is counted.
+2. Held-out = the newest 20% of groups by their newest `decided_at`. Choose the cut-off date once and store it: each later build of this schema version reuses the date of the last build.
 3. Everything after the cut-off is held out, until a new set version is made.
-4. Drop training groups whose CI result arrived after the cut-off, so no later knowledge enters.
+4. Drop a whole training group if one of its CI results arrived after the cut-off, so no later knowledge enters.
 5. Fail the export if a group, task or row hash is in both parts.
 6. Report pass rate and rows per lane for both parts. Minimum for a first comparison: 30 held-out groups with both results present (judgment).
 
@@ -86,11 +88,12 @@ Folder: `~/.ptah/intern-datasets/routing-outcome/<version>/`, owner-only, never 
 | `rejected.jsonl` | Row hash and rule number only |
 | `manifest.json` | Section 5 |
 
-- The user message comes from one renderer function that the live shadow call also uses. A test compares both byte for byte.
-- Same template, system text and reasoning mode (off) in training and serving.
-- The loss covers only the assistant message. Prove it with the trainer's real labels on 3 rows before training.
-- `--audit` is the default and prints counts. `--export` needs a separate user approval: a person types the build name at an interactive terminal, and no flag skips the question. The exporter reads a JSONL file of source records and uses no network. A read-only adapter from the database follows after R1 is merged. R1 must therefore store the CI result first.
+- The user message comes from one renderer function. **Open:** no live shadow call exists yet. It must import this function, and a test must then compare both byte for byte. Required before training.
+- **Open, required before training:** same template, system text and reasoning mode (off) in training and serving.
+- **Open, required before training:** the loss covers only the assistant message. Prove it with the trainer's real labels on 3 rows before training.
+- `--audit` is the default and prints counts. `--export` needs a separate user approval: a person types the build name at an interactive terminal, and no flag or caller can skip the question. Nothing is written before that. This stops unattended and accidental exports. It is no defence against code that fakes a terminal. Windows is not supported for `--export`, because file modes do not restrict access there. The exporter reads a JSONL file of source records and uses no network. A read-only adapter from the database follows after R1 is merged. R1 must therefore store the CI result first.
 - The fixed instruction in the prompt was written by Claude. It is an input, never a training target.
+- The secret and personal-data scan also covers the printed counts. Errors never show a path or a source value.
 - Each rule needs a test with one poisoned row that it must reject.
 
 ## 7. What R1 must store
@@ -108,6 +111,8 @@ Decision snapshot with all candidates, `host_version`, `route_id`, pull request 
 Store the score's parts (CI, rework, time, limit use), not only one number: a formula can change, the parts cannot be rebuilt.
 
 Attribution for the score: CI belongs to the pull request. With several runs, do not give each run the CI result as if it were its own.
+
+Only the fields in `source-schema.ts` go to the exporter. The other stored fields (`route_id`, `phase_id`, `head_sha`, `skill_delivery`) stay in the source, and the adapter leaves them out.
 
 ## 8. Three real records
 

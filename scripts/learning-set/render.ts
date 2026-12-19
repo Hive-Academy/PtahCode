@@ -1,6 +1,6 @@
 /**
- * The only prompt renderer. A live shadow call must use this same function, so
- * that training and serving see the same bytes. Values are enums and numbers.
+ * The only prompt renderer. No live caller exists yet. A shadow call must import
+ * this function, so that training and serving see the same bytes. Values are enums and numbers.
  */
 import type { PHASE_KINDS } from '../../libs/shared/src/lib/types/phase-contract.types';
 import type { Candidate } from './source-schema';

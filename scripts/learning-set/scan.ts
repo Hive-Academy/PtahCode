@@ -1,6 +1,6 @@
 /**
- * Q11: last local check on the exact bytes to be written. The schema already
- * keeps free text out, so any finding means a defect and stops the export.
+ * Q11: last local check on the exact bytes to be written or printed. The schema
+ * already keeps free text out, so any finding means a defect and stops the run.
  * Reports rule names only, never the text that matched.
  */
 import { redactSecrets } from '../../libs/backend/memory-curator/src/lib/triggers/redact-secrets';
@@ -21,15 +21,33 @@ const PERSONAL: ReadonlyArray<readonly [string, RegExp]> = [
   ['phone number', /\+\d{9,15}\b/],
 ];
 
+/**
+ * Every string value except the fixed chat roles, so that an account named
+ * `user` does not block each export. Object keys are fixed by the exporter.
+ */
+function valuesOf(node: unknown, key = ''): string[] {
+  if (typeof node === 'string') return key === 'role' ? [] : [node];
+  if (node === null || typeof node !== 'object') return [];
+  return Object.entries(node).flatMap(([name, child]) => valuesOf(child, name));
+}
+
+/** `text` is one JSON value on each line. */
 export function scanForPrivateData(text: string, identity: LocalIdentity): string[] {
   const clean = text.replace(OWN_DIGESTS, '"digest":""');
   const found = PERSONAL.filter(([, pattern]) => pattern.test(clean)).map(([name]) => name);
   if (redactSecrets(clean) !== clean) found.push('secret');
-  const lower = clean.toLowerCase();
-  if (identity.homedir.length > 1 && lower.includes(identity.homedir.toLowerCase()))
-    found.push('home folder');
-  const words = lower.split(/[^a-z0-9_-]+/).flatMap((word) => [word, ...word.split(/[_-]/)]);
-  if (identity.username.length > 2 && words.includes(identity.username.toLowerCase()))
+  const values = clean
+    .split('\n')
+    .filter((line) => line !== '')
+    .flatMap((line) => valuesOf(JSON.parse(line)))
+    .map((value) => value.toLowerCase());
+  const home = identity.homedir.toLowerCase();
+  if (home.length > 1 && values.some((value) => value.includes(home))) found.push('home folder');
+  const words = values
+    .flatMap((value) => value.split(/[^a-z0-9_-]+/))
+    .flatMap((word) => [word, ...word.split(/[_-]/)]);
+  // One letter would match fixed names such as `lane-a`.
+  if (identity.username.length > 1 && words.includes(identity.username.toLowerCase()))
     found.push('user name');
   return found;
 }

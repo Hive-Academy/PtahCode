@@ -25,8 +25,12 @@ export const SOURCE_SCHEMA_VERSION = 1;
 const ms = z.number().int().positive();
 const count = z.number().int().nonnegative();
 const version = z.string().regex(/^\d{1,5}\.\d{1,5}\.\d{1,5}$/);
-const laneId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
-const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/);
+export const laneId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
+/** `name`, `vendor/name`, `name:tag` or `name[1m]`. Not a drive or deep path. */
+export const modelId = z
+  .string()
+  .max(100)
+  .regex(/^[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)?(?::[\w.-]+)?(?:\[\w+\])?$/);
 const key = z.string().min(1).max(200);
 /** Repository-relative POSIX path. Read for Q4 only, never exported. */
 const repoPath = z
@@ -144,6 +148,8 @@ export type PullRecord = z.infer<typeof PullSchema>;
 export interface LearningSetSource {
   readonly asOf: number;
   readonly runs: readonly RunRecord[];
+  /** Every pull request and task pair, also from records that are dropped. */
+  readonly links: ReadonlyArray<readonly [prKey: string, taskId: string]>;
   readonly pulls: ReadonlyMap<string, PullRecord>;
   /** Pull requests with a malformed or contradictory record. Dropped whole (Q8). */
   readonly poisoned: ReadonlySet<string>;
@@ -171,6 +177,7 @@ export function parseSource(text: string): LearningSetSource {
   const runs = new Map<string, RunRecord>();
   const pulls = new Map<string, PullRecord>();
   const poisoned = new Set<string>();
+  const links: Array<readonly [string, string]> = [];
   let asOf: number | undefined;
   let malformedUnlinkedRuns = 0;
 
@@ -195,9 +202,20 @@ export function parseSource(text: string): LearningSetSource {
       record['kind'] === 'run' ? RunSchema : record['kind'] === 'pull' ? PullSchema : undefined;
     if (!schema) throw new SourceError(`${at}: unknown record kind`);
     const parsed = schema.safeParse(raw);
-    if (!parsed.success) {
-      const prKey = record['pr_key'];
-      if (typeof prKey === 'string' && prKey !== '') poisoned.add(prKey);
+    const prKey = record['pr_key'];
+    const taskId = record['task_id'];
+    const linked = typeof prKey === 'string' && prKey !== '';
+    if (linked && typeof taskId === 'string') links.push([prKey, taskId]);
+    // A run from after the snapshot time is as impossible as a wrong type.
+    const usable =
+      parsed.success &&
+      (parsed.data.kind !== 'run' ||
+        Math.max(parsed.data.ended_at, parsed.data.decision?.decided_at ?? 0) <= asOf);
+    if (!usable) {
+      // Without the task, the split could divide it between both parts.
+      if (record['kind'] === 'run' && taskId !== null && typeof taskId !== 'string')
+        throw new SourceError(`${at}: malformed run without a readable task_id`);
+      if (linked) poisoned.add(prKey);
       else if (prKey === null && record['kind'] === 'run') malformedUnlinkedRuns += 1;
       // Its pull request is unknown, so it could hide a second model anywhere.
       else throw new SourceError(`${at}: malformed record without a readable pr_key`);
@@ -215,5 +233,5 @@ export function parseSource(text: string): LearningSetSource {
     else for (const prKey of [known?.pr_key, value.pr_key]) if (prKey) poisoned.add(prKey);
   });
   if (asOf === undefined) throw new SourceError('source: no header');
-  return { asOf, runs: [...runs.values()], pulls, poisoned, malformedUnlinkedRuns };
+  return { asOf, runs: [...runs.values()], links, pulls, poisoned, malformedUnlinkedRuns };
 }

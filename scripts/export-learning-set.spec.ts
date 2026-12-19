@@ -2,92 +2,125 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { main, type CliDeps } from './export-learning-set';
-import { buildRows } from './learning-set/build-rows';
+import { PassThrough } from 'node:stream';
+import { main, safeMessage, type CliDeps } from './export-learning-set';
+import { buildSet } from './learning-set/build-rows';
 import { attempt, HOUR, OPTIONS, pull, run, T0, toSource } from './learning-set/fixtures.test-support';
 import { scanForPrivateData } from './learning-set/scan';
-import { parseSource } from './learning-set/source-schema';
-import { assertDisjoint, LeakError, splitRows } from './learning-set/split';
-import { planExport, verifyExport, writeExport } from './learning-set/write-export';
+import { parseSource, type RunRecord } from './learning-set/source-schema';
+import { assertDisjoint, LeakError } from './learning-set/split';
+import { filesOf, planExport, printableSummary, publish, verifyExport } from './learning-set/write-export';
 
 const IDENTITY = { username: 'sampleuser', homedir: '/srv/sampleuser' };
+const PROVENANCE = { exporterCommit: 'c'.repeat(40), sourceSha256: 'd'.repeat(64), sourceAsOf: T0 };
 const many = (count: number, change: (n: number) => object = () => ({})) =>
   Array.from({ length: count }, (_, i) => [run(i + 1, change(i + 1)), pull(i + 1)]).flat();
-const rowsOf = (records: readonly unknown[]) => buildRows(parseSource(toSource(records)), OPTIONS);
+const build = (records: readonly unknown[], cutoff?: number) =>
+  buildSet(parseSource(toSource(records)), OPTIONS, cutoff);
+const hours = (rows: ReadonlyArray<{ record: { decided_at: number } }>) =>
+  rows.map((row) => (row.record.decided_at - T0) / HOUR).sort((a, b) => a - b);
+const withLane = (n: number, lane: string): Partial<RunRecord> => {
+  const { decision } = run(n);
+  return {
+    lane,
+    decision: decision && { ...decision, candidates: [{ ...decision.candidates[0], lane }] },
+  };
+};
 
 describe('split', () => {
   it('holds out the newest 20% and reports the cut-off', () => {
-    const split = splitRows(rowsOf(many(10)).rows);
-    expect(split.heldout.map((row) => row.record.decided_at).sort())
-      .toEqual([T0 + 9 * HOUR, T0 + 10 * HOUR]);
-    expect(split.cutoff).toBe(T0 + 9 * HOUR);
-    expect(split.train).toHaveLength(8);
+    const built = build(many(10));
+    expect(hours(built.heldout)).toEqual([9, 10]);
+    expect(built.cutoff).toBe(T0 + 9 * HOUR);
+    expect(built.train).toHaveLength(8);
   });
 
-  it('never divides a task, also when a rejected pull request joins two', () => {
+  const review = { phase_kind: { value: 'review', origin: 'host' } } as const;
+  it.each([
+    ['a rejected pull request',
+      [run(50, { task_id: 'x', decision: null }), run(50, { run_id: 'b', task_id: 'y' }), pull(50)]],
+    ['a pull request with reviews only',
+      [run(50, { task_id: 'x', ...review }), run(50, { run_id: 'b', task_id: 'y', ...review })]],
+    ['a malformed record',
+      [run(50, { task_id: 'x' }), { ...run(50, { run_id: 'b', task_id: 'y' }), extra: 1 }, pull(50)]],
+  ])('never divides tasks that are joined by %s', (_name, bridge) => {
     const records = many(10, (n) => (n === 1 ? { task_id: 'x' } : n === 10 ? { task_id: 'y' } : {}));
-    const bridge = [
-      run(50, { task_id: 'x', decision: null }),
-      run(50, { run_id: 'run-50b', task_id: 'y' }), pull(50),
-    ];
-    const split = splitRows(rowsOf([...records, ...bridge]).rows);
-    const heldout = split.heldout.map((row) => row.record.decided_at);
-    expect(heldout).toContain(T0 + 10 * HOUR);
-    expect(heldout).toContain(T0 + HOUR);
+    expect(hours(build([...records, ...bridge]).heldout)).toEqual(expect.arrayContaining([1, 10]));
   });
 
-  it('drops a training row whose result came after the cut-off', () => {
-    const records = many(10);
-    records[1] = pull(1, { ci_attempts: [attempt(1, { completed_at: T0 + 20 * HOUR })] });
-    const split = splitRows(rowsOf(records).rows);
-    expect(split.droppedLateLabels).toBe(1);
-    expect(split.train).toHaveLength(7);
+  it('flipping a held-out result leaves every training byte unchanged', () => {
+    const training = (result: 'pass' | 'fail') => {
+      const records = many(10, (n) => (n === 1 || n === 10 ? { task_id: 'x' } : {}));
+      records[1] = pull(1, { ci_attempts: [attempt(1, { result })] });
+      const built = build(records);
+      expect(hours(built.heldout)).toContain(1);
+      return built.train;
+    };
+    expect(training('fail')).toEqual(training('pass'));
   });
 
-  it('keeps a stored cut-off when newer rows arrive', () => {
-    expect(splitRows(rowsOf(many(20)).rows, T0 + 9 * HOUR).heldout).toHaveLength(12);
+  it('drops the whole group when one result came after the cut-off', () => {
+    const records = many(10, (n) => (n <= 2 ? { task_id: 'x' } : {}));
+    records[3] = pull(2, { ci_attempts: [attempt(2, { completed_at: T0 + 20 * HOUR })] });
+    const built = build(records);
+    expect(hours(built.train)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(built.counts).toMatchObject({ lateGroups: 1, lateRows: 2 });
   });
 
-  it('fails when a row, pull request or task is in both parts', () => {
-    const [a, b] = rowsOf(many(2)).rows;
+  it('fails when a row, pull request, task or group is in both parts', () => {
+    const [a, b] = build(many(10)).train;
     expect(() => assertDisjoint({ train: [a], heldout: [b] })).not.toThrow();
-    expect(() => assertDisjoint({ train: [a], heldout: [a] })).toThrow(LeakError);
-    for (const name of ['group_id', 'task_group_id'] as const) {
-      const leaked = { ...b, record: { ...b.record, [name]: a.record[name] } };
+    for (const leaked of [
+      { ...b, hash: a.hash },
+      { ...b, splitGroup: a.splitGroup },
+      { ...b, record: { ...b.record, group_id: a.record.group_id } },
+      { ...b, record: { ...b.record, task_group_id: a.record.task_group_id } },
+    ])
       expect(() => assertDisjoint({ train: [a], heldout: [leaked] })).toThrow(LeakError);
-    }
   });
 });
 
 describe('Q11 scan', () => {
+  const say = (value: string): string => JSON.stringify({ lane: value });
   it.each([
-    ['email', 'a person@example.com b'],
-    ['home path', '"/home/dev/x"'],
-    ['IP address', '10.1.2.3'],
-    ['phone number', '+201234567890'],
-    ['secret', `ghp_${'a1'.repeat(15)}`],
-    ['secret', `{"note":"${'0a'.repeat(32)}"}`],
-    ['user name', '"lane":"SampleUser-lane"'],
-    ['home folder', 'x/srv/sampleuser/y'],
+    ['email', say('a person@example.com b')],
+    ['home path', say('/home/dev/x')],
+    ['IP address', say('10.1.2.3')],
+    ['phone number', say('+201234567890')],
+    ['secret', say(`ghp_${'a1'.repeat(15)}`)],
+    ['secret', say('0a'.repeat(32))],
+    ['user name', say('SampleUser-lane')],
+    ['home folder', say('x/srv/sampleuser/y')],
   ])('finds %s', (name, text) => {
     expect(scanForPrivateData(text, IDENTITY)).toContain(name);
   });
 
-  it('accepts its own digests only under their own names', () => {
-    const hex = '0a'.repeat(32);
-    expect(scanForPrivateData(`{"row_hash":"${hex}","tokens":5}`, IDENTITY)).toEqual([]);
-    expect(scanForPrivateData(`{"lane":"${hex}"}`, IDENTITY)).toContain('secret');
+  it('accepts its own digests and the fixed chat roles', () => {
+    expect(scanForPrivateData(`{"row_hash":"${'0a'.repeat(32)}","tokens":5}`, IDENTITY)).toEqual([]);
+    const user = { ...IDENTITY, username: 'user' };
+    expect(scanForPrivateData('{"role":"user"}', user)).toEqual([]);
+    expect(scanForPrivateData(say('user-lane'), user)).toEqual(['user name']);
   });
 
-  it('stops the whole export on one finding', () => {
-    const built = rowsOf(many(10, (n) => (n === 3 ? {
-      lane: 'sampleuser',
-      decision: { ...run(3).decision, candidates: [{ ...run(3).decision?.candidates[0], lane: 'sampleuser' }] },
-    } : {})));
-    expect(built.rows).toHaveLength(10);
-    expect(() => planExport(built, splitRows(built.rows), OPTIONS,
-      { exporterCommit: 'c'.repeat(40), sourceSha256: 'd'.repeat(64), sourceAsOf: T0 }, 1, IDENTITY,
-    )).toThrow(/Q11/);
+  it('one finding stops the export and is never printed', async () => {
+    const records = many(10, (n) => (n === 3 ? withLane(3, 'sampleuser') : {}));
+    const built = build(records);
+    expect(built.train).toHaveLength(8);
+    expect(() => planExport(built, OPTIONS, PROVENANCE, 1, IDENTITY)).toThrow(/Q11/);
+    expect(() => printableSummary(built, IDENTITY)).toThrow(/Q11(?!.*sampleuser)/);
+  });
+});
+
+describe('summary', () => {
+  it('needs 30 held-out groups and both results for a comparison', () => {
+    const enough = (count: number, result: 'pass' | 'fail') => {
+      const records = many(count);
+      records[records.length - 1] = pull(count, { ci_attempts: [attempt(count, { result })] });
+      return JSON.parse(printableSummary(build(records), IDENTITY)).heldout.enough_for_a_comparison;
+    };
+    expect(enough(150, 'fail')).toBe(true);
+    expect(enough(150, 'pass')).toBe(false);
+    expect(enough(140, 'fail')).toBe(false);
   });
 });
 
@@ -95,73 +128,95 @@ describe('command', () => {
   let folder: string;
   let source: string;
   let printed: string[];
-  let asked: string[];
 
   beforeEach(() => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-learning-set-'));
     source = path.join(folder, 'source.jsonl');
     fs.writeFileSync(source, toSource(many(10)));
     printed = [];
-    asked = [];
   });
   afterEach(() => fs.rmSync(folder, { recursive: true, force: true }));
 
   const root = (): string => path.join(folder, 'out');
+  const buildFolder = (n: number): string =>
+    path.join(root(), 'routing-outcome', `routing-outcome-v1.${n}`);
   const start = (extra: readonly string[], over: Partial<CliDeps> = {}): Promise<void> =>
     main(['--source', source, '--min-host-version', '2.2.0', '--root', root(), ...extra], {
       print: (line) => printed.push(line),
-      confirm: async (version) => { asked.push(version); return true; },
       exporterCommit: () => 'c'.repeat(40),
       ...IDENTITY, ...over,
     });
 
-  it('audits by default, asks nothing and writes nothing', async () => {
+  /** Replaces the process terminal, because the code accepts no other answer. */
+  const atTerminal = async (answer: string, action: () => Promise<void>, isTTY = true) => {
+    const saved = (['stdin', 'stdout'] as const).map(
+      (name) => [name, Object.getOwnPropertyDescriptor(process, name)] as const,
+    );
+    const stdin = Object.assign(new PassThrough(), { isTTY });
+    const stdout = Object.assign(new PassThrough(), { isTTY });
+    stdout.on('data', (chunk: Buffer) => {
+      if (chunk.toString().includes('Type ')) stdin.write(`${answer}\n`);
+    });
+    Object.defineProperty(process, 'stdin', { value: stdin, configurable: true });
+    Object.defineProperty(process, 'stdout', { value: stdout, configurable: true });
+    try {
+      await action();
+    } finally {
+      for (const [name, descriptor] of saved)
+        if (descriptor) Object.defineProperty(process, name, descriptor);
+    }
+  };
+  const exportAs = (answer: string, extra: readonly string[] = []) =>
+    atTerminal(answer, () => start(['--export', ...extra]));
+
+  it('audits by default and writes nothing', async () => {
     await start([]);
-    expect(asked).toEqual([]);
     expect(fs.existsSync(root())).toBe(false);
-    expect(JSON.parse(printed[0])).toMatchObject({ units: 10, accepted: 10, train: { rows: 8 } });
+    expect(JSON.parse(printed[0])).toMatchObject({ units: 10, train: { rows: 8 }, heldout: { rows: 2 } });
     expect(printed.join()).not.toMatch(/repo#|task-|run-/);
   });
 
   it('starts as a real process: audits, and refuses an export from a pipe', () => {
-    const repository = path.join(__dirname, '..');
     const command = (...extra: string[]) => spawnSync(process.execPath, [
       require.resolve('ts-node/dist/bin.js'), '--transpile-only',
-      '--project', path.join(__dirname, 'learning-set/tsconfig.json'), path.join(__dirname, 'export-learning-set.ts'),
+      '--project', path.join(__dirname, 'learning-set/tsconfig.json'),
+      path.join(__dirname, 'export-learning-set.ts'),
       '--source', source, '--min-host-version', '2.2.0', '--root', root(), ...extra,
-    ], { cwd: repository, encoding: 'utf8' });
+    ], { cwd: path.join(__dirname, '..'), encoding: 'utf8', input: 'routing-outcome-v1.1\n' });
     const audit = command();
-    expect(audit.stderr).toBe('');
-    expect(JSON.parse(audit.stdout.split('\n')[0])).toMatchObject({ accepted: 10 });
+    expect(audit.status).toBe(0);
+    expect(JSON.parse(audit.stdout.split('\n')[0])).toMatchObject({ units: 10 });
     const refused = command('--export');
     expect(refused.status).toBe(1);
-    expect(fs.existsSync(path.join(root(), 'routing-outcome'))).toBe(false);
+    expect(refused.stderr).toContain('interactive terminal');
+    expect(fs.existsSync(root())).toBe(false);
   });
 
-  it('refuses an export without an interactive terminal', async () => {
-    const tty = [process.stdin.isTTY, process.stdout.isTTY];
-    process.stdin.isTTY = false;
-    try {
-      await expect(main(
-        ['--source', source, '--min-host-version', '2.2.0', '--root', root(), '--export'],
-        { print: () => undefined, exporterCommit: () => 'c'.repeat(40), ...IDENTITY },
-      )).rejects.toThrow(/interactive terminal/);
-    } finally {
-      [process.stdin.isTTY, process.stdout.isTTY] = tty;
-    }
-    expect(fs.existsSync(path.join(root(), 'routing-outcome'))).toBe(false);
+  it('writes nothing, not even the key, without a terminal or the exact name', async () => {
+    const right = 'routing-outcome-v1.1';
+    await expect(atTerminal(right, () => start(['--export']), false)).rejects.toThrow(/interactive terminal/);
+    if (process.platform !== 'win32') await exportAs('yes');
+    expect(fs.existsSync(root())).toBe(false);
   });
 
-  it('exports nothing when the person does not confirm', async () => {
-    await start(['--export'], { confirm: async () => false });
-    expect(fs.existsSync(path.join(root(), 'routing-outcome'))).toBe(false);
+  it('an importer cannot publish without the terminal or with its own plan', async () => {
+    const plan = planExport(build(many(10)), OPTIONS, PROVENANCE, 1, IDENTITY);
+    filesOf(plan).set('train.jsonl', 'changed');
+    expect(filesOf(plan).get('train.jsonl')).not.toBe('changed');
+    await expect(publish(root(), { version: 'routing-outcome-v1.1' }, () => undefined))
+      .rejects.toThrow(/Not a plan/);
+    await expect(atTerminal('routing-outcome-v1.1', async () => {
+      await publish(root(), plan, () => undefined);
+    }, false)).rejects.toThrow();
+    expect(fs.existsSync(root())).toBe(false);
   });
 
-  it('writes private, verifiable files and gives the same bytes again', async () => {
-    await start(['--export']);
-    await start(['--export']);
-    expect(asked).toEqual(['routing-outcome-v1.1', 'routing-outcome-v1.2']);
-    const [one, two] = asked.map((name) => path.join(root(), 'routing-outcome', name));
+  const onPosix = process.platform === 'win32' ? it.skip : it;
+
+  onPosix('writes private, verifiable files and gives the same bytes again', async () => {
+    await exportAs('routing-outcome-v1.1');
+    await exportAs('routing-outcome-v1.2');
+    const [one, two] = [buildFolder(1), buildFolder(2)];
     for (const name of ['train.jsonl', 'heldout.jsonl', 'records.jsonl', 'rejected.jsonl'])
       expect(fs.readFileSync(path.join(two, name))).toEqual(fs.readFileSync(path.join(one, name)));
     const train = fs.readFileSync(path.join(one, 'train.jsonl'), 'utf8').trim().split('\n');
@@ -172,33 +227,48 @@ describe('command', () => {
       expect(row.messages.map((m: { role: string }) => m.role)).toEqual(['user', 'assistant']);
       expect(['pass', 'fail']).toContain(row.messages[1].content);
     }
-    if (process.platform !== 'win32') {
-      expect(fs.statSync(one).mode & 0o777).toBe(0o700);
-      expect(fs.statSync(path.join(one, 'train.jsonl')).mode & 0o777).toBe(0o400);
-    }
+    expect(fs.statSync(one).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.join(one, 'train.jsonl')).mode & 0o777).toBe(0o400);
+    expect(fs.statSync(path.join(root(), '.group-key')).mode & 0o777).toBe(0o600);
     expect(verifyExport(one)).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it('verify finds a changed file and an added file', async () => {
-    await start(['--export']);
-    const build = path.join(root(), 'routing-outcome', 'routing-outcome-v1.1');
-    fs.writeFileSync(path.join(build, 'extra.jsonl'), '');
-    expect(() => verifyExport(build)).toThrow(/exactly the files/);
-    fs.unlinkSync(path.join(build, 'extra.jsonl'));
-    fs.chmodSync(path.join(build, 'train.jsonl'), 0o600);
-    fs.appendFileSync(path.join(build, 'train.jsonl'), '{}\n');
-    expect(() => verifyExport(build)).toThrow(/does not match/);
+  onPosix('a later build keeps the first cut-off', async () => {
+    await exportAs('routing-outcome-v1.1');
+    fs.writeFileSync(source, toSource(many(20)));
+    await exportAs('routing-outcome-v1.2');
+    const manifest = JSON.parse(fs.readFileSync(path.join(buildFolder(2), 'manifest.json'), 'utf8'));
+    expect(manifest.cutoff).toBe(T0 + 9 * HOUR);
+    expect(manifest.counts.heldout.rows).toBe(12);
+    await expect(start(['--cutoff', '2030-01-01T20:00:00Z'])).rejects.toThrow(/another cut-off/);
   });
 
-  it('never overwrites a build', () => {
-    const plan = { version: 'routing-outcome-v1.1', files: new Map([['manifest.json', '{"files":{}}']]) };
-    writeExport(root(), plan);
-    expect(() => writeExport(root(), plan)).toThrow(/never changes/);
+  onPosix('verify finds changed, added, missing and misdescribed files', async () => {
+    await exportAs('routing-outcome-v1.1');
+    const target = buildFolder(1);
+    const file = (name: string): string => path.join(target, name);
+    fs.writeFileSync(file('extra.jsonl'), '');
+    expect(() => verifyExport(target)).toThrow(/exactly the files/);
+    fs.unlinkSync(file('extra.jsonl'));
+    fs.chmodSync(file('train.jsonl'), 0o600);
+    const train = fs.readFileSync(file('train.jsonl'));
+    fs.appendFileSync(file('train.jsonl'), '{}\n');
+    expect(() => verifyExport(target)).toThrow(/train.jsonl does not match/);
+    fs.writeFileSync(file('train.jsonl'), train);
+    const manifest = JSON.parse(fs.readFileSync(file('manifest.json'), 'utf8'));
+    manifest.files['train.jsonl'].rows += 1;
+    fs.chmodSync(file('manifest.json'), 0o600);
+    fs.writeFileSync(file('manifest.json'), JSON.stringify(manifest));
+    expect(() => verifyExport(target)).toThrow(/does not match/);
+    fs.unlinkSync(file('train.jsonl'));
+    expect(() => verifyExport(target)).toThrow(/exactly the files/);
   });
 
-  it('refuses a folder inside a repository', async () => {
+  onPosix('refuses a folder inside a repository and a set with an empty part', async () => {
+    fs.writeFileSync(source, toSource(many(1)));
+    await expect(exportAs('routing-outcome-v1.1')).rejects.toThrow(/Nothing to export/);
     fs.mkdirSync(path.join(folder, '.git'));
-    await expect(start(['--export'])).rejects.toThrow(/inside a Git repository/);
+    await expect(exportAs('routing-outcome-v1.1')).rejects.toThrow(/inside a Git repository/);
     expect(fs.existsSync(root())).toBe(false);
   });
 
@@ -207,9 +277,16 @@ describe('command', () => {
     await expect(start(['--profile', 'full'])).rejects.toThrow(/Set blocked/);
   });
 
-  it('refuses an export with an empty part, and a missing pin release', async () => {
-    fs.writeFileSync(source, toSource(many(1)));
-    await expect(start(['--export'])).rejects.toThrow(/Nothing to export/);
+  it('refuses unclear options', async () => {
     await expect(main(['--source', source])).rejects.toThrow(/min-host-version/);
+    await expect(start(['--cutoff', '2030-01-01T03:00:00'])).rejects.toThrow(/offset/);
+    await expect(start(['--student-model', 'private meeting notes'])).rejects.toThrow(/valid ID/);
+  });
+
+  it('never shows a path or an argument in an error', async () => {
+    const messageOf = (args: readonly string[]): Promise<string> =>
+      start(args).then(() => 'no error', safeMessage);
+    expect(await messageOf(['--source', path.join(folder, 'private-client.jsonl')])).toBe('Failed (ENOENT).');
+    expect(await messageOf(['--private-client'])).not.toContain('private-client');
   });
 });

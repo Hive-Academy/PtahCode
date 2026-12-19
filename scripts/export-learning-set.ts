@@ -7,22 +7,21 @@
  *   ... --verify <folder>   checks the hashes before and after training
  *
  * Nothing in the app calls this file. `--export` needs an interactive terminal
- * and has no flag that skips the question, so no hook, schedule or CI job can
- * start it. Uses no network and opens the source read-only.
+ * and has no flag that skips the question, so a hook, schedule or CI job cannot
+ * start it by accident. Uses no network and only reads the source.
  */
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { assertSetAllowed, buildRows, canonicalJson, sha256 } from './learning-set/build-rows';
-import { parseSource } from './learning-set/source-schema';
-import { splitRows } from './learning-set/split';
+import { assertSetAllowed, BlockedSetError, buildSet, sha256 } from './learning-set/build-rows';
+import { laneId, modelId, parseSource, SourceError } from './learning-set/source-schema';
+import { LeakError } from './learning-set/split';
 import {
-  assertOutsideRepository, ExportError, nextBuild, planExport, SET_NAME, summarize, verifyExport,
-  writeExport,
+  assertOutsideRepository, assertPerson, ExportError, lastBuild, planExport, printableSummary,
+  publish, SET_NAME, verifyExport,
 } from './learning-set/write-export';
 
 const DEFAULT_STUDENT_MODEL = 'Qwen4-35B-A3B';
@@ -30,57 +29,56 @@ const GROUP_KEY_FILE = '.group-key';
 
 export interface CliDeps {
   readonly print: (line: string) => void;
-  /** True only when a person typed the version name. */
-  readonly confirm: (version: string) => Promise<boolean>;
   readonly exporterCommit: () => string;
   readonly homedir: string;
   readonly username: string;
 }
 
-async function confirmInTerminal(version: string): Promise<boolean> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY)
-    throw new ExportError('--export needs a person at an interactive terminal.');
-  const terminal = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const typed = await terminal.question(`Type ${version} to write this set: `);
-    return typed.trim() === version;
-  } finally {
-    terminal.close();
-  }
-}
-
 /** The manifest names this commit, so uncommitted exporter code is refused. */
 function cleanCommit(): string {
   const git = (...args: string[]): string =>
-    execFileSync('git', ['-C', __dirname, ...args], { encoding: 'utf8' }).trim();
-  if (git('status', '--porcelain', '--', '.', '../libs/shared/src', '../libs/backend/memory-curator/src/lib/triggers') !== '')
+    execFileSync('git', ['-C', __dirname, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  const sources = ['.', '../libs/shared/src', '../libs/backend/memory-curator/src/lib/triggers'];
+  if (git('status', '--porcelain', '--', ...sources) !== '')
     throw new ExportError('Commit the exporter first: the manifest must name its exact code.');
   return git('rev-parse', 'HEAD');
 }
 
 /** Stable across builds, so the same source gives the same bytes. */
-function groupKey(root: string): string {
+function groupKey(root: string): { key: string; save: () => void } {
   const file = path.join(root, GROUP_KEY_FILE);
   if (!fs.existsSync(file)) {
-    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
+    const key = randomBytes(32).toString('hex');
+    // `wx`: if another export saved a key meanwhile, this one fails.
+    return { key, save: () => fs.writeFileSync(file, key, { mode: 0o600, flag: 'wx' }) };
   }
   const key = fs.readFileSync(file, 'utf8').trim();
   if (!/^[0-9a-f]{64}$/.test(key)) throw new ExportError('The group key file is damaged.');
-  return key;
+  return { key, save: () => undefined };
 }
 
-function parseCutoff(text: string | undefined): number | undefined {
-  if (text === undefined) return undefined;
-  const time = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
-  if (!Number.isSafeInteger(time) || time <= 0) throw new ExportError('--cutoff is not a time.');
+/** Milliseconds, or a full ISO time with an offset: a local time is ambiguous. */
+function parseCutoff(text: string): number {
+  const iso = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)$/;
+  const time = /^\d{13}$/.test(text) ? Number(text) : iso.test(text) ? Date.parse(text) : NaN;
+  if (Number.isNaN(time)) throw new ExportError('--cutoff needs an ISO time with an offset.');
   return time;
+}
+
+/** Chosen once for a set version: a held-out row must never move to training. */
+function cutoffFor(requested: string | undefined, stored: number | undefined): number | undefined {
+  const wanted = requested === undefined ? undefined : parseCutoff(requested);
+  if (stored !== undefined && wanted !== undefined && wanted !== stored)
+    throw new ExportError('An earlier build of this set version fixed another cut-off.');
+  return stored ?? wanted;
 }
 
 export async function main(args: readonly string[], overrides: Partial<CliDeps> = {}): Promise<void> {
   const deps: CliDeps = {
     print: (line) => console.log(line),
-    confirm: confirmInTerminal,
     exporterCommit: cleanCommit,
     homedir: os.homedir(),
     username: os.userInfo().username,
@@ -110,49 +108,61 @@ export async function main(args: readonly string[], overrides: Partial<CliDeps> 
   // First, so that a blocked set is refused before any record is read.
   assertSetAllowed(values.set, values.profile);
   if (values.audit && values.export) throw new ExportError('Choose --audit or --export.');
+  if (values.export) assertPerson();
   if (!values.source) throw new ExportError('--source is required.');
   const minHostVersion = values['min-host-version'];
-  if (!minHostVersion || !/^\d+\.\d+\.\d+$/.test(minHostVersion))
+  if (!minHostVersion || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(minHostVersion))
     throw new ExportError('--min-host-version <x.y.z> is required: the first release with correct pins.');
+  const studentModels = [DEFAULT_STUDENT_MODEL, ...(values['student-model'] ?? [])];
+  const studentLanes = values['student-lane'] ?? [];
+  if (
+    !studentModels.every((name) => modelId.safeParse(name).success) ||
+    !studentLanes.every((name) => laneId.safeParse(name).success)
+  )
+    throw new ExportError('A student model or lane is not a valid ID.');
 
   const root = path.resolve(values.root ?? path.join(deps.homedir, '.ptah', 'intern-datasets'));
+  const setFolder = path.join(root, SET_NAME);
   if (values.export) assertOutsideRepository(root);
+  const last = lastBuild(setFolder);
+  const cutoff = cutoffFor(values.cutoff, last?.cutoff);
   const bytes = fs.readFileSync(values.source);
   const source = parseSource(bytes.toString('utf8'));
-  const commit = values.export ? deps.exporterCommit() : '';
-  const options = {
-    minHostVersion,
-    studentModels: [DEFAULT_STUDENT_MODEL, ...(values['student-model'] ?? [])],
-    studentLanes: values['student-lane'] ?? [],
-    groupKey: values.export ? groupKey(root) : randomBytes(32).toString('hex'),
-  };
-  if ([...options.studentModels, ...options.studentLanes].some((name) => name.trim() === ''))
-    throw new ExportError('A student model or lane name is empty.');
-  const built = buildRows(source, options);
-  const split = splitRows(built.rows, parseCutoff(values.cutoff));
-  deps.print(canonicalJson(summarize(built, split)));
+  const { key, save } = groupKey(root);
+  const options = { minHostVersion, studentModels, studentLanes, groupKey: key };
+  const built = buildSet(source, options, cutoff);
+  const identity = { username: deps.username, homedir: deps.homedir };
+  deps.print(printableSummary(built, identity));
   if (!values.export) {
     deps.print('Audit only. Nothing was written.');
     return;
   }
-  const setFolder = path.join(root, SET_NAME);
   const plan = planExport(
-    built, split, options,
-    { exporterCommit: commit, sourceSha256: sha256(bytes), sourceAsOf: source.asOf },
-    nextBuild(setFolder),
-    { username: deps.username, homedir: deps.homedir },
+    built,
+    options,
+    { exporterCommit: deps.exporterCommit(), sourceSha256: sha256(bytes), sourceAsOf: source.asOf },
+    (last?.build ?? 0) + 1,
+    identity,
   );
-  if (!(await deps.confirm(plan.version))) {
-    deps.print('Not confirmed. Nothing was exported.');
-    return;
-  }
-  const folder = writeExport(setFolder, plan);
-  deps.print(`wrote ${plan.version}, manifest sha256 ${verifyExport(folder)}`);
+  const hash = await publish(setFolder, plan, save);
+  deps.print(
+    hash === undefined
+      ? 'Not confirmed. Nothing was written.'
+      : `wrote ${plan.version}, manifest sha256 ${hash}`,
+  );
+}
+
+/** System messages can quote a path or an argument, so only their code is shown. */
+export function safeMessage(error: unknown): string {
+  if ([ExportError, SourceError, BlockedSetError, LeakError].some((type) => error instanceof type))
+    return (error as Error).message;
+  const code = (error as { code?: unknown } | null)?.code;
+  return `Failed${typeof code === 'string' && /^[A-Z_0-9]+$/.test(code) ? ` (${code})` : ''}.`;
 }
 
 if (require.main === module) {
   main(process.argv.slice(2)).catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : 'export failed');
+    console.error(safeMessage(error));
     process.exitCode = 1;
   });
 }
