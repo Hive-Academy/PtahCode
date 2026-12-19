@@ -1,7 +1,9 @@
 import {
+  blockProfileDebugPort,
   classifyHost,
   hostBlockedReason,
   resolveHostClass,
+  urlBlockedReason,
   type HostClass,
   type HostLookup,
 } from './private-network';
@@ -189,5 +191,28 @@ describe('hostBlockedReason', () => {
     await expect(
       hostBlockedReason('site.test', true, failingLookup('EAI_AGAIN')),
     ).resolves.toMatch(/could not be checked/);
+  });
+});
+
+describe('blockProfileDebugPort', () => {
+  it('closes the port on every host, also with allowLocalhost, until it is released', async () => {
+    const urls = [
+      'http://127.0.0.1:45871/json/version',
+      'http://[::1]:45871/',
+      'http://localhost:45871/',
+      'http://rebind.test:45871/json/new',
+    ].map((url) => new URL(url));
+    const lookup = lookupOf('93.184.216.34');
+    const release = blockProfileDebugPort(45871);
+    for (const url of urls) {
+      await expect(urlBlockedReason(url, true, lookup)).resolves.toMatch(
+        /controls a real browser profile/,
+      );
+    }
+    await expect(
+      urlBlockedReason(new URL('http://localhost:3000/'), true),
+    ).resolves.toBeUndefined();
+    release();
+    await expect(urlBlockedReason(urls[0], true)).resolves.toBeUndefined();
   });
 });

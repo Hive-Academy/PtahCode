@@ -168,7 +168,11 @@ export type {
   McpSessionWiring,
 } from './interfaces/mcp-server-status.interface';
 export { resolveMcpSessionWiring } from './interfaces/mcp-server-status.interface';
-export { INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS } from './interfaces/mcp-caller-credentials.interface';
+export {
+  GATEWAY_ROUTING_ID_PREFIX,
+  INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
+  isGatewayRoutingId,
+} from './interfaces/mcp-caller-credentials.interface';
 export type {
   IMcpCallerCredentials,
   McpCallerBinding,

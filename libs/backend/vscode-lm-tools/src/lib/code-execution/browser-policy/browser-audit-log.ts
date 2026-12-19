@@ -7,7 +7,6 @@
  * action starts.
  */
 
-import { createHash } from 'node:crypto';
 import * as nodeFs from 'node:fs';
 import * as path from 'node:path';
 import type { BrowserSessionKind, BrowserTool } from './browser-policy.types';
@@ -34,7 +33,7 @@ export interface BrowserAuditEvent {
   readonly phaseKind?: string;
   readonly popup?: boolean;
   readonly selector?: string;
-  /** Text of `type`. Only the start and a hash are written. */
+  /** Text of `type`. Only its length is written: it can be a password. */
   readonly text?: string;
   /** Source of `evaluate`. Written in full. */
   readonly expression?: string;
@@ -60,7 +59,6 @@ export interface BrowserAuditLogDeps {
 }
 
 const FILE_NAME = /^browser-audit-(\d{4}-\d{2}-\d{2})\.jsonl$/;
-const TEXT_PREVIEW_LENGTH = 200;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Removes query, fragment and credentials. `data:` bodies are dropped too. */
@@ -164,9 +162,7 @@ export class BrowserAuditLog {
       ...(event.text === undefined
         ? {}
         : {
-            text: event.text.slice(0, TEXT_PREVIEW_LENGTH),
             textLength: event.text.length,
-            textSha256: createHash('sha256').update(event.text).digest('hex'),
           }),
       expression: event.expression,
       decision: event.decision,

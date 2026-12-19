@@ -3,7 +3,10 @@
  * approval by a person, audit line, and only then permission to act.
  */
 
-import type { McpCallerBinding } from '@ptah-extension/platform-core';
+import {
+  isGatewayRoutingId,
+  type McpCallerBinding,
+} from '@ptah-extension/platform-core';
 import type {
   BrowserAuditDecision,
   BrowserAuditEvent,
@@ -164,6 +167,8 @@ export class BrowserPolicyGuard {
 
   sessionKindOf(binding: McpCallerBinding | undefined): BrowserSessionKind {
     if (binding?.kind !== 'session' || !binding.sessionId) return 'unattended';
+    // A sender in a messaging app started it, not the person at this computer.
+    if (isGatewayRoutingId(binding.sessionId)) return 'unattended';
     return this.deps.isChildSession(binding.sessionId) ? 'child' : 'main';
   }
 
@@ -263,6 +268,28 @@ export class BrowserPolicyGuard {
     } catch (error: unknown) {
       this.deps.logger?.warn(
         `Browser navigation was not audited: ${messageOf(error)}`,
+      );
+    }
+  }
+
+  /** The driver refused a field after this guard had allowed the `type` call. */
+  recordCredentialFieldRefused(refusal: {
+    readonly profileId: string;
+    readonly caller: BrowserCaller | undefined;
+  }): void {
+    const { profileId, caller } = refusal;
+    try {
+      this.deps.audit.append({
+        ...callerFields(caller?.binding),
+        sessionKind: caller?.kind ?? 'unattended',
+        profileId,
+        tool: 'type',
+        decision: 'denied',
+        rule: 'credential-field',
+      });
+    } catch (error: unknown) {
+      this.deps.logger?.warn(
+        `A refused credential field was not audited: ${messageOf(error)}`,
       );
     }
   }
@@ -386,7 +413,8 @@ export class BrowserPolicyGuard {
       sessionId,
       tool: request.tool,
       origin,
-      summary: summaryOf(request, origin),
+      // First line: no page and no agent can write or push away this part.
+      summary: `${KIND_NAME[kind]} (session ${sessionId}) asks to use your browser profile "${access.profileId}"${mode === 'first-per-origin' ? '. If you allow it, Ptah does not ask again in this session before it clicks or types on this site.' : ' once.'}\n${summaryOf(request, origin)}`,
       signal: request.signal,
     });
     if (request.signal?.aborted) return { passed: false, rule: 'cancelled' };
@@ -513,6 +541,12 @@ function callerFields(
 }
 
 /** Shows the full input: the person must see everything that will run. */
+const KIND_NAME: Readonly<Record<BrowserSessionKind, string>> = {
+  main: 'The agent of a main chat',
+  child: 'The agent of a child session',
+  unattended: 'Unattended work',
+};
+
 function summaryOf(request: BrowserAuthorizeRequest, origin: string): string {
   const { selector, text, expression } = request.detail ?? {};
   const target = selector === undefined ? '' : ` ${JSON.stringify(selector)}`;

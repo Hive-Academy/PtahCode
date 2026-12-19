@@ -31,6 +31,7 @@ export interface BrowserProfileHost {
     | 'assertAvailable'
     | 'isConnected'
     | 'currentUrl'
+    | 'holdPage'
     | 'blockedPageReason'
     | 'run'
     | 'close'
@@ -104,7 +105,7 @@ export class BrowserProfileGate {
         request(
           isNavigate
             ? call.targetUrl
-            : await sessions.currentUrl(granted.profileId),
+            : await sessions.holdPage(granted.profileId),
         ),
         { access: granted, origin: grant.origin },
         caller,

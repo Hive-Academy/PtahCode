@@ -3280,6 +3280,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
   }
 
   interface BuiltinBuildInput {
+    tabId?: string;
     sessionRole?: 'command-center';
     phase?: PhaseDispatchV1;
     issue?: jest.Mock;
@@ -3528,7 +3529,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
         model: 'claude-sonnet-4-5',
         projectPath: input.projectPath ?? PROJECT,
         ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
-        tabId: 'tab-fixture',
+        tabId: input.tabId ?? 'tab-fixture',
         ...(styleResources
           ? { preset: 'enhanced', outputStyleName: 'Example' }
           : {}),
@@ -3711,6 +3712,14 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       capability: 'privileged',
       cronWriteApproval: true,
       browserApproval: true,
+    });
+  });
+
+  it('gives a messaging gateway turn no browser approval', async () => {
+    const built = await buildWith({ tabId: 'gw-42' });
+    expect(built.credentialBinding).toMatchObject({
+      sessionId: 'gw-42',
+      browserApproval: false,
     });
   });
 

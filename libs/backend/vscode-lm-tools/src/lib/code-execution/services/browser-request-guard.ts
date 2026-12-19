@@ -15,7 +15,7 @@
 
 import type { BrowserProfileLaunch } from '../namespace-builders/browser-namespace.builder';
 import { readContainedWorkspaceFile } from '../namespace-builders/browser-file-url';
-import { hostBlockedReason } from '../namespace-builders/private-network';
+import { urlBlockedReason } from '../namespace-builders/private-network';
 
 interface InterceptionPattern {
   urlPattern: string;
@@ -34,7 +34,7 @@ const DOCUMENT_PATTERN: InterceptionPattern = {
 /**
  * Cheap prefilter for hosts that can be private, for every resource type. It
  * also pauses public hosts and query strings that look alike;
- * hostBlockedReason() makes the exact decision. Chrome writes each IPv4 form
+ * urlBlockedReason() makes the exact decision. Chrome writes each IPv4 form
  * (hex, octal, one number) as four decimal parts before it matches.
  */
 const PRIVATE_HOST_PATTERNS: readonly InterceptionPattern[] = [
@@ -349,10 +349,10 @@ export class BrowserRequestGuard {
     popup: boolean;
   }): Promise<string | undefined> {
     const { url, isDocument, popup } = paused;
-    const { protocol, hostname } = new URL(url);
-    if (protocol === 'http:' || protocol === 'https:') {
-      const hostReason = await hostBlockedReason(
-        hostname,
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const hostReason = await urlBlockedReason(
+        parsed,
         this.context.allowLocalhost(),
       );
       if (hostReason !== undefined) {

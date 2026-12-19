@@ -28,6 +28,17 @@ export type McpCallerToolProfile = 'coding' | 'apps';
 export const INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
+ * Start of the routing id of each messaging gateway turn (Discord, Telegram,
+ * Slack). A chat tab uses a UUID, so the two cannot be confused.
+ */
+export const GATEWAY_ROUTING_ID_PREFIX = 'gw-';
+
+/** True for a session that a sender in a messaging app drives. */
+export function isGatewayRoutingId(routingId: string): boolean {
+  return routingId.startsWith(GATEWAY_ROUTING_ID_PREFIX);
+}
+
+/**
  * Identity and capability bound to one token. No raw secret.
  *
  * Phase tool profile (B4c contract for session delivery and B4d lane

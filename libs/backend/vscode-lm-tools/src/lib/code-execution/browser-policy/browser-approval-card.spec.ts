@@ -98,6 +98,25 @@ describe('BrowserApprovalCard', () => {
     expect(t.update).not.toHaveBeenCalled();
   });
 
+  it('cannot use one answer for a second request', async () => {
+    const t = setup();
+    const first = t.card.prompt(REQUEST);
+    const { id } = t.shown();
+    const allow = { id, decision: 'allow' } as const;
+    expect(t.service.resolveRequest(allow)).toBe(true);
+    await expect(first).resolves.toBe('approved');
+
+    let answered = false;
+    const second = t.card.prompt(REQUEST).finally(() => (answered = true));
+    const next = (t.sent[1].payload as PermissionRequest).id;
+    expect(next).not.toBe(id);
+    expect(t.service.resolveRequest(allow)).toBe(false);
+    await settle();
+    expect(answered).toBe(false);
+    t.service.resolveRequest({ id: next, decision: 'deny' });
+    await expect(second).resolves.toBe('rejected');
+  });
+
   it.each([
     ['no window', () => undefined],
     ['not delivered', async () => false],

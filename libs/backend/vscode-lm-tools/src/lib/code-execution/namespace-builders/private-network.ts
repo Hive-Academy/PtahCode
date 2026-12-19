@@ -98,6 +98,37 @@ export async function resolveHostClass(
   }
 }
 
+const profileDebugPorts = new Set<number>();
+
+/**
+ * Closes the DevTools port of a running real-profile Chrome to every browser
+ * that Ptah drives. A page with the origin of that port can control the whole
+ * profile, also the pages and cookies that the browser policy protects.
+ * The returned function opens the port again.
+ */
+export function blockProfileDebugPort(port: number): () => void {
+  profileDebugPorts.add(port);
+  return () => {
+    profileDebugPorts.delete(port);
+  };
+}
+
+/**
+ * {@link hostBlockedReason} for a URL, plus the DevTools ports of the real
+ * profiles. Such a port is refused on every host, because a DNS name can also
+ * lead to this computer. `allowLocalhost` does not open it.
+ */
+export async function urlBlockedReason(
+  url: URL,
+  allowLocalhost: boolean,
+  lookup?: HostLookup,
+): Promise<string | undefined> {
+  if (url.port !== '' && profileDebugPorts.has(Number(url.port))) {
+    return `Blocked: port ${url.port} controls a real browser profile. It is never allowed.`;
+  }
+  return hostBlockedReason(url.hostname, allowLocalhost, lookup);
+}
+
 /**
  * Why the browser must not open `hostname`, or `undefined` when it may.
  * `allowLocalhost` admits loopback and private addresses, never metadata.

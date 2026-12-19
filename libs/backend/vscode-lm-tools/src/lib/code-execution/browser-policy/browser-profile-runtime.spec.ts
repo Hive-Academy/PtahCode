@@ -61,6 +61,8 @@ class FakeChrome implements IBrowserCapabilities {
   readonly calls: string[] = [];
   url: string | undefined;
   blockedReason: string | undefined;
+  /** The page that an action is tied to. */
+  held: string | undefined;
   options: BrowserSessionOptions | undefined;
   /** Runs in the driver method, before it returns. */
   during: () => Promise<void> = async () => undefined;
@@ -126,6 +128,13 @@ class FakeChrome implements IBrowserCapabilities {
   }
   async getCurrentUrl(): Promise<string | undefined> {
     return this.url;
+  }
+  async holdPage(): Promise<string | undefined> {
+    this.held = this.url;
+    return this.url;
+  }
+  releasePage(): void {
+    this.held = undefined;
   }
   activeProfileId(): string | undefined {
     return this.active?.id;
@@ -536,6 +545,27 @@ describe('two callers on one profile', () => {
       t.as(MAIN, () => t.browser.click({ selector: 'a' })),
     ]);
     expect(most).toBe(1);
+  });
+
+  it('never hides the window of a real profile', async () => {
+    const t = await setup();
+    await t.as(MAIN, () =>
+      t.browser.navigate({ url: `${APP}/`, headless: true }),
+    );
+    expect(t.chrome.options?.profile?.id).toBe('work');
+    expect(t.chrome.options).not.toHaveProperty('headless');
+  });
+
+  it('ties an action to the page that it checked, and ends that after the action', async () => {
+    const t = await setup();
+    await t.open();
+    const held: (string | undefined)[] = [];
+    t.chrome.during = async () => {
+      held.push(t.chrome.held);
+    };
+    await t.as(MAIN, () => t.browser.click({ selector: 'a' }));
+    expect(held).toEqual([t.chrome.url]);
+    expect(t.chrome.held).toBeUndefined();
   });
 
   it('checks the page again after it waited for the other caller', async () => {

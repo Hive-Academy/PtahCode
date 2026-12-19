@@ -16,7 +16,7 @@ import { constants as fsConstants } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostBlockedReason } from './private-network';
+import { urlBlockedReason } from './private-network';
 
 export const FILE_URL_BLOCKED_MESSAGE =
   'Blocked: file URLs are allowed only for an existing file inside the workspace.';
@@ -176,9 +176,7 @@ export async function toolMayReadPage(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return false;
   }
-  return (
-    (await hostBlockedReason(parsed.hostname, allowLocalhost)) === undefined
-  );
+  return (await urlBlockedReason(parsed, allowLocalhost)) === undefined;
 }
 
 /**

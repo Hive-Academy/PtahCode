@@ -324,8 +324,8 @@ export function originsForCapability(
 }
 
 /**
- * The policy that both sides allow. Retention comes from the file: it grants
- * no browser access. `chromePath` starts a program, so any difference keeps
+ * The policy that both sides allow. The longer retention wins, so an edit of the
+ * file alone cannot delete audit logs earlier. `chromePath` starts a program, so any difference keeps
  * the confirmed value.
  */
 export function intersectPolicies(
@@ -339,7 +339,10 @@ export function intersectPolicies(
     enabled: file.enabled && confirmed.enabled,
     profiles,
     chromePath: confirmed.chromePath,
-    auditRetentionDays: file.auditRetentionDays,
+    auditRetentionDays: Math.max(
+      file.auditRetentionDays,
+      confirmed.auditRetentionDays,
+    ),
     profile: Object.fromEntries(
       profiles.map((id): [string, BrowserProfilePolicy] => {
         const fromFile = profilePolicyOf(file, id);
@@ -466,6 +469,11 @@ export function findWidenings(
       file.chromePath === ''
         ? 'Ptah finds and starts the Chrome of this computer.'
         : `Ptah starts this program as Chrome: ${JSON.stringify(file.chromePath)}.`,
+    );
+  }
+  if (file.auditRetentionDays < confirmed.auditRetentionDays) {
+    widenings.add(
+      `Ptah keeps the log of browser actions for fewer days: ${file.auditRetentionDays}, not ${confirmed.auditRetentionDays}.`,
     );
   }
   for (const id of file.profiles) {

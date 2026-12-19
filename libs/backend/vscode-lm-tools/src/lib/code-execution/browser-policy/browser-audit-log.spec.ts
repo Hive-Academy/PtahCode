@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -58,15 +57,14 @@ describe('BrowserAuditLog', () => {
     });
   });
 
-  it('shortens typed text and adds its hash', () => {
-    const text = 'x'.repeat(200) + 'TAIL';
-    log.append({ ...EVENT, text });
-    expect(content()).not.toContain('TAIL');
-    expect(JSON.parse(content())).toMatchObject({
-      text: 'x'.repeat(200),
-      textLength: 204,
-      textSha256: createHash('sha256').update(text).digest('hex'),
-    });
+  it('writes only the length of typed text', () => {
+    log.append({ ...EVENT, text: 'hunter2' });
+    expect(content()).not.toContain('hunter2');
+    const line = JSON.parse(content());
+    expect(line.textLength).toBe(7);
+    expect(Object.keys(line).filter((key) => key.startsWith('text'))).toEqual([
+      'textLength',
+    ]);
   });
 
   it('writes the full expression and drops fields it does not know', () => {

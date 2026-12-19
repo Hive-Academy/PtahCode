@@ -27,7 +27,12 @@ import type {
 import { openSignInWindow, type SignInWindow } from './browser-sign-in-window';
 
 export type ProfileBrowser = IBrowserCapabilities &
-  Required<Pick<IBrowserCapabilities, 'getCurrentUrl' | 'activeProfileId'>>;
+  Required<
+    Pick<
+      IBrowserCapabilities,
+      'getCurrentUrl' | 'activeProfileId' | 'holdPage' | 'releasePage'
+    >
+  >;
 
 export interface BrowserProfileSessionsDeps {
   /** A new driver instance. It must not start a browser on its own. */
@@ -43,6 +48,10 @@ export interface BrowserProfileSessionsDeps {
   readonly onNavigated: (navigation: {
     url: string;
     popup: boolean;
+    profileId: string;
+    caller: BrowserCaller | undefined;
+  }) => void;
+  readonly onCredentialFieldRefused?: (refusal: {
     profileId: string;
     caller: BrowserCaller | undefined;
   }) => void;
@@ -102,12 +111,27 @@ export class BrowserProfileSessions {
 
   /** Never starts a browser. Undefined when the URL cannot be read. */
   async currentUrl(profileId: string): Promise<string | undefined> {
+    return this.readUrl(profileId, (browser) => browser.getCurrentUrl());
+  }
+
+  /**
+   * {@link currentUrl}, and ties the running action to that document. Call it
+   * only inside `run`, which ends the hold.
+   */
+  async holdPage(profileId: string): Promise<string | undefined> {
+    return this.readUrl(profileId, (browser) => browser.holdPage());
+  }
+
+  private async readUrl(
+    profileId: string,
+    read: (browser: ProfileBrowser) => Promise<string | undefined>,
+  ): Promise<string | undefined> {
     const browser = this.entries.get(profileId)?.browser;
     if (!browser) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        browser.getCurrentUrl(),
+        read(browser),
         new Promise<undefined>((resolve) => {
           timer = setTimeout(() => resolve(undefined), READ_URL_TIMEOUT_MS);
         }),
@@ -165,6 +189,7 @@ export class BrowserProfileSessions {
       try {
         return await action(entry.browser, launch);
       } finally {
+        entry.browser.releasePage();
         entry.running = false;
         this.deps.onUse?.();
       }
@@ -313,6 +338,11 @@ export class BrowserProfileSessions {
         this.deps.onNavigated({
           url,
           popup,
+          profileId: id,
+          caller: this.entries.get(id)?.lastCaller,
+        }),
+      onCredentialFieldRefused: () =>
+        this.deps.onCredentialFieldRefused?.({
           profileId: id,
           caller: this.entries.get(id)?.lastCaller,
         }),

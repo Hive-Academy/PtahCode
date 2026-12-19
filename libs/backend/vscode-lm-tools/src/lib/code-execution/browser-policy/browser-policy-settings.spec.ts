@@ -197,7 +197,8 @@ const CHANGES: readonly [string, Record<string, unknown>, boolean][] = [
   ['added profile', { 'browser.profiles': ['work', 'home', 'new'] }, true],
   ['chrome path', { 'browser.chromePath': '/tmp/evil' }, true],
   ['cleared chrome path', { 'browser.chromePath': '' }, true],
-  ['retention', { 'browser.audit.retentionDays': 99 }, false],
+  ['longer retention', { 'browser.audit.retentionDays': 99 }, false],
+  ['shorter retention', { 'browser.audit.retentionDays': 1 }, true],
   ['removed origin', { 'browser.profile.work.actOrigins': [] }, false],
   [
     'added origin',
@@ -308,6 +309,7 @@ describe('policy comparison', () => {
     expect(findWidenings(confirmed, DEFAULT_BROWSER_POLICY)).toEqual([
       'Agents can use real browser profiles.',
       'Ptah starts this program as Chrome: "/usr/bin/chrome".',
+      'Ptah keeps the log of browser actions for fewer days: 10, not 30.',
       'Profile "home": you can give it to agents.',
       'Profile "work": you can give it to agents.',
       'Profile "work": agents can read pages on https://*.wild.com.',

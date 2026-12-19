@@ -101,6 +101,8 @@ export class BrowserProfileRuntime {
           state: engine.current(),
         }),
       onNavigated: (navigation) => this.guard.recordNavigation(navigation),
+      onCredentialFieldRefused: (refusal) =>
+        this.guard.recordCredentialFieldRefused(refusal),
       onUse: () => this.startPolling(),
       logger,
     });

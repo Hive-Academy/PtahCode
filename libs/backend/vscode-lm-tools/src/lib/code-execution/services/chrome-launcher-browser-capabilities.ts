@@ -26,6 +26,7 @@ import {
   sameWorkspaceRoots,
   toolMayReadPage,
 } from '../namespace-builders/browser-file-url';
+import { blockProfileDebugPort } from '../namespace-builders/private-network';
 import {
   BrowserRequestGuard,
   type NavigationWatch,
@@ -79,6 +80,8 @@ const PROFILE_INACTIVITY_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
 const PROFILE_MAX_LIFETIME_MS = 8 * 60 * 60 * 1000; // 8 hours
 const MAX_NETWORK_ENTRIES = 500;
 
+const PAGE_CHANGED_MESSAGE =
+  'The page changed before the action could run. Read the page again.';
 const CREDENTIAL_FIELD_MESSAGE =
   'Blocked by browser policy: credential-field (Ptah never types passwords, one-time codes or recovery codes)';
 
@@ -93,6 +96,11 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
   /** Request guard of both clients. */
   private guard: BrowserRequestGuard | null = null;
   private _connected = false;
+  /** Default script context of each frame in the agent's tab, by frame id. */
+  private readonly frameContexts = new Map<string, string>();
+  /** Set by holdPage(): the only script context that an action may use. */
+  private heldContext: string | undefined;
+  private releaseDebugPort: (() => void) | undefined;
   private startedAt: number | null = null;
   private inactivityTimer: ReturnType<typeof setTimeout> | null = null;
   private lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -312,6 +320,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
         returnByValue,
         awaitPromise: true,
         timeout: 10000,
+        ...this.heldContextParams(),
       });
 
       if (result.exceptionDetails) {
@@ -330,7 +339,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       return {
         value: null,
         type: 'error',
-        error: error instanceof Error ? error.message : String(error),
+        error: this.scriptErrorMessage(error),
       };
     }
   }
@@ -395,6 +404,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       // No other await may sit between this check and the insert: page script
       // can move the focus in that time.
       if (this.sessionProfile && (await this.focusedFieldRefused(Runtime))) {
+        this.reportCredentialFieldRefused();
         return { success: false, error: CREDENTIAL_FIELD_MESSAGE };
       }
       await Input.insertText({ text });
@@ -656,6 +666,9 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
           `(${error instanceof Error ? error.message : String(error)})`,
       );
     }
+    if (profile) {
+      this.releaseDebugPort = blockProfileDebugPort(this.chrome.port);
+    }
     assertStillWanted();
     try {
       this.client = profile
@@ -685,6 +698,9 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
     try {
       await Page.enable();
       await Network.enable();
+      if (profile) {
+        this.trackFrameContexts(Runtime);
+      }
       await Runtime.enable();
       if (profile) {
         // A service worker that the profile already holds can answer a
@@ -883,6 +899,127 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
     }
   }
 
+  private reportCredentialFieldRefused(): void {
+    try {
+      this.sessionProfile?.onCredentialFieldRefused?.();
+    } catch {
+      // degradation-audit: optional-capability - the report is best effort;
+      // the field is refused in any case.
+    }
+  }
+
+  /** Must run before Runtime.enable, which reports the contexts that exist. */
+  private trackFrameContexts(runtime: any): void {
+    this.frameContexts.clear();
+    runtime.executionContextCreated(
+      (
+        params: {
+          context: {
+            uniqueId?: string;
+            auxData?: { isDefault?: boolean; frameId?: string };
+          };
+        },
+        sessionId?: string,
+      ) => {
+        const { uniqueId, auxData } = params.context;
+        if (
+          sessionId === undefined &&
+          uniqueId &&
+          auxData?.isDefault &&
+          auxData.frameId
+        ) {
+          this.frameContexts.set(auxData.frameId, uniqueId);
+        }
+      },
+    );
+    runtime.executionContextsCleared((_params: unknown, sessionId?: string) => {
+      if (sessionId === undefined) {
+        this.frameContexts.clear();
+      }
+    });
+  }
+
+  async holdPage(): Promise<string | undefined> {
+    this.heldContext = undefined;
+    if (!this.isConnected()) {
+      return undefined;
+    }
+    try {
+      const { Page, Runtime } = this.client;
+      const tree = await Page.getFrameTree();
+      const context = this.frameContexts.get(tree?.frameTree?.frame?.id);
+      if (context === undefined) {
+        return undefined;
+      }
+      // The URL comes from the held document itself, so the two always match.
+      const probe = await Runtime.evaluate({
+        expression: 'location.href',
+        returnByValue: true,
+        timeout: 5000,
+        uniqueContextId: context,
+      });
+      const href: unknown = probe.result?.value;
+      if (probe.exceptionDetails || typeof href !== 'string') {
+        return undefined;
+      }
+      this.heldContext = context;
+      return href;
+    } catch {
+      // degradation-audit: optional-capability - the contract reports a page
+      // that cannot be held as undefined, and the caller then refuses.
+      return undefined;
+    }
+  }
+
+  releasePage(): void {
+    this.heldContext = undefined;
+  }
+
+  private heldContextParams(): { uniqueContextId?: string } {
+    return this.heldContext === undefined
+      ? {}
+      : { uniqueContextId: this.heldContext };
+  }
+
+  /** Chrome reports a held document that is gone as an unknown context. */
+  private scriptErrorMessage(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error);
+    return this.heldContext !== undefined &&
+      /uniqueContextId|context (?:with specified id|was destroyed)/i.test(
+        message,
+      )
+      ? PAGE_CHANGED_MESSAGE
+      : message;
+  }
+
+  /**
+   * Keeps a frame of a recording. On a real profile a frame is dropped while
+   * the page is one that the policy does not let the agent read.
+   */
+  private async keepRecordingFrame(data: string): Promise<void> {
+    const { recorder, sessionProfile } = this;
+    if (sessionProfile) {
+      try {
+        const url = await this.readCurrentUrl();
+        if (
+          url === undefined ||
+          (await sessionProfile.allowDocumentRequest(url, {
+            popup: false,
+          })) !== true
+        ) {
+          return;
+        }
+      } catch {
+        // degradation-audit: optional-capability - a frame whose page cannot
+        // be checked is dropped (fail closed).
+        return;
+      }
+    }
+    if (recorder === this.recorder && recorder?.isRecording()) {
+      recorder.addFrame(data);
+    }
+  }
+
   private maxLifetimeMs(): number {
     return this.sessionProfile ? PROFILE_MAX_LIFETIME_MS : MAX_LIFETIME_MS;
   }
@@ -947,6 +1084,10 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
         if (this.chrome === chrome) {
           this.chrome = null;
         }
+        this.releaseDebugPort?.();
+        this.releaseDebugPort = undefined;
+        this.heldContext = undefined;
+        this.frameContexts.clear();
         this.sessionProfile = undefined;
         this.screencastListenerRegistered = false;
         this.startedAt = null;
@@ -1013,6 +1154,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
       expression: string;
       returnByValue: boolean;
       timeout: number;
+      uniqueContextId?: string;
     }): Promise<{ result?: { value?: unknown }; exceptionDetails?: unknown }>;
   }): Promise<boolean> {
     try {
@@ -1020,6 +1162,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
         expression: FOCUSED_FIELD_PROBE_EXPRESSION,
         returnByValue: true,
         timeout: 5000,
+        ...this.heldContextParams(),
       });
       return (
         probe.exceptionDetails !== undefined ||
@@ -1153,9 +1296,7 @@ export class ChromeLauncherBrowserCapabilities implements IBrowserCapabilities {
             Page.screencastFrameAck({ sessionId: params.sessionId }).catch(
               (_ackError: unknown) => {},
             );
-            if (this.recorder?.isRecording()) {
-              this.recorder.addFrame(params.data);
-            }
+            void this.keepRecordingFrame(params.data);
           },
         );
         this.screencastListenerRegistered = true;

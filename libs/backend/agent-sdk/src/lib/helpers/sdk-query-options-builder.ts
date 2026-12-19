@@ -26,6 +26,7 @@ import {
 import {
   PLATFORM_TOKENS,
   INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
+  isGatewayRoutingId,
   resolveWorkspaceSkillPath,
   type FirstCallSections,
   type HostKind,
@@ -2863,7 +2864,8 @@ export class SdkQueryOptionsBuilder {
         cronWriteApproval: true,
         // A chat tab has a person who can answer the approval card that the
         // MCP server shows for an action on a real browser profile.
-        browserApproval: true,
+        // A sender in a messaging app is not that person.
+        browserApproval: !isGatewayRoutingId(routingSessionId),
         // A bound gateway means the gateway gate is installed (see above).
         ...(this.mcpGateway && {
           gatewayApproval: { mode: 'host-prompted' },

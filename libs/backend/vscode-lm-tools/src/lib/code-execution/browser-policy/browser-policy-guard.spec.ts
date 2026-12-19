@@ -101,6 +101,14 @@ describe('BrowserPolicyGuard session kind', () => {
       'child',
     );
     expect(guard.sessionKindOf(session)).toBe('unattended');
+    // A sender in a messaging app is not the person at this computer.
+    expect(
+      guard.sessionKindOf({
+        ...session,
+        sessionId: 'gw-42',
+        browserApproval: true,
+      }),
+    ).toBe('unattended');
     expect(guard.sessionKindOf(undefined)).toBe('unattended');
     for (const kind of [
       'agent',
@@ -294,7 +302,8 @@ describe('BrowserPolicyGuard approval', () => {
       sessionId: 's1',
       tool: 'click',
       origin: 'https://act.com',
-      summary: 'Click "#buy" on https://act.com',
+      summary:
+        'The agent of a main chat (session s1) asks to use your browser profile "work" once.\nClick "#buy" on https://act.com',
       signal: undefined,
     });
     expect(audit.append.mock.calls[0][0]).toMatchObject({
@@ -383,6 +392,9 @@ describe('BrowserPolicyGuard approval', () => {
     });
     approval.prompt.mockResolvedValueOnce('rejected');
     await guard.authorize(CLICK);
+    expect(approval.prompt.mock.calls[0][0].summary).toContain(
+      'If you allow it, Ptah does not ask again in this session',
+    );
     await guard.authorize(CLICK);
     expect(approval.prompt).toHaveBeenCalledTimes(2);
 
@@ -456,6 +468,31 @@ describe('BrowserPolicyGuard.recordNavigation', () => {
       throw new Error('disk full');
     });
     expect(() => guard.recordNavigation(navigation)).not.toThrow();
+    expect(logger.warn).toHaveBeenCalled();
+  });
+});
+
+describe('BrowserPolicyGuard.recordCredentialFieldRefused', () => {
+  it('writes a denied line, and never throws', async () => {
+    const { guard, audit, logger } = await setup();
+    const refusal = {
+      profileId: 'work',
+      caller: { binding: PERSON, kind: 'main' as const },
+    };
+    guard.recordCredentialFieldRefused(refusal);
+    expect(audit.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tool: 'type',
+        decision: 'denied',
+        rule: 'credential-field',
+        profileId: 'work',
+        sessionId: 's1',
+      }),
+    );
+    audit.append.mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    expect(() => guard.recordCredentialFieldRefused(refusal)).not.toThrow();
     expect(logger.warn).toHaveBeenCalled();
   });
 });

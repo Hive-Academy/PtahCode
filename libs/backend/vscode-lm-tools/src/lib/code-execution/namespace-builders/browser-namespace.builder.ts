@@ -31,7 +31,7 @@ import {
   BrowserProfileGate,
   type BrowserProfileHost,
 } from './browser-profile-gate';
-import { hostBlockedReason } from './private-network';
+import { urlBlockedReason } from './private-network';
 
 /**
  * Platform-specific browser automation capabilities interface.
@@ -99,6 +99,8 @@ export interface BrowserProfileLaunch {
     url: string,
     context: { popup: boolean },
   ) => void;
+  /** Called when `type` refuses a credential field. Best effort. */
+  readonly onCredentialFieldRefused?: () => void;
 }
 
 export interface IBrowserCapabilities {
@@ -174,6 +176,17 @@ export interface IBrowserCapabilities {
   getCurrentUrl?(): Promise<string | undefined>;
 
   /**
+   * Ties the next script, click and typing calls to the document that is open
+   * now, and returns its URL. After a navigation these calls fail, so that an
+   * action which was checked for one page never runs on another one.
+   * `undefined` when no document can be held.
+   */
+  holdPage?(): Promise<string | undefined>;
+
+  /** Ends {@link holdPage}. */
+  releasePage?(): void;
+
+  /**
    * Id of the profile that the current browser process uses, also while it
    * starts or closes. `undefined` for a sandbox browser or no browser.
    */
@@ -242,7 +255,7 @@ export async function validateBrowserUrl(
     if (!['http:', 'https:'].includes(parsed.protocol)) {
       return `Blocked: ${parsed.protocol} URLs are not allowed. Only http:, https:, and workspace file: URLs are permitted.`;
     }
-    return await hostBlockedReason(parsed.hostname, allowLocalhost);
+    return await urlBlockedReason(parsed, allowLocalhost);
   } catch {
     return `Blocked: Invalid URL "${url}". Only valid http:, https:, and workspace file: URLs are allowed.`;
   }
@@ -371,9 +384,9 @@ function buildCapabilityBackedBrowserNamespace(
           { tool: 'navigate', targetUrl: params.url },
           async (browser, profile) => {
             browser.configureSession({
-              ...(params.headless !== undefined && {
-                headless: params.headless,
-              }),
+              // The user must see each window of a real profile.
+              ...(params.headless !== undefined &&
+                !profile && { headless: params.headless }),
               ...(params.viewport && { viewport: params.viewport }),
               workspaceRoots,
               allowLocalhost,

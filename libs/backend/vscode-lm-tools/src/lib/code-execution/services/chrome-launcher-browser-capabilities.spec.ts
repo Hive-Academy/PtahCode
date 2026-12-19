@@ -25,14 +25,19 @@
  *   - dns.promises.lookup        → public address, no spec may reach a resolver
  */
 
+import 'reflect-metadata';
 import { promises as dns } from 'node:dns';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { BrowserProfileLaunch } from '../namespace-builders/browser-namespace.builder';
+import {
+  validateBrowserUrl,
+  type BrowserProfileLaunch,
+} from '../namespace-builders/browser-namespace.builder';
 import { ChromeLauncherBrowserCapabilities } from './chrome-launcher-browser-capabilities';
+import { ScreenRecorderService } from './screen-recorder.service';
 
 // ---------------------------------------------------------------------------
 // Mocks — chrome-launcher + chrome-remote-interface
@@ -97,6 +102,8 @@ interface CdpStubs {
     responseListener?: (params: unknown) => void;
   };
   Runtime: {
+    executionContextCreated: jest.Mock;
+    executionContextsCleared: jest.Mock;
     enable: jest.Mock;
     evaluate: jest.Mock;
     runIfWaitingForDebugger: jest.Mock;
@@ -176,6 +183,8 @@ function buildCdpStubs(): CdpStubs {
 
   const Runtime = {
     enable: jest.fn().mockResolvedValue(undefined),
+    executionContextCreated: jest.fn(),
+    executionContextsCleared: jest.fn(),
     runIfWaitingForDebugger: jest.fn().mockResolvedValue(undefined),
     evaluate: jest.fn().mockResolvedValue({
       result: {
@@ -1672,6 +1681,99 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       });
     });
 
+    describe('holdPage()', () => {
+      const PAGE = 'https://example.com/';
+      const context = (uniqueId: string, frameId = 'top', isDefault = true) =>
+        cdp.Runtime.executionContextCreated.mock.calls[0][0]({
+          context: { uniqueId, auxData: { isDefault, frameId } },
+        });
+
+      beforeEach(async () => {
+        await start();
+        cdp.Page.getFrameTree.mockResolvedValue({
+          frameTree: { frame: { id: 'top', url: PAGE } },
+        });
+        cdp.Runtime.evaluate.mockResolvedValue({
+          result: { value: PAGE, type: 'string' },
+        });
+      });
+
+      it('ties scripts to the document that it read, until the release', async () => {
+        context('doc-1');
+        context('frame-1', 'child');
+        context('isolated-1', 'top', false);
+        await expect(caps.holdPage()).resolves.toBe(PAGE);
+        // The page navigates after the check.
+        context('doc-2');
+        await caps.evaluate('1');
+        expect(cdp.Runtime.evaluate).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            expression: '1',
+            uniqueContextId: 'doc-1',
+          }),
+        );
+        caps.releasePage();
+        await caps.evaluate('2');
+        expect(cdp.Runtime.evaluate.mock.lastCall[0]).not.toHaveProperty(
+          'uniqueContextId',
+        );
+      });
+
+      it('reports a held document that is gone', async () => {
+        context('doc-1');
+        await caps.holdPage();
+        cdp.Runtime.evaluate.mockRejectedValue(
+          new Error('uniqueContextId not found'),
+        );
+        await expect(caps.evaluate('1')).resolves.toMatchObject({
+          type: 'error',
+          error: expect.stringContaining('The page changed'),
+        });
+      });
+
+      it('gives undefined when no document can be held', async () => {
+        await expect(caps.holdPage()).resolves.toBeUndefined();
+        context('doc-1');
+        cdp.Runtime.executionContextsCleared.mock.calls[0][0]({});
+        await expect(caps.holdPage()).resolves.toBeUndefined();
+        context('doc-2');
+        cdp.Runtime.evaluate.mockRejectedValue(new Error('gone'));
+        await expect(caps.holdPage()).resolves.toBeUndefined();
+      });
+    });
+
+    it('closes the debug port of the profile to a sandbox browser while it runs', async () => {
+      const url = 'http://127.0.0.1:9222/json/version';
+      await start();
+      await expect(validateBrowserUrl(url, true)).resolves.toMatch(
+        /controls a real browser profile/,
+      );
+      await caps.close();
+      await expect(validateBrowserUrl(url, true)).resolves.toBeUndefined();
+    });
+
+    it('drops recording frames of a page that the policy refuses', async () => {
+      const addFrame = jest.spyOn(ScreenRecorderService.prototype, 'addFrame');
+      await start();
+      await caps.startRecording();
+      const onFrame = cdp.Page.screencastFrame.mock.calls[0][0];
+      const show = async (url: string, data: string) => {
+        cdp.Page.getFrameTree.mockResolvedValue({
+          frameTree: { frame: { url } },
+        });
+        onFrame({ data, metadata: { timestamp: 0 }, sessionId: 1 });
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+      };
+      allowDocumentRequest.mockImplementation(
+        (url: string) => !url.includes('/settings'),
+      );
+      await show('https://example.com/home', 'A');
+      await show('https://example.com/settings/account', 'B');
+      await show('https://example.com/home', 'C');
+      expect(addFrame.mock.calls.map(([data]) => data)).toEqual(['A', 'C']);
+      addFrame.mockRestore();
+    });
+
     describe('type()', () => {
       const REFUSED = {
         success: false,
@@ -1716,9 +1818,11 @@ describe('ChromeLauncherBrowserCapabilities', () => {
         ['a probe exception', async () => ({ exceptionDetails: {} })],
         ['a failed probe', () => Promise.reject(new Error('gone'))],
       ])('refuses %s and never inserts text', async (_name, probe) => {
-        await start();
+        const onCredentialFieldRefused = jest.fn();
+        await start({ onCredentialFieldRefused });
         expect(await typeInto(probe)).toEqual(REFUSED);
         expect(cdp.Input.insertText).not.toHaveBeenCalled();
+        expect(onCredentialFieldRefused).toHaveBeenCalledTimes(1);
       });
 
       it('does not probe in sandbox mode', async () => {
