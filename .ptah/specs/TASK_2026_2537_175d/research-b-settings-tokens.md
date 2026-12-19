@@ -9,7 +9,7 @@ Evidence is worktree-relative. Paths starting with `chat/`, `chat-ui/`, `core/`,
 - **TW** = `apps/ptah-extension-webview/tailwind.config.js`
 - **CSS** = `apps/ptah-extension-webview/src/styles.css`
 - **Tokens** = `libs/frontend/ui/src/lib/tokens/ptah-tokens.css`
-- **P** = `/home/abdo/projects/PtahCode/.ptah/tmp/intern-replay-2026-12-19/a5/prototypes/parts-v4/03-css-new.html`
+- **P** = `/home/dev/projects/PtahCode/.ptah/tmp/intern-replay-2026-12-19/a5/prototypes/parts-v4/03-css-new.html`
 
 ## Display preferences
 

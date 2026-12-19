@@ -56,7 +56,7 @@ choice (Q1) and the spec. None of the changes comes from a change of the data sh
 
 | Fact | Evidence |
 |---|---|
-| On 2026-12-15 the user chose "concept C closed, concept D opened": a chip strip (Ticker, V3) as the closed state, and the segmented-bar Ledger (V4) as the opened state. | `/home/abdo/projects/PtahCode/.ptah/specs/TASK_2026_2492_b6ba/context.md:13–26` |
+| On 2026-12-15 the user chose "concept C closed, concept D opened": a chip strip (Ticker, V3) as the closed state, and the segmented-bar Ledger (V4) as the opened state. | `/home/dev/projects/PtahCode/.ptah/specs/TASK_2026_2492_b6ba/context.md:13–26` |
 | Commit `047db7fcf5` (2026-12-16 11:26) built both. The ledger was the opened state of one section-level disclosure. | commit message |
 | Review fixes `5e2da60b07`, `8c387997af`, `86a6a7b915` and `2adb5c823d` changed the ledger. They closed every review and CI finding (sourceless meter, usage-only reading, segment floor, `ui-class-audit` rule). | commit messages and `git show --stat` |
 | The before-and-after capture showed the closed strip only: "the scenario captures the closed strip, never the ledger". | `TASK_2026_2492_b6ba/before-after.md:94` |

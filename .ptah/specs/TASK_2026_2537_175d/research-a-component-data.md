@@ -6,7 +6,7 @@
 
 Paths are worktree-relative except A5. A letter followed by line numbers cites the file below.
 
-- A5 = `/home/abdo/projects/PtahCode/.ptah/tmp/intern-replay-2026-12-19/a5`. H = A5/prototypes/parts-v4/06-limits.html, C = A5/prototypes/parts-v4/03-css-new.html, J = A5/prototypes/sample-data.v2.json, M = A5/data-model.md.
+- A5 = `/home/dev/projects/PtahCode/.ptah/tmp/intern-replay-2026-12-19/a5`. H = A5/prototypes/parts-v4/06-limits.html, C = A5/prototypes/parts-v4/03-css-new.html, J = A5/prototypes/sample-data.v2.json, M = A5/data-model.md.
 - F = `libs/frontend`, S = `libs/shared/src/lib`, B = `libs/backend/rpc-handlers/src/lib`.
 - I = F/chat/src/lib/components/organisms/session-inspector/session-inspector.component (append .ts or .html).
 - L = F/chat-ui/src/lib/molecules/session/inspector-stats/inspector-limits-lanes.component.ts.

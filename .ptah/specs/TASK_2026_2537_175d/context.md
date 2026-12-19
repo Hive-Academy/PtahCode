@@ -14,12 +14,12 @@ option, a toggle, so the stats sidebar can show the segmented bars instead of th
 The visual reference came from the V4 prototype of TASK_2026_2492_b6ba. It is a standalone HTML
 page, not an Angular component. Use it as a visual reference only.
 
-- Prototype page: `/home/abdo/projects/PtahCode/.ptah/tmp/intern-replay-2026-12-19/a5/prototypes/v4.intern.html`
+- Prototype page: `/home/dev/projects/PtahCode/.ptah/tmp/intern-replay-2026-12-19/a5/prototypes/v4.intern.html`
 - Markup: `.../a5/prototypes/parts-v4/06-limits.html`
 - CSS: `.../a5/prototypes/parts-v4/03-css-new.html` (lines 9–53)
 - Design brief and data model: `.../a5/design-brief.md`, `.../a5/data-model.md`
 - Sample data: `.../a5/prototypes/sample-data.v2.json`
-- Original task archive (read-only): `/home/abdo/projects/PtahCode/.ptah/specs/TASK_2026_2492_b6ba/`
+- Original task archive (read-only): `/home/dev/projects/PtahCode/.ptah/specs/TASK_2026_2492_b6ba/`
 
 ## History that matters
 
