@@ -1,0 +1,125 @@
+# Learning-set contract v1: routing outcomes (R3)
+
+Status: draft for review, 2026-12-19. Nothing is exported. R1 writes the source records, this contract reads them. R1 owner: TASK_2026_2554_fc6c, PR 3 (recording, with fix F3).
+
+## 1. What one row teaches
+
+**Input:** one task and one candidate. **Target:** `pass` or `fail`, the first CI result.
+
+The intern predicts whether a candidate will pass. Ptah asks for each candidate and ranks them. Why not train on "best choice": logs show only the lane that ran, and that lane was mostly picked by an agent. A "choice" set (`routing-choice`) is allowed only from replays where at least 2 candidates ran the same task. It is not part of v1.
+
+**Unit: one row per pull request and model.** Not one per run. Of 35 pull requests with one implementing model and a CI result, only 9 had exactly one implement run (7 pass, 2 fail, measured).
+
+## 2. Fields
+
+Every field has an origin. `host` = Ptah code, `ci` = GitHub, `provider` = usage API, `agent` = chosen by a model.
+
+| Field | Origin | Role |
+|---|---|---|
+| `schema_version`, `host_version`, `decided_at` | host | Metadata |
+| `group_id` (keyed hash of the pull request), `task_group_id` | host | Split only, never in the prompt |
+| `phase_kind`, `required_capabilities`, `planned_tokens` | host if derived by rule, else agent | Input |
+| `task_type`, `depth`, `task_kind` | agent today | Input, blocked in the strict profile |
+| `candidate`: context size, tools, effort, limit state, percent used, hours to reset, billing | host, provider | Input |
+| `candidate_history`: passes, fails, unknowns, median minutes, **counted only before `decided_at`** | host | Input |
+| `lane`, `model` | host | Metadata. The prompt says only "candidate" |
+| `selection_source`, `user_verified_pin` | host | Metadata, for bias checks |
+| `first_ci`: pass, fail, unknown | ci | **Target** |
+| `rework`, `minutes`, `tokens`, `files_changed`, `lines_changed` | host, git | Analysis only |
+
+**Leak rule.** Anything known only after the run must not be in the input. This corrects `router-plan.md`: the real file and line counts are not valid inputs. Only a size planned before the start is.
+
+No free text in v1: no brief, summary, reason, review text, path, branch, title or user words.
+
+## 3. Quality rules
+
+A row is dropped and counted under the first rule that it breaks.
+
+| # | Drop when |
+|---|---|
+| Q1 | No decision snapshot. **All rows recorded today fail here** |
+| Q2 | No `host_version`, or the row is from before the lane-pin release (TASK_2026_2546_0a2b) |
+| Q3 | Target is unknown: no CI result, cancelled, or the same commit first failed and then passed |
+| Q4 | More than one implementing model in the pull request, or `unclaimed_share` is missing or above 20% (starting value, judgment). See below |
+| Q5 | Model unknown, or `resolved_model` disagrees with the requested model |
+| Q6 | The student model ran. A record with no model never overwrites a known one |
+| Q7 | Stopped by the user, usage limit, login or infrastructure failure |
+| Q8 | A value outside its enum or range, or any free text |
+| Q9 | A field of origin `agent`, in the strict profile |
+| Q10 | Row longer than 2,048 tokens with the real template. Never truncate |
+| Q11 | The local secret and personal-data scan finds anything. The whole export then stops |
+
+**Q4 in detail.** Who made the commit is not evidence: worker lanes never commit, so the coordinating agent commits everything. `unclaimed_share` is the share of the pull request's changed code files that no implementing run lists as changed. It shows work by the parent agent or a person without naming who did it. Limits: it works per file, not per line, and it misses an edit by the parent in a file that a lane also changed. Check 20 pull requests by hand before the 20% limit is trusted.
+
+"Delivered" is never a target. A missing result is `unknown`, never `fail`.
+
+**Profiles.** `strict` excludes every `agent` field and is the only one allowed now. `full` adds enums that an agent chose. It stays blocked until Anthropic's terms question is answered. Risk: `strict` may say too little about the task. Then derive task kind by rule from planned paths, not from an agent.
+
+## 4. Split
+
+1. Group by pull request, then join groups that share a task. A group is never divided.
+2. Held-out = the newest 20% of groups by `decided_at`. Choose the cut-off date once and store it.
+3. Everything after the cut-off is held out, until a new set version is made.
+4. Drop training groups whose CI result arrived after the cut-off, so no later knowledge enters.
+5. Fail the export if a group, task or row hash is in both parts.
+6. Report pass rate and rows per lane for both parts. Minimum for a first comparison: 30 held-out groups with both results present (judgment).
+
+Balance: keep the natural pass rate in held-out. Report skew in training and do not copy rows to hide it.
+
+## 5. Version and hash
+
+- Name: `routing-outcome-v<schema>.<build>`. A published build never changes. A fix makes a new build.
+- `manifest.json`: schema version, exporter commit, source database time, cut-off date, host versions, counts per rule Q1-Q11, rows per lane and target, tokenizer hash, profile, and SHA-256, size and row count of each file.
+- Rows are sorted by row hash and written as canonical JSON, so the same input gives the same bytes.
+- Before training: copy the files to a read-only folder and check the hashes. After training: check them again and store them with the adapter hash. The last run recorded no hash.
+
+## 6. Export contract
+
+Folder: `~/.ptah/intern-datasets/routing-outcome/<version>/`, owner-only, never in the repository.
+
+| File | Content |
+|---|---|
+| `train.jsonl`, `heldout.jsonl` | Only `messages`: one user message and one assistant message, `pass` or `fail` |
+| `records.jsonl` | Full rows with metadata, same order and row hash |
+| `rejected.jsonl` | Row hash and rule number only |
+| `manifest.json` | Section 5 |
+
+- The user message comes from one renderer function that the live shadow call also uses. A test compares both byte for byte.
+- Same template, system text and reasoning mode (off) in training and serving.
+- The loss covers only the assistant message. Prove it with the trainer's real labels on 3 rows before training.
+- `--audit` is the default and prints counts. `--export` needs a separate user approval. The exporter opens the database read-only and uses no network. R1 must therefore store the CI result first.
+- Each rule needs a test with one poisoned row that it must reject.
+
+## 7. What R1 must store
+
+Decision snapshot with all candidates, `host_version`, `route_id`, pull request number, first CI result with its commit, number of implementing runs and models in the pull request, `user_verified_pin`, and the origin of each task field. Also:
+
+- `changed_files` per run (paths stay in the source record and are never exported). The agent output journal already collects a `changedFiles` list: `agent-output-journal.service.ts:54`. Its completeness is not checked.
+- `head_sha` at run start. It gives the exact base for a replay. It does not prove authorship: 279 of 464 implement runs overlapped another non-review run in the same worktree (measured).
+- `skills_delivered` (slugs) and `skill_delivery`. Metadata in v1, so that runs with and without a skill are not mixed unseen. This is fix F3 of TASK_2026_2554_fc6c.
+
+Store the score's parts (CI, rework, time, limit use), not only one number: a formula can change, the parts cannot be rebuilt.
+
+Attribution for the score: CI belongs to the pull request. With several runs, do not give each run the CI result as if it were its own.
+
+## 8. Three real records
+
+From `lane_outcome_records` joined to GitHub CI on 2026-12-19. IDs, branches, sessions and times are removed. `null` means that Ptah did not store it. **All three are rejected today**, which shows the gap R1 closes.
+
+```json
+{"schema_version":1,"host_version":null,"day":"2026-12-12","phase_kind":"implement","task_type":"FEATURE","depth":"Partial","candidate":{"effort":"medium","limit_state":null,"used_pct":null},"lane":"codex","model":"gpt-6.3-astra","selection_source":"pin","user_verified_pin":null,"implement_runs_in_pr":1,"minutes":5.2,"first_ci":"pass","rejected_by":"Q1"}
+{"schema_version":1,"host_version":null,"day":"2026-12-12","phase_kind":"implement","task_type":"FEATURE","depth":"Partial","candidate":{"effort":"medium","limit_state":null,"used_pct":null},"lane":"codex","model":"gpt-6.3-astra","selection_source":"pin","user_verified_pin":null,"implement_runs_in_pr":5,"minutes":5.7,"first_ci":"fail","rejected_by":"Q1"}
+{"schema_version":1,"host_version":null,"day":"2026-12-18","phase_kind":"implement","task_type":"FEATURE","depth":"Partial","candidate":{"effort":"medium","limit_state":null,"used_pct":null},"lane":"codex","model":"gpt-6.3-astra","selection_source":"pin","user_verified_pin":null,"implement_runs_in_pr":4,"minutes":1.4,"first_ci":"unknown","rejected_by":"Q1"}
+```
+
+Rows 1 and 2 have the same stored input and opposite results. Without the snapshot and a planned size, no model can learn the difference. In all three, the store marks the model's origin as `unknown`, so they would also need proof for Q5.
+
+## 9. Blocked
+
+Any set with text written by Claude, the `full` profile, memories as training text, and `routing-choice` until replays are approved.
+
+## 10. Open questions
+
+- Answered by TASK_2026_2554_fc6c: the host cannot tell who changed code today. The outcome table has no commit, branch or skill column (checked). A Claude trailer is on 613 of 636 commits since 12 December (measured), so it separates nobody. Q4 now uses `unclaimed_share`.
+- Is the first CI result stable enough? The share of flaky failures is not measured.
+- Yield is unknown. If Q4 allows only single-run pull requests, today's rate is 9 in about 8 days. Review after 2 weeks of R1 data.
