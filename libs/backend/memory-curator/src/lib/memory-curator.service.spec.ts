@@ -3046,6 +3046,23 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       expect(mocks.insertMemoryWithChunks.mock.calls[0]).toHaveLength(2);
     });
 
+    it('forwards the caller\'s sourceMessageIds to every inserted memory (TASK_2026_2561, finding A)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const resolve = jest.fn().mockResolvedValue([draft]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+        sourceMessageIds: ['1', '2'],
+      });
+
+      expect(mocks.insertMemoryWithChunks.mock.calls[0][0]).toMatchObject({
+        sourceMessageIds: ['1', '2'],
+      });
+    });
+
     it('redacts a credential and masks the home directory before inserting (TASK_2026_2561, finding D)', async () => {
       const mocks = mockStore();
       collect.mockResolvedValue(candidateSet([]));

@@ -167,6 +167,14 @@ type CurateInput = CuratorCallOptions & {
    * `false` defers the pass as `stalled`.
    */
   captureOwnerHolds?: () => boolean;
+  /**
+   * The `observation_queue` row ids this pass's transcript was drained from
+   * (TASK_2026_2561, finding A). Forwarded verbatim to every memory this
+   * pass inserts, as `MemoryInsert.sourceMessageIds`. Omitted when the
+   * transcript was not drained from the queue (e.g. the boot scan's
+   * jsonl-only path), leaving provenance on those rows unknown, not absent.
+   */
+  sourceMessageIds?: readonly string[];
 };
 
 /** The deferral detail of a pass stopped before its first window. */
@@ -875,6 +883,7 @@ export class MemoryCuratorService {
             type: r.type,
             concepts: r.concepts,
             files,
+            sourceMessageIds: input.sourceMessageIds,
           },
           [
             {

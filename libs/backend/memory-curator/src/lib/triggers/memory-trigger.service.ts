@@ -1574,6 +1574,11 @@ export class MemoryTriggerService {
         ...(owner.kind === 'bot' ? {} : { workspaceRoot }),
         transcript,
         salienceBoost,
+        // Finding A (TASK_2026_2561): the drained row ids are the only
+        // record of which observations this transcript came from. Forward
+        // them so every memory this pass inserts carries real provenance
+        // instead of an empty `source_message_ids`.
+        sourceMessageIds: drainedRows.map((r) => String(r.id)),
         ...(owner.kind === 'bot' ? { access: owner.access } : {}),
       });
       if (stats.outcome === 'stalled') {

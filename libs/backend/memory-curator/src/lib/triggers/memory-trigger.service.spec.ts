@@ -3790,6 +3790,19 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
       h.service.stop();
     });
 
+    it('passes the drained row ids as sourceMessageIds (TASK_2026_2561, finding A)', async () => {
+      const resolver = resolverReturning(() => ({ kind: 'none' }));
+      const h = harness({ resolver });
+      h.service.start();
+      h.stop.fire(stopPayload());
+
+      await expect(
+        h.service.curateSessionForTaskEnd('s1', '/ws'),
+      ).resolves.toMatchObject({ kind: 'ran' });
+      expect(h.curate.mock.calls[0][0].sourceMessageIds).toEqual(['1']);
+      h.service.stop();
+    });
+
     it('an unbound resolver treats every session as ordinary', async () => {
       const h = harness({ resolver: null });
       h.service.start();
