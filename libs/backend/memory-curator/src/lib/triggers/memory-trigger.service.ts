@@ -1962,6 +1962,13 @@ export class MemoryTriggerService {
    */
   private async runBacklogRecovery(root: string): Promise<void> {
     if (!this.readMemoryEnabled()) return;
+    // Checked once, before touching any candidate (TASK_2026_2561 review):
+    // the back-off is global, so every candidate would be deferred alike —
+    // same reasoning as `heldByNetworkBackoff`'s other call sites, just
+    // hoisted above the loop since one outage otherwise blocks up to
+    // BACKLOG_RECOVERY_BATCH candidates one at a time, each after its own
+    // owner resolution and transcript read.
+    if (this.heldByNetworkBackoff('(backlog-recovery)', 'boot')) return;
     const candidates = this.observationQueue.listDeferredSessions(
       BACKLOG_RECOVERY_QUERY_LIMIT,
     );
@@ -1984,6 +1991,15 @@ export class MemoryTriggerService {
         break;
       }
       dispatched++;
+      // A recovered session gets exactly one attempt per deferral, not
+      // `MAX_FAILED_PASS_RETRIES` spread across future boots (TASK_2026_2561
+      // review): `failedPasses` lives only as long as this process, so a
+      // transcript that always fails would otherwise read as "failure 1"
+      // again on every single restart and never reach the give-up branch,
+      // retrying forever. Pre-arming the counter makes one failure here
+      // terminal, same as the live path's last retry; a success still
+      // clears it below.
+      this.failedPasses.set(candidate.sessionId, MAX_FAILED_PASS_RETRIES);
       await this.invokeCurate(
         candidate.sessionId,
         candidate.workspaceRoot ?? root,

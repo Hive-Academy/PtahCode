@@ -4759,4 +4759,64 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
       sessionId: 'ended-1',
     });
   });
+
+  it('gives up after one failed recovery attempt instead of retrying forever across restarts (TASK_2026_2561 review)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+    });
+
+    await runBoot(h);
+
+    // `failedPasses` is per-process, so without a single-attempt give-up a
+    // session that always fails would read as "failure 1" again on every
+    // fresh restart and never reach MAX_FAILED_PASS_RETRIES: it would be
+    // retried forever. One failed recovery attempt must be terminal instead.
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
+
+    const fresh = buildService({
+      observationQueue: h.queue,
+      rateLimiter: h.rateLimiter,
+      workspace: h.workspace,
+    });
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockResolvedValue(EMPTY_BOOT_RESULT);
+    const freshCurate = fresh.curator.curate as jest.Mock;
+
+    await (
+      fresh.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, 2);
+
+    expect(freshCurate).not.toHaveBeenCalled();
+  });
+
+  it('skips every candidate without reading a transcript while the network back-off holds (TASK_2026_2561 review)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    (h.curator.networkDeferralMs as jest.Mock).mockReturnValue(30_000);
+
+    await runBoot(h);
+
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+  });
 });
