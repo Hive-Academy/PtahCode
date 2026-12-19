@@ -150,6 +150,7 @@ export type {
   InspectorLaneRunDetail,
   ProviderLaneLimitModel,
   LaneSubtotalTileModel,
+  OwnerLimitDetailRow,
   StatsLimitLaneRun,
   StatsLimitViewModel,
   StatsLimitViewModelInput,

@@ -1186,6 +1186,43 @@ describe('inspector provider grouping', () => {
     expect(vm.subtotal).toBeDefined();
   });
 
+  it('keeps account, family, reading and notes in separate fields', () => {
+    const vm = buildStatsLimitViewModel(input({
+      owners: [snapshot(CLAUDE_A, { windows: [weekly({ group: 'Models', label: 'Models · Weekly' })] })],
+      laneRuns: [run(), run({ quotaOwner: CLAUDE_B })],
+    }));
+    expect(vm.providerLimits[0].ownerDetails).toEqual([
+      {
+        owner: 'Claude (subscription)', group: 'Models', label: 'Weekly', value: '40% used',
+        reset: vm.planTiles[0].window?.reset?.short, source: vm.planTiles[0].sourceChips[0], note: '',
+        full: expect.stringContaining(vm.planTiles[0].resetLine),
+      },
+      { owner: CLAUDE_B.key, note: 'Usage unknown', group: '', label: '', value: '', reset: '', source: '' },
+    ]);
+  });
+
+  // TASK_2026_2537_175d: one reading, one place. A window that the charts
+  // draw is removed from the owner rows here, in the model; a window that no
+  // chart shows is kept, because it is the only reading of that family.
+  it('removes an owner row that a chart already draws and keeps one that it does not', () => {
+    const vm = buildStatsLimitViewModel(input({
+      owners: [snapshot(CLAUDE_A, { windows: [
+        weekly({ label: 'Weekly' }),
+        weeklyOpusExhausted(),
+      ] })],
+      laneRuns: [run({ quotaOwner: CLAUDE_A })],
+    }));
+    const provider = vm.providerLimits[0];
+    const drawn = provider.windows.filter(tile => tile.kind === 'window').map(tile => tile.label);
+    expect(drawn).toContain('Weekly');
+    // The drawn window is stated by its chart alone.
+    expect(provider.ownerDetails.map(row => row.label)).not.toContain('Weekly');
+    // A window no chart draws keeps its row, so no reading is lost.
+    for (const row of provider.ownerDetails.filter(entry => entry.note === '')) {
+      expect(drawn).not.toContain(row.label);
+    }
+  });
+
   it('does not combine different recorded accounts into one percentage', () => {
     const vm = buildStatsLimitViewModel(input({ laneRuns: [
       run({ quotaOwner: CLAUDE_A }), run({ quotaOwner: CLAUDE_B }),
@@ -1199,7 +1236,9 @@ describe('inspector provider grouping', () => {
       run({ quotaOwner: CLAUDE_A }), run({ quotaOwner: null }),
     ] }));
     expect(vm.providerLimits[0]).toMatchObject({ ownerState: 'multiple', windows: [], message: 'Multiple accounts' });
-    expect(vm.providerLimits[0].ownerDetails).toContain('Unknown owner · Limits not tracked');
+    expect(vm.providerLimits[0].ownerDetails).toContainEqual({
+      owner: 'Unknown owner', note: 'Limits not tracked', group: '', label: '', value: '', reset: '', source: '',
+    });
     // C2: one rail, one card anatomy. A provider with no single owner has no
     // snapshot and no window, and still renders a card whose notice says so.
     expect(vm.providerLimits[0].card).toMatchObject({

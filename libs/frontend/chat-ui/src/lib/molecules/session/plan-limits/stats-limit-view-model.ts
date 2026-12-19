@@ -47,12 +47,13 @@ import {
   runRow,
   subtotalTile,
 } from './lane-tiles';
-import { sessionPlan, SPEND_TILE_PREFIX, type SessionPlan } from './plan-limit-tiles';
+import { plainWindowLabel, sessionPlan, SPEND_TILE_PREFIX, type SessionPlan } from './plan-limit-tiles';
 import { activePoolKeyFor, providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 import type {
   StatsLimitContext,
   StatsLimitViewModel,
   StatsLimitViewModelInput,
+  OwnerLimitDetailRow,
   ProviderLaneLimitModel,
   PlanLimitTileModel,
   InspectorLaneRunDetail,
@@ -122,12 +123,23 @@ export function buildStatsLimitViewModel(
     const ownerKeys = [...new Set(runs.map(run => run.quotaOwner?.key).filter((key): key is string => !!key))];
     const ownerDetails = ownerKeys.flatMap(key => {
       const owner = input.owners.find(snapshot => snapshot.owner.key === key);
-      if (!owner) return [`${key} · Usage unknown`];
+      if (!owner) return [ownerNote(key, 'Usage unknown')];
+      const name = planConnectionDisplayName(owner.owner) ?? owner.owner.label;
       const plan = sessionPlan({ ...input, sessionOwnerKey: key, sessionModelScope: null }, ctx);
-      const windows = plan.tiles.filter(tile => tile.kind === 'window');
-      return windows.length
-        ? windows.map(tile => `${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · ${tile.label}: ${tile.value} · ${tile.resetLine} · ${tile.sourceChips.join(', ')}`)
-        : [`${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · Limits not tracked`];
+      const windows = inspectorPlanTiles(plan, input.now).filter(tile => tile.kind === 'window');
+      if (!windows.length) return [ownerNote(name, 'Limits not tracked')];
+      return windows.map(tile => ({
+        owner: name,
+        group: tile.window?.group ?? '',
+        label: plainWindowLabel(tile.label, tile.window?.group),
+        value: tile.value,
+        // With no known reset, the line still says why ("reset unknown").
+        reset: tile.window?.reset?.short ?? tile.resetLine,
+        source: tile.sourceChips[0] ?? '',
+        note: '',
+        full: [name, tile.label, tile.value, tile.resetLine, ...tile.sourceChips]
+          .filter(part => part !== '').join(', '),
+      }));
     });
     const hasUnownedRun = runs.some(run => !run.quotaOwner);
     if (ownerKeys.length !== 1 || hasUnownedRun) {
@@ -144,7 +156,7 @@ export function buildStatsLimitViewModel(
         ownerState: multiple ? 'multiple' as const : 'untracked' as const,
         windows: [],
         message,
-        ownerDetails: hasUnownedRun ? [...ownerDetails, 'Unknown owner · Limits not tracked'] : ownerDetails,
+        ownerDetails: hasUnownedRun ? [...ownerDetails, ownerNote('Unknown owner', 'Limits not tracked')] : ownerDetails,
         card: providerLimitCardVm({
           id, title: label, snapshot: null, activePoolKey: null,
           now: input.now, time: input.time,
@@ -161,7 +173,19 @@ export function buildStatsLimitViewModel(
     const ownerPlan = mergePlans(scopes.map(scope =>
       sessionPlan({ ...input, sessionOwnerKey: ownerKey, sessionModelScope: scope }, ctx)));
     represented.add(ownerKey);
-    return providerRow(`provider:${providerKey}`, laneGroupLabel(runs), ownerPlan, ownerSnapshot, ownerDetails, runs);
+    // TASK_2026_2537_175d: one reading, one place. The owner rows list every
+    // window of the account, while the charts above draw the windows of the
+    // scopes in use, so the two overlap. A window that is drawn is removed
+    // here, in the model, and never filtered again while rendering: a view
+    // draws every row it is handed. A window that no chart shows, such as a
+    // model family that no running lane uses, is kept, because dropping it
+    // would lose the only reading of that family.
+    const drawn = new Set(inspectorPlanTiles(ownerPlan, input.now)
+      .filter(tile => tile.kind === 'window')
+      .map(tile => `${tile.window?.group ?? ''}\u0000${plainWindowLabel(tile.label, tile.window?.group)}`));
+    const ownerRows = ownerDetails.filter(row =>
+      row.note !== '' || !drawn.has(`${row.group}\u0000${row.label}`));
+    return providerRow(`provider:${providerKey}`, laneGroupLabel(runs), ownerPlan, ownerSnapshot, ownerRows, runs);
   });
   // Mixed groups show no account windows, so their configured owners still need cards.
   for (const snapshot of input.owners) {
@@ -187,7 +211,7 @@ export function buildStatsLimitViewModel(
     label: string,
     ownerPlan: SessionPlan,
     ownerSnapshot: StatsLimitViewModelInput['owners'][number] | undefined,
-    ownerDetails: string[],
+    ownerDetails: readonly OwnerLimitDetailRow[],
     runs: StatsLimitViewModelInput['laneRuns'],
   ): ProviderLaneLimitModel {
     const windows = inspectorPlanTiles(ownerPlan, input.now).filter(tile =>
@@ -351,6 +375,10 @@ function mergePlans(plans: readonly SessionPlan[]): SessionPlan {
     renderedEvidence,
     ...(indicator && { indicator }),
   };
+}
+
+function ownerNote(owner: string, note: string): OwnerLimitDetailRow {
+  return { owner, note, group: '', label: '', value: '', reset: '', source: '' };
 }
 
 /** The sibling producer may supply a group on newer snapshots. */
