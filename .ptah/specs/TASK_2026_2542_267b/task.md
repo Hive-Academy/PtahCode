@@ -5,7 +5,7 @@ type: BUGFIX
 title: Stop stale and duplicate child session completion signals
 depends_on: []
 created: '2026-12-19T19:22:13.898Z'
-updated: '2026-12-19T20:15:21.764Z'
+updated: '2026-12-19T20:18:27.342Z'
 description: >-
   Suppress parent turn signals while the child has queued input, mark signals
   stale after child stop, stop child CLI lanes on ptah_session_stop, guard
