@@ -30,7 +30,7 @@ import type { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { z } from 'zod';
 import { killProcessTree } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -42,6 +42,7 @@ import {
 } from './fallback-usage.runner';
 import { FALLBACK_PARSE_BACKOFF_MS, FALLBACK_SHORT_BACKOFF_MS } from './fallback-usage.constants';
 import { antigravityCliStoreOwnerKey } from '../provider-owner.resolver';
+import { antigravityAccountEvidence, antigravityUserHome } from '../antigravity-home';
 import type { PlanUsageReader, PlanUsageReading } from './plan-usage-reader.types';
 import { parseAntigravityUsageGroups, parseAntigravityUsageTsv } from './antigravity-usage.parser';
 
@@ -93,6 +94,9 @@ export const ANTIGRAVITY_CLI_ARGS: readonly string[] = [
  * out on purpose: with them agy would read another credential's quota than
  * the signed-in account the card shows. Nothing else from Ptah's environment
  * (MCP endpoints, provider keys, session ids) reaches agy.
+ *
+ * Home-derived names are filtered again by {@link antigravityCliEnv}: being on
+ * this list means agy may have the value, not that it gets the host's.
  */
 const AGY_ENV_ALLOW = new Set([
   'path', 'pathext', 'systemroot', 'systemdrive', 'windir', 'comspec',
@@ -106,9 +110,70 @@ const AGY_ENV_ALLOW = new Set([
   'antigravity_home',
 ]);
 
-export function antigravityCliEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([name, value]) =>
-    value !== undefined && AGY_ENV_ALLOW.has(name.toLowerCase())));
+/** True when `candidate` is `home` or lies under it (case-insensitive on Windows). */
+function insideHome(home: string, candidate: string, platform: NodeJS.Platform): boolean {
+  const api = platform === 'win32' ? win32 : posix;
+  if (!api.isAbsolute(candidate)) return false;
+  const fold = (value: string): string => platform === 'win32' ? value.toLowerCase() : value;
+  const relative = api.relative(api.resolve(fold(home)), api.resolve(fold(candidate)));
+  // `..config` is an ordinary descendant name; only the parent itself
+  // (`..`), a parent-prefixed path (`..\x` / `../x`) or another absolute
+  // path leaves the home.
+  return relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${api.sep}`) && !api.isAbsolute(relative));
+}
+
+/**
+ * The environment the agy child may see: the allow-listed host values, with
+ * every home-derived location pinned to the one home this profile was read
+ * from (issue #1795).
+ *
+ * agy resolves `~` from `USERPROFILE` on Windows and from `HOME` elsewhere, so
+ * a profile that overrides only `HOME` would still hand it the developer's
+ * real profile through `USERPROFILE`. Pinning both, plus `HOMEDRIVE`/
+ * `HOMEPATH`, makes the child look where {@link antigravityProfileDir} looked.
+ * Config/data directories outside the home are dropped rather than rewritten
+ * (agy then falls back under the pinned home); the keyring transport
+ * (`XDG_RUNTIME_DIR`, D-Bus) and the OS install locations (`APPDATA`,
+ * `LOCALAPPDATA`) are not credentials and stay untouched.
+ */
+export function antigravityCliEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const scoped: NodeJS.ProcessEnv = Object.fromEntries(
+    Object.entries(env).filter(([name, value]) =>
+      value !== undefined && AGY_ENV_ALLOW.has(name.toLowerCase())));
+  // Only a named home is scoped: with none there is nothing to pin, and the
+  // child keeps exactly the environment the caller passed (as before).
+  if (!env['HOME']?.trim() && !env['USERPROFILE']?.trim()) return scoped;
+  const home = antigravityUserHome(env, platform);
+  // Remove every case variant before writing: on Windows `Home` and `HOME` are
+  // one variable to the OS but two keys in a plain object.
+  const pin = (name: string, value: string): void => {
+    for (const key of Object.keys(scoped)) {
+      if (key.toLowerCase() === name.toLowerCase()) delete scoped[key];
+    }
+    scoped[name] = value;
+  };
+  pin('HOME', home);
+  if (platform === 'win32') {
+    pin('USERPROFILE', home);
+    // Only a drive-letter home has a drive and a path part; a UNC home has no
+    // HOMEDRIVE, so leave any inherited pair alone rather than write nonsense.
+    if (/^[A-Za-z]:/.test(home)) {
+      pin('HOMEDRIVE', home.slice(0, 2));
+      pin('HOMEPATH', home.slice(2) || '\\');
+    }
+  }
+  for (const [name, value] of Object.entries(scoped)) {
+    const folded = name.toLowerCase();
+    const profileLocation = folded === 'antigravity_home' ||
+      folded === 'xdg_config_home' || folded === 'xdg_data_home' ||
+      folded === 'xdg_cache_home' || folded === 'xdg_state_home';
+    if (profileLocation && value && !insideHome(home, value, platform)) delete scoped[name];
+  }
+  return scoped;
 }
 
 /**
@@ -359,6 +424,8 @@ export interface AntigravityCliUsageOptions {
   readonly logger?: Logger;
   readonly now?: () => number;
   readonly env?: NodeJS.ProcessEnv;
+  /** File check for the profile's account material; defaults to `fs.existsSync`. */
+  readonly exists?: (path: string) => boolean;
   readonly executables?: readonly string[];
   readonly spawnProcess?: AgySpawn;
   readonly killTree?: (pid: number) => Promise<void>;
@@ -518,9 +585,17 @@ async function readOnce(
   const { logger } = options;
   const key = options.ownerKey;
   const blocked = (): boolean => disabledBy === 'billed' || (disabledBy === 'killed' && !mayRetry);
-  const executables = options.executables ?? antigravityCliCandidates(options.env);
+  const env = options.env ?? process.env;
+  // The OS keyring is shared by every profile of one OS user and no home
+  // variable scopes it (TASK_2026_2444_0645 probe). A profile without its own
+  // Antigravity account material therefore has no account to report, whatever
+  // the keyring holds: answer "not signed in" instead of spending a run whose
+  // answer would belong to the developer's real account (issue #1795).
+  if (antigravityAccountEvidence(env, options.exists) === 'absent')
+    return cliFailure('cli-not-signed-in', 'cli-not-signed-in');
+  const executables = options.executables ?? antigravityCliCandidates(env);
   if (executables.length === 0) return cliFailure('cli-not-found', 'cli-not-found');
-  const inner = createAntigravityCliExecutor(antigravityCliEnv(options.env ?? process.env),
+  const inner = createAntigravityCliExecutor(antigravityCliEnv(env),
     (_stdout, cause) => { if (cause !== 'cancel' && isCurrentGeneration()) recordKill(logger, now); },
     options.spawnProcess, options.killTree, () => trip('billed', logger));
   const executor: FallbackExecutor = { start: (executable, args, cwd) => {
