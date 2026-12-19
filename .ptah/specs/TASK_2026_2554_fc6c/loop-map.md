@@ -183,7 +183,123 @@ valuing episodes.
 - `ptah-ptahcode-decision-model` owns the routing files. **F1, F2, F4, F5 and F6 touch no
   routing file.** Section 3 only reads routing data.
 
-## 8. Review record
+## 8. Who removed the pipeline, when, why, and what the user lost
+
+**The user decided it himself, and he approved the data step separately.**
+
+| Question | Answer |
+|---|---|
+| Who | The user. `.ptah/specs/TASK_2026_662_3eea/context.md` records his words of 2026-10-14: *"go , i like retiring old and unused code that bloating everything around it"*, approving the purge plan. |
+| When | Plan approved 2026-10-14. Migration registered 2026-10-20 (`902e37d2f7`, "batch 68"). Merged 2026-10-20 22:51 UTC. |
+| Task | Epic `TASK_2026_639_97f0`, execution task `TASK_2026_662_3eea` (batches 1-72, phases A-F). The inventory that justified it is `.ptah/specs/TASK_2026_659_cec4/parity-inventory.md`. |
+| Pull request | **#788**, `refactor/skill-synthesis-purge`, "refactor: purge skill-synthesis pipeline, keep the Library". |
+| Why | The inventory marked each capability `remove-proposed` with evidence of non-use: `skill_invocations` **0 rows, no production caller**; the replay gate **never produced a result** across 620 forensic records; the **2 promoted skills had 0 loads since 2026-10-04**; and the synthesis counters "measure activity, not value". |
+| What replaced it | "Keep and fix the Skills Library, add a success signal from task-folder reviews." That success signal is the `skill_task_grades` harvest audited in section 1. The counters were to be replaced by **"Use / Lift per skill"**. |
+| What the user lost | **No data.** PR #788 required an archive before the drop, and the archive ran. `~/.ptah/state/backups/skill-pipeline/pre-0057-*` holds four receipts; in each one all seven pipeline tables are `"present": false` and every `.jsonl` file is 0 bytes. No pipeline table exists in any older database on this machine (`ptah.pre-migration-*`, `backups/ptah-2026-12-17`). This install postdates the removal, so there was nothing here to lose. |
+
+**What he did lose, and may not know.** Two things, both promises rather than data:
+
+1. **The replacement metric was never delivered.** The purge promised "Use / Lift per skill" in place of the counters. "Use" is dead (row 1a: the field-name defect) and "Lift" was never built (row 13: no delivery link). So the capability the purge removed was replaced by a metric that does not exist.
+2. **`skill_session_verdicts` was marked `remove-proposed` too.** The inventory recorded it at **262 rows, 106 "unverified", 79 with a null evidence class**. Migration `0057` dropped six tables but **not** this one. Its writer went; the table stayed. That is the complete explanation of row 6: it is not an unfinished feature, it is a leftover from an incomplete deletion. **This strengthens fix F6 towards deleting it.**
+
+## 9. Where Ptah should attach skills automatically
+
+**The pipe is already built end to end. Only the producer is missing.**
+
+- Transport: `PhaseSkillV1` is defined in `shared` and threaded through `lane-routing`,
+  `agent-sdk` (`sdk-query-options-builder.ts:955,1212`), `cli-agent-runtime`
+  (`session-spawner.port.ts:185`) and both spawn surfaces.
+- Consumer: `agent-namespace.builder.ts:712-719` already reads
+  `request.skills ?? request.phase?.skills` and prepends the text, setting
+  `skillDelivery: 'inline'`. `session-spawner.service.ts:834-864` does the same.
+- Designed attach point: `resolvePhaseDispatch(kind, readDefinition, skills)` at
+  `phase-definition-resolver.ts:144-157`. Its own comment says "Existing callers may
+  continue using resolvePhaseDefinition without skills."
+- **Producer: none.** `resolvePhaseDispatch` is called only from
+  `child-phase-policy.spec.ts`. No production caller passes `skills`.
+  `route-decide.service.ts` contains no reference to skills at all.
+
+That is why 0 of 970 spawn calls carried skills, and why my own calls carried none either:
+nothing was ever wired to supply them, so neither an agent nor a careful caller could
+inherit them. Asking agents to remember is the wrong fix; the attach point is one function.
+
+**Recommendation, in order.**
+
+1. **Attach by phase kind, in the route pipeline.** Fill the `skills` argument of
+   `resolvePhaseDispatch` where the phase text is already resolved (`gather.ts:1047`).
+   Every spawn surface then inherits the skills with no change to any caller, because both
+   already read `phase.skills`. Start with a static map: `design` → `ui-ux-designer`,
+   `docs` → `technical-content-writer`, `plan` and `batch` → `orchestration`,
+   `implement` → the stack skill for the changed files.
+2. **Allow a per-role override** for roles that do not map onto one phase, resolved after
+   the phase default so a role can add or replace one entry.
+3. **Keep the explicit `skills` parameter as the override**, exactly as
+   `agent-namespace.builder.ts:713` already orders it: an explicit request wins over the
+   phase default.
+4. **Do not auto-attach before F3 lands.** Without a recorded `skills_delivered` the
+   automatic attachment would make every future run look alike, and destroy the control
+   arm the controlled test in section 6 needs.
+
+## 10. What the Codex correlation can and cannot support
+
+The comparison (67 of 67 delivered with a skill read, 483 of 524 without) **cannot support
+any benefit claim**, for three reasons that are each sufficient on their own.
+
+1. **There is no outcome variable.** "Delivered" means the declared deliverable files exist
+   and are non-empty. The project's own signal model already treats it that way:
+   `agent-signals.ts:56-64` reports `delivered` and `reviewPass` as **separate** ratios.
+   `reviewPass` is the quality ratio, and its denominator across the whole store is 14.
+   In the Codex table the final review was populated on **0** of the 67 skill runs. Both
+   arms therefore have no quality measurement to compare.
+2. **Survivorship, and the data shows it.** A run must survive long enough to read a file
+   before it can "have a skill". Average tokens by verdict: `delivered` **1,195,718**
+   (n=1110) against `failed` **117,107** (n=54) — a tenfold difference — with
+   `no-deliverable` at 389,122 (n=38). Failed runs are short, and a short run cannot read a
+   skill. "67 of 67" is what exposure time predicts with no skill effect at all.
+3. **The direction is confounded by difficulty.** Harder tasks plausibly attract both
+   skills and more tokens, so the higher median token count of the skill arm (961,515
+   against 829,663) is equally consistent with "skills are opened on hard tasks".
+
+**What can honestly be taken from it.** Two things, both about cost, not benefit:
+
+- A **cost floor**. The skill listing attachment costs a median of 811 tokens per main
+  session and 618 per lane before any skill is opened. That number is measured and does
+  not depend on the correlation.
+- A **null result on the quality side**: across 591 Codex and 113 Claude CLI observations,
+  no quality label exists in either arm. That is itself the finding — the store cannot
+  answer the question, which is the case for fixes F3 and F5.
+
+It should not be reported as "skills cost more" or "skills do not help". The correct
+statement is: **this comparison has no outcome variable, and a controlled test is the only
+way to get one.**
+
+## 11. Where the Skill events are lost
+
+**One place, and it is a field name.**
+
+`skill-trigger.service.ts:97-106` handles `payload.toolName === 'Skill'` and calls
+`extractSkillSlug(payload.toolInput)` at `:203-215`. That function requires
+`'command' in toolInput`, reads `toolInput.command`, and returns `null` when it is not a
+string. The real input is `{ skill, args }`. The guard fails, the function returns `null`,
+and the `if (slug)` at `:99` never calls `recordInvocation`. No row is written and nothing
+is logged, so the loss is silent.
+
+The proof is inside one database. `memory-trigger.service.ts:329-330` registers on the
+**same** `PostToolUseCallbackRegistry`, and `:1025` stores
+`toolInputJson: safeStringify(payload.toolInput)` — the same payload object, unmodified.
+`observation_queue` therefore holds the evidence the skill trigger discarded: **165** rows
+with `tool_name='Skill'`, and `json_extract(tool_input_json,'$.skill')` returns
+`orchestration` 60, `session-handoff` 38, `agent-lanes` 23, `ui-ux-designer` 20,
+`frontend-design` 8, `angular-developer` 5, `ptah-surface-authoring` 4,
+`tailwind-css-patterns` 2, `review-security` 2, `playwright-cli` 2, `orchestrate` 1.
+
+There is **no second loss point**. Telemetry is enabled (291 subagent and 42
+slash-command rows were written in the same window). `onUserPromptExpansion` would record a
+skill as `source='prompt-expansion'`, and there are **0** such rows, so the user-typed path
+does not compensate. The slash-command rows prove the asymmetry: `/session-handoff` typed
+by the user is recorded, while `Skill({skill:'session-handoff'})` called by an agent is not.
+
+## 12. Review record
 
 An independent reviewer re-ran every count and re-read every cited line. It confirmed the
 step 1a, 3, 6, 9, 10, 12 and 13 causes and the decision-model separation. It corrected the
