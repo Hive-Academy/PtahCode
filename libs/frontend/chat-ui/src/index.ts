@@ -125,6 +125,8 @@ export {
 } from './lib/molecules/compact-session/compact-session-summary';
 export { CompactionMarkerComponent } from './lib/molecules/notifications/compaction-marker.component';
 export { CompactionNotificationComponent } from './lib/molecules/notifications/compaction-notification.component';
+export { needsFullApprovalText } from './lib/molecules/permissions/browser-approval';
+export { BrowserApprovalDetailsComponent } from './lib/molecules/permissions/browser-approval-details.component';
 export { DenyMessagePopoverComponent } from './lib/molecules/permissions/deny-message-popover.component';
 export { PermissionRequestCardComponent } from './lib/molecules/permissions/permission-request-card.component';
 export {
@@ -220,7 +222,10 @@ export {
 // Type only (erased): the dock store names the surfaces it holds. Never add a
 // value export from `organisms/display-panel/` here; that folder is lazy.
 export type { DisplaySurface } from './lib/organisms/display-panel/display-surfaces';
-export type { DisplayFileItem, DisplayFileKind } from './lib/organisms/display-panel/display-file-item';
+export type {
+  DisplayFileItem,
+  DisplayFileKind,
+} from './lib/organisms/display-panel/display-file-item';
 // Artifact surfaces (TASK_2026_710): the transcript card is metadata only, so
 // it is eager-safe as a value export. The sandboxed viewer and theme bridge
 // carry the ptah-artifact iframe and its postMessage channel and stay behind

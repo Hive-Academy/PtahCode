@@ -8,7 +8,11 @@ import {
   inject,
   ChangeDetectionStrategy,
 } from '@angular/core';
-import { injectWallClock, VSCodeService, WallClockService } from '@ptah-extension/core';
+import {
+  injectWallClock,
+  VSCodeService,
+  WallClockService,
+} from '@ptah-extension/core';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 import {
   LucideAngularModule,
@@ -23,7 +27,13 @@ import {
   CheckCircle,
   Clock,
 } from 'lucide-angular';
-import { MESSAGE_TYPES, PermissionRequest, PermissionResponse } from '@ptah-extension/shared';
+import {
+  MESSAGE_TYPES,
+  PermissionRequest,
+  PermissionResponse,
+} from '@ptah-extension/shared';
+import { BrowserApprovalDetailsComponent } from './browser-approval-details.component';
+import { needsFullApprovalText } from './browser-approval';
 import { DenyMessagePopoverComponent } from './deny-message-popover.component';
 import {
   isReadToolInput,
@@ -53,17 +63,27 @@ import {
  */
 @Component({
   selector: 'ptah-permission-request-card',
-  imports: [LucideAngularModule, DenyMessagePopoverComponent, PtahBadgeDirective, PtahButtonDirective],
+  imports: [
+    LucideAngularModule,
+    BrowserApprovalDetailsComponent,
+    DenyMessagePopoverComponent,
+    PtahBadgeDirective,
+    PtahButtonDirective,
+  ],
   template: `
     <div
       class="relative bg-base-300/30 rounded border-l-2"
       [class.animate-glow]="!isExpiringSoon()"
       [class.animate-glow-urgent]="isExpiringSoon()"
       [style.border-left-color]="getToolColor()"
-      role="alert"
+      [attr.role]="showsFullText() ? 'group' : 'alert'"
+      [attr.aria-label]="showsFullText() ? 'Browser permission request' : null"
     >
-      <!-- Header row - compact VS Code style -->
-      <div class="py-1.5 px-2 flex items-center gap-1.5 flex-wrap text-[11px]">
+      <!-- Header row - compact VS Code style. With the full text below, only this row is announced. -->
+      <div
+        class="py-1.5 px-2 flex items-center gap-1.5 flex-wrap text-[11px]"
+        [attr.role]="showsFullText() ? 'alert' : null"
+      >
         <!-- Shield icon -->
         <lucide-angular
           [img]="ShieldAlertIcon"
@@ -75,56 +95,78 @@ import {
 
         <!-- Lane label (lane surfaces only) -->
         @if (laneLabelText(); as lane) {
-        <span
-          ptahBadge size="xs" tone="accent" appearance="outline"
-          class="px-1.5 max-w-[12rem] flex-shrink-0"
-          data-testid="lane-label"
-          [attr.title]="'Lane: ' + lane"
-        >
-          <span class="sr-only">Lane: </span>
-          <span class="ptah-badge-text">{{ lane }}</span>
-        </span>
+          <span
+            ptahBadge
+            size="xs"
+            tone="accent"
+            appearance="outline"
+            class="px-1.5 max-w-[12rem] flex-shrink-0"
+            data-testid="lane-label"
+            [attr.title]="'Lane: ' + lane"
+          >
+            <span class="sr-only">Lane: </span>
+            <span class="ptah-badge-text">{{ lane }}</span>
+          </span>
         }
 
         <!-- Child-session label (plan approval routed from a child session) -->
         @if (childLabelText(); as childLabel) {
-        <span
-          ptahBadge size="xs" tone="accent" appearance="outline"
-          class="px-1.5 max-w-[12rem] flex-shrink-0"
-          data-testid="child-label"
-          [attr.title]="'From child session: ' + childLabel"
-        >
-          <span class="sr-only">From child session: </span>
-          <span class="ptah-badge-text">{{ childLabel }}</span>
-        </span>
+          <span
+            ptahBadge
+            size="xs"
+            tone="accent"
+            appearance="outline"
+            class="px-1.5 max-w-[12rem] flex-shrink-0"
+            data-testid="child-label"
+            [attr.title]="'From child session: ' + childLabel"
+          >
+            <span class="sr-only">From child session: </span>
+            <span class="ptah-badge-text">{{ childLabel }}</span>
+          </span>
         }
 
         <!-- Tool badge with icon -->
         <span
-          ptahBadge size="xs" [tone]="getToolBadgeTone()"
+          ptahBadge
+          size="xs"
+          [tone]="getToolBadgeTone()"
           class="font-mono px-1.5 gap-0.5"
         >
           <lucide-angular [img]="getToolIcon()" class="w-2.5 h-2.5" />
           <span class="ptah-badge-text">{{ request().toolName }}</span>
         </span>
 
-        <!-- Description inline - compact -->
-        <span
-          class="text-base-content-muted truncate flex-1 font-mono text-[10px]"
-          [title]="getFormattedDescriptionPlain()"
-        >
-          {{ getFormattedDescriptionPlain() }}
-        </span>
+        <!-- Description inline - compact. A browser request shows its full text below instead. -->
+        @if (showsFullText()) {
+          <span class="flex-1"></span>
+        } @else {
+          <span
+            class="text-base-content-muted truncate flex-1 font-mono text-[10px]"
+            [title]="getFormattedDescriptionPlain()"
+          >
+            {{ getFormattedDescriptionPlain() }}
+          </span>
+        }
 
         <!-- Expiry badge -->
         <span
-          ptahBadge size="xs" [tone]="isExpiringSoon() ? 'err' : 'warn'"
+          ptahBadge
+          size="xs"
+          [tone]="isExpiringSoon() ? 'err' : 'warn'"
           class="font-mono px-1.5 gap-0.5 flex-shrink-0"
         >
           <lucide-angular [img]="ClockIcon" class="w-2.5 h-2.5" />
           {{ remainingTime() }}
         </span>
       </div>
+
+      @if (showsFullText()) {
+        <ptah-browser-approval-details
+          class="px-2 pb-2"
+          [origin]="request().toolInput['origin']"
+          [text]="request().description"
+        />
+      }
 
       <!-- Action buttons - compact row -->
       <div
@@ -140,17 +182,21 @@ import {
           <lucide-angular [img]="CheckIcon" class="w-3 h-3" />
           Allow
         </button>
-        @if (request().sessionId && request().canAlwaysAllow !== false && alwaysAllowAvailable()) {
-        <button
-          class="btn btn-xs btn-info gap-0.5 px-2"
-          (click)="respond('always_allow')"
-          type="button"
-          aria-label="Always allow this tool in this session"
-          [disabled]="isDenyPopoverOpen()"
-        >
-          <lucide-angular [img]="CheckCircleIcon" class="w-3 h-3" />
-          Always in session
-        </button>
+        @if (
+          request().sessionId &&
+          request().canAlwaysAllow !== false &&
+          alwaysAllowAvailable()
+        ) {
+          <button
+            class="btn btn-xs btn-info gap-0.5 px-2"
+            (click)="respond('always_allow')"
+            type="button"
+            aria-label="Always allow this tool in this session"
+            [disabled]="isDenyPopoverOpen()"
+          >
+            <lucide-angular [img]="CheckCircleIcon" class="w-3 h-3" />
+            Always in session
+          </button>
         }
         <button
           ptahButton
@@ -183,7 +229,9 @@ export class PermissionRequestCardComponent {
    * main chat leaves it unset and the card renders exactly as before.
    */
   readonly laneLabel = input<string | null | undefined>(undefined);
-  protected readonly laneLabelText = computed(() => this.laneLabel()?.trim() || null);
+  protected readonly laneLabelText = computed(
+    () => this.laneLabel()?.trim() || null,
+  );
   /**
    * Display label of the child session that asked, when this plan-approval
    * request was routed to its parent's tab. Read from the request itself
@@ -192,6 +240,10 @@ export class PermissionRequestCardComponent {
    */
   protected readonly childLabelText = computed(
     () => this.request().childLabel?.trim() || null,
+  );
+  /** A browser request: the person must be able to read all of the text before the answer. */
+  protected readonly showsFullText = computed(() =>
+    needsFullApprovalText(this.request().toolName),
   );
   readonly responded = output<PermissionResponse>();
   protected readonly ShieldAlertIcon = ShieldAlert;
@@ -206,7 +258,9 @@ export class PermissionRequestCardComponent {
   protected readonly ClockIcon = Clock;
   private readonly clockNow = inject(WallClockService).now('second');
   private readonly vscode = inject(VSCodeService);
-  protected readonly alwaysAllowAvailable = computed(() => this.vscode.alwaysAllowAvailable);
+  protected readonly alwaysAllowAvailable = computed(
+    () => this.vscode.alwaysAllowAvailable,
+  );
   readonly expired = computed(() => {
     const timeout = this.request().timeoutAt;
     return timeout > 0 && this.clockNow() >= timeout;
@@ -257,7 +311,10 @@ export class PermissionRequestCardComponent {
   }
 
   constructor() {
-    injectWallClock('second', () => this.request().timeoutAt > 0 && !this.expired());
+    injectWallClock(
+      'second',
+      () => this.request().timeoutAt > 0 && !this.expired(),
+    );
     effect(() => {
       const requestId = this.request().id;
       if (this.expired() && requestId !== this.expiredRequestId) {

@@ -20,11 +20,7 @@ export type CommandMicState =
 
 /** What Ptah's voice output is doing; `muted` means Ptah's voice is muted, not the mic. */
 export type CommandVoiceOutputState =
-  | 'silent'
-  | 'speaking'
-  | 'held'
-  | 'paused'
-  | 'muted';
+  'silent' | 'speaking' | 'held' | 'paused' | 'muted';
 
 /** Why the last draft submission did not go through, or null. */
 export type DraftSendError = 'question' | 'approval' | 'failed' | null;
@@ -81,6 +77,9 @@ export interface CommandPendingInput {
   readonly kind: 'question' | 'approval';
   readonly title: string;
   readonly description: string;
+  /** Set for a browser approval: the card shows the site and all of the description. */
+  readonly browserOrigin?: unknown;
+  readonly needsFullText?: boolean;
 }
 
 export interface CommandProviderReadiness {
@@ -152,7 +151,8 @@ export class CommandCenterStore {
   private readonly _micState = signal<CommandMicState>('idle');
   public readonly micState = this._micState.asReadonly();
 
-  private readonly _voiceOutputState = signal<CommandVoiceOutputState>('silent');
+  private readonly _voiceOutputState =
+    signal<CommandVoiceOutputState>('silent');
   public readonly voiceOutputState = this._voiceOutputState.asReadonly();
 
   private readonly _draft = signal<NarrationDraftSnapshot>(
