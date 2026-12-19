@@ -50,3 +50,21 @@
   sources. A cast at the call site would hide a real type mismatch, and an
   all-optional interface is a "weak type" that a `Record` cannot satisfy.
 - Reversible: yes.
+
+## D4. Route summary follows platform name rules (CodeRabbit on PR #1855)
+
+- Decision: `describeClaudeRoute` takes an optional
+  `platform: NodeJS.Platform = process.platform`; its env lookups are
+  case-insensitive on `win32` and exact elsewhere.
+- Why: on Windows the composed child env keeps the user's shell spelling
+  (`anthropic_base_url`), because `AmbientEnvSeed` snapshots host keys as
+  spelled and `composeChildEnv` only folds for comparison. The pre-change log
+  read `authViewOf`, which canonicalized those names, so the raw child env
+  would have regressed the line on Windows. Elsewhere a lowercase name is a
+  different variable the child does not read, so folding there would be wrong.
+- Scope: only the route summary. `options.env` and the beta,
+  `settingSources` and base-URL gates are unchanged.
+- Specs: `claude-route-summary.spec.ts` covers lowercase on `win32`
+  (endpoint and credential), API-key precedence on `win32`, and exact matching
+  on `linux`.
+- Reversible: yes.
