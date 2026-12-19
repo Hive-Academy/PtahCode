@@ -8,6 +8,53 @@ Read first: `.ptah/specs/TASK_2026_2542_267b/context.md` (hazards H1 to H8 and t
 `review-code-logic.md` in the same folder. Keep the rule from that design: no cancel, no withdraw, no
 tombstone set, no check-then-enqueue. Decide staleness at delivery from the live registry.
 
+## Item 0 (HIGH PRIORITY, found live on 2026-12-19, not covered by PR #1942): a stop of a busy child does not take effect, and `send`/`status` disagree about it
+
+Real evidence from the installed build (no PR #1942 code running): `ptah_session_stop` timed out three
+times on a busy child, `64f625fd-8bda-4edd-bb4d-752d472b87ce`. The child kept running (it controls the
+user's browser) for several minutes while `ptah_session_send` answered `session-ended` and
+`ptah_session_status` showed `working` for the SAME child at the SAME time. The stop only actually took
+effect at `2026-12-19T20:58:24Z`. The coordinating session told the user the child had stopped before
+that time, which was wrong. The user must be able to rely on `ptah_session_stop` to actually stop an
+agent that controls their browser; this is a safety issue, not a cosmetic one.
+
+Root cause, from the code on `main` (`session-spawner.service.ts`, confirmed unchanged by PR #1942 —
+see below):
+
+- `stop()` sets `runtime.stopping = true` (near line 2114 on `main`) before it awaits
+  `verifyAndHardStop()` (`main:2135`), and resets it to `false` only when that await returns with a
+  failure or throws. `verifyAndHardStop` calls `adapter.interruptCurrentTurn` / `interruptSession` /
+  `endSession` and simply awaits them; it has no internal timeout of its own. If the live tool call the
+  child is running (e.g. a browser-automation tool) does not honor the abort signal, that await can hang
+  for as long as the tool call itself runs — minutes, in this case — and `stopping` stays `true` for the
+  whole time.
+- `send()` (`main:1740`) refuses with reason `'session-ended'` whenever `child.terminalStatus ||
+  runtime?.stopping || ...` is true, and its detail text says the child "is not running". `stopping`
+  really means "a stop attempt is in progress", not "ended"; reusing the `session-ended` label and
+  wording is actively misleading while the child is demonstrably still busy.
+- `statusOf()` (`main:3640`) returns `child.terminalStatus` first, then falls through to the adapter's
+  live turn phase (`'generating'` → `'working'`). It never reads `runtime.stopping` at all. So while a
+  stop is stuck in-flight, `status` correctly (if confusingly, with no indication a stop is pending)
+  reports `working`, while `send` incorrectly reports `session-ended` — hence the contradiction.
+- Nothing prevents calling `stop()` again while a previous call on the same child is still in flight
+  (there is no re-entrancy guard keyed on `runtime.stopping`), so three near-simultaneous "timed out"
+  stop calls most likely mean three overlapping `verifyAndHardStop` attempts racing the same
+  unresponsive tool call, not three independent retries of a quick operation.
+
+Confirmed NOT fixed by PR #1942: that PR's diff touches `stop()` only at two small points (the
+`target.terminalStatus === 'stopped'` early-return branch, and removing one premature
+`clearDeferredSettle` call next to where `stopping` is set) — both unrelated to this. It does not touch
+`send()`, `statusOf()`, or `verifyAndHardStop()` at all (checked every diff hunk's base line range
+against each method's line span on `main`; none overlap). PR #1942 is about parent-facing completion
+*signals* (duplicate/stale turn-completion notices); it does not change how `stop()` interrupts a busy
+child, how long that can take, or how `send`/`status` describe a child mid-stop.
+
+Possible directions for a future fix (not sized or committed to here): give `verifyAndHardStop` its own
+bounded timeout so a stuck interrupt returns `still-active` instead of hanging forever; give `stop()` a
+re-entrancy guard so a second concurrent call on the same child does not race the first; and stop
+reusing the `session-ended` label for an in-flight stop in `send()` (a distinct reason, e.g.
+`stopping-in-progress`, would tell the caller the truth instead of implying the child already stopped).
+
 ## Item 1 (main item): hard cap on child reports in code
 
 - Today the cap is prompt-only. The code allows 30 reports per 60 s and blocks only an exact repeat in
