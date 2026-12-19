@@ -56,7 +56,9 @@ That sample is one machine's output at one moment — yours will differ.
 
 Reuse the matching current phase route or call `ptah_route_decide` with real phases (`stage: 'gate-0.1'`) as described at orchestration Gate 0.1. It returns a Decision Brief: copy the chosen card's `do.args` onto `ptah_agent_spawn` and add the phase `task`. Do not hand-assemble `cli`, `model`, `modelTier`, `effort`, `taskKind` or `route`; the card holds them (`route` is the identity the host uses to link the spawn to its decision). A card with `do.tool` `Agent` or `ptah_session_start` is not a lane spawn; use that tool. For one-off ad hoc work outside a gate plan, omit lane selectors (`cli` / `ptahCliId`) and pass phase context (`phase` / `taskKind` and optional `routingContext`) so `ptah_agent_spawn` auto-ranks using host facts. Supply `pinReason` for any intentional pin (including an explicit user request in chat, e.g. `pinReason: "user: explicitly requested this lane"`): under the default `enforce` policy, pins without `pinReason` are refused. Only fall back when the host reports routing is unavailable. `ptah_agent_spawn` accepts only documented parameters; advanced controls are listed below.
 On a failure, use the first `fallbacks[]` entry whose `on` has the observed trigger
-(`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`), and report with
+(`at-limit`, `spawn-failed`, `spawn-refused`, `run-failed`, `review-rejected`). When copying a
+fallback card that changes the route's lane, add a `pinReason` describing why you selected it.
+Copying the matching primary route requires no additional reason. Report a fallback pin with
 `routingSource:'pin'`. Act on `warnings[]` by code. A spawn to a lane that is at its limit
 returns a `pinned-at-limit` warning. If that spawn is `running` or `starting`, start no fallback
 until the user confirms or you stop it (`ptah_agent_stop`), so the task never runs in two lanes;
@@ -136,9 +138,30 @@ When the work calls for a role, pass it as the `role` parameter — never paste 
 
 Advanced spawn controls: `accountSelection` routes fresh Claude CLI lanes; `route` forwards IDs from
 `ptah_route_decide`; `idempotencyKey` replays an identical in-flight spawn for up to 120 seconds,
-while `force` overrides a reported limit only when it is known to be wrong and always starts a new lane. Permission, network and timeout overrides are
-CLI-specific and unsupported permission or network choices are refused. For HTTP, each wait is
-capped at 45 seconds; repeat while active. If a completion signal is unavailable, recover with
+while `force` overrides a reported limit only when it is known to be wrong and always starts a new lane.
+Permission, network and timeout overrides are CLI-specific. Unsupported permission or network
+choices are refused.
+
+Omit `permission` for write lanes to inherit your session's level. A full-auto (`yolo`) session
+gives write lanes full auto. It raises `auto-edit` to full auto on every CLI that supports
+`yolo`. Codex then gets `danger-full-access`. Full-auto sessions refuse `ask` on spawn or resume.
+Use `plan` for read-only lanes. It cannot be combined with `deliverables`.
+
+Outside full auto, `auto-edit` depends on the CLI.
+
+- On Claude, `auto-edit` maps to SDK `acceptEdits`. With a routable owner session, each Bash
+  call and most MCP calls prompt in that session's tab.
+- A new ownerless Claude `auto-edit` lane uses an unattended policy. An external MCP client
+  can start such a lane. The policy allows writes inside the lane's working directory and
+  allowlisted Bash commands (read-only `git`, `npm test`, `npm run`, `npx nx`, `npx jest`,
+  `npx tsc`, `npx eslint`). Other calls wait for approval in the agent monitor (60 s by default).
+  Unapproved calls are denied when the wait expires.
+- On Codex, `auto-edit` uses the `workspace-write` sandbox with no approvals.
+
+Lanes must not run `git add`, `git commit` or `git push`.
+
+For HTTP, each wait is capped at 45 seconds; repeat while active.
+If a completion signal is unavailable, recover with
 `ptah_agent_status` and `ptah_agent_read`.
 
 ## 4. Run
@@ -210,9 +233,9 @@ For a non-limit failure, resume once when `ptah_agent_status` supplies a `CLI Se
 there is useful work to continue: spawn on the same lane with `resume_session_id` and a specific
 continuation task. Otherwise respawn once with a narrower, self-contained task; an ephemeral
 adapter needs the context restated. Name missing deliverables and missed items explicitly. After
-two non-limit failures on that lane, use the card's next eligible fallback or re-route via
-`ptah_route_decide` / unpinned auto-ranking with phase context (and supply `pinReason` if
-intentionally pinning a replacement lane), then a subagent with a `Subagent reason` if no lane is
+two non-limit failures on that lane, use the card's next eligible fallback with a `pinReason`
+if it changes the route's lane, or re-route via `ptah_route_decide` / unpinned auto-ranking with
+phase context, then a subagent with a `Subagent reason` if no lane is
 eligible. Report the fallback, cause, and reset time or `reset unknown` when a limit was involved.
 Never silently replace a user pin: disclose that its lane is unavailable and get direction before
 using another executor.
@@ -360,10 +383,14 @@ the parent.
   are not live is refused and counted, not queued.
 - **Permissions.** There is no permission, path or parent argument. The child starts at your
   session's autopilot level as it is at `ptah_session_start`. In full autopilot (YOLO) it runs
-  without prompts. At any other level, file edits inside the worktree and allowlisted Bash
-  commands run without asking; anything else waits in the child's tab for the user, then is
-  denied (`ptah_session_status` shows `awaiting-permission` with the denial time). Plan mode is
-  not inherited: a planning parent's child starts at Ask.
+  without prompts, except `AskUserQuestion`, which still routes to you (below). At any other
+  level, file edits inside the worktree and allowlisted Bash commands run without asking;
+  anything else waits in the child's tab for the user, then is denied (`ptah_session_status`
+  shows `awaiting-permission` with the denial time). Plan mode is not inherited: a planning
+  parent's child starts at Ask. A child CAN call `AskUserQuestion` and enter plan mode: the
+  question, or its plan's `ExitPlanMode` approval, is shown in *your* tab, named with the child,
+  and your answer there returns to the child. With you not live, `AskUserQuestion` is refused
+  (the child decides itself and reports) while `ExitPlanMode` is allowed.
 - **Limits.** No live-child limit by default; `agentSessions.maxConcurrent` sets a host-wide limit. Depth 1 (a child cannot start sessions).
   An idle child still holds its slot until `ptah_session_stop`. A refusal is returned as text with a
   code (`cap-reached`, `depth-exceeded`, `branch-exists`, …); act on it, do not retry blindly.
