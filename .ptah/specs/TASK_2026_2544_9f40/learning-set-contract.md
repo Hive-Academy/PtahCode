@@ -49,7 +49,7 @@ A row is dropped and counted under the first rule that it breaks.
 | Q10 | Row longer than 2,048 tokens with the real template. Never truncate |
 | Q11 | The local secret and personal-data scan finds anything. The whole export then stops |
 
-**Q4 in detail.** Who made the commit is not evidence: worker lanes never commit, so the coordinating agent commits everything. `unclaimed_share` is the share of the pull request's changed code files that no implementing run lists as changed. It shows work by the parent agent or a person without naming who did it. Limits: it works per file, not per line, and it misses an edit by the parent in a file that a lane also changed. Check 20 pull requests by hand before the 20% limit is trusted.
+**Q4 in detail.** Who made the commit is not evidence: worker lanes never commit, so the coordinating agent commits everything. `unclaimed_share` is the share of the pull request's changed code files that no implementing run lists as changed. It shows work by the parent agent or a person without naming who did it. Limits: it works per file, not per line, and it misses an edit by the parent in a file that a lane also changed. The file lists must come from Git (`changed_files_source: git`, section 7). With a tool-derived list the value counts as missing, because such lists differ by vendor and Q4 would then drop one vendor's honest rows more often than another's. Check 20 pull requests by hand before the 20% limit is trusted.
 
 "Delivered" is never a target. A missing result is `unknown`, never `fail`.
 
@@ -94,9 +94,13 @@ Folder: `~/.ptah/intern-datasets/routing-outcome/<version>/`, owner-only, never 
 
 Decision snapshot with all candidates, `host_version`, `route_id`, pull request number, first CI result with its commit, number of implementing runs and models in the pull request, `user_verified_pin`, and the origin of each task field. Also:
 
-- `changed_files` per run (paths stay in the source record and are never exported). The agent output journal already collects a `changedFiles` list: `agent-output-journal.service.ts:54`. Its completeness is not checked.
+- `changed_files` per run, from Git, plus `changed_files_source` and `overlapped` (another non-review run was active in the same worktree). Paths stay in the source record and are never exported.
+  - Method: record the worktree state at run start and run end, and list the files whose content differs. Include untracked files: `git diff --name-only <head_sha>` alone misses them, and it also lists edits that were there before the run.
+  - A file that the run wrote and then reverted is not listed. That is correct for `unclaimed_share`, which counts only files changed in the pull request.
+  - When runs overlap, Git cannot say which run changed a file. Store `overlapped`, do not guess.
+  - Do not use the agent output journal as the source (`agent-output-journal.service.ts`). Checked in code: its list is built from file-change events, which only Codex patches and ACP diffs produce, so a file written by a shell command is absent. It keeps at most 200 paths, and the checkpoint is removed after the run ends. It is useful only as a cross-check while a run is live.
 - `head_sha` at run start. It gives the exact base for a replay. It does not prove authorship: 279 of 464 implement runs overlapped another non-review run in the same worktree (measured).
-- `skills_delivered` (slugs) and `skill_delivery`. Metadata in v1, so that runs with and without a skill are not mixed unseen. This is fix F3 of TASK_2026_2554_fc6c.
+- `skills_delivered` (slugs) and `skill_delivery`. Metadata in v1, so that runs with and without a skill are not mixed unseen. This is fix F3 of TASK_2026_2554_fc6c. `null` means unknown and `[]` means that the host confirmed none; never write `[]` as a default. Nothing in the host supplies skills today: `resolvePhaseDispatch` accepts them, but only tests call it (checked). Until a producer exists the field is `null`, the manifest reports the count of `null` rows, and no comparison by skill is allowed. This does not block v1, because no rule or input uses the field.
 
 Store the score's parts (CI, rework, time, limit use), not only one number: a formula can change, the parts cannot be rebuilt.
 
@@ -122,4 +126,5 @@ Any set with text written by Claude, the `full` profile, memories as training te
 
 - Answered by TASK_2026_2554_fc6c: the host cannot tell who changed code today. The outcome table has no commit, branch or skill column (checked). A Claude trailer is on 613 of 636 commits since 12 December (measured), so it separates nobody. Q4 now uses `unclaimed_share`.
 - Is the first CI result stable enough? The share of flaky failures is not measured.
+- How far do Git lists and tool-derived lists differ, per vendor? Measure on runs with `overlapped: false` before the 20% limit in Q4 is fixed.
 - Yield is unknown. If Q4 allows only single-run pull requests, today's rate is 9 in about 8 days. Review after 2 weeks of R1 data.
