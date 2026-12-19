@@ -22,6 +22,7 @@ import {
   MACHINE_CAPABILITIES,
 } from '../libs/shared/src/lib/types/phase-contract.types';
 import { RETIRED_ROLES } from '../libs/shared/src/lib/types/retired-roles';
+import { parseReviewDeliverable } from '../libs/backend/lane-outcomes/src/lib/review-verdict.parser';
 import { parsePack } from './orchestration-skill/pack-parser';
 
 /**
@@ -433,6 +434,59 @@ function validatePhase(
       errors.push(error(relative, `Duplicate phase section: ${heading}`));
   if (!REVIEW_KINDS.includes(kind) && sections.has('Reviewer stance'))
     errors.push(error(relative, 'Unexpected phase section: Reviewer stance'));
+  if (REVIEW_KINDS.includes(kind)) {
+    // Every declared verdict word must be a word review-verdict.parser.ts actually
+    // accepts, so a phase file and the host parser can never drift apart silently.
+    const verdictWords = Array.isArray(data?.verdict)
+      ? data.verdict.filter((value): value is string => typeof value === 'string')
+      : [];
+    for (const word of verdictWords) {
+      const parsed = parseReviewDeliverable(
+        `Reviewed-Run: lane:contract-check\nVerdict: ${word}`,
+        'lane:contract-check-reviewer',
+      );
+      if (!('verdict' in parsed))
+        errors.push(
+          error(
+            relative,
+            `Phase verdict word "${word}" is not accepted by review-verdict.parser.ts`,
+          ),
+        );
+    }
+    const returnValue = sections.get('Return value')?.[0] ?? '';
+    if (!/Reviewed-Run\s*:/i.test(returnValue))
+      errors.push(
+        error(
+          relative,
+          'Return value section must require a Reviewed-Run: line matching review-verdict.parser.ts',
+        ),
+      );
+    if (!/Verdict\s*:/i.test(returnValue))
+      errors.push(
+        error(
+          relative,
+          'Return value section must require a Verdict: line matching review-verdict.parser.ts',
+        ),
+      );
+    // The instruction text itself must never be a valid deliverable: a template
+    // placeholder immediately after a real label (e.g. the historical
+    // `Verdict: APPROVED|REVISE|REJECTED`) parses as a real verdict, because
+    // the parser has no end-of-line anchor and ignores trailing text. A valid
+    // synthetic Reviewed-Run line is prefixed so this check isolates the
+    // Verdict placeholder instead of being masked by the (also-placeholder,
+    // also intentionally unparseable) Reviewed-Run line right next to it.
+    const selfParsed = parseReviewDeliverable(
+      `Reviewed-Run: lane:contract-check\n${returnValue}`,
+      'lane:contract-check-reviewer',
+    );
+    if ('verdict' in selfParsed)
+      errors.push(
+        error(
+          relative,
+          'Return value instruction text parses as a real verdict by itself; its placeholder must not start with an accepted verdict word',
+        ),
+      );
+  }
   for (const role of roles)
     if (content.includes(role))
       errors.push(

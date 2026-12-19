@@ -168,6 +168,36 @@ export class LaneOutcomeRecorder {
   static codexUsageReasonCount(reason: UsageMissingReason): number {
     return this.codexUsageReasons.get(reason) ?? 0;
   }
+
+  /**
+   * Per-reason tally of `refuseReview` (R1-b): a refusal changes no row and
+   * is otherwise visible only as a warn log line, so a host diagnostic has
+   * no other way to tell a contract drift (every refusal the same reason,
+   * e.g. 605 `no-target`) from ordinary, varied review noise.
+   */
+  private static readonly reviewRefusalTallies = new Map<
+    ReviewCaptureRefusal,
+    number
+  >();
+
+  private static countReviewRefusal(reason: ReviewCaptureRefusal): void {
+    this.reviewRefusalTallies.set(
+      reason,
+      (this.reviewRefusalTallies.get(reason) ?? 0) + 1,
+    );
+  }
+
+  static reviewRefusalCount(reason: ReviewCaptureRefusal): number {
+    return this.reviewRefusalTallies.get(reason) ?? 0;
+  }
+
+  /** Snapshot of every reason counted so far, for a diagnostic listing. */
+  static reviewRefusalCounts(): Readonly<
+    Partial<Record<ReviewCaptureRefusal, number>>
+  > {
+    return Object.fromEntries(this.reviewRefusalTallies);
+  }
+
   private readonly classificationInputs = new Map<
     string,
     LaneFailureClassificationInput
@@ -472,6 +502,7 @@ export class LaneOutcomeRecorder {
     reviewerRunId: string,
     refusal: ReviewCaptureRefusal,
   ): OutcomeWriteResult {
+    LaneOutcomeRecorder.countReviewRefusal(refusal);
     this.logger.warn('Review capture refused', { reviewerRunId, refusal });
     return { ok: false, error: `review capture refused: ${refusal}` };
   }
