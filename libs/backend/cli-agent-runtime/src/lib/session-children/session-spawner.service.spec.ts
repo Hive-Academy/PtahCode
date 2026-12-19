@@ -337,11 +337,15 @@ export function makeHarness(
   const phases = new Map<string, SessionTurnPhase>();
   /** Turn-state revision per session; the spawner's settle dedupe key. */
   const revisions = new Map<string, number>();
+  /** Live background tasks per session, as `background_tasks_changed` sets them. */
+  const liveBackgroundTasks = new Map<string, { taskId: string }[]>();
   const generatingListeners = new Set<() => void>();
   const turnState = {
     get: jest.fn((id: string) => {
       const phase = phases.get(id);
-      return phase ? { phase, revision: revisions.get(id) } : undefined;
+      const backgroundTasks = liveBackgroundTasks.get(id);
+      if (!phase && !backgroundTasks) return undefined;
+      return { phase, revision: revisions.get(id), backgroundTasks: backgroundTasks ?? [] };
     }),
     onGeneratingChange: jest.fn((listener: () => void) => {
       generatingListeners.add(listener);
@@ -507,6 +511,7 @@ export function makeHarness(
     parentLevel,
     phases,
     revisions,
+    liveBackgroundTasks,
     startGenerating,
     transcripts,
     workspace,
@@ -2532,8 +2537,7 @@ describe('SessionSpawnerService — settle and completion push', () => {
       const h = makeHarness();
       const { childSessionId } = await h.startChild();
       h.adapter.queuedInputCount.mockReturnValue(1);
-      const backgroundTasks: { taskId: string }[] = [];
-      h.turnEnded(childSessionId, { backgroundTasks: backgroundTasks as never });
+      h.turnEnded(childSessionId);
       if (busy === 'generation') h.phases.set(childSessionId, 'generating');
       if (busy === 'a live lane') {
         h.lanes.push({
@@ -2542,19 +2546,40 @@ describe('SessionSpawnerService — settle and completion push', () => {
           status: 'running',
         } as AgentProcessInfo);
       }
-      if (busy === 'a background task') backgroundTasks.push({ taskId: 'task' });
+      if (busy === 'a background task') {
+        h.liveBackgroundTasks.set(childSessionId, [{ taskId: 'task' }]);
+      }
       await jest.advanceTimersByTimeAsync(30_000);
       expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
 
       h.phases.set(childSessionId, 'idle');
       h.lanes.length = 0;
-      backgroundTasks.length = 0;
+      h.liveBackgroundTasks.delete(childSessionId);
       await jest.advanceTimersByTimeAsync(30_000);
       expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(30_000);
       expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('reads live background tasks, not the turn-end snapshot, at the queued-input deadline', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    // The turn ends with an empty background-task snapshot, so the fallback arms.
+    h.turnEnded(childSessionId, { backgroundTasks: [] });
+    // A later `background_tasks_changed` updates live turn state only; no new
+    // turn-ended event refreshes the snapshot the fallback holds.
+    h.liveBackgroundTasks.set(childSessionId, [{ taskId: 'late-task' }]);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+    h.liveBackgroundTasks.set(childSessionId, []);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+  });
 
   it('settles the latest queued turn at the first 30 second deadline', async () => {
     const h = makeHarness();
@@ -3467,6 +3492,42 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     expect(held.completion?.parentSignal).toContain(
       'This signal is from before the child session was stopped at',
     );
+  });
+
+  it('inserts the stale note literally when the stop reason contains a $ replacement token', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.notifier.signalSessionChild.mockImplementationOnce(
+      async (subject: unknown, settle: { turn: number }) =>
+        ({
+          delivered: false,
+          reason: 'parent-session-not-active',
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
+    );
+    h.turnEnded(child.childSessionId, { timestamp: 5 });
+    await flush();
+
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(child.childSessionId, 'idle');
+    h.adapter.interruptSession.mockRejectedValueOnce(
+      new Error("boom $& $' $1 $$ here"),
+    );
+    await h.spawner.stop({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+    });
+
+    const [held] = h.spawner.takeHeldCompletions(PARENT);
+    expect(held.text).toContain("boom $& $' $1 $$ here");
+    expect(held.text).toContain(
+      'This signal is from before the child session was stopped at',
+    );
+    expect(held.completion?.parentSignal).toContain("boom $& $' $1 $$ here");
   });
 
   it('does not mark a held completion stale while the child is still live', async () => {

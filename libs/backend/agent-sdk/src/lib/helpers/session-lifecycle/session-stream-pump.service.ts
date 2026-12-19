@@ -659,6 +659,7 @@ export class SessionStreamPump {
               images: images
                 ? images.map((image) => ({ ...image }))
                 : undefined,
+              renderAtDelivery: options?.renderAtDelivery,
             }
           : undefined,
       clientMessageId: options?.clientMessageId,

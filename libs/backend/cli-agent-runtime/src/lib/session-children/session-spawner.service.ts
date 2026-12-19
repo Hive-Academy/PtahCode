@@ -370,8 +370,11 @@ function markEnvelopeStale(
   const staleLines =
     `This signal is from before the child session was stopped at ${stopped.endedAt}. Do not treat it as new work.\n` +
     `Stop reason: ${stopped.reason}\n`;
+  // A replacer function, not a template string: `stopped.reason` can contain
+  // a literal `$` (for example from a propagated interrupt error message),
+  // and `String.replace` expands `$&`/`$'`/`` $` `` in a string replacement.
   const insertStaleNote = (text: string): string =>
-    text.replace(/(<agent-lane-completed[^>]*>\n)/, `$1${staleLines}`);
+    text.replace(/(<agent-lane-completed[^>]*>\n)/, (_match, open: string) => `${open}${staleLines}`);
   return {
     ...envelope,
     text: insertStaleNote(envelope.text),
@@ -2750,7 +2753,7 @@ export class SessionSpawnerService implements ISessionSpawner {
         current.stopping ||
         this.phaseOf(record) === 'generating' ||
         this.hasRunningLane(record) ||
-        deferred.event.backgroundTasks.length > 0
+        this.hasLiveBackgroundTasks(record)
       ) {
         deferred.timer = this.armDeferredSettle(childSessionId);
         return;
@@ -4000,6 +4003,20 @@ export class SessionSpawnerService implements ISessionSpawner {
         ? this.turnState.get(child.sdkSessionId)?.phase
         : undefined) ?? this.turnState.get(child.childSessionId)?.phase
     );
+  }
+
+  /**
+   * Reads the child's CURRENT background tasks from live turn state, with the
+   * same identity resolution as `phaseOf`. A `background_tasks_changed`
+   * message updates turn state without a new turn-ended event, so a
+   * turn-ended snapshot can be stale by the time a deferred settle fires.
+   */
+  private hasLiveBackgroundTasks(child: SessionChildRecord): boolean {
+    const tasks =
+      (child.sdkSessionId
+        ? this.turnState.get(child.sdkSessionId)?.backgroundTasks
+        : undefined) ?? this.turnState.get(child.childSessionId)?.backgroundTasks;
+    return (tasks?.length ?? 0) > 0;
   }
 
   private isIdleWithoutPendingWork(child: SessionChildRecord): boolean {

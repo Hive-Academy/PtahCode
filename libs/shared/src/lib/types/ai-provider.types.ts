@@ -125,6 +125,7 @@ export interface HeldPeerMessage {
   readonly origin: AIMessageOrigin;
   readonly files?: readonly string[];
   readonly images?: ReadonlyArray<{ data: string; mediaType: string }>;
+  readonly renderAtDelivery?: AIMessageOptions['renderAtDelivery'];
 }
 
 /**
