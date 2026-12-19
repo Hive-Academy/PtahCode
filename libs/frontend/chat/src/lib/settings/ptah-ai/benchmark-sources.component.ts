@@ -516,6 +516,7 @@ export class BenchmarkSourcesComponent implements OnInit {
       );
       return parsed.success ? parsed.data : null;
     } catch {
+      // degradation-audit: reported - null shows the load error state with Retry
       return null;
     }
   }

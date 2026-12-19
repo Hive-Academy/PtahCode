@@ -25,6 +25,7 @@ function boundedJson(limit: number) {
       try {
         return fits(JSON.stringify(value), limit);
       } catch {
+        // degradation-audit: reported - unserializable input is a validation refusal with a field path
         return false;
       }
     },
@@ -60,6 +61,7 @@ const reference = z
       const url = new URL(value);
       return url.protocol === 'https:' && !url.username && !url.password;
     } catch {
+      // degradation-audit: reported - an unparseable URL is a validation refusal with a field path
       return false;
     }
   });
