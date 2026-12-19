@@ -457,6 +457,8 @@ export class SessionSpawnerService implements ISessionSpawner {
     Promise<SessionChildStartResult>
   >();
   private readonly disposers: Array<() => void> = [];
+  /** Lane ids, by child id, whose stop() call rejected and so must be retried. */
+  private readonly unresolvedLaneStops = new Map<string, Set<string>>();
   /** Worktrees an unrecorded-task attach has claimed until its child is live. */
   private readonly attachClaims = new Set<string>();
   private readonly attachClaimByReservation = new Map<
@@ -2924,6 +2926,14 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     runtime.endCause = parseSessionEndCause(payload.cause);
     runtime.turnsSettledAtEnd = child.turnsSettled;
+    // A deferred settle waits for the queue to empty, not for the session to
+    // end. Settle it now instead of leaving it to the 30s fallback, which
+    // would send a stale completion well after this session already ended.
+    const deferred = runtime.deferredSettle;
+    if (deferred) {
+      this.clearDeferredSettle(runtime);
+      this.settleCompletedTurn(child, runtime, deferred.event);
+    }
     const key = this.firstInputKey(child, runtime);
     if (isProviderNoResponse(runtime.endCause) && child.turnsSettled === 0) {
       this.reserveChildRetry(child, runtime, key, payload);
@@ -4026,7 +4036,14 @@ export class SessionSpawnerService implements ISessionSpawner {
     const id = target.childSessionId;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const lanes = this.liveLaneIds(this.registry.get(id) ?? target);
+      // A lane whose stop() call itself rejected is stamped `stopped` before the
+      // kill it never finished (AgentProcessManager.stop), so liveLaneIds no
+      // longer finds it. Keep it so a repeated stop still retries the kill.
+      const unresolved = this.unresolvedLaneStops.get(id);
+      const lanes = [...new Set([
+        ...this.liveLaneIds(this.registry.get(id) ?? target),
+        ...(unresolved ?? []),
+      ])];
       if (!lanes.length) return;
       let stopped = 0;
       const stops = Promise.allSettled(
@@ -4034,8 +4051,11 @@ export class SessionSpawnerService implements ISessionSpawner {
           try {
             await this.agents.stop(agentId);
             stopped++;
+            unresolved?.delete(agentId);
           } catch (err: unknown) {
             this.log(`lane ${agentId} stop failed: ${errorMessage(err)}`);
+            (this.unresolvedLaneStops.get(id) ?? this.unresolvedLaneStops.set(id, new Set()).get(id)!)
+              .add(agentId);
           }
         }),
       );
@@ -4220,6 +4240,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.watchdogRecovery.forget(this.firstInputKey(child, runtime));
     }
     this.runtimes.delete(childSessionId);
+    this.unresolvedLaneStops.delete(childSessionId);
     this.clearTimers(runtime);
     runtime.releasePolicy?.();
     runtime.releasePolicy = undefined;
