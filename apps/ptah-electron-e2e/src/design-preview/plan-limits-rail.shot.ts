@@ -238,8 +238,39 @@ for (const state of FIVE_STATE_OWNERS) {
         path: join(OUT, `${PREFIX}-rail-ledger-${state.slug}-${theme}.png`),
         animations: 'disabled',
       });
+
+      // TASK_2026_2537_175d comparison crops: the PLAN LIMITS section alone,
+      // Bars and Dials, with the session provider's detail closed and open.
+      const section = async (name: string): Promise<void> => {
+        // A click leaves focus on the disclosure, and focus opens its tooltip.
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await page.mouse.move(2, 2);
+        await settled(page);
+        await limits.screenshot({
+          path: join(OUT, `${PREFIX}-limits-${name}-${state.slug}-${theme}.jpeg`),
+          type: 'jpeg',
+          quality: 82,
+          animations: 'disabled',
+        });
+      };
+      const ledgerProvider = limits.locator(
+        '[data-testid="limit-provider"][data-provider-id="session-provider"]',
+      );
+      await section('bars-closed');
+      await ledgerProvider.getByTestId('limit-cell-disclose').click();
+      await expect(ledgerProvider.getByTestId('limit-detail')).toBeVisible();
+      await section('bars-open');
+      await ledgerProvider.getByTestId('limit-cell-disclose').click();
+      await expect(ledgerProvider.getByTestId('limit-detail')).toBeHidden();
+
       await toggle.getByRole('button', { name: 'Dials', exact: true }).click();
       await expect(sessionCell).toBeVisible();
+      await section('dials-closed');
+      await sessionCell.getByTestId('limit-cell-disclose').click();
+      await expect(limits.getByTestId('limit-detail').first()).toBeVisible();
+      await section('dials-open');
+      await sessionCell.getByTestId('limit-cell-disclose').click();
+      await expect(limits.getByTestId('limit-detail')).toHaveCount(0);
     }
   });
 }
