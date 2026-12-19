@@ -1199,6 +1199,59 @@ describe('benchmark seed generations', () => {
     expect(resolvePair(await read(store))?.score).toBe(80);
   });
 
+  it('publishes changed user scores across an identical registry rewrite during view read', async () => {
+    const { store, files, set } = generationHarness();
+    await set(sources([observation()]));
+    writeUser(files, [profile('codex', MODEL, { review: userCell(90) })]);
+    const readFile = files.readFile.bind(files);
+    jest.spyOn(files, 'readFile').mockImplementation(async (path) => {
+      if (path === VIEW_PATH) await set(sources([observation()]));
+      return readFile(path);
+    });
+    await read(store);
+    expect(viewCell(files.files.get(VIEW_PATH) ?? '', 'codex', MODEL, 'review')['score']).toBe(90);
+  });
+
+  it('keeps family review overrides alongside inherited implement benchmarks', async () => {
+    const { store, files } = generationHarness();
+    const family = profile('codex', FAMILY_PROFILE_MODEL, { review: userCell(90) });
+    const model = 'gpt-6.3-astra';
+    const input = { nowMs: BENCHMARK_NOW, outcomeQueries: [], choice: true };
+    writeUser(files, [family]);
+    const snapshot = await store.load(input);
+    expect(snapshot.resolve('codex', model, 'implement').strength).toBeDefined();
+    expect(snapshot.resolve('codex', model, 'review').score).toBe(90);
+    expect(snapshot.resolvePair?.('codex', model, 'review', 'max')?.score).toBe(90);
+    writeUser(files, [family, profile('codex', model, { review: userCell(72) })]);
+    expect((await store.load(input)).resolve('codex', model, 'review').score).toBe(72);
+  });
+
+  it('ignores a late finalizer even when the newer view needed no write', async () => {
+    const { store, files } = generationHarness();
+    const score = (value: number) => writeUser(files, [profile('codex', MODEL, { review: userCell(value) })]);
+    score(90);
+    await read(store);
+    score(60);
+    const finalize = await store.prepareRoute({ nowMs: BENCHMARK_NOW, outcomeQueries: [] });
+    score(90);
+    await read(store);
+    expect(finalize(undefined).resolve('codex', MODEL, 'review').score).toBe(60);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(viewCell(files.files.get(VIEW_PATH) ?? '', 'codex', MODEL, 'review')['score']).toBe(90);
+  });
+
+  it('preserves the weak packaged prior only in off-mode ranking', async () => {
+    const { store } = generationHarness();
+    const input = { nowMs: BENCHMARK_NOW, outcomeQueries: [] };
+    const model = 'gpt-5.6-luna';
+    const off = await store.load({ ...input, choice: false });
+    const on = await store.load({ ...input, choice: true });
+    expect(off.resolve('codex', model, 'implement').score).toBe(35);
+    expect(off.resolvePair?.('codex', model, 'implement', 'max')?.score).toBe(35);
+    expect(on.resolve('codex', model, 'implement').score).toBe(43);
+    expect(on.resolvePair?.('codex', model, 'implement', 'max')?.score).toBe(35);
+  });
+
   it('keeps an older in-flight load from overwriting the new registry view', async () => {
     let complete: (rows: readonly LaneOutcomeSummary[]) => void = () => undefined;
     const pending = new Promise<readonly LaneOutcomeSummary[]>((resolve) => { complete = resolve; });

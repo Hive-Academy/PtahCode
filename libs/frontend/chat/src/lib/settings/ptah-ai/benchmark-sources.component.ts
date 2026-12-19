@@ -390,7 +390,7 @@ export class BenchmarkSourcesComponent implements OnInit {
   private update(entry: SourceEntry): void {
     const current = this.registry();
     if (!current) return;
-    void this.save({
+    void this.save(entry.id, {
       ...current,
       sources: current.sources.map((s) => (s.id === entry.id ? entry : s)),
     });
@@ -406,7 +406,7 @@ export class BenchmarkSourcesComponent implements OnInit {
     if (!current) return;
     const index = current.sources.findIndex((s) => s.id === entry.id);
     const sources = current.sources.filter((s) => s.id !== entry.id);
-    if (await this.save({ ...current, sources })) {
+    if (await this.save(entry.id, { ...current, sources })) {
       this.focus('toggle-' + (sources[index] ?? sources[index - 1]).id);
     }
   }
@@ -416,7 +416,7 @@ export class BenchmarkSourcesComponent implements OnInit {
     if (!preview) return;
     this.applying.set(true);
     try {
-      if (await this.save(preview.registry)) {
+      if (await this.save(preview.id, preview.registry)) {
         this.clearImport();
         this.focus('toggle-' + preview.id);
       }
@@ -425,7 +425,7 @@ export class BenchmarkSourcesComponent implements OnInit {
     }
   }
 
-  private async save(next: SourceRegistry): Promise<boolean> {
+  private async save(id: string, next: SourceRegistry): Promise<boolean> {
     const previous = this.registry();
     if (!previous || this.locked()) return false;
     const parsed = validateRegistry(next);
@@ -439,16 +439,44 @@ export class BenchmarkSourcesComponent implements OnInit {
     }
     const result = await this.feedback.saveGeneric({
       label: 'benchmark sources',
-      write: () => this.write(parsed.data),
-      undo: () => this.write(previous),
+      write: () => this.write(id, previous, parsed.data),
+      undo: () => this.write(id, parsed.data, previous),
     });
     return result === 'saved';
   }
 
   private async write(
-    next: SourceRegistry,
+    id: string,
+    previous: SourceRegistry,
+    desired: SourceRegistry,
   ): Promise<SettingsGenericWriteResult> {
-    const answer = await this.set(next);
+    // Save and Undo each change one source. Preserve other windows' edits.
+    const base = await this.read();
+    if (!base)
+      return { ok: false, message: 'Could not read benchmark sources.' };
+    const matches = (source: SourceEntry) => source.id === id;
+    const before = previous.sources.find(matches);
+    const index = base.sources.findIndex(matches);
+    if (JSON.stringify(base.sources[index]) !== JSON.stringify(before)) {
+      this.registry.set(base);
+      this.confirmId.set(null);
+      this.clearImport();
+      this.store.refresh();
+      return {
+        ok: false,
+        message: 'This source changed. Review the saved sources and try again.',
+      };
+    }
+    const sources = [...base.sources];
+    const entry = desired.sources.find(matches);
+    if (!entry) sources.splice(index, 1);
+    else if (index >= 0) sources[index] = entry;
+    else sources.splice(desired.sources.findIndex(matches), 0, entry);
+
+    const parsed = validateRegistry({ ...base, sources });
+    if (!parsed.data) return { ok: false, message: parsed.error };
+    const next = parsed.data;
+    const answer = await this.set(next, base);
     const stored = await this.read();
     if (!stored) {
       this.pending.set(answer.refused ? 'refused' : next);
@@ -464,7 +492,11 @@ export class BenchmarkSourcesComponent implements OnInit {
       const state = unchanged
         ? 'The saved sources are unchanged.'
         : 'Showing the saved sources.';
-      if (!unchanged) this.clearImport();
+      if (!unchanged) {
+        this.confirmId.set(null);
+        this.clearImport();
+        this.store.refresh();
+      }
       return {
         ok: false,
         message: 'Could not save benchmark sources. ' + state + answer.detail,
@@ -480,29 +512,31 @@ export class BenchmarkSourcesComponent implements OnInit {
     return { ok: true };
   }
 
-  private async set(value: SourceRegistry) {
+  private async set(value: SourceRegistry, benchmarkBase: SourceRegistry) {
     try {
       const response = await this.rpc.call(
         'settings:set',
-        { key, value },
+        { key, value, benchmarkBase },
         { timeout },
       );
-      if (response.isSuccess()) {
-        if (response.data.success === true)
-          return { refused: false, detail: '' };
-        const path = response.data.error?.match(
-          /\(row (\d+)\)(?:\.(rank|population|reference|asOf|fetchedAt|board|modelId|taskKind|tags|effort|row|licenseId|revision))?$/,
-        );
-        if (path)
-          return {
-            refused: true,
-            detail:
-              ' Row ' + path[1] + (path[2] ? ', field ' + path[2] : '') + '.',
-          };
-      }
+      if (!response.isSuccess())
+        return {
+          refused: response.error !== 'RPC timeout: settings:set',
+          detail: '',
+        };
+      if (response.data.success === true) return { refused: false, detail: '' };
+      const path = response.data.error?.match(
+        /\(row (\d+)\)(?:\.(rank|population|reference|asOf|fetchedAt|board|modelId|taskKind|tags|effort|row|licenseId|revision))?$/,
+      );
+      if (path)
+        return {
+          refused: true,
+          detail:
+            ' Row ' + path[1] + (path[2] ? ', field ' + path[2] : '') + '.',
+        };
       return { refused: true, detail: '' };
     } catch {
-      // A timeout can still have applied the change. Only matching read-back confirms it.
+      // degradation-audit: reported - transport failure is confirmed by read-back or shown as a save error
       return { refused: false, detail: '' };
     }
   }

@@ -425,6 +425,19 @@ describe('SettingsRpcHandlers', () => {
       expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', key, value);
     });
 
+    it('checks the benchmark base immediately before writing', async () => {
+      const benchmarkBase = DEFAULT_BENCHMARK_SOURCES;
+      const value = { version: 1, sources: [{ ...packaged, enabled: false }] };
+      h.workspaceProvider.getConfiguration.mockReturnValue({ version: 1, sources: [packaged, local] });
+      await expect(call(h, 'settings:set', { key, value, benchmarkBase })).resolves.toEqual({
+        success: false, error: 'Benchmark sources changed',
+      });
+      expect(h.workspaceProvider.setConfiguration).not.toHaveBeenCalled();
+      h.workspaceProvider.getConfiguration.mockReturnValue(benchmarkBase);
+      await expect(call(h, 'settings:set', { key, value, benchmarkBase })).resolves.toEqual({ success: true });
+      expect(h.workspaceProvider.setConfiguration).toHaveBeenCalledWith('ptah', key, value);
+    });
+
     it('writes a validated copy including controls and rows', async () => {
       const value = {
         version: 1,

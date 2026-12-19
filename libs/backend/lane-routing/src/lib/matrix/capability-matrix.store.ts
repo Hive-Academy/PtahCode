@@ -236,6 +236,8 @@ export class CapabilityMatrixStore {
   private lastViewText: string | undefined;
   private viewTextKnown = false;
   private viewWrites = Promise.resolve();
+  private routeSequence = 0;
+  private publishedSequence = 0;
   private readonly benchmarkSeed: BenchmarkSeedLayer;
 
   constructor(private readonly deps: CapabilityMatrixStoreDependencies) {
@@ -307,6 +309,8 @@ export class CapabilityMatrixStore {
     if (!Number.isFinite(nowMs)) {
       throw new Error('nowMs must be a finite epoch millisecond');
     }
+    // Catalog finalizers can run in a different order from the reads.
+    const sequence = ++this.routeSequence;
     const outcomes = this.readLaneOutcomes(nowMs, outcomeQueries).then(({ summaries, reasons }) => {
       const outcomeFigures = summaries === undefined
         ? EMPTY_OUTCOME_FIGURES
@@ -321,8 +325,9 @@ export class CapabilityMatrixStore {
     ]);
     return (catalog: MatrixLoadInput['catalogLanes']): CapabilityMatrixSnapshot => {
       const seed = project(catalog);
-      const local = summaries === undefined ? emptyMatrix() : deriveLocalMatrix(summaries, nowMs, seed.matrix.profiles);
-      const layers = [indexMatrix(userLoad.matrix), indexMatrix(local), indexMatrix(seed.matrix)] as const;
+      const matrix = choice ? seed.matrix : seed.legacy;
+      const local = summaries === undefined ? emptyMatrix() : deriveLocalMatrix(summaries, nowMs, matrix.profiles);
+      const layers = [indexMatrix(userLoad.matrix), indexMatrix(local), indexMatrix(matrix)] as const;
       const snapshot: CapabilityMatrixSnapshot = {
         ...seed.readback,
         reasons: [...userLoad.reasons, ...seed.reasons, ...reasons],
@@ -333,10 +338,10 @@ export class CapabilityMatrixStore {
         resolvePair: (family, model, taskKind, effort) =>
           resolveIndexed(layers, seed.strengths, family, model, taskKind, nowMs, effort),
         ...(choice ? { evidence: deriveChoiceEvidence(summaries ?? [], nowMs, seed.matrix.profiles) } : {}),
-        seedStale: hasStaleSeedCell(seed.matrix, nowMs),
+        seedStale: hasStaleSeedCell(matrix, nowMs),
       };
       this.viewWrites = this.viewWrites
-        .then(() => this.writeViewIfChanged(layers, nowMs, seed.isCurrent))
+        .then(() => this.writeViewIfChanged(layers, nowMs, seed.isCurrent, sequence))
         .catch((error: unknown) => this.warn('capability matrix view refresh failed', error));
       return snapshot;
     };
@@ -477,14 +482,18 @@ export class CapabilityMatrixStore {
     layers: readonly ProfileIndex[],
     nowMs: number,
     isCurrent: () => boolean,
+    sequence: number,
   ): Promise<void> {
-    if (!isCurrent()) return;
+    if (sequence <= this.publishedSequence || !isCurrent()) return;
     const text = `${JSON.stringify(viewDocument(layers, nowMs), null, 2)}\n`;
     const previous = await this.rememberedViewText();
-    if (previous === text || !isCurrent()) return;
+    if (!isCurrent()) return;
     try {
-      await this.deps.fileSystem.writeFile(this.viewPath, text);
-      this.lastViewText = text;
+      if (previous !== text) {
+        await this.deps.fileSystem.writeFile(this.viewPath, text);
+        this.lastViewText = text;
+      }
+      this.publishedSequence = sequence;
     } catch (error: unknown) {
       // degradation-audit: reported - the routing decision does not read the view; a failed write is logged and retried on the next change
       this.warn('capability matrix view write failed', error);
@@ -568,14 +577,21 @@ function resolveIndexed(
   nowMs: number,
   effort?: ModelEffort,
 ): ResolvedMatrixCell {
-  const profileModel = profileModelFor(
-    model,
-    hasProfile(layers, profileKey(family, model)) ||
-      (effort !== undefined && hasProfile(layers, profileKey(family, model, effort))),
-  );
+  const [userIndex, localIndex, seedIndex] = layers;
+  const hasProfile = (key: string) => {
+    if (userIndex.byKey.has(key) || localIndex.byKey.has(key)) return true;
+    const profile = seedIndex.byKey.get(key);
+    if (!profile) return false;
+    // A generated benchmark for another task must not mask the family row.
+    return profile.cells[taskKind].kind === 'value' ||
+      Object.values(profile.cells).some((cell) => cell.kind === 'value' && !strengths.has(cell));
+  };
+  const useFamily = model === LANE_DEFAULT_MODEL || model === AUTOMATIC_MATRIX_MODEL ||
+    (!hasProfile(profileKey(family, model)) &&
+      (effort === undefined || !hasProfile(profileKey(family, model, effort))));
+  const profileModel = useFamily ? FAMILY_PROFILE_MODEL : model;
   const key = profileKey(family, profileModel);
   const pairKey = effort === undefined ? undefined : profileKey(family, profileModel, effort);
-  const [userIndex, localIndex, seedIndex] = layers;
   const user = valueAt(userIndex, key, taskKind, nowMs, pairKey);
   // The scorer selects pair-local cells from ChoiceEvidence.
   const local = effort === undefined ? valueAt(localIndex, key, taskKind, nowMs) : undefined;
@@ -604,26 +620,6 @@ function resolveIndexed(
       (user !== undefined ? userIndex : seedIndex)
       .byKey.get(pairKey)?.cells[taskKind].kind === 'value' ? { pairProfile: true } : {}),
   };
-}
-
-/**
- * `lane-default` and `auto` always use the family profile, even when a row
- * is stored under that model id. Any other model uses its own row when one
- * exists in the user file, the local matrix or the seed.
- */
-function profileModelFor(model: string, hasExact: boolean): string {
-  if (
-    model === LANE_DEFAULT_MODEL ||
-    model === AUTOMATIC_MATRIX_MODEL ||
-    !hasExact
-  ) {
-    return FAMILY_PROFILE_MODEL;
-  }
-  return model;
-}
-
-function hasProfile(layers: readonly ProfileIndex[], key: string): boolean {
-  return layers.some((layer) => layer.byKey.has(key));
 }
 
 function mergedCell(

@@ -2413,7 +2413,7 @@ export interface RpcMethodRegistry
     result: { success: boolean; error?: string };
   };
   'settings:set': {
-    params: { key: string; value: unknown };
+    params: { key: string; value: unknown; benchmarkBase?: unknown };
     result: { success: boolean; error?: string };
   };
   'settings:export': {

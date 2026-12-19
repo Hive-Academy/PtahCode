@@ -54,7 +54,10 @@ describe('BenchmarkSourcesComponent', () => {
   let stored: unknown;
   let refusal: boolean;
   let readFails: boolean;
+  let failReadBack: boolean;
   let timeout: boolean;
+  let concurrentWrite: unknown;
+  let timeoutResult: boolean;
   const summaries = signal<readonly BenchmarkSourceSummary[] | undefined>(
     undefined,
   );
@@ -74,7 +77,16 @@ describe('BenchmarkSourcesComponent', () => {
           error:
             'Invalid agentOrchestration.benchmarkSources.sources[2].document.rows (row 2).rank',
         });
+      if (concurrentWrite) {
+        stored = concurrentWrite;
+        return rpcSuccess({
+          success: false,
+          error: 'Benchmark sources changed',
+        });
+      }
       stored = params.value;
+      if (failReadBack) readFails = true;
+      if (timeoutResult) return rpcError('RPC timeout: settings:set');
       if (timeout) throw new Error('No reply');
       return rpcSuccess({ success: true });
     },
@@ -114,7 +126,9 @@ describe('BenchmarkSourcesComponent', () => {
 
   beforeEach(() => {
     stored = undefined;
-    refusal = readFails = timeout = false;
+    concurrentWrite = undefined;
+    failReadBack = false;
+    refusal = readFails = timeout = timeoutResult = false;
     refresh.mockClear();
     call.mockClear();
     summaries.set(undefined);
@@ -190,6 +204,7 @@ describe('BenchmarkSourcesComponent', () => {
     await settle();
     expect(call.mock.calls.map(([method]) => method)).toEqual([
       'settings:get',
+      'settings:get',
       'settings:set',
       'settings:get',
     ]);
@@ -251,13 +266,79 @@ describe('BenchmarkSourcesComponent', () => {
     }
   });
 
+  it('preserves sources added before save and edited before Undo', async () => {
+    await settle();
+    const base = { version: 1, sources: [packaged, local] };
+    stored = base;
+    input('checkbox').click();
+    await settle();
+    const disabled = { ...packaged, enabled: false };
+    expect(call).toHaveBeenCalledWith(
+      'settings:set',
+      expect.objectContaining({ benchmarkBase: base }),
+      expect.anything(),
+    );
+    expect(stored).toEqual({ version: 1, sources: [disabled, local] });
+    const edited = { ...local, weight: 3 };
+    stored = { version: 1, sources: [disabled, edited] };
+    await feedback.undo();
+    await settle();
+    expect(stored).toEqual({ version: 1, sources: [packaged, edited] });
+  });
+
+  it('reloads after a concurrent write between read and set', async () => {
+    await settle();
+    concurrentWrite = { version: 1, sources: [packaged, local] };
+    input('checkbox').click();
+    await settle();
+    expect(root().textContent).toContain('Local eval');
+    expect(input('checkbox').checked).toBe(true);
+    expect(feedback.toast()?.canUndo).toBe(false);
+  });
+
+  it('rejects a stale edit to the same source without writing', async () => {
+    await settle();
+    stored = { version: 1, sources: [{ ...packaged, weight: 2 }] };
+    input('checkbox').click();
+    await settle();
+    expect(input('number').value).toBe('2');
+    expect(input('checkbox').checked).toBe(true);
+    expect(call.mock.calls.map(([method]) => method)).toEqual([
+      'settings:get',
+      'settings:get',
+    ]);
+    expect(feedback.toast()?.canUndo).toBe(false);
+  });
+
+  it('does not offer Undo for an explicitly refused matching write', async () => {
+    await settle();
+    concurrentWrite = {
+      version: 1,
+      sources: [{ ...packaged, enabled: false }],
+    };
+    input('checkbox').click();
+    await settle();
+    expect(input('checkbox').checked).toBe(false);
+    expect(feedback.toast()?.canUndo).toBe(false);
+  });
+
+  it('confirms a resolved RPC timeout by read-back and offers Undo', async () => {
+    await settle();
+    timeoutResult = true;
+    input('checkbox').click();
+    await settle();
+    expect(input('checkbox').checked).toBe(false);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(feedback.toast()?.canUndo).toBe(true);
+  });
+
   it('keeps the previous display and refuses Undo on rejection', async () => {
     await settle();
     refusal = true;
     input('checkbox').click();
     await settle();
     expect(input('checkbox').checked).toBe(true);
-    expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenCalledTimes(4);
     expect(feedback.toast()).toMatchObject({
       tone: 'alert',
       canUndo: false,
@@ -269,7 +350,7 @@ describe('BenchmarkSourcesComponent', () => {
 
   it('distinguishes failed read-back and reloads before further edits', async () => {
     await settle();
-    readFails = true;
+    failReadBack = true;
     input('checkbox').click();
     await settle();
     expect(root().textContent).toContain('Could not confirm');

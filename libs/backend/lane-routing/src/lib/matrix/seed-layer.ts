@@ -38,6 +38,7 @@ type BenchmarkWorkspace = Pick<IWorkspaceProvider,
 interface ProjectedSeed {
   readonly matrix: CapabilityMatrix;
   readonly measured: CapabilityMatrix;
+  readonly legacy: CapabilityMatrix;
   readonly strengths: WeakMap<ValueMatrixCell, StrengthProfile>;
 }
 
@@ -73,6 +74,23 @@ export function benchmarkViewMetadata(nowMs: number, hasSeedOverride: boolean): 
 /** Derived summaries are displayed on their own. Only legacy cells can act as wildcards. */
 export function isProjectedSeedSummary(cell: ValueMatrixCell): boolean {
   return projectedSummaries.has(cell);
+}
+
+// Legacy ranking compares the model score with measured efforts. Keep the
+// shipped score for both, without inheriting other models' packaged priors.
+function legacyCell(
+  cell: ValueMatrixCell,
+  strength: StrengthProfile,
+  effort?: Effort,
+): MatrixCell {
+  const shipped = cell.sourceRow && packagedByRow.get(cell.sourceRow);
+  if (!shipped) return cell;
+  if (strength.match !== 'exact') return { kind: 'unknown' };
+  // Estimated pairs remain queryable but cannot promote an effort.
+  if (effort !== undefined && shipped.effort !== effort) return cell;
+  const prior = { ...cell, score: shipped.score };
+  if (effort === undefined) projectedSummaries.add(prior);
+  return prior;
 }
 
 function cellOf(strength: StrengthProfile, nowMs: number): ValueMatrixCell {
@@ -118,6 +136,7 @@ function projectSeed(
   catalog: readonly SeedCatalogLane[] = [],
 ): ProjectedSeed {
   const profiles: MatrixProfile[] = [];
+  const legacy: MatrixProfile[] = [];
   // Keep the first packaged occurrence of each model in diagnostic order.
   // Registry traversal groups aliases by lineage and can differ from seed order.
   const measured = new Map<string, MatrixProfile[]>();
@@ -134,6 +153,7 @@ function projectSeed(
     for (const effort of efforts) {
       const cells = emptyCells();
       const measuredCells = emptyCells();
+      const legacyCells = emptyCells();
       for (const taskKind of OUTCOME_TASK_KINDS) {
         const strength = index.resolve({ family, nativeId, effort, taskKind, supportedEfforts }, nowMs);
         if (strength.contributions.length === 0) continue;
@@ -141,6 +161,7 @@ function projectSeed(
         cells[taskKind] = cell;
         strengths.set(cell, strength);
         if (effort === undefined) projectedSummaries.add(cell);
+        legacyCells[taskKind] = legacyCell(cell, strength, effort);
         // Catalog diagnostics describe shipped measurements, including stale ones.
         // Use the model summary for unspecified evidence and the native bucket otherwise.
         if (strength.match === 'exact' && strength.contributions.some(({ sourceId, row }) =>
@@ -150,6 +171,7 @@ function projectSeed(
       }
       const key = { family, model: nativeId, ...(effort === undefined ? {} : { effort }) };
       if (hasValues(cells)) profiles.push({ ...key, cells });
+      if (hasValues(legacyCells)) legacy.push({ ...key, cells: legacyCells });
       if (alias && hasValues(measuredCells)) {
         measured.get(alias.record.id)?.push({ ...key, cells: measuredCells });
       }
@@ -157,6 +179,7 @@ function projectSeed(
   }
   return {
     matrix: { version: CAPABILITY_MATRIX_VERSION, profiles },
+    legacy: { version: CAPABILITY_MATRIX_VERSION, profiles: legacy },
     measured: { version: CAPABILITY_MATRIX_VERSION, profiles: [...measured.values()].flat() },
     strengths,
   };
@@ -238,7 +261,8 @@ function registrySnapshot(registry: SourceRegistry): RegistrySnapshot {
         importsOnly = cachedProjection(new StrengthProfileIndex(local), local);
       }
       const imported = importsOnly(nowMs, catalog);
-      return { ...imported, matrix: fillOverride(override, imported.matrix), measured: override };
+      const matrix = fillOverride(override, imported.matrix);
+      return { ...imported, matrix, legacy: matrix, measured: override };
     },
   };
 }
@@ -286,7 +310,9 @@ export class BenchmarkSeedLayer {
         const raw = this.workspace.getConfiguration<unknown>(SECTION, REGISTRY_KEY);
         const validated = SourceRegistrySchema.safeParse(raw === undefined ? DEFAULT_BENCHMARK_SOURCES : raw);
         if (!validated.success) throw new Error(INVALID_BENCHMARK_SOURCES);
-        this.active = registrySnapshot(validated.data);
+        if (JSON.stringify(validated.data) !== JSON.stringify(this.active.registry)) {
+          this.active = registrySnapshot(validated.data);
+        }
         this.invalid = false;
       } catch {
         // Validation issues and provider errors may contain imported content.

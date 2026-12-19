@@ -312,6 +312,17 @@ export class SettingsRpcHandlers {
               value,
             );
           }
+          if (params.key === BENCHMARK_SOURCES_KEY && params.benchmarkBase !== undefined) {
+            // Compare normalized values in the same turn as the provider's cache update.
+            const base = SourceRegistrySchema.safeParse(params.benchmarkBase);
+            const current = SourceRegistrySchema.safeParse(
+              this.workspaceProvider.getConfiguration('ptah', params.key),
+            );
+            if (!base.success || !current.success ||
+                JSON.stringify(base.data) !== JSON.stringify(current.data)) {
+              return { success: false, error: 'Benchmark sources changed' };
+            }
+          }
           await this.workspaceProvider.setConfiguration(
             'ptah',
             params.key,
