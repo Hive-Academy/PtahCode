@@ -61,6 +61,17 @@ describe('InspectorLimitViewStore', () => {
     expect(store.view()).toBe('dials');
   });
 
+  it('returns to dials when another document clears the local storage', () => {
+    localStorage.setItem(key, 'bars');
+    const store = TestBed.inject(InspectorLimitViewStore);
+    const clear = (storageArea: Storage) =>
+      window.dispatchEvent(new StorageEvent('storage', { key: null, newValue: null, storageArea }));
+    clear(sessionStorage);
+    expect(store.view()).toBe('bars');
+    clear(localStorage);
+    expect(store.view()).toBe('dials');
+  });
+
   it('keeps the choice in memory and warns once per storage failure kind', () => {
     const error = new Error('Storage disabled');
     const fail = (): never => {

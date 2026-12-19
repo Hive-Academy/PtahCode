@@ -55,7 +55,8 @@ export class InspectorLimitViewStore {
 
   /** Apply changes from another document without writing them back. */
   private onStorage(event: StorageEvent): void {
-    if (event.key !== INSPECTOR_LIMIT_VIEW_STORAGE_KEY) return;
+    // A null key means that the other document cleared the whole storage.
+    if (event.key !== null && event.key !== INSPECTOR_LIMIT_VIEW_STORAGE_KEY) return;
     if (!this.isLocalStorage(event.storageArea)) return;
     this.viewState.set(parseStoredView(event.newValue));
   }
