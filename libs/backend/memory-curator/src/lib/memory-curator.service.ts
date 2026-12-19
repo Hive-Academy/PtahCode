@@ -856,6 +856,7 @@ export class MemoryCuratorService {
               {
                 workspaceRoot: input.workspaceRoot ?? null,
                 sessionId: input.sessionId,
+                sourceMessageIds: input.sourceMessageIds,
               },
               ...accessArg,
             );
