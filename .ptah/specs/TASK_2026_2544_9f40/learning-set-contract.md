@@ -1,6 +1,6 @@
 # Learning-set contract v1: routing outcomes (R3)
 
-Status: draft for review, 2026-12-19. Nothing is exported. R1 writes the source records, this contract reads them. R1 owner: TASK_2026_2554_fc6c, PR 3 (recording, with fix F3).
+Status: v1, 2026-12-19. Nothing is exported. Code: `scripts/export-learning-set.ts` and `scripts/learning-set/`; `source-schema.ts` there is the exact interface that R1 must fill. R1 writes the source records, this contract reads them. R1 owner: TASK_2026_2554_fc6c, PR 3 (recording, with fix F3).
 
 ## 1. What one row teaches
 
@@ -18,7 +18,7 @@ Every field has an origin. `host` = Ptah code, `ci` = GitHub, `provider` = usage
 |---|---|---|
 | `schema_version`, `host_version`, `decided_at` | host | Metadata |
 | `group_id` (keyed hash of the pull request), `task_group_id` | host | Split only, never in the prompt |
-| `phase_kind`, `required_capabilities`, `planned_tokens` | host if derived by rule, else agent | Input |
+| `phase_kind`, `machine_capabilities`, `planned_tokens` | host if derived by rule, else agent | Input |
 | `task_type`, `depth`, `task_kind` | agent today | Input, blocked in the strict profile |
 | `candidate`: context size, tools, effort, limit state, percent used, hours to reset, billing | host, provider | Input |
 | `candidate_history`: passes, fails, unknowns, median minutes, **counted only before `decided_at`** | host | Input |
@@ -29,24 +29,26 @@ Every field has an origin. `host` = Ptah code, `ci` = GitHub, `provider` = usage
 
 **Leak rule.** Anything known only after the run must not be in the input. This corrects `router-plan.md`: the real file and line counts are not valid inputs. Only a size planned before the start is.
 
+`machine_capabilities` is the host's closed list. The `requiredCapabilities` of the phase files are prose (checked), so they are never stored or exported for this set.
+
 No free text in v1: no brief, summary, reason, review text, path, branch, title or user words.
 
 ## 3. Quality rules
 
-A row is dropped and counted under the first rule that it breaks.
+A row is dropped and counted under the first rule that it breaks. Q8 runs first: a malformed record cannot be judged by the other rules, and it drops its whole pull request, because it could hide a second model.
 
 | # | Drop when |
 |---|---|
 | Q1 | No decision snapshot. **All rows recorded today fail here** |
 | Q2 | No `host_version`, or the row is from before the lane-pin release (TASK_2026_2546_0a2b) |
 | Q3 | Target is unknown: no CI result, cancelled, or the same commit first failed and then passed |
-| Q4 | More than one implementing model in the pull request, or `unclaimed_share` is missing or above 20% (starting value, judgment). See below |
+| Q4 | More than one implementing model or lane in the pull request, a run of unknown phase, or `unclaimed_share` is missing or above 20% (starting value, judgment). See below |
 | Q5 | Model unknown, or `resolved_model` disagrees with the requested model |
-| Q6 | The student model ran. A record with no model never overwrites a known one |
-| Q7 | Stopped by the user, usage limit, login or infrastructure failure |
+| Q6 | The student model ran in the pull request, in any phase, or made the choice. A record with no model never overwrites a known one |
+| Q7 | Stopped by the user, usage limit, login or infrastructure failure, or the end state is unknown |
 | Q8 | A value outside its enum or range, or any free text |
-| Q9 | A field of origin `agent`, in the strict profile |
-| Q10 | Row longer than 2,048 tokens with the real template. Never truncate |
+| Q9 | No task fact of origin `host` is left except the phase. The strict profile withholds each `agent` field and counts it; it does not drop the row for that alone |
+| Q10 | Row that could be longer than 2,048 tokens. Never truncate. The check is an upper bound (UTF-8 bytes plus 256 for the template), so it needs no tokenizer |
 | Q11 | The local secret and personal-data scan finds anything. The whole export then stops |
 
 **Q4 in detail.** Who made the commit is not evidence: worker lanes never commit, so the coordinating agent commits everything. `unclaimed_share` is the share of the pull request's changed code files that no implementing run lists as changed. It shows work by the parent agent or a person without naming who did it. Limits: it works per file, not per line, and it misses an edit by the parent in a file that a lane also changed. The file lists must come from Git (`changed_files_source: git`, section 7). With a tool-derived list the value counts as missing, because such lists differ by vendor and Q4 would then drop one vendor's honest rows more often than another's. Check 20 pull requests by hand before the 20% limit is trusted.
@@ -58,7 +60,7 @@ A row is dropped and counted under the first rule that it breaks.
 ## 4. Split
 
 1. Group by pull request, then join groups that share a task. A group is never divided.
-2. Held-out = the newest 20% of groups by `decided_at`. Choose the cut-off date once and store it.
+2. Held-out = the newest 20% of groups by their newest `decided_at`. Choose the cut-off date once and store it.
 3. Everything after the cut-off is held out, until a new set version is made.
 4. Drop training groups whose CI result arrived after the cut-off, so no later knowledge enters.
 5. Fail the export if a group, task or row hash is in both parts.
@@ -69,7 +71,7 @@ Balance: keep the natural pass rate in held-out. Report skew in training and do 
 ## 5. Version and hash
 
 - Name: `routing-outcome-v<schema>.<build>`. A published build never changes. A fix makes a new build.
-- `manifest.json`: schema version, exporter commit, source database time, cut-off date, host versions, counts per rule Q1-Q11, rows per lane and target, tokenizer hash, profile, and SHA-256, size and row count of each file.
+- `manifest.json`: schema version, exporter commit, source database time, cut-off date, host versions, counts per rule Q1-Q11, rows per lane and target, profile, and SHA-256, size and row count of each file.
 - Rows are sorted by row hash and written as canonical JSON, so the same input gives the same bytes.
 - Before training: copy the files to a read-only folder and check the hashes. After training: check them again and store them with the adapter hash. The last run recorded no hash.
 
@@ -80,14 +82,15 @@ Folder: `~/.ptah/intern-datasets/routing-outcome/<version>/`, owner-only, never 
 | File | Content |
 |---|---|
 | `train.jsonl`, `heldout.jsonl` | Only `messages`: one user message and one assistant message, `pass` or `fail` |
-| `records.jsonl` | Full rows with metadata, same order and row hash |
+| `records.jsonl` | Full rows with metadata and row hash: the training rows, then the held-out rows, in file order |
 | `rejected.jsonl` | Row hash and rule number only |
 | `manifest.json` | Section 5 |
 
 - The user message comes from one renderer function that the live shadow call also uses. A test compares both byte for byte.
 - Same template, system text and reasoning mode (off) in training and serving.
 - The loss covers only the assistant message. Prove it with the trainer's real labels on 3 rows before training.
-- `--audit` is the default and prints counts. `--export` needs a separate user approval. The exporter opens the database read-only and uses no network. R1 must therefore store the CI result first.
+- `--audit` is the default and prints counts. `--export` needs a separate user approval: a person types the build name at an interactive terminal, and no flag skips the question. The exporter reads a JSONL file of source records and uses no network. A read-only adapter from the database follows after R1 is merged. R1 must therefore store the CI result first.
+- The fixed instruction in the prompt was written by Claude. It is an input, never a training target.
 - Each rule needs a test with one poisoned row that it must reject.
 
 ## 7. What R1 must store
