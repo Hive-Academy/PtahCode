@@ -717,11 +717,7 @@ describe('SdkQueryOptionsBuilder.build — file checkpointing wiring', () => {
     };
     const context = { signal: new AbortController().signal };
     expect(
-      await gate?.hooks[0](
-        { ...base, tool_name: 'Bash' },
-        'pause-1',
-        context,
-      ),
+      await gate?.hooks[0]({ ...base, tool_name: 'Bash' }, 'pause-1', context),
     ).toEqual({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
@@ -730,11 +726,7 @@ describe('SdkQueryOptionsBuilder.build — file checkpointing wiring', () => {
       },
     });
     expect(
-      await gate?.hooks[0](
-        { ...base, tool_name: 'Read' },
-        'pause-2',
-        context,
-      ),
+      await gate?.hooks[0]({ ...base, tool_name: 'Read' }, 'pause-2', context),
     ).toEqual({});
   });
 
@@ -1149,7 +1141,9 @@ describe('SdkQueryOptionsBuilder.build — auto-compact control', () => {
       { getConfig: jest.fn().mockReturnValue(compactionConfig) },
       noopHooks,
       noopHooks,
-      fakeProviderEnvResolver((baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {}) as AuthEnv),
+      fakeProviderEnvResolver(
+        (baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {}) as AuthEnv,
+      ),
       {
         resolveModelId: jest.fn().mockImplementation((m: string) => m),
         hasCachedModels: jest.fn().mockReturnValue(false),
@@ -1344,7 +1338,9 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
       },
       noopHooks,
       noopHooks,
-      fakeProviderEnvResolver((baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {}) as AuthEnv),
+      fakeProviderEnvResolver(
+        (baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {}) as AuthEnv,
+      ),
       {
         resolveModelId: jest.fn().mockImplementation((m: string) => m),
         hasCachedModels: jest.fn().mockReturnValue(false),
@@ -1473,9 +1469,13 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
     injector: InjectorStub,
     authEnv: AuthEnv = {},
     styleActivation: { resolveSessionFields: jest.Mock } | null = {
-      resolveSessionFields: jest.fn().mockResolvedValue({ outputStyleBody: 'STYLE' }),
+      resolveSessionFields: jest
+        .fn()
+        .mockResolvedValue({ outputStyleBody: 'STYLE' }),
     },
-  symbolInjector = { buildBlock: jest.fn(async (query: string) => `SYMBOLS for ${query}`) },
+    symbolInjector = {
+      buildBlock: jest.fn(async (query: string) => `SYMBOLS for ${query}`),
+    },
   ): SdkQueryOptionsBuilder {
     const logger = {
       info: jest.fn(),
@@ -1546,7 +1546,9 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
   }
 
   const fullPromptInput = (): QueryOptionsInput => ({
-    userMessageStream: (async function* () { /* empty */ })(),
+    userMessageStream: (async function* () {
+      /* empty */
+    })(),
     abortController: new AbortController(),
     sessionConfig: {
       tabId: 'tab-fixture',
@@ -1564,7 +1566,11 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
 
   it('keeps the style flag when full-prompt activation is not installed', async () => {
     const input = fullPromptInput();
-    const { options } = await makeBuilderForPrepend(emptyInjector(), {}, null).build({
+    const { options } = await makeBuilderForPrepend(
+      emptyInjector(),
+      {},
+      null,
+    ).build({
       ...input,
       sessionConfig: { ...input.sessionConfig, outputStyleName: 'Example' },
     });
@@ -1574,12 +1580,16 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
 
   it('rejects dual activation on the full-prompt route', async () => {
     const input = fullPromptInput();
-    await expect(makeBuilderForPrepend(emptyInjector()).build({
-      ...input,
-      sessionConfig: {
-        ...input.sessionConfig, outputStyleName: 'Example', outputStyleBody: 'STYLE',
-      },
-    })).rejects.toThrow('Output style activation is ambiguous');
+    await expect(
+      makeBuilderForPrepend(emptyInjector()).build({
+        ...input,
+        sessionConfig: {
+          ...input.sessionConfig,
+          outputStyleName: 'Example',
+          outputStyleBody: 'STYLE',
+        },
+      }),
+    ).rejects.toThrow('Output style activation is ambiguous');
   });
 
   it('retains a pre-resolved global style on the localhost preset route', async () => {
@@ -1589,7 +1599,10 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
     });
     const { options } = await builder.build({
       ...input,
-      sessionConfig: { ...input.sessionConfig, outputStyleBody: 'GLOBAL STYLE' },
+      sessionConfig: {
+        ...input.sessionConfig,
+        outputStyleBody: 'GLOBAL STYLE',
+      },
     });
     expect(options.systemPrompt).toMatchObject({
       type: 'preset',
@@ -1603,7 +1616,10 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
     const input = fullPromptInput();
     const { options } = await makeBuilderForPrepend(emptyInjector()).build({
       ...input,
-      sessionConfig: { ...input.sessionConfig, outputStyleBody: 'WORKSPACE STYLE' },
+      sessionConfig: {
+        ...input.sessionConfig,
+        outputStyleBody: 'WORKSPACE STYLE',
+      },
     });
     expect(options.systemPrompt).toContain('WORKSPACE STYLE');
     expect(options.settings).not.toContain('outputStyle');
@@ -1614,25 +1630,34 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
     [{}, DEFAULT_SESSION_MAX_TURNS],
     [{ maxTokens: 200_000 }, DEFAULT_SESSION_MAX_TURNS],
     [{ maxTurns: 42, maxTokens: 200_000 }, 42],
-  ])('caps turns from maxTurns, not maxTokens (%#)', async (extra, expected) => {
-    const input = fullPromptInput();
-    const { options } = await makeBuilderForPrepend(emptyInjector()).build({
-      ...input,
-      sessionConfig: { ...input.sessionConfig, ...extra },
-    });
-    expect(options.maxTurns).toBe(expected);
-  });
+  ])(
+    'caps turns from maxTurns, not maxTokens (%#)',
+    async (extra, expected) => {
+      const input = fullPromptInput();
+      const { options } = await makeBuilderForPrepend(emptyInjector()).build({
+        ...input,
+        sessionConfig: { ...input.sessionConfig, ...extra },
+      });
+      expect(options.maxTurns).toBe(expected);
+    },
+  );
 
   it.each([
     { phase: phaseFixture() },
     { skills: [{ name: 'checks', text: 'Verify output' }] },
-  ])('preserves the preset route when phase delivery is requested (%#)', async (delivery) => {
-    const { options } = await makeBuilderForPrepend(emptyInjector()).build({
-      ...fullPromptInput(),
-      ...delivery,
-    });
-    expect(options.systemPrompt).toMatchObject({ type: 'preset', preset: 'claude_code' });
-  });
+  ])(
+    'preserves the preset route when phase delivery is requested (%#)',
+    async (delivery) => {
+      const { options } = await makeBuilderForPrepend(emptyInjector()).build({
+        ...fullPromptInput(),
+        ...delivery,
+      });
+      expect(options.systemPrompt).toMatchObject({
+        type: 'preset',
+        preset: 'claude_code',
+      });
+    },
+  );
 
   it('keeps the static prefix and uses only the date as Ptah environment context', async () => {
     const injector: InjectorStub = {
@@ -1641,7 +1666,9 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
       buildBlock: jest.fn().mockResolvedValue('RECALL'),
     };
     const { options } = await makeBuilderForPrepend(injector).build({
-      userMessageStream: (async function* () { /* empty */ })(),
+      userMessageStream: (async function* () {
+        /* empty */
+      })(),
       abortController: new AbortController(),
       sessionConfig: {
         model: 'claude-sonnet-4',
@@ -1657,52 +1684,76 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
       enhancedPromptsContent: 'GUIDANCE',
     });
     expect(options.systemPrompt).toEqual([
-      buildPtahFullPrompt(), PTAH_UI_HINT, 'USER', 'STYLE', 'GUIDANCE',
+      buildPtahFullPrompt(),
+      PTAH_UI_HINT,
+      'USER',
+      'STYLE',
+      'GUIDANCE',
       SYSTEM_PROMPT_DYNAMIC_BOUNDARY,
       expect.stringMatching(/^Today's date: \d{4}-\d{2}-\d{2}$/),
-      'SNAPSHOT', 'CORPUS',
+      'SNAPSHOT',
+      'CORPUS',
     ]);
     expect(options.settings).not.toContain('outputStyle');
   });
 
-  it.each<{ preset?: AISessionConfig['preset']; content?: string; authEnv?: AuthEnv }>([
+  it.each<{
+    preset?: AISessionConfig['preset'];
+    content?: string;
+    authEnv?: AuthEnv;
+  }>([
     {},
     { preset: 'enhanced', content: '  ' },
     { content: 'GUIDANCE' },
-    { preset: 'enhanced', content: 'GUIDANCE', authEnv: { ANTHROPIC_BASE_URL: 'https://proxy.example.test' } },
-  ])('keeps the preset append byte-for-byte for fallback case %#', async ({ preset, content, authEnv }) => {
-    const injector: InjectorStub = {
-      buildSessionStartBlock: jest.fn().mockResolvedValue('SNAPSHOT'),
-      buildCorpusBlock: jest.fn().mockResolvedValue('CORPUS'),
-      buildBlock: jest.fn().mockResolvedValue('RECALL'),
-    };
-    const input: QueryOptionsInput = {
-      userMessageStream: (async function* () { /* empty */ })(),
-      abortController: new AbortController(),
-      sessionConfig: {
-        model: 'claude-sonnet-4',
-        projectPath: tmpdir(),
-        tabId: 'tab-fixture',
-        corpusName: 'corpus-A',
-        ptahUiFence: true,
-        preset,
-        systemPrompt: 'USER',
-        outputStyleBody: 'STYLE',
-      },
-      initialUserQuery: 'query',
-      enhancedPromptsContent: content,
-    };
-    const { options } = await makeBuilderForPrepend(injector, authEnv).build(input);
-    expect(options.systemPrompt).toEqual({
-      type: 'preset',
-      preset: 'claude_code',
-      append: [
-        PTAH_CORE_SYSTEM_PROMPT, PTAH_UI_HINT, 'USER', 'STYLE',
-        ...(content?.trim() ? [content] : []),
-        'SNAPSHOT', 'CORPUS',
-      ].join('\n\n'),
-    });
-  });
+    {
+      preset: 'enhanced',
+      content: 'GUIDANCE',
+      authEnv: { ANTHROPIC_BASE_URL: 'https://proxy.example.test' },
+    },
+  ])(
+    'keeps the preset append byte-for-byte for fallback case %#',
+    async ({ preset, content, authEnv }) => {
+      const injector: InjectorStub = {
+        buildSessionStartBlock: jest.fn().mockResolvedValue('SNAPSHOT'),
+        buildCorpusBlock: jest.fn().mockResolvedValue('CORPUS'),
+        buildBlock: jest.fn().mockResolvedValue('RECALL'),
+      };
+      const input: QueryOptionsInput = {
+        userMessageStream: (async function* () {
+          /* empty */
+        })(),
+        abortController: new AbortController(),
+        sessionConfig: {
+          model: 'claude-sonnet-4',
+          projectPath: tmpdir(),
+          tabId: 'tab-fixture',
+          corpusName: 'corpus-A',
+          ptahUiFence: true,
+          preset,
+          systemPrompt: 'USER',
+          outputStyleBody: 'STYLE',
+        },
+        initialUserQuery: 'query',
+        enhancedPromptsContent: content,
+      };
+      const { options } = await makeBuilderForPrepend(injector, authEnv).build(
+        input,
+      );
+      expect(options.systemPrompt).toEqual({
+        type: 'preset',
+        preset: 'claude_code',
+        append: [
+          PTAH_CORE_SYSTEM_PROMPT,
+          PTAH_UI_HINT,
+          'USER',
+          'STYLE',
+          ...(content?.trim() ? [content] : []),
+          'SNAPSHOT',
+          'CORPUS',
+        ].join('\n\n'),
+      });
+    },
+  );
 
   async function buildSystemPromptWith(
     injector: InjectorStub,
@@ -1732,7 +1783,9 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
     'keeps the %s system prompt identical across queries and enriches only the first user message',
     async (mode) => {
       const injector = emptyInjector();
-      injector.buildBlock.mockImplementation(async (query) => `RECALL for ${query}`);
+      injector.buildBlock.mockImplementation(
+        async (query) => `RECALL for ${query}`,
+      );
       const builder = makeBuilderForPrepend(injector);
 
       async function buildFor(query: string) {
@@ -1747,17 +1800,29 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
               { type: 'text' as const, text: query },
               {
                 type: 'image' as const,
-                source: { type: 'base64' as const, media_type: 'image/png' as const, data: 'aW1hZ2U=' },
+                source: {
+                  type: 'base64' as const,
+                  media_type: 'image/png' as const,
+                  data: 'aW1hZ2U=',
+                },
               },
             ],
           },
         };
-        const followUp = { ...initial, message: { role: 'user' as const, content: 'Follow up' } };
-        const synthetic = { ...followUp, isSynthetic: true, shouldQuery: false };
+        const followUp = {
+          ...initial,
+          message: { role: 'user' as const, content: 'Follow up' },
+        };
+        const synthetic = {
+          ...followUp,
+          isSynthetic: true,
+          shouldQuery: false,
+        };
         const subagent = { ...followUp, parent_tool_use_id: 'tool-use-id' };
         const { options, prompt } = await builder.build({
           ...input,
-          enhancedPromptsContent: mode === 'full' ? input.enhancedPromptsContent : undefined,
+          enhancedPromptsContent:
+            mode === 'full' ? input.enhancedPromptsContent : undefined,
           initialUserQuery: query,
           userMessageStream: (async function* () {
             yield synthetic;
@@ -1797,28 +1862,40 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
     },
   );
 
-  it.each(['/compact', '  /compact'])('passes %j through without searching for context', async (content) => {
-    const injector = emptyInjector();
-    const symbols = { buildBlock: jest.fn(async (query: string) => `SYMBOLS for ${query}`) };
-    const command = {
-      type: 'user' as const,
-      session_id: '',
-      parent_tool_use_id: null,
-      message: { role: 'user' as const, content },
-    };
-    const userMessageStream = (async function* () { yield command; })();
-    const { prompt } = await makeBuilderForPrepend(injector, {}, undefined, symbols).build({
-      ...fullPromptInput(),
-      initialUserQuery: command.message.content,
-      userMessageStream,
-    });
-    const turns = [];
-    for await (const turn of prompt) turns.push(turn);
-    expect(injector.buildBlock).not.toHaveBeenCalled();
-    expect(symbols.buildBlock).not.toHaveBeenCalled();
-    expect(prompt).toBe(userMessageStream);
-    expect(turns).toEqual([command]);
-  });
+  it.each(['/compact', '  /compact'])(
+    'passes %j through without searching for context',
+    async (content) => {
+      const injector = emptyInjector();
+      const symbols = {
+        buildBlock: jest.fn(async (query: string) => `SYMBOLS for ${query}`),
+      };
+      const command = {
+        type: 'user' as const,
+        session_id: '',
+        parent_tool_use_id: null,
+        message: { role: 'user' as const, content },
+      };
+      const userMessageStream = (async function* () {
+        yield command;
+      })();
+      const { prompt } = await makeBuilderForPrepend(
+        injector,
+        {},
+        undefined,
+        symbols,
+      ).build({
+        ...fullPromptInput(),
+        initialUserQuery: command.message.content,
+        userMessageStream,
+      });
+      const turns = [];
+      for await (const turn of prompt) turns.push(turn);
+      expect(injector.buildBlock).not.toHaveBeenCalled();
+      expect(symbols.buildBlock).not.toHaveBeenCalled();
+      expect(prompt).toBe(userMessageStream);
+      expect(turns).toEqual([command]);
+    },
+  );
 
   it('leaves the corpus slot empty when sessionConfig.corpusName is not set', async () => {
     const injector: InjectorStub = {
@@ -2148,7 +2225,9 @@ describe('SdkQueryOptionsBuilder.validateModelAvailability (pre-flight, via buil
       compactionConfigProvider,
       compactionHookHandler,
       worktreeHookHandler,
-      fakeProviderEnvResolver({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } as AuthEnv),
+      fakeProviderEnvResolver({
+        ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+      } as AuthEnv),
       modelService,
       memoryPromptInjector,
       postToolUseHookHandler,
@@ -2972,6 +3051,8 @@ describe('SdkQueryOptionsBuilder.buildMcpServers — caller session segment (TAS
       expect(new URL(config['ptah'].url).pathname).toBe(
         `/session/tab-abc/workspace/${encodeURIComponent(workspaceRoot)}/profile/apps`,
       );
+      // Longer than the 5 minutes that a browser approval card waits.
+      expect(config['ptah'].timeout).toBeGreaterThan(300_000);
       expect(issue).toHaveBeenCalledWith(
         {
           kind: 'session',
@@ -2980,6 +3061,7 @@ describe('SdkQueryOptionsBuilder.buildMcpServers — caller session segment (TAS
           toolProfile: 'apps',
           capability: 'privileged',
           cronWriteApproval: true,
+          browserApproval: true,
         },
         expect.stringMatching(/^claude-interactive:tab-abc:/),
         INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
@@ -3212,7 +3294,8 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
           launch: ClaudeCertifiedLaunchContext;
         };
     projectPath?: string;
-    fullPromptStyleResources?: 'matching' | 'missing' | 'mismatched' | 'ambient';
+    fullPromptStyleResources?:
+      'matching' | 'missing' | 'mismatched' | 'ambient';
     styleDiscovery?: OutputStyleSessionActivationService['resolveSessionFields'];
   }
 
@@ -3239,10 +3322,12 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
   it.each(['matching', 'missing', 'mismatched'] as const)(
     'injects only through matching admitted resources (%s)',
     async (fullPromptStyleResources) => {
-      const { options, settings, resolveSessionFields, warn } = await buildWith({
-        named: true,
-        fullPromptStyleResources,
-      });
+      const { options, settings, resolveSessionFields, warn } = await buildWith(
+        {
+          named: true,
+          fullPromptStyleResources,
+        },
+      );
       expect(Array.isArray(options.systemPrompt)).toBe(true);
       if (fullPromptStyleResources === 'matching') {
         expect(resolveSessionFields).toHaveBeenCalledWith(
@@ -3258,7 +3343,9 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       } else {
         expect(resolveSessionFields).not.toHaveBeenCalled();
         expect(settings).not.toHaveProperty('outputStyle');
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Skipping named-account output style'));
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Skipping named-account output style'),
+        );
       }
     },
   );
@@ -3293,7 +3380,10 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     const discovery = new OutputStyleDiscoveryService(
       files,
       createMockWorkspaceProvider(),
-      { debug: jest.fn(), warn: jest.fn() } as Pick<Logger, 'debug' | 'warn'> as Logger,
+      { debug: jest.fn(), warn: jest.fn() } as Pick<
+        Logger,
+        'debug' | 'warn'
+      > as Logger,
     );
     const { options, settings, warn, resolveSessionFields } = await buildWith({
       named: {
@@ -3345,21 +3435,29 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
   }> {
     const issuedBindings: McpCallerBinding[] = [];
     const warn = jest.fn();
-    const resolveSessionFields = jest.fn().mockResolvedValue({ outputStyleBody: 'NAMED STYLE' });
-    if (input.styleDiscovery) resolveSessionFields.mockImplementationOnce(input.styleDiscovery);
+    const resolveSessionFields = jest
+      .fn()
+      .mockResolvedValue({ outputStyleBody: 'NAMED STYLE' });
+    if (input.styleDiscovery)
+      resolveSessionFields.mockImplementationOnce(input.styleDiscovery);
     const styleResources = input.fullPromptStyleResources;
-    const named = typeof input.named === 'object'
-      ? input.named
-      : { route: NAMED_ROUTE, launch: NAMED_LAUNCH };
-    const accountResources = styleResources === 'matching' || styleResources === 'mismatched'
-      ? {
-          kind: 'named' as const,
-          route: styleResources === 'matching' ? named.route : { ...named.route, authEpoch: 1 },
-          accountDataDir: '/metadata',
-          filesystemIdentity: { volumeId: 'v', fileId: 'f' },
-          launch: named.launch,
-        }
-      : undefined;
+    const named =
+      typeof input.named === 'object'
+        ? input.named
+        : { route: NAMED_ROUTE, launch: NAMED_LAUNCH };
+    const accountResources =
+      styleResources === 'matching' || styleResources === 'mismatched'
+        ? {
+            kind: 'named' as const,
+            route:
+              styleResources === 'matching'
+                ? named.route
+                : { ...named.route, authEpoch: 1 },
+            accountDataDir: '/metadata',
+            filesystemIdentity: { volumeId: 'v', fileId: 'f' },
+            launch: named.launch,
+          }
+        : undefined;
     const noopHooks = { createHooks: jest.fn().mockReturnValue({}) };
     const ctor = SdkQueryOptionsBuilder as unknown as new (
       ...args: unknown[]
@@ -3419,7 +3517,9 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     );
     const cfg = await builder.build({
       phase: input.phase,
-      ...(styleResources ? { enhancedPromptsContent: 'GUIDANCE', accountResources } : {}),
+      ...(styleResources
+        ? { enhancedPromptsContent: 'GUIDANCE', accountResources }
+        : {}),
       userMessageStream: (async function* () {
         // Intentionally empty — build() attaches the stream, it does not iterate.
       })(),
@@ -3429,7 +3529,9 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
         projectPath: input.projectPath ?? PROJECT,
         ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
         tabId: 'tab-fixture',
-        ...(styleResources ? { preset: 'enhanced', outputStyleName: 'Example' } : {}),
+        ...(styleResources
+          ? { preset: 'enhanced', outputStyleName: 'Example' }
+          : {}),
       } as AISessionConfig,
       authEnvOverride: input.authEnv ?? {},
       capabilityPolicy: input.capabilityPolicy ?? verifiedPolicy(),
@@ -3462,27 +3564,57 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
     const role = await buildWith({ sessionRole: 'command-center' });
     expect(normal.options.disallowedTools).toEqual(DEFAULT_TOOLS);
     expect(role.toolProfileApplied).toBe(true);
-    expect(role.options.disallowedTools).toEqual(expect.arrayContaining([
-      ...DEFAULT_TOOLS, 'Edit', 'Write', 'NotebookEdit', 'MultiEdit', 'Bash', 'Monitor',
-      'mcp__ptah__ptah_run_check', 'mcp__ptah__ptah_browser_evaluate', 'mcp__ptah__execute_code',
-    ]));
-    for (const tool of ['Read', 'Glob', 'Grep', 'Agent', 'Task', 'Skill', 'SendMessage',
-      'TodoWrite', 'AskUserQuestion', 'WebSearch', 'mcp__ptah__ptah_session_start',
+    expect(role.options.disallowedTools).toEqual(
+      expect.arrayContaining([
+        ...DEFAULT_TOOLS,
+        'Edit',
+        'Write',
+        'NotebookEdit',
+        'MultiEdit',
+        'Bash',
+        'Monitor',
+        'mcp__ptah__ptah_run_check',
+        'mcp__ptah__ptah_browser_evaluate',
+        'mcp__ptah__execute_code',
+      ]),
+    );
+    for (const tool of [
+      'Read',
+      'Glob',
+      'Grep',
+      'Agent',
+      'Task',
+      'Skill',
+      'SendMessage',
+      'TodoWrite',
+      'AskUserQuestion',
+      'WebSearch',
+      'mcp__ptah__ptah_session_start',
       'mcp__ptah__ptah_artifact_publish',
-      'mcp__ptah__ptah_agent_spawn', 'mcp__ptah__ptah_grep', 'mcp__ptah__ptah_task_create']) {
+      'mcp__ptah__ptah_agent_spawn',
+      'mcp__ptah__ptah_grep',
+      'mcp__ptah__ptah_task_create',
+    ]) {
       expect(role.options.disallowedTools).not.toContain(tool);
     }
     for (const event of ['PreToolUse', 'UserPromptSubmit'] as const) {
-      expect(role.options.hooks?.[event]).toHaveLength((normal.options.hooks?.[event]?.length ?? 0) + 1);
+      expect(role.options.hooks?.[event]).toHaveLength(
+        (normal.options.hooks?.[event]?.length ?? 0) + 1,
+      );
     }
     const merged = await buildWith({
       sessionRole: 'command-center',
       phase: phaseFixture(['mcp__firecrawl', 'Edit']),
     });
-    expect(merged.options.disallowedTools).toEqual(expect.arrayContaining([
-      ...role.options.disallowedTools ?? [], 'mcp__firecrawl',
-    ]));
-    expect(merged.options.disallowedTools?.filter((name) => name === 'Edit')).toHaveLength(1);
+    expect(merged.options.disallowedTools).toEqual(
+      expect.arrayContaining([
+        ...(role.options.disallowedTools ?? []),
+        'mcp__firecrawl',
+      ]),
+    );
+    expect(
+      merged.options.disallowedTools?.filter((name) => name === 'Edit'),
+    ).toHaveLength(1);
   });
 
   it('denies the six tools and hides the seven terminal skills by default', async () => {
@@ -3578,6 +3710,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       workspaceRoot: PROJECT,
       capability: 'privileged',
       cronWriteApproval: true,
+      browserApproval: true,
     });
   });
 

@@ -58,6 +58,7 @@ import {
 } from './settings-rpc.schema';
 import {
   PLATFORM_TOKENS,
+  isBrowserPolicySettingKey,
   isFileBasedSettingKey,
 } from '@ptah-extension/platform-core';
 import type {
@@ -73,14 +74,18 @@ import type { BackgroundRole, RpcMethodName } from '@ptah-extension/shared';
 import { findPackagedConflict } from '@ptah-extension/lane-routing';
 import { SourceRegistrySchema } from '@ptah-extension/shared/schemas';
 import { z } from 'zod';
-import { assertBackgroundPinSaveable, BackgroundPinNotSaveableError } from './background-pin-save-guard';
+import {
+  assertBackgroundPinSaveable,
+  BackgroundPinNotSaveableError,
+} from './background-pin-save-guard';
 
 const motionPreferenceSchema = z.enum(['always', 'system', 'reduce']);
 const BENCHMARK_SOURCES_KEY = 'agentOrchestration.benchmarkSources';
 
 function validateBenchmarkSources(value: unknown) {
   const parsed = SourceRegistrySchema.safeParse(value);
-  if (!parsed.success) return invalidBenchmarkField(parsed.error.issues[0].path);
+  if (!parsed.success)
+    return invalidBenchmarkField(parsed.error.issues[0].path);
   const conflict = findPackagedConflict(parsed.data);
   if (conflict) return invalidBenchmarkField(conflict);
   return { success: true, value: parsed.data } as const;
@@ -93,7 +98,8 @@ function invalidBenchmarkField(path: readonly PropertyKey[]) {
   for (const [index, key] of path.entries()) {
     if (typeof key === 'string') field += `.${key}`;
     if (typeof key === 'number') {
-      field += path[index - 1] === 'rows' ? ` (row ${key + 1})` : `[${key + 1}]`;
+      field +=
+        path[index - 1] === 'rows' ? ` (row ${key + 1})` : `[${key + 1}]`;
     }
   }
   return { success: false, error: `Invalid ${field}` } as const;
@@ -115,6 +121,9 @@ const BACKGROUND_PIN_ROLES: ReadonlyMap<string, BackgroundRole> = new Map([
  *   `DecisionModelSelectionSchema` (TASK_2026_646_136a).
  * - `setup.provider` and `setup.model`: validated and saved together by
  *   `wizard:set-setup-model`.
+ *
+ * The keys of the real-profile browser policy are refused too
+ * (`isBrowserPolicySettingKey`): `browserProfile:save` writes them.
  */
 const SETTINGS_SET_DENIED_KEYS: ReadonlySet<string> = new Set([
   'agentOrchestration.decisionModel',
@@ -282,7 +291,10 @@ export class SettingsRpcHandlers {
           error: `Setting key '${params.key}' is not writable`,
         };
       }
-      if (SETTINGS_SET_DENIED_KEYS.has(params.key)) {
+      if (
+        SETTINGS_SET_DENIED_KEYS.has(params.key) ||
+        isBrowserPolicySettingKey(params.key)
+      ) {
         return {
           success: false,
           error: `Setting key '${params.key}' is not writable through settings:set; save it from its own settings row`,
@@ -312,14 +324,20 @@ export class SettingsRpcHandlers {
               value,
             );
           }
-          if (params.key === BENCHMARK_SOURCES_KEY && params.benchmarkBase !== undefined) {
+          if (
+            params.key === BENCHMARK_SOURCES_KEY &&
+            params.benchmarkBase !== undefined
+          ) {
             // Compare normalized values in the same turn as the provider's cache update.
             const base = SourceRegistrySchema.safeParse(params.benchmarkBase);
             const current = SourceRegistrySchema.safeParse(
               this.workspaceProvider.getConfiguration('ptah', params.key),
             );
-            if (!base.success || !current.success ||
-                JSON.stringify(base.data) !== JSON.stringify(current.data)) {
+            if (
+              !base.success ||
+              !current.success ||
+              JSON.stringify(base.data) !== JSON.stringify(current.data)
+            ) {
               return { success: false, error: 'Benchmark sources changed' };
             }
           }
@@ -332,7 +350,10 @@ export class SettingsRpcHandlers {
         } catch (error: unknown) {
           if (error instanceof RemotePermissionRefusal) throw error;
           if (params.key === BENCHMARK_SOURCES_KEY) {
-            return { success: false, error: 'Could not save benchmark sources' };
+            return {
+              success: false,
+              error: 'Could not save benchmark sources',
+            };
           }
           if (error instanceof BackgroundPinNotSaveableError) throw error;
           if (error instanceof RpcUserError) {
@@ -582,7 +603,9 @@ export class SettingsRpcHandlers {
                   importResult.imported.push(configKey);
                 } catch (configError) {
                   if (key === BENCHMARK_SOURCES_KEY) {
-                    importResult.errors.push('Could not save benchmark sources');
+                    importResult.errors.push(
+                      'Could not save benchmark sources',
+                    );
                     continue;
                   }
                   importResult.errors.push(

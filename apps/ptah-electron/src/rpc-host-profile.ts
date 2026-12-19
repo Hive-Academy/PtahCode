@@ -60,6 +60,9 @@ export function createElectronRpcHostProfile(
       // Serves `agent:installCli` / `agent:openCliSignIn` (TASK_2026_2421);
       // the runner and launcher are bound in `cli-setup-composition.ts`.
       cliSetup: true,
+      // Serves `browserProfile:*`; its admin is bound in
+      // `di/browser-profile-composition.ts`.
+      browserProfiles: true,
     }),
     hostHandlers: {
       'host.fileOpen': ElectronFileOpenRpcHandlers,
