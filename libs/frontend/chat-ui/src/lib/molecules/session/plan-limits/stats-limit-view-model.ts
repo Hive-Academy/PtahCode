@@ -133,9 +133,12 @@ export function buildStatsLimitViewModel(
         group: tile.window?.group ?? '',
         label: plainWindowLabel(tile.label, tile.window?.group),
         value: tile.value,
-        reset: tile.window?.reset?.short ?? (tile.resetsAt === undefined ? '' : tile.resetLine),
+        // With no known reset, the line still says why ("reset unknown").
+        reset: tile.window?.reset?.short ?? tile.resetLine,
         source: tile.sourceChips[0] ?? '',
         note: '',
+        full: [name, tile.label, tile.value, tile.resetLine, ...tile.sourceChips]
+          .filter(part => part !== '').join(', '),
       }));
     });
     const hasUnownedRun = runs.some(run => !run.quotaOwner);

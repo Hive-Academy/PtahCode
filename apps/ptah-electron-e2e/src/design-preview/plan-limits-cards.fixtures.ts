@@ -126,6 +126,13 @@ function familyWindows(now: number, group: string, weekly: number, hourly: numbe
   ];
 }
 
+/** A configured owner with no run in the session: the rail adds a card for it. */
+export function nearLimitOwner(now: number): PlanLimitOwnerSnapshot {
+  return owner(now, 'ollama-cloud:pro', 'ollama-cloud', 'Ollama Cloud', [
+    windowOf(now, { key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080 }, 88, 30 * 3_600_000),
+  ]);
+}
+
 export function fiveStateSnapshot(now: number): PlanLimitsSnapshot {
   const H = 3_600_000;
   return {
@@ -195,9 +202,12 @@ export function fiveStateSnapshotForSession(
   now: number,
   sessionId: string,
   ownerKey: string,
+  extraOwners: readonly PlanLimitOwnerSnapshot[] = [],
 ): PlanLimitsSnapshot {
+  const snapshot = fiveStateSnapshot(now);
   return {
-    ...fiveStateSnapshot(now),
+    ...snapshot,
+    owners: [...snapshot.owners, ...extraOwners],
     sessionOwners: { [sessionId]: { ownerKey, modelScope: null } },
   };
 }

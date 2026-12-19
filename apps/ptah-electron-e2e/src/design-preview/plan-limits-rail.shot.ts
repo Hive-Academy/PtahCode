@@ -77,14 +77,15 @@
  * Then capture:
  *   node scripts/verify.mjs --exec --task <n3> -- node node_modules/@playwright/test/cli.js test --config apps/ptah-electron-e2e/design-preview.config.ts plan-limits-rail.shot
  * Optional: PTAH_SHOT_DIR overrides the output directory; PTAH_SHOT_PREFIX
- * (default "after") names the file prefix for a before/after comparison.
+ * (default "after") names the file prefix for a before/after comparison;
+ * PTAH_SHOT_WIDTH (default 360) sets the dock width, from 300 to 560.
  */
 import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
-import { PREVIEW_STATE_OWNERS, fiveStateSnapshotForSession } from './plan-limits-cards.fixtures';
+import { PREVIEW_STATE_OWNERS, fiveStateSnapshotForSession, nearLimitOwner } from './plan-limits-cards.fixtures';
 
 const ROOT = resolve(__dirname, '../../../..');
 const OUT = resolve(
@@ -92,7 +93,7 @@ const OUT = resolve(
   process.env['PTAH_SHOT_DIR'] ?? '.ptah/specs/TASK_2026_2482_d8c6/screenshots',
 );
 const PREFIX = process.env['PTAH_SHOT_PREFIX'] ?? 'after';
-const DOCK_WIDTH = 360;
+const DOCK_WIDTH = Number(process.env['PTAH_SHOT_WIDTH'] ?? 360);
 const DOCK_WIDTH_STORAGE_KEY = 'ptah.inspector-dock-width.v1';
 /** A syntactically valid session id (see header comment); never a real Claude-SDK session. */
 const FAKE_SESSION_ID = randomUUID();
@@ -144,8 +145,14 @@ async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
 }
 
-for (const state of PREVIEW_STATE_OWNERS) {
-  test(`captures the rail session-details dock, ${state.slug} state, both themes at 360px`, async ({
+/** Three cards: the last card of an odd number keeps the size of the others. */
+const STATES = [
+  ...PREVIEW_STATE_OWNERS.map((state) => ({ ...state, threeCards: false })),
+  { key: 'antigravity:7855', slug: 'three-cards', threeCards: true },
+] as const;
+
+for (const state of STATES) {
+  test(`captures the rail session-details dock, ${state.slug} state, both themes at ${DOCK_WIDTH}px`, async ({
     ui,
     mainWindow: page,
   }) => {
@@ -159,7 +166,9 @@ for (const state of PREVIEW_STATE_OWNERS) {
         activeFolder: 'C:\\demo-workspace',
         name: 'demo-workspace',
       },
-      'provider:getPlanLimits': fiveStateSnapshotForSession(now, FAKE_SESSION_ID, state.key),
+      'provider:getPlanLimits': fiveStateSnapshotForSession(
+        now, FAKE_SESSION_ID, state.key, state.threeCards ? [nearLimitOwner(now)] : [],
+      ),
     });
     await ui.prepare();
 
@@ -281,7 +290,11 @@ for (const state of PREVIEW_STATE_OWNERS) {
       await sessionCell.getByTestId('limit-cell-disclose').click();
       await expect(sessionCell.getByTestId('limit-detail')).toBeVisible();
       await section('dials-open');
-      expect(await neighborBox()).toEqual(closedNeighbor);
+      const openNeighbor = await neighborBox();
+      // The second card shares the row: same place, same size. A later card
+      // can move down with its row, but it keeps its size.
+      expect(openNeighbor[0]).toEqual(closedNeighbor[0]);
+      expect(openNeighbor.map((box) => box.slice(2))).toEqual(closedNeighbor.map((box) => box.slice(2)));
       await sessionCell.getByTestId('limit-cell-disclose').click();
       await expect(sessionCell.getByTestId('limit-detail')).toBeHidden();
     }

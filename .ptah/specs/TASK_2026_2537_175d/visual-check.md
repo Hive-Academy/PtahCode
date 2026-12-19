@@ -46,3 +46,12 @@ Prefix `p4final`: 6 passed, both themes. The harness now compares the neighbor c
 - The open Dials panel is a grid row of its own below the cells. It repeats the full provider name once (2 more words, 30 in total).
 - The inspector scroll area reserves its scrollbar width. Before, the scrollbar narrowed each cell by about 5 px.
 - The neighbor stretch that phase 3 recorded is fixed.
+
+## Phase 5: larger dials (2026-12-19)
+
+Prefixes `p5before336`, `p5after336` (default width) and `p5after300` (minimum width): 7 passed each, both themes.
+
+- Two cards per row, each half of the row. The dial takes half of the card width (30 px before, about 60 px at 336 px).
+- The ring and the center value scale with the dial. Each card uses one dial size.
+- New state `three-cards`: an odd last card keeps the size of the others.
+- The harness asserts the box of the neighbor in the same row and the size of each later card.

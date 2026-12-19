@@ -1195,6 +1195,7 @@ describe('inspector provider grouping', () => {
       {
         owner: 'Claude (subscription)', group: 'Models', label: 'Weekly', value: '40% used',
         reset: vm.planTiles[0].window?.reset?.short, source: vm.planTiles[0].sourceChips[0], note: '',
+        full: expect.stringContaining(vm.planTiles[0].resetLine),
       },
       { owner: CLAUDE_B.key, note: 'Usage unknown', group: '', label: '', value: '', reset: '', source: '' },
     ]);

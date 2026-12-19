@@ -171,7 +171,7 @@ describe('InspectorLimitsLedgerComponent', () => {
     const rows = detail.querySelectorAll('[data-testid="limit-stat-row"]');
     expect(rows).toHaveLength(2);
     rows.forEach((stat, index) => {
-      expect(stat.querySelector('.sr-only')?.textContent).toBe(providers[0]?.cells[index]?.ariaLabel);
+      expect(stat.querySelector('.sr-only')?.textContent).toBe(providers[0]?.cells[index]?.tooltip);
       expect(stat.querySelectorAll('[aria-hidden="true"]')).toHaveLength(4);
       expect(stat.querySelector('.segs, button, a, input, [tabindex]')).toBeNull();
       expect(stat.hasAttribute('tabindex')).toBe(false);

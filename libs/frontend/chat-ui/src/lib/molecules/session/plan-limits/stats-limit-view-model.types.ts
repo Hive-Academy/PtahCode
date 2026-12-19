@@ -325,6 +325,8 @@ export interface OwnerLimitDetailRow {
   readonly reset: string;
   readonly source: string;
   readonly note: string;
+  /** The whole reading with its state and every source, for assistive text. */
+  readonly full?: string;
 }
 
 /** One CLI family, regardless of run count or role. */

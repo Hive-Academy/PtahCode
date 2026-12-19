@@ -25,7 +25,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="dial-grid" data-testid="limits-dials" [style.--providers]="providers().length || 1">
+    <div class="dial-grid" data-testid="limits-dials">
       @for (provider of providers(); track provider.id) {
         @let open = isOpen(provider.id);
         <div class="provider" data-testid="limit-cell" [attr.data-provider-id]="provider.id">
@@ -150,7 +150,9 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
             @for (tile of provider.extraTiles; track tile.id) {
               <p class="det-item" [attr.data-tile-id]="tile.id" data-testid="plan-extra-tile">
                 @if (tile.id.startsWith(spendPrefix)) {
-                  {{ tile.detailLines.join(' · ') }}
+                  @for (line of tile.detailLines; track $index) {
+                    <span class="det-line">{{ line }}</span>
+                  }
                 } @else {
                   {{ tile.label }}: {{ tile.value }}
                 }
@@ -182,10 +184,8 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .dial-grid {
       display: grid;
-      /* At most one track per provider. A full-width panel keeps empty
-         auto-fit tracks alive, and a spare track would narrow every cell. */
-      --cell-share: calc((100% - (var(--providers) - 1) * var(--ptah-space-2)) / var(--providers));
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, max(90px, var(--cell-share))), 1fr));
+      /* Always two cards per row, so every card and every dial has one size. */
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       /* Dense: the next cell fills the row above an open panel. */
       grid-auto-flow: row dense;
       gap: var(--ptah-space-2);
@@ -199,9 +199,11 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       flex-direction: column;
       align-items: center;
       min-width: 0;
-      max-width: 200px;
-      min-height: 80px;
       padding: var(--ptah-space-2) var(--ptah-space-1) var(--ptah-space-1);
+      /* The dial takes half of the card, so a pair of dials fills it. The ring
+         scales with the SVG and the value scales with the dial. */
+      container-type: inline-size;
+      --dial-size: min(112px, calc((100cqi - var(--ptah-space-1)) / 2));
       border: 1px solid var(--surface-border);
       border-radius: var(--ptah-card-radius-inset);
       background: var(--surface-block-fill);
@@ -212,6 +214,9 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     .cell:hover,
     .cell[data-open] {
       background: var(--surface-block-fill-hover);
+    }
+    .cell[data-open] {
+      border-color: var(--surface-border-strong);
     }
     .cell-main {
       display: flex;
@@ -230,14 +235,14 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       width: 100%;
     }
     .family-row[data-family] {
-      padding-block: var(--ptah-space-1);
+      padding-block: 2px;
     }
     .family-row + .family-row {
       border-top: 1px solid var(--surface-border);
     }
     .fam-label {
       color: var(--dial-muted);
-      font-size: 10px;
+      font-size: 11px;
       text-align: center;
       max-width: 100%;
       overflow-wrap: anywhere;
@@ -249,7 +254,6 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       align-items: center;
       gap: var(--ptah-space-1);
       max-width: 100%;
-      min-height: 43px;
     }
     .gauge,
     .meter,
@@ -274,8 +278,8 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       position: relative;
       display: grid;
       place-items: center;
-      width: 30px;
-      height: 30px;
+      width: var(--dial-size);
+      height: var(--dial-size);
     }
     .ring-gauge {
       width: 100%;
@@ -297,14 +301,14 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .dial-value {
       position: absolute;
-      font-size: 9px;
+      font-size: calc(var(--dial-size) * 0.28);
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       line-height: 1;
       color: var(--base-content, oklch(var(--bc)));
     }
     .gauge-cap {
-      font-size: 9px;
+      font-size: 11px;
       color: var(--dial-muted);
       white-space: nowrap;
     }
@@ -346,7 +350,13 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       text-align: center;
       font-variant-numeric: tabular-nums;
     }
+    .meter {
+      justify-content: center;
+      min-height: var(--dial-size);
+    }
     .meter-value {
+      font-size: calc(var(--dial-size) * 0.32);
+      line-height: 1.1;
       font-weight: 600;
       color: var(--base-content, oklch(var(--bc)));
     }
@@ -370,9 +380,12 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       color: var(--base-content, oklch(var(--bc)));
     }
     .cell-name {
+      display: -webkit-box;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
+      text-align: left;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
     }
     .chev-ic {
       flex: none;
@@ -408,6 +421,10 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     .det-item {
       margin: 0;
       overflow-wrap: anywhere;
+    }
+    .det-line {
+      display: block;
+      font-variant-numeric: tabular-nums;
     }
     .det-item + .det-item {
       border-top: 1px solid var(--surface-border);

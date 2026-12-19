@@ -15,7 +15,9 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
           @if (cell.windowKey !== null) {
             <div class="stat-row" data-testid="limit-stat-row"
               [attr.data-window-key]="cell.windowKey" [attr.data-state]="cell.state">
-              <span class="sr-only">{{ cell.ariaLabel }}</span>
+              <!-- The row prints short values; this text has the state, the note,
+                   every reset fact and every source. -->
+              <span class="sr-only">{{ cell.tooltip }}</span>
               <span aria-hidden="true">{{ cell.plainLabel }}</span>
               @if (showBars()) {
                 <span class="segs" aria-hidden="true">
@@ -45,10 +47,13 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
             <p class="caption">{{ row.group }}</p>
           }
           <div class="stat-row owner" data-testid="limit-detail-owner">
-            <span>{{ row.label }}</span>
-            <span class="reading">{{ row.value }}</span>
-            <span class="reset">{{ row.reset }}</span>
-            <span class="source">{{ row.source }}</span>
+            @if (row.full) {
+              <span class="sr-only">{{ row.full }}</span>
+            }
+            <span class="owner-label" [attr.aria-hidden]="row.full ? true : null">{{ row.label }}</span>
+            <span class="reading" [attr.aria-hidden]="row.full ? true : null">{{ row.value }}</span>
+            <span class="reset" [attr.aria-hidden]="row.full ? true : null">{{ row.reset }}</span>
+            <span class="source" [attr.aria-hidden]="row.full ? true : null">{{ row.source }}</span>
           </div>
         }
       }
@@ -99,7 +104,7 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
     .source, .reset {
       color: var(--detail-muted);
     }
-    [data-bars] .owner > :first-child {
+    [data-bars] .owner-label {
       grid-column: span 2;
     }
     .segs {
@@ -137,7 +142,7 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
     }
     @container (max-width: 135px) {
       .limit-table[data-bars] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-      [data-bars] .owner > :first-child { grid-column: 1; }
+      [data-bars] .owner-label { grid-column: 1; }
       .segs {
         grid-column: 1 / -1;
         grid-row: 2;

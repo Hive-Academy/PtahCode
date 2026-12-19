@@ -741,7 +741,10 @@ describe('Plan Limits provider states', () => {
     rows.forEach((row, index) => {
       expect(row.getAttribute('data-state')).toBe('unconfirmed');
       expect(row.querySelectorAll('.segs i')).toHaveLength(10);
-      expect(row.querySelector('.sr-only')?.textContent).toBe(tile.querySelectorAll('.gauge').item(index).getAttribute('aria-label'));
+      // Assistive text keeps what the short row leaves out.
+      const spoken = row.querySelector('.sr-only')?.textContent ?? '';
+      expect(spoken).toContain(index % 2 ? '5 Hour' : 'Weekly');
+      expect(spoken).toMatch(/Resets? .+Unofficial/);
       const visible = row.querySelectorAll('[aria-hidden="true"]');
       expect(visible).toHaveLength(5);
       expect(visible.item(0).textContent).toBe(index % 2 ? '5 Hour' : 'Weekly');
