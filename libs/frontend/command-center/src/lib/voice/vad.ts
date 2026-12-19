@@ -45,6 +45,11 @@ export class EnergyVad {
     this.options.silenceHangoverMs = clampCommandEndpointMs(ms);
   }
 
+  /** Loud audio has begun, but not for long enough to count as speech yet. */
+  public get isOnsetPending(): boolean {
+    return this.speechSince === null && this.aboveSince !== null;
+  }
+
   public reset(): void {
     this.aboveSince = null;
     this.belowSince = null;

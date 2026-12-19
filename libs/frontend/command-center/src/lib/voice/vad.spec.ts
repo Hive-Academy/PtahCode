@@ -21,6 +21,15 @@ describe('EnergyVad', () => {
     expect(vad.processFrame(frame(0), 1750)).toBe('end');
   });
 
+  it('reports loud audio that is not yet speech as a pending onset', () => {
+    const vad = new EnergyVad();
+    expect(vad.isOnsetPending).toBe(false);
+    vad.processFrame(frame(0.1), 0);
+    expect(vad.isOnsetPending).toBe(true);
+    expect(vad.processFrame(frame(0.1), 120)).toBe('start');
+    expect(vad.isOnsetPending).toBe(false);
+  });
+
   it('rejects a click shorter than the minimum utterance', () => {
     const vad = new EnergyVad({ speechStartMs: 0, minUtteranceMs: 250 });
     expect(vad.processFrame(frame(0.1), 0)).toBe('start');

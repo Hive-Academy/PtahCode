@@ -790,6 +790,48 @@ describe('CommandVoiceLoop', () => {
       expect(h.submitDraft).toHaveBeenCalledWith('Run the tests and', 'voice');
     });
 
+    it('holds a draft whose transcript ends in a comma that noise cleanup removes', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'First update the parser,');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
+    it('waits for speech the VAD has begun but not yet confirmed', async () => {
+      const h = createHarness('hands-free', { continueWindowMs: 20 });
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Check the build');
+      Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
+        configurable: true,
+        get: () => true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      Object.defineProperty(h.loop['vad'], 'isOnsetPending', {
+        configurable: true,
+        get: () => false,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
+    });
+
+    it('never holds longer than the hold limit', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      say(h, 'a');
+      await h.transcribe('a', 'Run the tests and');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      h.advance(2400);
+      const spy = jest.spyOn(h.loop as never, 'scheduleAutoFinish');
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      expect(spy.mock.calls.every(([delay]) => (delay as number) <= 100)).toBe(
+        true,
+      );
+    });
+
     it('still sends after a noise blip that ends in a discard', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
@@ -881,9 +923,35 @@ describe('CommandVoiceLoop', () => {
       await flush();
       speakOver(h, 'a');
       // A new reply starts before the transcript of the interrupting clip arrives.
-      h.loop['lastSpokenGroup'] = 'reply:other';
+      h.loop['lastSpokenGroup'] = { key: 'reply:other', epoch: 0 };
       await h.transcribe('a', 'Wait, run the lint first');
       expect(h.loop['playback'].hasPending).toBe(true);
+    });
+
+    it('does not call the user an echo of older speech that did not overlap the clip', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop['recentSpoken'].push({
+        text: 'Run the tests now.',
+        group: { key: 'reply:old', epoch: 0 },
+      });
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      await h.transcribe('a', 'Run the tests now');
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests now', 'voice');
+    });
+
+    it('cancels only the group spoken over, not a newer reply of the same key', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      speakOver(h, 'a');
+      const spoken = h.loop['lastSpokenGroup'];
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      await h.transcribe('a', 'Wait, run the lint first');
+      expect(invalidate).toHaveBeenCalledWith(spoken);
     });
 
     it('does not cancel speech for words said while the agent was silent', async () => {
