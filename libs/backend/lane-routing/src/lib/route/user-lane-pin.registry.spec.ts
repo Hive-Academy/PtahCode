@@ -49,7 +49,9 @@ describe('UserLanePinRegistry', () => {
     first.undo();
     expect(registry.verify([tabId], agy, lanes)).toBe('named');
     second.undo();
-    first.undo();
+    for (const lane of [codex, agy]) expect(registry.verify([tabId], lane, lanes)).toBe('not-named');
+    note('codex');
+    note('gemini').undo();
     expect(registry.verify([tabId], codex, lanes)).toBe('named');
     const failed = note('');
     registry.clearSession(tabId);

@@ -65,11 +65,12 @@ function mentions(text: string, inventory: readonly UserLaneIdentity[]): Mention
 interface TabEntry {
   sessionId?: string;
   nativeSessionId?: string;
-  names: Mentions;
-  revision: symbol;
+  /** Newest last. Older records remain only so overlapping failed sends can be undone in any order. */
+  records: readonly { readonly names: Mentions }[];
 }
 
 const MAX_SESSIONS = 256;
+const MAX_RECORDS = 16;
 
 export class UserLanePinRegistry {
   private readonly tabs = new Map<string, TabEntry>();
@@ -88,7 +89,7 @@ export class UserLanePinRegistry {
   }
 
   private bindSession(tabId: string, sessionId?: string, nativeSessionId?: string): TabEntry {
-    const entry: TabEntry = this.tabs.get(tabId) ?? { names: new Map(), revision: Symbol() };
+    const entry: TabEntry = this.tabs.get(tabId) ?? { records: [] };
     for (const alias of [tabId, sessionId, nativeSessionId]) {
       if (!alias) continue;
       const previousTab = this.owner(alias);
@@ -116,16 +117,11 @@ export class UserLanePinRegistry {
     const entry = this.bindSession(
       message.tabId, message.sessionId ?? current?.sessionId, message.nativeSessionId ?? current?.nativeSessionId,
     );
-    const previous = entry.names;
-    const revision = Symbol();
-    entry.names = names;
-    entry.revision = revision;
+    const record = { names };
+    entry.records = [...entry.records, record].slice(-MAX_RECORDS);
     return {
       undo: () => {
-        if (entry.revision === revision) {
-          entry.names = previous;
-          entry.revision = Symbol();
-        }
+        entry.records = entry.records.filter((candidate) => candidate !== record);
       },
     };
   }
@@ -134,9 +130,10 @@ export class UserLanePinRegistry {
     const tabIds = new Set(callerIds.map((id) => this.owner(id)));
     const [tabId] = tabIds;
     const entry = tabIds.size === 1 && tabId !== undefined ? this.tabs.get(tabId) : undefined;
-    if (!entry) return 'not-named';
+    const current = entry?.records.at(-1);
+    if (!current) return 'not-named';
     const owners = nameOwners(inventory);
-    return laneNames(lane).some((name) => entry.names.get(name) === lane.id && owners.get(name) === lane.id)
+    return laneNames(lane).some((name) => current.names.get(name) === lane.id && owners.get(name) === lane.id)
       ? 'named' : 'not-named';
   }
 
