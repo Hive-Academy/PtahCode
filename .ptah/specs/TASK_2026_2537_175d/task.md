@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2537_175d
-status: in_progress
+status: in_review
 type: FEATURE
 title: Add a segmented plan-limit bar option to the chat stats sidebar
 depends_on: []
 created: '2026-12-19T18:37:07.481Z'
-updated: '2026-12-19T18:50:57.474Z'
+updated: '2026-12-19T20:12:53.394Z'
 description: >-
   Add a toggle so the chat stats sidebar shows plan limits as ten-segment bars
   instead of circular charts (visual reference: V4 prototype of
