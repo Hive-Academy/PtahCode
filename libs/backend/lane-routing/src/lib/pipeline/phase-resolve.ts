@@ -37,7 +37,8 @@ export function resolvePhase(
     return rankingResolution(pinned, 'pin', null, null);
   }
   // A null cause means that no decision model is in use.
-  const unasked: FallbackCause | null = context.mode === 'ranking' ? null : 'no-question';
+  const unasked: FallbackCause | null =
+    context.mode === 'ranking' && !context.budgetSpent ? null : 'no-question';
   if (plan.challenge) return rankingResolution(plan.ranked[0].candidate, 'ranking', unasked, null);
   const pick = rankingPick(plan);
   // Review finalization can leave one eligible executor after the model saw several.
@@ -48,7 +49,7 @@ export function resolvePhase(
     cause: FallbackCause | null,
     proposal: ChosenResolution['proposal'] = null,
   ) => rankingResolution(pick, 'ranking', cause, proposal);
-  if (context.limited.has(plan.phaseId)) {
+  if (context.budgetSpent || context.limited.has(plan.phaseId)) {
     return fallback('question-limit');
   }
   if (context.mode === 'blocked') {
@@ -62,7 +63,10 @@ export function resolvePhase(
   if (!outcome.sent || outcome.requestCause !== null) {
     return fallback(outcome.requestCause);
   }
-  if (!outcome.offered.has(plan.phaseId)) return fallback('payload-too-large');
+  if (!outcome.offered.has(plan.phaseId)) {
+    // A new plan after the pass can need a question that the pass never had.
+    return fallback(context.requested?.has(plan.phaseId) === false ? 'no-question' : 'payload-too-large');
+  }
   const validation = outcome.answers.get(plan.phaseId);
   const options = outcome.offered.get(plan.phaseId) ?? [];
   if (

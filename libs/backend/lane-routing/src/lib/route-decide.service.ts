@@ -1313,6 +1313,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         limited: unfunded
           ? new Set(plans.filter(isSendable).map((plan) => plan.phaseId))
           : isSystemOne ? new Set() : capped,
+        budgetSpent: unfunded,
+        requested: new Set(send.map((plan) => plan.phaseId)),
         outcome,
       },
     };

@@ -175,13 +175,17 @@ export class SystemOneClient {
   async decide(payload: DecisionPayload): Promise<SystemOneCallResult> {
     const startedMs = performance.now();
     const result = await this.request(payload);
-    this.logger?.info('[lane-routing] decision call finished', {
-      model: this.options.model,
-      durationMs: Math.round(performance.now() - startedMs),
-      timeoutMs: this.options.timeoutMs ?? SYSTEM_ONE_TIMEOUT_MS,
-      questions: Object.keys(payload.questions).length,
-      outcome: result.ok ? 'ok' : result.cause,
-    });
+    try {
+      this.logger?.info('[lane-routing] decision call finished', {
+        model: this.options.model,
+        durationMs: Math.round(performance.now() - startedMs),
+        timeoutMs: this.options.timeoutMs ?? SYSTEM_ONE_TIMEOUT_MS,
+        questions: Object.keys(payload.questions).length,
+        outcome: result.ok ? 'ok' : result.cause,
+      });
+    } catch {
+      // degradation-audit: optional-capability - a broken logger cannot discard an answer.
+    }
     return result;
   }
 

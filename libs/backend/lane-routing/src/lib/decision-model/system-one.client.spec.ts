@@ -171,6 +171,16 @@ describe('SystemOneClient', () => {
     });
   });
 
+  it('keeps the answer when the logger throws', async () => {
+    const info = jest.fn(() => { throw new Error('broken'); });
+    const { fetch } = recordingFetch(200, successBody);
+    const client = new SystemOneClient(
+      { baseUrl: 'https://ollama.com', model: 'nimble' },
+      { fetch, logger: { debug: jest.fn(), info, warn: jest.fn(), error: jest.fn() } },
+    );
+    await expect(client.decide(payload)).resolves.toMatchObject({ ok: true });
+  });
+
   it('sends no authorization header when the key is absent', async () => {
     const { calls, fetch } = recordingFetch(200, successBody);
     const client = new SystemOneClient(

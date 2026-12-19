@@ -860,6 +860,27 @@ describe('assembleGateResult trace and explanations', () => {
     expect(failed).toMatchObject({ cause: 'provider-error' });
   });
 
+  it('names the true cause of a phase that the sent request did not hold', () => {
+    const gathered = makeGathered([makeLane('codex'), makeLane('grok')], { codex: 80, grok: 80 });
+    const args: GateArgs = {
+      stage: 'gate-0.1', request: 'Implement', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement', role: 'custom-role' }],
+    };
+    const planned = planRoutePhases(
+      args.phases, args, gathered, gathered.rotation, false, [], () => undefined, false,
+    ).plans[0];
+    const context = {
+      mode: 'model' as const, blockedCause: null, limited: new Set<string>(),
+      outcome: {
+        sent: true, succeeded: true, requestCause: null, notFoundDetail: null, answers: new Map(),
+        offered: new Map(), inputTokens: 1, outputTokens: 1, outcomeFigures: 0,
+      },
+    };
+    expect(resolvePhase(planned, { ...context, requested: new Set(['build']) })).toMatchObject({ cause: 'payload-too-large' });
+    expect(resolvePhase(planned, { ...context, requested: new Set() })).toMatchObject({ cause: 'no-question' });
+    expect(resolvePhase(planned, { ...context, mode: 'ranking', outcome: null, budgetSpent: true })).toMatchObject({ cause: 'question-limit' });
+  });
+
   it('separates a phase with nothing to ask from a disabled decision model', () => {
     const gathered = makeGathered([makeLane('codex')], { codex: 80 }, {
       models: new Map([['codex', { models: [], status: 'ok' }]]),
@@ -875,6 +896,7 @@ describe('assembleGateResult trace and explanations', () => {
     const context = { blockedCause: null, limited: new Set<string>(), outcome: null };
     expect(resolvePhase(planned, { ...context, mode: 'model' })).toMatchObject({ cause: 'no-question' });
     expect(resolvePhase(planned, { ...context, mode: 'ranking' })).toMatchObject({ cause: null });
+    expect(resolvePhase(planned, { ...context, mode: 'ranking', budgetSpent: true })).toMatchObject({ cause: 'no-question' });
   });
 
   it('bounds diagnostics under 64k chars and 25.6k tokens across 10 rules with 32x200-char unknown excludes and dense repeated preferences', () => {

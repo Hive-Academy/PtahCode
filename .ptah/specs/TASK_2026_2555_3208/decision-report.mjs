@@ -26,7 +26,9 @@ for (const line of readFileSync(file, 'utf8').split('\n')) {
   if (match[2] === 'decision call finished') calls.push(entry);
   else if (entry.caller === 'system-one') {
     routes += 1;
-    phases.push(...(entry.phases ?? []));
+    phases.push(
+      ...(entry.phases ?? []).filter((phase) => phase.status === 'chosen'),
+    );
   }
 }
 const count = (values) =>

@@ -30,7 +30,7 @@ export const FALLBACK_CAUSES = [
   'model-cold',
   'model-busy',
   'question-cap',
-  /** One option or none was left, so there was nothing to ask. */
+  /** The request held no question for the phase, for example with one option left. */
   'no-question',
   /** The model chose an executor of the family that wrote the work. */
   'author-conflict',
