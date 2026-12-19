@@ -8,10 +8,16 @@
  */
 
 import {
+  expandMcpEnv,
+  maskMcpSecretValues,
   mcpApprovalFingerprint,
   mcpApprovalKindCopy,
   mcpApprovalNeeded,
   mcpApprovalVariables,
+  mcpEnvReferences,
+  mcpSecretReference,
+  mcpSecretReferences,
+  parseMcpSecretReference,
 } from './mcp-directory.types';
 import type {
   McpHttpConfig,
@@ -216,5 +222,101 @@ describe('mcpApprovalKindCopy', () => {
     expect(mcpApprovalKindCopy(remote)).toBe(
       'sends values of this computer to its address',
     );
+  });
+});
+
+describe('expandMcpEnv / mcpEnvReferences', () => {
+  it('expands ${VAR} and ${VAR:-default} exactly as the gateway does', () => {
+    expect(expandMcpEnv('${A}|${B:-d}|${C:-d}', { A: 'a', C: 'c' })).toEqual({
+      value: 'a|d|c',
+      missing: [],
+    });
+    expect(expandMcpEnv('x${MISSING}y', {})).toEqual({
+      value: 'xy',
+      missing: ['MISSING'],
+    });
+  });
+
+  it('names a reference and whether it supplies a default', () => {
+    expect(mcpEnvReferences('${A}-${B:-x}-${A}')).toEqual([
+      { name: 'A', hasDefault: false },
+      { name: 'B', hasDefault: true },
+      { name: 'A', hasDefault: false },
+    ]);
+  });
+});
+
+describe('secret references (issue #1503)', () => {
+  const referenced: McpHttpConfig = {
+    type: 'http',
+    url: 'https://acme.test/mcp',
+    headers: {
+      Authorization: mcpSecretReference('header', 'Authorization'),
+      'X-Trace': 'plain',
+    },
+    env: { TOKEN: mcpSecretReference('env', 'TOKEN') },
+  };
+
+  it('round-trips a kind and a name, dots in the name included', () => {
+    expect(
+      parseMcpSecretReference(mcpSecretReference('header', 'X-Goog.Api')),
+    ).toEqual({ kind: 'header', name: 'X-Goog.Api' });
+    expect(mcpSecretReference('env', 'TOKEN')).toBe('ptah-secret:env.TOKEN');
+  });
+
+  it('rejects an ordinary value and a malformed reference', () => {
+    for (const value of [
+      'Bearer token',
+      'ptah-secret:',
+      'ptah-secret:env',
+      'ptah-secret:env.',
+      'ptah-secret:other.NAME',
+    ]) {
+      expect(parseMcpSecretReference(value)).toBeNull();
+    }
+  });
+
+  it('finds every reference of a config, once', () => {
+    expect(mcpSecretReferences(referenced)).toEqual([
+      { kind: 'env', name: 'TOKEN' },
+      { kind: 'header', name: 'Authorization' },
+    ]);
+    expect(
+      mcpSecretReferences({
+        type: 'stdio',
+        command: 'node',
+        env: { A: 'ptah-secret:env.A' },
+      }),
+    ).toEqual([{ kind: 'env', name: 'A' }]);
+  });
+
+  it('makes an agent-recorded intent needing approval', () => {
+    expect(mcpApprovalNeeded(referenced)).toBe(true);
+    expect(
+      mcpApprovalNeeded({
+        type: 'http',
+        url: 'https://acme.test/mcp',
+        headers: { Authorization: 'Bearer literal' },
+      }),
+    ).toBe(false);
+  });
+
+  it('masks every environment and header value and keeps the names', () => {
+    expect(
+      maskMcpSecretValues({
+        type: 'http',
+        url: 'https://acme.test/mcp',
+        headers: { Authorization: 'Bearer secret' },
+        env: { TOKEN: 'secret' },
+      }),
+    ).toEqual({
+      type: 'http',
+      url: 'https://acme.test/mcp',
+      headers: { Authorization: '' },
+      env: { TOKEN: '' },
+    });
+    expect(
+      maskMcpSecretValues({ type: 'stdio', command: 'node', env: { A: 'x' } }),
+    ).toEqual({ type: 'stdio', command: 'node', env: { A: '' } });
   });
 });

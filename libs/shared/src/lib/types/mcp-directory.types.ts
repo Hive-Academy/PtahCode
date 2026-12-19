@@ -152,7 +152,60 @@ export interface McpStdioApproval {
  * the host environment. Kept beside the approval helpers so the gate, the
  * prompt and the gateway read the same grammar.
  */
-const MCP_ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}/g;
+const MCP_ENV_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+
+/** One host variable a config value references. */
+export interface McpEnvReference {
+  readonly name: string;
+  /** `${VAR:-default}` supplies a fallback, so an unset variable is no blocker. */
+  readonly hasDefault: boolean;
+}
+
+/**
+ * The host variables one config value references, in order of first
+ * appearance.
+ *
+ * The same grammar the gateway expands (`${VAR}` and `${VAR:-default}`), read
+ * here so the Marketplace import can name what a config needs before it is
+ * imported without copying the regex. No value is read.
+ */
+export function mcpEnvReferences(text: string): readonly McpEnvReference[] {
+  const refs: McpEnvReference[] = [];
+  for (const match of text.matchAll(MCP_ENV_REFERENCE)) {
+    refs.push({ name: match[1], hasDefault: match[2] !== undefined });
+  }
+  return refs;
+}
+
+/**
+ * Expand `${VAR}` and `${VAR:-default}` from `env` with the grammar the MCP
+ * gateway uses. An unset variable takes the `:-` default when there is one;
+ * otherwise it is reported in `missing` and expands to the empty string.
+ *
+ * One implementation, so the gateway that serves a config and the Marketplace
+ * that reports whether it can be imported agree on what "unset" means.
+ */
+export function expandMcpEnv(
+  text: string,
+  env: Readonly<Record<string, string | undefined>>,
+): { value: string; missing: string[] } {
+  const missing: string[] = [];
+  const value = text.replace(
+    MCP_ENV_REFERENCE,
+    (_match, name: string, fallback: string | undefined) => {
+      const set = env[name];
+      if (fallback !== undefined) {
+        return set === undefined || set === '' ? fallback : set;
+      }
+      if (set === undefined) {
+        missing.push(name);
+        return '';
+      }
+      return set;
+    },
+  );
+  return { value, missing };
+}
 
 /**
  * The host variables a REMOTE intent's URL and header values reference, sorted
@@ -177,16 +230,131 @@ export function mcpApprovalVariables(
 }
 
 /**
- * Whether an agent-recorded intent of this shape has to be approved before the
- * gateway may serve it (#1506, #1569).
+ * Prefix of a config value that stands for a secret Ptah keeps in its
+ * encrypted secret store instead of in a plaintext config: the value is
+ * `ptah-secret:<kind>.<name>`, where `kind` is `env` or `header` and `name` is
+ * the entry it belongs to (issue #1503's import).
  *
- * An stdio config always does: Ptah spawns it. A remote config does only when
- * it references a host variable, because serving it then takes a value out of
- * the Ptah process and sends it to an address the agent chose. A remote config
- * with no reference carries nothing of the host and is served as before.
+ * A reference is not a credential: it names one. The gateway resolves it for
+ * install INTENTS only, from the secret envelope of that intent's own server
+ * key, so a repository file can never name its way to a stored secret.
+ */
+export const MCP_SECRET_REFERENCE_PREFIX = 'ptah-secret:';
+
+/** One secret a config value references: which map, and the entry name. */
+export interface McpSecretReference {
+  readonly kind: 'env' | 'header';
+  readonly name: string;
+}
+
+/** The value that references the secret of `kind`/`name`. */
+export function mcpSecretReference(
+  kind: McpSecretReference['kind'],
+  name: string,
+): string {
+  return `${MCP_SECRET_REFERENCE_PREFIX}${kind}.${name}`;
+}
+
+/**
+ * The secret a value references, or `null` when it is an ordinary value.
+ *
+ * `name` may hold dots (a header is `X-Goog-Api-Key`), so only the FIRST dot
+ * separates the kind from the name.
+ */
+export function parseMcpSecretReference(
+  value: string,
+): McpSecretReference | null {
+  if (!value.startsWith(MCP_SECRET_REFERENCE_PREFIX)) return null;
+  const rest = value.slice(MCP_SECRET_REFERENCE_PREFIX.length);
+  const dot = rest.indexOf('.');
+  if (dot <= 0 || dot === rest.length - 1) return null;
+  const kind = rest.slice(0, dot);
+  if (kind !== 'env' && kind !== 'header') return null;
+  return { kind, name: rest.slice(dot + 1) };
+}
+
+/** Every secret a config's environment and header values reference. */
+export function mcpSecretReferences(
+  config: McpServerConfig,
+): readonly McpSecretReference[] {
+  const values =
+    config.type === 'stdio'
+      ? Object.values(config.env ?? {})
+      : [
+          ...Object.values(config.headers ?? {}),
+          ...Object.values(config.env ?? {}),
+        ];
+  const seen = new Set<string>();
+  const refs: McpSecretReference[] = [];
+  for (const value of values) {
+    const ref = parseMcpSecretReference(value);
+    if (ref === null) continue;
+    const key = `${ref.kind}.${ref.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    refs.push(ref);
+  }
+  // Stable order, so a caller (and a spec) never depends on map order.
+  return refs.sort((a, b) =>
+    a.kind === b.kind
+      ? a.name.localeCompare(b.name)
+      : a.kind.localeCompare(b.kind),
+  );
+}
+
+/**
+ * Whether an agent-recorded intent of this shape has to be approved before the
+ * gateway may serve it (#1506, #1569, #1503).
+ *
+ * An stdio config always does: Ptah spawns it. A remote config does when it
+ * references a host variable, because serving it then takes a value out of the
+ * Ptah process and sends it to an address the agent chose, and when it carries
+ * a secret reference, because the gateway then adds a stored credential to the
+ * request. A remote config with neither carries nothing of the host and is
+ * served as before.
  */
 export function mcpApprovalNeeded(config: McpServerConfig): boolean {
-  return config.type === 'stdio' || mcpApprovalVariables(config).length > 0;
+  return (
+    config.type === 'stdio' ||
+    mcpApprovalVariables(config).length > 0 ||
+    mcpSecretReferences(config).length > 0
+  );
+}
+
+/**
+ * The same config with every environment VALUE and header VALUE emptied, the
+ * keys in place.
+ *
+ * A value decides what a command does as surely as an argument does, and a
+ * header value decides what the recipient receives. Every surface that sends a
+ * config to the renderer for a decision shows names only, so this is the one
+ * place that blanks both maps for every transport (`env` sits on the config
+ * base, so an `http` or `sse` config carries one too). The URL stays as
+ * recorded: it is what the user has to recognise, and it holds `${VAR}`
+ * references, never their values.
+ */
+export function maskMcpSecretValues(config: McpServerConfig): McpServerConfig {
+  const blank = (
+    values: Record<string, string> | undefined,
+  ): Record<string, string> | undefined => {
+    if (values === undefined || Object.keys(values).length === 0) {
+      return undefined;
+    }
+    const blanked: Record<string, string> = {};
+    for (const name of Object.keys(values)) blanked[name] = '';
+    return blanked;
+  };
+  const env = blank(config.env);
+  if (config.type === 'stdio') {
+    return env === undefined ? config : { ...config, env };
+  }
+  const headers = blank(config.headers);
+  if (env === undefined && headers === undefined) return config;
+  return {
+    ...config,
+    ...(env === undefined ? {} : { env }),
+    ...(headers === undefined ? {} : { headers }),
+  };
 }
 
 /**
@@ -570,8 +738,7 @@ export type McpServerOrigin =
  * "this needs `force: true` and a deliberate confirm"; `none` says there is no
  * local removal path at all and `removalBlockedReason` says where to go.
  */
-export type McpRemovalKind =
-  'ptah-managed' | 'direct' | 'oauth' | 'none';
+export type McpRemovalKind = 'ptah-managed' | 'direct' | 'oauth' | 'none';
 
 /** An MCP server that is currently installed (read from config files) */
 export interface InstalledMcpServer {

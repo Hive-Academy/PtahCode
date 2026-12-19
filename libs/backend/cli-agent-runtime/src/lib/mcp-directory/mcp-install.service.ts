@@ -72,6 +72,7 @@ import {
   classifyMcpScope,
   mcpApprovalFingerprint,
   mcpApprovalVariables,
+  maskMcpSecretValues,
   MCP_INSTALL_RESULT_COPY,
   type CapabilityScope,
   type InstalledMcpServer,
@@ -950,33 +951,12 @@ function mainCheckoutApprovalReason(
  * the renderer, or a renderer log. The URL stays as recorded: the prompt has
  * to show the address, and it holds `${VAR}` references, never their values.
  *
- * `env` sits on the config BASE, so an `http` or `sse` config carries one too.
- * Both maps are blanked for every transport, which is what the
- * `InstalledMcpServer.approval` contract promises: names with empty values,
- * whatever the transport.
+ * The rule itself lives in `@ptah-extension/shared` (`maskMcpSecretValues`),
+ * because the Marketplace import reports the same configs under the same
+ * contract.
  */
 function withoutSecretValues(config: McpServerConfig): McpServerConfig {
-  const blank = (
-    values: Record<string, string> | undefined,
-  ): Record<string, string> | undefined => {
-    if (values === undefined || Object.keys(values).length === 0) {
-      return undefined;
-    }
-    const blanked: Record<string, string> = {};
-    for (const name of Object.keys(values)) blanked[name] = '';
-    return blanked;
-  };
-  const env = blank(config.env);
-  if (config.type === 'stdio') {
-    return env === undefined ? config : { ...config, env };
-  }
-  const headers = blank(config.headers);
-  if (env === undefined && headers === undefined) return config;
-  return {
-    ...config,
-    ...(env === undefined ? {} : { env }),
-    ...(headers === undefined ? {} : { headers }),
-  };
+  return maskMcpSecretValues(config);
 }
 
 /**

@@ -165,6 +165,8 @@ describe('McpIntentStore (v2)', () => {
           registryName: 'io.github/github',
           config: stdio,
           targets: ['claude', 'vscode'],
+          scope: 'workspace',
+          workspaceKey: mcpIntentWorkspaceKey(wsA),
         },
       ]);
     });
@@ -304,6 +306,14 @@ describe('McpIntentStore (v2)', () => {
 
       expect(store.listFor(wsA)[0].targets).toEqual(['codex', 'claude']);
       expect(store.listFor(wsB)[0].targets).toEqual(['codex']);
+      // The workspace bucket is the identity a secret envelope is keyed by;
+      // B sees only the global one.
+      expect(store.listFor(wsA)[0]).toMatchObject({
+        scope: 'workspace',
+        workspaceKey: mcpIntentWorkspaceKey(wsA),
+      });
+      expect(store.listFor(wsB)[0]).toMatchObject({ scope: 'global' });
+      expect(store.listFor(wsB)[0].workspaceKey).toBeUndefined();
       expect(store.targetsIn('k', 'global')).toEqual(['codex']);
       expect(store.scopeOf('k', wsA)).toBe('global');
     });
@@ -1231,6 +1241,7 @@ describe('McpIntentStore (v2)', () => {
         registryName: 'r/k',
         config: { type: 'stdio', command: 'node', args: ['other.js'] },
         targets: ['claude'],
+        scope: 'workspace',
         approval: {
           state: 'approved',
           fingerprint: mcpApprovalFingerprint(stdio),

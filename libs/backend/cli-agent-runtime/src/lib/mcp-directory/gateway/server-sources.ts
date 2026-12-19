@@ -53,6 +53,15 @@
  * variables: the gate is above the expansion, not beside it. An HTTP or SSE
  * intent that references no variable is unaffected.
  *
+ * ## Imported secrets (#1503)
+ *
+ * A value of an intent may be a `ptah-secret:<kind>.<name>` reference instead
+ * of a credential (the Marketplace import writes those). It is resolved from
+ * the encrypted envelope of THAT intent's server key before any expansion, so
+ * the gateway never sends the literal reference upstream. A reference that the
+ * envelope does not hold skips the server, exactly like an unset variable: a
+ * request with a missing credential is not sent.
+ *
  * ## Project approval
  *
  * A `.mcp.json` / `.vscode/mcp.json` entry is a repository file, so it is
@@ -81,11 +90,16 @@
  * SECURITY: logs carry server names and origins only, never a URL or header.
  */
 
+import { expandMcpEnv, mcpSecretReferences } from '@ptah-extension/shared';
 import type {
+  CapabilityScope,
   ICapabilityResolver,
   McpServerConfig,
 } from '@ptah-extension/shared';
-import { isMcpIntentServable, jsonToConfig } from '@ptah-extension/harness-sync';
+import {
+  isMcpIntentServable,
+  jsonToConfig,
+} from '@ptah-extension/harness-sync';
 import type { HarnessMcpIntent } from '@ptah-extension/harness-sync';
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
@@ -93,6 +107,10 @@ import { homedir } from 'os';
 import { isAbsolute, join, relative, resolve as resolvePath } from 'path';
 import { worktreeMainRoot } from '../../cli-agents/git-main-checkout-root';
 import { readClaudeUserMcpServers } from '../claude-user-mcp.reader';
+import {
+  resolveMcpSecretReferences,
+  type McpImportSecretEnvelope,
+} from '../mcp-import-secrets';
 import type { McpOAuthInstalledManifestStore } from '../oauth/mcp-oauth-installed-manifest';
 import type { McpOAuthService } from '../oauth/mcp-oauth.service';
 import { configAliasBase, connectorAliasBase } from './gateway-tool-naming';
@@ -160,6 +178,22 @@ export interface GatewayServerSourcesDeps {
   };
   /** Ptah's install intents (an `McpIntentStore`). */
   readonly intents?: { listFor(workspaceRoot: string): HarnessMcpIntent[] };
+  /**
+   * The encrypted envelopes of imported servers (issue #1503). An intent that
+   * references `ptah-secret:` values is served only when its envelope holds
+   * them; without this reader those intents are skipped, never sent with the
+   * literal reference.
+   *
+   * The read is scoped like the intent's own record, so two workspaces that
+   * imported one server key keep their own credentials.
+   */
+  readonly secrets?: {
+    read(
+      serverKey: string,
+      scope: CapabilityScope,
+      workspaceKey?: string,
+    ): Promise<McpImportSecretEnvelope>;
+  };
   /** Supplies `approvedProjectMcpServers` per root. */
   readonly capabilities: Pick<ICapabilityResolver, 'resolve'>;
   readonly logger?: GatewaySourcesLogger;
@@ -231,9 +265,11 @@ export class GatewayServerSources {
       mainRoot === null ? [workspaceRoot] : [workspaceRoot, mainRoot];
 
     const connectors = this.connectorCandidates();
-    const intents = roots.flatMap((root) =>
-      this.intentCandidates(root, workspaceRoot),
-    );
+    const intents = (
+      await Promise.all(
+        roots.map((root) => this.intentCandidates(root, workspaceRoot)),
+      )
+    ).flat();
     const claudeUser = roots.flatMap((root) =>
       this.claudeUserCandidates(root, workspaceRoot),
     );
@@ -326,7 +362,10 @@ export class GatewayServerSources {
 
   // ---- config-declared -------------------------------------------------------
 
-  private intentCandidates(root: string, cwd: string): GatewayEndpoint[] {
+  private async intentCandidates(
+    root: string,
+    cwd: string,
+  ): Promise<GatewayEndpoint[]> {
     const { intents } = this.deps;
     if (intents === undefined) return [];
     let list: HarnessMcpIntent[];
@@ -340,28 +379,62 @@ export class GatewayServerSources {
       });
       return [];
     }
-    return list.flatMap((intent) => {
-      // #1506, #1569: an agent-recorded stdio command, and an agent-recorded
-      // remote intent that references a host variable, are served only after
-      // the user allowed them in the Installed tab. No endpoint, no spawn and
-      // no expansion: this is the one place intents become endpoints.
-      if (!isMcpIntentServable(intent)) {
-        this.skipped(
-          intent.serverKey,
-          'intent',
-          intent.approval?.state === 'denied'
-            ? 'blocked by the user'
-            : 'waiting for user approval',
-        );
-        return [];
-      }
-      return this.configCandidate(
+    const endpoints = await Promise.all(
+      list.map(async (intent): Promise<GatewayEndpoint[]> => {
+        // #1506, #1569: an agent-recorded stdio command, and an agent-recorded
+        // remote intent that references a host variable, are served only after
+        // the user allowed them in the Installed tab. No endpoint, no spawn and
+        // no expansion: this is the one place intents become endpoints.
+        if (!isMcpIntentServable(intent)) {
+          this.skipped(
+            intent.serverKey,
+            'intent',
+            intent.approval?.state === 'denied'
+              ? 'blocked by the user'
+              : 'waiting for user approval',
+          );
+          return [];
+        }
+        const config = await this.intentConfig(intent);
+        if (config === null) {
+          this.skipped(intent.serverKey, 'intent', 'stored secret unavailable');
+          return [];
+        }
+        return this.configCandidate(intent.serverKey, config, 'intent', cwd);
+      }),
+    );
+    return endpoints.flat();
+  }
+
+  /**
+   * The intent's config with its `ptah-secret:` references resolved from the
+   * envelope of THAT server key, or `null` when a referenced value is not
+   * stored (issue #1503).
+   *
+   * An intent whose config carries no reference is returned as recorded, with
+   * no secret read at all. The envelope read is bound to the intent's own key,
+   * so no config can name another server's secret.
+   */
+  private async intentConfig(
+    intent: HarnessMcpIntent,
+  ): Promise<McpServerConfig | null> {
+    if (mcpSecretReferences(intent.config).length === 0) return intent.config;
+    const { secrets } = this.deps;
+    if (secrets === undefined) return null;
+    let envelope: McpImportSecretEnvelope;
+    try {
+      envelope = await secrets.read(
         intent.serverKey,
-        intent.config,
-        'intent',
-        cwd,
+        intent.scope,
+        intent.workspaceKey,
       );
-    });
+    } catch {
+      // degradation-audit: reported - the caller logs the skip. One failed
+      // credential read must not reject the whole root's source list, which
+      // would drop unrelated OAuth and project servers on a cold start.
+      return null;
+    }
+    return resolveMcpSecretReferences(intent.config, envelope);
   }
 
   private claudeUserCandidates(root: string, cwd: string): GatewayEndpoint[] {
@@ -629,7 +702,8 @@ function dedupe(candidates: readonly GatewayEndpoint[]): GatewayServerSet {
   }
   const endpoints: GatewayEndpoint[] = [];
   for (const group of byKey.values()) {
-    const winner = group.find((candidate) => candidate.authenticated) ?? group[0];
+    const winner =
+      group.find((candidate) => candidate.authenticated) ?? group[0];
     endpoints.push(winner);
   }
   return { endpoints };
@@ -678,27 +752,15 @@ function referencesEnv(config: McpServerConfig): boolean {
  * Expand `${VAR}` and `${VAR:-default}` from `env`. An unset (or empty, for
  * the `:-` form) variable takes its default; one with no default is reported
  * in `missing` and expands to the empty string.
+ *
+ * The grammar itself lives in `@ptah-extension/shared` (`expandMcpEnv`), so the
+ * gateway and the Marketplace import cannot disagree about it.
  */
 export function expandEnv(
   text: string,
   env: Readonly<Record<string, string | undefined>>,
 ): { value: string; missing: string[] } {
-  const missing: string[] = [];
-  const value = text.replace(
-    ENV_REFERENCE,
-    (_match, name: string, fallback: string | undefined) => {
-      const set = env[name];
-      if (fallback !== undefined) {
-        return set === undefined || set === '' ? fallback : set;
-      }
-      if (set === undefined) {
-        missing.push(name);
-        return '';
-      }
-      return set;
-    },
-  );
-  return { value, missing };
+  return expandMcpEnv(text, env);
 }
 
 function parseServerMap(

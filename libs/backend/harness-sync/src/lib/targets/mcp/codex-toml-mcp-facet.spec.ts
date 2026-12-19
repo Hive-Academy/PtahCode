@@ -16,7 +16,8 @@ jest.mock('fs', () => {
   return { ...actual, readFileSync: jest.fn(actual.readFileSync) };
 });
 jest.mock('fs/promises', () => {
-  const actual = jest.requireActual<typeof import('fs/promises')>('fs/promises');
+  const actual =
+    jest.requireActual<typeof import('fs/promises')>('fs/promises');
   return { ...actual, readFile: jest.fn(actual.readFile) };
 });
 
@@ -298,6 +299,46 @@ describe('CodexTomlMcpFacet (E18)', () => {
       });
     });
 
+    it("reads Codex's own `http_headers` table, not only Ptah's `headers`", async () => {
+      // Codex's native spelling (and what `codex-runtime` writes); a reader
+      // that only knew `headers` would report an authenticated server as
+      // unauthenticated, and an import would record it without its header.
+      seedConfig(
+        [
+          '[mcp_servers.native]',
+          'url = "https://api.example.com/mcp"',
+          '',
+          '[mcp_servers.native.http_headers]',
+          'Authorization = "Bearer native-token"',
+          '',
+          '[mcp_servers.both]',
+          'url = "https://both.example.com/mcp"',
+          '',
+          '[mcp_servers.both.headers]',
+          'X-Ptah = "one"',
+          '',
+          '[mcp_servers.both.http_headers]',
+          'X-Ptah = "two"',
+          'X-Native = "three"',
+          '',
+        ].join('\n'),
+      );
+
+      const result = await makeFacet().inspect();
+
+      expect(result.servers.get('native')).toEqual({
+        type: 'http',
+        url: 'https://api.example.com/mcp',
+        headers: { Authorization: 'Bearer native-token' },
+      });
+      // Both spellings merge; Codex's own table wins a shared name.
+      expect(result.servers.get('both')).toEqual({
+        type: 'http',
+        url: 'https://both.example.com/mcp',
+        headers: { 'X-Ptah': 'two', 'X-Native': 'three' },
+      });
+    });
+
     it('reports `error` for an unreadable config (EACCES), while legacy readAll still reads it as empty', async () => {
       seedConfig(['[mcp_servers.mine]', 'command = "mine-cmd"', ''].join('\n'));
       denyReadsOf(configPath);
@@ -337,7 +378,9 @@ describe('CodexTomlMcpFacet (E18)', () => {
       seedConfig(userConfig);
       denyReadsOf(configPath);
 
-      await expect(makeFacet().write(ws, 'github', stdio('npx'))).rejects.toThrow(
+      await expect(
+        makeFacet().write(ws, 'github', stdio('npx')),
+      ).rejects.toThrow(
         /Refusing to change ~\/\.codex\/config\.toml: .*could not be read \(EACCES\)/,
       );
       expect(actualFs.readFileSync(configPath, 'utf-8')).toBe(userConfig);
@@ -356,14 +399,15 @@ describe('CodexTomlMcpFacet (E18)', () => {
     it('refuses a write when the config path is a directory', async () => {
       mkdirSync(configPath, { recursive: true });
 
-      await expect(makeFacet().write(ws, 'github', stdio('npx'))).rejects.toThrow(
-        /could not be read/,
-      );
+      await expect(
+        makeFacet().write(ws, 'github', stdio('npx')),
+      ).rejects.toThrow(/could not be read/);
       expect(() => actualFs.readdirSync(configPath)).not.toThrow();
     });
 
     it('keeps malformed TOML byte-for-byte: the splice only appends a fenced block', async () => {
-      const malformed = 'model = "unterminated\n[mcp_servers.mine\ncommand = 1\n';
+      const malformed =
+        'model = "unterminated\n[mcp_servers.mine\ncommand = 1\n';
       seedConfig(malformed);
 
       await makeFacet().write(ws, 'github', stdio('npx'));

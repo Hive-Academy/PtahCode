@@ -71,6 +71,7 @@ import {
   IndexingRpcHandlers,
   LlmRpcHandlers,
   McpDirectoryRpcHandlers,
+  McpDirectoryImportRpcHandlers,
   MemoryRpcHandlers,
   MemRpcHandlers,
   OutputStyleRpcHandlers,
@@ -356,6 +357,16 @@ export const RPC_HANDLER_MANIFEST = [
     methods: McpDirectoryRpcHandlers.METHODS,
     requires: [],
     handler: McpDirectoryRpcHandlers,
+  },
+  {
+    // Import from other CLIs (issue #1503): reads their MCP configs and
+    // records Ptah intents. Same `mcpDirectory:` prefix, its own class and
+    // collaborators. `requires: []` for the same reason as the entry above:
+    // it only reads files and the Ptah stores, on every host.
+    key: 'mcpDirectoryImport',
+    methods: McpDirectoryImportRpcHandlers.METHODS,
+    requires: [],
+    handler: McpDirectoryImportRpcHandlers,
   },
   {
     key: 'outputStyle',
