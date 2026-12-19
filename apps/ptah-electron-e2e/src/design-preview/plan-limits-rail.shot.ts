@@ -165,7 +165,10 @@ for (const state of FIVE_STATE_OWNERS) {
     // Commit the dock width, then reload so InspectorDockWidthStore's
     // constructor re-reads it before any session or dock exists.
     await page.evaluate(
-      ({ key, width }: { key: string; width: string }) => localStorage.setItem(key, width),
+      ({ key, width }: { key: string; width: string }) => {
+        localStorage.setItem(key, width);
+        localStorage.removeItem('ptah.inspector-limit-view.v1');
+      },
       { key: DOCK_WIDTH_STORAGE_KEY, width: String(DOCK_WIDTH) },
     );
     await page.evaluate(() => location.reload());
@@ -210,6 +213,7 @@ for (const state of FIVE_STATE_OWNERS) {
     const limits = dock.locator('ptah-inspector-limits-lanes');
     await expect(limits).toBeVisible({ timeout: 15_000 });
     const sessionCell = limits.locator('[data-testid="limit-cell"][data-provider-id="session-provider"]');
+    const toggle = limits.getByTestId('limits-view-toggle');
 
     for (const theme of ['dark', 'light'] as const) {
       await setTheme(page, theme);
@@ -226,6 +230,16 @@ for (const state of FIVE_STATE_OWNERS) {
         path: join(OUT, `${PREFIX}-rail-dense-${state.slug}-${theme}.png`),
         animations: 'disabled',
       });
+      await toggle.getByRole('button', { name: 'Bars', exact: true }).click();
+      await expect(limits.getByTestId('limits-ledger')).toBeVisible();
+      await page.mouse.move(2, 2);
+      await settled(page);
+      await dock.screenshot({
+        path: join(OUT, `${PREFIX}-rail-ledger-${state.slug}-${theme}.png`),
+        animations: 'disabled',
+      });
+      await toggle.getByRole('button', { name: 'Dials', exact: true }).click();
+      await expect(sessionCell).toBeVisible();
     }
   });
 }

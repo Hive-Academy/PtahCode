@@ -60,7 +60,82 @@ const openSection = (root: HTMLElement, fixture: { detectChanges(): void }) => {
 };
 
 describe('InspectorLimitsLanesComponent', () => {
+  beforeEach(() => localStorage.clear());
   afterEach(() => TestBed.resetTestingModule());
+
+  function renderLimits() {
+    TestBed.configureTestingModule({ imports: [InspectorLimitsLanesComponent] });
+    const fixture = TestBed.createComponent(InspectorLimitsLanesComponent);
+    fixture.componentRef.setInput('limits', buildStatsLimitViewModel({
+      sessionId: 's',
+      sessionOwnerKey: null,
+      sessionModelScope: null,
+      owners: [],
+      laneRuns: [run('a', 'frontend')],
+      now,
+      time: { timeZone: 'UTC', zoneNameLocale: 'en-GB' },
+    }));
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const group = root.querySelector('[data-testid="limits-view-toggle"]');
+    const dials = group?.querySelector<HTMLButtonElement>('[data-testid="limits-view-dials"]');
+    const bars = group?.querySelector<HTMLButtonElement>('[data-testid="limits-view-bars"]');
+    if (!group || !dials || !bars) throw new Error('Missing plan limit view controls');
+    return { fixture, root, group, dials, bars };
+  }
+
+  it('starts with only the dials and marks Dials pressed', () => {
+    const { root, dials, bars } = renderLimits();
+    expect(root.querySelector('[data-testid="limits-dials"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="limits-ledger"]')).toBeNull();
+    expect(dials.getAttribute('aria-pressed')).toBe('true');
+    expect(bars.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('groups two native view buttons without nested controls', () => {
+    const { group, dials, bars } = renderLimits();
+    expect(group.getAttribute('role')).toBe('group');
+    expect(group.getAttribute('aria-label')).toBe('Plan limit view');
+    expect(Array.from(group.querySelectorAll('button'))).toEqual([dials, bars]);
+    expect([dials.textContent, bars.textContent]).toEqual(['Dials', 'Bars']);
+    const interactive = 'button, a[href], input, select, textarea, [role="button"], [tabindex]';
+    expect(group.closest(interactive)).toBeNull();
+    for (const button of [dials, bars]) {
+      expect(button.type).toBe('button');
+      expect(button.parentElement).toBe(group);
+      expect(button.querySelector(interactive)).toBeNull();
+    }
+  });
+
+  it('switches the view and legend together and saves the choice', () => {
+    const { fixture, root, dials, bars } = renderLimits();
+    const legend = () => root.querySelector('.limits-info')?.getAttribute('aria-label');
+    const original = legend();
+    expect(original).toContain('Dials show percent used per window.');
+    bars.click();
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="limits-ledger"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="limits-dials"]')).toBeNull();
+    expect(bars.getAttribute('aria-pressed')).toBe('true');
+    expect(dials.getAttribute('aria-pressed')).toBe('false');
+    expect(localStorage.getItem('ptah.inspector-limit-view.v1')).toBe('bars');
+    expect(legend()).toBe(
+      'Each segment is ten percent used. A dashed outline means the reading is not confirmed. A dash means usage is unknown. Select a provider for details.',
+    );
+    dials.click();
+    fixture.detectChanges();
+    expect(legend()).toBe(original);
+    expect(root.querySelector('[data-testid="limits-dials"]')).not.toBeNull();
+    expect(localStorage.getItem('ptah.inspector-limit-view.v1')).toBe('dials');
+  });
+
+  it('opens the ledger when Bars was saved before creation', () => {
+    localStorage.setItem('ptah.inspector-limit-view.v1', 'bars');
+    const { root, bars } = renderLimits();
+    expect(root.querySelector('[data-testid="limits-ledger"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="limits-dials"]')).toBeNull();
+    expect(bars.getAttribute('aria-pressed')).toBe('true');
+  });
 
   it('shows one provider for three runs across roles, with unknown usage', () => {
     TestBed.configureTestingModule({
