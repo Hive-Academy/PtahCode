@@ -39,6 +39,8 @@ import {
   MEMORY_TRIGGER_SECTION,
 } from './triggers/memory-trigger-config';
 import { MemoryStore } from './memory.store';
+import { redactSecrets } from './triggers/redact-secrets';
+import { maskHomeDirectory, sanitizeMemoryFiles } from './redact-memory-paths';
 import { baseSalience } from './salience-ranking';
 import type {
   ICuratorLLM,
@@ -804,6 +806,14 @@ export class MemoryCuratorService {
     let skipped = 0;
     for (const r of resolved) {
       try {
+        // Finding D (TASK_2026_2561): this is the curator's own committed
+        // output — the one place free-text content and file paths an LLM
+        // drafted from the transcript become a stored memory. Guarded here,
+        // not in `MemoryStore.buildInsertRow`, so the seed-write path's
+        // hash-fingerprint prefix (a 64-char hex run) is never mistaken for
+        // a credential and mangled.
+        const content = maskHomeDirectory(redactSecrets(r.content));
+        const files = sanitizeMemoryFiles(r.files ?? [], input.workspaceRoot ?? null);
         if (r.mergeTargetId) {
           const target = eligibleMergeTarget(
             this.store,
@@ -821,8 +831,8 @@ export class MemoryCuratorService {
               [
                 {
                   ord: 0,
-                  text: r.content,
-                  tokenCount: this.estimateTokens(r.content),
+                  text: content,
+                  tokenCount: this.estimateTokens(content),
                 },
               ],
               {
@@ -855,7 +865,7 @@ export class MemoryCuratorService {
             tier,
             kind: r.kind,
             subject: r.subject,
-            content: r.content,
+            content,
             salience: memorySalience,
             request: r.request ?? null,
             investigated: r.investigated ?? null,
@@ -864,13 +874,13 @@ export class MemoryCuratorService {
             nextSteps: r.nextSteps ?? null,
             type: r.type,
             concepts: r.concepts,
-            files: r.files,
+            files,
           },
           [
             {
               ord: 0,
-              text: r.content,
-              tokenCount: this.estimateTokens(r.content),
+              text: content,
+              tokenCount: this.estimateTokens(content),
             },
           ],
           ...accessArg,

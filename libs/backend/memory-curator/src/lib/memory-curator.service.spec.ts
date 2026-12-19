@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import * as os from 'node:os';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   ITracer,
@@ -3043,6 +3044,54 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
         sessionId: 's-ordinary',
       });
       expect(mocks.insertMemoryWithChunks.mock.calls[0]).toHaveLength(2);
+    });
+
+    it('redacts a credential and masks the home directory before inserting (TASK_2026_2561, finding D)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          content: `token=sk-abcdefghijklmnopqrstuvwx lives under ${home}/.config/Ptah/secrets.json`,
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        content: string;
+      };
+      expect(inserted.content).not.toContain(home);
+      expect(inserted.content).toContain('~/.config/Ptah/secrets.json');
+      expect(inserted.content).not.toMatch(/sk-[A-Za-z0-9_-]{16,}/);
+    });
+
+    it('drops a files entry outside the workspace root and relativizes one inside it (TASK_2026_2561, finding D)', async () => {
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      const home = os.homedir();
+      const resolve = jest.fn().mockResolvedValue([
+        {
+          ...draft,
+          files: [`${home}/.ssh/id_rsa`, '/ws/src/app.ts', 'src/relative.ts'],
+        },
+      ]);
+
+      await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      const inserted = mocks.insertMemoryWithChunks.mock.calls[0][0] as {
+        files: readonly string[];
+      };
+      expect(inserted.files).toEqual(['src/app.ts', 'src/relative.ts']);
     });
 
     it('passes the partition and the access as the trailing store arguments on a bot pass', async () => {

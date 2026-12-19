@@ -37,6 +37,8 @@ a JSON object of the form:
 - "type": pick the single best fit; default to "discovery" if uncertain.
 - "concepts": max 5; omit duplicates; use short lowercase tags.
 - "files": only include paths the transcript itself names; do not invent paths.
+  Use repository-relative paths; never a home-directory or other path outside
+  the project.
 - Any of request/investigated/learned/completed/nextSteps may be null when not
   applicable to the memory.
 
