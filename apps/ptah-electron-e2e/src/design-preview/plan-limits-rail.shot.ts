@@ -99,11 +99,11 @@ const DOCK_WIDTH_STORAGE_KEY = 'ptah.inspector-dock-width.v1';
 const FAKE_SESSION_ID = randomUUID();
 const SESSION_LABELS = {
   'codex:pro': 'Codex Pro',
-  'anthropic:max': 'Claude (subscription)',
+  'anthropic:max': 'Claude',
   'codex-api:key': 'Codex (API)',
   'grok:cli': 'Grok',
   'gemini:nokey': 'Antigravity (API)',
-  'antigravity:7855': 'Antigravity (subscription)',
+  'antigravity:7855': 'Antigravity',
 } as const;
 
 interface RailBoardHost {

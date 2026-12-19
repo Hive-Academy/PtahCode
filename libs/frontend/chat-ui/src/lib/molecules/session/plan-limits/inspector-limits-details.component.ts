@@ -6,7 +6,10 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="limit-table" [attr.data-bars]="showBars() ? '' : null">
+    <div class="limit-table" [attr.data-bars]="showBars() ? '' : null" [attr.data-one-source]="hideSource() ? '' : null">
+      @if (showBars() && hasReset()) {
+        <span class="reset-head" aria-hidden="true" data-testid="limit-reset-head">Reset</span>
+      }
       @for (family of provider().families; track family.group) {
         @if (family.group) {
           <p class="caption">{{ family.group }}</p>
@@ -28,7 +31,9 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
               }
               <span class="reading" aria-hidden="true">{{ cell.percentText ? cell.percentText + '%' : cell.usedText }}</span>
               <span class="reset" aria-hidden="true">{{ cell.resetShort }}</span>
-              <span class="source" aria-hidden="true">{{ cell.sourceShort }}</span>
+              @if (!hideSource()) {
+                <span class="source" aria-hidden="true">{{ cell.sourceShort }}</span>
+              }
             </div>
           } @else if (!ownerRows().length) {
             <p class="note">{{ cell.label }}</p>
@@ -53,7 +58,9 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
             <span class="owner-label" [attr.aria-hidden]="row.full ? true : null">{{ row.label }}</span>
             <span class="reading" [attr.aria-hidden]="row.full ? true : null">{{ row.value }}</span>
             <span class="reset" [attr.aria-hidden]="row.full ? true : null">{{ row.reset }}</span>
-            <span class="source" [attr.aria-hidden]="row.full ? true : null">{{ row.source }}</span>
+            @if (!hideSource()) {
+              <span class="source" [attr.aria-hidden]="row.full ? true : null">{{ row.source }}</span>
+            }
           </div>
         }
       }
@@ -76,7 +83,24 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
       font-variant-numeric: tabular-nums;
     }
     .limit-table[data-bars] {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(4ch, 0.8fr) minmax(0, 0.85fr) minmax(0, 1.35fr);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(4ch, 0.6fr) [reset] minmax(0, 1fr) minmax(0, 1.2fr);
+      column-gap: var(--ptah-space-2);
+    }
+    .limit-table[data-bars][data-one-source] {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr) minmax(4ch, 0.6fr) [reset] minmax(0, 1fr);
+    }
+    [data-bars] .reset, .reset-head {
+      text-align: right;
+    }
+    /* The column label shares the first line with the first caption. */
+    .reset-head {
+      grid-row: 1;
+      grid-column: reset;
+    }
+    .reset-head + .caption {
+      border-top: 0;
+      grid-row: 1;
+      grid-column: 1 / reset;
     }
     .caption, .note, .stat-row {
       grid-column: 1 / -1;
@@ -135,13 +159,16 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
     }
     /* Keep metadata below the numbers in a single provider track. */
     @container (max-width: 180px) {
+      .reset-head { display: none; }
+      .reset-head + .caption { grid-row: auto; grid-column: 1 / -1; }
       .limit-table { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-      .limit-table[data-bars] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(4ch, 0.75fr); }
+      .limit-table[data-bars], .limit-table[data-bars][data-one-source] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(4ch, 0.75fr); }
+      .limit-table .reset { text-align: left; }
       .reset { grid-column: 1; }
       .source { grid-column: 2 / -1; }
     }
     @container (max-width: 135px) {
-      .limit-table[data-bars] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .limit-table[data-bars], .limit-table[data-bars][data-one-source] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
       [data-bars] .owner-label { grid-column: 1; }
       .segs {
         grid-column: 1 / -1;
@@ -156,6 +183,8 @@ import { LEDGER_SEGMENTS, type InspectorLimitProvider } from './inspector-limit-
 export class InspectorLimitsDetailsComponent {
   readonly provider = input.required<InspectorLimitProvider>();
   readonly showBars = input(false);
+  /** The host names the one source of all rows, so no row repeats it. */
+  readonly hideSource = input(false);
 
   protected readonly segments = Array.from({ length: LEDGER_SEGMENTS }, (_, i) => i + 1);
 
@@ -167,4 +196,8 @@ export class InspectorLimitsDetailsComponent {
    * window rows. One reading, one place (TASK_2026_2537_175d).
    */
   protected readonly ownerRows = computed(() => this.provider().ownerDetails);
+  protected readonly hasReset = computed(() =>
+    this.provider().cells.some((cell) => cell.resetShort !== '') ||
+    this.ownerRows().some((row) => !row.note && row.reset !== ''),
+  );
 }

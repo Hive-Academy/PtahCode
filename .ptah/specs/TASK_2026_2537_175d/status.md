@@ -7,5 +7,6 @@
 - Deviation 2: a family name appears once in the chart block and once in the open panel.
 - The neighbor cell stretch in the Dials view is fixed. An open panel has its own grid row.
 - Independent reviews of 14743a358f and fc65a5e7bd: no blocking or serious finding.
-- Focused tests: 369 of 369 pass in 18 suites.
+- Polish pass: short names, one source label, a reset column label, aligned rings. Bars is pixel-equal in 56 captures.
+- Focused tests: 372 of 372 pass in 18 suites.
 - Follow-up: TASK_2026_2539_59dd.

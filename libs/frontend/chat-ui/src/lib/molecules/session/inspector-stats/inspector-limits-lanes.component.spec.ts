@@ -691,14 +691,12 @@ describe('Plan Limits provider states', () => {
       windows: [{ ...hourly, used: { kind: 'percent', percent: 40 } }],
     });
     const foot = root.querySelector('[data-testid="limit-cell-name"]');
-    // The visible text clips to an ellipsis by CSS, so the full name has to
-    // stay on the tooltip and on the accessible name.
+    // The visible text is the short name, so the full name has to stay on the
+    // tooltip and on the accessible name.
     expect(foot?.getAttribute('aria-label')).toBe(
       'Antigravity (subscription) (#c41e)',
     );
-    expect(foot?.querySelector('.cell-name')?.textContent?.trim()).toBe(
-      'Antigravity (subscription)',
-    );
+    expect(foot?.querySelector('.cell-name')?.textContent?.trim()).toBe('Antigravity');
   });
 
   it('shows the reader-failure reason as a visible line and no meter', () => {
@@ -717,7 +715,7 @@ describe('Plan Limits provider states', () => {
 
   it('keeps both family pairs in one track with compact segmented detail rows', () => {
     const family = (group: string, weekly: number, fiveHour: number): PlanLimitWindow[] => {
-      const base = { ...hourly, group, usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' } as const;
+      const base = { ...hourly, group, resetsAt: now + 86_400_000, usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' } as const;
       return [
         { ...base, key: 'weekly', kind: 'weekly', label: group + ' · Weekly', used: { kind: 'percent', percent: weekly } },
         { ...base, label: group + ' · 5 Hour', used: { kind: 'percent', percent: fiveHour } },
@@ -735,6 +733,9 @@ describe('Plan Limits provider states', () => {
     expect([...panel.querySelectorAll('.caption')].map(node => node.textContent)).toEqual([
       'Gemini Models', 'Claude and GPT models',
     ]);
+    // One source for every row: the panel names it once, beside the provider.
+    expect(panel.querySelector('[data-testid="limit-panel-source"]')?.textContent).toBe('Unofficial');
+    expect(panel.querySelectorAll('[data-testid="limit-reset-head"]')).toHaveLength(1);
     const rows = panel.querySelectorAll('[data-testid="limit-stat-row"]');
     expect(rows).toHaveLength(4);
     expect([...rows].map(row => row.querySelectorAll('i[data-on]').length)).toEqual([7, 1, 0, 0]);
@@ -746,11 +747,27 @@ describe('Plan Limits provider states', () => {
       expect(spoken).toContain(index % 2 ? '5 Hour' : 'Weekly');
       expect(spoken).toMatch(/Resets? .+Unofficial/);
       const visible = row.querySelectorAll('[aria-hidden="true"]');
-      expect(visible).toHaveLength(5);
+      expect(visible).toHaveLength(4);
+      expect(row.querySelector('.source')).toBeNull();
       expect(visible.item(0).textContent).toBe(index % 2 ? '5 Hour' : 'Weekly');
       expect([...visible].map(node => node.textContent).join(' ')).not.toMatch(/Gemini Models|Claude and GPT models/);
       expect(row.querySelector('button, a, [tabindex]')).toBeNull();
     });
+  });
+
+  it('keeps the source on each row when the rows differ', () => {
+    const root = renderOpen({
+      owner: agy, status: 'available', windowSetEstablished: true, ownerEvidence: [],
+      windows: [
+        hourly,
+        { ...hourly, key: 'weekly', kind: 'weekly', label: 'Weekly', usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' },
+      ],
+    });
+    const panel = root.querySelector('[data-testid="limit-detail"]');
+    expect(panel?.querySelector('[data-testid="limit-panel-source"]')).toBeNull();
+    const sources = [...(panel?.querySelectorAll('.source') ?? [])].map(node => node.textContent);
+    expect(sources).toHaveLength(2);
+    expect(new Set(sources).size).toBe(2);
   });
 
   it('shows every reported Antigravity window, grouped by model family', () => {

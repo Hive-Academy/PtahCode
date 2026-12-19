@@ -285,6 +285,40 @@ function reasonOf(provider: ProviderLaneLimitModel): string | null {
 }
 
 /**
+ * The source that every reading of the provider shares, so a panel can name
+ * it once. `null` when the sources differ or a reading names none: each row
+ * then keeps its own.
+ */
+export function sharedSource(provider: InspectorLimitProvider): string | null {
+  const sources = [
+    ...provider.cells
+      .filter((cell) => cell.windowKey !== null)
+      .map((cell) => cell.sourceShort),
+    ...provider.ownerDetails
+      .filter((row) => !row.note)
+      .map((row) => row.source),
+  ];
+  return sources.every((source) => source === sources[0])
+    ? sources[0] || null
+    : null;
+}
+
+const SUBSCRIPTION_SUFFIX = ' (subscription)';
+
+/**
+ * The name for a narrow card: "Antigravity", not "Antigravity (subscription)".
+ * The suffix stays when another provider would then carry the same name.
+ */
+export function shortProviderLabel(
+  label: string,
+  providers: readonly Pick<InspectorLimitProvider, 'label'>[],
+): string {
+  if (!label.endsWith(SUBSCRIPTION_SUFFIX)) return label;
+  const short = label.slice(0, -SUBSCRIPTION_SUFFIX.length);
+  return providers.some((other) => other.label === short) ? label : short;
+}
+
+/**
  * True when the usage block holds rows the open state can list. The chat
  * builder leaves `cells` empty and puts everything in `summary`, so the open
  * state falls back to that digest instead of printing an empty list.

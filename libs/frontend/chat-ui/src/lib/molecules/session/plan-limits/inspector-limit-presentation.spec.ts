@@ -5,6 +5,7 @@ import {
   inspectorLimitStateClass,
   inspectorLimitStateWords,
   inspectorWindowCount,
+  shortProviderLabel,
   shortWindowLabel,
   LEDGER_SEGMENTS,
 } from './inspector-limit-presentation';
@@ -590,5 +591,19 @@ describe('inspectorWindowCount', () => {
       provider({ id: 'provider:zed', label: 'Zed', card: card('zed') }),
     );
     expect(inspectorWindowCount([withWindows, withoutWindows])).toBe(2);
+  });
+});
+
+describe('shortProviderLabel', () => {
+  const full = 'Codex (subscription)';
+
+  it('drops the subscription suffix and keeps every other name', () => {
+    const list = [{ label: full }, { label: 'Codex (API)' }];
+    expect(shortProviderLabel(full, list)).toBe('Codex');
+    expect(shortProviderLabel('Codex (API)', list)).toBe('Codex (API)');
+  });
+
+  it('keeps the suffix when another provider has the short name', () => {
+    expect(shortProviderLabel(full, [{ label: full }, { label: 'Codex' }])).toBe(full);
   });
 });

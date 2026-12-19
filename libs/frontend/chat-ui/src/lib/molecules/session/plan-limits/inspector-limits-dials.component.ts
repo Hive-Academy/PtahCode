@@ -5,6 +5,8 @@ import {
   ProviderMarkComponent,
 } from '@ptah-extension/ui';
 import {
+  sharedSource,
+  shortProviderLabel,
   usageHasRows,
   type InspectorLimitProvider,
 } from './inspector-limit-presentation';
@@ -26,11 +28,15 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="dial-grid" data-testid="limits-dials">
-      @for (provider of providers(); track provider.id) {
+      @for (provider of providers(); track provider.id; let index = $index) {
         @let open = isOpen(provider.id);
+        @let source = sharedSource(provider);
         <div class="provider" data-testid="limit-cell" [attr.data-provider-id]="provider.id">
         <div class="cell" [attr.data-open]="open ? '' : null">
           <div class="cell-main">
+            @if (alignsToFamily(index)) {
+              <span class="fam-label fam-space" aria-hidden="true">&nbsp;</span>
+            }
             @for (family of provider.families; track family.group) {
               @if (family.cells.length) {
                 <div class="family-row" [attr.data-family]="family.group">
@@ -114,7 +120,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
               data-testid="limit-cell-name"
             >
               <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
-              <span class="cell-name">{{ provider.label }}</span>
+              <span class="cell-name">{{ shortLabel(provider) }}</span>
             </span>
             <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
               <path
@@ -132,8 +138,13 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
           <!-- A grid item of its own, below the row of cells: an open panel
                changes neither the size nor the position of a neighbor cell. -->
           <div class="detail-panel" [id]="panelIdOf(provider.id)" [hidden]="!open" data-testid="limit-detail">
-            <p class="panel-name">{{ nameTooltip(provider) }}</p>
-            <ptah-inspector-limits-details [provider]="provider" [showBars]="true" />
+            <p class="panel-name">
+              <span>{{ nameTooltip(provider) }}</span>
+              @if (source) {
+                <span class="panel-source" data-testid="limit-panel-source">{{ source }}</span>
+              }
+            </p>
+            <ptah-inspector-limits-details [provider]="provider" [showBars]="true" [hideSource]="source !== null" />
             @if (provider.usage; as usage) {
               @if (usageHasRows(usage)) {
                 <ptah-plan-limit-usage-rows
@@ -223,7 +234,6 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       flex: 1;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
       width: 100%;
       gap: var(--ptah-space-1);
     }
@@ -239,6 +249,10 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .family-row + .family-row {
       border-top: 1px solid var(--surface-border);
+    }
+    /* Holds the family line of the neighbor card, so both first rings align. */
+    .fam-space {
+      margin-top: 2px;
     }
     .fam-label {
       color: var(--dial-muted);
@@ -350,7 +364,12 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       text-align: center;
       font-variant-numeric: tabular-nums;
     }
-    .meter {
+    .cap-only {
+      display: grid;
+      place-items: center;
+    }
+    .meter,
+    .cap-only {
       justify-content: center;
       min-height: var(--dial-size);
     }
@@ -368,6 +387,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       justify-content: center;
       width: 100%;
       min-height: 24px;
+      margin-top: var(--ptah-space-2);
     }
     .cell-foot {
       display: flex;
@@ -413,10 +433,19 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       color: var(--dial-muted);
     }
     .panel-name {
+      display: flex;
+      align-items: baseline;
+      gap: var(--ptah-space-2);
       margin: 0;
       overflow-wrap: anywhere;
       font-weight: 600;
       color: var(--base-content, oklch(var(--bc)));
+    }
+    .panel-source {
+      flex: none;
+      font-size: 10px;
+      font-weight: 400;
+      color: var(--dial-muted);
     }
     .det-item {
       margin: 0;
@@ -446,6 +475,7 @@ export class InspectorLimitsDialsComponent {
   readonly sessionId = input<string | null>(null);
 
   protected readonly usageHasRows = usageHasRows;
+  protected readonly sharedSource = sharedSource;
   protected readonly atLimit = computed(() => new Set(
     this.providers()
       .filter(provider => provider.cells.some(cell => cell.state === 'at-limit'))
@@ -484,8 +514,20 @@ export class InspectorLimitsDialsComponent {
     this.expansion.toggle(this.expansionKey(), providerId);
   }
 
+  protected shortLabel(provider: InspectorLimitProvider): string {
+    return shortProviderLabel(provider.label, this.providers());
+  }
+
+  /** True when the other card of the row starts with a family name and this one does not. */
+  protected alignsToFamily(index: number): boolean {
+    const providers = this.providers();
+    const startsWithFamily = (provider?: InspectorLimitProvider): boolean =>
+      !!provider?.families.find((family) => family.cells.length)?.group;
+    return !startsWithFamily(providers[index]) && startsWithFamily(providers[index ^ 1]);
+  }
+
   /**
-   * The cell is narrow, so a long provider name clips to an ellipsis. The full
+   * The cell is narrow, so it shows a short provider name. The full
    * name, with the account that tells two cells of one provider apart, stays
    * reachable by tooltip and by screen reader.
    */
