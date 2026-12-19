@@ -136,3 +136,7 @@ export {
   type CronRunView,
   type CronRefusal,
 } from './cron-namespace.builder';
+export {
+  BROWSER_PROFILE_HOST_TOKEN,
+  type BrowserProfileHost,
+} from './browser-profile-gate';

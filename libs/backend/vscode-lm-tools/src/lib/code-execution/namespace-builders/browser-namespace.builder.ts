@@ -26,10 +26,12 @@ import type {
   BrowserRecordStopResult,
   ViewportDimensions,
 } from '../types';
+import { evaluateFileUrl, FILE_URL_BLOCKED_MESSAGE } from './browser-file-url';
 import {
-  evaluateFileUrl,
-  FILE_URL_BLOCKED_MESSAGE,
-} from './browser-file-url';
+  BrowserProfileGate,
+  type BrowserProfileHost,
+} from './browser-profile-gate';
+import { hostBlockedReason } from './private-network';
 
 /**
  * Platform-specific browser automation capabilities interface.
@@ -65,6 +67,38 @@ export interface BrowserSessionOptions {
    * Direct navigation still applies the same rule before this runs.
    */
   allowLocalhost?: boolean;
+  /**
+   * Persistent real-Chrome profile. Set by the host from policy, never from a
+   * tool argument. An absent key changes nothing. An explicit `undefined`
+   * selects the sandbox. A change starts a new browser on the next call.
+   */
+  profile?: BrowserProfileLaunch;
+}
+
+/** How the host wants a persistent Chrome profile to run. */
+export interface BrowserProfileLaunch {
+  readonly id: string;
+  readonly userDataDir: string;
+  /** Chrome executable. Absent: the installed Chrome is found. */
+  readonly chromePath?: string;
+  readonly allowDownloads: boolean;
+  /** Required when `allowDownloads` is true. */
+  readonly downloadDir?: string;
+  /**
+   * Asked before each non-file document request leaves the browser, also for
+   * a redirect and for an embedded frame. Private hosts are already refused
+   * then. Only `true` lets the request go; a throw or a rejection blocks it.
+   * `popup` is true for a request inside a window that the agent tab opened.
+   */
+  readonly allowDocumentRequest: (
+    url: string,
+    context: { popup: boolean },
+  ) => boolean | Promise<boolean>;
+  /** Called after a top frame navigates. Best effort. */
+  readonly onFrameNavigated?: (
+    url: string,
+    context: { popup: boolean },
+  ) => void;
 }
 
 export interface IBrowserCapabilities {
@@ -127,9 +161,23 @@ export interface IBrowserCapabilities {
     headless?: boolean;
     recording?: boolean;
     viewport?: ViewportDimensions;
+    /** Id of the persistent profile. Absent for a sandbox session. */
+    profile?: string;
   }>;
 
   isConnected(): boolean;
+
+  /**
+   * URL of the top frame in the agent's tab. Never starts a browser:
+   * `undefined` when none runs or when the URL cannot be read.
+   */
+  getCurrentUrl?(): Promise<string | undefined>;
+
+  /**
+   * Id of the profile that the current browser process uses, also while it
+   * starts or closes. `undefined` for a sandbox browser or no browser.
+   */
+  activeProfileId?(): string | undefined;
 
   /** Start recording browser session frames for GIF assembly */
   startRecording(options?: {
@@ -155,7 +203,6 @@ const BLOCKED_SCHEMES = [
   'data:',
   'javascript:',
 ];
-const BLOCKED_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'];
 const MAX_EXPRESSION_LENGTH = 64 * 1024; // 64KB
 /**
  * Screenshot defaults when the caller names no format or quality. JPEG at
@@ -169,10 +216,12 @@ const DEFAULT_SCREENSHOT_QUALITY = 60;
  * Validate a URL against the security blocklist.
  * http: and https: are allowed. file: is allowed only when the target exists
  * and its realpath stays inside a trusted host workspace root.
- * Localhost is blocked by default (configurable via allowLocalhost).
+ * Loopback and private network hosts are blocked by default (configurable via
+ * allowLocalhost). Cloud metadata hosts are always blocked. A DNS name is judged
+ * by the addresses it resolves to.
  *
  * @param url - URL to validate
- * @param allowLocalhost - Whether to allow localhost URLs (default: false)
+ * @param allowLocalhost - Whether to allow loopback and private network URLs (default: false)
  * @param workspaceRoots - Host-recorded workspace roots for file: containment
  * @returns Error message if URL is blocked, undefined if allowed
  */
@@ -193,11 +242,7 @@ export async function validateBrowserUrl(
     if (!['http:', 'https:'].includes(parsed.protocol)) {
       return `Blocked: ${parsed.protocol} URLs are not allowed. Only http:, https:, and workspace file: URLs are permitted.`;
     }
-    if (!allowLocalhost && BLOCKED_HOSTS.includes(parsed.hostname)) {
-      return `Blocked: ${parsed.hostname} URLs are blocked by default. Enable ptah.browser.allowLocalhost in settings to allow local dev server access.`;
-    }
-
-    return undefined; // URL is allowed
+    return await hostBlockedReason(parsed.hostname, allowLocalhost);
   } catch {
     return `Blocked: Invalid URL "${url}". Only valid http:, https:, and workspace file: URLs are allowed.`;
   }
@@ -219,6 +264,8 @@ export interface BrowserNamespaceDependencies {
   capabilities?: IBrowserCapabilities;
   getAllowLocalhost?: () => boolean;
   getWorkspaceRoots?: () => readonly string[];
+  /** Real Chrome profiles. Absent: every caller gets `capabilities`. */
+  profileHost?: BrowserProfileHost;
 }
 
 /**
@@ -236,7 +283,8 @@ export interface BrowserNamespaceDependencies {
 export function buildBrowserNamespace(
   deps: BrowserNamespaceDependencies,
 ): BrowserNamespace {
-  const { capabilities, getAllowLocalhost, getWorkspaceRoots } = deps;
+  const { capabilities, getAllowLocalhost, getWorkspaceRoots, profileHost } =
+    deps;
 
   // A host may register a placeholder under the browser token that has none
   // of these methods (the CLI does); treat it as no browser at all so every
@@ -246,7 +294,7 @@ export function buildBrowserNamespace(
   }
 
   return buildCapabilityBackedBrowserNamespace(
-    capabilities,
+    new BrowserProfileGate(capabilities, profileHost),
     getAllowLocalhost,
     getWorkspaceRoots,
   );
@@ -277,7 +325,7 @@ function implementsBrowserCapabilities(
 }
 
 function buildCapabilityBackedBrowserNamespace(
-  capabilities: IBrowserCapabilities,
+  gate: BrowserProfileGate,
   getAllowLocalhost?: () => boolean,
   getWorkspaceRoots?: () => readonly string[],
 ): BrowserNamespace {
@@ -319,16 +367,20 @@ function buildCapabilityBackedBrowserNamespace(
       }
 
       try {
-        capabilities.configureSession({
-          ...(params.headless !== undefined && { headless: params.headless }),
-          ...(params.viewport && { viewport: params.viewport }),
-          workspaceRoots,
-          allowLocalhost,
-        });
-
-        return await capabilities.navigate(
-          params.url,
-          params.waitForLoad ?? true,
+        return await gate.run(
+          { tool: 'navigate', targetUrl: params.url },
+          async (browser, profile) => {
+            browser.configureSession({
+              ...(params.headless !== undefined && {
+                headless: params.headless,
+              }),
+              ...(params.viewport && { viewport: params.viewport }),
+              workspaceRoots,
+              allowLocalhost,
+              ...(profile && { profile }),
+            });
+            return browser.navigate(params.url, params.waitForLoad ?? true);
+          },
         );
       } catch (error) {
         return {
@@ -360,7 +412,9 @@ function buildCapabilityBackedBrowserNamespace(
       }
 
       try {
-        return await capabilities.screenshot({ ...params, format, quality });
+        return await gate.run({ tool: 'screenshot' }, (browser) =>
+          browser.screenshot({ ...params, format, quality }),
+        );
       } catch (error: unknown) {
         return {
           data: '',
@@ -380,9 +434,10 @@ function buildCapabilityBackedBrowserNamespace(
       }
 
       try {
-        return await capabilities.evaluate(
-          params.expression,
-          params.returnByValue ?? true,
+        return await gate.run(
+          { tool: 'evaluate', detail: { expression: params.expression } },
+          (browser) =>
+            browser.evaluate(params.expression, params.returnByValue ?? true),
         );
       } catch (error) {
         return {
@@ -398,7 +453,10 @@ function buildCapabilityBackedBrowserNamespace(
         return { success: false, error: 'Selector cannot be empty' };
       }
       try {
-        return await capabilities.click(params.selector);
+        return await gate.run(
+          { tool: 'click', detail: { selector: params.selector } },
+          (browser) => browser.click(params.selector),
+        );
       } catch (error) {
         return {
           success: false,
@@ -415,7 +473,13 @@ function buildCapabilityBackedBrowserNamespace(
         return { success: false, error: 'Text cannot be empty' };
       }
       try {
-        return await capabilities.type(params.selector, params.text);
+        return await gate.run(
+          {
+            tool: 'type',
+            detail: { selector: params.selector, text: params.text },
+          },
+          (browser) => browser.type(params.selector, params.text),
+        );
       } catch (error) {
         return {
           success: false,
@@ -426,7 +490,9 @@ function buildCapabilityBackedBrowserNamespace(
 
     getContent: async (params): Promise<BrowserContentResult> => {
       try {
-        return await capabilities.getContent(params?.selector);
+        return await gate.run({ tool: 'content' }, (browser) =>
+          browser.getContent(params?.selector),
+        );
       } catch (error) {
         return {
           html: '',
@@ -438,7 +504,9 @@ function buildCapabilityBackedBrowserNamespace(
 
     networkRequests: async (params): Promise<BrowserNetworkResult> => {
       try {
-        return await capabilities.getNetworkRequests(params?.limit ?? 50);
+        return await gate.run({ tool: 'network' }, (browser) =>
+          browser.getNetworkRequests(params?.limit ?? 50),
+        );
       } catch (error) {
         return {
           requests: [],
@@ -449,7 +517,7 @@ function buildCapabilityBackedBrowserNamespace(
 
     close: async (): Promise<{ success: boolean; error?: string }> => {
       try {
-        await capabilities.close();
+        await gate.close();
         return { success: true };
       } catch (error) {
         return {
@@ -461,7 +529,7 @@ function buildCapabilityBackedBrowserNamespace(
 
     status: async (): Promise<BrowserStatusResult> => {
       try {
-        return await capabilities.status();
+        return await gate.status();
       } catch (error) {
         return {
           connected: false,
@@ -472,7 +540,9 @@ function buildCapabilityBackedBrowserNamespace(
 
     recordStart: async (params): Promise<BrowserRecordStartResult> => {
       try {
-        return await capabilities.startRecording(params);
+        return await gate.run({ tool: 'record_start' }, (browser) =>
+          browser.startRecording(params),
+        );
       } catch (error) {
         return {
           success: false,
@@ -483,7 +553,9 @@ function buildCapabilityBackedBrowserNamespace(
 
     recordStop: async (): Promise<BrowserRecordStopResult> => {
       try {
-        return await capabilities.stopRecording();
+        return await gate.run({ tool: 'record_stop' }, (browser) =>
+          browser.stopRecording(),
+        );
       } catch (error) {
         return {
           filePath: '',

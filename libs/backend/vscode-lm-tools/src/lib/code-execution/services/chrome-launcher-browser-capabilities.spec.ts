@@ -13,18 +13,25 @@
  *   - network: buffer fed by requestWillBeSent / responseReceived listeners
  *   - status: connected=false when no session, details when connected
  *   - startRecording / stopRecording: screencast start/stop and reject-when-already-recording
+ *   - network guard: private hosts fail before the request goes out, in both modes
+ *   - profile mode: launch, own tab, document guard, popups, downloads, typing, close
  *
  * External deps mocked:
  *   - 'chrome-launcher'          → launch(), returns { port, kill }
- *   - 'chrome-remote-interface'  → default export factory, returns CDP client stub
+ *   - 'chrome-remote-interface'  → default export factory, returns the CDP stub
+ *                                  of the agent's tab, or of the browser target
  *   - 'jpeg-js' / 'gifenc'       → mocked transitively (screen-recorder.service import)
  *   - 'fs' / 'fs.promises'       → screen-recorder transitive dep
+ *   - dns.promises.lookup        → public address, no spec may reach a resolver
  */
 
+import { promises as dns } from 'node:dns';
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { BrowserProfileLaunch } from '../namespace-builders/browser-namespace.builder';
 import { ChromeLauncherBrowserCapabilities } from './chrome-launcher-browser-capabilities';
 
 // ---------------------------------------------------------------------------
@@ -57,7 +64,7 @@ const chromeLauncherMock = require('chrome-launcher') as {
 };
 
 const cdpMock = require('chrome-remote-interface') as {
-  default: jest.Mock;
+  default: jest.Mock & { New: jest.Mock; Version: jest.Mock };
 };
 
 // ---------------------------------------------------------------------------
@@ -76,9 +83,13 @@ interface CdpStubs {
     stopScreencast: jest.Mock;
     screencastFrame: jest.Mock;
     screencastFrameAck: jest.Mock;
+    frameNavigated: jest.Mock;
   };
+  Browser: { close: jest.Mock; setDownloadBehavior: jest.Mock };
+  on: jest.Mock;
   Network: {
     enable: jest.Mock;
+    setBypassServiceWorker: jest.Mock;
     requestWillBeSent: jest.Mock;
     responseReceived: jest.Mock;
     /** Captured listeners so tests can fire events. */
@@ -101,7 +112,9 @@ interface CdpStubs {
     listener?: (
       params: {
         requestId: string;
+        frameId?: string;
         request?: { url?: string };
+        resourceType?: string;
       },
       sessionId?: string,
     ) => Promise<void> | void;
@@ -110,12 +123,20 @@ interface CdpStubs {
     setAutoAttach: jest.Mock;
     attachedToTarget: jest.Mock;
     closeTarget: jest.Mock;
-    runIfWaitingForDebugger: jest.Mock;
-    listener?: (params: {
-      sessionId?: string;
-      waitingForDebugger?: boolean;
-      targetInfo?: { targetId?: string; type?: string; openerId?: string };
-    }) => Promise<void> | void;
+    detachFromTarget: jest.Mock;
+    listener?: (
+      params: {
+        sessionId?: string;
+        waitingForDebugger?: boolean;
+        targetInfo?: {
+          targetId?: string;
+          type?: string;
+          subtype?: string;
+          openerId?: string;
+        };
+      },
+      parentSessionId?: string,
+    ) => Promise<void> | void;
   };
   close: jest.Mock;
 }
@@ -123,6 +144,7 @@ interface CdpStubs {
 function buildCdpStubs(): CdpStubs {
   const networkState: CdpStubs['Network'] = {
     enable: jest.fn().mockResolvedValue(undefined),
+    setBypassServiceWorker: jest.fn().mockResolvedValue(undefined),
     requestWillBeSent: jest.fn((listener: (p: unknown) => void) => {
       networkState.requestListener = listener;
     }),
@@ -143,7 +165,14 @@ function buildCdpStubs(): CdpStubs {
     stopScreencast: jest.fn().mockResolvedValue(undefined),
     screencastFrame: jest.fn(),
     screencastFrameAck: jest.fn().mockResolvedValue(undefined),
+    frameNavigated: jest.fn(),
   };
+
+  const Browser = {
+    close: jest.fn().mockResolvedValue(undefined),
+    setDownloadBehavior: jest.fn().mockResolvedValue(undefined),
+  };
+  const on = jest.fn();
 
   const Runtime = {
     enable: jest.fn().mockResolvedValue(undefined),
@@ -199,13 +228,15 @@ function buildCdpStubs(): CdpStubs {
       },
     ),
     closeTarget: jest.fn().mockResolvedValue(undefined),
-    runIfWaitingForDebugger: jest.fn().mockResolvedValue(undefined),
+    detachFromTarget: jest.fn().mockResolvedValue(undefined),
   };
 
   const close = jest.fn().mockResolvedValue(undefined);
 
   const client: Record<string, unknown> = {
     Page,
+    Browser,
+    on,
     Network: networkState,
     Runtime,
     Emulation,
@@ -218,6 +249,8 @@ function buildCdpStubs(): CdpStubs {
   return {
     client,
     Page,
+    Browser,
+    on,
     Network: networkState,
     Runtime,
     Emulation,
@@ -240,19 +273,34 @@ function primeLaunch(): { kill: jest.Mock } {
 
 describe('ChromeLauncherBrowserCapabilities', () => {
   let caps: ChromeLauncherBrowserCapabilities;
+  /** Connection to the agent's tab. */
   let cdp: CdpStubs;
+  /** Connection to the browser target. Chrome reports popups only here. */
+  let browserCdp: CdpStubs;
   let kill: jest.Mock;
+
+  let dnsLookup: jest.SpyInstance;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    dnsLookup = jest.spyOn(dns, 'lookup');
+    dnsLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    cdpMock.default.New = jest.fn().mockResolvedValue({ id: 'agent-tab' });
+    cdpMock.default.Version = jest
+      .fn()
+      .mockResolvedValue({ webSocketDebuggerUrl: 'ws://127.0.0.1:9222/b' });
     cdp = buildCdpStubs();
+    browserCdp = buildCdpStubs();
     ({ kill } = primeLaunch());
-    cdpMock.default.mockResolvedValue(cdp.client);
+    cdpMock.default.mockImplementation(async (options: { target?: string }) =>
+      options.target?.startsWith('ws:') ? browserCdp.client : cdp.client,
+    );
     caps = new ChromeLauncherBrowserCapabilities(() => '');
   });
 
   afterEach(async () => {
     await caps.dispose();
+    dnsLookup.mockRestore();
   });
 
   describe('lifecycle — createSession / cleanup', () => {
@@ -596,7 +644,9 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       caps.configureSession({ workspaceRoots: [root] });
       await caps.navigate('https://example.com/');
       expect(cdp.Fetch.enable).toHaveBeenCalledWith({
-        patterns: [{ urlPattern: 'file:*', requestStage: 'Request' }],
+        patterns: expect.arrayContaining([
+          { urlPattern: 'file:*', requestStage: 'Request' },
+        ]),
       });
       const enableOrder = cdp.Fetch.enable.mock.invocationCallOrder[0];
       const navigateOrder = cdp.Page.navigate.mock.invocationCallOrder[0];
@@ -633,27 +683,109 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       });
     });
 
-    it('closes a page target opened by the tool tab', async () => {
+    it('watches frames on the tab connection and pages on the browser connection', async () => {
       await caps.navigate('https://example.com/');
-      expect(cdp.Target.setAutoAttach).toHaveBeenCalledWith({
+      const autoAttach = {
         autoAttach: true,
         waitForDebuggerOnStart: true,
         flatten: true,
+      };
+      expect(cdp.Target.setAutoAttach).toHaveBeenCalledWith(autoAttach);
+      expect(browserCdp.Target.setAutoAttach).toHaveBeenCalledWith({
+        ...autoAttach,
+        filter: [{ type: 'page' }],
       });
-      await cdp.Target.listener?.({
+      // The browser connection must never hold the requests of other pages.
+      expect(browserCdp.Fetch.enable).not.toHaveBeenCalled();
+      expect(
+        browserCdp.Target.setAutoAttach.mock.invocationCallOrder[0],
+      ).toBeLessThan(cdp.Page.navigate.mock.invocationCallOrder[0]);
+    });
+
+    it('keeps a popup open and guards it against private hosts and files', async () => {
+      caps.configureSession({ workspaceRoots: [root] });
+      await caps.navigate('https://example.com/');
+      await browserCdp.Target.listener?.({
         sessionId: 'popup',
         waitingForDebugger: true,
-        targetInfo: {
-          targetId: 'popup-target',
-          type: 'page',
-          openerId: 'tab-1',
+        targetInfo: { targetId: 'p', type: 'page', openerId: 'tab-1' },
+      });
+      expect(browserCdp.Target.closeTarget).not.toHaveBeenCalled();
+      expect(browserCdp.Fetch.enable).toHaveBeenCalledWith(
+        cdp.Fetch.enable.mock.calls[0][0],
+        'popup',
+      );
+      expect(browserCdp.Fetch.enable.mock.invocationCallOrder[0]).toBeLessThan(
+        browserCdp.Runtime.runIfWaitingForDebugger.mock.invocationCallOrder[0],
+      );
+      for (const url of ['http://169.254.169.254/', outsideUrl]) {
+        await browserCdp.Fetch.listener?.(
+          { requestId: url, request: { url }, resourceType: 'Document' },
+          'popup',
+        );
+        expect(browserCdp.Fetch.failRequest).toHaveBeenCalledWith(
+          { requestId: url, errorReason: 'BlockedByClient' },
+          'popup',
+        );
+      }
+      await browserCdp.Fetch.listener?.(
+        {
+          requestId: 'ok',
+          request: { url: 'https://example.org/' },
+          resourceType: 'Document',
         },
+        'popup',
+      );
+      expect(browserCdp.Fetch.continueRequest).toHaveBeenCalledWith(
+        { requestId: 'ok' },
+        'popup',
+      );
+    });
+
+    it.each([
+      ['a tab of the user', true, {}],
+      ["the agent's own tab", false, {}],
+      ['a prerendered page', true, { openerId: 't', subtype: 'prerender' }],
+    ])('lets %s go without a guard', async (_name, waiting, info) => {
+      await caps.navigate('https://example.com/');
+      browserCdp.Runtime.runIfWaitingForDebugger.mockRejectedValue(
+        new Error('gone'),
+      );
+      await browserCdp.Target.listener?.({
+        sessionId: 'user',
+        waitingForDebugger: waiting,
+        targetInfo: { targetId: 'u', type: 'page', ...info },
       });
-      expect(cdp.Target.closeTarget).toHaveBeenCalledWith({
-        targetId: 'popup-target',
+      expect(browserCdp.Fetch.enable).not.toHaveBeenCalled();
+      expect(browserCdp.Runtime.runIfWaitingForDebugger).toHaveBeenCalledTimes(
+        waiting ? 1 : 0,
+      );
+      // Detaching ends the hold, also when the resume failed.
+      expect(browserCdp.Target.detachFromTarget).toHaveBeenCalledWith({
+        sessionId: 'user',
       });
-      expect(cdp.Target.runIfWaitingForDebugger).not.toHaveBeenCalled();
-      expect(cdp.Runtime.runIfWaitingForDebugger).not.toHaveBeenCalled();
+      expect(browserCdp.Target.closeTarget).not.toHaveBeenCalled();
+    });
+
+    it('ends the session when the browser connection is lost', async () => {
+      await caps.navigate('https://example.com/');
+      const lost = browserCdp.on.mock.calls.find(
+        ([event]) => event === 'disconnect',
+      )?.[1];
+      lost();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(caps.isConnected()).toBe(false);
+      expect(kill).toHaveBeenCalledTimes(1);
+      await caps.navigate('https://example.com/');
+      expect(chromeLauncherMock.launch).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not run without a browser connection', async () => {
+      cdpMock.default.Version.mockResolvedValue({});
+      const result = await caps.navigate('https://example.com/');
+      expect(result.error).toMatch(/browser endpoint/);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(cdp.Page.navigate).not.toHaveBeenCalled();
     });
 
     it('resumes an attached worker or iframe with Runtime.runIfWaitingForDebugger', async () => {
@@ -672,7 +804,7 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       const resumeOrder =
         cdp.Runtime.runIfWaitingForDebugger.mock.invocationCallOrder;
       expect(cdp.Fetch.enable).toHaveBeenCalledWith(
-        { patterns: [{ urlPattern: 'file:*', requestStage: 'Request' }] },
+        cdp.Fetch.enable.mock.calls[0][0],
         'worker-1',
       );
       expect(cdp.Runtime.runIfWaitingForDebugger).toHaveBeenCalledWith(
@@ -819,6 +951,846 @@ describe('ChromeLauncherBrowserCapabilities', () => {
       caps.configureSession({ workspaceRoots: [root] });
       await caps.navigate('https://example.com/again');
       expect(chromeLauncherMock.launch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('network guard (sandbox mode)', () => {
+    const pause = (
+      url: string,
+      resourceType = 'Document',
+      sessionId?: string,
+    ): Promise<void> | void =>
+      cdp.Fetch.listener?.(
+        { requestId: url, request: { url }, resourceType },
+        sessionId,
+      );
+    const expectFailed = (url: string): void => {
+      expect(cdp.Fetch.failRequest).toHaveBeenCalledWith({
+        requestId: url,
+        errorReason: 'BlockedByClient',
+      });
+      expect(cdp.Fetch.continueRequest).not.toHaveBeenCalledWith({
+        requestId: url,
+      });
+    };
+    const expectContinued = (url: string): void => {
+      expect(cdp.Fetch.continueRequest).toHaveBeenCalledWith({
+        requestId: url,
+      });
+      expect(cdp.Fetch.failRequest).not.toHaveBeenCalled();
+    };
+
+    it('pauses documents, and every request to a host that can be private', async () => {
+      await caps.navigate('https://example.com/');
+      const { patterns } = cdp.Fetch.enable.mock.calls[0][0];
+      expect(patterns).toContainEqual({
+        urlPattern: '*',
+        resourceType: 'Document',
+        requestStage: 'Request',
+      });
+      for (const host of [
+        '0.*',
+        '10.*',
+        '100.*',
+        '127.*',
+        '169.254.*',
+        '172.*',
+        '192.168.*',
+        '[*',
+        'localhost*',
+      ]) {
+        expect(patterns).toContainEqual({
+          urlPattern: `*://${host}`,
+          requestStage: 'Request',
+        });
+      }
+    });
+
+    it('fails a redirect to the metadata address', async () => {
+      await caps.navigate('https://example.com/');
+      await pause('http://169.254.169.254/latest/meta-data/');
+      expectFailed('http://169.254.169.254/latest/meta-data/');
+    });
+
+    it('fails a document on a public name with a private address', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockResolvedValue([{ address: '10.1.2.3', family: 4 }]);
+      await pause('https://rebind.example.com/');
+      expectFailed('https://rebind.example.com/');
+    });
+
+    it('continues a public document', async () => {
+      await caps.navigate('https://example.com/');
+      await pause('https://example.org/');
+      expectContinued('https://example.org/');
+    });
+
+    it('continues a request that only looks private', async () => {
+      await caps.navigate('https://example.com/');
+      await pause('https://172.67.1.1/app.js', 'Script');
+      expectContinued('https://172.67.1.1/app.js');
+    });
+
+    it('continues a document without a network host', async () => {
+      await caps.navigate('https://example.com/');
+      await pause('blob:https://example.com/1');
+      expectContinued('blob:https://example.com/1');
+    });
+
+    it('fails a fetch() to a private address, also in an attached frame', async () => {
+      await caps.navigate('https://example.com/');
+      await pause('http://10.0.0.5/api', 'Fetch');
+      expectFailed('http://10.0.0.5/api');
+      await pause('http://[::1]/api', 'Fetch', 'frame-1');
+      expect(cdp.Fetch.failRequest).toHaveBeenLastCalledWith(
+        { requestId: 'http://[::1]/api', errorReason: 'BlockedByClient' },
+        'frame-1',
+      );
+    });
+
+    it('with allowLocalhost, continues localhost but still fails metadata', async () => {
+      caps.configureSession({ allowLocalhost: true });
+      await caps.navigate('https://example.com/');
+      await pause('http://localhost:4200/', 'Fetch');
+      expectContinued('http://localhost:4200/');
+      await pause('http://169.254.169.254/', 'Fetch');
+      expectFailed('http://169.254.169.254/');
+    });
+
+    it('fails closed on a DNS error and on a URL that cannot be parsed', async () => {
+      await caps.navigate('https://example.com/');
+      dnsLookup.mockRejectedValue(
+        Object.assign(new Error('again'), { code: 'EAI_AGAIN' }),
+      );
+      await pause('https://example.org/');
+      expectFailed('https://example.org/');
+      await pause('http://');
+      expectFailed('http://');
+    });
+  });
+
+  /**
+   * Page.navigate that opens `url` in the top frame. Each entry of `requests`
+   * is a document request that Chrome pauses on the way. The load event never
+   * fires, so a result proves that navigate() did not wait for it.
+   */
+  function primeNavigation(
+    requests: Array<{ url: string; frameId: string }>,
+    loads = false,
+  ): void {
+    cdp.Page.loadEventFired.mockImplementation(() =>
+      loads ? Promise.resolve() : new Promise(() => undefined),
+    );
+    cdp.Page.navigate.mockImplementation(async ({ url }: { url: string }) => {
+      if (url !== 'about:blank') {
+        for (const { url: requested, frameId } of requests) {
+          await cdp.Fetch.listener?.({
+            requestId: requested,
+            frameId,
+            request: { url: requested },
+            resourceType: 'Document',
+          });
+        }
+      }
+      return { frameId: 'top' };
+    });
+  }
+
+  const PRIVATE_REASON =
+    /^Blocked: 10\.0\.0\.5 is a local or private network address/;
+
+  describe('navigate() to a blocked document (sandbox mode)', () => {
+    it.each([true, false])(
+      'reports the private host without the URL (waitForLoad=%s)',
+      async (waitForLoad) => {
+        primeNavigation([
+          { url: 'https://example.com/go', frameId: 'top' },
+          { url: 'http://10.0.0.5/admin?token=SECRET', frameId: 'top' },
+        ]);
+        const result = await caps.navigate(
+          'https://example.com/go?token=SECRET',
+          waitForLoad,
+        );
+        expect(result).toEqual({
+          success: false,
+          url: '',
+          title: '',
+          error: expect.stringMatching(PRIVATE_REASON),
+        });
+        expect(JSON.stringify(result)).not.toContain('SECRET');
+        expect(cdp.Page.navigate).toHaveBeenLastCalledWith({
+          url: 'about:blank',
+        });
+      },
+    );
+
+    it('reports a script navigation that is blocked after the commit', async () => {
+      primeNavigation([]);
+      const navigation = caps.navigate('https://example.com/');
+      while (cdp.Page.navigate.mock.calls.length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await cdp.Fetch.listener?.({
+        requestId: 'script',
+        frameId: 'top',
+        request: { url: 'http://169.254.169.254/?q=SECRET' },
+        resourceType: 'Document',
+      });
+      const { error } = await navigation;
+      expect(error).toMatch(/cloud metadata address/);
+      expect(error).not.toContain('SECRET');
+    });
+
+    it('gives the reason once to the next tool after a blocked click', async () => {
+      primeNavigation([], true);
+      await caps.navigate('https://example.com/');
+      await cdp.Fetch.listener?.({
+        requestId: 'click',
+        frameId: 'top',
+        request: { url: 'http://10.0.0.5/?q=SECRET' },
+        resourceType: 'Document',
+      });
+      cdp.Page.getFrameTree.mockResolvedValue({
+        frameTree: { frame: { url: 'chrome-error://chromewebdata/' } },
+      });
+      const shot = await caps.screenshot();
+      expect(shot.data).toBe('');
+      expect(shot.error).toMatch(PRIVATE_REASON);
+      expect(shot.error).not.toContain('SECRET');
+      expect((await caps.screenshot()).error).toMatch(/outside the workspace/);
+    });
+
+    it('succeeds when only an embedded frame is blocked', async () => {
+      primeNavigation([{ url: 'http://10.0.0.5/', frameId: 'child' }], true);
+      const result = await caps.navigate('https://example.com/');
+      expect(result.success).toBe(true);
+      expect(cdp.Fetch.failRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not keep the reason for the next navigation', async () => {
+      primeNavigation([{ url: 'http://10.0.0.5/', frameId: 'top' }]);
+      await caps.navigate('https://example.com/');
+      primeNavigation([], true);
+      expect((await caps.navigate('https://example.com/')).success).toBe(true);
+    });
+  });
+
+  describe('profile mode', () => {
+    const IDENTITY_PAGE = 'https://example.com/';
+    let base: string;
+    let chromeProcess: EventEmitter;
+    /** kill() calls at the first exit: 0 when Chrome exited by itself. */
+    let killsBeforeExit: number;
+    let allowDocumentRequest: jest.Mock;
+
+    beforeEach(() => {
+      base = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-caps-profile-'));
+      allowDocumentRequest = jest.fn().mockReturnValue(true);
+      chromeProcess = new EventEmitter();
+      killsBeforeExit = -1;
+      const exit = (): void => {
+        chromeProcess.emit('exit');
+      };
+      kill.mockImplementation(async () => exit());
+      chromeLauncherMock.launch.mockImplementation(async () => ({
+        port: 9222,
+        kill,
+        process: chromeProcess,
+      }));
+      browserCdp.Browser.close.mockImplementation(async () => exit());
+      chromeProcess.once('exit', () => {
+        killsBeforeExit = kill.mock.calls.length;
+      });
+    });
+
+    afterEach(async () => {
+      await caps.dispose();
+      jest.useRealTimers();
+      fs.rmSync(base, { recursive: true, force: true });
+    });
+
+    function profile(
+      overrides: Partial<BrowserProfileLaunch> = {},
+    ): BrowserProfileLaunch {
+      return {
+        id: 'work',
+        userDataDir: path.join(base, 'work'),
+        allowDownloads: false,
+        allowDocumentRequest,
+        ...overrides,
+      };
+    }
+
+    async function start(
+      overrides: Partial<BrowserProfileLaunch> = {},
+    ): Promise<void> {
+      caps.configureSession({ profile: profile(overrides) });
+      const result = await caps.navigate(IDENTITY_PAGE);
+      expect(result.error).toBeUndefined();
+    }
+
+    const launches = (): number => chromeLauncherMock.launch.mock.calls.length;
+
+    it('launches the profile without the launcher defaults or sandbox flags', async () => {
+      await start();
+      const args = chromeLauncherMock.launch.mock.calls[0][0] as {
+        chromeFlags: string[];
+      };
+      expect(args).toEqual({
+        userDataDir: path.join(base, 'work'),
+        ignoreDefaultFlags: true,
+        chromeFlags: expect.arrayContaining([
+          '--disable-sync',
+          '--window-size=1920,1080',
+        ]),
+        port: 0,
+      });
+      expect(args.chromeFlags).not.toContain('--disable-extensions');
+      expect(caps.activeProfileId()).toBe('work');
+    });
+
+    it('drives its own tab, never the first target', async () => {
+      await start();
+      expect(cdpMock.default.New).toHaveBeenCalledWith({
+        port: 9222,
+        url: 'about:blank',
+      });
+      expect(cdpMock.default.mock.calls).toEqual([
+        [{ port: 9222, target: 'agent-tab' }],
+        [{ port: 9222, target: 'ws://127.0.0.1:9222/b' }],
+      ]);
+    });
+
+    it('closes the browser when no tab can be opened for the agent', async () => {
+      cdpMock.default.New.mockResolvedValue({});
+      caps.configureSession({ profile: profile() });
+      const result = await caps.navigate(IDENTITY_PAGE);
+      expect(result.error).toMatch(/did not open a tab/);
+      expect(cdpMock.default).toHaveBeenCalledTimes(1);
+      expect(cdpMock.default).toHaveBeenCalledWith({
+        port: 9222,
+        target: 'ws://127.0.0.1:9222/b',
+      });
+      expect(killsBeforeExit).toBe(0);
+      expect(caps.activeProfileId()).toBeUndefined();
+    });
+
+    (process.platform === 'win32' ? it.skip : it)(
+      'reports a profile that is open elsewhere and launches nothing',
+      async () => {
+        fs.mkdirSync(path.join(base, 'work'));
+        fs.symlinkSync('other-host-12', path.join(base, 'work/SingletonLock'));
+        caps.configureSession({ profile: profile() });
+        const result = await caps.navigate(IDENTITY_PAGE);
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/^Browser profile "work" is already open/);
+        expect(chromeLauncherMock.launch).not.toHaveBeenCalled();
+      },
+    );
+
+    describe('mode changes', () => {
+      it('restarts for each change of the profile, not for new callbacks', async () => {
+        await start();
+        await start({ allowDocumentRequest: () => true });
+        expect(launches()).toBe(1);
+        await start({ id: 'other' });
+        await start({ id: 'other', userDataDir: path.join(base, 'b') });
+        await start({ id: 'other', chromePath: '/opt/chrome' });
+        await start({ allowDownloads: true, downloadDir: base });
+        expect(launches()).toBe(5);
+        expect(browserCdp.Browser.close).toHaveBeenCalledTimes(4);
+      });
+
+      it('changes between sandbox and profile in both directions', async () => {
+        await caps.navigate(IDENTITY_PAGE);
+        await start();
+        expect(launches()).toBe(2);
+        expect((await caps.status()).profile).toBe('work');
+        caps.configureSession({ profile: undefined });
+        await caps.navigate(IDENTITY_PAGE);
+        expect(launches()).toBe(3);
+        expect((await caps.status()).profile).toBeUndefined();
+        expect(chromeLauncherMock.launch.mock.calls[2][0]).not.toHaveProperty(
+          'userDataDir',
+        );
+      });
+
+      it('keeps the profile after a close and when the key is absent', async () => {
+        await start();
+        await caps.close();
+        caps.configureSession({ headless: true });
+        await caps.navigate(IDENTITY_PAGE);
+        expect(chromeLauncherMock.launch.mock.calls[1][0]).toHaveProperty(
+          'userDataDir',
+          path.join(base, 'work'),
+        );
+      });
+
+      it('uses the profile that the host set during the launch', async () => {
+        chromeLauncherMock.launch.mockImplementationOnce(async () => {
+          caps.configureSession({ profile: profile({ id: 'late' }) });
+          return { port: 9222, kill, process: chromeProcess };
+        });
+        await start();
+        expect(launches()).toBe(2);
+        expect(caps.activeProfileId()).toBe('late');
+      });
+
+      it('close() during the launch also closes that browser', async () => {
+        let finishLaunch: () => void = () => undefined;
+        const launching = new Promise<void>((resolve) => {
+          chromeLauncherMock.launch.mockImplementationOnce(
+            () =>
+              new Promise((launched) => {
+                finishLaunch = () =>
+                  launched({ port: 9222, kill, process: chromeProcess });
+                resolve();
+              }),
+          );
+        });
+        caps.configureSession({ profile: profile() });
+        const navigation = caps.navigate(IDENTITY_PAGE);
+        await launching;
+        const closing = caps.close();
+        finishLaunch();
+        await closing;
+        expect((await navigation).error).toMatch(
+          /closed while it was starting/,
+        );
+        expect(browserCdp.Browser.close).toHaveBeenCalledTimes(1);
+        expect(cdp.Page.navigate).not.toHaveBeenCalled();
+        expect(caps.isConnected()).toBe(false);
+      });
+    });
+
+    describe('document guard', () => {
+      const pause = (
+        url: string,
+        resourceType = 'Document',
+        sessionId?: string,
+      ): Promise<void> | void =>
+        cdp.Fetch.listener?.(
+          { requestId: 'r', request: { url }, resourceType },
+          sessionId,
+        );
+      const FAILED = { requestId: 'r', errorReason: 'BlockedByClient' };
+
+      it('is active before the first navigation, service workers bypassed', async () => {
+        await start();
+        const navigated = cdp.Page.navigate.mock.invocationCallOrder[0];
+        expect(cdp.Fetch.enable.mock.invocationCallOrder[0]).toBeLessThan(
+          navigated,
+        );
+        expect(cdp.Network.setBypassServiceWorker).toHaveBeenCalledWith({
+          bypass: true,
+        });
+      });
+
+      it('continues an allowed document', async () => {
+        await start();
+        await pause('https://ok.example/');
+        expect(allowDocumentRequest).toHaveBeenCalledWith(
+          'https://ok.example/',
+          { popup: false },
+        );
+        expect(cdp.Fetch.continueRequest).toHaveBeenCalledWith({
+          requestId: 'r',
+        });
+        expect(cdp.Fetch.failRequest).not.toHaveBeenCalled();
+      });
+
+      it.each<[string, () => unknown]>([
+        ['false', () => false],
+        ['a promise of false', async () => false],
+        [
+          'a throw',
+          () => {
+            throw new Error('policy');
+          },
+        ],
+        ['a rejection', () => Promise.reject(new Error('policy'))],
+        ['a truthy value', () => 'yes'],
+      ])('blocks the document on %s', async (_name, decide) => {
+        await start();
+        allowDocumentRequest.mockImplementation(decide);
+        await pause('https://no.example/');
+        expect(cdp.Fetch.failRequest).toHaveBeenCalledWith(FAILED);
+        expect(cdp.Fetch.continueRequest).not.toHaveBeenCalled();
+      });
+
+      it('awaits an asynchronous decision', async () => {
+        await start();
+        allowDocumentRequest.mockResolvedValue(true);
+        await pause('https://ok.example/');
+        expect(cdp.Fetch.continueRequest).toHaveBeenCalledTimes(1);
+      });
+
+      it('refuses a private host before it asks the policy', async () => {
+        await start();
+        await pause('http://192.168.1.1/');
+        expect(cdp.Fetch.failRequest).toHaveBeenCalledWith(FAILED);
+        expect(allowDocumentRequest).not.toHaveBeenCalled();
+      });
+
+      it('does not ask the policy about a subresource', async () => {
+        await start();
+        await pause('https://172.67.1.1/a.js', 'Script');
+        expect(cdp.Fetch.continueRequest).toHaveBeenCalledTimes(1);
+        expect(allowDocumentRequest).not.toHaveBeenCalled();
+      });
+
+      it('uses the newest policy callback of the same profile', async () => {
+        await start();
+        caps.configureSession({
+          profile: profile({ allowDocumentRequest: () => false }),
+        });
+        await pause('https://ok.example/');
+        expect(cdp.Fetch.failRequest).toHaveBeenCalledWith(FAILED);
+      });
+
+      it('checks an embedded frame as part of the tab, not as a popup', async () => {
+        await start();
+        await cdp.Target.listener?.({
+          sessionId: 'frame-1',
+          waitingForDebugger: true,
+          targetInfo: { targetId: 'f', type: 'iframe' },
+        });
+        await pause('https://embed.example/', 'Document', 'frame-1');
+        expect(allowDocumentRequest).toHaveBeenCalledWith(
+          'https://embed.example/',
+          { popup: false },
+        );
+        expect(cdp.Fetch.continueRequest).toHaveBeenCalledWith(
+          { requestId: 'r' },
+          'frame-1',
+        );
+      });
+
+      it('keeps the requests of an embedded frame out of the network log', async () => {
+        await start();
+        const listener = cdp.Network.requestWillBeSent.mock.calls[0][0];
+        const response = cdp.Network.responseReceived.mock.calls[0][0];
+        listener(
+          {
+            requestId: '1',
+            request: { url: 'https://x.example/', method: 'GET' },
+          },
+          'frame-1',
+        );
+        response({ requestId: '1', response: { status: 200 } }, 'frame-1');
+        expect((await caps.getNetworkRequests()).requests).toEqual([]);
+      });
+    });
+
+    describe('navigate() to a blocked document', () => {
+      const go = (): ReturnType<typeof caps.navigate> => {
+        caps.configureSession({ profile: profile() });
+        return caps.navigate('https://example.com/?token=SECRET');
+      };
+
+      it('reports an origin that the policy refused, at once', async () => {
+        allowDocumentRequest.mockImplementation(
+          (url: string) => new URL(url).hostname === 'example.com',
+        );
+        primeNavigation([
+          { url: 'https://example.com/?token=SECRET', frameId: 'top' },
+          { url: 'https://other.example/?token=SECRET', frameId: 'top' },
+        ]);
+        expect(await go()).toEqual({
+          success: false,
+          url: '',
+          title: '',
+          error: 'Blocked by browser policy: origin-not-listed',
+        });
+      });
+
+      it('reports a private host with the network reason', async () => {
+        primeNavigation([
+          { url: 'http://10.0.0.5/?token=SECRET', frameId: 'top' },
+        ]);
+        const { error } = await go();
+        expect(error).toMatch(PRIVATE_REASON);
+        expect(error).not.toContain('SECRET');
+      });
+
+      it('reports a policy that fails, without its error text', async () => {
+        allowDocumentRequest.mockRejectedValue(new Error('SECRET'));
+        primeNavigation([{ url: 'https://example.com/', frameId: 'top' }]);
+        const { error } = await go();
+        expect(error).toMatch(
+          /^Blocked by browser policy: request-check-failed/,
+        );
+        expect(error).not.toContain('SECRET');
+      });
+
+      it('succeeds when only an embedded frame is refused', async () => {
+        allowDocumentRequest.mockReturnValue(false);
+        primeNavigation(
+          [{ url: 'https://ads.example/', frameId: 'child' }],
+          true,
+        );
+        expect((await go()).success).toBe(true);
+      });
+    });
+
+    describe('popups', () => {
+      const attachPopup = (
+        sessionId = 'popup-1',
+        parentSessionId?: string,
+      ): Promise<void> | void =>
+        browserCdp.Target.listener?.(
+          {
+            sessionId,
+            waitingForDebugger: true,
+            targetInfo: { targetId: 'p', type: 'page', openerId: 'agent-tab' },
+          },
+          parentSessionId,
+        );
+
+      it('stay open, and are guarded before they resume', async () => {
+        await start();
+        await attachPopup();
+        expect(browserCdp.Target.closeTarget).not.toHaveBeenCalled();
+        const guardCall = browserCdp.Fetch.enable.mock.calls.findIndex(
+          (call) => call[1] === 'popup-1',
+        );
+        expect(browserCdp.Fetch.enable.mock.calls[guardCall][0]).toEqual(
+          cdp.Fetch.enable.mock.calls[0][0],
+        );
+        expect(
+          browserCdp.Fetch.enable.mock.invocationCallOrder[guardCall],
+        ).toBeLessThan(
+          browserCdp.Runtime.runIfWaitingForDebugger.mock
+            .invocationCallOrder[0],
+        );
+        expect(browserCdp.Target.setAutoAttach).toHaveBeenLastCalledWith(
+          { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+          'popup-1',
+        );
+      });
+
+      it('report popup: true for their documents and for nested frames', async () => {
+        await start();
+        await attachPopup();
+        await browserCdp.Target.listener?.(
+          {
+            sessionId: 'nested',
+            waitingForDebugger: true,
+            targetInfo: { targetId: 'n', type: 'iframe' },
+          },
+          'popup-1',
+        );
+        for (const sessionId of ['popup-1', 'nested']) {
+          allowDocumentRequest.mockClear();
+          await browserCdp.Fetch.listener?.(
+            {
+              requestId: 'r',
+              request: { url: 'https://login.example/' },
+              resourceType: 'Document',
+            },
+            sessionId,
+          );
+          expect(allowDocumentRequest).toHaveBeenCalledWith(
+            'https://login.example/',
+            { popup: true },
+          );
+        }
+      });
+
+      it('are closed when the guard cannot be enabled', async () => {
+        await start();
+        browserCdp.Fetch.enable.mockRejectedValueOnce(new Error('gone'));
+        await attachPopup();
+        expect(browserCdp.Target.closeTarget).toHaveBeenCalledWith({
+          targetId: 'p',
+        });
+        expect(
+          browserCdp.Runtime.runIfWaitingForDebugger,
+        ).not.toHaveBeenCalled();
+      });
+    });
+
+    it('reports top frame navigations of the tab and of popups', async () => {
+      const onFrameNavigated = jest.fn();
+      await start({ onFrameNavigated });
+      const fire = cdp.Page.frameNavigated.mock.calls[0][0];
+      await browserCdp.Target.listener?.({
+        sessionId: 'popup-1',
+        waitingForDebugger: true,
+        targetInfo: { targetId: 'p', type: 'page', openerId: 'agent-tab' },
+      });
+      fire({ frame: { url: 'https://a.example/' } });
+      fire({ frame: { url: 'https://sub.example/', parentId: 'top' } });
+      browserCdp.Page.frameNavigated.mock.calls[0][0](
+        { frame: { url: 'https://b.example/' } },
+        'popup-1',
+      );
+      fire({ frame: { url: 'https://c.example/' } }, 'frame-9');
+      expect(onFrameNavigated.mock.calls).toEqual([
+        ['https://a.example/', { popup: false }],
+        ['https://b.example/', { popup: true }],
+      ]);
+      onFrameNavigated.mockImplementation(() => {
+        throw new Error('audit');
+      });
+      expect(() =>
+        fire({ frame: { url: 'https://a.example/' } }),
+      ).not.toThrow();
+    });
+
+    describe('downloads', () => {
+      it('are denied by default', async () => {
+        await start();
+        expect(cdp.Browser.setDownloadBehavior).toHaveBeenCalledWith({
+          behavior: 'deny',
+        });
+      });
+
+      it('go to the host folder when they are allowed', async () => {
+        await start({ allowDownloads: true, downloadDir: base });
+        expect(cdp.Browser.setDownloadBehavior).toHaveBeenCalledWith({
+          behavior: 'allow',
+          downloadPath: base,
+        });
+      });
+
+      it('close the browser when the policy cannot be applied', async () => {
+        cdp.Browser.setDownloadBehavior.mockRejectedValue(new Error('no'));
+        caps.configureSession({ profile: profile() });
+        const result = await caps.navigate(IDENTITY_PAGE);
+        expect(result.error).toMatch(/download policy could not be applied/);
+        expect(cdp.Page.navigate).not.toHaveBeenCalled();
+        expect(browserCdp.Browser.close).toHaveBeenCalled();
+        expect(caps.isConnected()).toBe(false);
+      });
+
+      it('need a folder when they are allowed', async () => {
+        caps.configureSession({ profile: profile({ allowDownloads: true }) });
+        const result = await caps.navigate(IDENTITY_PAGE);
+        expect(result.error).toMatch(/no download folder/);
+        expect(cdp.Page.navigate).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('type()', () => {
+      const REFUSED = {
+        success: false,
+        error:
+          'Blocked by browser policy: credential-field (Ptah never types passwords, one-time codes or recovery codes)',
+      };
+      const typeInto = (
+        probe: () => Promise<unknown>,
+      ): Promise<{ success: boolean; error?: string }> => {
+        cdp.Runtime.evaluate
+          .mockResolvedValueOnce({
+            result: { value: { found: true }, type: 'object' },
+          })
+          .mockImplementationOnce(probe);
+        return caps.type('#field', 'hello');
+      };
+      const descriptor = (type: string) => ({
+        result: {
+          value: {
+            editable: true,
+            type,
+            autocomplete: '',
+            name: '',
+            id: 'field',
+            ariaLabel: '',
+            placeholder: '',
+          },
+        },
+      });
+
+      it('types into a normal field', async () => {
+        await start();
+        expect(await typeInto(async () => descriptor('text'))).toEqual({
+          success: true,
+        });
+        expect(cdp.Input.insertText).toHaveBeenCalledWith({ text: 'hello' });
+      });
+
+      it.each<[string, () => Promise<unknown>]>([
+        ['a password field', async () => descriptor('password')],
+        ['an unreadable target', async () => ({ result: { value: null } })],
+        ['a probe exception', async () => ({ exceptionDetails: {} })],
+        ['a failed probe', () => Promise.reject(new Error('gone'))],
+      ])('refuses %s and never inserts text', async (_name, probe) => {
+        await start();
+        expect(await typeInto(probe)).toEqual(REFUSED);
+        expect(cdp.Input.insertText).not.toHaveBeenCalled();
+      });
+
+      it('does not probe in sandbox mode', async () => {
+        await caps.navigate(IDENTITY_PAGE);
+        cdp.Runtime.evaluate.mockResolvedValueOnce({
+          result: { value: { found: true }, type: 'object' },
+        });
+        expect(await caps.type('#field', 'x')).toEqual({ success: true });
+        expect(cdp.Input.insertText).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('close and timers', () => {
+      it('closes gracefully, once, for concurrent calls', async () => {
+        await start();
+        await Promise.all([caps.close(), caps.close(), caps.dispose()]);
+        await caps.close();
+        expect(browserCdp.Browser.close).toHaveBeenCalledTimes(1);
+        expect(cdp.close).toHaveBeenCalledTimes(1);
+        expect(killsBeforeExit).toBe(0);
+        expect(kill).toHaveBeenCalledTimes(1);
+      });
+
+      it('kills the browser when it does not exit in 10 seconds', async () => {
+        await start();
+        browserCdp.Browser.close.mockResolvedValue(undefined);
+        jest.useFakeTimers();
+        const closed = caps.close();
+        await jest.advanceTimersByTimeAsync(9_999);
+        expect(kill).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        await closed;
+        expect(kill).toHaveBeenCalledTimes(1);
+      });
+
+      it('uses the browser endpoint when the tab is gone, and then restarts', async () => {
+        await start();
+        const disconnect = cdp.on.mock.calls.find(
+          ([event]) => event === 'disconnect',
+        )?.[1];
+        disconnect();
+        expect(caps.isConnected()).toBe(false);
+        expect(await caps.getCurrentUrl()).toBeUndefined();
+        browserCdp.Browser.close.mockRejectedValueOnce(new Error('not open'));
+        await caps.navigate(IDENTITY_PAGE);
+        expect(cdpMock.default).toHaveBeenCalledWith({
+          port: 9222,
+          target: 'ws://127.0.0.1:9222/b',
+        });
+        expect(killsBeforeExit).toBe(0);
+        expect(launches()).toBe(2);
+      });
+
+      it('closes after 30 idle minutes and reports the 8 hour limit', async () => {
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+        await start();
+        expect((await caps.status()).autoCloseInMs).toBe(8 * 60 * 60 * 1000);
+        await jest.advanceTimersByTimeAsync(30 * 60 * 1000 - 1);
+        expect(caps.isConnected()).toBe(true);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(caps.isConnected()).toBe(false);
+        expect(browserCdp.Browser.close).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('getCurrentUrl() reads the top frame and launches nothing', async () => {
+      expect(await caps.getCurrentUrl()).toBeUndefined();
+      expect(launches()).toBe(0);
+      await start();
+      expect(await caps.getCurrentUrl()).toBe('https://example.com/');
+      cdp.Page.getFrameTree.mockRejectedValueOnce(new Error('gone'));
+      expect(await caps.getCurrentUrl()).toBeUndefined();
     });
   });
 });

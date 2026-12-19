@@ -38,6 +38,7 @@ import type { ApprovalPromptParams } from '../code-execution/types';
  */
 const RULES_STORAGE_KEY = 'ptah.permission.rules';
 export const MCP_PERMISSION_TIMEOUT_MS = 60_000;
+export const MCP_PERMISSION_TIMED_OUT_REASON = 'Permission request timed out';
 
 /**
  * Pending request state with Promise resolver
@@ -101,9 +102,14 @@ export class PermissionPromptService {
    * Create a new permission request
    *
    * @param params - Approval prompt parameters from Claude CLI
+   * @param timeoutMs - Time that the person has for an answer
    * @returns Permission request with unique ID and finite deadline
    */
-  createRequest(params: ApprovalPromptParams, ownerId?: string): PermissionRequest {
+  createRequest(
+    params: ApprovalPromptParams,
+    ownerId?: string,
+    timeoutMs = MCP_PERMISSION_TIMEOUT_MS,
+  ): PermissionRequest {
     const requestId = crypto.randomUUID();
     const timestamp = Date.now();
     const description = this.buildDescription(
@@ -118,7 +124,7 @@ export class PermissionPromptService {
       toolUseId: params.tool_use_id,
       timestamp,
       description,
-      timeoutAt: timestamp + MCP_PERMISSION_TIMEOUT_MS,
+      timeoutAt: timestamp + timeoutMs,
       ...(ownerId ? { sessionId: ownerId, tabId: ownerId } : {}),
     };
 
@@ -146,9 +152,20 @@ export class PermissionPromptService {
     resolve: (response: PermissionResponse) => void,
     request: PermissionRequest,
   ): void {
-    const timer = setTimeout(() => {
-      this.resolveRequest({ id, decision: 'deny', reason: 'Permission request timed out' });
-    }, Math.max(0, (request.timeoutAt || Date.now() + MCP_PERMISSION_TIMEOUT_MS) - Date.now()));
+    const timer = setTimeout(
+      () => {
+        this.resolveRequest({
+          id,
+          decision: 'deny',
+          reason: MCP_PERMISSION_TIMED_OUT_REASON,
+        });
+      },
+      Math.max(
+        0,
+        (request.timeoutAt || Date.now() + MCP_PERMISSION_TIMEOUT_MS) -
+          Date.now(),
+      ),
+    );
     timer.unref?.();
     this.pendingRequests.set(id, { resolve, request, timer });
     this.logger.debug('Pending resolver stored', { id });
@@ -195,7 +212,11 @@ export class PermissionPromptService {
     }
     this.pendingRequests.delete(response.id);
     clearTimeout(pending.timer);
-    if (response.decision === 'always_allow') {
+    // A request that forbids it is approved once and stores no rule.
+    if (
+      response.decision === 'always_allow' &&
+      pending.request.canAlwaysAllow !== false
+    ) {
       this.createRuleFromRequest(pending.request);
       this.logger.info('Permission rule saved', {
         id: logId,
