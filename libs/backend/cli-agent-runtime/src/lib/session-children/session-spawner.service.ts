@@ -2118,6 +2118,8 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
     this.registry.markEnded(id, 'stopped', reason, undefined, 'parent-stop');
     this.releaseResources(id);
+    // Lane completion notices must see the child as stopped.
+    await this.stopChildLanes(target);
     // After the awaited interrupt: the run is over, so no late result can
     // bring the entry back.
     this.releaseBudget(id);
@@ -3937,6 +3939,27 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   /** A Ptah CLI lane the child spawned is still running. */
   private hasRunningLane(child: SessionChildRecord): boolean {
+    return this.liveLaneIds(child).length > 0;
+  }
+
+  private async stopChildLanes(target: SessionChildRecord): Promise<void> {
+    const id = target.childSessionId;
+    const lanes = this.liveLaneIds(this.registry.get(id) ?? target);
+    let stopped = 0;
+    await Promise.allSettled(
+      lanes.map(async (agentId) => {
+        try {
+          await this.agents.stop(agentId);
+          stopped++;
+        } catch (err: unknown) {
+          this.log(`lane ${agentId} stop failed: ${errorMessage(err)}`);
+        }
+      }),
+    );
+    if (stopped > 0) this.log(`stopped ${stopped} lane(s) of ${id}`);
+  }
+
+  private liveLaneIds(child: SessionChildRecord): string[] {
     const ids = new Set(
       [child.childSessionId, child.sdkSessionId].filter(
         (id): id is string => !!id,
@@ -3944,12 +3967,13 @@ export class SessionSpawnerService implements ISessionSpawner {
     );
     return this.agents
       .listTrackedAgents()
-      .some(
+      .filter(
         (agent) =>
           isLiveAgentStatus(agent.status) &&
           !!agent.parentSessionId &&
           ids.has(agent.parentSessionId),
-      );
+      )
+      .map((agent) => agent.agentId);
   }
 
   /** The id the adapter knows the child's live session by, or null when it is not live. */
