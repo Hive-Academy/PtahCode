@@ -11,7 +11,7 @@ tombstone set, no check-then-enqueue. Decide staleness at delivery from the live
 ## Item 0 (HIGH PRIORITY, found live on 2026-12-19, not covered by PR #1942): a stop of a busy child does not take effect, and `send`/`status` disagree about it
 
 Real evidence from the installed build (no PR #1942 code running): `ptah_session_stop` timed out three
-times on a busy child, `64f625fd-8bda-4edd-bb4d-752d472b87ce`. The child kept running (it controls the
+times on a busy child session. The child kept running (it controls the
 user's browser) for several minutes while `ptah_session_send` answered `session-ended` and
 `ptah_session_status` showed `working` for the SAME child at the SAME time. The stop only actually took
 effect at `2026-12-19T20:58:24Z`. The coordinating session told the user the child had stopped before
@@ -104,7 +104,9 @@ reusing the `session-ended` label for an in-flight stop in `send()` (a distinct 
 
 - `transferHeldPeerMessages` also drops `renderAtDelivery` (minor defect 7 in `review-code-logic.md`): a
   held stale signal transferred at a handoff loses its stale note, the same gap as item 2's
-  `claimHeldPeerMessages`. Fix both together.
+  `claimHeldPeerMessages`. **Fixed in PR #1942** (`session-held-message-transfer.ts`, `ai-provider.types.ts`,
+  `session-stream-pump.service.ts`, with a regression test in `session-held-message-transfer.spec.ts`).
+  `claimHeldPeerMessages` itself is unchanged; that part of item 2 still stands.
 - After the 30s fallback fires, a session already ended still gets a "completed" signal (minor defect 8 in
-  `review-code-logic.md`). Low impact (the registry record is already terminal so the parent can tell), but
-  worth a guard alongside item 1's hard report cap.
+  `review-code-logic.md`). **Fixed in PR #1942**: `onSessionEnd` now settles any pending deferred completion
+  immediately, so the fallback timer no longer fires after the session has ended.
