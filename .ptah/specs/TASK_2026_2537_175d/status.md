@@ -5,5 +5,5 @@
 - Deviation 1: deletion of one text path loses data, because `limitsForScope` excludes model-scoped windows
   at a null scope. The view model removes the owner rows that a chart shows. The template has no filter.
 - Deviation 2: a family name appears once in the chart block and once in the open panel.
-- Open point: in the Dials view, an open panel stretches the neighbor cell in the same grid row.
+- The neighbor cell stretch in the Dials view is fixed. An open panel has its own grid row.
 - An independent review is pending.

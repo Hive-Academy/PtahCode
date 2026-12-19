@@ -25,14 +25,11 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="dial-grid" data-testid="limits-dials">
+    <div class="dial-grid" data-testid="limits-dials" [style.--providers]="providers().length || 1">
       @for (provider of providers(); track provider.id) {
         @let open = isOpen(provider.id);
-        <div
-          class="cell"
-          data-testid="limit-cell"
-          [attr.data-provider-id]="provider.id"
-        >
+        <div class="provider" data-testid="limit-cell" [attr.data-provider-id]="provider.id">
+        <div class="cell" [attr.data-open]="open ? '' : null">
           <div class="cell-main">
             @for (family of provider.families; track family.group) {
               @if (family.cells.length) {
@@ -130,8 +127,12 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
               />
             </svg>
           </button>
+        </div>
 
+          <!-- A grid item of its own, below the row of cells: an open panel
+               changes neither the size nor the position of a neighbor cell. -->
           <div class="detail-panel" [id]="panelIdOf(provider.id)" [hidden]="!open" data-testid="limit-detail">
+            <p class="panel-name">{{ nameTooltip(provider) }}</p>
             <ptah-inspector-limits-details [provider]="provider" [showBars]="true" />
             @if (provider.usage; as usage) {
               @if (usageHasRows(usage)) {
@@ -181,8 +182,16 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .dial-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 90px), 1fr));
+      /* At most one track per provider. A full-width panel keeps empty
+         auto-fit tracks alive, and a spare track would narrow every cell. */
+      --cell-share: calc((100% - (var(--providers) - 1) * var(--ptah-space-2)) / var(--providers));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, max(90px, var(--cell-share))), 1fr));
+      /* Dense: the next cell fills the row above an open panel. */
+      grid-auto-flow: row dense;
       gap: var(--ptah-space-2);
+    }
+    .provider {
+      display: contents;
     }
     .cell {
       position: relative;
@@ -200,7 +209,8 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       font-size: 11px;
       line-height: 1.3;
     }
-    .cell:hover {
+    .cell:hover,
+    .cell[data-open] {
       background: var(--surface-block-fill-hover);
     }
     .cell-main {
@@ -379,15 +389,21 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       }
     }
     .detail-panel {
-      align-self: stretch;
-      width: 100%;
-      box-sizing: border-box;
-      margin-top: var(--ptah-space-1);
-      padding-block: var(--ptah-space-1);
-      border-top: 1px solid var(--surface-border);
+      grid-column: 1 / -1;
+      min-width: 0;
+      padding: var(--ptah-space-2);
+      border: 1px solid var(--surface-border);
+      border-radius: var(--ptah-card-radius-inset);
       background: var(--surface-block-fill);
+      font-size: 11px;
       line-height: 1.5;
       color: var(--dial-muted);
+    }
+    .panel-name {
+      margin: 0;
+      overflow-wrap: anywhere;
+      font-weight: 600;
+      color: var(--base-content, oklch(var(--bc)));
     }
     .det-item {
       margin: 0;

@@ -267,9 +267,21 @@ for (const state of PREVIEW_STATE_OWNERS) {
       await toggle.getByRole('button', { name: 'Dials', exact: true }).click();
       await expect(sessionCell).toBeVisible();
       await section('dials-closed');
+      // An open panel must not resize or move the neighbor cell.
+      const neighborBox = () =>
+        limits.getByTestId('limits-dials').evaluate((grid) => {
+          const origin = grid.getBoundingClientRect();
+          // The no-source state has one cell, so its list is empty.
+          return [...grid.querySelectorAll('[data-testid="limit-cell"] > .cell')].slice(1).map((cell) => {
+            const rect = cell.getBoundingClientRect();
+            return [rect.x - origin.x, rect.y - origin.y, rect.width, rect.height].map(Math.round);
+          });
+        });
+      const closedNeighbor = await neighborBox();
       await sessionCell.getByTestId('limit-cell-disclose').click();
       await expect(sessionCell.getByTestId('limit-detail')).toBeVisible();
       await section('dials-open');
+      expect(await neighborBox()).toEqual(closedNeighbor);
       await sessionCell.getByTestId('limit-cell-disclose').click();
       await expect(sessionCell.getByTestId('limit-detail')).toBeHidden();
     }

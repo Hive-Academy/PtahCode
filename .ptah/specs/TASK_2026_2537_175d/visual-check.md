@@ -38,3 +38,11 @@ Six states, both views, closed and open, dark and light.
 - The Bars row prints the window name only. Before, both rows read "Gemini ...".
 - DaisyUI owns the global class `stats` and clipped the panel text. The class is now `limit-table`.
 - Known limit: in the Dials view an open panel stretches the neighbour cell in the same grid row.
+
+## Phase 4: the neighbor cell keeps its box (2026-12-19)
+
+Prefix `p4final`: 6 passed, both themes. The harness now compares the neighbor cell box before and after a panel opens.
+
+- The open Dials panel is a grid row of its own below the cells. It repeats the full provider name once (2 more words, 30 in total).
+- The inspector scroll area reserves its scrollbar width. Before, the scrollbar narrowed each cell by about 5 px.
+- The neighbor stretch that phase 3 recorded is fixed.
