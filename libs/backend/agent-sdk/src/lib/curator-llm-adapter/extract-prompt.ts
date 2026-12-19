@@ -28,6 +28,11 @@ a JSON object of the form:
 - "subject": the stable topic key the memory is about — see SUBJECTS.
 - "content": one or two short sentences, self-contained and true without the
   transcript.
+- Keep the epistemic status. When the transcript only asked, proposed or
+  suspected something, record it that way ("a review asked whether …"), and
+  never state it as established. Extract a claim as "fact" only when the
+  transcript shows it was checked; put an unresolved question in "nextSteps"
+  instead.
 - "salienceHint": your subjective importance in [0,1].
 - "type": pick the single best fit; default to "discovery" if uncertain.
 - "concepts": max 5; omit duplicates; use short lowercase tags.
