@@ -2508,6 +2508,105 @@ describe('SessionSpawnerService — settle and completion push', () => {
     expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
   });
 
+  it('waits through generation and signals only the drained turn', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId, { turnRevision: 1 });
+    h.phases.set(childSessionId, 'generating');
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+    h.phases.set(childSessionId, 'idle');
+    h.adapter.queuedInputCount.mockReturnValue(0);
+    h.turnEnded(childSessionId, { turnRevision: 2 });
+    await flush();
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['generation', 'a live lane', 'a background task'])(
+    'rechecks %s at the deadline and settles once after it clears',
+    async (busy) => {
+      const h = makeHarness();
+      const { childSessionId } = await h.startChild();
+      h.adapter.queuedInputCount.mockReturnValue(1);
+      const backgroundTasks: { taskId: string }[] = [];
+      h.turnEnded(childSessionId, { backgroundTasks: backgroundTasks as never });
+      if (busy === 'generation') h.phases.set(childSessionId, 'generating');
+      if (busy === 'a live lane') {
+        h.lanes.push({
+          agentId: 'lane',
+          parentSessionId: childSessionId,
+          status: 'running',
+        } as AgentProcessInfo);
+      }
+      if (busy === 'a background task') backgroundTasks.push({ taskId: 'task' });
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+
+      h.phases.set(childSessionId, 'idle');
+      h.lanes.length = 0;
+      backgroundTasks.length = 0;
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('settles the latest queued turn at the first 30 second deadline', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    for (const turnRevision of [1, 2, 3]) {
+      if (turnRevision > 1) await jest.advanceTimersByTimeAsync(10_000);
+      h.turnEnded(childSessionId, {
+        turnRevision,
+        lastAssistantMessage: 'turn ' + turnRevision,
+      });
+    }
+    await jest.advanceTimersByTimeAsync(9_999);
+    expect(h.notifier.signalSessionChild).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+    expect(h.notifier.signalSessionChild.mock.calls[0][0]).toMatchObject({
+      lastRecap: 'turn 3',
+    });
+  });
+
+  it('keeps the deferred settle after a still-active refusal', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.adapter.queuedInputCount.mockReturnValue(1);
+    h.turnEnded(childSessionId);
+    h.lifecycle.find.mockReturnValue(undefined);
+    h.phases.set(childSessionId, 'idle');
+    h.adapter.interruptSession.mockImplementation(async () => undefined);
+    h.adapter.endSession.mockImplementation(() => undefined);
+    await expect(
+      h.spawner.stop({ callerSessionId: PARENT, childSessionId }),
+    ).resolves.toMatchObject({ ok: false, reason: 'still-active' });
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the current stop state from a previously signalled subject', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.turnEnded(childSessionId);
+    await flush();
+    const subject = h.notifier.signalSessionChild.mock.calls[0][0] as SessionChildCompletionSubject;
+    expect(subject.endState?.()).toBeUndefined();
+    await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    expect(subject.endState?.()).toEqual({
+      status: 'stopped',
+      endedAt: h.registry.get(childSessionId)?.endedAt,
+      reason: 'stopped-by-parent',
+    });
+  });
+
   it('cancels the deferred settle when the child stops', async () => {
     const h = makeHarness();
     const { childSessionId } = await h.startChild();
@@ -3857,6 +3956,59 @@ describe('SessionSpawnerService.stop', () => {
     expect(h.agents.stop).toHaveBeenCalledTimes(2);
     expect(h.agents.stop).toHaveBeenCalledWith('tab');
     expect(h.agents.stop).toHaveBeenCalledWith('sdk');
+  });
+
+  it('releases the budget before waiting up to 10 seconds for lane stops', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.lanes.push({
+      agentId: 'pending',
+      parentSessionId: childSessionId,
+      status: 'running',
+    } as AgentProcessInfo);
+    h.agents.stop.mockImplementationOnce(
+      () => new Promise<never>(() => {
+        // Simulate a lane that never acknowledges the stop.
+      }),
+    );
+    const result = h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(h.agents.stop).toHaveBeenCalledWith('pending');
+    expect(h.sessionBudget.release).toHaveBeenCalledWith(childSessionId);
+    await jest.advanceTimersByTimeAsync(10_000);
+    await expect(result).resolves.toMatchObject({ ok: true });
+  });
+
+  it('ends the child even when listing tracked lanes throws', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.agents.listTrackedAgents.mockImplementationOnce(() => {
+      throw new Error('listing failed');
+    });
+    await expect(
+      h.spawner.stop({ callerSessionId: PARENT, childSessionId }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(h.registry.get(childSessionId)?.terminalStatus).toBe('stopped');
+    expect(h.sessionBudget.release).toHaveBeenCalledWith(childSessionId);
+  });
+
+  it('retries live lanes on a second stop of a stopped child', async () => {
+    const h = makeHarness();
+    const { childSessionId } = await h.startChild();
+    h.lanes.push({
+      agentId: 'live',
+      parentSessionId: childSessionId,
+      status: 'running',
+    } as AgentProcessInfo);
+    const request = { callerSessionId: PARENT, childSessionId };
+    await h.spawner.stop(request);
+    expect(h.agents.stop).toHaveBeenCalledTimes(1);
+    await expect(h.spawner.stop(request)).resolves.toMatchObject({
+      ok: true,
+      alreadyEnded: true,
+    });
+    expect(h.agents.stop).toHaveBeenCalledTimes(2);
+    expect(h.agents.stop).toHaveBeenLastCalledWith('live');
   });
 
   it('reports alreadyEnded false for a live stop and true for a terminal child without a successor (Defect B)', async () => {

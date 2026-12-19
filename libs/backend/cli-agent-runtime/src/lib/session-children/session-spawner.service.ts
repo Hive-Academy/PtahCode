@@ -244,6 +244,7 @@ interface SettledTurn {
 }
 
 const QUEUED_INPUT_SETTLE_FALLBACK_MS = 30_000;
+const LANE_STOP_WAIT_MS = 10_000;
 
 /** Per-child state that is not part of the serialisable record. */
 interface ChildRuntime {
@@ -283,8 +284,8 @@ interface ChildRuntime {
   /** Timestamp of the last settled turn event, for dedupe. */
   lastSettleTimestamp?: number;
   deferredSettle?: {
-    readonly event: SdkAdapterTurnEndedEvent;
-    readonly timer: ReturnType<typeof setTimeout>;
+    event: SdkAdapterTurnEndedEvent;
+    timer: ReturnType<typeof setTimeout>;
   };
   /**
    * Every turn-revision-keyed event this runtime has settled (see
@@ -2058,6 +2059,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     }
     const id = target.childSessionId;
     if (target.terminalStatus) {
+      if (target.terminalStatus === 'stopped') await this.stopChildLanes(target);
       return {
         ok: true,
         child: this.snapshotOf(target),
@@ -2075,7 +2077,6 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
     if (runtime) {
       runtime.stopping = true;
-      this.clearDeferredSettle(runtime);
       this.watchdogRecovery.cancel(this.firstInputKey(target, runtime));
     }
 
@@ -2118,11 +2119,11 @@ export class SessionSpawnerService implements ISessionSpawner {
       );
     this.registry.markEnded(id, 'stopped', reason, undefined, 'parent-stop');
     this.releaseResources(id);
-    // Lane completion notices must see the child as stopped.
-    await this.stopChildLanes(target);
     // After the awaited interrupt: the run is over, so no late result can
     // bring the entry back.
     this.releaseBudget(id);
+    // Lane completion notices must see the child as stopped.
+    await this.stopChildLanes(target);
     this.log(
       `stopped ${id} (${target.label}): ${reason}; tab, worktree and branch kept`,
     );
@@ -2647,14 +2648,16 @@ export class SessionSpawnerService implements ISessionSpawner {
     if (!event.turnRevision && runtime.lastSettleTimestamp === event.timestamp)
       return;
     runtime.observedTurnResult = true;
-    this.clearDeferredSettle(runtime);
+    const previous = runtime.deferredSettle;
     if (event.backgroundTasks.length > 0) {
+      this.clearDeferredSettle(runtime);
       this.log(
         `${child.childSessionId} turn ended with ${event.backgroundTasks.length} background task(s); waiting, no push`,
       );
       return;
     }
     if (this.hasRunningLane(child)) {
+      this.clearDeferredSettle(runtime);
       this.log(
         `${child.childSessionId} turn ended while its CLI lanes run; waiting, no push`,
       );
@@ -2666,21 +2669,47 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.log(
         `${child.childSessionId} turn ended with ${queued} queued input message(s); waiting, no push`,
       );
-      const { childSessionId } = child;
-      const timer = setTimeout(() => {
-        const current = this.runtimes.get(childSessionId);
-        const deferred = current?.deferredSettle;
-        if (!current || deferred?.timer !== timer) return;
-        current.deferredSettle = undefined;
-        const record = this.registry.get(childSessionId);
-        if (!record || record.terminalStatus || current.stopping) return;
-        this.settleCompletedTurn(record, current, deferred.event);
-      }, QUEUED_INPUT_SETTLE_FALLBACK_MS);
-      timer.unref?.();
-      runtime.deferredSettle = { event, timer };
+      // Short turns must not push back the first deadline.
+      if (previous) {
+        previous.event = event;
+      } else {
+        runtime.deferredSettle = {
+          event,
+          timer: this.armDeferredSettle(child.childSessionId),
+        };
+      }
       return;
     }
+    this.clearDeferredSettle(runtime);
     this.settleCompletedTurn(child, runtime, event);
+  }
+
+  private armDeferredSettle(
+    childSessionId: string,
+  ): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      const current = this.runtimes.get(childSessionId);
+      const deferred = current?.deferredSettle;
+      if (!current || deferred?.timer !== timer) return;
+      const record = this.registry.get(childSessionId);
+      if (!record || record.terminalStatus) {
+        current.deferredSettle = undefined;
+        return;
+      }
+      if (
+        current.stopping ||
+        this.phaseOf(record) === 'generating' ||
+        this.hasRunningLane(record) ||
+        deferred.event.backgroundTasks.length > 0
+      ) {
+        deferred.timer = this.armDeferredSettle(childSessionId);
+        return;
+      }
+      current.deferredSettle = undefined;
+      this.settleCompletedTurn(record, current, deferred.event);
+    }, QUEUED_INPUT_SETTLE_FALLBACK_MS);
+    timer.unref?.();
+    return timer;
   }
 
   private settleCompletedTurn(
@@ -3944,19 +3973,35 @@ export class SessionSpawnerService implements ISessionSpawner {
 
   private async stopChildLanes(target: SessionChildRecord): Promise<void> {
     const id = target.childSessionId;
-    const lanes = this.liveLaneIds(this.registry.get(id) ?? target);
-    let stopped = 0;
-    await Promise.allSettled(
-      lanes.map(async (agentId) => {
-        try {
-          await this.agents.stop(agentId);
-          stopped++;
-        } catch (err: unknown) {
-          this.log(`lane ${agentId} stop failed: ${errorMessage(err)}`);
-        }
-      }),
-    );
-    if (stopped > 0) this.log(`stopped ${stopped} lane(s) of ${id}`);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const lanes = this.liveLaneIds(this.registry.get(id) ?? target);
+      if (!lanes.length) return;
+      let stopped = 0;
+      const stops = Promise.allSettled(
+        lanes.map(async (agentId) => {
+          try {
+            await this.agents.stop(agentId);
+            stopped++;
+          } catch (err: unknown) {
+            this.log(`lane ${agentId} stop failed: ${errorMessage(err)}`);
+          }
+        }),
+      );
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          this.log(`lane stop wait timed out for ${id}`);
+          resolve();
+        }, LANE_STOP_WAIT_MS);
+        timer.unref?.();
+      });
+      await Promise.race([stops, timeout]);
+      if (stopped > 0) this.log(`stopped ${stopped} lane(s) of ${id}`);
+    } catch (err: unknown) {
+      this.log(`lane cleanup failed for ${id}: ${errorMessage(err)}`);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private liveLaneIds(child: SessionChildRecord): string[] {
