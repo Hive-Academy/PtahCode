@@ -155,3 +155,7 @@ lucide-angular {
     flex-wrap: wrap;
   }
 }
+
+.import-error-list {
+  padding-inline-start: var(--ptah-space-4);
+}
