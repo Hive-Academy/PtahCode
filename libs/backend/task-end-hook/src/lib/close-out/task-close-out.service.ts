@@ -65,6 +65,13 @@ export type CloseOutStartResult = CloseOutLookup;
 type StepResult = {
   readonly state: 'ok' | 'failed' | 'refused' | 'skipped';
   readonly reason: string | null;
+  /**
+   * Counts only, never free text: what the step actually recorded. An `ok`
+   * with no detail hid a harvest that wrote nothing 46 times out of 46
+   * (TASK_2026_2554), so a step that can produce nothing MUST report its
+   * count here.
+   */
+  readonly detail?: string | null;
 };
 
 @injectable()
@@ -386,14 +393,29 @@ export class TaskCloseOutService {
       'learning',
       async () => {
         const result = await this.harvest.harvestTask(mainRoot, taskId);
+        // Counts only. `harvested` with nothing recorded is the honest common
+        // case and must not read as a success: it becomes `skipped` with
+        // `no-grade-evidence` so a silent zero is visible (TASK_2026_2554).
+        // A port that reports no count is treated as nothing recorded, never
+        // as a success: a silent zero is exactly what this step used to hide.
+        const graded = result.graded ?? 0;
+        const reconciled = result.reconciled ?? 0;
+        const detail = `graded=${graded} reconciled=${reconciled}`;
         if (
           result.outcome === 'harvested' ||
           result.outcome === 'already-harvested'
-        )
-          return { state: 'ok', reason: null };
+        ) {
+          if (graded === 0 && reconciled === 0)
+            return {
+              state: 'skipped',
+              reason: 'no-grade-evidence',
+              detail,
+            };
+          return { state: 'ok', reason: null, detail };
+        }
         if (result.outcome === 'not-completed')
-          return { state: 'failed', reason: 'task-not-completed' };
-        return { state: 'failed', reason: result.outcome };
+          return { state: 'failed', reason: 'task-not-completed', detail };
+        return { state: 'failed', reason: result.outcome, detail };
       },
       false,
       manual,
@@ -501,7 +523,13 @@ export class TaskCloseOutService {
       );
       result = { state: 'failed', reason: 'dependency-failed' };
     }
-    this.store.finishCloseOutStep(runId, name, result.state, result.reason);
+    this.store.finishCloseOutStep(
+      runId,
+      name,
+      result.state,
+      result.reason,
+      result.detail ?? null,
+    );
   }
 
   private canStartStep(

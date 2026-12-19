@@ -271,16 +271,23 @@ export class SkillTaskGradeStore {
       LEFT JOIN lane_outcome_records l ON l.run_id = e.run_id
       WHERE e.source IN ('subagent', 'tool-use', 'slash-command')
         AND e.skill_slug <> ''
-        AND EXISTS (SELECT 1 FROM skill_registry registry
+        AND (e.source = 'subagent' OR EXISTS (SELECT 1 FROM skill_registry registry
           WHERE registry.slug = e.skill_slug AND registry.kind =
-            CASE WHEN e.source = 'subagent' THEN 'agent'
-              WHEN e.source = 'slash-command' THEN 'command' ELSE 'skill' END)
+            CASE WHEN e.source = 'slash-command' THEN 'command' ELSE 'skill' END))
         AND (e.task_id = ? OR (e.task_id IS NULL AND EXISTS (
           SELECT 1 FROM session_task_links s
           WHERE s.session_id = e.session_id AND s.task_id = ?
          )))`).all(taskId, taskId).map((row) => this.parseRow(EventAttributionRowSchema, row))
        .filter((row) => inRepository(row.workspace_root)
-         && (row.task_id !== null || (row.session_id !== null && linkedSessions.has(row.session_id))))
+         && (row.task_id !== null || (row.session_id !== null && linkedSessions.has(row.session_id)))
+         // A subagent is eligible through the SAME test the lane rows use below.
+         // `skill_registry` is filled from `mirror.listClones`
+         // (`SkillRegistryCatalogService.sync`), so it holds cloned plugin items
+         // only and never an authored agent: requiring a registry row here
+         // discarded every subagent event (TASK_2026_2554).
+         && (row.kind !== 'agent'
+           || registeredAgents.has(row.slug)
+           || taskKindForRole(row.slug) !== null))
        .map((row) => inRepository(row.lane_workspace_root)
          ? row : { ...row, final_review: null, phase_kind: null, executor_kind: null });
     const laneRows = this.db.prepare(`SELECT 'agent' AS kind, role AS slug,

@@ -200,15 +200,31 @@ export class SkillTriggerService {
     }
   }
 
+  /**
+   * The slug of a `Skill` tool call.
+   *
+   * The tool input is `{ skill, args? }`. It is NOT a slash command: reading
+   * `command` here recorded nothing for the whole life of this hook, because
+   * the key never exists. The memory curator registers on the same
+   * `PostToolUseCallbackRegistry` and stores the unmodified payload, so
+   * `observation_queue` holds the proof — every `tool_name = 'Skill'` row
+   * carries `$.skill` and none carries `$.command` (TASK_2026_2554).
+   *
+   * `command` stays as a fallback for a host that still delivers the
+   * slash-command form, and ONLY that branch strips a leading `/` and takes
+   * the first word. A `skill` value is used as given, because a slug may
+   * legitimately contain `:` (`plugin:skill`, `apps/web:deploy`).
+   */
   private extractSkillSlug(toolInput: unknown): string | null {
-    if (
-      typeof toolInput !== 'object' ||
-      toolInput === null ||
-      !('command' in toolInput)
-    ) {
-      return null;
+    if (typeof toolInput !== 'object' || toolInput === null) return null;
+    const { skill, command } = toolInput as {
+      skill?: unknown;
+      command?: unknown;
+    };
+    if (typeof skill === 'string') {
+      const slug = skill.trim();
+      return slug.length > 0 ? slug : null;
     }
-    const command = (toolInput as { command?: unknown }).command;
     if (typeof command !== 'string') return null;
     const first = command.trim().split(/\s+/)[0] ?? '';
     const slug = first.startsWith('/') ? first.slice(1) : first;

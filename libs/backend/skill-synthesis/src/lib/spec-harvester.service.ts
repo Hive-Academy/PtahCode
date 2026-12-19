@@ -95,6 +95,13 @@ export interface TaskHarvestResult {
   readonly outcome: 'harvested' | 'already-harvested' | 'no-carrier' | 'harvest-failed' | 'not-completed';
   /** Invocation events reconciled by this call; a count, never text. */
   readonly reconciled: number;
+  /**
+   * Grades written by this call; a count, never text. `0` with outcome
+   * `harvested` is the honest and common case: the harvest completed and found
+   * no decisive verdict to attribute. The caller MUST NOT read `harvested`
+   * alone as "something was learned" (TASK_2026_2554).
+   */
+  readonly graded: number;
   readonly reasons?: Readonly<Record<string, number>>;
 }
 
@@ -306,20 +313,20 @@ export class SpecHarvesterService implements SpecFindingsPort {
   async harvestTask(workspaceRoot: string, taskId: string): Promise<TaskHarvestResult> {
     if (!isAbsolute(workspaceRoot)) {
       this.logger.warn('[spec-harvester] task harvest refused: workspace root is not absolute');
-      return { outcome: 'harvest-failed', reconciled: 0 };
+      return { outcome: 'harvest-failed', reconciled: 0, graded: 0 };
     }
     // One path segment: the folder name itself, never a path into or out of the specs root.
     if (taskId.length === 0 || taskId === '.' || taskId === '..' || /[/\\\0]/.test(taskId)) {
       this.logger.warn('[spec-harvester] task harvest refused: task id is not a single path segment');
-      return { outcome: 'harvest-failed', reconciled: 0 };
+      return { outcome: 'harvest-failed', reconciled: 0, graded: 0 };
     }
     const root = this.resolveSpecsRoot(workspaceRoot);
     const rootState = await this.specsRootState(root);
-    if (rootState === 'missing') return { outcome: 'no-carrier', reconciled: 0 };
-    if (rootState === 'outside') return { outcome: 'harvest-failed', reconciled: 0 };
+    if (rootState === 'missing') return { outcome: 'no-carrier', reconciled: 0, graded: 0 };
+    if (rootState === 'outside') return { outcome: 'harvest-failed', reconciled: 0, graded: 0 };
     // `extractSpec` applies the same real-path containment to the one folder.
     const spec = await extractSpec(join(root, taskId), root);
-    if (!spec) return { outcome: 'no-carrier', reconciled: 0 };
+    if (!spec) return { outcome: 'no-carrier', reconciled: 0, graded: 0 };
     const { state, read } = await this.readLedger(workspaceRoot);
     const merged = read?.merged.get(spec.taskId) ?? null;
     const resolution = resolveCompletion(spec.taskStatus, merged, state);
@@ -330,6 +337,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
     const workspace = normalizeWorkspaceRoot(join(root, '..', '..'));
     let outcome: TaskHarvestResult['outcome'] = 'not-completed';
     let reconciled = 0;
+    let graded = 0;
     if (merged && !merged.prUrl) {
       countReason('invalid-merged-record');
       outcome = 'harvest-failed';
@@ -340,6 +348,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
         );
         outcome = TASK_OUTCOME_BY_EXIT[result.exit];
         reconciled = result.reconciled;
+        graded = result.graded;
       } catch (error: unknown) {
         // degradation-audit: reported - surface the failed task to the caller.
         countReason('harvest-failed');
@@ -353,12 +362,13 @@ export class SpecHarvesterService implements SpecFindingsPort {
       taskId: spec.taskId,
       outcome,
       reconciled,
+      graded,
       storeAvailable: state === 'ok',
       reviewsWithoutVerdict: spec.reviewsWithoutVerdict,
       reviewsUnparsed: spec.reviewsUnparsed,
       reasons,
     });
-    return { outcome, reconciled, reasons };
+    return { outcome, reconciled, graded, reasons };
   }
 
   /**
@@ -374,7 +384,12 @@ export class SpecHarvesterService implements SpecFindingsPort {
     merged: boolean,
     ledgerState: LedgerState,
     countReason: (reason: string, count?: number) => void,
-  ): Promise<{ readonly exit: SpecHarvestExit; readonly reconciled: number }> {
+  ): Promise<{
+    readonly exit: SpecHarvestExit;
+    readonly reconciled: number;
+    /** Grades written by this spec; `0` is normal and must stay visible. */
+    readonly graded: number;
+  }> {
     if (spec.retired && spec.taskStatus === 'cancelled') {
       // 0e.6: a retired carrier is not a failed one. Scoring it `failed` would
       // call reconcileTaskEvents with `succeeded: false` and write a failed
@@ -384,12 +399,12 @@ export class SpecHarvesterService implements SpecFindingsPort {
       const marker = await this.readMarker(spec.dir);
       const current = marker?.version === MARKER_VERSION;
       if (current && marker?.artifactDigest === spec.artifactDigest) {
-        return { exit: 'skipped-retired', reconciled: 0 };
+        return { exit: 'skipped-retired', reconciled: 0, graded: 0 };
       }
       await this.writeMarker(
         spec, now, current ? marker?.reconciledCount ?? 0 : 0,
       );
-      return { exit: 'skipped-retired', reconciled: 0 };
+      return { exit: 'skipped-retired', reconciled: 0, graded: 0 };
     }
     const workVerdict = taskVerdict(spec.reviews);
     const verdict = spec.taskStatus === 'cancelled' && (!merged || workVerdict !== 'succeeded')
@@ -404,7 +419,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
       ...(repositoryRoots === undefined ? {} : { repositoryRoots }),
     });
     if (this.grades && ledgerState === 'unavailable') {
-      return { exit: 'grades-failed', reconciled: count };
+      return { exit: 'grades-failed', reconciled: count, graded: 0 };
     }
     const marker = await this.readMarker(spec.dir);
     const current = marker?.version === MARKER_VERSION;
@@ -420,33 +435,36 @@ export class SpecHarvesterService implements SpecFindingsPort {
     const retryDigest = `${spec.artifactDigest}:${attributionDigest ?? ''}`;
     if (current && marker?.artifactDigest === spec.artifactDigest
       && (attributionDigest === undefined || marker.attributionDigest === attributionDigest)) {
-      return { exit: 'already-harvested', reconciled: count };
+      return { exit: 'already-harvested', reconciled: count, graded: 0 };
     }
+    let graded = 0;
     if (this.grades) {
       const failure = this.gradeFailures.get(spec.dir);
       if (failure?.digest === retryDigest && failure.attempts >= 3) {
-        return { exit: 'grades-held', reconciled: count };
+        return { exit: 'grades-held', reconciled: count, graded: 0 };
       }
       const result = this.writeGrades(spec, workspace, now, repositoryRoots, countReason);
-      if (result === 'refused') return { exit: 'grades-failed', reconciled: count };
-      if (result === 'failed') {
+      graded = result.graded;
+      if (result.status === 'refused')
+        return { exit: 'grades-failed', reconciled: count, graded };
+      if (result.status === 'failed') {
         this.gradeFailures.set(spec.dir, {
           digest: retryDigest,
           attempts: failure?.digest === retryDigest ? failure.attempts + 1 : 1,
         });
-        return { exit: 'grades-failed', reconciled: count };
+        return { exit: 'grades-failed', reconciled: count, graded };
       }
       this.gradeFailures.delete(spec.dir);
     }
     const written = await this.writeMarker(spec, now, (current ? marker?.reconciledCount ?? 0 : 0) + count, attributionDigest);
-    return { exit: written ? 'harvested' : 'marker-failed', reconciled: count };
+    return { exit: written ? 'harvested' : 'marker-failed', reconciled: count, graded };
   }
 
   private writeGrades(
     spec: HarvestedSpec, workspaceRoot: string, now: number,
     repositoryRoots: readonly string[] | undefined, countReason: (reason: string, count?: number) => void,
-  ): 'written' | 'refused' | 'failed' {
-    if (!this.grades) return 'written';
+  ): { status: 'written' | 'refused' | 'failed'; graded: number } {
+    if (!this.grades) return { status: 'written', graded: 0 };
     try {
       const attributions = this.grades.findAttributions(spec.taskId, workspaceRoot, repositoryRoots);
       if (attributions.length === 0) countReason('no-attributions');
@@ -494,7 +512,7 @@ export class SpecHarvesterService implements SpecFindingsPort {
       if (refused > 0) {
         countReason('cross-repo-key-collision', refused);
         this.logger.warn('[spec-harvester] grade key owned by another workspace', { taskId: spec.taskId, refused });
-        return 'refused';
+        return { status: 'refused', graded: grades.length - refused };
       }
       const keep = grades.map((grade) => `${grade.subjectKind}:${grade.subjectSlug}:${grade.attributionKey}`);
       const removed = this.grades.removeAbsent(spec.taskId, workspaceRoot, keep);
@@ -503,13 +521,13 @@ export class SpecHarvesterService implements SpecFindingsPort {
           taskId: spec.taskId, removed, kept: keep.length,
         });
       }
-      return 'written';
+      return { status: 'written', graded: grades.length };
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the digest is retried on the next harvest.
       this.logger.warn('[spec-harvester] grade write unavailable', {
         taskId: spec.taskId, reason: error instanceof Error ? error.name : 'unknown',
       });
-      return 'failed';
+      return { status: 'failed', graded: 0 };
     }
   }
 
