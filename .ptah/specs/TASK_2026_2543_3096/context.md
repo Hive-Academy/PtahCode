@@ -112,9 +112,9 @@ popups allowed only for sign-in / read-list origins and never driven by tools.
 - One driver instance per profile, separate from the sandbox driver.
 - Hosts with only path rules (github.com and so on) can be in the read and act
   lists, not in the evaluate list. Their sign-in paths are always denied.
-- Residual risk for the PR text: while a profile is open, any program of the same
-  OS user, also an agent with shell access, can use Chrome's debugging port or
-  read the profile directory. DNS rebinding, WebSockets and subresources on a
+- Residual risk for the PR text: any program of the same OS user, also an agent
+  with shell access, can read the profile directory, start Chrome on it, or use the
+  debugging port of an open profile. DNS rebinding, WebSockets and subresources on a
   public name that resolves to a private address are not blocked.
 - A real-Chrome smoke test (`.ptah/tmp/smoke/smoke.ts`, git-ignored, headless,
   temporary profile) found that popups were never guarded. Fixed and proven.
@@ -133,8 +133,8 @@ popups allowed only for sign-in / read-list origins and never driven by tools.
 | P | policy engine (pure modules + tests) | done; 314 tests pass |
 | D | driver profile mode, request and popup guard | done; spec counts 104 + 27 + 64; real-Chrome smoke test 41 of 41 (repeated by the coordinator) |
 | W | namespace gate, settings keys, credential flag, Electron host, RPC, plain widening sentences, 5 min browser approvals | done; not independently reviewed |
-| U | settings screen (Settings > Advanced > Browser profiles), full text on approval cards | done; 602 frontend tests pass, 1 skipped; template check (`ngc --noEmit`) passes; visual check not run yet |
-| V | real-Chrome smoke test, Electron visual check, logic review, security review | planned |
+| U | settings screen (Settings > Advanced > Browser profiles), full text on approval cards | done; 602 frontend tests pass, 1 skipped; template check (`ngc --noEmit`) passes; visual check passes in both themes |
+| V | real-Chrome smoke test, Electron visual check, logic review, security review | done |
 
 ### Decisions of the parent session (2026-12-19)
 - Ship Track A as it is. Attach mode (use of a Chrome that is already open) is a
@@ -157,22 +157,38 @@ Commits on the branch, none pushed and none independently reviewed:
 - `a64401682d` vscode-lm-tools: driver, policy engine, gate, approval card.
 - `cb0357612d` Electron host, RPC methods, MCP tool timeout of 330 s.
 
-### Known limits found in batch W (the review must judge them)
-1. A paired remote device can answer permission cards, so it can approve a browser action.
-2. `SessionChildRegistry` removes old ended children. A child resumed later counts as `main`.
-3. An old encrypted confirmation that is copied back into `secrets.json` is accepted at
-   the next start.
-4. Audit retention comes from the unconfirmed settings file. An agent with file access can
-   set it to 1 day, and the next start then deletes old logs.
-5. A small race remains between the last URL check and the driver action.
-6. If the file watcher misses an external edit, a later settings write restores the old
-   cached values. This existed before. Added rights still need a confirmation.
-7. `discardPending` can drop a confirmed profile selection. The result is fewer rights.
-8. Without a keyring, a narrowing that cannot be stored logs a warning on each refresh.
-9. `timeout: 330_000` on the Ptah MCP server replaces the user's `MCP_TOOL_TIMEOUT` for it.
-10. An approval card from `execute_code` lives at most 30 s, the limit of a script.
+### Review results (2026-12-19)
+Three independent passes: logic review, logic review of the UI files, security review.
+The security review found 6 defects, proved most of them in real Chrome, and confirmed
+that all 6 are closed:
+1. The sandbox browser could control the real profile through its DevTools port when
+   `browser.allowLocalhost` was on. The port of a live profile is now always blocked.
+2. Linux: a confirmed policy could be forged with the public `v10` key of Chrome.
+3. Messaging gateway sessions (`gw-`) counted as `main`. They are `unattended` now.
+4. An action checked on page A could run on page B (old limit 5). Scripts, clicks and the
+   credential probe are now tied to the checked document (`holdPage`).
+5. The audit log held typed text. It holds only the length now.
+6. A recording could keep frames of a blocked page.
+Also fixed: a shorter audit retention needs a confirmation (old limit 4).
 
-Detailed next steps: see `HANDOFF.md` in this folder.
+Decision of the user: a paired remote device can approve browser actions. The card names the
+agent, the session and the profile. An agent cannot hide the window of a real profile.
+
+### Known limits (accepted, in the PR text)
+1. A child session that resumes after a restart of Ptah, or after 20 newer children, counts
+   as `main`.
+2. An old encrypted confirmation copied back into `secrets.json` is accepted at the next start.
+3. One protocol round trip stays between the credential check and the text insert.
+4. A recording can keep one frame around a page change without a document load.
+5. If the file watcher misses an external edit, a later settings write restores the old values.
+6. `discardPending` can drop a confirmed profile selection. The result is fewer rights.
+7. Without a keyring, a narrowing that cannot be stored logs a warning on each refresh.
+8. `timeout: 330_000` on the Ptah MCP server replaces the user's `MCP_TOOL_TIMEOUT` for it.
+9. An approval card from `execute_code` lives at most 30 s, the limit of a script.
+10. A failed DNS lookup blocks a page also in the sandbox browser.
+11. When the user closes the agent's tab, the next call restarts that Chrome.
+12. Codex and provider chat tabs have no browser approval card, so they can only read.
+13. The audit log keeps the full source of `evaluate`.
 
 Type check of the specs: `tsconfig.spec.json` of chat, chat-ui, chat-streaming and
 command-center fails with 370, 21, 160 and 13 errors, the same counts as on `main`.

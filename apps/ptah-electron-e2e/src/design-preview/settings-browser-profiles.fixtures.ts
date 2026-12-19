@@ -65,10 +65,11 @@ function result(
   };
 }
 
+// The same sentences as `findWidenings` in browser-policy-settings.ts.
 export const RIGHTS = [
-  'browser.profile.work.actOrigins: added https://docs.example.com',
-  'browser.profile.work.evaluateOrigins: added https://tickets.example.com',
-  'browser.approval.main.clickType: always -> first-per-origin',
+  'Profile "work": agents can click and type on https://docs.example.com.',
+  'Profile "work": agents can run scripts on https://tickets.example.com.',
+  'Main chat: agents ask you once for each site, and then click and type there without asking you.',
 ];
 
 export const states = {
@@ -81,8 +82,8 @@ export const states = {
 
 /** A script that does not fit, with a right-to-left override and a zero-width space in its first lines. */
 const LONG_SCRIPT = [
-  'Run this script on https://tickets.example.com:',
-  '',
+  'The agent of a main chat (session 4f1c2a) asks to use your browser profile "work" once.',
+  'Run JavaScript on https://tickets.example.com:',
   "const rows = [...document.querySelectorAll('tr')];",
   "const label = 'open\u202E'; // order of the text",
   "const id = 'a\u200Bb';",

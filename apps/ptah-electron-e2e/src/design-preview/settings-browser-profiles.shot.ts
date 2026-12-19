@@ -38,30 +38,21 @@ async function settled(page: Page): Promise<void> {
   });
 }
 
-async function setTheme(page: Page, theme: Theme): Promise<void> {
-  if ((await page.locator('html').getAttribute('data-theme-mode')) !== theme) {
+/** Ptah Glass or Ptah Glass Light, picked in the Glass tab of the theme menu. */
+async function setTheme(page: Page, mode: Theme): Promise<void> {
+  const html = page.locator('html');
+  const theme = mode === 'dark' ? 'ptah-glass' : 'ptah-glass-light';
+  if ((await html.getAttribute('data-theme')) !== theme) {
     await page.getByRole('button', { name: 'Change theme' }).click();
+    await page.getByRole('tab', { name: 'Glass', exact: true }).click();
     await page
-      .getByRole('tab', {
-        name: theme === 'dark' ? 'Dark' : 'Light',
-        exact: true,
-      })
+      .locator(`button.theme-tile[data-theme="${theme}"]:visible`)
+      .first()
       .click();
-    if (
-      (await page.locator('html').getAttribute('data-theme-mode')) !== theme
-    ) {
-      const glass = page
-        .getByRole('button', { name: 'Ptah Glass', exact: true })
-        .first();
-      await (
-        (await glass.isVisible())
-          ? glass
-          : page.locator('button.theme-tile:visible').first()
-      ).click();
-    }
     await page.keyboard.press('Escape');
   }
-  await expect(page.locator('html')).toHaveAttribute('data-theme-mode', theme);
+  await expect(html).toHaveAttribute('data-theme', theme);
+  await expect(html).toHaveAttribute('data-theme-mode', mode);
 }
 
 async function resize(

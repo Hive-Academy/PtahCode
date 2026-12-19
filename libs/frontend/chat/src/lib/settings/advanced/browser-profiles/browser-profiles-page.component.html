@@ -104,7 +104,11 @@
           </p>
           <p>
             A program or an agent with shell access on this computer can go
-            around these limits while a profile is open.
+            around these limits.
+          </p>
+          <p>
+            A remote device that you paired with Ptah can also approve an
+            action.
           </p>
         </div>
         @if (!state.canConfirm) {
@@ -153,7 +157,6 @@
             hint="The change applies when you save."
             controlId="browser-real-profiles"
             controlAlign="end"
-            edgePadding="trim"
             [compactSplit]="true"
           >
             <input
@@ -171,7 +174,6 @@
               label="Stop access at once"
               hint="Turns real browser profiles off and closes each Chrome that uses one. You do not have to save."
               controlAlign="end"
-              edgePadding="trim"
               [compactSplit]="true"
             >
               <button
