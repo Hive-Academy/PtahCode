@@ -16,7 +16,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseArgs } from 'node:util';
-import { assertSetAllowed, BlockedSetError, buildSet, sha256 } from './learning-set/build-rows';
+import { assertSetAllowed, BlockedSetError, buildSet, groupKeyId, sha256 } from './learning-set/build-rows';
 import { laneId, modelId, parseSource, SourceError } from './learning-set/source-schema';
 import { LeakError } from './learning-set/split';
 import {
@@ -129,11 +129,11 @@ export async function main(args: readonly string[], overrides: Partial<CliDeps> 
   const root = path.resolve(values.root ?? path.join(deps.homedir, '.ptah', 'intern-datasets'));
   const setFolder = path.join(root, SET_NAME);
   if (values.export) assertOutsideRepository(root);
-  const prior = priorBuilds(setFolder);
+  const { key, save } = groupKey(root);
+  const prior = priorBuilds(setFolder, groupKeyId(key));
   const cutoff = cutoffFor(values.cutoff, prior?.cutoff);
   const bytes = fs.readFileSync(values.source);
   const source = parseSource(bytes.toString('utf8'));
-  const { key, save } = groupKey(root);
   const options = { minHostVersion, studentModels, studentLanes, groupKey: key };
   const built = buildSet(
     source,

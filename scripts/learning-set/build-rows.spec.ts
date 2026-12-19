@@ -379,6 +379,20 @@ describe('what reaches the model', () => {
     expect(secondRow(base)?.content).toContain('passes=1');
   });
 
+  it('a contradictory copy changes history only from its own start on', () => {
+    // The older version sorts first as text, but it is the later copy.
+    const copy = run(4, {
+      run_id: 'run-1', pr_key: 'repo#1', task_id: 'task-1', host_version: '2.9.0',
+    });
+    const base = [run(2), pull(2), pull(1)];
+    for (const copies of [[run(1), copy], [copy, run(1)]]) {
+      const records = [...copies, ...base, run(5), pull(5)];
+      expect(secondRow(records)?.content).toContain('passes=1');
+      const last = build(records).rows.find((row) => row.record.decided_at === T0 + 5 * HOUR);
+      expect(last?.record.input.history.passes).toBe(1);
+    }
+  });
+
   it('a malformed run that was visible at the decision removes the peer', () => {
     const bad = { ...run(1, { run_id: 'run-b' }), extra: true };
     expect(secondRow([run(1), bad, pull(1), run(2), pull(2)])?.content).toContain('passes=0');

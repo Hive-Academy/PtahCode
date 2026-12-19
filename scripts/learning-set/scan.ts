@@ -12,7 +12,7 @@ export interface LocalIdentity {
 
 /** Digests that the exporter writes itself; the secret rules flag long hex. */
 const OWN_DIGESTS =
-  /"(?:row_hash|group_id|task_group_id|sha256|source_sha256|exporter_commit)":"(?:[0-9a-f]{64}|[0-9a-f]{40})"/g;
+  /"(?:row_hash|group_id|task_group_id|sha256|source_sha256|group_key_id|exporter_commit)":"(?:[0-9a-f]{64}|[0-9a-f]{40})"/g;
 
 const PERSONAL: ReadonlyArray<readonly [string, RegExp]> = [
   ['email', /[^\s"@]+@[^\s"@]+\.[A-Za-z]{2,}/],

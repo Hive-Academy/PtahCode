@@ -20,7 +20,7 @@ import { assertDisjoint } from './split';
 export const SET_NAME = 'routing-outcome';
 /** Below this many held-out groups, a comparison says nothing (judgment). */
 export const MIN_HELDOUT_GROUPS = 30;
-const DATA_FILES = ['train.jsonl', 'heldout.jsonl', 'records.jsonl', 'rejected.jsonl'] as const;
+const DATA_FILES = ['train.jsonl', 'heldout.jsonl', 'records.jsonl', 'rejected.jsonl', 'reserved.jsonl'] as const;
 const MANIFEST = 'manifest.json';
 
 /** Its message is safe to print: fixed text, no path and no source value. */
@@ -115,6 +115,7 @@ export function planExport(
     ['heldout.jsonl', messages(built.heldout)],
     ['records.jsonl', jsonl(records)],
     ['rejected.jsonl', jsonl(built.rejected.map(({ hash, rule }) => ({ row_hash: hash, rule })))],
+    ['reserved.jsonl', jsonl(built.reservedIds.map((id) => ({ group_id: id })))],
   ]);
   const manifest = {
     name: version,
@@ -125,6 +126,7 @@ export function planExport(
     source_sha256: provenance.sourceSha256,
     source_as_of: provenance.sourceAsOf,
     cutoff: built.cutoff,
+    group_key_id: built.groupKeyId,
     min_host_version: options.minHostVersion,
     host_versions: [...new Set(records.map((record) => record.host_version))].sort(),
     student_models: options.studentModels,
@@ -167,7 +169,10 @@ export function assertOutsideRepository(folder: string): void {
  * What all earlier builds fixed: the next number, the cut-off, and every ID that
  * was held out. A held-out pull request or task must never reach training.
  */
-export function priorBuilds(setFolder: string): (PriorBuilds & { last: number }) | undefined {
+export function priorBuilds(
+  setFolder: string,
+  keyId: string,
+): (PriorBuilds & { last: number }) | undefined {
   if (!fs.existsSync(setFolder)) return undefined;
   const prefix = `${SET_NAME}-v${LEARNING_SET_SCHEMA_VERSION}.`;
   const builds = fs
@@ -178,6 +183,8 @@ export function priorBuilds(setFolder: string): (PriorBuilds & { last: number })
     .map((item) => ({ ...item, ...readVerified(path.join(setFolder, item.name)) }));
   const last = builds.at(-1);
   if (!last) return undefined;
+  if (builds.some((item) => item.keyId !== keyId))
+    throw new ExportError('The group key is missing or is not the key of the earlier builds.');
   if (builds.some((item) => item.manifestName !== item.name || item.cutoff !== last.cutoff))
     throw new ExportError('The earlier builds do not agree with each other.');
   return {
@@ -262,6 +269,7 @@ function readVerified(folder: string) {
     profile?: unknown;
     schema_version?: unknown;
     cutoff?: unknown;
+    group_key_id?: unknown;
     files?: Record<string, unknown>;
     counts?: { cutoff?: unknown; train?: { rows?: unknown }; heldout?: { rows?: unknown } };
   } | null>(manifestBytes.toString('utf8'));
@@ -279,12 +287,15 @@ function readVerified(folder: string) {
     if (canonicalJson(manifest.files?.[name] ?? null) !== canonicalJson(describe(data[name])))
       throw new ExportError(`${name} does not match the manifest.`);
 
-  const records = data['records.jsonl']
-    .toString('utf8')
-    .split('\n')
-    .filter((line) => line !== '')
-    .map((line) => parse<StoredRecord>(line));
-  for (const part of ['train', 'heldout'] as const) {
+  const linesOf = <T>(name: (typeof DATA_FILES)[number]): T[] =>
+    data[name]
+      .toString('utf8')
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => parse<T>(line));
+  const records = linesOf<StoredRecord>('records.jsonl');
+  const reserved = new Set(linesOf<{ group_id: string }>('reserved.jsonl').map((row) => row.group_id));
+  const parts = (['train', 'heldout'] as const).map((part) => {
     const own = records.filter((record) => record.part === part);
     const messages = jsonl(
       own.map(({ input, first_ci }) => ({ messages: renderMessages(input, first_ci) })),
@@ -295,18 +306,23 @@ function readVerified(folder: string) {
       messages !== data[`${part}.jsonl`].toString('utf8')
     )
       throw new ExportError(`${part}.jsonl does not match the records.`);
-  }
-  for (const { row_hash, part: _part, ...record } of records)
+    return own.sort((a, b) => (a.row_hash < b.row_hash ? -1 : 1));
+  });
+  if (canonicalJson(parts.flat()) !== canonicalJson(records))
+    throw new ExportError('The records are not in their fixed order.');
+  for (const { row_hash, part, ...record } of records) {
     if (sha256(canonicalJson(record)) !== row_hash)
       throw new ExportError('A record does not match its row hash.');
+    const ids = [record.group_id, record.task_group_id].filter((id) => id !== null);
+    if (ids.some((id) => reserved.has(id) !== (part === 'heldout')))
+      throw new ExportError('A record is in the wrong part.');
+  }
   return {
     manifestName,
     cutoff,
+    keyId: manifest.group_key_id,
     hash: sha256(manifestBytes),
-    heldoutIds: records
-      .filter((record) => record.part === 'heldout')
-      .flatMap((record) => [record.group_id, record.task_group_id])
-      .filter((id) => id !== null),
+    heldoutIds: [...reserved],
   };
 }
 

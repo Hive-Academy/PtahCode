@@ -1,6 +1,6 @@
 # Learning-set contract v1: routing outcomes (R3)
 
-Status: v1, 2026-12-19. Nothing is exported. Code: `scripts/export-learning-set.ts` and `scripts/learning-set/`; `source-schema.ts` there is the exact interface that R1 must fill. R1 writes the source records, this contract reads them. R1 owner: TASK_2026_2554_fc6c, PR 3 (recording, with fix F3).
+Status: v1, 2026-12-19. Nothing is exported. Code: `scripts/export-learning-set.ts` and `scripts/learning-set/`; `source-schema.ts` there is the exact interface that R1 must fill. R1 writes the source records, this contract reads them. R1 owner: TASK_2026_2559_0595 (recording, with fix F3).
 
 ## 1. What one row teaches
 
@@ -45,7 +45,7 @@ A row is dropped and counted under the first rule that it breaks. Q8 runs first:
 | Q2 | No `host_version`, or the row is from before the lane-pin release (TASK_2026_2546_0a2b) |
 | Q3 | Target is unknown: no CI result at the source's `as_of` time, cancelled, the same commit both failed and passed, or the first CI run began before the first implementing run ended |
 | Q4 | More than one implementing model or lane in the pull request, a run of unknown phase, or `unclaimed_share` is unknown or above 20% (starting value, judgment). See below |
-| Q5 | Model unknown, or `resolved_model` or the lane disagrees with the request or with any snapshot |
+| Q5 | Model unknown, or `resolved_model` or the lane disagrees with the request or with a snapshot of an implementing run. A review on another lane says nothing about who wrote the change |
 | Q6 | The student model ran in the pull request, in any phase, or made the choice. A record with no model never overwrites a known one |
 | Q7 | Stopped by the user, usage limit, login or infrastructure failure, or the end state is unknown |
 | Q8 | A value outside its enum or range, or any free text |
@@ -66,7 +66,7 @@ A row is dropped and counted under the first rule that it breaks. Q8 runs first:
 ## 4. Split
 
 1. Group by pull request, then join groups that share a task, also through pull requests and records that are dropped. A group is never divided. Split before any history is counted.
-2. Held-out = the newest 20% of groups by the newest start of any of their runs, dropped runs included. A pull request or task that an earlier build held out stays held out, also if its newest row is later dropped. Choose the cut-off date once and store it: each later build of this schema version reuses the date of the last build.
+2. Held-out = the newest 20% of groups by the newest start of any of their runs, dropped runs included. A pull request or task that an earlier build held out stays held out, also if its newest row is later dropped. Each build stores the keyed IDs of all of them in `reserved.jsonl`, and the ID of the group key. Without that same key no later build or audit runs. Choose the cut-off date once and store it: each later build of this schema version reuses the date of the last build.
 3. Everything after the cut-off is held out, until a new set version is made.
 4. Drop a whole training group if one of its CI results arrived after the cut-off, so no later knowledge enters.
    Compare a trained adapter only on the held-out part of the build that it was trained on: new work can move a group from training to held-out in a later build.
@@ -92,6 +92,7 @@ Folder: `~/.ptah/intern-datasets/routing-outcome/<version>/`, owner-only, never 
 | `train.jsonl`, `heldout.jsonl` | Only `messages`: one user message and one assistant message, `pass` or `fail` |
 | `records.jsonl` | Full rows with metadata and row hash: the training rows, then the held-out rows, in file order |
 | `rejected.jsonl` | Row hash and rule number only |
+| `reserved.jsonl` | Keyed IDs of every held-out pull request and task, of this and all earlier builds |
 | `manifest.json` | Section 5 |
 
 - The user message comes from one renderer function. **Open:** no live shadow call exists yet. It must import this function, and a test must then compare both byte for byte. Required before training.
@@ -113,7 +114,7 @@ Decision snapshot with all candidates, `host_version`, `route_id`, pull request 
 - `overlapped`: another non-review run was active in the same worktree. Git cannot say which run changed a file then.
 - Base commit of the branch. Not used by a rule; for replays.
 - `head_sha` at run start. It gives the exact base for a replay. It does not prove authorship: 279 of 464 implement runs overlapped another non-review run in the same worktree (measured).
-- `skills_delivered` (slugs) and `skill_delivery`. Metadata in v1, so that runs with and without a skill are not mixed unseen. This is fix F3 of TASK_2026_2554_fc6c. `null` means unknown and `[]` means that the host confirmed none; never write `[]` as a default. Nothing in the host supplies skills today: `resolvePhaseDispatch` accepts them, but only tests call it (checked). Until a producer exists the field is `null`, the manifest reports the count of `null` rows, and no comparison by skill is allowed. This does not block v1, because no rule or input uses the field.
+- `skills_delivered` (slugs) and `skill_delivery`. Metadata in v1, so that runs with and without a skill are not mixed unseen. This is fix F3, now in TASK_2026_2559_0595. `null` means unknown and `[]` means that the host confirmed none; never write `[]` as a default. Nothing in the host supplies skills today: `resolvePhaseDispatch` accepts them, but only tests call it (checked). Until a producer exists the field is `null`, the manifest reports the count of `null` rows, and no comparison by skill is allowed. This does not block v1, because no rule or input uses the field.
 
 Store the score's parts (CI, rework, time, limit use), not only one number: a formula can change, the parts cannot be rebuilt.
 
@@ -133,11 +134,16 @@ From `lane_outcome_records` joined to GitHub CI on 2026-12-19. IDs, branches, se
 
 Rows 1 and 2 have the same stored input and opposite results. Without the snapshot and a planned size, no model can learn the difference. In all three, the store marks the model's origin as `unknown`, so they would also need proof for Q5.
 
-## 9. Blocked
+## 9. Known gaps in the data
+
+- Close-out sees only merged pull requests, so abandoned and failed work is missing. The pass rate is too high for the same reason.
+- A code file is a source, style, script, SQL, JSON or YAML file, without lockfiles, build output and `.ptah/`. The recording side (TASK_2026_2559_0595) applies that rule.
+
+## 10. Blocked
 
 Any set with text written by Claude, the `full` profile, memories as training text, and `routing-choice` until replays are approved.
 
-## 10. Open questions
+## 11. Open questions
 
 - Answered by TASK_2026_2554_fc6c: the host cannot tell who changed code today. The outcome table has no commit, branch or skill column (checked). A Claude trailer is on 613 of 636 commits since 12 December (measured), so it separates nobody. Q4 now uses `unclaimed_share`.
 - Is the first CI result stable enough? The share of flaky failures is not measured.

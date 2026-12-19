@@ -18,7 +18,7 @@ export type RowRule = (typeof ROW_RULES)[number];
 
 /**
  * Sets that may not be built, with the reason. Text written by Claude stays
- * blocked until the provider-terms question has an answer (contract section 9).
+ * blocked until the provider-terms question has an answer (contract section 10).
  */
 const BLOCKED: Readonly<Record<string, string>> = {
   'routing-outcome/full': 'the full profile adds fields that a model chose',
@@ -36,9 +36,12 @@ export function assertSetAllowed(set: string, profile: string): void {
   throw new BlockedSetError(`Set blocked: ${reason}.`);
 }
 
+export const groupKeyId = (key: string): string =>
+  createHmac('sha256', key).update('group-key-id').digest('hex');
+
 export interface PriorBuilds {
   readonly cutoff: number;
-  /** Keyed pull request and task IDs that any earlier build held out. */
+  /** `reservedIds` of all earlier builds. */
   readonly heldoutIds: ReadonlySet<string>;
 }
 
@@ -87,6 +90,13 @@ export interface BuildResult {
   readonly cutoff: number | null;
   readonly train: readonly LearningRow[];
   readonly heldout: readonly LearningRow[];
+  /**
+   * Keyed IDs of every pull request and task in a held-out group, also from
+   * runs without a row of their own, and of all earlier builds.
+   */
+  readonly reservedIds: readonly string[];
+  /** Names the group key without showing it. IDs compare only under one key. */
+  readonly groupKeyId: string;
   readonly rejected: ReadonlyArray<{ readonly hash: string; readonly rule: RowRule }>;
   readonly counts: {
     readonly units: number;
@@ -368,8 +378,7 @@ export function buildSet(
     map.set(group, Math.max(map.get(group) ?? 0, time));
   };
   for (const [prKey, startedAt] of source.starts) raise(groupTime, groupOf(prKey), startedAt);
-  for (const { pr_key, ci_attempts } of source.pulls.values())
-    for (const { completed_at } of ci_attempts) raise(groupLastCi, groupOf(pr_key), completed_at ?? 0);
+  for (const [prKey, completedAt] of source.ciTimes) raise(groupLastCi, groupOf(prKey), completedAt);
   const heldBefore = (text: string): boolean => prior?.heldoutIds?.has(keyed(text)) ?? false;
   for (const { prKey } of units) if (heldBefore(`pr:${prKey}`)) reserved.add(groupOf(prKey));
   for (const [prKey, taskId] of source.links)
@@ -415,15 +424,15 @@ export function buildSet(
   });
   const split = splitByTime(accepted, prior?.cutoff);
   // Also without an accepted row, a group from after the cut-off stays unseen.
-  const isOpen = (unit: Unit): boolean => {
-    const group = groupOf(unit.prKey);
+  const isOpen = (prKey: string): boolean => {
+    const group = groupOf(prKey);
     return (
       !reserved.has(group) &&
       (split.cutoff === null || (groupTime.get(group) ?? source.asOf) < split.cutoff)
     );
   };
   const peers = units.filter((unit) => unit.impl.length > 0);
-  const trainPeers = peers.filter(isOpen);
+  const trainPeers = peers.filter((unit) => isOpen(unit.prKey));
 
   const toRows = (items: typeof accepted, visible: readonly Unit[]): LearningRow[] =>
     items
@@ -465,11 +474,19 @@ export function buildSet(
       })
       .sort(byHash);
 
+  const reservedIds = new Set(prior?.heldoutIds);
+  for (const prKey of [...source.starts, ...source.links].map(([key]) => key))
+    if (!isOpen(prKey)) reservedIds.add(keyed(`pr:${prKey}`));
+  for (const [prKey, taskId] of source.links)
+    if (!isOpen(prKey)) reservedIds.add(keyed(`task:${taskId}`));
+
   const parts = { train: toRows(split.train, trainPeers), heldout: toRows(split.heldout, peers) };
   assertDisjoint(parts);
   const built: BuildResult = deepFreeze({
     cutoff: split.cutoff,
     ...parts,
+    reservedIds: [...reservedIds].sort(),
+    groupKeyId: groupKeyId(options.groupKey),
     rejected: rejected.sort(byHash),
     counts: {
       units: units.length,

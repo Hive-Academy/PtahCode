@@ -1,7 +1,7 @@
 /**
  * Source interface of the learning-set export (TASK_2026_2544_9f40, contract v1).
  *
- * The recording side (R1, TASK_2026_2554_fc6c) produces these records; this
+ * The recording side (R1, TASK_2026_2559_0595) produces these records; this
  * folder only reads them. Source file: JSONL, first line `header`, then `run`
  * and `pull` records in any order. `null` always means "not stored", never
  * "no" and never "failed".
@@ -146,6 +146,8 @@ export interface LearningSetSource {
   readonly poisoned: ReadonlyMap<string, number>;
   /** Start of every run by pull request, also of dropped records. */
   readonly starts: ReadonlyArray<readonly [prKey: string, startedAt: number]>;
+  /** Every CI completion by pull request, also of dropped records. */
+  readonly ciTimes: ReadonlyArray<readonly [prKey: string, completedAt: number]>;
   readonly malformedUnlinkedRuns: number;
 }
 
@@ -165,12 +167,22 @@ function mergeDuplicate(a: RunRecord, b: RunRecord): RunRecord | null {
   return rest(a) === rest(b) ? merged : null;
 }
 
+/** An unreadable time counts as the newest, so that its group is withheld. */
+function completionsOf(attempts: unknown, newest: number): number[] {
+  if (!Array.isArray(attempts)) return [newest];
+  return attempts.flatMap((attempt: unknown) => {
+    const time = (attempt as { completed_at?: unknown } | null)?.completed_at;
+    return time === null ? [] : [ms.safeParse(time).data ?? newest];
+  });
+}
+
 export function parseSource(text: string): LearningSetSource {
   const lines = text.split('\n');
   const runs = new Map<string, RunRecord>();
   const pulls = new Map<string, PullRecord>();
   const poisoned = new Map<string, number>();
   const starts: Array<readonly [string, number]> = [];
+  const ciTimes: Array<readonly [string, number]> = [];
   const poison = (prKey: string, from: number): void => {
     poisoned.set(prKey, Math.min(poisoned.get(prKey) ?? from, from));
   };
@@ -206,6 +218,8 @@ export function parseSource(text: string): LearningSetSource {
     const start = ms.safeParse(record['started_at']);
     // An unreadable start counts as the newest, so its group is held out.
     if (linked && record['kind'] === 'run') starts.push([prKey, start.data ?? asOf]);
+    if (linked && record['kind'] === 'pull')
+      for (const time of completionsOf(record['ci_attempts'], asOf)) ciTimes.push([prKey, time]);
     // A run from after the snapshot time is as impossible as a wrong type.
     const usable =
       parsed.success &&
@@ -229,11 +243,18 @@ export function parseSource(text: string): LearningSetSource {
     }
     const known = runs.get(value.run_id);
     const merged = known ? mergeDuplicate(known, value) : value;
-    if (merged) runs.set(value.run_id, merged);
-    else for (const copy of [known, value])
-        if (copy?.pr_key)
-          poison(copy.pr_key, Math.min(value.started_at, known?.started_at ?? value.started_at));
+    if (merged) {
+      runs.set(value.run_id, merged);
+      return;
+    }
+    // The contradiction exists from the later copy on. Until then, the earlier
+    // copy was the only evidence. The order of the lines must not matter.
+    const copies = [known as RunRecord, value].sort(
+      (a, b) => a.started_at - b.started_at || (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1),
+    );
+    runs.set(value.run_id, copies[0]);
+    for (const copy of copies) if (copy.pr_key) poison(copy.pr_key, copies[1].started_at);
   });
   if (asOf === undefined) throw new SourceError('source: no header');
-  return { asOf, runs: [...runs.values()], links, starts, pulls, poisoned, malformedUnlinkedRuns };
+  return { asOf, runs: [...runs.values()], links, starts, ciTimes, pulls, poisoned, malformedUnlinkedRuns };
 }

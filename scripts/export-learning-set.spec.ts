@@ -94,6 +94,36 @@ describe('split', () => {
     expect(build(records).counts).toMatchObject({ lateGroups: 1, lateRows: 1 });
   });
 
+  it.each([
+    ['two copies, late one last', [pull(2), 'late']],
+    ['two copies, late one first', ['late', pull(2)]],
+    ['a malformed late copy', [{ ...pull(2), ci_attempts: [
+      attempt(2, { completed_at: T0 + 20 * HOUR })], extra: true }]],
+    ['attempts that cannot be read', [{ ...pull(2), ci_attempts: 'none' }]],
+  ])('withholds the group for %s', (_name, pulls) => {
+    const late = pull(2, { ci_attempts: [attempt(2, { completed_at: T0 + 20 * HOUR })] });
+    const records: unknown[] = many(10, (n) => (n <= 2 ? { task_id: 'x' } : {}));
+    records.splice(3, 1, ...pulls.map((item) => (item === 'late' ? late : item)));
+    expect(hours(build(records).train)).toEqual([3, 4, 5, 6, 7, 8]);
+  });
+
+  it('reserves every task of a held-out pull request, also of a second run', () => {
+    const second = run(9, {
+      run_id: 'extra-run', task_id: 'extra-task',
+      started_at: T0 + 9 * HOUR + 610_000, ended_at: T0 + 9 * HOUR + 630_000,
+    });
+    const first = build([...many(10), second]);
+    const next = [...many(8), run(11, {
+      pr_key: 'repo#8', run_id: 'later', task_id: 'extra-task',
+      started_at: T0 + 8 * HOUR + 2000, ended_at: T0 + 8 * HOUR + 3000, decision: null,
+    })];
+    const again = build(next, {
+      cutoff: first.cutoff as number, heldoutIds: new Set(first.reservedIds),
+    });
+    expect(hours(again.heldout)).toEqual([8]);
+    expect(again.reservedIds).toEqual(expect.arrayContaining([...first.reservedIds]));
+  });
+
   it('a row that cannot fit does not decide the cut-off', () => {
     const long = { value: Array(300).fill('browser'), origin: 'host' };
     const built = build(many(10, (n) => (n === 10 ? { machine_capabilities: long } : {})));
@@ -347,6 +377,14 @@ describe('command', () => {
     await expect(start([])).rejects.toThrow(/do not agree/);
     fs.writeFileSync(file, original);
     await start([]);
+    const keyFile = path.join(root(), '.group-key');
+    const groupKey = fs.readFileSync(keyFile, 'utf8');
+    fs.writeFileSync(keyFile, 'd'.repeat(64));
+    await expect(start([])).rejects.toThrow(/group key is missing/);
+    fs.unlinkSync(keyFile);
+    await expect(start([])).rejects.toThrow(/group key is missing/);
+    fs.writeFileSync(keyFile, groupKey, { mode: 0o600 });
+    await start([]);
     fs.chmodSync(path.join(root(), '.group-key'), 0o644);
     await expect(start([])).rejects.toThrow(/readable only by you/);
   });
@@ -370,6 +408,15 @@ describe('command', () => {
     expect(() => verifyExport(target)).toThrow(/row hash/);
     replace('records.jsonl', records);
     expect(() => verifyExport(target)).not.toThrow();
+    const lines = records.trim().split('\n');
+    const heldoutFirst = [...lines.slice(8), ...lines.slice(0, 8)];
+    replace('records.jsonl', `${heldoutFirst.join('\n')}\n`);
+    expect(() => verifyExport(target)).toThrow(/fixed order/);
+    const reserved = fs.readFileSync(path.join(target, 'reserved.jsonl'), 'utf8');
+    replace('records.jsonl', records);
+    replace('reserved.jsonl', '');
+    expect(() => verifyExport(target)).toThrow(/wrong part/);
+    replace('reserved.jsonl', reserved);
     replace('train.jsonl', '');
     expect(() => verifyExport(target)).toThrow(/train.jsonl does not match the records/);
   });
