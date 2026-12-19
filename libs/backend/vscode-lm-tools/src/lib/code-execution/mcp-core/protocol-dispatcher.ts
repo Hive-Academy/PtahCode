@@ -290,6 +290,10 @@ import type {
 } from '@ptah-extension/platform-core';
 import { isPhaseToolDenied } from './mcp-caller-phase-filter';
 import {
+  writeContainedScreenshot,
+  type ScreenshotSaveResult,
+} from './screenshot-save-path';
+import {
   hostToolNames,
   listGatewayToolsForList,
   routeGatewayCall,
@@ -2434,7 +2438,7 @@ async function handleIndividualTool(
           format?: 'png' | 'jpeg' | 'webp';
           quality?: number;
           fullPage?: boolean;
-          saveTo?: string;
+          saveTo?: string | null;
         };
         // No format given: a saveTo extension names it, so the bytes match the
         // file name; otherwise the namespace default (jpeg) applies.
@@ -2443,25 +2447,20 @@ async function handleIndividualTool(
           quality,
           fullPage,
         });
-        if (saveTo && screenshotResult.data && !screenshotResult.error) {
-          try {
-            const filePath = await resolveScreenshotPath(
-              saveTo,
-              screenshotResult.format,
-              ptahAPI,
-            );
-            const dir = path.dirname(filePath);
-            if (!fs.existsSync(dir)) {
-              fs.mkdirSync(dir, { recursive: true });
-            }
-            fs.writeFileSync(
-              filePath,
-              Buffer.from(screenshotResult.data, 'base64'),
-            );
-            screenshotResult.filePath = filePath;
-          } catch (saveError) {
+        let notSavedNote = '';
+        if (
+          saveTo !== undefined &&
+          saveTo !== null &&
+          screenshotResult.data &&
+          !screenshotResult.error
+        ) {
+          const saved = await saveScreenshot(saveTo, screenshotResult, ptahAPI);
+          if (saved.ok) {
+            screenshotResult.filePath = saved.filePath;
+          } else {
+            notSavedNote = ` | Not saved: ${saved.reason}`;
             deps.logger.warn(
-              `Failed to save screenshot: ${saveError instanceof Error ? saveError.message : String(saveError)}`,
+              `Screenshot not saved: ${saved.reason}`,
               'ProtocolHandlers',
             );
           }
@@ -2474,7 +2473,7 @@ async function handleIndividualTool(
                 ? 'image/webp'
                 : 'image/png';
 
-          const captured = `Screenshot captured (${screenshotResult.format}, ~${Math.round((screenshotResult.data.length * 3) / 4 / 1024)}KB)`;
+          const captured = `Screenshot captured (${screenshotResult.format}, ~${Math.round((screenshotResult.data.length * 3) / 4 / 1024)}KB)${notSavedNote}`;
           // The transcript gets a bounded one-line summary, not a second copy
           // of the image; the response caption keeps the full saved path.
           runObserver(() =>
@@ -5108,34 +5107,26 @@ function screenshotFormatForPath(
 }
 
 /**
- * Resolve the screenshot file path from the saveTo parameter.
- * - Absolute paths are used as-is.
- * - Relative paths / filenames are placed under {workspace}/.ptah/screenshots/
- * - If no extension, the format is appended.
+ * Save screenshot bytes under `.ptah/screenshots` of the caller's workspace.
+ * A refusal or a failure is returned, so the image still reaches the caller.
  */
-async function resolveScreenshotPath(
-  saveTo: string,
-  format: string,
+async function saveScreenshot(
+  saveTo: unknown,
+  screenshot: { data: string; format: string },
   ptahAPI: PtahAPI,
-): Promise<string> {
-  let filePath = saveTo.trim();
-
-  const ext = path.extname(filePath);
-  if (!ext) {
-    filePath = `${filePath}.${format}`;
+): Promise<ScreenshotSaveResult> {
+  let workspaceRoot: string | undefined;
+  try {
+    workspaceRoot = (await ptahAPI.workspace.getInfo())?.path;
+  } catch {
+    // degradation-audit: optional-capability - the caller reports the reason
+    // next to the image.
+    return { ok: false, reason: 'the workspace folder could not be read' };
   }
-
-  if (path.isAbsolute(filePath)) {
-    return filePath;
-  }
-
-  const info = await ptahAPI.workspace.getInfo();
-  const workspaceRoot = info?.path;
-
-  return path.join(
-    workspaceRoot || process.cwd(),
-    '.ptah',
-    'screenshots',
-    filePath,
+  return writeContainedScreenshot(
+    saveTo,
+    screenshot.format,
+    workspaceRoot,
+    Buffer.from(screenshot.data, 'base64'),
   );
 }
