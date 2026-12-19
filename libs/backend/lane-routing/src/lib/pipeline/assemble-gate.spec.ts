@@ -5,7 +5,7 @@ import {
 } from '../contracts/route-decide-result.schema';
 import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import type { UnavailablePhase } from '../ranking/hard-constraints';
-import { assembleGateResult, missingCapabilityLabel } from './assemble-gate';
+import { assembleGateResult, fallbackEffortDisposition, missingCapabilityLabel } from './assemble-gate';
 import type { GatheredCall } from './gather';
 import type { ModelRequestOutcome } from './model-refine';
 import {
@@ -1083,4 +1083,9 @@ describe('assembleGateResult trace and explanations', () => {
       'and 31 more diagnostic entries omitted',
     ]);
   });
+});
+
+it('allows Codex API effort and maps max without native effort metadata', () => {
+  expect(fallbackEffortDisposition('codex-api', 'high')).toBe('fallback-allowlist');
+  expect(fallbackEffortDisposition('codex-api', 'max')).toBe('fallback-mapped');
 });

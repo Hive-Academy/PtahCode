@@ -1,8 +1,8 @@
-import { LANE_DEFAULT_MODEL, type LaneLimitState } from '@ptah-extension/shared';
+import { LANE_DEFAULT_MODEL, STRENGTH_TAGS, type LaneLimitState } from '@ptah-extension/shared';
 import type { ModelEffort } from '../contracts/route-decide-result.schema';
 import { ANY_EFFORT, type EffortBucket } from '../matrix/choice-evidence';
 import { AUTOMATIC_MATRIX_MODEL } from '../matrix/local-derivation';
-import { FAMILY_PROFILE_MODEL } from '../matrix/matrix.types';
+import { FAMILY_PROFILE_MODEL, type StrengthProfile } from '../matrix/matrix.types';
 import type {
   CompactSystemOneState,
   SystemOneQuestions,
@@ -39,6 +39,7 @@ export interface DecisionOption {
   readonly family: string;
   readonly model: string;
   readonly effort?: ModelEffort;
+  readonly strength?: Pick<StrengthProfile, 'tags' | 'confidence'>;
   readonly limitState: LaneLimitState;
   readonly score: number;
   /** Compact lane facts text (`formatLaneFactsCompact`); absent when nothing notable. */
@@ -92,6 +93,18 @@ export interface DecisionPayload {
   readonly questions: SystemOneQuestions;
 }
 
+/** The score already includes shrinkage. These hints describe the prior only. */
+function strengthHints({ strength }: DecisionOption): string[] {
+  if (!strength) return [];
+  const { tags, confidence } = strength;
+  const allowed = STRENGTH_TAGS.filter((tag) => tags.includes(tag)).slice(0, 3);
+  const hints = allowed.length ? [`tags ${allowed.join('/')}`] : [];
+  if (Number.isFinite(confidence) && confidence >= 0 && confidence <= 1) {
+    hints.push(`prior uncertainty ${Math.round((1 - confidence) * 100)}%`);
+  }
+  return hints;
+}
+
 /** The option text carried by the structured-provider prompt. */
 export function formatDecisionOptionLabel(option: DecisionOption): string {
   return [
@@ -101,6 +114,7 @@ export function formatDecisionOptionLabel(option: DecisionOption): string {
     ...(option.effort === undefined ? [] : [`effort ${option.effort}`]),
     `limit state ${option.limitState}`,
     `score ${option.score}`,
+    ...strengthHints(option),
     ...(option.facts === undefined || option.facts === '' ? [] : [`facts ${option.facts}`]),
   ].join(', ');
 }
@@ -193,7 +207,8 @@ export function buildDecisionPayload(input: DecisionPayloadInput): DecisionPaylo
           }
         }
         const facts = option.facts ?? '';
-        criteria[`o${index + 1}`] = `${executor} ${option.score} ${option.limitState} ${samples}${facts === '' ? '' : ` | ${facts}`}`;
+        const hints = strengthHints(option).map((hint) => ` ${hint}`).join('');
+        criteria[`o${index + 1}`] = `${executor} ${option.score} ${option.limitState} ${samples}${hints}${facts === '' ? '' : ` | ${facts}`}`;
       });
     } else {
       Object.assign(criteria, question.criteria);

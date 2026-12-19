@@ -17,7 +17,9 @@ import {
   type CDPSession,
 } from '../../support/perf-page-capture';
 import {
+  closePreviousSessionsAfterOpen,
   makeSessionFixture,
+  openPreviousSessions,
   prepareCanvasWithSessions,
   sessionRowButton,
 } from '../../support/perf-session-fixture';
@@ -461,7 +463,9 @@ test('records Electron navigation and session motion S1-S8', async ({ ui, electr
   const nav = (name: string) => page.getByRole('tab', { name, exact: true });
   const cards = () => page.locator('ptah-canvas-rail-board:visible ptah-canvas-rail [data-rail-card]');
   const openAndFocusSession = async (name: string, minimumCards: number) => {
+    await openPreviousSessions(page);
     await sessionRowButton(page, name).click();
+    await closePreviousSessionsAfterOpen(page);
     await expect.poll(() => cards().count(), { timeout: 20_000 }).toBeGreaterThanOrEqual(minimumCards);
     await cards().getByRole('button', { name: `${name}, done` }).evaluate((el) => {
       (window as Window & { __ptahMotionProbe?: { rearm: () => void } }).__ptahMotionProbe?.rearm();

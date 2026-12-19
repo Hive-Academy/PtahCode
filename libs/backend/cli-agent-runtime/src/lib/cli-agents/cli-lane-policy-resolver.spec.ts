@@ -430,3 +430,20 @@ describe('CLI lane policy resolver', () => {
     });
   });
 });
+
+describe('Codex API policy', () => {
+  it.each([false, true])('denies network under a plan parent (resume=%s)', (resume) => {
+    const policy = { permission: 'yolo', network: 'allow' } as const;
+    expect(resolveCliLanePolicy({
+      cli: 'codex-api', manifest, saved: {}, parentLevel: 'plan',
+      request: resume ? {} : policy, resumePolicy: resume ? policy : undefined,
+    })).toMatchObject({ permission: 'plan', network: 'deny', networkSource: 'parent-plan' });
+  });
+
+  it('uses the legacy sandbox when only the subscription row is saved', () => {
+    expect(resolveCliLanePolicy({
+      cli: 'codex-api', manifest, saved: { codex: { permission: 'yolo' } },
+      request: {}, legacyCodexMode: 'read-only',
+    })).toMatchObject({ permission: 'plan', network: 'deny' });
+  });
+});

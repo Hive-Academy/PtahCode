@@ -124,7 +124,8 @@ describe('injectSessionStatsSource cache projection', () => {
     const stats = source();
     mainSnapshot.set({ tokenCount: 42 } as SessionStatsEntry);
     expect(stats.inputs()?.cache).toBeNull();
-    mainSnapshot.set({ tokenCount: 42, cache: { ...cache, expiresAt: 'bad' } } as SessionStatsEntry);
+    // Simulate a malformed cache timestamp arriving over the wire.
+    mainSnapshot.set({ tokenCount: 42, cache: { ...cache, expiresAt: 'bad' } } as unknown as SessionStatsEntry);
     expect(stats.inputs()?.cache).toBeNull();
     expect(stats.inputs()?.snapshot?.tokenCount).toBe(42);
     available.set(false);
@@ -289,6 +290,12 @@ describe('lane usage mapping', () => {
       { type: 'info', content: '', usage: { inputTokens: 20, outputTokens: 7921, costUsd: 1.1586 } },
     ],
   } as MonitoredAgent;
+
+  it('labels restored Codex API runs with the product name and retains the lane id', () => {
+    expect(toStatsLimitLaneRun({ ...agent, cli: 'codex-api' })).toMatchObject({
+      cli: 'codex-api', cliLabel: 'Codex', cliLabelSource: 'product',
+    });
+  });
 
   it('uses the lane card segment fallback, marks it partial, and leaves session totals separate', () => {
     const run = toStatsLimitLaneRun(agent);

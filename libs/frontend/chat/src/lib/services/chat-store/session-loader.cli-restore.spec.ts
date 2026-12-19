@@ -82,6 +82,7 @@ describe('SessionLoaderService — CLI agent cards on reopen', () => {
       activeTabStatus: computed(() => idle()),
       activeTabId: computed(() => idle()),
       tabs: computed(() => [{ id: TAB, claudeSessionId: SESSION }]),
+      visibleTabIds: signal<ReadonlySet<string>>(new Set()).asReadonly(),
       findTabBySessionId: jest.fn(() => undefined),
       openSessionTab: jest.fn(() => TAB),
       switchTab: jest.fn(),

@@ -132,7 +132,20 @@ export {
   type LiveModelStats,
 } from './lib/molecules/session/session-stats-summary.component';
 export { buildStatsLimitViewModel } from './lib/molecules/session/plan-limits/stats-limit-view-model';
-export { ProviderLaneLimitTileComponent } from './lib/molecules/session/plan-limits/provider-lane-limit-tile.component';
+export { InspectorLimitsDialsComponent } from './lib/molecules/session/plan-limits/inspector-limits-dials.component';
+export {
+  inspectorLimitProvider,
+  inspectorLimitProviders,
+  inspectorLimitStateClass,
+  inspectorLimitStateWords,
+  inspectorWindowCount,
+  shortWindowLabel,
+  LEDGER_SEGMENTS,
+  type InspectorLimitCell,
+  type InspectorLimitFamily,
+  type InspectorLimitProvider,
+  type InspectorLimitState,
+} from './lib/molecules/session/plan-limits/inspector-limit-presentation';
 export type {
   InspectorLaneRunDetail,
   ProviderLaneLimitModel,

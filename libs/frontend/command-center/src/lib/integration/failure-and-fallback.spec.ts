@@ -184,7 +184,7 @@ describe('Command Center failure and fallback integration', () => {
     fixture.destroy();
   });
 
-  it('shows a failed delegated lane in the list, speaks the failure once and keeps the root usable', async () => {
+  it('shows a failed delegated lane in the list without speaking a template line, and keeps the root usable', async () => {
     const { fixture, projectionInput, rpc, pulses } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
@@ -230,9 +230,8 @@ describe('Command Center failure and fallback integration', () => {
     const spoken = callsOf(rpc)
       .filter(([method]) => method === 'voice:synthesize')
       .map(([, request]) => JSON.stringify(request));
-    expect(
-      spoken.filter((text) => text.includes('CLI agent failed')),
-    ).toHaveLength(1);
+    expect(spoken.join(' ')).not.toContain('lane-1');
+    expect(spoken.join(' ')).not.toContain('CLI agent');
     expect(page.projection().nodes[0]?.state).not.toBe('failed');
     expect(await page.sendCommand('Retry the lane work')).toBe(true);
     fixture.destroy();

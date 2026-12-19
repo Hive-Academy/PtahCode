@@ -38,6 +38,8 @@ export const EXPECTED_ABSENT_CAPABILITIES = [
   // main process owns the SSH transport and pairing tokens (TASK_2026_858).
   // Disabling this capability excludes the entire shared machine RPC group.
   'remoteMachines',
+  // desktop-only remote browser host
+  'remoteAccess',
   // Guided CLI install and sign-in (`agent:installCli`, `agent:openCliSignIn`,
   // TASK_2026_2421) open a terminal window and stream installer output to a
   // renderer; only the desktop app binds the runner and the launcher.

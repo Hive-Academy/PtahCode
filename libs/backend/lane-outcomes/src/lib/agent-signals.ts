@@ -5,6 +5,14 @@ import {
   type LaneOutcomeRecord,
 } from '@ptah-extension/shared';
 
+// Mirrors CAPACITY_FAILURE_CLASSES in lane-routing/src/lib/matrix/local-derivation.ts.
+const CAPACITY_FAILURE_CLASSES = new Set<LaneFailureClass>([
+  'usage-limit',
+  'auth',
+  'timeout',
+  'infrastructure',
+]);
+
 export function computeAgentSignals(
   records: readonly LaneOutcomeRecord[],
   windowDays: number,
@@ -19,14 +27,17 @@ export function computeAgentSignals(
   const result: Record<string, AgentOutcomeSignals> = {};
   for (const [slug, rows] of grouped) {
     // A caller stop says nothing about the agent: no rate, no failure tally.
-    const judged = rows.filter((row) => row.failureClass !== LANE_USER_STOP_CLASS);
+    const completed = rows.filter((row) => row.failureClass !== LANE_USER_STOP_CLASS);
+    const judged = completed.filter(
+      (row) => row.failureClass === null || !CAPACITY_FAILURE_CLASSES.has(row.failureClass),
+    );
     const verified = judged.filter((row) => row.verdict !== 'unverified');
     const reviewed = judged.filter((row) => row.finalReview !== null);
     const failures = new Map<
       LaneFailureClass,
       { count: number; latest: number }
     >();
-    for (const row of judged) {
+    for (const row of completed) {
       if (row.failureClass === null) continue;
       const previous = failures.get(row.failureClass);
       failures.set(row.failureClass, {

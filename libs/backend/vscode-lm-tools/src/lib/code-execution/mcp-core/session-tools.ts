@@ -16,6 +16,7 @@ import {
 import type { MCPToolDefinition } from '../types';
 import {
   SessionClearFinishedArgsSchema,
+  SessionCloseArgsSchema,
   SessionHandoffArgsSchema,
   SessionReadArgsSchema,
   SessionSendArgsSchema,
@@ -29,6 +30,7 @@ export const SESSION_SEND_TOOL_NAME = 'ptah_session_send';
 export const SESSION_STATUS_TOOL_NAME = 'ptah_session_status';
 export const SESSION_READ_TOOL_NAME = 'ptah_session_read';
 export const SESSION_STOP_TOOL_NAME = 'ptah_session_stop';
+export const SESSION_CLOSE_TOOL_NAME = 'ptah_session_close';
 export const SESSION_CLEAR_FINISHED_TOOL_NAME = 'ptah_session_clear_finished';
 export const SESSION_HANDOFF_TOOL_NAME = 'ptah_session_handoff';
 
@@ -38,6 +40,7 @@ export const SESSION_TOOL_NAMES = [
   SESSION_STATUS_TOOL_NAME,
   SESSION_READ_TOOL_NAME,
   SESSION_STOP_TOOL_NAME,
+  SESSION_CLOSE_TOOL_NAME,
   SESSION_CLEAR_FINISHED_TOOL_NAME,
   SESSION_HANDOFF_TOOL_NAME,
 ] as const;
@@ -55,6 +58,9 @@ function inputSchemaOf(schema: z.ZodType): InputSchema {
   const { $schema: _ignoredSchemaKeyword, ...fragment } = generated;
   return { ...fragment, type: 'object' } as InputSchema;
 }
+
+const FIX_BRIEF =
+  'For fixes include write paths, read ranges and a verify command. ';
 
 const HELD_NOTE =
   'Every ptah_session_* result ends with any completion a child produced ' +
@@ -75,18 +81,20 @@ export function buildSessionStartTool(): MCPToolDefinition {
     description:
       'Start a child chat session on a new branch and worktree; attachToSessionId ' +
       '(same taskId and branch) shares one, kept on failure. phase and skills are ' +
-      'optional. Low memory queues the start; stop cancels ' +
-      "it. It opens in the user's tab and runs unattended: file edits " +
+      'optional. taskId needs a task.md. ' +
+      'Low memory queues the start; stop cancels ' +
+      "it. It runs unattended in the user's tab: file edits " +
       'and allowlisted Bash run without asking; other actions wait in that ' +
-      'tab, then are denied. Steer with ptah_session_send. The child reports with ' +
-      'ptah_agent_report; completion is pushed here after each turn. A task starting ' +
+      'tab, then are denied. Steer with ptah_session_send; completion is pushed ' +
+      'here after each turn. A task starting ' +
       'with "/" is a slash command. Children cannot start sessions. Succession ' +
-      'sets handed-off status with succeededBy. The user owns merge, PR and cleanup; ' +
-      'branch and worktree remain. No permission, path or parent argument: you are ' +
+      'sets handed-off status with succeededBy. The user owns merge, PR and cleanup. ' +
+      'No permission, path or parent argument: you are ' +
       'the parent. Refusals include a code. Without model or effort the host ranks by ' +
       'phase.kind or workKind: code work gets a balanced model at high effort, ' +
       'investigation, security and design get the most capable model; set workKind ' +
       "'coordination' for Git, CI or status work only. " +
+      FIX_BRIEF +
       SESSION_START_TIMEOUT_NOTE +
       ' ' +
       HELD_NOTE,
@@ -99,12 +107,10 @@ export function buildSessionSendTool(): MCPToolDefinition {
   return {
     name: SESSION_SEND_TOOL_NAME,
     description:
-      'Send a message to one of your child sessions: the primary way to steer ' +
-      'it. mode "queue" (default) starts a turn now when it is idle, or holds ' +
-      'the message until its current turn ends. "steer" also queues while busy. ' +
-      '"if-idle" delivers only ' +
-      'when it is idle and is refused as busy otherwise. The result states the ' +
-      'effect, or the refusal with its reason. ' +
+      'Message your child session. ' +
+      FIX_BRIEF +
+      'Modes "queue" (default) and "steer" start a turn if idle or queue until ' +
+      'turn end. "if-idle" refuses busy sessions. Returns effect or refusal reason. ' +
       HELD_NOTE,
     inputSchema: inputSchemaOf(SessionSendArgsSchema),
   };
@@ -147,11 +153,26 @@ export function buildSessionStopTool(): MCPToolDefinition {
   return {
     name: SESSION_STOP_TOOL_NAME,
     description:
-      'Stop a child when its turn is quiet, or cancel a queued start. ' +
+      'End the running child or cancel a queued start. ' +
+      'Keeps the finished record and tab. Use ptah_session_close after the PR merges. ' +
       'On a handed-off id it refuses and names the successor unless followHandoff: true. ' +
       'Tab, transcript, worktree and branch remain. ' +
       HELD_NOTE,
     inputSchema: inputSchemaOf(SessionStopArgsSchema),
+  };
+}
+
+/** Build the `ptah_session_close` tool definition. */
+export function buildSessionCloseTool(): MCPToolDefinition {
+  return {
+    name: SESSION_CLOSE_TOOL_NAME,
+    description:
+      'Close a child session in one step: ends it if quiet, clears it from the child list, ' +
+      'and closes its renderer tab (defers tab close if a turn is still ending). ' +
+      'Refuses with a code on a live turn, queued messages, unsent input, pending permission, ' +
+      'or pending handoff. Worktrees, branches and transcripts remain. ' +
+      HELD_NOTE,
+    inputSchema: inputSchemaOf(SessionCloseArgsSchema),
   };
 }
 
@@ -160,7 +181,7 @@ export function buildSessionClearFinishedTool(): MCPToolDefinition {
   return {
     name: SESSION_CLEAR_FINISHED_TOOL_NAME,
     description:
-      'Removes only finished children from the caller\'s session list and reports cleared and skipped ids. ' +
+      "Removes only finished children from the caller's session list and reports cleared and skipped ids. " +
       'Optional closeTabs: true also closes the renderer tabs of cleared sessions. ' +
       'Tabs with unsent input, a live turn, queued messages or background work stay open and are reported. ' +
       'Transcripts stay in Previous sessions. Worktrees and branches are never deleted. ' +

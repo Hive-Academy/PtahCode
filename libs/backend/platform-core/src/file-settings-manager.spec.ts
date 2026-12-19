@@ -403,6 +403,52 @@ describe('PtahFileSettingsManager', () => {
       ]);
     });
 
+    it('invalidates routing and reloads benchmark sources as one registry', async () => {
+      const key = 'agentOrchestration.benchmarkSources';
+      const registry = {
+        version: 1,
+        sources: [
+          { id: 'ptah', kind: 'packaged', enabled: false, weight: 1 },
+          {
+            id: 'team',
+            kind: 'local',
+            enabled: true,
+            weight: 3,
+            document: {
+              schemaVersion: 1,
+              name: 'Team',
+              rows: [
+                {
+                  board: 'bench',
+                  revision: '1',
+                  reference: 'https://example.org/board',
+                  row: 'a',
+                  licenseId: 'MIT',
+                  asOf: '2024-01-01',
+                  fetchedAt: '2024-02-01',
+                  modelId: 'gpt-6.2-astra',
+                  effort: 'high',
+                  taskKind: 'implement',
+                  rank: 1,
+                  population: 2,
+                  tags: ['backend'],
+                },
+              ],
+            },
+          },
+        ],
+      };
+      const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      const generation = writer.getRoutingConfigurationGeneration();
+      await writer.set(key, registry);
+      expect(writer.getRoutingConfigurationGeneration()).toBe(generation + 1);
+
+      const reader = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(reader.get(key)).toEqual(registry);
+      expect(reader.get(`${key}.version`)).toBeUndefined();
+      expect(reader.get(`${key}.sources`)).toBeUndefined();
+    });
+
     it('reloads saved CLI lane defaults as one map', async () => {
       const defaults = {
         codex: { permission: 'plan', network: 'deny' },
@@ -483,7 +529,8 @@ describe('PtahFileSettingsManager', () => {
     it('persists spawn routing policy changes and advances the routing generation', async () => {
       const key = 'agentOrchestration.spawnRoutingPolicy';
       const writer = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
-      for (const policy of ['off', 'enforce']) {
+      expect(writer.get(key)).toBe('enforce');
+      for (const policy of ['off', 'advise', 'enforce']) {
         const generation = writer.getRoutingConfigurationGeneration();
         await writer.set(key, policy);
         expect(writer.getRoutingConfigurationGeneration()).toBe(generation + 1);

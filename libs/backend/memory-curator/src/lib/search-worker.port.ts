@@ -54,6 +54,7 @@ export interface ISqliteSearchWorker {
     query: string,
     topK: number,
     workspaceRoot?: string,
+    deadlineMs?: number,
   ): Promise<CodeSymbolHitPage>;
   searchSymbolPage(
     params: CodeSymbolSearchParams,

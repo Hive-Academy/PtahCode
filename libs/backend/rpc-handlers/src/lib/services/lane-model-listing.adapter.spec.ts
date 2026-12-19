@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 
 jest.mock('@ptah-extension/cli-agent-runtime', () => ({
+  AgentSpawnEnvironment: { configuredModel: jest.fn() },
   CLI_AGENT_RUNTIME_TOKENS: {
     SDK_PTAH_CLI_CONFIG_PERSISTENCE: Symbol.for('SdkPtahCliConfigPersistence'),
   },
@@ -21,6 +22,7 @@ import type {
   EffortSupport,
   PtahCliConfig,
 } from '@ptah-extension/shared';
+import { AgentSpawnEnvironment } from '@ptah-extension/cli-agent-runtime';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { CliModelListService } from './cli-model-list.service';
 import { LaneModelListingAdapter } from './lane-model-listing.adapter';
@@ -37,6 +39,7 @@ type ListedCliModels = Awaited<ReturnType<CliModelListService['listAll']>>;
 function emptyListed(): ListedCliModels {
   return {
     codex: [],
+    'codex-api': [],
     copilot: [],
     cursor: [],
     antigravity: [],
@@ -127,6 +130,7 @@ function makeHarness(options?: {
     { loadConfigs },
     { fetchModels },
     { getProviderKey, getCredential },
+    { getConfiguration: jest.fn() },
   );
   return {
     adapter,
@@ -142,6 +146,17 @@ function makeHarness(options?: {
 }
 
 describe('LaneModelListingAdapter', () => {
+  it('reads the spawn fallback live and tolerates unavailable settings', () => {
+    const { adapter } = makeHarness();
+    const read = jest.mocked(AgentSpawnEnvironment.configuredModel);
+    read.mockReturnValueOnce('chosen').mockImplementationOnce(() => {
+      throw new Error('unavailable');
+    });
+    expect(adapter.configuredModel('codex')).toBe('chosen');
+    expect(read).toHaveBeenCalledWith(expect.anything(), 'codex');
+    expect(adapter.configuredModel('codex')).toBeUndefined();
+  });
+
   it('keeps model provenance and prefers native row efforts over the service lookup', async () => {
     const native = {
       provenance: 'native',

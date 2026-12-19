@@ -18,6 +18,7 @@ export const CLI_PROVIDER_MARK_IDS: Readonly<
   Record<CliType | 'claude', string>
 > = {
   codex: 'codex',
+  'codex-api': 'codex',
   copilot: 'copilot',
   cursor: 'cursor',
   antigravity: 'antigravity',

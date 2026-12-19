@@ -64,6 +64,8 @@ function buildVscodeService(storedState: unknown = null) {
   });
   return {
     isElectron: true,
+    isRemoteClient: false,
+    isAvailableRemotely: jest.fn<boolean, [string]>(),
     config: configSignal.asReadonly(),
     getState: jest.fn().mockReturnValue(storedState),
     setState: jest.fn(),
@@ -1715,6 +1717,78 @@ describe('ElectronLayoutService — addFolder()', () => {
   afterEach(() => {
     jest.useRealTimers();
     TestBed.resetTestingModule();
+  });
+
+  it.each([false, true])(
+    'uses the native picker when available (isRemoteClient=%s)',
+    async (isRemoteClient) => {
+      setup(buildRpc(rpcSuccess(undefined)));
+      vscodeService.isRemoteClient = isRemoteClient;
+      vscodeService.isAvailableRemotely.mockReturnValue(isRemoteClient);
+      rpc.call.mockClear().mockResolvedValueOnce(rpcSuccess({ path: null }));
+
+      expect(await service.addFolder('open')).toBe('cancelled');
+      expect(rpc.call.mock.calls).toEqual([
+        ['workspace:addFolder', { mode: 'open' }, { timeout: 300_000 }],
+      ]);
+    },
+  );
+
+  describe('remote client without a native picker', () => {
+    const open = { path: '/open', name: 'Open' };
+    const recent = { path: '/recent', name: 'Recent project' };
+
+    beforeEach(() => {
+      setup(buildRpc(rpcSuccess(undefined)));
+      vscodeService.isRemoteClient = true;
+      vscodeService.isAvailableRemotely.mockReturnValue(false);
+      service.setWorkspaceFolders([open]);
+      rpc.call.mockClear();
+    });
+
+    afterEach(() => {
+      expect(vscodeService.isAvailableRemotely).toHaveBeenCalledWith('workspace:addFolder');
+      expect(rpc.call).toHaveBeenCalledWith('workspace:listRecent', {});
+      expect(rpc.call.mock.calls.map(([method]) => method)).not.toContain('workspace:addFolder');
+    });
+
+    it('adds and switches to the first recent path that is not open', async () => {
+      rpc.call.mockResolvedValueOnce(rpcSuccess({
+        workspaces: [
+          { ...open, name: 'Other label', lastOpenedAt: 3 },
+          { ...recent, lastOpenedAt: 2 },
+          { path: '/older', name: 'Older', lastOpenedAt: 1 },
+        ],
+      }));
+      const switchWorkspace = jest.spyOn(service, 'switchWorkspace');
+
+      expect(await service.addFolder()).toBe('added');
+      expect(service.workspaceFolders()).toEqual([open, recent]);
+      expect(switchWorkspace).toHaveBeenCalledWith(1);
+    });
+
+    it('cancels when all recent paths are open', async () => {
+      rpc.call.mockResolvedValueOnce(rpcSuccess({
+        workspaces: [{ ...open, lastOpenedAt: 1 }],
+      }));
+      const switchWorkspace = jest.spyOn(service, 'switchWorkspace');
+
+      expect(await service.addFolder()).toBe('cancelled');
+      expect(service.workspaceFolders()).toEqual([open]);
+      expect(switchWorkspace).not.toHaveBeenCalled();
+    });
+
+    it('reports a failed recent workspace result', async () => {
+      rpc.call.mockResolvedValueOnce(new RpcResult(false, undefined, undefined, undefined));
+      expect(await service.addFolder()).toBe('failed');
+      expect(service.workspaceFolders()).toEqual([open]);
+    });
+
+    it('reports a rejected recent workspace request', async () => {
+      rpc.call.mockRejectedValueOnce(new Error('Disconnected'));
+      expect(await service.addFolder('create')).toBe('failed');
+      expect(service.workspaceFolders()).toEqual([open]);
+    });
   });
 
   it('does not mutate state when user cancels dialog (no path returned)', async () => {

@@ -10,7 +10,7 @@ import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
  */
 
 import * as path from 'path';
-import { SYSTEM_CLI_TYPES, type McpToolProfile } from '@ptah-extension/shared';
+import { OUTCOME_TASK_KINDS, SYSTEM_CLI_TYPES, type McpToolProfile } from '@ptah-extension/shared';
 import {
   DASHBOARD_LIMITS,
   describeDashboardLimits,
@@ -62,7 +62,7 @@ MEMORY/CORPUS: ptah.memory.* (search/list memories), ptah.corpus.* (build/list/r
 HARNESS: ptah.harness.* (skill + MCP discovery, install, and proposeConfig)
 TASKS: ptah.tasks.* (task specs: create, update, get, paged list, check)
 CRON: ptah.cron.* (scheduled jobs: list, get, create, update, toggle, delete, runNow, runs, nextFire)
-SESSION: ptah.session.* (child sessions: start, send, status, read, stop, handoff)
+SESSION: ptah.session.* (child sessions: start, send, status, read, stop, close, clearFinished, handoff)
 ROUTE: ptah.route.* (decide which agent or model should take a task)
 BROWSER: ptah.browser.* (navigate, evaluate, type, record in a browser page)
 SKILL: ptah.skill.* (list and describe promoted skills)
@@ -463,7 +463,7 @@ WORKFLOW DEPTH:
 
 STATE MANAGEMENT:
 - getState(taskId) - Get current orchestration state for a task
-- setState(taskId, partialState) - Update orchestration state
+- setState(taskId, partialState) - Requires an existing task with a valid task.md (ptah_task_create)
 - getNextAction(taskId) - Get recommended next action: invoke-agent names a real agent; invoke-phase provides a phaseKind (for example \`plan\`)
 
 CLI AGENT DELEGATION (3-tier hierarchy):
@@ -557,8 +557,11 @@ exist is per-machine — call list() first rather than assuming a vendor.
 
 LIFECYCLE:
 - spawn(request) - Launch a CLI agent with a task
-  request: { task: string, cli?: ${SYSTEM_CLI_TYPES.map((cli) => `'${cli}'`).join('|')}, ptahCliId?: string, nativeConnectionId?: string, workingDirectory?: string, timeout?: number, files?: string[], taskFolder?: string, model?: string, modelTier?: 'opus'|'sonnet'|'haiku', resumeSessionId?: string, accountSelection?: { kind: 'omitted'|'ambient'|'named', profileId?: string } }
+  request: { task: string, taskKind?: ${OUTCOME_TASK_KINDS.map((kind) => `'${kind}'`).join('|')}, cli?: ${SYSTEM_CLI_TYPES.map((cli) => `'${cli}'`).join('|')}, ptahCliId?: string, nativeConnectionId?: string, workingDirectory?: string, timeout?: number, files?: string[], taskFolder?: string, model?: string, modelTier?: 'opus'|'sonnet'|'haiku', resumeSessionId?: string, accountSelection?: { kind: 'omitted'|'ambient'|'named', profileId?: string }, pinReason?: string, route?: { routeId: string, phaseId: string }, routingContext?: { taskType?: string, depth?: 'Full'|'Partial'|'Minimal', phaseId?: string, shape?: string } }
   returns: { agentId, cli, status, startedAt }
+  Under the default enforce policy, include a pinReason for an intentional lane pin,
+  including a fallback that changes the lane on a route. Reuse the matching route
+  for a planned phase or omit lane selectors and give routingContext for auto-routing.
   nativeConnectionId: cli antigravity only: 'antigravity-cli' (default, ${CONNECTION_DISPLAY_NAMES['antigravity-cli']}, agy CLI sign-in) or 'gemini-api' (${CONNECTION_DISPLAY_NAMES['gemini-api']}, saved Gemini API key).
   cli 'claude' is the system Claude lane (Claude Agent SDK session, Ptah tools
   over MCP; resumeSessionId continues its SDK session). modelTier applies only
@@ -602,8 +605,7 @@ WAITING (event-driven, no polling; a wait cannot outlast execute_code's own time
   result, not an error. Outside execute_code, use ptah_agent_status / ptah_agent_read with a bounded re-check instead.
 
 EXAMPLE:
-  const [agent] = (await ptah.agent.list()).filter((a) => a.installed);
-  const result = await ptah.agent.spawn({ task: 'Review auth code for security issues', cli: agent.cli });
+  const result = await ptah.agent.spawn({ task: 'Review the release notes for accuracy', taskKind: 'review' });
   const status = await ptah.agent.status(result.agentId);
   if (status.status === 'completed') {
     const output = await ptah.agent.read(result.agentId);

@@ -22,9 +22,14 @@ import {
   type LanePoolState,
   type LaneStateContext,
   type RoutingBypassEvent,
+  type SpawnRoutingPolicy,
 } from '@ptah-extension/shared';
 import {
+  DEFAULT_SPAWN_ROUTING_POLICY,
+  gatePinAttestationKey,
   LANE_ROUTING_TOKENS,
+  RouteDecideArgsSchema,
+  selectLimitWindow,
   type RouteLimitEvidence,
   type RouteCandidateSource,
   type RouteDecideArgs,
@@ -35,7 +40,12 @@ import {
   type RoutingBypassRecorderPort,
 } from '@ptah-extension/lane-routing';
 import type { AgentNamespace } from '../types';
-import { spawnLaneInRows, type SpawnRouteReader } from '../mcp-core/spawn-route-resolver';
+import {
+  bindSpawnRouteToAgent,
+  spawnLaneInRows,
+  type SpawnRouteReader,
+} from '../mcp-core/spawn-route-resolver';
+import { GatePinPolicyRefusal } from '../mcp-core/gate-pin-policy-refusal';
 import { effectiveLaneState, type AgentLimit } from '../mcp-core/agent-limit.formatter';
 import { composeEffectiveToolList, type EffectiveToolListDependencies } from '../mcp-core/effective-tool-list';
 import { laneMcpTokenCapability, type SessionChildEligibility } from '@ptah-extension/cli-agent-runtime';
@@ -110,37 +120,32 @@ function limitKey(row: Pick<CliDetectionResult, 'cli' | 'ptahCliId'>): string {
   return row.cli;
 }
 
-/**
- * The usage window `lanes[].window` reports (R9.2, A6): of the lane's
- * applicable windows, the one with the highest used percent; a window that
- * reports only a reset time is used when none reports a percent. Absent when
- * the usage source reports neither; never estimated.
- */
 type RouteLimitWindow = NonNullable<RouteLimitEvidence['window']>;
 type RecentLimitInputs = NonNullable<
   Awaited<ReturnType<NonNullable<RouteCandidateSource['recentLimitInputs']>>>
 > extends ReadonlyMap<string, infer V> ? V : never;
 
-export function laneLimitWindow(entry: Pick<AgentLimit, 'state'>): RouteLimitWindow | undefined {
-  let best: RouteLimitWindow | undefined;
-  for (const { window } of entry.state.windows) {
-    const percent = usedPercent(window.used);
+export function laneLimitWindow(
+  entry: Pick<AgentLimit, 'state'>,
+  now: number,
+  burnRatePenalty = true,
+): RouteLimitWindow | undefined {
+  const windows: RouteLimitWindow[] = [];
+  for (const { state, window } of entry.state.windows) {
+    if (window.disabled || state === 'estimate-only') continue;
+    const active = state === 'ok' || state === 'near-limit' || state === 'limit-reached' || state === 'not-confirmed';
+    const percent = active || state === 'aged' ? usedPercent(window.used) : undefined;
     const usedPct = percent === undefined ? null : Math.max(0, percent);
-    const resetsAt = window.resetsAt ?? null;
+    const resetsAt = state === 'reset-usage-unknown' && (window.resetsAt ?? 0) <= now ? null : window.resetsAt ?? null;
     if (usedPct === null && resetsAt === null) continue;
-    const better = best === undefined ||
-      (usedPct !== null && (best.usedPct === null || usedPct > best.usedPct));
-    if (better) {
-      best = {
-        name: window.label,
-        usedPct,
-        resetsAt,
-        kind: window.kind,
-        ...(window.durationMins === undefined ? {} : { durationMins: window.durationMins }),
-      };
-    }
+    // Facts and pool scoring recompute burn from kind or duration. Aged usage is display-only.
+    windows.push({
+      name: window.label, usedPct, resetsAt,
+      ...(state !== 'aged' && { kind: window.kind }),
+      ...(active && window.durationMins !== undefined && { durationMins: window.durationMins }),
+    });
   }
-  return best;
+  return selectLimitWindow(windows, now, burnRatePenalty);
 }
 
 /** Last-7-day API-key spend in USD (display only), or undefined when not known. */
@@ -179,8 +184,9 @@ export function buildRouteCandidateSource(
     // Local evidence on, like `ptah_agent_list`: a lane that list shows AT
     // LIMIT from a recent usage-limit failure (error-derived) must read the
     // same state here, or spawn and roster ranking offer it (issue #1734, O1).
+    const { burnRatePenalty, ...readOptions } = options ?? {};
     const listed = await agent.limits?.(rows, {
-      ...options,
+      ...readOptions,
       allowCliFallback: true,
       includeLocalEvidence: true,
     });
@@ -195,19 +201,20 @@ export function buildRouteCandidateSource(
             owner,
             snapshot,
             context,
-            pools: modelPoolKeys(owner.providerId).map((key) => ({
-              key,
-              label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
-              // Local evidence counts per pool: an error-derived at-limit on this
-              // pool must reach the router (issue #1734 review finding 2).
-              state: effectiveLaneState(
-                { ...entry, state: poolState(owner, snapshot, key, context) },
-                checkedAt,
-              ),
-            })),
+            pools: modelPoolKeys(owner.providerId).map((key) => {
+              const scoped = { ...entry, state: poolState(owner, snapshot, key, context) };
+              const window = laneLimitWindow(scoped, checkedAt, burnRatePenalty);
+              return {
+                key,
+                label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
+                // Include local error-derived blocks for this pool.
+                state: effectiveLaneState(scoped, checkedAt),
+                ...(window === undefined ? {} : { window }),
+              };
+            }),
           }
         : undefined;
-      const window = laneLimitWindow(entry);
+      const window = laneLimitWindow(entry, checkedAt, burnRatePenalty);
       const billing = laneBillingMode(entry.snapshot);
       const recentSpendUsd = recentSpendOf(entry.snapshot);
       map.set(limitKey(entry.row), {
@@ -320,11 +327,62 @@ export function buildRouteNamespace(
       ? null
       : { hasIDECapabilities: deps.hasIDECapabilities, disabledMcpNamespaces };
   }, deps.childSession);
-  return {
-    // Code Mode and the MCP tool share this boundary: pre-flight shows decoded
-    // proposals, never the option label (R18.1).
+  const routeNamespace: RouteNamespace = {
+    // Code Mode and the MCP tool share this boundary: validate strict args,
+    // enforce gate pin policy once, strip pinReason before storage/model calls,
+    // discard caller proof fields, and decode pre-flight proposals (R18.1, PR4 A1).
     decide: async (args, context) => {
-      const result = await service().decide(args, candidateSource(), context);
+      const parsed = RouteDecideArgsSchema.safeParse(args);
+      if (!parsed.success) {
+        const issues = parsed.error.issues
+          .map((issue) => `${issue.path.length > 0 ? issue.path.map(String).join('.') : '(root)'}: ${issue.message}`)
+          .join('; ');
+        throw new Error(`Invalid route decide arguments: ${issues}`);
+      }
+      const safeContext = context
+        ? {
+            ...(context.sessionKey !== undefined ? { sessionKey: context.sessionKey } : {}),
+            ...(context.deadlineAtMs !== undefined ? { deadlineAtMs: context.deadlineAtMs } : {}),
+          }
+        : undefined;
+      let forwardedArgs: RouteDecideArgs = parsed.data;
+      let validatedGatePins: Set<string> | undefined;
+      if (parsed.data.stage === 'gate-0.1' && parsed.data.pins && parsed.data.pins.length > 0) {
+        let policy: SpawnRoutingPolicy = DEFAULT_SPAWN_ROUTING_POLICY;
+        try {
+          const read = deps.readSpawnRoutingPolicy?.();
+          if (read === 'off' || read === 'advise' || read === 'enforce') policy = read;
+        } catch {
+          policy = DEFAULT_SPAWN_ROUTING_POLICY;
+        }
+        const seenPinPhases = new Set<string>();
+        for (const pin of parsed.data.pins) {
+          if (seenPinPhases.has(pin.phaseId)) {
+            throw new Error(`Duplicate gate pin for phase "${pin.phaseId}".`);
+          }
+          seenPinPhases.add(pin.phaseId);
+          if (policy === 'enforce' && pin.pinReason === undefined) {
+            throw new GatePinPolicyRefusal(
+              `Gate pin for phase "${pin.phaseId}" (${pin.executor}) requires a pinReason under enforce policy.`,
+            );
+          }
+          if (pin.pinReason !== undefined) {
+            validatedGatePins ??= new Set<string>();
+            validatedGatePins.add(gatePinAttestationKey(pin.phaseId, pin.executor));
+          }
+        }
+        forwardedArgs = {
+          ...parsed.data,
+          pins: parsed.data.pins.map(({ pinReason: _reason, ...pin }) => pin),
+        };
+      }
+      const result = await service().decide(
+        forwardedArgs,
+        candidateSource(),
+        validatedGatePins !== undefined
+          ? { ...safeContext, validatedGatePins }
+          : safeContext,
+      );
       return result.stage === 'pre-flight' ? toPreflightWire(result) : result;
     },
     readSpawnRoutingPolicy: deps.readSpawnRoutingPolicy,
@@ -373,5 +431,17 @@ export function buildRouteNamespace(
       const resolved = resolveRouteDecideService(deps.container);
       return resolved?.spawnFacts?.bind(resolved);
     },
+    get sessionPhaseContext(): SpawnRouteReader['sessionPhaseContext'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.sessionPhaseContext?.bind(resolved);
+    },
+    get routeOwnership(): SpawnRouteReader['routeOwnership'] | undefined {
+      const resolved = resolveRouteDecideService(deps.container);
+      return resolved?.routeOwnership?.bind(resolved);
+    },
   };
+  if (deps.agent && typeof deps.agent === 'object') {
+    bindSpawnRouteToAgent(deps.agent, routeNamespace);
+  }
+  return routeNamespace;
 }

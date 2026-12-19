@@ -157,7 +157,10 @@ function filterByParent(
 export class SessionChildRegistry {
   /** Keyed by child tab id (`childSessionId`). Insertion order = start order. */
   private readonly records = new Map<string, SessionChildRecord>();
-  private readonly reparentListeners = new Set<(record: SessionChildRecord) => void>();
+  private readonly closeOwnership = new Set<string>();
+  private readonly reparentListeners = new Set<
+    (record: SessionChildRecord) => void
+  >();
   /** SDK session id → child tab id. */
   private readonly bySdkId = new Map<string, string>();
   /** Canonical keys for stored paths; record updates retain the cached key. */
@@ -186,12 +189,16 @@ export class SessionChildRegistry {
 
   onSlotReleased(listener: () => void): () => void {
     this.slotListeners.add(listener);
-    return () => { this.slotListeners.delete(listener); };
+    return () => {
+      this.slotListeners.delete(listener);
+    };
   }
 
   onRemoved(listener: (id: string) => void): () => void {
     this.removalListeners.add(listener);
-    return () => { this.removalListeners.delete(listener); };
+    return () => {
+      this.removalListeners.delete(listener);
+    };
   }
 
   private slotReleased(): void {
@@ -240,7 +247,10 @@ export class SessionChildRegistry {
     this.reservations.delete(reservation.id);
     this.pending.delete(record.childSessionId);
     const stored: SessionChildRecord = { ...record };
-    this.storedPathKeys.set(stored.childSessionId, pathKey(stored.worktreePath));
+    this.storedPathKeys.set(
+      stored.childSessionId,
+      pathKey(stored.worktreePath),
+    );
     this.records.set(stored.childSessionId, stored);
     if (stored.sdkSessionId) {
       this.bySdkId.set(stored.sdkSessionId, stored.childSessionId);
@@ -340,7 +350,11 @@ export class SessionChildRegistry {
     return this.removeRecord(childSessionId, true);
   }
 
-  private removeRecord(childSessionId: string, releasesSlot: boolean, notifyRemoval = true): boolean {
+  private removeRecord(
+    childSessionId: string,
+    releasesSlot: boolean,
+    notifyRemoval = true,
+  ): boolean {
     const record = this.records.get(childSessionId);
     if (!record) return false;
     this.records.delete(childSessionId);
@@ -382,7 +396,13 @@ export class SessionChildRegistry {
     worktreePath: string,
     callerIds: readonly (string | undefined)[],
   ): SessionChildRecord | undefined {
-    const check = this.checkAttachTarget(id, taskId, branch, worktreePath, callerIds);
+    const check = this.checkAttachTarget(
+      id,
+      taskId,
+      branch,
+      worktreePath,
+      callerIds,
+    );
     return check.ok && !check.taskUnrecorded ? check.record : undefined;
   }
 
@@ -404,9 +424,11 @@ export class SessionChildRegistry {
     if (!record) return { ok: false, reason: 'not-registered' };
     const ownedByCaller =
       callerIds.includes(record.parentSessionId) ||
-      (!!record.parentSdkSessionId && callerIds.includes(record.parentSdkSessionId));
+      (!!record.parentSdkSessionId &&
+        callerIds.includes(record.parentSdkSessionId));
     if (!ownedByCaller) return { ok: false, reason: 'other-parent' };
-    if (record.branch !== branch) return { ok: false, reason: 'branch-differs' };
+    if (record.branch !== branch)
+      return { ok: false, reason: 'branch-differs' };
     if (this.storedPathKey(record) !== pathKey(worktreePath)) {
       return { ok: false, reason: 'worktree-differs' };
     }
@@ -448,12 +470,19 @@ export class SessionChildRegistry {
   }
 
   /** Bind an early SDK event only when cwd identifies one live, unbound child. */
-  findUniqueUnboundByCwd(path: string | undefined): SessionChildRecord | undefined {
+  findUniqueUnboundByCwd(
+    path: string | undefined,
+  ): SessionChildRecord | undefined {
     if (!path?.trim()) return undefined;
     const key = pathKey(path);
     let match: SessionChildRecord | undefined;
     for (const record of this.records.values()) {
-      if (record.terminalStatus || record.sdkSessionId || this.storedPathKey(record) !== key) continue;
+      if (
+        record.terminalStatus ||
+        record.sdkSessionId ||
+        this.storedPathKey(record) !== key
+      )
+        continue;
       if (match) return undefined;
       match = record;
     }
@@ -491,10 +520,25 @@ export class SessionChildRegistry {
   ): SessionChildRecord | undefined {
     const record = this.records.get(childSessionId);
     const parent = parentSessionId.trim();
-    if (!record || !parent) return undefined;
+    if (
+      !record ||
+      !parent ||
+      this.closeOwnership.has(childSessionId) ||
+      this.closeOwnership.has(parent)
+    ) {
+      return undefined;
+    }
     const sdkId = parentSdkSessionId?.trim() || undefined;
-    if (record.parentSessionId === parent && record.parentSdkSessionId === sdkId) return record;
-    const next = { ...record, parentSessionId: parent, parentSdkSessionId: sdkId };
+    if (
+      record.parentSessionId === parent &&
+      record.parentSdkSessionId === sdkId
+    )
+      return record;
+    const next = {
+      ...record,
+      parentSessionId: parent,
+      parentSdkSessionId: sdkId,
+    };
     if (!sdkId) delete next.parentSdkSessionId;
     const updated = this.replace(next);
     for (const listener of this.reparentListeners) listener(updated);
@@ -504,6 +548,17 @@ export class SessionChildRegistry {
   onReparent(listener: (record: SessionChildRecord) => void): () => void {
     this.reparentListeners.add(listener);
     return () => this.reparentListeners.delete(listener);
+  }
+
+  /** Keep ownership stable while an asynchronous close retires the session. */
+  reserveCloseOwnership(childSessionId: string): () => void {
+    this.closeOwnership.add(childSessionId);
+    return () => this.closeOwnership.delete(childSessionId);
+  }
+
+  /** Every child (live or ended), in start order. */
+  all(): readonly SessionChildRecord[] {
+    return [...this.records.values()];
   }
 
   /** Every child not yet ended, in start order. */
@@ -525,7 +580,8 @@ export class SessionChildRegistry {
       // The child's own session-id event confirms an inferred binding.
       if (inferred || !record.sdkSessionIdInferred) return record;
       const confirmed: SessionChildRecord = { ...record };
-      delete (confirmed as { sdkSessionIdInferred?: boolean }).sdkSessionIdInferred;
+      delete (confirmed as { sdkSessionIdInferred?: boolean })
+        .sdkSessionIdInferred;
       return this.replace(confirmed);
     }
     if (record.sdkSessionId) this.bySdkId.delete(record.sdkSessionId);
@@ -566,15 +622,20 @@ export class SessionChildRegistry {
   /** A live pause keeps the child registered and retains its concurrency slot. */
   markPaused(childSessionId: string, notice: AgentActionNotice): boolean {
     const record = this.records.get(childSessionId);
-    if (!record || record.terminalStatus ||
-      (record.paused && record.notice?.reason === notice.reason)) return false;
+    if (
+      !record ||
+      record.terminalStatus ||
+      (record.paused && record.notice?.reason === notice.reason)
+    )
+      return false;
     this.replace({ ...record, paused: true, notice });
     return true;
   }
 
   clearPause(childSessionId: string): void {
     const child = this.records.get(childSessionId);
-    if (child?.paused || child?.notice) this.update(childSessionId, { paused: undefined, notice: undefined });
+    if (child?.paused || child?.notice)
+      this.update(childSessionId, { paused: undefined, notice: undefined });
   }
 
   /** Apply a patch; a key set to `undefined` clears that field. */
@@ -746,8 +807,14 @@ export class SessionChildRegistry {
   }
 
   private replace(record: SessionChildRecord): SessionChildRecord {
-    if (this.records.get(record.childSessionId)?.worktreePath !== record.worktreePath) {
-      this.storedPathKeys.set(record.childSessionId, pathKey(record.worktreePath));
+    if (
+      this.records.get(record.childSessionId)?.worktreePath !==
+      record.worktreePath
+    ) {
+      this.storedPathKeys.set(
+        record.childSessionId,
+        pathKey(record.worktreePath),
+      );
     }
     this.records.set(record.childSessionId, record);
     return record;

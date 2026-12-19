@@ -138,6 +138,35 @@ function makeEnvironment(
 }
 
 describe('AgentSpawnEnvironment', () => {
+  it('shares Codex model, effort and legacy sandbox configuration with the API lane', () => {
+    const { environment } = makeEnvironment({ config: {
+      codexModel: 'gpt-configured', codexReasoningEffort: 'max', codexSandboxMode: 'read-only',
+    } });
+    expect(environment.resolveModel('codex-api', undefined).model).toBe('gpt-configured');
+    expect(environment.resolveReasoningEffort('codex-api').effort).toBe('xhigh');
+    const adapter = {
+      name: 'codex-api',
+      capabilities: () => ({
+        permissionModes: { plan: { state: 'supported', nativeMode: 'read-only', networkModes: ['deny'] } },
+        networkModes: { deny: { state: 'supported' } },
+      }),
+    } as unknown as Parameters<typeof environment.resolveLanePolicy>[0];
+    expect(environment.resolveLanePolicy(adapter, {})).toMatchObject({
+      cli: 'codex-api', sandboxMode: 'read-only', networkAccess: false,
+      requested: { permissionSource: 'saved', networkSource: 'saved' },
+    });
+
+    expect(() => environment.resolveLanePolicy(adapter, { permission: 'ask', parentLevel: 'yolo' }))
+      .toThrow(expect.objectContaining({ refusal: expect.objectContaining({ cli: 'codex-api' }) }));
+
+    const configured = makeEnvironment({ config: {
+      cliLaneDefaults: { codex: { permission: 'yolo' }, 'codex-api': { permission: 'plan', network: 'deny' } },
+    } });
+    expect(configured.environment.resolveLanePolicy(adapter, {})).toMatchObject({
+      cli: 'codex-api', sandboxMode: 'read-only', networkAccess: false,
+    });
+  });
+
   it('spawns with yolo permission and network allowed when no lane policy row or permission was requested', () => {
     const { environment } = makeEnvironment();
     const manifest = PTAH_CLI_PERMISSION_CAPABILITIES as CliAdapterManifest;
@@ -302,6 +331,61 @@ describe('AgentSpawnEnvironment', () => {
   });
 
   describe('resolveModel()', () => {
+    const low = 'gemini-4-hydrogen-low';
+    const route = {
+      routeId: 'r', phaseId: 'review', laneId: 'antigravity', source: 'ranking',
+      model: 'lane-default', effort: 'high', decisionModel: null, proposalConfidence: null,
+    } as const;
+
+    it.each([undefined, low])('refuses a below-floor default with request %s', (request) => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      expect(() => environment.resolveModel('antigravity', request, undefined, {
+        ...route, belowFloorModel: low,
+      })).toThrow(expect.objectContaining({
+        name: 'LaneSpawnPolicyError',
+        refusal: expect.objectContaining({ code: 'MODEL_BELOW_EFFORT_FLOOR' }),
+      }));
+    });
+
+    it('checks the live policy even when a resumed lane has a stale snapshot', () => {
+      const config = { antigravityModel: low, spawnRoutingPolicy: 'off' };
+      const { environment } = makeEnvironment({ config });
+      const facts = { ...route, belowFloorModel: low, effort: 'xhigh' };
+      expect(environment.resolveModel('antigravity', undefined, undefined, {
+        ...facts, spawnRoutingPolicy: 'enforce',
+      })).toEqual({ model: low, source: 'setting' });
+      config.spawnRoutingPolicy = 'advise';
+      expect(() => environment.resolveModel('antigravity', undefined, undefined, {
+        ...facts, spawnRoutingPolicy: 'off',
+      })).toThrow('is below the effort floor for review');
+    });
+
+    it('allows a different requested or replayed model even if the setting remains excluded', () => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      const model = 'gemini-4-hydrogen-high';
+      expect(environment.resolveModel('antigravity', model, undefined, {
+        ...route, belowFloorModel: low, spawnRoutingPolicy: 'enforce',
+      })).toEqual({ model, source: 'request' });
+    });
+
+    it.each(['gemini-4-hydrogen-high', undefined])('allows a changed or cleared setting (%s)', (model) => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: model } });
+      expect(environment.resolveModel('antigravity', undefined, undefined, {
+        ...route, belowFloorModel: low,
+      })).toEqual({ model, source: model ? 'setting' : 'cli-default' });
+    });
+
+    it('keeps ordinary defaults and prefers a concrete route over the setting', () => {
+      const { environment } = makeEnvironment({ config: { antigravityModel: low } });
+      for (const facts of [undefined, route]) {
+        expect(environment.resolveModel('antigravity', undefined, undefined, facts))
+          .toEqual({ model: low, source: 'setting' });
+      }
+      const model = 'gemini-4-hydrogen-high';
+      expect(environment.resolveModel('antigravity', undefined, undefined, { ...route, model }))
+        .toEqual({ model, source: 'route' });
+    });
+
     it('uses a Claude tier as a model alias only without an explicit model', () => {
       const { environment } = makeEnvironment({
         config: { claudeModel: 'sonnet' },

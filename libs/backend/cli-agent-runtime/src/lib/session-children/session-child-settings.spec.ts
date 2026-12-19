@@ -25,6 +25,7 @@ describe('readSessionChildSettings', () => {
       runtimeWarnLeadMinutes: 10,
       handoffGraceMinutes: 15,
       maxSuccessions: 8,
+      autoClearFinished: false,
       permissionDenyWindowMs: 60_000,
       minFreeMemoryGb: 3,
       spawnQueueTimeoutMs: 300_000,
@@ -40,6 +41,9 @@ describe('readSessionChildSettings', () => {
 
   describe.each([
     // key, value, expected
+    ['agentSessions.autoClearFinished', 'autoClearFinished', true, true],
+    ['agentSessions.autoClearFinished', 'autoClearFinished', 'true', false],
+    ['agentSessions.autoClearFinished', 'autoClearFinished', 1, false],
     ['agentSessions.maxConcurrent', 'maxConcurrent', 0, 0],
     ['agentSessions.maxConcurrent', 'maxConcurrent', -1, 0],
     ['agentSessions.maxConcurrent', 'maxConcurrent', 1, 1],

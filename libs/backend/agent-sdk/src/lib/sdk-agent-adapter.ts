@@ -350,6 +350,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       | 'observe'
       | 'observeLive'
       | 'observeInTurn'
+      | 'observeToolUses'
       | 'onBudgetStreamEnd'
       | 'recordCompaction'
       | 'release'
@@ -1223,6 +1224,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       tabId: string;
       name?: string;
       prompt?: string;
+      /** See `AgentSessionStartConfig.clientMessageId`. */
+      clientMessageId?: string;
       files?: string[];
       images?: { data: string; mediaType: string }[];
       mcpServerRunning?: boolean;
@@ -1321,6 +1324,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
             files: config.files,
             images: config.images as
               { data: string; mediaType: string }[] | undefined,
+            ...(config.clientMessageId
+              ? { clientMessageId: config.clientMessageId }
+              : {}),
           }
         : undefined,
       continuationRedelivery: config.continuationRedelivery === true,
@@ -1898,6 +1904,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId, ...runBilling },
     );
 
+    // The registry keeps the tab key when a fork replaces the resumed SDK ID.
+    const trackingId = (config?.tabId ?? sessionId) as SessionId;
     const resumeCallback = async (
       tabId: string | undefined,
       realSessionId: string,
@@ -1964,25 +1972,25 @@ export class SdkAgentAdapter implements IAgentAdapter {
         statsGeneration: statsRun.generation,
         onSessionIdResolved: resumeCallback,
         onResultStats: this.wrapResultStatsForActivity(
-          sessionId,
+          trackingId,
           sessionToken,
           this.callbacks.getResultStats(),
         ),
         onLiveStats: this.wrapLiveStatsForBudget(this.callbacks.getLiveStats()),
-        onTurnEnd: this.releaseTurnOnResult(sessionId, sessionToken),
+        onTurnEnd: this.releaseTurnOnResult(trackingId, sessionToken),
         turnIdentity: {
           takeAtResult: (result) =>
-            this.sessionLifecycle.takeResultClientMessageId(sessionId, result),
+            this.sessionLifecycle.takeResultClientMessageId(trackingId, result),
           wasLastResultInterruptedLate: () =>
-            this.sessionLifecycle.wasLastResultInterruptedLate(sessionId),
+            this.sessionLifecycle.wasLastResultInterruptedLate(trackingId),
           takeInterruptRetirement: () =>
-            this.sessionLifecycle.takeInterruptRetirement(sessionId),
+            this.sessionLifecycle.takeInterruptRetirement(trackingId),
           takeDisplacedRetirement: () =>
-            this.sessionLifecycle.takeDisplacedRetirement(sessionId),
+            this.sessionLifecycle.takeDisplacedRetirement(trackingId),
           subscribeRetirement: (wake) =>
-            this.sessionLifecycle.subscribeRetirement(sessionId, wake),
+            this.sessionLifecycle.subscribeRetirement(trackingId, wake),
         },
-        ...this.budgetStreamCallbacks(sessionId, sessionToken),
+        ...this.budgetStreamCallbacks(trackingId, sessionToken),
         tabId: config?.tabId,
         activityWatchdog,
         ...this.rememberStreamTap(
@@ -2316,6 +2324,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
 
   listQueuedFollowUps(sessionId: SessionId): readonly QueuedFollowUpSnapshot[] {
     return this.sessionLifecycle.listQueuedFollowUps(sessionId);
+  }
+
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean {
+    return this.sessionLifecycle.hasLiveClientMessage(
+      sessionId,
+      clientMessageId,
+    );
   }
 
   steerQueuedFollowUp(
@@ -2890,6 +2905,11 @@ export class SdkAgentAdapter implements IAgentAdapter {
         const record = active();
         if (!record || (record.realSessionId && record.realSessionId !== snapshot.sessionId)) return;
         this.sessionBudget.observeInTurn(snapshot);
+      },
+      onBudgetToolUses: (id: SessionId, ids: readonly string[]) => {
+        const record = active();
+        if (!record || (record.realSessionId ?? ownerId) !== id) return;
+        this.sessionBudget.observeToolUses(id, ids);
       },
       onCompactBoundary: (id: SessionId) => {
         const record = active();

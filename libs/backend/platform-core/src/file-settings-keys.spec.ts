@@ -18,6 +18,14 @@ import {
 import { PtahFileSettingsManager } from './file-settings-manager';
 
 describe('isFileBasedSettingKey', () => {
+  it('accepts the local ModernBERT repository ID as the embedding default', () => {
+    const key = 'memory.embeddingModel';
+    expect(isFileBasedSettingKey(key)).toBe(true);
+    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(
+      'Alibaba-NLP/gte-modernbert-base',
+    );
+  });
+
   it('routes compaction.threshold from Electron settings.json', () => {
     expect(isFileBasedSettingKey('compaction.threshold')).toBe(true);
     expect(FILE_BASED_SETTINGS_KEYS.has('compaction.threshold')).toBe(true);
@@ -413,10 +421,20 @@ describe('isFileBasedSettingKey', () => {
     });
   });
 
-  it('registers the file-backed spawn routing policy with advise as its default', () => {
+  it('stores benchmark sources whole with only Ptah enabled by default', () => {
+    const key = 'agentOrchestration.benchmarkSources';
+    expect(isFileBasedSettingKey(key)).toBe(true);
+    expect(FILE_BASED_OBJECT_SETTINGS_KEYS.has(key)).toBe(true);
+    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toEqual({
+      version: 1,
+      sources: [{ id: 'ptah', kind: 'packaged', enabled: true, weight: 1 }],
+    });
+  });
+
+  it('registers the file-backed spawn routing policy with enforce as its default', () => {
     const key = 'agentOrchestration.spawnRoutingPolicy';
     expect(isFileBasedSettingKey(key)).toBe(true);
-    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('advise');
+    expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('enforce');
   });
 
   describe('lane routing burn/health settings (TASK_2026_2430)', () => {
@@ -813,7 +831,7 @@ describe('isFileBasedSettingKey', () => {
      *
      * `memory.embeddingModel` is the one legitimate slash-bearing default and
      * is allow-listed by name rather than by a loose pattern: its value
-     * (`Xenova/bge-small-en-v1.5`, line 441) is a HuggingFace REPO id for a
+     * (`Alibaba-NLP/gte-modernbert-base`) is a HuggingFace REPO id for a
      * locally-executed embedding model, not a provider-routed chat selector.
      * Different namespace, different consumer, no endpoint to mismatch.
      */

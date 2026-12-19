@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackgroundRunOwner, type BackgroundRunRequest, type BackgroundRunTarget } from '@ptah-extension/agent-sdk';
 import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
-import { AUTH_PROVIDERS_TOKENS, CodexAccountRefService, CodexHomeAuthService } from '@ptah-extension/auth-providers';
+import { AUTH_PROVIDERS_TOKENS, CodexAccountRefService, CodexHomeAuthService, NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import {
   CODEX_RUNTIME_TOKENS,
+  assertCodexApiExecutableSupported,
+  type CodexExecutionProfile,
   CodexActiveSkillCatalog,
   CodexRuntime,
   type CodexContext,
@@ -24,6 +26,11 @@ import {
   createElectronCodexScopeFactory,
   resolveElectronCodexUsageRef,
 } from './codex-runtime-composition';
+
+jest.mock('@ptah-extension/codex-runtime', () => ({
+  ...jest.requireActual('@ptah-extension/codex-runtime'),
+  assertCodexApiExecutableSupported: jest.fn().mockResolvedValue(undefined),
+}));
 
 const platforms = ['linux', 'darwin', 'win32'] as const;
 const arches = ['arm64', 'x64'] as const;
@@ -95,17 +102,20 @@ describe('Electron Codex background admission', () => {
     });
     const admit = jest.fn().mockResolvedValue(allowed);
     const requirePayer = jest.fn().mockResolvedValue(undefined);
+    const prepareApi = jest.fn().mockResolvedValue({
+      apiCredential: { revision: 0, materializeEnv: jest.fn() }, admitChatDispatch: jest.fn().mockResolvedValue(true),
+    });
     const ports = createElectronCodexBackgroundPorts(
-      { probe }, { admit, requirePayer },
+      { probe }, { admit, requirePayer, prepareApi },
       { spawnProcess: jest.fn(() => { throw new Error('Unexpected spawn'); }) },
       { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
     );
-    return { ports, probe, admit, requirePayer };
+    return { ports, probe, admit, requirePayer, prepareApi };
   }
 
   it.each([
     ['openai-codex', 'chatgpt', true, 'signed-in'],
-    ['codex-api', 'apiKey', true, 'signed-in'],
+    ['codex-api', 'apiKey', true, 'signed-out'],
     ['openai-codex', 'apiKey', true, 'signed-out'],
     ['codex-api', 'chatgpt', true, 'signed-out'],
     ['codex-api', 'unknown', true, 'signed-out'],
@@ -116,6 +126,11 @@ describe('Electron Codex background admission', () => {
     const codexHome = 'test-home';
     const signal = new AbortController().signal;
     await expect(ports.readAccount({ codexHome, providerId, selection, signal })).resolves.toEqual({ status });
+    if (providerId === 'codex-api') {
+      expect(probe).not.toHaveBeenCalled();
+      expect(admit).not.toHaveBeenCalled();
+      return;
+    }
     expect(probe).toHaveBeenCalledWith(codexHome, { executable: selection.selected, refresh: true });
     if (status === 'signed-in' || !allowed) expect(admit).toHaveBeenCalledWith(codexHome, providerId);
     else expect(admit).not.toHaveBeenCalled();
@@ -123,7 +138,7 @@ describe('Electron Codex background admission', () => {
 
   it.each([false, true])('forwards the exit promise and checks for displacement during admission (%s)', async (displaced) => {
     const cwd = await mkdtemp(join(tmpdir(), 'codex-scope-'));
-    const { ports, requirePayer } = fixture('apiKey');
+    const { ports, probe, prepareApi, requirePayer } = fixture('signed-out');
     const target: BackgroundRunTarget = {
       providerId: 'codex-api', model: 'test', runtime: 'codex-app-server',
       scope: 'mainAgent', modelSource: 'pinned', authSource: 'pinned',
@@ -137,7 +152,7 @@ describe('Electron Codex background admission', () => {
     const owner = new BackgroundRunOwner(request, signal);
     owner.setTarget(target);
     const identity = {
-      contextId: owner.jobId, normalizedHome: cwd, processGeneration: 1,
+      contextId: owner.jobId, normalizedHome: cwd, processGeneration: 1, apiTransport: 'env-key',
       providerId: target.providerId, threadId: 'root', workspaceId: cwd, profileFingerprint: 'fixture',
     };
     if (displaced) requirePayer.mockImplementationOnce(async () => { identity.processGeneration++; });
@@ -191,7 +206,12 @@ describe('Electron Codex background admission', () => {
       }
       expect(receipt).toBeInstanceOf(Promise);
       expect(receipt).toBe(exited);
-      expect(requirePayer).toHaveBeenCalledWith({ providerId: target.providerId, normalizedHome: cwd }, 'api-key');
+      expect(probe).not.toHaveBeenCalled();
+      expect(prepareApi).toHaveBeenCalledWith(cwd, selection, owner.signal);
+      expect(open.mock.calls[0][4]?.apiCredential).toBe((await prepareApi.mock.results[0].value).apiCredential);
+      expect(requirePayer).toHaveBeenCalledWith({
+        providerId: target.providerId, normalizedHome: cwd, apiTransport: 'env-key',
+      }, 'api-key');
     } finally {
       open.mockRestore();
       await owner.settle();
@@ -202,7 +222,51 @@ describe('Electron Codex background admission', () => {
 });
 
 describe('Electron Codex runtime composition', () => {
-  it('rejects late billing evidence and fences both routes during a home transition', async () => {
+  it('passes only the host-issued chat handle, checking the binary before key access and refusing rotation', async () => {
+    const child = container.createChildContainer();
+    const gate = createElectronCodexHomeAuth(child);
+    const getProviderKey = jest.fn().mockResolvedValue('fake-sentinel');
+    child.registerInstance(NativeApiKeyAccess, new NativeApiKeyAccess({
+      getProviderKey, setProviderKey: jest.fn(), deleteProviderKey: jest.fn(),
+    }));
+    const open = jest.fn();
+    const runtime = gate.guardChatRuntime({ open } as unknown as CodexRuntime);
+    const selection = await snapshot('0.177.3').selectForOpen();
+    const home = '/test';
+    try {
+      jest.mocked(assertCodexApiExecutableSupported).mockRejectedValueOnce(new Error('unsupported'));
+      await expect(gate.prepareApi(home, selection)).rejects.toThrow('unsupported');
+      expect(getProviderKey).not.toHaveBeenCalled();
+      const api = await gate.prepareApi(home, selection);
+      if (!api) throw new Error('Missing fixture credential');
+      const profile = Object.freeze({
+        normalizedHome: home, providerId: 'codex-api', mcpServers: [],
+        disabledUserMcpServers: ['user'], admitChatDispatch: api.admitChatDispatch,
+      }) as unknown as CodexExecutionProfile;
+      const options = { apiCredential: api.apiCredential, preserveTurnSettings: true };
+      const reserved = { ...profile, disabledUserMcpServers: ['ptah'] };
+      await expect(runtime.open(reserved, undefined, undefined, selection, options))
+        .rejects.toThrow('codexApiConfigRejected');
+      const unknown = { apiCredential: { revision: 0, materializeEnv: jest.fn() } };
+      await expect(runtime.open(profile, undefined, undefined, selection, unknown))
+        .rejects.toThrow('codexApiKeyUnavailable');
+      await runtime.open(profile, undefined, undefined, selection, options);
+      expect(open).toHaveBeenCalledWith(profile, undefined, undefined, selection, options);
+      expect(JSON.stringify(open.mock.calls)).not.toContain('fake-sentinel');
+      await expect(gate.apiCredentials.isCurrent({ revision: 0, materializeEnv: jest.fn() })).resolves.toBe(false);
+      await expect(api.admitChatDispatch(home, 'codex-api')).resolves.toBe(true);
+      await expect(api.admitChatDispatch(home, 'openai-codex')).resolves.toBe(false);
+      await expect(api.admitChatDispatch('/other', 'codex-api')).resolves.toBe(false);
+      getProviderKey.mockResolvedValue('rotated');
+      await expect(api.admitChatDispatch(home, 'codex-api')).resolves.toBe(false);
+      await expect(runtime.open(profile, undefined, undefined, selection, options)).rejects.toThrow('codexApiKeyUnavailable');
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      await child.dispose();
+    }
+  });
+
+  it('rejects late subscription evidence and API billing without env-key transport', async () => {
     const child = container.createChildContainer();
     const gate = createElectronCodexHomeAuth(child);
     const home = 'codex-test-home';
@@ -223,6 +287,7 @@ describe('Electron Codex runtime composition', () => {
     const command = owner.transition(home, revision, 'chatgpt', () => terminal);
     await expect(late).rejects.toThrow('Codex account unavailable');
     await expect(gate.requirePayer(api, 'api-key')).rejects.toThrow('Codex account unavailable');
+    await expect(gate.requirePayer({ ...api, apiTransport: 'env-key' }, 'api-key')).resolves.toBeUndefined();
     expect(await gate.admit(home, 'openai-codex')).toBe(false);
     expect(await gate.admit(home, 'codex-api')).toBe(false);
     finish(false);

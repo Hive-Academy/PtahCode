@@ -7,6 +7,9 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
+import { randomUUID } from 'node:crypto';
+import { isPathWithinRoots } from '@ptah-extension/platform-core';
+import { resolveTaskCarrier } from '@ptah-extension/task-specs';
 import type { PhaseKind } from '@ptah-extension/shared';
 import {
   OrchestrationNamespace,
@@ -15,6 +18,77 @@ import {
   OrchestrationPhase,
   OrchestrationCheckpoint,
 } from '../types';
+
+const STATE_FILE = '.orchestration-state.json';
+
+async function optionalPath<T>(lookup: Promise<T>): Promise<T | undefined> {
+  try {
+    return await lookup;
+  } catch (error) {
+    // degradation-audit: optional-capability - only absent state is optional.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+async function checkStatePath(directory: string): Promise<boolean> {
+  if (await fs.promises.realpath(directory) !== directory) {
+    throw new Error('Task directory changed during state access');
+  }
+  const entry = await optionalPath(fs.promises.lstat(path.join(directory, STATE_FILE)));
+  if (entry && !entry.isFile()) throw new Error(`${STATE_FILE} must be a regular file`);
+  return !!entry;
+}
+
+async function readState(directory: string): Promise<OrchestrationState | null> {
+  if (!(await checkStatePath(directory))) return null;
+  const handle = await fs.promises.open(
+    path.join(directory, STATE_FILE),
+    fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+  );
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error(`${STATE_FILE} must be a regular file`);
+    return JSON.parse(await handle.readFile('utf8')) as OrchestrationState;
+  } catch (error) {
+    // degradation-audit: optional-capability - malformed JSON has no usable saved state.
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function checkDirectory(directory: string, identity: fs.Stats): Promise<void> {
+  const current = await fs.promises.lstat(directory);
+  if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) {
+    throw new Error('Task directory changed during state update');
+  }
+}
+
+async function writeState(
+  directory: string,
+  identity: fs.Stats,
+  state: OrchestrationState,
+): Promise<void> {
+  await checkDirectory(directory, identity);
+  const temporary = path.join(directory, `${STATE_FILE}.${randomUUID()}.tmp`);
+  const handle = await fs.promises.open(temporary, 'wx', 0o600);
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(state, null, 2), 'utf8');
+    } finally {
+      await handle.close();
+    }
+    await checkStatePath(directory);
+    await checkDirectory(directory, identity);
+    await fs.promises.rename(temporary, path.join(directory, STATE_FILE));
+  } catch (error) {
+    // Never remove a path in a replacement directory.
+    await checkDirectory(directory, identity);
+    await fs.promises.rm(temporary, { force: true });
+    throw error;
+  }
+}
 
 /**
  * Dependencies required for orchestration namespace
@@ -98,45 +172,19 @@ export function buildOrchestrationNamespace(
    * artifacts the orchestration skill writes under `.ptah/specs/<taskId>/`.
    */
   const getTaskFolder = (taskId: string): string => {
+    if (!/^[A-Za-z0-9_-]+$/.test(taskId)) throw new Error('Invalid taskId');
     return path.join(workspaceRoot, '.ptah', 'specs', taskId);
   };
 
-  /**
-   * Get the file path for orchestration state
-   */
-  const getStatePath = (taskId: string): string => {
-    return path.join(getTaskFolder(taskId), '.orchestration-state.json');
-  };
-
-  /**
-   * Read orchestration state from file
-   */
-  const readStateFile = async (
-    taskId: string,
-  ): Promise<OrchestrationState | null> => {
-    try {
-      const content = await fs.promises.readFile(getStatePath(taskId), 'utf8');
-      return JSON.parse(content) as OrchestrationState;
-    } catch {
-      // degradation-audit: optional-capability - a missing
-      // .orchestration-state.json means the task has no saved orchestration
-      // state yet (a brand-new task); null is the correct "no state" answer,
-      // not a hidden error.
-      return null;
+  const readStateFile = async (taskId: string): Promise<OrchestrationState | null> => {
+    const directory = await optionalPath(fs.promises.realpath(getTaskFolder(taskId)));
+    if (!directory) return null;
+    const root = await optionalPath(fs.promises.realpath(workspaceRoot));
+    if (!root) return null;
+    if (path.basename(directory) !== taskId || !isPathWithinRoots(directory, [root])) {
+      throw new Error('Invalid task directory');
     }
-  };
-
-  /**
-   * Write orchestration state to file
-   */
-  const writeStateFile = async (state: OrchestrationState): Promise<void> => {
-    const statePath = getStatePath(state.taskId);
-    const taskFolder = getTaskFolder(state.taskId);
-
-    await fs.promises.mkdir(taskFolder, { recursive: true });
-
-    const content = JSON.stringify(state, null, 2);
-    await fs.promises.writeFile(statePath, content, 'utf8');
+    return (await optionalPath(readState(directory))) ?? null;
   };
 
   /**
@@ -241,8 +289,9 @@ export function buildOrchestrationNamespace(
       taskId: string,
       partialState: Partial<OrchestrationState>,
     ): Promise<void> => {
-      const existing =
-        (await readStateFile(taskId)) || createDefaultState(taskId);
+      const task = await resolveTaskCarrier(workspaceRoot, getTaskFolder(taskId), taskId);
+      if ('error' in task) throw new Error(task.error);
+      const existing = (await readState(task.directory)) ?? createDefaultState(taskId);
       const newState: OrchestrationState = {
         taskId,
         phase: partialState.phase ?? existing.phase,
@@ -256,7 +305,7 @@ export function buildOrchestrationNamespace(
         },
       };
 
-      await writeStateFile(newState);
+      await writeState(task.directory, task.identity, newState);
     },
 
     /**

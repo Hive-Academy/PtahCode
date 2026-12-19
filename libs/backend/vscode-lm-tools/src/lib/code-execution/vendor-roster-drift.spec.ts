@@ -122,9 +122,13 @@ describe('the system CLI family is derived, not written down', () => {
     expect(cli.enum).toEqual([...SYSTEM_CLI_TYPES]);
   });
 
-  it('the core prompt sends selection to the runtime roster', () => {
+  it('the core prompt sends selection to the runtime roster and router', () => {
     expect(PTAH_CORE_SYSTEM_PROMPT).toContain('call `ptah_agent_list`');
     expect(PTAH_CORE_SYSTEM_PROMPT).toContain('never rank the results');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('ptah_route_decide');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('with real phases');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('omit lane selectors and pass phase context');
+    expect(PTAH_CORE_SYSTEM_PROMPT).toContain('Supply pinReason for an intentional pin');
   });
 
   /**
@@ -343,5 +347,36 @@ describe('agent-readable assets assert no roster', () => {
     const rows = lines.filter((line) => ROSTER_TABLE_ROW.test(line));
     expect(rows.length).toBeGreaterThan(0);
     expect(lines.join('\n')).toMatch(SAMPLE_DISCLAIMER);
+  });
+
+  it('keeps all six shipped and workspace routing skill files aligned on router adoption (PR4 A2)', () => {
+    const skillFiles = [
+      'plugins/ptah-core/skills/agent-lanes/SKILL.md',
+      '.claude/skills/agent-lanes/SKILL.md',
+      'plugins/ptah-core/skills/orchestration/SKILL.md',
+      '.claude/skills/orchestration/SKILL.md',
+      'plugins/ptah-core/skills/orchestration/references/lane-assignment.md',
+      '.claude/skills/orchestration/references/lane-assignment.md',
+    ];
+    for (const relPath of skillFiles) {
+      const content = fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+      expect(content).toContain('ptah_route_decide');
+      expect(content).toMatch(/real (?:planned )?phases/i);
+      expect(content).toMatch(/omit lane selectors/i);
+      expect(content).toMatch(/phase context/i);
+      expect(content).toContain('pinReason');
+      expect(content).not.toContain('may call `ptah_route_decide`');
+      expect(content).not.toContain('skip it silently');
+      expect(content).not.toContain('choose a live row by capability and availability');
+      if (!relPath.endsWith('orchestration/SKILL.md')) {
+        expect(content).toContain('ptah_agent_list');
+      }
+    }
+  });
+
+  it('requires a reason when copying a lane-changing fallback card in the workspace skill', () => {
+    const skill = fs.readFileSync(path.join(REPO_ROOT, '.claude/skills/agent-lanes/SKILL.md'), 'utf8');
+    expect(skill).toMatch(/copying a\s+fallback card that changes the route's lane, add a `pinReason`/);
+    expect(skill).toContain('Copying the matching primary route requires no additional reason.');
   });
 });

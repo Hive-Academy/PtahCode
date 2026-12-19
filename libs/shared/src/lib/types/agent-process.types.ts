@@ -109,6 +109,7 @@ export const SYSTEM_CLI_TYPES = [
   'grok',
   'kimi',
   'claude',
+  'codex-api',
 ] as const;
 
 export type SystemCliType = (typeof SYSTEM_CLI_TYPES)[number];
@@ -286,8 +287,8 @@ export interface EffectiveLanePolicy {
 }
 
 export interface LaneSpawnPolicyRefusal {
-  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT';
-  readonly field: 'permission' | 'network' | 'combination';
+  readonly code: 'UNSUPPORTED_LANE_POLICY' | 'PARENT_FULL_AUTO_REFUSES_PROMPT' | 'MODEL_BELOW_EFFORT_FLOOR';
+  readonly field: 'permission' | 'network' | 'combination' | 'model';
   readonly cli: CliType | 'ptah-cli';
   readonly requested: EffectiveLanePolicy;
   readonly reason: string;
@@ -543,6 +544,8 @@ export interface RouteSpawnFacts {
   readonly model: string;
   readonly effort: string;
   readonly routedEffort?: string;
+  /** A lane-default route must not restore this model from workspace settings. */
+  readonly belowFloorModel?: string;
   readonly source: Exclude<OutcomeRoutingSource, 'not-routed'>;
   readonly decisionModel: string | null;
   readonly proposalConfidence: number | null;
@@ -569,15 +572,29 @@ export interface SpawnRoutingBypass {
 }
 
 /**
- * A structured spawn warning (TASK_2026_2404 R21.2). `pinned-at-limit`: the
- * pin proceeds although the spawn ranking holds the pinned lane at its limit;
- * `alternative` is the ranked lane to fall back to, when one exists.
+ * Structured warning emitted when an expired route reference is re-ranked
+ * against live session phase context rather than throwing (PR4 A3).
  */
-export interface SpawnRoutingWarning {
-  readonly code: 'pinned-at-limit';
+export interface RouteFallbackWarning {
+  readonly code: 'route-reranked';
   readonly lane: string;
-  readonly alternative: SpawnRoutingAlternative | null;
+  readonly alternative: null;
 }
+
+/**
+ * A structured spawn warning (TASK_2026_2404 R21.2; TASK_2026_2517 PR4 A3).
+ * - `pinned-at-limit`: the pin proceeds although the spawn ranking holds the
+ *   pinned lane at its limit; `alternative` is the ranked lane to fall back to.
+ * - `route-reranked`: an expired route reference was re-ranked once against
+ *   the caller's live phase context.
+ */
+export type SpawnRoutingWarning =
+  | {
+      readonly code: 'pinned-at-limit';
+      readonly lane: string;
+      readonly alternative: SpawnRoutingAlternative | null;
+    }
+  | RouteFallbackWarning;
 
 export interface SpawnRoutingSummary {
   readonly facts: RouteSpawnFacts;
@@ -948,6 +965,10 @@ export interface CliSessionReference {
   readonly workspaceKey?: string;
   /** Model selected for this lane, when known. */
   readonly model?: string;
+  /** Lane-default exclusion for cold resume. The workspace supplies the live policy. */
+  readonly floorExclusion?: Pick<RouteSpawnFacts, 'routeId' | 'phaseId' | 'source' | 'effort'> & {
+    readonly belowFloorModel: string;
+  };
   /** Ptah's branded AgentId that ran this session */
   readonly agentId: AgentId;
   /** Task description the agent was given */

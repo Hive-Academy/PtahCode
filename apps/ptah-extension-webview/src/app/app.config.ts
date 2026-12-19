@@ -78,6 +78,7 @@ import {
   provideModelRefreshControl,
   provideCommandCenterOriginStamp,
   UsageVitalsCache,
+  RemoteAccessStore,
 } from '@ptah-extension/chat';
 import { WorkspaceIndexingService } from '@ptah-extension/workspace-indexing';
 // NARROW `/app` entry on purpose, here and in `app.routes.ts`. The setup
@@ -465,6 +466,10 @@ export const appConfig: ApplicationConfig = {
     // snapshot. Registered eagerly so evidence pushed before the stats strip or
     // the dashboard card first renders is not lost.
     { provide: MESSAGE_HANDLERS, useExisting: PlanLimitsStore, multi: true },
+    // Remote access (TASK_2026_2458 P1): the three desktop-only `remoteAccess:*` pushes. Root
+    // handler, so the U5 "New device paired" toast shows also while Settings is closed. Inert
+    // (no RPC, pushes ignored) in a remote client.
+    { provide: MESSAGE_HANDLERS, useExisting: RemoteAccessStore, multi: true },
     // Usage ledger (TASK_2026_2422): `usage:ledgerChanged` re-reads the open
     // usage dashboard and marks the empty screens' cached summaries stale.
     { provide: MESSAGE_HANDLERS, useExisting: AnalyticsUsageStore, multi: true },

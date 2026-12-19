@@ -18,6 +18,7 @@
  */
 
 export * from './lib/types/branded.schemas';
+export * from './lib/types/benchmark-source.schema';
 export * from './lib/types/permission.schemas';
 export * from './lib/types/sdk-hook.schemas';
 export * from './lib/types/task-view.schemas';

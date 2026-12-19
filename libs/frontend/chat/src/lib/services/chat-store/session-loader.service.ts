@@ -17,7 +17,7 @@ import { deriveLiveModelStats } from './session-live-stats.util';
  * the existing ExecutionTreeBuilder handles all message reconstruction.
  */
 
-import { Injectable, signal, inject, effect, untracked } from '@angular/core';
+import { Injectable, signal, inject, effect, untracked, computed } from '@angular/core';
 import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   ChatSessionSummary,
@@ -28,6 +28,8 @@ import {
   SessionId,
   SubagentRecord,
   type ChatResumeResult,
+  type ExecutionChatMessage,
+  type ExecutionNode,
   type FlatStreamEventUnion,
   type SessionListParams,
   type SessionOrganizationSummary,
@@ -114,6 +116,130 @@ export function sessionListQueryKey(query: SessionListQuery): string {
     query.sort ?? 'lastActive',
     query.groupBy ?? 'none',
   ]);
+}
+
+/**
+ * Whether a restored tab's cached messages are behind the transcript tail
+ * read from disk (`chat:resume` events).
+ *
+ * The signal is the root tool call id. It is the provider's own `tool_use` id,
+ * carried unchanged by the live stream and by history replay, so a cached tab
+ * that saw a tool call holds the same id the transcript does. Message and
+ * event ids cannot be compared: the live path and the history reader mint
+ * their own. A tail root tool call the cache does not hold proves turns were
+ * lost after the last save; a tail without root tool calls proves nothing and
+ * never reloads.
+ */
+function cachedMessagesBehindTail(
+  messages: readonly ExecutionChatMessage[],
+  events: readonly FlatStreamEventUnion[],
+): boolean {
+  const tailToolIds = events.flatMap((event) =>
+    event.eventType === 'tool_start' && !event.parentToolUseId
+      ? [event.toolCallId]
+      : [],
+  );
+  const cachedToolIds = new Set<string>();
+  const cachedAssistantText: string[] = [];
+  const collect = (node: ExecutionNode): void => {
+    if (node.toolCallId) cachedToolIds.add(node.toolCallId);
+    if (node.type === 'text' && node.content) {
+      cachedAssistantText.push(normalizeText(node.content));
+    }
+    node.children.forEach(collect);
+  };
+  for (const message of messages) {
+    if (message.streamingState) collect(message.streamingState);
+  }
+  if (tailToolIds.some((id) => !cachedToolIds.has(id))) return true;
+
+  // Text-only turns carry no tool call id. Compare the text of the last root
+  // user prompt and of the last root assistant message with the cache.
+  // Each check is skipped when it cannot prove anything: no cached prompt
+  // text to compare with, a history prompt that starts with a tag (slash
+  // command wrappers, injected context, peer and compaction messages differ
+  // from the typed text), or a reply too short to be unique.
+  const { lastUser, lastAssistant } = lastRootTexts(events);
+  if (lastUser && !lastUser.startsWith('<')) {
+    const cachedPrompts = messages.flatMap((message) =>
+      message.role === 'user' && message.rawContent
+        ? [normalizeText(message.rawContent)]
+        : [],
+    );
+    if (
+      cachedPrompts.length > 0 &&
+      !cachedPrompts.some((cached) => textsMatch(cached, lastUser))
+    ) {
+      return true;
+    }
+  }
+  const reply = withoutWhitespace(lastAssistant);
+  if (reply.length >= MIN_REPLY_COMPARE_CHARS && cachedAssistantText.length > 0) {
+    // Whitespace-free, so a block the cache split across nodes still matches.
+    if (!withoutWhitespace(cachedAssistantText.join('')).includes(reply)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Shorter replies ("Done.") can repeat an older turn, so they prove nothing. */
+const MIN_REPLY_COMPARE_CHARS = 24;
+
+function withoutWhitespace(text: string): string {
+  return text.replace(/\s+/g, '');
+}
+
+/** Collapse whitespace so a replayed text compares equal to its live copy. */
+function normalizeText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Either text contains the other. A history prompt can carry text the live
+ * bubble did not show (or the reverse), so containment, not equality.
+ */
+function textsMatch(a: string, b: string): boolean {
+  return a.includes(b) || b.includes(a);
+}
+
+/**
+ * The normalized text of the last root (not sub-agent) user message and of
+ * the last text block of the last root assistant message in the tail, joined
+ * from their `text_delta`s. The cache keeps each assistant text block as its
+ * own node, so only one block is compared. Empty when there is no text.
+ */
+function lastRootTexts(events: readonly FlatStreamEventUnion[]): {
+  lastUser: string;
+  lastAssistant: string;
+} {
+  const roles = new Map<string, 'user' | 'assistant'>();
+  /** Per message, its text blocks in arrival order, keyed by block index. */
+  const blocks = new Map<string, Map<number, string[]>>();
+  let lastUserId: string | null = null;
+  let lastAssistantId: string | null = null;
+  for (const event of events) {
+    if (event.parentToolUseId) continue;
+    if (event.eventType === 'message_start') {
+      roles.set(event.messageId, event.role);
+      if (event.role === 'user') lastUserId = event.messageId;
+      else lastAssistantId = event.messageId;
+    } else if (event.eventType === 'text_delta' && roles.has(event.messageId)) {
+      const byBlock = blocks.get(event.messageId) ?? new Map<number, string[]>();
+      const parts = byBlock.get(event.blockIndex) ?? [];
+      parts.push(event.delta);
+      byBlock.set(event.blockIndex, parts);
+      blocks.set(event.messageId, byBlock);
+    }
+  }
+  const blockTexts = (id: string | null): string[] =>
+    id ? [...(blocks.get(id)?.values() ?? [])].map((parts) => parts.join('')) : [];
+  const userBlocks = blockTexts(lastUserId);
+  const assistantBlocks = blockTexts(lastAssistantId);
+  return {
+    lastUser: normalizeText(userBlocks.join(' ')),
+    lastAssistant: normalizeText(assistantBlocks[assistantBlocks.length - 1] ?? ''),
+  };
 }
 
 /** UTF-16 code-unit order — the same order `Array.prototype.sort()` uses by default. */
@@ -384,8 +510,35 @@ export class SessionLoaderService {
   readonly listQuery = this._listQuery.asReadonly();
   readonly organizationAvailable = this._organizationAvailable.asReadonly();
 
-  /** Guard to ensure the restored-session check runs only once */
-  private restoredSessionChecked = false;
+  /**
+   * `tabId|sessionId` of every tab binding already checked against its
+   * transcript on this page load, or known to belong to this page (loaded by
+   * `switchSession`, or first seen while not `loaded`). Each restored tab is
+   * checked once, the first time it is active or visible on the canvas.
+   */
+  private readonly checkedRestoredTabs = new Set<string>();
+  /** Restored-tab checks waiting to run; at most one runs at a time. */
+  private readonly restoredCheckQueue: { sessionId: SessionId; tabId: TabId }[] = [];
+  private restoredCheckRunning = false;
+  /** Stale restored tabs waiting to become active before their reload. */
+  private readonly staleRestoredTabs = new Set<string>();
+  /** Stale restored tabs already reloaded once on this page (no reload loops). */
+  private readonly reloadedRestoredTabs = new Set<string>();
+
+  /**
+   * `tabId|sessionId|status` of every canvas-visible tab bound to a session.
+   * String-equal, so the effect below runs when that set changes, not on
+   * every streaming tick.
+   */
+  private readonly visibleSessionTabs = computed(() => {
+    const visible = this.tabManager.visibleTabIds();
+    if (visible.size === 0) return '';
+    return this.tabManager
+      .tabs()
+      .filter((tab) => visible.has(tab.id) && tab.claudeSessionId)
+      .map((tab) => `${tab.id}|${tab.claudeSessionId}|${tab.status}`)
+      .join(',');
+  });
 
   constructor() {
     effect(() => {
@@ -399,20 +552,19 @@ export class SessionLoaderService {
       const sessionId = this.tabManager.activeTabSessionId();
       const status = this.tabManager.activeTabStatus();
       const tabId = this.tabManager.activeTabId();
-      if (
-        !this.restoredSessionChecked &&
-        sessionId &&
-        status === 'loaded' &&
-        tabId
-      ) {
-        this.restoredSessionChecked = true;
-        untracked(() =>
-          this.refreshResumableSubagentsForSession(
-            sessionId,
-            TabId.from(tabId),
-          ),
-        );
+      if (sessionId && status && tabId) {
+        untracked(() => this.observeSessionTab(sessionId, tabId, status));
       }
+    });
+    effect(() => {
+      const visible = this.visibleSessionTabs();
+      if (!visible) return;
+      untracked(() => {
+        for (const entry of visible.split(',')) {
+          const [tabId, sessionId, status] = entry.split('|');
+          this.observeSessionTab(sessionId as SessionId, tabId, status);
+        }
+      });
     });
     effect(() => {
       const activeSessionId = this.tabManager.activeTabSessionId();
@@ -1070,6 +1222,9 @@ export class SessionLoaderService {
       // on the backend before its reply arrives. The `finally` below releases
       // the claim on every exit, which closes the fence exactly once.
       replayClaim ??= this.historyReplayer.claim(resolvedTabId, sessionId);
+      // This load replays the transcript itself; the restored-tab check has
+      // nothing left to compare for this binding.
+      this.checkedRestoredTabs.add(`${resolvedTabId}|${sessionId}`);
 
       // A compaction chunk may have queued a live-state write before this
       // targeted reload started. Close/reopen clears that queue through
@@ -1966,17 +2121,116 @@ export class SessionLoaderService {
   }
 
   /**
-   * Lightweight check for resumable subagents on a restored session.
-   * Calls chat:resume to populate the backend registry and extract resumableSubagents
-   * without reloading the tab's messages (already cached from localStorage).
+   * Called for the active tab and each canvas-visible tab bound to a session.
+   * A binding first seen while `loaded` was restored from storage: queue its
+   * one transcript check. A binding first seen in any other status is live on
+   * this page (restore coerces every in-flight status to `loaded`), so its
+   * cache is current and it is never checked.
+   */
+  private observeSessionTab(
+    sessionId: SessionId,
+    tabId: string,
+    status: string,
+  ): void {
+    const key = `${tabId}|${sessionId}`;
+    if (status === 'loaded' && this.staleRestoredTabs.has(key) &&
+        this.tabManager.activeTabId() === tabId && !this.anyTabStreaming()) {
+      this.staleRestoredTabs.delete(key);
+      void this.reloadStaleRestoredTab(sessionId, TabId.from(tabId));
+      return;
+    }
+    if (this.checkedRestoredTabs.has(key)) return;
+    if (status === 'fresh' || status === 'draft') return;
+    this.checkedRestoredTabs.add(key);
+    if (status !== 'loaded') return;
+    this.restoredCheckQueue.push({ sessionId, tabId: TabId.from(tabId) });
+    void this.drainRestoredTabChecks();
+  }
+
+  private async drainRestoredTabChecks(): Promise<void> {
+    if (this.restoredCheckRunning) return;
+    this.restoredCheckRunning = true;
+    try {
+      for (
+        let next = this.restoredCheckQueue.shift();
+        next;
+        next = this.restoredCheckQueue.shift()
+      ) {
+        const key = `${next.tabId}|${next.sessionId}`;
+        const stale = await this.refreshResumableSubagentsForSession(
+          next.sessionId,
+          next.tabId,
+        );
+        // Skipped (another load of the session was in flight) or failed:
+        // forget the check so the next activation or reveal tries again.
+        if (stale === null) {
+          this.checkedRestoredTabs.delete(key);
+          continue;
+        }
+        if (!stale) continue;
+        if (
+          this.tabManager.activeTabId() === next.tabId &&
+          !this.anyTabStreaming()
+        ) {
+          await this.reloadStaleRestoredTab(next.sessionId, next.tabId);
+        } else {
+          // A targeted load resets the global node maps and session id, so a
+          // tile that is only visible waits until it is activated, and no
+          // reload starts while another tab streams.
+          this.staleRestoredTabs.add(key);
+        }
+      }
+    } finally {
+      this.restoredCheckRunning = false;
+    }
+  }
+
+  /** A targeted reload resets shared session state; no tab may be streaming. */
+  private anyTabStreaming(): boolean {
+    return this.tabManager.tabs().some((tab) => this.tabManager.isTabStreaming(tab.id));
+  }
+
+  /**
+   * Replay the transcript into a restored tab whose cached messages are older
+   * than the transcript on disk, in place and without `activate`. At most once
+   * per tab binding per page, and never while the tab is busy.
+   */
+  private async reloadStaleRestoredTab(
+    sessionId: SessionId,
+    tabId: TabId,
+  ): Promise<void> {
+    const key = `${tabId}|${sessionId}`;
+    if (this.reloadedRestoredTabs.has(key)) return;
+    const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
+    if (!tab || tab.claudeSessionId !== sessionId || tab.status !== 'loaded') {
+      return;
+    }
+    this.reloadedRestoredTabs.add(key);
+    try {
+      await this.switchSession(sessionId, { targetTabId: tabId });
+    } catch (error) {
+      console.warn(
+        '[SessionLoaderService] Reloading a stale restored tab failed; it keeps its cached messages',
+        { sessionId, error },
+      );
+    }
+  }
+
+  /**
+   * Transcript check for a tab restored from storage. Calls chat:resume to
+   * populate the backend registry and recover resumable subagents, stats and
+   * CLI sessions, and compares the transcript tail with the cached messages.
+   * Resolves `true` only when the tail proves the cache is behind, and
+   * `null` when the check was skipped or failed and may run again.
    */
   private async refreshResumableSubagentsForSession(
     sessionId: SessionId,
     tabId: TabId,
-  ): Promise<void> {
+  ): Promise<boolean | null> {
     if (this._inFlightSessions.has(sessionId)) {
-      return;
+      return null;
     }
+    let stale: boolean | null = false;
 
     try {
       let resolveSettled: () => void = () => undefined;
@@ -2000,14 +2254,18 @@ export class SessionLoaderService {
           '[SessionLoaderService] chat:resume failed for a restored session; agent cards and resumable subagents were not recovered',
           { sessionId, error: result.error },
         );
-        return;
+        return null;
       }
 
       const restoredTab =
         this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
       if (!restoredTab || restoredTab.claudeSessionId !== sessionId) {
-        return;
+        return false;
       }
+      stale = cachedMessagesBehindTail(
+        restoredTab.messages ?? [],
+        result.data?.events ?? [],
+      );
 
       // Cached tabs already have their parent messages, but the monitor and
       // child execution stores are new after a renderer or app restart.
@@ -2041,7 +2299,12 @@ export class SessionLoaderService {
       const resumableSubagents = this.withoutDismissed(
         result.data?.resumableSubagents ?? [],
       );
-      if (resumableSubagents.length > 0) {
+      // The banner belongs to the active tab; a canvas tile checked while
+      // another tab is active must not replace it.
+      if (
+        resumableSubagents.length > 0 &&
+        this.tabManager.activeTabSessionId() === sessionId
+      ) {
         this._resumableSubagents.set(resumableSubagents);
         this._resumableSubagentsSessionId = sessionId;
         console.log(
@@ -2063,11 +2326,14 @@ export class SessionLoaderService {
         '[SessionLoaderService] Failed to check resumable subagents for restored session',
         error,
       );
+      // A proven stale tab still reloads; anything else may be checked again.
+      if (stale !== true) stale = null;
     } finally {
       const entry = this._inFlightSessions.get(sessionId);
       this._inFlightSessions.delete(sessionId);
       entry?.resolve();
     }
+    return stale;
   }
 
   /**

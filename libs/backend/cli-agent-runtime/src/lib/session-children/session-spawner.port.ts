@@ -239,8 +239,15 @@ export interface SessionChildReconciliation {
 }
 
 export type SessionChildStartupState =
-  | { readonly kind: 'queued'; readonly reason: 'memory' | 'slot'; readonly detail: string }
-  | { readonly kind: 'provisioning'; readonly stage: 'routing' | 'checkout' | 'provider' }
+  | {
+      readonly kind: 'queued';
+      readonly reason: 'memory' | 'slot';
+      readonly detail: string;
+    }
+  | {
+      readonly kind: 'provisioning';
+      readonly stage: 'routing' | 'checkout' | 'provider';
+    }
   | {
       readonly kind: 'failed';
       readonly detail: string;
@@ -281,6 +288,11 @@ export type SessionChildStartupUpdate =
 export type SessionChildStartupCancelResult =
   | { readonly kind: 'cancelled' }
   | { readonly kind: 'already-advanced' }
+  | { readonly kind: 'unavailable' };
+
+export type SessionChildStartupDismissResult =
+  | { readonly kind: 'dismissed' }
+  | { readonly kind: 'not-dismissable' }
   | { readonly kind: 'unavailable' };
 
 export type SessionChildStartResult =
@@ -440,7 +452,10 @@ export type SessionChildClearSkipReason =
   'live' | 'held-completion' | 'unknown-child' | 'not-a-child-of-caller';
 
 type ClearedChildTab =
-  | { readonly childSessionId: string; readonly outcome: 'closed' | 'not-open' | 'unavailable' }
+  | {
+      readonly childSessionId: string;
+      readonly outcome: 'closed' | 'not-open' | 'unavailable';
+    }
   | {
       readonly childSessionId: string;
       readonly outcome: 'skipped';
@@ -463,6 +478,64 @@ export type SessionChildClearResult =
       readonly reason: 'unattributed-caller';
       readonly detail: string;
     };
+
+export interface SessionChildCloseQuery {
+  readonly callerSessionId: string | undefined;
+  readonly childSessionId: string;
+}
+
+export type SessionChildCloseRefusalReason =
+  | 'unattributed-caller'
+  | 'unknown-child'
+  | 'not-a-child-of-caller'
+  | 'starting'
+  | 'live-turn'
+  | 'queued-messages'
+  | 'unsent-input'
+  | 'pending-permission'
+  | 'pending-handoff'
+  | 'held-completion'
+  | 'still-active';
+
+export type SessionChildCloseTabOutcome =
+  | { readonly outcome: 'closed' | 'not-open' | 'unavailable' | 'deferred' }
+  | {
+      readonly outcome: 'skipped';
+      readonly reason: ChildTabCloseSkipReason;
+    };
+
+export type SessionChildCloseResult =
+  | {
+      readonly ok: true;
+      readonly childSessionId: string;
+      readonly label: string;
+      /** True when the child was already terminal before this close call. */
+      readonly alreadyFinished: boolean;
+      /** True when the child was removed from the parent's child registry. */
+      readonly cleared: boolean;
+      readonly tab: SessionChildCloseTabOutcome;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: SessionChildCloseRefusalReason;
+      readonly detail: string;
+    };
+
+export interface SessionChildCloseForTaskQuery {
+  readonly taskId: string;
+  readonly branch: string;
+  readonly mainRoot: string;
+  readonly sessionIds?: readonly string[];
+}
+
+export interface SessionChildCloseForTaskResult {
+  readonly closed: readonly string[];
+  readonly deferred: readonly string[];
+  readonly skipped: readonly {
+    readonly sessionId: string;
+    readonly reason: SessionChildCloseRefusalReason;
+  }[];
+}
 
 export interface SessionChildReadResult {
   readonly child: SessionChildSnapshot;
@@ -544,7 +617,9 @@ export interface SessionChildCompletionEnvelope {
   readonly verdict: LaneCompletionVerdict;
   readonly text: string;
   /** Present when this host built the envelope. Older held rows omit it. */
-  readonly completion?: ExecutorCompletionResultV1 & { readonly notice?: AgentActionNotice };
+  readonly completion?: ExecutorCompletionResultV1 & {
+    readonly notice?: AgentActionNotice;
+  };
   readonly notice?: AgentActionNotice;
   /** Why the turn ended, when known (e.g. `max-turns`). */
   readonly cause?: SessionEndCause;
@@ -574,11 +649,22 @@ export type SessionChildCompletionDelivery =
 
 export interface ISessionSpawner {
   listStartup?(workspaceRoot: string): SessionChildStartupSnapshot;
-  onStartupChanged?(listener: (update: SessionChildStartupUpdate) => void): () => void;
+  onStartupChanged?(
+    listener: (update: SessionChildStartupUpdate) => void,
+  ): () => void;
   cancelQueuedStart?(
     workspaceRoot: string,
     childSessionId: string,
   ): Promise<SessionChildStartupCancelResult>;
+  /**
+   * Remove a failed start from the startup list at the user's request.
+   * Refuses a start that is not failed, whose rollback left a failed step,
+   * or that a runtime, a succession or an undelivered completion still needs.
+   */
+  dismissFailedStart?(
+    workspaceRoot: string,
+    childSessionId: string,
+  ): Promise<SessionChildStartupDismissResult>;
   /** Notify once when a queued admission actually creates a child worktree. */
   onQueuedStart?(
     childSessionId: string,
@@ -632,7 +718,25 @@ export interface ISessionSpawner {
    */
   clearFinished(query: SessionChildClearQuery): SessionChildClearResult;
   /** Also request guarded tab closure for cleared ids when closeTabs is true. */
-  clearFinishedAndCloseTabs(query: SessionChildClearQuery): Promise<SessionChildClearResult>;
+  clearFinishedAndCloseTabs(
+    query: SessionChildClearQuery,
+  ): Promise<SessionChildClearResult>;
+  /**
+   * Close one child session in a single lifecycle step: ends the child if it is
+   * quiet, removes it from the parent's child registry, and closes its renderer
+   * tab (scheduling a deferred close if a turn is still ending). Never deletes
+   * worktrees, branches or transcripts.
+   */
+  close(query: SessionChildCloseQuery): Promise<SessionChildCloseResult>;
+  /**
+   * Close child sessions linked to a task ID, branch, or session list using the
+   * same guarded close action (used by task close-out after PR merge).
+   */
+  closeForTask?(
+    query: SessionChildCloseForTaskQuery,
+  ): Promise<SessionChildCloseForTaskResult>;
+  /** Snapshot registry IDs before task close-out starts its side effects. */
+  matchForTask?(query: SessionChildCloseForTaskQuery): readonly string[];
   /** Live children as UI descriptors — serves `chat:agent-sessions` for late tab adoption. */
   listUiDescriptors(
     workspaceRoot?: string,

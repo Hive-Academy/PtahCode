@@ -36,6 +36,9 @@ import { rpcError, rpcSuccess } from '@ptah-extension/core/testing';
 import {
   CARRY_OVER_CHECK_FAILED_TEXT,
   MessageSenderService,
+  SessionFolderUnavailableStore,
+  SESSION_FOLDER_UNAVAILABLE_CODE,
+  SESSION_FOLDER_UNAVAILABLE_TEXT,
 } from './message-sender.service';
 import {
   CARRY_OVER_BUSY_TEXT,
@@ -857,8 +860,8 @@ describe('MessageSenderService', () => {
           agentOrigin: { ...origin, model: 'haiku', effort: 'high' },
         }),
       );
-      expect(payload.model).toBe('haiku');
-      expect(payload.effort).toBe('high');
+      expect(payload['model']).toBe('haiku');
+      expect(payload['effort']).toBe('high');
     });
 
     it('sends the dropdown choice of that tab on the next turn', async () => {
@@ -871,16 +874,16 @@ describe('MessageSenderService', () => {
           agentOrigin: { ...origin, model: 'haiku', effort: 'high' },
         }),
       );
-      expect(payload.model).toBe('claude-opus-4');
-      expect(payload.effort).toBe('low');
+      expect(payload['model']).toBe('claude-opus-4');
+      expect(payload['effort']).toBe('low');
     });
 
     it('falls back to the global model for a tab without a model of its own', async () => {
       const payload = await continuePayload(
         makeTab({ id: 'tab-1', claudeSessionId: 'sess-X' }),
       );
-      expect(payload.model).toBe('claude-opus-4');
-      expect(payload.effort).toBe('medium');
+      expect(payload['model']).toBe('claude-opus-4');
+      expect(payload['effort']).toBe('medium');
     });
   });
 
@@ -2213,6 +2216,153 @@ describe('MessageSenderService', () => {
         expect(callsOf('chat:carry-over-check')).toHaveLength(0);
         expect(callsOf('chat:continue')).toHaveLength(1);
       });
+    });
+  });
+
+  describe('session folder unavailable', () => {
+    const sessionId = 'sess-missing-folder' as SessionId;
+    const tabId = 'tab-1';
+    const failure = {
+      success: false,
+      error: SESSION_FOLDER_UNAVAILABLE_TEXT,
+      errorCode: SESSION_FOLDER_UNAVAILABLE_CODE,
+    };
+    let store: SessionFolderUnavailableStore;
+
+    beforeEach(() => {
+      store = TestBed.inject(SessionFolderUnavailableStore);
+      tabsSignal.set([makeTab({ id: tabId, claudeSessionId: sessionId })]);
+      rpcCall.mockImplementation(async (method: string) =>
+        method === 'session:validate'
+          ? rpcSuccess({ exists: true })
+          : rpcSuccess(failure),
+      );
+    });
+
+    it('withdraws a refused continue and blocks repeats before any RPC', async () => {
+      const expected = { ...failure, errorAlreadyShown: true };
+      await expect(service.send('first', { tabId })).resolves.toEqual(expected);
+      expect(store.forTab(tabId)).toBe(failure.error);
+      expect(tabsSignal()[0].messages).toHaveLength(0);
+      rpcCall.mockClear();
+
+      await expect(service.send('second', { tabId })).resolves.toEqual(expected);
+      await expect(service.send('third')).resolves.toEqual(expected);
+      await expect(service.submitQueuedFollowUp({
+        content: 'queued',
+        tabId,
+        sessionId,
+        clientMessageId: 'follow-up',
+      })).resolves.toMatchObject(failure);
+      expect(rpcCall).not.toHaveBeenCalled();
+      expect(consoleWarn).toHaveBeenCalledTimes(1);
+      expect(consoleError).not.toHaveBeenCalled();
+    });
+
+    it('isolates folder blocks by tab and clears only the closed tab', async () => {
+      const otherId = 'tab-2';
+      tabsSignal.update((tabs) => [
+        ...tabs,
+        makeTab({ id: otherId, claudeSessionId: sessionId }),
+      ]);
+      await service.send('first', { tabId });
+      expect(store.forTab(tabId)).toBe(failure.error);
+      expect(store.forTab(otherId)).toBeNull();
+      await service.send('second', { tabId: otherId });
+      expect(store.forTab(otherId)).toBe(failure.error);
+
+      // Keep both keys live so only the close callback can clear the block.
+      const onClose: (event: { tabId: string }) => void =
+        tabManager.onTabClosed.mock.calls[0][0];
+      onClose({ tabId });
+      expect(store.forTab(tabId)).toBeNull();
+      expect(store.forTab(otherId)).toBe(failure.error);
+    });
+
+    it('defers a budget advisory before validation while the folder is unavailable', async () => {
+      await service.send('first', { tabId });
+      rpcCall.mockClear();
+      const check = jest.fn(async () => true);
+      await expect(
+        service.sendBudgetAdvisory('budget', tabId, sessionId, check),
+      ).resolves.toEqual({ success: false, advisoryDeferred: true });
+      expect(check).not.toHaveBeenCalled();
+      expect(rpcCall).not.toHaveBeenCalled();
+    });
+
+    it('reports a late folder failure for an obsolete session as unseen', async () => {
+      rpcCall.mockImplementation(async (method: string) => {
+        if (method === 'session:validate') return rpcSuccess({ exists: true });
+        tabsSignal.set([
+          makeTab({ id: tabId, claudeSessionId: 'replacement' as SessionId }),
+        ]);
+        return rpcSuccess(failure);
+      });
+      await expect(service.send('first', { tabId })).resolves.toEqual({
+        ...failure,
+        errorAlreadyShown: false,
+      });
+      expect(store.forTab(tabId)).toBeNull();
+    });
+
+    it('withdraws an unavailable start and keeps the next send local', async () => {
+      tabsSignal.set([makeTab({ id: tabId })]);
+      rpcCall.mockResolvedValue(rpcError(failure.error, failure.errorCode));
+      await expect(service.send('start')).resolves.toMatchObject({
+        ...failure,
+        errorAlreadyShown: true,
+      });
+      expect(tabsSignal()[0].messages).toHaveLength(0);
+      expect(tabManager.isTabStreaming(tabId)).toBe(false);
+      rpcCall.mockClear();
+      await expect(service.send('retry')).resolves.toMatchObject(failure);
+      expect(rpcCall).not.toHaveBeenCalled();
+    });
+
+    it('allows a send after the worktree changes and clears on success', async () => {
+      await service.send('first');
+      expect(store.forTab(tabId)).toBe(failure.error);
+      tabsSignal.set([makeTab({
+        id: tabId,
+        claudeSessionId: sessionId,
+        agentOrigin: {
+          parentTabId: 'parent-1',
+          parentSessionId: null,
+          label: 'Worker',
+          branch: 'fix/wt',
+          worktreePath: 'D:/repo/restored-wt',
+          startedAt: 1,
+        },
+      })]);
+      expect(store.forTab(tabId)).toBeNull();
+      rpcCall.mockImplementation(async (method: string) => {
+        if (method === 'session:validate') return rpcSuccess({ exists: true });
+        // Another request reports the folder missing while this send is in flight.
+        store.mark(tabId, store.key(tabId), failure.error);
+        return rpcSuccess({ success: true });
+      });
+      await expect(service.send('retry')).resolves.toEqual({ success: true });
+      expect(rpcCall).toHaveBeenCalledWith(
+        'chat:continue',
+        expect.objectContaining({ prompt: 'retry' }),
+        expect.anything(),
+      );
+      expect(store.forTab(tabId)).toBeNull();
+    });
+
+    it('drops the notice when the owning workspace changes', async () => {
+      const workspace = signal('D:/repo');
+      tabManager.findTabByIdAcrossWorkspaces.mockImplementation(() => ({
+        tab: tabsSignal()[0],
+        workspacePath: workspace(),
+      }));
+      await service.send('first');
+      expect(store.forTab(tabId)).toBe(failure.error);
+      workspace.set('D:/other');
+      TestBed.flushEffects();
+      expect(store.forTab(tabId)).toBeNull();
+      workspace.set('D:/repo');
+      expect(store.forTab(tabId)).toBeNull();
     });
   });
 });

@@ -118,24 +118,33 @@ const ordinalOf = (step: TaskEndStepKind): number =>
   TASK_END_STEP_KINDS.indexOf(step);
 
 const closeOutIdentitySchema = z.object({
-  repoId: z.string().min(1), taskId: z.string().min(1),
-  prNumber: z.number().int().positive(), prUrl: z.string().url(),
-  mainRoot: z.string().min(1), worktreePath: z.string().min(1),
-  branch: z.string().min(1), linked: z.boolean(),
+  repoId: z.string().min(1),
+  taskId: z.string().min(1),
+  prNumber: z.number().int().positive(),
+  prUrl: z.string().url(),
+  mainRoot: z.string().min(1),
+  worktreePath: z.string().min(1),
+  branch: z.string().min(1),
+  linked: z.boolean(),
 });
-const closeOutRunRow = closeOutIdentitySchema
-  .omit({ linked: true })
-  .extend({
-    runId: z.string().min(1),
-    conflictJson: z.string().nullable(),
-    linked: z.number().int().min(0).max(1).transform((value) => value === 1),
-  });
+const closeOutRunRow = closeOutIdentitySchema.omit({ linked: true }).extend({
+  runId: z.string().min(1),
+  conflictJson: z.string().nullable(),
+  linked: z
+    .number()
+    .int()
+    .min(0)
+    .max(1)
+    .transform((value) => value === 1),
+});
 const closeOutConflictSchema = z.object({
-  fields: z.array(z.object({
-    field: z.enum(['prUrl', 'mainRoot']),
-    stored: z.string(),
-    incoming: z.string(),
-  })),
+  fields: z.array(
+    z.object({
+      field: z.enum(['prUrl', 'mainRoot']),
+      stored: z.string(),
+      incoming: z.string(),
+    }),
+  ),
   observedAt: z.number(),
 });
 const CLOSE_OUT_RUN_COLUMNS = `run_id AS runId, repo_id AS repoId,
@@ -144,8 +153,10 @@ const CLOSE_OUT_RUN_COLUMNS = `run_id AS runId, repo_id AS repoId,
 const closeOutStepRow = z.object({
   step: z.enum(['memory', 'learning', 'worktree', 'branch']),
   state: z.enum(['pending', 'running', 'ok', 'failed', 'refused', 'skipped']),
-  reason: z.string().nullable(), attempts: z.number().int().nonnegative(),
-  waits: z.number().int().nonnegative(), detail: z.string().nullable(),
+  reason: z.string().nullable(),
+  attempts: z.number().int().nonnegative(),
+  waits: z.number().int().nonnegative(),
+  detail: z.string().nullable(),
 });
 const CLOSE_OUT_STEPS = ['memory', 'learning', 'worktree', 'branch'] as const;
 
@@ -186,130 +197,286 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
     return this.db.transaction((): CloseOutLookup => {
       const now = this.now();
       const runId = ulid();
-      this.db.prepare(`INSERT OR IGNORE INTO task_close_out_runs
+      this.db
+        .prepare(
+          `INSERT OR IGNORE INTO task_close_out_runs
         (run_id, repo_id, task_id, pr_number, pr_url, main_root,
          worktree_path, branch, linked, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(runId, value.repoId, value.taskId, value.prNumber, value.prUrl,
-          value.mainRoot, value.worktreePath, value.branch, value.linked ? 1 : 0, now, now);
-      const row = closeOutRunRow.parse(this.db.prepare(`SELECT ${CLOSE_OUT_RUN_COLUMNS}
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          runId,
+          value.repoId,
+          value.taskId,
+          value.prNumber,
+          value.prUrl,
+          value.mainRoot,
+          value.worktreePath,
+          value.branch,
+          value.linked ? 1 : 0,
+          now,
+          now,
+        );
+      const row = closeOutRunRow.parse(
+        this.db
+          .prepare(
+            `SELECT ${CLOSE_OUT_RUN_COLUMNS}
         FROM task_close_out_runs
-        WHERE repo_id = ? AND task_id = ? AND pr_number = ?`)
-        .get(value.repoId, value.taskId, value.prNumber));
+        WHERE repo_id = ? AND task_id = ? AND pr_number = ?`,
+          )
+          .get(value.repoId, value.taskId, value.prNumber),
+      );
       const storedRoot = normalizeWorkspaceRoot(row.mainRoot);
       const incomingRoot = normalizeWorkspaceRoot(value.mainRoot);
+      const storedPath = normalizeWorkspaceRoot(row.worktreePath);
+      const placeholder = storedPath === storedRoot;
+      const incomingPath = normalizeWorkspaceRoot(value.worktreePath);
       const fields: CloseOutIdentityConflict['fields'][number][] = [];
       if (row.prUrl !== value.prUrl) {
-        fields.push({ field: 'prUrl', stored: row.prUrl, incoming: value.prUrl });
+        fields.push({
+          field: 'prUrl',
+          stored: row.prUrl,
+          incoming: value.prUrl,
+        });
       }
       if (storedRoot !== incomingRoot) {
-        fields.push({ field: 'mainRoot', stored: row.mainRoot, incoming: value.mainRoot });
+        fields.push({
+          field: 'mainRoot',
+          stored: row.mainRoot,
+          incoming: value.mainRoot,
+        });
       }
       if (fields.length > 0) {
         const conflict: CloseOutIdentityConflict = { fields, observedAt: now };
-        this.db.prepare(`UPDATE task_close_out_runs SET identity_conflict = ?, updated_at = ?
-          WHERE run_id = ?`).run(JSON.stringify(conflict), now, row.runId);
+        this.db
+          .prepare(
+            `UPDATE task_close_out_runs SET identity_conflict = ?, updated_at = ?
+          WHERE run_id = ?`,
+          )
+          .run(JSON.stringify(conflict), now, row.runId);
       } else if (
         value.linked &&
-        normalizeWorkspaceRoot(row.worktreePath) === storedRoot &&
-        normalizeWorkspaceRoot(value.worktreePath) !== incomingRoot &&
-        value.branch.trim() !== ''
+        value.worktreePath.trim() !== '' &&
+        incomingPath !== incomingRoot &&
+        (incomingPath !== storedPath || value.branch !== row.branch) &&
+        value.branch.trim() !== '' &&
+        (placeholder || row.linked) &&
+        this.canReplaceCloseOutWorktree(row.runId, placeholder)
       ) {
-        this.db.prepare(`UPDATE task_close_out_runs
-          SET worktree_path = ?, branch = ?, identity_conflict = NULL, updated_at = ?
-          WHERE run_id = ?`).run(value.worktreePath, value.branch, now, row.runId);
-        this.db.prepare(`UPDATE task_close_out_steps
+        this.db
+          .prepare(
+            `UPDATE task_close_out_runs
+          SET worktree_path = ?, branch = ?, linked = 1, identity_conflict = NULL, updated_at = ?
+          WHERE run_id = ?`,
+          )
+          .run(value.worktreePath, value.branch, now, row.runId);
+        const resetReason = placeholder
+          ? "reason = 'no-task-worktree'"
+          : "(reason IS NULL OR reason NOT IN ('pending-user-approval', 'learning-pending'))";
+        this.db
+          .prepare(
+            `UPDATE task_close_out_steps
           SET state = 'pending', reason = NULL, detail = NULL, updated_at = ?
           WHERE run_id = ? AND step IN ('worktree', 'branch')
-            AND state = 'refused' AND reason = 'no-task-worktree'`).run(now, row.runId);
+            AND state = 'refused' AND ${resetReason}`,
+          )
+          .run(now, row.runId);
       } else if (row.conflictJson !== null) {
         this.clearIdentityConflict(row.runId);
       }
       for (const step of CLOSE_OUT_STEPS) {
-        this.db.prepare(`INSERT OR IGNORE INTO task_close_out_steps
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO task_close_out_steps
           (run_id, step, state, reason, attempts, updated_at)
-          VALUES (?, ?, 'pending', NULL, 0, ?)`)
+          VALUES (?, ?, 'pending', NULL, 0, ?)`,
+          )
           .run(row.runId, step, now);
       }
       const record = this.getCloseOut(row.runId);
       if (record === null) throw new Error('close-out run disappeared');
       return fields.length === 0
         ? { kind: 'run', record }
-        : { kind: 'conflict', record, fields: fields.map(({ field }) => field) };
+        : {
+            kind: 'conflict',
+            record,
+            fields: fields.map(({ field }) => field),
+          };
     })();
   }
 
+  private canReplaceCloseOutWorktree(
+    runId: string,
+    placeholder: boolean,
+  ): boolean {
+    if (placeholder) {
+      return (
+        this.db
+          .prepare(
+            `SELECT 1 FROM task_close_out_steps
+        WHERE run_id = ? AND step IN ('worktree', 'branch') AND state = 'running'`,
+          )
+          .get(runId) === undefined
+      );
+    }
+    return (
+      this.db
+        .prepare(
+          `SELECT step FROM task_close_out_steps
+      WHERE run_id = ? AND step IN ('worktree', 'branch')
+        AND state IN ('pending', 'refused')`,
+        )
+        .all(runId).length === 2
+    );
+  }
+
   getCloseOut(runId: string): CloseOutRunRecord | null {
-    const raw = this.db.prepare(`SELECT ${CLOSE_OUT_RUN_COLUMNS}
-      FROM task_close_out_runs WHERE run_id = ?`).get(runId);
+    const raw = this.db
+      .prepare(
+        `SELECT ${CLOSE_OUT_RUN_COLUMNS}
+      FROM task_close_out_runs WHERE run_id = ?`,
+      )
+      .get(runId);
     if (raw === undefined) return null;
     return this.readCloseOut(raw);
   }
 
+  getOrCreateCloseOutSessionSnapshot(
+    runId: string,
+    match: () => readonly string[],
+  ): readonly string[] {
+    return this.db.transaction(() => {
+      const stored = z
+        .object({ session_snapshot_json: z.string().nullable() })
+        .parse(
+          this.db
+            .prepare(
+              'SELECT session_snapshot_json FROM task_close_out_runs WHERE run_id = ?',
+            )
+            .get(runId),
+        );
+      if (stored.session_snapshot_json !== null) {
+        return z
+          .array(z.string())
+          .parse(JSON.parse(stored.session_snapshot_json));
+      }
+      const ids = match();
+      this.db
+        .prepare(
+          'UPDATE task_close_out_runs SET session_snapshot_json = ? WHERE run_id = ?',
+        )
+        .run(JSON.stringify(ids), runId);
+      return ids;
+    })();
+  }
+
   private readCloseOut(raw: unknown): CloseOutRunRecord {
     const { conflictJson, ...row } = closeOutRunRow.parse(raw);
-    const identityConflict = conflictJson === null
-      ? null
-      : closeOutConflictSchema.parse(JSON.parse(conflictJson));
-    const steps = this.db.prepare(`SELECT step, state, reason, attempts, waits, detail
-      FROM task_close_out_steps WHERE run_id = ? ORDER BY rowid`).all(row.runId)
+    const identityConflict =
+      conflictJson === null
+        ? null
+        : closeOutConflictSchema.parse(JSON.parse(conflictJson));
+    const steps = this.db
+      .prepare(
+        `SELECT step, state, reason, attempts, waits, detail
+      FROM task_close_out_steps WHERE run_id = ? ORDER BY rowid`,
+      )
+      .all(row.runId)
       .map((step) => closeOutStepRow.parse(step));
     return { ...row, identityConflict, steps };
   }
 
   clearIdentityConflict(runId: string): boolean {
-    return this.db.prepare(`UPDATE task_close_out_runs
+    return (
+      this.db
+        .prepare(
+          `UPDATE task_close_out_runs
       SET identity_conflict = NULL, updated_at = ?
-      WHERE run_id = ? AND identity_conflict IS NOT NULL`)
-      .run(this.now(), runId).changes === 1;
+      WHERE run_id = ? AND identity_conflict IS NOT NULL`,
+        )
+        .run(this.now(), runId).changes === 1
+    );
   }
 
   listIncompleteRuns(repoId: string): readonly CloseOutRunRecord[] {
-    return this.db.prepare(`SELECT ${CLOSE_OUT_RUN_COLUMNS} FROM task_close_out_runs r
+    return this.db
+      .prepare(
+        `SELECT ${CLOSE_OUT_RUN_COLUMNS} FROM task_close_out_runs r
       WHERE repo_id = ? AND EXISTS (
         SELECT 1 FROM task_close_out_steps s WHERE s.run_id = r.run_id
           AND s.state IN ('pending', 'running', 'failed', 'refused')
-      ) ORDER BY created_at, run_id`).all(repoId).map((row) => this.readCloseOut(row));
+      ) ORDER BY created_at, run_id`,
+      )
+      .all(repoId)
+      .map((row) => this.readCloseOut(row));
   }
 
-  getCloseOutForTask(repoId: string, taskId: string, prNumber?: number): CloseOutRunRecord | null {
-    const row = this.db.prepare(`SELECT run_id AS runId FROM task_close_out_runs
+  getCloseOutForTask(
+    repoId: string,
+    taskId: string,
+    prNumber?: number,
+  ): CloseOutRunRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT run_id AS runId FROM task_close_out_runs
       WHERE repo_id = ? AND task_id = ? AND (? IS NULL OR pr_number = ?)
-      ORDER BY created_at DESC, run_id DESC LIMIT 1`)
+      ORDER BY created_at DESC, run_id DESC LIMIT 1`,
+      )
       .get(repoId, taskId, prNumber ?? null, prNumber ?? null);
     const parsed = z.object({ runId: z.string() }).safeParse(row);
     return parsed.success ? this.getCloseOut(parsed.data.runId) : null;
   }
 
   mergedTaskIds(repoId: string): ReadonlySet<string> {
-    const rows = this.db.prepare(`SELECT task_id AS taskId FROM task_close_out_runs WHERE repo_id = ?`)
+    const rows = this.db
+      .prepare(
+        `SELECT task_id AS taskId FROM task_close_out_runs WHERE repo_id = ?`,
+      )
       .all(repoId) as Array<{ taskId: string }>;
     return new Set(rows.map((row) => row.taskId));
   }
 
   startCloseOutStep(runId: string, step: CloseOutStep): void {
-    const result = this.db.prepare(`UPDATE task_close_out_steps
+    const result = this.db
+      .prepare(
+        `UPDATE task_close_out_steps
       SET state = 'running', reason = NULL, attempts = attempts + 1,
           updated_at = ? WHERE run_id = ? AND step = ?
-          AND state IN ('pending', 'running', 'failed', 'refused')`)
+          AND state IN ('pending', 'running', 'failed', 'refused')`,
+      )
       .run(this.now(), runId, step);
     if (result.changes !== 1) throw new Error('close-out step unavailable');
   }
 
-  deferCloseOutStep(runId: string, step: CloseOutStep, reason: string, detail: string | null = null): void {
-    const result = this.db.prepare(`UPDATE task_close_out_steps
+  deferCloseOutStep(
+    runId: string,
+    step: CloseOutStep,
+    reason: string,
+    detail: string | null = null,
+  ): void {
+    const result = this.db
+      .prepare(
+        `UPDATE task_close_out_steps
       SET state = 'pending', reason = ?, waits = waits + 1, detail = ?, updated_at = ?
-      WHERE run_id = ? AND step = ? AND state IN ('pending', 'failed', 'refused')`)
+      WHERE run_id = ? AND step = ? AND state IN ('pending', 'failed', 'refused')`,
+      )
       .run(reason, detail, this.now(), runId, step);
     if (result.changes !== 1) throw new Error('close-out step unavailable');
   }
 
-  finishCloseOutStep(runId: string, step: CloseOutStep,
+  finishCloseOutStep(
+    runId: string,
+    step: CloseOutStep,
     state: Exclude<CloseOutStepState, 'pending' | 'running'>,
-    reason: string | null, detail: string | null = null): void {
-    const result = this.db.prepare(`UPDATE task_close_out_steps
+    reason: string | null,
+    detail: string | null = null,
+  ): void {
+    const result = this.db
+      .prepare(
+        `UPDATE task_close_out_steps
       SET state = ?, reason = ?, detail = ?, updated_at = ?
-      WHERE run_id = ? AND step = ? AND state = 'running'`)
+      WHERE run_id = ? AND step = ? AND state = 'running'`,
+      )
       .run(state, reason, detail, this.now(), runId, step);
     if (result.changes !== 1) throw new Error('close-out step unavailable');
   }
@@ -676,9 +843,13 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
 
   /** One-row form of {@link mergedTaskIds} membership. */
   private hasCloseOutRecord(repoId: string, taskId: string): boolean {
-    return this.db.prepare(
-      `SELECT 1 FROM task_close_out_runs WHERE repo_id = ? AND task_id = ? LIMIT 1`,
-    ).get(repoId, taskId) !== undefined;
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM task_close_out_runs WHERE repo_id = ? AND task_id = ? LIMIT 1`,
+        )
+        .get(repoId, taskId) !== undefined
+    );
   }
 
   private journalInTransaction(
@@ -758,11 +929,12 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
     // A retirement-marked terminal entry never starts a run (X1): the reason
     // outranks `hook-disabled` because it explains the suppression even when
     // the hook is enabled. The 0094 CHECK admits it.
-    const noRunReason: TaskEndStoredNoRunReason | null = observation.retired === true
-      ? 'retired'
-      : policy.hookEnabled
-        ? null
-        : 'hook-disabled';
+    const noRunReason: TaskEndStoredNoRunReason | null =
+      observation.retired === true
+        ? 'retired'
+        : policy.hookEnabled
+          ? null
+          : 'hook-disabled';
     const transitionId = this.insertTransition(
       {
         repoId,

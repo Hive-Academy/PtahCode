@@ -23,6 +23,7 @@ import { defaultLaneFacts } from '../ranking/candidate.types';
 import { byStakes, stakesOf } from './question-order';
 import { DECISION_QUESTIONS_PER_CALL } from '../routing-constants';
 import { policyForPhase } from './tier-effort-policy';
+import { preflightQuestions } from './preflight-answer';
 
 const logger: LaneRoutingLogger = {
   debug: () => undefined,
@@ -63,6 +64,77 @@ const outcomes = (laneId: string, taskKind: LaneQuestion['taskKind']) => ({
   laneId, taskKind, delivered: 2, failed: 1,
 });
 
+it.each(['gemini-decision', 'ollama'] as const)(
+  'uses the full binary distribution for %s even without a confidence field',
+  async (provider) => {
+    const decide = jest.fn(async () => ({
+      ok: true as const,
+      result: {
+        model: 'test',
+        answers: {
+          build: { type: 'choice' as const, choice: 'o1', probabilities: { o1: 0.6, o2: 0.4 } },
+          tests: { type: 'choice' as const, choice: 'o2', probabilities: { o1: 0.2, o2: 0.8 } },
+        },
+      },
+    }));
+    const result = await runLaneRequest({
+      provider, request: 'ship', outcomes, maxRequestBytes: 100_000, logger,
+      phases: ['build', 'tests'].map((phaseId) => ({
+        ...phases[0], phaseId, primaryCount: 2, options: lanes.slice(0, 2),
+      })),
+      dispatch: { provider, kind: 'system-one', model: 'test', caller: { decide } },
+    });
+    expect(result.answers.get('build')).toMatchObject({
+      cause: 'low-confidence', proposal: { option: 'o1', confidence: expect.closeTo(0.2) },
+    });
+    expect(result.answers.get('tests')).toMatchObject({
+      cause: null, probabilities: { o1: 0.2, o2: 0.8 },
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('keeps four lane options when only a narrower batch would fit', async () => {
+  const { dispatch, payloads } = capture();
+  const input = {
+    provider: 'ollama' as const, request: 'ship', phases, dispatch, logger, outcomes,
+    maxRequestBytes: 100_000,
+  };
+  const fixed = preflightQuestions();
+  await runLaneRequest({ ...input, fixed });
+  const maxRequestBytes = requestBytes('nimble', payloads[0]) - 1;
+  const outcome = await runLaneRequest({ ...input, fixed, maxRequestBytes });
+  expect(Object.keys(payloads[1].questions)).toEqual(['build']);
+  expect(outcome.offered.get('build')).toHaveLength(4);
+  expect(outcome.includedFixed).toBeFalsy();
+});
+
+it('labels each structured batch question and scopes guidance to lane selection', async () => {
+  const prompts: string[] = [];
+  const result = await runLaneRequest({
+    provider: 'structuredOutput', request: 'ship', phases, guidance: 'prefer codex',
+    outcomes, fixed: preflightQuestions(), maxRequestBytes: 100_000, logger,
+    dispatch: {
+      kind: 'structured', providerId: 'test', model: 'nimble',
+      signal: new AbortController().signal,
+      completer: {
+        isReady: async () => true,
+        complete: async ({ prompt, jsonSchema }) => {
+          prompts.push(prompt);
+          expect(jsonSchema['required']).toEqual(['task_type', 'depth', 'build']);
+          return { task_type: 'o2', depth: 'o3', build: 'o1' };
+        },
+      },
+    },
+  });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toMatch(/\[task_type\].*\[depth\].*Lane selection.*user guidance.*prefer codex.*\[build\]/s);
+  expect(result.includedFixed).toBe(true);
+  expect(result.answers.get('task_type')?.choice).toBe('o2');
+  expect(result.answers.get('depth')?.choice).toBe('o3');
+  expect(result.answers.get('build')?.choice).toBe('o1');
+});
+
 it('rotates a width-four offer over six peers and keeps higher primaries when payload fit shrinks', async () => {
   const peers = ['a', 'b', 'c', 'd', 'e', 'f'].map((laneId) => ({ ...lanes[0], laneId }));
   const request = async (options: LaneQuestion['options'], lastOptionBoundaryId: string | null, maxRequestBytes: number) => {
@@ -89,6 +161,78 @@ it('rotates a width-four offer over six peers and keeps higher primaries when pa
   const narrow = await request(lowerFirst, null, requestBytes('nimble', wide.payload) - 1);
   expect(narrow.offered).toHaveLength(3);
   expect(narrow.offered.every((entry) => entry.score === 80)).toBe(true);
+});
+
+describe('lane strength byte budget', () => {
+  const strength = { tags: ['backend', 'reasoning'], confidence: 0.65 } as const;
+  const options = [
+    { ...lanes[0], strength }, lanes[1], { ...lanes[0], model: 'alternate', strength },
+  ];
+  const input = {
+    request: 'ship 🚀', logger, outcomes,
+    phases: [{ ...phases[0], primaryCount: 2, options }],
+  };
+
+  it.each(['ollama', 'gemini-decision'] as const)(
+    'fits the exact %s body and strips only hints before pruning',
+    async (provider) => {
+      const { dispatch, payloads } = capture();
+      const target = { ...dispatch, provider, keepAlive: SYSTEM_ONE_KEEP_ALIVE };
+      const send = (maxRequestBytes: number) => runLaneRequest({
+        ...input, provider, dispatch: target, maxRequestBytes,
+      });
+      const bytes = (payload: DecisionPayload) => new TextEncoder().encode(
+        serializeSystemOneRequest({ ...target, payload }),
+      ).byteLength;
+
+      await send(100_000);
+      const full = bytes(payloads[0]);
+      expect(payloads[0].questions['build'].criteria['o3']).toContain('prior uncertainty 35%');
+      await send(full);
+      expect(payloads[1]).toEqual(payloads[0]);
+
+      const compact = await send(full - 1);
+      expect(compact.offered.get('build')).toEqual(options);
+      expect(compact.prunedLanes?.get('build')?.size).toBe(0);
+      expect(payloads[2].state).toEqual(payloads[0].state);
+      expect(payloads[2].questions['build'].criteria).toEqual({
+        o1: 'e1 80 unknown 3', o2: 'e2 80 unknown 3', o3: 'e3 80 unknown 3',
+      });
+      const bare = bytes(payloads[2]);
+      expect(bare).toBeLessThan(full);
+      expect((await send(bare)).offered.get('build')).toEqual(options);
+      expect((await send(bare - 1)).offered.get('build')).toEqual(options.slice(0, 2));
+      expect((await send(1)).requestCause).toBe('payload-too-large');
+    },
+  );
+
+  it('includes the structured schema and keeps advisory questions before dropping options', async () => {
+    const bodies: string[] = [];
+    const send = (maxRequestBytes: number) => runLaneRequest({
+      ...input, provider: 'structuredOutput', fixed: preflightQuestions(), maxRequestBytes,
+      dispatch: {
+        kind: 'structured', providerId: 'test', model: 'nimble',
+        signal: new AbortController().signal,
+        completer: {
+          isReady: async () => true,
+          complete: async ({ prompt, jsonSchema }) => {
+            bodies.push(JSON.stringify({ prompt, jsonSchema }));
+            return { build: 'o1' };
+          },
+        },
+      },
+    });
+    await send(100_000);
+    const full = new TextEncoder().encode(bodies[0]).byteLength;
+    expect(bodies[0]).toContain('tags backend/reasoning, prior uncertainty 35%');
+    await send(full);
+    expect(bodies[1]).toEqual(bodies[0]);
+    const compact = await send(full - 1);
+    expect(compact.includedFixed).toBe(true);
+    expect(compact.offered.get('build')).toEqual(options);
+    expect(compact.prunedLanes?.get('build')?.size).toBe(0);
+    expect(bodies[2]).toEqual(bodies[0].replaceAll(', tags backend/reasoning, prior uncertainty 35%', ''));
+  });
 });
 
 describe('runLaneRequest outcome figures', () => {

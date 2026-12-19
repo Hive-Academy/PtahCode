@@ -269,13 +269,30 @@ export class MessageDispatchService {
       tokenEstimate: 0,
     }));
     const images: ComposerDraftImage[] = (options?.images ?? []).map(
-      (image, index) => ({
-        id: `restored-${Date.now()}-${index}`,
-        data: image.data,
-        mediaType: image.mediaType,
-        dataUrl: `data:${image.mediaType};base64,${image.data}`,
-        name: `image-${index + 1}`,
-      }),
+      (image, index) => {
+        const id = `restored-${Date.now()}-${index}`;
+        const name = `image-${index + 1}`;
+        // An uploaded image travels as `{ uploadId }` only (`imageForSend`);
+        // keep the ref so the restored chip resends as the same upload.
+        const { uploadId } = image as unknown as { uploadId?: string };
+        if (uploadId !== undefined) {
+          return {
+            id,
+            data: '',
+            mediaType: image.mediaType ?? '',
+            dataUrl: '',
+            name,
+            uploadId,
+          };
+        }
+        return {
+          id,
+          data: image.data,
+          mediaType: image.mediaType,
+          dataUrl: `data:${image.mediaType};base64,${image.data}`,
+          name,
+        };
+      },
     );
     setTimeout(() => {
       this.composerRestore.restore(tabId, [content]);

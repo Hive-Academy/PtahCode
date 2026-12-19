@@ -202,8 +202,7 @@ describe('CommandCenterPageController', () => {
     expect(releaseClock).toHaveBeenCalledTimes(1);
   });
 
-  it('releases the clock and resets the baseline on inactive re-entry', () => {
-    const reset = jest.spyOn(service.voice, 'resetNarration');
+  it('releases and reacquires the clock across an inactive page exit and re-entry', () => {
     TestBed.tick();
     service.pageLeft();
     TestBed.tick();
@@ -211,7 +210,6 @@ describe('CommandCenterPageController', () => {
     service.pageEntered();
     TestBed.tick();
     expect(clock.acquire).toHaveBeenCalledTimes(2);
-    expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it('loads local provider models and download status on open', async () => {
@@ -999,6 +997,137 @@ describe('CommandCenterPageController', () => {
     },
   );
 
+  it('captions a truncated recap instead of speaking it, while voice is actively speaking', () => {
+    const written = 'English prose '.repeat(30);
+    const recap = written.slice(0, 280);
+    page.store.setSession('root-tab', 'session', '/workspace');
+    page.store.setProvider({ transcription: true, synthesis: true });
+    page.voice['active'] = true;
+    page.voice['enqueueSpoken'] = jest.fn();
+    const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+    const caption = jest.spyOn(page.voice, 'showReplyCaption');
+    page.voice['options'].onVoiceSend?.(1);
+    TestBed.tick();
+    const pulse: TerminalTurnPulse = {
+      seq: 1,
+      tabId: 'root-tab',
+      sessionId: 'session',
+      workspacePath: '/workspace',
+      revision: 1,
+      phase: 'idle',
+      terminalReason: 'completed',
+      lastAssistantMessage: recap,
+      // No resolvable full text: the tab carries no message for this id.
+      finalAssistantMessageId: 'unresolved',
+      classification: 'success',
+      title: 'Command Center',
+      occurredAt: Date.now(),
+    };
+    lastTerminalPulseByTab.set(new Map([['root-tab', pulse]]));
+    TestBed.tick();
+    expect(boundary).toHaveBeenCalledTimes(1);
+    expect(boundary).toHaveBeenCalledWith(recap, 1, false);
+    expect(caption).toHaveBeenCalledTimes(1);
+    expect(caption).toHaveBeenCalledWith(replyExcerpt(recap));
+    expect(page.voice['enqueueSpoken']).not.toHaveBeenCalled();
+  });
+
+  it('never leaves a truncated turn silent when its cut recap has no prose excerpt to caption', () => {
+    // An unclosed fence at the cut point strips to nothing: no caption text.
+    const recap = ('```python\n' + 'code line\n'.repeat(40)).slice(0, 280);
+    page.store.setSession('root-tab', 'session', '/workspace');
+    page.store.setProvider({ transcription: true, synthesis: true });
+    page.voice['active'] = true;
+    const enqueueSpoken = jest.fn();
+    page.voice['enqueueSpoken'] = enqueueSpoken;
+    const caption = jest.spyOn(page.voice, 'showReplyCaption');
+    page.voice['awaitingBoundary'] = true;
+    page.voice['awaitingTurnToken'] = 1;
+    page.voice['nextTurnToken'] = 1;
+    page.voice['options'].onVoiceSend?.(1);
+    TestBed.tick();
+    const pulse: TerminalTurnPulse = {
+      seq: 1,
+      tabId: 'root-tab',
+      sessionId: 'session',
+      workspacePath: '/workspace',
+      revision: 1,
+      phase: 'idle',
+      terminalReason: 'completed',
+      lastAssistantMessage: recap,
+      finalAssistantMessageId: 'unresolved',
+      classification: 'success',
+      title: 'Command Center',
+      occurredAt: Date.now(),
+    };
+    lastTerminalPulseByTab.set(new Map([['root-tab', pulse]]));
+    TestBed.tick();
+    // No caption text was available, so the turn still gets its spoken
+    // fallback: never total silence for a reply the user is waiting on.
+    expect(caption).not.toHaveBeenCalled();
+    expect(enqueueSpoken).toHaveBeenCalledWith(
+      'The turn finished without a spoken reply.',
+      expect.anything(),
+      null,
+    );
+  });
+
+  it('speaks a full reply resolved from the tab even when its recap looks cut to the cap', () => {
+    const fullText = 'A short full reply, no truncation needed.';
+    const recap = 'x'.repeat(280);
+    tabs.set([
+      {
+        id: 'root-tab',
+        status: 'loaded',
+        claudeSessionId: 'session',
+        messages: [
+          createExecutionChatMessage({
+            id: 'reply',
+            role: 'assistant',
+            streamingState: createExecutionNode({
+              id: 'reply',
+              type: 'message',
+              children: [
+                createExecutionNode({
+                  id: 'reply-text',
+                  type: 'text',
+                  content: fullText,
+                }),
+              ],
+            }),
+          }),
+        ],
+      },
+    ]);
+    page.store.setSession('root-tab', 'session', '/workspace');
+    page.store.setProvider({ transcription: true, synthesis: true });
+    page.voice['active'] = true;
+    page.voice['enqueueSpoken'] = jest.fn();
+    const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+    const caption = jest.spyOn(page.voice, 'showReplyCaption');
+    page.voice['options'].onVoiceSend?.(1);
+    TestBed.tick();
+    const pulse: TerminalTurnPulse = {
+      seq: 1,
+      tabId: 'root-tab',
+      sessionId: 'session',
+      workspacePath: '/workspace',
+      revision: 1,
+      phase: 'idle',
+      terminalReason: 'completed',
+      lastAssistantMessage: recap,
+      finalAssistantMessageId: 'reply',
+      classification: 'success',
+      title: 'Command Center',
+      occurredAt: Date.now(),
+    };
+    lastTerminalPulseByTab.set(new Map([['root-tab', pulse]]));
+    TestBed.tick();
+    expect(boundary).toHaveBeenCalledTimes(1);
+    expect(boundary).toHaveBeenCalledWith(fullText, 1);
+    expect(caption).not.toHaveBeenCalled();
+  });
+
   it('arms a typed send during voice and delivers its pulse boundary once', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
@@ -1134,6 +1263,328 @@ describe('CommandCenterPageController', () => {
     TestBed.tick();
     expect(boundary).toHaveBeenCalledWith('Typed reply', 2);
     expect(boundary).toHaveBeenCalledTimes(2);
+  });
+
+  describe('narrating a turn the page never sent (R-1, R-2)', () => {
+    const pulse = (seq: number, text: string): TerminalTurnPulse => ({
+      seq,
+      tabId: 'root-tab',
+      sessionId: 'session',
+      workspacePath: '/workspace',
+      revision: seq,
+      phase: 'idle',
+      terminalReason: 'completed',
+      lastAssistantMessage: text,
+      classification: 'success',
+      title: 'Command Center',
+      occurredAt: Date.now(),
+    });
+
+    it('speaks a reply from a backend-started turn with no prior send', () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Task notification reply')]]),
+      );
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(
+        'Task notification reply',
+        expect.any(Number),
+      );
+    });
+
+    it('speaks a page-sent turn exactly once, without a duplicate auto-arm', async () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      expect(await page.sendCommand('Summarize')).toBe(true);
+      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Typed reply')]]));
+      TestBed.tick();
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith('Typed reply', expect.any(Number));
+    });
+
+    it('arms and speaks the reply after answering a pending question', () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      questionRequests.set([
+        {
+          id: 'q1',
+          tabId: 'root-tab',
+          questions: [
+            {
+              question: 'Which branch should I use?',
+              header: 'Branch',
+              options: [],
+              multiSelect: false,
+            },
+          ],
+        },
+      ]);
+      TestBed.tick();
+      expect(page.answerOrdinaryQuestion('q1', 'main')).toBe(true);
+      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Using main.')]]));
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith('Using main.', expect.any(Number));
+    });
+
+    it('arms and speaks the reply after approving a pending permission', () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      permissionRequests.set([
+        { id: 'p1', tabId: 'root-tab', toolName: 'Bash', description: 'Run command' },
+      ]);
+      TestBed.tick();
+      expect(page.answerPermission('p1', 'Approve')).toBe(true);
+      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Ran it.')]]));
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith('Ran it.', expect.any(Number));
+    });
+
+    it('answering a question mid-turn does not block a later backend-started turn', async () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      // A send is already in flight (awaiting its own boundary) when the question is answered.
+      expect(await page.sendCommand('Start the task')).toBe(true);
+      questionRequests.set([
+        {
+          id: 'q1',
+          tabId: 'root-tab',
+          questions: [
+            {
+              question: 'Proceed?',
+              header: 'Confirm',
+              options: [],
+              multiSelect: false,
+            },
+          ],
+        },
+      ]);
+      TestBed.tick();
+      expect(page.answerOrdinaryQuestion('q1', 'yes')).toBe(true);
+      // The in-flight send's own pulse resolves the turn, not a separate arm from the answer.
+      lastTerminalPulseByTab.set(new Map([['root-tab', pulse(1, 'Started.')]]));
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith('Started.', expect.any(Number));
+      // A later, unrelated backend-started turn must still speak: no phantom entry left behind.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(2, 'Task notification reply')]]),
+      );
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(2);
+      expect(boundary).toHaveBeenLastCalledWith(
+        'Task notification reply',
+        expect.any(Number),
+      );
+    });
+
+    it('does not speak a backend-started turn while voice is off', () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Task notification reply')]]),
+      );
+      TestBed.tick();
+      expect(boundary).not.toHaveBeenCalled();
+    });
+
+    it('does not leave a stale arm when a fast reply beats the send RPC', async () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      let finishSend: ((value: boolean) => void) | undefined;
+      coordinator.send.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishSend = resolve;
+          }),
+      );
+      const pending = page.sendCommand('Start the task');
+      // The reply's terminal pulse races ahead of the still-pending send RPC.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Started.')]]),
+      );
+      TestBed.tick();
+      expect(boundary).not.toHaveBeenCalled();
+      finishSend?.(true);
+      expect(await pending).toBe(true);
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith('Started.', expect.any(Number));
+      // No phantom arm survives to misattribute an unrelated later reply.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(2, 'Task notification reply')]]),
+      );
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(2);
+      expect(boundary).toHaveBeenLastCalledWith(
+        'Task notification reply',
+        expect.any(Number),
+      );
+    });
+
+    it('does not speak a tab\'s old finished reply when push-to-talk sends before any tab is marked', async () => {
+      // No tab marked yet, but a workspace is open: a send can still be accepted.
+      page.store.setSession(null, null, '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      // The only open tab already carries an old, finished reply from before this voice session.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(9, 'Old finished reply')]]),
+      );
+      TestBed.tick();
+      expect(page.store.markedTabId()).toBeNull();
+      let finishSend: ((value: boolean) => void) | undefined;
+      coordinator.send.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishSend = resolve;
+          }),
+      );
+      const pending = page.sendCommand('Check status');
+      // The send binds the first (only) open tab, which carries that old reply.
+      page.store.setSession('root-tab', 'session', '/workspace');
+      TestBed.tick();
+      expect(boundary).not.toHaveBeenCalled();
+      finishSend?.(true);
+      expect(await pending).toBe(true);
+      TestBed.tick();
+      // The pre-existing reply must never be spoken, even once the send settles.
+      expect(boundary).not.toHaveBeenCalled();
+      // A genuinely new reply to this turn must still speak.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(10, 'Status is green.')]]),
+      );
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(
+        'Status is green.',
+        expect.any(Number),
+      );
+    });
+
+    it('re-evaluates a deferred pulse after a send fails', async () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['enqueueSpoken'] = jest.fn();
+      TestBed.tick();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      let finishSend: ((value: boolean) => void) | undefined;
+      coordinator.send.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishSend = resolve;
+          }),
+      );
+      const pending = page.sendCommand('Start the task');
+      // A reply arrives for the tab while the send is still pending.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Unrelated reply.')]]),
+      );
+      TestBed.tick();
+      expect(boundary).not.toHaveBeenCalled();
+      // The send fails, so it never arms a turn for this pulse.
+      finishSend?.(false);
+      expect(await pending).toBe(false);
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(
+        'Unrelated reply.',
+        expect.any(Number),
+      );
+    });
+
+    it('speaks a reply that finishes between activation and the first effect tick', () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.voice['enqueueSpoken'] = jest.fn();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      // Activation baselines synchronously, in the same call stack as
+      // setVoiceActive, before a zoneless host's deferred effect tick runs.
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['options'].onCaptureOpened?.(true);
+      // The reply finishes in the gap before that first tick.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Finished during the gap.')]]),
+      );
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(
+        'Finished during the gap.',
+        expect.any(Number),
+      );
+    });
+
+    it('does not retroactively speak a reply that finished before voice activated', () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.voice['enqueueSpoken'] = jest.fn();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      // The reply already finished before voice turned on.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Already finished.')]]),
+      );
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      page.voice['options'].onCaptureOpened?.(true);
+      TestBed.tick();
+      expect(boundary).not.toHaveBeenCalled();
+    });
+
+    it('does not re-baseline over an armed turn when capture reopens for the next utterance', async () => {
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.voice['enqueueSpoken'] = jest.fn();
+      const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
+      page.store.setVoiceActive(true);
+      page.voice['active'] = true;
+      // First activation: nothing has finished yet.
+      page.voice['options'].onCaptureOpened?.(true);
+      expect(await page.sendCommand('Start the task')).toBe(true);
+      // The reply's terminal pulse lands before the matching effect's next
+      // tick, while a tap/ptt reopen fires onCaptureOpened again for the
+      // user's next utterance. That reopen must not treat the armed turn's
+      // own pulse as already seen.
+      lastTerminalPulseByTab.set(
+        new Map([['root-tab', pulse(1, 'Reply to the armed turn.')]]),
+      );
+      page.voice['options'].onCaptureOpened?.(false);
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(
+        'Reply to the armed turn.',
+        expect.any(Number),
+      );
+    });
   });
 
   it('shows only the marked tab permission and handles Approve and Deny once by request id', () => {
@@ -1375,7 +1826,7 @@ describe('CommandCenterPageController', () => {
   it('marks the root voice session only after capture starts and clears it on exit', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     jest.spyOn(page.voice, 'start').mockImplementation(async () => {
-      page.voice['options'].onCaptureOpened?.();
+      page.voice['options'].onCaptureOpened?.(true);
       return true;
     });
     jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);

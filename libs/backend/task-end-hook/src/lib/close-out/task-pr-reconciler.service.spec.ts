@@ -2,40 +2,92 @@ import 'reflect-metadata';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CloseOutPrStatusPort, TaskCloseOutPrStatus } from '../ports/pr-status.port';
+import type {
+  CloseOutPrStatusPort,
+  TaskCloseOutPrStatus,
+} from '../ports/pr-status.port';
 import type { CloseOutRunRecord } from '../persistence/task-end-store.interface';
-import type { TaskCloseOutRequest, TaskCloseOutService } from './task-close-out.service';
-import { TaskPrReconcilerService, type TaskPrReconcileTask } from './task-pr-reconciler.service';
+import type {
+  TaskCloseOutRequest,
+  TaskCloseOutService,
+} from './task-close-out.service';
+import {
+  TaskPrReconcilerService,
+  type TaskPrReconcileTask,
+} from './task-pr-reconciler.service';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { TaskEndHookSettings } from '../config/task-end-hook-config';
 
 const task: TaskPrReconcileTask = {
-  repoId: 'repo', taskId: 'TASK_2026_898_c1a5', mainRoot: '/seen',
-  worktreePath: '/observed', branch: 'observed',
-  status: 'in_progress', sessionIds: ['session'], autoRemoveMergedWorktreeAndBranch: false,
+  repoId: 'repo',
+  taskId: 'TASK_2026_898_c1a5',
+  mainRoot: '/seen',
+  worktreePath: '/observed',
+  branch: 'observed',
+  status: 'in_progress',
+  sessionIds: ['session'],
+  autoRemoveMergedWorktreeAndBranch: false,
 };
-const merged = { kind: 'merged', number: 7, url: 'https://github.com/a/b/pull/7' } as const;
+const merged = {
+  kind: 'merged',
+  number: 7,
+  url: 'https://github.com/a/b/pull/7',
+} as const;
 const waiting: CloseOutRunRecord = {
-  runId: 'run', repoId: task.repoId, taskId: task.taskId, mainRoot: '/main',
-  worktreePath: '/stored', branch: 'stored', prNumber: 8, linked: true,
-  prUrl: 'https://github.com/a/b/pull/8', identityConflict: null,
-  steps: [{ step: 'learning', state: 'pending', reason: 'awaiting-main-update', attempts: 0, waits: 1, detail: null }],
+  runId: 'run',
+  repoId: task.repoId,
+  taskId: task.taskId,
+  mainRoot: '/main',
+  worktreePath: '/stored',
+  branch: 'stored',
+  prNumber: 8,
+  linked: true,
+  prUrl: 'https://github.com/a/b/pull/8',
+  identityConflict: null,
+  steps: [
+    {
+      step: 'learning',
+      state: 'pending',
+      reason: 'awaiting-main-update',
+      attempts: 0,
+      waits: 1,
+      detail: null,
+    },
+  ],
 };
 const storedRequest: TaskCloseOutRequest = {
-  repoId: waiting.repoId, taskId: waiting.taskId, mainRoot: waiting.mainRoot,
-  worktreePath: waiting.worktreePath, branch: waiting.branch, linked: true,
-  prNumber: waiting.prNumber, prUrl: waiting.prUrl, merged: true,
-  sessionIds: task.sessionIds, autoRemoveMergedWorktreeAndBranch: false,
+  repoId: waiting.repoId,
+  taskId: waiting.taskId,
+  mainRoot: waiting.mainRoot,
+  worktreePath: waiting.worktreePath,
+  branch: waiting.branch,
+  linked: true,
+  prNumber: waiting.prNumber,
+  prUrl: waiting.prUrl,
+  merged: true,
+  sessionIds: task.sessionIds,
+  autoRemoveMergedWorktreeAndBranch: false,
 };
 
 function setup(result: TaskCloseOutPrStatus) {
-  const prs: CloseOutPrStatusPort = { prStatus: jest.fn().mockResolvedValue(result) };
+  const prs: CloseOutPrStatusPort = {
+    prStatus: jest.fn().mockResolvedValue(result),
+  };
   const run = jest.fn<Promise<CloseOutRunRecord>, [TaskCloseOutRequest]>();
   const recordMerge = jest.fn();
   const closeOut = { run, recordMerge } as unknown as TaskCloseOutService;
   const logger = { error: jest.fn(), warn: jest.fn() } as unknown as Logger;
-  const settings = { read: jest.fn<TaskEndHookSettings, []>().mockReturnValue({} as TaskEndHookSettings) };
-  const reconciler = new TaskPrReconcilerService(prs, closeOut, logger, settings);
+  const settings = {
+    read: jest
+      .fn<TaskEndHookSettings, []>()
+      .mockReturnValue({} as TaskEndHookSettings),
+  };
+  const reconciler = new TaskPrReconcilerService(
+    prs,
+    closeOut,
+    logger,
+    settings,
+  );
   return { reconciler, run, prs, recordMerge, settings };
 }
 
@@ -47,12 +99,15 @@ describe('TaskPrReconcilerService', () => {
     { kind: 'open', number: 7, url: merged.url },
     { kind: 'closed-unmerged', number: 7, url: merged.url },
     { kind: 'unknown' },
-  ] as TaskCloseOutPrStatus[])('never starts close-out for $kind', async (state) => {
-    const { reconciler, run } = setup(state);
-    await reconciler.reconcile(task);
-    expect(run).not.toHaveBeenCalled();
-    reconciler.dispose();
-  });
+  ] as TaskCloseOutPrStatus[])(
+    'never starts close-out for $kind',
+    async (state) => {
+      const { reconciler, run } = setup(state);
+      await reconciler.reconcile(task);
+      expect(run).not.toHaveBeenCalled();
+      reconciler.dispose();
+    },
+  );
 
   it('records carrier identity without restarting a same-PR run and closes out a later PR', async () => {
     const { reconciler, prs, run, recordMerge } = setup(merged);
@@ -60,28 +115,79 @@ describe('TaskPrReconcilerService', () => {
     const hasCloseOut = jest.fn((number: number) => number === merged.number);
     const carrier = { ...task, taskId: 'TASK_2026_AGENT_BUDGET' };
     await expect(reconciler.reconcile(carrier, hasCloseOut)).resolves.toEqual({
-      kind: 'already-recorded', number: merged.number,
+      kind: 'already-recorded',
+      number: merged.number,
     });
-    expect(recordMerge).toHaveBeenCalledWith(expect.objectContaining({
-      taskId: carrier.taskId, prNumber: merged.number, worktreePath: carrier.worktreePath, branch: carrier.branch,
-    }));
+    expect(recordMerge).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: carrier.taskId,
+        prNumber: merged.number,
+        worktreePath: carrier.worktreePath,
+        branch: carrier.branch,
+      }),
+    );
     expect(run).not.toHaveBeenCalled();
-    jest.mocked(prs.prStatus).mockResolvedValueOnce({ ...merged, number: 8, url: 'https://github.com/a/b/pull/8' });
-    await expect(reconciler.reconcile(carrier, hasCloseOut)).resolves.toEqual({ kind: 'merged', number: 8 });
-    expect(run).toHaveBeenCalledWith(expect.objectContaining({ prNumber: 8, taskId: carrier.taskId }));
+    jest.mocked(prs.prStatus).mockResolvedValueOnce({
+      ...merged,
+      number: 8,
+      url: 'https://github.com/a/b/pull/8',
+    });
+    await expect(reconciler.reconcile(carrier, hasCloseOut)).resolves.toEqual({
+      kind: 'merged',
+      number: 8,
+    });
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ prNumber: 8, taskId: carrier.taskId }),
+    );
     reconciler.dispose();
   });
 
+  it.each([false, true])(
+    'reads session close opt-in at merge time (%s)',
+    async (enabled) => {
+      const { reconciler, prs, run, settings } = setup({
+        ...merged,
+        kind: 'open',
+      });
+      run.mockResolvedValue({ ...waiting, steps: [] });
+      const changeSetting = (autoClearFinishedSessions: boolean) =>
+        settings.read.mockReturnValue({
+          ...settings.read(),
+          taskCloseOut: {
+            autoRemoveMergedWorktreeAndBranch: false,
+            autoClearFinishedSessions,
+          },
+        });
+      changeSetting(!enabled);
+      await reconciler.reconcile(task);
+      expect(run).not.toHaveBeenCalled();
+      changeSetting(enabled);
+      jest.mocked(prs.prStatus).mockResolvedValue(merged);
+      await jest.advanceTimersByTimeAsync(5 * 60_000);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run.mock.calls[0][0].autoCloseSessions).toBe(
+        enabled ? true : undefined,
+      );
+      reconciler.dispose();
+    },
+  );
+
   it('reads the current cleanup opt-in on every learning retry', async () => {
     const { reconciler, run, settings } = setup(merged);
-    run.mockResolvedValueOnce(waiting).mockResolvedValueOnce({ ...waiting, steps: [] });
+    run
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce({ ...waiting, steps: [] });
     const setOptIn = (autoRemoveMergedWorktreeAndBranch: boolean) => {
       settings.read.mockReturnValue({
-        ...settings.read(), taskCloseOut: { autoRemoveMergedWorktreeAndBranch },
+        ...settings.read(),
+        taskCloseOut: { autoRemoveMergedWorktreeAndBranch },
       });
     };
     setOptIn(true);
-    const originalRequest = { ...storedRequest, autoRemoveMergedWorktreeAndBranch: true };
+    const originalRequest = {
+      ...storedRequest,
+      autoRemoveMergedWorktreeAndBranch: true,
+    };
     reconciler.watchLearningWait(waiting, originalRequest);
 
     setOptIn(false);
@@ -101,13 +207,18 @@ describe('TaskPrReconcilerService', () => {
       taskCloseOut: { autoRemoveMergedWorktreeAndBranch: true },
     } as TaskEndHookSettings);
     run.mockResolvedValueOnce({ ...unlinkedWaiting, steps: [] });
-    reconciler.watchLearningWait(unlinkedWaiting, { sessionIds: task.sessionIds });
+    reconciler.watchLearningWait(unlinkedWaiting, {
+      sessionIds: task.sessionIds,
+    });
 
     await jest.advanceTimersByTimeAsync(5 * 60_000);
 
-    expect(run).toHaveBeenCalledWith(expect.objectContaining({
-      linked: false, autoRemoveMergedWorktreeAndBranch: false,
-    }));
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        linked: false,
+        autoRemoveMergedWorktreeAndBranch: false,
+      }),
+    );
     reconciler.dispose();
   });
 
@@ -115,17 +226,29 @@ describe('TaskPrReconcilerService', () => {
     const { reconciler, run } = setup(merged);
     run.mockResolvedValue({ ...waiting, steps: [] });
     await reconciler.reconcile(task);
-    expect(run).toHaveBeenCalledWith(expect.objectContaining({
-      repoId: task.repoId, taskId: task.taskId, mainRoot: task.mainRoot,
-      prNumber: merged.number, prUrl: merged.url, merged: true,
-    }));
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repoId: task.repoId,
+        taskId: task.taskId,
+        mainRoot: task.mainRoot,
+        prNumber: merged.number,
+        prUrl: merged.url,
+        merged: true,
+      }),
+    );
     expect(jest.getTimerCount()).toBe(0);
     reconciler.dispose();
   });
 
   it('retries a waiting merge with the stored identity and no further PR lookup', async () => {
-    const { reconciler, prs, run } = setup({ kind: 'open', number: 7, url: merged.url });
-    jest.mocked(prs.prStatus).mockResolvedValueOnce({ kind: 'open', number: 7, url: merged.url })
+    const { reconciler, prs, run } = setup({
+      kind: 'open',
+      number: 7,
+      url: merged.url,
+    });
+    jest
+      .mocked(prs.prStatus)
+      .mockResolvedValueOnce({ kind: 'open', number: 7, url: merged.url })
       .mockResolvedValueOnce(merged);
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'task-pr-learning-'));
     const taskFolder = join(fixtureRoot, '.ptah', 'specs', task.taskId);
@@ -135,18 +258,35 @@ describe('TaskPrReconcilerService', () => {
       ...waitingOnDisk,
       identityConflict: {
         observedAt: 1,
-        fields: [{ field: 'prUrl' as const, stored: waiting.prUrl, incoming: merged.url }],
+        fields: [
+          {
+            field: 'prUrl' as const,
+            stored: waiting.prUrl,
+            incoming: merged.url,
+          },
+        ],
       },
     };
     const completed: CloseOutRunRecord = {
       ...waitingOnDisk,
-      steps: [{ step: 'learning', state: 'ok', reason: null, attempts: 1, waits: 2, detail: null }],
+      steps: [
+        {
+          step: 'learning',
+          state: 'ok',
+          reason: null,
+          attempts: 1,
+          waits: 2,
+          detail: null,
+        },
+      ],
     };
-    run.mockResolvedValueOnce(conflicted).mockImplementation(async (request) =>
-      existsSync(join(request.mainRoot, '.ptah', 'specs', request.taskId))
-        ? completed
-        : { ...waitingOnDisk, steps: [{ ...waiting.steps[0], waits: 2 }] },
-    );
+    run
+      .mockResolvedValueOnce(conflicted)
+      .mockImplementation(async (request) =>
+        existsSync(join(request.mainRoot, '.ptah', 'specs', request.taskId))
+          ? completed
+          : { ...waitingOnDisk, steps: [{ ...waiting.steps[0], waits: 2 }] },
+      );
     try {
       await reconciler.reconcile(task);
 
@@ -158,7 +298,14 @@ describe('TaskPrReconcilerService', () => {
       await jest.advanceTimersByTimeAsync(5 * 60_000);
       expect(run).toHaveBeenNthCalledWith(2, diskRequest);
       expect(await run.mock.results[1].value).toMatchObject({
-        steps: [{ step: 'learning', state: 'pending', reason: 'awaiting-main-update', attempts: 0 }],
+        steps: [
+          {
+            step: 'learning',
+            state: 'pending',
+            reason: 'awaiting-main-update',
+            attempts: 0,
+          },
+        ],
       });
 
       mkdirSync(taskFolder, { recursive: true });
@@ -176,7 +323,11 @@ describe('TaskPrReconcilerService', () => {
   });
 
   it('disposes both startup learning waits and open PR watches', async () => {
-    const { reconciler, prs, run } = setup({ kind: 'open', number: 7, url: merged.url });
+    const { reconciler, prs, run } = setup({
+      kind: 'open',
+      number: 7,
+      url: merged.url,
+    });
     await reconciler.reconcile(task);
     reconciler.watchLearningWait(waiting, storedRequest);
     expect(jest.getTimerCount()).toBe(1);

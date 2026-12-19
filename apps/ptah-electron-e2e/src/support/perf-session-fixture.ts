@@ -452,16 +452,28 @@ export function sessionRowButton(page: Page, name: string) {
     .first();
 }
 
-/** Opens a session from the modal, whether the list is already showing or not. */
+/**
+ * Opens a session from the modal, whether the list is already showing or not.
+ * The modal stays open after an open so the user can open more sessions; this
+ * waits for its "Opened" status, then closes it, so callers get the canvas.
+ */
 export async function openSessionFromList(
   page: Page,
   name: string,
 ): Promise<void> {
   await openPreviousSessions(page);
   await sessionRowButton(page, name).click();
+  await closePreviousSessionsAfterOpen(page);
+}
+
+/** Waits for the modal's "Opened" status, then closes it with Escape. */
+export async function closePreviousSessionsAfterOpen(page: Page): Promise<void> {
+  const dialog = page.getByRole('dialog', { name: 'Previous sessions' });
   await expect(
-    page.getByRole('dialog', { name: 'Previous sessions' }),
-  ).toBeHidden();
+    dialog.locator('[data-testid="previous-sessions-status"]'),
+  ).toHaveText(/Opened "/);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
 }
 
 /** Opens the canvas, mocks sessions, and leaves their modal list open. */

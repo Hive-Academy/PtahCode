@@ -503,6 +503,46 @@ describe('provider-limit-card.view-model', () => {
       expect(api.action).toMatchObject({ kind: 'retry', providerId: 'codex-api' });
     });
 
+    it.each(['gemini-api', 'codex-api'])('offers Settings instead of Retry for a missing %s key', providerId => {
+      const vm = card(owner([], {
+        owner: { ...apiOwner, providerId },
+        status: 'service-unavailable',
+        unavailableReason: 'no-open-session',
+        unknownReason: 'missing-api-key',
+      })).vm;
+      expect(vm.usageOnly?.reason).toBe('API key missing. Add it in Settings.');
+      expect(vm.primary).toBeNull();
+      expect(vm.action).toMatchObject({ kind: 'add-key', label: 'Settings' });
+    });
+
+    it('offers Settings and drops cached pools for a missing legacy API key', () => {
+      const snapshot = owner([win()], {
+        owner: apiOwner,
+        status: 'service-unavailable',
+        unavailableReason: 'no-open-session',
+        unknownReason: 'missing-api-key',
+      });
+      const vm = card(snapshot).vm;
+      const compact = buildProviderLimitCompact(snapshot, NOW, TIME);
+      const action = { kind: 'add-key', label: 'Settings', providerId: apiOwner.providerId };
+      expect(vm.pools).toEqual([]);
+      expect(vm.usageOnly?.reason).toBe('API key missing. Add it in Settings.');
+      expect(compact.reason).toBe(vm.usageOnly?.reason);
+      expect(vm.action).toEqual(action);
+      expect(compact.action).toEqual(action);
+    });
+
+    it.each(['claude-cli', 'openai-codex'])('keeps Go to chat for %s without an open session', providerId => {
+      const snapshot = owner([], {
+        owner: { ...owner([]).owner, providerId },
+        status: 'service-unavailable',
+        unavailableReason: 'no-open-session',
+      });
+      const action = { kind: 'open-session', label: 'Go to chat', providerId };
+      expect(card(snapshot).vm.action).toEqual(action);
+      expect(buildProviderLimitCompact(snapshot, NOW, TIME).action).toEqual(action);
+    });
+
     it('distinguishes empty, unpriced, partial and unreadable Gemini records', () => {
       const gemini = (apiKeyUsage?: ApiLaneSpend) => card(owner([], {
         owner: { ...apiOwner, providerId: 'gemini-api' }, apiKeyUsage,
@@ -518,12 +558,14 @@ describe('provider-limit-card.view-model', () => {
       expect(usage?.spendRows?.map(row => [row.label, row.cost, row.lowerBound])).toEqual([
         ['7 days', 'Not priced', false], ['30 days', '$0.50', true],
       ]);
+      expect(usage?.emptyState).toBeUndefined();
       expect(gemini(spend({
         cumulative: empty, periods: { today: empty, '7d': empty, '30d': empty },
-      })).usageOnly?.summary).toBe('API key · no spend recorded');
+      })).usageOnly).toMatchObject({ summary: 'API key · no spend recorded', emptyState: 'no-usage' });
       for (const vm of [gemini(), gemini(spend({ availability: 'unavailable' }))]) {
         expect(vm.action).toMatchObject({ label: 'Retry', kind: 'retry' });
         expect(vm.usageOnly?.summary).toBe('API key · usage unavailable');
+        expect(vm.usageOnly?.emptyState).toBeUndefined();
         expect(vm.usageOnly?.spendRows).toBeUndefined();
       }
     });
@@ -645,6 +687,7 @@ describe('provider-limit-card.view-model', () => {
         cumulative: none,
       }))).vm.usageOnly;
       expect(usage?.reason).toContain('No spend recorded yet');
+      expect(usage?.emptyState).toBe('no-usage');
       expect(usage?.spendRows).toBeUndefined();
       expect(usage?.cells).toEqual([]);
     });
@@ -667,6 +710,7 @@ describe('provider-limit-card.view-model', () => {
         coverage: 'none',
       }))).vm.usageOnly;
       expect(usage?.reason).toContain('Usage data unavailable');
+      expect(usage?.emptyState).toBeUndefined();
       expect(usage?.spendRows).toBeUndefined();
       expect(usage?.cells).toEqual([]);
       expect(usage?.summary).toBe('API key · usage unavailable');

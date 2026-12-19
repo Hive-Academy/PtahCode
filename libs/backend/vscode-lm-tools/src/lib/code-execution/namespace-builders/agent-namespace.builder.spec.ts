@@ -56,7 +56,8 @@ import {
 } from '@ptah-extension/shared';
 import { Logger } from '@ptah-extension/vscode-core';
 import type { PtahAPI } from '../types';
-import { spawnRouteContext } from '../mcp-core/spawn-route-resolver';
+import { SpawnRouteRefusal, spawnRouteContext } from '../mcp-core/spawn-route-resolver';
+import { buildRouteNamespace } from './route-namespace.builder';
 import { runWithMcpRequestContext } from '../mcp-core/mcp-request-context';
 import {
   agentSpawnTiming,
@@ -1931,7 +1932,11 @@ describe('buildAgentNamespace — spawn boundary', () => {
     });
     mocks.processManager.spawnFromSdkHandle.mockResolvedValue({ agentId: 'spawned-1' } as SpawnAgentResult);
     await runWithMcpRequestContext({ externalOwner: authenticated }, () =>
-      buildAgentNamespace(deps).spawn({ task: 'work', ptahCliId: 'agent-a' }));
+      buildAgentNamespace(deps).spawn({
+        task: 'work',
+        ptahCliId: 'agent-a',
+        pinReason: 'test authenticated owner',
+      } as SpawnAgentRequest));
     expect(mocks.processManager.spawnFromSdkHandle).toHaveBeenCalledWith(
       expect.anything(), expect.objectContaining({ externalOwner: authenticated }),
     );
@@ -1975,7 +1980,12 @@ describe('buildAgentNamespace — spawn boundary', () => {
     mocks.processManager.spawn.mockResolvedValue({ agentId: 'a' } as SpawnAgentResult);
     const namespace = buildAgentNamespace(deps);
     await runWithMcpRequestContext({ externalOwner: authenticated }, async () => {
-      await namespace.spawn({ task: 't', cli: 'codex', externalOwner: forged });
+      await namespace.spawn({
+        task: 't',
+        cli: 'codex',
+        pinReason: 'test authenticated owner',
+        externalOwner: forged,
+      } as SpawnAgentRequest);
       namespace.beginSpawn({ task: 't', cli: 'codex', externalOwner: forged });
     });
     expect(mocks.processManager.spawn.mock.calls[0][0].externalOwner).toEqual(authenticated);
@@ -1999,7 +2009,12 @@ describe('buildAgentNamespace — spawn boundary', () => {
       return { agentId: 'settled' } as SpawnAgentResult;
     });
     await runWithMcpRequestContext({ externalOwner: authenticated }, () =>
-      buildAgentNamespace(deps).spawn({ task: 't', cli: 'codex', externalOwner: forged }));
+      buildAgentNamespace(deps).spawn({
+        task: 't',
+        cli: 'codex',
+        pinReason: 'test authenticated owner',
+        externalOwner: forged,
+      } as SpawnAgentRequest));
     expect(outbox.pendingCount(authenticated)).toBe(1);
     expect(outbox.pendingCount(forged)).toBe(0);
     expect(outbox.findForLane(authenticated, 'settled')?.body).toContain('<agent-lane-completed>');
@@ -2628,4 +2643,140 @@ it('keeps trusted override facts separate from the caller model and effort for p
   expect(mocks.processManager.spawn).toHaveBeenCalledWith(expect.objectContaining({
     model: 'explicit-model', effort: 'low', routeFacts: facts, routingSource: 'pin',
   }));
+});
+
+describe('buildAgentNamespace — Code Mode spawn routing enforcement (PR4 S2)', () => {
+  const storedRoute = { routeId: 'r-code', phaseId: 'build' };
+  const claudeFacts = {
+    ...storedRoute,
+    laneId: 'claude',
+    model: 'claude-sonnet',
+    effort: 'high',
+    source: 'ranking' as const,
+    decisionModel: null,
+    proposalConfidence: null,
+    calibration: null,
+  };
+
+  it('refuses an unjustified direct pin in Code Mode under default enforce and allows it with pinReason stripped', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a-code',
+      cli: 'codex',
+      status: 'running',
+      startedAt: '2026-12-01T00:00:00Z',
+    });
+    const namespace = buildAgentNamespace(deps);
+
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'sess-1' }, () =>
+        namespace.spawn({ task: 'direct pin', cli: 'codex' }),
+      ),
+    ).rejects.toThrow(SpawnRouteRefusal);
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+
+    const reason = 'user: explicitly requested this lane';
+    const result = await runWithMcpRequestContext({ callerSessionId: 'sess-1' }, () =>
+      namespace.spawn({
+        task: 'direct pin with reason',
+        cli: 'codex',
+        pinReason: `  ${reason}  `,
+      } as SpawnAgentRequest),
+    );
+    expect(result.status).toBe('running');
+    expect(result.routingBypass).toMatchObject({ policy: 'enforce', pinnedLane: 'codex', pinReason: reason });
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+    expect(mocks.processManager.spawn.mock.calls[0][0]).not.toHaveProperty('pinReason');
+    expect(JSON.stringify(mocks.processManager.spawn.mock.calls[0][0])).not.toContain(reason);
+  });
+
+  it('refuses route-plus-pin override without pinReason in Code Mode and allows matching route or reasoned override', async () => {
+    const { deps, mocks } = makeDeps();
+    deps.getRouteRecordReader = () => ({
+      spawnFacts: (routeId, phaseId) =>
+        routeId === storedRoute.routeId && phaseId === storedRoute.phaseId ? claudeFacts : null,
+      spawnContext: (routeId, phaseId) =>
+        routeId === storedRoute.routeId && phaseId === storedRoute.phaseId
+          ? {
+              phaseKind: 'implement',
+              earlierAuthors: [],
+              executor: { kind: 'lane', selector: { cli: 'claude' } },
+              calibration: null,
+            }
+          : null,
+    });
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a-route',
+      cli: 'claude',
+      status: 'running',
+      startedAt: '2026-12-01T00:00:00Z',
+    });
+    const namespace = buildAgentNamespace(deps);
+
+    await expect(
+      runWithMcpRequestContext({ callerSessionId: 'sess-1' }, () =>
+        namespace.spawn({ task: 'override', route: storedRoute, cli: 'codex' }),
+      ),
+    ).rejects.toMatchObject({
+      refusal: { code: 'policy-unjustified-pin' },
+    });
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+
+    // Matching live route proceeds without pinReason.
+    await runWithMcpRequestContext({ callerSessionId: 'sess-1' }, () =>
+      namespace.spawn({ task: 'follow route', route: storedRoute }),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+    expect(mocks.processManager.spawn.mock.calls[0][0]).toMatchObject({
+      cli: 'claude',
+      route: storedRoute,
+      routingSource: 'ranking',
+    });
+
+    // Reasoned route-plus-pin override proceeds with pinOverride and strips pinReason.
+    await runWithMcpRequestContext({ callerSessionId: 'sess-1' }, () =>
+      namespace.spawn({
+        task: 'reasoned override',
+        route: storedRoute,
+        cli: 'codex',
+        pinReason: 'user: requested codex override',
+      } as SpawnAgentRequest),
+    );
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(2);
+    expect(mocks.processManager.spawn.mock.calls[1][0]).toMatchObject({
+      cli: 'codex',
+      route: storedRoute,
+      routingSource: 'pin',
+      routeFacts: expect.objectContaining({ pinOverride: true, laneId: 'codex' }),
+    });
+    expect(JSON.stringify(mocks.processManager.spawn.mock.calls[1][0])).not.toContain('codex override');
+  });
+
+  it('honors bound RouteNamespace policy (advise vs enforce) for Code Mode spawns', async () => {
+    const { deps, mocks } = makeDeps();
+    mocks.processManager.spawn.mockResolvedValue({
+      agentId: 'a-bound',
+      cli: 'codex',
+      status: 'running',
+      startedAt: '2026-12-01T00:00:00Z',
+    });
+    const namespace = buildAgentNamespace(deps);
+    let policy: 'enforce' | 'advise' = 'enforce';
+    buildRouteNamespace({
+      agent: namespace,
+      container: undefined,
+      hasIDECapabilities: false,
+      readSpawnRoutingPolicy: () => policy,
+    });
+
+    await expect(namespace.spawn({ task: 'direct pin', cli: 'codex' })).rejects.toMatchObject({
+      refusal: { code: 'policy-unjustified-pin' },
+    });
+    expect(mocks.processManager.spawn).not.toHaveBeenCalled();
+
+    policy = 'advise';
+    const allowed = await namespace.spawn({ task: 'direct pin', cli: 'codex' });
+    expect(allowed.status).toBe('running');
+    expect(mocks.processManager.spawn).toHaveBeenCalledTimes(1);
+  });
 });

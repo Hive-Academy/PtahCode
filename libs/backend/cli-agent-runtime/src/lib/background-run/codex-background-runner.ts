@@ -14,6 +14,7 @@ import {
   CodexExecutableUnavailableError,
   type ApprovalSink,
   type CodexAccountProbeResult,
+  type CodexApiLaunchCredentialPort,
   type CodexContext,
   type CodexExecutionProfileInput,
   type CodexJsonValue,
@@ -51,7 +52,17 @@ export type CodexBackgroundScopeFactory = (input: {
   readonly signal: AbortSignal;
 }) => CodexBackgroundScope | Promise<CodexBackgroundScope>;
 
+// Host catalogs use the same complete discovery contract as lanes and background jobs.
+export { readCodexUserMcpServerNames };
+
+interface ApiAdmission {
+  readonly apiCredential: CodexApiLaunchCredentialPort;
+  readonly admitChatDispatch: (home: string, providerId: string) => Promise<boolean>;
+}
+
 export interface CodexBackgroundRunnerPorts {
+  /** Hosts without a local key store cannot run API jobs. */
+  prepareApi?(home: string, selection: CodexSelection, signal: AbortSignal): Promise<ApiAdmission | undefined>;
   readonly createScope: CodexBackgroundScopeFactory;
   readonly attachmentFactory: BackgroundMcpAttachmentFactory;
   /** Return null when no executable is available. */
@@ -173,26 +184,37 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
       if (!selection) throw owner.classify({ cause: 'not-installed' });
       const { codexHome, paths } = await raceOwner(owner, () =>
         this.ports.capturePaths(request.cwd, owner.signal));
-      const account = await raceOwner(owner, () => this.ports.readAccount({
-        codexHome, providerId, selection, signal: owner.signal,
-      }));
-      switch (account.status) {
-        case 'signed-in':
-          break;
-        case 'signed-out':
-          throw owner.classify({ cause: 'auth', code: 'signed-out' });
-        case 'timeout':
-          throw owner.classify({ cause: 'timeout' });
-        default:
-          throw owner.classify({ cause: 'unreachable' });
+      if (providerId === 'openai-codex') {
+        const account = await raceOwner(owner, () => this.ports.readAccount({
+          codexHome, providerId, selection, signal: owner.signal,
+        }));
+        switch (account.status) {
+          case 'signed-in':
+            break;
+          case 'signed-out':
+            throw owner.classify({ cause: 'auth', code: 'signed-out' });
+          case 'timeout':
+            throw owner.classify({ cause: 'timeout' });
+          default:
+            throw owner.classify({ cause: 'unreachable' });
+        }
       }
 
+      let api: ApiAdmission | undefined;
       let disabledUserMcpServers: readonly string[] = [];
-      if (request.toolPolicy === 'none') {
+      if (providerId === 'codex-api' || request.toolPolicy === 'none') {
         const discovery = await raceOwner(owner, () =>
           readCodexUserMcpServerNames(request.cwd, { codexHome, includePtah: true }));
         if (!discovery.complete) throw owner.classify({ cause: 'unreachable' });
         disabledUserMcpServers = discovery.names;
+      }
+      if (providerId === 'codex-api') {
+        // Only the no-tools config supports per-server disables. Never allow a
+        // native stdio server to inherit the API key via an explicit env_vars.
+        if (request.toolPolicy !== 'none' && disabledUserMcpServers.length)
+          throw owner.classify({ cause: 'unreachable' });
+        api = await raceOwner(owner, async () => this.ports.prepareApi?.(codexHome, selection, owner.signal));
+        if (!api) throw owner.classify({ cause: 'auth', code: 'signed-out' });
       }
 
       const attachment = request.toolPolicy === 'default'
@@ -222,8 +244,9 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
           }] : [],
         },
       });
-      const profile = {
+      const profile = Object.freeze({
         ...executionProfile,
+        ...(api && { admitChatDispatch: api.admitChatDispatch }),
         // RuntimeContext registers ownership before starting the app server.
         onBackgroundProcess: (process: { exited: Promise<void>; forceKill(): Promise<void> }) => {
           this.processes.add(process);
@@ -233,7 +256,7 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
           // there is no further recovery for a process that refuses it.
           if (this.forceStopping) void process.forceKill().catch(() => undefined);
         },
-      };
+      });
 
       owner.setStage('start');
       const scope = await raceOwner(owner, () => owner.trackAcquisition(async (signal) => {
@@ -249,9 +272,14 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
         }, scope.exited);
       }));
       const context = await raceOwner(owner, () => owner.trackAcquisition(async (signal) => {
+        if (api && !await api.admitChatDispatch(profile.normalizedHome, providerId))
+          throw owner.classify({ cause: 'auth', code: 'signed-out' });
+        signal.throwIfAborted();
         let opened: BackgroundContext;
         try {
-          opened = await scope.runtime.open(profile, undefined, secrets, selection, { signal });
+          opened = await scope.runtime.open(profile, undefined, secrets, selection, {
+            signal, ...(api && { apiCredential: api.apiCredential }),
+          });
         } catch (error) {
           throw owner.classify(codexFailure(error));
         }
@@ -263,6 +291,7 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
       const { processGeneration } = context.identity;
       const assertIdentity = () => {
         if (context.identity.providerId !== providerId ||
+            (providerId === 'codex-api' && context.identity.apiTransport !== 'env-key') ||
             context.identity.normalizedHome !== profile.normalizedHome ||
             context.identity.processGeneration !== processGeneration) {
           owner.recordTerminal({ cause: 'auth', code: 'signed-out' });

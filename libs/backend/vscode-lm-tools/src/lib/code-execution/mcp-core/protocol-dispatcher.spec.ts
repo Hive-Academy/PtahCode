@@ -440,21 +440,33 @@ describe('artifact publish dispatch scope', () => {
       const deps = buildDeps({
         artifactStore: { publish, list: jest.fn(), readBytes: jest.fn() },
         liveChatSessions: {
-          resolve: (id) => id === 'native-session' ? {
-            kind: 'resolved',
-            session: {
-              runtime, sessionId: id, tabId: 'native-tab',
-              workspaceRoot: '/trusted/workspace', cwd: '/trusted/workspace',
-            },
-          } : { kind: 'unresolved' },
+          resolve: (id) =>
+            id === 'native-session'
+              ? {
+                  kind: 'resolved',
+                  session: {
+                    runtime,
+                    sessionId: id,
+                    tabId: 'native-tab',
+                    workspaceRoot: '/trusted/workspace',
+                    cwd: '/trusted/workspace',
+                  },
+                }
+              : { kind: 'unresolved' },
         },
       });
-      await handleMCPRequest(makeRequest({
-        method: 'tools/call',
-        _callerSessionId: 'native-session',
-        _callerWorkspaceRoot: '/untrusted/workspace',
-        params: { name: 'ptah_artifact_publish', arguments: { title: 'Report', html: '<h1>ok</h1>' } },
-      }), deps);
+      await handleMCPRequest(
+        makeRequest({
+          method: 'tools/call',
+          _callerSessionId: 'native-session',
+          _callerWorkspaceRoot: '/untrusted/workspace',
+          params: {
+            name: 'ptah_artifact_publish',
+            arguments: { title: 'Report', html: '<h1>ok</h1>' },
+          },
+        }),
+        deps,
+      );
       expect(publish).toHaveBeenCalledWith(
         { workspaceRoot: '/trusted/workspace', sessionId: 'native-tab' },
         { title: 'Report', html: '<h1>ok</h1>' },
@@ -1332,12 +1344,15 @@ describe('tools/call — task specs routing', () => {
   it('passes the authenticated caller session to the task update namespace', async () => {
     const { tasks, deps } = buildTasksApi();
     const args = { taskId: 'TASK_2026_179', status: 'in_progress' };
-    await handleMCPRequest(makeRequest({
-      id: 'attributed-update',
-      method: 'tools/call',
-      _callerSessionId: 'sdk-caller',
-      params: { name: 'ptah_task_update', arguments: args },
-    }), deps);
+    await handleMCPRequest(
+      makeRequest({
+        id: 'attributed-update',
+        method: 'tools/call',
+        _callerSessionId: 'sdk-caller',
+        params: { name: 'ptah_task_update', arguments: args },
+      }),
+      deps,
+    );
     expect(tasks.update).toHaveBeenCalledWith(args, 'sdk-caller');
   });
 
@@ -1347,23 +1362,29 @@ describe('tools/call — task specs routing', () => {
   it('passes the authenticated caller session to the task create namespace', async () => {
     const { tasks, deps } = buildTasksApi();
     const args = { title: 'New', type: 'FEATURE' };
-    await handleMCPRequest(makeRequest({
-      id: 'attributed-create',
-      method: 'tools/call',
-      _callerSessionId: 'sdk-caller',
-      params: { name: 'ptah_task_create', arguments: args },
-    }), deps);
+    await handleMCPRequest(
+      makeRequest({
+        id: 'attributed-create',
+        method: 'tools/call',
+        _callerSessionId: 'sdk-caller',
+        params: { name: 'ptah_task_create', arguments: args },
+      }),
+      deps,
+    );
     expect(tasks.create).toHaveBeenCalledWith(args, 'sdk-caller');
   });
 
   it('omits the caller session argument from the task create namespace when unauthenticated', async () => {
     const { tasks, deps } = buildTasksApi();
     const args = { title: 'New', type: 'FEATURE' };
-    await handleMCPRequest(makeRequest({
-      id: 'anon-create',
-      method: 'tools/call',
-      params: { name: 'ptah_task_create', arguments: args },
-    }), deps);
+    await handleMCPRequest(
+      makeRequest({
+        id: 'anon-create',
+        method: 'tools/call',
+        params: { name: 'ptah_task_create', arguments: args },
+      }),
+      deps,
+    );
     expect(tasks.create).toHaveBeenCalledWith(args);
   });
 
@@ -4500,7 +4521,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     expect(outbox.pendingCount(authenticated)).toBe(0);
     const result = await handleMCPRequest(
       {
-        ...spawnRequest({ task: 'authenticated lane', cli: 'codex' }),
+        ...spawnRequest({ task: 'authenticated lane', cli: 'codex', pinReason: 'test authenticated owner' }),
         _externalOwner: authenticated,
       },
       deps,
@@ -4509,7 +4530,22 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     expect(result.error).toBeUndefined();
     expect(outbox.pendingCount(authenticated)).toBe(1);
     expect(outbox.pendingCount(forged)).toBe(0);
-    const code = `return await ptah.agent.spawn({ task: 'code path lane', cli: 'codex', externalOwner: { transport: 'http', principal: '${forged.principal}', exclusive: true } })`;
+    const codeUnjustified = `try { await ptah.agent.spawn({ task: 'unjustified code pin', cli: 'codex' }); return 'allowed'; } catch (e) { return 'refused:' + e.message; }`;
+    const deniedCode = await handleMCPRequest(
+      {
+        ...makeRequest({
+          id: 'code-unjustified-pin',
+          method: 'tools/call',
+          params: { name: 'execute_code', arguments: { code: codeUnjustified } },
+        }),
+        _externalOwner: authenticated,
+      },
+      deps,
+    );
+    expect(JSON.stringify(deniedCode.result)).toContain('refused:');
+    expect(JSON.stringify(deniedCode.result)).toContain('pinReason');
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    const code = `return await ptah.agent.spawn({ task: 'code path lane', cli: 'codex', pinReason: 'test authenticated owner', externalOwner: { transport: 'http', principal: '${forged.principal}', exclusive: true } })`;
     await handleMCPRequest(
       {
         ...makeRequest({
@@ -4529,7 +4565,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
   it('replays simultaneous and later identical requests with one lane ID', async () => {
     const spawn = jest.fn().mockResolvedValue(spawned);
     const deps = spawnDeps(spawn);
-    const args = { task: 'unique retry task', cli: 'codex' };
+    const args = { task: 'unique retry task', cli: 'codex', pinReason: 'test replay' };
     const [first, second] = await Promise.all([
       handleMCPRequest(spawnRequest(args), deps),
       handleMCPRequest(spawnRequest(args), deps),
@@ -4551,7 +4587,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
       .mockResolvedValueOnce({ ...spawned, agentId: 'first-owner' })
       .mockResolvedValueOnce({ ...spawned, agentId: 'second-owner' });
     const deps = spawnDeps(spawn);
-    const args = { task: 'owner-isolated retry task', cli: 'codex' };
+    const args = { task: 'owner-isolated retry task', cli: 'codex', pinReason: 'test owner isolation' };
     const first = {
       ...spawnRequest(args),
       _externalOwner: {
@@ -4755,7 +4791,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
         agent: { spawn, list, limits } as unknown as PtahAPI['agent'],
       }),
     });
-    const request = spawnRequest({ task: 'blocked target', cli: 'codex' });
+    const request = spawnRequest({ task: 'blocked target', cli: 'codex', pinReason: 'test limit block' });
     const first = await handleMCPRequest(request, deps);
     const second = await handleMCPRequest(request, deps);
     expect(agentToolResult(first).isError).toBe(true);
@@ -4780,7 +4816,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
         }),
       });
       const response = handleMCPRequest(
-        spawnRequest({ task: 'pending target', cli: 'codex' }),
+        spawnRequest({ task: 'pending target', cli: 'codex', pinReason: 'test pending limit' }),
         deps,
       );
       await jest.advanceTimersByTimeAsync(1_001);
@@ -4868,7 +4904,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
       effectivePolicy: { permission: 'plan', permissionSource: 'parent-plan' },
     });
     const response = await handleMCPRequest(
-      spawnRequest({ task: 'Edit', cli: 'codex', permission: 'auto-edit' }),
+      spawnRequest({ task: 'Edit', cli: 'codex', permission: 'auto-edit', pinReason: 'test parent plan cap' }),
       spawnDeps(spawn),
     );
     const { text } = agentToolResult(response);
@@ -4899,8 +4935,14 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
 
   it('preserves unnamed resume on a host without ranking', async () => {
     const spawn = jest.fn().mockResolvedValue(spawned);
-    await handleMCPRequest(spawnRequest({ task: 'resume', resume_session_id: 'missing' }), spawnDeps(spawn));
-    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ resumeSessionId: 'missing', cli: undefined });
+    await handleMCPRequest(
+      spawnRequest({ task: 'resume', resume_session_id: 'missing' }),
+      spawnDeps(spawn),
+    );
+    expect(spawn.mock.calls[0]?.[0]).toMatchObject({
+      resumeSessionId: 'missing',
+      cli: undefined,
+    });
   });
 
   it('exposes pinReason only in the successful HTTP routingBypass', async () => {
@@ -4908,14 +4950,24 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     const logger = createMockLogger();
     const reason = 'http private justification';
     const response = await handleMCPRequest(
-      spawnRequest({ task: 'Review', cli: 'codex', pinReason: ' ' + reason + ' ' }),
+      spawnRequest({
+        task: 'Review',
+        cli: 'codex',
+        pinReason: ' ' + reason + ' ',
+      }),
       { ...spawnDeps(spawn), logger: asLogger(logger) },
     );
-    expect(response.result).toMatchObject({ structuredContent: { routingBypass: { pinReason: reason } } });
+    expect(response.result).toMatchObject({
+      structuredContent: { routingBypass: { pinReason: reason } },
+    });
     expect(JSON.stringify(spawn.mock.calls)).not.toContain(reason);
-    expect(JSON.stringify([logger.debug, logger.info, logger.warn, logger.error].map(
-      (log) => log.mock.calls,
-    ))).not.toContain(reason);
+    expect(
+      JSON.stringify(
+        [logger.debug, logger.info, logger.warn, logger.error].map(
+          (log) => log.mock.calls,
+        ),
+      ),
+    ).not.toContain(reason);
   });
 
   it('includes the HTTP routing bypass in the admitted slow-start reply', async () => {
@@ -4930,7 +4982,11 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
         markSpawnReplied,
       });
       const response = handleMCPRequest(
-        spawnRequest({ task: 'Slow review', cli: 'codex', pinReason: 'HTTP justification' }),
+        spawnRequest({
+          task: 'Slow review',
+          cli: 'codex',
+          pinReason: 'HTTP justification',
+        }),
         deps,
       );
       await jest.advanceTimersByTimeAsync(2_000);
@@ -4938,7 +4994,9 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
       expect(executeSpawn).toHaveBeenCalledTimes(1);
       const reply = await response;
       expect(reply.result).toMatchObject({
-        structuredContent: { routingBypass: { pinReason: 'HTTP justification' } },
+        structuredContent: {
+          routingBypass: { pinReason: 'HTTP justification' },
+        },
       });
       expect(agentToolResult(reply).text).toContain('starting');
     } finally {
@@ -4978,7 +5036,7 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     });
 
     const res = await handleMCPRequest(
-      spawnRequest({ task: 'Review', cli: 'codex', role: 'reviewer' }),
+      spawnRequest({ task: 'Review', cli: 'codex', role: 'reviewer', pinReason: 'test role delivery' }),
       spawnDeps(spawn),
     );
 
@@ -9420,8 +9478,8 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       // read tools (issue #1400); +2 in TASK_2026_2299 (ptah_read_symbol and
       // ptah_grep); the five write tools are hidden from a
       // caller whose credential has no `cronWriteApproval`. +1:
-      // ptah_lane_usage (TASK_2026_2405).
-      expect(coding).toHaveLength(hasIDECapabilities ? 81 : 78);
+      // ptah_lane_usage (TASK_2026_2405). +1: ptah_session_close (P6).
+      expect(coding).toHaveLength(hasIDECapabilities ? 82 : 79);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );
@@ -9572,6 +9630,7 @@ const SESSION_TOOLS = [
   'ptah_session_status',
   'ptah_session_read',
   'ptah_session_stop',
+  'ptah_session_close',
   'ptah_session_clear_finished',
 ];
 
@@ -9602,7 +9661,9 @@ describe('protocol-handlers › session tools', () => {
     );
     const at = names.indexOf('ptah_agent_list');
     expect(names[at + 1]).toBe('ptah_lane_usage');
-    expect(names.slice(at + 2, at + 8)).toEqual(SESSION_TOOLS);
+    expect(names.slice(at + 2, at + 2 + SESSION_TOOLS.length)).toEqual(
+      SESSION_TOOLS,
+    );
   });
 
   it('drops them with the agent namespace toggle', async () => {
@@ -9718,6 +9779,14 @@ describe('protocol-handlers › session tools', () => {
         followed: false,
         alreadyEnded: false,
       }),
+      close: jest.fn().mockResolvedValue({
+        ok: true,
+        childSessionId: 'c-1',
+        label: child.label,
+        alreadyFinished: false,
+        cleared: true,
+        tab: { outcome: 'closed' },
+      }),
       clearFinished: jest
         .fn()
         .mockReturnValue({ ok: true, cleared: ['c-1'], skipped: [] }),
@@ -9752,6 +9821,10 @@ describe('protocol-handlers › session tools', () => {
       agentToolResult(await run('ptah_session_stop', { sessionId: 'c-1' }))
         .text,
     ).toMatch(/remain/);
+    expect(
+      agentToolResult(await run('ptah_session_close', { sessionId: 'c-1' }))
+        .text,
+    ).toMatch(/Tab closed/);
     expect(
       agentToolResult(
         await run('ptah_session_clear_finished', { sessionIds: ['c-1'] }),
@@ -10935,45 +11008,48 @@ describe('protocol-handlers › navigation tools bind workspaceRoot to a known r
   // `ptah_ast_analyze` take an absolute path verbatim (`resolveWorkspaceFilePath`
   // and `resolveFilePath` in the namespace builders) and apply no root check.
   // The navigation tools must never be wider than that, and they are narrower.
-  (process.platform === 'win32' ? it.skip : it)('(D15) a read-only caller cannot read outside its root with ptah_read_symbol or ptah_grep', async () => {
-    const outsideFile = path.join(outside, 'b.txt');
-    fs.symlinkSync(outside, path.join(root, 'link'));
+  (process.platform === 'win32' ? it.skip : it)(
+    '(D15) a read-only caller cannot read outside its root with ptah_read_symbol or ptah_grep',
+    async () => {
+      const outsideFile = path.join(outside, 'b.txt');
+      fs.symlinkSync(outside, path.join(root, 'link'));
 
-    const replies = [
-      await asReadOnlyCaller('ptah_read_symbol', {
-        file: outsideFile,
-        startLine: 1,
-      }),
-      await asReadOnlyCaller('ptah_read_symbol', {
-        file: 'link/b.txt',
-        startLine: 1,
-      }),
-      await asReadOnlyCaller('ptah_read_symbol', {
-        file: outsideFile,
-        startLine: 1,
-        workspaceRoot: outside,
-      }),
-      await asReadOnlyCaller('ptah_grep', {
-        pattern: 'needle',
-        path: outside,
-      }),
-      await asReadOnlyCaller('ptah_grep', {
-        pattern: 'needle',
-        path: 'link',
-        includeIgnored: true,
-      }),
-      await asReadOnlyCaller('ptah_grep', {
-        pattern: 'needle',
-        path: outside,
-        includeIgnored: true,
-        workspaceRoot: outside,
-      }),
-    ];
-    for (const reply of replies) {
-      expect(reply.isError).toBe(true);
-      expect(reply.text).not.toContain('needle there');
-    }
-  });
+      const replies = [
+        await asReadOnlyCaller('ptah_read_symbol', {
+          file: outsideFile,
+          startLine: 1,
+        }),
+        await asReadOnlyCaller('ptah_read_symbol', {
+          file: 'link/b.txt',
+          startLine: 1,
+        }),
+        await asReadOnlyCaller('ptah_read_symbol', {
+          file: outsideFile,
+          startLine: 1,
+          workspaceRoot: outside,
+        }),
+        await asReadOnlyCaller('ptah_grep', {
+          pattern: 'needle',
+          path: outside,
+        }),
+        await asReadOnlyCaller('ptah_grep', {
+          pattern: 'needle',
+          path: 'link',
+          includeIgnored: true,
+        }),
+        await asReadOnlyCaller('ptah_grep', {
+          pattern: 'needle',
+          path: outside,
+          includeIgnored: true,
+          workspaceRoot: outside,
+        }),
+      ];
+      for (const reply of replies) {
+        expect(reply.isError).toBe(true);
+        expect(reply.text).not.toContain('needle there');
+      }
+    },
+  );
 
   it('(D15) the existing file tools take an outside absolute path as it is, so the navigation tools are not wider', async () => {
     const enrichFile = jest.fn().mockResolvedValue({ summary: 'ok' });
@@ -11049,9 +11125,11 @@ describe('protocol-handlers › MCP gateway', () => {
       buildDeps({ gateway, logger: asLogger(logger) }),
     );
     expect(response.error).toBeUndefined();
-    return (response.result as {
-      tools: Array<McpGatewayTool & { _meta?: Record<string, unknown> }>;
-    }).tools;
+    return (
+      response.result as {
+        tools: Array<McpGatewayTool & { _meta?: Record<string, unknown> }>;
+      }
+    ).tools;
   }
 
   async function call(
@@ -11121,11 +11199,16 @@ describe('protocol-handlers › MCP gateway', () => {
     };
     const gateway = fakeGateway([oversized, ALPHA]);
     const request = bound(SESSION_BINDING);
-    const codexBefore = await list(gateway, { ...request, _callerCli: 'codex' });
+    const codexBefore = await list(gateway, {
+      ...request,
+      _callerCli: 'codex',
+    });
     const codexBytes = JSON.stringify(codexBefore);
     const agy = await list(gateway, { ...request, _callerCli: 'antigravity' });
     const codexAfter = await list(gateway, { ...request, _callerCli: 'codex' });
-    expect(agy.map(({ name }) => name)).toEqual(codexBefore.map(({ name }) => name));
+    expect(agy.map(({ name }) => name)).toEqual(
+      codexBefore.map(({ name }) => name),
+    );
     expect(codexAfter.at(-1)).toEqual(oversized);
     expect(JSON.stringify(codexAfter)).toBe(codexBytes);
 
@@ -11155,19 +11238,29 @@ describe('protocol-handlers › MCP gateway', () => {
       agentId: binding.agentId,
       workspaceRoot: binding.workspaceRoot,
     });
-    if (!auth.ok) throw new Error('Expected the test credential to authenticate');
+    if (!auth.ok)
+      throw new Error('Expected the test credential to authenticate');
     return bound(auth.binding);
   }
 
   it('authorizes one Codex connector invocation for one approved prompt', async () => {
     const gateway = fakeGateway([ALPHA]);
-    const codexGatewayPrompt = jest.fn().mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true).mockResolvedValue(false);
-    const request = authenticate({ ...SESSION_BINDING,
-      gatewayApproval: { mode: 'per-call-callback', prompt: codexGatewayPrompt },
+    const codexGatewayPrompt = jest
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
+    const request = authenticate({
+      ...SESSION_BINDING,
+      gatewayApproval: {
+        mode: 'per-call-callback',
+        prompt: codexGatewayPrompt,
+      },
     });
     const names = (await list(gateway, request)).map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(['ptah_workspace_analyze', ALPHA.name]));
+    expect(names).toEqual(
+      expect.arrayContaining(['ptah_workspace_analyze', ALPHA.name]),
+    );
     expect(codexGatewayPrompt).not.toHaveBeenCalled();
 
     const args = { query: 'benign' };
@@ -11177,7 +11270,11 @@ describe('protocol-handlers › MCP gateway', () => {
     expect((await invoke()).result).toBeDefined();
     expect((await invoke()).error?.message).toContain('approval denied');
     expect(codexGatewayPrompt).toHaveBeenCalledTimes(3);
-    expect(codexGatewayPrompt).toHaveBeenCalledWith(ALPHA.name, args, undefined);
+    expect(codexGatewayPrompt).toHaveBeenCalledWith(
+      ALPHA.name,
+      args,
+      undefined,
+    );
     expect(gateway.callTool).toHaveBeenCalledTimes(1);
     expect(gateway.callTool).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'session', gatewayApproval: true }),
@@ -11211,7 +11308,12 @@ describe('protocol-handlers › MCP gateway', () => {
   });
 
   it.each([
-    ['throws', (): never => { throw new Error('Prompt failure'); }],
+    [
+      'throws',
+      (): never => {
+        throw new Error('Prompt failure');
+      },
+    ],
     ['cannot be delivered', async (): Promise<'unavailable'> => 'unavailable'],
   ] as const)(
     'refuses a Codex connector call when its prompt %s',
@@ -11233,9 +11335,12 @@ describe('protocol-handlers › MCP gateway', () => {
   it('refuses a connector call when its approval timer expires', async () => {
     const gateway = fakeGateway([ALPHA]);
     const approvalWindow = 100;
-    const prompt = jest.fn(() => new Promise<'timed-out'>((resolve) => {
-      setTimeout(() => resolve('timed-out'), approvalWindow);
-    }));
+    const prompt = jest.fn(
+      () =>
+        new Promise<'timed-out'>((resolve) => {
+          setTimeout(() => resolve('timed-out'), approvalWindow);
+        }),
+    );
     const request = authenticate({
       ...SESSION_BINDING,
       gatewayApproval: { mode: 'per-call-callback', prompt },
@@ -11273,13 +11378,21 @@ describe('protocol-handlers › MCP gateway', () => {
 
   it.each<McpCallerBinding>([
     SESSION_BINDING,
-    { kind: 'agent', agentId: 'lane-a', capability: 'privileged', workspaceRoot: '/ws' },
-  ])('preserves connector dispatch for $kind callers with existing authorization', async (binding) => {
-    const gateway = fakeGateway([ALPHA]);
-    const request = authenticate(binding);
-    expect((await call(gateway, request, ALPHA.name)).result).toBeDefined();
-    expect(gateway.callTool).toHaveBeenCalledTimes(1);
-  });
+    {
+      kind: 'agent',
+      agentId: 'lane-a',
+      capability: 'privileged',
+      workspaceRoot: '/ws',
+    },
+  ])(
+    'preserves connector dispatch for $kind callers with existing authorization',
+    async (binding) => {
+      const gateway = fakeGateway([ALPHA]);
+      const request = authenticate(binding);
+      expect((await call(gateway, request, ALPHA.name)).result).toBeDefined();
+      expect(gateway.callTool).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each<[string, McpCallerBinding]>([
     [

@@ -118,6 +118,7 @@ import {
 } from './cli-adapters/lane-command-filter';
 import { LaneTurnInputRefusal, LaneTurnSettingRefusal } from './cli-adapters/cli-adapter.interface';
 import type {
+  CliAdapter,
   CliCommandOptions,
   SdkHandle,
   LaneToolGate,
@@ -144,7 +145,12 @@ import { recordLaneUsageOutcome } from './lane-completion-outcome';
 import { LaneUsageNormalizer } from './lane-usage-normalizer';
 import { AgentOutputBuffer } from './agent-output-buffer.service';
 import { cloneToolCallSummary } from './tool-call-summary';
-import { laneNativeConnection } from './messaging/agent-lane-resume.service';
+import {
+  checkCodexResumeRecord,
+  CodexProviderResumeError,
+  isCodexLane,
+  laneNativeConnection,
+} from './messaging/agent-lane-resume.service';
 import {
   buildLaneHandoffTask,
   collectHandoffCarryOver,
@@ -203,11 +209,13 @@ import {
 import {
   classifyLaneLimit,
   classifyAntigravityQuotaNotice,
+  GROK_WEEKLY_LIMIT_ERROR,
   laneLimitEvidence,
   laneLimitWording,
   laneWindowDescriptor,
   type LaneLimitClassification,
 } from './limits/lane-limit-classifier';
+import { PROVIDER_CONNECTION_REFUSED_ERROR } from './limits/lane-failure-class';
 import {
   upgradeQuotaOwner,
   type LaneOwnerResolver,
@@ -216,6 +224,22 @@ import { matchesAuthFailure } from './limits/lane-auth-classifier';
 import { matchesApiRateLimit } from './limits/lane-rate-limit-classifier';
 import { laneRouteFingerprint } from './limits/lane-limit-lookup.service';
 import { CodexLaneResumeIdentityError } from './cli-adapters/codex/codex-app-server-lane.adapter';
+
+// Session references store the lane and provider. The adapter owns the durable
+// thread identity and can check it even when the manager's records have expired.
+type CodexResumeAdapter = CliAdapter & {
+  readCodexResumeIdentity?(threadId: string): Promise<{
+    readonly threadId: string;
+    readonly providerId: string;
+    readonly apiTransport?: string;
+  } | undefined>;
+};
+
+function isCodexApiRun(info: AgentProcessInfo): boolean {
+  return info.cli === 'codex-api' || info.providerId === 'codex-api' ||
+    (info.cli === 'codex' && info.quotaOwner?.providerId === 'codex-api');
+}
+
 const DEFAULT_AGENT_READ_TAIL_LINES = 200;
 /** How deep {@link isPreTurnRefusal} follows an error's `cause` chain. */
 const PRE_TURN_REFUSAL_CAUSE_DEPTH = 8;
@@ -226,7 +250,7 @@ const PRE_TURN_REFUSAL_CAUSE_DEPTH = 8;
 function isPreTurnRefusal(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < PRE_TURN_REFUSAL_CAUSE_DEPTH; depth++) {
-    if (current instanceof CodexLaneResumeIdentityError) return true;
+    if (current instanceof CodexLaneResumeIdentityError || current instanceof CodexProviderResumeError) return true;
     if (!(current instanceof Error)) return false;
     current = current.cause;
   }
@@ -436,6 +460,8 @@ export class AgentContinueError extends Error {
     this.name = 'AgentContinueError';
   }
 }
+
+export class AgentCapacityError extends Error {}
 
 /**
  * Thrown by a spawn whose resolved model is on the lane block list
@@ -787,7 +813,7 @@ export class AgentProcessManager {
     laneNativeConnection(request);
     const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
     if (this.getRunningCount() + this.spawning >= maxConcurrent) {
-      throw new Error(
+      throw new AgentCapacityError(
         `Maximum concurrent agent limit reached (${maxConcurrent}). ` +
           `Stop a running agent before spawning a new one. ` +
           `Running agents: ${this.getRunningAgentIds().join(', ')}`,
@@ -919,6 +945,9 @@ export class AgentProcessManager {
 
     laneNativeConnection(request);
     const nativeConnectionId = this.resolveLaneConnection({ ...request, cli });
+    if (request.resumeSessionId && isCodexLane(cli)) {
+      await this.assertCodexResume(cli, request.resumeSessionId);
+    }
     this.logger.info('[AgentProcessManager] CLI resolved', {
       resolvedCli: cli,
       source: request.cli ? 'user-specified' : 'auto-detected',
@@ -1180,6 +1209,26 @@ export class AgentProcessManager {
     }
   }
 
+  /** Check before detection and before the resume gate can create a fresh handoff. */
+  async assertCodexResume(cli: 'codex' | 'codex-api', threadId: string): Promise<void> {
+    for (const { info } of laneRecordsForSession(this.agents.values(), threadId)) {
+      checkCodexResumeRecord(cli, info);
+    }
+    const adapter: CodexResumeAdapter | undefined = this.cliDetection.getAdapter(cli);
+    if (!adapter?.readCodexResumeIdentity) {
+      if (cli === 'codex-api') throw new CodexProviderResumeError();
+      return;
+    }
+    // degradation-audit: reported - an unreadable identity is refused below with the fixed provider message.
+    const identity = await adapter.readCodexResumeIdentity(threadId).catch(() => undefined);
+    if (!identity || identity.threadId !== threadId ||
+        (cli === 'codex-api'
+          ? identity.providerId !== 'codex-api' || identity.apiTransport !== 'env-key'
+          : identity.providerId !== 'openai-codex' || identity.apiTransport !== undefined)) {
+      throw new CodexProviderResumeError();
+    }
+  }
+
   /** Check the session even when a caller supplies a separate source agent or a model. */
   private resolveLaneConnection(input: Pick<SpawnAgentRequest,
     'nativeConnectionId' | 'resumeSessionId' | 'resumedFromAgentId' | 'ptahCliId'
@@ -1187,6 +1236,7 @@ export class AgentProcessManager {
     const { cli, resumeSessionId, resumedFromAgentId } = input;
     const previous = previousResumeRecord(this.agents.values(), cli, resumeSessionId);
     const source = resumedFromAgentId ? this.findAgentInfo(resumedFromAgentId) : undefined;
+    if (resumeSessionId && source && isCodexLane(cli)) checkCodexResumeRecord(cli, source);
     const id = laneNativeConnection(input, previous ?? source);
     if (previous && source) laneNativeConnection({ cli, nativeConnectionId: id }, source);
     if (resumeSessionId && !previous) {
@@ -1205,6 +1255,7 @@ export class AgentProcessManager {
       cli: latest.cli,
       ...(latest.nativeConnectionId && { nativeConnectionId: latest.nativeConnectionId }),
       ...(latest.ptahCliId && { ptahCliId: latest.ptahCliId }),
+      ...(latest.model && { model: latest.model }),
       routeFacts: latest.routeFacts ?? null,
     } : null;
   }
@@ -1347,6 +1398,7 @@ export class AgentProcessManager {
     );
     this.assertLaneModelAllowed(input.cli, laneModel.model);
     if (!input.resumeSessionId) return { task: input.task };
+    if (isCodexLane(input.cli)) await this.assertCodexResume(input.cli, input.resumeSessionId);
     return this.gateResume(input.task, input.resumeSessionId, input.cli);
   }
 
@@ -1451,7 +1503,9 @@ export class AgentProcessManager {
     const routeFacts: TrustedSpawnRouteFacts | undefined = request.routeFacts;
     const laneEffort = this.spawnEnvironment.resolveReasoningEffort(cli, {
       effort: request.effort,
-      routedEffort: routeFacts?.spawnRoutingPolicy === 'off'
+      // A routed effort belongs to the routed model, not to a replacement.
+      routedEffort: routeFacts?.spawnRoutingPolicy === 'off' ||
+        (request.model !== undefined && request.model !== routeFacts?.model)
         ? undefined
         : routeFacts?.routedEffort,
       roleName: roleDefinition?.name,
@@ -1474,7 +1528,7 @@ export class AgentProcessManager {
       ...(routeFacts && { routeFacts }),
     };
     const laneBudgets =
-      cli === 'codex' ? this.spawnEnvironment.resolveLaneBudgets() : undefined;
+      isCodexLane(cli) ? this.spawnEnvironment.resolveLaneBudgets() : undefined;
     const roleStamp: AgentRoleStamp | undefined = roleDefinition
       ? { role: roleDefinition.name, roleDelivery: 'preamble', roleChannel }
       : undefined;
@@ -1552,7 +1606,7 @@ export class AgentProcessManager {
             ),
           }
         : {}),
-      ...(cli === 'codex'
+      ...(isCodexLane(cli)
         ? {
             detectedCliVersion: cliVersion ?? 'unknown',
             prefixKeys: 'applied',
@@ -1772,6 +1826,7 @@ export class AgentProcessManager {
       task: string;
       cli: CliType;
       workingDirectory: string;
+      usageWorkspaceRoot?: string;
       taskFolder?: string;
       /**
        * Files the lane must write. Carried onto the record so the completion
@@ -1849,6 +1904,9 @@ export class AgentProcessManager {
       let nativeConnectionId: AgentProcessInfo['nativeConnectionId'];
       try {
         laneNativeConnection(meta);
+        if (meta.resumeSessionId && isCodexLane(meta.cli)) {
+          await this.assertCodexResume(meta.cli, meta.resumeSessionId);
+        }
         const provider = sdkHandle.providerId;
         if (meta.cli === 'ptah-cli' && (isGeminiConnectionId(provider) ||
             provider === 'openai-codex' || provider === 'codex-api')) {
@@ -1947,6 +2005,7 @@ export class AgentProcessManager {
         undefined,
         meta.admission?.agentId,
         meta.externalOwner,
+        meta.usageWorkspaceRoot,
       );
       return meta.resumeDecision
         ? { ...spawned, resumeDecision: meta.resumeDecision }
@@ -2035,10 +2094,14 @@ export class AgentProcessManager {
       AgentProcessManager.resolveInactivityTimeout(requestedTimeout);
     const supportsContinuation = sdkHandle.supportsContinuation?.() === true;
     // Recorded at spawn so the `agent:spawned` reference already carries it.
-    // The host confirms Codex on the handle. Spawn input only selects Gemini.
-    const codexApi = info.cli === 'codex' && sdkHandle.providerId === 'codex-api';
+    if (info.cli === 'codex-api' && sdkHandle.providerId !== 'codex-api') {
+      sdkHandle.abort.abort();
+      throw new Error('Adapter did not confirm the Codex API provider.');
+    }
+    const codexApi = info.cli === 'codex-api' ||
+      (info.cli === 'codex' && sdkHandle.providerId === 'codex-api');
     const quotaOwner = codexApi
-      ? this.laneOwners.ownerForLane('codex', info.model, 'codex-api')
+      ? this.laneOwners.ownerForLane(info.cli, info.model, 'codex-api')
       : upgradeQuotaOwner(
         info.quotaOwner,
         info.nativeConnectionId
@@ -2143,6 +2206,10 @@ export class AgentProcessManager {
       const current = this.agents.get(agentId);
       if (current !== tracked) return;
       if (data.length > 0) this.recordInactivityActivity(agentId, tracked);
+      // Keep one extra character to identify a line split by the cap.
+      tracked.turnAdapterStdoutTail = (
+        (tracked.turnAdapterStdoutTail ?? '') + data
+      ).slice(-(LIMIT_CLASSIFIER_TAIL_CHARS + 1));
       this.outputBuffer.appendOutput(
         agentId,
         current,
@@ -2381,7 +2448,7 @@ export class AgentProcessManager {
    */
   recordQuotaOwner(agentId: string, owner: QuotaOwnerRef): boolean {
     const tracked = this.agents.get(agentId);
-    if (!tracked || tracked.restored || tracked.info.nativeConnectionId === 'gemini-api' || tracked.info.providerId === 'codex-api') return false;
+    if (!tracked || tracked.restored || tracked.info.nativeConnectionId === 'gemini-api' || isCodexApiRun(tracked.info)) return false;
     const upgraded = upgradeQuotaOwner(tracked.info.quotaOwner, owner);
     if (!upgraded) return false;
     tracked.info = { ...tracked.info, quotaOwner: upgraded };
@@ -2550,6 +2617,10 @@ export class AgentProcessManager {
         ...restoreLaneIdentity(ref, parentSessionId),
         agentId: ref.agentId,
         cli: ref.cli,
+        ...(isCodexLane(ref.cli) && ref.providerId && { providerId: ref.providerId }),
+        ...(isCodexLane(ref.cli) && 'apiTransport' in ref && {
+          apiTransport: ref.apiTransport === 'env-key' ? 'env-key' : null,
+        }),
         ...(ref.nativeConnectionId !== undefined && { nativeConnectionId: ref.nativeConnectionId }),
         task: ref.task,
         workingDirectory,
@@ -3619,6 +3690,8 @@ export class AgentProcessManager {
     tracked.outcomeUsage = undefined;
     this.laneUsageNormalizer.settleTurn(String(agentId));
     tracked.rateLimitMatched = undefined;
+    tracked.infrastructureMatched = undefined;
+    tracked.turnAdapterStdoutTail = undefined;
     // A stop or timeout of this turn never re-reads auth wording, so an
     // earlier turn's match must not label it `auth`.
     tracked.authMatched = undefined;
@@ -3926,7 +3999,7 @@ export class AgentProcessManager {
       const maxConcurrent = this.spawnEnvironment.maxConcurrentAgents();
       const runningCount = this.getRunningCount();
       if (runningCount + this.spawning >= maxConcurrent) {
-        throw new Error(
+        throw new AgentCapacityError(
           `Maximum concurrent agent limit reached (${maxConcurrent}). ` +
             `Stop a running agent before spawning a new one. ` +
             `Running agents: ${this.getRunningAgentIds().join(', ')}`,
@@ -4345,16 +4418,25 @@ export class AgentProcessManager {
       // Classified here, BEFORE `outputBuffer.discard` below, while the output
       // is still held. A timeout or a stop never reaches this branch: its
       // status is no longer `running`, so it is never read as a quota failure.
-      const failureTexts = code === 0 ? [] : this.laneFailureTexts(tracked);
+      const turnErrors = this.turnErrorTexts(tracked);
+      const stdoutTail = this.turnStdoutTail(tracked);
+      const stdoutEnd = stdoutTail.trimEnd();
+      const terminalStdoutLine = stdoutEnd.slice(stdoutEnd.lastIndexOf('\n') + 1);
+      const failureTexts = code === 0 ? [] : [...turnErrors, stdoutTail];
+      const isGrok = tracked.info.cli === 'grok';
       const structuredLimitTexts = isCopilot
         ? []
         : code === 0
-          ? this.turnErrorTexts(tracked).filter((text) =>
-              STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text),
+          ? turnErrors.filter((text) =>
+              STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text) ||
+              (isGrok && GROK_WEEKLY_LIMIT_ERROR.test(text)),
             )
           : failureTexts;
+      if (code === 0 && isGrok && GROK_WEEKLY_LIMIT_ERROR.test(terminalStdoutLine)) {
+        structuredLimitTexts.push(terminalStdoutLine);
+      }
       const agyNotice = code === 0 && tracked.info.cli === 'antigravity'
-        ? this.classifyLaneFailure(tracked, observedAt, this.turnErrorTexts(tracked)) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
+        ? this.classifyLaneFailure(tracked, observedAt, turnErrors) ?? classifyAntigravityQuotaNotice(tracked.accumulatedSegments
             .slice(tracked.turnSegmentStart ?? 0).filter((segment) => segment.type === 'text' || segment.type === 'info')
             .map((segment) => segment.content).join(''), observedAt)
         : null;
@@ -4362,6 +4444,22 @@ export class AgentProcessManager {
         tracked, observedAt, structuredLimitTexts,
       );
       if (limit) status = 'failed';
+      const toolCalls =
+        this.laneCounters.get(agentId)?.toolCallCount ?? tracked.guardToolCalls;
+      tracked.infrastructureMatched =
+        toolCalls === 0 &&
+        (turnErrors.some((text) => PROVIDER_CONNECTION_REFUSED_ERROR.test(text)) ||
+          (tracked.info.cli !== 'ptah-cli' &&
+            !tracked.segmentsTruncated &&
+            PROVIDER_CONNECTION_REFUSED_ERROR.test(
+              tracked.accumulatedSegments
+                .slice(tracked.turnSegmentStart ?? 0)
+                .filter((segment) => segment.type === 'text')
+                .map((segment) => segment.content)
+                .join('')
+                .trim(),
+            )));
+      if (tracked.infrastructureMatched) status = 'failed';
       const rateLimited =
         (isCopilot || code !== 0 || structuredLimitTexts.length > 0) &&
         this.matchLaneRateLimit(tracked, code, copilotLimit);
@@ -4370,13 +4468,13 @@ export class AgentProcessManager {
       );
       const authMatched =
         code === 0
-          ? this.turnErrorTexts(tracked).some((text) =>
+          ? turnErrors.some((text) =>
               STRUCTURED_EXIT_ZERO_AUTH_ERROR.test(text),
             )
           : matchesAuthFailure(failureTexts);
       const sessionMismatch =
         code !== 0 &&
-        this.turnErrorTexts(tracked).some((text) =>
+        turnErrors.some((text) =>
           text.startsWith('session-mismatch:'),
         );
       const stopReason = sessionMismatch
@@ -4388,7 +4486,7 @@ export class AgentProcessManager {
             : undefined;
       const owner = tracked.info.quotaOwner;
       let snapshot: ReturnType<PlanLimitLedgerService['snapshotFor']>;
-      if (stopReason === 'usage-limit' && owner) {
+      if (stopReason === 'usage-limit' && owner && !isCodexApiRun(tracked.info)) {
         try {
           snapshot = this.planLimits.snapshotFor?.(owner.key);
         } catch (error: unknown) {
@@ -4462,8 +4560,8 @@ export class AgentProcessManager {
         stopWindowKind,
         stopResetSource,
       };
+      tracked.authMatched = authMatched;
       if (status === 'failed') {
-        tracked.authMatched = authMatched;
         void Promise.resolve(
           this.hostAttention?.presentLaneFailure(
             agentId,
@@ -4476,8 +4574,6 @@ export class AgentProcessManager {
             error instanceof Error ? error : new Error('Failure notice failed'),
           );
         });
-      } else {
-        tracked.authMatched = false;
       }
       // A transient 429 is reported separately from quota exhaustion. A
       // structured Copilot 429 can additionally supply a ledger cooldown.
@@ -4500,6 +4596,7 @@ export class AgentProcessManager {
         ...(tracked.info.completedAt ? {} : { completedAt, lastActivityAt: completedAt }),
       };
     }
+    tracked.turnAdapterStdoutTail = undefined;
     this.events.emit('agent:turn-settled', {
       ...tracked.info,
       turnSeq: tracked.info.turnSeq,
@@ -4578,8 +4675,7 @@ export class AgentProcessManager {
   }
 
   /**
-   * Whether a failed run hit its plan quota, read from its newest error
-   * segments and the last 16 KB of its output. Runs once per failed exit.
+   * Whether a run hit its plan quota, read from its bounded turn output.
    * A Ptah CLI lane is read with its owner provider's wordings when the owner
    * names one, never with the Ollama wording while the provider is unknown.
    */
@@ -4628,7 +4724,7 @@ export class AgentProcessManager {
     const texts =
       code === 0
         ? errors
-        : [...errors, tracked.stdoutBuffer.slice(-LIMIT_CLASSIFIER_TAIL_CHARS)];
+        : [...errors, this.turnStdoutTail(tracked)];
     const matched = matchesApiRateLimit(texts);
     if (matched) {
       this.logger.debug(
@@ -4653,16 +4749,12 @@ export class AgentProcessManager {
       .map((segment) => segment.content.slice(-LIMIT_CLASSIFIER_SEGMENT_CHARS));
   }
 
-  private laneFailureTexts(tracked: TrackedAgent): readonly string[] {
-    const errors = tracked.accumulatedSegments
-      .filter((segment) => segment.type === 'error')
-      .slice(-LIMIT_CLASSIFIER_ERROR_SEGMENTS)
-      .reverse()
-      .map((segment) => segment.content.slice(-LIMIT_CLASSIFIER_SEGMENT_CHARS));
-    return [
-      ...errors,
-      tracked.stdoutBuffer.slice(-LIMIT_CLASSIFIER_TAIL_CHARS),
-    ];
+  private turnStdoutTail(tracked: TrackedAgent): string {
+    const tail = tracked.turnAdapterStdoutTail ?? '';
+    // A clipped line has lost its prefix, so it cannot establish provider evidence.
+    if (tail.length <= LIMIT_CLASSIFIER_TAIL_CHARS) return tail;
+    const firstLineEnd = tail.indexOf('\n');
+    return firstLineEnd === -1 ? '' : tail.slice(firstLineEnd + 1);
   }
 
   /**
@@ -4680,7 +4772,7 @@ export class AgentProcessManager {
     copilotLimit?: CopilotPromptLimit,
   ): void {
     // API home spend never becomes ChatGPT plan evidence on exit.
-    if (tracked.info.providerId === 'codex-api') return;
+    if (isCodexApiRun(tracked.info)) return;
     const current = tracked.info.quotaOwner;
     // A cli-store owner is re-resolved too: the account it serves may have
     // been read while the lane ran, and `upgradeQuotaOwner` moves the run to
@@ -4774,6 +4866,7 @@ export class AgentProcessManager {
       // proves nothing about any allowance (F65).
       if (
         status !== 'completed' ||
+        tracked.infrastructureMatched ||
         !billing ||
         runOwner.identityKind === 'unknown'
       ) {
@@ -4806,7 +4899,7 @@ export class AgentProcessManager {
    * whose binding is unreadable is not remembered at all (fail closed).
    */
   private rememberLaneOwner(info: AgentProcessInfo): void {
-    if (!info.quotaOwner || info.nativeConnectionId === 'gemini-api' || info.providerId === 'codex-api') return;
+    if (!info.quotaOwner || info.nativeConnectionId === 'gemini-api' || isCodexApiRun(info)) return;
     const fingerprint = laneRouteFingerprint(info);
     if (fingerprint === null) return;
     this.laneOwners.rememberLaneOwner(
@@ -4877,8 +4970,16 @@ export class AgentProcessManager {
       // agent id and completion stamp the notifier's duplicate guard uses,
       // so a repeated terminal call converges to the same rows.
       const usageRef = tracked.sdkHandle?.codexUsageRef;
+      const sink = this.usageSink;
+      const usageSink: SessionUsageSink | null | undefined = sink && isCodexApiRun(info)
+        ? { recordUsage: row => sink.recordUsage({
+            ...row,
+            billingMode: 'api-key',
+            ownerKey: this.laneOwners.codexApiSpendOwnerKey(),
+          }) }
+        : sink;
       if (!tracked.provisionalCli) recordLaneUsageOutcome(
-        this.usageSink,
+        usageSink,
         this.logger,
         usageRef === undefined ? info : { ...info, codexAccount: { route: { usageRef } } },
         info.completedAt ?? new Date().toISOString(),
@@ -4898,6 +4999,7 @@ export class AgentProcessManager {
       ...(tracked.outcomeUsage ? { usage: tracked.outcomeUsage } : {}),
       authMatched: tracked.authMatched ?? false,
       ...(tracked.rateLimitMatched ? { rateLimited: true } : {}),
+      ...(tracked.infrastructureMatched ? { infrastructureMatched: true } : {}),
       ...(toolCalls !== undefined ? { toolCalls } : {}),
       ...(tracked.queuedMessagesDropped
         ? { queuedMessagesDropped: tracked.queuedMessagesDropped }

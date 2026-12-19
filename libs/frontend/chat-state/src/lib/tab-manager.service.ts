@@ -3402,9 +3402,10 @@ export class TabManagerService {
         key,
         JSON.stringify(buildPersistedTabState(tabs, activeTabId)),
       );
-      this._lastPersisted = { key, tabs, activeTabId };
+      this._lastPersisted = { key, tabs: new WeakRef(tabs), activeTabId };
       this._persistFailure = null;
     } catch (error: unknown) {
+      this._lastPersisted = null;
       if (attemptedKey === null) {
         console.warn('[TabManager] Failed to save tab state:', error);
       } else {

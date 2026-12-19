@@ -651,6 +651,7 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
         success: false,
         errorCode: 'CODEX_RUNTIME_FAILED',
         error: 'Codex chat could not complete the operation.',
+        attachmentsNeverAdmitted: true,
       });
     });
     it('passes workspaceId === projectPath === the workspace path, without a permission level', async () => {

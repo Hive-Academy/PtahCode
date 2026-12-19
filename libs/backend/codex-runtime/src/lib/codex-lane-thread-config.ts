@@ -11,6 +11,8 @@ import type {
   CodexMcpSecrets,
 } from './codex-runtime.types';
 
+export const codexIsolatedFeatures = Object.freeze({ plugins: false, apps: false } as const);
+
 export const codexDisabledMcpServerSchema = z.strictObject({ enabled: z.literal(false) });
 export const codexPtahMcpServerSchema = z.strictObject({
   url: z.url(),
@@ -151,7 +153,7 @@ export function buildCodexLaneThreadConfig(
   }
   const config = {
     agents: { enabled: false },
-    features: { plugins: false, apps: false },
+    features: codexIsolatedFeatures,
     skills: { include_instructions: false },
     ...(lane.autoCompactTokens
       ? { model_auto_compact_token_limit: lane.autoCompactTokens }

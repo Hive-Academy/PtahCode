@@ -8,7 +8,10 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import { createEvent, PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
-import { TASK_SPECS_TOKENS, type TaskStatusOverlay } from '@ptah-extension/task-specs';
+import {
+  TASK_SPECS_TOKENS,
+  type TaskStatusOverlay,
+} from '@ptah-extension/task-specs';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import { SqliteTaskEndStore } from '../persistence/sqlite-task-end.store';
 import { TaskEndRunReader } from '../read/task-end-run.reader';
@@ -18,12 +21,13 @@ import { TaskEndRunWorker } from '../worker/task-end-run-worker';
 import { connectTaskEndHook, registerTaskEndHook } from './register';
 import { TASK_END_TOKENS } from './tokens';
 
-/** The seven host-bound port tokens; the library never binds them. */
+/** The host-bound port tokens; the library never binds them. */
 const HOST_PORTS = [
   TASK_END_TOKENS.CURATION_PORT,
   TASK_END_TOKENS.HARVEST_PORT,
   TASK_END_TOKENS.CENSUS_PORT,
   TASK_END_TOKENS.SESSION_LINK_PORT,
+  TASK_END_TOKENS.SESSION_CLOSE_PORT,
   TASK_END_TOKENS.ACTIVITY_PORT,
   TASK_END_TOKENS.PR_STATUS_PORT,
   TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT,
@@ -45,7 +49,7 @@ function makeLogger(): Logger {
 }
 
 /** A child container with the host dependencies a composition root binds. */
-function hostContainer(db: SqliteDatabase) {
+function hostContainer(db: SqliteDatabase, bindSessionClose = true) {
   const c = rootContainer.createChildContainer();
   const logger = makeLogger();
   const connection = new SqliteConnectionService(':memory:', logger);
@@ -67,7 +71,11 @@ function hostContainer(db: SqliteDatabase) {
     hasWriteInFlight: () => false,
     onDidSettleWrites: settleEvent,
   });
-  for (const port of HOST_PORTS) c.registerInstance(port, {});
+  for (const port of HOST_PORTS) {
+    if (!bindSessionClose && port === TASK_END_TOKENS.SESSION_CLOSE_PORT)
+      continue;
+    c.registerInstance(port, {});
+  }
   return c;
 }
 
@@ -93,6 +101,13 @@ describe('registerTaskEndHook', () => {
       expect(c.isRegistered(token)).toBe(true);
     }
     for (const port of HOST_PORTS) expect(c.isRegistered(port)).toBe(false);
+  });
+
+  it('resolves close-out on hosts without a session spawner', () => {
+    const c = hostContainer(db, false);
+    registerTaskEndHook(c);
+    expect(c.isRegistered(TASK_END_TOKENS.SESSION_CLOSE_PORT)).toBe(false);
+    expect(c.resolve(TASK_END_TOKENS.CLOSE_OUT_SERVICE)).toBeDefined();
   });
 
   it('resolves every library token once the host binds its ports, as singletons', () => {
@@ -122,9 +137,14 @@ describe('registerTaskEndHook', () => {
       const c = hostContainer(db);
       registerTaskEndHook(c);
       const strong = new Map([['TASK_2026_001', {}]]);
-      const peekStrong = jest.fn().mockReturnValueOnce(strong).mockReturnValueOnce(null);
+      const peekStrong = jest
+        .fn()
+        .mockReturnValueOnce(strong)
+        .mockReturnValueOnce(null);
       c.registerInstance(TASK_SPECS_TOKENS.GIT_MERGED_EVIDENCE, { peekStrong });
-      const overlay = c.resolve<TaskStatusOverlay>(TASK_SPECS_TOKENS.TASK_STATUS_OVERLAY);
+      const overlay = c.resolve<TaskStatusOverlay>(
+        TASK_SPECS_TOKENS.TASK_STATUS_OVERLAY,
+      );
 
       expect(overlay.gitEvidence?.('/repo')).toBe(strong);
       expect(overlay.gitEvidence?.('/repo')?.size).toBe(0);
@@ -134,7 +154,9 @@ describe('registerTaskEndHook', () => {
     it('returns an empty map when no evidence service is bound', () => {
       const c = hostContainer(db);
       registerTaskEndHook(c);
-      const overlay = c.resolve<TaskStatusOverlay>(TASK_SPECS_TOKENS.TASK_STATUS_OVERLAY);
+      const overlay = c.resolve<TaskStatusOverlay>(
+        TASK_SPECS_TOKENS.TASK_STATUS_OVERLAY,
+      );
       expect(overlay.gitEvidence?.('/repo')?.size).toBe(0);
     });
   });

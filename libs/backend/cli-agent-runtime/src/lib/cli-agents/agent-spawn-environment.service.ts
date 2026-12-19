@@ -42,6 +42,7 @@ import {
   resolveCodexLaneBudgets,
 } from './cli-adapters/codex/codex-lane-budgets';
 import {
+  LaneSpawnPolicyError,
   resolveLaneEffort,
   resolveLaneModel,
   type LaneEffortResolution,
@@ -72,6 +73,7 @@ export class AgentSpawnEnvironment {
   private static readonly MODEL_CONFIG_KEYS: Partial<Record<CliType, string>> =
     {
       codex: 'codexModel',
+      'codex-api': 'codexModel',
       copilot: 'copilotModel',
       cursor: 'cursorModel',
       antigravity: 'antigravityModel',
@@ -128,6 +130,7 @@ export class AgentSpawnEnvironment {
   private static readonly EFFORT_CONFIG_KEYS: Partial<Record<CliType, string>> =
     {
       codex: 'codexReasoningEffort',
+      'codex-api': 'codexReasoningEffort',
       copilot: 'copilotReasoningEffort',
       grok: 'grokReasoningEffort',
       antigravity: 'antigravityReasoningEffort',
@@ -185,7 +188,7 @@ export class AgentSpawnEnvironment {
     );
     const absent = Symbol('codex sandbox mode absent');
     const storedLegacy =
-      adapter.name === 'codex'
+      adapter.name === 'codex' || adapter.name === 'codex-api'
         ? this.workspace.getConfiguration<string | typeof absent>(
             'ptah',
             'agentOrchestration.codexSandboxMode',
@@ -243,18 +246,45 @@ export class AgentSpawnEnvironment {
       ? undefined
       : routeFacts?.model;
     const offered = resolveLaneModel(cli, request, undefined, routedModel);
-    if (offered.model !== undefined) return offered;
-    const configKey = AgentSpawnEnvironment.MODEL_CONFIG_KEYS[cli];
-    const configuredModel = configKey
-      ? (
-          this.workspace.getConfiguration<string>(
-            'ptah',
-            `agentOrchestration.${configKey}`,
-            '',
-          ) ?? ''
-        ).trim()
-      : undefined;
-    return resolveLaneModel(cli, undefined, configuredModel);
+    const resolved = offered.model === undefined
+      ? resolveLaneModel(cli, undefined, AgentSpawnEnvironment.configuredModel(this.workspace, cli))
+      : offered;
+    const excluded = routeFacts?.belowFloorModel;
+    if (excluded && resolved.model === excluded && this.floorExclusionEnabled()) {
+      throw new LaneSpawnPolicyError({
+        code: 'MODEL_BELOW_EFFORT_FLOOR',
+        field: 'model',
+        cli,
+        requested: {},
+        reason: `${cli} model ${excluded} is below the effort floor for ${routeFacts.phaseId}. ` +
+          'Reroute with a supported model or explicitly pin a model with pinReason.',
+      });
+    }
+    return resolved;
+  }
+
+  // Message resumes can carry a policy snapshot from before a settings change.
+  private floorExclusionEnabled(): boolean {
+    try {
+      return this.workspace.getConfiguration<unknown>(
+        'ptah', 'agentOrchestration.spawnRoutingPolicy',
+      ) !== 'off';
+    } catch {
+      // degradation-audit: optional-capability - an unreadable policy fails safe to enforcement
+      this.logger.debug('Spawn routing policy read failed. Using enforce.');
+      return true;
+    }
+  }
+
+  /** The live fallback shared by routing and spawn, before the CLI's own default. */
+  static configuredModel(
+    workspace: Pick<IWorkspaceProvider, 'getConfiguration'>,
+    cli: CliType,
+  ): string | undefined {
+    const key = AgentSpawnEnvironment.MODEL_CONFIG_KEYS[cli];
+    if (!key) return undefined;
+    const value = workspace.getConfiguration<string>('ptah', `agentOrchestration.${key}`, '');
+    return typeof value === 'string' ? value.trim() || undefined : undefined;
   }
 
   /**

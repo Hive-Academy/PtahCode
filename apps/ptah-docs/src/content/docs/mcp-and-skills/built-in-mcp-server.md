@@ -13,7 +13,7 @@ The PtahCode desktop app runs a local MCP server. The server gives the `ptah_*` 
 
 - Serves the `ptah_*` tool catalog. See [Ptah tools](/mcp-and-skills/ptah-tools/).
 - Runs `execute_code`, which gives an agent the `ptah` API in one call.
-- Adds itself, with a token, to the `.mcp.json` file of each open workspace folder, so that agents in that folder can find it. When PtahCode finds Cursor, Codex, or Antigravity on your computer, it also adds itself to their config files.
+- Gives its address and a token to each session and CLI lane that PtahCode starts, in the configuration that PtahCode passes at start. PtahCode writes no MCP config file for this.
 
 ## Port
 
@@ -36,16 +36,16 @@ In **Settings → Advanced → MCP & Browser**, you can turn tool groups on or o
 - **IDE / LSP**
 - **JSON Validation**
 
-## External callers
+## Callers and access
 
-A caller of the server can send a token. A request without a token gets read-only access. PtahCode gives tokens to the sessions and CLI lanes that it starts. Other local tools that read the token from a config file are external callers.
+Every caller must send a token. A request without a token is refused with HTTP 401. PtahCode gives a token to each session and CLI lane that it starts, and those callers are privileged. A tool that PtahCode does not start cannot get a token.
 
-Set **External MCP callers** (`mcp.externalCallerAccess`) to one of these values:
+An older version of PtahCode wrote its server entry, with a token, into the config file of Claude Code, Cursor, Codex, and Antigravity. PtahCode writes no such file any more. A token from one of those files still works. The setting **External MCP callers** (`mcp.externalCallerAccess`) sets what such a token can do:
 
 | Value                      | Effect                                                                                       |
 | -------------------------- | -------------------------------------------------------------------------------------------- |
-| Read-only (recommended)    | Default. External tools can call only read-only tools                                        |
-| Full access                | External tools with a token from a workspace config file can also call privileged tools, including `execute_code`. Tokens in config files in your home folder stay read-only. Callers cannot cross workspaces |
+| Read-only (recommended)    | Default. A caller with such a token can call only read tools                                 |
+| Full access                | A token from a workspace config file can also call privileged tools, including `execute_code`. A token from a config file in your home folder stays read-only. Callers cannot cross workspaces |
 
 ## Next steps
 

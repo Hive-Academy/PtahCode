@@ -105,6 +105,7 @@ jest.mock('uuid', () => ({
 import {
   AgentProcessManager,
   AgentContinueError,
+  AgentCapacityError,
   LaneModelBlockedError,
   type AgentRoleStamp,
 } from './agent-process-manager.service';
@@ -443,6 +444,7 @@ function createMockSentryService(): Record<string, jest.Mock> {
 /** Lane owner stub: no owner unless a test sets one (TASK_2026_596). */
 interface LaneOwnersStub {
   ownerForLane: jest.Mock<QuotaOwnerRef | undefined, [string, string?]>;
+  codexApiSpendOwnerKey: jest.Mock<string, []>;
   rememberLaneOwner: jest.Mock<
     void,
     [{ cli: string; ptahCliId?: string }, QuotaOwnerRef]
@@ -514,6 +516,7 @@ function createManager(deps: {
     })),
   };
   const laneOwners: LaneOwnersStub = {
+    codexApiSpendOwnerKey: jest.fn(() => 'openai-codex#unknown:0123456789abcdef'),
     ownerForLane: jest.fn<QuotaOwnerRef | undefined, [string, string?]>(
       () => undefined,
     ),
@@ -1111,7 +1114,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.getStatus(ticket.agentId)).toMatchObject({
         agentId: ticket.agentId, status: 'starting', startedAt: ticket.startedAt,
       });
-      expect(() => manager.beginSpawn(request)).toThrow('Maximum concurrent agent limit reached');
+      expect(() => manager.beginSpawn(request)).toThrow(AgentCapacityError);
     });
     it('moves the admitted record to running after the SDK handle arrives', async () => {
       const request = { task: 'work', cli: 'codex' as const, workingDirectory: '/workspace/root' };
@@ -2003,6 +2006,47 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(signal.mcpAttachmentWarning).toContain('(lane-exited-before-handshake)');
     });
 
+    it.each([
+      {
+        code: 0,
+        output: '[Grok] Grok is rate limited: Weekly usage limit reached. It resets in 1 day.: Buy credits to keep going now, or upgrade your plan for more weekly usage.',
+        expected: { stopReason: 'usage-limit', stopWindowKind: 'weekly' },
+      },
+      {
+        code: 1,
+        output: 'HTTP 401 Unauthorized',
+        expected: { stopReason: 'auth' },
+      },
+    ])('preserves adapter failure evidence before the MCP handshake on exit $code', async ({
+      code, output, expected,
+    }) => {
+      const harness = createManager({
+        logger, cliDetection,
+        workspaceProvider: createMockWorkspaceProvider(),
+        reasoningSettings: { effort: { get: reasoningEffortGet } },
+        harnessPreflight: null,
+        mcpServerStatus: { getPort: getMcpPort },
+        attachmentProbe: { get: () => undefined, waitFor: () => new Promise(() => undefined) },
+      });
+      const controls = createMockSdkHandle();
+      const { agentId } = await harness.manager.spawnFromSdkHandle(controls.handle, {
+        task: 'Use tools',
+        cli: 'grok',
+        workingDirectory: '/workspace/root',
+        expectsMcp: true,
+        mcpPort: 51821,
+      });
+      controls.emitOutput(output);
+      controls.resolve(code);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(harness.manager.getStatus(agentId)).toMatchObject({
+        ...expected,
+        mcpAttachmentWarning: expect.stringContaining('(lane-exited-before-handshake)'),
+      });
+      expect(harness.laneCompletion.signal.mock.calls[0][0]).toMatchObject(expected);
+    });
+
     it('keeps a confirmed attachment when the probe record expires before exit', async () => {
       const entry = { agentId: '', port: 51821, method: 'initialize' as const, time: 0 };
       let recorded = true;
@@ -2537,6 +2581,32 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           effortStep: 6,
         }),
       );
+    });
+
+    it.each([
+      ['codex', 'codex-api', 'env-key'],
+      ['codex-api', 'openai-codex', undefined],
+      ['codex-api', 'codex-api', undefined],
+      ['codex-api', 'codex-api', 'legacy'],
+    ] as const)('checks raw %s thread identity (%s, %s) before any launch', async (cli, providerId, apiTransport) => {
+      Object.assign(sdkAdapter, {
+        readCodexResumeIdentity: async (threadId: string) => ({ threadId, providerId, apiTransport }),
+      });
+      await expect(manager.spawn({ cli, task: 'next', resumeSessionId: 'unknown-thread' }))
+        .rejects.toThrow('This thread was created under a different Codex provider or legacy login. Start a new thread to continue.');
+      expect(cliDetection.getDetection).not.toHaveBeenCalled();
+      expect(resumeGate.evaluate).not.toHaveBeenCalled();
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+    });
+
+    it('passes the Codex budgets and logs policy for API spawns', async () => {
+      Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+      await manager.spawn({ cli: 'codex-api', task: 'review', workingDirectory: '/workspace/root' });
+      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(expect.objectContaining({
+        laneBudgets: expect.objectContaining({ webSearch: true }),
+      }));
+      expect(logger.info).toHaveBeenCalledWith('[AgentProcessManager] Lane policy',
+        expect.objectContaining({ cli: 'codex-api', prefixKeys: 'applied' }));
     });
 
     it('passes the model source and the Codex lane budgets to the adapter', async () => {
@@ -3568,6 +3638,18 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         expect(manager.findAgentUsage(agentId)).toBeUndefined();
       });
 
+      it('records one API usage total with the historical home spend key', async () => {
+        Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+        await manager.spawn({ task: 'Review', cli: 'codex-api', workingDirectory: '/workspace/root' });
+        emit(usageSegment);
+        sdkControls.resolve(0);
+        await Promise.resolve();
+        expect(recordUsage).toHaveBeenCalledTimes(1);
+        expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({
+          providerId: 'codex-api', billingMode: 'api-key', ownerKey: 'openai-codex#unknown:0123456789abcdef',
+        }));
+      });
+
       it.each(['ambient:ab', 'profile-1', undefined])('records the launched Codex usage scope %s', async (codexUsageRef) => {
         Object.assign(sdkControls.handle, { codexUsageRef });
         await manager.spawn({ task: 'Review', cli: 'codex', workingDirectory: '/workspace/root' });
@@ -3591,6 +3673,19 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         sdkControls.resolve(0);
         await Promise.resolve();
 
+        expect(recordUsage).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: String(agentId), workspaceKey: '/workspace/root' }),
+        );
+      });
+
+      it('keys SDK handle ledger rows by the supplied repository workspace', async () => {
+        const { agentId } = await manager.spawnFromSdkHandle(sdkControls.handle, {
+          task: 'Review', cli: 'ptah-cli', workingDirectory: '/workspace/root/.reviews/worktree',
+          expectsMcp: false, usageWorkspaceRoot: '/workspace/root',
+        });
+        emit(usageSegment);
+        sdkControls.resolve(0);
+        await Promise.resolve();
         expect(recordUsage).toHaveBeenCalledWith(
           expect.objectContaining({ runId: String(agentId), workspaceKey: '/workspace/root' }),
         );
@@ -4691,7 +4786,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
   // The exit path reads the current turn's error segments for it, before the
   // output is discarded, and hands the result to the notifier as
   // `rateLimited`. It is not quota.
-  describe('lane completion signal: API rate limit', () => {
+  describe('lane completion signal: provider failures', () => {
     const attachSegments = (
       controls: MockSdkHandleControls,
     ): ((segment: CliOutputSegment) => void) => {
@@ -4717,6 +4812,140 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     const contextOf = (call: number): Record<string, unknown> =>
       laneCompletion.signal.mock.calls[call][1] as Record<string, unknown>;
+
+    const connectionRefused =
+      'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)';
+
+    const spawnPtahCli = async (): Promise<string> =>
+      (
+        await manager.spawn({
+          task: 'Task',
+          cli: 'ptah-cli',
+          workingDirectory: '/workspace/root',
+        })
+      ).agentId;
+
+    it('fails an exit-zero Ptah CLI turn with a structured refusal despite completion metadata', async () => {
+      const emit = attachSegments(sdkControls);
+      const agentId = await spawnPtahCli();
+      sdkControls.emitOutput(
+        `[PtahCli] Session started (model: kimi-k2.7-code:cloud)\n${connectionRefused}\n[Completed: 0 input, 0 output, $0.0000, 179.7s, 1 turns]\n`,
+      );
+      emit({ type: 'error', content: 'API Error: Connection refused' });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        exitCode: 0,
+        failureKind: undefined,
+        stopReason: undefined,
+        stopWindowKind: undefined,
+      });
+      expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({ status: 'failed' });
+      expect(contextOf(0)).toMatchObject({ infrastructureMatched: true, toolCalls: 0 });
+      expect(planLimits.recordCooldown).not.toHaveBeenCalled();
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+      expect(planLimits.recordWindowEvidence).not.toHaveBeenCalled();
+    });
+
+    it('signals a structured provider transport error', async () => {
+      const emit = attachSegments(sdkControls);
+      await spawnPtahCli();
+      emit({ type: 'error', content: 'API Error: Connection refused' });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({ infrastructureMatched: true, toolCalls: 0 });
+    });
+
+    it('preserves structured authentication evidence when exit-zero output also names a transport error', async () => {
+      const emit = attachSegments(sdkControls);
+      await spawnPtahCli();
+      emit({ type: 'error', content: 'HTTP 401 Unauthorized' });
+      emit({ type: 'error', content: connectionRefused });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({
+        authMatched: true,
+        infrastructureMatched: true,
+      });
+    });
+
+    it.each([
+      'Delivered the report. It explains how the client handles ECONNREFUSED.',
+      `> ${connectionRefused}`,
+      `"${connectionRefused}"`,
+      `${connectionRefused}\nContinuing with a different provider.\n`,
+      `The delivered report quotes this output:\n${connectionRefused}`,
+      'Shell error: connect ECONNREFUSED 127.0.0.1',
+    ])('leaves other output alone on exit zero: %s', async (output) => {
+      const emit = attachSegments(sdkControls);
+      const agentId = await spawnPtahCli();
+      sdkControls.emitOutput(output);
+      emit({ type: 'text', content: output });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(manager.getStatus(agentId)).toHaveProperty('status', 'completed');
+      expect(contextOf(0)).not.toHaveProperty('infrastructureMatched');
+    });
+
+    it.each([0, 1])('matches a system CLI transport error as the entire turn text on exit %i', async (code) => {
+      const emit = attachSegments(sdkControls);
+      await spawnCodex();
+      emit({ type: 'info', content: 'Session started' });
+      emit({ type: 'text', content: connectionRefused });
+      emit({ type: 'info', content: 'Completed' });
+      sdkControls.resolve(code);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({ infrastructureMatched: true, toolCalls: 0 });
+    });
+
+    it('ignores a provider-shaped error from a tool call', async () => {
+      const emit = attachSegments(sdkControls);
+      await spawnPtahCli();
+      emit({ type: 'tool-call', content: '', toolCallId: 'call-1', toolName: 'Bash' });
+      emit({ type: 'error', content: connectionRefused });
+      sdkControls.emitOutput(connectionRefused);
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({ toolCalls: 1 });
+      expect(contextOf(0)).not.toHaveProperty('infrastructureMatched');
+    });
+
+    it('ignores a tool error segment even if the tool call itself was not reported', async () => {
+      const emit = attachSegments(sdkControls);
+      await spawnPtahCli();
+      emit({ type: 'tool-result-error', content: connectionRefused });
+      sdkControls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(contextOf(0)).toMatchObject({ toolCalls: 0 });
+      expect(contextOf(0)).not.toHaveProperty('infrastructureMatched');
+    });
+
+    it('clears the transport flag and stdout boundary on continuation', async () => {
+      const controls = createMockSdkHandle({ supportsContinuation: true });
+      const emit = attachSegments(controls);
+      (sdkAdapter.runSdk as jest.Mock).mockResolvedValueOnce(controls.handle);
+      const agentId = await spawnPtahCli();
+      emit({ type: 'error', content: connectionRefused });
+      controls.emitOutput(connectionRefused);
+      controls.resolve(0);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(contextOf(0)).toMatchObject({ infrastructureMatched: true });
+
+      await manager.continueConversation(agentId, 'Try again');
+      controls.resolveContinue(0);
+      await jest.advanceTimersByTimeAsync(1);
+
+      expect(laneCompletion.signal).toHaveBeenCalledTimes(2);
+      expect(contextOf(1)).not.toHaveProperty('infrastructureMatched');
+    });
 
     it('flags an exit-0 turn whose error segment is the ptah-cli marker', async () => {
       const emit = attachSegments(sdkControls);
@@ -5192,6 +5421,23 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
     });
 
+    it.each([0, 1])('keeps API exit %i out of the plan ledger and ignores owner upgrades', async code => {
+      const api = owner('codex-api', 'unknown');
+      laneOwners.ownerForLane.mockReturnValue(api);
+      Object.assign(sdkControls.handle, { providerId: 'codex-api' });
+      const { agentId } = await manager.spawn({
+        cli: 'codex-api', task: 'review', workingDirectory: '/workspace/root',
+      });
+      expect(manager.getStatus(agentId)).toMatchObject({ providerId: 'codex-api', quotaOwner: api });
+      expect(manager.recordQuotaOwner(agentId, codexAccount)).toBe(false);
+      if (code) sdkControls.emitOutput("You've hit your usage limit. Upgrade to Pro or try again at 5:05 PM.\n");
+      sdkControls.resolve(code);
+      await settle();
+      expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
+      expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(1);
+      for (const method of Object.values(planLimits)) expect(method).not.toHaveBeenCalled();
+    });
+
     it.each(['codex-api', 'openai-codex'])('projects confirmed %s to the lane owner', async (providerId) => {
       Object.assign(sdkControls.handle, { providerId });
       const expected = providerId === 'codex-api' ? owner('codex-api', 'unknown') : codexAccount;
@@ -5554,6 +5800,55 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       );
     });
 
+    describe('Grok weekly limit', () => {
+      const weeklyError =
+        '[Grok] Grok is rate limited: Weekly usage limit reached. It resets in 1 day.: Buy credits to keep going now, or upgrade your plan for more weekly usage.';
+
+      it.each([0, 1])('records a weekly stop and owner-ledger window from stdout on exit %i', async (code) => {
+        const grokStore = owner('grok', 'cli-store');
+        laneOwners.ownerForLane.mockReturnValue(grokStore);
+        const agentId = await spawnLane('grok');
+
+        sdkControls.emitOutput(weeklyError);
+        sdkControls.resolve(code);
+        await settle();
+
+        const expected = {
+          status: 'failed',
+          failureKind: 'quota',
+          stopReason: 'usage-limit',
+          stopWindowKind: 'weekly',
+          stopResetAt: undefined,
+        };
+        expect(manager.getStatus(agentId)).toMatchObject(expected);
+        expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject(expected);
+        expect(planLimits.recordWindowEvidence).toHaveBeenCalledWith(
+          grokStore,
+          expect.objectContaining({
+            key: 'weekly',
+            kind: 'weekly',
+            exhaustion: expect.objectContaining({ source: 'error-derived' }),
+          }),
+        );
+        expect(planLimits.recordCooldown).not.toHaveBeenCalled();
+      });
+
+      it.each(['grok', 'kimi'] as const)('only accepts the structured weekly error for the Grok adapter (%s)', async (cli) => {
+        let emit: ((segment: CliOutputSegment) => void) | undefined;
+        Object.assign(sdkControls.handle, {
+          onSegment: (callback: (segment: CliOutputSegment) => void) => { emit = callback; },
+        });
+        const agentId = await spawnLane(cli);
+        emit?.({ type: 'error', content: weeklyError });
+        sdkControls.resolve(0);
+        await settle();
+
+        expect(manager.getStatus(agentId)).toHaveProperty(
+          'stopWindowKind', cli === 'grok' ? 'weekly' : undefined,
+        );
+      });
+    });
+
     it('files a Grok free-usage hit under the Grok CLI store owner', async () => {
       const grokStore = owner('grok', 'cli-store');
       laneOwners.ownerForLane.mockImplementation((cli) =>
@@ -5658,6 +5953,26 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         billing: 'plan',
         observedAt: expect.any(Number),
       });
+    });
+
+    it('records success for delivered system CLI prose ending with a quoted transport error', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (callback: (segment: CliOutputSegment) => void) => { emit = callback; },
+      });
+      laneOwners.ownerForLane.mockReturnValue(codexAccount);
+      const agentId = await spawnLane('codex');
+      const prose = 'Delivered the report with this example:\nAPI Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)';
+      sdkControls.emitOutput(prose);
+      emit?.({ type: 'text', content: prose });
+      sdkControls.resolve(0);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toHaveProperty('status', 'completed');
+      expect(laneCompletion.signal.mock.calls[0][1]).not.toHaveProperty('infrastructureMatched');
+      expect(planLimits.recordSuccess).toHaveBeenCalledWith(
+        expect.objectContaining({ ownerKey: codexAccount.key }),
+      );
     });
 
     it.each([
@@ -6463,6 +6778,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       ),
     )('honours %s as a preferred CLI', async (cli) => {
       setupVscodeConfig({ preferredAgentOrder: [cli] });
+      if (cli === 'codex-api') Object.assign(sdkControls.handle, { providerId: cli });
 
       const result = await manager.spawn({
         task: 'Task without explicit CLI',
@@ -8130,6 +8446,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           expect(admitted).toHaveLength(max);
           expect(refused).toHaveLength(10 - max);
           for (const outcome of refused) {
+            expect(outcome.reason).toBeInstanceOf(AgentCapacityError);
             expect(
               ((outcome as PromiseRejectedResult).reason as Error).message,
             ).toContain('Maximum concurrent agent limit reached');

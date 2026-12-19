@@ -1,8 +1,11 @@
 import 'reflect-metadata';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { MIGRATIONS, SqliteConnectionService, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { Logger } from '@ptah-extension/vscode-core';
 import { REVIEW_STAGE_USAGE_RUNS_MAX } from '@ptah-extension/review-contracts';
-import type { ReviewQueueClaim, ReviewQueueHead } from '../review-queue.service';
+import type { ReviewMentionCandidate, ReviewMentionScanState, ReviewQueueClaim, ReviewQueueHead } from '../review-queue.service';
 import type { ReviewLaneRunUsage } from '../lanes/review-lane-usage';
 import { SqliteReviewRepository } from './sqlite-review.repository';
 
@@ -11,14 +14,11 @@ const head = (prNumber: number, letter: string): ReviewQueueHead => ({
   repo: { owner: 'Hive-Academy', name: 'PtahCode' }, prNumber, headSha: letter.repeat(40),
 });
 
-function setup() {
+function setup(path = ':memory:', migrate = true) {
   const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
-  const db = new Database(':memory:');
+  const db = new Database(path);
   db.pragma('foreign_keys = ON');
-  const migration = MIGRATIONS.find((entry) => entry.version === 65);
-  if (!migration?.sql) throw new Error('Review migration missing');
-  db.exec(migration.sql);
-  for (const version of [66, 67, 68, 69, 74, 83]) {
+  for (const version of migrate ? [65, 66, 67, 68, 69, 74, 83, 102] : []) {
     const next = MIGRATIONS.find((entry) => entry.version === version);
     if (!next?.sql) throw new Error(`Review migration ${version} missing`);
     db.exec(next.sql);
@@ -29,6 +29,162 @@ function setup() {
   Object.defineProperty(connection, 'db', { value: db });
   return { db, repository: new SqliteReviewRepository(connection, logger) };
 }
+
+describe('SqliteReviewRepository mention decisions', () => {
+  const target = head(1, 'a');
+  const floor = Date.parse(at(1000));
+  const comment = (commentId: number, offset = 0): ReviewMentionCandidate =>
+    ({ commentId, createdAtMs: floor + offset, disposition: 'authorized' });
+  const complete = (expected: ReviewMentionScanState, candidates: ReviewMentionCandidate[] = [], offset = 2000) =>
+    ({ head: target, expected, candidates, kind: 'complete' as const, scanStartedAtMs: Date.parse(at(offset)) });
+
+  async function optIn(db: SqliteDatabase, repository: SqliteReviewRepository, dryRun = true): Promise<ReviewMentionScanState> {
+    await repository.enqueueDiscovered(target, at(0));
+    db.prepare("UPDATE review_repositories SET mention_enabled_at = ?, mode = ?").run(floor, dryRun ? 'dry_run' : 'live');
+    db.exec(`INSERT INTO review_operator_settings VALUES (1, '{"mentionReviewsEnabled":true}', 0)`);
+    return readState(repository);
+  }
+
+  async function readState(repository: SqliteReviewRepository): Promise<ReviewMentionScanState> {
+    const state = await repository.getMentionScanState(target);
+    if (!state) throw new Error('Expected an active mention window');
+    return state;
+  }
+
+  it('accepts the oldest fresh command on a completed head and keeps poll and claim behavior', async () => {
+    const { db, repository } = setup();
+    try {
+      const state = await optIn(db, repository, false);
+      const poll = requireClaim(await repository.claimNext('host', at(1), at(5000)));
+      await repository.release(poll.attemptId, poll.lease.owner, 'succeeded', at(2));
+      const result = await repository.decideMention(
+        complete(state, [comment(3, 50), comment(2), comment(1), comment(99, -1), comment(1)]), at(2100),
+      );
+      expect(result).toMatchObject({ kind: 'accepted', commentId: 1, attempt: { trigger: 'mention', dryRun: false } });
+      if (result.kind !== 'accepted') throw new Error('Expected an accepted mention');
+      expect(await repository.getAttempt(result.attempt.attemptId)).toMatchObject({ trigger: 'manual', attemptNumber: 1 });
+      expect((await readState(repository)).watermarkMs).toBe(Date.parse(at(2000)));
+      expect(db.prepare('SELECT comment_id, disposition, attempt_id FROM review_mention_receipts ORDER BY comment_id').all())
+        .toEqual([
+          { comment_id: 1, disposition: 'accepted', attempt_id: result.attempt.attemptId },
+          { comment_id: 2, disposition: 'coalesced', attempt_id: null },
+          { comment_id: 3, disposition: 'coalesced', attempt_id: null },
+        ]);
+      expect(await repository.enqueueDiscovered(target, at(2200))).toMatchObject({ trigger: 'mention', skipped: true });
+      const mention = requireClaim(await repository.claimNext('host', at(2300), at(5000)));
+      expect(mention).toMatchObject({ attemptId: result.attempt.attemptId, trigger: 'mention' });
+      await repository.release(mention.attemptId, mention.lease.owner, 'succeeded', at(2400));
+      expect(await repository.enqueueDiscovered(target, at(2500))).toMatchObject({ attemptId: poll.attemptId, skipped: true });
+    } finally { db.close(); }
+  });
+
+  it.each(['queued', 'running', 'delayed'] as const)('consumes commands while a PR is %s', async (stateName) => {
+    const { db, repository } = setup();
+    try {
+      const state = await optIn(db, repository);
+      if (stateName === 'running') requireClaim(await repository.claimNext('host', at(1), at(5000)));
+      if (stateName === 'delayed') db.prepare("UPDATE review_attempts SET due_at = ?").run(Date.parse(at(30_000)));
+      expect(await repository.decideMention(complete(state, [comment(1), comment(2)]), at(2100))).toEqual({ kind: 'consumed' });
+      expect(db.prepare('SELECT disposition FROM review_mention_receipts').all()).toEqual([
+        { disposition: 'busy' }, { disposition: 'busy' },
+      ]);
+      expect(db.prepare('SELECT count(*) AS count FROM review_attempts').get()).toEqual({ count: 1 });
+    } finally { db.close(); }
+  });
+
+  it('commits receipt-only denials without changing the previous watermark', async () => {
+    const { db, repository } = setup();
+    try {
+      const initial = await optIn(db, repository);
+      await repository.decideMention(complete(initial), at(2100));
+      const state = await readState(repository);
+      expect(await repository.decideMention({
+        head: target, expected: state, kind: 'receipt-only',
+        candidates: [{ ...comment(1), disposition: 'denied' }],
+      }, at(3000))).toEqual({ kind: 'consumed' });
+      expect(await readState(repository)).toEqual(state);
+      expect(await repository.getMentionReceiptIds(target, [1, 2])).toEqual(new Set([1]));
+      expect(await repository.getMentionReceiptIds({ ...target, prNumber: 2 }, [1])).toEqual(new Set());
+    } finally { db.close(); }
+  });
+
+  it.each([
+    "UPDATE review_repositories SET mention_enabled_at = mention_enabled_at + 1000",
+    "UPDATE review_repositories SET enabled = 0",
+    "UPDATE review_repositories SET mode = 'live'",
+    "UPDATE review_heads SET draft = 1",
+    "UPDATE review_heads SET head_sha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'",
+    `UPDATE review_operator_settings SET settings_json = '{"mentionReviewsEnabled":false}'`,
+  ])('rejects a stale snapshot after %s', async (change) => {
+    const { db, repository } = setup();
+    try {
+      const state = await optIn(db, repository);
+      db.exec('DELETE FROM review_attempts');
+      db.exec(change);
+      expect(await repository.decideMention(complete(state, [comment(1)]), at(2100))).toEqual({ kind: 'stale' });
+      expect(await repository.getMentionReceiptIds(target, [1])).toEqual(new Set());
+      expect(db.prepare('SELECT * FROM review_mention_cursors').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('rolls back attempt and receipt writes if checkpointing fails', async () => {
+    const { db, repository } = setup();
+    try {
+      const state = await optIn(db, repository);
+      db.exec(`DELETE FROM review_attempts;
+        CREATE TRIGGER reject_mention_checkpoint BEFORE INSERT ON review_mention_cursors
+        BEGIN SELECT RAISE(ABORT, 'checkpoint failed'); END`);
+      const decision = complete(state, [comment(1)]);
+      await expect(repository.decideMention(decision, at(2100))).rejects.toThrow('checkpoint failed');
+      expect(await repository.getMentionReceiptIds(target, [1])).toEqual(new Set());
+      expect(await readState(repository)).toEqual(state);
+      expect(db.prepare('SELECT * FROM review_attempts').all()).toEqual([]);
+      db.exec('DROP TRIGGER reject_mention_checkpoint');
+      expect(await repository.decideMention(decision, at(2100))).toMatchObject({ kind: 'accepted', attempt: { dryRun: true } });
+    } finally { db.close(); }
+  });
+
+  it('reserves the writer before reading and deduplicates across connections and restart', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'review-mentions-'));
+    const path = join(directory, 'reviews.sqlite');
+    const first = setup(path);
+    const peer = setup(path, false);
+    try {
+      const state = await optIn(first.db, first.repository);
+      first.db.exec('DELETE FROM review_attempts');
+      const decision = complete(state, [comment(1)]);
+      peer.db.pragma('busy_timeout = 0');
+      first.db.exec('BEGIN IMMEDIATE');
+      try {
+        const stale = complete({ ...state, dryRun: !state.dryRun });
+        await expect(peer.repository.decideMention(stale, at(2100))).rejects.toMatchObject({ code: 'SQLITE_BUSY' });
+      } finally {
+        first.db.exec('ROLLBACK');
+      }
+      const results = await Promise.all([
+        first.repository.decideMention(decision, at(2100)),
+        peer.repository.decideMention(decision, at(2100)),
+      ]);
+      expect(results.map(({ kind }) => kind)).toEqual(['accepted', 'stale']);
+      first.db.exec('DELETE FROM review_attempts');
+      first.db.close();
+      peer.db.close();
+
+      const restarted = setup(path, false);
+      try {
+        const updated = await readState(restarted.repository);
+        expect(updated.watermarkMs).toBe(Date.parse(at(2000)));
+        expect(await restarted.repository.decideMention(complete(updated, [comment(1, 1500)], 3000), at(3100)))
+          .toEqual({ kind: 'consumed' });
+        expect(restarted.db.prepare('SELECT * FROM review_attempts').all()).toEqual([]);
+      } finally { restarted.db.close(); }
+    } finally {
+      if (first.db.open) first.db.close();
+      if (peer.db.open) peer.db.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 function requireClaim(claim: ReviewQueueClaim | null): ReviewQueueClaim {
   if (!claim) throw new Error('Expected a review claim');

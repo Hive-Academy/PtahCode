@@ -1,9 +1,12 @@
 /**
  * TASK_2026_2482_d8c6 visual review: the Orchestra Canvas rail's docked
- * session-details inspector (`ptah-inspector-limits-lanes`,
- * `ptah-provider-lane-limit-tile` with `layout="bars"` `density="dense"`) at
- * the 360px dock width, dark and light, across the same five owner states as
+ * session-details inspector (`ptah-inspector-limits-lanes`) at the 360px dock
+ * width, dark and light, across the same five owner states as
  * `plan-limits-cards.shot.ts`.
+ *
+ * TASK_2026_2492 replaced the per-provider dense card with concept B
+ * "Dials" (`ptah-inspector-limits-dials`): one cell per provider, one ring
+ * per limit window, and a disclosure per cell.
  *
  * The inspector's docked width comes from `InspectorDockWidthStore`
  * (`inspector-dock-width.store.ts`), a root-provided service that reads
@@ -93,6 +96,13 @@ const DOCK_WIDTH = 360;
 const DOCK_WIDTH_STORAGE_KEY = 'ptah.inspector-dock-width.v1';
 /** A syntactically valid session id (see header comment); never a real Claude-SDK session. */
 const FAKE_SESSION_ID = randomUUID();
+const SESSION_LABELS = {
+  'codex:pro': 'Codex Pro',
+  'anthropic:max': 'Claude (subscription)',
+  'codex-api:key': 'Codex (API)',
+  'grok:cli': 'Grok',
+  'gemini:nokey': 'Antigravity (API)',
+} as const;
 
 interface RailBoardHost {
   tabs: { attachSession(tabId: string, sessionId: string): void };
@@ -110,6 +120,13 @@ async function settled(page: Page): Promise<void> {
 
 async function setTheme(page: Page, theme: 'dark' | 'light'): Promise<void> {
   if ((await page.locator('html').getAttribute('data-theme-mode')) !== theme) {
+    // `ptah-tooltip-panel` carries no `pointer-events: none`, so a tooltip
+    // left open under the pointer swallows the next click. Park the pointer
+    // in a dead corner and wait for every panel to close before clicking.
+    await page.mouse.move(2, 2);
+    await expect(page.locator('ptah-tooltip-panel')).toHaveCount(0, {
+      timeout: 5_000,
+    });
     await page.getByRole('button', { name: 'Change theme' }).click();
     await page
       .getByRole('tab', { name: theme === 'dark' ? 'Dark' : 'Light', exact: true })
@@ -192,10 +209,15 @@ for (const state of FIVE_STATE_OWNERS) {
     await expect(dock).toBeVisible();
     const limits = dock.locator('ptah-inspector-limits-lanes');
     await expect(limits).toBeVisible({ timeout: 15_000 });
+    const sessionCell = limits.locator('[data-testid="limit-cell"][data-provider-id="session-provider"]');
 
     for (const theme of ['dark', 'light'] as const) {
       await setTheme(page, theme);
       await settled(page);
+      await expect(sessionCell).toBeVisible();
+      await expect(
+        sessionCell.getByTestId('limit-cell-name').getByText(SESSION_LABELS[state.key], { exact: true }),
+      ).toBeVisible();
       const box = await dock.boundingBox();
       console.log(
         `plan-limits-rail ${state.slug} ${theme} dock-width=${Math.round(box?.width ?? 0)} (target ${DOCK_WIDTH})`,

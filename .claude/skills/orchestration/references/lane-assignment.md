@@ -13,7 +13,7 @@ How to run any lane (discovery, addressing, prompts, resume, review, revise cap)
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | Task subagent | Work needs deep reasoning, a repo specialist role, or close coordination with this session. Brief it with the context it needs.                 |
 | CLI lane      | A fresh agent can complete a written brief: independent review, tests, docs, research, second-vendor opinion, or parallel file-disjoint implementation. |
-| Neither       | Q&A or a trivial or single-file edit.                                                                                                         |
+| Neither       | Q&A or one permitted, localized edit needing no exploration.                                                                                                         |
 
 ## Who spawns
 
@@ -25,15 +25,19 @@ How to run any lane (discovery, addressing, prompts, resume, review, revise cap)
 
 ## Gate 0.1 outcome
 
-If `ptah_route_decide` is listed, make the initial `stage:'gate-0.1'` call with the planned phases, the user
+Reuse any matching current phase route from a `Routing:` reminder or make the initial `stage:'gate-0.1'` call to `ptah_route_decide` with the real planned phases, the user
 `request`, chosen `taskType` and `depth`, and `phases` (`id`, `kind`, optional `role`,
-`reviews`, `shape`, `weight`). After the `batch` kind writes `batches.md`, make one more `stage:'gate-0.1'` call with one phase per batch, its shape and weight, and the same preferences. Re-key each user pin to the `id` of the batch phase it covers. A current user pin still wins. `shape` is
+`reviews`, `shape`, `weight`). After the `batch` kind writes `batches.md`, make one more `stage:'gate-0.1'` call with one phase per batch, its shape and weight, and the same preferences. Re-key each user pin to the `id` of the batch phase it covers and include `pinReason` (e.g. `user: explicitly requested this lane`) on every intentional pin. A current user pin still wins. For one-off ad hoc lane work outside a plan, omit lane selectors and pass phase context (`phase`/`taskKind` and optional `routingContext`) so `ptah_agent_spawn` auto-ranks. `shape` is
 `mechanical|logic|contract|test|docs|review`; `weight` is the integer 0-200000 token
 estimate for the batch read and write sets from `ptah_count_tokens`, plus 10% framing.
 Pass explicit user `pins` and known `preferenceSource`/`preferences` when
 available. The default result is a Decision Brief: read `phases[]`, one card per phase
 (`phase`, `kind`, `status`, `source`, `do`, `why`, `confidence`, `fallbacks`, `warnings`,
 `reviews`, `report`). Act on it as follows:
+
+For fixes, put `Fix <outcome>. Write <paths>. Read <paths:lines>. Verify <focused command>.`
+in `ptah_session_start.task` and `ptah_session_send.message`. Pass that brief to a permitted
+`ptah_agent_spawn` lane even for several edits in one file. Report missing scope before expanding it.
 
 - A `chosen` card is the executor: spawn with `do.tool` and the card's `do.args` copied as
   they are, plus the phase prompt. `ptah_agent_spawn` takes `task`; `ptah_session_start` takes
@@ -77,8 +81,8 @@ the decision chose an exact ID from that CLI's live model list. Never invent a m
 System CLI resolution is request `model` -> `agentOrchestration.<cli>Model` setting -> native
 CLI default.
 
-Record the result in `decisions.md` as listed above. If the tool is not listed, skip it silently and use
-the live-list rules below.
+Record the result in `decisions.md` as listed above. Only when the host reports routing is unavailable,
+disclose that notice and use unpinned phase-context spawns or reasoned pins.
 
 Record it in `context.md` under `## CLI Lanes`: the preference source, mode (`enabled` / `auto` / `disabled`), the
 approval mode (`Approval: lane-review` / `Approval: user`, per
@@ -160,31 +164,36 @@ is split by scope, not by call count: an implement phase larger than one batch i
 several sequential lanes, each with its own file list, not one long lane. Each lane writes its
 deliverable early as a skeleton and fills it in as it goes, so any stop leaves usable output.
 
-| Phase           | Deliverable                                                                                     | Default lane when the user names none                                                                                                                |
+| Phase           | Deliverable                                                                                     | Default executor source when the user names none                                                                                                     |
 | --------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plan`          | `task-description.md`                                                                           | A strong-reasoning lane                                                                                                                              |
-| `architecture`  | `implementation-plan.md`                                                                        | A strong-reasoning lane                                                                                                                              |
-| `implement`     | code in place + a report with evidence per task; **you** record `batches.md` after verifying it | A capable coding lane in the live list                                                                                                               |
-| `review`        | `code-logic-review.md`                                                                          | An independent capable lane from a different family than the implementer; same-family exception requires a specific reason and weaker-evidence label |
-| `document-review` | `<artifact-stem>-review.md` per plan, design and architecture artifact                          | The opposite execution side from the author, with the disclosed fallback in agent-lanes §6                                                           |
+| `plan`          | `task-description.md`                                                                           | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                             |
+| `architecture`  | `implementation-plan.md`                                                                        | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                             |
+| `implement`     | code in place + a report with evidence per task; **you** record `batches.md` after verifying it | Matching phase route from `ptah_route_decide` (or unpinned auto-rank with phase context)                                                             |
+| `review`        | `code-logic-review.md`                                                                          | Router-selected independent lane from a different family than the implementer; same-family exception requires a specific reason and weaker-evidence label |
+| `document-review` | `<artifact-stem>-review.md` per plan, design and architecture artifact                          | Router-selected opposite execution side from the author, with the disclosed fallback in agent-lanes §6                                               |
 
 ### Live phase-kind roster
 
-- **Pinned** by the current user → resolve the requested lane against `ptah_agent_list` and use it
-  when spawnable and capable. If the named lane is absent, stop and ask; do not invent a row.
-- **Not pinned** → choose a live row by capability and availability. For shipping-code review,
-  select a different family from the implementer. For document review, select the opposite execution
-  side from the author. Record `Review family` and the actual author/reviewer families.
+- **Pinned** by the current user → verify availability in `ptah_agent_list`, pass the pin with `pinReason`
+  (e.g. `user: explicitly requested this lane`), and use it when spawnable and capable. If the named lane
+  is absent, stop and ask; do not invent a row.
+- **Not pinned** → reuse the matching current phase route from the `Routing:` reminder or call
+  `ptah_route_decide` with real phases (`stage: 'gate-0.1'`). For one-off ad hoc work, omit lane selectors
+  and pass phase context (`phase`/`taskKind`, optional `routingContext`) so `ptah_agent_spawn` auto-ranks
+  using host facts. Use `ptah_agent_list` for availability evidence only — never rank its rows manually or
+  carry a fixed vendor list. For shipping-code review, keep a different family from the implementer; for
+  document review, keep the opposite execution side from the author. Record `Review family` and the actual
+  author/reviewer families.
 - Record `phase → lane → model` in `context.md` and announce it as a table before spending.
 
-Fill this roster from current `ptah_agent_list` rows, not a fixed vendor list:
+Fill this roster from the `ptah_route_decide` Decision Brief (or current `Routing:` phase route), using `ptah_agent_list` only to verify availability — never a fixed vendor list:
 
-| Phase        | Live lane row                | Spawn args from row                       | Deliverable              |
+| Phase        | Routed phase card            | Spawn args from route card                | Deliverable              |
 | ------------ | ---------------------------- | ----------------------------------------- | ------------------------ |
-| `plan`       | `<spawnable capable row>`    | `<listed identifier and supported model>` | `task-description.md`    |
-| `architecture` | `<spawnable capable row>`    | `<listed identifier and supported model>` | `implementation-plan.md` |
-| `implement`  | `<spawnable capable row>`    | `<listed identifier and supported model>` | code + report            |
-| `review`     | `<independent eligible row>` | `<listed identifier and supported model>` | `code-logic-review.md`   |
+| `plan`       | `<chosen route card>`        | `<copied do.args + route>`                | `task-description.md`    |
+| `architecture` | `<chosen route card>`        | `<copied do.args + route>`                | `implementation-plan.md` |
+| `implement`  | `<chosen route card>`        | `<copied do.args + route>`                | code + report            |
+| `review`     | `<independent route card>`   | `<copied do.args + route>`                | `code-logic-review.md`   |
 
 For shipping code, try `other family same capability`, then `same family other provider/model`,
 then an independent `subagent` when no eligible lane can review. The latter two require a

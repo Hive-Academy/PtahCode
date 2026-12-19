@@ -24,9 +24,15 @@ const FILLER = /^(?:u+m+|u+h+m*|e+r+m*|h+m+|m{2,}|mhm)$/iu;
 const ALL_CAPS = /^\p{Lu}{2,}$/u;
 const MILLIMETRE = /^m{2}$/iu;
 const ENDS_WITH_NUMBER = /\p{N}$/u;
+/**
+ * Stretched Arabic hesitation sounds: "آآآ", "اااا", "ممم". Arabic has no
+ * letter case, so none of the Latin-only exceptions below apply here.
+ */
+const ARABIC_FILLER = /^(?:آ+|ا{2,}|م{2,})$/u;
 
 /** A filler unless it is all caps, or "mm" used as a unit after a number ("4 mm"). */
 function isFiller(core: string, previous: string | undefined): boolean {
+  if (ARABIC_FILLER.test(core)) return true;
   if (!FILLER.test(core) || ALL_CAPS.test(core)) return false;
   return !(MILLIMETRE.test(core) && previous !== undefined && ENDS_WITH_NUMBER.test(previous));
 }
@@ -78,26 +84,105 @@ function removeFillers(text: string): string {
 }
 
 /**
- * Removes audio-event tags (`[music]`, `[outro jingle]`, `(laughs)`) and standalone filler
- * (`um`, `uh`) from an STT result. Returns `''` when nothing meaningful remains, so the
- * caller can discard the clip before any caption, draft insertion or send.
+ * Known recognizer mishearings corrected to their canonical spelling, matched whole-word
+ * (Latin or Arabic) and case-insensitively. Each entry is an unambiguous mis-transcription
+ * with no legitimate competing meaning. "Unsupervised" (a real ML term), "Quinn"/"coin" (a
+ * real name and a real word) and "فتاح" (a real Arabic name and word, "opener") are
+ * deliberately left out: a blind replace would corrupt a sentence that genuinely uses them.
+ */
+const GLOSSARY: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\p{N}_])Bataj(?![\p{L}\p{N}_])/giu, 'Ptah'],
+  [/(?<![\p{L}\p{N}_])MCB(?![\p{L}\p{N}_])/giu, 'MCP'],
+  [/(?<![\p{L}\p{N}_])An[ao]slos(?![\p{L}\p{N}_])/giu, 'Unsloth'],
+];
+
+function applyGlossary(text: string): string {
+  return GLOSSARY.reduce((acc, [pattern, replacement]) => acc.replace(pattern, replacement), text);
+}
+
+/** Lowercased word core (via the shared `WORD_CORE` split), for repeat comparison only. */
+function normalizeForCompare(token: string): string {
+  const [, , core = ''] = WORD_CORE.exec(token) ?? [];
+  return core.toLowerCase();
+}
+
+const MAX_REPEAT_PHRASE_WORDS = 6;
+
+function sameBlock(tokens: readonly string[], a: number, b: number, length: number): boolean {
+  for (let k = 0; k < length; k++) {
+    if (normalizeForCompare(tokens[a + k]) !== normalizeForCompare(tokens[b + k])) return false;
+  }
+  return true;
+}
+
+/**
+ * Drops an exact repeated phrase said twice in a row (a false start), such as
+ * "deploy it, deploy it" or "the the build". Comparison ignores case and the
+ * punctuation attached to each word; the first occurrence is kept.
+ */
+function removeAdjacentRepetition(text: string): string {
+  const tokens = text.split(/\s+/u).filter((token) => token.length > 0);
+  const kept: string[] = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const maxLength = Math.min(MAX_REPEAT_PHRASE_WORDS, Math.floor((tokens.length - i) / 2));
+    let matchLength = 0;
+    // Smallest period first: a 1-word unit repeated 4x ("the the the the") also looks like
+    // a 2-word period repeated twice, so starting from the longest length would leave half
+    // the repeats uncollapsed.
+    for (let length = 1; length <= maxLength; length++) {
+      if (normalizeForCompare(tokens[i]) && sameBlock(tokens, i, i + length, length)) {
+        matchLength = length;
+        break;
+      }
+    }
+    if (matchLength === 0) {
+      kept.push(tokens[i]);
+      i += 1;
+      continue;
+    }
+    let repeatStart = i + matchLength;
+    while (
+      repeatStart + matchLength <= tokens.length &&
+      sameBlock(tokens, i, repeatStart, matchLength)
+    ) {
+      repeatStart += matchLength;
+    }
+    for (let k = 0; k < matchLength; k++) kept.push(tokens[i + k]);
+    i = repeatStart;
+  }
+  return kept.join(' ');
+}
+
+/**
+ * Removes audio-event tags (`[music]`, `[outro jingle]`, `(laughs)`), standalone filler
+ * (`um`, `uh`, Arabic stretched vowels), a repeated phrase, and corrects known recognizer
+ * mishearings via the glossary. Returns `''` when nothing meaningful remains, so the caller
+ * can discard the clip before any caption, draft insertion or send.
  */
 export function filterTranscriptNoise(text: string): string {
-  const cleaned = removeFillers(removeAudioEventTags(text))
+  const cleaned = removeAdjacentRepetition(
+    removeFillers(removeAudioEventTags(applyGlossary(text))),
+  )
     .replace(LEADING_SEPARATORS, '')
     .replace(TRAILING_SEPARATORS, '');
   return MEANINGFUL.test(cleaned) ? cleaned : '';
 }
 
 /**
- * Terminal end phrase ("that's all", "send it"), case-insensitive, trailing punctuation
- * ignored. It must be the last words of the clip, not a whole word glued to the one before,
- * and not opened by a quote (`says "send it".` only mentions the phrase).
+ * Terminal end phrase ("that's all", "send it", "خلاص", "ابعت"), case-insensitive (Latin
+ * only; Arabic has no case), trailing punctuation ignored. It must be the last words of the
+ * clip, not a whole word glued to the one before, and not opened by a quote (`says "send
+ * it".` only mentions the phrase).
  */
-const END_PHRASE = /(?<![\p{L}\p{N}_'’"“‘«])(?:that['’]?s\s+all|send\s+it)[\s\p{P}]*$/iu;
-/** A negation in the same clause, up to three words before the phrase ("do not automatically"). */
+const END_PHRASE = /(?<![\p{L}\p{N}_'’"“‘«])(?:that['’]?s\s+all|send\s+it|خلاص|ابعت)[\s\p{P}]*$/iu;
+/**
+ * A negation in the same clause, up to three words before the phrase ("do not automatically",
+ * "لا ابعت"). An over-eager match here only drops a valid end cue (the user repeats it or ends
+ * manually); a missed one would wrongly auto-submit, so this errs toward matching too much.
+ */
 const NEGATED =
-  /(?:^|[^\p{L}])(?:\p{L}*n['’]t|dont|do\s+not|never|not|cannot)(?:\s+[\p{L}'’]+){0,3}\s*$/iu;
+  /(?:^|[^\p{L}])(?:\p{L}*n['’]t|dont|do\s+not|never|not|cannot|لا|مش|ما)(?:\s+[\p{L}'’]+){0,3}\s*$/iu;
 
 /**
  * Detects a terminal end phrase in an already filtered clip and strips it. Mid-sentence

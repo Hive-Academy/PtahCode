@@ -156,6 +156,8 @@ describe('runMemorySkillsHost', () => {
       return {
         port: 4321,
         workspaceRoot: options.workspace,
+        mcpToken: 'b'.repeat(43),
+        mcpTokens: {},
         isolation,
         container,
         stop,
@@ -228,6 +230,8 @@ describe('runMemorySkillsHost', () => {
       return {
         port: 4321,
         workspaceRoot: options.workspace,
+        mcpToken: 'b'.repeat(43),
+        mcpTokens: {},
         isolation,
         container,
         stop,
@@ -298,6 +302,8 @@ describe('runMemorySkillsHost', () => {
       benchHost: 'ready',
       port: 4321,
       workspaceRoot: workspace,
+      mcpToken: 'b'.repeat(43),
+      mcpTokens: {},
       homedir: isolation.home,
       userDataPath: isolation.userDataPath,
       dbPath: isolation.dbPath,
@@ -547,6 +553,8 @@ describe('runMemorySkillsHost', () => {
     const boot = async (): Promise<BenchHostHandle> => ({
       port: 1,
       workspaceRoot: workspace,
+      mcpToken: 'b'.repeat(43),
+      mcpTokens: {},
       isolation,
       container: rootContainer.createChildContainer(),
       stop,
@@ -767,6 +775,8 @@ describe('runMemorySkillsHost', () => {
         return {
           port: 4321,
           workspaceRoot: options.workspace,
+          mcpToken: 'b'.repeat(43),
+          mcpTokens: {},
           isolation,
           container,
           stop,
@@ -1062,6 +1072,8 @@ describe('runMemorySkillsHost', () => {
       return {
         port: 4321,
         workspaceRoot: options.workspace,
+        mcpToken: 'b'.repeat(43),
+        mcpTokens: {},
         isolation,
         container,
         stop,
@@ -1094,6 +1106,8 @@ describe('runMemorySkillsHost', () => {
       return {
         port: 4321,
         workspaceRoot: options.workspace,
+        mcpToken: 'b'.repeat(43),
+        mcpTokens: {},
         isolation,
         container,
         stop,

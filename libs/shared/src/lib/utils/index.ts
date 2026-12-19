@@ -19,6 +19,7 @@ export {
 export { parseWorktreeList } from './git.utils';
 export { NestedRepoRoots, nestedRepoRootOf } from './nested-repo-roots';
 export * from './image-media-type';
+export { isSafeExternalUrl } from './safe-external-url';
 export { pickPrimaryModel, type ModelUsageEntry } from './pick-primary-model';
 export { classifyTestCommand } from './test-command-matcher';
 export {
@@ -175,6 +176,7 @@ export {
   ownerKeySuffix,
   ownerRelation,
   parseRetryAfterDeadline,
+  MISSING_API_KEY_LABEL,
   NO_OPEN_SESSION_LABEL,
   PLAN_LIMIT_REASON_LABELS,
   planLimitReasonLabel,

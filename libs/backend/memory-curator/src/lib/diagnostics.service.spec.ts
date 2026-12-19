@@ -1,4 +1,28 @@
 import 'reflect-metadata';
+import {
+  VectorIndexReader,
+  VectorIndexSchemaService,
+} from '@ptah-extension/persistence-sqlite';
+import { localSpace } from './scoped-vector-search';
+function mockRegisteredSpaces(): void {
+  jest
+    .spyOn(VectorIndexReader.prototype, 'lookup')
+    .mockImplementation((space, kind) => ({
+      dim: space.dim,
+      namespaceId: kind === 'code' ? 2 : 1,
+      generation: 1,
+      selectionRevision: 0,
+    }));
+  jest
+    .spyOn(VectorIndexReader.prototype, 'resolve')
+    .mockImplementation((route) => ({
+      ...route,
+      kind: route.namespaceId === 2 ? 'code' : 'memory',
+      space: localSpace(),
+      table: route.namespaceId === 2 ? 'code_symbols_vec' : 'memory_chunks_vec',
+    }));
+}
+afterEach(() => jest.restoreAllMocks());
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type {
@@ -129,6 +153,7 @@ function makeSqlite(
   vecLoaded = true,
   throwOn: readonly string[] = [],
 ): SqliteConnectionService {
+  mockRegisteredSpaces();
   const c: TableCounts = {
     memories: 0,
     memory_chunks: 0,
@@ -142,10 +167,13 @@ function makeSqlite(
   };
   const throwSet = new Set(throwOn);
   const db = {
+    transaction: (fn: () => unknown) => fn,
     prepare: jest.fn((sql: string) => ({
       get: jest.fn(() => {
         const match = /FROM (\w+)/.exec(sql);
         if (!match) return { n: 0 };
+        if (match[1] === 'code_vector_keys') return { n: c.code_symbols_vec };
+        if (match[1] === 'embedding_index_jobs') return { stage: 'ready' };
         const t = match[1];
         if (throwSet.has(t)) {
           throw new Error(`no such column: T.chunk_id (${t})`);
@@ -433,6 +461,51 @@ describe('MemoryDiagnosticsService with bot-owned memory (0088)', () => {
     return row.n;
   }
 
+  it('counts shared keys once and detects orphan and missing vectors even at equal counts', async () => {
+    const db = fixture.db;
+    const handle = new VectorIndexSchemaService(db).ensure(
+      localSpace(),
+      'code',
+    );
+    if (!handle) throw new Error('Missing handle');
+    const service = new MemoryDiagnosticsService(
+      makeLogger(),
+      fixture.connection,
+      makeCurator(),
+      makeWorkspace(),
+      makeVecStatus(true),
+      makeRetention(),
+    );
+    expect((await service.getSnapshot()).dbHealth.rebuilding).toContain('code');
+    db.prepare(
+      "INSERT INTO embedding_index_jobs(namespace_id,scope,selection_revision,generation,stage,updated_at) VALUES(?,'*',0,1,'ready',1)",
+    ).run(handle.namespaceId);
+    for (const root of ['a', 'b'])
+      db.prepare(
+        `INSERT INTO code_symbols(id,workspace_root,file_path,kind,symbol_name,subject,text,text_hash,token_count,created_at,updated_at) VALUES (?,?,'x','function','f','f','same','hash',1,1,1)`,
+      ).run(root, root);
+    db.prepare(
+      "INSERT INTO code_vector_keys(vector_id,namespace_id,text_hash) VALUES (1,?,'hash')",
+    ).run(handle.namespaceId);
+    const insert = db.prepare(
+      `INSERT INTO ${handle.table}(rowid,embedding) VALUES (?,?)`,
+    );
+    insert.run(BigInt(1), Buffer.alloc(handle.dim * 4));
+    const healthy = (await service.getSnapshot()).dbHealth;
+    expect(healthy).toMatchObject({
+      coherent: true,
+      code_symbols: 2,
+      code_symbols_vec: 1,
+      codeDistinctHashes: 1,
+      codeCoveredHashes: 1,
+    });
+    db.exec(`DELETE FROM ${handle.table} WHERE rowid=1`);
+    expect((await service.getSnapshot()).dbHealth.coherent).toBe(false);
+    insert.run(BigInt(2), Buffer.alloc(handle.dim * 4));
+    expect((await service.getSnapshot()).dbHealth.mismatches).toContain(
+      'code_symbols/code_symbols_vec',
+    );
+  });
   it('keeps every public count and coherent unchanged when owned rows are added', async () => {
     const before = (await makeService().getSnapshot('/ws')).dbHealth;
     expect(before).toEqual(

@@ -1,0 +1,66 @@
+{
+  "evidence": [
+    {
+      "image": "bots-empty-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-populated-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-list-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-editor-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-dirty-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-validation-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-saved-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-conflict-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-disabled-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-delete-dialog-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    },
+    {
+      "image": "bots-archived-900-ptah-glass-light.png",
+      "forbiddenControls": 0,
+      "overflow": false
+    }
+  ],
+  "dirtySaveBar": {
+    "top": 1002.7734375,
+    "bottom": 1067.5078125,
+    "viewportHeight": 1100,
+    "insideViewport": true
+  },
+  "softErrors": []
+}

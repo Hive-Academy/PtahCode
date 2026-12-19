@@ -12,6 +12,20 @@ function makeRun(attemptId: string, status: ReviewRun['status']): ReviewRun {
 }
 
 describe('ReviewRunsListComponent', () => {
+  it.each([
+    ['poll', 'Poll'],
+    ['manual', 'Manual'],
+    ['mention', 'Mention'],
+  ])('shows %s in the row and accessible name', (trigger, label) => {
+    TestBed.configureTestingModule({ imports: [ReviewRunsListComponent] });
+    const fixture = TestBed.createComponent(ReviewRunsListComponent);
+    fixture.componentRef.setInput('runs', [{ ...makeRun('a', 'queued'), trigger }]);
+    fixture.detectChanges();
+    const row = fixture.nativeElement.querySelector('button[role="option"]') as HTMLButtonElement;
+    expect(row.querySelector('[data-testid="review-run-trigger"]')?.textContent?.trim()).toBe(label);
+    expect(row.getAttribute('aria-label')).toContain(label);
+  });
+
   it('labels and inks contract statuses, marks the open run and moves keyboard focus between rows', () => {
     TestBed.configureTestingModule({ imports: [ReviewRunsListComponent] });
     const fixture = TestBed.createComponent(ReviewRunsListComponent);

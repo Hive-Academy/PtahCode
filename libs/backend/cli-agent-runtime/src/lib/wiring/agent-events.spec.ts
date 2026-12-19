@@ -512,6 +512,22 @@ describe('persistCliSessionReference — completion time', () => {
     );
   }
 
+  it('persists only the route fields needed for a cold floor exclusion', () => {
+    const addCliSession = jest.fn().mockResolvedValue(undefined);
+    const floorExclusion = {
+      routeId: 'r', phaseId: 'review', source: 'ranking', effort: 'high',
+      belowFloorModel: 'gemini-4-hydrogen-low',
+    } as const;
+    persist(buildInfo({
+      cli: 'antigravity', parentSessionId: PARENT_SESSION, cliSessionId: 'agy-thread',
+      routeFacts: {
+        ...floorExclusion, laneId: 'antigravity', model: 'lane-default',
+        decisionModel: null, proposalConfidence: null,
+      },
+    }), addCliSession);
+    expect(addCliSession.mock.calls[0][1].floorExclusion).toEqual(floorExclusion);
+  });
+
   it.each(['gemini-api', undefined] as const)('persists the agy binding %s without credential data', nativeConnectionId => {
     const addCliSession = jest.fn().mockResolvedValue(undefined);
     persist(buildInfo({

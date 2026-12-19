@@ -54,6 +54,10 @@ import {
   PTAH_API_RATE_LIMIT_SEGMENT,
   matchesApiRateLimit,
 } from '../../cli-agents/limits/lane-rate-limit-classifier';
+import {
+  PROVIDER_CONNECTION_REFUSED_ERROR,
+  PROVIDER_CONNECTION_REFUSED_SEGMENT,
+} from '../../cli-agents/limits/lane-failure-class';
 
 /**
  * Label shown for a peer that sent no usable name of its own.
@@ -68,6 +72,23 @@ const MAX_PEER_NAME_LENGTH = 48;
 
 /** How much of an `is_error` result's text the rate-limit match reads. */
 const RATE_LIMIT_RESULT_CHARS = 4 * 1024;
+
+/**
+ * Default stream stall window for lanes that opt in to the stall guard.
+ * Five minutes: far shorter than the ~20-minute silent hang seen when the SDK
+ * stalled on a malformed tool call, and long enough that no healthy turn goes
+ * that long without a single SDK message.
+ */
+export const DEFAULT_STALL_TIMEOUT_MS = 300_000;
+
+/** Error text shown when the stall guard ends a silent stream. */
+const STREAM_STALLED_MESSAGE =
+  'The model stream stopped responding and was ended. Retry the request.';
+
+/** Tracks whether the stall guard ended the stream. */
+interface StallState {
+  stalled: boolean;
+}
 
 /**
  * Whether an `is_error` success result is an API rate limit (HTTP 429): the
@@ -252,6 +273,19 @@ export interface PtahCliStreamLoopConfig {
    * as for a native session (Decision 4 S1).
    */
   readonly planBilledSuccess?: boolean;
+  /**
+   * Opt-in stall guard: when set to a positive number, `run()` ends the
+   * stream with exit code 1 if the SDK sends no message for this many
+   * milliseconds while {@link isStallGuardActive} reports true. Unset keeps
+   * the plain `for await` iteration with no timer.
+   */
+  readonly stallTimeoutMs?: number;
+  /**
+   * Read before each wait for the next SDK message. The guard only arms when
+   * this returns true (a turn is in flight and no approval is pending), so an
+   * idle lane or a human decision never trips it.
+   */
+  readonly isStallGuardActive?: () => boolean;
 }
 
 /** What a result frame tells the lane runner about the turn it ends. */
@@ -268,6 +302,11 @@ interface MessageUsageCounters {
   readonly cacheReadTokens: number;
   readonly cacheWriteTokens: number;
 }
+
+/** How one SDK wait settled, recorded by its single subscription. */
+type SettledRead =
+  | { readonly ok: true; readonly result: IteratorResult<SDKMessage> }
+  | { readonly ok: false; readonly error: unknown };
 
 /** Aggregate display ID; pricing uses the billed models in `usage.models`. */
 const MULTI_MODEL_ID = 'mixed-model';
@@ -401,10 +440,19 @@ export class PtahCliStreamLoop {
    */
   async run(sdkQuery: AsyncIterable<SDKMessage>): Promise<number> {
     const { logger, emitOutput, emitSegment, emitStreamEvent } = this.config;
+    const { stallTimeoutMs } = this.config;
+    const stall: StallState = { stalled: false };
+    let assistantConnectionRefused: 'error' | 'text' | undefined;
+    const source =
+      stallTimeoutMs !== undefined &&
+      Number.isFinite(stallTimeoutMs) &&
+      stallTimeoutMs > 0
+        ? this.guardStalls(sdkQuery, stallTimeoutMs, stall)
+        : sdkQuery;
 
     try {
       try {
-        for await (const msg of sdkQuery) {
+        for await (const msg of source) {
           this.config.observeRootActivity?.(msg);
           // SHAPE FIRST, origin second. `origin` is permitted on a result
           // message as well as a user turn, and a result that fell into the
@@ -593,6 +641,19 @@ export class PtahCliStreamLoop {
             this.flushPendingToolCalls(msg.parent_tool_use_id ?? null);
             this.emitMessageUsage(msg);
             const blocks = msg.message?.content;
+            if (!msg.parent_tool_use_id) {
+              const assistantText = Array.isArray(blocks)
+                ? blocks
+                    .filter((block) => block.type === 'text')
+                    .map((block) => block.text)
+                    .join('')
+                    .trim()
+                : '';
+              assistantConnectionRefused =
+                PROVIDER_CONNECTION_REFUSED_ERROR.test(assistantText)
+                  ? (msg.error ? 'error' : 'text')
+                  : undefined;
+            }
             if (Array.isArray(blocks)) {
               for (const block of blocks) {
                 if (isTextBlock(block)) {
@@ -681,6 +742,10 @@ export class PtahCliStreamLoop {
           if (isResultMessage(msg)) {
             this.flushPendingToolCalls();
             this.clearToolsInFlight();
+            const connectionRefused =
+              assistantConnectionRefused === 'error' ||
+              (msg.is_error === true && assistantConnectionRefused === 'text');
+            assistantConnectionRefused = undefined;
             let turnExitCode = 0;
             const interrupted = this.config.onTurnResult?.({
               subtype: msg.subtype,
@@ -727,8 +792,7 @@ export class PtahCliStreamLoop {
               });
               if (!attachTelemetry)
                 emitSegment({ type: 'info', content: 'Ptah CLI turn telemetry.', turnTelemetry });
-              if (!msg.is_error) this.reportTurnSuccess();
-              else if (isApiRateLimitResult(msg)) {
+              if (msg.is_error && isApiRateLimitResult(msg)) {
                 // The turn still exits 0, so the process manager reads this
                 // fixed marker from the turn's error segments to tell a 429 from
                 // a delivered turn. The provider's text is never copied in.
@@ -736,6 +800,18 @@ export class PtahCliStreamLoop {
                   type: 'error',
                   content: PTAH_API_RATE_LIMIT_SEGMENT,
                 });
+              } else if (
+                connectionRefused ||
+                (msg.is_error &&
+                  typeof msg.result === 'string' &&
+                  PROVIDER_CONNECTION_REFUSED_ERROR.test(msg.result.trim()))
+              ) {
+                emitSegment({
+                  type: 'error',
+                  content: PROVIDER_CONNECTION_REFUSED_SEGMENT,
+                });
+              } else if (!msg.is_error) {
+                this.reportTurnSuccess();
               }
             } else if (isErrorResult(msg) && interrupted) {
               emitOutput('\n[Turn interrupted]\n');
@@ -744,8 +820,26 @@ export class PtahCliStreamLoop {
               turnExitCode = 1;
               const errorMsg =
                 msg.errors?.join('; ') ?? `Error: ${msg.subtype}`;
+              const standaloneConnectionRefused =
+                PROVIDER_CONNECTION_REFUSED_ERROR.test(errorMsg.trim());
               emitOutput(`\n[Error: ${errorMsg}]\n`);
-              emitSegment({ type: 'error', content: errorMsg });
+              emitSegment({
+                type: 'error',
+                content: standaloneConnectionRefused
+                  ? PROVIDER_CONNECTION_REFUSED_SEGMENT
+                  : errorMsg,
+              });
+              if (
+                !standaloneConnectionRefused &&
+                (connectionRefused || msg.errors?.some((error) =>
+                  PROVIDER_CONNECTION_REFUSED_ERROR.test(error.trim()),
+                ))
+              ) {
+                emitSegment({
+                  type: 'error',
+                  content: PROVIDER_CONNECTION_REFUSED_SEGMENT,
+                });
+              }
             }
             logger.info(`[PtahCliStreamLoop] turn ${this.turnIndex} complete`, {
               exitCode: turnExitCode,
@@ -775,6 +869,14 @@ export class PtahCliStreamLoop {
           }
         }
         this.flushPendingToolCalls();
+        if (stall.stalled) {
+          logger.error('[PtahCliStreamLoop] SDK stream stalled; ending run', {
+            stallTimeoutMs,
+          });
+          emitOutput(`\n[Error: ${STREAM_STALLED_MESSAGE}]\n`);
+          emitSegment({ type: 'error', content: STREAM_STALLED_MESSAGE });
+          return 1;
+        }
         return 0;
       } catch (error) {
         this.flushPendingToolCalls();
@@ -803,6 +905,93 @@ export class PtahCliStreamLoop {
       this.emittedToolCallIds.clear();
       this.usageMessageIds.clear();
       this.clearToolsInFlight();
+    }
+  }
+
+  /**
+   * Re-yield the SDK messages. A wait that stays unanswered for `timeoutMs`
+   * of guard-active time is a stall: it marks `stall`, abandons the pending wait
+   * and ends the iteration, so `run()` still settles.
+   */
+  private async *guardStalls(
+    sdkQuery: AsyncIterable<SDKMessage>,
+    timeoutMs: number,
+    stall: StallState,
+  ): AsyncGenerator<SDKMessage> {
+    const iterator = sdkQuery[Symbol.asyncIterator]();
+    // Short ticks (about 1 s at the 5-minute default) so the guard's state is
+    // re-read during a wait; the active ticks still add up to `timeoutMs`.
+    const pollMs = Math.min(1000, Math.max(1, Math.floor(timeoutMs / 5)));
+    let finished = false;
+    try {
+      while (true) {
+        const next = iterator.next();
+        // Subscribe to this read exactly once; the poll ticks below only
+        // wait on a timer, so a long idle wait adds no reactions to `next`.
+        let settled: SettledRead | undefined;
+        let wake: (() => void) | undefined;
+        next.then(
+          (result) => {
+            settled = { ok: true, result };
+            wake?.();
+          },
+          (error: unknown) => {
+            settled = { ok: false, error };
+            wake?.();
+          },
+        );
+        // Poll in short ticks and count only the time the guard is active: a
+        // tick that finds it inactive (no turn in flight, or an approval
+        // pending) resets the count, so the clock pauses rather than a stale
+        // one-shot timer running through a human decision.
+        let activeElapsedMs = 0;
+        while (settled === undefined) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, pollMs);
+            wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+          wake = undefined;
+          if (settled !== undefined) break;
+          if (this.config.isStallGuardActive?.() !== true) {
+            activeElapsedMs = 0;
+            continue;
+          }
+          activeElapsedMs += pollMs;
+          if (activeElapsedMs >= timeoutMs) {
+            stall.stalled = true;
+            finished = true;
+            // The abandoned read's rejection is already handled by its single
+            // subscription above. Not awaited: an async generator queues
+            // return() behind the pending next(), so awaiting it would hang.
+            // degradation-audit: optional-capability - closing a stalled
+            // stream is best effort; run() reports the stall either way.
+            iterator.return?.()?.catch(() => undefined);
+            return;
+          }
+        }
+        const read: SettledRead = settled;
+        if (!read.ok) {
+          throw read.error;
+        }
+        const result = read.result;
+        if (result.done) {
+          finished = true;
+          return;
+        }
+        yield result.value;
+      }
+    } catch (error) {
+      finished = true;
+      throw error;
+    } finally {
+      // The consumer stopped early (break or a throw in run()'s body): close
+      // the SDK stream as a plain `for await` over it would.
+      if (!finished) {
+        await iterator.return?.();
+      }
     }
   }
 

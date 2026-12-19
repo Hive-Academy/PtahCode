@@ -19,7 +19,8 @@ import {
  * a measured reason in the same change.
  */
 const EAGER_TOOL_COUNT = 19;
-const EAGER_TOOL_CHAR_BUDGET = 21_225;
+// TASK_2026_2479: +7 measured chars, the ptah_agent_spawn CLI enum gained 'codex-api'.
+const EAGER_TOOL_CHAR_BUDGET = 21_232;
 
 const deps: ProtocolHandlerDependencies = {
   ptahAPI: {} as PtahAPI,

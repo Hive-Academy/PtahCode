@@ -74,6 +74,8 @@ const AGENTS_ROUTING_SECTIONS: ReadonlySet<string> =
     'cli-agents',
     'memory-curator',
     'enhancement',
+    'intern',
+    'voice-refiner',
   ]);
 
 const isProvidersSection = (
@@ -324,6 +326,22 @@ export class SettingsComponent implements OnInit {
     const pending = this.appState.consumePendingSettingsTab();
     if (!pending) return;
     const { section, providerId } = pending;
+    if (providerId === 'gemini-api') {
+      this.setActiveTab('providers');
+      this.requestedProviderId.set(undefined);
+      this.agentsRoutingTarget.set(null);
+      if (this.isElectron) {
+        this.requestedDrawer.set({
+          providerId: 'gemini-api',
+          tab: 'credentials',
+        });
+        this.providersTarget.set(null);
+      } else {
+        this.requestedDrawer.set(null);
+        this.providersTarget.set('connections');
+      }
+      return;
+    }
     this.requestedProviderId.set(providerId);
     if (providerId || isProvidersSection(section)) {
       this.setActiveTab('providers');

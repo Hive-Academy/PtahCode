@@ -221,6 +221,7 @@ export const ChosenEntrySchema = z
     status: z.literal('chosen'),
     executor: ChosenExecutorSchema,
     model: z.string(),
+    belowFloorModel: z.string().optional(),
     tier: ModelTierSchema,
     effort: ModelEffortSchema,
     effortCheck: z.object({

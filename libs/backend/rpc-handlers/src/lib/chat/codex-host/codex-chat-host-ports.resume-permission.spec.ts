@@ -19,6 +19,9 @@ import { resolveSavedCodexPermissionLevel } from './codex-saved-permission-level
 
 // Resume builds a profile only; approval presentation is never reached.
 jest.mock('@ptah-extension/agent-sdk', () => ({
+  CodexChatAdapterError: jest.requireActual(
+    '../../../../../agent-sdk/src/lib/codex-app-server/codex-chat-adapter-error',
+  ).CodexChatAdapterError,
   presentCodexApproval: jest.fn(),
   PTAH_UI_HINT_CODEX: 'ptah-ui-hint',
   SDK_TOKENS: { RUNTIME_HOST_CAPABILITIES: Symbol.for('caps') },
@@ -26,6 +29,7 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
   UNROUTABLE_PERMISSION_TIMEOUT_MS: 1000,
   buildSystemAbortPermissionMessage: jest.fn(),
 }));
+jest.mock('@ptah-extension/cli-agent-runtime', () => ({ readCodexUserMcpServerNames: jest.fn() }));
 jest.mock('@ptah-extension/auth-providers', () => ({
   AUTH_PROVIDERS_TOKENS: {
     SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER: Symbol.for('profiles'),
@@ -183,6 +187,20 @@ describe('Codex host resume permission persistence', () => {
     await h.identityStore.markInactive(identity);
     return { profile, identity };
   }
+
+  it.each([
+    ['openai-codex', 'env-key'],
+    ['codex-api', undefined],
+    ['codex-api', 'env-key'],
+    ['codex', undefined],
+  ] as const)('rejects stored %s with transport %s on subscription restore', async (providerId, apiTransport) => {
+    const h = harness();
+    const { identity } = await saveAndClose(h, 'ask');
+    await h.identityStore.persist({ ...identity, providerId, apiTransport });
+    await expect(h.ports.profile(config(), sessionId)).rejects.toThrow(
+      'This thread was created under a different Codex provider or legacy login. Start a new thread to continue.',
+    );
+  });
 
   it.each(['auto-edit', 'ask', 'plan'] as const)(
     'restores the saved %s level through host resume without a supplied level',

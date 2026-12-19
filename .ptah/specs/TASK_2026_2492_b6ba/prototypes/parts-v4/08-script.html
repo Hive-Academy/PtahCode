@@ -1,0 +1,121 @@
+<div id="tooltip" role="tooltip" class="tooltip" hidden></div>
+<script>
+/* Harness script from prototype-kit.md. */
+(function () {
+  var SHOW_DELAY = 250;
+  var LEAVE_GRACE = 100;
+
+  var panel = document.getElementById('tooltip');
+  var host = null;
+  var timer = null;
+  var openedByFocus = false;
+  var overHost = false;
+  var overPanel = false;
+
+  function clearTimer() { if (timer) { clearTimeout(timer); timer = null; } }
+
+  function place() {
+    if (!host) return;
+    var box = host.getBoundingClientRect();
+    var size = panel.getBoundingClientRect();
+    var left = box.left + box.width / 2 - size.width / 2;
+    left = Math.max(8, Math.min(left, window.innerWidth - size.width - 8));
+    var top = box.top - size.height - 8;
+    if (top < 8) top = box.bottom + 8;
+    panel.style.left = left + 'px';
+    panel.style.top = top + 'px';
+  }
+
+  function hide() {
+    clearTimer();
+    openedByFocus = false;
+    overPanel = false;
+    panel.hidden = true;
+    if (host) host.removeAttribute('aria-describedby');
+    host = null;
+  }
+
+  function scheduleHide() {
+    clearTimer();
+    if (!openedByFocus) timer = setTimeout(hide, LEAVE_GRACE);
+  }
+
+  function show(target, fromFocus) {
+    clearTimer();
+    var text = target.getAttribute('data-tip');
+    if (!text) return;
+    host = target;
+    openedByFocus = !!fromFocus;
+    panel.textContent = text;
+    panel.hidden = false;
+    place();
+    // aria-describedby, unless the tooltip repeats the accessible name.
+    var name = (target.getAttribute('aria-label') || target.textContent || '').trim();
+    if (name !== text) target.setAttribute('aria-describedby', 'tooltip');
+  }
+
+  document.addEventListener('pointerenter', function (event) {
+    var target = event.target instanceof Element ? event.target.closest('[data-tip]') : null;
+    if (!target || event.pointerType === 'touch') return;
+    overHost = true;
+    clearTimer();
+    if (panel.hidden) timer = setTimeout(function () { show(target, false); }, SHOW_DELAY);
+  }, true);
+
+  document.addEventListener('pointerleave', function (event) {
+    if (!(event.target instanceof Element) || !event.target.closest('[data-tip]')) return;
+    overHost = false;
+    // WCAG 1.4.13: stay open while the pointer is on the host or the panel.
+    if (!openedByFocus && !overPanel) scheduleHide();
+  }, true);
+
+  document.addEventListener('focusin', function (event) {
+    var target = event.target instanceof Element ? event.target.closest('[data-tip]') : null;
+    if (!target || !target.matches(':focus-visible')) return;
+    show(target, true);
+  });
+
+  document.addEventListener('focusout', function () {
+    if (!openedByFocus) return;
+    if (overHost || overPanel) openedByFocus = false;
+    else hide();
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && !panel.hidden) { event.preventDefault(); hide(); }
+  });
+
+  panel.addEventListener('pointerenter', function () { overPanel = true; clearTimer(); });
+  panel.addEventListener('pointerleave', function () { overPanel = false; if (!overHost) scheduleHide(); });
+  window.addEventListener('scroll', place, true);
+  window.addEventListener('resize', place);
+
+  var toggle = document.getElementById('theme-toggle');
+  toggle.addEventListener('click', function () {
+    var dark = document.documentElement.getAttribute('data-theme-mode') === 'dark';
+    document.documentElement.setAttribute('data-theme-mode', dark ? 'light' : 'dark');
+    toggle.setAttribute('aria-pressed', String(!dark));
+    toggle.textContent = dark ? 'Dark theme' : 'Light theme';
+  });
+
+  var tipsToggle = document.getElementById('tooltip-toggle');
+  if (tipsToggle) {
+    tipsToggle.addEventListener('click', function () {
+      var off = document.body.classList.toggle('no-tips');
+      tipsToggle.setAttribute('aria-pressed', String(off));
+      tipsToggle.textContent = off ? 'Tooltips on' : 'Tooltips off';
+    });
+  }
+
+  document.addEventListener('click', function (event) {
+    var btn = event.target instanceof Element ? event.target.closest('.disclose') : null;
+    if (!btn) return;
+    event.stopPropagation();
+    var panel = document.getElementById(btn.getAttribute('aria-controls'));
+    if (!panel) return;
+    var open = btn.getAttribute('aria-expanded') === 'true';
+    btn.setAttribute('aria-expanded', String(!open));
+    panel.hidden = open;
+  });
+})();
+</script>

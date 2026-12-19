@@ -2270,7 +2270,10 @@ describe('ConfigRpcHandlers', () => {
         sessionId: 'live',
       }),
     ).rejects.toThrow('original save');
-    expect(h.configManager.set).toHaveBeenCalledTimes(4);
+    // The sequential restore stops at the first failed write (restoring
+    // `enabled`), so `permissionLevel` is never retried: 2 forward writes
+    // (level, then the failing enabled write) plus 1 restore attempt.
+    expect(h.configManager.set).toHaveBeenCalledTimes(3);
     expect(h.sdkAdapter.setSessionPermissionLevel.mock.calls).toEqual([
       ['live', 'yolo'],
       ['live', 'plan'],

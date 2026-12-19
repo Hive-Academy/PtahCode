@@ -21,7 +21,10 @@ import {
   type SessionUsageSink,
 } from '@ptah-extension/agent-sdk';
 import type { UsageMissingReason, UsageReconciliationTrigger } from '@ptah-extension/platform-core';
-import { classifyLaneFailureClass } from './limits/lane-failure-class';
+import {
+  classifyLaneFailureClass,
+  type LaneFailureClassInput,
+} from './limits/lane-failure-class';
 import { geminiLaunchOwner } from './limits/lane-owner.resolver';
 import { concreteRoutedModel, type TrustedSpawnRouteFacts } from './lane-spawn-policy';
 import { phaseKindFromAgentInfo } from './lane-completion-result';
@@ -53,8 +56,10 @@ export function enqueueLaneCompletionOutcome(
   info: AgentProcessInfo & { readonly routeFacts?: TrustedSpawnRouteFacts },
   runId: string,
   signal: LaneCompletionSignal,
-  authMatched: boolean,
-  rateLimited: boolean,
+  failureEvidence: Pick<
+    LaneFailureClassInput,
+    'authMatched' | 'rateLimited' | 'infrastructureMatched'
+  >,
   resolvedParentSessionId: string | null,
   usage?: CliOutputSegment['usage'],
 ): void {
@@ -85,8 +90,7 @@ export function enqueueLaneCompletionOutcome(
       verdict: signal.verdict,
       status: info.status,
       failureKind: info.failureKind,
-      authMatched,
-      rateLimited,
+      ...failureEvidence,
     });
     const usageLimitStop =
       failureClass === 'usage-limit' && info.stopReason === 'usage-limit';
@@ -201,7 +205,9 @@ export function recordLaneUsageOutcome(
   const runId = String(info.agentId);
   const eventKey = `${runId}:${completedAt}`;
   const countReason = (reason: UsageMissingReason): void => {
-    if (info.cli === 'codex') LaneOutcomeRecorder.countCodexUsageReason(eventKey, reason);
+    if (info.cli === 'codex' || info.cli === 'codex-api') {
+      LaneOutcomeRecorder.countCodexUsageReason(eventKey, reason);
+    }
   };
   if (!sink) {
     countReason('sink-unavailable');

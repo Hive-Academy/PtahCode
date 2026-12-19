@@ -22,7 +22,7 @@ const stored = {
 const ref = { routeId: stored.routeId, phaseId: stored.phaseId };
 const fixtures = [
   { task: 'implement' },
-  { task: 'review', cli: 'cursor' },
+  { task: 'review', cli: 'cursor', pinReason: 'benchmark pin' },
   { task: 'route', route: ref },
   { task: 'resume', resume_session_id: 'previous' },
 ] as const;

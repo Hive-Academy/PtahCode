@@ -1,0 +1,29 @@
+/* FAQ: a two-column list of plain question-and-answer cards under the shared header. */
+.faq-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  gap: 1rem;
+  margin: 0;
+}
+
+.faq-item {
+  padding: clamp(1.25rem, 2.4vw, 1.75rem);
+  background: #0e1015;
+  border: 1px solid #262a33;
+  border-radius: 0.5rem;
+}
+
+.faq-question {
+  margin: 0 0 0.6rem;
+  color: #fff9eb;
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.faq-answer {
+  margin: 0;
+  color: #c9cdd6;
+  font-size: 1rem;
+  line-height: 1.6;
+}

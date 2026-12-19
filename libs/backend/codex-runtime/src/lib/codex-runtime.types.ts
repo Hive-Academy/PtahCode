@@ -73,6 +73,7 @@ export type CodexMcpSecrets = ReadonlyMap<string, string>;
  * Full access is an explicit, evidence-gated choice, never inferred from a consumer.
  */
 export interface CodexExecutionProfile {
+  readonly apiProvider?: CodexApiProvider;
   readonly codexSandboxMode?: import('@ptah-extension/shared').CodexSandboxMode;
   readonly contextId: string;
   readonly consumer: 'chat' | 'gateway' | 'lane' | 'usage' | 'background';
@@ -115,7 +116,20 @@ export interface CodexExecutionProfile {
   };
   readonly profileFingerprint: string;
 }
+export interface CodexApiProvider {
+  readonly id: 'ptah-api';
+  readonly envKey: 'PTAH_CODEX_API_KEY';
+  readonly baseUrl: 'https://api.openai.com/v1';
+}
+
+/** Supplied separately from the profile. Materialize only for the final local spawn. */
+export interface CodexApiLaunchCredentialPort {
+  readonly revision: number;
+  materializeEnv(): { PTAH_CODEX_API_KEY: string };
+}
+
 export interface CodexThreadIdentity {
+  readonly apiTransport?: 'env-key';
   readonly threadId: string;
   readonly contextId: string;
   readonly processGeneration: number;

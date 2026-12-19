@@ -212,6 +212,7 @@ export function registerLaneRoutingServices(
         fileSystem: c.resolve<IFileSystemProvider>(
           PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER,
         ),
+        workspace: optional<IWorkspaceProvider>(c, PLATFORM_TOKENS.WORKSPACE_PROVIDER),
         ptahHomeDir: ptahHomeDir(),
         ...(outcomeReader !== undefined ? { outcomeReader } : {}),
         logger: c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),

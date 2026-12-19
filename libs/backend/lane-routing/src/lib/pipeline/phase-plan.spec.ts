@@ -12,6 +12,8 @@ import { antigravityLimits, ANTIGRAVITY_MODELS } from './model-pool.test-support
 import { candidatesFor, effectiveTotal, planRoutePhases, type GateArgs } from './phase-plan';
 import { reviewCoverageOf } from './review-coverage';
 import { deriveChoiceEvidence } from '../matrix/choice-evidence';
+import { validateChoiceAnswer, validDistribution } from './answer-validation';
+import { spread } from '../ranking/spread';
 import { CONFIDENCE_THRESHOLD } from '../routing-constants';
 
 it('collects chosen earlier non-review authors in roster order, never previous reviews (R7.2, R7.3)', () => {
@@ -202,6 +204,100 @@ function plan(scores: readonly number[]): PhasePlan {
   };
 }
 
+function resolveDistribution(
+  phase: PhasePlan, probabilities: Record<string, number>, choice: string,
+  options = laneQuestion(phase).options,
+) {
+  const answer = validateChoiceAnswer({
+    choice, probabilities, confidence: null, offered: new Set(Object.keys(probabilities)),
+  });
+  expect(answer.cause).toBeNull();
+  return resolvePhase(phase, {
+    mode: 'model', blockedCause: null, limited: new Set(),
+    outcome: {
+      sent: true, succeeded: true, requestCause: null, notFoundDetail: null,
+      answers: new Map([[phase.phaseId, answer]]),
+      offered: new Map([[phase.phaseId, options]]),
+      inputTokens: null, outputTokens: null, outcomeFigures: 0,
+    },
+  });
+}
+
+it('retains the model-confirmed rotation pick and its reported probability', () => {
+  const phase = plan([75, 72]);
+  const input = {
+    phaseId: phase.phaseId, taskKind: phase.taskKind,
+    candidates: phase.ranked.map((row) => row.scored),
+  };
+  const first = spread({ ...input, rotation: { version: 1, entries: [] } });
+  const rotated = spread({ ...input, rotation: first.rotation });
+  expect(rotated.rotationChangedChoice).toBe(true);
+  const final = { ...phase, ranked: [...phase.ranked].reverse(), spread: rotated };
+  expect(resolveDistribution(final, { o1: 0.9, o2: 0.1 }, 'o1')).toMatchObject({
+    source: 'model', candidate: rotated.pick?.candidate, modelRefined: false, reported: 0.9,
+  });
+});
+
+it('attributes an indirect refinement only for positive lift over the pick and chance', () => {
+  const phase = plan([72, 75, 72, 72]);
+  for (const probabilities of [
+    { o1: 0.2, o2: 0.1, o3: 0.7, o4: 0 },
+    { o1: 0.05, o2: 0.2, o3: 0.7, o4: 0.05 },
+  ]) {
+    expect(resolveDistribution(phase, probabilities, 'o3')).toMatchObject({
+      source: 'ranking', candidate: phase.ranked[0].candidate, cause: null,
+    });
+  }
+  expect(resolveDistribution(phase, { o1: 0.03, o2: 0.3, o3: 0.65, o4: 0.02 }, 'o3'))
+    .toMatchObject({
+      source: 'model', candidate: phase.ranked[1].candidate, modelRefined: true, reported: null,
+    });
+});
+
+it('falls back cleanly when reviewer-family rules remove all offered options', () => {
+  // Keep two primaries so the alternates-only cause suppression cannot mask bad-output.
+  const phase = plan([80, 80, 80, 80]);
+  const offered = laneQuestion(phase).options.slice(0, 2);
+  const final: PhasePlan = {
+    ...phase, kind: 'review', ranked: phase.ranked.slice(2),
+    constraint: {
+      phaseId: phase.phaseId, status: 'eligible', pinAccepted: false,
+      eligible: phase.ranked.slice(2).map((row) => row.candidate),
+      excluded: offered.map(({ laneId }) => ({ candidate: laneId, rule: 'reviewer-family' })),
+    },
+  };
+  expect(resolveDistribution(final, { o1: 0.9, o2: 0.1 }, 'o1', offered)).toMatchObject({
+    source: 'ranking', candidate: phase.ranked[2].candidate, cause: null,
+  });
+});
+
+it('rejects empty offers, clamps below chance and gates three and four choices', () => {
+  const validate = (count: number, confidence: number) => validateChoiceAnswer({
+    offered: new Set(['a', 'b', 'c', 'd'].slice(0, count)), choice: 'a', confidence,
+  });
+  expect(validate(0, 1).cause).toBe('bad-output');
+  for (const [count, cutoff] of [[3, 2 / 3], [4, 0.625]]) {
+    expect(validate(count, 0.1).proposal?.confidence).toBe(0);
+    expect(validate(count, cutoff - 0.001).cause).toBe('low-confidence');
+    expect(validate(count, cutoff).cause).toBeNull();
+  }
+});
+
+it('discards invalid distributions without deriving confidence from them', () => {
+  const offered = new Set(['a', 'b']);
+  const invalid: Record<string, number>[] = [
+    { a: 1 }, { a: 0.9, c: 0.1 }, { a: 0.9, b: 0.2 }, { a: 0.1, b: 0.9 },
+    { a: 1.1, b: -0.1 }, { a: NaN, b: 0 },
+  ];
+  for (const probabilities of invalid) {
+    expect(validDistribution('a', probabilities, offered, null)).toBe(false);
+    const result = validateChoiceAnswer({ choice: 'a', probabilities, offered, confidence: null });
+    expect(result.probabilities).toBeUndefined();
+    expect(result.confidence).toBeNull();
+  }
+  expect(validDistribution('a', { a: 0.9, b: 0.1 }, offered, 0.8)).toBe(false);
+});
+
 it('returns no decision options for an empty ranked list', () => {
   expect(laneQuestion(plan([]))).toMatchObject({
     primaryCount: 0,
@@ -218,7 +314,7 @@ it('offers only the five-point band to the decision model', () => {
   expect(isSendable(phase)).toBe(true);
 });
 
-it('ranks reported alternates before capping and keeps the system CLI default row', () => {
+it('ranks reported and configured alternates before capping and keeps the system CLI default row', () => {
   const lane = {
     kind: 'lane' as const,
     id: 'codex',
@@ -242,7 +338,7 @@ it('ranks reported alternates before capping and keeps the system CLI default ro
         {
           models: [
             { id: 'fallback-id', provenance: 'fallback' as const },
-            { id: 'live-one', provenance: 'reported' as const },
+            { id: 'live-one', provenance: 'configured' as const },
             { id: 'live-two', provenance: 'reported' as const },
             { id: 'live-three', provenance: 'reported' as const },
           ],
@@ -843,6 +939,48 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
     };
   }
 
+  it.each([true, false])('keeps primary and alternate pair strength with choice=%s', (choice) => {
+    const args: GateArgs = {
+      stage: 'gate-0.1', request: 'Implement', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement' }],
+    };
+    const models = ['first', 'second'].map((id) => ({
+      id, provenance: 'reported' as const,
+      efforts: { provenance: 'native' as const, supported: ['high'], default: null },
+    }));
+    const base = makeGathered([makeLane('codex')], { 'codex:first': 75, 'codex:second': 72 }, {
+      models: new Map([['codex', { status: 'ok', models }]]),
+    });
+    const gathered: GatheredCall = {
+      ...base,
+      matrix: {
+        ...base.matrix,
+        evidence: choice ? deriveChoiceEvidence([], Date.now()) : undefined,
+        resolve: makeGathered([], {}).matrix.resolve,
+        resolvePair: (family, model, taskKind, effort) => {
+          const cell = base.matrix.resolve(family, model, taskKind);
+          if (cell.noProfile) return cell;
+          return {
+            ...cell, pairProfile: true,
+            strength: {
+              modelId: model, taskKind, effort, score: cell.score, match: 'exact',
+              estimatedEffort: false, contributions: [],
+              tags: [model === 'first' ? 'backend' : 'testing'],
+              confidence: model === 'first' ? 1 : 0.65,
+            },
+          };
+        },
+      },
+    };
+    const phase = planRoutePhases(
+      args.phases, args, gathered, gathered.rotation, false, [], () => undefined,
+    ).plans[0];
+    expect(laneQuestion(phase).options.map(({ model, strength }) => ({ model, strength }))).toEqual([
+      { model: 'first', strength: { tags: ['backend'], confidence: 1 } },
+      { model: 'second', strength: { tags: ['testing'], confidence: 0.65 } },
+    ]);
+  });
+
   describe('Antigravity model pools', () => {
     function planWithPool(geminiPercent: number, model?: string, reviewerConflict = false): PhasePlan {
       const args: GateArgs = {
@@ -876,6 +1014,30 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
       expect(plan.constraint.excluded)
         .toContainEqual(expect.objectContaining({ candidate: 'antigravity', rule: 'reviewer-family' }));
       expect(plan.inventory?.[0]).toMatchObject({ limitState: 'confirmed-room' });
+    });
+
+    it('excludes conflicting effort suffixes from both quota siblings and alternates', () => {
+      const args: GateArgs = {
+        stage: 'gate-0.1', request: 'Implement', taskType: 'FEATURE', depth: 'Full',
+        phases: [{ id: 'build', kind: 'implement' }],
+      };
+      const limitEvidence = antigravityLimits(0);
+      const models = ['claude-sonnet-4-6', 'gemini-3-pro-low', 'gemini-3-pro-high'].map((id) => ({
+        id, provenance: 'reported' as const,
+        efforts: { provenance: 'ptah-fallback' as const, supported: [], default: null },
+      }));
+      const gathered = makeGathered(
+        [makeLane('antigravity', { limitState: limitEvidence.state, limitEvidence, modelLimits: limitEvidence.modelLimits })],
+        { 'antigravity:claude-sonnet-4-6': 93, 'antigravity:gemini-3-pro-low': 75, 'antigravity:gemini-3-pro-high': 72 },
+        { models: new Map([['antigravity', { status: 'ok', models }]]) },
+      );
+      const rule: RoutingRule = { id: 'high', match: { kind: 'implement' }, set: { effort: 'high' } };
+      const plan = planRoutePhases(args.phases, args, gathered, gathered.rotation, false, [], () => undefined,
+        false, undefined, { rules: [rule] }, true).plans[0];
+      expect(plan.ranked[0].scored).toMatchObject({
+        model: 'gemini-3-pro-high', effort: 'high', poolSubstitution: expect.any(String),
+      });
+      expect(laneQuestion(plan).options.map(({ model }) => model)).toEqual(['gemini-3-pro-high']);
     });
 
     it('recomputes the score on the free sibling and drops the full Claude alternate', () => {
@@ -1506,6 +1668,48 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
         expect(parts.prior + parts.learned + (parts.exploration ?? 0) + parts.preference + parts.limit +
           (parts.override ?? 0)).toBe(effectiveTotal(row.scored));
       }
+    });
+
+    it('gates two options above chance and ignores singleton confidence', () => {
+      const validate = (confidence: number, labels = ['o1', 'o2']) =>
+        validateChoiceAnswer({ offered: new Set(labels), choice: 'o1', confidence });
+      expect(validate(0.6)).toMatchObject({
+        cause: 'low-confidence', proposal: { confidence: expect.closeTo(0.2) },
+      });
+      expect(validate(0.75)).toMatchObject({ cause: null, confidence: 0.75 });
+      expect(validate(1, ['o1']).confidence).toBeNull();
+    });
+
+    it('shifts only currently in-band offers, keeping caps and the choice-only fallback', () => {
+      const original = planOne(gateArgs([{ id: 'build', kind: 'implement', role: 'custom-role' }]));
+      const withGap = (gap: number) => ({
+        ...original,
+        ranked: original.ranked.map((row, index) => ({
+          ...row, scored: { ...row.scored, total: 70 - (index === 0 ? 0 : gap) },
+        })),
+      });
+      const options = laneQuestion(withGap(1)).options.slice(0, 2);
+      const resolve = (gap: number, probabilities?: Record<string, number>) =>
+        resolvePhase(withGap(gap), {
+          mode: 'model', blockedCause: null, limited: new Set(),
+          outcome: {
+            sent: true, succeeded: true, requestCause: null, notFoundDetail: null,
+            answers: new Map([['build', validateChoiceAnswer({
+              choice: 'o2', confidence: probabilities ? null : 0.9,
+              offered: new Set(['o1', 'o2']), probabilities,
+            })]]),
+            offered: new Map([['build', options]]),
+            inputTokens: null, outputTokens: null, outcomeFigures: 0,
+          },
+        });
+      const strong = { o1: 0.1, o2: 0.9 };
+      const first = { candidate: { id: options[0].laneId } };
+      const second = { candidate: { id: options[1].laneId } };
+      // Both sides move one point. The original gap wins beyond two points.
+      expect(resolve(1.5, strong)).toMatchObject(second);
+      expect(resolve(3, strong)).toMatchObject(first);
+      expect(resolve(6, strong)).toMatchObject(first);
+      expect(resolve(3)).toMatchObject(second);
     });
 
     it('decodes a rejected proposal into executor/model and its threshold (R18.1)', () => {

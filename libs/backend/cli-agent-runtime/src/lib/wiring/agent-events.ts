@@ -676,6 +676,7 @@ export function persistCliSessionReference(
         : undefined);
 
     const bulkInline = !metadataStore.saveAgentOutput;
+    const facts = info.routeFacts;
     const ref: CliSessionReference = {
       ...snapshotLaneAccountReference(laneAccountFields(info)),
       cliSessionId: effectiveCliSessionId,
@@ -685,6 +686,15 @@ export function persistCliSessionReference(
       cli: info.cli,
       ...(info.nativeConnectionId ? { nativeConnectionId: info.nativeConnectionId } : {}),
       ...(info.model ? { model: info.model } : {}),
+      ...(facts?.belowFloorModel && {
+        floorExclusion: {
+          routeId: facts.routeId,
+          phaseId: facts.phaseId,
+          source: facts.source,
+          effort: facts.effort,
+          belowFloorModel: facts.belowFloorModel,
+        },
+      }),
       agentId: info.agentId,
       task: info.task,
       startedAt: info.startedAt,

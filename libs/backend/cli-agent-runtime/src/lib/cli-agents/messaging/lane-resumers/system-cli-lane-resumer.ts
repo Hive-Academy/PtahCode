@@ -39,7 +39,8 @@ export class SystemCliLaneResumer implements LaneResumer {
         task,
         workingDirectory: info.workingDirectory,
         resumeSessionId: info.cliSessionId,
-        // The resumed process starts with the lane's current settings (A11).
+        // Keep the floor exclusion even when resume falls back to current settings.
+        ...(info.routeFacts?.belowFloorModel && { routeFacts: info.routeFacts }),
         ...(info.model ? { model: info.model } : {}),
         ...(info.reasoningEffort ? { effort: info.reasoningEffort } : {}),
         ...(files && files.length > 0 ? { files: [...files] } : {}),

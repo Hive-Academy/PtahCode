@@ -31,7 +31,10 @@ it('starts named and route-plus-pin nested lanes using the live CLI workspace po
       const request = { jsonrpc: '2.0', id: policy, method: 'tools/call' } as const;
       await dispatcher.dispatch('agent_spawn', request, { task: policy, cli: 'codex', pinReason: 'benchmark pin' });
       await dispatcher.dispatch('agent_spawn', request, {
-        task: policy, cli: 'codex', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+        task: policy,
+        cli: 'codex',
+        route: { routeId: facts.routeId, phaseId: facts.phaseId },
+        ...(policy === 'enforce' ? { pinReason: 'benchmark route override' } : {}),
       });
     }
     expect(spawn).toHaveBeenCalledTimes(6);
@@ -41,6 +44,29 @@ it('starts named and route-plus-pin nested lanes using the live CLI workspace po
     expect(spawn.mock.calls[5]?.[0]).toMatchObject({
       route: { routeId: facts.routeId, phaseId: facts.phaseId }, routingSource: 'pin',
     });
+
+    // Negative enforce cases: unjustified pin and unjustified route-plus-pin launch zero processes.
+    const enforceReq = { jsonrpc: '2.0', id: 'enforce-neg', method: 'tools/call' } as const;
+    const deniedPin = await dispatcher.dispatch('agent_spawn', enforceReq, { task: 'unreasoned pin', cli: 'codex' });
+    const deniedOverride = await dispatcher.dispatch('agent_spawn', enforceReq, {
+      task: 'unreasoned override', cli: 'codex', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+    });
+    expect((deniedPin?.result as { isError?: boolean })?.isError).toBe(true);
+    expect((deniedOverride?.result as { isError?: boolean })?.isError).toBe(true);
+    expect(spawn).toHaveBeenCalledTimes(6);
+
+    // Positive enforce cases: matching route, auto (unpinned), and reasoned provider pin.
+    const matchingRoute = await dispatcher.dispatch('agent_spawn', enforceReq, {
+      task: 'matching route', route: { routeId: facts.routeId, phaseId: facts.phaseId },
+    });
+    const autoSpawn = await dispatcher.dispatch('agent_spawn', enforceReq, { task: 'auto unpinned' });
+    const providerPin = await dispatcher.dispatch('agent_spawn', enforceReq, {
+      task: 'provider pin', ptahCliId: 'custom-provider', pinReason: 'benchmark provider pin',
+    });
+    expect((matchingRoute?.result as { isError?: boolean })?.isError).toBeUndefined();
+    expect((autoSpawn?.result as { isError?: boolean })?.isError).toBeUndefined();
+    expect((providerPin?.result as { isError?: boolean })?.isError).toBeUndefined();
+    expect(spawn).toHaveBeenCalledTimes(9);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

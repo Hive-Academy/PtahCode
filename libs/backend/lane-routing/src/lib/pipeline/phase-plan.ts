@@ -34,6 +34,8 @@ import {
   type PhaseKind,
 } from '../ranking/hard-constraints';
 import { resolvePreferences } from '../ranking/preference-match';
+import { advanceClock, lowRiskPhase, selectChallenger, type Challenge } from '../ranking/challenger';
+import type { ChallengeClock } from '../ranking/rotation.store';
 import { lastCandidateId, optionRotationKey, withPick } from '../ranking/rotation.store';
 import {
   isPromotable,
@@ -44,6 +46,7 @@ import {
 import { spread, type SpreadResult } from '../ranking/spread';
 import type { FallbackCause } from '../reasons/compile-reasons';
 import {
+  CHALLENGE_DUE,
   DIAGNOSTIC_AMBIGUOUS_MATCH_SAMPLE_CAP,
   LANE_MODEL_ALTERNATES_CAP,
   SCORE_MAX,
@@ -89,7 +92,7 @@ export type OpenedCaller =
       /** The selection the target was resolved for (404 re-check identity). */
       readonly selection: DecisionModelSelection;
       readonly target: SystemOneTarget;
-      readonly provider: 'ollama' | 'jev';
+      readonly provider: 'ollama' | 'jev' | 'gemini-decision';
     }
   | {
       readonly kind: 'structured';
@@ -113,6 +116,9 @@ export interface LaneOfferDisposition {
 }
 
 export interface PhasePlan {
+  readonly challenge?: Challenge;
+  readonly countsForChallenge?: boolean;
+  readonly ordinary?: PhasePlan;
   readonly phaseId: string;
   readonly kind: PhaseKind;
   readonly hasExplicitRole?: boolean;
@@ -180,6 +186,18 @@ export interface PassContext {
   readonly outcome: ModelRequestOutcome | null;
 }
 
+function supportedPrimary(row: ScoredCandidate, gathered: GatheredCall): boolean {
+  const facts = gathered.models.get(row.candidate.id);
+  if (facts?.status !== undefined && facts.status !== 'ok') return false;
+  if (row.scored.provenance === 'lane-default') return true;
+  const listed = facts?.models.find(model => model.id === row.scored.model);
+  if (!listed) return facts?.configuredModel?.id === row.scored.model && !facts.models.length;
+  if (!isPromotable(listed)) return false;
+  const efforts = listed.efforts;
+  return !row.scored.effort || efforts?.provenance !== 'native' ||
+    !efforts.supported.length || efforts.supported.includes(row.scored.effort);
+}
+
 export function planRoutePhases(
   phases: readonly GatePhase[],
   args: GateArgs,
@@ -195,9 +213,11 @@ export function planRoutePhases(
   >,
   routingRules?: RoutingRulesInput,
   laneOnly = false,
+  clock?: ChallengeClock,
 ): { readonly plans: PhasePlan[]; readonly cursor: GatheredCall['rotation'] } {
   const plans: PhasePlan[] = [];
   let cursor = rotation;
+  let reserved = false;
   const settingsDiagnostics = routingRules?.diagnostics ?? [];
 
   for (const phase of phases) {
@@ -219,12 +239,18 @@ export function planRoutePhases(
     // Requirement 14: the policy effort is a floor for plan, architecture and
     // review kinds. A pin or a rule effort keeps precedence (R14.5).
     const floored = !effortFixed && EFFORT_FLOOR_PHASE_KINDS.some((kind) => kind === phase.kind);
-    const choice: ChoiceInput | undefined = evidence === undefined ? undefined : {
+    const enabled = !gathered.historyUnavailable && rotate && !gathered.rotationUnavailable &&
+      !pin && !matchedRule && !args.preferences?.prefer.length;
+    const lowRisk = enabled && lowRiskPhase(phase, args.depth);
+    const explore = phase.shape === undefined ? enabled && !isReviewPhase(phase.kind) : lowRisk;
+    const due = lowRisk && !reserved && clock?.sinceLastChallenge[taskKind] === CHALLENGE_DUE;
+    const choice: ChoiceInput & { lowRisk?: boolean } = {
+      lowRisk: evidence || gathered.historyUnavailable ? explore : undefined,
       evidence,
       policyEffort: policy.effort,
       effortFixed,
-      exploreTurn: taskKind !== 'review' && pin === undefined && matchedRule === undefined,
-      ...(floored ? { effortFloor: policy.effort } : {}),
+      exploreTurn: explore && !due,
+      ...(floored && evidence !== undefined ? { effortFloor: policy.effort } : {}),
     };
     const pinned = pin === undefined ? null : resolvePin(candidates, pin.executor);
     const tools = toolNamesByPhase?.get(phase.id);
@@ -360,7 +386,11 @@ export function planRoutePhases(
       ranked = orderScored(scored, spreadResult.ranking);
       cursor = spreadResult.rotation;
     }
-    plans.push({
+    const leader = ranked[0];
+    const countsForChallenge = lowRisk && leader?.candidate.kind === 'lane' &&
+      !spreadResult.preferenceSource && leader.scored.parts?.priorSource !== 'user';
+    const ordinary: PhasePlan = {
+      countsForChallenge,
       phaseId: phase.id,
       kind: phase.kind,
       hasExplicitRole: phase.role !== undefined,
@@ -379,6 +409,23 @@ export function planRoutePhases(
       ...(matchedRule !== undefined ? { matchedRule, ruleExclusionChangedChoice } : {}),
       policyRuleNote: applied.note,
       ruleDiagnostics,
+    };
+    const history = due && countsForChallenge ? evidence?.history?.(taskKind) : undefined;
+    const primaries = history ? ranked.filter(row => supportedPrimary(row, gathered)) : [];
+    const challenge = history && selectChallenger(history, leader.candidate.id,
+      primaries.map(row => row.scored), taskKind, clock?.lastChallenger?.[taskKind]);
+    const first = challenge && primaries.find(row => row.candidate.id === challenge.laneId);
+    if (countsForChallenge && clock) clock = advanceClock(clock, taskKind, first?.candidate.id);
+    if (!challenge || !first) {
+      plans.push(ordinary);
+      continue;
+    }
+    reserved = true;
+    const others = ranked.filter(row => row.candidate.id !== challenge.laneId);
+    cursor = withPick(cursor, spreadResult.key, challenge.laneId);
+    plans.push({
+      ...ordinary, ordinary, challenge, ranked: [first, ...others],
+      spread: { ...spreadResult, rotationChangedChoice: false, preferenceChangedChoice: false },
     });
   }
   return { plans, cursor };
@@ -517,7 +564,8 @@ function alternateOptions(
     if (facts?.status !== undefined && facts.status !== 'ok') continue;
     for (const listed of facts?.models ?? []) {
       if (
-        listed.provenance !== 'reported' || !isPromotable(listed) || seen.has(listed.id)
+        (listed.provenance !== 'reported' && listed.provenance !== 'configured') ||
+        !isPromotable(listed) || seen.has(listed.id)
       ) continue;
       seen.add(listed.id);
       const candidate = laneForModel(lane, listed.id);
@@ -525,7 +573,7 @@ function alternateOptions(
       const scored = score({
         candidate, fixedModel: listed, preferenceRank: row.preferenceRank, choice,
       }, taskKind, gathered.matrix);
-      if (!insideClosenessBand(top, scored.total)) continue;
+      if (scored.model !== listed.id || !insideClosenessBand(top, scored.total)) continue;
       const poolSubstitution = candidate.limitState !== 'near-limit' &&
         poolSubstitutionReason(lane, row.scored.model, listed.id) === undefined
         ? row.scored.poolSubstitution : undefined;
@@ -644,7 +692,7 @@ function constraintInput(
   };
 }
 
-function taskKindFor(kind: PhaseKind): OutcomeTaskKind {
+export function taskKindFor(kind: PhaseKind): OutcomeTaskKind {
   switch (kind) {
     case 'plan':
     case 'architecture':
@@ -704,6 +752,7 @@ function toOption(row: ScoredCandidate, nowMs?: number): DecisionOption {
     ...(row.scored.effort === undefined ? {} : { effort: row.scored.effort }),
     limitState: limitOf(row.candidate),
     score: effectiveTotal(row.scored),
+    ...(row.scored.strength && { strength: row.scored.strength }),
     ...(facts === '' ? {} : { facts }),
   };
 }

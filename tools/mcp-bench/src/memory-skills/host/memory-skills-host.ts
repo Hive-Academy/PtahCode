@@ -352,6 +352,8 @@ export async function runMemorySkillsHost(
         benchHost: 'ready',
         port: host.port,
         workspaceRoot: host.workspaceRoot,
+        mcpToken: host.mcpToken,
+        mcpTokens: host.mcpTokens,
         homedir: deps.homedir(),
         userDataPath: host.isolation.userDataPath,
         dbPath: host.isolation.dbPath,

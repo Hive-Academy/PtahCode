@@ -127,7 +127,7 @@ export class ChatLifecycleService {
       ) {
         this.tabManager.attachSession(activeTab.id, realSessionId);
       } else {
-        console.warn('[ChatStore] No tab found for session ID resolution:', {
+        console.debug('[ChatStore] No tab found for session ID resolution:', {
           tabId,
           realSessionId,
         });

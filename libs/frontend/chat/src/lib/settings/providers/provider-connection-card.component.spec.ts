@@ -1006,35 +1006,25 @@ describe('ProviderConnectionCardComponent', () => {
       });
     }
 
+    const unchecked = 'Connection has not been verified';
     it.each<[string, Partial<CodexApiCardInput>, string]>([
-      ['Key not active', {}, 'Home signed in with ChatGPT'],
-      ['Key not active', { codexHome: api }, 'Home uses another API account'],
-      ['Switching home…', { codexHome: { ...home, busy: true } }, ''],
+      ['Not checked', {}, unchecked],
+      ['Not checked', { codexHome: api }, unchecked],
+      ['Not checked', { codexHome: { ...home, busy: true } }, unchecked],
       [
-        'Activation failed',
+        'Not checked',
         { command: { activation: 'failed', codexHome: home } },
-        'Failed: Codex could not switch to this key',
+        unchecked,
       ],
       [
         'Needs key',
-        {
-          keyStatus: 'missing',
-          codexHome: { ...home, homeAccount: 'signedOut' },
-        },
-        'Codex home is signed out',
-      ],
-      [
-        'Check failed',
-        { codexHome: undefined },
-        'Could not read the Codex home',
-      ],
-      [
-        'Key active, not saved in Ptah',
-        { keyStatus: 'missing', codexHome: api },
+        { keyStatus: 'missing', codexHome: { ...home, homeAccount: 'signedOut' } },
         '',
       ],
+      ['Not checked', { codexHome: undefined }, unchecked],
+      ['Needs key', { keyStatus: 'missing', codexHome: api }, ''],
       [
-        'Using active account',
+        'Needs key',
         {
           keyStatus: 'missing',
           codexHome: { ...api, activeAccountConfirmed: true },
@@ -1042,7 +1032,7 @@ describe('ProviderConnectionCardComponent', () => {
         '',
       ],
       ['Not available on this host', { hostSupported: false }, ''],
-    ])('renders %s with accessible home copy "%s"', (status, over, copy) => {
+    ])('renders accessible %s independently of home inputs %j', (status, over, copy) => {
       const fixture = render(over);
       expect(query(fixture, 'status-copy')?.textContent?.trim()).toBe(status);
       expect(surface(fixture).getAttribute('aria-label')).toBe(
@@ -1052,21 +1042,23 @@ describe('ProviderConnectionCardComponent', () => {
 
     it.each([
       [
-        'activate-key',
-        'Activate key',
-        'activateKeyRequested',
-        'saveKeyRequested',
+        'check-connection',
+        'Check connection',
+        'checkConnectionRequested',
+        'addKeyRequested',
       ],
-      ['save-key', 'Save key', 'saveKeyRequested', 'activateKeyRequested'],
+      ['add-key', 'Add key', 'addKeyRequested', 'checkConnectionRequested'],
     ] as const)('emits only the %s intent', (id, label, output, other) => {
       const fixture = render(
-        id === 'activate-key' ? {} : { keyStatus: 'missing', codexHome: api },
+        id === 'check-connection' ? {} : { keyStatus: 'missing', codexHome: api },
       );
       const requested = jest.fn();
       const unrelated = jest.fn();
       fixture.componentInstance[output].subscribe(requested);
       fixture.componentInstance[other].subscribe(unrelated);
       fixture.componentInstance.detailsRequested.subscribe(unrelated);
+      fixture.componentInstance.activateKeyRequested.subscribe(unrelated);
+      fixture.componentInstance.saveKeyRequested.subscribe(unrelated);
       const button = query(fixture, `btn-${id}`) as HTMLButtonElement;
       expect(button.textContent?.trim()).toBe(label);
       expect(button.getAttribute('aria-label')).toBe(`${label} for ${name}`);

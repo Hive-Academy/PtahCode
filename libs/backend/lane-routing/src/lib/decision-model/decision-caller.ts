@@ -81,7 +81,10 @@ export class DecisionCaller {
       if (target === null) {
         return { kind: 'blocked', cause: 'unreachable', configuredPair };
       }
-      if (selection.kind === 'jev' && target.apiKey === undefined) {
+      if (
+        (selection.kind === 'jev' || selection.kind === 'gemini-decision') &&
+        !target.apiKey
+      ) {
         return { kind: 'blocked', cause: 'auth', configuredPair };
       }
       return {
@@ -356,10 +359,11 @@ function isAbortError(error: unknown): boolean {
 
 function systemOneProvider(
   kind: Exclude<DecisionModelKind, 'unset' | 'structured'>,
-): 'ollama' | 'jev' {
+): 'ollama' | 'jev' | 'gemini-decision' {
   switch (kind) {
     case 'jev':
-      return 'jev';
+    case 'gemini-decision':
+      return kind;
     case 'ollama':
     case 'ollama-cloud':
     case 'custom':

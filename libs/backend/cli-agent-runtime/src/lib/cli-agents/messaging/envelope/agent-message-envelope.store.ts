@@ -108,10 +108,29 @@ export class AgentMessageValidationError extends Error {
   }
 }
 
+/**
+ * Lifecycle events for what the host holds beside an envelope (images, uploaded files).
+ * Both run synchronously after the transition is durable; a throw is logged and never
+ * reverses it.
+ */
+export interface AgentMessageEnvelopeListener {
+  /**
+   * Every envelope written in a terminal state (settled, cancelled, failed, expired),
+   * including a send-time refusal. A later write to a terminal record (an ack on a
+   * settled envelope, a body drop) reports it again, so a handler must be idempotent.
+   */
+  readonly terminal?: (envelope: AgentMessageEnvelope) => void;
+  /**
+   * An envelope that was terminal (`failed` or `expired`; settled and cancelled are
+   * final) is live again, which only Retry does. Carries the reopened record.
+   */
+  readonly reopened?: (envelope: AgentMessageEnvelope) => void;
+}
+
 export class AgentMessageEnvelopeStore {
   private readonly envelopes = new Map<string, AgentMessageEnvelope>();
   private chain: Promise<void> = Promise.resolve();
-  private terminalListener?: (envelope: AgentMessageEnvelope) => void;
+  private readonly listeners = new Set<AgentMessageEnvelopeListener>();
   readonly ready: Promise<void>;
 
   constructor(
@@ -137,12 +156,15 @@ export class AgentMessageEnvelopeStore {
   }
 
   /**
-   * Called with every envelope that reaches a terminal state (settled,
-   * cancelled, failed, expired), including a send-time refusal. Used to
-   * release what the host holds beside the envelope (images). One listener.
+   * Add a lifecycle listener. Listeners run in subscription order; the returned
+   * function removes this one (idempotent).
    */
-  setTerminalListener(listener: (envelope: AgentMessageEnvelope) => void): void {
-    this.terminalListener = listener;
+  subscribe(listener: AgentMessageEnvelopeListener): () => void {
+    const entry = { ...listener };
+    this.listeners.add(entry);
+    return () => {
+      this.listeners.delete(entry);
+    };
   }
 
   async put(
@@ -520,7 +542,7 @@ export class AgentMessageEnvelopeStore {
           this.error(error));
       }
     }
-    this.emit(next);
+    this.emit(next, existing);
     return next;
   }
 
@@ -600,19 +622,27 @@ export class AgentMessageEnvelopeStore {
     });
   }
 
-  private emit(envelope: AgentMessageEnvelope): void {
+  /** `previous` is the record the transition replaced; only a transition passes it. */
+  private emit(envelope: AgentMessageEnvelope, previous?: AgentMessageEnvelope): void {
     try {
       this.sink?.changed(this.toReceipt(envelope));
     } catch (error: unknown) {
       // Degradation: a push sink cannot reverse a durable envelope transition.
       this.logger?.error('[AgentMessageEnvelopeStore] Receipt sink failed', this.error(error));
     }
-    if (!TERMINAL.has(envelope.state)) return;
-    try {
-      this.terminalListener?.(envelope);
-    } catch (error: unknown) {
-      // Degradation: a release hook cannot reverse a durable envelope transition.
-      this.logger?.error('[AgentMessageEnvelopeStore] Terminal listener failed', this.error(error));
+    const event: keyof AgentMessageEnvelopeListener | undefined = TERMINAL.has(envelope.state)
+      ? 'terminal'
+      : previous && TERMINAL.has(previous.state) ? 'reopened' : undefined;
+    if (!event) return;
+    // A snapshot: a listener that unsubscribes (itself or another) mid-dispatch is safe.
+    for (const listener of [...this.listeners]) {
+      try {
+        listener[event]?.(envelope);
+      } catch (error: unknown) {
+        // Degradation: a release hook cannot reverse a durable envelope transition.
+        this.logger?.error(`[AgentMessageEnvelopeStore] Envelope ${event} listener failed`,
+          this.error(error));
+      }
     }
   }
 

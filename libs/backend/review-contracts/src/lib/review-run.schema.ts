@@ -57,7 +57,7 @@ export const ReviewPollResultSchema = z
     error: z.string().max(500).nullable(),
   })
   .strict();
-export const ReviewStageStopCauseSchema = z.enum(['usage-limit', 'auth', 'timeout', 'deadline', 'no-room', 'output-missing', 'output-invalid', 'source-mutated', 'lane-failed', 'other']);
+export const ReviewStageStopCauseSchema = z.enum(['usage-limit', 'auth', 'timeout', 'deadline', 'no-room', 'budget', 'operator-reserve', 'review-capacity', 'output-missing', 'output-invalid', 'source-mutated', 'lane-failed', 'other']);
 export type ReviewStageStopCause = z.infer<typeof ReviewStageStopCauseSchema>;
 export const ReviewStageStopSchema = z.object({ cause: ReviewStageStopCauseSchema.nullable(), resetAt: z.string().datetime().nullable(), limitCheckSkipped: z.boolean() }).strict();
 export type ReviewStageStop = z.infer<typeof ReviewStageStopSchema>;
@@ -98,7 +98,7 @@ export const ReviewRunSchema = z
     prBodyExcerpt: z.string().trim().max(1000).nullable().optional(),
     headSha: ShaSchema,
     attemptId: z.string().trim().min(1).max(64),
-    trigger: z.enum(['poll', 'manual']),
+    trigger: z.enum(['poll', 'manual', 'mention']),
     configHash: ShaSchema.nullable(),
     status: ReviewStateSchema,
     failure: ReviewFailureSchema.nullable().optional(),

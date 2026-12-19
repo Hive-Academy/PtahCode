@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { container as rootContainer, type DependencyContainer } from 'tsyringe';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { MEMORY_TOKENS } from '@ptah-extension/memory-curator';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
@@ -14,7 +15,10 @@ import {
   TASK_END_CURATOR_REASONS,
   type GitPrStatusResult,
 } from '@ptah-extension/shared';
-import { SKILL_SYNTHESIS_TOKENS, type TaskCompletionLedger } from '@ptah-extension/skill-synthesis';
+import {
+  SKILL_SYNTHESIS_TOKENS,
+  type TaskCompletionLedger,
+} from '@ptah-extension/skill-synthesis';
 import {
   READ_ONLY_GIT_VECTORS,
   TASK_END_TOKENS,
@@ -25,6 +29,7 @@ import {
   type HarvestPort,
   type PrStatusPort,
   type CloseOutPrStatusPort,
+  type SessionClosePort,
   type SessionLinkPort,
 } from '@ptah-extension/task-end-hook';
 import {
@@ -32,7 +37,12 @@ import {
   UnavailableTaskHygieneGitPort,
   type TaskHygieneGitPort,
 } from '@ptah-extension/task-specs';
-import { TOKENS, execGit, type Logger } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  assertSafeRef,
+  execGit,
+  type Logger,
+} from '@ptah-extension/vscode-core';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import { TaskHygieneGitAdapter } from './task-hygiene-git.adapter';
 import {
@@ -59,6 +69,7 @@ const HOST_PORTS = [
   TASK_END_TOKENS.ACTIVITY_PORT,
   TASK_END_TOKENS.PR_STATUS_PORT,
   TASK_END_TOKENS.GIT_READ_RUNNER,
+  TASK_END_TOKENS.SESSION_CLOSE_PORT,
   SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER,
 ] as const;
 
@@ -112,12 +123,20 @@ describe('task completion ledger', () => {
       resolveRepoId: jest.fn(async (): Promise<string | null> => 'repo'),
       resolveMainRoot: jest.fn(async (): Promise<string | null> => main),
     };
-    const run = { prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24', worktreePath: linked };
+    const run = {
+      prNumber: 24,
+      prUrl: 'https://github.com/owner/repo/pull/24',
+      worktreePath: linked,
+    };
     const store = {
       mergedTaskIds: jest.fn(() => new Set(['merged', 'deleted'])),
-      getCloseOutForTask: jest.fn((_repoId: string, taskId: string) => taskId === 'merged' ? run : null),
+      getCloseOutForTask: jest.fn((_repoId: string, taskId: string) =>
+        taskId === 'merged' ? run : null,
+      ),
     };
-    const workspace = { getWorkspaceFolders: jest.fn(() => [linked, main + '/', main]) };
+    const workspace = {
+      getWorkspaceFolders: jest.fn(() => [linked, main + '/', main]),
+    };
     const git = {
       run: jest.fn(async () => ({
         exitCode: 0,
@@ -129,7 +148,13 @@ describe('task completion ledger', () => {
     c.registerInstance(TASK_END_TOKENS.STORE, store);
     c.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, workspace);
     c.registerInstance(TASK_END_TOKENS.GIT_READ_RUNNER, git);
-    return { ledger: c.resolve<TaskCompletionLedger>(token), detector, store, workspace, git };
+    return {
+      ledger: c.resolve<TaskCompletionLedger>(token),
+      detector,
+      store,
+      workspace,
+      git,
+    };
   }
 
   it('maps only this repository’s merged rows and trusts only verified roots', async () => {
@@ -137,33 +162,55 @@ describe('task completion ledger', () => {
     await expect(ledger.readMerged(linked)).resolves.toEqual({
       kind: 'ok',
       repoKey: 'repo',
-      merged: new Map([['merged', { prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24' }]]),
+      merged: new Map([
+        [
+          'merged',
+          { prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24' },
+        ],
+      ]),
       repositoryRoots: [main, linked],
       memoryRoot: main + '/',
     });
     expect(detector.resolveRepoId).toHaveBeenCalledWith(linked);
     expect(store.mergedTaskIds).toHaveBeenCalledWith('repo');
     expect(store.getCloseOutForTask).toHaveBeenCalledWith('repo', 'deleted');
-    expect(git.run).toHaveBeenCalledWith(READ_ONLY_GIT_VECTORS.worktreeList(), main, {
-      timeoutMs: 5_000, maxOutputBytes: 4 * 1024 * 1024, signal: expect.any(AbortSignal),
-    });
+    expect(git.run).toHaveBeenCalledWith(
+      READ_ONLY_GIT_VECTORS.worktreeList(),
+      main,
+      {
+        timeoutMs: 5_000,
+        maxOutputBytes: 4 * 1024 * 1024,
+        signal: expect.any(AbortSignal),
+      },
+    );
   });
 
   it('retains the stored worktree root after Git stops listing it', async () => {
     const { ledger, git } = fixture();
     const before = await ledger.readMerged(main);
-    expect(before).toMatchObject({ kind: 'ok', repositoryRoots: [main, linked] });
-    git.run.mockResolvedValue({ exitCode: 0, stdout: `worktree ${main}\0\0`, stderr: '' });
+    expect(before).toMatchObject({
+      kind: 'ok',
+      repositoryRoots: [main, linked],
+    });
+    git.run.mockResolvedValue({
+      exitCode: 0,
+      stdout: `worktree ${main}\0\0`,
+      stderr: '',
+    });
 
     await expect(ledger.readMerged(main)).resolves.toEqual(before);
   });
 
   it('reports thrown and nonzero worktree listings as unavailable', async () => {
     const { ledger, git } = fixture();
-    git.run.mockRejectedValueOnce(new Error('worktree list failed'))
+    git.run
+      .mockRejectedValueOnce(new Error('worktree list failed'))
       .mockResolvedValueOnce({ exitCode: 1, stdout: '', stderr: 'failed' });
     for (let i = 0; i < 2; i++) {
-      await expect(ledger.readMerged(linked)).resolves.toEqual({ kind: 'unavailable', reason: 'error' });
+      await expect(ledger.readMerged(linked)).resolves.toEqual({
+        kind: 'unavailable',
+        reason: 'error',
+      });
     }
   });
 
@@ -172,12 +219,30 @@ describe('task completion ledger', () => {
     const path = await mkdtemp(resolve(tmpdir(), 'reused-worktree-'));
     try {
       store.getCloseOutForTask.mockReturnValue({
-        prNumber: 24, prUrl: 'https://github.com/owner/repo/pull/24', worktreePath: path,
+        prNumber: 24,
+        prUrl: 'https://github.com/owner/repo/pull/24',
+        worktreePath: path,
       });
-      git.run.mockResolvedValueOnce({ exitCode: 0, stdout: `worktree ${main}\0\0`, stderr: '' })
-        .mockResolvedValueOnce({ exitCode: 0, stdout: path + '\n', stderr: '' });
-      await expect(ledger.readMerged(main)).resolves.toMatchObject({ kind: 'ok', repositoryRoots: [main] });
-      expect(git.run).toHaveBeenCalledWith(READ_ONLY_GIT_VECTORS.commonDir(), path, expect.anything());
+      git.run
+        .mockResolvedValueOnce({
+          exitCode: 0,
+          stdout: `worktree ${main}\0\0`,
+          stderr: '',
+        })
+        .mockResolvedValueOnce({
+          exitCode: 0,
+          stdout: path + '\n',
+          stderr: '',
+        });
+      await expect(ledger.readMerged(main)).resolves.toMatchObject({
+        kind: 'ok',
+        repositoryRoots: [main],
+      });
+      expect(git.run).toHaveBeenCalledWith(
+        READ_ONLY_GIT_VECTORS.commonDir(),
+        path,
+        expect.anything(),
+      );
     } finally {
       await rm(path, { recursive: true, force: true });
     }
@@ -200,8 +265,13 @@ describe('task completion ledger', () => {
 
   it('returns error when the store throws', async () => {
     const { ledger, store } = fixture();
-    store.mergedTaskIds.mockImplementation(() => { throw new Error('store failed'); });
-    await expect(ledger.readMerged(linked)).resolves.toEqual({ kind: 'unavailable', reason: 'error' });
+    store.mergedTaskIds.mockImplementation(() => {
+      throw new Error('store failed');
+    });
+    await expect(ledger.readMerged(linked)).resolves.toEqual({
+      kind: 'unavailable',
+      reason: 'error',
+    });
   });
 
   it('bounds the read to five seconds and leaves requestRescan inert', async () => {
@@ -212,10 +282,17 @@ describe('task completion ledger', () => {
       expect(jest.getTimerCount()).toBe(0);
       expect(detector.cachedRepoId).not.toHaveBeenCalled();
       let finish!: (repoId: string) => void;
-      detector.resolveRepoId.mockReturnValue(new Promise((resolveRepoId) => { finish = resolveRepoId; }));
+      detector.resolveRepoId.mockReturnValue(
+        new Promise((resolveRepoId) => {
+          finish = resolveRepoId;
+        }),
+      );
       const pending = ledger.readMerged(linked);
       await jest.advanceTimersByTimeAsync(5_000);
-      await expect(pending).resolves.toEqual({ kind: 'unavailable', reason: 'timeout' });
+      await expect(pending).resolves.toEqual({
+        kind: 'unavailable',
+        reason: 'timeout',
+      });
       finish('repo');
       await Promise.resolve();
       expect(git.run).not.toHaveBeenCalled();
@@ -299,9 +376,10 @@ describe('curation adapter', () => {
       observations: 'marked-uncurated',
       transcript: 'read-failed',
     });
-    expect(toTaskEndCurationResult({ kind: 'threw', stage: 'pass' })).toEqual(
-      { kind: 'threw', stage: 'pass' },
-    );
+    expect(toTaskEndCurationResult({ kind: 'threw', stage: 'pass' })).toEqual({
+      kind: 'threw',
+      stage: 'pass',
+    });
   });
 
   it('resolves the trigger service lazily, at call time, and returns the converted result', async () => {
@@ -449,7 +527,9 @@ describe('census adapter', () => {
     const { c } = compose();
     const port = c.resolve<CensusPort>(TASK_END_TOKENS.CENSUS_PORT);
     const { start } = bindEngines(c);
-    await expect(port.requestCensus('/repo', abortedSignal())).rejects.toThrow();
+    await expect(
+      port.requestCensus('/repo', abortedSignal()),
+    ).rejects.toThrow();
     expect(start).not.toHaveBeenCalled();
   });
 
@@ -638,30 +718,78 @@ describe('activity adapter', () => {
 });
 
 describe('PR status adapter', () => {
+  it('treats an invalid branch as deterministic and other exceptions as retryable', async () => {
+    const { c } = compose();
+    c.register(TOKENS.GIT_INFO_SERVICE, {
+      useValue: {
+        readPrStatus: async (_root: string, branch: string) => {
+          assertSafeRef(branch);
+          throw new Error('lookup timed out');
+        },
+      },
+    });
+    const port = c.resolve<CloseOutPrStatusPort>(
+      TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT,
+    );
+    await expect(port.prStatus('/repo', '--bad')).resolves.toStrictEqual({
+      kind: 'unknown',
+    });
+    await expect(port.prStatus('/repo', 'feat/x')).resolves.toEqual({
+      kind: 'unknown',
+      lookupFailed: true,
+    });
+  });
+
   it('marks a GitHub lookup failure for scan-level logging', async () => {
     const { c } = compose();
-    c.register(TOKENS.GIT_INFO_SERVICE, { useValue: {
-      readPrStatus: jest.fn().mockResolvedValue({ status: 'unavailable', reason: 'not-authenticated' }),
-    } });
-    const port = c.resolve<CloseOutPrStatusPort>(TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT);
-    await expect(port.prStatus('/repo', 'feat/x')).resolves.toEqual({ kind: 'unknown', lookupFailed: true });
+    c.register(TOKENS.GIT_INFO_SERVICE, {
+      useValue: {
+        readPrStatus: jest.fn().mockResolvedValue({
+          status: 'unavailable',
+          reason: 'not-authenticated',
+        }),
+      },
+    });
+    const port = c.resolve<CloseOutPrStatusPort>(
+      TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT,
+    );
+    await expect(port.prStatus('/repo', 'feat/x')).resolves.toEqual({
+      kind: 'unknown',
+      lookupFailed: true,
+    });
   });
   it('does not report a PR merged into another base as merged', async () => {
     const { c } = compose();
-    c.register(TOKENS.GIT_INFO_SERVICE, { useValue: {
-      readPrStatus: jest.fn().mockResolvedValue({ status: 'ok', pr: {
-        number: 7, url: 'https://github.com/a/b/pull/7', state: 'MERGED',
-        headRefName: 'feat/x', baseRefName: 'release',
-      } }),
-    } });
-    const port = c.resolve<CloseOutPrStatusPort>(TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT);
-    await expect(port.prStatus('/repo', 'feat/x')).resolves.toEqual({ kind: 'unknown' });
+    c.register(TOKENS.GIT_INFO_SERVICE, {
+      useValue: {
+        readPrStatus: jest.fn().mockResolvedValue({
+          status: 'ok',
+          pr: {
+            number: 7,
+            url: 'https://github.com/a/b/pull/7',
+            state: 'MERGED',
+            headRefName: 'feat/x',
+            baseRefName: 'release',
+          },
+        }),
+      },
+    });
+    const port = c.resolve<CloseOutPrStatusPort>(
+      TASK_END_TOKENS.CLOSE_OUT_PR_STATUS_PORT,
+    );
+    await expect(port.prStatus('/repo', 'feat/x')).resolves.toEqual({
+      kind: 'unknown',
+    });
   });
   const unavailable = (
     reason: Extract<GitPrStatusResult, { status: 'unavailable' }>['reason'],
   ): GitPrStatusResult => ({ status: 'unavailable', reason });
   const ok = (state: 'OPEN' | 'CLOSED' | 'MERGED' | 'UNKNOWN') =>
-    ({ status: 'ok', pr: { state }, checks: {} }) as unknown as GitPrStatusResult;
+    ({
+      status: 'ok',
+      pr: { state },
+      checks: {},
+    }) as unknown as GitPrStatusResult;
 
   it('maps every readPrStatus result to the closed answer', () => {
     expect(toTaskEndPrStatus(ok('OPEN'))).toEqual({ kind: 'open' });
@@ -738,7 +866,12 @@ describe('git read runner', () => {
     expect(execGitMock).toHaveBeenCalledWith(
       ['rev-parse', '--git-common-dir'],
       '/repo',
-      { timeoutMs: 5_000, maxOutputBytes: 1024, priority: 'background', signal },
+      {
+        timeoutMs: 5_000,
+        maxOutputBytes: 1024,
+        priority: 'background',
+        signal,
+      },
     );
   });
 
@@ -763,5 +896,44 @@ describe('git read runner', () => {
         spawner,
       },
     );
+  });
+
+  it('SessionClosePort delegates matching and closing when the spawner is bound', async () => {
+    const { c } = compose();
+    const port = c.resolve<SessionClosePort>(
+      TASK_END_TOKENS.SESSION_CLOSE_PORT,
+    );
+
+    const input = {
+      taskId: 'TASK_2026_1',
+      branch: 'feat/task',
+      mainRoot: '/repo',
+      sessionIds: ['s1'],
+    };
+    expect(port.matchForTask(input)).toEqual([]);
+    await expect(port.closeForTask(input)).resolves.toEqual({
+      closed: [],
+      deferred: [],
+      skipped: [],
+    });
+
+    const matchForTask = jest.fn().mockReturnValue(['c-1', 'c-2']);
+    const closeForTask = jest.fn().mockResolvedValue({
+      closed: ['c-1'],
+      deferred: [],
+      skipped: [{ sessionId: 'c-2', reason: 'live-turn' }],
+    });
+    c.register(CLI_AGENT_RUNTIME_TOKENS.SESSION_SPAWNER, {
+      useValue: { closeForTask, matchForTask },
+    });
+
+    expect(port.matchForTask(input)).toEqual(['c-1', 'c-2']);
+    expect(matchForTask).toHaveBeenCalledWith(input);
+    await expect(port.closeForTask(input)).resolves.toEqual({
+      closed: ['c-1'],
+      deferred: [],
+      skipped: [{ sessionId: 'c-2', reason: 'live-turn' }],
+    });
+    expect(closeForTask).toHaveBeenCalledWith(input);
   });
 });

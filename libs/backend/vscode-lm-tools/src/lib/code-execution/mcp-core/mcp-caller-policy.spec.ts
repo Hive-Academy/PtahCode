@@ -1,10 +1,43 @@
 import {
   isCronWriteDenied,
   isToolPermitted,
+  MCP_LEGACY_UNTOKENED_READ_ONLY,
   toolClass,
 } from './mcp-caller-policy';
 
 describe('mcp caller policy', () => {
+  // TASK_2026_2498: the grace period for untokened HTTP callers is over.
+  it('requires a token from every HTTP caller', () => {
+    expect(MCP_LEGACY_UNTOKENED_READ_ONLY).toBe(false);
+  });
+
+  // TASK_2026_2498: `ptah_json_validate` overwrites the file it is given
+  // (`json-namespace.builder.ts`), so a read-only caller must not reach it.
+  it('classifies ptah_json_validate as a file mutation, not a read', () => {
+    expect(toolClass('ptah_json_validate')).toBe('file-mutation');
+    expect(isToolPermitted('ptah_json_validate', 'read-only')).toBe(false);
+    expect(isToolPermitted('ptah_json_validate', 'lane-report')).toBe(false);
+    expect(isToolPermitted('ptah_json_validate', 'privileged')).toBe(true);
+  });
+
+  // TASK_2026_2498: both search tools send an outbound request carrying a
+  // string the caller chose, the reach that already made ptah_web_search
+  // `network`.
+  it('classifies the harness search tools as network', () => {
+    for (const name of [
+      'ptah_web_search',
+      'ptah_harness_search_skills',
+      'ptah_harness_search_mcp_registry',
+    ]) {
+      expect(toolClass(name)).toBe('network');
+      expect(isToolPermitted(name, 'read-only')).toBe(false);
+      expect(isToolPermitted(name, 'lane-report')).toBe(false);
+      expect(isToolPermitted(name, 'privileged')).toBe(true);
+    }
+    // The local listing stays a read.
+    expect(toolClass('ptah_harness_list_installed_mcp')).toBe('read');
+  });
+
   it('classifies read tools, execute_code, browsers, and unknown names', () => {
     expect(toolClass('ptah_workspace_analyze')).toBe('read');
     expect(toolClass('ptah_task_check')).toBe('read');
@@ -18,6 +51,7 @@ describe('mcp caller policy', () => {
     expect(toolClass('ptah_not_a_real_tool')).toBe('agent-control');
     expect(toolClass('ptah_agent_message_control')).toBe('agent-control');
     expect(toolClass('ptah_agent_message_ack')).toBe('agent-control');
+    expect(toolClass('ptah_session_close')).toBe('agent-control');
     expect(toolClass('ptah_session_clear_finished')).toBe('agent-control');
   });
 

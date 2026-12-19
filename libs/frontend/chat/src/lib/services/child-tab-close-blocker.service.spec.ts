@@ -54,11 +54,16 @@ describe('ChildTabCloseBlocker', () => {
   ] as const)('reports live-turn for %s', (_name, status, id, spinner) => {
     openTab(status, id);
     isTabStreaming.mockReturnValue(spinner);
-    get.mockReturnValue({ text: 'hello', files: [], images: [] });
 
     expect(blocker.blockerOf('a')).toBe('live-turn');
     expect(findTabByIdAcrossWorkspaces).toHaveBeenCalledWith('a');
-    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('reports unsent input when a streaming tab also has a draft', () => {
+    openTab('streaming');
+    get.mockReturnValue({ text: 'hello', files: [], images: [] });
+
+    expect(blocker.blockerOf('a')).toBe('unsent-input');
   });
 
   it('prioritizes a pending permission prompt over a live turn', () => {
