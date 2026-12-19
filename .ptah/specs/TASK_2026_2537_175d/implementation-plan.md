@@ -371,9 +371,10 @@ All checks use the project names `@ptah-extension/chat-ui`, `@ptah-extension/cha
 
 Files (nothing else):
 
-- New `PL/inspector-limits-bars.component.ts` (`InspectorLimitsBarsComponent`), adapted from the
-  deleted ledger (reference copy in the ignored `.ptah/tmp/limits-bars-ref/`)
-- New `PL/inspector-limits-bars.component.spec.ts`
+- `PL/inspector-limits-ledger.component.ts` (`InspectorLimitsLedgerComponent`): restored
+  unchanged from `1ad6876c5a^` in one commit, then adapted in the next commit (the four gaps of
+  Part 0.4 and the decided Q1 style)
+- `PL/inspector-limits-ledger.component.spec.ts`: restored, then rewritten for the new layout
 - `PL/inspector-limit-presentation.spec.ts`: new mapping cases only
 
 Not in Phase 1 (moved to Phase 2): the `view` input and `@switch` in
@@ -467,9 +468,11 @@ TASK_2026_2539_59dd. This task has 2 phases.
 | Q4 | Toggle location: the PLAN LIMITS header only, beside the section title. |
 | Q5 | Toggle scope: the session inspector sidebar only. |
 | Q6 | CHANGED 2026-12-19: Phase 3 is dropped. The dials defects (A6) are tracked in the follow-up task TASK_2026_2539_59dd and are out of scope here. This task does not touch `inspector-limits-dials.component.ts`. This task has 2 phases. |
-| Q7 | Implicit in the approval of Phase 1: the ledger rows come back as an opt-in view, without the strip. |
-| Name | The parent names the component `InspectorLimitsBarsComponent` (`ptah-inspector-limits-bars`, file `PL/inspector-limits-bars.component.ts`). The code is adapted from the deleted ledger. This replaces the "keep the ledger name" convention above. |
+| Q7 | DECIDED 2026-12-19 by the user's own words: YES. The ledger rows come back as an opt-in view, without the chip strip. He wants "a simple toggle beside the title" that shows either the pie-chart form or the progress-bar form, and nothing replaced. |
+| Name | FINAL 2026-12-19: the component keeps its restored name `InspectorLimitsLedgerComponent` (`ptah-inspector-limits-ledger`, file `PL/inspector-limits-ledger.component.ts`). The user sees the label "Bars". The first Phase 1 commit `4f09f720a1` used the name `InspectorLimitsBarsComponent`. The parent then asked for a restore-then-adapt history, so commit `e7d76c0064` restores the ledger unchanged and the next commit moves the reviewed code onto it and deletes the bars files. History is not rewritten. |
 | Phase 1 scope | Add the component and its spec only. Do not change `InspectorLimitsLanesComponent`: no `view` input and no `@switch` yet (moved to Phase 2). No user-visible change. |
+| Height | RECORDED 2026-12-19: ten windows need about 444 px as the ledger and about 366 px as the dials (`TASK_2026_2492_b6ba/context.md:24–26`). This is acceptable because the ledger view is opt-in and the dials stay the default. |
+| e2e (gap 4) | No e2e selector tests the old ledger layout (commit `2d6376d84d` moved the fixtures to the dials). The name `'ledger-open'` at `plan-limits-visual.e2e.spec.ts:239` is only a screenshot file name in a dials scenario. It stays, because a change would alter a dials test. Ledger e2e selectors come in Phase 2. |
 | Disclosure | One disclosure button for each provider panel, never two. The window rows are not buttons. Each row gives its accessible name (`cell.ariaLabel`) as text, and its visual parts are `aria-hidden`. This replaces the "each row is a button" text in B5. |
 
 ## Option record (no open questions; all decided on 2026-12-19, see "Decisions" above)

@@ -1,25 +1,18 @@
-import { ChangeDetectionStrategy, Component, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, input } from '@angular/core';
 import {
   PtahTooltipDirective,
   PlanLimitUsageRowsComponent,
   ProviderMarkComponent,
 } from '@ptah-extension/ui';
 import {
-  usageHasRows,
   LEDGER_SEGMENTS,
+  usageHasRows,
   type InspectorLimitProvider,
 } from './inspector-limit-presentation';
+import { StatsTileExpansionState } from './stats-tile-expansion.state';
+import { newPanelId } from './stats-tile.styles';
+import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
 
-/**
- * The open state of the inspector's plan-limit section (TASK_2026_2492,
- * concept D "Ledger"): one row per limit window, in a fixed five-column grid,
- * so the bars and the percents line up down the whole section.
- *
- * It reads the same cells as the closed strip, so the two states can never
- * disagree. Beside the windows it keeps the facts the strip leaves out: the
- * provider notice, the owner lines, and the tiles that are not windows
- * (credits, individual allowance, local usage).
- */
 @Component({
   selector: 'ptah-inspector-limits-ledger',
   standalone: true,
@@ -32,170 +25,192 @@ import {
   template: `
     <div data-testid="limits-ledger">
       @for (provider of providers(); track provider.id) {
+        @let open = isOpen(provider.id);
         <div
-          class="limit-row"
+          class="provider"
           data-testid="limit-provider"
           [attr.data-provider-id]="provider.id"
+          (keydown.escape)="close($event, provider.id, disclosure)"
         >
-          <div class="prov-head">
+          <button
+            #disclosure
+            type="button"
+            class="disclose"
+            data-testid="limit-cell-disclose"
+            [ptahTooltip]="nameTooltip(provider)"
+            [attr.aria-expanded]="open"
+            [attr.aria-controls]="panelIdOf(provider.id)"
+            [attr.aria-label]="discloseLabel(provider, open)"
+            (click)="toggle(provider.id)"
+          >
             <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
             <span class="prov-name">{{ provider.label }}</span>
-            <!-- Two accounts of one provider share a name; the account is
-                 what tells their blocks apart. -->
             @if (provider.account) {
-              <span class="prov-account" data-testid="limit-account">{{
-                provider.account
-              }}</span>
+              <span class="prov-account" data-testid="limit-account">{{ provider.account }}</span>
             }
-          </div>
+            <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
+              <path
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M6 9l6 6 6-6"
+              />
+            </svg>
+          </button>
           @for (family of provider.families; track family.group) {
             @if (family.group) {
-              <p class="fam-row" [attr.data-family]="family.group">
+              <p class="fam-row" [attr.data-family]="family.group" [ptahTooltip]="family.tooltip">
                 {{ family.group }}
               </p>
             }
-            @for (cell of family.cells; track cell.id) {
-              <button
-                type="button"
-                class="row"
-                data-testid="limit-row"
-                [attr.data-window-key]="cell.windowKey"
-                [attr.data-state]="cell.state"
-                [ptahTooltip]="cell.tooltip"
-                [attr.aria-label]="cell.ariaLabel"
-              >
-                <span class="row-ind" aria-hidden="true"></span>
-                <span class="row-win">{{ cell.label }}</span>
-                <span class="segs" aria-hidden="true">
-                  @for (segment of segments; track segment) {
-                    <i [class.on]="segment <= cell.filledSegments"></i>
-                  }
-                </span>
-                <span class="row-pct">{{
-                  cell.percentText ? cell.percentText + '%' : cell.placeholder
-                }}</span>
-                <span class="row-flag" aria-hidden="true">{{
-                  cell.flagGlyph
-                }}</span>
-              </button>
+            @if (family.cells.length) {
+              <ul class="windows">
+                @for (cell of family.cells; track cell.id) {
+                  <li
+                    class="row"
+                    data-testid="limit-row"
+                    [attr.data-window-key]="cell.windowKey"
+                    [attr.data-state]="cell.state"
+                    [ptahTooltip]="cell.tooltip"
+                  >
+                    <span class="sr-only">{{ cell.ariaLabel }}</span>
+                    <span class="row-win" aria-hidden="true">{{ cell.label }}</span>
+                    <span class="segs" aria-hidden="true">
+                      @for (segment of segments; track segment) {
+                        <i [attr.data-on]="segment <= cell.filledSegments ? '' : null"></i>
+                      }
+                    </span>
+                    <span class="row-pct" aria-hidden="true">{{
+                      cell.percentText ? cell.percentText + '%' : cell.placeholder || '—'
+                    }}</span>
+                    <span class="row-flag" aria-hidden="true">{{ cell.flagGlyph }}</span>
+                  </li>
+                }
+              </ul>
             }
           }
-          <!-- A provider that reports no window reports recorded usage
-               instead. The shared rows render every cell and the spend by
-               period, so the open state holds the whole reading. -->
-          @if (provider.usage; as usage) {
-            @if (usageHasRows(usage)) {
-              <ptah-plan-limit-usage-rows
-                data-testid="limit-usage-rows"
-                [usage]="usage"
-                [cardTitle]="provider.label"
-                density="dense"
-                [reasonClamped]="false"
-              />
-            } @else {
-              <!-- The chat builder puts the whole reading in the digest, so
-                   the open state shows that rather than an empty list. -->
-              <p class="prov-note" data-testid="limit-usage-summary">
-                {{ usage.summary }}
-              </p>
-            }
-          }
-          <!-- The usage rows carry their own reason line, so repeating it
-               here would print the same sentence twice. -->
           @if (reasonLine(provider); as reason) {
-            <p class="prov-note" data-testid="limits-ledger-reason">
-              {{ reason }}
-            </p>
+            <p class="prov-note" data-testid="limits-ledger-reason">{{ reason }}</p>
           }
-          @for (line of provider.ownerDetails; track $index) {
-            <p class="prov-note" data-testid="limits-ledger-owner">
-              {{ line }}
-            </p>
-          }
-          <!-- Credits, individual allowance and local usage are not windows,
-               so they keep their own line under the provider's windows. -->
-          @for (tile of provider.extraTiles; track tile.id) {
-            <p
-              class="prov-extra"
-              [attr.data-tile-id]="tile.id"
-              data-testid="plan-extra-tile"
-            >
-              <span>{{ tile.label }}</span>
-              <span class="prov-extra-value">{{ tile.value }}</span>
-            </p>
-            <!-- The reset and the source qualify the value above, so dropping
-                 them would leave an unqualified number. -->
-            @if (tile.chip; as chip) {
-              @if (chip.text !== tile.value) {
-                <p class="prov-note">{{ chip.text }}</p>
+          <div class="detail-panel" [id]="panelIdOf(provider.id)" [hidden]="!open" data-testid="limit-detail">
+            @for (family of provider.families; track family.group) {
+              @for (cell of family.cells; track cell.id) {
+                <p class="det-item" [attr.data-window-key]="cell.windowKey">
+                  @if (family.group) {
+                    {{ family.group }} · {{ cell.tooltip }}
+                  } @else {
+                    {{ cell.tooltip }}
+                  }
+                </p>
               }
             }
-            @if (tile.resetLine) {
-              <p class="prov-note">{{ tile.resetLine }}</p>
+            @if (provider.usage; as usage) {
+              @if (usageHasRows(usage)) {
+                <ptah-plan-limit-usage-rows
+                  data-testid="limit-usage-rows"
+                  [usage]="usage"
+                  [cardTitle]="provider.label"
+                  density="dense"
+                  [reasonClamped]="false"
+                />
+              } @else {
+                <p class="det-item" data-testid="limit-usage-summary">{{ usage.summary }}</p>
+              }
             }
-          }
+            @for (line of provider.ownerDetails; track $index) {
+              <p class="det-item" data-testid="limit-detail-owner">{{ line }}</p>
+            }
+            @for (tile of provider.extraTiles; track tile.id) {
+              <p class="det-item" [attr.data-tile-id]="tile.id" data-testid="plan-extra-tile">
+                @if (tile.id.startsWith(spendPrefix)) {
+                  {{ tile.detailLines.join(' · ') }}
+                } @else {
+                  {{ tile.label }}: {{ tile.value }}
+                }
+              </p>
+            }
+          </div>
         </div>
       }
     </div>
   `,
   styles: `
-    .limit-row + .limit-row {
+    :host {
+      --ledger-muted: var(--base-content-muted, oklch(var(--bcm, var(--bc))));
+      display: block;
+      color: var(--base-content, oklch(var(--bc)));
+      font-size: 11px;
+    }
+    .provider + .provider {
       margin-top: var(--ptah-space-1);
       border-top: 1px solid var(--surface-border);
     }
-    .prov-head {
+    .disclose {
       display: flex;
       align-items: center;
       gap: var(--ptah-space-2);
-      height: 20px;
-    }
-    .prov-account {
-      flex: none;
-      font-family: ui-monospace, monospace;
-      font-size: 10px;
-      color: var(--base-content-muted);
-    }
-    .prov-name {
-      min-width: 0;
-      max-width: 100%;
-      overflow: hidden;
-      font-size: 11px;
-      font-weight: 600;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--base-content);
-    }
-    /* One grid on every row, so a bar never moves between providers. */
-    .row {
-      display: grid;
-      grid-template-columns: 16px 56px 1fr 40px 12px;
-      align-items: center;
-      gap: var(--ptah-space-2);
       width: 100%;
-      height: 24px;
+      min-height: 24px;
       padding: 0;
       border: 0;
+      border-radius: var(--rounded-btn);
       background: transparent;
-      color: var(--base-content);
       font: inherit;
-      text-align: left;
+      color: inherit;
       cursor: pointer;
     }
-    .row:hover {
+    .disclose:hover {
       background: var(--surface-block-fill-hover);
     }
-    /* base-content, not primary: primary is about 1.40:1 on the light
-       surface and fails the 3:1 minimum for a focus indicator. */
-    .row:focus-visible {
-      outline: 2px solid var(--base-content);
+    .disclose:focus-visible {
+      outline: 2px solid var(--base-content, oklch(var(--bc)));
       outline-offset: -2px;
     }
-    /* The empty first cell indents the bar under the mark column. */
-    .row-ind {
-      width: 100%;
-      min-width: 0;
-      height: 2px;
-      background: transparent;
+    .prov-name,
+    .prov-account {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .prov-name {
+      font-weight: 600;
+    }
+    .prov-account {
+      padding-inline: var(--ptah-space-1);
+      border: 1px solid var(--surface-border);
+      border-radius: var(--rounded-btn);
+      font-family: ui-monospace, monospace;
+      font-size: 10px;
+      color: var(--ledger-muted);
+    }
+    .chev-ic {
+      flex: none;
+      margin-left: auto;
+      width: 12px;
+      height: 12px;
+      transition: transform var(--ptah-duration-fast) var(--ptah-ease-standard);
+    }
+    .disclose[aria-expanded='true'] .chev-ic {
+      transform: rotate(180deg);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .chev-ic {
+        transition: none;
+      }
+    }
+    .windows {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    .row {
+      display: grid;
+      grid-template-columns: 56px minmax(0, 1fr) 40px 12px;
+      align-items: center;
+      gap: var(--ptah-space-2);
+      min-height: 24px;
     }
     .row-win {
       min-width: 0;
@@ -203,7 +218,7 @@ import {
       font-size: 11px;
       text-overflow: ellipsis;
       white-space: nowrap;
-      color: var(--base-content-muted);
+      color: var(--ledger-muted);
     }
     .row-pct {
       font-size: 12px;
@@ -226,16 +241,12 @@ import {
     }
     .segs i {
       flex: 1;
-      border-radius: 1px;
+      border-radius: var(--rounded-btn);
       background: var(--surface-border);
     }
-    .segs i.on {
+    .segs i[data-on] {
       background: currentColor;
     }
-    /* The state sits on the row, so segments, percent and flag share one ink.
-       It comes from the window's state field, never the percent, and it rides
-       the data-state attribute, not a class: ui-class-audit cannot prove a
-       built class expression safe. */
     .row[data-state='healthy'] {
       color: var(--state-ink-done);
     }
@@ -246,57 +257,93 @@ import {
       color: var(--state-ink-err);
     }
     .row[data-state='unconfirmed'] {
-      color: var(--state-ink-idle);
+      color: var(--state-ink-idle, var(--ledger-muted));
     }
     .row[data-state='muted'] {
-      color: var(--base-content-muted);
+      color: var(--ledger-muted);
     }
-    /* Not confirmed reads without a sixth ink: one dashed track, same fill. */
-    .row[data-state='unconfirmed'] .segs {
-      height: 8px;
-      padding: 1px;
-      border: 1px dashed currentColor;
-      border-radius: 2px;
+    .row[data-state='unconfirmed'] .segs i {
+      outline: 1px dashed currentColor;
+      outline-offset: -1px;
     }
-    .fam-row {
-      min-width: 0;
-      height: 18px;
-      margin: 0;
-      padding-left: 28px;
-      overflow: hidden;
-      font-size: 11px;
-      line-height: 1.6;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      color: var(--base-content-muted);
+    .row[data-state='unconfirmed'] .segs i[data-on] {
+      background: color-mix(in oklch, currentColor 45%, transparent);
     }
+    .fam-row,
     .prov-note {
       margin: 0;
-      padding-left: 24px;
-      font-size: 11px;
-      line-height: 1.4;
-      color: var(--base-content-muted);
-    }
-    .prov-extra {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: var(--ptah-space-2);
-      margin: 0;
-      padding-left: 24px;
-      font-size: 11px;
+      overflow-wrap: anywhere;
       line-height: 1.5;
-      color: var(--base-content-muted);
+      color: var(--ledger-muted);
     }
-    .prov-extra-value {
+    .fam-row {
+      margin-top: var(--ptah-space-1);
       font-weight: 600;
-      font-variant-numeric: tabular-nums;
+    }
+    .detail-panel {
+      margin-top: var(--ptah-space-1);
+      padding: var(--ptah-space-2);
+      border-top: 1px solid var(--surface-border);
+      background: var(--surface-block-fill);
+      line-height: 1.5;
+      color: var(--ledger-muted);
+    }
+    .det-item {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .det-item + .det-item {
+      border-top: 1px solid var(--surface-border);
+      margin-top: var(--ptah-space-1);
+      padding-top: var(--ptah-space-1);
     }
   `,
 })
 export class InspectorLimitsLedgerComponent {
+  protected readonly spendPrefix = SPEND_TILE_PREFIX;
   readonly providers = input.required<readonly InspectorLimitProvider[]>();
+  readonly sessionId = input<string | null>(null);
+
   protected readonly usageHasRows = usageHasRows;
+  protected readonly segments = Array.from(
+    { length: LEDGER_SEGMENTS },
+    (_unused, index) => index + 1,
+  );
+
+  private readonly expansion =
+    inject(StatsTileExpansionState, { optional: true }) ??
+    new StatsTileExpansionState();
+
+  /** Document-unique prefix, so two inspectors never share an `aria-controls`. */
+  private readonly panelPrefix = newPanelId();
+  private readonly panelIds = new Map<string, string>();
+
+  protected panelIdOf(providerId: string): string {
+    const known = this.panelIds.get(providerId);
+    if (known) return known;
+    // A provider id can hold characters an id attribute reads badly, so the
+    // id is the panel prefix plus the provider's position, never the raw id.
+    const id = `${this.panelPrefix}-${this.panelIds.size + 1}`;
+    this.panelIds.set(providerId, id);
+    return id;
+  }
+
+  /** A plain method: `sessionKey` records the host in a map, which a `computed` must not do. */
+  protected isOpen(providerId: string): boolean {
+    return this.expansion.isOpen(this.expansionKey(), providerId);
+  }
+
+  protected toggle(providerId: string): void {
+    this.expansion.toggle(this.expansionKey(), providerId);
+  }
+
+  protected close(event: Event, providerId: string, disclosure: HTMLButtonElement): void {
+    if (!this.isOpen(providerId)) return;
+    event.stopPropagation();
+    event.preventDefault();
+    this.expansion.setOpen(this.expansionKey(), providerId, false);
+    disclosure.focus();
+  }
 
   /**
    * The provider notice, or `null` when the usage rows already print that
@@ -311,9 +358,31 @@ export class InspectorLimitsLedgerComponent {
       provider.reason === usage.reason;
     return printedByRows ? null : provider.reason;
   }
-  /** 1…`LEDGER_SEGMENTS`, so an index compares with `filledSegments`. */
-  protected readonly segments = Array.from(
-    { length: LEDGER_SEGMENTS },
-    (_unused, index) => index + 1,
-  );
+
+  protected nameTooltip(provider: InspectorLimitProvider): string {
+    return provider.account
+      ? `${provider.label} (${provider.account})`
+      : provider.label;
+  }
+
+  /**
+   * Name the account and count only the reported windows.
+   */
+  protected discloseLabel(provider: InspectorLimitProvider, open: boolean): string {
+    // The families partition the same cells, so only the flat list is counted,
+    // and the stand-in cell of a provider with no window counts none: a name
+    // must not promise a window that is not there.
+    const windows = provider.cells.filter(
+      (cell) => cell.windowKey !== null,
+    ).length;
+    const name = this.nameTooltip(provider);
+    if (open) return `Hide the plan limit detail of ${name}`;
+    return windows === 0
+      ? `Show the plan limit detail of ${name}`
+      : `Show every plan limit window of ${name}, ${windows} in total`;
+  }
+
+  private expansionKey(): string {
+    return this.expansion.sessionKey(this, this.sessionId());
+  }
 }

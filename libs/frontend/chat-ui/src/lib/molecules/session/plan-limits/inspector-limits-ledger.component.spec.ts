@@ -1,11 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import type { PlanWindowKey, PlanWindowState } from '@ptah-extension/shared';
 import type { PlanLimitCardVm } from '@ptah-extension/ui';
-import {
-  inspectorLimitProviders,
-  LEDGER_SEGMENTS,
-} from './inspector-limit-presentation';
+import { inspectorLimitProviders } from './inspector-limit-presentation';
 import { InspectorLimitsLedgerComponent } from './inspector-limits-ledger.component';
+import { StatsTileExpansionState } from './stats-tile-expansion.state';
 import type {
   PlanLimitTileModel,
   ProviderLaneLimitModel,
@@ -61,6 +59,7 @@ const windowTile = (
 });
 
 const claude: ProviderLaneLimitModel = {
+  accountId: 'work',
   id: 'provider:claude',
   label: 'Claude',
   ownerState: 'single',
@@ -68,7 +67,7 @@ const claude: ProviderLaneLimitModel = {
   ownerDetails: ['2 accounts · Limits not tracked'],
   card: card('claude', 'Retry in 4 minutes'),
   windows: [
-    windowTile('c5', '5 Hour', 'five_hour', 18, 'ok'),
+    windowTile('c5', '5 Hour', 'five_hour', 18, 'ok', 'Models'),
     windowTile('c7', 'Weekly', 'weekly', 41, 'ok'),
     {
       id: 'local',
@@ -85,21 +84,138 @@ const claude: ProviderLaneLimitModel = {
   ],
 };
 
-const render = (models: readonly ProviderLaneLimitModel[]) => {
+function render(models: readonly ProviderLaneLimitModel[]) {
   TestBed.configureTestingModule({ imports: [InspectorLimitsLedgerComponent] });
   const fixture = TestBed.createComponent(InspectorLimitsLedgerComponent);
-  fixture.componentRef.setInput('providers', inspectorLimitProviders(models));
+  const providers = inspectorLimitProviders(models);
+  fixture.componentRef.setInput('providers', providers);
   fixture.detectChanges();
-  return fixture.nativeElement as HTMLElement;
-};
+  const root = fixture.nativeElement as HTMLElement;
+  return { fixture, root, providers };
+}
 
 describe('InspectorLimitsLedgerComponent', () => {
   afterEach(() => TestBed.resetTestingModule());
 
+  it.each<[number | undefined, PlanWindowState, number, string, string]>([
+    [0, 'ok', 0, '0%', 'healthy'],
+    [5, 'ok', 0, '5%', 'healthy'],
+    [40, 'ok', 4, '40%', 'healthy'],
+    [100, 'limit-reached', 10, '100%', 'at-limit'],
+    [72, 'not-confirmed', 7, '72%', 'unconfirmed'],
+    [undefined, 'usage-unknown', 0, 'n/a', 'muted'],
+    [undefined, 'near-limit', 0, '—', 'warning'],
+  ])('renders %s percent (%s) with %i lit segments', (percent, state, count, value, ink) => {
+    const { root, providers } = render([{
+      ...claude,
+      windows: [windowTile('week', 'Weekly', 'weekly', percent, state)],
+    }]);
+    const row = root.querySelector('ul > li[data-window-key="weekly"]');
+    expect(row?.getAttribute('data-state')).toBe(ink);
+    expect(row?.querySelector('.row-pct')?.textContent?.trim()).toBe(value);
+    expect(row?.querySelectorAll('.segs i')).toHaveLength(10);
+    expect(providers[0]?.cells[0]?.filledSegments).toBe(count);
+    expect(row?.querySelectorAll('.segs i[data-on]')).toHaveLength(count);
+  });
+
+  it('shows the no-source stand-in without counting it as a window', () => {
+    const { root } = render([{ ...claude, windows: [] }]);
+    expect(root.querySelector('li .row-win')?.textContent).toBe('No source');
+    expect(root.querySelectorAll('li [data-on]')).toHaveLength(0);
+    expect(root.querySelector('button')?.getAttribute('aria-label')).toBe(
+      'Show the plan limit detail of Claude (work)',
+    );
+  });
+
+  it('exposes each window once as text without adding focus targets', () => {
+    const { root, providers } = render([claude]);
+    const rows = root.querySelectorAll('ul > li');
+    expect(rows).toHaveLength(2);
+    rows.forEach((row, index) => {
+      expect(row.querySelector('.sr-only')?.textContent).toBe(providers[0]?.cells[index]?.ariaLabel);
+      expect(row.querySelectorAll(':scope > [aria-hidden="true"]')).toHaveLength(4);
+      expect(row.hasAttribute('tabindex')).toBe(false);
+      expect(row.querySelector('button, a, input, [tabindex]')).toBeNull();
+    });
+  });
+
+  it('keeps one disclosure and a distinct, persistent panel per provider', () => {
+    const { fixture, root } = render([claude, { ...claude, id: 'other', accountId: 'personal' }]);
+    const buttons = root.querySelectorAll('button');
+    const panels = root.querySelectorAll<HTMLElement>('[data-testid="limit-detail"]');
+    expect(buttons).toHaveLength(2);
+    expect(panels).toHaveLength(2);
+    expect(panels[0]?.id).not.toBe(panels[1]?.id);
+    buttons.forEach((button, index) => {
+      const panel = panels.item(index);
+      expect(button.type).toBe('button');
+      const expectOpen = (open: boolean) => {
+        expect(button.getAttribute('aria-expanded')).toBe(String(open));
+        expect(button.getAttribute('aria-controls')).toBe(panel.id);
+        expect(document.getElementById(panel.id)).toBe(panel);
+        expect(panel.hidden).toBe(!open);
+        expect(panels.item(1 - index).hidden).toBe(true);
+      };
+      expectOpen(false);
+      button.click();
+      fixture.detectChanges();
+      expectOpen(true);
+      button.click();
+      fixture.detectChanges();
+      expectOpen(false);
+    });
+  });
+
+  it.each(['button', 'panel'])('closes on Escape from the %s and focuses its disclosure', (from) => {
+    const { fixture, root } = render([claude, { ...claude, id: 'second' }]);
+    const button = root.querySelectorAll('button').item(1);
+    button.click();
+    fixture.detectChanges();
+    const panel = root.querySelectorAll<HTMLElement>('[data-testid="limit-detail"]').item(1);
+    const target = from === 'button' ? button : panel.querySelectorAll('p').item(0);
+    if (from === 'panel') target.tabIndex = -1;
+    target.focus();
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    expect(panel.hidden).toBe(true);
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('keys the shared expansion state by session and provider', () => {
+    TestBed.configureTestingModule({ providers: [StatsTileExpansionState] });
+    const { fixture, root } = render([claude]);
+    fixture.componentRef.setInput('sessionId', 'first');
+    fixture.detectChanges();
+    const button = root.querySelectorAll('button').item(0);
+    button.click();
+    fixture.detectChanges();
+    expect(TestBed.inject(StatsTileExpansionState).isOpen('first', claude.id)).toBe(true);
+    fixture.componentRef.setInput('sessionId', 'second');
+    fixture.detectChanges();
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps the heading and reason visible and groups window, owner and tile details', () => {
+    const { root, fixture } = render([claude]);
+    expect(root.querySelector('[data-family]')?.textContent?.trim()).toBe('Models');
+    expect(root.querySelector('[data-testid="limit-account"]')?.textContent).toBe('work');
+    expect(root.querySelector('[data-testid="limits-ledger-reason"]')?.textContent).toContain('Retry');
+    const button = root.querySelectorAll('button').item(0);
+    expect(button.getAttribute('aria-label')).toBe('Show every plan limit window of Claude (work), 2 in total');
+    button.click();
+    fixture.detectChanges();
+    expect(button.getAttribute('aria-label')).toBe('Hide the plan limit detail of Claude (work)');
+    const detail = root.querySelector('[data-testid="limit-detail"]');
+    expect(detail?.textContent).toContain('Models · Claude');
+    expect(detail?.textContent).toContain('2 accounts · Limits not tracked');
+    expect(detail?.textContent).toContain('Local usage: 4.1k tokens');
+  });
+
   it('shows every usage cell of a provider that reports no window', () => {
     const reason =
       'OpenCode does not report plan limits. Showing usage from this machine.';
-    const root = render([
+    const { root } = render([
       {
         id: 'provider:opencode',
         label: 'OpenCode',
@@ -131,7 +247,7 @@ describe('InspectorLimitsLedgerComponent', () => {
 
   it('falls back to the usage digest when the block carries no cell', () => {
     const reason = 'OpenCode does not report plan limits.';
-    const root = render([
+    const { root } = render([
       {
         id: 'provider:opencode',
         label: 'OpenCode',
@@ -153,129 +269,5 @@ describe('InspectorLimitsLedgerComponent', () => {
     expect(
       root.querySelector('[data-testid="limits-ledger-reason"]')?.textContent?.trim(),
     ).toBe(reason);
-  });
-
-  it('renders one row per window with the full window name and percent', () => {
-    const root = render([claude]);
-    const rows = [...root.querySelectorAll('.row')];
-    expect(rows).toHaveLength(2);
-    expect(rows.map((r) => r.querySelector('.row-win')?.textContent?.trim())).toEqual([
-      '5 Hour',
-      'Weekly',
-    ]);
-    expect(rows.map((r) => r.querySelector('.row-pct')?.textContent?.trim())).toEqual([
-      '18%',
-      '41%',
-    ]);
-  });
-
-  it('draws the bar as ten segments and lights them from the percent', () => {
-    const root = render([claude]);
-    const rows = [...root.querySelectorAll('.row')];
-    const lit = (row: Element) => row.querySelectorAll('.segs i.on').length;
-    expect(rows[0]?.querySelectorAll('.segs i')).toHaveLength(LEDGER_SEGMENTS);
-    // Floored: 18% lights one segment, 41% lights four.
-    expect(lit(rows[0] as Element)).toBe(1);
-    expect(lit(rows[1] as Element)).toBe(4);
-  });
-
-  it('fills the bar of a reached limit whatever the last reading was', () => {
-    const root = render([
-      { ...claude, windows: [windowTile('x', 'Monthly', 'monthly', 4, 'limit-reached')] },
-    ]);
-    const row = root.querySelector('.row');
-    expect(row?.getAttribute('data-state')).toBe('at-limit');
-    expect(row?.querySelectorAll('.segs i.on')).toHaveLength(LEDGER_SEGMENTS);
-    expect(row?.querySelector('.row-flag')?.textContent?.trim()).toBe('■');
-  });
-
-  it('shows n/a instead of a zero when the usage is unknown', () => {
-    const root = render([
-      { ...claude, windows: [windowTile('x', 'Weekly', 'weekly', undefined, 'usage-unknown')] },
-    ]);
-    const row = root.querySelector('.row');
-    expect(row?.querySelector('.row-pct')?.textContent?.trim()).toBe('n/a');
-    expect(row?.querySelectorAll('.segs i.on')).toHaveLength(0);
-    expect(row?.getAttribute('data-state')).toBe('muted');
-  });
-
-  it('gives every row an accessible name that carries the status', () => {
-    const root = render([claude]);
-    for (const button of root.querySelectorAll('button')) {
-      const label = button.getAttribute('aria-label')?.trim() ?? '';
-      expect(label.length).toBeGreaterThan(0);
-    }
-    expect(root.querySelector('.row')?.getAttribute('aria-label')).toBe(
-      'Claude, 5 Hour, 18 percent used, healthy',
-    );
-  });
-
-  it('puts no flow content inside a row button', () => {
-    const root = render([claude]);
-    for (const button of root.querySelectorAll('button')) {
-      expect(
-        button.querySelector('div, p, section, ul, ol, li, h1, h2, h3, h4, h5, h6, table'),
-      ).toBeNull();
-    }
-  });
-
-  it('hides the bar, the indent and the flag from the accessible name', () => {
-    const root = render([claude]);
-    for (const selector of ['.segs', '.row-ind', '.row-flag']) {
-      for (const node of root.querySelectorAll(selector)) {
-        expect(node.getAttribute('aria-hidden')).toBe('true');
-      }
-    }
-  });
-
-  it('keeps the reason, the owner lines and the non-window tiles', () => {
-    const root = render([claude]);
-    expect(
-      root.querySelector('[data-testid="limits-ledger-reason"]')?.textContent?.trim(),
-    ).toBe('Retry in 4 minutes');
-    expect(
-      root.querySelector('[data-testid="limits-ledger-owner"]')?.textContent?.trim(),
-    ).toBe('2 accounts · Limits not tracked');
-    const extra = root.querySelector('[data-testid="plan-extra-tile"]');
-    expect(extra?.getAttribute('data-tile-id')).toBe('local');
-    expect(extra?.textContent).toContain('4.1k tokens');
-  });
-
-  it('heads each model family with its own line', () => {
-    const root = render([
-      {
-        ...claude,
-        label: 'Antigravity',
-        card: card('antigravity'),
-        ownerDetails: [],
-        windows: [
-          windowTile('g5', '5 Hour', 'other:g-five_hour', 1, 'not-confirmed', 'Gemini Models'),
-          windowTile('c5', '5 Hour', 'other:c-five_hour', 0, 'not-confirmed', 'Claude models'),
-        ],
-      },
-    ]);
-    expect([...root.querySelectorAll('.fam-row')].map((n) => n.textContent?.trim())).toEqual([
-      'Gemini Models',
-      'Claude models',
-    ]);
-    expect(root.querySelectorAll('.row')).toHaveLength(2);
-  });
-
-  it('shows a provider without a window as one no-source row', () => {
-    const root = render([
-      {
-        id: 'provider:zed',
-        label: 'Zed',
-        ownerState: 'untracked',
-        message: 'The CLI returned no reading',
-        ownerDetails: [],
-        card: card('zed'),
-        windows: [],
-      },
-    ]);
-    const row = root.querySelector('.row');
-    expect(row?.querySelector('.row-win')?.textContent?.trim()).toBe('No source');
-    expect(row?.querySelector('.row-pct')?.textContent?.trim()).toBe('n/a');
-    expect(row?.getAttribute('aria-label')).toContain('unknown, not zero');
   });
 });
