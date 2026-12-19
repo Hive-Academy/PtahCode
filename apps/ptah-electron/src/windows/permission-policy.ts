@@ -182,15 +182,17 @@ export function installPermissionPolicy(
       // macOS: the page-level grant is not enough. The OS shows its own
       // microphone prompt only when the app asks for it, and a denied OS
       // permission must deny the request instead of opening a silent device.
-      // `Promise.resolve().then` also turns a synchronous throw into a denial.
-      Promise.resolve()
-        .then(askMicrophoneAccess)
-        .then(
-          (osGranted) => callback(osGranted),
+      void (async () => {
+        let osGranted = false;
+        try {
+          osGranted = await askMicrophoneAccess();
+        } catch {
           // degradation-audit: reported - a failed OS query denies the request, and the
           // voice loop shows its "Microphone permission was denied" error.
-          () => callback(false),
-        );
+          osGranted = false;
+        }
+        callback(osGranted);
+      })();
     },
   );
   shellContents.session.setPermissionCheckHandler(
