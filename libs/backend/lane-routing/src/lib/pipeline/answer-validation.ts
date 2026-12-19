@@ -91,8 +91,10 @@ export function validateChoiceAnswer(input: {
 /**
  * Rescale the probability of the chosen option: 0 at chance, 1 when certain.
  * Never apply it to a System One `confidence`, which is already rescaled.
+ * A negative value is not a probability. It stays negative, so validation rejects it.
  */
 export function liftAboveChance(probability: number, count: number): number {
+  if (probability < 0) return probability;
   return count <= 1 ? 0 : Math.max(0, (probability * count - 1) / (count - 1));
 }
 

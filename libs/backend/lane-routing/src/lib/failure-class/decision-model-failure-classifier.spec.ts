@@ -185,6 +185,14 @@ describe('DecisionModelFailureClassifier', () => {
     expect(acceptedFailureClass({ failureClass: 'crash', confidence: 0.59 })).toBe('crash');
   });
 
+  it.each([-0.1, 1.2, Number.NaN, -Infinity])('rejects the out-of-range confidence %p with a valid map', (confidence) => {
+    const probabilities = Object.fromEntries(CLASS_KEYS.map((key) => [key, key === 'crash' ? 0.8 : 0.04]));
+    expect(acceptedFailureClass({ failureClass: 'crash', confidence, probabilities })).toBeNull();
+    expect(acceptedFailureClass({
+      answers: { failureClass: { choice: 'crash', confidence, probabilities } },
+    })).toBeNull();
+  });
+
   it('logs only typed Gemini quota details and makes one request', async () => {
     const fetchImpl = jest.fn(async () => new Response('private body', { status: 429 }));
     const { classifier, logger } = await harness({

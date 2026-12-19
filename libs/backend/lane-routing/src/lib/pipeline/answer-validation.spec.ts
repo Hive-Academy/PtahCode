@@ -83,5 +83,6 @@ describe('validateChoiceAnswer confidence scale', () => {
     expect(liftAboveChance(0.75, 2)).toBeCloseTo(0.5);
     expect(liftAboveChance(1, 4)).toBe(1);
     expect(liftAboveChance(0.1, 4)).toBe(0);
+    expect(liftAboveChance(-0.1, 4)).toBeLessThan(0);
   });
 });

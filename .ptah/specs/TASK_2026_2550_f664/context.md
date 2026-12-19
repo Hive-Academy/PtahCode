@@ -35,3 +35,10 @@ decision reads.
 ## Open
 Live proof needs the fixed build, or `OLLAMA_API_KEY` for `system-one.live.spec.ts`
 with `PTAH_LIVE_DECISION_MODEL=clef-2:35b-a3b-cloud`. It prints `DECISION_LIVE_GATES`.
+
+The local PtahCode Review output held three minor findings that it did not publish
+(verification ran out of budget). Two described one defect: a negative flat confidence
+became 0 and could be accepted with a valid map. Fixed and tested. The third is not
+changed: without a probability map, the "model probability" text shows the System One
+concentration, not a raw probability. This affects the displayed value only. The gate
+uses one scale.
