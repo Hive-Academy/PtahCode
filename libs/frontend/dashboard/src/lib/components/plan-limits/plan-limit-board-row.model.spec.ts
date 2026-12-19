@@ -74,7 +74,7 @@ describe('buildBoardRow', () => {
     }));
     expect(vm.ring).toMatchObject({ text: 'Limit', percent: 100, tone: 'err', meter: { valueText: 'At limit' } });
     expect(vm.captions).toEqual(['Reset time unknown']);
-    expect(vm.windows[0]).toMatchObject({ value: 'Limit', segments: 20 });
+    expect(vm.windows[0]).toMatchObject({ value: 'Limit', segments: 20, meterValue: 'At limit' });
     expect(vm.texts).toEqual([{ text: '1 window with no reading', title: '5 hours: No reading' }]);
   });
 

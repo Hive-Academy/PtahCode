@@ -129,6 +129,13 @@ function figureOf(row: LimitRowVm): string {
   return row.state === 'limit-reached' && (row.measuredPercent ?? 0) < 100 ? 'Limit' : row.valueText;
 }
 
+/** The spoken value agrees with the figure. The meter name holds the reset. */
+function spokenFigure(row: LimitRowVm): string {
+  if (row.state !== 'limit-reached') return row.ariaValueText;
+  const figure = figureOf(row);
+  return figure === 'Limit' ? 'At limit' : `${figure}, at limit`;
+}
+
 function resetShort(row: LimitRowVm): string {
   const relative = row.resetRelative;
   if (relative?.startsWith('Resets in ')) return relative.slice('Resets in '.length);
@@ -152,7 +159,7 @@ function windowLine(pool: LimitPoolVm, row: LimitRowVm, named: boolean, unoffici
     reset: resetShort(row),
     title: row.detail || label,
     meterLabel: poolName ? `${poolName}, ${row.ariaLabel}` : row.ariaLabel,
-    meterValue: row.ariaValueText,
+    meterValue: spokenFigure(row),
   };
 }
 
@@ -220,7 +227,7 @@ function limitBody(card: PlanLimitCardVm): BoardBody {
       title: primary.detail || null,
       meter: {
         label: poolName ? `${poolName}, ${primary.ariaLabel}` : primary.ariaLabel,
-        valueText: reached ? (value === 'Limit' ? 'At limit' : `${value}, at limit`) : primary.ariaValueText,
+        valueText: spokenFigure(primary),
       },
     },
     heading: primary.label,
