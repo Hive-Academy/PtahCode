@@ -623,27 +623,51 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # Tag the release
-          git tag -a "$TAG" -m "Electron Desktop App v${VERSION}"
-          git push origin "$TAG"
+          # Every part of this step is safe to run again, so "Re-run failed jobs"
+          # can finish a release whose upload failed after the tag was pushed.
 
-          # Create a fresh branch from main with the version bump
-          git fetch origin main
-          git checkout -b "$BRANCH" origin/main
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('apps/ptah-electron/package.json', 'utf8'));
-            pkg.version = '${VERSION}';
-            fs.writeFileSync('apps/ptah-electron/package.json', JSON.stringify(pkg, null, 2) + '\n');
-          "
-          if git diff --quiet -- apps/ptah-electron/package.json; then
-            echo "::notice::package.json already at v${VERSION} on main; skipping bump commit and PR (tag pushed)."
+          # Tag the release. A tag from an earlier attempt is reused only when
+          # it points at this commit; any other target is a real conflict.
+          HEAD_SHA="$(git rev-parse HEAD)"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || true
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TAG_SHA="$(git rev-parse "${TAG}^{commit}")"
+            if [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+              echo "::error::Tag ${TAG} exists at ${TAG_SHA}, not at this commit ${HEAD_SHA}."
+              exit 1
+            fi
+            echo "::notice::Tag ${TAG} already exists at this commit; reusing it."
           else
+            git tag -a "$TAG" -m "Electron Desktop App v${VERSION}"
+          fi
+          git push origin "refs/tags/${TAG}"
+
+          # Version bump PR. An earlier attempt can have pushed the branch, the
+          # PR, or both; create only what is missing.
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            echo "::notice::Branch ${BRANCH} already exists; skipping bump commit."
+          else
+            git fetch origin main
+            git checkout -b "$BRANCH" origin/main
+            node -e "
+              const fs = require('fs');
+              const pkg = JSON.parse(fs.readFileSync('apps/ptah-electron/package.json', 'utf8'));
+              pkg.version = '${VERSION}';
+              fs.writeFileSync('apps/ptah-electron/package.json', JSON.stringify(pkg, null, 2) + '\n');
+            "
+            if git diff --quiet -- apps/ptah-electron/package.json; then
+              echo "::notice::package.json already at v${VERSION} on main; skipping bump commit and PR (tag pushed)."
+              exit 0
+            fi
             git add apps/ptah-electron/package.json
             git commit --no-verify -m "chore(release): electron v${VERSION}"
             git push origin "$BRANCH"
+          fi
 
-            # Create PR to main
+          PR_COUNT="$(gh pr list --head "$BRANCH" --base main --state all --json number --jq 'length')"
+          if [ "$PR_COUNT" != "0" ]; then
+            echo "::notice::A PR for ${BRANCH} already exists; skipping PR creation."
+          else
             gh pr create \
               --base main \
               --head "$BRANCH" \
@@ -660,26 +684,61 @@ jobs:
       - name: List artifacts
         run: find artifacts -type f | head -50
 
+      # gh instead of softprops/action-gh-release: a single upload that timed out
+      # failed the whole job and left a draft. Here the release stays a draft
+      # until every asset is uploaded, each upload is retried, and --clobber
+      # replaces assets that an earlier attempt left, so a re-run completes it.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          name: PtahCode v${{ needs.prepare.outputs.version }}
-          draft: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
           # Old Windows installs show this body in their update dialog; it is
           # their only route to the Store build. Generated notes follow it.
-          body: |
-            > **Windows users:** from v2.0.0, Ptah for Windows installs and updates only through the
-            > [Microsoft Store](https://apps.microsoft.com/detail/9N80K3HFX0JT). There is no `.exe` in
-            > this release. Uninstall the old Ptah first, then install Ptah from the Store. Your data in
-            > `~/.ptah` stays.
-          generate_release_notes: true
-          files: |
-            artifacts/**/*.dmg
-            artifacts/**/*.zip
-            artifacts/**/*.AppImage
-            artifacts/**/*.deb
-            artifacts/**/latest*.yml
+          cat > release-notes.md <<'EOF'
+          > **Windows users:** from v2.0.0, Ptah for Windows installs and updates only through the
+          > [Microsoft Store](https://apps.microsoft.com/detail/9N80K3HFX0JT). There is no `.exe` in
+          > this release. Uninstall the old Ptah first, then install Ptah from the Store. Your data in
+          > `~/.ptah` stays.
+          EOF
+
+          mapfile -t FILES < <(find artifacts -type f \( -name '*.dmg' -o -name '*.zip' \
+            -o -name '*.AppImage' -o -name '*.deb' -o -name 'latest*.yml' \) | sort)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::No release assets found under artifacts/."
+            exit 1
+          fi
+
+          # The list includes drafts, so a draft left by an earlier attempt is
+          # found. An API error stops the step instead of creating a second draft.
+          EXISTING="$(gh release list --limit 100 --json tagName \
+            --jq "map(select(.tagName == \"${TAG}\")) | length")"
+          if [ "$EXISTING" != "0" ]; then
+            echo "::notice::Release ${TAG} already exists; completing it."
+          else
+            gh release create "$TAG" --verify-tag --draft \
+              --title "PtahCode v${VERSION}" \
+              --notes-file release-notes.md --generate-notes
+          fi
+
+          for f in "${FILES[@]}"; do
+            for attempt in 1 2 3 4; do
+              echo "Uploading $(basename "$f") (attempt ${attempt})..."
+              # A stalled upload is killed after 15 minutes and retried.
+              if timeout 900 gh release upload "$TAG" "$f" --clobber; then
+                break
+              fi
+              if [ "$attempt" -eq 4 ]; then
+                echo "::error::Upload of $(basename "$f") failed after ${attempt} attempts."
+                exit 1
+              fi
+              sleep $((attempt * 20))
+            done
+          done
+
+          gh release edit "$TAG" --draft=false
 
   # Microsoft Store submission (publish only). Runs after the GitHub Release so
   # both channels share one version; a Store failure is re-runnable on its own
