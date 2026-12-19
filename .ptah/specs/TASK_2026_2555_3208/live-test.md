@@ -24,6 +24,8 @@ answer. Use a new log file for each run.
 | This branch only                   | 0                    | 38          | 20             | 458 / 925 ms        |
 | With the confidence fix (PR #1943) | 1                    | 38          | 19             | 463 / 949 ms        |
 
+"No question" is the cause `no-question` in the report, and "Low confidence" is `low-confidence`.
+
 ## Limits of the test
 
 - **The test sends no past results.** `pastOutcomes` is always empty here. The app sends a

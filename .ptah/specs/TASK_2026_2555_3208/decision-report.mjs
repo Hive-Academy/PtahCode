@@ -23,12 +23,12 @@ for (const line of readFileSync(file, 'utf8').split('\n')) {
     console.warn(`skipped an unreadable line at ${match[1]}`);
     continue;
   }
+  if (entry === null) continue;
   if (match[2] === 'decision call finished') calls.push(entry);
-  else if (entry.caller === 'system-one') {
+  // Pre-flight entries have no phases. They are not routes.
+  else if (entry.caller === 'system-one' && Array.isArray(entry.phases)) {
     routes += 1;
-    phases.push(
-      ...(entry.phases ?? []).filter((phase) => phase.status === 'chosen'),
-    );
+    phases.push(...entry.phases.filter((phase) => phase.status === 'chosen'));
   }
 }
 const count = (values) =>
@@ -39,7 +39,7 @@ const unpinned = phases.filter((phase) => phase.source !== 'pin');
 const decided = unpinned.filter((phase) => phase.source === 'model');
 const confidence = decided
   .map((phase) => phase.confidence)
-  .filter((value) => value !== null);
+  .filter((value) => typeof value === 'number');
 console.log(
   `routes: ${routes}, phases: ${phases.length}, pinned: ${phases.length - unpinned.length}`,
 );
