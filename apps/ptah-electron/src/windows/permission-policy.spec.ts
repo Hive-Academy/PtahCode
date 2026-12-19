@@ -373,6 +373,10 @@ describe('Electron shell permission handlers', () => {
   it('pins permission installation and existing window protections', () => {
     const factory = readFileSync(join(__dirname, 'main-window.ts'), 'utf8');
     expect(factory).toContain('installPermissionPolicy(');
+    // macOS asks the OS for the microphone before a media grant; dropping this breaks voice there.
+    expect(factory).toContain(
+      "systemPreferences.askForMediaAccess('microphone')",
+    );
     expect(factory).toContain(
       "pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href",
     );

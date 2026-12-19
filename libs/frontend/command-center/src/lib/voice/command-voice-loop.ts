@@ -732,7 +732,11 @@ export class CommandVoiceLoop {
       this.clearAutoFinish();
       this.holdStartedAt = null;
       this.lastClipOpenClause = false;
-      this.utteranceSpokenFrom = this.spokenSeq;
+      // The sentence being spoken over already played, so its own echo counts too.
+      this.utteranceSpokenFrom =
+        playing || this.playback.hasPending
+          ? Math.max(0, this.spokenSeq - 1)
+          : this.spokenSeq;
       this.onsetDeferredSince = null;
       this.utteranceOverGroup =
         playing || this.playback.hasPending ? this.lastSpokenGroup : undefined;
@@ -827,7 +831,9 @@ export class CommandVoiceLoop {
       !this.clipPending &&
       this.autoFinishTimer === null;
     // Speech that has begun but is not yet confirmed by the VAD still joins this draft.
+    let deferCapped = false;
     const onsetPending = (): boolean => {
+      if (deferCapped) return false;
       if (
         !this.active ||
         this.store.micMode() !== 'hands-free' ||
@@ -839,7 +845,12 @@ export class CommandVoiceLoop {
       const now = this.now();
       this.onsetDeferredSince ??= now;
       // Frames can stop (mic muted, context suspended): the onset then never confirms.
-      if (now - this.onsetDeferredSince >= ONSET_DEFER_MAX_MS) return false;
+      if (now - this.onsetDeferredSince >= ONSET_DEFER_MAX_MS) {
+        // The cap is spent for this onset; a later one starts a fresh count.
+        this.onsetDeferredSince = null;
+        deferCapped = true;
+        return false;
+      }
       this.scheduleAutoFinish(ONSET_RECHECK_MS);
       return true;
     };

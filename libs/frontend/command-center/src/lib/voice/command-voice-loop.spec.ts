@@ -986,6 +986,19 @@ describe('CommandVoiceLoop', () => {
       expect(h.submitDraft).not.toHaveBeenCalled();
     });
 
+    it('matches echo of the sentence that was already playing when the user began', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      await speakReply(h, 'The build finished and all tests passed.');
+      await flush();
+      expect(h.loop['spokenSeq']).toBeGreaterThan(0);
+      // The group is unknown, so only the played-since match can catch this echo.
+      h.loop['utteranceOverGroup'] = undefined;
+      speakOver(h, 'a');
+      await h.transcribe('a', 'build finished and all tests passed');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+    });
+
     it('cancels only the group spoken over, not a newer reply of the same key', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
