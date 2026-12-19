@@ -4,7 +4,9 @@ import * as path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import {
   canonicalJson,
-  isGenuine,
+    isGenuine,
+  isKeyedId,
+
   LEARNING_SET_SCHEMA_VERSION,
   sha256,
   type BuildOptions,
@@ -190,7 +192,7 @@ export function priorBuilds(
   return {
     last: last.build,
     cutoff: last.cutoff,
-    heldoutIds: new Set(builds.flatMap((item) => item.heldoutIds)),
+    reservations: { groupKeyId: keyId, ids: new Set(builds.flatMap((item) => item.reservedIds)) },
   };
 }
 
@@ -295,6 +297,8 @@ function readVerified(folder: string) {
       .map((line) => parse<T>(line));
   const records = linesOf<StoredRecord>('records.jsonl');
   const reserved = new Set(linesOf<{ group_id: string }>('reserved.jsonl').map((row) => row.group_id));
+    if (![...reserved].every(isKeyedId))
+    throw new ExportError('A reserved ID is not a keyed ID.');
   const parts = (['train', 'heldout'] as const).map((part) => {
     const own = records.filter((record) => record.part === part);
     const messages = jsonl(
@@ -322,7 +326,7 @@ function readVerified(folder: string) {
     cutoff,
     keyId: manifest.group_key_id,
     hash: sha256(manifestBytes),
-    heldoutIds: [...reserved],
+    reservedIds: [...reserved],
   };
 }
 

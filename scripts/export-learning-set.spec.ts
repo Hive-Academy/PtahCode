@@ -83,7 +83,7 @@ describe('split', () => {
     // Only the task of the removed pull request 9 connects the two builds.
     const ids = first.heldout.slice(0, 3).flatMap(({ record }) => record.task_group_id ?? []);
     const rest = many(10, (n) => (n === 1 ? { task_id: 'task-9' } : {})).slice(0, 16);
-    const second = build(rest, { cutoff: first.cutoff as number, heldoutIds: new Set(ids) });
+    const second = build(rest, { cutoff: first.cutoff as number, reservations: { groupKeyId: first.groupKeyId, ids: new Set(ids) } });
     expect(hours(second.heldout)).toEqual([1]);
   });
 
@@ -99,6 +99,8 @@ describe('split', () => {
     ['two copies, late one first', ['late', pull(2)]],
     ['a malformed late copy', [{ ...pull(2), ci_attempts: [
       attempt(2, { completed_at: T0 + 20 * HOUR })], extra: true }]],
+    ['a malformed copy with an impossible early end', [{ ...pull(2), extra: true, ci_attempts: [
+      attempt(2, { started_at: T0 + 20 * HOUR, completed_at: T0 + 3 * HOUR })] }]],
     ['attempts that cannot be read', [{ ...pull(2), ci_attempts: 'none' }]],
   ])('withholds the group for %s', (_name, pulls) => {
     const late = pull(2, { ci_attempts: [attempt(2, { completed_at: T0 + 20 * HOUR })] });
@@ -118,10 +120,19 @@ describe('split', () => {
       started_at: T0 + 8 * HOUR + 2000, ended_at: T0 + 8 * HOUR + 3000, decision: null,
     })];
     const again = build(next, {
-      cutoff: first.cutoff as number, heldoutIds: new Set(first.reservedIds),
+      cutoff: first.cutoff as number, reservations: { groupKeyId: first.groupKeyId, ids: new Set(first.reservedIds) },
     });
     expect(hours(again.heldout)).toEqual([8]);
     expect(again.reservedIds).toEqual(expect.arrayContaining([...first.reservedIds]));
+  });
+
+  it('refuses reservations of another key and IDs that are not keyed', () => {
+    const { groupKeyId } = build(many(10));
+    const reserve = (keyId: string, id: string) => () =>
+      build(many(10), { cutoff: T0, reservations: { groupKeyId: keyId, ids: new Set([id]) } });
+    expect(reserve(groupKeyId, '0a'.repeat(32))).not.toThrow();
+    expect(reserve('0a'.repeat(32), '0a'.repeat(32))).toThrow(/group key/);
+    expect(reserve(groupKeyId, 'private client meeting notes')).toThrow(/group key/);
   });
 
   it('a row that cannot fit does not decide the cut-off', () => {
@@ -416,6 +427,8 @@ describe('command', () => {
     replace('records.jsonl', records);
     replace('reserved.jsonl', '');
     expect(() => verifyExport(target)).toThrow(/wrong part/);
+    replace('reserved.jsonl', `${reserved}{"group_id":"plain name"}\n`);
+    expect(() => verifyExport(target)).toThrow(/not a keyed ID/);
     replace('reserved.jsonl', reserved);
     replace('train.jsonl', '');
     expect(() => verifyExport(target)).toThrow(/train.jsonl does not match the records/);

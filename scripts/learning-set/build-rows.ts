@@ -36,13 +36,16 @@ export function assertSetAllowed(set: string, profile: string): void {
   throw new BlockedSetError(`Set blocked: ${reason}.`);
 }
 
+export const isKeyedId = (id: unknown): boolean =>
+  typeof id === 'string' && /^[0-9a-f]{64}$/.test(id);
+
 export const groupKeyId = (key: string): string =>
   createHmac('sha256', key).update('group-key-id').digest('hex');
 
 export interface PriorBuilds {
   readonly cutoff: number;
-  /** `reservedIds` of all earlier builds. */
-  readonly heldoutIds: ReadonlySet<string>;
+  /** `reservedIds` of all earlier builds, and the key that made them. */
+  readonly reservations?: { readonly groupKeyId: string; readonly ids: ReadonlySet<string> };
 }
 
 export interface BuildOptions {
@@ -363,10 +366,17 @@ function deepFreeze<T>(value: T): T {
 export function buildSet(
   source: LearningSetSource,
   options: BuildOptions,
-    prior?: Pick<PriorBuilds, 'cutoff'> & Partial<PriorBuilds>,
+    prior?: PriorBuilds,
 ): BuildResult {
   const keyed = (text: string): string =>
     createHmac('sha256', options.groupKey).update(text).digest('hex');
+  const reservations = prior?.reservations;
+  if (
+    reservations &&
+    (reservations.groupKeyId !== groupKeyId(options.groupKey) ||
+      ![...reservations.ids].every(isKeyedId))
+  )
+    throw new Error('The reservations were not made with this group key');
   const units = unitsOf(source);
   const groupOf = splitGroups(source.links);
   // Facts about a whole group come from every record, also from dropped ones.
@@ -379,7 +389,7 @@ export function buildSet(
   };
   for (const [prKey, startedAt] of source.starts) raise(groupTime, groupOf(prKey), startedAt);
   for (const [prKey, completedAt] of source.ciTimes) raise(groupLastCi, groupOf(prKey), completedAt);
-  const heldBefore = (text: string): boolean => prior?.heldoutIds?.has(keyed(text)) ?? false;
+  const heldBefore = (text: string): boolean => reservations?.ids.has(keyed(text)) ?? false;
   for (const { prKey } of units) if (heldBefore(`pr:${prKey}`)) reserved.add(groupOf(prKey));
   for (const [prKey, taskId] of source.links)
     if (heldBefore(`task:${taskId}`) || heldBefore(`pr:${prKey}`)) reserved.add(groupOf(prKey));
@@ -474,7 +484,7 @@ export function buildSet(
       })
       .sort(byHash);
 
-  const reservedIds = new Set(prior?.heldoutIds);
+  const reservedIds = new Set(reservations?.ids);
   for (const prKey of [...source.starts, ...source.links].map(([key]) => key))
     if (!isOpen(prKey)) reservedIds.add(keyed(`pr:${prKey}`));
   for (const [prKey, taskId] of source.links)

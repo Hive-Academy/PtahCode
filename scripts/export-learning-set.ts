@@ -138,7 +138,7 @@ export async function main(args: readonly string[], overrides: Partial<CliDeps> 
   const built = buildSet(
     source,
     options,
-    cutoff === undefined ? undefined : { cutoff, heldoutIds: prior?.heldoutIds },
+    cutoff === undefined ? undefined : { cutoff, reservations: prior?.reservations },
   );
   const identity = { username: deps.username, homedir: deps.homedir };
   deps.print(printableSummary(built, identity));

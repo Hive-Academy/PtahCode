@@ -68,7 +68,7 @@ A row is dropped and counted under the first rule that it breaks. Q8 runs first:
 1. Group by pull request, then join groups that share a task, also through pull requests and records that are dropped. A group is never divided. Split before any history is counted.
 2. Held-out = the newest 20% of groups by the newest start of any of their runs, dropped runs included. A pull request or task that an earlier build held out stays held out, also if its newest row is later dropped. Each build stores the keyed IDs of all of them in `reserved.jsonl`, and the ID of the group key. Without that same key no later build or audit runs. Choose the cut-off date once and store it: each later build of this schema version reuses the date of the last build.
 3. Everything after the cut-off is held out, until a new set version is made.
-4. Drop a whole training group if one of its CI results arrived after the cut-off, so no later knowledge enters.
+4. Drop a whole training group if one of its CI results arrived after the cut-off, so no later knowledge enters. A malformed pull request record withholds its group too, because its times cannot be trusted.
    Compare a trained adapter only on the held-out part of the build that it was trained on: new work can move a group from training to held-out in a later build.
 5. Fail the export if a group, task or row hash is in both parts.
 6. Report the pass rate, and rows per lane and model, for both parts. Minimum for a first comparison: 30 held-out groups with both results present (judgment).

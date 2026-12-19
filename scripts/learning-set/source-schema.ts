@@ -167,15 +167,6 @@ function mergeDuplicate(a: RunRecord, b: RunRecord): RunRecord | null {
   return rest(a) === rest(b) ? merged : null;
 }
 
-/** An unreadable time counts as the newest, so that its group is withheld. */
-function completionsOf(attempts: unknown, newest: number): number[] {
-  if (!Array.isArray(attempts)) return [newest];
-  return attempts.flatMap((attempt: unknown) => {
-    const time = (attempt as { completed_at?: unknown } | null)?.completed_at;
-    return time === null ? [] : [ms.safeParse(time).data ?? newest];
-  });
-}
-
 export function parseSource(text: string): LearningSetSource {
   const lines = text.split('\n');
   const runs = new Map<string, RunRecord>();
@@ -218,8 +209,11 @@ export function parseSource(text: string): LearningSetSource {
     const start = ms.safeParse(record['started_at']);
     // An unreadable start counts as the newest, so its group is held out.
     if (linked && record['kind'] === 'run') starts.push([prKey, start.data ?? asOf]);
-    if (linked && record['kind'] === 'pull')
-      for (const time of completionsOf(record['ci_attempts'], asOf)) ciTimes.push([prKey, time]);
+    // No time of a malformed pull record is trusted: its group is withheld.
+    if (linked && record['kind'] === 'pull' && !parsed.success) ciTimes.push([prKey, asOf]);
+    if (parsed.success && parsed.data.kind === 'pull')
+      for (const { completed_at } of parsed.data.ci_attempts)
+        if (completed_at !== null) ciTimes.push([parsed.data.pr_key, completed_at]);
     // A run from after the snapshot time is as impossible as a wrong type.
     const usable =
       parsed.success &&
