@@ -27,13 +27,20 @@ import {
   IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
-import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
-import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import {
+  PLATFORM_TOKENS,
+  PROVIDER_KEY_SECRET_PREFIX,
+} from '@ptah-extension/platform-core';
+import type {
+  ISecretStorage,
+  IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import {
   McpImportSecretStore,
   McpImportService,
   McpInstallService,
   refreshBoundMcpGateway,
+  type McpImportSecretSlots,
 } from '@ptah-extension/cli-agent-runtime';
 import { McpIntentStore } from '@ptah-extension/harness-sync';
 import {
@@ -64,6 +71,8 @@ export class McpDirectoryImportRpcHandlers {
     private readonly sentryService: SentryService,
     @inject(TOKENS.AUTH_SECRETS_SERVICE)
     private readonly authSecretsService: IAuthSecretsService,
+    @inject(PLATFORM_TOKENS.SECRET_STORAGE)
+    private readonly secretStorage: ISecretStorage,
     @inject(PLATFORM_TOKENS.DI_CONTAINER)
     private readonly container: DependencyContainer,
   ) {
@@ -75,13 +84,7 @@ export class McpDirectoryImportRpcHandlers {
     });
     this.importService = new McpImportService({
       intents,
-      secrets: new McpImportSecretStore({
-        getProviderKey: (id) => this.authSecretsService.getProviderKey(id),
-        setProviderKey: (id, value) =>
-          this.authSecretsService.setProviderKey(id, value),
-        deleteProviderKey: (id) =>
-          this.authSecretsService.deleteProviderKey(id),
-      }),
+      secrets: new McpImportSecretStore(this.importSecretSlots()),
       // The workspace is read per call, not captured here.
       declarations: async () =>
         (await inventory.listDeclarations(this.getWorkspaceRoot()))
@@ -99,6 +102,34 @@ export class McpDirectoryImportRpcHandlers {
     this.logger.debug('MCP import RPC handlers registered', {
       methods: [...McpDirectoryImportRpcHandlers.METHODS],
     });
+  }
+
+  /**
+   * The encrypted slots the import writes through.
+   *
+   * A write prefers `storeProtected`, which rechecks the backend at write time
+   * and refuses rather than falling back to plaintext when the OS encryption is
+   * unavailable. Only a host whose secret storage does not offer it falls back
+   * to the ordinary provider-key write every other secret of the app uses
+   * today. Reads and deletes stay on the auth service: both address the same
+   * underlying key.
+   */
+  private importSecretSlots(): McpImportSecretSlots {
+    const storage = this.secretStorage;
+    return {
+      getProviderKey: (id) => this.authSecretsService.getProviderKey(id),
+      setProviderKey: async (id, value) => {
+        const storeProtected = storage.storeProtected?.bind(storage);
+        if (storeProtected === undefined) {
+          await this.authSecretsService.setProviderKey(id, value);
+          return;
+        }
+        // AuthSecretsService prefixes every provider key; writing the same
+        // slot directly keeps its reader working.
+        await storeProtected(`${PROVIDER_KEY_SECRET_PREFIX}${id}`, value);
+      },
+      deleteProviderKey: (id) => this.authSecretsService.deleteProviderKey(id),
+    };
   }
 
   /**

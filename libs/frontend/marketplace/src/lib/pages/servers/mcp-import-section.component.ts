@@ -11,6 +11,7 @@ import {
   PtahCheckboxDirective,
 } from '@ptah-extension/ui';
 import {
+  MCP_IMPORT_MAX_SERVERS,
   MCP_IMPORT_PROVIDER_LABELS,
   type CapabilityScope,
   type McpImportCandidate,
@@ -308,6 +309,15 @@ const STATE_LABELS: Readonly<
               </button>
             }
           </div>
+          @if (store.selectionLimitReached()) {
+            <p
+              class="text-[11px] text-warning"
+              role="status"
+              data-testid="mcp-import-limit"
+            >
+              You can import up to {{ maxServers }} servers at a time.
+            </p>
+          }
 
           <fieldset class="space-y-1.5" data-testid="mcp-import-scope">
             <legend
@@ -387,6 +397,8 @@ const STATE_LABELS: Readonly<
 })
 export class McpImportSectionComponent {
   protected readonly store = inject(McpImportStore);
+  /** The import request limit, shown when a tick is refused. */
+  protected readonly maxServers = MCP_IMPORT_MAX_SERVERS;
   /** Where an import goes; forced to global when no folder is open. */
   protected readonly scope = signal<CapabilityScope>(
     this.store.hasWorkspace() ? 'workspace' : 'global',

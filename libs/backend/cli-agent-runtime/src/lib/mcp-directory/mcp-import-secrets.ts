@@ -26,6 +26,7 @@ import { NON_AUTH_PROVIDER_KEY_SLOT_PREFIXES } from '@ptah-extension/platform-co
 import {
   mcpSecretReference,
   parseMcpSecretReference,
+  type CapabilityScope,
   type McpServerConfig,
 } from '@ptah-extension/shared';
 
@@ -49,9 +50,44 @@ export interface McpImportSecretSlots {
   deleteProviderKey(id: string): Promise<void>;
 }
 
-/** Slot id of one server's envelope. */
-export function mcpImportSecretSlot(serverKey: string): string {
-  return `${MCP_IMPORT_SECRET_PREFIX}${serverKey}`;
+/**
+ * Slot id of one server's envelope.
+ *
+ * The identity is the bucket, not the key alone: `global`, or a workspace's
+ * own record (`workspace.<canonical workspace key>`). Two workspaces can hold
+ * the same server key with different credentials, and a shared slot would make
+ * the second import change what the first workspace resolves.
+ */
+export function mcpImportSecretSlot(
+  serverKey: string,
+  scope: CapabilityScope = 'global',
+  workspaceKey?: string,
+): string {
+  return scope === 'workspace' &&
+    workspaceKey !== undefined &&
+    workspaceKey !== ''
+    ? `${MCP_IMPORT_SECRET_PREFIX}workspace.${workspaceKey}.${serverKey}`
+    : `${MCP_IMPORT_SECRET_PREFIX}global.${serverKey}`;
+}
+
+/** One envelope over another: the later map wins per name. */
+export function mergeMcpImportEnvelopes(
+  base: McpImportSecretEnvelope,
+  over: McpImportSecretEnvelope,
+): McpImportSecretEnvelope {
+  const merge = (
+    a: Readonly<Record<string, string>> | undefined,
+    b: Readonly<Record<string, string>> | undefined,
+  ): Record<string, string> | undefined => {
+    const merged = { ...(a ?? {}), ...(b ?? {}) };
+    return Object.keys(merged).length === 0 ? undefined : merged;
+  };
+  const env = merge(base.env, over.env);
+  const header = merge(base.header, over.header);
+  return {
+    ...(env === undefined ? {} : { env }),
+    ...(header === undefined ? {} : { header }),
+  };
 }
 
 /** Whether an envelope holds anything. */
@@ -115,13 +151,17 @@ export function extractMcpSecrets(config: McpServerConfig): {
   };
 }
 
-/** A value that is a literal credential, not empty and not a reference. */
+/**
+ * A value that is a literal credential or template, not empty and not already
+ * a reference.
+ *
+ * A value carrying `${VAR}` is stored too, template and all: the gateway
+ * resolves the reference BEFORE it expands variables, so the dynamic part
+ * still expands from the host env while the literal part (a token prefix, say)
+ * never sits in the plaintext intent file.
+ */
 function isStorableSecret(value: string): boolean {
-  return (
-    value !== '' &&
-    parseMcpSecretReference(value) === null &&
-    !value.includes('${')
-  );
+  return value !== '' && parseMcpSecretReference(value) === null;
 }
 
 /**
@@ -181,20 +221,37 @@ export class McpImportSecretStore {
   }
 
   /**
-   * The stored envelope of `serverKey`, or `{}`.
+   * The stored envelope of one record, or `{}`.
    *
-   * A missing or unparseable record reads as empty: the caller then reports
-   * the references as unresolved instead of serving a half-filled request.
+   * A workspace record reads its own envelope over the global one of the same
+   * key: a server promoted to global keeps serving from the global envelope,
+   * and a workspace value the user imported later wins. A missing or
+   * unparseable record reads as empty: the caller then reports the references
+   * as unresolved instead of serving a half-filled request.
    */
-  async read(serverKey: string): Promise<McpImportSecretEnvelope> {
+  async read(
+    serverKey: string,
+    scope: CapabilityScope = 'global',
+    workspaceKey?: string,
+  ): Promise<McpImportSecretEnvelope> {
+    const global = await this.readSlot(
+      mcpImportSecretSlot(serverKey, 'global'),
+    );
+    if (scope !== 'workspace' || workspaceKey === undefined) return global;
+    const local = await this.readSlot(
+      mcpImportSecretSlot(serverKey, 'workspace', workspaceKey),
+    );
+    return mergeMcpImportEnvelopes(global, local);
+  }
+
+  private async readSlot(slot: string): Promise<McpImportSecretEnvelope> {
     if (this.slots === undefined) return {};
-    const raw = await this.slots.getProviderKey(mcpImportSecretSlot(serverKey));
-    if (!raw) return {};
-    return parseEnvelope(raw);
+    const raw = await this.slots.getProviderKey(slot);
+    return raw ? parseEnvelope(raw) : {};
   }
 
   /**
-   * Replace the envelope of `serverKey`. An empty envelope deletes the slot,
+   * Replace the envelope of one record. An empty envelope deletes the slot,
    * so a server whose secrets were removed leaves nothing behind.
    *
    * @throws `McpImportSecretUnavailableError` when a value has to be stored on
@@ -203,7 +260,10 @@ export class McpImportSecretStore {
   async write(
     serverKey: string,
     envelope: McpImportSecretEnvelope,
+    scope: CapabilityScope = 'global',
+    workspaceKey?: string,
   ): Promise<void> {
+    const slot = mcpImportSecretSlot(serverKey, scope, workspaceKey);
     if (this.slots === undefined) {
       if (!isEmptyEnvelope(envelope)) {
         throw new McpImportSecretUnavailableError();
@@ -211,18 +271,21 @@ export class McpImportSecretStore {
       return;
     }
     if (isEmptyEnvelope(envelope)) {
-      await this.slots.deleteProviderKey(mcpImportSecretSlot(serverKey));
+      await this.slots.deleteProviderKey(slot);
       return;
     }
-    await this.slots.setProviderKey(
-      mcpImportSecretSlot(serverKey),
-      JSON.stringify(envelope),
-    );
+    await this.slots.setProviderKey(slot, JSON.stringify(envelope));
   }
 
-  /** Drop the envelope of `serverKey`, if the host has a store. */
-  async delete(serverKey: string): Promise<void> {
-    await this.slots?.deleteProviderKey(mcpImportSecretSlot(serverKey));
+  /** Drop the envelope of one record, if the host has a store. */
+  async delete(
+    serverKey: string,
+    scope: CapabilityScope = 'global',
+    workspaceKey?: string,
+  ): Promise<void> {
+    await this.slots?.deleteProviderKey(
+      mcpImportSecretSlot(serverKey, scope, workspaceKey),
+    );
   }
 }
 

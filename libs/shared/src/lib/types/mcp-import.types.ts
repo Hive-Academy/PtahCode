@@ -196,3 +196,14 @@ export const MCP_IMPORT_CALL_FAILURE_COPY = {
 /** Fixed copy of one server's import failure. */
 export const MCP_IMPORT_ENTRY_FAILURE_COPY =
   'Ptah could not import this server.';
+
+/** Most ids one import request may carry; the RPC schema enforces it too. */
+export const MCP_IMPORT_MAX_SERVERS = 200;
+
+/**
+ * Fixed copy when the intent would reference a stored secret that is not in
+ * the envelope: the gateway would skip the server, so the import refuses
+ * instead of reporting a success the user cannot use.
+ */
+export const MCP_IMPORT_UNRESOLVED_SECRET_COPY =
+  'A secret this server needs is not stored in Ptah. Nothing was imported.';

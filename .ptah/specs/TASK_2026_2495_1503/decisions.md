@@ -164,3 +164,35 @@ apps/ptah-electron-e2e/src/specs/marketplace/mcp-import.spec.ts` passed (1 test,
   has its own collaborators (scanner, import service, secret slots), so the
   split is by responsibility, not size alone.
 - **Reversible**: yes, the methods could move back.
+
+## Review round (CodeRabbit on PR #1897)
+
+Thirteen findings; all thirteen were confirmed against the code and fixed. The
+ones that changed a documented decision above:
+
+- **Envelope identity now includes the bucket** (supersedes #7's "one envelope
+  per server key, last import wins"). `HarnessMcpIntent` carries `scope` and
+  `workspaceKey`, and a workspace envelope reads over the global one of the
+  same key. Two workspaces that import `api` with different credentials keep
+  their own: the gateway resolves with the intent's own bucket. The merged
+  intent (global and local buckets served alike) resolves as the workspace
+  bucket, with the global envelope as a fallback.
+- **Mixed literal/template values are stored whole** (supersedes #8's "only env
+  and header values" limit for templates). `Bearer sk-live-${TOKEN}` goes to the
+  envelope; the gateway resolves the reference before it expands variables, so
+  the dynamic part still expands and the literal part never reaches the intent
+  file.
+- **Codex's native `http_headers` table is read** (harness facet), beside the
+  `headers` table Ptah's marker blocks write. A native Codex server would
+  otherwise import unauthenticated.
+- **The import writes through `storeProtected` when the host offers it**, so a
+  machine without OS encryption refuses the credential instead of storing it
+  with the plaintext fallback; a host whose secret storage has no protected
+  path keeps the ordinary write.
+- **The selection is bounded at 200 ids** (`MCP_IMPORT_MAX_SERVERS`, shared by
+  the RPC schema and the section), and the section says so instead of sending a
+  request the host rejects.
+- The import now restores the previous envelope when the intent write fails,
+  refuses a reference it cannot resolve, contains one entry's failure, reuses
+  the key an earlier import allocated (by its registry name), and reloads the
+  capability snapshot after a successful import.

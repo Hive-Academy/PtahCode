@@ -28,6 +28,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import { ClaudeRpcService, WorkspaceScopeService } from '@ptah-extension/core';
 import {
   MCP_IMPORT_CALL_FAILURE_COPY,
+  MCP_IMPORT_MAX_SERVERS,
   type CapabilityScope,
   type McpImportCandidate,
   type McpImportScanResult,
@@ -35,6 +36,7 @@ import {
   type McpImportSource,
 } from '@ptah-extension/shared';
 
+import { CapabilityTogglesStore } from './capability-toggles.store';
 import { MarketplaceInventoryStore } from './marketplace-inventory.store';
 
 /** Load state of the scan. */
@@ -53,6 +55,7 @@ export interface McpImportOutcome {
 export class McpImportStore {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly inventory = inject(MarketplaceInventoryStore);
+  private readonly capabilities = inject(CapabilityTogglesStore);
   private readonly scope = inject(WorkspaceScopeService);
 
   public readonly state = signal<McpImportLoadState>('idle');
@@ -66,6 +69,12 @@ export class McpImportStore {
   public readonly outcome = signal<McpImportOutcome | null>(null);
   /** Whether already-imported rows are shown (they are hidden by default). */
   public readonly showAll = signal(false);
+  /**
+   * True when a tick was refused because the selection is at
+   * {@link MCP_IMPORT_MAX_SERVERS}: the import RPC rejects more ids than that,
+   * so the section says so instead of sending a request that always fails.
+   */
+  public readonly selectionLimitReached = signal(false);
 
   /** Whether a folder is open, which a workspace-scoped import needs. */
   public readonly hasWorkspace = computed(
@@ -136,22 +145,31 @@ export class McpImportStore {
     this.error.set(result.error ?? null);
   }
 
-  /** Tick or untick one row. */
+  /** Tick or untick one row, up to the request limit. */
   public toggle(id: string): void {
-    this.selected.update((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    if (this.selected().has(id)) {
+      this.selected.update((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+      this.selectionLimitReached.set(false);
+      return;
+    }
+    const { next, capped } = addWithinLimit(this.selected(), [id]);
+    this.selected.set(next);
+    this.selectionLimitReached.set(capped);
   }
 
-  /** Tick every selectable row of the current filter. */
+  /** Tick every selectable row of the current filter, up to the limit. */
   public selectAllVisible(): void {
-    this.selected.update(
-      (current) =>
-        new Set([...current, ...this.selectableVisible().map((row) => row.id)]),
+    const rows = this.selectableVisible();
+    const { next, capped } = addWithinLimit(
+      this.selected(),
+      rows.map((row) => row.id),
     );
+    this.selected.set(next);
+    this.selectionLimitReached.set(capped);
   }
 
   public clearSelection(): void {
@@ -187,6 +205,9 @@ export class McpImportStore {
       }
       this.applyImport(result.data);
       await this.inventory.reload('installed');
+      // The capability snapshot was read before the import: without a reload
+      // the new server has no session toggle until the page is reopened.
+      void this.capabilities.reload();
       if (this.scope.generation() !== generation) return;
       await this.scan();
     } finally {
@@ -210,4 +231,27 @@ export class McpImportStore {
       (current) => new Set([...current].filter((id) => !done.has(id))),
     );
   }
+}
+
+/**
+ * Add `ids` to a selection without passing `limit`, reporting whether any id
+ * was left out. One place, so the tick and the "select all" cannot disagree
+ * about the request bound the RPC schema enforces.
+ */
+export function addWithinLimit(
+  current: ReadonlySet<string>,
+  ids: readonly string[],
+  limit: number = MCP_IMPORT_MAX_SERVERS,
+): { next: ReadonlySet<string>; capped: boolean } {
+  const next = new Set(current);
+  let capped = false;
+  for (const id of ids) {
+    if (next.has(id)) continue;
+    if (next.size >= limit) {
+      capped = true;
+      break;
+    }
+    next.add(id);
+  }
+  return { next, capped };
 }

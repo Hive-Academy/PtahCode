@@ -293,7 +293,11 @@ function hasUsableTransport(
   config: McpServerConfig,
   env: Readonly<Record<string, string | undefined>>,
 ): boolean {
-  if (config.type === 'stdio') return config.command.trim() !== '';
+  // Expanded, not raw: `${BIN:-}` has a default, so it is no missing-variable
+  // blocker, but it expands to nothing and the gateway would skip the server.
+  if (config.type === 'stdio') {
+    return expandMcpEnv(config.command, env).value.trim() !== '';
+  }
   const expanded = expandMcpEnv(config.url, env).value;
   return normalizeMcpUrl(expanded) !== null;
 }

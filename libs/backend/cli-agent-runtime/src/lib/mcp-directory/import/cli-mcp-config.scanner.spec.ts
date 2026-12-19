@@ -40,7 +40,14 @@ describe('CliMcpConfigScanner', () => {
   });
 
   afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+    // Windows: a handle (indexer, antivirus) can outlive the test for a few
+    // ms, so a single rmSync races with ENOTEMPTY.
+    rmSync(root, {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
+    });
   });
 
   const writeJson = (path: string, value: unknown): void => {
@@ -225,6 +232,21 @@ describe('CliMcpConfigScanner', () => {
     expect(
       result.sources.find((source) => source.provider === 'codex'),
     ).toMatchObject({ status: 'missing' });
+  });
+
+  it('reports a command that expands to nothing as unusable', async () => {
+    writeJson(join(home, '.claude.json'), {
+      mcpServers: {
+        // The `:-` default satisfies the variable check but expands to ''.
+        empty: { command: '${BIN:-}' },
+      },
+    });
+
+    const result = await scan();
+
+    expect(server(result, 'empty').blockers.map((b) => b.code)).toEqual([
+      'unsupported-transport',
+    ]);
   });
 
   it('does not write or change any native config file', async () => {

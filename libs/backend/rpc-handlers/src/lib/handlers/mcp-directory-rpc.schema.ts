@@ -7,6 +7,7 @@
  */
 
 import { z } from 'zod';
+import { MCP_IMPORT_MAX_SERVERS } from '@ptah-extension/shared';
 
 /** Every MCP install target, as `McpInstallTarget` spells it. */
 const McpInstallTargetSchema = z.enum([
@@ -215,7 +216,7 @@ export type DisconnectOAuthInput = z.infer<typeof DisconnectOAuthSchema>;
  * `'workspace'`, like an install; the handler refuses it with no folder open.
  */
 export const ImportCliServersSchema = z.object({
-  ids: z.array(z.string().min(1)).min(1).max(200),
+  ids: z.array(z.string().min(1)).min(1).max(MCP_IMPORT_MAX_SERVERS),
   scope: z.enum(['workspace', 'global']).optional().default('workspace'),
 });
 

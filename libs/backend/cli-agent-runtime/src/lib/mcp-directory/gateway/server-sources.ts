@@ -92,6 +92,7 @@
 
 import { expandMcpEnv, mcpSecretReferences } from '@ptah-extension/shared';
 import type {
+  CapabilityScope,
   ICapabilityResolver,
   McpServerConfig,
 } from '@ptah-extension/shared';
@@ -182,9 +183,16 @@ export interface GatewayServerSourcesDeps {
    * references `ptah-secret:` values is served only when its envelope holds
    * them; without this reader those intents are skipped, never sent with the
    * literal reference.
+   *
+   * The read is scoped like the intent's own record, so two workspaces that
+   * imported one server key keep their own credentials.
    */
   readonly secrets?: {
-    read(serverKey: string): Promise<McpImportSecretEnvelope>;
+    read(
+      serverKey: string,
+      scope: CapabilityScope,
+      workspaceKey?: string,
+    ): Promise<McpImportSecretEnvelope>;
   };
   /** Supplies `approvedProjectMcpServers` per root. */
   readonly capabilities: Pick<ICapabilityResolver, 'resolve'>;
@@ -413,7 +421,19 @@ export class GatewayServerSources {
     if (mcpSecretReferences(intent.config).length === 0) return intent.config;
     const { secrets } = this.deps;
     if (secrets === undefined) return null;
-    const envelope = await secrets.read(intent.serverKey);
+    let envelope: McpImportSecretEnvelope;
+    try {
+      envelope = await secrets.read(
+        intent.serverKey,
+        intent.scope,
+        intent.workspaceKey,
+      );
+    } catch {
+      // degradation-audit: reported - the caller logs the skip. One failed
+      // credential read must not reject the whole root's source list, which
+      // would drop unrelated OAuth and project servers on a cold start.
+      return null;
+    }
     return resolveMcpSecretReferences(intent.config, envelope);
   }
 

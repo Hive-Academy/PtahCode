@@ -26,6 +26,7 @@ import {
 } from '@ptah-extension/shared';
 
 import { MarketplaceInventoryStore } from '../../data/marketplace-inventory.store';
+import { CapabilityTogglesStore } from '../../data/capability-toggles.store';
 import { McpImportSectionComponent } from './mcp-import-section.component';
 
 function ok<T>(data: T) {
@@ -79,9 +80,11 @@ describe('McpImportSectionComponent', () => {
   let scanError: string | null;
   let importPayload: McpImportServersResult;
   let importError: string | null;
+  let capabilityReload: jest.Mock;
 
   beforeEach(() => {
     calls = [];
+    capabilityReload = jest.fn();
     scanPayload = scanResult([candidate()]);
     scanError = null;
     importPayload = {
@@ -135,6 +138,10 @@ describe('McpImportSectionComponent', () => {
           useValue: { clearCache: jest.fn() },
         },
         { provide: TabManagerService, useValue: { tabs: signal([]) } },
+        {
+          provide: CapabilityTogglesStore,
+          useValue: { reload: capabilityReload },
+        },
       ],
     });
     TestBed.inject(WorkspaceScopeService).switchTo('F:/workspace');
@@ -268,6 +275,8 @@ describe('McpImportSectionComponent', () => {
       scope: 'workspace',
     });
     expect(textsOf('mcp-import-outcome')).toEqual(['1 imported']);
+    // The capability snapshot is refreshed, or the new server has no toggle.
+    expect(capabilityReload).toHaveBeenCalled();
   });
 
   it('forces the global scope when no folder is open', async () => {

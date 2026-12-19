@@ -59,6 +59,7 @@ import {
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import type { DependencyContainer } from 'tsyringe';
+import type { ISecretStorage } from '@ptah-extension/platform-core';
 import { McpIntentStore } from '@ptah-extension/harness-sync';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -83,6 +84,7 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
   const created: string[] = [];
   let rpc: MockRpcHandler;
   let authSecrets: MockAuthSecretsService;
+  let secretStorage: jest.Mocked<Pick<ISecretStorage, 'storeProtected'>>;
 
   const workspace = (): string => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-import-ws-'));
@@ -93,6 +95,7 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
   const buildFor = (root: string | undefined): void => {
     rpc = createMockRpcHandler();
     authSecrets = createMockAuthSecretsService();
+    secretStorage = { storeProtected: jest.fn(async () => undefined) };
     new McpDirectoryImportRpcHandlers(
       createMockLogger() as unknown as Logger,
       rpc as never,
@@ -101,6 +104,7 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
       }),
       createMockSentryService() as unknown as SentryService,
       authSecrets,
+      secretStorage as unknown as ISecretStorage,
       makeContainerStub(),
     ).register();
   };
@@ -132,7 +136,12 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
     fs.rmSync(claudeFile, { force: true });
     fs.rmSync(intentPath, { force: true });
     for (const dir of created.splice(0)) {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 50,
+      });
     }
   });
 
@@ -192,7 +201,7 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
     expect(store.listFor('')).toHaveLength(1);
   });
 
-  it('keeps a header secret in the secret store, not in the intent file', async () => {
+  it('keeps a header secret in protected storage, not in the intent file', async () => {
     writeClaude({
       acme: {
         url: 'https://acme.example.com/mcp',
@@ -203,8 +212,8 @@ describe('McpDirectoryImportRpcHandlers (issue #1503)', () => {
 
     await scanAndImport('global');
 
-    expect(authSecrets.setProviderKey).toHaveBeenCalledWith(
-      'mcp.import.acme',
+    expect(secretStorage.storeProtected).toHaveBeenCalledWith(
+      'ptah.auth.provider.mcp.import.global.acme',
       expect.stringContaining('Bearer header-secret'),
     );
     expect(fs.readFileSync(intentPath, 'utf-8')).not.toContain('header-secret');

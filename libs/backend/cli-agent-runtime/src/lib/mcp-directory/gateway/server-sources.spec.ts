@@ -36,7 +36,14 @@ function stdios(set: GatewayServerSet): GatewayStdioEndpoint[] {
 }
 
 function intent(serverKey: string, config: McpServerConfig): HarnessMcpIntent {
-  return { serverKey, config, targets: ['claude'] } as HarnessMcpIntent;
+  return {
+    serverKey,
+    config,
+    targets: ['claude'],
+    // A global record: the specs that care about a workspace envelope pass
+    // their own intent with a scope and a workspace key.
+    scope: 'global',
+  } as HarnessMcpIntent;
 }
 
 function capabilities(
@@ -606,7 +613,7 @@ describe('GatewayServerSources', () => {
         Authorization: 'Bearer stored-token',
       });
       expect(endpoint.authenticated).toBe(true);
-      expect(store.read).toHaveBeenCalledWith('acme');
+      expect(store.read).toHaveBeenCalledWith('acme', 'global', undefined);
     });
 
     it('resolves an env reference of a stdio intent', async () => {
@@ -667,6 +674,42 @@ describe('GatewayServerSources', () => {
       }).list(ROOT);
 
       expect(set.endpoints).toEqual([]);
+    });
+
+    it('keeps the other sources when one envelope read fails', async () => {
+      const warn = jest.fn();
+      const set = await sources({
+        logger: { debug: jest.fn(), warn },
+        secrets: {
+          read: jest.fn(async (serverKey: string) => {
+            if (serverKey === 'broken') throw new Error('keychain locked');
+            return { header: { Authorization: 'Bearer fine' } };
+          }),
+        },
+        intents: {
+          listFor: () => [
+            intent('broken', {
+              type: 'http',
+              url: 'https://broken.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+            intent('fine', {
+              type: 'http',
+              url: 'https://fine.example.com/mcp',
+              headers: { Authorization: 'ptah-secret:header.Authorization' },
+            }),
+          ],
+        },
+      }).list(ROOT);
+
+      expect(set.endpoints.map((row) => row.serverName)).toEqual(['fine']);
+      expect(warn).toHaveBeenCalledWith(
+        'MCP gateway skipped a server',
+        expect.objectContaining({
+          serverName: 'broken',
+          reason: 'stored secret unavailable',
+        }),
+      );
     });
   });
 
