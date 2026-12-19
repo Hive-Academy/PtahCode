@@ -351,6 +351,41 @@ function correctEnvelopeCause(
   };
 }
 
+/**
+ * Mark an already-built envelope stale, the same way
+ * `buildSessionChildCompletionEnvelope` would have if it had known the child
+ * was stopped at construction time. A held completion is built once, at
+ * signal time, and stored on the registry record until a later
+ * `takeHeldCompletions` call hands it to the parent; the child can stop in
+ * between, so staleness has to be checked and spliced in at that later read,
+ * not baked in once. Insert the same two lines
+ * `buildSessionChildCompletionEnvelope` unshifts, right after the opening
+ * tag, in both `.text` and `.completion.parentSignal`, so the result is
+ * byte-identical to building the envelope fresh with `stopped` already known.
+ */
+function markEnvelopeStale(
+  envelope: SessionChildCompletionEnvelope,
+  stopped: { endedAt: string; reason: string },
+): SessionChildCompletionEnvelope {
+  const staleLines =
+    `This signal is from before the child session was stopped at ${stopped.endedAt}. Do not treat it as new work.\n` +
+    `Stop reason: ${stopped.reason}\n`;
+  const insertStaleNote = (text: string): string =>
+    text.replace(/(<agent-lane-completed[^>]*>\n)/, `$1${staleLines}`);
+  return {
+    ...envelope,
+    text: insertStaleNote(envelope.text),
+    ...(envelope.completion
+      ? {
+          completion: {
+            ...envelope.completion,
+            parentSignal: insertStaleNote(envelope.completion.parentSignal),
+          },
+        }
+      : {}),
+  };
+}
+
 interface ResumeProbe {
   readonly notice?: AgentActionNotice;
   readonly escalationPublished?: boolean;
@@ -2579,7 +2614,19 @@ export class SessionSpawnerService implements ISessionSpawner {
     for (const child of this.registry.childrenOf(this.ownerIds(caller))) {
       const held = child.heldCompletion;
       if (!held) continue;
-      envelopes.push(held.envelope);
+      // A held envelope is built once, at signal time. The child may have
+      // stopped since then; read that from the live record now, at hand-off
+      // time, the same way `deliverSettle`'s `endState` closure does.
+      const stopped =
+        child.terminalStatus === 'stopped'
+          ? {
+              endedAt: child.endedAt ?? 'unknown time',
+              reason: child.endReason ?? 'unknown',
+            }
+          : undefined;
+      envelopes.push(
+        stopped ? markEnvelopeStale(held.envelope, stopped) : held.envelope,
+      );
       this.registry.update(child.childSessionId, {
         heldCompletion: undefined,
         lastCompletion: {
@@ -2590,7 +2637,8 @@ export class SessionSpawnerService implements ISessionSpawner {
         },
       });
       this.log(
-        `held completion of ${child.childSessionId} (turn ${held.envelope.turn}) handed to ${caller}`,
+        `held completion of ${child.childSessionId} (turn ${held.envelope.turn}) handed to ${caller}` +
+          (stopped ? ' (marked stale: child already stopped)' : ''),
       );
     }
     return envelopes;

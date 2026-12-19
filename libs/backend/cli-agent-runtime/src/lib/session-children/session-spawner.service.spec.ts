@@ -3435,6 +3435,62 @@ describe('SessionSpawnerService — parent not live: held completions', () => {
     });
   });
 
+  it('marks a held completion stale when the child has since stopped', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.notifier.signalSessionChild.mockImplementationOnce(
+      async (subject: unknown, settle: { turn: number }) =>
+        ({
+          delivered: false,
+          reason: 'parent-session-not-active',
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
+    );
+    h.turnEnded(child.childSessionId, { timestamp: 5 });
+    await flush();
+    expect(h.registry.get(child.childSessionId)?.heldCompletion).toBeDefined();
+
+    await h.spawner.stop({
+      callerSessionId: PARENT,
+      childSessionId: child.childSessionId,
+    });
+
+    const [held] = h.spawner.takeHeldCompletions(PARENT);
+    expect(held.text).toContain(
+      'This signal is from before the child session was stopped at',
+    );
+    expect(held.text).toContain('Stop reason:');
+    expect(held.completion?.parentSignal).toContain(
+      'This signal is from before the child session was stopped at',
+    );
+  });
+
+  it('does not mark a held completion stale while the child is still live', async () => {
+    const h = makeHarness();
+    const child = await h.startChild();
+    h.notifier.signalSessionChild.mockImplementationOnce(
+      async (subject: unknown, settle: { turn: number }) =>
+        ({
+          delivered: false,
+          reason: 'parent-session-not-active',
+          envelope: buildSessionChildCompletionEnvelope(
+            subject as SessionChildCompletionSubject,
+            settle as SessionChildSettle,
+            [],
+          ),
+        }) as SessionChildCompletionDelivery,
+    );
+    h.turnEnded(child.childSessionId, { timestamp: 5 });
+    await flush();
+
+    const [held] = h.spawner.takeHeldCompletions(PARENT);
+    expect(held.text).not.toContain('before the child session was stopped');
+  });
+
   it('lets a parent resumed under a new tab id own, read and collect from its children', async () => {
     const h = makeHarness();
     const child = await h.startChild();
