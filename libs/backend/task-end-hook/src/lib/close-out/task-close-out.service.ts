@@ -401,10 +401,17 @@ export class TaskCloseOutService {
         const graded = result.graded ?? 0;
         const reconciled = result.reconciled ?? 0;
         const detail = `graded=${graded} reconciled=${reconciled}`;
-        if (
-          result.outcome === 'harvested' ||
-          result.outcome === 'already-harvested'
-        ) {
+        // `already-harvested` is NOT a silent zero. It means the marker
+        // already matches the artifacts, so the grading happened in an earlier
+        // pass — the bulk or automatic harvester, or a retry whose first
+        // attempt wrote the marker and then failed. That exit returns
+        // `graded: 0` by construction, because THIS call wrote nothing, not
+        // because nothing exists. Folding it into the zero test below would
+        // replace the old silent zero with a new false one, and `skipped` is
+        // terminal, so the wrong row would stay (TASK_2026_2554).
+        if (result.outcome === 'already-harvested')
+          return { state: 'ok', reason: 'already-harvested', detail };
+        if (result.outcome === 'harvested') {
           if (graded === 0 && reconciled === 0)
             return {
               state: 'skipped',

@@ -239,6 +239,13 @@ describe('TaskCloseOutService', () => {
       { state: 'ok', reason: null, detail: 'graded=3 reconciled=0' }],
     ['only a reconcile', { outcome: 'harvested', reconciled: 5, graded: 0 },
       { state: 'ok', reason: null, detail: 'graded=0 reconciled=5' }],
+    // An earlier pass already graded this spec, so the marker matches and this
+    // call writes nothing. Its zero counts mean "not written here", never "no
+    // evidence": reporting a skip would be a NEW false zero, and `skipped` is
+    // terminal, so the wrong row would stay.
+    ['a spec an earlier pass already graded',
+      { outcome: 'already-harvested', reconciled: 0, graded: 0 },
+      { state: 'ok', reason: 'already-harvested', detail: 'graded=0 reconciled=0' }],
   ])('reports the learning step counts for %s', async (_name, harvest, expected) => {
     const store = new Store();
     const service = new TaskCloseOutService(
@@ -773,7 +780,7 @@ describe('TaskCloseOutService', () => {
     const harvest = {
       harvestTask: jest
         .fn()
-        .mockResolvedValue({ outcome: 'harvested', reconciled: 1 }),
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 1, graded: 1 }),
     } as HarvestPort;
     const inspection = {
       canonicalPath: '/repo/task',
@@ -897,7 +904,7 @@ describe('TaskCloseOutService', () => {
     const harvest = {
       harvestTask: jest
         .fn()
-        .mockResolvedValue({ outcome: 'harvested', reconciled: 1 }),
+        .mockResolvedValue({ outcome: 'harvested', reconciled: 1, graded: 1 }),
     } as HarvestPort;
     const service = new TaskCloseOutService(
       store,
