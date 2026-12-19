@@ -156,6 +156,21 @@ describe('SystemOneClient', () => {
     );
   });
 
+  it.each([[200, 'ok'], [402, 'provider-error']])('logs the time of a call that ends with http %i', async (status, outcome) => {
+    const info = jest.fn();
+    const logger = { debug: jest.fn(), info, warn: jest.fn(), error: jest.fn() };
+    const { fetch } = recordingFetch(status, successBody);
+    const client = new SystemOneClient(
+      { baseUrl: 'https://ollama.com', model: 'nimble', timeoutMs: 1000 },
+      { fetch, logger },
+    );
+    await client.decide(payload);
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith('[lane-routing] decision call finished', {
+      model: 'nimble', durationMs: expect.any(Number), timeoutMs: 1000, questions: 1, outcome,
+    });
+  });
+
   it('sends no authorization header when the key is absent', async () => {
     const { calls, fetch } = recordingFetch(200, successBody);
     const client = new SystemOneClient(

@@ -245,7 +245,7 @@ it('attributes an indirect refinement only for positive lift over the pick and c
     { o1: 0.05, o2: 0.2, o3: 0.7, o4: 0.05 },
   ]) {
     expect(resolveDistribution(phase, probabilities, 'o3')).toMatchObject({
-      source: 'ranking', candidate: phase.ranked[0].candidate, cause: null,
+      source: 'ranking', candidate: phase.ranked[0].candidate, cause: 'ranking-held',
     });
   }
   expect(resolveDistribution(phase, { o1: 0.03, o2: 0.3, o3: 0.65, o4: 0.02 }, 'o3'))
@@ -267,7 +267,7 @@ it('falls back cleanly when reviewer-family rules remove all offered options', (
     },
   };
   expect(resolveDistribution(final, { o1: 0.9, o2: 0.1 }, 'o1', offered)).toMatchObject({
-    source: 'ranking', candidate: phase.ranked[2].candidate, cause: null,
+    source: 'ranking', candidate: phase.ranked[2].candidate, cause: 'author-conflict',
   });
 });
 
@@ -445,7 +445,7 @@ it('ranks reported and configured alternates before capping and keeps the system
     source: 'ranking',
     candidate: { id: 'codex' },
   });
-  expect(invalid).toMatchObject({ cause: null, proposal: null });
+  expect(invalid).toMatchObject({ cause: 'bad-output', proposal: null });
   expect(
     resolvePhase(phase, {
       mode: 'model' as const,
@@ -458,20 +458,23 @@ it('ranks reported and configured alternates before capping and keeps the system
     cause: 'question-limit',
     proposal: null,
   });
-  for (const context of [
+  for (const { cause, ...context } of [
     {
+      cause: 'provider-error',
       mode: 'blocked' as const,
       blockedCause: 'provider-error' as const,
       limited: new Set<string>(),
       outcome: null,
     },
     {
+      cause: 'timeout',
       mode: 'model' as const,
       blockedCause: null,
       limited: new Set<string>(),
       outcome: { ...outcome, sent: false, requestCause: 'timeout' as const },
     },
     {
+      cause: 'bad-output',
       mode: 'model' as const,
       blockedCause: null,
       limited: new Set<string>(),
@@ -493,8 +496,7 @@ it('ranks reported and configured alternates before capping and keeps the system
   ]) {
     expect(resolvePhase(phase, context)).toMatchObject({
       source: 'ranking',
-      cause: null,
-      proposal: null,
+      cause,
     });
   }
   const bandGathered: GatheredCall = {

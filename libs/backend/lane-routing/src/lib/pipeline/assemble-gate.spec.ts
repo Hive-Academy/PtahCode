@@ -808,7 +808,7 @@ describe('assembleGateResult trace and explanations', () => {
     });
   });
 
-  it('keeps a model-cold skip reason on an alternates-only phase', () => {
+  it('keeps the true cause on a phase with one lane near the top', () => {
     const lanes = [makeLane('codex'), makeLane('grok')];
     const gathered = makeGathered(
       lanes,
@@ -857,7 +857,24 @@ describe('assembleGateResult trace and explanations', () => {
       limited: new Set(),
       outcome: null,
     });
-    expect(failed).toMatchObject({ cause: null });
+    expect(failed).toMatchObject({ cause: 'provider-error' });
+  });
+
+  it('separates a phase with nothing to ask from a disabled decision model', () => {
+    const gathered = makeGathered([makeLane('codex')], { codex: 80 }, {
+      models: new Map([['codex', { models: [], status: 'ok' }]]),
+    });
+    const args: GateArgs = {
+      stage: 'gate-0.1', request: 'Implement', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement', role: 'custom-role' }],
+    };
+    const planned = planRoutePhases(
+      args.phases, args, gathered, gathered.rotation, false, [], () => undefined, false,
+    ).plans[0];
+    expect(laneQuestion(planned).options).toHaveLength(1);
+    const context = { blockedCause: null, limited: new Set<string>(), outcome: null };
+    expect(resolvePhase(planned, { ...context, mode: 'model' })).toMatchObject({ cause: 'no-question' });
+    expect(resolvePhase(planned, { ...context, mode: 'ranking' })).toMatchObject({ cause: null });
   });
 
   it('bounds diagnostics under 64k chars and 25.6k tokens across 10 rules with 32x200-char unknown excludes and dense repeated preferences', () => {
