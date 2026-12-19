@@ -12,7 +12,10 @@ import type { FallbackCause } from '../reasons/compile-reasons';
 export interface ChoiceValidation {
   /** Null when the offered label is accepted. */
   readonly cause: FallbackCause | null;
-  /** Provider probability for accepted answers. Rejected proposals use lift above chance. */
+  /**
+   * Accepted answers: the chosen option's probability, or the reported
+   * confidence when there is no valid map. Rejected proposals: the gated value.
+   */
   readonly confidence: number | null;
   /**
    * The offered label when the model named one (`accepted` or
@@ -33,6 +36,12 @@ export interface ChoiceValidation {
 
 export function validateChoiceAnswer(input: {
   readonly choice: string | undefined;
+  /**
+   * Distribution concentration on the System One scale: 0 for an even spread,
+   * 1 for one certain option, whatever the option count. Servers differ in the
+   * formula (entropy on Ollama, lift on Jev), so it is compared as reported. A
+   * source that reports a raw probability converts it with `liftAboveChance`.
+   */
   readonly confidence: number | null;
   readonly probabilities?: Readonly<Record<string, number>>;
   readonly offered: ReadonlySet<string>;
@@ -48,11 +57,10 @@ export function validateChoiceAnswer(input: {
   }
   const probabilities = input.probabilities;
   const distribution = probabilities && validDistribution(
-    choice, probabilities, input.offered, input.confidence,
+    choice, probabilities, input.offered, null,
   ) ? probabilities : undefined;
-  const reported = input.confidence ?? distribution?.[choice] ?? null;
-  const confidence = normalizedConfidence(reported, input.offered.size);
-  if (confidence === 'invalid') {
+  const { confidence: concentration } = input;
+  if (concentration !== null && !(concentration >= 0 && concentration <= 1)) {
     return {
       cause: 'bad-output',
       confidence: null,
@@ -60,6 +68,12 @@ export function validateChoiceAnswer(input: {
       proposal: null,
     };
   }
+  // One option is not a choice, so nothing measures how sure the model is. The
+  // map gives every provider the same scale. The reported number is second best.
+  const reported = input.offered.size <= 1
+    ? null : distribution?.[choice] ?? concentration;
+  const confidence = reported !== null && distribution
+    ? liftAboveChance(reported, input.offered.size) : reported;
   if (appliesLowConfidenceFallback(confidence)) {
     return {
       cause: 'low-confidence',
@@ -69,18 +83,17 @@ export function validateChoiceAnswer(input: {
     };
   }
   return {
-    cause: null, confidence: confidence === null ? null : reported, choice, proposal: null,
+    cause: null, confidence: reported, choice, proposal: null,
     ...(distribution ? { probabilities: distribution } : {}),
   };
 }
 
-/** `null` when the provider reported none. `'invalid'` when the number is unusable. */
-function normalizedConfidence(value: number | null, count: number): number | null | 'invalid' {
-  if (value === null) return null;
-  if (!Number.isFinite(value) || value < 0 || value > 1) return 'invalid';
-  if (count <= 1) return null;
-  // Clamp sub-uniform reports from older endpoints to zero evidence.
-  return Math.max(0, (value * count - 1) / (count - 1));
+/**
+ * Rescale the probability of the chosen option: 0 at chance, 1 when certain.
+ * Never apply it to a System One `confidence`, which is already rescaled.
+ */
+export function liftAboveChance(probability: number, count: number): number {
+  return count <= 1 ? 0 : Math.max(0, (probability * count - 1) / (count - 1));
 }
 
 export function validDistribution(

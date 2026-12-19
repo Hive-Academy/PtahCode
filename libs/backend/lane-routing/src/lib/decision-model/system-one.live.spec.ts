@@ -23,6 +23,7 @@ import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { DecisionModelCatalog } from './decision-model.catalog';
 import { buildProbeUrls } from './decision-model.probe';
 import { DecisionEndpointProber } from './decision-model.prober';
+import { validateChoiceAnswer } from '../pipeline/answer-validation';
 import { SystemOneClient } from './system-one.client';
 import {
   LIVE_QUESTION_KEY,
@@ -197,6 +198,7 @@ describeLive('decision model on Ollama Cloud (live)', () => {
     const wrong: string[] = [];
     const invalid: string[] = [];
     const durations: number[] = [];
+    const gates: Record<string, unknown>[] = [];
 
     for (let run = 1; run <= RUNS; run += 1) {
       for (const fixture of LIVE_ROUTING_FIXTURES) {
@@ -228,6 +230,19 @@ describeLive('decision model on Ollama Cloud (live)', () => {
         ) {
           invalid.push(`${where}: confidence ${String(confidence)} not in [0,1]`);
         }
+        const gated = validateChoiceAnswer({
+          choice: answer.choice,
+          confidence: confidence ?? null,
+          probabilities,
+          offered: new Set(Object.keys(probabilities ?? {})),
+        });
+        gates.push({
+          fixture: fixture.id, reported: confidence ?? null,
+          cause: gated.cause, confidence: gated.confidence,
+        });
+        if (gated.cause === 'bad-output' || !gated.confidence) {
+          invalid.push(`${where}: gated confidence ${String(gated.confidence)}`);
+        }
         if (probabilities === undefined) {
           invalid.push(`${where}: probabilities missing`);
         } else {
@@ -239,6 +254,7 @@ describeLive('decision model on Ollama Cloud (live)', () => {
       }
     }
 
+    console.log(`DECISION_LIVE_GATES ${JSON.stringify(gates)}`);
     const warm = [...durations].sort((a, b) => a - b);
     const latency = {
       coldMs: coldMs ?? null,

@@ -174,7 +174,7 @@ describe('ScopeCheckService', () => {
         result: {
           model: 'nimble',
           answers: {
-            engineering: { type: 'choice', choice: 'o1', confidence: 0.6 },
+            engineering: { type: 'choice', choice: 'o1', confidence: 0.4 },
             scope_settled: { type: 'choice', choice: 'o99', confidence: 0.9 },
           },
         },

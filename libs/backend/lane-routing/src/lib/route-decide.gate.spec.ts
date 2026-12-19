@@ -395,7 +395,7 @@ it('batches pre-flight with lane choices and falls back independently on weak de
   const run = harness({
     logger,
     reply: (payload) => answersFor(payload, (key) => ({
-      choice: 'o1', confidence: key === 'depth' ? 0.5 : 0.9,
+      choice: 'o1', confidence: key === 'depth' ? 0.25 : 0.9,
     })),
   });
   const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
@@ -725,8 +725,8 @@ it('pins the nine-phase FEATURE golden for strict caps, independent document rev
 });
 
 it.each([
-  [0.3, 0.4, 0.1], [0.2125, 0.45, 0.1], [0.9, 0.4, 0.1],
-  [0.2125, 0.9, 0.1], [0.9, 0.9, null],
+  [0.3, 0.4, 0.3], [0.2125, 0.45, 0.2125], [0.9, 0.4, 0.4],
+  [0.2125, 0.9, 0.2125], [0.9, 0.9, null],
 ] as const)('records session proposal confidence for task %s and depth %s', async (task, depth, expected) => {
   const config = configFor(OLLAMA, warmResidency);
   const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
@@ -1890,7 +1890,7 @@ describe('route decide gate', () => {
       status: 'chosen',
       source: 'ranking',
       fallbackCause: 'low-confidence',
-      modelProposal: { option: 'o1', confidence: 0 },
+      modelProposal: { option: 'o1', confidence: 0.2 },
       confidence: null,
     });
   });
@@ -2677,7 +2677,7 @@ describe('performance-backed gate routing', () => {
       effort: build.effort,
       source: 'ranking',
       decisionModel: 'ollama:nimble',
-      proposalConfidence: 0,
+      proposalConfidence: 0.2,
       calibration: { taskType: 'FEATURE', depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null },
     });
     expect(service.spawnFacts('route-facts-1', 'pinned')).toEqual({
