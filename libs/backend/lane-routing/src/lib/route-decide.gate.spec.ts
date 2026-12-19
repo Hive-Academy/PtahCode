@@ -1729,6 +1729,38 @@ describe('route decide gate', () => {
     });
   });
 
+  it.each([
+    ['confidence', false, 'model confidence 0.8'],
+    ['probability', true, 'model probability 0.8'],
+  ] as const)('labels a model %s by its source', async (_kind, withMap, label) => {
+    const { service, source } = harness({
+      reply: (payload) => {
+        const question = payload.questions['build'];
+        if (question?.type !== 'choice') throw new Error('expected a choice');
+        const labels = Object.keys(question.criteria);
+        const probabilities = Object.fromEntries(labels.map((option) =>
+          [option, option === 'o2' ? 0.8 : 0.2 / (labels.length - 1)]));
+        return {
+          ok: true,
+          result: {
+            model: 'nimble',
+            answers: {
+              build: {
+                type: 'choice', choice: 'o2', confidence: 0.8,
+                ...(withMap ? { probabilities } : {}),
+              },
+            },
+          },
+        };
+      },
+    });
+    const result = await decideTrace(service, implement(), source);
+    const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
+    expect(entry).toMatchObject({ status: 'chosen', source: 'model', confidence: 0.8 });
+    expect(entry?.reason).toContain(label);
+    expect(entry?.reason.match(/model (?:confidence|probability)/g)).toHaveLength(1);
+  });
+
   it('accepts only an offered option', async () => {
     const { service, source } = harness({
       reply: (payload) =>

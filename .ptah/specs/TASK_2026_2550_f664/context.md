@@ -38,7 +38,7 @@ with `PTAH_LIVE_DECISION_MODEL=clef-2:35b-a3b-cloud`. It prints `DECISION_LIVE_G
 
 The local PtahCode Review output held three minor findings that it did not publish
 (verification ran out of budget). Two described one defect: a negative flat confidence
-became 0 and could be accepted with a valid map. Fixed and tested. The third is not
-changed: without a probability map, the "model probability" text shows the System One
-concentration, not a raw probability. This affects the displayed value only. The gate
-uses one scale.
+became 0 and could be accepted with a valid map. Fixed and tested. The third: without
+a valid probability map, the reason text called the System One concentration a "model
+probability". Fixed and tested: that value is now labeled "model confidence", and
+"model probability" is used only when a valid map supplied the value. The gate did not change.
