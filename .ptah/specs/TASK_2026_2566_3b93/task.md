@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2566_3b93
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Stop saving output checkpoints for lanes without a parent session
 depends_on: []
