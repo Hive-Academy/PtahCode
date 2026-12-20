@@ -535,6 +535,42 @@ Both findings fixed, each with its own red-before/green-after test; full focused
 -p command-center` and `-t lint,typecheck -p command-center` both green, privacy scan clean. No
 template, style or rendered-state file changed, so no visual check is needed this round either.
 
+### Second independent review of the full diff (`0af4b40b3d..a8eb282255`) — one Serious finding, fixed
+
+A second, fresh `codex` review lane, per the peer coordinator's own instruction that only a
+regression against `main` or a fault in the new code stops the push, checked the full diff from
+before any of this round's fixes to after both of them. It returned one Serious finding, confirmed
+by the coordinator's own trace of the real code before any fix was written:
+
+1. **Playback after recording could erase a genuine clip on STT retry.** Finding 2's own fix above
+   made `onCaptureClip` store a `clipOverGroup` entry for every clip, including one recorded with
+   nothing playing or pending at onset (`group: null`), where the old code had stored nothing at
+   all. `transcribe()` only read and deleted that entry on the success path; a failed transcription
+   left it in place. A failed clip stays retained for Retry, which resubmits the exact same clip
+   object to `transcribe()` — so a later, unrelated reply that happened to speak the same words
+   inside the echo window (now widened by finding 2's own `endedAt` tolerance) could pass the
+   filter meant for that clip's own onset context and erase the retried clip's genuine transcript.
+   This is a new regression from finding 2's own fix, not a pre-existing gap: before it, a
+   silent-onset clip never got a `clipOverGroup` entry at all, so the whole filter was always
+   skipped for it, safely, on both the original attempt and any retry.
+
+   Fixed: the `clipOverGroup` lookup and delete now run once, unconditionally, at the very top of
+   `transcribe()`, before the STT call — restoring "read once per capture context, regardless of
+   outcome" instead of "read once per successful attempt." Proved with a new test in the
+   `'barge-in'` describe block ("does not erase a retried clip's own genuine transcript just
+   because an unrelated reply said the same words around the same time"): a clip recorded with
+   nothing playing fails STT, is retained; an unrelated backend reply then speaks the same words
+   the clip will eventually transcribe to; retrying the clip must still show its own genuine text,
+   not an empty echo-filtered string. Confirmed red without the fix (the retried text came back
+   empty) and green with it restored. Fixed in a separate commit (`c2f98382be`), not folded into
+   `a40cd6491c`.
+
+Full focused suite green again (`command-voice-loop.spec.ts` 131/131, `pcm-capture.spec.ts`,
+`tts-playback-queue.spec.ts`, `vad.spec.ts` — 173/173 across the voice folder), `npm run verify
+-- --related -p command-center` and `-t lint,typecheck -p command-center` both green, privacy scan
+clean. No template, style or rendered-state file changed, so no visual check is needed this round
+either.
+
 ## Verdict
 
 Round 7's redesign, and the round-7-attack review's three findings (2 Serious + 1 Moderate) on top
@@ -563,7 +599,9 @@ task's own standing practice of one fresh independent review ran again on that e
 returned two further Serious findings, both fixed in a new commit (`a40cd6491c`, see the
 "Independent review of the CodeRabbit fix" section above), each with its own red-before/green-
 after test. A second, narrower independent review of the full new diff (`0af4b40b3d..a40cd6491c`)
-is the only remaining gate before push, per the peer coordinator's own instruction: only a
-regression against `main`, or a fault in the new code, stops the push; any other finding becomes
-a follow-up, not a blocker. PR #1961 is open against `main` (not merged — that stays the user's
-own call).
+then returned one more Serious finding — a regression introduced by that very round's own fix —
+fixed in a further commit (`c2f98382be`, see "Second independent review of the full diff" above),
+again with its own red-before/green-after test. Per the peer coordinator's own instruction, only a
+regression against `main`, or a fault in the new code, stops the push; both rounds' findings were
+exactly that, and both are now fixed, so the push is no longer held. PR #1961 is open against
+`main` (not merged — that stays the user's own call).
