@@ -1,7 +1,7 @@
 # Research 3: Recap of Earlier Memory & Performance Work
 
 > Checked against worktree `fix/adaptive-background-resources` at `HEAD` `587b0a9f43` (`git rev-parse --short HEAD`, `measured`).
-> Evidence tags: `measured`, `read in code`, `documented`, `inferred`. Spec paths under `/home/abdo/projects/PtahCode/.ptah/specs/` are abbreviated `specs/<TASK>/...`.
+> Evidence tags: `measured`, `read in code`, `documented`, `inferred`. Spec paths under `/home/<user>/projects/PtahCode/.ptah/specs/` are abbreviated `specs/<TASK>/...`.
 
 ## 1. Per-Task Summary & Current Code Verification
 

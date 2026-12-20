@@ -23,7 +23,7 @@
 
 ## Observation queue
 
-**Measured** via Python sqlite3.connect on `file:/home/abdo/.ptah/state/ptah.sqlite?mode=ro`, uri=True. At about 14:33Z, grouped by `processed_at IS NULL`, count(*) and cumulative counts using `captured_at < 1000*unixepoch('now','-N days')`, differenced below. The 275 MB table estimate is documented in context.md:33, a disk measure.
+**Measured** via Python sqlite3.connect on `file:/home/<user>/.ptah/state/ptah.sqlite?mode=ro`, uri=True. At about 14:33Z, grouped by `processed_at IS NULL`, count(*) and cumulative counts using `captured_at < 1000*unixepoch('now','-N days')`, differenced below. The 275 MB table estimate is documented in context.md:33, a disk measure.
 
 | Status | ≤1 day | >1–7 days | >7–30 days | >30 days | Total |
 |---|---:|---:|---:|---:|---:|
