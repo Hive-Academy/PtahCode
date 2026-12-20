@@ -3173,6 +3173,48 @@ describe('MemoryCuratorService — bot access passthrough (bots phase 2a, B5b)',
       expect(mocks.insertMemoryWithChunks.mock.calls[0][2]).toBe(access);
     });
 
+    it('keeps an already-written ordinary draft when a later draft in the same pass is refused, instead of discarding the whole pass (TASK_2026_2561 review, duplicate-memory finding)', async () => {
+      // An ordinary write's only MemoryOwnershipError is OWNER_CONTEXT_MISSING
+      // (unexpected bot provenance) — not a liveness problem the way a bot
+      // write's refusal is. Re-throwing it here, as a bot refusal does,
+      // propagated out of `curate()` and made the WHOLE pass a deferral:
+      // the caller (`runCuratePass`) then kept every drained row, including
+      // the one the already-committed draft 1 came from, for a retry. Under
+      // the backlog-recovery age limit that retry can repeat for up to 7
+      // days, re-extracting and re-inserting the SAME draft 1 on every
+      // attempt — a duplicate-memory bug, not merely a lost-draft cost.
+      const mocks = mockStore();
+      collect.mockResolvedValue(candidateSet([]));
+      mocks.insertMemoryWithChunks
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(
+          new MemoryOwnershipError(
+            'OWNER_CONTEXT_MISSING',
+            'session gained bot provenance mid-pass',
+          ),
+        );
+      const resolve = jest.fn().mockResolvedValue([
+        { ...draft, subject: 'draft-1' },
+        { ...draft, subject: 'draft-2' },
+      ]);
+
+      const stats = await buildWith(mocks.store, llmResolving(resolve)).curate({
+        sessionId: 's-ordinary',
+        workspaceRoot: '/ws',
+        transcript: TRANSCRIPT,
+      });
+
+      // The pass completes and reports what happened; it does not reject.
+      expect(stats).toEqual(
+        expect.objectContaining({ outcome: 'ran', created: 1, skipped: 1 }),
+      );
+      expect(mocks.insertMemoryWithChunks).toHaveBeenCalledTimes(2);
+      expect(
+        (mocks.insertMemoryWithChunks.mock.calls[0][0] as { subject: string })
+          .subject,
+      ).toBe('draft-1');
+    });
+
     it('does not coalesce a bot pass with an ordinary pass of the same session', async () => {
       const transcripts: string[] = [];
       let release: () => void = () => undefined;

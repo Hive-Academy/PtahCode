@@ -907,11 +907,26 @@ export class MemoryCuratorService {
         );
         created++;
       } catch (err) {
-        // An ownership refusal (owner no longer live, root rule) is not a
-        // per-draft failure: it stops the pass and propagates, so the caller
-        // defers instead of marking the session processed. Rows committed
-        // before it stay; nothing commits after it.
-        if (err instanceof MemoryOwnershipError) throw err;
+        // A BOT write's ownership refusal (owner no longer live, root rule)
+        // is not a per-draft failure: it stops the pass and propagates, so
+        // the caller defers instead of marking the session processed. Rows
+        // committed before it stay; nothing commits after it — writing
+        // further drafts under a provably dead actor would be unsafe.
+        //
+        // An ORDINARY write's only such refusal (`OWNER_CONTEXT_MISSING`: the
+        // session gained bot provenance mid-pass) is not a liveness problem,
+        // so re-throwing it here used to be the one path through this loop
+        // that discarded the WHOLE pass — including an already-committed
+        // draft's own insert — as a deferral. The caller then kept every
+        // drained row for a retry, re-extracting and re-inserting that same
+        // already-written draft on every attempt for as long as the retry
+        // continued (TASK_2026_2561 review, duplicate-memory finding — up to
+        // 7 days under the backlog-recovery age limit). Treated like any
+        // other per-draft failure instead: the cost is that this one draft
+        // is lost, not retried; every other draft in the pass still writes.
+        if (err instanceof MemoryOwnershipError && input.access !== undefined) {
+          throw err;
+        }
         skipped++;
         this.logger.warn('[memory-curator] failed to persist resolved draft', {
           subject: r.subject,
