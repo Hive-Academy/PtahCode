@@ -68,6 +68,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_FINDING_SPECS = 3;
 const MAX_FINDINGS_CHARS = 4000;
 const MAX_SKIP_WARN_ROOTS = 64;
+/**
+ * How many blocked review chains are named in `reasons`, one key each. A task
+ * folder can hold a review chain per subject, so the NAMED keys are capped
+ * while the aggregate `review-chain-blocked` count stays exact.
+ */
+const MAX_NAMED_BLOCKED_CHAINS = 8;
 
 export type SpecStatus = 'active' | 'complete-unharvested' | 'harvested';
 
@@ -533,17 +539,21 @@ export class SpecHarvesterService implements SpecFindingsPort {
       // The file name and the kind are in the reason KEY, not only in the
       // capped diagnostics, so nothing can hide which artifact withheld the
       // verdict. Every name is relative to the task folder.
+      // The AGGREGATE count is exact, so a large folder is never hidden. Only
+      // the NAMED keys are capped, because one key per chain would otherwise
+      // let a folder of many review subjects grow the reasons object without
+      // a bound.
       countReason('review-chain-blocked', spec.blockedReviewChains.length);
-      for (const blocked of spec.blockedReviewChains) {
+      const named = spec.blockedReviewChains.slice(0, MAX_NAMED_BLOCKED_CHAINS);
+      for (const blocked of named) {
         countReason(`review-chain-blocked:${blocked.file}:${blocked.kind}`);
       }
       this.logger.warn(
         '[spec-harvester] review chain undecided; verdict withheld',
         {
           taskId: spec.taskId,
-          blocked: spec.blockedReviewChains.map(
-            (chain) => `${chain.file}:${chain.kind}`,
-          ),
+          blocked: named.map((chain) => `${chain.file}:${chain.kind}`),
+          blockedTotal: spec.blockedReviewChains.length,
         },
       );
     }

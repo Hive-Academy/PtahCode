@@ -892,6 +892,30 @@ Example body for ${TASK_ID}.
     expect(gradeRows()).toEqual([]);
   });
 
+  it('names at most 8 blocked chains and still counts them all', async () => {
+    // One chain per review subject, each blocked on its own. The reasons object
+    // must stay bounded, because a task folder can hold many subjects.
+    for (let i = 1; i <= 10; i += 1) {
+      const file = join(dir, `subject-${i}-review-round-2.md`);
+      await writeFile(
+        file,
+        `Verdict: APPROVED\nSession ID: ${SESSION_ID}\n`,
+        'utf8',
+      );
+      mockOpenFailures.set(file, 'EACCES');
+    }
+
+    const result = await harvester().harvestTask(root, TASK_ID);
+
+    const reasons = result.reasons ?? {};
+    expect({
+      total: reasons['review-chain-blocked'],
+      named: Object.keys(reasons).filter((reason) =>
+        reason.startsWith('review-chain-blocked:'),
+      ).length,
+    }).toEqual({ total: 10, named: 8 });
+  });
+
   it('harvests again once a permanently unreadable review becomes readable', async () => {
     const svc = harvester();
     mockOpenFailures.set(join(dir, 'code-logic-review.md'), 'EPERM');
