@@ -69,16 +69,24 @@ export class CommandCenterVoiceService {
     );
   }
   /**
+   * True while the marked tab's backend turn is streaming. Drives the
+   * follow-up composer, the "Sent as a follow-up" toast, the orb's working
+   * state and the Close-session confirmation — every reader that means "a
+   * backend turn runs", not the wider Stop-work scope below.
+   */
+  public readonly turnAbortable = computed(() => this.isTurnStreaming());
+  /** Same signal, exposed under its own name for `trackTurnStatus`. */
+  public readonly turnStreaming = this.turnAbortable;
+  /**
    * True while Stop work has something to stop: a streaming backend turn, or
    * — idle at the backend — speech still queued, synthesizing or playing.
-   * Drives both the control's visibility and its click guard from the one
-   * signal, so a shown Stop button is never a dead click.
+   * Drives both the Stop control's visibility and its click guard from the
+   * one signal, so a shown Stop button is never a dead click. Not used by
+   * any other reader: those mean an actual backend turn (`turnAbortable`).
    */
-  public readonly turnAbortable = computed(
+  public readonly stopAvailable = computed(
     () => this.isTurnStreaming() || this.voice.hasPendingSpeechWork,
   );
-  /** True while the marked tab's backend turn is streaming, exposed as a signal. */
-  public readonly turnStreaming = computed(() => this.isTurnStreaming());
   /** Last terminal pulse seen for the marked tab, so only new replies are captioned. */
   private replyCaptionMark: { tabId: string | null; seq: number } = {
     tabId: null,
@@ -291,7 +299,9 @@ export class CommandCenterVoiceService {
         // A send that started before any tab was marked (push-to-talk ahead
         // of binding) has no tabId to track yet, so it fences every tab.
         if (this.pendingSendTabs.has(tabId) || this.pendingUnboundSend) return;
-        this.voice.armTypedTurn(this.deliveredPulseSeq);
+        // Ruled out above: never a pending user send, so this reply must
+        // never cancel or drop whatever the user is already hearing.
+        this.voice.armTypedTurn(this.deliveredPulseSeq, { origin: 'backend' });
         armed = this.armedTurns[0];
         if (!armed || armed.tabId !== tabId) return;
       }
@@ -569,7 +579,7 @@ export class CommandCenterVoiceService {
       workspace === this.tabs.activeWorkspacePath &&
       (!sessionId || sessionId === this.store.sessionId())
     )
-      this.voice.armTypedTurn(minPulseSeq);
+      this.voice.armTypedTurn(minPulseSeq, { origin: 'user' });
     return sent;
   }
   public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {

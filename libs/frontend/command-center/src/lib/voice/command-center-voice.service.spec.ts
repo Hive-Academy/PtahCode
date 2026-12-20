@@ -254,7 +254,7 @@ describe('CommandCenterVoiceService', () => {
     // The turn that produced this reply has already finished (its pulse is a
     // success terminal); only the still-playing speech remains. Stop must
     // stay abortable from hasPendingSpeechWork alone, not from a streaming tab.
-    expect(service.turnAbortable()).toBe(true);
+    expect(service.stopAvailable()).toBe(true);
   });
 
   it('still speaks a backend-started reply with no prior send (lane/child completion)', async () => {
@@ -262,7 +262,7 @@ describe('CommandCenterVoiceService', () => {
     // No sendCommand first: this pulse has no armed human send of its own,
     // so the service arms it retroactively — it must still reach the user.
     await reply();
-    expect(service.turnAbortable()).toBe(true);
+    expect(service.stopAvailable()).toBe(true);
   });
 
   it('keeps the user\'s own two replies after a same-tab peer reply is misattributed and dropped, and leaves a clean state after (TASK_2026_2553_03d0 pulse misattribution)', async () => {
@@ -345,7 +345,7 @@ describe('CommandCenterVoiceService', () => {
 
     // Fact 3: state is clean afterward — no leftover armed turn, Stop is
     // gone, and the next voice send still works normally.
-    expect(service.turnAbortable()).toBe(false);
+    expect(service.stopAvailable()).toBe(false);
     expect(service['armedTurns']).toEqual([]);
 
     expect(await service.sendCommand('Message C')).toBe(true);
@@ -357,7 +357,7 @@ describe('CommandCenterVoiceService', () => {
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(3);
     endLatestAudio();
     await tick();
-    expect(service.turnAbortable()).toBe(false);
+    expect(service.stopAvailable()).toBe(false);
     } finally {
       window.Audio = OriginalAudio;
     }
@@ -489,6 +489,36 @@ describe('CommandCenterVoiceService', () => {
     accept();
     expect(await sent).toBe(true);
     expect(arm).not.toHaveBeenCalled();
+  });
+
+  it('a fast completion that lands while the send is in flight still speaks exactly once confirmed (TASK_2026_2553_03d0 defect 2 #4)', async () => {
+    const { service, sender, tabId, pulses } = await start();
+    let accept!: () => void;
+    sender.send.mockImplementationOnce(() => new Promise((resolve) => {
+      accept = () => resolve({ success: true });
+    }));
+    const sent = service.sendCommand('Check the build.');
+    // The reply's own terminal pulse races ahead of the send's acceptance.
+    // armTypedTurn is not reached yet for this tab (pendingSendTabs still
+    // fences it), so the pulse is left unconsumed rather than mistaken for
+    // a backend-started completion; the user hears nothing yet.
+    pulses.set([
+      { tabId, seq: 1, classification: 'success', lastAssistantMessage: 'The build passed.' },
+    ]);
+    TestBed.tick();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    TestBed.tick();
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+    // Order the user hears: silence until the send is confirmed, then the
+    // one real reply to that message — never the pulse played early, and
+    // never a second, duplicate playback of it once the send settles.
+    accept();
+    expect(await sent).toBe(true);
+    TestBed.tick();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    TestBed.tick();
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
   });
 
   it('invalidates a restart on reset while the old audio context closes', async () => {

@@ -6,11 +6,17 @@ export interface PlaybackHandle {
 
 /**
  * A stable unit of speech: one reply, one pending prompt or one work item.
- * `epoch` advances when the caller supersedes what the group describes.
+ * `epoch` advances when the caller supersedes what the group describes; a
+ * `'backend'`-origin reply (TASK_2026_2553_03d0 defect 2) never advances it,
+ * so several distinct replies can share one `epoch`. `attempt` is a separate,
+ * always-unique id assigned once per distinct group instance, used only to
+ * tell those same-epoch replies apart for local cancellation (Skip/Stop) and
+ * retry pairing; it never affects cross-reply supersession.
  */
 export interface SpeechGroup {
   readonly key: string;
   readonly epoch: number;
+  readonly attempt: number;
 }
 
 export interface SpeechSentence {
@@ -83,7 +89,7 @@ export class TtsPlaybackQueue {
   private captureHeld = false;
   private paused = false;
   private muted = false;
-  /** Highest invalidated epoch per group key; sentences at or below it are stale. */
+  /** Highest invalidated attempt per group key; sentences at or below it are stale. */
   private readonly staleThrough = new Map<string, number>();
 
   public constructor(
@@ -106,6 +112,12 @@ export class TtsPlaybackQueue {
   /** True while the user's pause is in effect. It ends by itself once nothing is left to play. */
   public get isPaused(): boolean {
     return this.paused;
+  }
+
+  /** True while any entry, active or pending, still carries this attempt id. */
+  public hasAttempt(attempt: number): boolean {
+    if (this.active?.entry.sentence.group.attempt === attempt) return true;
+    return this.pending.some((entry) => entry.sentence.group.attempt === attempt);
   }
 
   public enqueue(sentence: SpeechSentence): void {
@@ -159,13 +171,13 @@ export class TtsPlaybackQueue {
   }
 
   /**
-   * Drops every sentence of `group.key` at or below `group.epoch`, including
+   * Drops every sentence of `group.key` at or below `group.attempt`, including
    * ones still synthesizing, held or paused, and refuses them if enqueued later.
    */
   public invalidate(group: SpeechGroup): void {
     const previous = this.staleThrough.get(group.key);
-    if (previous === undefined || group.epoch > previous)
-      this.staleThrough.set(group.key, group.epoch);
+    if (previous === undefined || group.attempt > previous)
+      this.staleThrough.set(group.key, group.attempt);
     this.discard((entry) => this.isStale(entry.sentence.group));
   }
 
@@ -187,7 +199,18 @@ export class TtsPlaybackQueue {
     if (this.active) groups.push(this.active.entry.sentence.group);
     if (groups.length === 0) return;
     this.paused = false;
-    for (const group of groups) this.invalidate(group);
+    // Every threshold is raised first, with no `discard()` in between: two
+    // different groups of one key can carry two different attempts (every
+    // 'backend'-origin reply does, TASK_2026_2553_03d0 defect 2), so
+    // invalidating them one at a time could let `discard()`'s own `pump()`
+    // start a not-yet-invalidated later one before its own turn in this
+    // loop ever reached it.
+    for (const group of groups) {
+      const previous = this.staleThrough.get(group.key);
+      if (previous === undefined || group.attempt > previous)
+        this.staleThrough.set(group.key, group.attempt);
+    }
+    this.discard((entry) => this.isStale(entry.sentence.group));
   }
 
   /** Lifecycle reset: drops everything and forgets invalidations. */
@@ -198,7 +221,7 @@ export class TtsPlaybackQueue {
 
   private isStale(group: SpeechGroup): boolean {
     const through = this.staleThrough.get(group.key);
-    return through !== undefined && group.epoch <= through;
+    return through !== undefined && group.attempt <= through;
   }
 
   private get blocked(): boolean {

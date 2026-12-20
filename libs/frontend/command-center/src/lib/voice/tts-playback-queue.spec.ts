@@ -24,8 +24,9 @@ function sentence(
   key = 'reply-1',
   epoch = 0,
   text = `sentence ${id}`,
+  attempt = epoch,
 ): SpeechSentence {
-  return { id, group: { key, epoch }, text };
+  return { id, group: { key, epoch, attempt }, text };
 }
 
 interface FakeHandle {
@@ -300,7 +301,7 @@ describe('TtsPlaybackQueue', () => {
       queue.enqueue(sentence(1));
       await flush();
       queue.setPaused(true);
-      queue.invalidate({ key: 'reply-1', epoch: 0 });
+      queue.invalidate({ key: 'reply-1', epoch: 0, attempt: 0 });
       expect(queue.isPaused).toBe(false);
       expect(queue.hasPending).toBe(false);
       queue.enqueue(sentence(2, 'reply-2'));
@@ -321,7 +322,7 @@ describe('TtsPlaybackQueue', () => {
       await resolve(1);
       await resolve(2);
       expect(played()).toEqual(['clip-0']);
-      queue.invalidate({ key: 'work:a', epoch: 1 });
+      queue.invalidate({ key: 'work:a', epoch: 1, attempt: 1 });
       expect(handles[0].stopped).toBe(true);
       expect(url.revokeObjectURL).toHaveBeenCalledWith('clip-0');
       expect(events).toEqual([
@@ -347,7 +348,7 @@ describe('TtsPlaybackQueue', () => {
         undefined,
         record,
       );
-      queue.invalidate({ key: 'work:a', epoch: 2 });
+      queue.invalidate({ key: 'work:a', epoch: 2, attempt: 2 });
       queue.enqueue(sentence(1, 'work:a', 2));
       queue.enqueue(sentence(2, 'work:a', 1));
       queue.enqueue(sentence(3, 'work:a', 3));
@@ -372,8 +373,8 @@ describe('TtsPlaybackQueue', () => {
       await flush();
       queue.setCaptureHold(true);
       queue.setPaused(true);
-      queue.invalidate({ key: 'work:a', epoch: 1 });
-      queue.invalidate({ key: 'work:b', epoch: 1 });
+      queue.invalidate({ key: 'work:a', epoch: 1, attempt: 1 });
+      queue.invalidate({ key: 'work:b', epoch: 1, attempt: 1 });
       expect(queue.hasPending).toBe(false);
       expect(queue.isPaused).toBe(false);
       queue.setCaptureHold(false);
@@ -394,7 +395,7 @@ describe('TtsPlaybackQueue', () => {
       const failure = jest.fn();
       const queue = new TtsPlaybackQueue(synth, factory, failure, record);
       queue.enqueue(sentence(1, 'work:a', 1));
-      queue.invalidate({ key: 'work:a', epoch: 1 });
+      queue.invalidate({ key: 'work:a', epoch: 1, attempt: 1 });
       requests.get(1)?.reject(new Error('late'));
       await flush();
       expect(failure).not.toHaveBeenCalled();
@@ -447,6 +448,31 @@ describe('TtsPlaybackQueue', () => {
       const queue = new TtsPlaybackQueue(async () => new Blob(['a']), factory);
       expect(() => queue.skipCurrent()).not.toThrow();
       expect(queue.hasPending).toBe(false);
+    });
+
+    it('never plays a late synthesis result for a skipped in-flight entry, and never blocks a later entry sharing its key and epoch (TASK_2026_2553_03d0 round 5 #1)', async () => {
+      const { synth, requests, resolve } = controlledSynth();
+      const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
+      // X and Y share one key and epoch, as every 'backend'-origin reply
+      // does before any user send (TASK_2026_2553_03d0 defect 2), but each
+      // has its own unique attempt.
+      queue.enqueue(sentence(1, 'reply', 0, 'X', 1));
+      await flush();
+      queue.skipCurrent();
+      expect(handles).toHaveLength(0);
+      expect(events).toEqual([['discarded', 1]]);
+
+      // X's synthesis resolves only now, well after it was skipped.
+      requests.get(1)?.resolve(new Blob(['late-x']));
+      await flush();
+      expect(handles).toHaveLength(0);
+
+      // Y, a later reply sharing X's key and epoch but not its attempt, is
+      // unaffected: Skip must not have poisoned the shared baseline forever.
+      queue.enqueue(sentence(2, 'reply', 0, 'Y', 2));
+      await resolve(2);
+      expect(played()).toEqual(['clip-0']);
+      expect(events.at(-1)).toEqual(['playing', 2]);
     });
   });
 
@@ -519,7 +545,7 @@ describe('TtsPlaybackQueue', () => {
   it('clear drops everything, ignores late results and forgets invalidations', async () => {
     const { synth, requests } = controlledSynth();
     const queue = new TtsPlaybackQueue(synth, factory, undefined, record);
-    queue.invalidate({ key: 'work:a', epoch: 5 });
+    queue.invalidate({ key: 'work:a', epoch: 5, attempt: 5 });
     queue.enqueue(sentence(1));
     queue.clear();
     requests.get(1)?.resolve(new Blob(['late']));

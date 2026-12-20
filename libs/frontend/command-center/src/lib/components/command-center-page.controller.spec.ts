@@ -495,7 +495,12 @@ describe('CommandCenterPageController', () => {
       ]),
     );
     TestBed.tick();
-    expect(page.turnAbortable()).toBe(true);
+    // Stop stays abortable from the still-speaking reply (stopAvailable, the
+    // wide scope); the backend turn itself has already ended (turnAbortable,
+    // the narrow scope that every other reader — composer, toast, orb, Close
+    // session — keys off instead).
+    expect(page.stopAvailable()).toBe(true);
+    expect(page.turnAbortable()).toBe(false);
     expect(page.store.sessionStatus()).toBe('idle');
   });
 
@@ -911,8 +916,8 @@ describe('CommandCenterPageController', () => {
 
   it('drops queued voice turns on Stop work so none stays awaited (CodeRabbit 4813752607)', async () => {
     page.voice['active'] = true;
-    page.voice.armTypedTurn(1);
-    page.voice.armTypedTurn(2);
+    page.voice.armTypedTurn(1, { origin: 'user' });
+    page.voice.armTypedTurn(2, { origin: 'user' });
     expect(service['armedTurns']).toHaveLength(1);
     await page.stopWork();
     expect(service['armedTurns']).toHaveLength(0);
@@ -1095,7 +1100,7 @@ describe('CommandCenterPageController', () => {
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
     // Arms for real, so the reserved 'reply' epoch actually matches the one
     // current at boundary time, not just the awaiting-turn bookkeeping.
-    page.voice.armTypedTurn();
+    page.voice.armTypedTurn(undefined, { origin: 'user' });
     TestBed.tick();
     const pulse: TerminalTurnPulse = {
       seq: 1,
@@ -1983,6 +1988,16 @@ describe('CommandCenterPageController', () => {
       expect(coordinator.send).toHaveBeenCalledWith('Also run lint');
       expect(arm).toHaveBeenCalledTimes(1);
       expect(page.store.toast()?.message).toBe('Sent as a follow-up.');
+    });
+
+    it('sends a plain draft while idle even with a reply still queued, no follow-up toast (TASK_2026_2553_03d0 defect 1)', async () => {
+      // The tab is idle (default 'loaded' from beforeEach): only a queued
+      // reply remains, which widens stopAvailable but must not read as a
+      // running backend turn here — this is the submitDraft/toast reader.
+      page.store.setVoiceSpeechQueued(true);
+      expect(await page.submitDraft('Also run lint', 'voice')).toBe('sent');
+      expect(coordinator.send).toHaveBeenCalledWith('Also run lint');
+      expect(page.store.toast()).toBeNull();
     });
 
     it('returns failed and keeps the send error when the send is refused or throws', async () => {

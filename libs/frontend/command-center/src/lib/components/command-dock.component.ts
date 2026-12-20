@@ -175,7 +175,7 @@ export const commandDockStyles = `
         <div class="dock-side">
           <ptah-command-voice-output-controls [state]="voiceOutputState()"
             (togglePause)="togglePause.emit()" (skip)="skip.emit()" (toggleMute)="toggleMute.emit()" />
-          <ptah-command-session-controls [turnAbortable]="turnAbortable()" [runningAgents]="runningAgents()"
+          <ptah-command-session-controls [turnAbortable]="stopAvailable()" [runningAgents]="runningAgents()"
             [sessionKey]="sessionKey()" (stopWork)="stopWork.emit()" (stopped)="focusOrb()" />
         </div>
       </div>
@@ -216,8 +216,10 @@ export class CommandDockComponent {
   public readonly draft = input.required<NarrationDraftSnapshot>();
   public readonly sendError = input<DraftSendError>(null);
   public readonly answersQuestion = input(false);
-  /** Work is running: a send goes out as a follow-up and Stop work shows. */
+  /** A backend turn is running: a send goes out as a follow-up. */
   public readonly turnAbortable = input(false);
+  /** Stop work has something to stop: a running turn, or pending speech alone. */
+  public readonly stopAvailable = input(false);
   public readonly runningAgents = input(0);
   /** Running agents for the working orb's satellites (one each, max 4). */
   public readonly agents = input<number>(0);

@@ -33,6 +33,8 @@ export class CommandCenterPageController {
   private readonly service = inject(CommandCenterVoiceService);
   public readonly voice = this.service.voice;
   public readonly turnAbortable = this.service.turnAbortable;
+  /** Wide Stop-work scope (streaming or pending speech); only Stop reads this. */
+  public readonly stopAvailable = this.service.stopAvailable;
   public readonly ordinaryQuestion = this.service.ordinaryQuestion;
   public readonly ordinaryChoices = this.service.ordinaryChoices;
   public readonly permissionRequest = this.service.permissionRequest;

@@ -225,10 +225,34 @@ describe('CommandDockComponent', () => {
     expect(q('[data-output-mute]')).toBeNull();
     expect(q('[data-testid="work-stop"]')).toBeNull();
     fixture.componentRef.setInput('voiceOutputState', 'speaking');
-    fixture.componentRef.setInput('turnAbortable', true);
+    fixture.componentRef.setInput('stopAvailable', true);
     fixture.detectChanges();
     expect(q('[data-output-mute]')).not.toBeNull();
     expect(q('[data-testid="work-stop"]')).not.toBeNull();
+  });
+
+  it('keeps the composer, the orb and Close session on their main behavior while only a queued reply plays (TASK_2026_2553_03d0 regression)', () => {
+    // Backend turn idle, a reply still synthesizing (voiceOutputState stays
+    // 'silent' until audio actually starts, CCV-05): stopAvailable is wide
+    // (true), but turnAbortable (the real backend-turn signal) must stay
+    // false, so every reader but Stop work reads it exactly as on main.
+    const events = render({
+      sessionStatus: 'idle',
+      turnAbortable: false,
+      stopAvailable: true,
+      voiceOutputState: 'silent',
+    });
+    // Stop work still shows and is usable (the one reader that must widen).
+    expect(q('[data-testid="work-stop"]')).not.toBeNull();
+    // The composer reads as an ordinary send, not a follow-up.
+    expect(q('[data-testid="draft-send"]')?.textContent?.trim()).toBe('Send');
+    expect(q('[data-testid="draft-hint"]')).toBeNull();
+    // The orb does not claim a backend turn is working.
+    expect(q('[data-testid="voice-orb"]')?.getAttribute('data-state')).not.toBe('working');
+    // Close session closes at once, with no danger confirmation.
+    q<HTMLButtonElement>('[data-testid="dock-close-session"]')?.click();
+    expect(q('[data-testid="close-session-confirm"]')).toBeNull();
+    expect(events).toEqual(['closeSession']);
   });
 
   it('shows one alert row with its recovery action', () => {

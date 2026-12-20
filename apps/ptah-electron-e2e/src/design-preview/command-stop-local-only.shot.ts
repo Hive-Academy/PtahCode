@@ -1,6 +1,6 @@
 /**
  * Command Center Stop control, opt-in Electron design preview.
- * TASK_2026_2553_03d0: `turnAbortable()` now goes true the instant a reply is
+ * TASK_2026_2553_03d0: `stopAvailable()` goes true the instant a reply is
  * queued or synthesizing, before any audio is audible, and a Stop confirmed
  * while nothing streams on the backend skips `chat:abort` instead of
  * reporting a false failure. This shot captures the Stop control visible
@@ -97,13 +97,27 @@ test('Command Center Stop control, local-only stop during queued speech', async 
     await expect(toast).toHaveCount(0);
     await capture(`stop-visible-${theme}`);
 
+    // TASK_2026_2553_03d0 defect 1: the composer must still read as an
+    // ordinary send here -- stopAvailable is wide, but turnAbortable (what
+    // the composer's followUp reads) stays narrow, since no backend turn
+    // runs.
+    await center.getByTestId('dock-type').click();
+    const draftInput = center.locator('textarea');
+    await draftInput.fill('Check the build again');
+    const sendButton = center.getByTestId('draft-send');
+    await expect(sendButton).toHaveText('Send');
+    await expect(center.getByTestId('draft-hint')).toHaveCount(0);
+    await capture(`composer-normal-${theme}`);
+    await draftInput.fill('');
+    await center.getByTestId('dock-type').click();
+
     await stopButton.click();
     await expect(confirmButton).toBeVisible();
     await confirmButton.click();
 
     // Nothing streamed on the backend, so chat:abort must never fire, and
     // stopWork's local-only path must not surface a failure toast. Once
-    // silenceSpeech() clears the (simulated) pending speech, turnAbortable
+    // silenceSpeech() clears the (simulated) pending speech, stopAvailable
     // goes false again and the whole Work group unmounts.
     await expect(stopButton).toHaveCount(0);
     const abortCalls = await ui.getObservedCalls('chat:abort');
