@@ -10,6 +10,19 @@ describe('maskHomeDirectory', () => {
   it('leaves content unchanged when the home directory is empty', () => {
     expect(maskHomeDirectory('/home/user/a', '')).toBe('/home/user/a');
   });
+
+  it('leaves content unchanged when the home directory is just the filesystem root (TASK_2026_2561 review)', () => {
+    // A bare "/" would otherwise turn every path separator into "~".
+    expect(maskHomeDirectory('/home/user/a and /etc/hosts', '/')).toBe(
+      '/home/user/a and /etc/hosts',
+    );
+  });
+
+  it('leaves content unchanged when the home directory is relative', () => {
+    expect(maskHomeDirectory('relative/a/b', 'relative')).toBe(
+      'relative/a/b',
+    );
+  });
 });
 
 describe('sanitizeMemoryFiles', () => {

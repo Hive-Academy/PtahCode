@@ -924,7 +924,13 @@ export class MemoryCuratorService {
         // 7 days under the backlog-recovery age limit). Treated like any
         // other per-draft failure instead: the cost is that this one draft
         // is lost, not retried; every other draft in the pass still writes.
-        if (err instanceof MemoryOwnershipError && input.access !== undefined) {
+        // Narrowed to that one code, not every `MemoryOwnershipError` on an
+        // ordinary write: a future refusal code this reasoning does not
+        // cover must still propagate, not be swallowed silently.
+        if (
+          err instanceof MemoryOwnershipError &&
+          (input.access !== undefined || err.code !== 'OWNER_CONTEXT_MISSING')
+        ) {
           throw err;
         }
         skipped++;

@@ -12,12 +12,24 @@ import * as path from 'node:path';
  * replaced by `~`. A path still under the home directory — most workspaces
  * are — stays legible and useful; only the account-identifying prefix is
  * masked.
+ *
+ * Masks only an absolute path with at least one real folder name beyond its
+ * root. A relative or empty `homeDir`, or a bare filesystem root (`/`, or a
+ * drive root such as `C:\`), is not a usable home directory prefix, and
+ * splitting on it would turn every path separator in `content` into `~`
+ * instead of masking anything (TASK_2026_2561 review).
  */
 export function maskHomeDirectory(
   content: string,
   homeDir: string = os.homedir(),
 ): string {
-  if (!homeDir) return content;
+  if (
+    !homeDir ||
+    !path.isAbsolute(homeDir) ||
+    path.dirname(homeDir) === homeDir
+  ) {
+    return content;
+  }
   return content.split(homeDir).join('~');
 }
 

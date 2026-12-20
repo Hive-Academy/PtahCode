@@ -265,13 +265,39 @@ function makeFs(): IFileSystemProvider {
   return {} as unknown as IFileSystemProvider;
 }
 
+/**
+ * A minimal `boot_scan_state` stand-in: a real key-value round trip keyed on
+ * `(pipeline, workspace_fingerprint)`, enough for `resolveBacklogCutoff`'s
+ * SELECT / INSERT-ON-CONFLICT-DO-NOTHING / SELECT sequence. Nothing else in
+ * this spec file issues real SQL through `this.sqlite` — `BootScanRunner`'s
+ * own watermark SQL never runs because `BootScanRunner.prototype.run` is
+ * always mocked wholesale in every test below.
+ */
 function makeSqlite(): SqliteConnectionService {
+  const table = new Map<string, number>();
   return {
     db: {
-      prepare: jest.fn(() => ({
-        get: jest.fn(),
-        run: jest.fn(),
-      })),
+      prepare: jest.fn((sql: string) => {
+        if (sql.trim().toUpperCase().startsWith('SELECT')) {
+          return {
+            get: jest.fn((pipeline: string, fingerprint: string) => {
+              const key = `${pipeline}::${fingerprint}`;
+              return table.has(key)
+                ? { last_scanned_session_mtime: table.get(key) }
+                : undefined;
+            }),
+          };
+        }
+        return {
+          run: jest.fn(
+            (pipeline: string, fingerprint: string, mtime: number) => {
+              const key = `${pipeline}::${fingerprint}`;
+              if (!table.has(key)) table.set(key, mtime);
+              return { changes: 1, lastInsertRowid: 1 };
+            },
+          ),
+        };
+      }),
     },
   } as unknown as SqliteConnectionService;
 }
@@ -332,26 +358,46 @@ function makeObservationQueue(): FakeQueueStore {
     }),
     markProcessed,
     countUnprocessed: jest.fn(() => 0),
-    listDeferredSessions: jest.fn((limit: number) => {
-      const out: {
-        sessionId: string;
-        workspaceRoot: string | null;
-        unprocessedCount: number;
-        oldestCapturedAt: number;
-      }[] = [];
-      for (const [sessionId, rows] of rowsBySession) {
-        const pending = rows.filter((r) => r.processedAt === null);
-        if (pending.length === 0) continue;
-        out.push({
-          sessionId,
-          workspaceRoot: pending[0].workspaceRoot,
-          unprocessedCount: pending.length,
-          oldestCapturedAt: Math.min(...pending.map((r) => r.capturedAt)),
-        });
-      }
-      out.sort((a, b) => a.oldestCapturedAt - b.oldestCapturedAt);
-      return out.slice(0, limit);
-    }),
+    listDeferredSessions: jest.fn(
+      (limit: number, minOldestCapturedAt: number) => {
+        const out: {
+          sessionId: string;
+          workspaceRoot: string | null;
+          unprocessedCount: number;
+          oldestCapturedAt: number;
+        }[] = [];
+        for (const [sessionId, rows] of rowsBySession) {
+          const pending = rows.filter((r) => r.processedAt === null);
+          if (pending.length === 0) continue;
+          // Mirrors deferredSessionsSql's HAVING: excluded whole if the
+          // rows do not all share one non-null root (two or more distinct
+          // non-null roots, or a mix of null and non-null).
+          const nonNullRoots = pending.filter(
+            (r) => r.workspaceRoot !== null,
+          ).length;
+          const distinctNonNullRoots = new Set(
+            pending
+              .map((r) => r.workspaceRoot)
+              .filter((root): root is string => root !== null),
+          ).size;
+          const mixedNullAndNonNull =
+            nonNullRoots > 0 && nonNullRoots < pending.length;
+          if (distinctNonNullRoots > 1 || mixedNullAndNonNull) continue;
+          const oldest = pending.reduce((min, r) =>
+            r.capturedAt < min.capturedAt ? r : min,
+          );
+          if (oldest.capturedAt < minOldestCapturedAt) continue;
+          out.push({
+            sessionId,
+            workspaceRoot: oldest.workspaceRoot,
+            unprocessedCount: pending.length,
+            oldestCapturedAt: oldest.capturedAt,
+          });
+        }
+        out.sort((a, b) => a.oldestCapturedAt - b.oldestCapturedAt);
+        return out.slice(0, limit);
+      },
+    ),
     backfillSessionId: jest.fn((fromId: string, toId: string) => {
       const rows = rowsBySession.get(fromId);
       if (!rows) return 0;
@@ -383,6 +429,7 @@ function buildService(opts?: {
   transcriptText?: string;
   observationQueue?: FakeQueueStore;
   logger?: Logger;
+  sqlite?: SqliteConnectionService;
   /** Omitted: a fake resolving every session as ordinary. `null`: unbound. */
   ownerResolver?: IMemoryOwnerResolver | null;
 }): {
@@ -414,6 +461,7 @@ function buildService(opts?: {
   queue: FakeQueueStore;
   transcriptReader: ITranscriptReader;
   logger: Logger;
+  sqlite: SqliteConnectionService;
 } {
   const activity = makeActivityRegistry();
   const sessionEnd = makeSessionEndRegistry();
@@ -431,6 +479,7 @@ function buildService(opts?: {
   const queue = opts?.observationQueue ?? makeObservationQueue();
   const transcriptReader = makeTranscriptReader(opts?.transcriptText ?? '');
   const logger = opts?.logger ?? makeLogger();
+  const sqlite = opts?.sqlite ?? makeSqlite();
   const ownerResolver: IMemoryOwnerResolver | null =
     opts && 'ownerResolver' in opts
       ? (opts.ownerResolver ?? null)
@@ -446,7 +495,7 @@ function buildService(opts?: {
     sessionEnd.endRegistry,
     workspace,
     makeFs(),
-    makeSqlite(),
+    sqlite,
     makeJsonl(),
     userPromptSubmit.registry,
     postToolUse.registry,
@@ -492,6 +541,7 @@ function buildService(opts?: {
     queue,
     transcriptReader,
     logger,
+    sqlite,
   };
 }
 
@@ -4638,6 +4688,18 @@ describe('MemoryTriggerService — bot capture ownership (bots phase 2a, B5c)', 
 });
 
 describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)', () => {
+  // A frozen clock, not just for the tests that advance it: without one, a
+  // row's `capturedAt` (set at `enqueue()`) and the cutoff `resolveBacklogCutoff`
+  // reads moments later in the same boot can land on different real-time
+  // milliseconds, flaking the `>=` comparison both are built on
+  // (TASK_2026_2561 review, second round).
+  beforeEach(() => {
+    jest.useFakeTimers({ now: FAKE_CLOCK_EPOCH });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   const EMPTY_BOOT_RESULT = {
     scanned: 0,
     succeeded: 0,
@@ -4775,6 +4837,7 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
       queue: FakeQueueStore;
       rateLimiter: CuratorRateLimitService;
       workspace: IWorkspaceProvider;
+      sqlite?: SqliteConnectionService;
     },
     generation: number,
     ownerResolver?: IMemoryOwnerResolver | null,
@@ -4784,6 +4847,7 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
       observationQueue: h.queue,
       rateLimiter: h.rateLimiter,
       workspace: h.workspace,
+      ...(h.sqlite ? { sqlite: h.sqlite } : {}),
       ...(ownerResolver !== undefined ? { ownerResolver } : {}),
     });
     jest
@@ -4849,7 +4913,12 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     expect(queue.markProcessed).not.toHaveBeenCalled();
   });
 
-  it('ends a session whose capture owner never resolves once its row passes the age limit (TASK_2026_2561 review)', async () => {
+  it('leaves a 30-day-old row with a failing owner resolver completely untouched across 3 boots, instead of giving up on it (TASK_2026_2561 review, cutoff)', async () => {
+    // Required test #2 of the cutoff review: before the cutoff, a pass that
+    // could never succeed anyway (the owner resolver always throws) still
+    // got marked processed on attempt 1 via giveUpBacklogSession once its
+    // row passed the age limit. The cutoff must stop this at the query
+    // itself — curate is never even reached.
     const queue = makeObservationQueue();
     const rateLimiter = new CuratorRateLimitService(makeLogger());
     const workspace = makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 });
@@ -4862,7 +4931,7 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     const rows = queue.rowsBySession.get('ended-1');
     if (!rows) throw new Error('row missing');
     (rows[0] as unknown as { capturedAt: number }).capturedAt =
-      Date.now() - BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS - 1_000;
+      Date.now() - 30 * 24 * 60 * 60 * 1000;
     const throwingResolver: IMemoryOwnerResolver = {
       resolveForSession: jest.fn(() => {
         throw new Error('owner lookup unavailable');
@@ -4886,15 +4955,307 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     ).runBootScan(new AbortController().signal, 1);
 
     expect(curate).not.toHaveBeenCalled();
-    expect(queue.markProcessed).toHaveBeenCalledWith([1]);
+    expect(queue.markProcessed).not.toHaveBeenCalled();
 
-    // No endless loop: a later restart finds nothing left to retry.
-    const freshCurate = await rebootOver(
-      { queue, rateLimiter, workspace },
+    // Untouched across 3 boots, not just the first.
+    const secondBootCurate = await rebootOver(
+      { queue, rateLimiter, workspace, sqlite: built.sqlite },
       2,
       throwingResolver,
     );
-    expect(freshCurate).not.toHaveBeenCalled();
+    expect(secondBootCurate).not.toHaveBeenCalled();
+    const thirdBootCurate = await rebootOver(
+      { queue, rateLimiter, workspace, sqlite: built.sqlite },
+      3,
+      throwingResolver,
+    );
+    expect(thirdBootCurate).not.toHaveBeenCalled();
+    expect(queue.markProcessed).not.toHaveBeenCalled();
+  });
+
+  it('leaves a 30-day-old row with a working curator completely untouched across 3 boots (TASK_2026_2561 review, cutoff)', async () => {
+    // Required test #1 of the cutoff review: a row already older than the
+    // cutoff at install time must never be dispatched, not even once, even
+    // though the mocked curator would succeed if it were ever called.
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const rows = h.queue.rowsBySession.get('ended-1');
+    if (!rows) throw new Error('row missing');
+    (rows[0] as unknown as { capturedAt: number }).capturedAt =
+      Date.now() - 30 * 24 * 60 * 60 * 1000;
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+
+    await runBoot(h);
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+
+    const secondBootCurate = await rebootOver(h, 2, undefined, {
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+    expect(secondBootCurate).not.toHaveBeenCalled();
+    const thirdBootCurate = await rebootOver(h, 3, undefined, {
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+    expect(thirdBootCurate).not.toHaveBeenCalled();
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+  });
+
+  it('recovers a new session at the first start despite 6 older, pre-cutoff sessions sorted ahead of it (TASK_2026_2561 review, cutoff, no starvation)', async () => {
+    // Required test #3: an old candidate must not spend a batch slot, or a
+    // new session would never be recovered while any backlog remains.
+    const h = harness();
+    for (let i = 0; i < 6; i++) {
+      h.queue.store.enqueue({
+        sessionId: `old-${i}`,
+        workspaceRoot: '/ws',
+        kind: 'tool-use',
+        toolName: 'Read',
+      });
+      const rows = h.queue.rowsBySession.get(`old-${i}`);
+      if (!rows) throw new Error('row missing');
+      (rows[0] as unknown as { capturedAt: number }).capturedAt =
+        Date.now() - 30 * 24 * 60 * 60 * 1000;
+    }
+    h.queue.store.enqueue({
+      sessionId: 'new-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+
+    await runBoot(h);
+
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.curate.mock.calls[0][0]).toMatchObject({ sessionId: 'new-1' });
+  });
+
+  it('does nothing this start when the cutoff cannot be written, instead of treating the whole backlog as new (TASK_2026_2561 review, cutoff, fail closed)', async () => {
+    // Required test #4: a cutoff that cannot be read or written must leave
+    // this start unable to dispatch anything, never fall back to "process
+    // everything".
+    const queue = makeObservationQueue();
+    const rateLimiter = new CuratorRateLimitService(makeLogger());
+    const workspace = makeWorkspace({ 'memory.triggers.maxCuratesPerHour': 100 });
+    queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const throwingSqlite = {
+      db: {
+        prepare: jest.fn((sql: string) => {
+          if (sql.trim().toUpperCase().startsWith('SELECT')) {
+            return { get: jest.fn(() => undefined) };
+          }
+          return {
+            run: jest.fn(() => {
+              throw new Error('disk full');
+            }),
+          };
+        }),
+      },
+    } as unknown as SqliteConnectionService;
+    const built = buildService({
+      observationQueue: queue,
+      rateLimiter,
+      workspace,
+      sqlite: throwingSqlite,
+    });
+    jest
+      .spyOn(BootScanRunner.prototype, 'run')
+      .mockResolvedValue(EMPTY_BOOT_RESULT);
+    const curate = built.curator.curate as jest.Mock;
+
+    await (
+      built.service as unknown as {
+        runBootScan(signal: AbortSignal, generation: number): Promise<void>;
+      }
+    ).runBootScan(new AbortController().signal, 1);
+
+    expect(curate).not.toHaveBeenCalled();
+    expect(queue.markProcessed).not.toHaveBeenCalled();
+  });
+
+  it('reuses the same cutoff a second start wrote, without moving it (TASK_2026_2561 review, cutoff stability)', async () => {
+    // Required test #5. The INSERT is `ON CONFLICT DO NOTHING`, and the
+    // first boot's SELECT finds no row, so it is the only boot that ever
+    // issues the INSERT; the second boot's SELECT finds the row the first
+    // boot wrote and returns immediately.
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+
+    await runBoot(h);
+    const insertCallsAfterFirstBoot = (
+      h.sqlite.db.prepare as jest.Mock
+    ).mock.calls.filter(([sql]) =>
+      String(sql).includes('INSERT INTO boot_scan_state'),
+    ).length;
+    expect(insertCallsAfterFirstBoot).toBe(1);
+
+    await rebootOver(h, 2);
+    const insertCallsAfterSecondBoot = (
+      h.sqlite.db.prepare as jest.Mock
+    ).mock.calls.filter(([sql]) =>
+      String(sql).includes('INSERT INTO boot_scan_state'),
+    ).length;
+    expect(insertCallsAfterSecondBoot).toBe(1);
+  });
+
+  it('skips a session whose unprocessed rows span two workspace roots, with no curator call, no mark and no batch place spent (TASK_2026_2561 review, mixed roots)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'split',
+      workspaceRoot: '/ws-a',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    h.queue.store.enqueue({
+      sessionId: 'split',
+      workspaceRoot: '/ws-b',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    h.queue.store.enqueue({
+      sessionId: 'new-1',
+      workspaceRoot: '/ws-a',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+
+    await runBoot(h);
+
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.curate.mock.calls[0][0]).toMatchObject({ sessionId: 'new-1' });
+    // `new-1`'s own row (id 3) is marked on its successful pass; `split`'s
+    // rows (ids 1 and 2) never appear here — never dispatched, never marked.
+    expect(h.queue.markProcessed).toHaveBeenCalledWith([3]);
+  });
+
+  it('skips a session whole when its oldest row is pre-cutoff, even though a newer row of the same session is post-cutoff (TASK_2026_2561 review, mixed age)', async () => {
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'mixed-age',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    h.queue.store.enqueue({
+      sessionId: 'mixed-age',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const rows = h.queue.rowsBySession.get('mixed-age');
+    if (!rows || rows.length < 2) throw new Error('rows missing');
+    (rows[0] as unknown as { capturedAt: number }).capturedAt =
+      Date.now() - 30 * 24 * 60 * 60 * 1000;
+    // rows[1] keeps its default, current capturedAt (post-cutoff).
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+
+    await runBoot(h);
+
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+  });
+
+  it('stops retrying a post-cutoff session once it turns 8 days old, without marking it, while a newer session in the same start is recovered (TASK_2026_2561 review, floor, no starvation)', async () => {
+    // CC review, second round, test (a): the floor is `max(cutoff, now - 7
+    // days)`, re-evaluated every start — a session captured AFTER the
+    // cutoff can still age out of it later, but never gets marked for it.
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'aging-out',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    (h.curate as jest.Mock).mockResolvedValue({
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'auth-required',
+    });
+
+    // Boot 1 establishes the cutoff "now"; this session is captured at that
+    // same instant, so it is post-cutoff and gets a normal (failing) try.
+    await runBoot(h);
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
+
+    // 8 days pass; a genuinely new session arrives after that.
+    jest.advanceTimersByTime(8 * DAY_MS);
+    h.queue.store.enqueue({
+      sessionId: 'new-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+
+    const freshCurate = await rebootOver(h, 2, undefined, {
+      outcome: 'ran',
+      extracted: 1,
+      merged: 0,
+      created: 1,
+      skipped: 0,
+    });
+
+    // The 8-day-old session is now past the floor: no call, no mark, and it
+    // does not cost the newer session its place. `new-1` gets a normal
+    // successful pass and its own row is marked; `aging-out`'s row (id 1)
+    // never appears here.
+    expect(freshCurate).toHaveBeenCalledTimes(1);
+    expect(freshCurate.mock.calls[0][0]).toMatchObject({
+      sessionId: 'new-1',
+    });
+    expect(h.queue.markProcessed).toHaveBeenCalledWith([2]);
   });
 
   it('keeps retrying a transient failure across a restart, within the age limit (TASK_2026_2561 review)', async () => {
@@ -4934,7 +5295,10 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     expect(h.queue.markProcessed).not.toHaveBeenCalled();
   });
 
-  it('ends a transient failure once its oldest row passes the age limit, even measured fresh after a restart (TASK_2026_2561 review)', async () => {
+  it('keeps a transient auth-required failure unprocessed inside the age floor, and recovers it again on a later restart (TASK_2026_2561 review, no age-based mark)', async () => {
+    // CC review, second round, point 1: a transient failure never calls
+    // giveUpBacklogSession because of row age; the rows stay unprocessed, as
+    // on main today.
     const h = harness();
     h.queue.store.enqueue({
       sessionId: 'ended-1',
@@ -4942,29 +5306,31 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
       kind: 'tool-use',
       toolName: 'Read',
     });
-    const rows = h.queue.rowsBySession.get('ended-1');
-    if (!rows) throw new Error('row missing');
-    (rows[0] as unknown as { capturedAt: number }).capturedAt =
-      Date.now() - BACKLOG_RECOVERY_TRANSIENT_MAX_AGE_MS - 1_000;
     (h.curate as jest.Mock).mockResolvedValue({
-      outcome: 'stalled',
+      outcome: 'failed',
       extracted: 0,
       merged: 0,
       created: 0,
       skipped: 0,
-      reason: 'provider-unreachable',
+      reason: 'auth-required',
     });
 
-    // A fresh process (restart) is the first ever attempt in-memory, but the
-    // age is read from the durable row, so it still ends on this one try.
     await runBoot(h);
 
     expect(h.curate).toHaveBeenCalledTimes(1);
-    expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
 
-    // No endless loop: a later restart finds nothing left to retry.
-    const freshCurate = await rebootOver(h, 2);
-    expect(freshCurate).not.toHaveBeenCalled();
+    // The next start recovers it again — not given up on, not lost.
+    const freshCurate = await rebootOver(h, 2, undefined, {
+      outcome: 'failed',
+      extracted: 0,
+      merged: 0,
+      created: 0,
+      skipped: 0,
+      reason: 'auth-required',
+    });
+    expect(freshCurate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
   });
 
   it('treats an unknown curator error as transient while fresh, not as a permanent failure (TASK_2026_2561 review)', async () => {
@@ -4991,7 +5357,11 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     expect(h.queue.markProcessed).not.toHaveBeenCalled();
   });
 
-  it('ends an unknown curator error at the same age limit, so it cannot retry forever (TASK_2026_2561 review)', async () => {
+  it('never marks a row processed because of its age, even once it is past the recovery floor (TASK_2026_2561 review, age never marks rows)', async () => {
+    // CC review, second round, point (c): rewrites the old assertion, which
+    // expected an unknown curator error to end (and mark) a row once it
+    // passed the age limit. Age alone no longer ends or marks anything —
+    // past the floor, the row is simply never read again.
     const h = harness();
     h.queue.store.enqueue({
       sessionId: 'ended-1',
@@ -5013,11 +5383,12 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
 
     await runBoot(h);
 
-    expect(h.curate).toHaveBeenCalledTimes(1);
-    expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
+    expect(h.curate).not.toHaveBeenCalled();
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
 
     const freshCurate = await rebootOver(h, 2);
     expect(freshCurate).not.toHaveBeenCalled();
+    expect(h.queue.markProcessed).not.toHaveBeenCalled();
   });
 
   it('does not retry the same candidate again within the minimum delay, in one process (TASK_2026_2561 review)', async () => {
