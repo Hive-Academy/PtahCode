@@ -77,6 +77,54 @@ introduced; this round confirms each is now fixed or, for one, accepted as a doc
   §5), and immediate-send batching intent (round 2 §6) are all unchanged by this round's fixes;
   re-ran the full related suite below to confirm no regression.
 
+### Round 3 (independent review of the above) — two Serious findings, both fixed
+
+- **A retired send could close a later send's window (round 3 §1) — fixed.** The owner-generation
+  guard above closes a gap in its own first version: `exit()`/`cancelDraft()` discard the submit
+  window directly and clear `this.completion` the moment they retire a draft, without waiting for
+  that draft's own dangling `sendNow` promise to settle. A later send can reopen the same
+  `SubmitWindow` instance for its own, newer generation before the retired send's early return
+  runs. Without an ownership check, that early return would close the later send's window,
+  resolving its `sendSettled()` early and draining its parked clips before it actually finished —
+  risking a duplicate submission if something (e.g. End voice) reads the draft as unsent in that
+  window. Fixed with `submitWindowOwnerGeneration` (`command-voice-loop.ts`, set in `sendNow`),
+  checked before releasing. Proved with a new test, "does not close a later send's submit window
+  from a retired send's own release" — fails without the guard (window closes, clip drains
+  immediately) and passes with it (window and clip stay the later send's own until it finishes).
+- **A retry could escape supersession (round 3 §2) — fixed.** `retrySpeech()`'s click-time epoch
+  guard (first fix round) only blocks a retry clicked *after* supersession. A retry clicked while
+  still eligible enqueues under its own `'reply:retry'` key; a newer confirmed send's epoch bump
+  on the shared `'reply'` key never reaches that key, so the retry could still play after all if
+  its synthesis was still in flight when the newer send was confirmed. Fixed: `armTypedTurn` now
+  also invalidates the current `'reply:retry'` group when it bumps `'reply'`, whenever a last
+  reply exists to supersede. Proved with a new test, "invalidates an in-flight retry once a newer
+  message is confirmed" — fails without the fix (the stale retry's audio plays) and passes with
+  it.
+- **Pulse-misattribution proof tightened (round 3 §3, Moderate) — partially addressed, remaining
+  scope accepted.** The proof test now also asserts the third send actually succeeds
+  (`sendCommand` resolves `true`, one armed turn) before counting its reply, closing the
+  reviewer's "ignores C's send result" gap. The reviewer's broader point — that the test proves
+  fact 1 for one specific pulse-timing schedule, not every possible interleaving — is accepted as
+  intentionally out of scope: the owner's three conditions were stated against the one documented
+  trace this test reproduces (matching round 2 §2's own trace), not a general timing proof, and
+  the real fix for the underlying ambiguity is the filed backend follow-up (`TASK_2026_2567_7d73`),
+  not a frontend test that tries to cover every schedule of an admittedly unfixable correlation
+  gap.
+- **Round 3 §4 and §5 — no code change required.** §4 confirms the `turnStreaming` fix (first
+  round) is correct and distinguishes the two settlement paths. §5 (Moderate: local Stop can
+  promise to stop running delegated agents while speech is pending in `awaiting-background`; Minor:
+  idle speech still labels a send as a follow-up) are both pre-existing `turnAbortable`/`stopWork`
+  trade-offs from the prior commit (`a02ba0f598`) that this task's fixes do not touch or worsen;
+  the Minor one is the same cosmetic `followUp` trade-off round 2 §3 already deferred. Left as
+  known, out-of-scope-for-PR-1 items, not blocking (0 Blocking in round 3).
+- A fourth, narrowly-scoped review (`code-logic-review-round4.md`) re-reviewed only this
+  incremental fix commit against round 3's own two Serious findings: **APPROVE, 0 Blocking, 0
+  Serious, 0 Moderate, 1 Minor.** Both Serious findings confirmed resolved. The one Minor finding
+  — invalidating `'reply'` pumps the queue before the separate `'reply:retry'` invalidation runs,
+  so a ready retry could in theory slip in a redundant `play()` call in the same stack — is fixed
+  too: `armTypedTurn` now invalidates `'reply:retry'` before bumping `'reply'`, so both
+  invalidations land before either one pumps the queue.
+
 ## Contracts
 
 - `CommandVoiceLoop.retrySpeech()`'s public signature (`(): void`) is unchanged; only its internal
@@ -98,10 +146,14 @@ introduced; this round confirms each is now fixed or, for one, accepted as a doc
 
 ## Verification
 
-- `npm run verify -- --related -p @ptah-extension/command-center`: green, 464/464 tests
-  (460 prior + 4 new: the mode-change window-release test, the retry-epoch test, the
-  turnStreaming/trackTurnStatus test, and the pulse-misattribution proof test).
-- `npm run verify -- -t lint,typecheck -p @ptah-extension/command-center`: green.
+- `npm run verify -- --related -p @ptah-extension/command-center`: green after the first fix
+  round (464/464 tests) and green again after the round-3 fixes (466/466: 2 more new tests).
+- `npm run verify -- -t lint,typecheck -p @ptah-extension/command-center`: green both times.
+- All five new tests (three from round 1's fixes, two from round 3's) were independently
+  confirmed to fail without their fix: each corresponding source change was reverted in place
+  (test file left untouched), the single test was re-run to confirm the failure, then the source
+  change was restored and the full related suite re-run clean (Nx cache hit, confirming the
+  restored source is byte-identical to the committed state).
 
 ## Verdict
 

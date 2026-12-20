@@ -480,18 +480,19 @@ export class CommandVoiceLoop {
     const origin = this.pendingSendOrigin;
     this.pendingSendOrigin = null;
     if (!this.active) return;
-    // Reserved now, at the confirmed-arm moment, not at dispatch: a send
-    // that is later refused or fails never arms, so it never invalidates an
-    // older, still-valid reply (R2's own admission must still succeed first).
-    const replyEpoch = this.nextGroup('reply').epoch;
     // A retry plays under its own 'reply:retry' key (R2), so the 'reply' bump
-    // above does not reach it on its own: a retry of the last reply still in
-    // flight when this newer send is confirmed must be superseded too.
+    // below would not reach it on its own: invalidate it first, before that
+    // bump pumps the queue, so a ready retry cannot slip in a play() between
+    // the two invalidations.
     if (this.lastReplyEpoch !== null) {
       const retryEpoch = this.groupEpochs.get('reply:retry');
       if (retryEpoch !== undefined)
         this.playback.invalidate({ key: 'reply:retry', epoch: retryEpoch });
     }
+    // Reserved now, at the confirmed-arm moment, not at dispatch: a send
+    // that is later refused or fails never arms, so it never invalidates an
+    // older, still-valid reply (R2's own admission must still succeed first).
+    const replyEpoch = this.nextGroup('reply').epoch;
     if (this.awaitingBoundary) {
       this.queuedTurns.push({ minPulseSeq, origin, replyEpoch });
       return;
