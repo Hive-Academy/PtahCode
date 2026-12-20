@@ -4521,7 +4521,11 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     expect(outbox.pendingCount(authenticated)).toBe(0);
     const result = await handleMCPRequest(
       {
-        ...spawnRequest({ task: 'authenticated lane', cli: 'codex', pinReason: 'test authenticated owner' }),
+        ...spawnRequest({
+          task: 'authenticated lane',
+          cli: 'codex',
+          pinReason: 'test authenticated owner',
+        }),
         _externalOwner: authenticated,
       },
       deps,
@@ -4536,7 +4540,10 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
         ...makeRequest({
           id: 'code-unjustified-pin',
           method: 'tools/call',
-          params: { name: 'execute_code', arguments: { code: codeUnjustified } },
+          params: {
+            name: 'execute_code',
+            arguments: { code: codeUnjustified },
+          },
         }),
         _externalOwner: authenticated,
       },
@@ -4565,7 +4572,11 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
   it('replays simultaneous and later identical requests with one lane ID', async () => {
     const spawn = jest.fn().mockResolvedValue(spawned);
     const deps = spawnDeps(spawn);
-    const args = { task: 'unique retry task', cli: 'codex', pinReason: 'test replay' };
+    const args = {
+      task: 'unique retry task',
+      cli: 'codex',
+      pinReason: 'test replay',
+    };
     const [first, second] = await Promise.all([
       handleMCPRequest(spawnRequest(args), deps),
       handleMCPRequest(spawnRequest(args), deps),
@@ -4587,7 +4598,11 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
       .mockResolvedValueOnce({ ...spawned, agentId: 'first-owner' })
       .mockResolvedValueOnce({ ...spawned, agentId: 'second-owner' });
     const deps = spawnDeps(spawn);
-    const args = { task: 'owner-isolated retry task', cli: 'codex', pinReason: 'test owner isolation' };
+    const args = {
+      task: 'owner-isolated retry task',
+      cli: 'codex',
+      pinReason: 'test owner isolation',
+    };
     const first = {
       ...spawnRequest(args),
       _externalOwner: {
@@ -4791,7 +4806,11 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
         agent: { spawn, list, limits } as unknown as PtahAPI['agent'],
       }),
     });
-    const request = spawnRequest({ task: 'blocked target', cli: 'codex', pinReason: 'test limit block' });
+    const request = spawnRequest({
+      task: 'blocked target',
+      cli: 'codex',
+      pinReason: 'test limit block',
+    });
     const first = await handleMCPRequest(request, deps);
     const second = await handleMCPRequest(request, deps);
     expect(agentToolResult(first).isError).toBe(true);
@@ -4816,7 +4835,11 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
         }),
       });
       const response = handleMCPRequest(
-        spawnRequest({ task: 'pending target', cli: 'codex', pinReason: 'test pending limit' }),
+        spawnRequest({
+          task: 'pending target',
+          cli: 'codex',
+          pinReason: 'test pending limit',
+        }),
         deps,
       );
       await jest.advanceTimersByTimeAsync(1_001);
@@ -4904,7 +4927,12 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
       effectivePolicy: { permission: 'plan', permissionSource: 'parent-plan' },
     });
     const response = await handleMCPRequest(
-      spawnRequest({ task: 'Edit', cli: 'codex', permission: 'auto-edit', pinReason: 'test parent plan cap' }),
+      spawnRequest({
+        task: 'Edit',
+        cli: 'codex',
+        permission: 'auto-edit',
+        pinReason: 'test parent plan cap',
+      }),
       spawnDeps(spawn),
     );
     const { text } = agentToolResult(response);
@@ -5036,7 +5064,12 @@ describe('protocol-handlers › ptah_agent_spawn shared schema', () => {
     });
 
     const res = await handleMCPRequest(
-      spawnRequest({ task: 'Review', cli: 'codex', role: 'reviewer', pinReason: 'test role delivery' }),
+      spawnRequest({
+        task: 'Review',
+        cli: 'codex',
+        role: 'reviewer',
+        pinReason: 'test role delivery',
+      }),
       spawnDeps(spawn),
     );
 
@@ -6577,6 +6610,32 @@ describe('protocol-handlers › tool-result budget (TASK_2026_559 2f.1)', () => 
         expect(screenshot.mock.calls[0][0].format).toBe(expected);
       },
     );
+
+    it('keeps the image and captions the reason when saveTo leaves .ptah/screenshots', async () => {
+      const target = path.join(spoolRoot, 'escaped.png');
+      const onToolResult = jest.fn();
+
+      const res = await callTool(
+        'ptah_browser_screenshot',
+        { saveTo: target },
+        screenshotDeps(
+          jest.fn().mockResolvedValue({ data: 'iVBORw0K', format: 'png' }),
+          onToolResult,
+        ),
+      );
+
+      const content = (
+        res.result as {
+          content: Array<{ type: string; data?: string; text?: string }>;
+        }
+      ).content;
+      expect(content[0].data).toBe('iVBORw0K');
+      expect(content[1].text).toBe(
+        'Screenshot captured (png, ~0KB) | Not saved: the path is outside .ptah/screenshots',
+      );
+      expect(onToolResult.mock.calls[0][1]).toContain('Not saved: ');
+      expect(fs.existsSync(target)).toBe(false);
+    });
 
     it('honours an explicit format over the saveTo extension', async () => {
       const screenshot = jest

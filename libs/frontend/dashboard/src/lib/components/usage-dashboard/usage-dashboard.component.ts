@@ -14,6 +14,7 @@
  * presentational children. An effect reloads when the workspace changes;
  * destroying the component cancels the request in flight.
  */
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -55,6 +56,7 @@ import {
   selector: 'ptah-usage-dashboard',
   standalone: true,
   imports: [
+    NgTemplateOutlet,
     StackedBarChartComponent,
     UsageCostDonutComponent,
     UsageCostSummaryComponent,
@@ -73,26 +75,46 @@ import {
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './usage-dashboard.component.html',
-  // Rows follow the page width (container), not the viewport. From 960 the
-  // chart row is 2fr / at least 20rem; below it the cost share card spans the
-  // row and puts the donut beside the provider list from 560. The tables
-  // stack until 1400, then split 5fr / 7fr so the session table needs no
-  // horizontal scroll. Repositories go two across from 1200 when 2 or more.
+  // The cards follow the page width (container), not the viewport.
+  // Below 960 px: one column; the cost share card puts the donut beside the
+  // provider list from 560. From 960: two independent stacks, 2fr / at least
+  // 22rem. From 1650: three columns, and the repositories span all of them.
+  // Cards keep their natural height. Only the two charts (daily usage and the
+  // cost share donut) absorb the height difference between the columns.
   styles: [`
     .usage-dashboard { container-type: inline-size; }
     .usage-chart-fill { flex: 1 1 auto; min-height: 220px; }
-    @container (min-width: 560px) and (max-width: 959px) {
+    .usage-cards,
+    .usage-stack { display: flex; min-width: 0; flex-direction: column; gap: var(--ptah-gap-field); }
+    .usage-stack--daily { flex: 1 1 auto; }
+    .usage-stack--daily > section { flex: 1 1 auto; }
+    @container (min-width: 560px) and (max-width: 959.9px) {
       .usage-share-body { flex-direction: row; }
       .usage-share-body > * { flex: 1 1 0; }
     }
     @container (min-width: 960px) {
-      .usage-chart-row { grid-template-columns: minmax(0, 2fr) minmax(20rem, 1fr); }
+      .usage-cards--split { display: grid; grid-template-columns: minmax(0, 2fr) minmax(22rem, 1fr); }
+      .usage-share { flex: 1 1 auto; }
+      /* The donut and the provider rows share the free height of the card. */
+      .usage-share-body > * { display: flex; flex: 1 1 auto; flex-direction: column; }
+      .usage-share-body ptah-usage-cost-donut,
+      .usage-share-body ptah-usage-cost-summary { flex: 1 1 auto; }
+      /* No repositories below the cost share: the tables take the next line. */
+      .usage-cards--no-repos > .usage-stack--tables { grid-column: 1 / -1; }
     }
     @container (min-width: 1200px) {
-      .usage-repo-grid-multi { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .usage-cards:not(.usage-cards--split) .usage-repo-grid-multi {
+        grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr));
+      }
     }
-    @container (min-width: 1400px) {
-      .usage-table-row { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+    @container (min-width: 1650px) {
+      .usage-cards--split { grid-template-columns: minmax(0, 5fr) minmax(0, 4.4fr) minmax(20rem, 2.6fr); }
+      .usage-cards--split > .usage-stack--main,
+      .usage-cards--split > .usage-stack--side { display: contents; }
+      .usage-cards--no-repos { grid-template-columns: minmax(0, 5fr) minmax(20rem, 2.6fr) minmax(0, 4.4fr); }
+      .usage-cards--no-repos > .usage-stack--tables { grid-column: auto; }
+      .usage-cards--split .usage-repositories { grid-column: 1 / -1; }
+      .usage-repo-grid-multi { grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)); }
     }
   `],
 })

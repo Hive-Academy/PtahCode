@@ -280,7 +280,9 @@ describe(CompactSessionCardComponent.name, () => {
     fixture.componentRef.setInput('railNameId', 'tree-name');
     fixture.detectChanges();
 
-    const view = fixture.debugElement.query(By.directive(chatUi.CompactRailCardComponent));
+    const view = fixture.debugElement.query(
+      By.directive(chatUi.CompactRailCardComponent),
+    );
     const card = view.componentInstance as chatUi.CompactRailCardComponent;
     expect(card.relation()).toBe(childRelation);
     expect(card.nameId()).toBe('tree-name');
@@ -288,7 +290,9 @@ describe(CompactSessionCardComponent.name, () => {
     expect(card.childCount()).toBe(0);
     expect(card.childRunning()).toBe(0);
     expect(legacyRelation).not.toHaveBeenCalled();
-    expect((view.nativeElement as HTMLElement).querySelector('#tree-name[hidden]')).not.toBeNull();
+    expect(
+      (view.nativeElement as HTMLElement).querySelector('#tree-name[hidden]'),
+    ).not.toBeNull();
   });
 
   it('uses the resolved tint for pointer and row focus, ignores descendant focus, and clears on destroy', () => {
@@ -300,7 +304,9 @@ describe(CompactSessionCardComponent.name, () => {
     fixture.componentRef.setInput('railTintParentId', 'successor');
     fixture.componentRef.setInput('railRowFocused', false);
     fixture.detectChanges();
-    const card = fixture.debugElement.query(By.directive(chatUi.CompactRailCardComponent));
+    const card = fixture.debugElement.query(
+      By.directive(chatUi.CompactRailCardComponent),
+    );
     const target = card.nativeElement as HTMLElement;
 
     target.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
@@ -790,6 +796,21 @@ describe(CompactSessionCardComponent.name, () => {
     expect(stale).toHaveBeenCalledTimes(1);
   });
 
+  it('opens the full card instead of allowing a browser request', () => {
+    permissions.set([
+      permission({ id: 'browser', toolName: 'ptah_browser_evaluate' }),
+    ]);
+    const fixture = render();
+    const expanded = jest.fn();
+    fixture.componentInstance.expandToFull.subscribe(expanded);
+    const shown =
+      fixture.componentInstance.callout() as chatUi.CompactPermissionCallout;
+    expect(shown.needsFullCard).toBe(true);
+    fixture.componentInstance.respond(shown, 'allow');
+    expect(respondSession).not.toHaveBeenCalled();
+    expect(expanded).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects a replaced session permission and stale shown navigation id', () => {
     permissions.set([permission({ id: 'old' })]);
     const fixture = render();
@@ -851,14 +872,27 @@ describe(CompactSessionCardComponent.name, () => {
       TestBed.inject(BackgroundTaskStore).replace({
         eventType: 'background_tasks_snapshot',
         sessionId: 'session-1',
-        tasks: [{ taskId: 'bg-1', taskType, description: 'npm test', status: 'running' }],
+        tasks: [
+          {
+            taskId: 'bg-1',
+            taskType,
+            description: 'npm test',
+            status: 'running',
+          },
+        ],
       } as Parameters<BackgroundTaskStore['replace']>[0]);
     }
 
     it('is running only while the main turn is live, even with running lanes', () => {
       agents.set([lane()]);
-      expect(render(tab({ status: 'streaming' })).componentInstance.railStateValue()).toBe('running');
-      expect(render(tab({ id: 'tab-2', status: 'resuming' })).componentInstance.railStateValue()).toBe('running');
+      expect(
+        render(tab({ status: 'streaming' })).componentInstance.railStateValue(),
+      ).toBe('running');
+      expect(
+        render(
+          tab({ id: 'tab-2', status: 'resuming' }),
+        ).componentInstance.railStateValue(),
+      ).toBe('running');
     });
 
     it('is background when the turn ended but a lane still runs', () => {
@@ -1384,7 +1418,9 @@ describe(CompactSessionCardComponent.name, () => {
       ) as HTMLElement;
 
       expect(route).not.toBeNull();
-      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain(`${longModel} · high`);
+      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain(
+        `${longModel} · high`,
+      );
       expect(modelEl.className).toContain('truncate');
       expect(modelEl.getAttribute('title')).toBe(
         `${longModel} (set by parent)`,
@@ -1421,7 +1457,9 @@ describe(CompactSessionCardComponent.name, () => {
         '[data-testid="compact-session-child-effort"]',
       ) as HTMLElement;
 
-      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain('default model · low');
+      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain(
+        'default model · low',
+      );
       expect(modelEl.getAttribute('title')).toBe(
         'default model (host default)',
       );
@@ -1446,7 +1484,9 @@ describe(CompactSessionCardComponent.name, () => {
       );
       fixture.detectChanges();
 
-      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain('default model · default effort');
+      expect(route.textContent?.replace(/\s*·\s*/g, ' · ')).toContain(
+        'default model · default effort',
+      );
       expect(effortEl.getAttribute('title')).toBe(
         'default effort (host default)',
       );
@@ -1874,8 +1914,13 @@ describe(CompactSessionCardComponent.name, () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.railStateValue()).toBe('running');
     const states: chatUi.CompactRailState[] = [];
-    fixture.componentInstance.railState.subscribe((state) => states.push(state));
-    fixture.componentRef.setInput('tab', { ...fixture.componentInstance.tab(), status: 'loaded' });
+    fixture.componentInstance.railState.subscribe((state) =>
+      states.push(state),
+    );
+    fixture.componentRef.setInput('tab', {
+      ...fixture.componentInstance.tab(),
+      status: 'loaded',
+    });
     fixture.detectChanges();
     expect(fixture.componentInstance.laneSummary().counts.running).toBe(1);
     expect(states).not.toContain('done');

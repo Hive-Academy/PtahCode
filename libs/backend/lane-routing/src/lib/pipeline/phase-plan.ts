@@ -169,6 +169,8 @@ export interface ChosenResolution {
     readonly threshold: number;
   } | null;
   readonly reported: number | null;
+  /** True only when a valid probability map supplied `reported`. */
+  readonly reportedIsProbability?: boolean;
   /** True when model refinement chose another offered executor or alternate model. */
   readonly modelRefined?: boolean;
 }

@@ -27,17 +27,26 @@ describe('CommandPendingInputComponent', () => {
 
   it('keeps an assertive announcement region mounted while pending changes', () => {
     const fixture = setup();
-    const live = fixture.nativeElement.querySelector('[aria-live="assertive"]') as HTMLElement;
+    const live = fixture.nativeElement.querySelector(
+      '[aria-live="assertive"]',
+    ) as HTMLElement;
     expect(live.getAttribute('aria-atomic')).toBe('true');
     expect(live.textContent).toContain('Action required: Choose a branch');
     fixture.componentRef.setInput('pending', null);
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('[aria-live="assertive"]')).toBe(live);
+    expect(fixture.nativeElement.querySelector('[aria-live="assertive"]')).toBe(
+      live,
+    );
     expect(live.textContent?.trim()).toBe('');
     expect(fixture.nativeElement.querySelector('#pending-title')).toBeNull();
-    fixture.componentRef.setInput('pending', { ...pending, title: 'Choose a target' });
+    fixture.componentRef.setInput('pending', {
+      ...pending,
+      title: 'Choose a target',
+    });
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('[aria-live="assertive"]')).toBe(live);
+    expect(fixture.nativeElement.querySelector('[aria-live="assertive"]')).toBe(
+      live,
+    );
     expect(live.textContent).toContain('Action required: Choose a target');
   });
 
@@ -49,9 +58,6 @@ describe('CommandPendingInputComponent', () => {
     expect(answer.getAttribute('data-ptah-control')).toBe('input');
     expect(answer.className).toContain('input-md');
   });
-
-
-
 
   it('scrolls the question body while keeping Send answer outside it', () => {
     const fixture = setup();
@@ -90,7 +96,6 @@ describe('CommandPendingInputComponent', () => {
     });
     expect(fixture.nativeElement.textContent).toContain(pending.description);
   });
-
 
   it('clears a typed answer when the pending request id changes', () => {
     const fixture = setup();
@@ -151,16 +156,22 @@ describe('CommandPendingInputComponent', () => {
     expect(send.disabled).toBe(true);
   });
 
-
-
   it('uses a scoped question card and keeps the typed answer available', () => {
     const fixture = setup();
     expect(fixture.nativeElement.textContent).toContain('For this session');
-    expect(fixture.nativeElement.querySelector('#pending-title')?.textContent).toContain(pending.title);
-    expect(fixture.nativeElement.querySelector('[data-test="pending-kind-icon"] svg')).not.toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('#pending-title')?.textContent,
+    ).toContain(pending.title);
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-test="pending-kind-icon"] svg',
+      ),
+    ).not.toBeNull();
     const response = jest.fn();
     fixture.componentInstance.response.subscribe(response);
-    const answer = fixture.nativeElement.querySelector('#pending-answer') as HTMLInputElement;
+    const answer = fixture.nativeElement.querySelector(
+      '#pending-answer',
+    ) as HTMLInputElement;
     answer.value = 'release/next';
     answer.dispatchEvent(new Event('input', { bubbles: true }));
     fixture.detectChanges();
@@ -168,17 +179,47 @@ describe('CommandPendingInputComponent', () => {
     expect(response).toHaveBeenCalledWith({ id: 'q1', answer: 'release/next' });
   });
 
+  it('shows the site and the full text of a browser approval', () => {
+    const fixture = setup();
+    const description = 'line one\n'.repeat(40);
+    fixture.componentRef.setInput('pending', {
+      ...pending,
+      kind: 'approval',
+      description,
+      needsFullText: true,
+      browserOrigin: 'https://example.com',
+    });
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(
+      root.querySelector('[data-testid="browser-approval-origin"]')
+        ?.textContent,
+    ).toContain('https://example.com');
+    expect(
+      root.querySelector('[data-testid="browser-approval-text"]')?.textContent,
+    ).toBe(description);
+  });
+
   it('uses the approval card with explicit Deny and Approve controls', () => {
     const fixture = setup();
-    fixture.componentRef.setInput('pending', { ...pending, kind: 'approval', title: 'Repository access' });
+    fixture.componentRef.setInput('pending', {
+      ...pending,
+      kind: 'approval',
+      title: 'Repository access',
+    });
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Action required · approval');
-    expect(fixture.nativeElement.querySelector('[data-test="pending-kind-icon"] svg')).not.toBeNull();
+    expect(fixture.nativeElement.textContent).toContain(
+      'Action required · approval',
+    );
+    expect(
+      fixture.nativeElement.querySelector(
+        '[data-test="pending-kind-icon"] svg',
+      ),
+    ).not.toBeNull();
     expect(fixture.nativeElement.querySelector('#pending-answer')).toBeNull();
     const response = jest.fn();
     fixture.componentInstance.response.subscribe(response);
     buttonWithText(fixture.nativeElement, 'Approve').click();
     expect(response).toHaveBeenCalledWith({ id: 'q1', answer: 'Approve' });
   });
-
 });

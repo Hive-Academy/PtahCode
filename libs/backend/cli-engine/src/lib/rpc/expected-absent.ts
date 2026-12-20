@@ -44,6 +44,9 @@ export const EXPECTED_ABSENT_CAPABILITIES = [
   // TASK_2026_2421) open a terminal window and stream installer output to a
   // renderer; only the desktop app binds the runner and the launcher.
   'cliSetup',
+  // Real browser profiles (`browserProfile:*`) need the desktop settings
+  // screen to confirm rights and to answer approval prompts.
+  'browserProfiles',
 ] as const;
 
 /**

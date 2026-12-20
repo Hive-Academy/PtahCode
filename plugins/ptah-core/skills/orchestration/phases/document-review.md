@@ -3,7 +3,7 @@ version: 2
 kind: document-review
 input: ["Artifact and exact user request", "Project rules and prior approved artifacts", "Parity inventory and prototype evidence when applicable"]
 deliverable: ["<artifact-stem>-review.md"]
-verdict: ["APPROVED", "REVISE"]
+verdict: ["APPROVED", "REVISE", "REJECTED"]
 acceptanceStep: ["See ../SKILL.md orchestrator acceptance step", "Independent opposite-side review before document gate", "Recheck changed revision and record gate decision"]
 requiredCapabilities: ["Requirement traceability", "Artifact feasibility review", "Revision-state tracking"]
 machineCapabilities: []
@@ -19,7 +19,18 @@ Read the exact request, artifact, rules and prior approved work; inspect source 
 Write only `<artifact-stem>-review.md` beside the artifact. Record author and reviewer, both execution sides, reviewed revision, completed revise rounds, requirement-to-section trace, missing items, parity deltas, feasibility citations, proposed-constraint decisions, numbered findings with `file:line` and impact, unresolved items and APPROVED/REVISE verdict. Preserve this state across continuation. The artifact remains read-only to the reviewer.
 
 ## Return value
-Return `WROTE: <absolute review path> — APPROVED|REVISE` plus a short headline. The orchestrator handles the gate; a review verdict alone is not a user decision when that gate belongs to the user.
+The task brief names the run id of the lane under review as `Reviewed-Run: <runId>`; copy it verbatim, never invent or guess it. If the brief gave no run id, say so in the report and skip both lines below; do not fabricate one.
+
+End the review file, and your reply, with these two lines exactly, matched case-insensitively:
+
+```
+Reviewed-Run: <runId from the brief>
+Verdict: <one of APPROVED, REVISE or REJECTED>
+```
+
+Use REJECTED only when the artifact cannot be fixed by revision (wrong request, invented scope, or unsalvageable); use REVISE for fixable numbered findings.
+
+Return `WROTE: <absolute review path>`, then the two lines above, then a short headline. The orchestrator handles the gate; a review verdict alone is not a user decision when that gate belongs to the user.
 
 ## Refusals
 Do not edit the reviewed artifact, infer approval from silence, reset the revision count, approve an untraced requirement or treat a proposed removal as accepted. Do not hide a constraint the review rejects.

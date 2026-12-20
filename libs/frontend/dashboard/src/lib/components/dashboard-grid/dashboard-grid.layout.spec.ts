@@ -17,15 +17,17 @@ describe('dashboard grid layout', () => {
     expect(usage).not.toContain('Usage range in days');
   });
 
-  it('orders the rows: KPI strip, plan limits, charts, tables, then skills', () => {
+  it('orders the cards: KPI strip, plan limits, charts, cost share, repositories, then skills', () => {
     const kpis = usage.indexOf('<ptah-usage-kpi-strip');
     const limits = usage.indexOf('select="[dashboardLimits]"');
-    const charts = usage.indexOf('usage-chart-row');
-    const tables = usage.indexOf('usage-table-row');
+    const order = ['aria-label="Daily usage"', '<ptah-usage-cost-quality', '[ngTemplateOutlet]="tables"', 'aria-label="Cost share"', 'aria-label="Repository usage"']
+      .map((marker) => usage.indexOf(marker));
     expect(kpis).toBeGreaterThan(-1);
     expect(limits).toBeGreaterThan(kpis);
-    expect(charts).toBeGreaterThan(limits);
-    expect(tables).toBeGreaterThan(charts);
+    expect(order[0]).toBeGreaterThan(limits);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // The page uses the full width.
+    expect(grid).not.toContain('max-w-[');
 
     const usageAt = grid.indexOf('<ptah-usage-dashboard');
     expect(grid.indexOf('<ptah-plan-limits-panel dashboardLimits')).toBeGreaterThan(usageAt);

@@ -279,6 +279,31 @@ describe('ElectronSecretStorage — Electron-specific behaviour', () => {
       },
     );
 
+    it('does not trust or write a value with the public v10 key of Chrome', async () => {
+      const forged = Buffer.from('v10forged policy').toString('base64');
+      const genuine = Buffer.from('v11keyring value').toString('base64');
+      await fs.writeFile(
+        path.join(storage, 'secrets.json'),
+        JSON.stringify({
+          forged: `protected:${forged}`,
+          genuine: `protected:${genuine}`,
+        }),
+      );
+      const safeStorage = createEncryptingSafeStorage();
+      safeStorage.getSelectedStorageBackend = () => 'gnome_libsecret';
+      const provider = new ElectronSecretStorage(storage, safeStorage);
+      expect(provider.getValueProtection('forged')).toBe('unknown');
+      expect(provider.getValueProtection('genuine')).toBe('protected');
+
+      jest
+        .spyOn(safeStorage, 'encryptString')
+        .mockReturnValue(Buffer.from('v10no keyring key'));
+      await expect(provider.storeProtected('new', 'value')).rejects.toThrow(
+        'Protected secret storage is unavailable',
+      );
+      expect(provider.getValueProtection('new')).toBe('missing');
+    });
+
     it('preserves the prior protected value when the backend changes after preflight', async () => {
       const safeStorage = createEncryptingSafeStorage();
       const provider = new ElectronSecretStorage(storage, safeStorage);

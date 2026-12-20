@@ -373,6 +373,10 @@ describe('Electron shell permission handlers', () => {
   it('pins permission installation and existing window protections', () => {
     const factory = readFileSync(join(__dirname, 'main-window.ts'), 'utf8');
     expect(factory).toContain('installPermissionPolicy(');
+    // macOS asks the OS for the microphone before a media grant; dropping this breaks voice there.
+    expect(factory).toContain(
+      "systemPreferences.askForMediaAccess('microphone')",
+    );
     expect(factory).toContain(
       "pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href",
     );
@@ -385,5 +389,88 @@ describe('Electron shell permission handlers', () => {
     ]) {
       expect(factory).toContain(setting);
     }
+  });
+});
+
+describe('macOS microphone prompt', () => {
+  const media = detailsFor('request', 'media', {
+    securityOrigin: 'file:///',
+    mediaTypes: ['audio'],
+  });
+
+  function install(ask?: () => Promise<boolean>) {
+    let handler!: RequestHandler;
+    const contents = {
+      id: 7,
+      getURL: () => RENDERER,
+      session: {
+        setPermissionRequestHandler: (h: RequestHandler) => {
+          handler = h;
+        },
+        setPermissionCheckHandler: jest.fn(),
+      },
+    } as unknown as WebContents;
+    installPermissionPolicy(contents, RENDERER, ask);
+    return (permission: string, details: Record<string, unknown>) => {
+      const callback = jest.fn();
+      handler(
+        contents,
+        permission as Parameters<RequestHandler>[1],
+        callback,
+        details as unknown as Parameters<RequestHandler>[3],
+      );
+      return callback;
+    };
+  }
+
+  it('asks the OS before it grants a microphone request', async () => {
+    const ask = jest.fn(async () => true);
+    const callback = install(ask)('media', media);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ask).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(callback).toHaveBeenCalledWith(true);
+  });
+
+  it('denies the request when the OS denies the microphone', async () => {
+    const callback = install(async () => false)('media', media);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(callback).toHaveBeenCalledWith(false);
+  });
+
+  it('denies the request when the OS query fails', async () => {
+    const callback = install(() => Promise.reject(new Error('tcc')))(
+      'media',
+      media,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(callback).toHaveBeenCalledWith(false);
+  });
+
+  it('denies the request when the OS query throws at once', async () => {
+    const callback = install(() => {
+      throw new Error('sync');
+    })('media', media);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(callback).toHaveBeenCalledWith(false);
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not ask the OS for a denied request or another permission', () => {
+    const ask = jest.fn(async () => true);
+    const run = install(ask);
+    const video = run('media', {
+      ...media,
+      mediaTypes: ['audio', 'video'],
+    });
+    expect(video).toHaveBeenCalledWith(false);
+    const clip = run(
+      'clipboard-sanitized-write',
+      detailsFor('request', 'clipboard-sanitized-write'),
+    );
+    expect(clip).toHaveBeenCalledWith(true);
+    expect(ask).not.toHaveBeenCalled();
   });
 });
