@@ -603,6 +603,7 @@ describe('ChatCarryOverService', () => {
         tabId: TAB_ID,
         workspacePath: FOLDER,
         prompt: expect.any(String),
+        authoredText: '',
         name: 'Uploader retries',
         ptahUiFence: true,
       });

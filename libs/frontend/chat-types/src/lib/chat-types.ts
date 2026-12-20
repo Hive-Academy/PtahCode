@@ -12,6 +12,7 @@ import {
   GatewayPlatformId,
   SessionStatsEntry,
   SessionBudgetState,
+  type ChatPromptProvenance,
   type ChildSettingSource,
   type ContextCapacity,
 } from '@ptah-extension/shared';
@@ -21,7 +22,7 @@ import {
  * Replaces positional optional parameters for clarity and extensibility.
  * Defined here (not in service file) to avoid circular dependencies with TabState.
  */
-export interface SendMessageOptions {
+export interface SendMessageOptions extends ChatPromptProvenance {
   /** Workspace captured by a launch flow for its first chat turn. */
   workspacePath?: string;
   /** Optional file paths to include */

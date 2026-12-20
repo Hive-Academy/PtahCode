@@ -36,8 +36,7 @@ interface FakeApp extends SlackBoltAppLike {
 
 function fakeApp(opts: { withSocket?: boolean } = {}): FakeApp {
   let onMention:
-    | ((args: SlackEventHandlerArgs) => void | Promise<void>)
-    | null = null;
+    ((args: SlackEventHandlerArgs) => void | Promise<void>) | null = null;
   let onAppError: ((err: unknown) => void | Promise<void>) | null = null;
   const socketHandlers = new Map<string, (...args: unknown[]) => void>();
 
@@ -254,10 +253,52 @@ describe('BoltSlackAdapter — inbound', () => {
         externalChatId: 'C123',
         externalMsgId: '1700.0002',
         body: 'ship it',
+        userAuthoredText: 'ship it',
         conversationKey: 'slack:C123',
         allowListId: 'T1',
       }),
     );
+  });
+
+  it.each([
+    { user: 'U1', bot_id: 'B1' },
+    { user: 'U1', bot: true },
+    { user: 'U1', subtype: 'channel_join' },
+    {},
+  ])(
+    'forwards the mention without attributing unverified text',
+    async (origin) => {
+      const { app, inbound } = await startAdapter();
+      await app.emitMention({
+        event: {
+          type: 'app_mention',
+          channel: 'C1',
+          ts: '1',
+          text: '<@BOT> hello',
+          ...origin,
+        },
+        context: { teamId: 'T1' },
+      });
+
+      expect(inbound[0].body).toBe('hello');
+      expect(inbound[0]).not.toHaveProperty('userAuthoredText');
+    },
+  );
+
+  it('keeps an empty human fragment after removing the mention', async () => {
+    const { app, inbound } = await startAdapter();
+    await app.emitMention({
+      event: {
+        type: 'app_mention',
+        channel: 'C1',
+        ts: '1',
+        text: '<@BOT>',
+        user: 'U1',
+      },
+      context: { teamId: 'T1' },
+    });
+
+    expect(inbound[0].userAuthoredText).toBe('');
   });
 
   it('drops a team that is not on the allow-list', async () => {

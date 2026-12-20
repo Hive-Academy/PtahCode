@@ -79,6 +79,13 @@ it.each([
   'workspace:removeFolder',
   'settings:get',
   'settings:set',
+  'browserProfile:getState',
+  'browserProfile:save',
+  'browserProfile:confirmPending',
+  'browserProfile:discardPending',
+  'browserProfile:revoke',
+  'browserProfile:signIn',
+  'browserProfile:erase',
   'llm:setProviderBaseUrl',
   'mcpDirectory:install',
   'mcpDirectory:setStdioApproval',
@@ -212,7 +219,8 @@ it.each([
 it('classifies every catalog method once and preserves the expected totals', () => {
   const counts = { allowed: 0, HOST_ONLY: 0, REMOTE_FORBIDDEN: 0 };
   for (const method of RPC_METHOD_NAMES) {
-    const params = method === 'agent:permissionResponse' ? { requestId: 'a' } : {};
+    const params =
+      method === 'agent:permissionResponse' ? { requestId: 'a' } : {};
     const verdict = checkRemoteRpc(method, params);
     if ('reason' in verdict) throw new Error(`Unclassified method ${method}`);
     expect(verdict.method).toBe(method);
@@ -220,7 +228,7 @@ it('classifies every catalog method once and preserves the expected totals', () 
   }
   expect(counts).toEqual({
     allowed: 382,
-    HOST_ONLY: 158,
+    HOST_ONLY: 165,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
@@ -244,7 +252,7 @@ it('returns normalized params and the declared redaction together', () => {
     policy: 'remote-fallback',
     via: 'redacted',
     params: () => ({ allow: true, params: { checked: true } }),
-    redact: (data) => Array.isArray(data) ? data.length : 0,
+    redact: (data) => (Array.isArray(data) ? data.length : 0),
   });
   const verdict = checkRemoteRpc('session:list', {});
   expect(verdict).toEqual({
@@ -281,14 +289,29 @@ it.each([
   ['auth:getApiKeyStatus', {}, redactApiKeyStatus],
   [
     'agent:getQueuedMessageBody',
-    { agentId: '22222222-3333-4444-8555-666666666666', messageId: '33333333-4444-4555-8666-777777777777' },
+    {
+      agentId: '22222222-3333-4444-8555-666666666666',
+      messageId: '33333333-4444-4555-8666-777777777777',
+    },
     redactQueuedMessageBody,
   ],
-  ['chat:queued-list', { sessionId: 'session-1', tabId: 'tab-1' }, redactQueuedList],
+  [
+    'chat:queued-list',
+    { sessionId: 'session-1', tabId: 'tab-1' },
+    redactQueuedList,
+  ],
   ['git:remotes', { workspaceRoot: '/workspace' }, redactGitRemotes],
-] as const)('returns the registered redaction for %s', (method, params, redact) => {
-  expect(checkRemoteRpc(method, params)).toEqual({ allow: true, method, params, redact });
-});
+] as const)(
+  'returns the registered redaction for %s',
+  (method, params, redact) => {
+    expect(checkRemoteRpc(method, params)).toEqual({
+      allow: true,
+      method,
+      params,
+      redact,
+    });
+  },
+);
 
 it('refuses settings:set for any key, including the auto-approval key', () => {
   for (const params of [
@@ -441,9 +464,7 @@ it.each([undefined, '', 1, 'bad id', 'x'.repeat(129)])(
   'rejects malformed prompt IDs %s',
   (requestId) => {
     expect(isSafeRemoteId(requestId)).toBe(false);
-    expect(
-      checkRemoteRpc('agent:permissionResponse', { requestId }),
-    ).toEqual({
+    expect(checkRemoteRpc('agent:permissionResponse', { requestId })).toEqual({
       allow: false,
       method: 'agent:permissionResponse',
       errorCode: 'REMOTE_FORBIDDEN',

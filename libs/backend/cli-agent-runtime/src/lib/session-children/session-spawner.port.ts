@@ -550,6 +550,11 @@ export interface SessionChildReadResult {
 
 /** The child as the completion notifier needs to see it. */
 export interface SessionChildCompletionSubject {
+  readonly endState?: () => {
+    readonly status: 'stopped';
+    readonly endedAt: string;
+    readonly reason: string;
+  } | undefined;
   readonly childSessionId: string;
   readonly rollback?: readonly SessionChildRollbackStep[];
   /** Terminal admission before a child tab or worktree was created. */

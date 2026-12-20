@@ -754,10 +754,13 @@ describe('LaneOutcomeRecorder review capture', () => {
     ],
     ['self-review', 'Reviewed-Run: lane:reviewer\nVerdict: APPROVED'],
   ])(
-    'refuses %s, changes no row and logs identifiers only',
+    'refuses %s, changes no row, logs identifiers only, and counts the reason',
     async (refusal, text) => {
       const { store, recorder, warn } = await withTarget();
       const before = await store.get('lane:target');
+      const countBefore = LaneOutcomeRecorder.reviewRefusalCount(
+        refusal as Parameters<typeof LaneOutcomeRecorder.reviewRefusalCount>[0],
+      );
       const result = await recorder.captureReview({
         reviewerRunId: 'lane:reviewer',
         text,
@@ -769,6 +772,16 @@ describe('LaneOutcomeRecorder review capture', () => {
       });
       expect(JSON.stringify(warn.mock.calls)).not.toContain('Verdict');
       expect(await store.get('lane:target')).toEqual(before);
+      expect(
+        LaneOutcomeRecorder.reviewRefusalCount(
+          refusal as Parameters<typeof LaneOutcomeRecorder.reviewRefusalCount>[0],
+        ),
+      ).toBe(countBefore + 1);
+      expect(
+        LaneOutcomeRecorder.reviewRefusalCounts()[
+          refusal as Parameters<typeof LaneOutcomeRecorder.reviewRefusalCount>[0]
+        ],
+      ).toBe(countBefore + 1);
     },
   );
 

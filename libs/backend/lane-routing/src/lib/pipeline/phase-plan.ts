@@ -169,6 +169,8 @@ export interface ChosenResolution {
     readonly threshold: number;
   } | null;
   readonly reported: number | null;
+  /** True only when a valid probability map supplied `reported`. */
+  readonly reportedIsProbability?: boolean;
   /** True when model refinement chose another offered executor or alternate model. */
   readonly modelRefined?: boolean;
 }
@@ -184,6 +186,10 @@ export interface PassContext {
   readonly blockedCause: FallbackCause | null;
   readonly limited: ReadonlySet<string>;
   readonly outcome: ModelRequestOutcome | null;
+  /** The model is in use, but the route has no request left for this pass. */
+  readonly budgetSpent?: boolean;
+  /** Phases that the pass put in its request, before the request was fitted. */
+  readonly requested?: ReadonlySet<string>;
 }
 
 function supportedPrimary(row: ScoredCandidate, gathered: GatheredCall): boolean {

@@ -12,7 +12,7 @@ const MODEL_COLORS = ['#b583ed', '#56bfc1', '#e8aa67', '#7b9aeb', '#d77fa8'];
   imports: [PtahButtonDirective, PtahSectionHeaderComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section class="flex flex-col gap-ptah-heading" data-testid="usage-cost-donut">
+    <section class="flex flex-1 flex-col gap-ptah-heading" data-testid="usage-cost-donut">
       <div class="flex items-center justify-between gap-2">
         <ptah-section-header heading="Cost share" [level]="3" />
         <div class="flex gap-[var(--ptah-gap-controls)]" role="group" aria-label="Cost share view">
@@ -20,8 +20,8 @@ const MODEL_COLORS = ['#b583ed', '#56bfc1', '#e8aa67', '#7b9aeb', '#d77fa8'];
           <button type="button" ptahButton size="xs" [variant]="mode() === 'model' ? 'primary' : 'ghost'" [selected]="mode() === 'model'" (click)="mode.set('model')">Model</button>
         </div>
       </div>
-      <div class="usage-share-body flex flex-col items-center gap-ptah-field">
-        <div class="relative h-[148px] w-[148px] shrink-0">
+      <div class="usage-share-body flex flex-1 flex-col items-center gap-ptah-field">
+        <div class="usage-donut relative shrink-0">
           <svg viewBox="0 0 140 140" class="h-full w-full" role="img" [attr.aria-label]="ariaLabel()" data-testid="usage-donut-svg">
             <circle cx="70" cy="70" [attr.r]="radius" fill="none" class="text-[var(--ptah-meter-track,var(--surface-border-strong))]" stroke="currentColor" stroke-width="16" />
             @for (slice of slices(); track slice.id) {
@@ -61,9 +61,12 @@ const MODEL_COLORS = ['#b583ed', '#56bfc1', '#e8aa67', '#7b9aeb', '#d77fa8'];
   `,
   // Donut beside the legend while the card is wide but the legend still fits.
   styles: [`
-    :host { display: block; container-type: inline-size; }
+    :host { display: flex; min-width: 0; flex-direction: column; container-type: inline-size; }
+    /* 148 px, and up to 260 px when the card has free height. */
+    .usage-donut { flex: 1 0 148px; min-height: 148px; max-height: 260px; aspect-ratio: 1; }
     @container (min-width: 560px) and (max-width: 959px) {
       .usage-share-body { flex-direction: row; align-items: center; gap: var(--ptah-gap-group); }
+      .usage-donut { flex: none; width: 148px; }
     }
   `],
 })

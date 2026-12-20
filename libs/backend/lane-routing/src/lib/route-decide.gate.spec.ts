@@ -395,7 +395,7 @@ it('batches pre-flight with lane choices and falls back independently on weak de
   const run = harness({
     logger,
     reply: (payload) => answersFor(payload, (key) => ({
-      choice: 'o1', confidence: key === 'depth' ? 0.5 : 0.9,
+      choice: 'o1', confidence: key === 'depth' ? 0.25 : 0.9,
     })),
   });
   const gate = await run.service.decideHostGate(implement(), run.source, { modelBudget: 1 });
@@ -725,8 +725,8 @@ it('pins the nine-phase FEATURE golden for strict caps, independent document rev
 });
 
 it.each([
-  [0.3, 0.4, 0.1], [0.2125, 0.45, 0.1], [0.9, 0.4, 0.1],
-  [0.2125, 0.9, 0.1], [0.9, 0.9, null],
+  [0.3, 0.4, 0.3], [0.2125, 0.45, 0.2125], [0.9, 0.4, 0.4],
+  [0.2125, 0.9, 0.2125], [0.9, 0.9, null],
 ] as const)('records session proposal confidence for task %s and depth %s', async (task, depth, expected) => {
   const config = configFor(OLLAMA, warmResidency);
   const reuse = new PreflightReuseCache(new HostRoutingSetting(createMockWorkspaceProvider({
@@ -1729,6 +1729,38 @@ describe('route decide gate', () => {
     });
   });
 
+  it.each([
+    ['confidence', false, 'model confidence 0.8'],
+    ['probability', true, 'model probability 0.8'],
+  ] as const)('labels a model %s by its source', async (_kind, withMap, label) => {
+    const { service, source } = harness({
+      reply: (payload) => {
+        const question = payload.questions['build'];
+        if (question?.type !== 'choice') throw new Error('expected a choice');
+        const labels = Object.keys(question.criteria);
+        const probabilities = Object.fromEntries(labels.map((option) =>
+          [option, option === 'o2' ? 0.8 : 0.2 / (labels.length - 1)]));
+        return {
+          ok: true,
+          result: {
+            model: 'nimble',
+            answers: {
+              build: {
+                type: 'choice', choice: 'o2', confidence: 0.8,
+                ...(withMap ? { probabilities } : {}),
+              },
+            },
+          },
+        };
+      },
+    });
+    const result = await decideTrace(service, implement(), source);
+    const entry = result.stage === 'gate-0.1' ? result.roster[0] : undefined;
+    expect(entry).toMatchObject({ status: 'chosen', source: 'model', confidence: 0.8 });
+    expect(entry?.reason).toContain(label);
+    expect(entry?.reason.match(/model (?:confidence|probability)/g)).toHaveLength(1);
+  });
+
   it('accepts only an offered option', async () => {
     const { service, source } = harness({
       reply: (payload) =>
@@ -1890,7 +1922,7 @@ describe('route decide gate', () => {
       status: 'chosen',
       source: 'ranking',
       fallbackCause: 'low-confidence',
-      modelProposal: { option: 'o1', confidence: 0 },
+      modelProposal: { option: 'o1', confidence: 0.2 },
       confidence: null,
     });
   });
@@ -2677,7 +2709,7 @@ describe('performance-backed gate routing', () => {
       effort: build.effort,
       source: 'ranking',
       decisionModel: 'ollama:nimble',
-      proposalConfidence: 0,
+      proposalConfidence: 0.2,
       calibration: { taskType: 'FEATURE', depth: 'Full', proposalTaskType: null, proposalDepth: null, proposalConfidence: null },
     });
     expect(service.spawnFacts('route-facts-1', 'pinned')).toEqual({
@@ -2819,4 +2851,26 @@ describe('challenge publication', () => {
     expect(gate.result.roster.filter(row => row.reason.includes('challenger')).map(row => row.phaseId)).toEqual(['p1']);
     expect(rotation.loadChallengeClock()?.sinceLastChallenge.implement).toBe(9);
   });
+});
+
+it('unlocks only the validated card fallback after dispatch of the owning lane primary', async () => {
+  const { service, source } = harness({});
+  const brief = await service.decide(implement(), source, { sessionKey: 'owner' });
+  if (brief.stage !== 'gate-0.1') throw new Error('expected gate');
+  const [card] = brief.phases;
+  const fallback = card.fallbacks.find((entry) => entry.do.tool === 'ptah_agent_spawn')?.do;
+  if (fallback?.tool !== 'ptah_agent_spawn') throw new Error('expected lane fallback');
+  const route = brief.routeId;
+  const primary = service.spawnContext(route, card.phase, 'owner')?.executor;
+  if (primary?.kind !== 'lane') throw new Error('expected primary');
+  const executor = primary.selector;
+  expect(service.markPrimaryDispatched(route, card.phase, 'other', executor)).toBe(false);
+  expect(service.markPrimaryDispatched(route, card.phase, 'owner', { cli: 'wrong' })).toBe(false);
+  expect(service.fallbackAllowed(route, card.phase, 'owner', fallback.args)).toBe(false);
+  expect(service.markPrimaryDispatched(route, card.phase, 'owner', executor)).toBe(true);
+  expect(service.fallbackAllowed(route, card.phase, 'owner', fallback.args)).toBe(true);
+  expect(service.fallbackAllowed(route, card.phase, 'other', fallback.args)).toBe(false);
+  for (const change of [{ model: 'different' }, { effort: 'different' }, { ptahCliId: 'different' }]) {
+    expect(service.fallbackAllowed(route, card.phase, 'owner', { ...fallback.args, ...change })).toBe(false);
+  }
 });

@@ -5,9 +5,12 @@ import {
   ProviderMarkComponent,
 } from '@ptah-extension/ui';
 import {
+  sharedSource,
+  shortProviderLabel,
   usageHasRows,
   type InspectorLimitProvider,
 } from './inspector-limit-presentation';
+import { InspectorLimitsDetailsComponent } from './inspector-limits-details.component';
 import { StatsTileExpansionState } from './stats-tile-expansion.state';
 import { newPanelId } from './stats-tile.styles';
 import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
@@ -17,6 +20,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
   selector: 'ptah-inspector-limits-dials',
   standalone: true,
   imports: [
+    InspectorLimitsDetailsComponent,
     PtahTooltipDirective,
     PlanLimitUsageRowsComponent,
     ProviderMarkComponent,
@@ -24,15 +28,15 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="dial-grid" data-testid="limits-dials">
-      @for (provider of providers(); track provider.id) {
+      @for (provider of providers(); track provider.id; let index = $index) {
         @let open = isOpen(provider.id);
-        <div
-          class="cell"
-          [class.cell-wide]="provider.hasFamilies || (!provider.cells.length && !!provider.usage)"
-          data-testid="limit-cell"
-          [attr.data-provider-id]="provider.id"
-        >
+        @let source = sharedSource(provider);
+        <div class="provider" data-testid="limit-cell" [attr.data-provider-id]="provider.id">
+        <div class="cell" [attr.data-open]="open ? '' : null">
           <div class="cell-main">
+            @if (alignsToFamily(index)) {
+              <span class="fam-label fam-space" aria-hidden="true">&nbsp;</span>
+            }
             @for (family of provider.families; track family.group) {
               @if (family.cells.length) {
                 <div class="family-row" [attr.data-family]="family.group">
@@ -116,7 +120,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
               data-testid="limit-cell-name"
             >
               <ptah-provider-mark [providerId]="provider.providerId" size="sm" />
-              <span class="cell-name">{{ provider.label }}</span>
+              <span class="cell-name">{{ shortLabel(provider) }}</span>
             </span>
             <svg class="chev-ic" aria-hidden="true" focusable="false" viewBox="0 0 24 24">
               <path
@@ -129,49 +133,43 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
               />
             </svg>
           </button>
+        </div>
 
-          @if (open) {
-            <div class="detail-panel" [id]="panelIdOf(provider.id)" data-testid="limit-detail">
-              <!-- The families partition the same cells as the flat list, so
-                   listing them alone names every window exactly once. -->
-              @for (family of provider.families; track family.group) {
-                @for (cell of family.cells; track cell.id) {
-                  <p class="det-item" [attr.data-window-key]="cell.windowKey">
-                    @if (family.group) {
-                      {{ family.group }} · {{ cell.tooltip }}
-                    } @else {
-                      {{ cell.tooltip }}
-                    }
-                  </p>
-                }
+          <!-- A grid item of its own, below the row of cells: an open panel
+               changes neither the size nor the position of a neighbor cell. -->
+          <div class="detail-panel" [id]="panelIdOf(provider.id)" [hidden]="!open" data-testid="limit-detail">
+            <p class="panel-name">
+              <span>{{ nameTooltip(provider) }}</span>
+              @if (source) {
+                <span class="panel-source" data-testid="limit-panel-source">{{ source }}</span>
               }
-              @if (provider.usage; as usage) {
-                @if (usageHasRows(usage)) {
-                  <ptah-plan-limit-usage-rows
-                    data-testid="limit-usage-rows"
-                    [usage]="usage"
-                    [cardTitle]="provider.label"
-                    density="dense"
-                    [reasonClamped]="false"
-                  />
-                } @else {
-                  <p class="det-item" data-testid="limit-usage-summary">{{ usage.summary }}</p>
-                }
+            </p>
+            <ptah-inspector-limits-details [provider]="provider" [showBars]="true" [hideSource]="source !== null" />
+            @if (provider.usage; as usage) {
+              @if (usageHasRows(usage)) {
+                <ptah-plan-limit-usage-rows
+                  data-testid="limit-usage-rows"
+                  [usage]="usage"
+                  [cardTitle]="provider.label"
+                  density="dense"
+                  [reasonClamped]="false"
+                />
+              } @else {
+                <p class="det-item" data-testid="limit-usage-summary">{{ usage.summary }}</p>
               }
-              @for (line of provider.ownerDetails; track $index) {
-                <p class="det-item" data-testid="limit-detail-owner">{{ line }}</p>
-              }
-              @for (tile of provider.extraTiles; track tile.id) {
-                <p class="det-item" [attr.data-tile-id]="tile.id" data-testid="plan-extra-tile">
-                  @if (tile.id.startsWith(spendPrefix)) {
-                    {{ tile.detailLines.join(' · ') }}
-                  } @else {
-                    {{ tile.label }}: {{ tile.value }}
+            }
+            @for (tile of provider.extraTiles; track tile.id) {
+              <p class="det-item" [attr.data-tile-id]="tile.id" data-testid="plan-extra-tile">
+                @if (tile.id.startsWith(spendPrefix)) {
+                  @for (line of tile.detailLines; track $index) {
+                    <span class="det-line">{{ line }}</span>
                   }
-                </p>
-              }
-            </div>
-          }
+                } @else {
+                  {{ tile.label }}: {{ tile.value }}
+                }
+              </p>
+            }
+          </div>
         </div>
       }
     </div>
@@ -197,8 +195,14 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .dial-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 90px), 1fr));
+      /* Always two cards per row, so every card and every dial has one size. */
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      /* Dense: the next cell fills the row above an open panel. */
+      grid-auto-flow: row dense;
       gap: var(--ptah-space-2);
+    }
+    .provider {
+      display: contents;
     }
     .cell {
       position: relative;
@@ -206,9 +210,11 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       flex-direction: column;
       align-items: center;
       min-width: 0;
-      max-width: 200px;
-      min-height: 80px;
       padding: var(--ptah-space-2) var(--ptah-space-1) var(--ptah-space-1);
+      /* The dial takes half of the card, so a pair of dials fills it. The ring
+         scales with the SVG and the value scales with the dial. */
+      container-type: inline-size;
+      --dial-size: min(112px, calc((100cqi - var(--ptah-space-1)) / 2));
       border: 1px solid var(--surface-border);
       border-radius: var(--ptah-card-radius-inset);
       background: var(--surface-block-fill);
@@ -216,38 +222,43 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       font-size: 11px;
       line-height: 1.3;
     }
-    .cell:hover {
+    .cell:hover,
+    .cell[data-open] {
       background: var(--surface-block-fill-hover);
     }
-    .cell-wide,
-    .cell:has(.disclose[aria-expanded='true']) {
-      max-width: none;
-      grid-column: 1 / -1;
+    .cell[data-open] {
+      border-color: var(--surface-border-strong);
     }
     .cell-main {
       display: flex;
       flex: 1;
       flex-direction: column;
       align-items: center;
-      justify-content: center;
       width: 100%;
       gap: var(--ptah-space-1);
     }
     .family-row {
       display: flex;
+      flex-direction: column;
       align-items: center;
-      justify-content: center;
-      gap: var(--ptah-space-2);
+      gap: var(--ptah-space-1);
       width: 100%;
     }
     .family-row[data-family] {
-      padding: var(--ptah-space-1) var(--ptah-space-2);
+      padding-block: 2px;
     }
     .family-row + .family-row {
       border-top: 1px solid var(--surface-border);
     }
+    /* Holds the family line of the neighbor card, so both first rings align. */
+    .fam-space {
+      margin-top: 2px;
+    }
     .fam-label {
-      flex: 1;
+      color: var(--dial-muted);
+      font-size: 11px;
+      text-align: center;
+      max-width: 100%;
       overflow-wrap: anywhere;
     }
     .dial-pair {
@@ -255,8 +266,8 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       flex-wrap: wrap;
       justify-content: center;
       align-items: center;
-      gap: 6px;
-      min-height: 43px;
+      gap: var(--ptah-space-1);
+      max-width: 100%;
     }
     .gauge,
     .meter,
@@ -281,8 +292,8 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       position: relative;
       display: grid;
       place-items: center;
-      width: 30px;
-      height: 30px;
+      width: var(--dial-size);
+      height: var(--dial-size);
     }
     .ring-gauge {
       width: 100%;
@@ -304,14 +315,14 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
     }
     .dial-value {
       position: absolute;
-      font-size: 9px;
+      font-size: calc(var(--dial-size) * 0.28);
       font-weight: 600;
       font-variant-numeric: tabular-nums;
       line-height: 1;
       color: var(--base-content, oklch(var(--bc)));
     }
     .gauge-cap {
-      font-size: 9px;
+      font-size: 11px;
       color: var(--dial-muted);
       white-space: nowrap;
     }
@@ -353,7 +364,18 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       text-align: center;
       font-variant-numeric: tabular-nums;
     }
+    .cap-only {
+      display: grid;
+      place-items: center;
+    }
+    .meter,
+    .cap-only {
+      justify-content: center;
+      min-height: var(--dial-size);
+    }
     .meter-value {
+      font-size: calc(var(--dial-size) * 0.32);
+      line-height: 1.1;
       font-weight: 600;
       color: var(--base-content, oklch(var(--bc)));
     }
@@ -365,6 +387,7 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       justify-content: center;
       width: 100%;
       min-height: 24px;
+      margin-top: var(--ptah-space-2);
     }
     .cell-foot {
       display: flex;
@@ -377,9 +400,12 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       color: var(--base-content, oklch(var(--bc)));
     }
     .cell-name {
+      display: -webkit-box;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
+      text-align: left;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
     }
     .chev-ic {
       flex: none;
@@ -396,19 +422,38 @@ import { SPEND_TILE_PREFIX } from './plan-limit-tiles';
       }
     }
     .detail-panel {
-      align-self: stretch;
-      width: 100%;
-      box-sizing: border-box;
-      margin-top: var(--ptah-space-1);
+      grid-column: 1 / -1;
+      min-width: 0;
       padding: var(--ptah-space-2);
-      border-top: 1px solid var(--surface-border);
+      border: 1px solid var(--surface-border);
+      border-radius: var(--ptah-card-radius-inset);
       background: var(--surface-block-fill);
+      font-size: 11px;
       line-height: 1.5;
+      color: var(--dial-muted);
+    }
+    .panel-name {
+      display: flex;
+      align-items: baseline;
+      gap: var(--ptah-space-2);
+      margin: 0;
+      overflow-wrap: anywhere;
+      font-weight: 600;
+      color: var(--base-content, oklch(var(--bc)));
+    }
+    .panel-source {
+      flex: none;
+      font-size: 10px;
+      font-weight: 400;
       color: var(--dial-muted);
     }
     .det-item {
       margin: 0;
       overflow-wrap: anywhere;
+    }
+    .det-line {
+      display: block;
+      font-variant-numeric: tabular-nums;
     }
     .det-item + .det-item {
       border-top: 1px solid var(--surface-border);
@@ -430,6 +475,7 @@ export class InspectorLimitsDialsComponent {
   readonly sessionId = input<string | null>(null);
 
   protected readonly usageHasRows = usageHasRows;
+  protected readonly sharedSource = sharedSource;
   protected readonly atLimit = computed(() => new Set(
     this.providers()
       .filter(provider => provider.cells.some(cell => cell.state === 'at-limit'))
@@ -468,8 +514,20 @@ export class InspectorLimitsDialsComponent {
     this.expansion.toggle(this.expansionKey(), providerId);
   }
 
+  protected shortLabel(provider: InspectorLimitProvider): string {
+    return shortProviderLabel(provider.label, this.providers());
+  }
+
+  /** True when the other card of the row starts with a family name and this one does not. */
+  protected alignsToFamily(index: number): boolean {
+    const providers = this.providers();
+    const startsWithFamily = (provider?: InspectorLimitProvider): boolean =>
+      !!provider?.families.find((family) => family.cells.length)?.group;
+    return !startsWithFamily(providers[index]) && startsWithFamily(providers[index ^ 1]);
+  }
+
   /**
-   * The cell is narrow, so a long provider name clips to an ellipsis. The full
+   * The cell is narrow, so it shows a short provider name. The full
    * name, with the account that tells two cells of one provider apart, stays
    * reachable by tooltip and by screen reader.
    */

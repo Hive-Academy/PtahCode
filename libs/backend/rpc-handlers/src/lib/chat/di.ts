@@ -55,6 +55,7 @@ import { ChatStreamBroadcaster } from './streaming/chat-stream-broadcaster.servi
 import { ChatStreamDeliveryCoordinator } from './streaming/chat-stream-delivery-coordinator.service';
 import { ChatSubagentContextInjectorService } from './session/chat-subagent-context-injector.service';
 import { ChatSlashCommandRouterService } from './session/chat-slash-command-router.service';
+import { UserLaneSubmissionRecorder } from './session/user-lane-submission-recorder';
 import { ChatSessionService } from './session/chat-session.service';
 import { SessionDriverLockCoordinator } from './session/session-driver-lock-coordinator';
 import { ChatCarryOverService } from './session/chat-carry-over.service';
@@ -73,6 +74,7 @@ export { CHAT_TOKENS } from './tokens';
 
 export function registerChatServices(container: DependencyContainer): void {
   assertOutputStyleServicesRegistered(container);
+  container.registerSingleton(UserLaneSubmissionRecorder);
   container.registerSingleton(
     CHAT_TOKENS.RUNTIME_PROFILE,
     ChatRuntimeProfileService,

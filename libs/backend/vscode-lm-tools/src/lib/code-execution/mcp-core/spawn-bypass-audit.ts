@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isPathWithinRoots, type McpCallerBinding } from '@ptah-extension/platform-core';
-import { normalizeWorkspaceRoot, NO_WORKSPACE_KEY } from '@ptah-extension/shared';
+import { normalizeWorkspaceRoot, NO_WORKSPACE_KEY, type SpawnRoutingWarning } from '@ptah-extension/shared';
 import type { RouteNamespace } from '../namespace-builders/route-namespace.builder';
 import type { SpawnRouteAudit } from './spawn-route-resolver';
 
@@ -80,7 +80,17 @@ export function auditSpawnStart(
   audit: SpawnRouteAudit,
   agentId: string,
   laneId: string,
+  warnings?: readonly SpawnRoutingWarning[],
 ): void {
+  const replacement = warnings?.find((warning) => warning.code === 'pin-not-user-named');
+  if (replacement) {
+    record(route, ctx, audit, 'routed', laneId, () => agentId);
+    // The router can pick the same lane on its own. Then nothing was refused.
+    if (replacement.ignoredLane !== replacement.startedLane) {
+      record(route, ctx, audit, 'refusal', replacement.ignoredLane, () => 'ignored-pin:' + agentId);
+    }
+    return;
+  }
   switch (audit.intent) {
     case 'pinned':
       record(route, ctx, audit, 'pinned', laneId, () => agentId);

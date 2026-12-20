@@ -61,7 +61,10 @@
  */
 
 import 'reflect-metadata';
-import type { LiveChatSession, LiveChatSessionResolver } from '@ptah-extension/platform-core';
+import type {
+  LiveChatSession,
+  LiveChatSessionResolver,
+} from '@ptah-extension/platform-core';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -231,7 +234,15 @@ import * as namespaceBuilders from './namespace-builders';
 import { buildCronNamespace } from './namespace-builders/cron-namespace.builder';
 import { HELP_DOCS } from './namespace-builders/system-namespace.builders';
 import { buildRouteNamespace } from './namespace-builders/route-namespace.builder';
-import { PLATFORM_TOKENS, normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
+import {
+  LANE_ROUTING_TOKENS,
+  UserLanePinRegistry,
+  userLaneInventory,
+} from '@ptah-extension/lane-routing';
+import {
+  PLATFORM_TOKENS,
+  normalizeWorkspaceRoot,
+} from '@ptah-extension/platform-core';
 import { WebSearchService } from './services/web-search.service';
 import { PtahAPIBuilder } from './ptah-api-builder.service';
 import { executeCode } from './mcp-core/code-execution.engine';
@@ -368,7 +379,8 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
       undefined,
       PLATFORM_ROOT,
     );
-    expect(resolve).toHaveBeenCalledTimes(3);
+    // Three for the proposals, one for the host of the real browser profiles.
+    expect(resolve).toHaveBeenCalledTimes(4);
     expect(resolve).toHaveBeenCalledWith(
       PLATFORM_TOKENS.HARNESS_PROPOSAL_STORE,
     );
@@ -412,7 +424,11 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
       namespaceBuilders.buildHarnessNamespace as jest.Mock
     ).mock.calls.at(-1)?.[0];
     await expect(
-      deps.reconcileCreatedSkill(PLATFORM_ROOT, 'my-skill', '/plugins/my-skill'),
+      deps.reconcileCreatedSkill(
+        PLATFORM_ROOT,
+        'my-skill',
+        '/plugins/my-skill',
+      ),
     ).rejects.toThrow('readable capability policy');
     expect(order).toEqual(['refresh', 'reconcile']);
     expect(refresh).toHaveBeenCalledWith(PLATFORM_ROOT);
@@ -468,23 +484,43 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
     const tabId = 'acp-tab';
     const sessionId = 'acp-session';
     const resolver: LiveChatSessionResolver = {
-      resolve: (id) => id === tabId ? {
-        kind: 'resolved',
-        session: { runtime: 'provider-session', sessionId, tabId, permissionLevel: 'auto-edit' },
-      } : { kind: 'ambiguous' },
+      resolve: (id) =>
+        id === tabId
+          ? {
+              kind: 'resolved',
+              session: {
+                runtime: 'provider-session',
+                sessionId,
+                tabId,
+                permissionLevel: 'auto-edit',
+              },
+            }
+          : { kind: 'ambiguous' },
     };
     const manager = makeSessionManager();
     manager.find.mockReturnValue({ realSessionId: 'unrelated-sdk' });
     const builder = buildTestBuilder(
-      makeRawWorkspaceProvider(), manager, undefined, undefined, undefined,
-      undefined, undefined, makeLogger(), undefined, resolver,
+      makeRawWorkspaceProvider(),
+      manager,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeLogger(),
+      undefined,
+      resolver,
     );
     Object.assign(builder, { pluginLoader: {} });
     builder.build();
 
-    const harness = jest.mocked(namespaceBuilders.buildHarnessNamespace).mock.calls.at(-1)?.[0];
+    const harness = jest
+      .mocked(namespaceBuilders.buildHarnessNamespace)
+      .mock.calls.at(-1)?.[0];
     const cron = jest.mocked(buildCronNamespace).mock.calls.at(-1)?.[0];
-    const agent = jest.mocked(namespaceBuilders.buildAgentNamespace).mock.calls.at(-1)?.[0];
+    const agent = jest
+      .mocked(namespaceBuilders.buildAgentNamespace)
+      .mock.calls.at(-1)?.[0];
     expect(harness).toBeDefined();
     expect(cron).toBeDefined();
     expect(agent).toBeDefined();
@@ -505,18 +541,31 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
   it('attributes cron and harness actions only after a Claude tab binds', () => {
     const tabId = 'pending-claude-tab';
     let session: LiveChatSession = {
-      runtime: 'claude-sdk', sessionId: tabId, tabId, sessionIdIsProvisional: true,
+      runtime: 'claude-sdk',
+      sessionId: tabId,
+      tabId,
+      sessionIdIsProvisional: true,
     };
     const builder = buildTestBuilder(
-      makeRawWorkspaceProvider(), makeSessionManager(), undefined, undefined, undefined,
-      undefined, undefined, makeLogger(), undefined, {
+      makeRawWorkspaceProvider(),
+      makeSessionManager(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeLogger(),
+      undefined,
+      {
         resolve: () => ({ kind: 'resolved', session }),
       },
     );
     Object.assign(builder, { pluginLoader: {} });
     builder.build();
 
-    const harness = jest.mocked(namespaceBuilders.buildHarnessNamespace).mock.calls.at(-1)?.[0];
+    const harness = jest
+      .mocked(namespaceBuilders.buildHarnessNamespace)
+      .mock.calls.at(-1)?.[0];
     const cron = jest.mocked(buildCronNamespace).mock.calls.at(-1)?.[0];
     runWithMcpRequestContext({ callerSessionId: tabId }, () => {
       expect(harness?.getCallerSdkSessionId?.()).toBeUndefined();
@@ -528,21 +577,40 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
     });
   });
 
-  it.each<LiveChatSession['runtime']>(['claude-sdk', 'codex-app-server', 'provider-session'])(
+  it.each<LiveChatSession['runtime']>([
+    'claude-sdk',
+    'codex-app-server',
+    'provider-session',
+  ])(
     'passes the ask ceiling from a live %s caller to lane spawn',
     (runtime) => {
       const resolver: LiveChatSessionResolver = {
         resolve: () => ({
           kind: 'resolved',
-          session: { runtime, sessionId: 'session', tabId: 'tab', permissionLevel: 'ask' },
+          session: {
+            runtime,
+            sessionId: 'session',
+            tabId: 'tab',
+            permissionLevel: 'ask',
+          },
         }),
       };
       buildTestBuilder(
-        makeRawWorkspaceProvider(), makeSessionManager(), undefined, undefined, undefined,
-        undefined, undefined, makeLogger(), undefined, resolver,
+        makeRawWorkspaceProvider(),
+        makeSessionManager(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        makeLogger(),
+        undefined,
+        resolver,
       ).build();
 
-      const agent = jest.mocked(namespaceBuilders.buildAgentNamespace).mock.calls.at(-1)?.[0];
+      const agent = jest
+        .mocked(namespaceBuilders.buildAgentNamespace)
+        .mock.calls.at(-1)?.[0];
       expect(agent?.getParentLevel?.('tab')).toBe('ask');
     },
   );
@@ -586,6 +654,31 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
         expect.objectContaining({ callerSessionId: expectedId }),
       );
     }
+  });
+
+  it.each([false, true])('binds route verification when the recording capability is %s', (recording) => {
+    const marker = Symbol.for('LaneRoutingUserPinRecording');
+    const agents = [{ id: 'pc-local', name: 'Local Helper' }];
+    const registry = new UserLanePinRegistry();
+    registry.noteUserMessage({ tabId: 'tab', sessionId: 'sdk', text: 'Use Local Helper or Gemini' }, userLaneInventory(agents));
+    const provider = makeRawWorkspaceProvider();
+    jest.spyOn(provider, 'getConfiguration').mockImplementation((section, key, fallback) =>
+      section === 'ptah' && key === 'ptahCliAgents' ? agents : fallback);
+    const isRegistered = jest.fn((token: symbol, recursive?: boolean) =>
+      recursive === true && (token === LANE_ROUTING_TOKENS.USER_LANE_PIN_REGISTRY || (recording && token === marker)));
+    const builder = buildTestBuilder(provider, makeSessionManager());
+    Object.assign(builder, { container: { isRegistered, resolve: () => registry } });
+    const { route } = builder.build();
+    expect(isRegistered).toHaveBeenCalledWith(marker, true);
+    if (!recording) {
+      expect(route).not.toHaveProperty('verifyUserPin');
+      return;
+    }
+    expect(route.verifyUserPin?.('sdk', { ptahCliId: 'pc-local' })).toBe('named');
+    expect(route.verifyUserPin?.('sdk', { cli: 'antigravity' })).toBe('named');
+    expect(route.verifyUserPin?.('child', { cli: 'antigravity' })).toBe('not-named');
+    expect(route.verifyUserPin?.(undefined, { ptahCliId: 'pc-local' })).toBe('not-named');
+    expect(route.verifyUserPin?.('sdk', { cli: 'pc-local' })).toBe('not-named');
   });
 
   it('passes the live native thread to the route child-session check', async () => {
@@ -763,9 +856,9 @@ describe('PtahAPIBuilder lane outcome reader caller-root gate', () => {
     const builder = buildTestBuilder(provider, makeSessionManager());
     Object.assign(builder, { pluginLoader: {}, container });
     builder.build();
-    const deps = jest.mocked(namespaceBuilders.buildAgentNamespace).mock.calls.at(
-      -1,
-    )?.[0];
+    const deps = jest
+      .mocked(namespaceBuilders.buildAgentNamespace)
+      .mock.calls.at(-1)?.[0];
     return { deps, laneEvidenceOutcomes };
   }
 
@@ -786,12 +879,15 @@ describe('PtahAPIBuilder lane outcome reader caller-root gate', () => {
   it('reads outcomes for an absolute declared root inside an open folder', async () => {
     const declared = path.join(process.cwd(), 'sub');
     const { deps, laneEvidenceOutcomes } = readerFor([process.cwd()]);
-    await runWithMcpRequestContext({ callerWorkspaceRoot: declared }, async () => {
-      const reader = deps?.getLaneOutcomeReader?.();
-      await expect(
-        reader?.recentOutcomes('lane', { sinceMs: 0 }),
-      ).resolves.toEqual([]);
-    });
+    await runWithMcpRequestContext(
+      { callerWorkspaceRoot: declared },
+      async () => {
+        const reader = deps?.getLaneOutcomeReader?.();
+        await expect(
+          reader?.recentOutcomes('lane', { sinceMs: 0 }),
+        ).resolves.toEqual([]);
+      },
+    );
     expect(laneEvidenceOutcomes).toHaveBeenCalledTimes(1);
   });
 });
@@ -1388,7 +1484,9 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   const WORKTREE = 'D:\\worktrees\\feat-x';
 
   const addManagedWorktreeMock = (
-    jest.requireMock('@ptah-extension/vscode-core') as { addManagedWorktree: jest.Mock }
+    jest.requireMock('@ptah-extension/vscode-core') as {
+      addManagedWorktree: jest.Mock;
+    }
   ).addManagedWorktree;
   const realBuildGitNamespace = (
     jest.requireActual('./namespace-builders/git-namespace.builder') as {
@@ -1469,7 +1567,11 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
       () => api.git.worktreeAdd({ branch: 'feat/x', path: WORKTREE }),
     );
 
-    expect(result).toEqual({ success: true, worktreePath: WORKTREE, dependencyLink: 'source-absent' });
+    expect(result).toEqual({
+      success: true,
+      worktreePath: WORKTREE,
+      dependencyLink: 'source-absent',
+    });
     expect(sessionManager.find).toHaveBeenCalledWith(TAB_ID);
     expect(recorder.recordWorktree).toHaveBeenCalledTimes(1);
     expect(recorder.recordWorktree).toHaveBeenCalledWith({
@@ -1492,17 +1594,34 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   it('records an ACP caller worktree under its canonical session', async () => {
     addManagedWorktreeMock.mockResolvedValueOnce({ status: 'source-absent' });
     const recorder = makeRecorder();
-    const api = buildWithRealGit(makeCallerSessionManager(null), recorder, undefined, undefined, {
-      resolve: (id) => id === TAB_ID ? {
-        kind: 'resolved', session: { runtime: 'provider-session', sessionId: 'acp-session' },
-      } : { kind: 'unresolved' },
-    });
-    const result = await runWithMcpRequestContext({ callerSessionId: TAB_ID }, () =>
-      api.git.worktreeAdd({ branch: 'feat/x', path: WORKTREE }),
+    const api = buildWithRealGit(
+      makeCallerSessionManager(null),
+      recorder,
+      undefined,
+      undefined,
+      {
+        resolve: (id) =>
+          id === TAB_ID
+            ? {
+                kind: 'resolved',
+                session: {
+                  runtime: 'provider-session',
+                  sessionId: 'acp-session',
+                },
+              }
+            : { kind: 'unresolved' },
+      },
+    );
+    const result = await runWithMcpRequestContext(
+      { callerSessionId: TAB_ID },
+      () => api.git.worktreeAdd({ branch: 'feat/x', path: WORKTREE }),
     );
     expect(result.success).toBe(true);
     expect(recorder.recordWorktree).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: 'acp-session', worktreePath: WORKTREE }),
+      expect.objectContaining({
+        sessionId: 'acp-session',
+        worktreePath: WORKTREE,
+      }),
     );
   });
 
@@ -1544,7 +1663,9 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
   });
 
   it('records nothing when git fails', async () => {
-    addManagedWorktreeMock.mockRejectedValueOnce(new Error('fatal: already exists'));
+    addManagedWorktreeMock.mockRejectedValueOnce(
+      new Error('fatal: already exists'),
+    );
     const recorder = makeRecorder();
     const api = buildWithRealGit(makeCallerSessionManager(SDK_ID), recorder);
 
@@ -1566,7 +1687,11 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
       () => api.git.worktreeAdd({ branch: 'feat/x', path: WORKTREE }),
     );
 
-    expect(result).toEqual({ success: true, worktreePath: WORKTREE, dependencyLink: 'source-absent' });
+    expect(result).toEqual({
+      success: true,
+      worktreePath: WORKTREE,
+      dependencyLink: 'source-absent',
+    });
   });
 
   it('keeps the add successful and logs one debug line when the recorder throws', async () => {
@@ -1591,7 +1716,11 @@ describe('PtahAPIBuilder.build() — MCP worktree capture (TASK_2026_580, L15)',
       () => api.git.worktreeAdd({ branch: 'feat/x', path: WORKTREE }),
     );
 
-    expect(result).toEqual({ success: true, worktreePath: WORKTREE, dependencyLink: 'source-absent' });
+    expect(result).toEqual({
+      success: true,
+      worktreePath: WORKTREE,
+      dependencyLink: 'source-absent',
+    });
     expect(recorder.recordWorktree).toHaveBeenCalledTimes(1);
     expect(debug).toHaveBeenCalledTimes(1);
     expect(debug.mock.calls[0][0]).toContain('Worktree capture failed');
@@ -1729,9 +1858,16 @@ describe('PtahAPIBuilder.build() — sessionOrganization.linkTask (TASK_2026_580
       recordAgentStartedSession: jest.fn(),
     };
     const api = buildApi(recorder, {
-      resolve: (id) => id === TAB_ID ? {
-        kind: 'resolved', session: { runtime: 'provider-session', sessionId: 'acp-session' },
-      } : { kind: 'unresolved' },
+      resolve: (id) =>
+        id === TAB_ID
+          ? {
+              kind: 'resolved',
+              session: {
+                runtime: 'provider-session',
+                sessionId: 'acp-session',
+              },
+            }
+          : { kind: 'unresolved' },
     });
     const result = runWithMcpRequestContext({ callerSessionId: TAB_ID }, () =>
       api.sessionOrganization.linkTask({ taskId: TASK_ID }),
@@ -1780,7 +1916,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     jest.clearAllMocks();
   });
 
-  function makeRecorder(): ISessionOrganizationRecorder & { linkTask: jest.Mock } {
+  function makeRecorder(): ISessionOrganizationRecorder & {
+    linkTask: jest.Mock;
+  } {
     return {
       recordWorktree: jest.fn(),
       recordLineage: jest.fn(),
@@ -1804,7 +1942,10 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     return manager;
   }
 
-  type TaskCreatedHook = (event: { taskId: string; worktreePath?: string }) => Promise<void>;
+  type TaskCreatedHook = (event: {
+    taskId: string;
+    worktreePath?: string;
+  }) => Promise<void>;
 
   function getOnTaskCreated(
     sessionManager: ReturnType<typeof makeSessionManager>,
@@ -1839,10 +1980,10 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       taskSessionStore,
       sessionMetadata,
     ).build();
-    const deps = jest.mocked(namespaceBuilders.buildTasksNamespace).mock
-      .calls.at(-1)?.[0] as
-      | { onTaskCreated?: TaskCreatedHook }
-      | undefined;
+    const deps = jest
+      .mocked(namespaceBuilders.buildTasksNamespace)
+      .mock.calls.at(-1)?.[0] as
+      { onTaskCreated?: TaskCreatedHook } | undefined;
     const onTaskCreated = deps?.onTaskCreated;
     if (!onTaskCreated) throw new Error('onTaskCreated was not wired');
     return onTaskCreated;
@@ -1853,8 +1994,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     event: { taskId: string; worktreePath?: string },
     callerWorkspaceRoot?: string,
   ): Promise<void> {
-    return runWithMcpRequestContext({ callerSessionId: TAB_ID, callerWorkspaceRoot }, () =>
-      onTaskCreated(event),
+    return runWithMcpRequestContext(
+      { callerSessionId: TAB_ID, callerWorkspaceRoot },
+      () => onTaskCreated(event),
     );
   }
 
@@ -1862,7 +2004,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     const recorder = makeRecorder();
     const taskSessionStore = {
       listTaskLinks: jest.fn().mockReturnValue([]),
-      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+      getOrganization: jest
+        .fn()
+        .mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
     };
     const onTaskCreated = getOnTaskCreated(
       makeCallerSessionManager(SDK_ID),
@@ -1889,7 +2033,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
   it('links a child declaring its worktree to the row under the main root', async () => {
     const recorder = makeRecorder();
     const getOrganization = jest.fn((root: string) =>
-      root === normalizeWorkspaceRoot(MAIN_ROOT) ? { worktreePath: WORKTREE_ROOT } : null,
+      root === normalizeWorkspaceRoot(MAIN_ROOT)
+        ? { worktreePath: WORKTREE_ROOT }
+        : null,
     );
     const get = jest.fn().mockResolvedValue({ workspaceId: ` ${MAIN_ROOT} ` });
     const hook = getOnTaskCreated(
@@ -1900,10 +2046,17 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       { get },
     );
 
-    await fire(hook, { taskId: TASK_ID, worktreePath: WORKTREE_ROOT }, WORKTREE_ROOT);
+    await fire(
+      hook,
+      { taskId: TASK_ID, worktreePath: WORKTREE_ROOT },
+      WORKTREE_ROOT,
+    );
 
     expect(get).toHaveBeenCalledWith(SDK_ID);
-    expect(getOrganization).toHaveBeenCalledWith(normalizeWorkspaceRoot(MAIN_ROOT), SDK_ID);
+    expect(getOrganization).toHaveBeenCalledWith(
+      normalizeWorkspaceRoot(MAIN_ROOT),
+      SDK_ID,
+    );
     expect(recorder.linkTask).toHaveBeenCalledTimes(1);
     expect(recorder.linkTask).toHaveBeenCalledWith({
       sessionId: SDK_ID,
@@ -1914,28 +2067,38 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     });
   });
 
-  it.each([{}, { workspaceId: '  ' }])('uses the session root for metadata %j', async (metadata) => {
-    const recorder = makeRecorder();
-    const getOrganization = jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT });
-    const hook = getOnTaskCreated(
-      makeCallerSessionManager(SDK_ID),
-      recorder,
-      { listTaskLinks: jest.fn(), getOrganization },
-      undefined,
-      { get: jest.fn().mockResolvedValue(metadata) },
-    );
+  it.each([{}, { workspaceId: '  ' }])(
+    'uses the session root for metadata %j',
+    async (metadata) => {
+      const recorder = makeRecorder();
+      const getOrganization = jest
+        .fn()
+        .mockReturnValue({ worktreePath: WORKTREE_ROOT });
+      const hook = getOnTaskCreated(
+        makeCallerSessionManager(SDK_ID),
+        recorder,
+        { listTaskLinks: jest.fn(), getOrganization },
+        undefined,
+        { get: jest.fn().mockResolvedValue(metadata) },
+      );
 
-    await fire(hook, { taskId: TASK_ID });
+      await fire(hook, { taskId: TASK_ID });
 
-    expect(getOrganization).toHaveBeenCalledWith(normalizeWorkspaceRoot(MAIN_ROOT), SDK_ID);
-    expect(recorder.linkTask).toHaveBeenCalledWith(
-      expect.objectContaining({ workspaceRootHint: MAIN_ROOT }),
-    );
-  });
+      expect(getOrganization).toHaveBeenCalledWith(
+        normalizeWorkspaceRoot(MAIN_ROOT),
+        SDK_ID,
+      );
+      expect(recorder.linkTask).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceRootHint: MAIN_ROOT }),
+      );
+    },
+  );
 
   it('links using the session root when metadata lookup rejects', async () => {
     const recorder = makeRecorder();
-    const getOrganization = jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT });
+    const getOrganization = jest
+      .fn()
+      .mockReturnValue({ worktreePath: WORKTREE_ROOT });
     const hook = getOnTaskCreated(
       makeCallerSessionManager(SDK_ID),
       recorder,
@@ -1945,38 +2108,52 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     );
 
     await expect(fire(hook, { taskId: TASK_ID })).resolves.toBeUndefined();
-    expect(getOrganization).toHaveBeenCalledWith(normalizeWorkspaceRoot(MAIN_ROOT), SDK_ID);
+    expect(getOrganization).toHaveBeenCalledWith(
+      normalizeWorkspaceRoot(MAIN_ROOT),
+      SDK_ID,
+    );
     expect(recorder.linkTask).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: SDK_ID, taskId: TASK_ID, workspaceRootHint: MAIN_ROOT }),
+      expect.objectContaining({
+        sessionId: SDK_ID,
+        taskId: TASK_ID,
+        workspaceRootHint: MAIN_ROOT,
+      }),
     );
   });
 
   const windowsIt = process.platform === 'win32' ? it : it.skip;
-  windowsIt('normalizes a Windows uppercase drive letter before querying the organization store', async () => {
-    const recorder = makeRecorder();
-    const taskSessionStore = {
-      listTaskLinks: jest.fn().mockReturnValue([]),
-      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
-    };
-    const onTaskCreated = getOnTaskCreated(
-      makeCallerSessionManager(SDK_ID, 'D:\\Main-Root'),
-      recorder,
-      taskSessionStore,
-    );
+  windowsIt(
+    'normalizes a Windows uppercase drive letter before querying the organization store',
+    async () => {
+      const recorder = makeRecorder();
+      const taskSessionStore = {
+        listTaskLinks: jest.fn().mockReturnValue([]),
+        getOrganization: jest
+          .fn()
+          .mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+      };
+      const onTaskCreated = getOnTaskCreated(
+        makeCallerSessionManager(SDK_ID, 'D:\\Main-Root'),
+        recorder,
+        taskSessionStore,
+      );
 
-    await fire(onTaskCreated, { taskId: TASK_ID });
+      await fire(onTaskCreated, { taskId: TASK_ID });
 
-    expect(taskSessionStore.getOrganization).toHaveBeenCalledWith(
-      'd:\\Main-Root',
-      SDK_ID,
-    );
-  });
+      expect(taskSessionStore.getOrganization).toHaveBeenCalledWith(
+        'd:\\Main-Root',
+        SDK_ID,
+      );
+    },
+  );
 
   it('queries by the caller session own workspace root, not an explicit worktreePath arg (B1)', async () => {
     const recorder = makeRecorder();
     const taskSessionStore = {
       listTaskLinks: jest.fn().mockReturnValue([]),
-      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+      getOrganization: jest
+        .fn()
+        .mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
     };
     const onTaskCreated = getOnTaskCreated(
       makeCallerSessionManager(SDK_ID),
@@ -1997,7 +2174,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     const recorder = makeRecorder();
     const taskSessionStore = {
       listTaskLinks: jest.fn().mockReturnValue([]),
-      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+      getOrganization: jest
+        .fn()
+        .mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
     };
     const onTaskCreated = getOnTaskCreated(
       makeCallerSessionManager(SDK_ID),
@@ -2005,33 +2184,46 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       taskSessionStore,
     );
 
-    await fire(onTaskCreated, { taskId: TASK_ID, worktreePath: 'D:\\worktrees\\other' });
+    await fire(onTaskCreated, {
+      taskId: TASK_ID,
+      worktreePath: 'D:\\worktrees\\other',
+    });
 
     expect(recorder.linkTask).not.toHaveBeenCalled();
   });
 
-  windowsIt('links despite a case-only directory-name difference between the explicit worktreePath and the caller own registered worktree', async () => {
-    const recorder = makeRecorder();
-    const taskSessionStore = {
-      listTaskLinks: jest.fn().mockReturnValue([]),
-      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
-    };
-    const onTaskCreated = getOnTaskCreated(
-      makeCallerSessionManager(SDK_ID),
-      recorder,
-      taskSessionStore,
-    );
+  windowsIt(
+    'links despite a case-only directory-name difference between the explicit worktreePath and the caller own registered worktree',
+    async () => {
+      const recorder = makeRecorder();
+      const taskSessionStore = {
+        listTaskLinks: jest.fn().mockReturnValue([]),
+        getOrganization: jest
+          .fn()
+          .mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+      };
+      const onTaskCreated = getOnTaskCreated(
+        makeCallerSessionManager(SDK_ID),
+        recorder,
+        taskSessionStore,
+      );
 
-    await fire(onTaskCreated, { taskId: TASK_ID, worktreePath: 'D:\\Worktrees\\Feat-X' });
+      await fire(onTaskCreated, {
+        taskId: TASK_ID,
+        worktreePath: 'D:\\Worktrees\\Feat-X',
+      });
 
-    expect(recorder.linkTask).toHaveBeenCalledTimes(1);
-  });
+      expect(recorder.linkTask).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('skips a caller whose tab has no live SDK session id yet', async () => {
     const recorder = makeRecorder();
     const taskSessionStore = {
       listTaskLinks: jest.fn().mockReturnValue([]),
-      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT }),
+      getOrganization: jest
+        .fn()
+        .mockReturnValue({ worktreePath: WORKTREE_ROOT }),
     };
     const onTaskCreated = getOnTaskCreated(
       makeCallerSessionManager(null),
@@ -2081,7 +2273,11 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
 
   it('does nothing when taskSessionStore is undefined', async () => {
     const recorder = makeRecorder();
-    const onTaskCreated = getOnTaskCreated(makeCallerSessionManager(SDK_ID), recorder, undefined);
+    const onTaskCreated = getOnTaskCreated(
+      makeCallerSessionManager(SDK_ID),
+      recorder,
+      undefined,
+    );
 
     await fire(onTaskCreated, { taskId: TASK_ID });
 
@@ -2091,7 +2287,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
   it('does nothing when sessionOrganizationRecorder is undefined', async () => {
     const taskSessionStore = {
       listTaskLinks: jest.fn().mockReturnValue([]),
-      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT }),
+      getOrganization: jest
+        .fn()
+        .mockReturnValue({ worktreePath: WORKTREE_ROOT }),
     };
     const onTaskCreated = getOnTaskCreated(
       makeCallerSessionManager(SDK_ID),
@@ -2100,7 +2298,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     );
 
     // Must not throw even though there is no recorder to call.
-    await expect(fire(onTaskCreated, { taskId: TASK_ID })).resolves.toBeUndefined();
+    await expect(
+      fire(onTaskCreated, { taskId: TASK_ID }),
+    ).resolves.toBeUndefined();
   });
 
   it('does not fail task creation when the organization store throws (B3)', async () => {
@@ -2117,7 +2317,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       taskSessionStore,
     );
 
-    await expect(fire(onTaskCreated, { taskId: TASK_ID })).resolves.toBeUndefined();
+    await expect(
+      fire(onTaskCreated, { taskId: TASK_ID }),
+    ).resolves.toBeUndefined();
     expect(recorder.linkTask).not.toHaveBeenCalled();
   });
 
@@ -2128,7 +2330,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     });
     const taskSessionStore = {
       listTaskLinks: jest.fn().mockReturnValue([]),
-      getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
+      getOrganization: jest
+        .fn()
+        .mockReturnValue({ worktreePath: WORKTREE_ROOT, branch: 'feat/x' }),
     };
     const onTaskCreated = getOnTaskCreated(
       makeCallerSessionManager(SDK_ID),
@@ -2136,18 +2340,23 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       taskSessionStore,
     );
 
-    await expect(fire(onTaskCreated, { taskId: TASK_ID })).resolves.toBeUndefined();
+    await expect(
+      fire(onTaskCreated, { taskId: TASK_ID }),
+    ).resolves.toBeUndefined();
   });
 
   describe('getSessionWorktree binding (D15, 0f.7)', () => {
-    type Lookup = (callerSessionId: string | undefined) => Promise<string | null>;
+    type Lookup = (
+      callerSessionId: string | undefined,
+    ) => Promise<string | null>;
 
     function getSessionWorktree(
       sessionManager: ReturnType<typeof makeSessionManager>,
       taskSessionStore: Parameters<typeof getOnTaskCreated>[2],
       liveChatSessions?: LiveChatSessionResolver,
       sessionMetadata: SessionMetadataReader = {
-        get: async (sessionId) => (sessionId === SDK_ID ? { workspaceId: MAIN_ROOT } : null),
+        get: async (sessionId) =>
+          sessionId === SDK_ID ? { workspaceId: MAIN_ROOT } : null,
       },
     ): Lookup {
       getOnTaskCreated(
@@ -2157,14 +2366,18 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
         liveChatSessions,
         sessionMetadata,
       );
-      const deps = jest.mocked(namespaceBuilders.buildTasksNamespace).mock
-        .calls.at(-1)?.[0] as { getSessionWorktree?: Lookup } | undefined;
+      const deps = jest
+        .mocked(namespaceBuilders.buildTasksNamespace)
+        .mock.calls.at(-1)?.[0] as { getSessionWorktree?: Lookup } | undefined;
       const lookup = deps?.getSessionWorktree;
       if (!lookup) throw new Error('getSessionWorktree was not wired');
       return lookup;
     }
 
-    function lookUp(lookup: Lookup, callerSessionId?: string): Promise<string | null> {
+    function lookUp(
+      lookup: Lookup,
+      callerSessionId?: string,
+    ): Promise<string | null> {
       return runWithMcpRequestContext({ callerSessionId: TAB_ID }, () =>
         lookup(callerSessionId),
       );
@@ -2173,9 +2386,14 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     it('reads the caller canonical session row under the normalized session root', async () => {
       const taskSessionStore = {
         listTaskLinks: jest.fn().mockReturnValue([]),
-        getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT }),
+        getOrganization: jest
+          .fn()
+          .mockReturnValue({ worktreePath: WORKTREE_ROOT }),
       };
-      const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), taskSessionStore);
+      const lookup = getSessionWorktree(
+        makeCallerSessionManager(SDK_ID),
+        taskSessionStore,
+      );
 
       await expect(lookUp(lookup, TAB_ID)).resolves.toBe(WORKTREE_ROOT);
       await expect(lookUp(lookup)).resolves.toBe(WORKTREE_ROOT);
@@ -2201,7 +2419,8 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       const nativeSessionId = 'codex-task-create-thread';
       const sessionRoot = 'D:\\Native-Workspace';
       const getOrganization = jest.fn((root: string, sessionId: string) =>
-        root === normalizeWorkspaceRoot(sessionRoot) && sessionId === nativeSessionId
+        root === normalizeWorkspaceRoot(sessionRoot) &&
+        sessionId === nativeSessionId
           ? { worktreePath: WORKTREE_ROOT }
           : null,
       );
@@ -2221,7 +2440,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       );
 
       await expect(
-        runWithMcpRequestContext({ callerSessionId: nativeSessionId }, () => lookup(undefined)),
+        runWithMcpRequestContext({ callerSessionId: nativeSessionId }, () =>
+          lookup(undefined),
+        ),
       ).resolves.toBe(WORKTREE_ROOT);
       expect(resolve).toHaveBeenCalledWith(nativeSessionId);
       expect(getOrganization).toHaveBeenCalledTimes(1);
@@ -2234,66 +2455,79 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     it.each([
       { state: 'linked to a sibling worktree', worktreePath: WORKTREE_ROOT },
       { state: 'unlinked', worktreePath: null },
-      { state: 'linked to the default root', worktreePath: 'D:\\Work\\Project' },
-    ])('reads the persisted Windows partition when a resumed provider caller is $state', async ({
-      worktreePath,
-    }) => {
-      const storedRoot = 'D:\\Work\\Project';
-      const liveRoot = 'd:/work/project';
-      const nativeSessionId = 'resumed-provider-session';
-      const partition = normalizeWorkspaceRoot(storedRoot);
-      const getOrganization = jest.fn((root: string, sessionId: string) =>
-        root === partition && sessionId === nativeSessionId && worktreePath
-          ? { worktreePath }
-          : null,
-      );
-      const get = jest.fn().mockResolvedValue({ workspaceId: storedRoot });
-      const lookup = getSessionWorktree(
-        makeSessionManager(),
-        { listTaskLinks: jest.fn().mockReturnValue([]), getOrganization },
-        {
-          resolve: () => ({
-            kind: 'resolved',
-            session: {
-              runtime: 'provider-session',
-              sessionId: nativeSessionId,
-              workspaceRoot: liveRoot,
-            },
-          }),
-        },
-        { get },
-      );
+      {
+        state: 'linked to the default root',
+        worktreePath: 'D:\\Work\\Project',
+      },
+    ])(
+      'reads the persisted Windows partition when a resumed provider caller is $state',
+      async ({ worktreePath }) => {
+        const storedRoot = 'D:\\Work\\Project';
+        const liveRoot = 'd:/work/project';
+        const nativeSessionId = 'resumed-provider-session';
+        const partition = normalizeWorkspaceRoot(storedRoot);
+        const getOrganization = jest.fn((root: string, sessionId: string) =>
+          root === partition && sessionId === nativeSessionId && worktreePath
+            ? { worktreePath }
+            : null,
+        );
+        const get = jest.fn().mockResolvedValue({ workspaceId: storedRoot });
+        const lookup = getSessionWorktree(
+          makeSessionManager(),
+          { listTaskLinks: jest.fn().mockReturnValue([]), getOrganization },
+          {
+            resolve: () => ({
+              kind: 'resolved',
+              session: {
+                runtime: 'provider-session',
+                sessionId: nativeSessionId,
+                workspaceRoot: liveRoot,
+              },
+            }),
+          },
+          { get },
+        );
 
-      const platform = process.platform;
-      Object.defineProperty(process, 'platform', { value: 'win32' });
-      try {
-        await expect(lookUp(lookup, TAB_ID)).resolves.toBe(worktreePath);
-      } finally {
-        Object.defineProperty(process, 'platform', { value: platform });
-      }
-      expect(get).toHaveBeenCalledWith(nativeSessionId);
-      expect(getOrganization).toHaveBeenCalledTimes(1);
-      expect(getOrganization).toHaveBeenCalledWith(partition, nativeSessionId);
-    });
+        const platform = process.platform;
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        try {
+          await expect(lookUp(lookup, TAB_ID)).resolves.toBe(worktreePath);
+        } finally {
+          Object.defineProperty(process, 'platform', { value: platform });
+        }
+        expect(get).toHaveBeenCalledWith(nativeSessionId);
+        expect(getOrganization).toHaveBeenCalledTimes(1);
+        expect(getOrganization).toHaveBeenCalledWith(
+          partition,
+          nativeSessionId,
+        );
+      },
+    );
 
     it.each([
       { state: 'missing', metadata: null },
       { state: 'rootless', metadata: { workspaceId: ' ' } },
-      { state: 'for another workspace', metadata: { workspaceId: WORKTREE_ROOT } },
-    ])('fails closed when persisted caller metadata is $state', async ({ metadata }) => {
-      const getOrganization = jest.fn().mockReturnValue(null);
-      const lookup = getSessionWorktree(
-        makeCallerSessionManager(SDK_ID),
-        { listTaskLinks: jest.fn().mockReturnValue([]), getOrganization },
-        undefined,
-        { get: async () => metadata },
-      );
+      {
+        state: 'for another workspace',
+        metadata: { workspaceId: WORKTREE_ROOT },
+      },
+    ])(
+      'fails closed when persisted caller metadata is $state',
+      async ({ metadata }) => {
+        const getOrganization = jest.fn().mockReturnValue(null);
+        const lookup = getSessionWorktree(
+          makeCallerSessionManager(SDK_ID),
+          { listTaskLinks: jest.fn().mockReturnValue([]), getOrganization },
+          undefined,
+          { get: async () => metadata },
+        );
 
-      await expect(lookUp(lookup, TAB_ID)).rejects.toThrow(
-        'Could not verify the caller session organization partition',
-      );
-      expect(getOrganization).not.toHaveBeenCalled();
-    });
+        await expect(lookUp(lookup, TAB_ID)).rejects.toThrow(
+          'Could not verify the caller session organization partition',
+        );
+        expect(getOrganization).not.toHaveBeenCalled();
+      },
+    );
 
     it('fails closed when a resolved native session has no host-attributed workspace', async () => {
       const getOrganization = jest.fn().mockReturnValue(null);
@@ -2319,7 +2553,10 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
     });
 
     it('returns null when the store is unbound (VS Code / CLI)', async () => {
-      const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), undefined);
+      const lookup = getSessionWorktree(
+        makeCallerSessionManager(SDK_ID),
+        undefined,
+      );
       await expect(lookUp(lookup, TAB_ID)).resolves.toBeNull();
     });
 
@@ -2328,11 +2565,16 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
         listTaskLinks: jest.fn().mockReturnValue([]),
         getOrganization: jest.fn().mockReturnValue(null),
       };
-      const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), taskSessionStore);
+      const lookup = getSessionWorktree(
+        makeCallerSessionManager(SDK_ID),
+        taskSessionStore,
+      );
 
       await runWithMcpRequestContext({}, async () => {
         await expect(lookup(undefined)).resolves.toBeNull();
-        await expect(lookup(TAB_ID)).rejects.toThrow('Could not attribute the caller');
+        await expect(lookup(TAB_ID)).rejects.toThrow(
+          'Could not attribute the caller',
+        );
       });
       expect(taskSessionStore.getOrganization).not.toHaveBeenCalled();
     });
@@ -2344,34 +2586,45 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
           throw new Error('live session registry unavailable');
         },
       },
-      { state: 'is ambiguous', resolve: () => ({ kind: 'ambiguous' } as const) },
+      {
+        state: 'is ambiguous',
+        resolve: () => ({ kind: 'ambiguous' }) as const,
+      },
       {
         state: 'returns a provisional session',
-        resolve: () => ({
-          kind: 'resolved',
-          session: {
-            runtime: 'claude-sdk',
-            sessionId: TAB_ID,
-            tabId: TAB_ID,
-            sessionIdIsProvisional: true,
-          },
-        } as const),
+        resolve: () =>
+          ({
+            kind: 'resolved',
+            session: {
+              runtime: 'claude-sdk',
+              sessionId: TAB_ID,
+              tabId: TAB_ID,
+              sessionIdIsProvisional: true,
+            },
+          }) as const,
       },
-    ])('fails closed when live caller resolution $state', async ({ resolve }) => {
-      const taskSessionStore = {
-        listTaskLinks: jest.fn().mockReturnValue([]),
-        getOrganization: jest.fn().mockReturnValue(null),
-      };
-      const lookup = getSessionWorktree(
-        makeCallerSessionManager(SDK_ID),
-        taskSessionStore,
-        { resolve },
-      );
+    ])(
+      'fails closed when live caller resolution $state',
+      async ({ resolve }) => {
+        const taskSessionStore = {
+          listTaskLinks: jest.fn().mockReturnValue([]),
+          getOrganization: jest.fn().mockReturnValue(null),
+        };
+        const lookup = getSessionWorktree(
+          makeCallerSessionManager(SDK_ID),
+          taskSessionStore,
+          { resolve },
+        );
 
-      await expect(lookUp(lookup, TAB_ID)).rejects.toThrow('Could not attribute the caller');
-      await expect(lookUp(lookup)).rejects.toThrow('Could not attribute the caller');
-      expect(taskSessionStore.getOrganization).not.toHaveBeenCalled();
-    });
+        await expect(lookUp(lookup, TAB_ID)).rejects.toThrow(
+          'Could not attribute the caller',
+        );
+        await expect(lookUp(lookup)).rejects.toThrow(
+          'Could not attribute the caller',
+        );
+        expect(taskSessionStore.getOrganization).not.toHaveBeenCalled();
+      },
+    );
 
     it('propagates bound-store failures so the D15 guard fails closed', async () => {
       const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), {
@@ -2380,7 +2633,9 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
           throw new Error('sqlite connection closed');
         }),
       });
-      await expect(lookUp(lookup, TAB_ID)).rejects.toThrow('sqlite connection closed');
+      await expect(lookUp(lookup, TAB_ID)).rejects.toThrow(
+        'sqlite connection closed',
+      );
     });
   });
 });

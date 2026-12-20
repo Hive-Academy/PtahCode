@@ -1146,7 +1146,7 @@ it('advertises identical pinReason and routingContext guidance on HTTP and stdio
     buildAgentSpawnTool({ transport }).inputSchema.properties?.[field];
   expect(property('http', 'pinReason')).toEqual({
     type: 'string',
-    description: 'Reason for a deliberate pin (1–500 chars trimmed), e.g. "user: explicitly requested this lane". Required by default (enforce) for pins or route overrides; not needed for matching route or resume.',
+    description: 'Under enforce, give a reason (1–500 chars) for a pin or override. Only the user can name a lane in their latest message. Matching route or resume needs no reason.',
   });
   expect(property('stdio', 'pinReason')).toEqual(property('http', 'pinReason'));
   expect(property('http', 'routingContext')).toMatchObject({

@@ -29,6 +29,8 @@ export interface HarnessChatLaunchResult {
 export interface HarnessChatLaunchOptions {
   /** Aborted when the start page is left; a pending launch then stops before it opens chat. */
   readonly signal?: AbortSignal;
+  /** What the user typed, when the visible message contains more. */
+  readonly authoredText?: string;
 }
 
 /** The user left the start page before preparation finished. Not a failure to show. */
@@ -123,6 +125,7 @@ export class HarnessChatLauncherService {
       workflow: 'harness-new-project',
       preamble: result.data.seedPrompt,
       visibleMessage: formatIntakeSummary(intake),
+      authoredText: intake.what.trim(),
       attachmentSnapshot,
     });
   }
@@ -163,6 +166,7 @@ export class HarnessChatLauncherService {
       workflow: 'harness-configure',
       preamble: result.data.prompt,
       visibleMessage: trimmedIntent,
+      authoredText: options.authoredText ?? trimmedIntent,
       attachmentSnapshot,
     });
   }
@@ -183,6 +187,8 @@ export class HarnessChatLauncherService {
     readonly workflow: HarnessWorkflowKind;
     readonly preamble: string;
     readonly visibleMessage: string;
+    /** The part of the message that the user typed. */
+    readonly authoredText: string;
     readonly attachmentSnapshot: LauncherAttachmentSnapshot;
   }): Promise<HarnessChatLaunchResult> {
     const tabId = this.tabs.createTab(params.title);
@@ -207,6 +213,7 @@ export class HarnessChatLauncherService {
         params.visibleMessage,
         {
           ...params.attachmentSnapshot.options,
+          authoredText: params.authoredText,
           tabId,
           workspacePath: params.workspacePath,
         },

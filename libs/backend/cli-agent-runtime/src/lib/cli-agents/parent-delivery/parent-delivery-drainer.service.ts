@@ -436,7 +436,11 @@ export class ParentDeliveryDrainerService {
     try {
       // Resolve on demand because the host can depend on the drainer.
       const token = CLI_AGENT_RUNTIME_TOKENS.PARENT_ACTIVATION_HOST;
-      if (this.owningContainer?.isRegistered(token, true)) {
+      // A late lane or session completion must never resume a stopped session child.
+      // Reading the live registry leaves no tombstone to evict.
+      if (this.sessionChildren?.get(parentSessionId)?.terminalStatus === 'stopped') {
+        result = { activated: false, reason: 'stopped' };
+      } else if (this.owningContainer?.isRegistered(token, true)) {
         result = await this.owningContainer.resolve<IParentActivationHost>(token)
           .activateParentForDelivery({ parentSessionId, deliveryId });
       }

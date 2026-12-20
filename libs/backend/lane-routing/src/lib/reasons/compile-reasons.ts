@@ -115,6 +115,8 @@ export interface ChosenReasonFacts {
   readonly preferenceSource?: string;
   /** Provider confidence for the chosen option. Null means none reported. */
   readonly reportedConfidence: number | null;
+  /** True only when a valid probability map supplied `reportedConfidence`. */
+  readonly confidenceIsProbability?: boolean;
   readonly fallbackCause: FallbackCause | null;
   /** Free text from a structured-output model. Never copied. */
   readonly discardedModelText?: string;
@@ -156,6 +158,8 @@ export interface PreflightAnswerFacts {
   readonly name: 'taskType' | 'depth';
   readonly source: 'model' | 'skill-table';
   readonly reportedConfidence: number | null;
+  /** True only when a valid probability map supplied `reportedConfidence`. */
+  readonly confidenceIsProbability?: boolean;
   readonly fallbackCause: FallbackCause | null;
   readonly discardedModelText?: string;
   readonly modelProposalOption?: string;
@@ -328,9 +332,10 @@ function assertKnownCandidate(
   }
 }
 
-function modelProbabilityClause(
+function modelConfidenceClause(
   source: ChoiceSource | 'skill-table',
   reportedConfidence: number | null,
+  confidenceIsProbability: boolean,
 ): string {
   if (source !== 'model') {
     return source === 'skill-table'
@@ -338,7 +343,9 @@ function modelProbabilityClause(
       : 'model probability not applicable';
   }
   if (reportedConfidence === null) return NO_CONFIDENCE_REPORTED;
-  return `model probability ${formatConfidence(reportedConfidence)}`;
+  // Without a probability map the value is a concentration, not a probability.
+  const label = confidenceIsProbability ? 'model probability' : 'model confidence';
+  return `${label} ${formatConfidence(reportedConfidence)}`;
 }
 
 function fallbackClause(cause: FallbackCause | null): string {
@@ -650,7 +657,11 @@ export function compileChosenReason(input: ChosenReasonInput): string {
     `limit state ${input.limitState}`,
     `rotation ${changedPhrase(input.rotationChangedChoice)}`,
     preferenceClause(input.preferenceChangedChoice, input.preferenceSource),
-    modelProbabilityClause(input.source, input.reportedConfidence),
+    modelConfidenceClause(
+      input.source,
+      input.reportedConfidence,
+      input.confidenceIsProbability === true,
+    ),
     fallbackClause(input.fallbackCause),
   ];
   if (scoredPair && explore === true) {
@@ -717,7 +728,11 @@ export function compilePreflightReasons(input: {
     reasons.push(
       joinClauses([
         `${answer.name} source ${answer.source}`,
-        modelProbabilityClause(answer.source, answer.reportedConfidence),
+        modelConfidenceClause(
+          answer.source,
+          answer.reportedConfidence,
+          answer.confidenceIsProbability === true,
+        ),
         fallbackClause(answer.fallbackCause),
       ]),
     );

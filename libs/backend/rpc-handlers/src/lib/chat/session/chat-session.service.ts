@@ -19,6 +19,7 @@
 
 import { CodexChatOptionError } from '../codex-host/codex-chat-profile-options';
 import { endCauseForAbortSource } from './abort-end-cause';
+import { UserLaneSubmissionRecorder } from './user-lane-submission-recorder';
 import { ChatAdmissionTiming } from './chat-admission-timing';
 import {
   isNativeChildModelProfile,
@@ -254,6 +255,7 @@ interface AgentSessionPathLabels {
 
 /** What {@link ChatSessionService.launchSdkSession} needs from its callers. */
 interface SdkSessionLaunch {
+  readonly beforeDispatch?: () => { undo(): void } | undefined;
   readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
   readonly admissionTiming?: ChatAdmissionTiming;
   readonly mainChat?: true;
@@ -700,11 +702,14 @@ export class ChatSessionService {
     private readonly handoffTurns?: SessionTurnStateRegistry,
     @inject(PLATFORM_TOKENS.LIVE_CHAT_SESSION_RESOLVER, { isOptional: true })
     private readonly liveChatSessions?: LiveChatSessionResolver,
+    @inject(UserLaneSubmissionRecorder, { isOptional: true })
+    private readonly userLanePins?: UserLaneSubmissionRecorder,
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
     this.sessionIdResolvedEvents?.register(({ tabId, realSessionId, previousSessionId }) => {
       if (!tabId) return;
+      this.userLanePins?.bind(tabId, realSessionId);
       for (const source of [tabId, previousSessionId]) {
         if (!source || source === realSessionId) continue;
         const role = this.appliedRoles.get(source);
@@ -957,6 +962,7 @@ export class ChatSessionService {
   /** Persist resume continuity whenever any SDK lifecycle path ends a session. */
   private subscribeToSessionEnd(): void {
     this.sessionEndEvents.register(({ sessionId, workspaceRoot, cause, pendingContinuation }) => {
+      if (cause === 'tab-close' || cause === 'workspace-close') this.userLanePins?.clear(sessionId);
       this.pendingLineage.delete(sessionId);
       // Before ID resolution SessionControl emits the tab ID as sessionId.
       const tabId = this.handoffLifecycle?.find(sessionId as SessionId)?.tabId ?? pendingContinuation?.tabId;
@@ -1341,6 +1347,7 @@ export class ChatSessionService {
     // hands any attachment this call carried to the SDK. A throw caught
     // below while this is still false never reached the SDK at all.
     let launched = false;
+    let localCommandPin: { undo(): void } | undefined;
     this.driverLock.beginRecordAdmission(params.tabId);
     try {
       const { prompt, tabId, options, name } = params;
@@ -1406,6 +1413,7 @@ export class ChatSessionService {
           command: interceptResult.commandName,
         });
 
+        localCommandPin = this.userLanePins?.noteChat(params);
         if (interceptResult.commandName === 'clear') {
           await this.webviewManager.broadcastMessage(
             MESSAGE_TYPES.CHAT_COMPLETE,
@@ -1452,6 +1460,7 @@ export class ChatSessionService {
 
       const { runtime } = await this.launchSdkSession({
         logLabel: 'chat:start',
+        beforeDispatch: () => this.userLanePins?.noteChat(params, launch ? '' : prompt),
         ...(params.surfaceMode || params.mcpToolProfile === 'apps'
           ? {}
           : { mainChat: true }),
@@ -1497,6 +1506,7 @@ export class ChatSessionService {
       };
     } catch (error) {
       timingResult = 'error';
+      localCommandPin?.undo();
       const neverAdmitted = !launched
         ? ({ attachmentsNeverAdmitted: true as const })
         : {};
@@ -2157,7 +2167,7 @@ export class ChatSessionService {
         ...startConfig,
         pluginConfigAncestorRoots: undefined,
       };
-      const startAdapter = () => {
+      const dispatch = () => {
         switch (execution.runtime) {
           case 'codex-app-server':
             return this.sessionMetadataStore.withCodexStartLineage(
@@ -2168,6 +2178,15 @@ export class ChatSessionService {
             return this.sdkAdapter.startChatSession(nativeStartConfig);
           case 'claude-sdk':
             return this.sdkAdapter.startChatSession(startConfig);
+        }
+      };
+      const startAdapter = async () => {
+        const pin = input.beforeDispatch?.();
+        try {
+          return await dispatch();
+        } catch (error) {
+          pin?.undo();
+          throw error;
         }
       };
       if (input.sessionRole) {
@@ -2302,6 +2321,16 @@ export class ChatSessionService {
     // or by the explicit send further down.
     let promptDelivered = false;
     let sent = false;
+    let pin: { undo(): void } | undefined;
+    const record = () => {
+      if (!this.userLanePins || pin || params.origin === 'generated') return;
+      try {
+        const tabId = this.handoffLifecycle?.find(params.sessionId)?.tabId ?? params.tabId;
+        pin = this.userLanePins.noteChat({ ...params, tabId });
+      } catch {
+        this.userLanePins.clear(params.sessionId);
+      }
+    };
     try {
       if (params.queueIntent === 'next-turn' && params.clientMessageId) {
         const previous = this.followUpQueue?.acceptedRetry(
@@ -2495,7 +2524,7 @@ export class ChatSessionService {
               prompt,
               { ...params, admissionDeadline },
               mcpRegisteredForSubagents,
-              { deliversFollowUp: true },
+              { deliversFollowUp: true, beforeNativeDispatch: record, onNativeAccepted: () => { sent = true; } },
             ),
         );
         if ('error' in resumeOutcome) {
@@ -2533,6 +2562,7 @@ export class ChatSessionService {
           ...(!promptDelivered ? { attachmentsNeverAdmitted: true as const } : {}),
         };
       }
+      if (isSlashCommand) record();
       const slashResult =
         await this.slashCommandRouter.routeFollowUpSlashCommand(
           prompt,
@@ -2554,6 +2584,7 @@ export class ChatSessionService {
             : params,
         );
       if (slashResult) {
+        sent = slashResult.success;
         await this.driverLock.abandonDrive(sessionId, driveAttempt);
         if (slashResult.success && slashLineage?.legacy) {
           await this.upgradeLegacyLineage(sessionId, slashLineage.roots);
@@ -2679,6 +2710,7 @@ export class ChatSessionService {
             effort: params.effort,
           });
         }
+        record();
         const submission = this.sdkAdapter.sendMessageToSession(
           sessionId,
           enhancedPrompt,
@@ -2830,6 +2862,7 @@ export class ChatSessionService {
         ...neverAdmitted,
       };
     } finally {
+      if (!sent && !promptDelivered) pin?.undo();
       // The send has resolved (the turn now sits in a live record slot) or
       // failed; either way the pending hold has done its job.
       releasePendingAdmission?.();
@@ -3049,6 +3082,7 @@ export class ChatSessionService {
       // This tab shows the session now, so it may queue follow-ups for it.
       if (params.tabId) {
         this.streamBroadcaster.invalidateStreamEndsForTab?.(params.tabId, sessionId);
+        this.userLanePins?.bind(params.tabId, sessionId, metadata?.providerSessionThread?.nativeSessionId, true);
         this.followUpQueue?.noteTabSession(sessionId, params.tabId);
       }
       if (params.adoptFollowUps === true && params.tabId) {
@@ -3213,6 +3247,7 @@ export class ChatSessionService {
         cause,
       });
       this.recordSessionStop(sessionId);
+      if (cause === 'tab-close' || cause === 'workspace-close') this.userLanePins?.clear(sessionId);
       const customAbortResult = await this.ptahCli.handleAbort(params);
       if (customAbortResult.error !== '__NOT_PTAH_CLI__') {
         return customAbortResult;
@@ -3289,6 +3324,7 @@ export class ChatSessionService {
    */
   async noteTabClosed(params: ChatTabClosedParams): Promise<ChatTabClosedResult> {
     try {
+      this.userLanePins?.clear(params.tabId);
       this.appliedRoles.delete(params.tabId);
       for (const [id, entry] of this.recoveryRoles ?? []) {
         if (entry.tabId !== params.tabId && id !== params.tabId) continue;
@@ -4049,7 +4085,7 @@ export class ChatSessionService {
      * does register, passes the real answer.
      */
     mcpRegisteredForSubagents = true,
-    options: { deliversFollowUp: boolean; parentDeliveryCancelled?: () => boolean } = { deliversFollowUp: false },
+    options: { deliversFollowUp: boolean; parentDeliveryCancelled?: () => boolean; beforeNativeDispatch?: () => void; onNativeAccepted?: () => void } = { deliversFollowUp: false },
   ): Promise<
     | { justResumed: boolean; promptDelivered?: boolean }
     | { error: ChatContinueResult }
@@ -4309,12 +4345,14 @@ export class ChatSessionService {
         return { error: { success: false, sessionId, cancelled: true, attachmentsNeverAdmitted: true } };
       }
       try {
+        if (execution.runtime !== 'claude-sdk') options.beforeNativeDispatch?.();
         stream = await this.sdkAdapter.resumeSession(
           sessionId,
           execution.runtime !== 'claude-sdk'
             ? { ...resumeConfig, pluginConfigAncestorRoots: undefined }
             : resumeConfig,
         );
+        if (execution.runtime !== 'claude-sdk') options.onNativeAccepted?.();
         this.recordQueryRole(sessionId, tabId,
           params.sessionRole && execution.runtime !== 'claude-sdk' ? 'unsupported' : params.sessionRole,
         );

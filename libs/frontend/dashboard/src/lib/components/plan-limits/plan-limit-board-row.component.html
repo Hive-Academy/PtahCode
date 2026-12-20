@@ -1,0 +1,139 @@
+@let c = vm();
+@let r = row();
+<article class="board-row" [attr.aria-labelledby]="titleId" data-testid="plan-limit-board-row">
+  <header class="board-head">
+    <ptah-provider-mark [providerId]="c.providerId" size="sm" class="board-mark" aria-hidden="true" />
+    <h3 [id]="titleId" class="board-title" [attr.title]="c.title" data-testid="plan-limit-title">
+      <span class="board-name">{{ r.name }}&ngsp;</span>
+      @if (r.plan) {
+        <span class="board-plan board-muted" data-testid="plan-limit-account" [attr.title]="r.plan">{{ r.plan }}</span>
+      }
+    </h3>
+    @if (c.selected) {
+      <ptah-plan-limit-badge [badge]="selectedBadge" />
+    }
+    @if (status(); as badge) {
+      <ptah-plan-limit-badge [badge]="badge" data-testid="plan-limit-status" />
+    }
+    <span class="board-source board-muted">
+      @if (c.sourceBadge; as source) {
+        <span [attr.title]="source.title" data-testid="plan-limit-source">{{ source.text }}</span>
+      }
+      @if (c.sourceBadge && c.updatedText) { · }
+      @if (c.updatedText) {
+        <span [attr.title]="c.updatedTitle" data-testid="plan-limit-updated">{{ c.updatedText }}</span>
+      }
+    </span>
+    @if (c.action; as act) {
+      <button type="button" ptahButton variant="ghost" size="xs" class="shrink-0 font-semibold" data-testid="plan-limit-action" (click)="action.emit(act)">{{ act.label }}</button>
+    }
+    @if (r.details.length > 0) {
+      <ptah-native-popover
+        class="shrink-0"
+        [isOpen]="detailsOpen()"
+        placement="bottom"
+        [hasBackdrop]="true"
+        backdropClass="transparent"
+        (closed)="detailsOpen.set(false)"
+        (backdropClicked)="detailsOpen.set(false)"
+      >
+        <button
+          trigger
+          type="button"
+          ptahButton
+          variant="ghost"
+          size="xs"
+          class="font-semibold"
+          [attr.aria-label]="'Details, ' + c.title"
+          [attr.aria-expanded]="detailsOpen()"
+          data-testid="plan-limit-details"
+          (click)="detailsOpen.set(!detailsOpen())"
+        >Details</button>
+        <div content class="w-[26rem] max-w-[calc(100vw-2rem)] p-1 text-xs" data-testid="plan-limit-details-panel">
+          <ptah-description-list [items]="r.details" density="compact" [ariaLabel]="c.title + ' limit details'" />
+        </div>
+      </ptah-native-popover>
+    }
+  </header>
+
+  <div class="board-body">
+    <div
+      class="board-ring"
+      [class.board-ring--figure]="r.ring.figure"
+      [class.board-dimmed]="r.ring.dimmed"
+      [attr.data-tone]="r.ring.tone"
+      [attr.title]="r.ring.title"
+      [attr.role]="r.ring.meter ? 'meter' : null"
+      [attr.aria-label]="r.ring.meter?.label"
+      [attr.aria-valuemin]="r.ring.meter ? 0 : null"
+      [attr.aria-valuemax]="r.ring.meter ? 100 : null"
+      [attr.aria-valuenow]="r.ring.meter ? r.ring.percent : null"
+      [attr.aria-valuetext]="r.ring.meter?.valueText"
+      data-testid="plan-limit-ring"
+    >
+      @if (!r.ring.figure) {
+        <svg viewBox="0 0 72 72" aria-hidden="true">
+          <circle class="board-ring-track" [class.board-ring-track--dashed]="r.ring.dashed" cx="36" cy="36" r="31" pathLength="100" />
+          @if (r.ring.percent) {
+            <circle class="board-ring-arc" cx="36" cy="36" r="31" pathLength="100" [attr.stroke-dasharray]="r.ring.percent + ' 100'" />
+          }
+        </svg>
+      }
+      <span
+        class="board-ring-text"
+        [class.board-ring-text--none]="!r.ring.figure && r.ring.percent === null"
+        [class.board-ring-text--full]="!r.ring.figure && r.ring.text.length > 3"
+        [class.board-ring-text--mid]="r.ring.text.length > 5"
+        [class.board-ring-text--long]="r.ring.text.length > 7"
+        data-testid="plan-limit-ring-value"
+      >@if (r.ring.lowerBound) {<span aria-hidden="true">≥ </span><span class="sr-only">at least </span>}{{ r.ring.text }}</span>
+    </div>
+    <div class="board-main" [attr.data-in-use]="r.nearestInUse ? '' : null">
+      <span class="board-main-title" data-testid="plan-limit-nearest">{{ r.heading }}</span>
+      @for (caption of r.captions; track $index) {
+        <span class="board-muted">{{ caption }}</span>
+      }
+    </div>
+
+    <div class="board-list" [attr.data-testid]="c.usageOnly ? 'plan-limit-usage-only' : 'plan-limit-windows'">
+      @for (line of r.windows; track line.id) {
+        <div class="board-line" [attr.data-tone]="line.tone" [attr.data-in-use]="line.inUse ? '' : null" [attr.title]="line.title" data-testid="plan-limit-window">
+          <span class="board-label" aria-hidden="true">{{ line.label }}@if (line.inUse) { · in use}</span>
+          <span
+            class="board-bar"
+            [class.board-bar--dashed]="line.dashed"
+            [class.board-dimmed]="line.dimmed"
+            role="meter"
+            [attr.aria-label]="line.inUse ? line.meterLabel + ', in use' : line.meterLabel"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            [attr.aria-valuenow]="line.percent"
+            [attr.aria-valuetext]="line.meterValue"
+          >
+            @for (segment of segments; track segment) {
+              <i [class.on]="segment < line.segments"></i>
+            }
+          </span>
+          <span class="board-value" aria-hidden="true">{{ line.value }}</span>
+          <span class="board-reset board-muted" aria-hidden="true">{{ line.reset }}</span>
+        </div>
+      }
+      @for (line of r.usage; track line.key) {
+        <div class="board-usage" data-testid="plan-limit-usage-line">
+          <span>{{ line.label }}</span>
+          @if (line.cost !== null) {
+            <span class="board-value" [attr.title]="line.costTitle">@if (line.lowerBound) {<span aria-hidden="true">≥ </span><span class="sr-only">at least </span>}{{ line.cost }}</span>
+            <span class="board-usage-caption">{{ line.caption }}</span>
+          }
+          <span class="board-tokens board-muted" [class.board-tokens--wide]="line.cost === null" [attr.title]="line.tokensTitle">{{ line.tokens }}</span>
+        </div>
+      }
+      @for (line of r.texts; track $index) {
+        <p class="board-text" [class.board-muted]="!c.usageOnly" [attr.title]="line.title">{{ line.text }}@if (line.title) {<span class="sr-only">. {{ line.title }}</span>}</p>
+      }
+      @if (r.notice && r.notice !== c.usageOnly?.reason) {
+        <p class="board-text" data-testid="plan-limit-notice">{{ r.notice }}</p>
+      }
+    </div>
+  </div>
+</article>

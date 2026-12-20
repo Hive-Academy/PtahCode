@@ -153,7 +153,7 @@
 
   @let m = model();
   @let s = stats();
-  <div class="min-h-0 flex-1 overflow-y-auto">
+  <div class="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
     @if (m.orchestrator.requests.length > 0 && !orchestratorRowShowsRequests()) {
       <ptah-inspector-request-lines
         class="block px-3 py-2"

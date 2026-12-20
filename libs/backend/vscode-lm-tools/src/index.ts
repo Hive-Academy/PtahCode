@@ -22,7 +22,10 @@ export {
 export { TreeSitterCodeOutliner } from './lib/code-execution/mcp-core/code-outliner.adapter';
 export { McpCallerWorkspaceResolver } from './lib/code-execution/mcp-caller-workspace-resolver';
 export { buildRouteCandidateSource } from './lib/code-execution/namespace-builders/route-namespace.builder';
-export { composeEffectiveToolList, type EffectiveToolListDependencies } from './lib/code-execution/mcp-core/effective-tool-list';
+export {
+  composeEffectiveToolList,
+  type EffectiveToolListDependencies,
+} from './lib/code-execution/mcp-core/effective-tool-list';
 // The per-call MCP caller context (session, workspace, tool profile). Hosts
 // and composition tests use it to run `ptah.*` calls as a given caller.
 export { runWithMcpRequestContext } from './lib/code-execution/mcp-core/mcp-request-context';
@@ -114,6 +117,16 @@ export type {
   ContainedFilePayload,
   FileUrlDecision,
 } from './lib/code-execution/namespace-builders/browser-file-url';
+export {
+  BrowserApprovalCard,
+  BrowserProfileRuntime,
+  type BrowserProfileAdmin,
+  type BrowserProfileRuntimeDeps,
+} from './lib/code-execution/browser-policy';
+export {
+  BROWSER_PROFILE_HOST_TOKEN,
+  type BrowserProfileHost,
+} from './lib/code-execution/namespace-builders/browser-profile-gate';
 export { ChromeLauncherBrowserCapabilities } from './lib/code-execution/services/chrome-launcher-browser-capabilities';
 export { ScreenRecorderService } from './lib/code-execution/services/screen-recorder.service';
 export { registerVsCodeLmToolsServices } from './lib/di';

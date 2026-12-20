@@ -196,6 +196,15 @@ Templates, skip conditions and rejection handling: [checkpoints.md](references/c
   How to run a lane: the [agent-lanes skill](../agent-lanes/SKILL.md).
 - **Subagent handoffs**: when you re-spawn an agent that Ptah stopped, put the pending handoff
   record path (from the Ptah pointer line or the `subagent-handoff-*.md` stub) in its prompt.
+- **Review, document-review and visual-review briefs**: put `Reviewed-Run: <runId>` in the prompt
+  as a given fact, where `<runId>` is the kept identifier of the run under review, never the
+  reviewer's own — the Ptah `ptah-run: runId=...` tag's `{runId}` kept from the reviewed run's own
+  Agent result, or that reviewed run's `agentId` when no tag was kept. Never construct or guess
+  this value, and never substitute the reviewer's own id. Tell the reviewer to copy it verbatim
+  into its deliverable and reply per the phase file's Return value contract. When no identifier was
+  kept for the reviewed run, say so in the prompt and omit the fact; the host's review capture
+  then refuses and counts the run as `no-target` instead of recording a guessed or self-reviewed
+  one.
 - **Subagent outcomes**: if `ptah_outcome_report` is listed, call it once after each Agent run with
   `{kind:'deliverables', target, paths, taskKind, taskId, routingSource}`. Take `target` from that
   run's Agent result: the Ptah `ptah-run: runId=...` tag gives `{runId}`; otherwise use the

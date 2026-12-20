@@ -78,6 +78,7 @@ import {
 import {
   CHAT_TOKENS,
   ConnectionCheckRecorder,
+  UserLaneSubmissionRecorder,
   ProviderSessionPool,
   createProviderSessionAuthStatusProbe,
   createProviderSessionChatHostPorts,
@@ -728,6 +729,8 @@ export function bindElectronProviderSessionChat(
   };
   const ports: ProviderSessionChatHostPorts =
     createProviderSessionChatHostPorts({
+      bindNativeSession: (tabId, sessionId, nativeId) =>
+        container.resolve(UserLaneSubmissionRecorder).bind(tabId, sessionId, nativeId),
       resolver: container.resolve<ProviderSessionChatHostPortsDeps['resolver']>(
         AUTH_PROVIDERS_TOKENS.SDK_WORKSPACE_PROVIDER_PROFILE_RESOLVER,
       ),

@@ -59,7 +59,9 @@ export interface TelegramContext {
   message?: {
     message_id: number;
     chat: { id: number | string; title?: string; username?: string };
-    from?: { id: number; username?: string };
+    from?: { id: number; username?: string; is_bot?: boolean };
+    forward_origin?: { type: string };
+    via_bot?: { id: number };
     text?: string;
     voice?: { file_id: string; duration?: number };
   };
@@ -352,6 +354,12 @@ export class GrammyTelegramAdapter implements IMessagingAdapter {
       displayName,
       externalMsgId: String(message.message_id),
       body: text,
+      ...(message.from?.is_bot === false &&
+      !message.forward_origin &&
+      !message.via_bot &&
+      typeof message.text === 'string'
+        ? { userAuthoredText: message.text }
+        : {}),
       voicePath: undefined,
       conversationKey: ConversationKey.for('telegram', externalChatId),
       allowListId: fromId || undefined,

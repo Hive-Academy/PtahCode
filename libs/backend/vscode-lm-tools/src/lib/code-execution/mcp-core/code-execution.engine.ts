@@ -38,6 +38,7 @@ import * as vm from 'node:vm';
 
 import { Logger } from '@ptah-extension/vscode-core';
 import { PtahAPI } from '../types';
+import { captureMcpRequestContext } from './mcp-request-context';
 import { GatePinPolicyRefusal } from './gate-pin-policy-refusal';
 import { SpawnRouteRefusal } from './spawn-route-resolver';
 
@@ -69,6 +70,17 @@ const executionSignal = new AsyncLocalStorage<AbortSignal | undefined>();
  */
 export function getExecutionAbortSignal(): AbortSignal | undefined {
   return executionSignal.getStore();
+}
+
+const executionEnded = new AsyncLocalStorage<AbortSignal>();
+
+/**
+ * Aborts when the in-flight `execute_code` run ends for any reason: a result,
+ * an error, the timeout or a cancelled call. `undefined` outside a run. A call
+ * that waits for a person must stop on it, because nobody waits for the call.
+ */
+export function getExecutionEndedSignal(): AbortSignal | undefined {
+  return executionEnded.getStore();
 }
 
 /** Error message when the caller's abort signal ends an execution. */
@@ -248,7 +260,11 @@ function resolvePtahMethod(
 function createBridge(
   ptahAPI: PtahAPI,
   signal: AbortSignal | undefined,
+  ended: AbortSignal,
 ): (dottedPath: string, argsJson: string) => Promise<string> {
+  // Like the abort signal: the caller identity must not depend on async context
+  // surviving the vm realm, because permissions follow from it.
+  const inCallerContext = captureMcpRequestContext();
   const bridge = async (
     dottedPath: string,
     argsJson: string,
@@ -268,8 +284,10 @@ function createBridge(
       } catch {
         args = [];
       }
-      const value = await executionSignal.run(signal, () =>
-        method.apply(receiver, args),
+      const value = await inCallerContext(() =>
+        executionEnded.run(ended, () =>
+          executionSignal.run(signal, () => method.apply(receiver, args)),
+        ),
       );
       try {
         return JSON.stringify({
@@ -282,10 +300,15 @@ function createBridge(
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      const code = error instanceof SpawnRouteRefusal ? error.refusal.code
-        : error instanceof GatePinPolicyRefusal ? error.code : undefined;
+      const code =
+        error instanceof SpawnRouteRefusal
+          ? error.refusal.code
+          : error instanceof GatePinPolicyRefusal
+            ? error.code
+            : undefined;
       return JSON.stringify({
-        ok: false, error: message,
+        ok: false,
+        error: message,
         ...(code !== undefined ? { code } : {}),
       });
     }
@@ -324,7 +347,8 @@ export async function executeCode(
     wrapped: wrappedCode.substring(0, 150),
   });
 
-  const bridge = createBridge(ptahAPI, signal);
+  const ended = new AbortController();
+  const bridge = createBridge(ptahAPI, signal, ended.signal);
   const logConsole = (level: string, message: string): void => {
     try {
       logger.debug(`[sandbox console.${level}] ${message}`, 'CodeExecutionMCP');
@@ -473,6 +497,7 @@ export async function executeCode(
     );
     throw error;
   } finally {
+    ended.abort();
     clearTimeout(timeoutHandle);
     if (signal && onAbort) {
       signal.removeEventListener('abort', onAbort);

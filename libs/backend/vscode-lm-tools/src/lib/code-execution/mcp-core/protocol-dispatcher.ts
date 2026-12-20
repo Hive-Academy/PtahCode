@@ -2,6 +2,7 @@ import {
   publicSpawnRouting,
   resolveSpawnRoute,
   SpawnRouteRefusal,
+  droppedPinIsNowNamed,
   spawnRouteContext,
 } from './spawn-route-resolver';
 import {
@@ -10,6 +11,7 @@ import {
   laneAttributionSession,
   owningSpawnWorkspace,
 } from './spawn-bypass-audit';
+import { codeModeRouteCaller, markTransportDispatch, requestRouteOwner } from '../namespace-builders/agent-namespace.builder';
 import { McpCallerWorkspaceResolver } from '../mcp-caller-workspace-resolver';
 /**
  * MCP Protocol Handlers
@@ -290,6 +292,10 @@ import type {
 } from '@ptah-extension/platform-core';
 import { isPhaseToolDenied } from './mcp-caller-phase-filter';
 import {
+  writeContainedScreenshot,
+  type ScreenshotSaveResult,
+} from './screenshot-save-path';
+import {
   hostToolNames,
   listGatewayToolsForList,
   routeGatewayCall,
@@ -314,6 +320,7 @@ import {
   formatDirtyFiles,
   formatTokenCount,
   formatAgentSpawn,
+  formatIgnoredPinWarning,
   formatAgentStatus,
   formatAgentMessage,
   formatAgentReport,
@@ -1410,6 +1417,7 @@ async function handleIndividualTool(
           const callerAgentId = getCallerAgentId();
           const binding = request._callerBinding;
           const laneSessionId = laneAttributionSession(callerAgentId, binding);
+          const routeOwner = requestRouteOwner(deps.getSessionTabId);
           const callerSessionId =
             laneSessionId ?? (request._callerSessionId?.trim() || undefined);
           const parsed = AgentSpawnArgsSchema.safeParse(
@@ -1458,6 +1466,7 @@ async function handleIndividualTool(
             effort: spawnArgs.effort,
           });
 
+          let resolvedTier: typeof modelTier;
           let target: ReturnType<typeof spawnRequestTarget>;
           let gate:
             Awaited<ReturnType<typeof evaluateSpawnLimitGate>> | undefined;
@@ -1489,12 +1498,7 @@ async function handleIndividualTool(
                   spawnLimitModel: ptahAPI.agent.spawnLimitModel,
                   transport: 'http',
                   debug: (message) => logger.debug(message, 'CodeExecutionMCP'),
-                  callerSessionId:
-                    laneSessionId ??
-                    (callerSessionId
-                      ? (deps.getSessionTabId?.(callerSessionId) ??
-                        callerSessionId)
-                      : undefined),
+                  callerSessionId: routeOwner,
                 });
                 const {
                   spawnArgs,
@@ -1506,11 +1510,12 @@ async function handleIndividualTool(
                 } = resolution;
                 if (refusal) throw new SpawnRouteRefusal(refusal, audit);
                 target = spawnRequestTarget(spawnArgs);
+                resolvedTier = spawnArgs.modelTier;
                 spawnCli =
                   spawnArgs.cli ??
                   (spawnArgs.ptahCliId ? 'ptah-cli' : 'auto-detect');
                 const spawnRequest = {
-                  task,
+                  task: spawnArgs.task,
                   cli: spawnArgs.cli,
                   ptahCliId: spawnArgs.ptahCliId,
                   nativeConnectionId: spawnArgs.nativeConnectionId,
@@ -1520,7 +1525,7 @@ async function handleIndividualTool(
                   taskFolder: spawnArgs.taskFolder,
                   deliverables: spawnArgs.deliverables,
                   model: spawnArgs.model,
-                  modelTier,
+                  modelTier: spawnArgs.modelTier,
                   resumeSessionId: spawnArgs.resume_session_id,
                   parentSessionId: callerSessionId,
                   externalOwner: request._externalOwner,
@@ -1572,6 +1577,10 @@ async function handleIndividualTool(
                       if (gate.refusal)
                         throw new SpawnGateRefusal(gate.refusal);
                       try {
+                        markTransportDispatch(
+                          ticket ? ptahAPI.agent.executeSpawn : ptahAPI.agent.spawn,
+                          ptahAPI.route, routeOwner, spawnRequest,
+                        );
                         const spawned = await agentSpawnTiming.run(
                           namespaceTiming,
                           () =>
@@ -1590,6 +1599,7 @@ async function handleIndividualTool(
                             audit,
                             spawned.agentId,
                             spawned.ptahCliId ?? spawned.cli,
+                            routingWarnings,
                           );
                         }
                         return {
@@ -1640,6 +1650,7 @@ async function handleIndividualTool(
                 );
               },
               (spawned) =>
+                !droppedPinIsNowNamed(parsed.data, spawned, ptahAPI.route, routeOwner) &&
                 isSpawnReplayValid(
                   spawned.agentId,
                   (id) => ptahAPI.agent.status(id),
@@ -1666,6 +1677,7 @@ async function handleIndividualTool(
                   'An identical ptah_agent_spawn call started this lane less than 120 s ago, so no second lane was started. ' +
                   'Use ptah_agent_status / ptah_agent_read with this agent ID. ' +
                   'To start another identical lane on purpose, pass force: true or a distinct idempotencyKey.' +
+                  formatIgnoredPinWarning(result) +
                   (callerSessionId
                     ? ''
                     : request._externalOwner?.exclusive
@@ -1784,8 +1796,8 @@ async function handleIndividualTool(
             result,
             {
               modelTier:
-                result.ptahCliId || ptahCliId
-                  ? (modelTier ?? 'sonnet')
+                result.ptahCliId || target?.ptahCliId
+                  ? (resolvedTier ?? 'sonnet')
                   : undefined,
               forced: gate?.forced,
             },
@@ -2434,7 +2446,7 @@ async function handleIndividualTool(
           format?: 'png' | 'jpeg' | 'webp';
           quality?: number;
           fullPage?: boolean;
-          saveTo?: string;
+          saveTo?: string | null;
         };
         // No format given: a saveTo extension names it, so the bytes match the
         // file name; otherwise the namespace default (jpeg) applies.
@@ -2443,25 +2455,20 @@ async function handleIndividualTool(
           quality,
           fullPage,
         });
-        if (saveTo && screenshotResult.data && !screenshotResult.error) {
-          try {
-            const filePath = await resolveScreenshotPath(
-              saveTo,
-              screenshotResult.format,
-              ptahAPI,
-            );
-            const dir = path.dirname(filePath);
-            if (!fs.existsSync(dir)) {
-              fs.mkdirSync(dir, { recursive: true });
-            }
-            fs.writeFileSync(
-              filePath,
-              Buffer.from(screenshotResult.data, 'base64'),
-            );
-            screenshotResult.filePath = filePath;
-          } catch (saveError) {
+        let notSavedNote = '';
+        if (
+          saveTo !== undefined &&
+          saveTo !== null &&
+          screenshotResult.data &&
+          !screenshotResult.error
+        ) {
+          const saved = await saveScreenshot(saveTo, screenshotResult, ptahAPI);
+          if (saved.ok) {
+            screenshotResult.filePath = saved.filePath;
+          } else {
+            notSavedNote = ` | Not saved: ${saved.reason}`;
             deps.logger.warn(
-              `Failed to save screenshot: ${saveError instanceof Error ? saveError.message : String(saveError)}`,
+              `Screenshot not saved: ${saved.reason}`,
               'ProtocolHandlers',
             );
           }
@@ -2474,7 +2481,7 @@ async function handleIndividualTool(
                 ? 'image/webp'
                 : 'image/png';
 
-          const captured = `Screenshot captured (${screenshotResult.format}, ~${Math.round((screenshotResult.data.length * 3) / 4 / 1024)}KB)`;
+          const captured = `Screenshot captured (${screenshotResult.format}, ~${Math.round((screenshotResult.data.length * 3) / 4 / 1024)}KB)${notSavedNote}`;
           // The transcript gets a bounded one-line summary, not a second copy
           // of the image; the response caption keeps the full saved path.
           runObserver(() =>
@@ -3536,10 +3543,7 @@ async function routeDecideResponse(
   logger: Logger,
   deps: ProtocolHandlerDependencies,
 ): Promise<MCPResponse> {
-  const callerSessionId = getCallerSessionId()?.trim() || undefined;
-  const sessionKey = callerSessionId
-    ? (deps.getSessionTabId?.(callerSessionId) ?? callerSessionId)
-    : undefined;
+  const sessionKey = requestRouteOwner(deps.getSessionTabId);
   const reply = await handleRouteToolCall(
     args,
     ptahAPI.route,
@@ -4901,13 +4905,18 @@ async function handleExecuteCodeCall(
   try {
     // The request signal ends the run, and `ptah.agent.waitFor`, when the
     // caller stops waiting (TASK_2026_614 Batch 23).
-    const result = await executeCode(code, actualTimeout, {
-      // Cron writes need the per-call user approval of their MCP tools, which
-      // a script would skip.
-      ptahAPI: { ...ptahAPI, cron: readOnlyCronNamespace(ptahAPI.cron) },
-      logger,
-      signal: getRequestAbortSignal(),
-    });
+    const sessionKey = requestRouteOwner(deps.getSessionTabId);
+    const result = await codeModeRouteCaller.run({ sessionKey }, () =>
+      executeCode(code, actualTimeout, {
+        ptahAPI: {
+          ...ptahAPI,
+          cron: readOnlyCronNamespace(ptahAPI.cron),
+          route: { decide: (args) => ptahAPI.route.decide(args, { sessionKey }) },
+        },
+        logger,
+        signal: getRequestAbortSignal(),
+      }),
+    );
     textResult = serializeResult(result);
     // Only a string result can be the source text the caller declared; an
     // object is serialised JSON, whatever the caller said.
@@ -5108,34 +5117,26 @@ function screenshotFormatForPath(
 }
 
 /**
- * Resolve the screenshot file path from the saveTo parameter.
- * - Absolute paths are used as-is.
- * - Relative paths / filenames are placed under {workspace}/.ptah/screenshots/
- * - If no extension, the format is appended.
+ * Save screenshot bytes under `.ptah/screenshots` of the caller's workspace.
+ * A refusal or a failure is returned, so the image still reaches the caller.
  */
-async function resolveScreenshotPath(
-  saveTo: string,
-  format: string,
+async function saveScreenshot(
+  saveTo: unknown,
+  screenshot: { data: string; format: string },
   ptahAPI: PtahAPI,
-): Promise<string> {
-  let filePath = saveTo.trim();
-
-  const ext = path.extname(filePath);
-  if (!ext) {
-    filePath = `${filePath}.${format}`;
+): Promise<ScreenshotSaveResult> {
+  let workspaceRoot: string | undefined;
+  try {
+    workspaceRoot = (await ptahAPI.workspace.getInfo())?.path;
+  } catch {
+    // degradation-audit: optional-capability - the caller reports the reason
+    // next to the image.
+    return { ok: false, reason: 'the workspace folder could not be read' };
   }
-
-  if (path.isAbsolute(filePath)) {
-    return filePath;
-  }
-
-  const info = await ptahAPI.workspace.getInfo();
-  const workspaceRoot = info?.path;
-
-  return path.join(
-    workspaceRoot || process.cwd(),
-    '.ptah',
-    'screenshots',
-    filePath,
+  return writeContainedScreenshot(
+    saveTo,
+    screenshot.format,
+    workspaceRoot,
+    Buffer.from(screenshot.data, 'base64'),
   );
 }

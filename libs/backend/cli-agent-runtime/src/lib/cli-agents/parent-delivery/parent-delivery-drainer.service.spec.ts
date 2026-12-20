@@ -45,6 +45,7 @@ async function harness(
   storage = new FakeStateStorage(),
   activity: SessionActivityRegistry | null = null,
   owningContainer: ReturnType<typeof container.createChildContainer> | null = null,
+  registry: SessionChildRegistry | null = null,
 ): Promise<Harness> {
   const log = logger();
   const store = new ParentEnvelopeStoreService(log, storage);
@@ -58,7 +59,7 @@ async function harness(
     sendMessageToSession: send,
   };
   const drainer = new ParentDeliveryDrainerService(log, store, adapter as IAgentAdapter, activity,
-    { emit: (event) => events.push(event) }, null, null, owningContainer);
+    { emit: (event) => events.push(event) }, registry, null, owningContainer);
   drainers.push(drainer);
   return { storage, store, send, events, log, state, drainer };
 }
@@ -203,6 +204,21 @@ describe('ParentDeliveryDrainerService', () => {
       expect(h.send).toHaveBeenCalledWith(parent, completion.body,
         expect.objectContaining({ clientMessageId: completion.id }));
       expect(h.store.find(completion.dedupeKey)?.state).toBe('delivered');
+    });
+
+    it('declines activation of a stopped child recipient with reason stopped', async () => {
+      const registry = new SessionChildRegistry();
+      jest.spyOn(registry, 'get').mockImplementation((id) =>
+        id === parent ? { childSessionId: parent, terminalStatus: 'stopped' } as
+          NonNullable<ReturnType<SessionChildRegistry['get']>> : undefined);
+      const h = await harness(new FakeStateStorage(), null, child, registry);
+      activate.mockResolvedValue({ activated: false, reason: 'resume-failed' });
+
+      await enqueueOffline(h);
+
+      expect(activate).not.toHaveBeenCalled();
+      expect(h.log.info).toHaveBeenCalledWith('[ParentDeliveryDrainer] Completion deferred',
+        expect.objectContaining({ parentSessionId: parent, reason: 'stopped' }));
     });
 
     it('logs a stopped completion once and skips activation on the offline poll', async () => {

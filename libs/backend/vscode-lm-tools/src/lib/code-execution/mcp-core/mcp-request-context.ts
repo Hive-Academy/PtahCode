@@ -81,6 +81,17 @@ export function runWithMcpRequestContext<T>(
 }
 
 /**
+ * Captures the context of the in-flight call and returns a function that runs
+ * code inside it. For callbacks that leave this async context, such as calls
+ * from a `node:vm` realm: without its identity a chat session would be treated
+ * as an unknown caller.
+ */
+export function captureMcpRequestContext(): <T>(fn: () => T) => T {
+  const context = storage.getStore();
+  return (fn) => (context === undefined ? fn() : storage.run(context, fn));
+}
+
+/**
  * The caller session id of the in-flight MCP tool call, or `undefined` when not
  * running inside `runWithMcpRequestContext` (e.g. the stdio/CLI path or an
  * internal call).

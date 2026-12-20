@@ -71,6 +71,7 @@ export {
 export {
   AGENT_FEEDBACK_SENDER,
   type AgentFeedbackSendResult,
+  type AgentFeedbackProvenance,
   type AgentFeedbackTarget,
   type IAgentFeedbackSender,
 } from './lib/tokens/agent-feedback-sender.token';

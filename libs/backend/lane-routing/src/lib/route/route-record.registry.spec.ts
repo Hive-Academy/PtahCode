@@ -296,3 +296,28 @@ describe('RouteRecordRegistry', () => {
     expect(registry.spawnFacts('other', chosen.phaseId, sessionId)).not.toBeNull();
   });
 });
+
+it('keeps attempt state scoped to the current lane primary and its exact selector', () => {
+  const registry = new RouteRecordRegistry();
+  const phase = chosen.phaseId;
+  const fallback = { ptahCliId: 'custom' };
+  const options = {
+    sessionId: 'tab', calibration: null,
+    phaseContexts: new Map([[phase, { phaseKind: 'implement' as const, earlierAuthors: [] }]]),
+    laneFallbacks: new Map([[phase, [fallback]]]),
+  };
+  registry.setHostRouteSession('tab', 'sdk');
+  registry.store('r', [chosen], null, options);
+  expect(registry.markPrimaryDispatched('r', phase, 'sdk', { ptahCliId: 'codex' })).toBe(false);
+  expect(registry.markPrimaryDispatched('r', phase, 'sdk', { cli: 'codex' })).toBe(true);
+  expect(registry.fallbackAllowed('r', phase, 'tab', fallback)).toBe(true);
+  expect(registry.fallbackAllowed('r', 'other', 'tab', fallback)).toBe(false);
+  expect(registry.fallbackAllowed('other', phase, 'tab', fallback)).toBe(false);
+  registry.store('r', [chosen], null, { ...options, laneFallbacks: undefined });
+  expect(registry.fallbackAllowed('r', phase, 'tab', fallback)).toBe(false);
+  expect(registry.markPrimaryDispatched('r', phase, 'sdk', { cli: 'codex' })).toBe(true);
+  expect(registry.fallbackAllowed('r', phase, 'tab', fallback)).toBe(false);
+  registry.store('r', [{ ...chosen, executor: { kind: 'child-session', id: 'child-session', family: 'claude' } }], null, options);
+  expect(registry.markPrimaryDispatched('r', phase, 'tab', { cli: 'child-session' })).toBe(false);
+  expect(registry.fallbackAllowed('r', phase, 'tab', fallback)).toBe(false);
+});

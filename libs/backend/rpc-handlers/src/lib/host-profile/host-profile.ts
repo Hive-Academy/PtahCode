@@ -92,6 +92,7 @@ const ALL_DISABLED: HostCapabilities = {
   remoteMachines: false,
   remoteAccess: false,
   cliSetup: false,
+  browserProfiles: false,
 };
 
 /**

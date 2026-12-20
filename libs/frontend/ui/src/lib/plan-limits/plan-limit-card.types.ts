@@ -45,6 +45,8 @@ export interface PlanLimitSpendRow {
   readonly outputTokens: string;
   readonly cacheReadTokens: string;
   readonly cacheWriteTokens: string;
+  /** Cache reads and writes as one figure, for a one-line row. */
+  readonly cacheTokens?: string;
 }
 
 /** Body of a provider that reports usage but no plan limits (design-spec §5.4). */
@@ -58,6 +60,8 @@ export interface PlanLimitUsageOnlyVm {
   readonly summary: string;
   /** API-key owner: spend recorded by Ptah per period (today, 7 days, 30 days). */
   readonly spendRows?: readonly PlanLimitSpendRow[];
+  /** The first period, whose cost the card shows as its primary figure. */
+  readonly promotedSpendRow?: PlanLimitSpendRow;
   /** Explains the lower-bound mark when a spend row carries it. */
   readonly spendNote?: string | null;
 }
