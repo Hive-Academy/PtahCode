@@ -5079,6 +5079,50 @@ describe('MemoryTriggerService — backlog recovery (TASK_2026_2561, finding B)'
     expect(h.queue.markProcessed).not.toHaveBeenCalled();
   });
 
+  it('writes an already-succeeded draft only once across three separate boots, even though a later draft in the same pass keeps failing (no duplicate memories, TASK_2026_2561 review)', async () => {
+    // The real user effect of the memory-curator.service.spec.ts fix: a
+    // pass that writes draft 1 and loses draft 2 to a per-draft refusal
+    // still reports `outcome: 'ran'`, so this boot's one attempt marks the
+    // row processed and no later boot ever re-dispatches this session —
+    // draft 1 cannot be written a second time, because there is no second
+    // pass. Three separate service instances over one durable queue stand
+    // in for three boots spread across the 7-day retry window.
+    const h = harness();
+    h.queue.store.enqueue({
+      sessionId: 'ended-1',
+      workspaceRoot: '/ws',
+      kind: 'tool-use',
+      toolName: 'Read',
+    });
+    const draft1SucceedsDraft2FailsEveryTime = {
+      outcome: 'ran',
+      extracted: 2,
+      merged: 0,
+      created: 1,
+      skipped: 1,
+    };
+    (h.curate as jest.Mock).mockResolvedValue(
+      draft1SucceedsDraft2FailsEveryTime,
+    );
+
+    await runBoot(h);
+    expect(h.curate).toHaveBeenCalledTimes(1);
+    expect(h.queue.markProcessed).toHaveBeenCalledWith([1]);
+
+    const secondBoot = await rebootOver(h, 2, undefined, {
+      ...draft1SucceedsDraft2FailsEveryTime,
+    });
+    const thirdBoot = await rebootOver(h, 3, undefined, {
+      ...draft1SucceedsDraft2FailsEveryTime,
+    });
+
+    // One copy of draft 1, not three: the row is already processed, so
+    // neither later boot ever calls the curator for this session again.
+    expect(secondBoot).not.toHaveBeenCalled();
+    expect(thirdBoot).not.toHaveBeenCalled();
+    expect(h.curate).toHaveBeenCalledTimes(1);
+  });
+
   it('skips every candidate without reading a transcript while the network back-off holds (TASK_2026_2561 review)', async () => {
     const h = harness();
     h.queue.store.enqueue({
