@@ -105,6 +105,7 @@ export const ALLOWED_METHOD_PREFIXES = [
   'surface:', // TASK_2026_538 surface state RPC
   'diagnostics:', // Per-workspace `go vet` consent (go-vet-consent-get, go-vet-consent-set)
   'machines:', // Remote Ptah workers over SSH (list, pair, readiness, session.*) — TASK_2026_858
+  'browserProfile:', // Real browser profile policy (desktop only)
   REMOTE_ACCESS_RPC_PREFIX,
 ] as const;
 

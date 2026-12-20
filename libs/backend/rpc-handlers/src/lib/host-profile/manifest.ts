@@ -58,6 +58,7 @@ import {
   EnhancedPromptsRpcHandlers,
   LanePlanLimitsRpcHandlers,
   CliSetupRpcHandlers,
+  BrowserProfileRpcHandlers,
   FilePickerRpcHandlers,
   FileSystemRpcHandlers,
   FileViewRpcHandlers,
@@ -632,6 +633,14 @@ export const RPC_HANDLER_MANIFEST = [
     methods: CliSetupRpcHandlers.METHODS,
     requires: ['cliSetup'],
     handler: CliSetupRpcHandlers,
+  },
+  {
+    // Policy of the real browser profiles. Electron-only: it is the only host
+    // that binds `BROWSER_PROFILE_ADMIN_TOKEN`.
+    key: 'browserProfiles',
+    methods: BrowserProfileRpcHandlers.METHODS,
+    requires: ['browserProfiles'],
+    handler: BrowserProfileRpcHandlers,
   },
 
   // --- host-owned (unification pending) -------------------------------------

@@ -97,27 +97,33 @@ const EMPTY_LANES: CompactLaneSummary = {
         width: 4px;
         background: var(--rail-state-ink);
       }
-      :host([data-state='running']), .rc-rollup-dot[data-state='running'] {
+      :host([data-state='running']),
+      .rc-rollup-dot[data-state='running'] {
         --rail-state-ink: var(--state-ink-run, oklch(var(--in)));
       }
       /* Between running and done: the turn ended, its background work runs on. */
-      :host([data-state='background']), .rc-rollup-dot[data-state='background'] {
+      :host([data-state='background']),
+      .rc-rollup-dot[data-state='background'] {
         --rail-state-ink: color-mix(
           in oklch,
           var(--state-ink-run, oklch(var(--in))) 55%,
           var(--state-ink-done, oklch(var(--su)))
         );
       }
-      :host([data-state='needs']), .rc-rollup-dot[data-state='needs'] {
+      :host([data-state='needs']),
+      .rc-rollup-dot[data-state='needs'] {
         --rail-state-ink: var(--state-ink-need, oklch(var(--wa)));
       }
-      :host([data-state='error']), .rc-rollup-dot[data-state='error'] {
+      :host([data-state='error']),
+      .rc-rollup-dot[data-state='error'] {
         --rail-state-ink: var(--state-ink-err, oklch(var(--er)));
       }
-      :host([data-state='done']), .rc-rollup-dot[data-state='done'] {
+      :host([data-state='done']),
+      .rc-rollup-dot[data-state='done'] {
         --rail-state-ink: var(--state-ink-done, oklch(var(--su)));
       }
-      :host([data-state='idle']), .rc-rollup-dot[data-state='idle'] {
+      :host([data-state='idle']),
+      .rc-rollup-dot[data-state='idle'] {
         --rail-state-ink: var(--state-ink-idle, oklch(var(--bc)));
       }
       .rc-body {
@@ -338,7 +344,9 @@ const EMPTY_LANES: CompactLaneSummary = {
         }}</span>
       </div>
       @if (density() === 'comfortable') {
-        <div class="rc-line rc-meta rc-meta-muted text-[11px] text-base-content-muted">
+        <div
+          class="rc-line rc-meta rc-meta-muted text-[11px] text-base-content-muted"
+        >
           @if (hasRelationSlot()) {
             <ng-container *ngTemplateOutlet="relationSlot" />
             <span aria-hidden="true">·</span>
@@ -361,7 +369,9 @@ const EMPTY_LANES: CompactLaneSummary = {
       }
       @if (density() === 'dense' && !callout()) {
         @if (hasRelationSlot()) {
-          <div class="rc-line rc-meta-muted text-[11px] text-base-content-muted">
+          <div
+            class="rc-line rc-meta-muted text-[11px] text-base-content-muted"
+          >
             <ng-container *ngTemplateOutlet="relationSlot" />
             @if (hasMeta()) {
               <span aria-hidden="true">·</span>
@@ -387,20 +397,24 @@ const EMPTY_LANES: CompactLaneSummary = {
               @if (density() === 'dense' && hasRelationSlot()) {
                 <ng-container *ngTemplateOutlet="relationSlot" />
               }
-              <span class="rc-callout-message rc-ellipsis flex-1" [title]="c.text">{{
-                c.text
-              }}</span>
+              <span
+                class="rc-callout-message rc-ellipsis flex-1"
+                [title]="c.text"
+                >{{ c.text }}</span
+              >
               @if (c.kind === 'permission') {
-                <button
-                  type="button"
-                  class="rc-action bg-success/20"
-                  [attr.data-rid]="c.requestId"
-                  [attr.aria-label]="'Allow ' + c.text"
-                  [tabIndex]="innerTabbable() ? 0 : -1"
-                  (click)="allow.emit(c)"
-                >
-                  Allow
-                </button>
+                @if (!c.needsFullCard) {
+                  <button
+                    type="button"
+                    class="rc-action bg-success/20"
+                    [attr.data-rid]="c.requestId"
+                    [attr.aria-label]="'Allow ' + c.text"
+                    [tabIndex]="innerTabbable() ? 0 : -1"
+                    (click)="allow.emit(c)"
+                  >
+                    Allow
+                  </button>
+                }
                 <button
                   type="button"
                   class="rc-action bg-error/20"
@@ -494,16 +508,25 @@ const EMPTY_LANES: CompactLaneSummary = {
           [attr.title]="relationTooltip()"
         >
           @if (relation.board; as board) {
-            <b class="shrink-0 font-medium text-base-content">{{ board.boardCount }}</b>
+            <b class="shrink-0 font-medium text-base-content">{{
+              board.boardCount
+            }}</b>
             <span class="rc-ellipsis font-medium text-base-content">
               @if (compact) {
                 · {{ compactRollup() }}
               } @else {
                 @for (entry of rollup(); track entry.state) {
-                  · <span class="rc-rollup-dot" [attr.data-state]="entry.state"></span>{{ entry.words }}
+                  ·
+                  <span
+                    class="rc-rollup-dot"
+                    [attr.data-state]="entry.state"
+                  ></span
+                  >{{ entry.words }}
                 }
                 @if (board.offBoard > 0) {
-                  <span class="rc-meta-muted font-normal text-base-content-muted">
+                  <span
+                    class="rc-meta-muted font-normal text-base-content-muted"
+                  >
                     · +{{ board.offBoard }} off board
                   </span>
                 }
@@ -511,7 +534,8 @@ const EMPTY_LANES: CompactLaneSummary = {
             </span>
           } @else {
             <span class="rc-meta-muted rc-ellipsis text-base-content-muted">
-              {{ compact ? '↳ ' : '↳ parent: ' }}{{ relation.missingParentLabel }}
+              {{ compact ? '↳ ' : '↳ parent: '
+              }}{{ relation.missingParentLabel }}
             </span>
           }
         </span>
@@ -552,15 +576,22 @@ export class CompactRailCardComponent implements DoCheck {
   readonly nameId = input<string | null>(null);
   /** Hover or focus on a related card: tint this card. */
   readonly related = input(false);
-  readonly treeRelation = computed(() => this.nameId() !== null ? this.relation() : null);
+  readonly treeRelation = computed(() =>
+    this.nameId() !== null ? this.relation() : null,
+  );
   readonly visibleParentLabel = computed(() => {
     const relation = this.treeRelation();
     return relation ? relation.missingParentLabel : this.childOf();
   });
-  readonly visibleChildCount = computed(() => this.treeRelation()?.total ?? this.childCount());
+  readonly visibleChildCount = computed(
+    () => this.treeRelation()?.total ?? this.childCount(),
+  );
   readonly hasRelationSlot = computed(() => {
     const relation = this.treeRelation();
-    return relation !== null && (relation.board !== null || relation.missingParentLabel !== null);
+    return (
+      relation !== null &&
+      (relation.board !== null || relation.missingParentLabel !== null)
+    );
   });
   readonly orphanTooltip = computed(() => {
     const parent = this.treeRelation()?.missingParentLabel;
@@ -568,7 +599,9 @@ export class CompactRailCardComponent implements DoCheck {
   });
   readonly relationTooltip = computed(() => {
     const board = this.treeRelation()?.board;
-    return board ? `${board.boardCount} · ${railRollupText(board)}` : this.orphanTooltip();
+    return board
+      ? `${board.boardCount} · ${railRollupText(board)}`
+      : this.orphanTooltip();
   });
   readonly rollup = computed(() => {
     const board = this.treeRelation()?.board;
@@ -613,14 +646,16 @@ export class CompactRailCardComponent implements DoCheck {
   readonly stateLabel = computed(() => compactRailStateLabel(this.state()));
   readonly treeName = computed(() => {
     const relation = this.treeRelation();
-    return relation ? railTreeItemName({
-      title: this.title(),
-      stateLabel: this.stateLabel(),
-      relation,
-      branch: this.branch(),
-      task: this.linkedTask()?.taskId ?? null,
-      asksPermission: this.callout()?.kind === 'permission',
-    }) : '';
+    return relation
+      ? railTreeItemName({
+          title: this.title(),
+          stateLabel: this.stateLabel(),
+          relation,
+          branch: this.branch(),
+          task: this.linkedTask()?.taskId ?? null,
+          asksPermission: this.callout()?.kind === 'permission',
+        })
+      : '';
   });
   /** Every CLI lane of the session, including rows capped into `+N more`. */
   readonly cliCount = computed(() => this.lanes().kinds.cli);
@@ -642,7 +677,8 @@ export class CompactRailCardComponent implements DoCheck {
     const id = this.callout()?.requestId ?? null;
     if (id !== this.seenRequestId) {
       const active = this.host.nativeElement.ownerDocument.activeElement;
-      const previous = this.host.nativeElement.querySelector<HTMLElement>('.rc-callout');
+      const previous =
+        this.host.nativeElement.querySelector<HTMLElement>('.rc-callout');
       if (previous && active && previous.contains(active)) {
         afterNextRender(
           () => {

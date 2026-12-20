@@ -17,9 +17,11 @@ import {
   redactQueuedMessageBody,
 } from './remote-redactions';
 
-export const REMOTE_PERMISSION_CEILING = 'auto-edit' as const satisfies PermissionLevel;
+export const REMOTE_PERMISSION_CEILING =
+  'auto-edit' as const satisfies PermissionLevel;
 
-export type BrowserFallback = 'upload' | 'download' | 'new-tab' | 'known-workspaces';
+export type BrowserFallback =
+  'upload' | 'download' | 'new-tab' | 'known-workspaces';
 export type RemoteRedaction = (data: unknown) => unknown;
 
 export type RemoteMethodPolicy =
@@ -45,11 +47,19 @@ const HOST_ONLY = Object.freeze({ policy: 'host-only' } as const);
 const DESKTOP_ADMIN = Object.freeze({ policy: 'desktop-admin' } as const);
 
 function browser(fallback: BrowserFallback) {
-  return Object.freeze({ policy: 'remote-fallback', via: 'browser', fallback } as const);
+  return Object.freeze({
+    policy: 'remote-fallback',
+    via: 'browser',
+    fallback,
+  } as const);
 }
 
 function redacted(redact: RemoteRedaction) {
-  return Object.freeze({ policy: 'remote-fallback', via: 'redacted', redact } as const);
+  return Object.freeze({
+    policy: 'remote-fallback',
+    via: 'redacted',
+    redact,
+  } as const);
 }
 
 /**
@@ -199,6 +209,13 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
    * for an approval prompt.
    */
   'settings:set': HOST_ONLY,
+  'browserProfile:getState': HOST_ONLY,
+  'browserProfile:save': HOST_ONLY,
+  'browserProfile:confirmPending': HOST_ONLY,
+  'browserProfile:discardPending': HOST_ONLY,
+  'browserProfile:revoke': HOST_ONLY,
+  'browserProfile:signIn': HOST_ONLY,
+  'browserProfile:erase': HOST_ONLY,
   'mcpDirectory:install': HOST_ONLY,
   'mcpDirectory:setStdioApproval': HOST_ONLY,
   'mcpDirectory:makeGlobal': HOST_ONLY,
@@ -659,8 +676,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
 
 export type RemoteReachableMethod = {
   [M in RpcMethodName]: (typeof REMOTE_METHOD_POLICIES)[M] extends
-    | { policy: 'shared' }
-    | { via: 'redacted' }
+    { policy: 'shared' } | { via: 'redacted' }
     ? M
     : never;
 }[RpcMethodName];

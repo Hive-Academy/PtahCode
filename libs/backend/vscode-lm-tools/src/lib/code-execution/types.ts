@@ -354,9 +354,17 @@ export interface AgentNamespace {
     force?: boolean,
   ) => Promise<SpawnAgentResult>;
   /** Check a configured provider selector against the registry used for spawn. */
-  hasConfiguredSpawnLane?: (ptahCliId: string, signal: AbortSignal) => Promise<boolean | undefined>;
+  hasConfiguredSpawnLane?: (
+    ptahCliId: string,
+    signal: AbortSignal,
+  ) => Promise<boolean | undefined>;
   /** Preview the effective limit model under the same trusted context as execution. */
-  spawnLimitModel?: (request: Pick<SpawnAgentRequest, 'route' | 'cli' | 'ptahCliId' | 'model' | 'modelTier'>) => string | undefined;
+  spawnLimitModel?: (
+    request: Pick<
+      SpawnAgentRequest,
+      'route' | 'cli' | 'ptahCliId' | 'model' | 'modelTier'
+    >,
+  ) => string | undefined;
   beginSpawn: (request: SpawnAgentRequest) => SpawnAdmission;
   executeSpawn: (
     ticket: SpawnAdmission,
@@ -744,6 +752,10 @@ export interface BrowserNetworkResult {
  * Browser session status result
  */
 export interface BrowserStatusResult {
+  /** Id of the real Chrome profile of this caller. Absent for the sandbox. */
+  profile?: string;
+  /** What this caller may do at most in `profile`. */
+  access?: 'read' | 'act' | 'act-evaluate';
   /** Whether browser session is connected */
   connected: boolean;
   /** Current page URL (if connected) */

@@ -29,6 +29,7 @@ import { access } from 'node:fs/promises';
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
+  GATEWAY_ROUTING_ID_PREFIX,
   PLATFORM_TOKENS,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
@@ -142,9 +143,6 @@ const DELIVERY_FAILED_MESSAGE =
  */
 const INTERRUPTED_TURN_MESSAGE =
   'Ptah restarted while working on your last message. Please send it again.';
-
-/** Prefix of the tab id every gateway turn runs under (`gw-<conversationId>`). */
-const GATEWAY_TAB_PREFIX = 'gw-';
 
 /**
  * Out-of-band notices for permission prompts (TASK_2026_271 #1). At the
@@ -340,7 +338,7 @@ export class GatewayChatBridge {
    * reply is unaffected; a failed notice is logged, never fatal.
    */
   private onPermissionPrompt(event: PermissionPromptLifecycleEvent): void {
-    if (!event.routingHint?.startsWith(GATEWAY_TAB_PREFIX)) return;
+    if (!event.routingHint?.startsWith(GATEWAY_ROUTING_ID_PREFIX)) return;
     const route = this.activeRoutes.get(event.routingHint);
     if (!route) return;
     let text: string | null = null;
@@ -438,7 +436,7 @@ export class GatewayChatBridge {
       await this.gateway.completeOutboundTurn(route.conversationKey);
     };
 
-    const tabId = `${GATEWAY_TAB_PREFIX}${conversation.id}`;
+    const tabId = `${GATEWAY_ROUTING_ID_PREFIX}${conversation.id}`;
     this.activeRoutes.set(tabId, route);
     let sessionToEnd: string | null = conversation.ptahSessionId ?? null;
 

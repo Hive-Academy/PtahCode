@@ -111,6 +111,11 @@ export const RPC_CAPABILITIES = [
    * Electron only; the runner and the launcher are bound by its composition.
    */
   'cliSetup',
+  /**
+   * Host can give agents a real Chrome profile and has the settings screen for
+   * it (`browserProfile:*`). Electron only.
+   */
+  'browserProfiles',
 ] as const;
 
 export type Capability = (typeof RPC_CAPABILITIES)[number];

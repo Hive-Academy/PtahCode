@@ -30,6 +30,18 @@ import { createEvent } from '@ptah-extension/platform-core';
 const PLAIN_MARKER = 'plain:';
 const PROTECTED_MARKER = 'protected:';
 
+/**
+ * Chrome marks Linux values that it encrypted with its public, fixed key with
+ * `v10`. Anyone can make such a value, and `decryptString` accepts it also
+ * when a keyring is in use. Values with a keyring key start with `v11`.
+ */
+function usesPublicLinuxKey(encrypted: Buffer): boolean {
+  return (
+    process.platform === 'linux' &&
+    encrypted.subarray(0, 3).toString('latin1') === 'v10'
+  );
+}
+
 /** Minimal safeStorage interface — matches Electron's safeStorage module */
 export interface SafeStorageApi {
   isEncryptionAvailable(): boolean;
@@ -76,7 +88,12 @@ export class ElectronSecretStorage implements ISecretStorage {
     const stored = this.secrets[key];
     if (typeof stored !== 'string') return 'unknown';
     if (stored.startsWith(PLAIN_MARKER)) return 'plaintext';
-    if (stored.startsWith(PROTECTED_MARKER)) return 'protected';
+    if (stored.startsWith(PROTECTED_MARKER)) {
+      const encoded = stored.slice(PROTECTED_MARKER.length);
+      return usesPublicLinuxKey(Buffer.from(encoded, 'base64'))
+        ? 'unknown'
+        : 'protected';
+    }
     return 'unknown';
   }
 
@@ -156,7 +173,10 @@ export class ElectronSecretStorage implements ISecretStorage {
       } catch {
         throw new Error('Protected secret encryption failed');
       }
-      if (this.getStorageBackend() !== 'protected') {
+      if (
+        this.getStorageBackend() !== 'protected' ||
+        usesPublicLinuxKey(encrypted)
+      ) {
         throw new Error('Protected secret storage is unavailable');
       }
       const next = {

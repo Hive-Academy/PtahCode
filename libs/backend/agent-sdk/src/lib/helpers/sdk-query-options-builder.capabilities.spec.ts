@@ -622,6 +622,7 @@ describe('SdkQueryOptionsBuilder: MCP gateway (TASK_2026_979)', () => {
       kind: 'session',
       capability: 'privileged',
       cronWriteApproval: true,
+      browserApproval: true,
       gatewayApproval: { mode: 'host-prompted' },
     });
   });
@@ -683,7 +684,10 @@ describe('SdkQueryOptionsBuilder: MCP gateway (TASK_2026_979)', () => {
   // Regression 6, strict half (C11): strict is set iff the gateway is bound
   // and serves this session's `ptah`; the flag-tier served list is gone.
   it('runs strict MCP with ptah as the only source when the gateway is bound', async () => {
-    const built = await build({ capabilityPolicy: policy(), gateway: gateway() });
+    const built = await build({
+      capabilityPolicy: policy(),
+      gateway: gateway(),
+    });
 
     expect(built.options.strictMcpConfig).toBe(true);
     // Verified: skills stay on the flag tier, strict does not hide them.
@@ -724,7 +728,10 @@ describe('capability helpers', () => {
   it('buildFlagSettings returns the shared constant when the flags are empty', () => {
     expect(
       buildFlagSettings(undefined, undefined, capabilityFlagsFor(policy(), [])),
-    ).toEqual({ ...PTAH_DISABLE_SDK_AUTO_MEMORY, skillListingMaxDescChars: 200 });
+    ).toEqual({
+      ...PTAH_DISABLE_SDK_AUTO_MEMORY,
+      skillListingMaxDescChars: 200,
+    });
   });
 
   it('capabilityIsolationOptions: strict iff unverified or served by the gateway', () => {

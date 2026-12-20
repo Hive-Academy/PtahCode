@@ -95,6 +95,8 @@ import {
   buildJsonNamespace,
   buildBrowserNamespace,
   type IBrowserCapabilities,
+  BROWSER_PROFILE_HOST_TOKEN,
+  type BrowserProfileHost,
   buildSkillNamespace,
   buildMemoryNamespace,
   buildCorpusNamespace,
@@ -1037,6 +1039,14 @@ export class PtahAPIBuilder {
               false,
             ) ?? false,
           getWorkspaceRoots: () => this.getHostWorkspaceRoots(),
+          profileHost: this.container?.isRegistered(
+            BROWSER_PROFILE_HOST_TOKEN,
+            true,
+          )
+            ? this.container.resolve<BrowserProfileHost>(
+                BROWSER_PROFILE_HOST_TOKEN,
+              )
+            : undefined,
         }),
       ),
       skill: this.buildNamespaceSafe('skill', () =>

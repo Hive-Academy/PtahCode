@@ -29,7 +29,11 @@ import {
   ReviewRpcHandlers,
 } from './handlers';
 import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
-import { TOKENS, type IAuthSecretsService, type Logger } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  type IAuthSecretsService,
+  type Logger,
+} from '@ptah-extension/vscode-core';
 import { BackgroundEligibilityFactsBinding } from '@ptah-extension/agent-sdk';
 import { CHAT_TOKENS } from './chat/tokens';
 import type { ProviderSessionAuthStatusProbe } from './chat/provider-session-host/provider-session-auth-status';
@@ -52,6 +56,7 @@ import {
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
 import { ProviderAccountRpcHandlers } from './handlers/provider-account-rpc.handlers';
 import { CliSetupRpcHandlers } from './handlers/cli-setup-rpc.handlers';
+import { BrowserProfileRpcHandlers } from './handlers/browser-profile-rpc.handlers';
 import { RoutingEvidenceRpcHandlers } from './handlers/routing-evidence-rpc.handlers';
 import { LocalItemApprovals } from './handlers/marketplace/local-item-approvals';
 import { InstallLocalItemsService } from './handlers/marketplace/install-local-items.service';
@@ -134,15 +139,22 @@ export function registerSharedRpcHandlers(
   // entry test) must share. A second instance would hide their records.
   container.registerSingleton(ConnectionCheckRecorder);
   const adapter = new BackgroundEligibilityFactsAdapter({
-    secrets: () => container.resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE),
+    secrets: () =>
+      container.resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE),
     checks: container.resolve(ConnectionCheckRecorder),
-    readSession: profile => container.isRegistered(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, true)
-      ? container.resolve<ProviderSessionAuthStatusProbe | null>(
-        CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
-      )?.readEligibility?.(profile)
-      : undefined,
+    readSession: (profile) =>
+      container.isRegistered(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, true)
+        ? container
+            .resolve<ProviderSessionAuthStatusProbe | null>(
+              CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS,
+            )
+            ?.readEligibility?.(profile)
+        : undefined,
   });
-  container.registerInstance(BackgroundEligibilityFactsBinding, new BackgroundEligibilityFactsBinding(adapter));
+  container.registerInstance(
+    BackgroundEligibilityFactsBinding,
+    new BackgroundEligibilityFactsBinding(adapter),
+  );
   container.registerSingleton(TurnChangeSetStore);
   container.registerSingleton(TurnChangeSetRecorder);
   container.registerSingleton(GitChangeSetRpcHandlers);
@@ -176,6 +188,9 @@ export function registerSharedRpcHandlers(
   // Guided CLI install and sign-in (TASK_2026_2421). Resolved through the
   // manifest only when the profile enables `cliSetup` (Electron).
   container.registerSingleton(CliSetupRpcHandlers);
+  // Real browser profiles. Resolved through the manifest only when the profile
+  // enables `browserProfiles` (Electron).
+  container.registerSingleton(BrowserProfileRpcHandlers);
   // Install-scope migration (TASK_2026_853 D-6). One instance: it serialises
   // every ledger read-modify-write (a run, a dismissal) on one promise chain,
   // so a second instance could interleave them. Every host resolves it for
