@@ -2280,6 +2280,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
     return this.sessionLifecycle.claimHeldPeerMessages(sessionId);
   }
 
+  queuedInputCount(sessionId: SessionId): number {
+    return this.sessionLifecycle.queuedInputCount(sessionId);
+  }
+
   async sendMessageToSession(
     sessionId: SessionId,
     content: string,
@@ -2302,6 +2306,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
         clientMessageId: options?.clientMessageId,
         queueIntent: options?.queueIntent,
         resolveContent: options?.resolveContent,
+        renderAtDelivery: options?.renderAtDelivery,
       },
     );
   }
