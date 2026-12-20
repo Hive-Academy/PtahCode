@@ -2051,6 +2051,9 @@ export class MemoryTriggerService {
         ? written.last_scanned_session_mtime
         : null;
     } catch (err: unknown) {
+      // degradation-audit: reported - logged at warn here; null makes
+      // runBacklogRecovery fail closed and dispatch nothing this start, with
+      // every row left exactly as it is.
       this.logger.warn(
         '[memory-curator] backlog-recovery cutoff unavailable; skipping this start',
         { error: err instanceof Error ? err.message : String(err) },
