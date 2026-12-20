@@ -2107,11 +2107,15 @@ export class MemoryTriggerService {
    * (TASK_2026_2561 review). Never deletes a row. Drains again rather than
    * reusing the pass's own drain because {@link CuratePassExit} carries no
    * row ids by design (TASK_2026_2561, finding A keeps provenance on
-   * `sourceMessageIds` instead); the rows are still exactly the ones `exit`
-   * just failed on, since nothing else marks a backlog candidate's rows
-   * between the two reads. Ordinary scope only, like
-   * {@link listDeferredSessions} itself — a backlog-recovery candidate is
-   * never bot-owned.
+   * `sourceMessageIds` instead). Nothing else marks rows in the narrow gap
+   * BETWEEN `runCuratePass` returning and this method's own drain — that
+   * span is synchronous, with no `await` in between — so it re-reads the
+   * same rows `exit` just failed on, plus anything newly captured for this
+   * session since (also swept up, uncurated; bounded and documented, not a
+   * correctness issue). It does not claim there is no wider race across the
+   * whole pass; see the review note on TASK_2026_2561 for that boundary.
+   * Ordinary scope only, like {@link listDeferredSessions} itself — a
+   * backlog-recovery candidate is never bot-owned.
    */
   private giveUpBacklogSession(
     sessionId: string,
