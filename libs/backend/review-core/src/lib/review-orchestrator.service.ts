@@ -408,7 +408,6 @@ export class ReviewOrchestratorService {
             // renewal that reported the lease gone, so release is left to reconcileExpiredLeases
             // instead of being attempted against a lease already known to be unextended.
             leaseLost = true;
-            // degradation-audit: reported — leaseLost now steers the caller away from the owner-guarded release.
             this.logger.error('Review lease renewal for the abort grace period failed',
               error instanceof Error ? error : new Error(String(error)));
           }
