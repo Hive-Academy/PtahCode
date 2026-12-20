@@ -818,6 +818,9 @@ describe('task-end hook (integration)', () => {
         markProcessed: jest.fn(),
         countUnprocessed: jest.fn(() => 0),
         backfillSessionId: jest.fn(() => 0),
+        // Dormant here (`memory.triggers.bootScan` is off above, so backlog
+        // recovery never runs), stubbed defensively (TASK_2026_2561 review).
+        listDeferredSessions: jest.fn(() => []),
       };
       const rateLimiter = {
         tryAcquire: jest.fn(() => ({

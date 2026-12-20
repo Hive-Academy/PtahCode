@@ -48,6 +48,7 @@ const STORAGE_HEALTH: MemoryStorageHealthDto = {
     pendingRows: 2,
     pendingBytes: 256,
     oldestPendingAt: 1700000000000,
+    pendingSessions: 1,
     stuckEligibleRows: 1,
     processedRows: 10,
     processedBytesEstimate: 1280,

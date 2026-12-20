@@ -2677,6 +2677,26 @@ describe('MemoryStore.appendChunks atomic eligibility (real SQLite)', () => {
     expect(store.getWriteCounter('')).toBe(1);
   });
 
+  it("unions sourceMessageIds into the target's existing provenance on a merge append (TASK_2026_2561, finding A)", async () => {
+    seedTarget();
+    t.raw
+      .prepare('UPDATE memories SET source_message_ids = ? WHERE id = ?')
+      .run(JSON.stringify(['1', '2']), 'target');
+    const store = storeWith(gatedEmbedderReleased());
+
+    await expect(
+      store.appendChunks(memoryId('target'), draft, {
+        workspaceRoot: '/ws/A',
+        sourceMessageIds: ['2', '3'],
+      }),
+    ).resolves.toBe('appended');
+
+    const row = t.raw
+      .prepare('SELECT source_message_ids FROM memories WHERE id = ?')
+      .get('target') as { source_message_ids: string };
+    expect(JSON.parse(row.source_message_ids)).toEqual(['1', '2', '3']);
+  });
+
   it('returns ineligible for a missing id, the wrong scope or a quarantined target', async () => {
     seedTarget();
     seedMemory(t.raw, { id: 'unscoped', workspaceRoot: null });

@@ -8,6 +8,7 @@ export type MemoryCuratorEventKind =
   | 'idle-trigger'
   | 'turn-trigger'
   | 'boot-scan'
+  | 'backlog-recovery'
   | 'manual-run'
   | 'user-cue-trigger'
   | 'commit-detect'

@@ -189,6 +189,33 @@ function parseStringArrayJson(
   return [];
 }
 
+/**
+ * Union an existing row's `source_message_ids` JSON column with a merge
+ * pass's drained ids, de-duplicated, existing ids first (TASK_2026_2561,
+ * finding A on the merge path).
+ */
+function mergeSourceMessageIds(
+  existingJson: string | null,
+  additional: readonly string[],
+): readonly string[] {
+  let existing: readonly string[] = [];
+  if (existingJson) {
+    const parsed = JSON.parse(existingJson);
+    if (Array.isArray(parsed))
+      existing = parsed.filter((x) => typeof x === 'string');
+  }
+  if (additional.length === 0) return existing;
+  const seen = new Set(existing);
+  const merged = [...existing];
+  for (const id of additional) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
 function rowToMemory(row: MemoryRow): Memory {
   let sourceMessageIds: readonly string[] = [];
   if (row.source_message_ids) {
@@ -1284,6 +1311,7 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     opts: {
       readonly workspaceRoot: string | null;
       readonly sessionId?: string | null;
+      readonly sourceMessageIds?: readonly string[];
     },
     access?: PartitionPrincipal,
   ): Promise<'appended' | 'ineligible'> {
@@ -1310,8 +1338,15 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
     const baseOrdStmt = db.prepare(
       `SELECT COALESCE(MAX(ord), -1) AS m FROM memory_chunks WHERE memory_id = ?`,
     );
+    // Read-then-write inside the same transaction as the append (TASK_2026_2561,
+    // finding A): a merge is real provenance too, not just an insert, so the
+    // drained ids this pass is based on must join the target's existing ones
+    // rather than the merge leaving them behind.
+    const readSourceIdsStmt = db.prepare(
+      `SELECT source_message_ids FROM memories WHERE id = ?`,
+    );
     const updateMemoryStmt = db.prepare(
-      `UPDATE memories SET updated_at = ?, last_used_at = ?, tier = CASE WHEN tier = 'archival' THEN 'recall' ELSE tier END, archived_at = NULL WHERE id = ? AND quarantined_at IS NULL`,
+      `UPDATE memories SET updated_at = ?, last_used_at = ?, tier = CASE WHEN tier = 'archival' THEN 'recall' ELSE tier END, archived_at = NULL, source_message_ids = ? WHERE id = ? AND quarantined_at IS NULL`,
     );
     const txn = db.transaction(((): 'appended' | 'ineligible' => {
       this.assertPrincipalLive(access);
@@ -1328,7 +1363,14 @@ export class MemoryStore implements IMemoryLister, IMemoryUsageRecorder {
         now,
         owner === null ? 0 : 1,
       );
-      updateMemoryStmt.run(now, now, id);
+      const existingRow = readSourceIdsStmt.get(id) as
+        | { source_message_ids: string | null }
+        | undefined;
+      const mergedSourceIds = mergeSourceMessageIds(
+        existingRow?.source_message_ids ?? null,
+        opts.sourceMessageIds ?? [],
+      );
+      updateMemoryStmt.run(now, now, JSON.stringify(mergedSourceIds), id);
       return 'appended';
     }) as (...args: unknown[]) => unknown) as unknown as () =>
       'appended' | 'ineligible';
