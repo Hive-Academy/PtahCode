@@ -1,9 +1,9 @@
 /**
- * Batched feature extraction for the embedder worker.
+ * Feature extraction for the embedder worker.
  *
- * One transformers.js pipeline call per chunk of texts instead of one per
- * text: the call returns a single `[rows, dim]` tensor whose `data` is the
- * rows laid end to end, which is split back into one vector per input.
+ * One transformers.js pipeline call per chunk of `EMBED_BATCH_SIZE` texts. A
+ * call returns a single `[rows, dim]` tensor whose `data` is the rows laid end
+ * to end, which is split back into one vector per input.
  * Kept free of worker side effects so it can be tested without a worker.
  */
 

@@ -63,6 +63,26 @@ describe('InferenceQueue', () => {
     },
   );
 
+  it('rejects a stale background unit while searches keep the queue busy', async () => {
+    const queue = new InferenceQueue();
+    let cancelled = false;
+    let searches = 0;
+    const search = (): Promise<unknown> =>
+      queue.enqueue(interactive, async () => {
+        await Promise.resolve();
+        if (++searches < 50) void search();
+      });
+    void search();
+    const dead = queue.enqueue(
+      { ...background, cancelled: () => cancelled },
+      async () => undefined,
+    );
+    cancelled = true;
+    await expect(dead).rejects.toThrow('cancelled');
+    // At the next dispatch, not only once the fairness turn reaches it.
+    expect(searches).toBeLessThan(3);
+  });
+
   it('continues after failure and skips stale units without counting them', async () => {
     const queue = new InferenceQueue();
     const order: string[] = [];

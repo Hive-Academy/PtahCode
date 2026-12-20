@@ -50,8 +50,18 @@ export class InferenceQueue {
     return this.active ?? Promise.resolve();
   }
 
+  /** Stale units must neither hold their texts nor count as waiting work. */
+  private dropStaleBackground(): void {
+    for (let i = this.background.length - 1; i >= 0; i--) {
+      const stale = staleReason(this.background[i].request);
+      if (stale) this.background.splice(i, 1)[0].reject(new Error(stale));
+    }
+    if (!this.background.length) this.burst = 0;
+  }
+
   private dispatch(): void {
     if (this.active) return;
+    this.dropStaleBackground();
     while (this.interactive.length || this.background.length) {
       const preferBackground = this.burst >= MAX_INTERACTIVE_BURST;
       const unit = preferBackground
@@ -64,10 +74,8 @@ export class InferenceQueue {
         unit.reject(new Error(stale));
         continue;
       }
-      // Only interactive units that overtake live background work count.
-      const overtakes =
-        request.interactive &&
-        this.background.some((waiting) => !staleReason(waiting.request));
+      // Only interactive units that overtake waiting background work count.
+      const overtakes = request.interactive && this.background.length > 0;
       this.burst = overtakes ? this.burst + 1 : 0;
       this.active = unit
         .run()
