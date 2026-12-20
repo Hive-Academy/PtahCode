@@ -363,6 +363,30 @@ describe('transactional PR backfill', () => {
       expect.objectContaining({ unclaimed_share: null }),
     ]);
   });
+  it('stores rework as null through the real store when one of two runs sharing a path overlapped another lane', () => {
+    db.exec("DELETE FROM lane_outcome_records WHERE run_id IN ('b','c')");
+    db.exec(
+      "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at,overlapped) VALUES ('e','task','/repo/tree','implement',3,5,1)",
+    );
+    expect(writePrFacts(db, scope, facts, jest.fn(() => ['a.ts']))).toBe(true);
+    expect(values()).toEqual([expect.objectContaining({ rework: null })]);
+  });
+  it('stores rework as null through the real store when one of two runs sharing a path has unknown overlap', () => {
+    db.exec("DELETE FROM lane_outcome_records WHERE run_id IN ('b','c')");
+    db.exec(
+      "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at,overlapped) VALUES ('e','task','/repo/tree','implement',3,5,NULL)",
+    );
+    expect(writePrFacts(db, scope, facts, jest.fn(() => ['a.ts']))).toBe(true);
+    expect(values()).toEqual([expect.objectContaining({ rework: null })]);
+  });
+  it('stores rework as 1 through the real store when two clean runs share a path', () => {
+    db.exec("DELETE FROM lane_outcome_records WHERE run_id IN ('b','c')");
+    db.exec(
+      "INSERT INTO lane_outcome_records(run_id,task_id,workspace_root,phase_kind,started_at,ended_at,overlapped) VALUES ('e','task','/repo/tree','implement',3,5,0)",
+    );
+    expect(writePrFacts(db, scope, facts, jest.fn(() => ['a.ts']))).toBe(true);
+    expect(values()).toEqual([expect.objectContaining({ rework: 1 })]);
+  });
   it('does not treat a sibling path that merely shares the worktree prefix as inside it', () => {
     // "/repo/tree-2" is a literal string prefix of "/repo/tree" plus a
     // trailing character, not a true subdirectory: it must stay excluded,

@@ -275,6 +275,12 @@ export function changeFacts(files: FileChange[] | null, runs: RunFiles[]) {
     for (const path of new Set(run.paths)) {
       const prior = touched.get(path) ?? [];
       for (const other of prior) {
+        // A shared path can come from another lane's overlapping worktree,
+        // not from this lane revisiting its own work. Only a pair of runs
+        // that are each known clean (overlapped === false) can establish a
+        // real repeat; the global `uncertain` check above already covers
+        // every other case.
+        if (run.overlapped !== false || other.overlapped !== false) continue;
         if (
           (run.started !== null && other.ended < run.started) ||
           (other.started !== null && run.ended < other.started)
