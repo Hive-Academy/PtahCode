@@ -199,4 +199,75 @@ describe('AgentOutputJournal', () => {
     await expect(h.journal.pruneExpired()).resolves.toBe(2);
     expect([...h.storage.keys()].sort()).toEqual([`${AGENT_OUTPUT_CHECKPOINT_KEY_PREFIX}fresh`, 'unrelated']);
   });
+
+  it('keeps every unexpired checkpoint and starts all expiry deletes together', async () => {
+    const h = setup({ stdout: 'out', segments: [] });
+    const store = (id: string, at: number) =>
+      h.storage.data.set(`${AGENT_OUTPUT_CHECKPOINT_KEY_PREFIX}${id}`, {
+        agentId: id,
+        seq: 1,
+        at: new Date(at).toISOString(),
+        stdoutTail: 'only copy',
+        segmentsTail: [],
+        changedFiles: [],
+      });
+    const expired = 5;
+    for (let i = 0; i < expired; i++) store(`old${i}`, NOW - AGENT_OUTPUT_CHECKPOINT_RETENTION_MS - 1);
+    // One interrupted lane behind many newer copies must survive the sweep.
+    store('interrupted', NOW - AGENT_OUTPUT_CHECKPOINT_RETENTION_MS + 1);
+    for (let i = 0; i < 100; i++) store(`new${i}`, NOW - i);
+    // A store that commits a batch only after every delete has been requested.
+    let commit = (): void => undefined;
+    const committed = new Promise<void>((resolve) => { commit = resolve; });
+    const update = jest.spyOn(h.storage, 'update').mockImplementation(async (key) => {
+      h.storage.data.delete(key);
+      if (update.mock.calls.length === expired) commit();
+      await committed;
+    });
+    await expect(h.journal.pruneExpired()).resolves.toBe(expired);
+    expect(h.storage.keys()).toHaveLength(101);
+    expect(h.journal.read('interrupted')?.stdoutTail).toBe('only copy');
+  });
+
+  it('discards a stored checkpoint and its pending write', async () => {
+    const h = setup({ stdout: 'out', segments: [] });
+    await h.journal.checkpointNow('a1');
+    h.journal.markDirty('a1');
+    await h.journal.discard('a1');
+    await h.journal.tick();
+    expect(h.storage.keys()).toEqual([]);
+    h.journal.dispose();
+  });
+
+  it('discards after a write that is already queued', async () => {
+    const h = setup({ stdout: 'out', segments: [] });
+    const written = h.journal.checkpointNow('a1');
+    await h.journal.discard('a1');
+    await written;
+    expect(h.storage.keys()).toEqual([]);
+  });
+
+  it('writes nothing when there is no checkpoint to discard', async () => {
+    const h = setup({ stdout: 'out', segments: [] });
+    await h.journal.discard('a1');
+    expect(h.storage.updates).toBe(0);
+  });
+
+  it.each(['discard', 'exit'] as const)(
+    'does not bring a checkpoint back when a tick fails before the %s',
+    async (kind) => {
+      const h = setup({ stdout: 'out', segments: [] });
+      h.storage.failNext = 1;
+      h.journal.markDirty('a1');
+      const tick = h.journal.tick();
+      const settled =
+        kind === 'discard'
+          ? h.journal.discard('a1')
+          : h.journal.checkpointNow('a1').then((seq) => h.journal.remove('a1', seq ?? 0));
+      await Promise.all([tick, settled]);
+      await h.journal.tick();
+      expect(h.storage.keys()).toEqual([]);
+      h.journal.dispose();
+    },
+  );
 });
