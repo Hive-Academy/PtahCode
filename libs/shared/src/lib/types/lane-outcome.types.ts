@@ -100,6 +100,33 @@ export type OutcomeEffortSource = (typeof OUTCOME_EFFORT_SOURCES)[number];
 /** Same value as vscode-lm-tools MAX_EFFORT_LENGTH (agent-spawn-args.schema.ts:75). */
 export const MAX_OUTCOME_EFFORT_LENGTH = 32;
 
+export const OUTCOME_ORIGINS = ['host', 'agent'] as const;
+export type OutcomeOrigin = (typeof OUTCOME_ORIGINS)[number];
+export const OUTCOME_FIRST_CI_RESULTS = ['pass', 'fail', 'cancelled', 'unknown'] as const;
+export type OutcomeFirstCiResult = (typeof OUTCOME_FIRST_CI_RESULTS)[number];
+export const OUTCOME_SKILL_DELIVERIES = ['inline'] as const;
+export type OutcomeSkillDelivery = (typeof OUTCOME_SKILL_DELIVERIES)[number];
+
+/** Only routing identifiers and measurements may cross the persistence boundary. */
+export interface OutcomeDecisionCandidate {
+  readonly lane: string;
+  readonly model: string;
+  readonly effort: string | null;
+  readonly contextTokens: number | null;
+  readonly machineCapabilities: readonly string[];
+  readonly limitState: string | null;
+  readonly usedPct: number | null;
+  readonly hoursToReset: number | null;
+  readonly billing: string | null;
+  readonly score?: number;
+}
+
+export interface OutcomeDecisionSnapshot {
+  readonly decidedAt: number;
+  readonly chosenIndex: number;
+  readonly candidates: readonly OutcomeDecisionCandidate[];
+}
+
 /** One completed lane run, as the outcome pipeline persists it. */
 export interface LaneOutcomeRecord {
   /** Lane: `${agentId}:${completedAt}` (the notifier dedup key); subagent: `subagent:${agentId}`. */
@@ -194,6 +221,31 @@ export interface LaneOutcomeRecord {
    * supplied. Holds a timestamp only, never provider text (privacy rule above).
    */
   readonly limitResetAt?: number | null;
+
+  /** Migration 0103. Only SQLite encodes the nullable booleans as 0/1. */
+  readonly hostVersion?: string | null;
+  readonly decisionSnapshot?: OutcomeDecisionSnapshot | null;
+  readonly phaseKindOrigin?: OutcomeOrigin | null;
+  readonly machineCapabilities?: readonly string[] | null;
+  readonly machineCapabilitiesOrigin?: OutcomeOrigin | null;
+  readonly plannedTokens?: number | null;
+  readonly plannedTokensOrigin?: OutcomeOrigin | null;
+  readonly userVerifiedPin?: boolean | null;
+  readonly overlapped?: boolean | null;
+  readonly baseCommit?: string | null;
+  readonly headSha?: string | null;
+  readonly skillsDelivered?: readonly string[] | null;
+  readonly skillDelivery?: OutcomeSkillDelivery | null;
+  readonly prKey?: string | null;
+  readonly firstCiCommit?: string | null;
+  readonly firstCiResult?: OutcomeFirstCiResult | null;
+  readonly firstCiStartedAt?: number | null;
+  readonly firstCiCompletedAt?: number | null;
+  readonly firstCiContradictedAt?: number | null;
+  readonly unclaimedShare?: number | null;
+  readonly filesChanged?: number | null;
+  readonly linesChanged?: number | null;
+  readonly rework?: boolean | null;
 }
 
 /**

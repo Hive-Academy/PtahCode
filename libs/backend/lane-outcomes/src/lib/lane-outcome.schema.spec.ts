@@ -1,14 +1,45 @@
 import {
+  OutcomeDecisionSnapshotSchema,
   OutcomeReportArgsSchema,
   LaneOutcomeRowSchema,
 } from './lane-outcome.schema';
 import { outcomeRow } from './store/store.test-support';
 import {
+  MACHINE_CAPABILITIES,
   LANE_LIMIT_WINDOW_KINDS,
   OUTCOME_TASK_KIND_SOURCES,
 } from '@ptah-extension/shared';
 
 describe('outcome schemas', () => {
+  it('keeps raw JSON separate and degrades invalid facts independently', () => {
+    expect(LaneOutcomeRowSchema.parse({
+      ...outcomeRow('legacy'), decisionSnapshotJson: '{', firstCiResult: 'pending',
+      firstCiStartedAt: 0, firstCiCompletedAt: 1.5, firstCiContradictedAt: -1,
+      userVerifiedPin: 2, unclaimedShare: 1.1, rework: false,
+    })).toMatchObject({
+      decisionSnapshotJson: '{', machineCapabilitiesJson: null, skillsDeliveredJson: null,
+      firstCiResult: null, firstCiStartedAt: null, firstCiCompletedAt: null,
+      firstCiContradictedAt: null, userVerifiedPin: null, unclaimedShare: null, rework: false,
+    });
+  });
+
+  it('accepts a narrow decision trace and rejects labels, prose and missing winners', () => {
+    const candidate = {
+      lane: 'lane', model: 'model', effort: 'high', contextTokens: 8000,
+      machineCapabilities: [MACHINE_CAPABILITIES[0]], limitState: 'available',
+      usedPct: 25, hoursToReset: 1.5, billing: 'plan', score: 0.8,
+    };
+    const trace = { decidedAt: 100, chosenIndex: 0, candidates: [candidate] };
+    expect(OutcomeDecisionSnapshotSchema.parse(trace)).toEqual(trace);
+    for (const extra of [{ displayName: 'label' }, { reason: 'reason' }, { lane: 'free text' }]) {
+      expect(OutcomeDecisionSnapshotSchema.safeParse({
+        ...trace, candidates: [{ ...candidate, ...extra }],
+      }).success).toBe(false);
+    }
+    expect(OutcomeDecisionSnapshotSchema.safeParse({ ...trace, chosenIndex: 1 }).success).toBe(false);
+    expect(OutcomeDecisionSnapshotSchema.safeParse({ ...trace, explanation: 'why' }).success).toBe(false);
+  });
+
   it('accepts only exact report targets and bounded paths', () => {
     expect(
       OutcomeReportArgsSchema.safeParse({

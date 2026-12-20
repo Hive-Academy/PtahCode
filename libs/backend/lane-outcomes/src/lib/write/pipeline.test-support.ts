@@ -155,6 +155,16 @@ export function sqliteFixture(file: string): {
       calibration_proposal_confidence REAL,
       proposal_task_type TEXT, proposal_depth TEXT,
       limit_window_kind TEXT, limit_reset_at INTEGER,
+      host_version TEXT, decision_snapshot_json TEXT, phase_kind_origin TEXT,
+      machine_capabilities_json TEXT, machine_capabilities_origin TEXT,
+      planned_tokens INTEGER, planned_tokens_origin TEXT,
+      user_verified_pin INTEGER, overlapped INTEGER,
+      base_commit TEXT, head_sha TEXT,
+      skills_delivered_json TEXT, skill_delivery TEXT,
+      pr_key TEXT, first_ci_commit TEXT, first_ci_result TEXT,
+      first_ci_started_at INTEGER, first_ci_completed_at INTEGER,
+      first_ci_contradicted_at INTEGER, unclaimed_share REAL,
+      files_changed INTEGER, lines_changed INTEGER, rework INTEGER,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS lane_outcome_report_receipts (

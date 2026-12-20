@@ -8,6 +8,8 @@ import type {
 import type { HostPhase, PhaseHints, PhaseShape } from './contracts/route-decide-args.schema';
 import type { KnownPhaseExecutor } from './ranking/hard-constraints';
 
+export type { RouteSpawnFacts };
+
 export interface RankForSpawnInput {
   readonly task: string;
   /** Real phase id when re-ranking a host-verified route. */

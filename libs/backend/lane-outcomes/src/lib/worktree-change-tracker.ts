@@ -1,0 +1,211 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstat, readFile, readlink, realpath } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+
+const execute = promisify(execFile);
+const sha = /^[0-9a-f]{40}$/;
+const maxBytes = 32 * 1024 * 1024;
+
+async function git(cwd: string, args: string[]): Promise<string> {
+  const { stdout, stderr } = await execute('git', ['--no-optional-locks', ...args], {
+    cwd, windowsHide: true, timeout: 10000, maxBuffer: maxBytes, encoding: 'buffer',
+  });
+  if (stderr.length) throw new Error('Incomplete Git capture');
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(stdout);
+}
+
+function fields(output: string): string[] {
+  if (!output) return [];
+  if (!output.endsWith('\0')) throw new Error('Truncated Git output');
+  return output.slice(0, -1).split('\0');
+}
+
+function safePath(path: string): string {
+  if (!path || path.length > 4096 || /^[A-Za-z]:/.test(path) ||
+    path.split(/[/\\]/).some(part => !part || part === '..' || part === '.')) {
+    throw new Error('Invalid Git path');
+  }
+  return path;
+}
+
+interface FileState {
+  // Absent map entry means equal to the pinned base. A deletion is a real entry.
+  readonly hash: string | null;
+  readonly lines: number | null;
+  readonly lineHashes?: readonly string[];
+}
+
+// Keep only digests, never the contents of dirty files. Bound both memory
+// and edit-distance work. A binary or oversized pair has no known line count.
+function lineHashes(bytes: Buffer): string[] | undefined {
+  if (bytes.length > 256 * 1024 || bytes.includes(0)) return undefined;
+  const hashes: string[] = [];
+  for (let at = 0; at < bytes.length;) {
+    if (hashes.length >= 4096) return undefined;
+    const newline = bytes.indexOf(10, at);
+    const next = newline < 0 ? bytes.length : newline + 1;
+    hashes.push(createHash('sha256').update(bytes.subarray(at, next)).digest('base64'));
+    at = next;
+  }
+  return hashes;
+}
+
+function changedLines(before: FileState, after: FileState): number | null {
+  const a = before.hash === null ? [] : before.lineHashes;
+  const b = after.hash === null ? [] : after.lineHashes;
+  if (!a || !b) return null;
+  let first = 0;
+  let left = a.length;
+  let right = b.length;
+  while (first < left && first < right && a[first] === b[first]) first++;
+  while (left > first && right > first && a[left - 1] === b[right - 1]) {
+    left--;
+    right--;
+  }
+  if ((left - first) * (right - first) > 1_000_000) return null;
+  // Insertions + deletions = total unmatched lines after a longest common subsequence.
+  const common = new Uint16Array(right - first + 1);
+  for (let i = first; i < left; i++) {
+    let diagonal = 0;
+    for (let j = first; j < right; j++) {
+      const k = j - first + 1;
+      const previous = common[k];
+      common[k] = a[i] === b[j] ? diagonal + 1 : Math.max(previous, common[k - 1]);
+      diagonal = previous;
+    }
+  }
+  return left + right - 2 * (first + common[right - first]);
+}
+
+interface Snapshot {
+  readonly root: string;
+  readonly baseSha: string;
+  readonly files: ReadonlyMap<string, FileState>;
+}
+
+export interface WorktreeChanges {
+  readonly source: 'git' | null;
+  readonly paths: string[] | null;
+  readonly filesChanged: number | null;
+  readonly linesChanged: number | null;
+}
+
+const unknown: WorktreeChanges = {
+  source: null, paths: null, filesChanged: null, linesChanged: null,
+};
+
+async function fileState(root: string, path: string, lines?: number | null): Promise<FileState> {
+  const file = join(root, path);
+  if (await realpath(dirname(file)) !== dirname(file)) throw new Error('Indirect Git path');
+  const stat = await lstat(file);
+  if ((!stat.isFile() && !stat.isSymbolicLink()) || stat.size > maxBytes) {
+    throw new Error('Unsupported worktree entry');
+  }
+  const bytes = stat.isSymbolicLink() ? await readlink(file, { encoding: 'buffer' }) : await readFile(file);
+  const hash = createHash('sha256').update(String(stat.mode & 0o170100)).update(bytes).digest('hex');
+  if (lines !== undefined) return { hash, lines, lineHashes: lineHashes(bytes) };
+  if (bytes.includes(0)) return { hash, lines: null };
+  let count = 0;
+  for (const byte of bytes) if (byte === 10) count++;
+  if (bytes.length && bytes[bytes.length - 1] !== 10) count++;
+  return { hash, lines: count, lineHashes: lineHashes(bytes) };
+}
+
+/**
+ * Extend GitChangeSetNumstatReader's diff + ls-files strategy to discover
+ * paths. Its supplied-path API resolves HEAD anew and tolerates partial reads,
+ * neither of which is safe for attribution. Never write the index or objects.
+ */
+export class WorktreeChangeTracker {
+  async head(cwd: string): Promise<string | null> {
+    try {
+      const value = (await git(cwd, ['rev-parse', '--verify', 'HEAD'])).trim();
+      return sha.test(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Use the remote default branch, never the feature branch's tracking tip. */
+  async baseCommit(cwd: string, headSha: string | null): Promise<string | null> {
+    if (!headSha || !sha.test(headSha)) return null;
+    try {
+      const remoteHead = (await git(cwd, [
+        'for-each-ref', '--format=%(symref)', 'refs/remotes/origin/HEAD',
+      ])).trim();
+      const baseRef = remoteHead || 'refs/remotes/origin/main';
+      if (!baseRef.startsWith('refs/remotes/origin/')) return null;
+      const base = (await git(cwd, ['merge-base', '--all', headSha, baseRef])).trim();
+      // base_commit and head_sha are different facts and may legitimately hold the same SHA
+      // (the run started on the default branch's own tip): do not discard a known value.
+      return sha.test(base) ? base : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async snapshot(cwd: string, baseSha: string | null): Promise<Snapshot | null> {
+    if (!baseSha || !sha.test(baseSha)) return null;
+    try {
+      const root = await realpath((await git(cwd, ['rev-parse', '--show-toplevel'])).replace(/\n$/, ''));
+      const raw = fields(await git(root, [
+        'diff', '--no-ext-diff', '--no-textconv', '--raw', '--numstat', '-z',
+        '--find-renames', '--ignore-submodules=none', '--end-of-options', baseSha, '--',
+      ]));
+      const untracked = fields(await git(root, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name']));
+      const deleted = new Set<string>();
+      const files = new Map<string, FileState>();
+      let cursor = 0;
+      let expected = 0;
+      while (raw[cursor]?.startsWith(':')) {
+        const status = raw[cursor++].split(' ').pop() ?? '';
+        const path = safePath(raw[cursor++]);
+        if (status === 'D') deleted.add(path);
+        else if (status.startsWith('R')) safePath(raw[cursor++]);
+        else if (!['A', 'M', 'T'].includes(status)) return null;
+        expected++;
+      }
+      while (cursor < raw.length) {
+        const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(raw[cursor++]);
+        if (!match) return null;
+        const lines = match[1] === '-' || match[2] === '-' ? null : Number(match[1]) + Number(match[2]);
+        let path = match[3];
+        if (!path) {
+          // Rename numstat carries old and new names separately. Count the edit once.
+          files.set(safePath(raw[cursor++]), { hash: null, lines: 0 });
+          path = raw[cursor++];
+        }
+        safePath(path);
+        files.set(path, deleted.has(path) ? { hash: null, lines } : await fileState(root, path, lines));
+        expected--;
+      }
+      if (expected !== 0) return null;
+      for (const path of untracked) {
+        files.set(safePath(path), await fileState(root, path));
+      }
+      return { root, baseSha, files };
+    } catch {
+      // Partial captures cannot establish ownership. Never log repository paths.
+      return null;
+    }
+  }
+
+  diff(start: Snapshot | null, end: Snapshot | null): WorktreeChanges {
+    if (!start || !end || start.baseSha !== end.baseSha || start.root !== end.root) return unknown;
+    const paths: string[] = [];
+    let linesChanged: number | null = 0;
+    for (const path of new Set([...start.files.keys(), ...end.files.keys()])) {
+      const before = start.files.get(path);
+      const after = end.files.get(path);
+      if (before?.hash === after?.hash) continue;
+      paths.push(path);
+      // Two different dirty versions have no exact pairwise numstat against the base.
+      const lines = before && after ? changedLines(before, after) : (before ?? after)?.lines;
+      if (lines == null) linesChanged = null;
+      else if (linesChanged !== null) linesChanged += lines;
+    }
+    return { source: 'git', paths: paths.sort(), filesChanged: paths.length, linesChanged };
+  }
+}

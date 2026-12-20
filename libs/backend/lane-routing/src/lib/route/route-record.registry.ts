@@ -1,13 +1,20 @@
 import {
   SYSTEM_CLI_TYPES,
   type RouteCalibration,
-  type RouteSpawnFacts,
+  LANE_DEFAULT_MODEL,
+  MACHINE_CAPABILITIES,
+  getDiscoveredContextWindow,
+  type OutcomeDecisionSnapshot,
   type SystemCliType,
   type TaskType,
 } from '@ptah-extension/shared';
 import type { HostPhase, PhaseHints } from '../contracts/route-decide-args.schema';
 import type { ChosenEntry, GateResult } from '../contracts/route-decide-result.schema';
 import type { KnownPhaseExecutor, PhaseKind } from '../ranking/hard-constraints';
+import type { RouteSpawnFacts } from '../route-spawn.types';
+import type { GatheredCall } from '../pipeline/gather';
+import type { PhasePlan } from '../pipeline/phase-plan';
+import { capabilitiesFromTools } from '../ranking/capability';
 import { ROUTE_RECORD_CAP } from '../routing-constants';
 
 const MAX_DECISION_MODEL_ID_LENGTH = 128;
@@ -144,6 +151,51 @@ function routeExecutor(executor: ChosenEntry['executor']): RouteExecutor | null 
   }
 }
 
+type DecisionInputs = GatheredCall & { readonly providersByLane?: ReadonlyMap<string, string> };
+
+// The trace fixes membership and order. Only enrich those IDs from this phase.
+function decisionSnapshot(
+  entry: Pick<ChosenEntry, 'phaseId' | 'model' | 'effort' | 'candidates'>,
+  plan?: PhasePlan,
+  gathered?: DecisionInputs,
+): OutcomeDecisionSnapshot | null {
+  const trace = entry.candidates;
+  if (!trace) return null;
+  const chosenIndex = trace.findIndex(row => row.disposition === 'chosen');
+  if (chosenIndex < 0) return null;
+  const decidedAt = gathered?.nowMs ?? Date.now();
+  const tools = gathered?.toolNamesByPhase?.get(entry.phaseId);
+  const ranked = new Map((plan?.rankedByTotal ?? plan?.ranked ?? []).map(row => [row.candidate.id, row]));
+  const inventory = new Map(plan?.inventory?.map(item => [item.id, item]));
+  const candidates = trace.map(({ candidate: lane, total }, index) => {
+    const rank = ranked.get(lane);
+    const item = rank?.candidate ?? inventory.get(lane);
+    const facts = item?.kind === 'lane' ? item.facts : undefined;
+    const reset = facts?.window?.resetsAt;
+    const capabilities = capabilitiesFromTools(tools?.get(lane) ?? []);
+    const model = index === chosenIndex ? entry.model
+      : rank?.scored.model ?? gathered?.models.get(lane)?.configuredModel?.id ?? LANE_DEFAULT_MODEL;
+    const provider = gathered?.providersByLane?.get(lane);
+    const capacity = provider && model !== LANE_DEFAULT_MODEL ? getDiscoveredContextWindow(model, provider) : 0;
+    return {
+      lane, model,
+      effort: index === chosenIndex ? entry.effort : rank?.scored.effort ?? null,
+      contextTokens: capacity || null,
+      machineCapabilities: MACHINE_CAPABILITIES.filter(value => capabilities.has(value)).sort(),
+      limitState: item?.kind === 'lane' ? item.limitState : null,
+      usedPct: facts?.window?.usedPct ?? null,
+      hoursToReset: reset == null ? null : Math.max(0, reset - decidedAt) / 3_600_000,
+      billing: facts?.billing ?? null,
+      ...(total === null ? {} : { score: total }),
+    };
+  });
+  // Match the shared record's identifier contract before any facts leave routing.
+  const identifier = /^[\w.:@+/~-]{1,200}$/;
+  if (candidates.some(row => !identifier.test(row.lane) || !identifier.test(row.model) ||
+    (row.effort !== null && !identifier.test(row.effort)))) return null;
+  return { decidedAt, chosenIndex, candidates };
+}
+
 export class RouteRecordRegistry implements RouteRecordReader {
   private readonly routes = new Map<string, ReadonlyMap<string, RecordedPhase>>();
 
@@ -174,10 +226,12 @@ export class RouteRecordRegistry implements RouteRecordReader {
 
   store(
     routeId: string,
-    roster: readonly (GateResult['roster'][number] | Pick<ChosenEntry,
-      'status' | 'phaseId' | 'executor' | 'model' | 'belowFloorModel' | 'effort' | 'source' | 'modelProposal'>)[],
+    roster: readonly (GateResult['roster'][number] | (Pick<ChosenEntry,
+      'status' | 'phaseId' | 'executor' | 'model' | 'belowFloorModel' | 'effort' | 'source' | 'modelProposal' | 'candidates'> & { decisionSnapshot?: null }))[],
     decisionModel: string | null,
     options?: {
+      readonly plans?: ReadonlyMap<string, PhasePlan>;
+      readonly gathered?: DecisionInputs;
       readonly sessionId?: string;
       readonly calibration: RouteCalibration | null;
       readonly laneFallbacks?: ReadonlyMap<string, readonly RouteLaneFallback[]>;
@@ -195,6 +249,7 @@ export class RouteRecordRegistry implements RouteRecordReader {
       if (entry.status !== 'chosen') continue;
       const routedEffort = options?.routedEfforts?.get(entry.phaseId);
       const facts: RouteSpawnFacts = {
+        decisionSnapshot: decisionSnapshot(entry, options?.plans?.get(entry.phaseId), options?.gathered),
         routeId,
         calibration,
         phaseId: entry.phaseId,

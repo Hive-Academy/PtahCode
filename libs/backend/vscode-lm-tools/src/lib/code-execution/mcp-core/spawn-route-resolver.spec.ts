@@ -401,6 +401,9 @@ describe('pinned-at-limit spawn warning (R21.2)', () => {
     expect(result.spawnArgs.cli).toBe('codex');
     expect(result.routingBypass).toMatchObject({ pinHeld: true, reason: 'at-limit' });
     expect(result.routingWarnings).toEqual([{ code: 'pinned-at-limit', lane: 'codex', alternative }]);
+    // Policy 'advise' never calls verifyUserPin: a real pin run under it must record
+    // "unknown", not a guessed true/false.
+    expect(result.routing?.facts.userVerifiedPin).toBeNull();
   });
 
   it('warns on a card lane fallback too (route + a different lane held at its limit)', async () => {
@@ -824,6 +827,10 @@ describe('host-verified spawn pins', () => {
     expect(decision.spawnArgs).toMatchObject(selector);
     expect(decision.routing?.facts.laneId).toBe(lane);
     expect(decision.routingWarnings).toBeUndefined();
+    // The caller's own message named this exact lane: verifyUserPin must have confirmed it,
+    // and that real outcome (not a test double) must reach the recorded facts.
+    expect(decision.routing?.facts.source).toBe('pin');
+    expect(decision.routing?.facts.userVerifiedPin).toBe(true);
   });
 
   it.each(['child', 'authenticated-agent', undefined])('does not borrow a parent grant for %s', async callerSessionId => {

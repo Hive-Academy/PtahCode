@@ -265,6 +265,14 @@ export async function resolveSpawnRoute(
     if (selector?.ptahCliId) return verify(deps.callerSessionId, { ptahCliId: selector.ptahCliId }) !== 'named';
     return !selector?.cli || verify(deps.callerSessionId, { cli: selector.cli }) !== 'named';
   };
+  // What to record for a pin run. `null` when the policy never checked (off/advise),
+  // distinct from a check that ran and did not find the lane named.
+  const pinVerifiedState = (selector: Selector | undefined): boolean | null => {
+    if (!verify) return null;
+    if (!deps.callerSessionId) return false;
+    if (selector?.ptahCliId) return verify(deps.callerSessionId, { ptahCliId: selector.ptahCliId }) === 'named';
+    return !!selector?.cli && verify(deps.callerSessionId, { cli: selector.cli }) === 'named';
+  };
   let ignoredLane: string | undefined;
   const dropPin = (lane: string) => {
     ignoredLane ??= lane;
@@ -313,6 +321,7 @@ export async function resolveSpawnRoute(
       facts: {
         ...facts,
         spawnRoutingPolicy: policy,
+        ...(facts.source === 'pin' ? { userVerifiedPin: pinVerifiedState(selector) } : {}),
         ...(reason && facts.belowFloorModel && spawnArgs.model?.trim() === facts.belowFloorModel
           ? { belowFloorModel: undefined } : {}),
       },
@@ -724,6 +733,7 @@ export async function resolveSpawnRoute(
         : undefined;
     return selected(pin, {
       ...ranked?.facts,
+      decisionSnapshot: facts.decisionSnapshot ?? null,
       routeId, phaseId, laneId: namedLane, source: 'pin', pinOverride: true,
       model: ranked?.facts.model ?? 'lane-default',
       effort: ranked?.facts.effort ?? 'lane-default',
