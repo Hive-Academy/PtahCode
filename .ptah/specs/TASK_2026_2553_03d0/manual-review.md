@@ -470,6 +470,71 @@ with it, the full focused suite green (`command-voice-loop.spec.ts` 123/123,
 `-t lint,typecheck -p command-center` both green. No template, style or rendered-state file
 changed, so no visual check is needed this round.
 
+### Independent review of the CodeRabbit fix (before push)
+
+Before pushing the CodeRabbit finding-1/2 fix above, a narrow, read-only `codex` review lane
+checked only the new diff (`0af4b40b3d..HEAD` at the time) for Serious/Blocking defects, per this
+task's own standing practice of a fresh, different-model-family review before every push. It
+returned two Serious findings, both confirmed by the coordinator's own trace of the real code
+before any fix was written:
+
+1. **`retrySpeech()` could stop the active sentence of the very attempt it is retrying.** A
+   multi-sentence reply can have an earlier sentence still playing while a later sibling of the
+   *same* attempt fails (`onSpeechFailure`'s own comment already says so). `retrySpeech()`'s
+   `discardQueued(target.attempt)` call was safe (it only drops queued sentences), but the
+   `nextGroup('reply:retry')` call right after it invalidates `{key: 'reply:retry', attempt:
+   newAttempt - 1}` — and `newAttempt - 1` can equal `target.attempt` itself once `'reply:retry'`
+   is retried a second time (its own `epoch > 1`), stopping the very sentence the comment just
+   above it promises keeps playing. Fixed: `nextGroup(key, keepAttempt?)` takes an attempt its own
+   invalidation must not reach (nor anything after it); `retrySpeech()` passes `target.attempt`.
+   `speakStatus` (the only other caller) passes nothing, so its own behavior is unchanged. Proved
+   with three new tests in `command-voice-loop.spec.ts`: a target of key `'reply'` (not yet
+   retried) is a no-regression guard, green both ways, since a key mismatch already made it safe
+   independently; a target that is itself `'reply:retry'` is the real defect (confirmed red
+   without the fix — the active sentence was replaced); and a dedicated `speakStatus` test confirms
+   its own invalidation still stops the previous status message as before.
+2. **The `attempt` check added to `sameGroup()` reopened a race at a sentence boundary.**
+   `rememberSpoken()`/`lastSpokenGroup` only update when a sentence reaches `'playing'`, so if
+   sentence A ends and sentence B (a different attempt) starts right at onset, by the time onset
+   fires `spokenSeq - 1` and `lastSpokenGroup` already point at B — excluding A from both the
+   sequence test and `sameGroup(attempt)`. Yet the worklet's capture pre-roll (350ms,
+   `pcm-capture.worklet.js`) and the VAD's own onset confirmation time (300ms playing / 120ms not,
+   `vad.ts`) mean the committed clip can still carry A's audio. The peer coordinator's own
+   direction: track real time, not another sequence-number trick. Fixed: `recentSpoken` entries
+   now carry `startedAt`/`endedAt` (closed on every non-`'playing'` state: held, paused, ended or
+   discarded); a new `utteranceClipStart` is computed at onset as `now - onsetMs - preRollMs`,
+   using `vad.ts`'s own `DEFAULT_PLAYBACK_START_MS`/`DEFAULT_SPEECH_START_MS` and a new
+   `pcm-capture.ts` `CAPTURE_PRE_ROLL_MS` (guarded against drift from the worklet's own literal by
+   a dedicated `pcm-capture.spec.ts` test, since the worklet is a plain asset, not a TS module);
+   and a third `OR` condition in `transcribe()`'s existing filter — `entry.endedAt === undefined ||
+   entry.endedAt >= over.clipStart - ECHO_TAIL_TOLERANCE_MS` (250ms, for the output device, the
+   room and the echo-cancellation path's own added delay) — independent of `sameGroup`, and
+   recorded even when nothing is playing or pending at onset (a sentence can end immediately
+   before it). Proved with four new tests in the `'barge-in'` describe block, each confirmed red
+   without its own fix except the cancellation guard (always green, since the cancellation call
+   site was never touched):
+   - "treats a sentence that ended just before the onset as a possible echo even though it is of a
+     different attempt" — the exact race above.
+   - "treats two very short sentences that both ended inside the window as combined echo
+     candidates" — two four-word sentences, neither alone containing the five-word transcript used,
+     only their join; proves both passed the filter, not just one.
+   - "a sentence stopped mid-way is an echo candidate only while still inside its own capture
+     window" — one scenario, two phases: filtered when recent, kept as real speech once well past
+     the window.
+   - "does not cancel a different, newer reply just because the spoken-over sentence is still
+     within the time window" — the second `sameGroup` call site (cancellation), confirming the new
+     time rule was not wired into it.
+   Two pre-existing tests needed a real time gap added (`h.advance(...)`, or a manually-pushed
+   entry's `endedAt` set far in the past) once elapsed time started to matter: the test harness's
+   fake clock does not advance on its own, so a test that never called `h.advance` would otherwise
+   make every `recentSpoken` entry look time-fresh regardless of its own narrative.
+
+Both findings fixed, each with its own red-before/green-after test; full focused suite green
+(`command-voice-loop.spec.ts` 130/130, `pcm-capture.spec.ts`, `tts-playback-queue.spec.ts`,
+`vad.spec.ts` all green — 172/172 across the voice folder), `npm run verify -- --related
+-p command-center` and `-t lint,typecheck -p command-center` both green, privacy scan clean. No
+template, style or rendered-state file changed, so no visual check is needed this round either.
+
 ## Verdict
 
 Round 7's redesign, and the round-7-attack review's three findings (2 Serious + 1 Moderate) on top
@@ -493,6 +558,12 @@ row (agents/elapsed/tokens) while agents are running. Nothing interactive is cov
 this PR; see `visual-review.md` for detail.
 
 #1961 was marked ready for review at `0af4b40b3d` and CodeRabbit's automated review then posted
-the two findings fixed above. Both are now committed, with their own red/green tests, on top of
-that head. PR #1961 is open against `main` (not merged — that stays the user's own call) and CI
-is running on the new head.
+the two findings fixed above (commit `cf54dfb939` + docs `a03f162aad`). Before pushing, this
+task's own standing practice of one fresh independent review ran again on that exact diff and
+returned two further Serious findings, both fixed in a new commit (`a40cd6491c`, see the
+"Independent review of the CodeRabbit fix" section above), each with its own red-before/green-
+after test. A second, narrower independent review of the full new diff (`0af4b40b3d..a40cd6491c`)
+is the only remaining gate before push, per the peer coordinator's own instruction: only a
+regression against `main`, or a fault in the new code, stops the push; any other finding becomes
+a follow-up, not a blocker. PR #1961 is open against `main` (not merged — that stays the user's
+own call).
