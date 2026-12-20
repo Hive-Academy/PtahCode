@@ -65,6 +65,13 @@ export type CloseOutStartResult = CloseOutLookup;
 type StepResult = {
   readonly state: 'ok' | 'failed' | 'refused' | 'skipped';
   readonly reason: string | null;
+  /**
+   * Counts only, never free text: what the step actually recorded. An `ok`
+   * with no detail hid a harvest that wrote nothing 46 times out of 46
+   * (TASK_2026_2554), so a step that can produce nothing MUST report its
+   * count here.
+   */
+  readonly detail?: string | null;
 };
 
 @injectable()
@@ -386,14 +393,36 @@ export class TaskCloseOutService {
       'learning',
       async () => {
         const result = await this.harvest.harvestTask(mainRoot, taskId);
-        if (
-          result.outcome === 'harvested' ||
-          result.outcome === 'already-harvested'
-        )
-          return { state: 'ok', reason: null };
+        // Counts only. `harvested` with nothing recorded is the honest common
+        // case and must not read as a success: it becomes `skipped` with
+        // `no-grade-evidence` so a silent zero is visible (TASK_2026_2554).
+        // A port that reports no count is treated as nothing recorded, never
+        // as a success: a silent zero is exactly what this step used to hide.
+        const graded = result.graded ?? 0;
+        const reconciled = result.reconciled ?? 0;
+        const detail = `graded=${graded} reconciled=${reconciled}`;
+        // `already-harvested` is NOT a silent zero. It means the marker
+        // already matches the artifacts, so the grading happened in an earlier
+        // pass — the bulk or automatic harvester, or a retry whose first
+        // attempt wrote the marker and then failed. That exit returns
+        // `graded: 0` by construction, because THIS call wrote nothing, not
+        // because nothing exists. Folding it into the zero test below would
+        // replace the old silent zero with a new false one, and `skipped` is
+        // terminal, so the wrong row would stay (TASK_2026_2554).
+        if (result.outcome === 'already-harvested')
+          return { state: 'ok', reason: 'already-harvested', detail };
+        if (result.outcome === 'harvested') {
+          if (graded === 0 && reconciled === 0)
+            return {
+              state: 'skipped',
+              reason: 'no-grade-evidence',
+              detail,
+            };
+          return { state: 'ok', reason: null, detail };
+        }
         if (result.outcome === 'not-completed')
-          return { state: 'failed', reason: 'task-not-completed' };
-        return { state: 'failed', reason: result.outcome };
+          return { state: 'failed', reason: 'task-not-completed', detail };
+        return { state: 'failed', reason: result.outcome, detail };
       },
       false,
       manual,
@@ -501,7 +530,13 @@ export class TaskCloseOutService {
       );
       result = { state: 'failed', reason: 'dependency-failed' };
     }
-    this.store.finishCloseOutStep(runId, name, result.state, result.reason);
+    this.store.finishCloseOutStep(
+      runId,
+      name,
+      result.state,
+      result.reason,
+      result.detail ?? null,
+    );
   }
 
   private canStartStep(

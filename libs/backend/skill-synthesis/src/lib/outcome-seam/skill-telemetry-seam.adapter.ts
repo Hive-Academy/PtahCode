@@ -1,7 +1,8 @@
 import { inject, injectable } from 'tsyringe';
-import type {
-  SkillTelemetrySeam,
-  SubagentRunTelemetry,
+import {
+  subagentRunId,
+  type SkillTelemetrySeam,
+  type SubagentRunTelemetry,
 } from '@ptah-extension/lane-outcomes';
 
 import {
@@ -9,6 +10,9 @@ import {
   type SubagentRunRow,
 } from '../skill-invocation-event.store';
 import { SessionVerdictStore } from '../archaeology/session-verdict.store';
+
+/** Taken from the one shared helper so this adapter cannot drift from the recorder. */
+const SUBAGENT_RUN_PREFIX = subagentRunId('');
 
 const UNMATCHED: SubagentRunTelemetry = {
   match: 'unmatched',
@@ -39,15 +43,31 @@ export class SkillTelemetrySeamAdapter implements SkillTelemetrySeam {
     const result = new Map<string, SubagentRunTelemetry>();
     if (runIds.length === 0) return result;
     const ids = [...new Set(runIds)];
-    const agentIds = ids.map((id) =>
-      id.startsWith('subagent:') ? id.slice('subagent:'.length) : id,
-    );
-    const rows = this.events.findSubagentRuns(agentIds);
+    // An event stored before TASK_2026_2554 carries the BARE agent id, and one
+    // stored after it carries the shared lane form. Old rows are never rewritten,
+    // so probe both spellings and map whatever comes back to the id the caller
+    // asked for. Probing the bare form alone lost the telemetry of every run
+    // recorded after the write site was fixed.
+    const canonicalFor = new Map<string, string>();
+    const probes: string[] = [];
+    for (const id of ids) {
+      const bare = id.startsWith(SUBAGENT_RUN_PREFIX)
+        ? id.slice(SUBAGENT_RUN_PREFIX.length)
+        : id;
+      for (const probe of [bare, subagentRunId(bare)]) {
+        if (canonicalFor.has(probe)) continue;
+        canonicalFor.set(probe, id);
+        probes.push(probe);
+      }
+    }
+    const rows = this.events.findSubagentRuns(probes);
     const grouped = new Map<string, SubagentRunRow[]>();
-    for (const row of rows)
-      grouped.set(row.run_id, [...(grouped.get(row.run_id) ?? []), row]);
+    for (const row of rows) {
+      const key = canonicalFor.get(row.run_id) ?? row.run_id;
+      grouped.set(key, [...(grouped.get(key) ?? []), row]);
+    }
     for (let i = 0; i < ids.length; i++) {
-      const matches = grouped.get(agentIds[i]) ?? [];
+      const matches = grouped.get(ids[i]) ?? [];
       result.set(
         ids[i],
         matches.length === 1

@@ -5,6 +5,7 @@ import { join, sep } from 'node:path';
 import { normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
 import { MIGRATIONS } from '@ptah-extension/persistence-sqlite';
 import { ROLE_PHASE_ALIASES } from '@ptah-extension/shared';
+import { subagentRunId } from '@ptah-extension/lane-outcomes';
 import { resolveOpener, type TestDatabase } from './queue/queue-db.test-support';
 import { groupGradeAttributions, SkillTaskGradeStore, type SkillTaskGrade } from './skill-task-grade.store';
 
@@ -105,6 +106,31 @@ maybe('SkillTaskGradeStore', () => {
     } finally { db.close(); }
   });
 
+  // TASK_2026_2554: `skill_registry` is filled from `mirror.listClones`, so it
+  // holds cloned plugin items only and never an authored agent. Requiring a
+  // registry row for a subagent event discarded all 291 of them in production.
+  it('admits a subagent event for a known role with no registry row, and still drops an unknown role', () => {
+    const { db, store } = setup();
+    try {
+      setupAttributionTables(db);
+      db.exec('DELETE FROM skill_registry');
+      const root = '/workspace';
+      const insertEvent = db.prepare(`INSERT INTO skill_invocation_events
+        VALUES (?, 'subagent', ?, ?, ?, ?, ?)`);
+      // `code-logic-reviewer` maps through `phaseKindForRole`; `mystery-agent`
+      // maps to nothing and must stay out.
+      insertEvent.run('known', 'code-logic-reviewer', 'known-run', 'session', root, grade.taskId);
+      insertEvent.run('unknown', 'mystery-agent', 'unknown-run', 'session', root, grade.taskId);
+
+      const found = store.findAttributions(grade.taskId, root);
+
+      expect(found).toEqual([
+        expect.objectContaining({ kind: 'agent', slug: 'code-logic-reviewer' }),
+      ]);
+      expect(found.map((row) => row.slug)).not.toContain('mystery-agent');
+    } finally { db.close(); }
+  });
+
   it('admits mapped and exact registered lane roles and preserves lane executor and phase metadata', () => {
     const { db, store } = setup();
     try {
@@ -157,15 +183,19 @@ maybe('SkillTaskGradeStore', () => {
       insertLink.run(worktree, 'shared-session', grade.taskId);
       insertLink.run(main, 'shared-session', 'TASK_2026_999');
       insertEvent.run('worktree-event', 'worktree-event', 'shared-session', worktree, grade.taskId);
-      insertLane(db, { runId: 'foreign-lane', role: 'writer', executorKind: 'cli', phaseKind: 'review', root: nested });
+      // A `subagent` event joins its lane row through the normalized run id
+      // (`subagentRunId`), so the lane row carries that same form. The bare pairing
+      // this fixture used before never occurs: every subagent lane row the recorder
+      // writes is prefixed (TASK_2026_2554).
+      insertLane(db, { runId: subagentRunId('foreign-lane'), role: 'writer', executorKind: 'cli', phaseKind: 'review', root: nested });
       insertLane(db, { runId: 'own-lane', role: 'writer', executorKind: 'subagent', phaseKind: null, root: worktree });
       const mainEvent = expect.objectContaining({
-        attributionKey: 'run:foreign-lane', finalReview: null, phaseKind: null, executorKind: null,
+        attributionKey: `run:${subagentRunId('foreign-lane')}`, finalReview: null, phaseKind: null, executorKind: null,
       });
       expect(store.findAttributions(grade.taskId, main)).toEqual([mainEvent]);
       expect(store.findAttributions(grade.taskId, main, [main, worktree])).toEqual([
         mainEvent,
-        expect.objectContaining({ attributionKey: 'run:worktree-event' }),
+        expect.objectContaining({ attributionKey: `run:${subagentRunId('worktree-event')}` }),
         expect.objectContaining({ attributionKey: 'run:own-lane' }),
       ]);
       expect(store.attributionFingerprint(grade.taskId, main, [main, worktree]))
@@ -202,7 +232,9 @@ maybe('SkillTaskGradeStore', () => {
         (id, source, skill_slug, run_id, session_id, workspace_root, task_id)
         VALUES (?, ?, ?, ?, ?, ?, ?)`).run('event-1', 'subagent', 'writer', 'run-1', 'session-1', `${root}${sep}`, grade.taskId);
       expect(store.findAttributions(grade.taskId, root)).toEqual([
-        expect.objectContaining({ kind: 'agent', slug: 'writer', attributionKey: 'run:run-1' }),
+        // A `subagent` event keys on the normalized lane run id, so an event stored
+        // with the bare id before TASK_2026_2554 still reads as the lane form.
+        expect.objectContaining({ kind: 'agent', slug: 'writer', attributionKey: `run:${subagentRunId('run-1')}` }),
       ]);
       expect(store.findAttributions(grade.taskId, join(process.cwd(), 'other'))).toEqual([]);
     } finally { db.close(); }
