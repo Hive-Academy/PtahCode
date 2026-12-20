@@ -75,8 +75,8 @@ export interface VoiceLatencyMark {
 interface QueuedTurn {
   readonly minPulseSeq: number | undefined;
   readonly origin: number | null;
-  /** The 'reply' group epoch reserved when this turn was confirmed sent; null for an untracked (peer/lane/child) arm. */
-  readonly replyEpoch: number | null;
+  /** The 'reply' group epoch reserved at the moment this turn was armed. */
+  readonly replyEpoch: number;
 }
 
 interface CancelledDraft {
@@ -152,12 +152,14 @@ export class CommandVoiceLoop {
   private awaitingBoundary = false;
   private awaitingTurnToken: number | null = null;
   private currentReplyOrigin: number | null = null;
-  /** The 'reply' group epoch reserved for the turn now awaited; null for an untracked (peer/lane/child) turn. */
+  /** The 'reply' group epoch reserved for the turn now awaited; null while none is. */
   private currentReplyEpoch: number | null = null;
   private nextTurnToken = 0;
   private readonly queuedTurns: QueuedTurn[] = [];
   private firstReplyAfterStart = true;
   private lastReply = '';
+  /** The 'reply' group epoch `lastReply` was spoken under; null once retired. */
+  private lastReplyEpoch: number | null = null;
   private captionTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly latencyMarks: VoiceLatencyMark[] = [];
   private autoFinishTimer: ReturnType<typeof setTimeout> | null = null;
@@ -459,6 +461,9 @@ export class CommandVoiceLoop {
   public retrySpeech(): void {
     if (!this.lastReply) return;
     this.store.setVoiceError(null);
+    // A newer confirmed send has moved past the epoch this reply was valid
+    // under: retrying it would let a superseded reply start after all (R2).
+    if (this.lastReplyEpoch !== this.groupEpochs.get('reply')) return;
     this.enqueueSpoken(this.lastReply, this.nextGroup('reply:retry'));
   }
 
@@ -468,22 +473,15 @@ export class CommandVoiceLoop {
 
   // ----------------------------------------------------------------- turns
 
-  /**
-   * The voice service arms a turn for every accepted send. `tracked` is
-   * false only for a backend-started turn (task notification, agent report,
-   * child completion) armed retroactively, with no confirmed human send of
-   * its own: it gets its own never-shared, never-invalidated reply key (R3)
-   * instead of reserving a 'reply' epoch, so it can never be the one that
-   * silences — or is silenced by — a human send's reply (R2).
-   */
-  public armTypedTurn(minPulseSeq?: number, tracked = true): void {
+  /** The voice service arms a turn for every accepted send, human or retroactive. */
+  public armTypedTurn(minPulseSeq?: number): void {
     const origin = this.pendingSendOrigin;
     this.pendingSendOrigin = null;
     if (!this.active) return;
     // Reserved now, at the confirmed-arm moment, not at dispatch: a send
     // that is later refused or fails never arms, so it never invalidates an
     // older, still-valid reply (R2's own admission must still succeed first).
-    const replyEpoch = tracked ? this.nextGroup('reply').epoch : null;
+    const replyEpoch = this.nextGroup('reply').epoch;
     if (this.awaitingBoundary) {
       this.queuedTurns.push({ minPulseSeq, origin, replyEpoch });
       return;
@@ -502,13 +500,12 @@ export class CommandVoiceLoop {
   /**
    * The group this turn's reply or failure status speaks under: the 'reply'
    * epoch reserved when it was armed, if a newer confirmed send has not
-   * already moved past it (R2); its own dedicated key when it was armed
-   * untracked (R3); or `null` when a newer send superseded it — the text
-   * still reached the user through the durable chat write, just not aloud.
+   * already moved past it (R2); `null` when a newer send superseded it — the
+   * text still reached the user through the durable chat write, just not
+   * aloud. Shared by every turn, human or retroactive, by design.
    */
-  private replyGroupForTurn(turnToken: number): SpeechGroup | null {
+  private replyGroupForTurn(): SpeechGroup | null {
     const epoch = this.currentReplyEpoch;
-    if (epoch === null) return this.nextGroup(`reply:${turnToken}`);
     return epoch === this.groupEpochs.get('reply')
       ? { key: 'reply', epoch }
       : null;
@@ -537,7 +534,8 @@ export class CommandVoiceLoop {
       this.store.setVoiceError(null);
     if (speak) {
       this.lastReply = toSpokenText(assistantText, 'reply');
-      const group = this.replyGroupForTurn(turnToken);
+      this.lastReplyEpoch = this.currentReplyEpoch;
+      const group = this.replyGroupForTurn();
       if (group) {
         this.enqueueSpoken(
           this.lastReply || 'The turn finished without a spoken reply.',
@@ -561,7 +559,7 @@ export class CommandVoiceLoop {
           ? 'The turn stopped responding. Please try again.'
           : 'The turn could not finish. Please try again.';
       this.store.setVoiceError({ kind: 'chat', message });
-      const group = this.replyGroupForTurn(turnToken);
+      const group = this.replyGroupForTurn();
       if (group) {
         const spoken = toSpokenText(message, 'status');
         if (spoken) this.enqueueSpoken(spoken, group);
@@ -1168,7 +1166,13 @@ export class CommandVoiceLoop {
       threw = true;
     }
     // An exit or cancel retired this draft mid-send; the next draft owns the mic state.
-    if (this.draft.snapshot().generation !== snapshot.generation) return result;
+    if (this.draft.snapshot().generation !== snapshot.generation) {
+      // sendNow already opened the submit window; release it here too, or a
+      // clip parked during the send would keep it closed forever and hang
+      // every future transcribe() call that awaits submitWindow.settled().
+      this.releaseParkedClips(result);
+      return result;
+    }
     this.pendingSendOrigin = null;
     if (threw) {
       this.store.setSendError('failed');

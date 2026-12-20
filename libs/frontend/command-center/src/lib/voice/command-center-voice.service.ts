@@ -77,6 +77,8 @@ export class CommandCenterVoiceService {
   public readonly turnAbortable = computed(
     () => this.isTurnStreaming() || this.voice.hasPendingSpeechWork,
   );
+  /** True while the marked tab's backend turn is streaming, exposed as a signal. */
+  public readonly turnStreaming = computed(() => this.isTurnStreaming());
   /** Last terminal pulse seen for the marked tab, so only new replies are captioned. */
   private replyCaptionMark: { tabId: string | null; seq: number } = {
     tabId: null,
@@ -252,7 +254,7 @@ export class CommandCenterVoiceService {
       if (!rootId) return;
       this.store.setProjection(rootId, projection.nodes, projection.edges);
     });
-    trackTurnStatus(this.tabs, this.store, this.turnAbortable);
+    trackTurnStatus(this.tabs, this.store, this.turnStreaming);
     effect(() => {
       const tabId = this.store.markedTabId();
       const pulse = tabId
@@ -289,10 +291,7 @@ export class CommandCenterVoiceService {
         // A send that started before any tab was marked (push-to-talk ahead
         // of binding) has no tabId to track yet, so it fences every tab.
         if (this.pendingSendTabs.has(tabId) || this.pendingUnboundSend) return;
-        // Untracked (R3): this turn has no human send of its own reserving a
-        // 'reply' epoch, so it gets its own never-shared key instead — it can
-        // never be the one that silences, or is silenced by, a human reply.
-        this.voice.armTypedTurn(this.deliveredPulseSeq, false);
+        this.voice.armTypedTurn(this.deliveredPulseSeq);
         armed = this.armedTurns[0];
         if (!armed || armed.tabId !== tabId) return;
       }

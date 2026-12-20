@@ -460,6 +460,45 @@ describe('CommandCenterPageController', () => {
     );
   });
 
+  it('settles status at the terminal pulse even while a reply is still speaking (TASK_2026_2553_03d0 #3)', () => {
+    tabs.set([
+      { id: 'root-tab', status: 'streaming', claudeSessionId: 'session' },
+    ]);
+    page.store.setSession('root-tab', 'session', '/workspace');
+    page.store.setSessionStatus('running');
+    TestBed.tick();
+    // Speech for an earlier reply is still queued/playing when the backend
+    // turn ends: Stop must stay abortable from it, but settling the session
+    // status must not wait for it (it is keyed off the backend turn alone).
+    page.store.setVoiceSpeechQueued(true);
+    tabs.set([
+      { id: 'root-tab', status: 'loaded', claudeSessionId: 'session' },
+    ]);
+    lastTerminalPulseByTab.set(
+      new Map([
+        [
+          'root-tab',
+          {
+            seq: 1,
+            tabId: 'root-tab',
+            sessionId: 'session',
+            workspacePath: '/workspace',
+            revision: 1,
+            phase: 'idle',
+            terminalReason: 'completed',
+            lastAssistantMessage: 'Done',
+            classification: 'success',
+            title: 'Command Center',
+            occurredAt: Date.now(),
+          },
+        ],
+      ]),
+    );
+    TestBed.tick();
+    expect(page.turnAbortable()).toBe(true);
+    expect(page.store.sessionStatus()).toBe('idle');
+  });
+
   it('keeps running when an older terminal pulse arrives during a second turn', () => {
     const pulse = (seq: number): TerminalTurnPulse => ({
       seq,
@@ -1054,10 +1093,9 @@ describe('CommandCenterPageController', () => {
     const enqueueSpoken = jest.fn();
     page.voice['enqueueSpoken'] = enqueueSpoken;
     const caption = jest.spyOn(page.voice, 'showReplyCaption');
-    page.voice['awaitingBoundary'] = true;
-    page.voice['awaitingTurnToken'] = 1;
-    page.voice['nextTurnToken'] = 1;
-    page.voice['options'].onVoiceSend?.(1);
+    // Arms for real, so the reserved 'reply' epoch actually matches the one
+    // current at boundary time, not just the awaiting-turn bookkeeping.
+    page.voice.armTypedTurn();
     TestBed.tick();
     const pulse: TerminalTurnPulse = {
       seq: 1,

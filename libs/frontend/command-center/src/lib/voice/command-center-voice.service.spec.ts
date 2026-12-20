@@ -257,13 +257,109 @@ describe('CommandCenterVoiceService', () => {
     expect(service.turnAbortable()).toBe(true);
   });
 
-  it('still speaks a backend-started reply with no prior send (lane/child completion, R3)', async () => {
+  it('still speaks a backend-started reply with no prior send (lane/child completion)', async () => {
     const { service, reply } = await start();
     // No sendCommand first: this pulse has no armed human send of its own,
-    // so the service arms it retroactively and untracked — it must still
-    // reach the user, independent of the shared human 'reply' epoch.
+    // so the service arms it retroactively — it must still reach the user.
     await reply();
     expect(service.turnAbortable()).toBe(true);
+  });
+
+  it('keeps the user\'s own two replies after a same-tab peer reply is misattributed and dropped, and leaves a clean state after (TASK_2026_2553_03d0 pulse misattribution)', async () => {
+    const { rpc, pulses, service, tabId } = await start();
+    const tick = async () => {
+      TestBed.tick();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      TestBed.tick();
+    };
+    // Each reply's sentence only counts as finished once its audio element's
+    // 'onended' fires (browserAudioFactory sets this instead of listening),
+    // so capture every Audio instance created and end the latest one on cue.
+    const audioInstances: HTMLAudioElement[] = [];
+    const OriginalAudio = window.Audio;
+    window.Audio = function (this: unknown, src?: string): HTMLAudioElement {
+      const instance = new OriginalAudio(src);
+      audioInstances.push(instance);
+      return instance;
+    } as unknown as typeof Audio;
+    const endLatestAudio = () => audioInstances.at(-1)?.onended?.(new Event('ended'));
+    try {
+
+    // A is armed first.
+    await service.sendCommand('Message A');
+
+    // A same-tab peer/lane completion arrives before A's own completion. The
+    // service's pulse correlation has no origin check, so it wrongly treats
+    // this as A's own completion and arms its reply under A's epoch. Hold
+    // its synthesis pending so it is still unplayed when B is sent.
+    let resolvePeerSynth!: (value: {
+      success: true;
+      data: typeof clip & { ok: true };
+    }) => void;
+    const peerSynth = new Promise<{
+      success: true;
+      data: typeof clip & { ok: true };
+    }>((resolve) => {
+      resolvePeerSynth = resolve;
+    });
+    rpc.call.mockImplementationOnce(() => peerSynth);
+    pulses.set([
+      { tabId, seq: 1, classification: 'success', lastAssistantMessage: 'Peer reply text' },
+    ]);
+    await tick();
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+    // B is confirmed before the peer reply starts playing: this bumps the
+    // shared 'reply' epoch and invalidates/drops the still-pending peer
+    // sentence (the accepted PR 1 limit, not a regression).
+    await service.sendCommand('Message B');
+
+    // The peer's synthesis finishes late; it must never play.
+    resolvePeerSynth({ success: true, data: { ...clip, ok: true } });
+    await tick();
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+    // A's real completion lands in B's slot and speaks; B's real completion
+    // then finds no arm, is armed retroactively, and speaks on its own.
+    // Fact 1: both of the user's own sends still get their reply spoken.
+    pulses.set([
+      { tabId, seq: 2, classification: 'success', lastAssistantMessage: 'Reply to A' },
+    ]);
+    await tick();
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+    endLatestAudio();
+    await tick();
+
+    pulses.set([
+      { tabId, seq: 3, classification: 'success', lastAssistantMessage: 'Reply to B' },
+    ]);
+    await tick();
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+    endLatestAudio();
+    await tick();
+
+    const synthesizedTexts = rpc.call.mock.calls
+      .filter(([method]) => method === 'voice:synthesize')
+      .map(([, params]) => (params as { text: string }).text);
+    expect(synthesizedTexts).toEqual(['Peer reply text', 'Reply to A', 'Reply to B']);
+
+    // Fact 3: state is clean afterward — no leftover armed turn, Stop is
+    // gone, and the next voice send still works normally.
+    expect(service.turnAbortable()).toBe(false);
+    expect(service['armedTurns']).toEqual([]);
+
+    await service.sendCommand('Message C');
+    pulses.set([
+      { tabId, seq: 4, classification: 'success', lastAssistantMessage: 'Reply to C' },
+    ]);
+    await tick();
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(3);
+    endLatestAudio();
+    await tick();
+    expect(service.turnAbortable()).toBe(false);
+    } finally {
+      window.Audio = OriginalAudio;
+    }
   });
 
   it.each(['close', 'reset', 'forceClose'] as const)('ends voice only for the marked tab on %s', async (kind) => {

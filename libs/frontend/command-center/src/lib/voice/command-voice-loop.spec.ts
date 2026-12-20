@@ -1075,6 +1075,32 @@ describe('CommandVoiceLoop', () => {
       }
     });
 
+    it('ignores Retry once a newer message has superseded the failed reply (TASK_2026_2553_03d0 #2 / R2 review §4)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      // A newer confirmed send moves past the epoch this reply was valid
+      // under: Retry must not let a superseded reply start after all.
+      h.loop.armTypedTurn();
+
+      h.loop.retrySpeech();
+      await flush();
+      await flush();
+
+      expect(h.audio.play).not.toHaveBeenCalled();
+      expect(
+        h.rpc.call.mock.calls.filter(([method]) => method === 'voice:synthesize')
+          .length,
+      ).toBe(1);
+    });
+
     it('reports empty synthesis and advances to the next sentence', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
@@ -1452,6 +1478,41 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.micState()).toBe('hands-free-paused');
     });
 
+    it('releases the submit window when a mode change retires the draft mid-send (TASK_2026_2553_03d0 #1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      h.loop.editDraft('Run the tests');
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      expect(h.loop['submitWindow'].isOpen).toBe(true);
+
+      // Pausing moves the mic state out of 'sending', which unblocks setMicMode
+      // while the send is still in flight.
+      await h.loop.pauseListening();
+      expect(await h.loop.setMicMode('tap')).toBe(true);
+
+      let settled = false;
+      void h.loop.sendSettled().then(() => (settled = true));
+
+      send.resolve('sent');
+      await finished;
+      await flush();
+
+      // Without releasing the window on the generation-change early return,
+      // this never settles and every later transcribe() call hangs forever.
+      expect(settled).toBe(true);
+      expect(h.loop['submitWindow'].isOpen).toBe(false);
+      // setMicMode carried the in-flight text into the new generation; the
+      // parked clip's transcript lands there instead of hanging forever.
+      await h.transcribe('b', 'then lint the lib');
+      await flush();
+      expect(h.store.draft().text).toBe('Run the tests then lint the lib');
+    });
+
     it('stop work silences every queued group and cuts the agent line (4813966834)', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
@@ -1653,12 +1714,44 @@ describe('CommandVoiceLoop', () => {
       expect(h.loop['playback'].hasPending).toBe(true);
     });
 
-    it('still speaks an untracked (peer/lane/child) reply, independent of the shared reply epoch', async () => {
+    it('speaks only the still-relevant reply after three quick messages, without losing an older failure', async () => {
       const h = createHarness('tap');
       await h.loop.start();
-      h.loop.armTypedTurn(undefined, false);
-      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
-      h.loop.onTurnBoundary('A signal finished.', token);
+
+      h.loop.editDraft('Message A');
+      await h.loop.finishDraft();
+      await flush();
+      h.loop.armTypedTurn();
+      const tokenA = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+
+      // B and C queue behind A (still awaited), but each reserves its own
+      // 'reply' epoch the moment it is armed, not once it is finally awaited.
+      h.loop.editDraft('Message B');
+      await h.loop.finishDraft();
+      await flush();
+      h.loop.armTypedTurn();
+
+      h.loop.editDraft('Message C');
+      await h.loop.finishDraft();
+      await flush();
+      h.loop.armTypedTurn();
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+
+      // A fails while already superseded by B and C: the failure is still
+      // recorded (not lost), even though it is not spoken.
+      h.loop.abandonTurn(tokenA, 'failed');
+      expect(h.store.voiceError()?.kind).toBe('chat');
+      expect(h.loop['playback'].hasPending).toBe(false);
+
+      // B becomes the awaited turn next; its reply is stale too.
+      const tokenB = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply to B.', tokenB);
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(false);
+
+      // C, the still-relevant message, finally gets to speak.
+      const tokenC = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('Reply to C.', tokenC);
       await flush();
       expect(h.loop['playback'].hasPending).toBe(true);
     });
