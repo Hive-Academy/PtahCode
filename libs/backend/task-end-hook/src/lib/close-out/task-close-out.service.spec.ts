@@ -1,8 +1,16 @@
 import 'reflect-metadata';
+import { container } from 'tsyringe';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
+import {
+  LANE_OUTCOME_PIPELINE,
+  LANE_OUTCOME_TOKENS,
+} from '@ptah-extension/lane-outcomes';
+import { TASK_END_TOKENS } from '../di/tokens';
 import { statSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Logger } from '@ptah-extension/vscode-core';
+import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type {
   ITaskCloseOutStore,
   CloseOutIdentity,
@@ -165,9 +173,115 @@ class Store implements ITaskCloseOutStore {
 }
 
 describe('TaskCloseOutService', () => {
+  function outcomeHost() {
+    const host = container.createChildContainer();
+    const db = {};
+    const log = logger();
+    const drainLaneCaptures = jest.fn().mockResolvedValue(undefined);
+    const flush = jest.fn().mockResolvedValue(undefined);
+    const get = jest
+      .fn()
+      .mockReturnValueOnce({ entries: [{}] })
+      .mockReturnValue({ entries: [] });
+    const backfill = jest.fn(
+      async (
+        _db: unknown,
+        _storage: string,
+        _request: unknown,
+        drain: () => Promise<boolean>,
+      ) => {
+        if (!(await drain())) throw new Error('incomplete journal');
+      },
+    );
+    host.registerInstance(TASK_END_TOKENS.STORE, new Store());
+    host.registerInstance(TASK_END_TOKENS.CURATION_PORT, {
+      curateEndedSession: jest.fn(),
+    });
+    host.registerInstance(TASK_END_TOKENS.HARVEST_PORT, {
+      harvestTask: jest.fn(),
+    });
+    host.registerInstance(TASK_END_TOKENS.GIT_CLEANUP_PORT, {
+      inspectTaskWorktree: jest.fn(),
+      removeWorktree: jest.fn(),
+      deleteBranch: jest.fn(),
+    });
+    host.registerInstance(TOKENS.LOGGER, log);
+    host.registerInstance(Symbol.for('PtahLanePrBackfill'), backfill);
+    host.registerInstance(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {
+      isOpen: true,
+      db,
+    });
+    host.registerInstance(PLATFORM_TOKENS.PLATFORM_INFO, {
+      globalStoragePath: '/storage',
+    });
+    host.registerInstance(PLATFORM_TOKENS.STATE_STORAGE, { get });
+    host.registerInstance(LANE_OUTCOME_TOKENS.RECORDER, { drainLaneCaptures });
+    host.registerInstance(LANE_OUTCOME_PIPELINE, { flush });
+    statTask.mockRejectedValue(Object.assign(new Error(), { code: 'ENOENT' }));
+    return {
+      host,
+      db,
+      log,
+      backfill,
+      drainLaneCaptures,
+      flush,
+      service: host.resolve(TaskCloseOutService),
+    };
+  }
+
   beforeEach(() => {
     statTask.mockReset();
     statTask.mockResolvedValue(statSync(__dirname));
+  });
+
+  it('resolves the linked PR and drains every queued batch, including on a later scan', async () => {
+    const { host, db, service, backfill, drainLaneCaptures, flush } =
+      outcomeHost();
+    await Promise.all([service.run(input), service.run(input)]);
+    expect(backfill).toHaveBeenCalledTimes(1);
+    expect(backfill).toHaveBeenCalledWith(
+      db,
+      '/storage',
+      expect.objectContaining({
+        prKey: 'example/repo#12',
+        repo: 'example/repo',
+        worktreePath: input.worktreePath,
+      }),
+      expect.any(Function),
+      undefined,
+      expect.any(Function),
+    );
+    await expect(backfill.mock.results[0].value).resolves.toBeUndefined();
+    expect(drainLaneCaptures).toHaveBeenCalledTimes(1);
+    expect(flush).toHaveBeenCalledTimes(2);
+    service.recordMerge(input);
+    expect(backfill).toHaveBeenCalledTimes(2);
+    await host.dispose();
+  });
+
+  it('skips unlinked, inconsistent, or conflicting merge identities', async () => {
+    const { host, service, backfill } = outcomeHost();
+    await service.run(input);
+    service.recordMerge({ ...input, linked: false });
+    service.recordMerge({ ...input, worktreePath: '/other' });
+    service.recordMerge({ ...input, prNumber: 13 });
+    service.recordMerge({
+      ...input,
+      prUrl: 'https://github.com/other/repo/pull/12',
+    });
+    expect(backfill).toHaveBeenCalledTimes(1);
+    await host.dispose();
+  });
+
+  it('keeps the merge and cleanup result when outcome collection fails', async () => {
+    const { host, service, backfill, log } = outcomeHost();
+    backfill.mockRejectedValueOnce(new Error('offline'));
+    await expect(service.run(input)).resolves.toMatchObject({ prNumber: 12 });
+    expect(log.warn).toHaveBeenCalledWith(
+      '[task-close-out] PR outcome enrichment unavailable',
+      { reason: 'offline' },
+    );
+    await host.dispose();
   });
 
   it.each(['ENOENT', 'EACCES', 'file'])(

@@ -24,5 +24,6 @@ export function startCliLaneOutcomes(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  // Shared startup owns run capture and drains pending snapshots before disposal.
   startAndRegisterLaneOutcomes(container, logger);
 }
