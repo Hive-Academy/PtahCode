@@ -164,6 +164,7 @@ async function hostVersion(appPath: string): Promise<string | null> {
       typeof manifest.version === 'string' && /^\d+\.\d+\.\d+$/.test(manifest.version)
       ? manifest.version : null;
   } catch {
+    // degradation-audit: optional-capability — host_version is best-effort telemetry; an unreadable manifest is unknown, never guessed.
     return null;
   }
 }

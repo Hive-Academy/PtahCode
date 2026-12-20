@@ -126,6 +126,7 @@ export class WorktreeChangeTracker {
       const value = (await git(cwd, ['rev-parse', '--verify', 'HEAD'])).trim();
       return sha.test(value) ? value : null;
     } catch {
+      // degradation-audit: optional-capability — head_sha is best-effort telemetry; an unreadable HEAD is unknown, never guessed.
       return null;
     }
   }
@@ -144,6 +145,7 @@ export class WorktreeChangeTracker {
       // (the run started on the default branch's own tip): do not discard a known value.
       return sha.test(base) ? base : null;
     } catch {
+      // degradation-audit: optional-capability — base_commit is best-effort telemetry; an unreadable remote ref is unknown, never guessed.
       return null;
     }
   }
@@ -189,7 +191,7 @@ export class WorktreeChangeTracker {
       }
       return { root, baseSha, files };
     } catch {
-      // Partial captures cannot establish ownership. Never log repository paths.
+      // degradation-audit: optional-capability — partial captures cannot establish ownership; never log repository paths.
       return null;
     }
   }

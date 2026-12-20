@@ -133,7 +133,7 @@ function parseJson(raw: string | null, snapshot = false): unknown {
       snapshotKeys(value, (key) => key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()))
       : undefined);
   } catch {
-    // An unreadable optional fact is unknown. Keep the rest of the outcome.
+    // degradation-audit: optional-capability — an unreadable optional fact is unknown. Keep the rest of the outcome.
     return null;
   }
 }

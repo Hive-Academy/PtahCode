@@ -221,6 +221,7 @@ export async function collectPrFacts(
       commits: count,
     })
     .parse(await api(path));
+  // degradation-audit: optional-capability — the exact changed-files list from GitHub is best-effort evidence; a failed or inconsistent page fetch leaves it unknown, never guessed.
   const files =
     metadata.changed_files > 3000
       ? null
@@ -413,7 +414,7 @@ export async function readRunPaths(storage: string, runId: string) {
       .parse(JSON.parse(raw));
     return changes.paths.length === changes.filesChanged ? changes.paths : null;
   } catch {
-    // Absent, malformed and non-Git evidence are all unknown, never empty.
+    // degradation-audit: optional-capability — absent, malformed and non-Git evidence are all unknown, never empty.
     return null;
   }
 }
