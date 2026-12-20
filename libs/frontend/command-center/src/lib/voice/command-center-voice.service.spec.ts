@@ -348,7 +348,8 @@ describe('CommandCenterVoiceService', () => {
     expect(service.turnAbortable()).toBe(false);
     expect(service['armedTurns']).toEqual([]);
 
-    await service.sendCommand('Message C');
+    expect(await service.sendCommand('Message C')).toBe(true);
+    expect(service['armedTurns']).toHaveLength(1);
     pulses.set([
       { tabId, seq: 4, classification: 'success', lastAssistantMessage: 'Reply to C' },
     ]);

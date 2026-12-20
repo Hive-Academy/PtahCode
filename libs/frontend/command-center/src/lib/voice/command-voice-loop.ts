@@ -141,6 +141,8 @@ export class CommandVoiceLoop {
   /** Outstanding transcriptions, keyed to the draft generation they belong to. */
   private readonly inFlight = new Map<Promise<void>, number>();
   private readonly submitWindow = new SubmitWindow();
+  /** The draft generation that opened the submit window, so a stale send cannot close a later one. */
+  private submitWindowOwnerGeneration: number | null = null;
   private cancelled: CancelledDraft | null = null;
   private outputMuted = false;
   private captureHold = false;
@@ -482,6 +484,14 @@ export class CommandVoiceLoop {
     // that is later refused or fails never arms, so it never invalidates an
     // older, still-valid reply (R2's own admission must still succeed first).
     const replyEpoch = this.nextGroup('reply').epoch;
+    // A retry plays under its own 'reply:retry' key (R2), so the 'reply' bump
+    // above does not reach it on its own: a retry of the last reply still in
+    // flight when this newer send is confirmed must be superseded too.
+    if (this.lastReplyEpoch !== null) {
+      const retryEpoch = this.groupEpochs.get('reply:retry');
+      if (retryEpoch !== undefined)
+        this.playback.invalidate({ key: 'reply:retry', epoch: retryEpoch });
+    }
     if (this.awaitingBoundary) {
       this.queuedTurns.push({ minPulseSeq, origin, replyEpoch });
       return;
@@ -1170,7 +1180,13 @@ export class CommandVoiceLoop {
       // sendNow already opened the submit window; release it here too, or a
       // clip parked during the send would keep it closed forever and hang
       // every future transcribe() call that awaits submitWindow.settled().
-      this.releaseParkedClips(result);
+      // But only when it is still OUR window: exit()/cancelDraft() already
+      // discard the window themselves when they retire this generation, and
+      // a later send can have reopened it for its own, newer generation by
+      // the time this stale call resumes — closing that one here would
+      // resolve its sendSettled() early and park its clips too soon.
+      if (this.submitWindowOwnerGeneration === snapshot.generation)
+        this.releaseParkedClips(result);
       return result;
     }
     this.pendingSendOrigin = null;
@@ -1196,6 +1212,7 @@ export class CommandVoiceLoop {
 
   /** Opens the submit window around the real network call, so a clip that arrives mid-send parks instead of starting a second draft. */
   private sendNow(text: string, source: DraftSource): Promise<SubmitDraftResult> {
+    this.submitWindowOwnerGeneration = this.draft.snapshot().generation;
     this.submitWindow.open();
     return this.options.submitDraft(text, source);
   }

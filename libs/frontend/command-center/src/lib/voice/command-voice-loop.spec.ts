@@ -1513,6 +1513,76 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.draft().text).toBe('Run the tests then lint the lib');
     });
 
+    it('does not close a later send\'s submit window from a retired send\'s own release (TASK_2026_2553_03d0 round 3 #1)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const sendA = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => sendA.promise);
+      h.loop.editDraft('Message A');
+      const finishedA = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      expect(h.loop['submitWindow'].isOpen).toBe(true);
+
+      // Exit (tab close) retires A directly: it discards A's own window and
+      // resets the draft, without waiting for A's dangling sendNow to settle.
+      h.loop['draft'].reset();
+      h.loop['submitWindow'].discard();
+
+      // A new send, B, reopens the SAME SubmitWindow instance for its own,
+      // newer generation and parks a clip while it is in flight.
+      h.loop['submitWindowOwnerGeneration'] = h.loop['draft'].snapshot().generation;
+      h.loop['submitWindow'].open();
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      expect(h.loop['submitWindow']['parked']).toHaveLength(1);
+
+      // A's orphaned sendNow call finally resolves. Its own early return must
+      // not close B's window: without the owner-generation guard, this would
+      // resolve B's sendSettled() early and drain B's parked clip before B's
+      // own send has actually finished.
+      sendA.resolve('sent');
+      await finishedA;
+      await flush();
+
+      expect(h.loop['submitWindow'].isOpen).toBe(true);
+      expect(h.loop['submitWindow']['parked']).toHaveLength(1);
+    });
+
+    it('invalidates an in-flight retry once a newer message is confirmed (TASK_2026_2553_03d0 round 3 #2)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'The build failed.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).not.toHaveBeenCalled();
+
+      // Retry while still eligible (nothing has superseded it yet): it now
+      // lives under its own 'reply:retry' key, with its own synthesis delayed.
+      const retrySynth = deferred<{
+        success: true;
+        data: { ok: true; audioBase64: string; mimeType: string };
+      }>();
+      h.rpc.call.mockImplementationOnce(() => retrySynth.promise);
+      h.loop.retrySpeech();
+      await flush();
+
+      // A newer message is confirmed before the retry's synthesis resolves.
+      // The shared 'reply' epoch bump alone does not reach 'reply:retry'.
+      h.loop.armTypedTurn();
+
+      retrySynth.resolve({
+        success: true,
+        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/mpeg' },
+      });
+      await flush();
+      await flush();
+
+      expect(h.audio.play).not.toHaveBeenCalled();
+    });
+
     it('stop work silences every queued group and cuts the agent line (4813966834)', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
