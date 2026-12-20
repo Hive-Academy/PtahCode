@@ -29,6 +29,8 @@ export const LOCAL_INFERENCE = {
 /** Config delivered once, immediately after spawn, before any request. */
 export interface EmbedderWorkerInitMessage {
   readonly type: 'init';
+  readonly intraOpThreads: number;
+  readonly lowerProcessPriority: boolean;
   /**
    * Writable `@huggingface/transformers` model cache dir (null → library
    * default). Must live outside `app.asar` when packaged — the library's
@@ -41,6 +43,8 @@ export interface EmbedderWorkerInitMessage {
 export interface EmbedRequest {
   readonly id: number;
   readonly type: 'embed';
+  readonly interactive: boolean;
+  readonly expiresAtMs?: number;
   readonly texts: readonly string[];
 }
 
@@ -52,6 +56,7 @@ export interface DisposeRequest {
 export interface RerankRequest {
   readonly id: number;
   readonly type: 'rerank';
+  readonly expiresAtMs?: number;
   readonly query: string;
   readonly candidates: ReadonlyArray<{ id: string; text: string }>;
   readonly topK: number;
@@ -70,6 +75,7 @@ export type EmbedderWorkerRequest =
 
 export type EmbedderWorkerInbound =
   | EmbedderWorkerInitMessage
+  | { readonly type: 'cancel'; readonly id: number }
   | EmbedderWorkerRequest;
 
 export interface EmbedResponse {

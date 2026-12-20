@@ -165,6 +165,7 @@ describe('EmbedderWorkerClient', () => {
       const worker = workers[0];
       const sent = worker.lastSent();
       expect(sent.type).toBe('embed');
+      expect(sent['interactive']).toBe(false);
       expect(sent.texts).toEqual(['hello']);
 
       worker.emitMessage({ id: sent.id, ok: true, vectors: [[0.1, 0.2, 0.3]] });
@@ -400,14 +401,38 @@ describe('EmbedderWorkerClient', () => {
         signal: controller.signal,
       });
       const ranking = client.rerank('q', [], 1, performance.now() + 100);
+      expect(workers[0].sent[0]).toMatchObject({
+        interactive: true,
+        expiresAtMs: Date.now() + 500,
+      });
       jest.advanceTimersByTime(100);
       await expect(ranking).rejects.toThrow(/deadline/);
+      expect(workers[0].lastSent()).toEqual({ type: 'cancel', id: 2 });
       controller.abort();
       await expect(embedding).rejects.toThrow(/aborted/);
+      expect(workers[0].lastSent()).toEqual({ type: 'cancel', id: 1 });
       expect(remove).toHaveBeenCalled();
       expect(workers[0].killed).toBe(false);
       await client.dispose();
       expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('ignores a cancelled query reply while a document is pending', async () => {
+      const { client, workers } = buildClient();
+      const controller = new AbortController();
+      const query = client.embed(['same'], {
+        inputType: 'query',
+        signal: controller.signal,
+      });
+      const document = client.embed(['same'], { inputType: 'document' });
+      const worker = workers[0];
+      expect(worker.sent[1]['interactive']).toBe(false);
+      controller.abort();
+      await expect(query).rejects.toThrow(/aborted/);
+      worker.emitMessage({ id: 1, ok: true, vectors: [[1]] });
+      worker.emitMessage({ id: 2, ok: true, vectors: [[2]] });
+      await expect(document).resolves.toEqual([new Float32Array([2])]);
+      await client.dispose();
     });
 
     it('ignores a late exit from an intentionally retired worker', async () => {
@@ -526,7 +551,12 @@ describe('local inference worker', () => {
   let send: (message: EmbedderWorkerInbound) => void;
   const postMessage = jest.fn();
   const pipeline = jest.fn();
-  const embed = { id: 1, type: 'embed', texts: ['one'] } as const;
+  const embed = {
+    id: 1,
+    type: 'embed',
+    texts: ['one'],
+    interactive: false,
+  } as const;
   const rank = {
     id: 2,
     type: 'rerank',
