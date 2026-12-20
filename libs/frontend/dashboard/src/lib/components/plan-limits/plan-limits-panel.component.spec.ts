@@ -84,7 +84,7 @@ describe('PlanLimitsPanelComponent', () => {
   const cards = (el: HTMLElement) =>
     Array.from(el.querySelectorAll<HTMLElement>('[data-testid="provider-limit-card"]'));
 
-  it('puts the selected provider first, then others, and chips for no readings', () => {
+  it('puts the selected provider first, then others, and a row with the reason for no readings', () => {
     const el = render(
       snapshotOf(
         owner('openai-codex', 'Codex', { windows: [windowFixture({ key: 'other:c' })] }),
@@ -96,11 +96,14 @@ describe('PlanLimitsPanelComponent', () => {
     expect(list.map((card) => card.dataset['provider'])).toEqual(['anthropic', 'openai-codex']);
     expect(textOf(list[0])).toContain('Selected');
     expect(textOf(list[1])).not.toContain('Selected');
-    expect(el.querySelectorAll('[data-testid="provider-limit-chip"]')).toHaveLength(1);
-    const chips = el.querySelector('[data-testid="plan-limits-chips"]');
-    expect(textOf(chips?.querySelector('h3') ?? null)).toBe('Without usage readings 1');
-    expect(textOf(el.querySelector('[data-testid="plan-limits-chips-count"]'))).toBe('1');
-    expect(chips?.querySelectorAll('ul > li [data-testid="provider-limit-chip"]')).toHaveLength(1);
+    const unread = el.querySelectorAll<HTMLElement>('[data-testid="provider-limit-chip"]');
+    expect(unread).toHaveLength(1);
+    expect(textOf(unread[0])).toContain('Cursor');
+    expect(textOf(unread[0])).toContain('No data');
+    expect(unread[0].querySelector('[role="meter"]')).toBeNull();
+    // One board: the rows without a reading follow the readings.
+    expect(list[1].compareDocumentPosition(unread[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(unread[0].parentElement).toBe(list[0].parentElement);
   });
 
   it.each(['none', 'anthropic', 'openai-codex'])(
@@ -137,7 +140,8 @@ describe('PlanLimitsPanelComponent', () => {
       expect(unresolvedCard?.querySelector('[data-badge="selected"]')).toBeNull();
       const selected = el.querySelector('[data-badge="selected"]');
       if (otherProvider === 'anthropic') {
-        expect(textOf(selected?.closest('[data-testid="provider-limit-card"]'))).toContain(
+        const card = selected?.closest('[data-testid="provider-limit-card"]');
+        expect(card?.querySelector('[data-testid="plan-limit-title"]')?.getAttribute('title')).toBe(
           'Claude (subscription)',
         );
       } else {
@@ -186,12 +190,12 @@ describe('PlanLimitsPanelComponent', () => {
     expect(grok.querySelector('[role="meter"]')).not.toBeNull();
     expect(el.querySelectorAll('[data-testid="provider-limit-chip"]')).toHaveLength(0);
     const usageOnly = cards(el).find((card) => card.querySelector('[data-testid="plan-limit-usage-only"]'));
-    expect(textOf(usageOnly)).toContain('Usage only');
+    expect(textOf(usageOnly)).toContain('does not report plan limits');
     expect(usageOnly?.querySelector('[role="meter"]')).toBeNull();
     expect(cards(el).at(-1)).toBe(usageOnly);
   });
 
-  it('shows both Antigravity pools with four meters, stacked at one card width', () => {
+  it('shows both Antigravity pools with the nearest limit in the circle and three lines', () => {
     const agy = (group: string, key: 'five_hour' | 'weekly', percent: number) =>
       windowFixture({
         key,
@@ -214,13 +218,12 @@ describe('PlanLimitsPanelComponent', () => {
       ],
     })));
     const [card] = cards(el);
-    // D7: a two-pool card is one grid column like every sibling; the pools
-    // stack so their bars stay on one scan column.
-    expect(card.classList).not.toContain('plan-limit-card--wide');
-    expect(Array.from(card.querySelectorAll('[data-testid="plan-limit-pool-heading"]')).map(textOf)).toEqual([
-      'Gemini Models',
-      'Claude and GPT models',
-    ]);
+    expect(textOf(card.querySelector('[data-testid="plan-limit-ring-value"]'))).toBe('100%');
+    expect(textOf(card.querySelector('[data-testid="plan-limit-nearest"]'))).toBe('Weekly');
+    const lines = Array.from(card.querySelectorAll('[data-testid="plan-limit-window"]')).map(textOf);
+    expect(lines).toHaveLength(3);
+    // The window in the circle never shows a second time.
+    expect(lines.some((line) => line.includes('100%'))).toBe(false);
     expect(card.querySelectorAll('[role="meter"]')).toHaveLength(4);
     expect(textOf(card)).not.toContain('more in Details');
     expect(textOf(card.querySelector('[data-testid="plan-limit-status"]'))).toBe('Claude and GPT at limit');
@@ -345,12 +348,11 @@ describe('PlanLimitsPanelComponent', () => {
     expect(el.querySelector('[aria-busy="true"]')).not.toBeNull();
     const loading = el.querySelector('[data-testid="plan-limits-loading"]');
     expect(loading).not.toBeNull();
-    // §1: the skeleton promises the zones the real card has — header lines,
-    // the metric, body rows — and nothing it no longer has. Every block is a
-    // ptah-skeleton; the ui-class-audit blocks a raw DaisyUI class here.
+    // The skeleton has the shape of a board row: header line, circle, lines.
+    // Every block is a ptah-skeleton; the ui-class-audit blocks a raw class.
     const slot = loading?.firstElementChild;
     expect(slot?.querySelectorAll('ptah-skeleton')).toHaveLength(3);
-    expect(slot?.querySelector('.w-24 .skeleton.h-4')).not.toBeNull();
+    expect(slot?.querySelector('.rounded-full .skeleton')).not.toBeNull();
     store.loading.set(false);
     store.loadError.set(true);
     fixture.detectChanges();
@@ -404,7 +406,7 @@ describe('PlanLimitsPanelComponent', () => {
       providerId.set('antigravity');
       fixture.detectChanges();
       const card = cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
-      expect(card?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(card?.querySelectorAll('[data-in-use]')).toHaveLength(2);
       expect(textOf(card)).not.toContain('Claude and GPT at limit');
     });
 
@@ -413,7 +415,7 @@ describe('PlanLimitsPanelComponent', () => {
       providerId.set('antigravity');
       fixture.detectChanges();
       const card = cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
-      expect(card?.querySelector('[data-badge="in-use"]')).toBeNull();
+      expect(card?.querySelector('[data-in-use]')).toBeNull();
       expect(textOf(card)).toContain('Claude and GPT at limit');
     });
 
@@ -425,20 +427,18 @@ describe('PlanLimitsPanelComponent', () => {
       fixture.detectChanges();
       const card = () => cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
       const inUsePool = () =>
-        textOf(card()?.querySelector('[data-badge="in-use"]')?.closest('ptah-plan-limit-pool'));
-      // The headline follows the in-use pool: Gemini is fine, Claude/GPT is at
-      // limit. D5: the status badge sits beside the primary metric, not in the
-      // header, so the header must never carry it again.
+        textOf(card()?.querySelector('[data-in-use]'));
+      // The circle and the status badge follow the pool in use: Gemini is
+      // fine, Claude and GPT is at its limit.
       const headline = () =>
-        card()?.querySelector('[data-testid="plan-limit-primary"] [data-badge="at-limit"]');
-      expect(card()?.querySelector('[data-testid="plan-limit-header-badges"] [data-badge="at-limit"]')).toBeNull();
-      expect(card()?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+        card()?.querySelector('[data-testid="plan-limit-status"] [data-badge="at-limit"]');
+      expect(card()?.querySelectorAll('[data-in-use]')).toHaveLength(2);
       expect(inUsePool()).toContain('Gemini Models');
       expect(headline()).toBeNull();
 
       activeTab.set({ overrideModel: 'claude-sonnet-4-5' });
       fixture.detectChanges();
-      expect(card()?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(card()?.querySelectorAll('[data-in-use]')).toHaveLength(2);
       expect(inUsePool()).toContain('Claude and GPT models');
       expect(headline()).not.toBeNull();
 
@@ -454,9 +454,9 @@ describe('PlanLimitsPanelComponent', () => {
       activeTab.set({ sessionModel: 'claude-sonnet-4-5' });
       fixture.detectChanges();
       const card = cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
-      const inUse = card?.querySelector('[data-badge="in-use"]');
-      expect(card?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
-      expect(textOf(inUse?.closest('ptah-plan-limit-pool'))).toContain('Claude and GPT models');
+      const inUse = card?.querySelector('[data-in-use]');
+      expect(card?.querySelectorAll('[data-in-use]')).toHaveLength(2);
+      expect(textOf(inUse)).toContain('Claude and GPT models');
     });
   });
 
